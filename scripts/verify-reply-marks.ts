@@ -6,7 +6,8 @@
  *   without opening the chat, the hub's fold agrees a few seconds later, and the toast's Undo brings it back. A row
  *   with no ↩ shows a faint one while hovered ("Reply needed"); a click holds the row (the hub says
  *   `replyMark: 'needs'`), and the ↩ it now shows, clicked, lets go. The button is reached with Tab. Neither the row's
- *   menu nor a message's has the marks any more.
+ *   menu nor a message's has the marks any more. A person's row that holds mail marks the mail thread: Sam's ↩ (owed
+ *   by mail) settles it, Mom's (answered) holds it, each with Undo.
  * - Phone: a tap on a row's ↩ marks "No reply needed" without opening the chat; a row without one has no button in
  *   sight. Rows are not swiped: with a page peeking at the edge, a left swipe on a row brings the page back.
  *
@@ -146,6 +147,51 @@ if (free) {
   check(st?.label === 'No reply needed' && st.x, 'held: its ↩ says "No reply needed"', st);
   await click(hx, hy);
   check(await until(async () => (await view(free))?.replyMark === undefined && (await view(free))?.owedSince == null, 20000), '…and a click lets go', await view(free));
+  await clearToasts();
+}
+
+// Mail folded into a person's row (docs/mail.md "Mail as chats"): its ↩ marks the mail thread, as mail. The demo's
+// Sam owes a reply by mail only; Mom's mail thread is answered, so her row can be held.
+const mailChats = (boot.mail?.chats ?? []) as any[];
+const mailThreadOf = async (personId: string) => {
+  const ts = ((await fetch(`${hub}/api/mail/threads?list=v:inbox:*&limit=100`).then((r) => r.json())) as any).threads as any[];
+  return ts.find((t) => t.participants <= 2 && t.personIds.length === 1 && t.personIds[0] === personId)?.id as string | undefined;
+};
+const samChat = mailChats.find((c) => c.address.startsWith('sam@'));
+const momChat = mailChats.find((c) => c.address.startsWith('mom@'));
+check(!!samChat && !!momChat, 'the demo has mail chats for Sam and Mom');
+if (samChat && momChat) {
+  const samRow = `person:${samChat.personId}`;
+  const samThread = (await mailThreadOf(samChat.personId))!;
+  const samBefore = await view(samThread);
+  check(samBefore?.owedSince != null, "Sam's mail thread owes a reply", samBefore);
+  await p.until(`!!document.querySelector(${JSON.stringify(`${wrap(samRow)}.owes`)})`, 10000).catch(() => {});
+  const [sx, sy] = await at(mark(samRow));
+  await mouse('mouseMoved', sx, sy);
+  await Bun.sleep(150);
+  check((await markState(samRow))?.label === 'No reply needed', "Sam's row: its ↩ says \"No reply needed\"", await markState(samRow));
+  await click(sx, sy);
+  check(await hasToast('No reply needed'), "…a click marks it, with Undo (not \"Nothing to mark\")", await p.eval(`[...document.querySelectorAll('.toast')].map((t) => t.textContent)`));
+  check(await until(async () => (await view(samThread))?.owedSince == null, 20000), '…and the hub settles the mail thread', await view(samThread));
+  await click(...(await at('.toast', `el => el.textContent.includes('Undo')`)));
+  check(await until(async () => (await view(samThread))?.owedSince === samBefore.owedSince, 20000), '…and Undo owes it again');
+  await clearToasts();
+
+  const momRow = `person:${momChat.personId}`;
+  const momThread = (await mailThreadOf(momChat.personId))!;
+  check(!(await p.eval<boolean>(`!!document.querySelector(${JSON.stringify(`${wrap(momRow)}.owes`)})`)), "Mom's row owes nothing");
+  const [mx2, my2] = await at(`[data-row="${momRow}"]`);
+  await mouse('mouseMoved', mx2, my2);
+  await Bun.sleep(150);
+  const [nx, ny] = await at(mark(momRow));
+  await mouse('mouseMoved', nx, ny);
+  await Bun.sleep(150);
+  check((await markState(momRow))?.label === 'Reply needed', "Mom's row: a faint ↩, \"Reply needed\"", await markState(momRow));
+  await click(nx, ny);
+  check(await hasToast('Reply needed'), '…a click holds it, with Undo (no "Could not mark it")', await p.eval(`[...document.querySelectorAll('.toast')].map((t) => t.textContent)`));
+  check(await until(async () => (await view(momThread))?.replyMark === 'needs', 20000), '…and the hub holds the mail thread', await view(momThread));
+  await click(...(await at('.toast', `el => el.textContent.includes('Undo')`)));
+  check(await until(async () => (await view(momThread))?.replyMark == null, 20000), '…and Undo lets it go', await view(momThread));
   await clearToasts();
 }
 

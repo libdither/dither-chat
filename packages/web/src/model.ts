@@ -1349,6 +1349,8 @@ export interface ConvInboxRow extends InboxScore {
    * own), newest first, the threads alone, and the part whose message the row shows. Its key is `channel:<id>`.
    */
   channel?: { parent: P.ConversationView; parts: P.ConversationView[]; threads: P.ConversationView[]; latest: P.ConversationView; last: number };
+  /** The mail threads folded into a person's row (foldMailIntoChats): what its ↩ marks as mail (ui/ReplyMark.tsx). */
+  mailThreads?: string[];
 }
 export interface MailInboxRow extends InboxScore {
   kind: 'mail';
@@ -1561,7 +1563,7 @@ function foldMailIntoChats(convs: InboxRow[], mails: MailInboxRow[]): InboxRow[]
     const person = db.persons.get(pid);
     if (at === undefined) {
       byPerson.set(pid, out.length);
-      out.push({ kind: 'conv', key: chatKey(pid), conv: route, score: m.score, needs: m.needs, reasons: m.reasons, owedSince: m.owedSince, ...(person ? { chat: { person, routes: [route] } } : {}) });
+      out.push({ kind: 'conv', key: chatKey(pid), conv: route, score: m.score, needs: m.needs, reasons: m.reasons, owedSince: m.owedSince, mailThreads: [m.thread.id], ...(person ? { chat: { person, routes: [route] } } : {}) });
       continue;
     }
     const r = out[at] as ConvInboxRow;
@@ -1576,6 +1578,7 @@ function foldMailIntoChats(convs: InboxRow[], mails: MailInboxRow[]): InboxRow[]
       reasons: [...new Set([...r.reasons, ...m.reasons])],
       owedSince: r.owedSince === null ? m.owedSince : m.owedSince === null ? r.owedSince : Math.min(r.owedSince, m.owedSince),
       chat: { person: r.chat?.person ?? person!, routes: routes.includes(route) ? routes : later ? [route, ...routes] : [...routes, route] },
+      mailThreads: [...(r.mailThreads ?? []), m.thread.id],
     };
   }
   return out;

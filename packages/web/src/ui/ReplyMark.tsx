@@ -24,14 +24,14 @@ function Age({ at }: { at: number }) {
 }
 
 /**
- * Around one inbox row. `owedSince`: the row's ↩ (a reply you owe, or one held by "Reply needed"); `latest`: the
- * newest message from someone else, when "Reply needed" can go on the row at all (not notes to self, not where you
- * wrote last, not mail without a reply owed).
+ * Around one inbox row. `ids`: its chats' conversations; `mail`: its mail threads (a person's row can hold both).
+ * `owedSince`: the row's ↩ (a reply you owe, or one held by "Reply needed"); `canNeed`: whether "Reply needed" can go
+ * on the row at all (not notes to self, not where you wrote last); `latest`: the newest chat message from someone else.
  */
 export function MarkableRow({
   rowKey,
-  kind,
   ids,
+  mail = [],
   owedSince,
   needsP,
   canNeed,
@@ -41,8 +41,8 @@ export function MarkableRow({
   children,
 }: {
   rowKey: string;
-  kind: 'conversation' | 'mail';
   ids: string[];
+  mail?: string[];
   owedSince: number | null | undefined;
   /** The chance the reply owed is needed (docs/inbox.md, "Needs a reply"), for the ↩ button's tooltip. */
   needsP?: number | null;
@@ -59,7 +59,7 @@ export function MarkableRow({
   // Nothing to mark and nothing beside it: the row as it is, with no wrapper.
   if (!mark && !fold && !below) return <>{children}</>;
   const label = mark && REPLY_MARK_LABEL[mark];
-  const run = () => mark && void markRow(kind, ids, mark, latest);
+  const run = () => mark && void markRow({ convs: ids, mail }, mark, latest);
   const row = (key?: string) => (
     <div class={`inbox-row ${mark ? `markable ${owes ? 'owes' : 'can-need'} mark-${mark}` : ''}`} data-row-key={key}>
       {children}
