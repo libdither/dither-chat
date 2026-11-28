@@ -56,44 +56,60 @@ function failed(e: unknown, was: P.AttentionView[] = []) {
   toast({ kind: 'error', title: 'Could not mark it', body: (e as Error)?.message ?? String(e) });
 }
 
+/** A message a mark went on: a chat's, or a mail's (its twin route on the hub). */
+type Marked = { kind: 'message' | 'mail'; id: string };
+
 /** Take marks back, by the messages they are on, and the ↩ they hid. */
-async function undo(kind: 'message' | 'mail', ids: string[], was: P.AttentionView[]) {
+async function undo(marked: Marked[], was: P.AttentionView[]) {
   restore(was);
   try {
-    for (const id of ids) await api(path(kind, id), { body: { mark: null, device: deviceId() } });
+    for (const m of marked) await api(path(m.kind, m.id), { body: { mark: null, device: deviceId() } });
   } catch (e) {
     failed(e);
   }
 }
 
-function undoToast(mark: P.ReplyMark, kind: 'message' | 'mail', ids: string[], was: P.AttentionView[]) {
-  if (!ids.length) return;
+function undoToast(mark: P.ReplyMark, marked: Marked[], was: P.AttentionView[]) {
+  if (!marked.length) return;
   toast({
     kind: 'info',
     title: REPLY_MARK_LABEL[mark],
     body: mark === 'none' ? 'It no longer waits on you.' : 'It stays near the top until you answer, for a week at most.',
     actionLabel: 'Undo',
-    action: () => void undo(kind, ids, was),
+    action: () => void undo(marked, was),
   }, 10_000);
 }
 
 /**
- * Mark an inbox row: a conversation, each route of a chat of several, or a mail thread. "No reply needed" marks the
- * newest message from them in each route's open turn (on a held row that lets the hold go too); "Reply needed" the
- * newest of them all. A row whose open turn was not meant for you (a group's chatter) has none to mark: "Reply needed"
- * then goes on `latest`, the row's newest message from someone else, which makes a turn of its own.
+ * Mark an inbox row: a conversation, each route of a chat of several, or a mail thread (a person's row holds both:
+ * its chats' routes in `convs`, the mail threads folded into it in `mail`). "No reply needed" marks the newest message
+ * from them in each route's open turn (on a held row that lets the hold go too); "Reply needed" the newest of them all.
+ * A row whose open turn was not meant for you (a group's chatter) has none to mark: "Reply needed" then goes on
+ * `latest`, the row's newest chat message from someone else, which makes a turn of its own; a mail thread's the hub
+ * finds itself.
  */
-export async function markRow(kind: 'conversation' | 'mail', ids: string[], mark: P.ReplyMark, latest?: string) {
-  const msgKind = kind === 'mail' ? 'mail' : 'message';
-  const was = mark === 'none' ? hideOwed(ids) : showHeld(ids);
+export async function markRow(target: { convs: string[]; mail: string[] }, mark: P.ReplyMark, latest?: string) {
+  const { convs, mail } = target;
+  const was = mark === 'none' ? hideOwed([...convs, ...mail]) : showHeld([...convs, ...mail]);
   try {
-    let r = await api<{ marked: string[] }>('/api/reply-mark', { body: { targetKind: kind, ids, mark, device: deviceId() } });
-    if (!r.marked.length && mark === 'needs' && latest) r = await api<{ marked: string[] }>(path(msgKind, latest), { body: { mark, surface: 'row', device: deviceId() } });
-    if (!r.marked.length) {
+    const marked: Marked[] = [];
+    const row = async (kind: 'conversation' | 'mail', ids: string[]) => {
+      if (!ids.length) return;
+      const r = await api<{ marked: string[] }>('/api/reply-mark', { body: { targetKind: kind, ids, mark, device: deviceId() } });
+      marked.push(...r.marked.map((id) => ({ kind: kind === 'mail' ? ('mail' as const) : ('message' as const), id })));
+    };
+    await row('conversation', convs);
+    // "Reply needed" holds one place: the chats' turn if one was marked, else the mail's.
+    if (mark === 'none' || !marked.length) await row('mail', mail);
+    if (!marked.length && mark === 'needs' && latest) {
+      const r = await api<{ marked: string[] }>(path('message', latest), { body: { mark, surface: 'row', device: deviceId() } });
+      marked.push(...r.marked.map((id) => ({ kind: 'message' as const, id })));
+    }
+    if (!marked.length) {
       restore(was);
       return toast({ kind: 'info', title: 'Nothing to mark', body: 'No message from them waits on you here.' });
     }
-    undoToast(mark, msgKind, r.marked, was);
+    undoToast(mark, marked, was);
   } catch (e) {
     failed(e, was);
   }

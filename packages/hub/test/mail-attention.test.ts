@@ -177,6 +177,31 @@ describe('owed and unread', () => {
     expect(marks.setMail(id, null)).toEqual({ threadId: t });
   });
 
+  test('"Reply needed" on a mail row you owe nothing on goes on their newest mail, and comes off the row again', async () => {
+    const w = await world((put) => {
+      put({ messageId: '<n1@x>', from: [SAM], to: [ME], subject: 'Books', receivedAt: T0 + 10 * DAY - 6 * H, flags: { seen: true } });
+      put({ mailboxId: 'Sent', messageId: '<n2@x>', inReplyTo: '<n1@x>', references: ['<n1@x>'], from: [ME], to: [SAM], subject: 'Re: Books', receivedAt: T0 + 10 * DAY - 5 * H });
+      // Sam to Alice with you in Cc: chatter, owed to nobody.
+      put({ messageId: '<c1@x>', from: [SAM], to: [ALICE], cc: [ME], subject: 'Trip', receivedAt: T0 + 10 * DAY - 3 * H, flags: { seen: true } });
+    });
+    const marks = new ReplyMarks(w.chat);
+    // Where you wrote last there is nothing to hold.
+    const answered = tid(w.hub, '<n1@x>');
+    expect(w.mail().get(answered)?.owedSince ?? null).toBeNull();
+    expect(marks.setMailRow(answered, 'needs').marked).toEqual([]);
+    const t = tid(w.hub, '<c1@x>');
+    expect(w.mail().get(t)?.owedSince ?? null).toBeNull();
+    // Nothing owed, so nothing to take off; but it can be held.
+    expect(marks.setMailRow(t, 'none').marked).toEqual([]);
+    const theirs = mailId('mml', ACC, 'm:<c1@x>');
+    expect(marks.setMailRow(t, 'needs').marked).toEqual([theirs]);
+    mailAttention(w.hub)!.marked(t);
+    expect(w.mail().get(t)).toMatchObject({ replyMark: 'needs', needs: true });
+    expect(marks.setMailRow(t, null).marked).toEqual([theirs]);
+    mailAttention(w.hub)!.marked(t);
+    expect(w.mail().get(t)?.replyMark ?? null).toBeNull();
+  });
+
   test('a flush out of time leaves the read for the next one, which shows it', async () => {
     const w = await world((put) => put({ messageId: '<s1@x>', from: [SAM], to: [ME], subject: 'Dinner?', receivedAt: T0 + 10 * DAY - 2 * H, flags: { seen: false } }));
     const t = tid(w.hub, '<s1@x>');
