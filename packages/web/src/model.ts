@@ -5,8 +5,9 @@
  * nothing: a component reads `rev` or `metaRev` itself.
  */
 import type * as P from '@dither-chat/protocol';
+import { untracked } from '@preact/signals';
 import { categoryThreshold, mutedNow, NETWORK_META, POST_NETWORKS, RULE_LABEL } from '@dither-chat/protocol';
-import { dataVersion, db, inbox, isSelfIdentity, mailTriage } from './state.ts';
+import { dataVersion, db, inbox, isSelfIdentity, mailTriage, pref } from './state.ts';
 import { convsChangedSince, mailDataVersion, metaDataVersion, placesDataVersion } from './versions.ts';
 import { isMailItem, triageBoard, type Board, type BoardItem } from './board.ts';
 import { mailInboxRows, mailNames, scopeAccounts } from './mail/model.ts';
@@ -312,7 +313,13 @@ export function faceOf(identityId: string | null | undefined): { id: string; url
 }
 
 export function peerIdentity(c: P.ConversationView): string | null {
-  return c.participantIds.find((p) => !isSelfIdentity(p)) ?? null;
+  const other = c.participantIds.find((p) => !isSelfIdentity(p));
+  if (other || c.shape !== 'direct') return other ?? null;
+  // Between two of your own accounts: the one you do not send from here (its send as, else the first that sees it).
+  // Read untracked, as the rest of a title is: a setting read here would let Preact skip every title's component.
+  const chosen = untracked(() => pref('sendAs'))?.[c.id];
+  const from = db.accounts.get(chosen ?? c.vantages[0]?.accountId ?? '')?.selfIdentityId;
+  return (from && c.participantIds.find((p) => p !== from)) || null;
 }
 
 export function convTitle(c: P.ConversationView | undefined | null): string {

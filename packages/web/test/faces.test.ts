@@ -40,3 +40,17 @@ test('a group with no name is titled by its people’s names, as their messages 
   const c = { id: 'g', network: 'discord', shape: 'group', name: null, participantIds: ['me', 'kd', 'sol', 'stray'] } as unknown as P.ConversationView;
   expect(convTitle(c)).toBe('Kit, Sol, stray');
 });
+
+test('a direct chat between two of your own accounts is titled by the one you do not send from', () => {
+  db.identities.set('alt', ident('alt', 'discord', 'alt', { personId: 'pme' }));
+  selfIds.add('alt');
+  const acc = (id: string, selfIdentityId: string) => ({ id, network: 'discord', selfIdentityId }) as P.AccountView;
+  db.accounts.set('a-main', acc('a-main', 'me'));
+  db.accounts.set('a-alt', acc('a-alt', 'alt'));
+  const c = { id: 'own', network: 'discord', shape: 'direct', name: null, participantIds: ['me', 'alt'], vantages: [{ accountId: 'a-main' }, { accountId: 'a-alt' }] } as unknown as P.ConversationView;
+  // From the first account that sees it, then from the one chosen to send as.
+  stateMock().setPrefs({ sendAs: {} });
+  expect(convTitle(c)).toBe('alt');
+  stateMock().setPrefs({ sendAs: { own: 'a-alt' } });
+  expect(convTitle(c)).toBe('me');
+});

@@ -10,13 +10,13 @@ import { addRows, isLink, offlineNetworks } from '../add.ts';
 import { directNote, openers } from '../direct.ts';
 import { directsOf, identityName, netName } from '../model.ts';
 import { newMenu, paletteStack, rankPeople, type Entry, type Reachable } from '../palette.ts';
-import { api, applyEvents, db, go, openDirect, rev, route } from '../state.ts';
+import { api, applyEvents, db, go, openDirect, pref, rev, route, setPrefs } from '../state.ts';
 import { phone } from '../phone.ts';
 import { addableGroups } from './AddMembers.tsx';
 import { AccountChip, Avatar, NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { actOn, AddCard, openAdded, type Card } from './NewMessage.tsx';
-import { backPage, closePalette, lookUp, pushPage, scanned } from './Palette.tsx';
+import { accountsTo, backPage, closePalette, lookUp, pushPage, scanned } from './Palette.tsx';
 import { Frame, type Row } from './PaletteFrame.tsx';
 import { MyCodes, ScanCode } from './QrCodes.tsx';
 import { NEW_GROUP } from './Switcher.tsx';
@@ -219,6 +219,10 @@ export function ReachPage({ e }: { e: Entry & { kind: 'reach' } }) {
   return <Frame e={e} class="new-message" rows={rows} empty={<p class="set-help palette-help">No connected account can message them now.</p>} />;
 }
 
+/** One of your own accounts is `peer` on `network`. */
+const ownAccount = (network: P.Network, peer: string) =>
+  [...db.accounts.values()].some((a) => a.network === network && !!a.selfIdentityId && db.identities.get(a.selfIdentityId)?.nativeId === peer);
+
 /** "Message X on Network": which account sends, what opening does there, and Open conversation. */
 export function MessagePage({ e }: { e: Entry & { kind: 'message' } }) {
   rev.value;
@@ -226,7 +230,8 @@ export function MessagePage({ e }: { e: Entry & { kind: 'message' } }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottom = isBottom(e);
-  const from = openers(db.accounts.values(), e.network);
+  // Never the account you are messaging: messaging one of your own accounts goes from another of yours.
+  const from = accountsTo(e.network, e.peer);
 
   const start = async () => {
     if (busy) return;
@@ -239,6 +244,10 @@ export function MessagePage({ e }: { e: Entry & { kind: 'message' } }) {
     try {
       const r = await openDirect(account.id, address.peer);
       if (!r.conversation) throw new Error('The network did not say which conversation it opened.');
+      // Another account of yours in it (the one you message: Discord has one DM for both sides, which the other
+      // account may see only later): it sends and rings from the account you chose here (Timeline's send as, call.ts
+      // canRing), not from the one you messaged.
+      if (r.conversation.vantages.length > 1 || ownAccount(e.network, address.peer)) setPrefs({ sendAs: { ...pref('sendAs'), [r.conversation.id]: account.id } });
       closePalette();
       go({ view: 'inbox', conv: r.conversation.id });
     } catch (err: any) {

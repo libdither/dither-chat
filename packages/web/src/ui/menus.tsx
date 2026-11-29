@@ -19,7 +19,7 @@ import { asLabel, downloadsAs, hubMedia } from '../download.ts';
 import { pickerFor, quickReactions, reactionScope, reactorsFor, replacing, toggleReaction } from '../reactions.ts';
 import { clearReactions, moderatorDelete, moderatorRemoveEmbeds, modOf } from '../moderate.ts';
 import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openProfile, rev, setRule, startEditing, toast } from '../state.ts';
-import { messageSomeone, openPalette } from './Palette.tsx';
+import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
 import { MarkToggles, tierHeading, tierIcon } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
@@ -652,7 +652,9 @@ export function identityMenu(identityId: string | null | undefined): MenuSpec | 
   // Their nickname is this account's (docs/chats.md, Names), so it goes with the person's entries.
   if (person) {
     const m = personMenu(person);
-    return { ...m, items: groups(m.items, nicknameEntries(ident)) };
+    // One of your own accounts, messaged from another of yours on its network (personMenu has no Message for you).
+    const own = person.isSelf && ident && ident.network !== 'email' && messageFrom(ident.id).length > 0;
+    return { ...m, items: groups(own ? [{ label: 'Message', icon: 'groups', run: () => messageSomeone(ident.id) }] : [], m.items, nicknameEntries(ident)) };
   }
   if (!ident) return null;
   const name = isSelfIdentity(identityId) ? 'You' : authorName(identityId);
@@ -662,7 +664,7 @@ export function identityMenu(identityId: string | null | undefined): MenuSpec | 
     items: groups(
       [
         { label: 'Profile', icon: 'user', run: () => openProfile(identityId) },
-        !isSelfIdentity(identityId) && canStartDirect(ident.network) && { label: 'Message', icon: 'groups', run: () => messageSomeone(identityId) },
+        ident.network !== 'email' && messageFrom(identityId).length > 0 && { label: 'Message', icon: 'groups', run: () => messageSomeone(identityId) },
       ],
       nicknameEntries(ident),
       identityCopies([ident]),

@@ -7,7 +7,9 @@
  */
 import { signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import type * as P from '@dither-chat/protocol';
 import { addRows, isLink } from '../add.ts';
+import { openersTo } from '../direct.ts';
 import { convTitle, identityName, netName } from '../model.ts';
 import { backTo, entry, paletteHeld, paletteStack, pop, push, toRoot, update, type Entry, type PageRef } from '../palette.ts';
 import { dropLayer, phone, pushLayer, slideAway, useSheetDrag } from '../phone.ts';
@@ -88,6 +90,16 @@ function withText(base: Entry[], ref: PageRef, text: string): Entry[] {
 export function openPalette(at: PageRef = { kind: 'root' }, q = '') {
   paletteStack.value = at.kind === 'new' && q ? withText([], at, q) : [make(at, q)];
 }
+
+/** The accounts that could message this one: never the account that is it, so one of yours can message another of yours. */
+export function messageFrom(identityId: string): P.AccountView[] {
+  const i = db.identities.get(identityId);
+  return i ? accountsTo(i.network, i.nativeId) : [];
+}
+
+/** The accounts that can open a DM with `peer` on `network`, leaving out the account that is `peer`. */
+export const accountsTo = (network: P.Network, peer: string) =>
+  openersTo(db.accounts.values(), network, peer, (a) => (a.selfIdentityId ? db.identities.get(a.selfIdentityId) : undefined));
 
 /** "Message X" for someone known, from a profile or a menu: send as, and open. */
 export function messageSomeone(identityId: string) {

@@ -90,6 +90,10 @@ found places where neither the socket nor anything but a new bootstrap carried a
 - a new contact's person did not update the direct conversations that show it;
 - removing an account did not update places another account still sees (their vantages), nor identities whose
   person went with it;
+- removing an account of yours left its own identity on your person, so its profile (from a member list another
+  account of yours sees) opened yours. It leaves you now, unless another account of yours is the same one, and where
+  another account still sees it (a chat, a member list, a message) it is someone of its own. Databases from before
+  are repaired once at start (meta 'gone_self_released'); your own mail addresses stay yours;
 - a removed space or conversation left its edges behind in the client;
 - an inbox score that had not changed in substance was replaced with a newer timestamp the client never got;
 - time spent in places and sort settings had no events at all: the app fetched them on every return. Now `usage`

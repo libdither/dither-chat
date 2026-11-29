@@ -18,7 +18,7 @@ shows one back arrow and then the page's whole title, up to two lines.
 | "New group with <name>" in New, while a 1:1 DM is on screen | New group's people page, that person picked |
 | an invite link pasted into the root ("Join …") | New with the link in it, and its card on top |
 | a click on an invite link in a message, or Preview Invite in its menu | New with the link, at its card |
-| Message on a profile or a person's menu, for someone with no conversation on that network | "Message X on Network" |
+| Message on a profile or a person's menu, for someone with no conversation on that network; on one of your own accounts (its row on your page, its menu), from another of yours | "Message X on Network", whose Send as never lists the account messaged |
 | Add people on a group's page | that group's picker |
 
 A palette opened straight at a page has that page as its bottom: backing out of it closes the palette. A page reached
