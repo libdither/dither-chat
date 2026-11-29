@@ -45,6 +45,7 @@ import { db, go, isSelfIdentity, mailRev, metaRev, pref, readMinute, rev, route,
 import { openPalette } from './Palette.tsx';
 import { INBOX_FILTERS } from '../ordering.ts';
 import { isGroupThread, listName, listSearch, searchIn, threadName, threadSnippet } from '../mail/model.ts';
+import { isMailPlace } from '../mail/chats.ts';
 import { MailSidebarLazy } from './mail/lazy.tsx';
 import { personItems } from './mail/Classify.tsx';
 import { RowTyping } from './Typing.tsx';
@@ -447,6 +448,8 @@ type InboxRowProps = {
   owedSince: number | null;
   needsP: number | null;
   latest?: string;
+  /** The mail threads folded into a person's row (model.ts foldMailIntoChats), for its ↩. */
+  mailThreads?: string[];
   loud?: number;
 };
 /** The same chat: the inbox makes its rows again for each change, so a chat is the same person by the same routes. */
@@ -457,25 +460,27 @@ const sameChat = (a?: RowChat, b?: RowChat) => a === b || (!!a && !!b && a.perso
  * changes (memo.ts), so a message or a visit elsewhere draws the list again but not every row.
  */
 const InboxRowView = memo(
-  function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, latest, loud }: InboxRowProps) {
+  function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, latest, mailThreads = [], loud }: InboxRowProps) {
     if (conv && channel) {
       // Whether a thread is muted is a setting: drawn again on the settings' version (`sameChannel` sees no change).
       metaRev.value;
       const { fold, below } = channelFold(conv, rowKey, channel.unread, channel.open);
       return (
-        <MarkableRow rowKey={rowKey} kind="conversation" ids={ids} owedSince={owedSince} needsP={needsP} canNeed={!!latest} latest={latest} fold={fold} below={below}>
+        <MarkableRow rowKey={rowKey} ids={ids} owedSince={owedSince} needsP={needsP} canNeed={!!latest} latest={latest} fold={fold} below={below}>
           <ChannelInboxRow c={conv} rowKey={rowKey} parts={channel.parts} unread={channel.unread} latest={channel.latest} active={active} why={why} owedSince={owedSince} needsP={needsP} loud={loud} />
         </MarkableRow>
       );
     }
     if (!conv)
       return (
-        <MarkableRow rowKey={rowKey} kind="mail" ids={ids} owedSince={owedSince} needsP={needsP} canNeed={false}>
+        <MarkableRow rowKey={rowKey} ids={[]} mail={ids} owedSince={owedSince} needsP={needsP} canNeed={mailNeedable(ids)}>
           <MailRow id={rowKey} active={active} why={why} owedSince={owedSince} needsP={needsP} />
         </MarkableRow>
       );
+    // A person's row with mail: its chats are marked as chats, its mail threads as mail (an email route is no chat).
+    const chatIds = ids.filter((id) => !isMailPlace(id));
     return (
-      <MarkableRow rowKey={rowKey} kind="conversation" ids={ids} owedSince={owedSince} needsP={needsP} canNeed={!!latest} latest={latest}>
+      <MarkableRow rowKey={rowKey} ids={chatIds} mail={mailThreads} owedSince={owedSince} needsP={needsP} canNeed={!!latest || mailNeedable(mailThreads)} latest={latest}>
         {chat ? (
           <ConvRow c={conv} chat={chat} active={active} onClick={opener(`inbox:${rowKey}`, () => go({ view: 'inbox', conv: chatOpens(chat.person.id) ?? conv.id }))} why={why} owedSince={owedSince} needsP={needsP} loud={loud} />
         ) : (
@@ -571,8 +576,12 @@ const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP }: { 
  */
 function needsTarget(c: P.ConversationView): string | undefined {
   const m = c.lastMessage;
-  return c.shape !== 'self' && m && m.kind !== 'system' && !isSelfIdentity(m.authorId) ? m.id : undefined;
+  // Mail's places (an email route, a thread as a chat) have no chat message to mark: their threads are marked as mail.
+  return c.shape !== 'self' && !isMailPlace(c.id) && m && m.kind !== 'system' && !isSelfIdentity(m.authorId) ? m.id : undefined;
 }
+
+/** Can "Reply needed" go on any of these mail threads: one whose newest mail is someone else's (setMailRow). */
+const mailNeedable = (threads: readonly string[]) => threads.some((id) => db.mail.threads.get(id)?.lastFromMe === false);
 
 /** A list's section, folded or open on this device. Its click counts as "section toggle (label)": labels are fixed words. */
 function SectionHead({ id, label, count, actions }: { id: string; label: string; count?: number; actions?: any }) {
@@ -730,7 +739,8 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
     const convs = r.kind === 'mail' ? [] : rowConvs(r);
     const loud = r.kind === 'conv' && r.channel ? convs.filter((c) => !unreadOf(c).muted) : convs;
     const ids = r.kind === 'mail' ? [r.key] : (loud.length ? loud : convs).map((c) => c.id);
-    const needsP = owedSince !== null ? needsReplyOf(ids) : null;
+    // A person's row with mail: the chance is the highest of its chats' and its mail threads' (mail's attention is by thread).
+    const needsP = owedSince !== null ? needsReplyOf(r.kind === 'conv' && r.mailThreads ? [...ids, ...r.mailThreads] : ids) : null;
     if (r.kind === 'mail') return <InboxRowView key={r.key} rowKey={r.key} ids={ids} active={r.key === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} />;
     if (r.channel) {
       const ch = r.channel;
@@ -742,7 +752,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
       const channel = { parts: ch.parts, unread: threads, latest: ch.latest, open: here?.id };
       return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} channel={channel} active={r.key === activeKey} why={r.reasons} owedSince={owedSince} needsP={needsP} latest={needsTarget(ch.latest)} loud={loudOf(louds, ids)} />;
     }
-    return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} chat={r.chat} active={r.chat ? r.key === activeKey : r.conv.id === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} latest={needsTarget(r.conv)} loud={loudOf(louds, ids)} />;
+    return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} chat={r.chat} active={r.chat ? r.key === activeKey : r.conv.id === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} latest={needsTarget(r.conv)} {...(r.mailThreads ? { mailThreads: r.mailThreads } : {})} loud={loudOf(louds, ids)} />;
   };
   return (
     <div class={`sidebar-inner inbox-side ${offline.value ? 'offline' : ''}`} data-track-area="inbox">

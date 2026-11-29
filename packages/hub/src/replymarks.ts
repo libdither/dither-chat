@@ -188,16 +188,27 @@ export class ReplyMarks {
     return { threadId: m.thread_id };
   }
 
-  /** Mark a mail thread's row: its newest message from someone else since the reply you owe began. */
+  /**
+   * Mark a mail thread's row: its newest message from someone else since the reply you owe began. With no reply owed,
+   * "Reply needed" goes on the thread's newest message when it is someone else's, which makes a turn of its own (as a
+   * chat row's `latest` does; not where you wrote last), and taking it back finds the hold wherever it is.
+   */
   setMailRow(threadId: string, mark: ReplyMark | null, o: MarkOptions = {}): { marked: string[] } {
     const since = (this.db.query('SELECT owed_since FROM mail_feature WHERE thread_id = ?').get(threadId) as Row | null)?.owed_since;
-    if (since == null) return { marked: [] };
+    if (since == null && mark === 'none') return { marked: [] };
+    if (since == null && mark === 'needs') {
+      const last = this.db.query(`SELECT id, addressed FROM mail_message WHERE thread_id = ? AND draft = 0 ORDER BY received_at DESC, id DESC LIMIT 1`).get(threadId) as Row | null;
+      if (!last || last.addressed === 'self') return { marked: [] };
+      this.setMail(last.id, mark, o);
+      return { marked: [last.id] };
+    }
+    const from = since ?? 0;
     if (mark === null) {
-      const ids = (this.db.query(`SELECT rm.message_id FROM reply_mark rm JOIN mail_message mm ON mm.id = rm.message_id WHERE rm.conversation_id = ? AND rm.mark = 'needs' AND rm.undone_at IS NULL AND mm.received_at >= ?`).all(threadId, since) as Row[]).map((r) => r.message_id as string);
+      const ids = (this.db.query(`SELECT rm.message_id FROM reply_mark rm JOIN mail_message mm ON mm.id = rm.message_id WHERE rm.conversation_id = ? AND rm.mark = 'needs' AND rm.undone_at IS NULL AND mm.received_at >= ?`).all(threadId, from) as Row[]).map((r) => r.message_id as string);
       for (const id of ids) this.undo(id, o.now ?? Date.now());
       return { marked: ids };
     }
-    const id = (this.db.query(`SELECT id FROM mail_message WHERE thread_id = ? AND addressed != 'self' AND draft = 0 AND received_at >= ? ORDER BY received_at DESC, id DESC LIMIT 1`).get(threadId, since) as Row | null)?.id;
+    const id = (this.db.query(`SELECT id FROM mail_message WHERE thread_id = ? AND addressed != 'self' AND draft = 0 AND received_at >= ? ORDER BY received_at DESC, id DESC LIMIT 1`).get(threadId, from) as Row | null)?.id;
     if (!id) return { marked: [] };
     this.setMail(id, mark, o);
     return { marked: [id] };

@@ -44,7 +44,12 @@ function finish(extra: Record<string, unknown> = {}): never {
 }
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
 const eq = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
-const u8 = (x: ArrayLike<number> | null | undefined) => (x == null ? null : Uint8Array.from(x as ArrayLike<number>));
+/** libdave hands back bytes as a plain number array (builds up to 663810) or an ArrayBuffer (later builds, by 673764). */
+const u8 = (x: ArrayLike<number> | ArrayBuffer | ArrayBufferView | null | undefined) =>
+  x == null ? null
+  : x instanceof ArrayBuffer ? new Uint8Array(x.slice(0))
+  : ArrayBuffer.isView(x) ? new Uint8Array(x.buffer.slice(x.byteOffset, x.byteOffset + x.byteLength))
+  : Uint8Array.from(x as ArrayLike<number>);
 
 // ---------------- minimal TLS / MLS encoding (RFC 9420) ----------------
 class W {
@@ -169,6 +174,9 @@ function splitCommitWelcome(buf: Uint8Array) {
   return { commit, welcome: welcome.length ? welcome : null, epoch, hasPath: !!hasPath };
 }
 
+/** ProcessWelcome returns the roster map (older builds) or {rosterUpdate, memberIds} (later builds). */
+const welcomeRoster = (w: any): Record<string, unknown> | null => (w == null ? null : w.rosterUpdate !== undefined ? w.rosterUpdate ?? {} : w);
+
 // ---------------- run ----------------
 {
   const src = readFileSync(join(OUT, 'libdave.mjs'), 'utf8');
@@ -270,16 +278,18 @@ let ok5 = false, detail5 = "";
 if (split?.welcome) {
   const rc = A.ProcessCommit(split.commit);
   const rw = B.ProcessWelcome(split.welcome);
-  ok5 = rc && !rc.failed && !rc.ignored && rc.rosterUpdate != null && rw != null;
-  detail5 = `A roster ${Object.keys(rc?.rosterUpdate ?? {}).join(",")}; B roster ${Object.keys(rw ?? {}).join(",")}`;
+  const rosterB = welcomeRoster(rw);
+  ok5 = rc && !rc.failed && !rc.ignored && rc.rosterUpdate != null && rosterB != null && users.A in rosterB;
+  detail5 = `A roster ${Object.keys(rc?.rosterUpdate ?? {}).join(",")}; B roster ${Object.keys(rosterB ?? {}).join(",")}; welcome result ${rw && "rosterUpdate" in rw ? "{rosterUpdate, memberIds}" : "roster map"}`;
 }
 check("5 A ProcessCommit(own commit) + B ProcessWelcome", ok5, detail5 || failures.slice(-2).join("; "));
 
 // 6. agreement
 const authA = u8(A.GetLastEpochAuthenticator())!, authB = u8(B.GetLastEpochAuthenticator())!;
 const rA_A = A.GetKeyRatchet(users.A), rA_B = B.GetKeyRatchet(users.A);
-check("6 epoch authenticator + key ratchet for A agree", authA.length > 0 && eq(authA, authB) && rA_A && rA_B && eq(u8(rA_A.baseSecret)!, u8(rA_B.baseSecret)!),
-  `authenticator ${authA.length} bytes; ratchet = {cipherSuite: ${rA_A?.cipherSuite}, baseSecret: ${rA_A?.baseSecret?.length} bytes (plain JS array)}`);
+const secretA = u8(rA_A?.baseSecret), secretB = u8(rA_B?.baseSecret);
+check("6 epoch authenticator + key ratchet for A agree", authA.length > 0 && eq(authA, authB) && !!secretA && !!secretB && secretA.length > 0 && eq(secretA, secretB),
+  `authenticator ${authA.length} bytes; ratchet = {cipherSuite: ${rA_A?.cipherSuite}, baseSecret: ${secretA?.length} bytes (${rA_A?.baseSecret instanceof ArrayBuffer ? "ArrayBuffer" : "plain JS array"})}`);
 
 // 7. media
 let cipherA: Uint8Array | null = null;
@@ -328,9 +338,9 @@ let cipherA: Uint8Array | null = null;
     const decC = new dave.Decryptor(); decC.TransitionToKeyRatchet(C.GetKeyRatchet(users.A));
     const decB = new dave.Decryptor(); decB.TransitionToKeyRatchet(B.GetKeyRatchet(users.A));
     const pc = decrypt(decC, ct), pb = decrypt(decB, ct);
-    ok = !ra.failed && !ra.ignored && !rb.failed && !rb.ignored && rc != null && !!pc && eq(pc, opus) && !!pb && eq(pb, opus)
+    ok = !ra.failed && !ra.ignored && !rb.failed && !rb.ignored && welcomeRoster(rc) != null && !!pc && eq(pc, opus) && !!pb && eq(pb, opus)
       && eq(u8(A.GetLastEpochAuthenticator())!, u8(C.GetLastEpochAuthenticator())!);
-    d = `epoch ${s.epoch}->${s.epoch + 1n}, path ${s.hasPath}; B handled A's commit (not its own), C roster ${Object.keys(rc ?? {}).join(",")}`;
+    d = `epoch ${s.epoch}->${s.epoch + 1n}, path ${s.hasPath}; B handled A's commit (not its own), C roster ${Object.keys(welcomeRoster(rc) ?? {}).join(",")}`;
     enc.delete(); decB.delete(); decC.delete();
   } else d = failures.slice(-3).join("; ");
   check("8 third member: competing commits, B applies A's commit, C welcomed, all decrypt", ok, d);

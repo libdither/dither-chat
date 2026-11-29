@@ -66,14 +66,16 @@ describe('calls', () => {
     expect(calls.stats()[0]!.mode).toBe('bridge');
   });
 
-  test('a voice endpoint outside the network is refused', async () => {
+  test('a voice endpoint outside the network is never handed out: the call goes through the account instead', async () => {
     const { calls, socket } = setup((c) => (c.op === 'join' ? { direct: { ...direct, endpoint: 'evil.example.com:443' } } : {}));
     const ws = socket();
     calls.message(ws as any, join('direct'));
     await tick();
-    expect(ws.sent.some((m) => m.t === 'joined')).toBe(false);
-    expect(ws.sent.find((m) => m.t === 'error')?.message).toContain('usable voice server');
-    expect(calls.stats()).toHaveLength(0);
+    expect(JSON.stringify(ws.sent)).not.toContain('evil.example.com');
+    const joined = ws.sent.find((m) => m.t === 'joined');
+    expect(joined.mode).toBe('bridge');
+    expect(joined.note).toContain('no usable voice server');
+    expect(calls.stats()).toEqual([expect.objectContaining({ mode: 'bridge' })]);
   });
 
   test('a moved voice server is followed only to the network own hosts', async () => {
@@ -207,7 +209,7 @@ describe('calls', () => {
     await tick();
     calls.message(d as any, JSON.stringify({ op: 'video', camera: true, screen: false }));
     await tick();
-    expect(d.sent.find((m) => m.t === 'error')?.message).toContain('bridge mode');
+    expect(d.sent.find((m) => m.t === 'error')?.message).toContain("account's connection");
 
     // An adapter without the capability: refused in words, nothing asked.
     const old = setup(() => ({}), ['calls']);
@@ -218,6 +220,109 @@ describe('calls', () => {
     await tick();
     expect(o.sent.find((m) => m.t === 'error')?.message).toContain("isn't available");
     expect(old.commands.some((c) => c.op === 'watch')).toBe(false);
+  });
+
+  /** A socket that can wait for its n-th message of a kind: the exact thing a step checks. */
+  const waiting = (ws: { sent: Sent; send: (m: string) => void }) => {
+    const waits: { t: string; n: number; resolve: (m: any) => void }[] = [];
+    const push = ws.send;
+    ws.send = (m: string) => {
+      push(m);
+      for (const w of [...waits]) if (ws.sent.filter((x) => x.t === w.t).length >= w.n) {
+        waits.splice(waits.indexOf(w), 1);
+        w.resolve(ws.sent.filter((x) => x.t === w.t)[w.n - 1]);
+      }
+    };
+    return (t: string, n = 1): Promise<any> => {
+      const have = ws.sent.filter((x) => x.t === t);
+      return have.length >= n ? Promise.resolve(have[n - 1]) : new Promise((resolve) => waits.push({ t, n, resolve }));
+    };
+  };
+
+  test('a switch: the account leaves, and only then joins again the other way under a new id, never ringing; the same socket is told', async () => {
+    let leaveDone!: () => void;
+    const left = new Promise<void>((r) => (leaveDone = r));
+    const { calls, commands, socket } = setup(async (c: any) => (c.op === 'join' && c.mode === 'direct' ? { direct } : c.op === 'leave' ? left : {}), ['calls', 'callVideo', 'callInput']);
+    const ws = socket();
+    const next = waiting(ws);
+    calls.message(ws as any, JSON.stringify({ op: 'join', account: 'acc_a', conversation: 'cnv_x', mode: 'direct', ring: true }));
+    const first = await next('joined');
+    expect(first.mode).toBe('direct');
+    calls.message(ws as any, JSON.stringify({ op: 'switch', mode: 'bridge', muted: true, deafened: false, input: { noiseSuppression: true, sensitivity: 'auto' } }));
+    // Nothing reaches the account while it moves: a mute now waits for the device to say it again.
+    calls.message(ws as any, JSON.stringify({ op: 'mute', muted: false, deafened: false }));
+    expect(commands.map((c) => c.op)).toEqual(['join', 'leave']);
+    expect(commands[1].call).toBe(first.call);
+    // The leave itself ends the old call from the client's side (Discord drops it out of the channel): this call goes on.
+    calls.onAdapterEvent('acc_a', { t: 'call', call: first.call, ended: 'disconnected' });
+    expect(ws.sent.some((m) => m.t === 'ended')).toBe(false);
+    leaveDone();
+    const again = await next('joined', 2);
+    expect(again.mode).toBe('bridge');
+    expect(again.direct).toBeUndefined();
+    expect(again.call).not.toBe(first.call);
+    expect(commands[2]).toMatchObject({ op: 'join', mode: 'bridge', call: again.call, muted: true, deafened: false, input: { noiseSuppression: true } });
+    expect(commands[2].ring).toBeUndefined();
+    expect(calls.stats()).toEqual([expect.objectContaining({ id: again.call, mode: 'bridge' })]);
+    // What the adapter still says about the old call is not this call's any more; the new one's is.
+    calls.onAdapterEvent('acc_a', { t: 'call', call: first.call, ended: 'left' });
+    expect(ws.sent.some((m) => m.t === 'ended')).toBe(false);
+    calls.message(ws as any, JSON.stringify({ op: 'video', camera: true, screen: false }));
+    expect(commands.at(-1)).toMatchObject({ op: 'video', call: again.call, camera: true });
+  });
+
+  test('a switch to direct where the network has none is refused, and the call goes on', async () => {
+    const { calls, commands, socket } = setup(() => ({}), ['calls'], 'signal');
+    const ws = socket();
+    const next = waiting(ws);
+    calls.message(ws as any, join('bridge'));
+    await next('joined');
+    calls.message(ws as any, JSON.stringify({ op: 'switch', mode: 'direct' }));
+    expect((await next('error')).message).toContain("can't connect from this device");
+    expect(commands.map((c) => c.op)).toEqual(['join']);
+    expect(calls.stats()).toHaveLength(1);
+    expect(ws.closed).toBe(false);
+  });
+
+  test('a direct join that fails goes through the account instead, once, and the device is told why', async () => {
+    // The adapter gives no voice server (its hook missed it), then refuses outright: both fall back to bridge.
+    for (const answer of [() => ({}), () => new Error('timed out waiting for the voice server')]) {
+      const { calls, commands, socket } = setup((c: any) => (c.op === 'join' && c.mode === 'direct' ? answer() : {}));
+      const ws = socket();
+      const next = waiting(ws);
+      calls.message(ws as any, join('direct'));
+      const joined = await next('joined');
+      expect(joined.mode).toBe('bridge');
+      expect(joined.note).toContain("account's connection carries the call");
+      expect(commands.map((c) => `${c.op}${c.mode ? ':' + c.mode : ''}`)).toEqual(['join:direct', 'leave', 'join:bridge']);
+      expect(commands[1].call).toBe(commands[0].call);
+      expect(commands[2].call).toBe(joined.call);
+    }
+    // A bridge join that fails is not tried again: the call ends, in words.
+    const { calls, commands, socket } = setup((c: any) => (c.op === 'join' ? new Error('no client') : {}));
+    const ws = socket();
+    const next = waiting(ws);
+    calls.message(ws as any, join('direct'));
+    expect((await next('error')).message).toBe('no client');
+    expect(commands.map((c) => `${c.op}${c.mode ? ':' + c.mode : ''}`)).toEqual(['join:direct', 'leave', 'join:bridge']);
+    expect(calls.stats()).toHaveLength(0);
+  });
+
+  test('the device leaving while the account moves: nothing is joined after', async () => {
+    let leaveDone!: () => void;
+    const left = new Promise<void>((r) => (leaveDone = r));
+    const { calls, commands, socket } = setup(async (c: any) => (c.op === 'leave' ? left : {}));
+    const ws = socket();
+    const next = waiting(ws);
+    calls.message(ws as any, join('bridge'));
+    await next('joined');
+    calls.message(ws as any, JSON.stringify({ op: 'switch', mode: 'direct' }));
+    calls.message(ws as any, JSON.stringify({ op: 'leave' }));
+    expect((await next('ended')).reason).toBe('left');
+    leaveDone();
+    // Every promise the hub chained on that leave settles before the next turn of the event loop.
+    await new Promise<void>((r) => setImmediate(r));
+    expect(commands.filter((c) => c.op === 'join')).toHaveLength(1);
   });
 
   test("the account's own state and the video slots reach the device in hub ids", async () => {

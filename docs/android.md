@@ -656,7 +656,10 @@ the callee's with `--callee-conversation`. On Signal the caller is in the call o
 The emulator reaches the hub through `adb reverse`, which carries TCP only: its call's media needs the hub's TURN
 relay (on an address the emulator can reach, such as the computer's LAN address), since the far end offers only
 `.local` host addresses, which the emulator cannot resolve. A phone hears through its WebView, which reports no
-loudness without an audio device, so on the phone hearing is the far end's audio arriving.
+loudness without an audio device, so on the phone hearing is the far end's audio arriving. A computer hears when the
+mean level of what it played over the whole span (from the incoming audio's total energy and length) is above about
+-50 dBFS. Levels read at moments land in the far end's pauses, and in a direct Discord call a silence is not sent
+at all, so they don't decide it.
 
 ## What is left
 
