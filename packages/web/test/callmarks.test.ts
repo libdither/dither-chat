@@ -297,6 +297,16 @@ describe('controlsFor', () => {
     expect(kinds(call, { ...can, share: false })).toEqual(['mute', 'deafen', 'camera', 'leave']);
   });
 
+  test("a direct call has Camera and Share too, each saying it moves the call to the account's connection", () => {
+    const direct = { ...call, mode: 'direct' as const };
+    expect(kinds(direct, { ...can, videoSwitches: true })).toEqual(['mute', 'deafen', 'camera', 'share', 'leave']);
+    const camera = controlsFor(direct, { ...can, videoSwitches: true }).find((c) => c.kind === 'camera')!;
+    expect(camera.title).toContain("account's connection");
+    expect(controlsFor(direct, { ...can, videoSwitches: true }).find((c) => c.kind === 'share')!.title).toContain("account's connection");
+    // In bridge mode nothing moves: no such word.
+    expect(controlsFor(call, can).find((c) => c.kind === 'camera')!.title).toBeUndefined();
+  });
+
   test('a stage: speaker, audience, hand up, invited, moderator', () => {
     const stage = { ...call, stage: {} };
     expect(kinds(stage, { ...can, role: 'speaker' })).toEqual(['mute', 'deafen', 'camera', 'share', 'listen', 'leave']);

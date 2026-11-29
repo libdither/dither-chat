@@ -9,8 +9,9 @@ camera, screen, screen audio, and four slots of others' video). Nothing in the h
 gets its media; that is the adapter's. Discord's client is the first (below); any adapter that advertises `calls` and
 answers the `call` command's ops the same way gets the same call view, ringing, video and sounds. Direct mode is the
 device speaking the network's own voice protocol, which only exists for Discord: asked for elsewhere, the hub carries
-the call in bridge mode and its `joined` says so, and the device follows. In a call that is not Discord's, the device
-plays its own chimes rather than Discord's recordings.
+the call in bridge mode and its `joined` says so, and the device follows. Direct mode is voice only: a direct call that
+turns video on moves to bridge mode ("Switching mid-call" below), as does one whose direct connection fails. In a call
+that is not Discord's, the device plays its own chimes rather than Discord's recordings.
 
 | | Bridge (default) | Direct |
 |---|---|---|
@@ -40,6 +41,36 @@ plays its own chimes rather than Discord's recordings.
    connection waits for an endpoint forever and never connects. The endpoint and token go to the device, which
    opens the voice socket through the hub (`/api/call/<id>/voice`, forwarded only to `*.discord.media`) and its
    media through the hub's TURN relay (`iceTransportPolicy: relay`).
+
+### Switching mid-call
+
+A call can move from direct to bridge mode while it goes on, on the same `/api/call` socket: the device stops its media
+and sends `{op: 'switch', mode, muted, deafened, input}`; the hub has the account leave (and waits for it: the account
+is in the channel until then), then join again in the new mode under a new call id, never ringing, and sends a new
+`joined` (calls.ts `rejoin`). The call takes its new id before the leave, so nothing the adapter says about the old id
+reaches the device: the leave itself can end the old call from the client's side ("disconnected"), and that must not
+end this one. The device's in-call messages are dropped while it moves (it says its mute again once in). The call keeps its clock. Others in the channel
+see the account leave and join again, about a second apart.
+
+The device switches by itself, each time saying why in a toast:
+
+- **Video.** Direct mode has none, so a direct call shows Camera and Share anyway (their tooltips say they switch), and
+  pressing one, or Watch on someone's Go Live, switches first. The browser is asked for the camera or the screen before
+  the switch, while the click still counts; it goes on the bridge once the bridge's link is connected (`Transport.ready`),
+  since the account refuses a camera its link has not brought yet. "Switched to the account's connection for video."
+- **Someone's camera.** Another person's camera coming on in a direct call switches it once, so their video shows
+  (only once this device carries the call: a state before `joined` may already be from the account's connection).
+- **A failed direct connection.** The voice socket closing for anything but Discord putting the account out of the
+  channel (4014 disconnected, 4021 rate limited, 4022 call over), the media link failing, or the direct client failing
+  to start: the call switches once, and the note says what failed.
+
+The hub falls back the same way at the start: a direct join the adapter refuses, or one that gives no usable voice
+server, is tried once more in bridge mode, and its `joined` carries a `note` saying why. A call never switches back to
+direct mode by itself. On Discord the hook hands the voice server back to the page at once when a bridge join follows a
+direct leave (its interceptor otherwise keeps swallowing voice servers for a few seconds after a direct call, for one
+already on its way). Its leave stops watching the client's stores before it disconnects (or it would take its own leave
+for the client dropping out), and answers once Discord says the account is out of the channel: a join sent sooner is
+undone by that late answer.
 
 What every network's call body has to take (any adapter that answers the `call` command): a `leave` can come while
 its `join` is still waiting (the device's socket closed: its app crashed, the network dropped, the person hung up at
@@ -83,7 +114,9 @@ What the direct client implements (`packages/web/src/voice/`), from a study of t
 (export names and emscripten strings, never module ids or file names), wraps them as an ES module, runs a smoke test
 that builds a real MLS group and round-trips encrypted frames, and only then promotes them. It keeps the last good
 pair and records a fingerprint of the voice protocol so a breaking change is reported even when libdave itself is
-unchanged. See `scripts/dave/README.md`.
+unchanged. See `scripts/dave/README.md`. A newer libdave whose API the smoke test no longer drives (its key packages
+come back empty) is not promoted, and the last good copy keeps serving; should Discord's voice servers stop taking it,
+direct joins fail and the call goes through the account ("Switching mid-call").
 
 The output lives in `DITHER_DAVE_DIR` (default `<data>/dave`) and must never be committed. The hub serves it at
 `/voice/dave/<id>/libdave.mjs`. The device imports it inside a worker created from a `data:` URL, whose origin is
@@ -442,6 +475,7 @@ checks the shape, turns hub identity ids into native ones and refuses the rest i
 | `{op: 'sound', sound, guild}` | `soundboard` | play one to everyone in the call |
 | `{op: 'video', camera, screen, screenAudio?}` | `callVideo` | this device's camera and screen are on or off (bridge mode only) |
 | `{op: 'watch', user, on}` | `watchStreams` | watch someone's Go Live, or stop (bridge mode only) |
+| `{op: 'switch', mode, muted?, deafened?, input?}` | `calls` | carry the call the other way from now on ("Switching mid-call"); answered with a new `joined` |
 
 The call's state adds, per person: `streaming`, `serverMuted`, `serverDeafened`, `volume` and `localMute` (the
 client's own values, so the device and the client agree), `stage` (`speaker`, `audience`, `hand`, `invited`),
@@ -587,8 +621,9 @@ up front, so turning a camera on or a remote video changing never renegotiates:
   on which; a camera turned off or a stream no longer watched frees its slot.
 - **On the device.** Video shows in one window ("The video window" below): others' cameras and streams with their
   names, and what it sends (its own camera mirrored). A click shows a tile big. Someone LIVE has Watch in the open dock.
-  The dock's camera and screen buttons show only in bridge mode, where the account can (`callVideo`); screen sharing
-  only where the browser has `getDisplayMedia` (not phones).
+  The dock's camera and screen buttons show where the account can (`callVideo`), in a direct call too, where a press
+  switches it to bridge mode first ("Switching mid-call"); screen sharing only where the browser has `getDisplayMedia`
+  (not phones).
 - **Cost.** The sandbox decodes and encodes each video again (measured above). Discord's own clients send H.264; the
   bridge sends the device VP8.
 
@@ -659,7 +694,8 @@ without them, and every demo hub, plays short chimes of the device's own instead
 
 ### Video in direct mode: what it would take
 
-Nothing of this is built: video goes through bridge mode.
+Nothing of this is built: video goes through bridge mode, and a direct call switches to it for video ("Switching
+mid-call").
 
 **Direct mode, receiving.** `voice/discord.ts` would need, in order:
 

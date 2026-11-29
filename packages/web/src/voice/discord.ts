@@ -24,6 +24,11 @@ import { answer, codecPt, firstSsrc, offerForServer } from './sdp.ts';
 const GATEWAY_VERSION = 9;
 /** Close codes after which the server will not take this session back. */
 const FINAL = new Set([4004, 4006, 4011, 4014, 4015, 4016]);
+/**
+ * Closes that put this account out of the call (disconnected: kicked, moved or the channel gone; rate limited; the call
+ * ended). Any other close is this device's connection failing, and the account's own may still carry the call.
+ */
+const OUT = new Set([4014, 4021, 4022]);
 
 type Session = P.DirectVoiceSession;
 
@@ -156,7 +161,7 @@ export function discordTransport(host: TransportHost): Transport {
     sock.onclose = (e) => {
       if (ws !== sock || stopped) return;
       if (heartbeat) clearInterval(heartbeat);
-      host.fail(FINAL.has(e.code) ? `Discord ended the voice session (${e.code}${e.reason ? `: ${e.reason}` : ''}).` : `The voice connection closed (${e.code}${e.reason ? `: ${e.reason}` : ''}).`);
+      host.fail(FINAL.has(e.code) ? `Discord ended the voice session (${e.code}${e.reason ? `: ${e.reason}` : ''}).` : `The voice connection closed (${e.code}${e.reason ? `: ${e.reason}` : ''}).`, { retry: !OUT.has(e.code) });
     };
   }
 
@@ -259,7 +264,7 @@ export function discordTransport(host: TransportHost): Transport {
     pc.onconnectionstatechange = () => {
       if (pc?.connectionState === 'failed') {
         send(32, {}); // NO_ROUTE
-        host.fail('The media link through the hub failed.');
+        host.fail('The media link through the hub failed.', { retry: true });
       }
     };
     await pc.setLocalDescription(await pc.createOffer());

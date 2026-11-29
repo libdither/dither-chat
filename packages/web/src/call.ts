@@ -141,6 +141,11 @@ export interface Transport {
   /** Bridge mode: this device's camera, screen and the screen's sound, sent on their own m-lines (null: off). */
   setCamera?(track: MediaStreamTrack | null): Promise<void>;
   setScreen?(video: MediaStreamTrack | null, audio: MediaStreamTrack | null): Promise<void>;
+  /**
+   * Bridge mode: settles once the link to the account is connected (so the account has this device's offer, and a
+   * camera or screen asked for now has its m-line there), or the transport stopped.
+   */
+  ready?(): Promise<void>;
   stats(): Promise<CallStats | null>;
   /** The microphone's level as the browser measures what it sends, 0 to 1 (no audio graph of its own). */
   micLevel?(): Promise<number | null>;
@@ -167,7 +172,11 @@ export interface TransportHost {
   setSlot?(mid: string, track: MediaStreamTrack): void;
   /** The first audio from the call arrived. */
   heard?(): void;
-  fail(message: string): void;
+  /**
+   * The media failed. `retry`: the account's own connection may still carry the call (direct mode's socket or media
+   * link failed, not Discord putting this account out of the channel), so the call switches to it once.
+   */
+  fail(message: string, opts?: { retry?: boolean }): void;
 }
 
 let ws: WebSocket | null = null;
@@ -183,6 +192,13 @@ let ctx: AudioContext | null = null;
 let statsTimer: ReturnType<typeof setInterval> | null = null;
 let meterTimer: ReturnType<typeof setInterval> | null = null;
 let clickAt = 0;
+/** Counts calls started here, so a camera or screen asked for in one never lands in the next. */
+let callSeq = 0;
+/** A switch to the other mode is under way (switchCall): settles once the call is live again that way, or ended. */
+let switching: Promise<boolean> | null = null;
+let switchDone: ((ok: boolean) => void) | null = null;
+/** This call already moved over to bridge mode once by itself (a failed direct join, someone's camera). */
+let autoSwitched = false;
 /** Direct mode's own speaking news, laid over the sandbox's participant list. */
 const speakingLocal = new Map<string, boolean>();
 
@@ -238,6 +254,8 @@ export async function startCall(conversationId: string, accountId: string, mode:
   // A voice message or video playing stops for the call (nowplaying.ts).
   pauseNowPlaying();
   clickAt = performance.now();
+  callSeq++;
+  autoSwitched = false;
   speaker = new Audio();
   speaker.autoplay = true;
   // Unlocks playback on iOS while the click still counts.
@@ -309,9 +327,18 @@ async function onServer(m: P.CallServerMessage) {
   if (!cur) return;
   switch (m.t) {
     case 'joined': {
+      const seq = callSeq;
+      const again = cur.timing.live !== undefined;
       mark('joined');
-      // The hub carries a call in bridge mode where the network has no direct mode (every network but Discord).
+      // A second `joined` follows a switch (switchCall, or the hub's own fallback): the old media goes first.
+      dropTransport();
+      // The hub carries a call in bridge mode where the network has no direct mode (every network but Discord), and
+      // where a direct join failed (its note says why).
       if (m.mode !== cur.mode) patch({ mode: m.mode });
+      if (m.note) {
+        patch({ note: m.note });
+        toast({ kind: 'info', title: 'Call', body: m.note });
+      }
       await pendingMic;
       if (!activeCall.value || activeCall.value.phase === 'ended') return;
       const host: TransportHost = {
@@ -338,19 +365,31 @@ async function onServer(m: P.CallServerMessage) {
           heard(next);
           patch({ participants: a.participants });
         },
-        fail: (message) => {
+        fail: (message, opts) => {
+          if (transport !== mine) return; // an old transport's last words, after a switch
+          // Direct mode failed where the account's own connection may not: the call goes on through it, once.
+          if (opts?.retry && m.mode === 'direct' && !autoSwitched && activeCall.value?.phase !== 'ended') {
+            autoSwitched = true;
+            void switchCall('bridge', `Couldn't connect from this device (${message.replace(/\.$/, '')}), so the account's connection carries the call.`);
+            return;
+          }
           patch({ note: message });
           leaveCall();
         },
       };
-      transport = m.mode === 'direct' ? await directTransport(host) : bridgeTransport(host);
+      const mine = m.mode === 'direct' ? await directTransport(host) : bridgeTransport(host);
+      // The call ended, or another began, while the direct client loaded.
+      if (seq !== callSeq || callOver()) return mine.stop();
+      transport = mine;
       try {
-        await transport.start(m);
+        await mine.start(m);
       } catch (e: any) {
-        host.fail(String(e?.message ?? e));
+        host.fail(String(e?.message ?? e), { retry: true });
         return;
       }
-      patch({ phase: 'live', since: Date.now() });
+      if (transport !== mine) return;
+      // A switch keeps the call's clock: it is the same call.
+      patch({ phase: 'live', ...(activeCall.value?.timing.live === undefined ? { since: Date.now() } : {}) });
       mark('live');
       // Direct mode is connected once its own transport is; bridge mode waits for the account's client to say so.
       if (m.mode === 'direct') connected();
@@ -362,6 +401,11 @@ async function onServer(m: P.CallServerMessage) {
         const s = await transport?.stats().catch(() => null);
         if (s) patch({ stats: s });
       }, 2000);
+      // After a switch: the account gets this device's mute as it is now (a press while it moved went nowhere), what this
+      // device sent before goes on the new transport, and the switch is done.
+      if (again && activeCall.value) send({ op: 'mute', muted: activeCall.value.muted, deafened: activeCall.value.deafened });
+      await resendVideo(mine);
+      switchDone?.(true);
       return;
     }
     case 'signal':
@@ -380,6 +424,14 @@ async function onServer(m: P.CallServerMessage) {
       heard(new Set(participants.filter((p) => p.speaking).map((p) => p.id)));
       patch({ participants, stage: st.stage, video: st.video ?? [], ...(st.self ? { self: st.self } : {}) });
       followStageRole();
+      // Direct mode carries no video: someone's camera coming on moves the call to the account's connection, which
+      // shows it (once a call; never back by itself). Only once this device carries the call: a state before `joined`
+      // may be from the account's connection already (the hub moved a failed direct join to it).
+      const camera = cur.mode === 'direct' && cur.phase === 'live' && !!transport && !switching && !autoSwitched && callCan('callVideo') && participants.find((p) => p.video && !isCallSelf(cur, p.id));
+      if (camera) {
+        autoSwitched = true;
+        void switchCall('bridge', `${callName(camera.id)} turned their camera on: switched to the account's connection for video.`);
+      }
       transport?.setVolumes?.(volumesOf(participants));
       if (st.self?.connected) connected();
       // Others coming and going, once this account is in (the list it finds on joining plays nothing).
@@ -430,6 +482,72 @@ export function leaveCall() {
   if (activeCall.value && activeCall.value.phase !== 'ended') sound('disconnect');
   send({ op: 'leave' });
   end(activeCall.value?.note ?? 'You left');
+}
+
+/** No call going on here (none, or the last one ended). Read afresh after an await, which the type checker can't see change it. */
+const callOver = (): boolean => (activeCall.value?.phase ?? 'ended') === 'ended';
+
+/** Lets go of the call's media (the transport, its timers, the video slots), keeping the call, its socket and its microphone. */
+function dropTransport() {
+  const t = transport;
+  transport = null;
+  t?.stop();
+  if (statsTimer) clearInterval(statsTimer);
+  statsTimer = null;
+  if (meterTimer) clearInterval(meterTimer);
+  meterTimer = null;
+  speakingLocal.clear();
+  if (callLevels.value.size) callLevels.value = new Map();
+  if (callMedia.value.slots.size) callMedia.value = { ...callMedia.value, slots: new Map() };
+}
+
+/**
+ * Carry this call the other way from now on (docs/calls.md "Switching mid-call"): the media here stops, the hub has the
+ * account leave and join again that way, and a new `joined` starts it again. `why` is said in a toast and kept as the
+ * call's note. True once the call is live again that way; false when it ended instead.
+ */
+export function switchCall(mode: P.CallMode, why: string): Promise<boolean> {
+  const a = activeCall.value;
+  if (!a || a.phase === 'ended') return Promise.resolve(false);
+  if (switching) return switching;
+  if (a.mode === mode) return Promise.resolve(true);
+  dropTransport();
+  // Bridge mode says "Connecting to Discord…" until the account's own client is in again.
+  patch({ mode, video: [], note: why, ...(mode === 'bridge' ? { self: { connected: false, muted: a.muted, deafened: a.deafened } } : {}) });
+  toast({ kind: 'info', title: 'Call', body: why });
+  const p = new Promise<boolean>((resolve) => (switchDone = resolve));
+  switching = p.finally(() => {
+    switching = null;
+    switchDone = null;
+  });
+  send({ op: 'switch', mode, muted: a.muted, deafened: a.deafened, input: myInput() });
+  return switching;
+}
+
+/** Turning video on in a direct call moves it to bridge mode first (direct mode has no video). */
+const VIDEO_NOTE = "Switched to the account's connection for video.";
+
+/** The transport video goes on: this one in bridge mode, or the one a switch to bridge mode brings. Null when the call ended. */
+async function videoTransport(seq: number): Promise<Transport | null> {
+  const a = activeCall.value;
+  if (!a || a.phase === 'ended') return null;
+  if (a.mode === 'direct' || switching) {
+    if (!(await switchCall('bridge', VIDEO_NOTE))) return null;
+  }
+  // The account refuses a camera its bridge link has not brought yet: a link a switch just opened is waited for.
+  await transport?.ready?.();
+  return seq === callSeq && activeCall.value?.phase === 'live' ? transport : null;
+}
+
+/** After a switch: this device's camera and screen, if on, go on the new transport (and the account is told). */
+async function resendVideo(t: Transport) {
+  if (!callMedia.value.camera && !callMedia.value.screen) return;
+  await t.ready?.();
+  if (transport !== t) return;
+  const { camera, screen } = callMedia.value;
+  if (camera) await t.setCamera?.(camera.getVideoTracks()[0] ?? null);
+  if (screen) await t.setScreen?.(screen.getVideoTracks()[0] ?? null, screen.getAudioTracks()[0] ?? null);
+  sendVideo();
 }
 
 /** This account is in: its client's voice connection is up (bridge), or this device's own is (direct). Once a call. */
@@ -524,7 +642,7 @@ export function callStatus(call: ActiveCall, now: number): CallStatus {
 /** The buttons your role and the call's state give you (callmarks.ts controlsFor); ui/CallControls.tsx draws them. */
 export function callControls(call: ActiveCall): CallControl[] {
   const rank = call.participants.find((p) => isCallSelf(call, p.id))?.stageRank;
-  return controlsFor(call, { role: callRole(call), ...(rank ? { rank } : {}), video: activeCall.value === call && canVideo(), share: canShareScreen(), stage: !!db.accounts.get(call.accountId)?.capabilities.includes('stage') });
+  return controlsFor(call, { role: callRole(call), ...(rank ? { rank } : {}), video: activeCall.value === call && canVideo(), videoSwitches: call.mode === 'direct', share: canShareScreen(), stage: !!db.accounts.get(call.accountId)?.capabilities.includes('stage') });
 }
 
 /** Can the account in this call do it? */
@@ -638,22 +756,25 @@ export function playSound(s: P.CallSound) {
   send({ op: 'sound', sound: s.id, guild: s.guild });
 }
 
-/** Video goes through bridge mode, from an account whose adapter can send it. */
+/**
+ * Video goes through bridge mode, from an account whose adapter can send it. A direct call shows the buttons too: one
+ * moves the call to bridge mode first (switchCall).
+ */
 function canVideo(): boolean {
   const a = activeCall.value;
-  return !!a && a.mode === 'bridge' && a.phase === 'live' && callCan('callVideo') && !!transport?.setCamera;
+  return !!a && a.phase === 'live' && callCan('callVideo') && (a.mode === 'direct' || !!switching || !!transport?.setCamera);
 }
 
-/** This device's camera into the call, as the account's camera; or off. */
-/** The call a camera or screen was asked for is still the one going on, after waiting on the browser's prompt. */
+/** The call a microphone was asked for is still the one going on, after waiting on the browser's prompt. */
 function sameCall(t: Transport): boolean {
   return transport === t && activeCall.value?.phase !== 'ended';
 }
 
+/** This device's camera into the call, as the account's camera; or off. In a direct call, turning it on switches to bridge mode. */
 export async function setCamera(on: boolean) {
   const a = activeCall.value;
-  const t = transport;
-  if (!a || !t?.setCamera) return;
+  const seq = callSeq;
+  if (!a || (!canVideo() && on)) return;
   if (on) {
     let cam: MediaStream;
     try {
@@ -663,8 +784,9 @@ export async function setCamera(on: boolean) {
       toast({ kind: 'error', title: 'No camera', body: String(e?.message ?? e) });
       return;
     }
-    // The call ended (or another began) while the browser asked for the camera.
-    if (!sameCall(t)) return cam.getTracks().forEach((x) => x.stop());
+    // The call ended (or another began) while the browser asked for the camera, or while it moved to bridge mode.
+    const t = await videoTransport(seq);
+    if (!t?.setCamera) return cam.getTracks().forEach((x) => x.stop());
     const track = cam.getVideoTracks()[0]!;
     track.contentHint = 'motion';
     track.addEventListener('ended', () => void setCamera(false));
@@ -674,7 +796,7 @@ export async function setCamera(on: boolean) {
     sound('camera_on');
   } else {
     callMedia.value.camera?.getTracks().forEach((x) => x.stop());
-    await t.setCamera(null);
+    await transport?.setCamera?.(null);
     callMedia.value = { ...callMedia.value, camera: null };
     if (a.camera) sound('camera_off');
     patch({ camera: false });
@@ -688,9 +810,10 @@ const canShareScreen = () => typeof navigator.mediaDevices?.getDisplayMedia === 
 /** This device's screen, a window or a tab into the call, as the account's Go Live; or off. */
 export async function setScreen(on: boolean) {
   const a = activeCall.value;
-  const t = transport;
-  if (!a || !t?.setScreen) return;
+  const seq = callSeq;
+  if (!a || (!canVideo() && on)) return;
   if (on) {
+    // Asked for first, while the click still counts (the browser's picker needs it); a direct call switches after.
     let scr: MediaStream;
     try {
       scr = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio: true });
@@ -698,8 +821,9 @@ export async function setScreen(on: boolean) {
       if (e?.name !== 'NotAllowedError') toast({ kind: 'error', title: 'Could not share', body: String(e?.message ?? e) });
       return;
     }
-    // The call ended (or another began) while the browser asked what to share.
-    if (!sameCall(t)) return scr.getTracks().forEach((x) => x.stop());
+    // The call ended (or another began) while the browser asked what to share, or while it moved to bridge mode.
+    const t = await videoTransport(seq);
+    if (!t?.setScreen) return scr.getTracks().forEach((x) => x.stop());
     const video = scr.getVideoTracks()[0]!;
     video.contentHint = 'detail';
     // The browser's own Stop sharing ends it here too.
@@ -710,7 +834,7 @@ export async function setScreen(on: boolean) {
     sound('stream_started');
   } else {
     callMedia.value.screen?.getTracks().forEach((x) => x.stop());
-    await t.setScreen(null, null);
+    await transport?.setScreen?.(null, null);
     callMedia.value = { ...callMedia.value, screen: null };
     if (a.screen) sound('stream_ended');
     patch({ screen: false });
@@ -724,8 +848,10 @@ function sendVideo() {
   send({ op: 'video', camera: a.camera, screen: a.screen, ...(callMedia.value.screen?.getAudioTracks().length ? { screenAudio: true } : {}) });
 }
 
-/** Watch someone's Go Live (their screen comes on a video slot), or stop. */
-export function watchStream(identityId: string, on: boolean) {
+/** Watch someone's Go Live (their screen comes on a video slot), or stop. In a direct call, watching switches to bridge mode first. */
+export async function watchStream(identityId: string, on: boolean) {
+  const seq = callSeq;
+  if (on && activeCall.value?.mode === 'direct' && !(await videoTransport(seq))) return;
   send({ op: 'watch', user: identityId, on });
 }
 
@@ -816,6 +942,7 @@ export async function sentAudioLevel(pc: RTCPeerConnection, track: MediaStreamTr
 
 function end(reason: string) {
   if (activeCall.value?.phase !== 'ended') console.warn('call ended:', reason);
+  switchDone?.(false);
   const sock = ws;
   ws = null;
   try {
@@ -862,6 +989,8 @@ function end(reason: string) {
 function bridgeTransport(host: TransportHost): Transport {
   let pc: RTCPeerConnection | null = null;
   const t: Record<string, RTCRtpTransceiver> = {};
+  let up!: () => void;
+  const isUp = new Promise<void>((resolve) => (up = resolve));
   return {
     async start(joined) {
       pc = new RTCPeerConnection({ iceServers: joined.iceServers });
@@ -885,6 +1014,7 @@ function bridgeTransport(host: TransportHost): Transport {
       };
       pc.onicecandidate = (e) => host.sendSignal({ candidate: e.candidate ? e.candidate.toJSON() : null });
       pc.onconnectionstatechange = () => {
+        if (pc?.connectionState === 'connected') up();
         if (pc?.connectionState === 'failed') host.fail('The audio link to the account dropped.');
       };
       await pc.setLocalDescription(await pc.createOffer());
@@ -911,11 +1041,13 @@ function bridgeTransport(host: TransportHost): Transport {
     async setMic() {
       await t.audio?.sender.replaceTrack(host.mic.getAudioTracks()[0] ?? null);
     },
+    ready: () => isUp,
     stats: () => (pc ? peerStats(pc) : Promise.resolve(null)),
     micLevel: () => (pc ? sentAudioLevel(pc, host.mic.getAudioTracks()[0]) : Promise.resolve(null)),
     stop() {
       pc?.close();
       pc = null;
+      up();
     },
   };
 }
