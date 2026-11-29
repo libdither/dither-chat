@@ -506,7 +506,7 @@ function dropTransport() {
  * account leave and join again that way, and a new `joined` starts it again. `why` is said in a toast and kept as the
  * call's note. True once the call is live again that way; false when it ended instead.
  */
-export function switchCall(mode: P.CallMode, why: string): Promise<boolean> {
+function switchCall(mode: P.CallMode, why: string): Promise<boolean> {
   const a = activeCall.value;
   if (!a || a.phase === 'ended') return Promise.resolve(false);
   if (switching) return switching;
