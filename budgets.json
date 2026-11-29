@@ -275,7 +275,7 @@
     "js/src/ui/Search.tsx.gzip": { "measured": 7930, "budget": 8015, "reason": "The inbox narrowed in place as you type (docs/search.md \"In the app\", In the inbox): what it finds beyond its rows, places not in the inbox and the newest three messages, is drawn by search's chunk (InboxFound), so startup does not carry it" },
     "js/src/ui/SendLists.tsx.bytes": { "measured": 6901, "budget": 7004 },
     "js/src/ui/SendLists.tsx.gzip": { "measured": 2508, "budget": 2526 },
-    "js/src/ui/ServerParts.tsx.bytes": { "measured": 10795, "budget": 10926 },
+    "js/src/ui/ServerParts.tsx.bytes": { "measured": 10967, "budget": 11187, "reason": "Leave Server from a server's right-click menu (ServerParts.tsx leaveSpace, multi-account confirm/toast, and route-aware navigation on leave)" },
     "js/src/ui/ServerParts.tsx.gzip": { "measured": 4225, "budget": 4253 },
     "js/src/ui/Settings.tsx.bytes": { "measured": 69678, "budget": 70863, "reason": "Settings → Sending gained the rows for a picture cut off (docs/uploads.md \"A send the hub holds\"): how long the hub waits for a phone that stopped uploading and how good what it has must be, beside the countdown of the send queue (docs/sync.md \"The send queue\")" },
     "js/src/ui/Settings.tsx.gzip": { "measured": 21501, "budget": 21917, "reason": "Settings → Sending gained the rows for a picture cut off (docs/uploads.md \"A send the hub holds\"): how long the hub waits for a phone that stopped uploading and how good what it has must be, beside the countdown of the send queue (docs/sync.md \"The send queue\")" },

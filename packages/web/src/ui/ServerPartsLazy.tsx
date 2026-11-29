@@ -8,7 +8,7 @@ type Parts = typeof import('./ServerParts.tsx');
 let parts: Parts | null = null;
 let loading: Promise<Parts> | null = null;
 
-function load(): Promise<Parts> {
+export function loadServerParts(): Promise<Parts> {
   return (loading ??= import('./ServerParts.tsx').then(
     (m) => (parts = m),
     (e) => {
@@ -22,7 +22,7 @@ function load(): Promise<Parts> {
 export function useServerParts(want: boolean): Parts | null {
   const [m, setM] = useState(parts);
   useEffect(() => {
-    if (want && !m) load().then(setM, () => {});
+    if (want && !m) loadServerParts().then(setM, () => {});
   }, [want]);
   return m;
 }

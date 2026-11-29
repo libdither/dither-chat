@@ -40,10 +40,12 @@ docs/chat.md "Servers"); the demo world answers the same way (`packages/hub/src/
   dither-calendar's terms (`NetworkEvents` in `packages/protocol/src/calendar.ts`): title, place in words, start and end
   in UTC, the RRULE, called-off occurrences as EXDATEs, moved ones with their RECURRENCE-ID, your Interested and a link
   to open it. dither-calendar does not read it yet: that side is still to build (see "Not built").
-- **Leaving.** A Leave button in a server's header. It asks first ("You stop getting its messages, and need an invite
-  to come back"); where you own the server it says why you cannot instead: "You own this server: Discord lets you leave
-  only after you give it to someone else (Server Settings → Members) or delete it, in Discord." After leaving, the
-  server, its categories and channels go from the sidebar.
+- **Leaving.** A Leave button in a server's header (its About page) and **Leave Server** (red) in its right-click menu
+  (with a submenu per account when more than one online account in it can leave). It checks a fresh About and asks first
+  ("You stop getting its messages, and need an invite to come back"); where you own the server it says why you cannot
+  instead: "You own this server: Discord lets you leave only after you give it to someone else (Server Settings →
+  Members) or delete it, in Discord." After leaving, the server, its categories and channels go from the sidebar (and
+  if you were viewing that server and no other account of yours is still in it, you return to the inbox).
 - **Invite links.** On a Discord server the invite card lists every link the account may see (all of them for
   someone with Manage Server, as Discord's Invites tab; else the ones made from here), each with its uses, limit and
   expiry, a QR code, and Turn off where you may. Making one shows Discord's own choices first: expire after 30 minutes

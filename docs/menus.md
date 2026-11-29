@@ -87,10 +87,11 @@ no "for 1 hour" submenu.
 ### A server or space (rail, Spaces list, directory, the sidebar header, categories in the tree)
 
 Mark As Read · About This Server (where Discord has Server Settings: [group-settings.md](group-settings.md)) ·
-Mute Server and Notification Settings › · the arrangement items above · Copy Link, Copy Server ID, Copy
+Mute Server and Notification Settings › · the arrangement items above · **Leave Server** (red, where an online account
+in it has `leave`; submenu per account when more than one can leave) · Copy Link, Copy Server ID, Copy
 dither-chat ID. Discord's names are used for Discord ("Server"), the network's own noun otherwise ("Space"); a
-category says "Category" and has no arrangement or link. Left out: Invite (the About panel shows the link where
-the network has one), Privacy Settings, Leave Server.
+category says "Category" and has no arrangement, leave or link. Left out: Invite (the About panel shows the link where
+the network has one), Privacy Settings.
 
 ### A folder
 

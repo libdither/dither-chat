@@ -1,5 +1,35 @@
 /** A server's page beyond its settings (ui/ServerParts.tsx, docs/servers.md): the words and checks it shows. */
 import type * as P from '@dither-chat/protocol';
+import type { Route } from './routes.ts';
+
+/** Connected accounts in this community that can leave it from here (empty for sections/categories). */
+export function leaveAccounts<A extends Pick<P.AccountView, 'id' | 'status' | 'capabilities'>>(
+  space: Pick<P.SpaceView, 'kind' | 'accountIds'>,
+  accounts: ReadonlyMap<string, A>,
+): A[] {
+  if (space.kind !== 'community') return [];
+  const out: A[] = [];
+  for (const id of space.accountIds) {
+    const a = accounts.get(id);
+    if (a?.status === 'online' && a.capabilities.includes('leave')) out.push(a);
+  }
+  return out;
+}
+
+/** Whether `r` is currently showing this place (so leaving its last account should move off it). */
+export function routeShowsPlace(r: Route, kind: 'space' | 'conversation', id: string, spaceConvIds?: ReadonlySet<string>): boolean {
+  if (kind === 'space') {
+    if (r.view === 'space' && r.space === id) return true;
+    if (r.view === 'profile' && r.space === id) return true;
+    if (spaceConvIds?.size) {
+      if ('conv' in r && r.conv && spaceConvIds.has(r.conv)) return true;
+      if (r.view === 'profile' && r.conv && spaceConvIds.has(r.conv)) return true;
+    }
+    return false;
+  }
+  if ('conv' in r && r.conv === id) return true;
+  return r.view === 'profile' && r.conv === id;
+}
 
 /** "Every week", "Every 2 weeks", "Repeats" for a rule this does not put in words; null for once. */
 export function repeatText(rrule: string | null): string | null {
