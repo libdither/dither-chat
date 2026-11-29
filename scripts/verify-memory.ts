@@ -79,7 +79,7 @@ const GATES: Record<string, number> = {
   'held.identities': 0,
   'held.readTimers': 0,
   'held.readClosedAt': 0,
-  'held.glancing': 0,
+  'held.loading': 0,
   'held.outgoing': 0,
   'held.sendUploads': 0,
   'held.editDrafts': 0,

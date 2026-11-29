@@ -4,6 +4,7 @@ import { ATTACHMENT_LIMITS, fileBatches, LIVE_PROTOCOL, LIVE_RESUME, splitsFiles
 import { leaveLayerEntry, takeOverLayers } from './phone.ts';
 import { cachedTimeline, copyAt, freshFromHub, persistSoon, touchTimeline } from './snapshot.ts';
 import { waitDone, waitOn } from './waits.ts';
+import { TimelineLoads, type LoadOpts } from './timelineloads.ts';
 import { arrivedInto, carryArrived, doneArrived, dropArrived, heldEnds, isArrivedCopy, stripArrived } from './arrived.ts';
 import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, identityVersion, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, streamChannelOf, prefKey, putIdentity as put, upsertInto } from './syncmodel.ts';
 import { changed, mailChanged, presenceRev, timelineChanged, timelineRev } from './versions.ts';
@@ -563,8 +564,8 @@ export function timelineKey(kind: 'c' | 'p' | 'k', id: string) {
   return `${kind}:${id}`;
 }
 
-/** Glances still loading, so that opening one meanwhile can go on once it is in. */
-const glancing = new Map<string, Promise<void>>();
+/** Loads under way, so that opening a glance meanwhile goes on once its load is in (timelineloads.ts). */
+const loads = new TimelineLoads((key) => timelines.get(key), (key, older, o) => fillTimeline(key, older, o));
 
 /**
  * Where a timeline opened came from (prefetch.ts counts them): already in memory, a glance (Catch up's, or one fetched
@@ -582,18 +583,11 @@ const servedFrom = (key: string, from: OpenedFrom) => {
  * `prefetch`: silent background fetch of an older page ahead of upward scroll; emits no loading redraw until the page
  * lands (unless promoted to a visible load by a non-prefetch call).
  */
-export function loadTimeline(key: string, older = false, o: { glance?: boolean; prefetch?: boolean } = {}): Promise<void> {
-  const t = timelines.get(key);
-  if (t?.loading && t.glance && !o.glance && !older) return (glancing.get(key) ?? Promise.resolve()).then(() => loadTimeline(key));
-  const p = fillTimeline(key, older, o);
-  if (o.glance && !t) {
-    glancing.set(key, p);
-    void p.finally(() => glancing.delete(key));
-  }
-  return p;
+export function loadTimeline(key: string, older = false, o: LoadOpts = {}): Promise<void> {
+  return loads.load(key, older, o);
 }
 
-async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; prefetch?: boolean }): Promise<void> {
+async function fillTimeline(key: string, older: boolean, o: LoadOpts): Promise<void> {
   let t = timelines.get(key);
   if (t?.loading) {
     // User reached the top edge while a silent prefetch was already in flight: surface the loading indicator now.
@@ -2197,7 +2191,7 @@ export async function setTranslation(patch: Partial<P.TranslateSettings>): Promi
 // The maps above that live as long as the page, for verify-memory.ts (docs/perf.md "Memory"): read under ?perf=1 only.
 sized('readTimers', () => readTimers.size);
 sized('readClosedAt', () => closedAt.size);
-sized('glancing', () => glancing.size);
+sized('loading', () => loads.size);
 sized('outgoing', () => outgoing.size);
 sized('sendUploads', () => sendUploads.size);
 sized('editDrafts', () => editDrafts.size);

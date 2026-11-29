@@ -1776,6 +1776,13 @@ What caused upward scroll jitter and what changed:
   (203–237 layouts on phone/low-end). `onScroll` now reads cached `ResizeObserver` heights when scrolled up, and `.msg`
   drops `content-visibility: auto` since `Slices` and `ScrollStream` already mount messages incrementally.
 
+An older page asked for on a chat's first draw can still be loading when the chat's open asks for its timeline. For a
+glance (a chat fetched ahead, or Catch up's), the open waits for the load under way and then opens it. It waits on
+that load's own promise (`packages/web/src/timelineloads.ts`, whatever kind of load it is), so it never asks again in
+a loop. It once waited only on a glance's own load. With an older page loading instead, it asked again in a microtask
+every turn, so the page's answer never came in and the page froze: `check-overflow` hung opening a short chat in CI
+(`packages/web/test/timelineloads.test.ts`).
+
 Interleaved A/B medians (2 runs each, 0.1 scale, 8 gestures):
 
 | profile | snapBacks (max px) | wallStallMs | spinnerShows | redundantRenders | layouts | frameP95 | slowFrames |
