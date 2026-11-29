@@ -1,14 +1,14 @@
 /**
  * A message's times (docs/profile.md "Their time"): yours, and beside it the author's own when their clock is known
  * and differs from yours (theirclock.ts), "~" before a guessed one and a moon while it is night for them. Pointing at
- * either for a moment shows their usual day (TheirDay.tsx, a chunk of its own loaded the first time), in that time; a
- * click on theirs, or a tap on a phone, keeps it open.
+ * either shows its full date and time; a click on either (on a phone, a tap on theirs) opens their usual day
+ * (TheirDay.tsx, a chunk of its own loaded the first time), in that time, until a click elsewhere, back or Escape.
  */
 import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
-import { clock } from '../format.ts';
-import { clockOf, clocksRev, theirTimeAt } from '../theirclock.ts';
+import { clock, fullTime } from '../format.ts';
+import { clockOf, clocksRev, fullWallClock, theirTimeAt } from '../theirclock.ts';
 import { Icon } from './icons.tsx';
 
 export interface DayCard {
@@ -17,8 +17,6 @@ export interface DayCard {
   name: string;
   ts: number;
   frame: 'theirs' | 'yours';
-  /** Opened by a click or a tap: it stays until closed, and back closes it. */
-  pinned: boolean;
   /** Opened from your message waiting on their answer (ui/Typing.tsx): the card leads with when it is likely to come. */
   answer?: boolean;
 }
@@ -37,71 +35,53 @@ const load = () =>
     },
   ));
 
-let showTimer: ReturnType<typeof setTimeout> | undefined;
-let hideTimer: ReturnType<typeof setTimeout> | undefined;
-/** How long the pointer rests on a time before its card shows, and how long it may be away before it goes. */
-const SHOW_MS = 350;
-const HIDE_MS = 220;
-
-function enter(e: PointerEvent, card: Omit<DayCard, 'el' | 'pinned'>) {
-  if (e.pointerType === 'touch') return;
-  clearTimeout(hideTimer);
-  if (dayCard.value?.pinned) return;
-  const el = e.currentTarget as HTMLElement;
-  void load().catch(() => {});
-  clearTimeout(showTimer);
-  showTimer = setTimeout(() => (dayCard.value = { ...card, el, pinned: false }), dayCard.value ? 0 : SHOW_MS);
-}
-
-/** The pointer left a time or the card: it goes soon, unless it comes back or the card was opened by a click. */
-export function leaveCard() {
-  clearTimeout(showTimer);
-  if (dayCard.value?.pinned) return;
-  clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => (dayCard.value = null), HIDE_MS);
-}
-export const stayCard = () => clearTimeout(hideTimer);
-
-function pin(e: MouseEvent, card: Omit<DayCard, 'el' | 'pinned'>) {
+/** Opens the card for a time, or closes it when it is already open for that time. */
+function open(e: MouseEvent, card: Omit<DayCard, 'el'>) {
   e.stopPropagation();
-  clearTimeout(showTimer);
   const el = e.currentTarget as HTMLElement;
+  if (dayCard.value?.el === el) return void (dayCard.value = null);
   void load()
-    .then(() => (dayCard.value = { ...card, el, pinned: true }))
+    .then(() => (dayCard.value = { ...card, el }))
     .catch(() => {});
 }
 
-/** Pointer handlers that show the author's day for a time: none on a touch screen, nor for your own messages. */
-export function dayHover(m: P.MessageView, name: string, frame: DayCard['frame']) {
+/** Click handlers that show the author's day for a message's time (none for your own messages). */
+export function dayClick(m: P.MessageView, name: string, frame: DayCard['frame']) {
   const id = m.authorId;
   if (!id) return {};
-  return { onPointerEnter: (e: PointerEvent) => enter(e, { identityId: id, name, ts: m.ts, frame }), onPointerLeave: leaveCard };
+  return { onClick: (e: MouseEvent) => open(e, { identityId: id, name, ts: m.ts, frame }) };
 }
 
-/** Something that shows someone's day for a time when pointed at, and keeps it open when clicked, as their times do. */
-export function dayCardProps(card: Omit<DayCard, 'el' | 'pinned'>) {
-  return { onPointerEnter: (e: PointerEvent) => enter(e, card), onPointerLeave: leaveCard, onClick: (e: MouseEvent) => pin(e, card) };
+/** Something that shows someone's day for a time when clicked, as their times do. */
+export function dayCardProps(card: Omit<DayCard, 'el'>) {
+  return { onClick: (e: MouseEvent) => open(e, card) };
 }
 
-/** A message head's times: yours, then theirs where it differs. `hover`: a pointer to show cards with. */
+/**
+ * A message head's times: yours, then theirs where it differs. `hover`: a pointer, so each has its full date and time
+ * as a tooltip and yours opens the card too; on a touch screen only theirs does, on a tap.
+ */
 export function TimeStamps({ m, name, hover }: { m: P.MessageView; name: string; hover: boolean }) {
   clocksRev.value;
   const id = m.authorId!;
   const c = clockOf(id);
   const t = c ? theirTimeAt(c, m.ts) : null;
-  const card = { identityId: id, name, ts: m.ts };
   return (
     <>
-      <span class="msg-time" {...(hover ? dayHover(m, name, 'yours') : {})}>
-        {clock(m.ts)}
-      </span>
+      {hover ? (
+        <button type="button" class="msg-time msg-time-btn" title={fullTime(m.ts)} aria-label={`${fullTime(m.ts)}: when ${name} is usually around`} {...dayClick(m, name, 'yours')}>
+          {clock(m.ts)}
+        </button>
+      ) : (
+        <span class="msg-time">{clock(m.ts)}</span>
+      )}
       {t && (
         <button
           type="button"
           class={`msg-their-time${t.guessed ? ' guessed' : ''}`}
+          title={hover ? `${fullWallClock(m.ts, t.offset)} for ${name}${t.guessed ? ', a guess' : ''}` : undefined}
           aria-label={`${t.text} for ${name}${t.guessed ? ', a guess' : ''}: when they are usually around`}
-          {...(hover ? dayHover(m, name, 'theirs') : {})}
-          onClick={(e) => pin(e, { ...card, frame: 'theirs' })}
+          {...dayClick(m, name, 'theirs')}
         >
           {t.night && <Icon name="moon" size={10} />}
           {t.guessed ? '~' : ''}

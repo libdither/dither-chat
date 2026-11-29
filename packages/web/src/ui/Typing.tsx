@@ -43,8 +43,8 @@ interface Awaited {
 }
 
 /**
- * Your message waiting on their answer: when it is likely to come (docs/profile.md "When they answer"). Pointing at it,
- * or a click, shows their day and the chance by the hour. Nothing until they have had a few of your messages.
+ * Your message waiting on their answer: when it is likely to come (docs/profile.md "When they answer"). A click shows
+ * their day and the chance by the hour. Nothing until they have had a few of your messages.
  */
 function AnswerNote({ who, name, last }: Awaited) {
   const v = useAnswer(who, last);

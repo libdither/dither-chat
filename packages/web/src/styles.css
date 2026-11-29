@@ -1849,6 +1849,10 @@ button.inbox-status:hover {
 .msg:hover .msg-time-hover {
   opacity: 1;
 }
+/* Another's: a click opens their usual day (ui/TheirTime.tsx). */
+.msg-time-hover.msg-time-opens {
+  cursor: pointer;
+}
 .msg-main {
   grid-column: 2;
   min-width: 0;
@@ -1888,6 +1892,15 @@ button.inbox-status:hover {
 .msg-time {
   font-size: 11px;
   color: var(--text-faint);
+}
+/* Yours by another's message: a click opens their usual day (ui/TheirTime.tsx). */
+.msg-time-btn {
+  padding: 0;
+  border-radius: 4px;
+}
+.msg-time-btn:hover,
+.msg-time-btn:focus-visible {
+  color: var(--text-dim);
 }
 /* The author's own time, where it is not yours (ui/TheirTime.tsx): "~" before a guess, a moon at night for them. */
 .msg-their-time {

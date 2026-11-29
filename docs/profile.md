@@ -437,6 +437,7 @@ those are turned on, with a link to Settings → Adversarial features. The rest 
 Where someone's clock differs from yours, their messages show their time beside yours: "3:06 PM · ~10:06 PM", "~"
 before a guess and a moon while it is night for them (10 at night to 7 in the morning), with the weekday when their
 date is not yours (ui/TheirTime.tsx, web theirclock.ts). A grouped message shows only yours, in the gutter on hover.
+Pointing at a time shows its full date and time, in that clock.
 Your own messages, and someone in your own zone, show none.
 
 **Their clock** (hub theirclock.ts), best first:
@@ -477,8 +478,8 @@ Your own messages, and someone in your own zone, show none.
 `GET /api/people/clocks?ids=<identity ids>&tz=<your zone>` answers a `TheirClocksView` for up to 100 authors at once;
 the app asks for a chat's authors as their messages are drawn and keeps the answers three hours.
 
-**Their usual day**: pointing at either time for a moment (or a click on theirs, a tap on a phone, which keeps it open;
-back and Escape close it) shows a card (ui/TheirDay.tsx, its own chunk): the message's time in their time or yours,
+**Their usual day**: a click on either time (on a phone, a tap on theirs) shows a card (ui/TheirDay.tsx, its own
+chunk) until a click elsewhere, a second click on the time, back or Escape: the message's time in their time or yours,
 where their clock comes from, and a bar of the day, hour by hour, of the share of the days they were around in that
 hour (its solid part the days they wrote), each with its 80% (Wilson) range as a line, their usual night shaded (its likely middle solid, its give-or-take paler),
 and the message and now marked, under it what it is from ("412 messages, 80 reactions and 31 read receipts"); "Usually quiet 11:05 PM to 7:25 AM, give or take 45 min (21 nights)". Their time and
@@ -503,7 +504,7 @@ Chicago's time.
 
 In a chat with one person whose last message is yours, the end of the typing line says when they are likely to answer
 it: "Answer likely by 9:40 PM, 8 in 10 by tomorrow 1:10 AM" ("any minute" when that close; "35% chance of an answer
-within the week" when a half is not reached within it). Pointing at it, or a click, opens their card (above), led by
+within the week" when a half is not reached within it). A click on it opens their card (above), led by
 the same line and the chance they have answered by each half hour of the next day, their usual quiet hours shaded,
 with lines at a half and 8 in 10. Any other card of theirs says it in a line, for your waiting message or for one sent
 now. Nothing shows until they have had 3 of your messages (ui/Typing.tsx AnswerNote, web theiranswer.ts).

@@ -256,7 +256,7 @@
     "js/src/ui/Peek.tsx.bytes": { "measured": 2936, "budget": 2953, "reason": "Attached photos and videos open in a box over the chat (docs/uploads.md \"Look before it goes\"), a chunk of its own loaded at the first click" },
     "js/src/ui/Peek.tsx.gzip": { "measured": 1392, "budget": 1420, "reason": "The conversation is a chunk of its own (docs/perf.md \"Left out of the first load\"): this chunk imports what it shares with it from there, by that chunk's hashed name" },
     "js/src/ui/PictureEditor.tsx.bytes": { "measured": 14281, "budget": 14284 },
-    "js/src/ui/PictureEditor.tsx.gzip": { "measured": 5678, "budget": 5700, "reason": "Unchanged code; the minifier's names for shared imports shifted when Notification calibration's chunk was added (+1 byte)" },
+    "js/src/ui/PictureEditor.tsx.gzip": { "measured": 5708, "budget": 5730, "reason": "Unchanged code; the minifier's names for shared imports shifted when the startup chunk gained theirclock.ts fullWallClock (a message time's full-date tooltip)" },
     "js/src/ui/PlaceProfile.tsx.bytes": { "measured": 14402, "budget": 14666 },
     "js/src/ui/PlaceProfile.tsx.gzip": { "measured": 5792, "budget": 5898 },
     "js/src/ui/Poll.tsx.bytes": { "measured": 6132, "budget": 6160, "reason": "PollCard follows message requests (heldSource, a computed of the conversations they hold): a vote opens once a request is accepted, which moves rev, not metaRev" },

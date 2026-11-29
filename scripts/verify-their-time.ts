@@ -2,10 +2,10 @@
  * Their time (docs/profile.md "Their time"), end to end against a demo hub of its own with friends abroad
  * (DITHER_DEMO_SCENARIO=zulip,clocks) in headless Chromium set to Chicago's time: a guessed clock shows with "~" beside
  * your time, a profile's zone without it (asked for in the background on Zulip), someone in your own zone shows none;
- * pointing at a time shows their usual day, in their time or yours, with Week; Escape closes it; a click keeps it open
- * and back closes it; a zone set by hand replaces the guess. In a direct chat whose last message is yours, the
- * typing line says when they are likely to answer (docs/profile.md "When they answer"), and pointing at it shows the
- * chance over the next day on their card.
+ * each time has its full date and time as a tooltip; a click shows their usual day, in their time or yours, with
+ * Week, and it stays when the pointer leaves; Escape, back or a second click on the time closes it; a zone set by hand
+ * replaces the guess. In a direct chat whose last message is yours, the typing line says when they are likely to
+ * answer (docs/profile.md "When they answer"), and a click on it shows the chance over the next day on their card.
  *
  *   bun run web:build && bun scripts/verify-their-time.ts [shots dir]
  * Starts its own hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
@@ -117,12 +117,15 @@ try {
   check(of('Sam').length && of('Sam').every((l) => l.theirs === null), 'Sam, in your zone, shows none', of('Sam').slice(-2));
   await shot('chat');
 
-  // Pointing at Mika's time shows her day in her time; Your time and Week; Escape closes it.
+  // Mika's times have their full date and time as tooltips; a click shows her day in her time; Your time and Week;
+  // Escape closes it.
   const mika = `.msg-head:has(.msg-author[data-identity]) .msg-their-time`;
   const lastMika = await p.eval<string>(`(() => { const hs = [...document.querySelectorAll('.msg-head')].filter((h) => h.querySelector('.msg-author')?.textContent?.startsWith('Mika') && h.querySelector('.msg-their-time')); const h = hs.at(-1); h.setAttribute('data-probe', 'mika'); return 'ok'; })()`);
   void lastMika;
   void mika;
-  await point(`[data-probe="mika"] .msg-their-time`);
+  const tips = await p.eval<{ yours: string; theirs: string }>(`(() => { const h = document.querySelector('[data-probe="mika"]'); return { yours: h.querySelector('.msg-time').title, theirs: h.querySelector('.msg-their-time').title }; })()`);
+  check(/\d{4}/.test(tips.yours) && /\d{4}/.test(tips.theirs) && /for Mika/.test(tips.theirs), 'each time has its full date and time as a tooltip', tips);
+  await click(...(Object.values(await point(`[data-probe="mika"] .msg-their-time`)) as [number, number]));
   await p.until(`!!document.querySelector('.their-day.shown .td-bar')`, 15_000);
   const text = (await card()) ?? '';
   check(/for Mika/.test(text) && /Guessed from when they are around/.test(text) && /reactions/.test(text), 'the card shows her time and says it is a guess', text.split('\n').slice(0, 3));
@@ -137,11 +140,10 @@ try {
   await shot('card-week');
   await key('Escape');
   await p.until(`!document.querySelector('.their-day')`, 5_000);
-  check(true, 'Escape closes a card shown by pointing');
+  check(true, 'Escape closes it');
 
-  // A click keeps it open; back closes it.
-  const at = await point(`[data-probe="mika"] .msg-their-time`);
-  await click(at.x, at.y);
+  // It stays when the pointer leaves; back closes it, and so does a second click on the time.
+  await click(...(Object.values(await point(`[data-probe="mika"] .msg-their-time`)) as [number, number]));
   await p.until(`!!document.querySelector('.their-day.shown .td-bar')`, 15_000);
   await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
   await Bun.sleep(400);
@@ -149,6 +151,12 @@ try {
   await p.eval('history.back()');
   await p.until(`!document.querySelector('.their-day')`, 5_000);
   check((await p.eval<string>('location.hash')).includes(group), 'back closes it and stays in the chat', await p.eval('location.hash'));
+  const again = await point(`[data-probe="mika"] .msg-time`);
+  await click(again.x, again.y);
+  await p.until(`/for you/.test(document.querySelector('.their-day.shown')?.innerText ?? '')`, 15_000);
+  await click(again.x, again.y);
+  await p.until(`!document.querySelector('.their-day')`, 5_000);
+  check(true, 'a click on your time opens it in your time, and a second click closes it');
 
   // A zone set by hand replaces the guess.
   await click(...(Object.values(await point(`[data-probe="mika"] .msg-their-time`)) as [number, number]));
@@ -184,10 +192,10 @@ try {
   const note = await p.eval<string>(`document.querySelector('.answer-note').textContent`);
   check(/^Answer likely (by|any minute)|^\d+% chance of an answer/.test(note), 'the typing line says when she is likely to answer', note);
   await shot('answer-note');
-  await point('.answer-note');
+  await click(...(Object.values(await point('.answer-note')) as [number, number]));
   await p.until(`!!document.querySelector('.their-day.shown .td-chance')`, 15_000);
   const ac = (await card()) ?? '';
-  check(/Your message from/.test(ac) && /of your messages to them/.test(ac), 'pointing at it shows the chance over the next day on her card', ac.split('\n').slice(0, 3));
+  check(/Your message from/.test(ac) && /of your messages to them/.test(ac), 'a click on it shows the chance over the next day on her card', ac.split('\n').slice(0, 3));
   await shot('answer-card');
   await key('Escape');
   await p.until(`!document.querySelector('.their-day')`, 5_000);
