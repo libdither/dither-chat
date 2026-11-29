@@ -62,6 +62,13 @@ log(`${conv.network} ${conv.shape}/${conv.variant}: ${rings ? 'the callee is run
 /** What a device's page says of its call: the same on a computer and the phone. */
 const SNAP = `(() => { const a = window.__activeCall?.value; const s = a?.stats ?? {}; return a ? { phase: a.phase, mode: a.mode, conversationId: a.conversationId, accountId: a.accountId, connected: a.self ? !!a.self.connected : null, people: a.participants?.length ?? 0, muted: a.muted, listenOnly: !!a.listenOnly, timing: a.timing, inLevel: s.inLevel ?? null, received: s.received ?? 0, stats: !!a.stats, note: a.note ?? null } : null; })()`;
 const PCS = `Promise.all((window.__pcs ?? []).map(async (pc) => { const types = {}; (await pc.getStats()).forEach((r) => { types[r.type] = (types[r.type] ?? 0) + 1; }); return { ice: pc.iceConnectionState, conn: pc.connectionState, sdpRemote: (pc.remoteDescription?.sdp ?? '').split('\\r\\n').filter((l) => l.startsWith('a=candidate')).map((l) => l.split(' ').slice(4, 8).join(' ')), types }; }))`;
+/**
+ * The incoming audio played so far, over every connection of the page: its energy and its length in seconds
+ * (inbound-rtp totalAudioEnergy and totalSamplesDuration). Their changes over a span give that span's mean power,
+ * so a pause in the far end's speech, or a silence the far end did not send at all, only lowers it. A level read
+ * at a moment (audioLevel) is near 0 whenever the moment lands in such a pause.
+ */
+const HEARD = `Promise.all((window.__pcs ?? []).map(async (pc) => { let energy = 0, seconds = 0; try { (await pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') { energy += r.totalAudioEnergy ?? 0; seconds += r.totalSamplesDuration ?? 0; } }); } catch {} return { energy, seconds }; })).then((all) => all.reduce((a, b) => ({ energy: a.energy + b.energy, seconds: a.seconds + b.seconds }), { energy: 0, seconds: 0 }))`;
 const prefsFor = (acc: string, mode: string, conv: string) =>
   `localStorage.setItem('dither-chat:prefs', JSON.stringify({ ...JSON.parse(localStorage.getItem('dither-chat:prefs') || '{}'), callMode: ${JSON.stringify(mode)}, sendAs: { ${JSON.stringify(conv)}: ${JSON.stringify(acc)} } }))`;
 
@@ -188,9 +195,13 @@ try {
   // Hearing: the far end's sound, sampled for a while on each device that has a sound to hear (an emulator's
   // microphone is silent, so a computer is not asked to hear the phone). The phone has no audio device either, and
   // WebRTC measures loudness only of sound it plays, so on the phone hearing is the far end's audio arriving: the
-  // app marked its first audio and bytes keep coming at a voice call's rate.
+  // app marked its first audio and bytes keep coming at a voice call's rate. On a computer, hearing is the mean
+  // power of what it played over the whole span (HEARD), not levels read at moments, which land in the far end's
+  // pauses: those are only shown.
   const levels: Record<string, number[]> = { caller: [], callee: [] };
   const bytes: Record<string, number[]> = { caller: [], callee: [] };
+  const heardFrom: Record<string, { energy: number; seconds: number }> = {};
+  for (const d of devices) if (d.on !== 'phone') heardFrom[d.name] = (await d.eval(HEARD)) ?? { energy: 0, seconds: 0 };
   const end = Date.now() + SECONDS * 1000;
   while (Date.now() < end) {
     await Bun.sleep(2500);
@@ -208,7 +219,15 @@ try {
       const rate = (b.at(-1)! - b[0]!) / ((b.length - 1) * 2.5);
       const s = await d.eval(SNAP);
       check(s?.timing?.firstAudio !== undefined && rate > 2000, `the phone gets the ${other.name}'s audio (first audio at ${s?.timing?.firstAudio} ms, ${Math.round(rate / 1000)} kB/s)`, { bytes: b, stats: await d.eval('window.__activeCall?.value?.stats ?? null'), pcs: await d.eval(PCS) });
-    } else check(levels[d.name]!.filter((x) => x > 0.003).length >= levels[d.name]!.length / 2, `the ${d.name} hears the ${other.name}`, levels[d.name]!.map((x) => +x.toFixed(4)));
+    } else {
+      const from = heardFrom[d.name]!;
+      const to: { energy: number; seconds: number } = (await d.eval(HEARD)) ?? { energy: 0, seconds: 0 };
+      const seconds = to.seconds - from.seconds;
+      // Root mean square, 0 to 1, as audioLevel is: 0.003 is about -50 dBFS, well under speech with its pauses
+      // and well over the silence a call plays when nothing comes.
+      const rms = seconds > 0 ? Math.sqrt(Math.max(0, to.energy - from.energy) / seconds) : 0;
+      check(seconds >= SECONDS / 2 && rms > 0.003, `the ${d.name} hears the ${other.name} (${seconds.toFixed(1)} s played, mean level ${rms.toFixed(4)})`, { levelsAtMoments: levels[d.name]!.map((x) => +x.toFixed(4)) });
+    }
   }
   for (const d of devices) {
     const s = await d.eval(SNAP);
