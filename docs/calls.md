@@ -114,9 +114,16 @@ What the direct client implements (`packages/web/src/voice/`), from a study of t
 (export names and emscripten strings, never module ids or file names), wraps them as an ES module, runs a smoke test
 that builds a real MLS group and round-trips encrypted frames, and only then promotes them. It keeps the last good
 pair and records a fingerprint of the voice protocol so a breaking change is reported even when libdave itself is
-unchanged. See `scripts/dave/README.md`. A newer libdave whose API the smoke test no longer drives (its key packages
-come back empty) is not promoted, and the last good copy keeps serving; should Discord's voice servers stop taking it,
-direct joins fail and the call goes through the account ("Switching mid-call").
+unchanged. See `scripts/dave/README.md`. A newer libdave whose API the smoke test no longer drives is not promoted,
+and the last good copy keeps serving; should Discord's voice servers stop taking it, direct joins fail and the call
+goes through the account ("Switching mid-call").
+
+libdave's API changed shape once, in a build after 663810 (first seen 2026-11-14, by build 673764): byte results (key
+package, commit and welcome, epoch authenticator, a key ratchet's `baseSecret`) used to come back as plain number
+arrays and now come back as `ArrayBuffer`s, and `ProcessWelcome` returns `{rosterUpdate, memberIds}` instead of the
+roster itself. Method names and arguments stayed the same. The worker and the smoke test read both shapes, so either
+copy can be current. The same builds added voice gateway ops 34 (the client asks for WebTransport) and 35 (the
+server's certificates and token for it): a media transport we don't use, so direct mode never sends 34 and ignores 35.
 
 The output lives in `DITHER_DAVE_DIR` (default `<data>/dave`) and must never be committed. The hub serves it at
 `/voice/dave/<id>/libdave.mjs`. The device imports it inside a worker created from a `data:` URL, whose origin is

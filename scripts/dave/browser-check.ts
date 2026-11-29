@@ -47,7 +47,9 @@ self.onmessage = async () => {
     const session = new dave.Session('', '', (s, r) => failures.push(s + ': ' + r));
     session.Init(1, 1234567890123456789n, '111111111111111111', tk.GetTransientPrivateKey(1));
     const kp = session.GetMarshalledKeyPackage();
-    step('Session.Init + key package', kp.length > 100, kp.length + ' bytes, failures: ' + failures.length);
+    // A number array in builds up to 663810, an ArrayBuffer in later ones.
+    const kpLen = kp instanceof ArrayBuffer ? kp.byteLength : kp.length;
+    step('Session.Init + key package', kpLen > 100, kpLen + ' bytes, failures: ' + failures.length);
     const enc = new dave.Encryptor(), dec = new dave.Decryptor();
     enc.SetPassthroughMode(true); enc.SetKeyRatchet(null); enc.AssignSsrcToCodec(4242, dave.Codec.Opus);
     dec.TransitionToPassthroughMode(true); dec.TransitionToKeyRatchet(null);
