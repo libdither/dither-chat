@@ -8,9 +8,9 @@ import type * as P from '@dither-chat/protocol';
 import { inviteAgeLabel, inviteUsesLabel } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { fullTime } from '../format.ts';
-import { convTitle, identityName } from '../model.ts';
-import { calledOff, gateReady, repeatText } from '../servers.ts';
-import { api, db, go, metaRev, toast } from '../state.ts';
+import { convsUnder, convTitle, identityName } from '../model.ts';
+import { calledOff, gateReady, repeatText, routeShowsPlace } from '../servers.ts';
+import { api, db, go, metaRev, route, toast } from '../state.ts';
 import { EditableText, Locked } from './About.tsx';
 import { Icon } from './icons.tsx';
 import { Card } from './ProfileShell.tsx';
@@ -367,13 +367,34 @@ export async function leavePlace(kind: 'space' | 'conversation', id: string, nam
     toast({ kind: 'error', title: `You cannot leave ${name}`, body: l.reason ?? '' });
     return;
   }
-  if (!confirm(`Leave ${name}?${l.warning ? `\n\n${l.warning}` : ''}\n\nYou stop getting its messages, and need an invite to come back.`)) return;
+  const spaceAccs = kind === 'space' ? (db.spaces.get(id)?.accountIds ?? []) : [];
+  const multi = spaceAccs.length > 1;
+  const acc = view.accountId ? db.accounts.get(view.accountId) : null;
+  const as = multi && acc ? ` as ${acc.label}` : '';
+  if (!confirm(`Leave ${name}${as}?${l.warning ? `\n\n${l.warning}` : ''}\n\nYou stop getting its messages${as ? ' on that account' : ''}, and need an invite to come back.`)) return;
   // Where the network can leave quietly (a Discord group DM): asked, never assumed.
   const silent = l.silent === true && confirm(`Leave ${name} without telling the others?\n\nOK: quietly. Cancel: the group sees that you left.`);
+  const spaceConvs = kind === 'space' ? new Set(convsUnder(id).map((c) => c.id)) : undefined;
+  const stillIn = kind === 'space' && spaceAccs.some((a) => a !== view.accountId);
   try {
     await api<P.LeaveResult>(`/api/${kind === 'space' ? 'spaces' : 'conversations'}/${id}/leave`, { body: { ...(view.accountId ? { accountId: view.accountId } : {}), ...(silent ? { silent: true } : {}) } });
-    toast({ kind: 'info', title: `You left ${name}`, body: '' }, 3000);
-    go({ view: 'inbox' });
+    toast({ kind: 'info', title: `You left ${name}${multi && acc ? ` (${acc.label})` : ''}`, body: '' }, 3000);
+    if (!stillIn && routeShowsPlace(route.value, kind, id, spaceConvs)) go({ view: 'inbox' });
+  } catch (e) {
+    toast({ kind: 'error', title: `Could not leave ${name}`, body: (e as Error).message });
+  }
+}
+
+/** Leave a server from its right-click menu: checks a fresh About first so ownership refusals and warnings show. */
+export async function leaveSpace(spaceId: string, name: string, accountId?: string) {
+  try {
+    const q = accountId ? `?account=${encodeURIComponent(accountId)}` : '';
+    const view = await api<P.AboutView>(`/api/spaces/${spaceId}/about${q}`);
+    if (!view.leaving) {
+      toast({ kind: 'error', title: `You cannot leave ${name}`, body: view.stale ?? 'Leaving this server from here is not available.' });
+      return;
+    }
+    await leavePlace('space', spaceId, name, view);
   } catch (e) {
     toast({ kind: 'error', title: `Could not leave ${name}`, body: (e as Error).message });
   }

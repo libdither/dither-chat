@@ -45,6 +45,8 @@ import { canEndPoll, endPoll, pin, pinChoices, pinnable } from '../polls.ts';
 import { readScope, threadConvEntries, threadMessageEntries } from '../threads.ts';
 import { sendingEntries } from './sendingMenu.tsx';
 import { accountEntries } from './accountMenu.tsx';
+import { leaveAccounts } from '../servers.ts';
+import { loadServerParts } from './ServerPartsLazy.tsx';
 
 export { openAttachment };
 
@@ -540,6 +542,12 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
   const noun = section ? 'Category' : s.network === 'discord' ? 'Server' : NETWORK_META[s.network].spaceNoun.replace(/^./, (x) => x.toUpperCase());
   const convs = placeConvs('space', s.id);
   const link = spaceLink(s);
+  const leavers = leaveAccounts(s, db.accounts);
+  const leaveAs = (a: P.AccountView) => () =>
+    void loadServerParts().then(
+      (m) => m.leaveSpace(s.id, s.name, a.id),
+      (e) => toast({ kind: 'error', title: `Could not leave ${s.name}`, body: (e as Error).message }),
+    );
   return {
     label: `${s.name} actions`,
     head: <div class="cm-sheet-title">{s.name}</div>,
@@ -556,6 +564,19 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
         { label: 'Pictures', icon: 'image', sub: pictureEntries('space', s.id) },
       ],
       section ? [] : arrangeEntries(`space:${s.id}`),
+      leavers.length === 1
+        ? [{ label: `Leave ${noun}`, icon: 'back', danger: true, track: 'leave space', run: leaveAs(leavers[0]!) }]
+        : leavers.length > 1
+          ? [
+              {
+                label: `Leave ${noun}`,
+                icon: 'back',
+                danger: true,
+                track: 'leave space',
+                sub: leavers.map((a): MenuEntry => ({ label: `As ${a.label}`, dot: a.color, danger: true, track: 'leave space (account)', run: leaveAs(a) })),
+              },
+            ]
+          : [],
       [
         link && !section && { label: 'Copy Link', icon: 'link', run: () => copy(link, 'Link copied') },
         { label: `Copy ${noun} ID`, icon: 'idBadge', run: () => copy(s.nativeId, 'ID copied') },
