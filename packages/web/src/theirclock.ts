@@ -73,11 +73,17 @@ export const myOffset = (ts: number) => -new Date(ts).getTimezoneOffset();
 
 let clockFmt: Intl.DateTimeFormat | undefined;
 let weekdayFmt: Intl.DateTimeFormat | undefined;
+let fullFmt: Intl.DateTimeFormat | undefined;
 /** A wall-clock time at `offset` minutes east of UTC: "3:41 AM", with the weekday when `withDay`. */
 export function wallClock(ts: number, offset: number, withDay = false): string {
   const at = ts + offset * 60_000;
   const t = (clockFmt ??= new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', hour: 'numeric', minute: '2-digit' })).format(at);
   return withDay ? `${(weekdayFmt ??= new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', weekday: 'short' })).format(at)} ${t}` : t;
+}
+
+/** "Saturday, November 28, 2026 at 10:58 PM" at a UTC offset in minutes, as format.ts fullTime writes yours. */
+export function fullWallClock(ts: number, offset: number): string {
+  return (fullFmt ??= new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })).format(ts + offset * 60_000);
 }
 
 /**

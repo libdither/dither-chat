@@ -140,7 +140,7 @@ import { ANCHOR_EDGE_PX, ScrollStream, STREAM_SLICE } from '../scrollStream.ts';
 import { Slices, whenIdle } from '../slices.ts';
 import { calendarOn } from '../plans.ts';
 import { PlanChipLazy } from './calendar/lazy.tsx';
-import { dayHover, TheirDayHost, TimeStamps } from './TheirTime.tsx';
+import { dayClick, TheirDayHost, TimeStamps } from './TheirTime.tsx';
 import { EmbedVideo, RichFoot, RichHead, RichMarks, Veil, Sound, veiled, Voice } from './rich/parts.tsx';
 import { VoicePeople } from './Ringing.tsx';
 import { ForumLazy } from './ThreadsLazy.tsx';
@@ -830,8 +830,8 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
       {!target && m.quote && <QuoteFallback m={m} />}
       <div class="msg-gutter">
         {grouped ? (
-          // Another's: pointing shows their usual day (ui/TheirTime.tsx), headed by the day and time; yours keeps the full time as a tooltip.
-          <span class="msg-time-hover" title={hover && self ? fullTime(m.ts) : undefined} {...(hover && !self ? dayHover(m, name, 'yours') : {})}>
+          // Pointing shows the full date and time; a click on another's opens their usual day (ui/TheirTime.tsx).
+          <span class={`msg-time-hover${hover && !self && m.authorId ? ' msg-time-opens' : ''}`} title={hover ? fullTime(m.ts) : undefined} {...(hover && !self ? dayClick(m, name, 'yours') : {})}>
             {clock(m.ts)}
           </span>
         ) : (
@@ -860,7 +860,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
                 {m.sms.toUpperCase()}
               </span>
             )}
-            {/* Theirs beside yours where their clock differs (ui/TheirTime.tsx); pointing at either shows their usual day. */}
+            {/* Theirs beside yours where their clock differs (ui/TheirTime.tsx); a click on either shows their usual day. */}
             {self || !m.authorId ? (
               <span class="msg-time" title={hover ? fullTime(m.ts) : undefined}>
                 {clock(m.ts)}

@@ -15,7 +15,7 @@ import { useLayer } from '../phone.ts';
 import { answerLine, ENOUGH_TURNS } from '../theiranswer.ts';
 import { clockOffset, forgetClock, myOffset, myZone, wallClock } from '../theirclock.ts';
 import { Icon } from './icons.tsx';
-import { leaveCard, stayCard, type DayCard } from './TheirTime.tsx';
+import type { DayCard } from './TheirTime.tsx';
 import './theirday.css';
 
 const days = new Map<string, { at: number; v: P.TheirDayView }>();
@@ -115,27 +115,15 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
     return () => ro.disconnect();
   }, [card.el]);
 
-  // Escape closes it: a card opened by a click is a layer (back closes it too); one shown by pointing listens itself.
+  // A click elsewhere closes it (a click on its time again closes it there, ui/TheirTime.tsx); back and Escape do too.
   useLayoutEffect(() => {
-    if (card.pinned) return;
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      onClose();
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [card.pinned]);
-  // A click elsewhere closes one opened by a click.
-  useLayoutEffect(() => {
-    if (!card.pinned) return;
     const down = (e: PointerEvent) => {
       const t = e.target as Node;
       if (!box.current?.contains(t) && !card.el.contains(t)) onClose();
     };
     document.addEventListener('pointerdown', down, true);
     return () => document.removeEventListener('pointerdown', down, true);
-  }, [card.pinned, card.el]);
+  }, [card.el]);
 
   const theirs = !!v?.frame.theirs;
   const shown = theirs ? frame : 'yours';
@@ -163,10 +151,8 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
       role="dialog"
       aria-label={`When ${card.name} is usually around`}
       style={pos ? { left: `${pos.x}px`, top: `${pos.y}px` } : { left: '-9999px', top: '-9999px' }}
-      onPointerEnter={stayCard}
-      onPointerLeave={leaveCard}
     >
-      {card.pinned && <Layer onClose={onClose} />}
+      <Layer onClose={onClose} />
       <div class="td-head">
         <div class="td-when">
           <b>{wallClock(card.ts, atOffset(card.ts), true)}</b> <span>{who}</span>
