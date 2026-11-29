@@ -13,7 +13,7 @@
 import type { ServerWebSocket } from 'bun';
 import { createHmac } from 'node:crypto';
 import type * as P from '@dither-chat/protocol';
-import { callInput, STAGE_ACTIONS, VOLUME_MAX } from '@dither-chat/protocol';
+import { callInput, NETWORK_META, STAGE_ACTIONS, VOLUME_MAX } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { Store } from './store.ts';
 import type { Supervisor } from './supervisor.ts';
@@ -43,7 +43,11 @@ interface Live {
   accountId: string;
   network: P.Network;
   conversation: string;
+  /** The conversation's own id on the network, as the adapter joins it. */
+  nativeConversation: string;
   mode: P.CallMode;
+  /** A `switch` is under way: the account is leaving, or joining again in the other mode. */
+  switching?: boolean;
   direct?: P.DirectVoiceSession;
   voice: Set<ServerWebSocket<VoiceSocketData>>;
   started: number;
@@ -58,6 +62,14 @@ interface CallStats {
   seconds: number;
   /** Voice-socket bytes this hub forwarded (direct mode); media goes through TURN and is not counted here. */
   socketBytes: { up: number; down: number };
+}
+
+/** How the account joins: the device's mute, deafen and microphone handling, and whether to ring the others. */
+interface JoinOptions {
+  muted?: boolean;
+  deafened?: boolean;
+  ring?: boolean;
+  input?: P.CallInput;
 }
 
 export class Calls {
@@ -108,6 +120,16 @@ export class Calls {
       this.end(call, 'left', true);
       return;
     }
+    if (msg.op === 'switch') {
+      this.switchMode(call, msg).catch((e) => {
+        send(ws, { t: 'error', message: String(e?.message ?? e) });
+        // A refused switch leaves the call as it was; one whose join failed has ended it (connect), and the socket goes.
+        if (!this.live.has(call.id)) ws.close(1000, 'switch failed');
+      });
+      return;
+    }
+    // While the account leaves and joins again, nothing reaches it: the device says its mute again once it is back in.
+    if (call.switching) return;
     let cmd: CommandIn | null;
     try {
       cmd = this.inCall(call, msg);
@@ -164,11 +186,11 @@ export class Calls {
         return { ...base, op: 'sound', sound: msg.sound, guild: msg.guild };
       case 'video':
         need('callVideo', 'Video');
-        if (call.mode !== 'bridge') throw new Error('Video goes through bridge mode: switch it in Settings → Calls.');
+        if (call.mode !== 'bridge') throw new Error("Video goes through the account's connection: switch the call to it first.");
         return { ...base, op: 'video', camera: !!msg.camera, screen: !!msg.screen, ...(msg.screenAudio ? { screenAudio: true } : {}) };
       case 'watch':
         need('watchStreams', 'Watching a stream');
-        if (call.mode !== 'bridge') throw new Error('Watching a stream goes through bridge mode: switch it in Settings → Calls.');
+        if (call.mode !== 'bridge') throw new Error("Watching a stream goes through the account's connection: switch the call to it first.");
         return { ...base, op: 'watch', user: native(msg.user), on: !!msg.on };
       default:
         return null;
@@ -202,38 +224,95 @@ export class Calls {
     if (prev) this.end(this.live.get(prev)!, 'replaced by a call from another device', false);
 
     const id = crypto.randomUUID();
-    const call: Live = { id, ws, accountId, network: acc.network as P.Network, conversation: msg.conversation, mode, voice: new Set(), started: Date.now(), bytes: { up: 0, down: 0 } };
+    const call: Live = { id, ws, accountId, network: acc.network as P.Network, conversation: msg.conversation, nativeConversation: native.nativeId, mode, voice: new Set(), started: Date.now(), bytes: { up: 0, down: 0 } };
     this.live.set(id, call);
     this.byAccount.set(accountId, id);
     ws.data.call = id;
+    // Ringing the others only where the adapter can, and only in a direct or group conversation.
+    const ring = !!msg.ring && JSON.parse(acc.capabilities || '[]').includes('ringCalls') && !!this.store.db.query(`SELECT 1 FROM conversation WHERE id = ? AND shape IN ('direct', 'group')`).get(msg.conversation);
+    await this.connect(call, { muted: msg.muted, deafened: msg.deafened, ring, input: msg.input });
+  }
 
+  /**
+   * Ask the adapter to join as `call.id` in `call.mode`, then tell the device it is in (`joined`). A direct join that
+   * fails (the adapter refused it, or gave no usable voice server) is tried once more through the account (bridge),
+   * and `joined` says why. Throws a refusal in words.
+   */
+  private async connect(call: Live, o: JoinOptions, note?: string): Promise<void> {
+    const { id, mode } = call;
     let result: { direct?: P.DirectVoiceSession } | undefined;
+    let failed: string | null = null;
     try {
-      // Ringing the others only where the adapter can, and only in a direct or group conversation.
-      const ring = !!msg.ring && JSON.parse(acc.capabilities || '[]').includes('ringCalls') && !!this.store.db.query(`SELECT 1 FROM conversation WHERE id = ? AND shape IN ('direct', 'group')`).get(msg.conversation);
-      const input = msg.input !== undefined && JSON.parse(acc.capabilities || '[]').includes('callInput') ? { input: callInput(msg.input) } : {};
-      result = await this.sup.command(accountId, { t: 'call', call: id, op: 'join', conversation: native.nativeId, mode, muted: msg.muted, deafened: msg.deafened, ...(ring ? { ring: true } : {}), ...input }, 45_000);
+      const input = o.input !== undefined && this.caps(call.accountId).includes('callInput') ? { input: callInput(o.input) } : {};
+      result = await this.sup.command(call.accountId, { t: 'call', call: id, op: 'join', conversation: call.nativeConversation, mode, muted: o.muted, deafened: o.deafened, ...(o.ring ? { ring: true } : {}), ...input }, 45_000);
     } catch (e) {
-      this.end(call, 'join failed', false);
-      throw e;
+      if (mode !== 'direct') {
+        this.end(call, 'join failed', false);
+        throw e;
+      }
+      failed = String((e as Error)?.message ?? e);
     }
-    if (!this.live.has(id)) return; // ended while joining
+    if (this.live.get(id) !== call) return; // ended (or switched again) while joining
     if (mode === 'direct') {
       const s = result?.direct;
-      if (!s || !VOICE_HOSTS[acc.network]!.test(s.endpoint)) {
-        this.end(call, 'no voice server', true);
-        throw new Error('The network did not give a usable voice server.');
-      }
+      if (failed === null && (!s || !VOICE_HOSTS[call.network]!.test(s.endpoint))) failed = 'no usable voice server';
+      if (failed !== null) return this.rejoin(call, 'bridge', o, `Couldn't connect from this device (${failed}), so the account's connection carries the call.`);
       call.direct = s;
     }
     const iceServers = this.iceServers(id);
-    send(ws, {
+    // In again: the device's messages from here on are about this call.
+    call.switching = false;
+    send(call.ws, {
       t: 'joined',
       call: id,
       mode,
       iceServers,
       ...(call.direct ? { direct: { session: call.direct, socket: `/api/call/${id}/voice`, relayOnly: iceServers.length > 0 } } : {}),
+      ...(note ? { note } : {}),
     });
+  }
+
+  /**
+   * The device asks to carry its call the other way (`switch`): the account leaves and joins again in that mode
+   * (rejoin). Never rings. The same socket gets a new `joined`; a join that fails ends the call, in words.
+   */
+  private async switchMode(call: Live, msg: Extract<P.CallClientMessage, { op: 'switch' }>) {
+    if (msg.mode !== 'bridge' && msg.mode !== 'direct') throw new Error('mode must be bridge or direct');
+    if (msg.mode === 'direct' && !VOICE_HOSTS[call.network]) throw new Error(`${NETWORK_META[call.network].name} calls can't connect from this device.`);
+    if (msg.mode === call.mode || call.switching) return;
+    call.switching = true;
+    try {
+      await this.rejoin(call, msg.mode, { muted: msg.muted, deafened: msg.deafened, input: msg.input });
+    } finally {
+      call.switching = false;
+    }
+  }
+
+  /**
+   * Leave, then join again in `mode` under a new call id. The call takes its new id before the leave, so nothing the
+   * adapter says about the old one reaches the device: the leave itself can end the old call from the client's side
+   * ("disconnected"), and that must not end this one. The leave is awaited: the account is in the channel until it is
+   * done.
+   */
+  private async rejoin(call: Live, mode: P.CallMode, o: JoinOptions, note?: string) {
+    for (const v of call.voice) {
+      try {
+        v.close(1000, 'switching');
+      } catch {}
+    }
+    call.voice.clear();
+    const old = call.id;
+    this.live.delete(old);
+    const id = crypto.randomUUID();
+    call.id = id;
+    call.mode = mode;
+    call.direct = undefined;
+    this.live.set(id, call);
+    this.byAccount.set(call.accountId, id);
+    call.ws.data.call = id;
+    await this.sup.command(call.accountId, { t: 'call', call: old, op: 'leave' }, 15_000).catch(() => {});
+    if (this.live.get(id) !== call) return; // the device left meanwhile
+    await this.connect(call, o, note);
   }
 
   /** coturn's REST-API credentials: username "<expiry>:<call>", password base64(HMAC-SHA1(secret, username)). */

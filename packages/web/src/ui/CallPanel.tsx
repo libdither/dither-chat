@@ -139,7 +139,8 @@ function Person({ call, p, about, setAbout }: { call: ActiveCall; p: P.CallParti
     openMenu({ x: r.left + r.width / 2, y: r.bottom }, { items: personMenu(call, p, about, setAbout), head: <b>{who}</b>, track: 'call person menu' });
   };
   const watching = !!call.self?.watching?.includes(p.id);
-  const canWatch = p.streaming && !isCallSelf(call, p.id) && call.mode === 'bridge' && callCan('watchStreams');
+  // A direct call can't show a stream: Watch moves it to the account's connection first (call.ts watchStream).
+  const canWatch = p.streaming && !isCallSelf(call, p.id) && callCan('watchStreams');
   return (
     <li class={p.localMute ? 'local-mute' : undefined}>
       <button class="call-person" onClick={open} disabled={isCallSelf(call, p.id)} title={states.length ? `${who}: ${states.join(', ')}` : who} aria-label={states.length ? `${who}, ${states.join(', ')}` : who}>
@@ -152,7 +153,7 @@ function Person({ call, p, about, setAbout }: { call: ActiveCall; p: P.CallParti
         </span>
       </button>
       {canWatch && (
-        <button class={`chip-btn call-watch ${watching ? 'on' : ''}`} onClick={() => watchStream(p.id, !watching)} data-track={watching ? 'stop watching stream' : 'watch stream'}>
+        <button class={`chip-btn call-watch ${watching ? 'on' : ''}`} onClick={() => void watchStream(p.id, !watching)} title={call.mode === 'direct' ? "Switches the call to the account's connection, which shows video" : undefined} data-track={watching ? 'stop watching stream' : 'watch stream'}>
           {watching ? 'Stop watching' : 'Watch'}
         </button>
       )}

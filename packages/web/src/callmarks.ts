@@ -319,8 +319,10 @@ interface CallAbilities {
   role: P.StageRole | null;
   /** Your rank on a stage (host, co-host, moderator), when it has one for you. */
   rank?: P.StageRank;
-  /** Video goes through this call (bridge mode, an account that sends it). */
+  /** Video goes through this call (an account that sends it, in bridge mode or able to switch to it). */
   video: boolean;
+  /** Turning video on moves the call to the account's connection first (a direct call: direct mode has no video). */
+  videoSwitches?: boolean;
   /** This browser can share a screen. */
   share: boolean;
   /** The account can raise a hand, speak and invite (capability 'stage'). */
@@ -357,8 +359,9 @@ export function controlsFor(call: CallLike, can: CallAbilities): CallControl[] {
       disabled: ended || !!call.listenOnly,
     });
   out.push({ kind: 'deafen', label: call.deafened ? 'Undeafen' : 'Deafen', off: call.deafened, disabled: ended });
-  if (speaking && can.video) out.push({ kind: 'camera', label: call.camera ? 'Turn camera off' : 'Turn camera on', on: call.camera, disabled: ended });
-  if (speaking && can.video && can.share) out.push({ kind: 'share', label: call.screen ? 'Stop sharing' : 'Share your screen or a window', on: call.screen, disabled: ended });
+  const switches = can.videoSwitches ? { title: "Switches the call to the account's connection, which carries video" } : {};
+  if (speaking && can.video) out.push({ kind: 'camera', label: call.camera ? 'Turn camera off' : 'Turn camera on', ...(call.camera ? {} : switches), on: call.camera, disabled: ended });
+  if (speaking && can.video && can.share) out.push({ kind: 'share', label: call.screen ? 'Stop sharing' : 'Share your screen or a window', ...(call.screen ? {} : switches), on: call.screen, disabled: ended });
   if (may.has('lowerHand')) out.push({ kind: 'hand', label: 'Lower hand', on: true, disabled: ended });
   else if (may.has('raiseHand')) out.push({ kind: 'hand', label: 'Ask to speak', on: false, disabled: ended });
   if (may.has('speak')) out.push({ kind: 'speak', label: 'Speak', disabled: ended });
