@@ -4,6 +4,7 @@ import { ATTACHMENT_LIMITS, fileBatches, LIVE_PROTOCOL, LIVE_RESUME, splitsFiles
 import { leaveLayerEntry, takeOverLayers } from './phone.ts';
 import { cachedTimeline, copyAt, freshFromHub, persistSoon, touchTimeline } from './snapshot.ts';
 import { waitDone, waitOn } from './waits.ts';
+import { LoadsUnderWay } from './underway.ts';
 import { arrivedInto, carryArrived, doneArrived, dropArrived, heldEnds, isArrivedCopy, stripArrived } from './arrived.ts';
 import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, identityVersion, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, streamChannelOf, prefKey, putIdentity as put, upsertInto } from './syncmodel.ts';
 import { changed, mailChanged, presenceRev, timelineChanged, timelineRev } from './versions.ts';
@@ -563,8 +564,8 @@ export function timelineKey(kind: 'c' | 'p' | 'k', id: string) {
   return `${kind}:${id}`;
 }
 
-/** Glances still loading, so that opening one meanwhile can go on once it is in. */
-const glancing = new Map<string, Promise<void>>();
+/** Timeline loads under way, so that opening a glanced one while it (or an older page of it) loads goes on once it is in. */
+const underWay = new LoadsUnderWay();
 
 /**
  * Where a timeline opened came from (prefetch.ts counts them): already in memory, a glance (Catch up's, or one fetched
@@ -584,13 +585,14 @@ const servedFrom = (key: string, from: OpenedFrom) => {
  */
 export function loadTimeline(key: string, older = false, o: { glance?: boolean; prefetch?: boolean } = {}): Promise<void> {
   const t = timelines.get(key);
-  if (t?.loading && t.glance && !o.glance && !older) return (glancing.get(key) ?? Promise.resolve()).then(() => loadTimeline(key));
-  const p = fillTimeline(key, older, o);
-  if (o.glance && !t) {
-    glancing.set(key, p);
-    void p.finally(() => glancing.delete(key));
+  if (t?.loading && t.glance && !o.glance && !older) {
+    // Opening it while a glance, or an older page of the glanced timeline (ScrollStream), is still loading: once that
+    // is in. Only on the load itself: retrying at once would find it loading again, in a microtask loop that never
+    // lets its answer in (the page froze, its heap growing by the second).
+    const loading = underWay.whenDone(key);
+    if (loading) return loading.then(() => loadTimeline(key));
   }
-  return p;
+  return fillTimeline(key, older, o);
 }
 
 async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; prefetch?: boolean }): Promise<void> {
@@ -640,6 +642,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   t.loading = true;
   t.older = older;
   t.prefetch = silentPrefetch;
+  const over = underWay.begin(key);
   const [kind, id] = key.split(':') as ['c' | 'p' | 'k', string];
   // Opening it, step by step, for the bar over the message box (waits.ts): the hub, then the network's latest where
   // the hub asks it. A look ahead (a glance) or older messages are not an open.
@@ -739,6 +742,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     if (opening && !behind) waitDone(key, finished);
     t.loading = false;
     t.prefetch = false;
+    over();
     timelineChanged(key);
     // Kept pages store only the newest messages, so paging older history needs no snapshot write mid-scroll.
     if (!older) persistSoon();
@@ -2197,7 +2201,7 @@ export async function setTranslation(patch: Partial<P.TranslateSettings>): Promi
 // The maps above that live as long as the page, for verify-memory.ts (docs/perf.md "Memory"): read under ?perf=1 only.
 sized('readTimers', () => readTimers.size);
 sized('readClosedAt', () => closedAt.size);
-sized('glancing', () => glancing.size);
+sized('loadsUnderWay', () => underWay.size);
 sized('outgoing', () => outgoing.size);
 sized('sendUploads', () => sendUploads.size);
 sized('editDrafts', () => editDrafts.size);

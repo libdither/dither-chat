@@ -1775,6 +1775,12 @@ What caused upward scroll jitter and what changed:
   `content-visibility: auto` on narrow viewports, triggering a layout invalidation on nearly every scroll frame
   (203–237 layouts on phone/low-end). `onScroll` now reads cached `ResizeObserver` heights when scrolled up, and `.msg`
   drops `content-visibility: auto` since `Slices` and `ScrollStream` already mount messages incrementally.
+- **Opening a glanced chat while an older page of it loads.** A chat Catch up glanced at, opened just as its scroll
+  asked for an older page, used to wait for a glance that was already over: `loadTimeline` retried on
+  `Promise.resolve()`, found the older page still loading, and retried again in a microtask loop that never let that
+  page's answer in. The page froze with its heap growing by the second (`check-overflow.ts` hung on one chat now and
+  then in CI). Every load under way now has its own promise (`underway.ts`), and the open waits on whichever load it
+  finds, or goes on at once when there is none.
 
 Interleaved A/B medians (2 runs each, 0.1 scale, 8 gestures):
 
