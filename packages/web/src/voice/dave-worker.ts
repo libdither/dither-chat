@@ -18,7 +18,8 @@ export function daveWorkerSource(): string {
 }
 
 function workerMain() {
-  type Ratchet = { cipherSuite: number; baseSecret: ArrayLike<number> } | null;
+  // Handed back to libdave as it came: a number array in older builds, an ArrayBuffer in newer ones.
+  type Ratchet = { cipherSuite: number; baseSecret: ArrayLike<number> | ArrayBuffer } | null;
   const ctx = self as any;
   let dave: any = null;
   let session: any = null;
@@ -35,7 +36,18 @@ function workerMain() {
   const counts = { encrypted: 0, decrypted: 0, dropped: 0, passthrough: 0 };
 
   const post = (m: any) => ctx.postMessage(m);
-  const bytes = (a: ArrayLike<number>) => (a instanceof Uint8Array ? a : Uint8Array.from(a as number[]));
+  // libdave returns bytes as a plain number array (builds up to 663810) or as an ArrayBuffer (later builds):
+  // Uint8Array.from(ArrayBuffer) would give 0 bytes, so tell them apart (docs/calls.md, "The DAVE library").
+  const bytes = (a: ArrayLike<number> | ArrayBuffer | ArrayBufferView | null | undefined): Uint8Array =>
+    a == null
+      ? new Uint8Array(0)
+      : a instanceof Uint8Array
+        ? a
+        : a instanceof ArrayBuffer
+          ? new Uint8Array(a)
+          : ArrayBuffer.isView(a)
+            ? new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
+            : Uint8Array.from(a as ArrayLike<number>);
 
   ctx.onmessage = async (e: MessageEvent) => {
     const m = e.data;
@@ -83,8 +95,8 @@ function workerMain() {
           session?.SetExternalSender(bytes(m.data));
           return;
         case 'proposals': {
-          const out = session?.ProcessProposals(bytes(m.data));
-          if (out && out.length) post({ t: 'send-binary', op: 28, data: bytes(out) });
+          const out = bytes(session?.ProcessProposals(bytes(m.data)));
+          if (out.length) post({ t: 'send-binary', op: 28, data: out });
           return;
         }
         case 'commit': {
@@ -179,7 +191,7 @@ function workerMain() {
     encryptor.SetKeyRatchet(kr);
     let auth: number[] = [];
     try {
-      auth = session ? Array.from(session.GetLastEpochAuthenticator() as number[]) : [];
+      auth = session ? Array.from(bytes(session.GetLastEpochAuthenticator())) : [];
     } catch {}
     post({ t: 'secure', version, epochAuthenticator: auth });
   }
