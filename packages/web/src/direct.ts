@@ -25,3 +25,22 @@ export function identityPeer(i: Pick<P.IdentityView, 'network' | 'nativeId' | 'h
   }
   return null;
 }
+
+/**
+ * Accounts on this network that can open a DM with `peer` (as typed, or an identity's native id), never the account
+ * that is `peer` itself: one of your accounts can message another of yours, as the hub allows (POST /api/directs
+ * refuses only an account messaging itself). `selfOf` gives an account's own identity, where known.
+ */
+export function openersTo(
+  accounts: Iterable<P.AccountView>,
+  network: P.Network,
+  peer: string,
+  selfOf: (a: P.AccountView) => Pick<P.IdentityView, 'nativeId'> | undefined,
+): P.AccountView[] {
+  const t = directTarget(network, peer);
+  const want = 'peer' in t ? t.peer : peer;
+  return openers(accounts, network).filter((a) => {
+    const own = selfOf(a)?.nativeId;
+    return own !== want && own !== peer;
+  });
+}

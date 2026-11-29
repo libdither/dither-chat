@@ -97,7 +97,10 @@ Right:
   beneath it, muted: "their name: kitty"), its handle or address as a chip that copies, the network and since when
   they are on it, and **Main** or **Picture** when it speaks for them (below, "Which account speaks for them"). Its
   bio is in About. A button goes to the account: its chat (the person's page, sending there), else Start a chat on that
-  network where an account of yours can, else Email. **Edit** opens the account's menu as buttons under the row (a
+  network where an account of yours can, else Email. On your own page it is **Message <account> from another account**,
+  where another of your accounts on that network can start a chat: the account messaged is never offered to send
+  (Send as lists the others, none when there is one), and the chat sends and rings from the one chosen, titled by
+  the account messaged (model.ts peerIdentity). **Edit** opens the account's menu as buttons under the row (a
   right-click or a hold opens it as a menu): Make Main Account, Use Its Picture, Set Nickname… (Change Nickname… and
   Remove Nickname once it has one, editing the name on the row in place; only you see it, docs/chats.md "Names"), Copy
   the handle and the id, Open on the network, Split Into Its Own Person. A line under the rows says which account

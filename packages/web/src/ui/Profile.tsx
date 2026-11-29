@@ -17,7 +17,7 @@ import { senderLine } from '../mail/model.ts';
 import { countText, countTitle } from '../msgcount.ts';
 import { communitiesOf, convLabel, convTitle, directsOf, externalProfile, identityName, kindLabel, netName, bioText, plainBody, rootCommunity } from '../model.ts';
 import { api, db, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, setRule, toast } from '../state.ts';
-import { messageSomeone } from './Palette.tsx';
+import { messageFrom, messageSomeone } from './Palette.tsx';
 import { Avatar, Empty, Linked, NetBadge, NetGlyph } from './bits.tsx';
 import { isQuietConv } from '../feed.ts';
 import { copy, groups, useMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
@@ -797,8 +797,9 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const sinceOf = new Map(said.filter((a) => a.createdAt).map((a) => [a.identityId, monthYear(a.createdAt!)]));
   /** How to reach one account: its chat (the person's page, sending there), else start one, else mail it. */
   const reach = (i: P.IdentityView): { run: () => void; label: string } | null => {
-    if (isSelf) return null;
     const who = `${identityName(i.id)} on ${netName(i.network)}`;
+    // One of your own accounts: messaged from another of yours on its network, never from itself (messageFrom).
+    if (isSelf) return i.network !== 'email' && messageFrom(i.id).length ? { run: () => messageSomeone(i.id), label: `Message ${who} from another account` } : null;
     if (i.network === 'email') return composeTo.run ? { run: () => email(i), label: `Email ${i.nativeId}` } : null;
     const dm = directs.filter((d) => d.participantIds.includes(i.id)).sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))[0];
     if (dm) return { run: () => go({ view: 'inbox', conv: dm.id }), label: `Message ${who}` };

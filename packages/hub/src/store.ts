@@ -420,6 +420,7 @@ export class Store {
       this.nicknamesToAccounts();
       this.facesOnce();
       this.forgetGoneSeenVia();
+      this.releaseGoneSelfOnce();
       this.bandsWithoutNextLook();
       this.emptySpansOnce();
       this.db.query(`INSERT INTO meta (key, value) VALUES ('schema_sig', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(sig);
@@ -618,6 +619,49 @@ export class Store {
     if (this.db.query(`SELECT 1 FROM meta WHERE key = 'seen_via_gone'`).get()) return;
     this.db.exec('UPDATE identity SET seen_via = NULL WHERE seen_via IS NOT NULL AND seen_via NOT IN (SELECT id FROM account)');
     this.db.exec(`INSERT INTO meta (key, value) VALUES ('seen_via_gone', '1')`);
+  }
+
+  /**
+   * Accounts of yours removed before deleteAccount let go of their own identity kept it on your own person, so their
+   * profile (from a member list another account of yours sees) opened yours. Once: each such identity leaves you.
+   */
+  private releaseGoneSelfOnce() {
+    if (this.db.query(`SELECT 1 FROM meta WHERE key = 'gone_self_released'`).get()) return;
+    this.refreshSelf();
+    this.releaseGoneSelf();
+    this.db.exec(`INSERT INTO meta (key, value) VALUES ('gone_self_released', '1')`);
+  }
+
+  /**
+   * Identities on your own person that are no account's own any more (selfIdentities, so refreshSelf first): each
+   * leaves you, and one another account still sees (in a chat, a member list or a message) gets a person of its own,
+   * as anyone seen there would. Your own mail addresses stay (ownEmailIdentity puts them with you, not an account).
+   */
+  private releaseGoneSelf() {
+    const self = (this.db.query('SELECT id FROM person WHERE is_self = 1').get() as Row | null)?.id as string | undefined;
+    if (!self) return;
+    const gone = (this.db.query(`SELECT id FROM identity WHERE person_id = ? AND network != 'email'`).all(self) as Row[])
+      .map((r) => r.id as string)
+      .filter((id) => !this.selfIdentities.has(id));
+    if (!gone.length) return;
+    const seen = (id: string) =>
+      !!this.db
+        .query(
+          `SELECT 1 WHERE EXISTS (SELECT 1 FROM participant WHERE identity_id = ?1) OR EXISTS (SELECT 1 FROM membership WHERE identity_id = ?1)
+             OR EXISTS (SELECT 1 FROM message WHERE author_id = ?1)`,
+        )
+        .get(id);
+    for (const id of gone) {
+      this.db.query('UPDATE identity SET person_id = NULL WHERE id = ?').run(id);
+      this.db.query('UPDATE person SET face_id = NULL WHERE id = ? AND face_id = ?').run(self, id);
+      this.db.query('UPDATE person SET picture_identity_id = NULL WHERE id = ? AND picture_identity_id = ?').run(self, id);
+      this.db.query('UPDATE person SET name_identity_id = NULL, name_field = NULL WHERE id = ? AND name_identity_id = ?').run(self, id);
+      this.dirty.identities.add(id);
+      if (seen(id)) this.ensurePerson(id);
+    }
+    this.dirty.persons.add(self);
+    this.touchDirectsOf(self);
+    this.personsChanged?.([self]);
   }
 
   /**
@@ -882,6 +926,9 @@ export class Store {
     tx();
     this.presenceNow.forgetAccount(id);
     this.refreshSelf();
+    // Its own identity is you no longer, unless another account of yours is the same one (or the same account on its
+    // network: identity_same). Seen by another of yours, it is someone of its own.
+    this.releaseGoneSelf();
     for (const v of seen) {
       const exists = this.db.query(`SELECT 1 FROM ${v.target_kind === 'space' ? 'space' : 'conversation'} WHERE id = ?`).get(v.target_id);
       if (exists) (v.target_kind === 'space' ? this.dirty.spaces : this.dirty.conversations).add(v.target_id);
