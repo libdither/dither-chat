@@ -1,0 +1,47 @@
+/* An app cut out of an account's live view (ui/Surface.tsx, docs/surfaces.md). */
+.sv-where {
+  color: var(--text-dim);
+  font-weight: 400;
+}
+.sv-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.sv-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #000;
+}
+.sv-clip {
+  flex: none;
+  position: relative;
+  overflow: hidden;
+}
+.sv-screen {
+  position: absolute;
+}
+.sv-note {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+}
+.sv-wait {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+  font-size: 14px;
+}

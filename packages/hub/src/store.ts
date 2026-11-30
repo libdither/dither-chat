@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { dirname, join } from 'node:path';
 import { hubId, randomId } from '@dither-chat/protocol/ids';
 import type * as P from '@dither-chat/protocol';
-import { calendarAccountUrl, canonicalReactionKey, CUT_SETTINGS_DEFAULT, DEFAULT_RETENTION, isPictureLayout, MENTION_SCOPES, parseSearch, PROTOCOL_VERSION, REACTION_RULES } from '@dither-chat/protocol';
+import { calendarAccountUrl, canonicalReactionKey, CUT_SETTINGS_DEFAULT, DEFAULT_RETENTION, isPictureLayout, MENTION_SCOPES, parseSearch, PROTOCOL_VERSION, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
 import { activityChart, type Zone } from './activitychart.ts';
 import { binsFor, estimateMessages, snowflakeTime, type ChannelInput } from './msgcount.ts';
 import { Journal } from './journal.ts';
@@ -18,13 +18,14 @@ import { addTables, ingestRelationships, ingestRequests, pendingLinks } from './
 import { accountSelfView, ingestSelf } from './accountself.ts';
 import { lateNews } from './latenews.ts';
 import { eraseVoice, ingestCallEvent, voiceKept } from './callstate.ts';
+import { activityPeopleKept, eraseActivityPeople, ingestSurfaceEvent, surfaceAccountChanged } from './surfaces.ts';
 import { ingestStories } from './media.ts';
 import { applyPollUpdate, pollSeen, pollViews } from './polls.ts';
 import { ingestServers } from './servers.ts';
 import { ingestApps } from './apps.ts';
 import { ingestThreadFacts, threadParts, type ThreadParts } from './threads.ts';
 import { type DueReminder, ingestSaved, savedTables } from './saved.ts';
-import { feedItemOf, feedView, postView, scrubEventGuests } from './feed.ts';
+import { feedItemOf, feedView, postAuthors, postView, scrubEventGuests, sharedLine, sharedOf } from './feed.ts';
 import { keepAbout } from './people.ts';
 import { alertBar, type Facts } from './learn.ts';
 import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra } from './rich.ts';
@@ -135,6 +136,16 @@ export function loudViewOf(raw: string): P.LoudView | null {
   const v = json<StoredLoud | null>(raw, null);
   if (!v || typeof v.loudness !== 'number') return null;
   return { loudness: v.loudness, band: v.band, live: !!v.live, ...(v.rule ? { rule: v.rule } : {}), ...(v.parts ? { parts: v.parts } : {}), reasons: v.reasons ?? [] };
+}
+
+/**
+ * A stored message in a list's one line: its words (previewText), else what it carries when it has none of its own (a
+ * post sent in a chat: "Shared a post: …", feed.ts sharedLine).
+ */
+export function previewOfRow(m: { body: string; kind: string; extra?: string | null }): string {
+  const t = previewText(m.body, m.kind);
+  if (t || !m.extra || !m.extra.includes('"shared"')) return t;
+  return sharedLine(json<Record<string, unknown> | null>(m.extra, null)) ?? t;
 }
 
 export function previewText(body: string, kind: string): string {
@@ -338,6 +349,8 @@ export class Store {
   readonly opening: [string, number][];
   /** Events whose message the hub does not hold, by network and kind (dropped.ts). */
   readonly dropped = new DroppedTargets();
+  /** While an explicit leave command is in flight: whether the owner chose to keep stored messages frozen or delete them. */
+  private leavePolicies = new Map<string, boolean>();
 
   /**
    * A reader (`reader: true`): a read-only connection for search's own thread (search-worker.ts), opened on a database
@@ -882,6 +895,8 @@ export class Store {
     if (patch.status !== undefined || patch.enabled !== undefined) {
       const a = this.account(id);
       if (a) this.presenceNow.accountUp(id, a.status === 'online' && !!a.enabled);
+      // The same for the apps it said run somewhere, and the one its own client is in (surfaces.ts).
+      surfaceAccountChanged(this, id);
     }
   }
 
@@ -895,8 +910,16 @@ export class Store {
       // Pictures are fetched through the account that saw someone: one that is gone cannot, so the next account to
       // see them takes its place (seen_via is only set where it is empty).
       this.db.query('UPDATE identity SET seen_via = NULL WHERE seen_via = ?').run(id);
+      // Frozen archives survive account removal; drop the removed account as their rejoin hint and notify clients.
+      const thawedHint = this.db.query('SELECT kind, id FROM place_archive WHERE last_account_id = ?').all(id) as Row[];
+      this.db.query('UPDATE place_archive SET last_account_id = NULL WHERE last_account_id = ?').run(id);
+      for (const h of thawedHint) (h.kind === 'space' ? this.dirty.spaces : this.dirty.conversations).add(h.id);
       const orphanConvs = this.db
-        .query(`SELECT id FROM conversation c WHERE NOT EXISTS (SELECT 1 FROM vantage v WHERE v.target_kind = 'conversation' AND v.target_id = c.id)`)
+        .query(
+          `SELECT id FROM conversation c
+            WHERE NOT EXISTS (SELECT 1 FROM vantage v WHERE v.target_kind = 'conversation' AND v.target_id = c.id)
+              AND NOT EXISTS (SELECT 1 FROM place_archive pa WHERE pa.kind = 'conversation' AND pa.id = c.id)`,
+        )
         .all() as Row[];
       for (const c of orphanConvs) {
         this.db.query('DELETE FROM conversation WHERE id = ?').run(c.id);
@@ -905,7 +928,11 @@ export class Store {
         this.dirty.removed.push({ t: 'conversation.removed', id: c.id });
       }
       const orphanSpaces = this.db
-        .query(`SELECT id FROM space s WHERE NOT EXISTS (SELECT 1 FROM vantage v WHERE v.target_kind = 'space' AND v.target_id = s.id)`)
+        .query(
+          `SELECT id FROM space s
+            WHERE NOT EXISTS (SELECT 1 FROM vantage v WHERE v.target_kind = 'space' AND v.target_id = s.id)
+              AND NOT EXISTS (SELECT 1 FROM place_archive pa WHERE pa.kind = 'space' AND pa.id = s.id)`,
+        )
         .all() as Row[];
       for (const s of orphanSpaces) {
         this.db.query('DELETE FROM space WHERE id = ?').run(s.id);
@@ -1154,6 +1181,11 @@ export class Store {
         case 'voiceStatus':
           ingestCallEvent(this, acc, ev);
           break;
+        // The apps running in a conversation, and the one the account's own client has open (surfaces.ts).
+        case 'activities':
+        case 'activitySurface':
+          ingestSurfaceEvent(this, acc, ev);
+          break;
         case 'scheduledEvents':
         case 'scheduledEvent':
         case 'scheduledEventGone':
@@ -1229,6 +1261,10 @@ export class Store {
          ON CONFLICT (account_id, target_kind, target_id) DO UPDATE SET native_mute = COALESCE(excluded.native_mute, native_mute)`,
       )
       .run(accountId, kind, id, nativeMute ? JSON.stringify(nativeMute) : null);
+    // Live membership came back (rejoin): unfreeze automatically while keeping any remembered invite.
+    if (this.db.query('DELETE FROM place_archive WHERE kind = ? AND id = ?').run(kind, id).changes) {
+      (kind === 'space' ? this.dirty.spaces : this.dirty.conversations).add(id);
+    }
   }
 
   private typingStopped(conversationId: string, identityId: string) {
@@ -1754,20 +1790,323 @@ export class Store {
     return ((this.db.query('SELECT native_id FROM identity WHERE id = ?').get(acc.self_identity) as Row) ?? {}).native_id ?? null;
   }
 
+  /** Set an explicit keep/delete policy while a leave command is running (servers.ts). */
+  setLeavePolicy(kind: 'space' | 'conversation', id: string, keep: boolean) {
+    this.leavePolicies.set(`${kind}:${id}`, keep);
+  }
+
+  clearLeavePolicy(kind: 'space' | 'conversation', id: string) {
+    this.leavePolicies.delete(`${kind}:${id}`);
+  }
+
+  /** Priority of remembered invite sources: higher wins on passive updates. */
+  private static readonly INVITE_RANK: Record<P.PlaceInviteSource, number> = {
+    joined: 1,
+    existing: 2,
+    created: 3,
+    manual: 4,
+    vanity: 5,
+  };
+
+  placeInvite(kind: 'space' | 'conversation', id: string): P.PlaceInviteView | null {
+    const r = this.db.query('SELECT url, source, expires_at, saved_at FROM place_invite WHERE kind = ? AND id = ?').get(kind, id) as Row | null;
+    if (!r) return null;
+    return { url: r.url, source: r.source as P.PlaceInviteSource, ...(r.expires_at != null ? { expiresAt: r.expires_at } : {}), savedAt: r.saved_at };
+  }
+
+  savePlaceInvite(kind: 'space' | 'conversation', id: string, inv: { url: string; source: P.PlaceInviteSource; expiresAt?: number | null; savedAt?: number }): P.PlaceInviteView {
+    const savedAt = inv.savedAt ?? Date.now();
+    this.db
+      .query(
+        `INSERT INTO place_invite (kind, id, url, source, expires_at, saved_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (kind, id) DO UPDATE SET url = excluded.url, source = excluded.source, expires_at = excluded.expires_at, saved_at = excluded.saved_at`,
+      )
+      .run(kind, id, inv.url, inv.source, inv.expiresAt ?? null, savedAt);
+    if (this.db.query('SELECT 1 FROM place_archive WHERE kind = ? AND id = ?').get(kind, id)) {
+      (kind === 'space' ? this.dirty.spaces : this.dirty.conversations).add(id);
+    }
+    return { url: inv.url, source: inv.source, ...(inv.expiresAt != null ? { expiresAt: inv.expiresAt } : {}), savedAt };
+  }
+
+  /** Passively remember an invite unless a higher-priority source (e.g. vanity or manual) is already saved. */
+  maybeRecordInvite(kind: 'space' | 'conversation', id: string, inv: { url: string; source: P.PlaceInviteSource; expiresAt?: number | null; savedAt?: number }): P.PlaceInviteView | null {
+    const cur = this.placeInvite(kind, id);
+    if (cur && Store.INVITE_RANK[cur.source] > Store.INVITE_RANK[inv.source]) return cur;
+    if (cur && Store.INVITE_RANK[cur.source] === Store.INVITE_RANK[inv.source] && cur.expiresAt == null && inv.expiresAt != null) return cur;
+    if (cur && cur.url === inv.url && cur.source === inv.source && (cur.expiresAt ?? null) === (inv.expiresAt ?? null)) return cur;
+    return this.savePlaceInvite(kind, id, inv);
+  }
+
+  clearPlaceInvite(kind: 'space' | 'conversation', id: string) {
+    const changes = this.db.query('DELETE FROM place_invite WHERE kind = ? AND id = ?').run(kind, id).changes;
+    if (changes && this.db.query('SELECT 1 FROM place_archive WHERE kind = ? AND id = ?').get(kind, id)) {
+      (kind === 'space' ? this.dirty.spaces : this.dirty.conversations).add(id);
+    }
+  }
+
+  placeArchive(kind: 'space' | 'conversation', id: string): P.FrozenPlaceView | null {
+    const r = this.db
+      .query(
+        `SELECT a.archived_at, a.last_account_id, a.reason, i.url, i.source, i.expires_at, i.saved_at
+           FROM place_archive a
+           LEFT JOIN place_invite i ON i.kind = a.kind AND i.id = a.id
+          WHERE a.kind = ? AND a.id = ?`,
+      )
+      .get(kind, id) as Row | null;
+    if (!r) return null;
+    const invite: P.PlaceInviteView | undefined = r.url ? { url: r.url, source: r.source as P.PlaceInviteSource, ...(r.expires_at != null ? { expiresAt: r.expires_at } : {}), savedAt: r.saved_at } : undefined;
+    return { at: r.archived_at, accountId: r.last_account_id ?? null, reason: r.reason as P.FrozenPlaceView['reason'], ...(invite ? { invite } : {}) };
+  }
+
+  private allArchives(kind: 'space' | 'conversation'): Map<string, P.FrozenPlaceView> {
+    const rows = this.db
+      .query(
+        `SELECT a.id, a.archived_at, a.last_account_id, a.reason, i.url, i.source, i.expires_at, i.saved_at
+           FROM place_archive a
+           LEFT JOIN place_invite i ON i.kind = a.kind AND i.id = a.id
+          WHERE a.kind = ?`,
+      )
+      .all(kind) as Row[];
+    const out = new Map<string, P.FrozenPlaceView>();
+    for (const r of rows) {
+      const invite: P.PlaceInviteView | undefined = r.url ? { url: r.url, source: r.source as P.PlaceInviteSource, ...(r.expires_at != null ? { expiresAt: r.expires_at } : {}), savedAt: r.saved_at } : undefined;
+      out.set(r.id, { at: r.archived_at, accountId: r.last_account_id ?? null, reason: r.reason as P.FrozenPlaceView['reason'], ...(invite ? { invite } : {}) });
+    }
+    return out;
+  }
+
+  /** All descendant sections/subspaces, channels and their threads under a space. */
+  spaceDescendants(spaceId: string): { spaces: string[]; convs: string[] } {
+    const spaces: string[] = [];
+    const convSet = new Set<string>();
+    const seen = new Set<string>([spaceId]);
+    const walk = (sid: string) => {
+      for (const e of this.db.query('SELECT child_kind, child_id FROM space_edge WHERE parent_id = ?').all(sid) as Row[]) {
+        if (e.child_kind === 'space') {
+          if (!seen.has(e.child_id)) {
+            seen.add(e.child_id);
+            spaces.push(e.child_id);
+            walk(e.child_id);
+          }
+        } else convSet.add(e.child_id);
+      }
+    };
+    walk(spaceId);
+    if (convSet.size) {
+      const list = JSON.stringify([...convSet]);
+      for (const t of this.db.query('SELECT id FROM conversation WHERE parent_id IN (SELECT value FROM json_each(?))').all(list) as Row[]) convSet.add(t.id);
+    }
+    return { spaces, convs: [...convSet] };
+  }
+
+  /** Stored message and channel counts under a space (channels include forums/voice, threads count toward messages). */
+  spaceStoredStats(spaceId: string): { messages: number; channels: number } {
+    const { convs } = this.spaceDescendants(spaceId);
+    if (!convs.length) return { messages: 0, channels: 0 };
+    const list = JSON.stringify(convs);
+    const messages = (this.db.query('SELECT COUNT(*) AS n FROM message WHERE conversation_id IN (SELECT value FROM json_each(?))').get(list) as Row)?.n ?? 0;
+    const channels = (this.db.query(`SELECT COUNT(*) AS n FROM conversation WHERE shape = 'channel' AND id IN (SELECT value FROM json_each(?))`).get(list) as Row)?.n ?? 0;
+    return { messages, channels };
+  }
+
+  /** Bulk archive summary for Organize Servers: stored messages per community, saved invites, and live community count per account. */
+  spacesArchiveInfo(): P.SpacesArchiveInfoView {
+    const communities = this.db.query(`SELECT id FROM space WHERE kind = 'community'`).all() as Row[];
+    const messages: Record<string, number> = {};
+    for (const c of communities) {
+      const n = this.spaceStoredStats(c.id).messages;
+      if (n > 0) messages[c.id] = n;
+    }
+    const invites: Record<string, P.PlaceInviteView> = {};
+    for (const r of this.db.query(`SELECT id, url, source, expires_at, saved_at FROM place_invite WHERE kind = 'space'`).all() as Row[]) {
+      invites[r.id] = { url: r.url, source: r.source as P.PlaceInviteSource, ...(r.expires_at != null ? { expiresAt: r.expires_at } : {}), savedAt: r.saved_at };
+    }
+    const accountSpaces: Record<string, number> = {};
+    for (const r of this.db
+      .query(`SELECT v.account_id, COUNT(*) AS n FROM vantage v JOIN space s ON s.id = v.target_id WHERE v.target_kind = 'space' AND s.kind = 'community' GROUP BY v.account_id`)
+      .all() as Row[]) {
+      accountSpaces[r.account_id] = r.n;
+    }
+    return { messages, invites, accountSpaces };
+  }
+
+  private conversationHasMessages(id: string): boolean {
+    if (this.db.query('SELECT 1 FROM message WHERE conversation_id = ? LIMIT 1').get(id)) return true;
+    return !!this.db.query('SELECT 1 FROM conversation t JOIN message m ON m.conversation_id = t.id WHERE t.parent_id = ? LIMIT 1').get(id);
+  }
+
+  private spaceHasMessagesOrArchive(spaceId: string): boolean {
+    const { spaces, convs } = this.spaceDescendants(spaceId);
+    for (const c of convs) {
+      if (this.db.query(`SELECT 1 FROM place_archive WHERE kind = 'conversation' AND id = ?`).get(c)) return true;
+      if (this.db.query('SELECT 1 FROM message WHERE conversation_id = ? LIMIT 1').get(c)) return true;
+    }
+    for (const s of spaces) {
+      if (this.db.query(`SELECT 1 FROM place_archive WHERE kind = 'space' AND id = ?`).get(s)) return true;
+    }
+    return false;
+  }
+
+  /** Effective explicit leave policy for `kind:id`, checking ancestor spaces when a child channel/section leaves first. */
+  private leavePolicyOf(kind: 'space' | 'conversation', id: string): boolean | undefined {
+    const own = this.leavePolicies.get(`${kind}:${id}`);
+    if (own !== undefined) return own;
+    const seen = new Set<string>();
+    const queue = this.parentsOf(kind, id);
+    if (kind === 'conversation') {
+      const parent = (this.db.query('SELECT parent_id FROM conversation WHERE id = ?').get(id) as Row | null)?.parent_id;
+      if (parent) {
+        const pPol = this.leavePolicies.get(`conversation:${parent}`);
+        if (pPol !== undefined) return pPol;
+        queue.push(...this.parentsOf('conversation', parent));
+      }
+    }
+    while (queue.length) {
+      const sid = queue.shift()!;
+      if (seen.has(sid)) continue;
+      seen.add(sid);
+      const sp = this.leavePolicies.get(`space:${sid}`);
+      if (sp !== undefined) return sp;
+      queue.push(...this.parentsOf('space', sid));
+    }
+    return undefined;
+  }
+
+  private freezePlace(kind: 'space' | 'conversation', id: string, accountId: string | null, reason: P.FrozenPlaceView['reason'] = 'left', at = Date.now()) {
+    this.db
+      .query(
+        `INSERT INTO place_archive (kind, id, archived_at, last_account_id, reason) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (kind, id) DO UPDATE SET archived_at = excluded.archived_at, last_account_id = COALESCE(excluded.last_account_id, last_account_id), reason = excluded.reason`,
+      )
+      .run(kind, id, at, accountId, reason);
+    (kind === 'space' ? this.dirty.spaces : this.dirty.conversations).add(id);
+  }
+
+  /** Permanently delete a frozen archive and its stored messages (refused while any live vantage remains). */
+  purgeArchive(kind: 'space' | 'conversation', id: string): boolean {
+    if (this.db.query('SELECT 1 FROM vantage WHERE target_kind = ? AND target_id = ?').get(kind, id)) return false;
+    const exists = this.db.query(`SELECT 1 FROM ${kind === 'space' ? 'space' : 'conversation'} WHERE id = ?`).get(id);
+    if (!exists) return false;
+    const tx = this.db.transaction(() => {
+      if (kind === 'space') {
+        const { spaces, convs } = this.spaceDescendants(id);
+        for (const cid of convs) {
+          if (this.db.query(`SELECT 1 FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).get(cid)) continue;
+          this.db.query(`DELETE FROM place_archive WHERE kind = 'conversation' AND id = ?`).run(cid);
+          this.db.query(`DELETE FROM place_invite WHERE kind = 'conversation' AND id = ?`).run(cid);
+          this.db.query('DELETE FROM conversation WHERE id = ?').run(cid);
+          this.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(cid);
+          this.db.query(`DELETE FROM folder_item WHERE item_kind = 'conversation' AND item_id = ?`).run(cid);
+          this.dirty.removed.push({ t: 'conversation.removed', id: cid });
+        }
+        for (const sid of [...spaces, id]) {
+          if (this.db.query(`SELECT 1 FROM vantage WHERE target_kind = 'space' AND target_id = ?`).get(sid)) continue;
+          this.db.query(`DELETE FROM place_archive WHERE kind = 'space' AND id = ?`).run(sid);
+          this.db.query(`DELETE FROM place_invite WHERE kind = 'space' AND id = ?`).run(sid);
+          this.db.query('DELETE FROM space WHERE id = ?').run(sid);
+          this.forgetMembers(sid);
+          this.db.query(`DELETE FROM space_edge WHERE parent_id = ? OR (child_kind = 'space' AND child_id = ?)`).run(sid, sid);
+          this.db.query(`DELETE FROM folder_item WHERE item_kind = 'space' AND item_id = ?`).run(sid);
+          this.dirty.removed.push({ t: 'space.removed', id: sid });
+        }
+      } else {
+        const threads = (this.db.query('SELECT id FROM conversation WHERE parent_id = ?').all(id) as Row[]).map((r) => r.id as string);
+        for (const cid of [...threads, id]) {
+          if (this.db.query(`SELECT 1 FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).get(cid)) continue;
+          this.db.query(`DELETE FROM place_archive WHERE kind = 'conversation' AND id = ?`).run(cid);
+          this.db.query(`DELETE FROM place_invite WHERE kind = 'conversation' AND id = ?`).run(cid);
+          this.db.query('DELETE FROM conversation WHERE id = ?').run(cid);
+          this.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(cid);
+          this.db.query(`DELETE FROM folder_item WHERE item_kind = 'conversation' AND item_id = ?`).run(cid);
+          this.dirty.removed.push({ t: 'conversation.removed', id: cid });
+        }
+      }
+    });
+    tx();
+    return true;
+  }
+
   private leave(acc: AccountRow, kind: 'space' | 'conversation', nativeId: string) {
     const id = hubId(kind === 'space' ? 'spc' : 'cnv', acc.network, nativeId);
     this.db.query('DELETE FROM vantage WHERE account_id = ? AND target_kind = ? AND target_id = ?').run(acc.id, kind, id);
+    const policy = this.leavePolicyOf(kind, id);
     const still = this.db.query('SELECT 1 FROM vantage WHERE target_kind = ? AND target_id = ?').get(kind, id);
-    if (still) {
-      (kind === 'space' ? this.dirty.spaces : this.dirty.conversations).add(id);
-      return;
-    }
     if (kind === 'space') {
+      // Also drop this account's vantages on any descendants (GUILD_DELETE arrives without per-channel leave events).
+      const { spaces, convs } = this.spaceDescendants(id);
+      const keepTree = policy === true || (policy !== false && this.spaceHasMessagesOrArchive(id));
+      for (const cid of convs) {
+        const had = this.db.query(`DELETE FROM vantage WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).run(acc.id, cid).changes;
+        if (!had) continue;
+        if (this.db.query(`SELECT 1 FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).get(cid)) {
+          this.dirty.conversations.add(cid);
+        } else if (keepTree || (policy !== false && this.conversationHasMessages(cid))) {
+          this.freezePlace('conversation', cid, acc.id, 'left');
+        } else {
+          this.db.query('DELETE FROM conversation WHERE id = ?').run(cid);
+          this.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(cid);
+          this.dirty.removed.push({ t: 'conversation.removed', id: cid });
+        }
+      }
+      for (const sid of spaces) {
+        const had = this.db.query(`DELETE FROM vantage WHERE account_id = ? AND target_kind = 'space' AND target_id = ?`).run(acc.id, sid).changes;
+        if (!had) continue;
+        if (this.db.query(`SELECT 1 FROM vantage WHERE target_kind = 'space' AND target_id = ?`).get(sid)) {
+          this.dirty.spaces.add(sid);
+        } else if (keepTree || (policy !== false && this.spaceHasMessagesOrArchive(sid))) {
+          this.freezePlace('space', sid, acc.id, 'left');
+        } else {
+          this.db.query('DELETE FROM space WHERE id = ?').run(sid);
+          this.forgetMembers(sid);
+          this.db.query(`DELETE FROM space_edge WHERE parent_id = ? OR (child_kind = 'space' AND child_id = ?)`).run(sid, sid);
+          this.dirty.removed.push({ t: 'space.removed', id: sid });
+        }
+      }
+      if (still) {
+        this.dirty.spaces.add(id);
+        return;
+      }
+      // Freeze whenever keep was requested OR stored messages exist anywhere under this space (main principle: stored messages never vanish).
+      if (this.db.query('SELECT 1 FROM space WHERE id = ?').get(id) && keepTree) {
+        this.freezePlace('space', id, acc.id, 'left');
+        return;
+      }
+      this.db.query(`DELETE FROM place_archive WHERE kind = 'space' AND id = ?`).run(id);
       this.db.query('DELETE FROM space WHERE id = ?').run(id);
       this.forgetMembers(id);
       this.db.query(`DELETE FROM space_edge WHERE parent_id = ? OR (child_kind = 'space' AND child_id = ?)`).run(id, id);
       this.dirty.removed.push({ t: 'space.removed', id });
     } else {
+      // Telegram forum upgraded to a space (forum-space.test.ts): the same nativeId is now a live space, so drop the empty container without touching its topics.
+      const replacedBySpace =
+        policy === undefined &&
+        !this.db.query('SELECT 1 FROM message WHERE conversation_id = ? LIMIT 1').get(id) &&
+        !!this.db.query(`SELECT 1 FROM vantage WHERE account_id = ? AND target_kind = 'space' AND target_id = ?`).get(acc.id, hubId('spc', acc.network, nativeId));
+      const threads = replacedBySpace ? [] : (this.db.query('SELECT id FROM conversation WHERE parent_id = ?').all(id) as Row[]).map((r) => r.id as string);
+      const keep = !replacedBySpace && (policy === true || (policy !== false && this.conversationHasMessages(id)));
+      for (const tid of threads) {
+        const had = this.db.query(`DELETE FROM vantage WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).run(acc.id, tid).changes;
+        if (!had) continue;
+        if (this.db.query(`SELECT 1 FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).get(tid)) {
+          this.dirty.conversations.add(tid);
+        } else if (keep && (policy === true || this.conversationHasMessages(tid))) {
+          this.freezePlace('conversation', tid, acc.id, 'left');
+        } else {
+          this.db.query(`DELETE FROM place_archive WHERE kind = 'conversation' AND id = ?`).run(tid);
+          this.db.query('DELETE FROM conversation WHERE id = ?').run(tid);
+          this.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(tid);
+          this.dirty.removed.push({ t: 'conversation.removed', id: tid });
+        }
+      }
+      if (still) {
+        this.dirty.conversations.add(id);
+        return;
+      }
+      if (this.db.query('SELECT 1 FROM conversation WHERE id = ?').get(id) && keep) {
+        this.freezePlace('conversation', id, acc.id, 'left');
+        return;
+      }
+      this.db.query(`DELETE FROM place_archive WHERE kind = 'conversation' AND id = ?`).run(id);
       this.db.query('DELETE FROM conversation WHERE id = ?').run(id);
       this.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(id);
       this.dirty.removed.push({ t: 'conversation.removed', id });
@@ -2901,7 +3240,7 @@ export class Store {
       statuses: any(logged, 'status'),
       presence: any(logged, 'presence'),
       members: any('SELECT 1 FROM membership'),
-      voice: voiceKept(this),
+      voice: voiceKept(this) || activityPeopleKept(this),
       profiles: any('SELECT 1 FROM profile_version'),
     };
   }
@@ -2912,7 +3251,7 @@ export class Store {
       this.db.query('DELETE FROM member_coverage').run();
       return this.db.query('DELETE FROM membership').run().changes;
     }
-    if (what === 'voice') return eraseVoice(this);
+    if (what === 'voice') return eraseVoice(this) + eraseActivityPeople(this);
     // Earlier versions of profiles; the last answer each network gave stays, as it does with the switch off.
     if (what === 'profiles') return this.db.query('DELETE FROM profile_version').run().changes;
     if (what === 'statuses' || what === 'presence')
@@ -3054,7 +3393,7 @@ export class Store {
     return this.media(url, pickVia(rows, url));
   }
 
-  spaceView(r: Row, accountIds?: string[], mute?: string | null): P.SpaceView {
+  spaceView(r: Row, accountIds?: string[], mute?: string | null, frozen?: P.FrozenPlaceView | null): P.SpaceView {
     let acc = accountIds;
     let nm = mute;
     if (!acc) {
@@ -3062,8 +3401,20 @@ export class Store {
       acc = vs.map((v) => v.account_id);
       nm = vs.find((v) => v.native_mute)?.native_mute ?? null;
     }
-    const via = acc[0] ?? null;
-    return { id: r.id, network: r.network, nativeId: r.native_id, kind: r.kind, name: r.name, topic: r.topic, icon: this.media(r.icon_url, via), accountIds: acc, nativeMute: json(nm, null) };
+    const fr = !acc.length ? (frozen !== undefined ? frozen : this.placeArchive('space', r.id)) : null;
+    const via = acc[0] ?? (fr?.accountId && this.account(fr.accountId) ? fr.accountId : null);
+    return {
+      id: r.id,
+      network: r.network,
+      nativeId: r.native_id,
+      kind: r.kind,
+      name: r.name,
+      topic: r.topic,
+      icon: this.media(r.icon_url, via),
+      accountIds: acc,
+      nativeMute: json(nm, null),
+      ...(fr ? { frozen: fr } : {}),
+    };
   }
 
   edgesOfSpace(id: string): P.SpaceEdgeView[] {
@@ -3072,7 +3423,7 @@ export class Store {
 
   private preview(m: Row | null | undefined): P.MessagePreview | null {
     if (!m) return null;
-    return { id: m.id, authorId: m.author_id, ts: m.ts, kind: m.kind, text: m.deleted ? 'Message deleted' : previewText(m.body, m.kind) };
+    return { id: m.id, authorId: m.author_id, ts: m.ts, kind: m.kind, text: m.deleted ? 'Message deleted' : previewOfRow(m as { body: string; kind: string; extra?: string | null }) };
   }
 
   conversationView(id: string): P.ConversationView | null {
@@ -3120,9 +3471,10 @@ export class Store {
     );
     const pending = rows.some((r) => r.shape === 'direct') ? pendingLinks(this.db) : undefined;
     const threads = this.threadPartsOf(rows);
+    const archives = this.allArchives('conversation');
     return rows.map((r) => {
       const ps = (parts.get(r.id) ?? []).map((p) => p.identity_id as string);
-      return this.assembleConversation(r, (edges.get(r.id) ?? []).map((e) => e.parent_id), ps, vants.get(r.id) ?? [], lasts.get(r.last_message_id) ?? null, this.peerOf(r, ps), pending, threads.get(r.id));
+      return this.assembleConversation(r, (edges.get(r.id) ?? []).map((e) => e.parent_id), ps, vants.get(r.id) ?? [], lasts.get(r.last_message_id) ?? null, this.peerOf(r, ps), pending, threads.get(r.id), archives.get(r.id) ?? null);
     });
   }
 
@@ -3133,8 +3485,9 @@ export class Store {
     return ((this.db.query('SELECT person_id FROM identity WHERE id = ?').get(peer) as Row) ?? {}).person_id ?? null;
   }
 
-  private assembleConversation(r: Row, spaceIds: string[], parts: string[], vs: Row[], last: Row | null, peer: string | null, links?: Map<string, P.PendingLinkView>, th?: ThreadParts & { firstRow?: Row | null }): P.ConversationView {
-    const via = vs[0]?.account_id ?? null;
+  private assembleConversation(r: Row, spaceIds: string[], parts: string[], vs: Row[], last: Row | null, peer: string | null, links?: Map<string, P.PendingLinkView>, th?: ThreadParts & { firstRow?: Row | null }, frozen?: P.FrozenPlaceView | null): P.ConversationView {
+    const fr = !vs.length ? (frozen !== undefined ? frozen : this.placeArchive('conversation', r.id)) : null;
+    const via = vs[0]?.account_id ?? (fr?.accountId && this.account(fr.accountId) ? fr.accountId : null);
     // A DM: a friend request between one of its accounts and the other person, either way (add.ts pendingLinks).
     const other = r.shape === 'direct' && links?.size ? parts.find((p) => !this.isSelf(p)) : undefined;
     const pending = other ? vs.map((v) => links!.get(`${v.account_id}\0${other}`)).find((x) => !!x) : undefined;
@@ -3161,6 +3514,7 @@ export class Store {
       ...(th?.thread || th?.firstRow ? { thread: this.threadView(th, via) } : {}),
       ...(th?.forum ? { forum: th.forum } : {}),
       ...(r.variant === 'follow' ? this.postFollowPart(r.id) : {}),
+      ...(fr ? { frozen: fr } : {}),
     };
   }
 
@@ -3502,11 +3856,14 @@ export class Store {
       const feed = fi ? feedView(fi, r.network, (u) => this.media(u, seenVia[0])) : null;
       // A logged post (posts.ts, docs/feed.md "Threads"): the post as the network last showed it.
       const post = extra.post && typeof extra.post === 'object' && typeof extra.post.id === 'string' ? postView({ ...extra.post, text: r.body }, r.network, (u) => this.media(u, seenVia[0])) : null;
+      // Posts sent in the message (docs/rich-messages.md "Shared posts"): as a feed's cards, hub ids and signed pictures.
+      const shared = sealed ? [] : sharedOf(extra).map((p) => postView(withoutHiddenGuests(p), r.network, (u) => this.media(u, seenVia[0])));
       return {
         ...(encryptionWarning ? { encryptionWarning } : {}),
         ...(forward ? { forward } : {}),
         ...(feed ? { feed } : {}),
         ...(post ? { post } : {}),
+        ...(shared.length ? { shared } : {}),
         ...extras,
         id: r.id,
         conversationId: r.conversation_id,
@@ -3678,6 +4035,8 @@ export class Store {
     for (const m of msgs) {
       if (m.authorId) ids.add(m.authorId);
       for (const r of m.reactions) for (const i of r.identityIds) ids.add(i);
+      // Who wrote the posts it carries (already hub ids: postView).
+      for (const p of m.shared ?? []) for (const a of postAuthors(p)) ids.add(a);
     }
     // Mentions inside bodies: <@nativeId>
     const natives = new Map<string, Set<string>>();
@@ -4526,6 +4885,8 @@ export class Store {
 
     const links = pendingLinks(db);
     const threads = this.threadPartsOf(convRows);
+    const convArchives = this.allArchives('conversation');
+    const spaceArchives = this.allArchives('space');
     const conversationEdges: (string | null)[][] = [];
     const conversations = convRows.map((r) => {
       const ps = (P_.get(r.id) ?? []).map((p) => p.identity_id);
@@ -4541,6 +4902,7 @@ export class Store {
         peer,
         links,
         threads.get(r.id),
+        convArchives.get(r.id) ?? null,
       );
     });
 
@@ -4551,7 +4913,7 @@ export class Store {
     const persons = (db.query('SELECT * FROM person').all() as Row[]).map((p) => this.personView(p, (idsByPerson.get(p.id) ?? []).map((i) => i.id), vias));
     const spaces = (db.query('SELECT * FROM space').all() as Row[]).map((s) => {
       const vs = VS.get(s.id) ?? [];
-      return this.spaceView(s, vs.map((v) => v.account_id), vs.find((v) => v.native_mute)?.native_mute ?? null);
+      return this.spaceView(s, vs.map((v) => v.account_id), vs.find((v) => v.native_mute)?.native_mute ?? null, spaceArchives.get(s.id) ?? null);
     });
     const self = db.query('SELECT id FROM person WHERE is_self = 1').get() as Row | null;
     return {

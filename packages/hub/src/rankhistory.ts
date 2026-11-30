@@ -17,9 +17,9 @@ import { QUIET_VARIANTS_SQL } from './feed.ts';
 import type * as P from '@dither-chat/protocol';
 import { decayed } from '@dither-chat/protocol';
 import { emptyTally, foldMessage, freshState, PIN_FOR, scoreConversation, sumTallies, voteDirection, votesAt, type ConvState, type ScoreInput, type Scored, type Tally } from './attention.ts';
-import { bondAt, bondScale, groupBondAt, mergeBonds } from './bonds.ts';
+import { bondAt, chatBondAt, mergeBonds } from './bonds.ts';
 import { HORIZON, mailRankFeatures, rankFeatures, type MailFacts, type Moment, type Opened } from './rank.ts';
-import { MAIL_INBOX, MAIL_WINDOW } from './mail/attention.ts';
+import { MAIL_DIRECT_TO_MAX, MAIL_INBOX, MAIL_WINDOW } from './mail/attention.ts';
 import type { Triage } from './triage.ts';
 import { DEFAULT_MAIL_OWED_TABLE, type OwedTable } from './owed.ts';
 import { FACTS_SQL, factsOf, type MessageFacts, type NeedsModel } from './needsreply.ts';
@@ -179,8 +179,9 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
   const last = c.lastMessageAt ?? 0;
   const listed = (unread > 0 && t - last <= W.unread) || (!!turn && t - turn.addressed! <= W.owed) || t - last <= W.recent || (there !== null && t - there <= W.opened);
   if (!listed) return null;
-  const person = turn?.authorKey?.startsWith('per_') ? turn.authorKey : null;
-  const author = turn?.authorKey ? sumTallies([...(w.mailTallies?.get(turn.authorKey)?.values() ?? []), ...(person ? (w.tallies.get(person)?.values() ?? []) : [])], t) : null;
+  const authorKey = turn?.authorKey ?? (m.from ? (w.personOf?.get(m.from) ?? m.from) : null);
+  const person = authorKey?.startsWith('per_') ? authorKey : null;
+  const author = authorKey ? sumTallies([...(w.mailTallies?.get(authorKey)?.values() ?? []), ...(person ? (w.tallies.get(person)?.values() ?? []) : [])], t) : null;
   const sender = m.from ? (w.personOf?.get(m.from) ?? null) : null;
   return {
     conv: c,
@@ -246,14 +247,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
     if (!c.listed && ((!mentions && !pushedUnread) || c.muted)) continue;
     const turn = c.state.turn?.addressed != null ? c.state.turn : null;
     const author = turn?.authorKey ? sumTallies([...(w.tallies.get(turn.authorKey)?.values() ?? [])], t) : null;
-    const bond =
-      !w.bonds?.size || !c.peers?.length
-        ? 0
-        : c.shape === 'direct'
-          ? bondScale(bondAt(w.bonds.get(c.peers[0]), t))
-          : c.shape === 'group'
-            ? groupBondAt(c.peers, w.bonds, t)
-            : 0;
+    const bond = chatBondAt(c.shape, c.peers, w.bonds, t);
     out.push({
       conv: c,
       lastThere: there,
@@ -360,6 +354,15 @@ export function loadWorld(db: Database, mutedOf: (id: string, shape: string) => 
   }
   const bonds = o.bonds ? mergeBonds(db, o.bonds) : undefined;
   const mail = o.mail && hasMail(db) ? loadMail(db, convs) : null;
+  // Historical mail visits before mail/routes.ts logged `visit.sent`: recover replies sent during or within 30 min of the stay.
+  const mailSent = new Map<string, number[]>();
+  if (mail) {
+    for (const r of db.query(`SELECT thread_id, received_at FROM mail_message WHERE addressed = 'self' AND draft = 0 AND received_at >= ?`).all(since) as { thread_id: string; received_at: number }[]) {
+      let list = mailSent.get(r.thread_id);
+      if (!list) mailSent.set(r.thread_id, (list = []));
+      list.push(r.received_at);
+    }
+  }
   const stays: Stay[] = [];
   for (const v of db
     .query(
@@ -370,7 +373,8 @@ export function loadWorld(db: Database, mutedOf: (id: string, shape: string) => 
     // A mail thread's: from the Mail page or an inbox row (a `conversation` stay with its id, before 2026-11-20).
     if (v.conversation_id?.startsWith('mth_')) {
       if (!mail) continue;
-      stays.push({ id: v.id, start: v.start_at, end: v.end_at, active: v.active, source: v.source, rank: v.rank, shadowRank: v.shadow_rank, sent: v.sent, key: `mail:${v.conversation_id}`, targets: [v.conversation_id] });
+      const sent = v.sent > 0 || (mailSent.get(v.conversation_id)?.some((ts) => ts >= v.start_at && ts <= v.end_at + 30 * 60_000) ?? false) ? Math.max(1, v.sent) : 0;
+      stays.push({ id: v.id, start: v.start_at, end: v.end_at, active: v.active, source: v.source, rank: v.rank, shadowRank: v.shadow_rank, sent, key: `mail:${v.conversation_id}`, targets: [v.conversation_id] });
       continue;
     }
     if (v.view === 'mail') continue;
@@ -453,6 +457,7 @@ const FOLD = `
 
 const MAIL_FOLD = `
   SELECT m.id, m.thread_id AS cid, m.received_at AS ts, lower(trim(m.from_addr)) AS author, m.addressed, m.in_reply_to, m.message_id_hdr, m.class,
+         json_array_length(m.to_json) AS to_count,
          mt.decision, mt.level, mt.score, mt.delivered, mt.feedback, mt.facts LIKE '%"question":true%' AS question
   FROM mail_message m LEFT JOIN mail_triage mt ON mt.message_id = m.id
   WHERE m.thread_id IN (SELECT value FROM json_each(?)) AND m.draft = 0 ORDER BY m.received_at, m.id`;
@@ -509,6 +514,7 @@ export class Rebuild {
     if (me && r.message_id_hdr) m.mine.add(r.message_id_hdr);
     const person = r.author ? (w.personOf?.get(r.author) ?? null) : null;
     const key = person ?? (r.author || null);
+    const directTo = r.addressed === 'to' && (c.shape === 'direct' || (r.to_count ?? 1) <= MAIL_DIRECT_TO_MAX);
     foldMessage(
       c.state,
       (k) => {
@@ -526,7 +532,7 @@ export class Rebuild {
         authorKey: key,
         mine: me,
         bot: r.class === 'bulk',
-        mentionsMe: r.addressed === 'to',
+        mentionsMe: directTo,
         repliesToMe: !!r.in_reply_to && m.mine.has(r.in_reply_to),
         question: !!r.question,
         pushed: !!r.delivered,
@@ -543,7 +549,7 @@ export class Rebuild {
     m.from = r.author || null;
     if (r.ts >= w.logStart) {
       const level = r.feedback ?? r.level ?? r.decision;
-      c.incoming.push({ ts: r.ts, mention: r.addressed === 'to', pushed: !!r.delivered, level: level && level !== 'silent' ? level : null, score: r.delivered ? (r.score ?? null) : null, vote: null, votedAt: null });
+      c.incoming.push({ ts: r.ts, mention: directTo, pushed: !!r.delivered, level: level && level !== 'silent' ? level : null, score: r.delivered ? (r.score ?? null) : null, vote: null, votedAt: null });
     }
   }
 

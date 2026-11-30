@@ -144,6 +144,20 @@ describe('owed and unread', () => {
     expect(w.hub.store.all<{ addressed: number; answered_at: number; shape: string }>('SELECT addressed, answered_at, shape FROM mail_owed_turn WHERE thread_id = ?', t)).toEqual([{ addressed: at - 12 * DAY, answered_at: at, shape: 'direct' }]);
   });
 
+  test('a large group To: blast does not count as a direct mention owed turn, while a small group To: still does', async () => {
+    const at = T0 + 10 * DAY;
+    const extras = Array.from({ length: 6 }, (_, i) => ({ name: `User ${i}`, email: `u${i}@example.org` }));
+    const w = await world((put) => {
+      put({ messageId: '<blast1@x>', from: [SAM], to: [ME, ALICE, JO, ...extras], subject: 'Team update', receivedAt: at - 2 * H, flags: { seen: false } });
+      put({ messageId: '<small1@x>', from: [SAM], to: [ME, ALICE], subject: 'Quick sync', receivedAt: at - 2 * H, flags: { seen: false } });
+    }, at);
+    const blast = w.mail().get(tid(w.hub, '<blast1@x>'))!;
+    const small = w.mail().get(tid(w.hub, '<small1@x>'))!;
+    expect(blast.owedSince).toBeNull();
+    expect(small.owedSince).toBe(at - 2 * H);
+    expect(small.score).toBeGreaterThan(blast.score);
+  });
+
   test("mail's owed table is fitted on mail's turns, kept, and read back; a fold of another version is made again", async () => {
     const w = await world((put) => put({ messageId: '<f1@x>', from: [SAM], to: [ME], subject: 'Hi', receivedAt: T0 + 9 * DAY }));
     const a = mailAttention(w.hub)!;
@@ -261,6 +275,9 @@ describe('the listing window', () => {
     }, at);
     const listed = () => [...w.mail().keys()].map((id) => w.hub.store.thread(id)!.subject).sort();
     expect(listed()).toEqual(['Owed', 'Re: Answered r', 'Unread']);
+    // A quiet preload (e.g. fetching thread metadata for a menu) does not stamp opened_at or relist an old thread.
+    w.hub.threadDetail(tid(w.hub, '<o1@x>'), { quiet: true });
+    expect(listed()).toEqual(['Owed', 'Re: Answered r', 'Unread']);
     // Opening an old one lists it for two days.
     w.hub.threadDetail(tid(w.hub, '<o1@x>'));
     expect(listed()).toEqual(['Owed', 'Re: Answered o', 'Re: Answered r', 'Unread']);
@@ -352,6 +369,10 @@ describe('how you answer someone, over all of it', () => {
     }, at);
     const v = w.mail().get(tid(w.hub, '<q3@x>'))!;
     expect(v.reasons.some((r) => /^You usually reply to Sam Rivera within 30 minutes; unanswered for 2 hours/.test(r))).toBe(true);
+    // A brand-new thread from a correspondent you answer regularly inherits their pooled relationship strength.
+    const exp = w.attention.explain(tid(w.hub, '<q3@x>')) as { relationship: number; parts: Record<string, number> };
+    expect(exp.relationship).toBeGreaterThan(0.25);
+    expect(exp.parts.relationship).toBeGreaterThan(6);
     // Chat's scoring of the same person sums these (attention.ts otherTallies), and nobody else's.
     const person = w.chat.one<{ person_id: string }>('SELECT person_id FROM identity WHERE id = ?', hubId('idn', 'email', SAM.email))!.person_id;
     const t = w.attention.otherTallies!(person);

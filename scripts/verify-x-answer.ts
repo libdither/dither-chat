@@ -95,7 +95,7 @@ try {
   await page.until(`!!document.querySelector('${focalLike}') && document.querySelectorAll('.ct-node').length > 0`, 20000);
   const bar = await page.eval<any>(`(() => { const b = document.querySelector('.thread-focal .post-actions'); return { buttons: [...b.querySelectorAll('.pa-btn')].map((x) => x.className.replace('pa-btn ', '').trim()), like: b.querySelector('.pa-btn.like').textContent, title: b.querySelector('.pa-btn.like').title }; })()`);
   // No Reply: the box under it is where a reply is written.
-  check('under your post: repost and like, with counts', bar.buttons.join(',') === 'repost,like' && /41/.test(bar.like), bar);
+  check('under your post: repost, like and bookmark, with counts', bar.buttons.join(',') === 'repost,like,bookmark' && /41/.test(bar.like), bar);
   check('…the like button says it shows who on hovering', /hover to see who/.test(bar.title), bar.title);
   await hover(focalLike);
   await page.until(`document.querySelectorAll('.pa-pop .post-reactor').length >= 5`, 10000);

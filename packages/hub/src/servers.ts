@@ -6,12 +6,14 @@
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
-import { gateAnswerProblem, NETWORK_META, nickProblem } from '@dither-chat/protocol';
+import { gateAnswerProblem, NETWORK_META, NETWORK_SPACE_CAP, nickProblem, normalizePlaceInvite } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { recordAboutInvite } from './about.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Cmd =
   | { t: 'about'; target: P.AboutTarget }
+  | { t: 'configure'; target: P.AboutTarget; change: P.AboutChange }
   | { t: 'scheduledEvents'; space: string }
   | { t: 'rsvp'; space: string; event: string; occurrence?: string; interested: boolean }
   | { t: 'leave'; target: P.AboutTarget; silent?: boolean; admins?: string[]; forget?: true }
@@ -307,9 +309,96 @@ export class Servers {
     return { now: this.now, events };
   }
 
-  // ------------------------------------------------------------ leaving
+  // ------------------------------------------------------------ leaving & archives
 
-  /** POST /api/(spaces|conversations)/:id/leave { accountId?, silent? }: through the account whose view it is. */
+  /** GET /api/spaces/archive-info: cheap bulk summary for Organize Servers. */
+  archiveInfo(): P.SpacesArchiveInfoView {
+    return this.d.store.spacesArchiveInfo();
+  }
+
+  /** GET /api/spaces/:id/leave-info: everything the Leave & Freeze dialog needs before acting. */
+  async leaveInfo(spaceId: string, requested?: string | null): Promise<P.SpaceLeaveInfoView> {
+    const t = this.space(spaceId);
+    const accountId = this.spaceAccount(spaceId, requested);
+    const stats = this.d.store.spaceStoredStats(spaceId);
+    const accountSpaceCount = accountId
+      ? (this.d.store.one<{ n: number }>(`SELECT COUNT(*) AS n FROM vantage v JOIN space s ON s.id = v.target_id WHERE v.account_id = ? AND v.target_kind = 'space' AND s.kind = 'community'`, accountId)?.n ?? 0)
+      : 0;
+    const cap = NETWORK_SPACE_CAP[t.network];
+    let leaving: P.AboutLeaving | null = null;
+    let canCreateInvite = false;
+    let createInviteReason: string | undefined;
+    let stale: string | undefined;
+    if (accountId && this.d.online(accountId) && caps(this.d.store, accountId).includes('about')) {
+      try {
+        const fresh = await this.d.command<P.About>(accountId, { t: 'about', target: { kind: 'space', nativeId: t.nativeId } }, 30_000);
+        recordAboutInvite(this.d.store, 'space', spaceId, t.network, fresh);
+        leaving = fresh.leaving ?? null;
+        canCreateInvite = !!fresh.invite?.canCreate && caps(this.d.store, accountId).includes('configure');
+        if (!canCreateInvite && fresh.invite?.reason) createInviteReason = fresh.invite.reason;
+      } catch (e) {
+        stale = `Could not ask ${NETWORK_META[t.network].name}: ${(e as Error).message}`;
+      }
+    } else if (!accountId) {
+      stale = this.d.store.placeArchive('space', spaceId) ? 'You already left this server.' : 'None of your accounts is in this server.';
+    } else if (!this.d.online(accountId)) {
+      stale = `${NETWORK_META[t.network].name} · ${this.d.store.account(accountId)?.label} is not connected.`;
+    } else {
+      stale = `This account's adapter cannot read server settings yet.`;
+    }
+    if (!leaving) {
+      const kept = this.d.store.one<{ data: string }>('SELECT data FROM about WHERE target_id = ? ORDER BY (account_id = ?) DESC, fetched_at DESC LIMIT 1', spaceId, accountId ?? '');
+      if (kept) {
+        try {
+          const parsed = JSON.parse(kept.data) as P.About;
+          recordAboutInvite(this.d.store, 'space', spaceId, t.network, parsed);
+          leaving = parsed.leaving ?? null;
+        } catch {}
+      }
+    }
+    return {
+      spaceId,
+      accountId,
+      leaving,
+      storedMessages: stats.messages,
+      storedChannels: stats.channels,
+      invite: this.d.store.placeInvite('space', spaceId),
+      canCreateInvite,
+      ...(createInviteReason ? { createInviteReason } : {}),
+      accountSpaceCount,
+      ...(cap !== undefined ? { accountSpaceCap: cap } : {}),
+      ...(stale ? { stale } : {}),
+    };
+  }
+
+  /** PUT /api/(spaces|conversations)/:id/invite { url }: remember an invite link/code for rejoining later. */
+  setInvite(kind: 'space' | 'conversation', id: string, rawUrl: unknown): P.PlaceInviteView {
+    const t = this.d.store.nativeOf(kind, id);
+    if (!t) throw new ServersError(`no such ${kind}`, 404);
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) throw new ServersError('Paste an invite link or code', 400);
+    const norm = normalizePlaceInvite(t.network, rawUrl);
+    if (!norm) throw new ServersError(`That isn't a valid ${NETWORK_META[t.network].name} invite link or code`, 400);
+    return this.d.store.savePlaceInvite(kind, id, { url: norm.url, source: 'manual', expiresAt: null });
+  }
+
+  /** DELETE /api/(spaces|conversations)/:id/invite: forget the saved invite link. */
+  clearInvite(kind: 'space' | 'conversation', id: string): { cleared: true } {
+    const t = this.d.store.nativeOf(kind, id);
+    if (!t) throw new ServersError(`no such ${kind}`, 404);
+    this.d.store.clearPlaceInvite(kind, id);
+    return { cleared: true };
+  }
+
+  /** DELETE /api/(spaces|conversations)/:id/archive: permanently remove a frozen archive and its stored messages. */
+  purgeArchive(kind: 'space' | 'conversation', id: string): { deleted: true } {
+    const t = this.d.store.nativeOf(kind, id);
+    if (!t) throw new ServersError(`no such ${kind}`, 404);
+    if (this.d.store.vantageAccounts(kind, id).length) throw new ServersError(`Leave this ${kind} before deleting its stored archive.`, 409);
+    if (!this.d.store.purgeArchive(kind, id)) throw new ServersError(`no archived ${kind}`, 404);
+    return { deleted: true };
+  }
+
+  /** POST /api/(spaces|conversations)/:id/leave { accountId?, silent?, keep?, inviteUrl?, createInvite? }: through the account whose view it is. */
   async leave(kind: 'space' | 'conversation', id: string, b: P.LeaveRequest): Promise<P.LeaveResult> {
     const t = this.d.store.nativeOf(kind, id);
     if (!t) throw new ServersError(`no such ${kind}`, 404);
@@ -322,6 +411,40 @@ export class Servers {
     });
     const leaving = fresh?.leaving;
     if (!leaving?.can) throw new ServersError(leaving?.reason ?? `You cannot leave this ${kind} from here.`, 403);
+    // Capture any vanity or permanent invite before leaving.
+    recordAboutInvite(this.d.store, kind, id, t.network, fresh);
+    if (typeof b.inviteUrl === 'string' && b.inviteUrl.trim()) {
+      const norm = normalizePlaceInvite(t.network, b.inviteUrl);
+      if (!norm) throw new ServersError(`That isn't a valid ${NETWORK_META[t.network].name} invite link or code`, 400);
+      const sources: P.PlaceInviteSource[] = ['vanity', 'created', 'existing', 'joined', 'manual'];
+      const source = b.inviteSource && sources.includes(b.inviteSource) ? b.inviteSource : 'manual';
+      this.d.store.savePlaceInvite(kind, id, { url: norm.url, source, expiresAt: null });
+    }
+    let inviteError: string | undefined;
+    if (b.createInvite === true && kind === 'space') {
+      const cur = this.d.store.placeInvite(kind, id);
+      const hasPermanent = !!cur && cur.expiresAt == null;
+      if (!hasPermanent) {
+        if (!fresh.invite?.canCreate || !caps(this.d.store, acc.id).includes('configure')) {
+          inviteError = fresh.invite?.reason ?? 'You cannot create an invite link here.';
+        } else {
+          try {
+            const beforeCodes = new Set((fresh.invite.links ?? []).map((l) => l.code));
+            const after = await this.d.command<P.About>(acc.id, { t: 'configure', target, change: { key: 'invite', op: 'create', maxAge: 0, maxUses: 0 } }, 30_000);
+            const links = after?.invite?.links ?? [];
+            const made = links.find((l) => !beforeCodes.has(l.code)) ?? links[0];
+            const rawUrl = made?.url ?? after?.invite?.link ?? null;
+            const norm = rawUrl ? normalizePlaceInvite(t.network, rawUrl) : null;
+            if (!norm) throw new Error('The network did not return an invite link');
+            this.d.store.savePlaceInvite(kind, id, { url: norm.url, source: 'created', expiresAt: made?.expiresAt ?? null });
+          } catch (e) {
+            // Do not leave if the user explicitly asked for a permanent invite first and we have none saved.
+            if (!cur) throw new ServersError(`Could not create an invite before leaving: ${(e as Error).message}`, 502);
+            inviteError = (e as Error).message;
+          }
+        }
+      }
+    }
     const silent = b.silent === true && leaving.silent === true;
     // Signal: its only admin names who takes over (quitGroup --admin), from the members a fresh read lists.
     const admins: string[] = [];
@@ -333,18 +456,24 @@ export class Servers {
     }
     if (leaving.needsAdmin && !admins.length) throw new ServersError('You are its only admin: pick who becomes admin as you leave', 409);
     const forget = b.forget === true && leaving.canForget === true;
+    const keep = b.keep !== false;
     // Its name now: once left, the hub may forget it.
     const name = (kind === 'space' ? this.d.store.one<{ name: string }>('SELECT name FROM space WHERE id = ?', id) : this.d.store.one<{ name: string | null }>('SELECT name FROM conversation WHERE id = ?', id))?.name ?? kind;
     let r: P.LeaveResult;
+    this.d.store.setLeavePolicy(kind, id, keep);
     try {
       r = await this.d.command<P.LeaveResult>(acc.id, { t: 'leave', target, ...(silent ? { silent } : {}), ...(admins.length ? { admins } : {}), ...(forget ? { forget: true as const } : {}) }, 45_000);
     } catch (e) {
       throw new ServersError(String((e as Error).message ?? e), 502);
+    } finally {
+      this.d.store.clearLeavePolicy(kind, id);
     }
-    this.d.note?.(acc.id, `[leave] left ${name}${silent ? ' without telling the others' : ''}${admins.length ? `, making ${admins.length === 1 ? 'someone' : `${admins.length} people`} admin` : ''}${forget ? ', and forgot it on this device' : ''}`);
+    const frozen = !!this.d.store.placeArchive(kind, id);
+    const invite = this.d.store.placeInvite(kind, id);
+    this.d.note?.(acc.id, `[leave] left ${name}${frozen ? ' (kept frozen archive)' : ''}${silent ? ' without telling the others' : ''}${admins.length ? `, making ${admins.length === 1 ? 'someone' : `${admins.length} people`} admin` : ''}${forget ? ', and forgot it on this device' : ''}`);
     if (kind === 'space') this.d.store.db.query('DELETE FROM scheduled_event WHERE space_id = ? AND account_id = ?').run(id, acc.id);
     this.d.store.db.query('DELETE FROM space_gate WHERE space_id = ? AND account_id = ?').run(id, acc.id);
-    return { left: r?.left !== false };
+    return { left: r?.left !== false, frozen, invite, ...(inviteError ? { inviteError } : {}) };
   }
 
   // ------------------------------------------------------------ nickname
@@ -428,7 +557,13 @@ export class Servers {
   // ------------------------------------------------------------ routes
 
   static handles(path: string): boolean {
-    return /^\/api\/spaces\/[\w-]+\/(events(\/[\w-]+\/rsvp)?|gate|leave|nick)$/.test(path) || /^\/api\/conversations\/[\w-]+\/leave$/.test(path) || path === '/api/events' || path === '/api/calendar/network-events';
+    return (
+      path === '/api/spaces/archive-info' ||
+      /^\/api\/spaces\/[\w-]+\/(events(\/[\w-]+\/rsvp)?|gate|leave|leave-info|nick|invite|archive)$/.test(path) ||
+      /^\/api\/conversations\/[\w-]+\/(leave|invite|archive)$/.test(path) ||
+      path === '/api/events' ||
+      path === '/api/calendar/network-events'
+    );
   }
 
   async route(req: Request, url: URL, path: string): Promise<Response | null> {
@@ -444,6 +579,8 @@ export class Servers {
     try {
       if (path === '/api/events' && method === 'GET') return Response.json({ events: this.allEvents(num('from'), num('to')) });
       if (path === '/api/calendar/network-events' && method === 'GET') return Response.json(this.calendarFeed(num('since') ?? 0));
+      if (path === '/api/spaces/archive-info' && method === 'GET') return Response.json(this.archiveInfo());
+      if ((m = path.match(/^\/api\/spaces\/([\w-]+)\/leave-info$/)) && method === 'GET') return Response.json(await this.leaveInfo(m[1], url.searchParams.get('account')));
       if ((m = path.match(/^\/api\/spaces\/([\w-]+)\/events$/)) && method === 'GET') return Response.json(await this.events(m[1], url.searchParams.get('account'), url.searchParams.get('fresh') === '1'));
       if ((m = path.match(/^\/api\/spaces\/([\w-]+)\/events\/([\w-]+)\/rsvp$/)) && method === 'POST') {
         fromPage();
@@ -466,6 +603,28 @@ export class Servers {
         this.d.flush?.();
         return Response.json(v);
       }
+      if ((m = path.match(/^\/api\/(spaces|conversations)\/([\w-]+)\/invite$/))) {
+        const kind = m[1] === 'spaces' ? 'space' : 'conversation';
+        if (method === 'PUT') {
+          fromPage();
+          const b = await body<{ url?: unknown }>();
+          const v = this.setInvite(kind, m[2], b.url);
+          this.d.flush?.();
+          return Response.json(v);
+        }
+        if (method === 'DELETE') {
+          fromPage();
+          const r = this.clearInvite(kind, m[2]);
+          this.d.flush?.();
+          return Response.json(r);
+        }
+      }
+      if ((m = path.match(/^\/api\/(spaces|conversations)\/([\w-]+)\/archive$/)) && method === 'DELETE') {
+        fromPage();
+        const r = this.purgeArchive(m[1] === 'spaces' ? 'space' : 'conversation', m[2]);
+        this.d.flush?.();
+        return Response.json(r);
+      }
       if ((m = path.match(/^\/api\/(spaces|conversations)\/([\w-]+)\/leave$/)) && method === 'POST') {
         fromPage();
         const b = await body<P.LeaveRequest>();
@@ -474,6 +633,10 @@ export class Servers {
           ...(b.silent === true ? { silent: true } : {}),
           ...(Array.isArray(b.admins) ? { admins: b.admins } : {}),
           ...(b.forget === true ? { forget: true } : {}),
+          ...(typeof b.keep === 'boolean' ? { keep: b.keep } : {}),
+          ...(typeof b.inviteUrl === 'string' ? { inviteUrl: b.inviteUrl } : {}),
+          ...(typeof b.inviteSource === 'string' ? { inviteSource: b.inviteSource } : {}),
+          ...(b.createInvite === true ? { createInvite: true } : {}),
         });
         this.d.flush?.();
         return Response.json(r);

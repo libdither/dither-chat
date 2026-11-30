@@ -38,6 +38,7 @@ import type { SelfCapability, SelfCommand, SelfEvent } from './self.ts';
 import type { VoiceFact } from './rich.ts';
 import type { MediaCapability, MediaCommand, MediaEvent, VoiceOut } from './media.ts';
 import type { ForumFact, ThreadFact, ThreadsCapability, ThreadsCommand } from './threads.ts';
+import type { SurfaceCapability, SurfaceCommand, SurfaceEvent } from './surface.ts';
 import type { SendCapability, SendCommand, SendEvent } from './sending.ts';
 
 /** How far a message got with someone: their device has it, they read it, they played it (a voice note, a video). */
@@ -110,6 +111,12 @@ export type Capability =
   | 'unpublish'
   /** Posts pictures or a video with a post (`publish` with `media`). */
   | 'postMedia'
+  /** Saves a post to the account's own bookmarks and takes it back (`postAct` with bookmark, unbookmark). */
+  | 'postBookmarks'
+  /** Votes in a post's poll (the `postVote` command). */
+  | 'postVote'
+  /** Puts a poll on a post it writes (`publish`'s `poll`). */
+  | 'postPoll'
   /** Translates a post of its network, as the network's own "Translate post" does (the `translate` command). */
   | 'translate'
   /** Changes the account's own profile: its bio/About (the `setProfile` command). */
@@ -194,7 +201,9 @@ export type Capability =
   /** The account's own self and block, ignore, notes (self.ts, docs/account-self.md). */
   | SelfCapability
   /** Following threads, starting threads and posts, archiving, publishing, running a group (threads.ts). */
-  | ThreadsCapability;
+  | ThreadsCapability
+  /** A conversation shown in the account's own client, and the apps a network runs inside it (surface.ts). */
+  | SurfaceCapability;
 
 // ---------------------------------------------------------------- facts
 
@@ -638,7 +647,9 @@ export type AdapterEvent =
   /** story, storyGone (media.ts). */
   | MediaEvent
   /** Notices, own presence and settings, whom it ignores (self.ts). */
-  | SelfEvent;
+  | SelfEvent
+  /** activities, activitySurface (surface.ts). */
+  | SurfaceEvent;
 
 // ---------------------------------------------------------------- hub -> adapter
 
@@ -843,10 +854,17 @@ export type AdapterCommand =
    */
   | { t: 'post'; id: string; post: string; cursor?: string }
   /**
-   * Like, repost, or take either back (capability 'postActions'): what the network's own buttons do, nothing else.
-   * Sent only when you press one. reply.result: PostViewer, how the post stands after.
+   * Like, repost, or take either back (capability 'postActions'); bookmark or take that back (capability
+   * 'postBookmarks'): what the network's own buttons do, nothing else. Sent only when you press one.
+   * reply.result: PostViewer, how the post stands after.
    */
   | { t: 'postAct'; id: string; post: string; act: PostAct }
+  /**
+   * Vote in a post's poll (capability 'postVote'): `options` are the poll's option ids (PostFact.poll), one unless the
+   * poll is `multi`. Sent only when you press a choice; a network that takes one vote for good (X) refuses a second.
+   * Identity facts first, then reply.result: PostFact, the post as it then stands (its poll with your vote counted).
+   */
+  | { t: 'postVote'; id: string; post: string; options: string[] }
   /**
    * Write a post (capability 'publish'): `replyTo` a post's id for a reply, `quote` a post's id to quote it (X: the
    * post's link as its attachment), neither for a new post. `text` has been checked against POST_RULES on the hub.
@@ -871,6 +889,11 @@ export type AdapterCommand =
       place?: string;
       /** A content warning over it (Mastodon's spoiler text: POST_RULES `warning`), on a new post or a reply. */
       warning?: string;
+      /**
+       * A poll on it (capability 'postPoll'): 2 to 4 choices and how long it runs, in minutes (X: choices of at most
+       * 25 characters, 5 minutes to 7 days). Never with `media` or `quote`.
+       */
+      poll?: { options: string[]; minutes: number };
     }
   /**
    * Delete a post of the account's own (capability 'unpublish'): what the post's Delete does. Sent only when you press
@@ -1023,6 +1046,8 @@ export type AdapterCommand =
   /** Block, ignore, notes, own presence, sessions (self.ts). */
   | SelfCommand
   /** followThread, threadNotify, threadState, createThread, createPost, crosspost, removeMember, setOwner, setPicture (threads.ts). */
-  | ThreadsCommand;
+  | ThreadsCommand
+  /** reveal, activity (surface.ts). */
+  | SurfaceCommand;
 
 export type AdapterCommandType = AdapterCommand['t'];

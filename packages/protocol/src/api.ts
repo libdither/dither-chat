@@ -28,6 +28,7 @@ import type { FileInfo } from './files.ts';
 import type { PictureLayout } from './pictures.ts';
 import type { AboutModerationView, MemberMod, MessageModeration } from './moderation.ts';
 import type { RichView, VoiceFact } from './rich.ts';
+import type { FrozenPlaceView } from './servers.ts';
 import type { PollView } from './poll.ts';
 import type { ElsewhereView, MailAccess, MailAccountView, MailboxView, MailBootstrap, MailChatView, MailOutboxView, MailThreadView, MessageMailView, PlaceRungView } from './mail.ts';
 import type { CalendarLinkView, CalendarNotifyRef, CalendarPlanView } from './calendar.ts';
@@ -37,6 +38,7 @@ import type { ContactCardView, MissingAttachmentFact, QuoteView, SendFailureView
 import type { ForumView, ThreadView } from './threads.ts';
 import type { EventRsvp, FeedItem, HomeFeed, HomeReason, PostFact, ReplyGate } from './feed.ts';
 import type { MixOrder } from './mix.ts';
+import type { PostPollDraft } from './compose.ts';
 import type { NoticesBoot } from './notices.ts';
 
 export interface AccountView {
@@ -180,6 +182,8 @@ export interface SpaceView {
   icon: string | null;
   accountIds: string[];
   nativeMute: NativeMute | null;
+  /** Present when no account is in this space and its stored history is kept frozen (read-only). */
+  frozen?: FrozenPlaceView;
 }
 
 export interface SpaceEdgeView {
@@ -241,6 +245,8 @@ export interface ConversationView {
   forum?: ForumView;
   /** A followed post's conversation (variant 'follow'): whether the hub still checks it for replies. */
   follow?: PostFollow;
+  /** Present when no account is in this conversation and its stored history is kept frozen (read-only). */
+  frozen?: FrozenPlaceView;
 }
 
 /**
@@ -834,6 +840,11 @@ export interface MessageView {
    * each `author` a hub identity id and its pictures signed media paths.
    */
   post?: PostFact;
+  /**
+   * Posts sent in the message (`extra.shared`, docs/rich-messages.md "Shared posts"): hub ids and signed pictures, drawn
+   * under its words as the feed's cards are, each opening its thread.
+   */
+  shared?: PostFact[];
 }
 
 /**
@@ -989,6 +1000,8 @@ export interface FeedAccountView {
   publish: boolean;
   media: boolean;
   unpublish: boolean;
+  /** It can put a poll on a post it writes (capability 'postPoll'). */
+  poll: boolean;
   /** Its notifications conversation (variant 'feed'), the Activity source's, when it has one. */
   feedConvId: string | null;
 }
@@ -1091,6 +1104,8 @@ export interface PublishRequest {
   media?: string[];
   /** Who may reply. Absent: everyone. */
   replies?: ReplyGate;
+  /** A poll on the first post of each destination (postpoll.ts postPollProblem): never with `media`. */
+  poll?: PostPollDraft;
 }
 
 export interface PublishResult {
@@ -1884,6 +1899,11 @@ export type ClientEvent =
   | { t: 'calls'; calls: import('./call.ts').CallView[] }
   /** Voice channels whose people or status line changed (call.ts VoiceChannelView). Of the moment. */
   | { t: 'voice'; channels: import('./call.ts').VoiceChannelView[] }
+  /**
+   * Conversations whose running apps changed, and accounts whose own client opened, moved or left one (surface.ts,
+   * docs/surfaces.md). Of the moment, like `voice`: a page asks GET /api/surfaces after each bootstrap.
+   */
+  | { t: 'activities'; channels: import('./surface.ts').ActivityChannelView[]; surfaces: (import('./surface.ts').ActivitySurfaceView | { accountId: string; gone: true })[] }
   /**
    * Plans the calendar found in chats changed (docs/calendar.md): these, or all of them with `replace`. Of the moment,
    * like `typing`: not journaled. A page asks GET /api/plans again whenever its live socket (re)opens and on `resync`.

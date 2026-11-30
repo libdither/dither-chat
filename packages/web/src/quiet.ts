@@ -15,9 +15,16 @@ const SHELF_MIN = 2;
 
 export const quietShelfOn = () => arrange.value.quietShelf !== false;
 
-/** A place key ("space:…") is quiet now. Only servers are: a chat or a folder never is. */
+/** Whether a place key ("space:…" or "conversation:…") is a frozen archive. */
+function isFrozenKey(key: string): boolean {
+  if (key.startsWith('space:')) return !!db.spaces.get(key.slice('space:'.length))?.frozen;
+  if (key.startsWith('conversation:')) return !!db.conversations.get(key.slice('conversation:'.length))?.frozen;
+  return false;
+}
+
+/** A place key ("space:…") is quiet now. Only active servers are: frozen places have their own shelf. */
 function isQuiet(key: string, now = Date.now()): boolean {
-  if (!key.startsWith('space:')) return false;
+  if (!key.startsWith('space:') || isFrozenKey(key)) return false;
   const id = key.slice('space:'.length);
   const r = route.value;
   if (r.view === 'space' && r.space === id) return false;
@@ -28,7 +35,7 @@ function isQuiet(key: string, now = Date.now()): boolean {
   return activityOfSpace(id) < now - QUIET_AFTER;
 }
 
-/** Shelves opened this session, by list ("rail", "folder:<id>"). */
+/** Shelves opened this session, by list ("rail", "folder:<id>", "frozen:rail", "frozen:folder:<id>"). */
 export const openShelves = signal<ReadonlySet<string>>(new Set());
 export function toggleShelf(list: string) {
   const next = new Set(openShelves.value);
@@ -37,15 +44,19 @@ export function toggleShelf(list: string) {
 }
 
 /**
- * A list split into what shows and what sits on its shelf (empty when the shelf is off or would hold too few), and
- * `dim`: every quiet one, on the shelf or left in the list.
+ * A list split into active shown items, quiet shelf items, frozen archive items (even a single one sits on the ❄ shelf
+ * unless every item in the list is frozen), and `dim` (every quiet item, on the shelf or left in the list).
  */
-export function shelve<T>(items: T[], keyOf: (x: T) => string): { shown: T[]; quiet: T[]; dim: ReadonlySet<T> } {
-  if (!quietShelfOn()) return { shown: items, quiet: [], dim: new Set() };
+export function shelve<T>(items: T[], keyOf: (x: T) => string): { shown: T[]; quiet: T[]; frozen: T[]; dim: ReadonlySet<T> } {
+  const allFrozen = items.filter((x) => isFrozenKey(keyOf(x)));
+  const frozenSet = new Set(allFrozen);
+  const shelfFrozen = allFrozen.length > 0 && allFrozen.length < items.length ? allFrozen : [];
+  const active = shelfFrozen.length ? items.filter((x) => !frozenSet.has(x)) : items;
+  if (!quietShelfOn()) return { shown: active, quiet: [], frozen: shelfFrozen, dim: new Set() };
   const now = Date.now();
-  const quiet = items.filter((x) => isQuiet(keyOf(x), now));
+  const quiet = active.filter((x) => isQuiet(keyOf(x), now));
   const dim = new Set(quiet);
   // Too few to be worth a shelf, or all of them: a list that is only a shelf hides everything it holds.
-  if (quiet.length < SHELF_MIN || quiet.length === items.length) return { shown: items, quiet: [], dim };
-  return { shown: items.filter((x) => !dim.has(x)), quiet, dim };
+  if (quiet.length < SHELF_MIN || quiet.length === active.length) return { shown: active, quiet: [], frozen: shelfFrozen, dim };
+  return { shown: active.filter((x) => !dim.has(x)), quiet, frozen: shelfFrozen, dim };
 }

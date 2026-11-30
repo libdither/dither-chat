@@ -43,7 +43,7 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
 | Previews | Remove Link Preview (own, with a preview, on Signal and Telegram while the message can still be edited; asks first, as it goes as an edit) ([sending.md](sending.md#remove-embeds-report)) |
 | On Discord | Save Message or Remove From Saved, Remind Me (times, or Pick a Time…), Saved Messages; Remove Embeds (own, with previews); Report on Discord (others': opens it in Discord). Each where the account can ([sending.md](sending.md)) |
 | Moderator | Delete Message (Moderator), Remove Embeds (Moderator), Remove Reactions ›, on others' messages where the account moderates ([moderation.md](moderation.md)) |
-| Developer | Copy Message ID (the network's), Copy dither-chat ID |
+| Developer | Show in Discord (or the network's own app, where an account runs it: [surfaces.md](surfaces.md)), Copy Message ID (the network's), Copy dither-chat ID |
 
 Copy Message Link gives the network's own link where there is one (`discord.com/channels/…/…/…`,
 `matrix.to/#/room/event`) and this app's link otherwise (Signal has none).
@@ -68,7 +68,7 @@ Mute Channel and Notification Settings › (Automatic, Always alert, List only, 
 New Folder…), Take Out of folder, Hide · the thread entries where an account can ([threads.md](threads.md)):
 Follow Thread / Unfollow Thread and Thread Notifications › (a thread), Start Thread (a text or announcement channel),
 New Post (a forum or media channel), Browse Threads or Archived Posts · Stop Following or Follow Again (a post you
-follow, [feed.md](feed.md#following-a-post)) · Copy Channel ID, Copy dither-chat ID.
+follow, [feed.md](feed.md#following-a-post)) · Show in Discord (the network's own app, [surfaces.md](surfaces.md)), Copy Channel ID, Copy dither-chat ID.
 
 A person reached by several routes is one row in the inbox ([chats.md](chats.md)), and that row's menu acts on the
 whole chat: Mark As Read (every route) · Profile · Search in Chat · Copy Link · Mute Chat and Notification Settings ›
@@ -87,10 +87,12 @@ no "for 1 hour" submenu.
 ### A server or space (rail, Spaces list, directory, the sidebar header, categories in the tree)
 
 Mark As Read · About This Server (where Discord has Server Settings: [group-settings.md](group-settings.md)) ·
-Mute Server and Notification Settings › · the arrangement items above · **Leave Server** (red, where an online account
-in it has `leave`; submenu per account when more than one can leave) · Copy Link, Copy Server ID, Copy
-dither-chat ID. Discord's names are used for Discord ("Server"), the network's own noun otherwise ("Space"); a
-category says "Category" and has no arrangement, leave or link. Left out: Invite (the About panel shows the link where
+Mute Server and Notification Settings › · the arrangement items above · **Leave Server…** (red, where an online account
+in it has `leave`, opening the Leave & Freeze dialog; submenu per account when more than one can leave) · Copy Link,
+Copy Server ID, Copy dither-chat ID. On a frozen server archive, Mark As Read, Mute, Indexing and Leave are replaced by
+**Rejoin Server**, **Edit Invite Code…** (or **Add Invite Code…**), arrangement items, **Delete Stored Archive…** (red),
+and Copy Invite Link / IDs. Discord's names are used for Discord ("Server"), the network's own noun otherwise ("Space");
+a category says "Category" and has no arrangement, leave or link. Left out: Invite (the About panel shows the link where
 the network has one), Privacy Settings.
 
 ### A folder

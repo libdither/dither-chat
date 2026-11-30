@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test';
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { changed, convsChangedSince, dataVersion, flush, metaDataVersion, metaRev, onceListed, placesDataVersion, rev, timelineChanged, timelineRev } from '../src/versions.ts';
-import { applyEventTo, conversationMetaChanged, emptyDb, identityVersion, onlyOpens, prefKey, putIdentity } from '../src/syncmodel.ts';
+import { applyEventTo, conversationMetaChanged, emptyDb, identityShown, identityVersion, NOT_DB, onlyOpens, prefKey, putIdentity } from '../src/syncmodel.ts';
 import { sameProps } from '../src/ui/memo.ts';
 
 /** How many times each signal moved while `fn` ran and the flush after it. */
@@ -99,6 +99,48 @@ test('an identity the same as the one held is no change, and keeps the object', 
   db.identityByNative.set('discord:n1', 'other');
   putIdentity(db, ident({ displayName: 'Annie' }));
   expect(db.identityByNative.get('discord:n1')).toBe('i1');
+});
+
+test('someone nothing asked for moves the list and no name; the places and what is where stay', () => {
+  const v = dataVersion();
+  const places = placesDataVersion();
+  const meta = metaDataVersion();
+  expect(moves(() => changed('unasked'))).toEqual({ rev: 1, metaRev: 0 });
+  expect(dataVersion()).toBe(v + 1);
+  expect(placesDataVersion()).toBe(places);
+  expect(metaDataVersion()).toBe(meta);
+  // Someone who may be drawn somewhere: names too, and still not the places.
+  expect(moves(() => changed('identity'))).toEqual({ rev: 1, metaRev: 1 });
+  expect(placesDataVersion()).toBe(places);
+});
+
+test('someone arriving may be drawn already only when held, asked for, or an account of a person', () => {
+  const db = emptyDb();
+  // A stranger who came with a page of messages: nothing drew them, and storing them is not asking for them.
+  expect(identityShown(db, ident())).toBe(false);
+  expect(putIdentity(db, ident())).toBe(true);
+  expect(db.identities.missed.size).toBe(0);
+  // Held now, so a new name for them is drawn again wherever the old one is.
+  expect(identityShown(db, ident({ displayName: 'Annie' }))).toBe(true);
+  // Whether someone is held is not asking for them; looking them up is, while they are not held.
+  expect(db.identities.has('i2')).toBe(false);
+  expect(identityShown(db, ident({ id: 'i2', nativeId: 'n2' }))).toBe(false);
+  expect(db.identities.get('i1')!.id).toBe('i1');
+  expect(db.identities.get('i2')).toBeUndefined();
+  expect([...db.identities.missed]).toEqual(['i2']);
+  expect(identityShown(db, ident({ id: 'i2', nativeId: 'n2' }))).toBe(true);
+  // That answered the asking: not stored after all, and coming once more, nothing has asked for them since.
+  expect(db.identities.missed.size).toBe(0);
+  expect(identityShown(db, ident({ id: 'i2', nativeId: 'n2' }))).toBe(false);
+  // An account of a person: what lists a person's accounts never asked for it by id.
+  expect(identityShown(db, ident({ id: 'i3', nativeId: 'n3', personId: 'p1' }))).toBe(true);
+});
+
+test('what has signals of its own is no change to the lists', () => {
+  // Each of these comes often and shows in one place: a status dot, who is typing, the apps running in a channel.
+  for (const t of ['typing', 'presence', 'readProgress', 'activities'] as const) expect(NOT_DB.has(t)).toBe(true);
+  // What a row or a count shows is one.
+  for (const t of ['conversation', 'message', 'person', 'account'] as const) expect(NOT_DB.has(t)).toBe(false);
 });
 
 const conv = (extra: Partial<P.ConversationView> = {}): P.ConversationView => ({

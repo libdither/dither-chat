@@ -56,7 +56,8 @@ export interface PostRules {
   /** Written in Markdown (Reddit), or plain as it shows (X). */
   markdown: boolean;
   /** What a post here can have done to it. */
-  actions: { like: boolean; repost: boolean; quote: boolean; reply: boolean };
+  /** `bookmark`: a post can be saved to the account's own bookmarks (X), where its adapter says 'postBookmarks'. */
+  actions: { like: boolean; repost: boolean; quote: boolean; reply: boolean; bookmark?: boolean };
   /**
    * Who may see who liked a post: only its author (X since 2024), everyone, or nobody (a count only: Reddit, YouTube).
    * Who reposted is public where reposts are.
@@ -80,6 +81,12 @@ export interface PostRules {
    * site). The composer leaves the network out of a new post, and the hub refuses one before anything is sent.
    */
   replyOnly?: true;
+  /**
+   * A poll on a post it writes (X), where its adapter says 'postPoll': how many choices, how long each may be, and how
+   * long it may run, in minutes; `lengths` are the ones the composer offers, `defaultMinutes` the one it starts on.
+   * Never with pictures or a quote. `voteChangeable`: a vote can be changed or taken back later (X: it is final).
+   */
+  poll?: { minOptions: number; maxOptions: number; optionMax: number; minMinutes: number; maxMinutes: number; lengths: readonly number[]; defaultMinutes: number; voteChangeable: boolean };
 }
 
 const X_RULES: PostRules = {
@@ -92,10 +99,12 @@ const X_RULES: PostRules = {
   counter: 'ring',
   warnAt: 20,
   markdown: false,
-  actions: { like: true, repost: true, quote: true, reply: true },
+  actions: { like: true, repost: true, quote: true, reply: true, bookmark: true },
   likersVisible: 'author',
   media: { images: 4, gif: true, video: true },
   replyGates: ['everyone', 'following', 'mentioned', 'verified'],
+  // X's polls: 2 to 4 choices of 25 characters, 5 minutes to 7 days, one vote for good.
+  poll: { minOptions: 2, maxOptions: 4, optionMax: 25, minMinutes: 5, maxMinutes: 7 * 24 * 60, lengths: [5, 30, 60, 6 * 60, 24 * 60, 3 * 24 * 60, 7 * 24 * 60], defaultMinutes: 24 * 60, voteChangeable: false },
 };
 
 /**
@@ -292,6 +301,15 @@ export function postFieldsProblem(f: { title?: string; place?: string; warning?:
   return null;
 }
 
+/**
+ * A poll to put on a post: its choices and how long it runs, in minutes (the `publish` command's `poll`). What stops
+ * one from going is in postpoll.ts, a file of its own so the page's first screen does not carry it.
+ */
+export interface PostPollDraft {
+  options: string[];
+  minutes: number;
+}
+
 // twitter-text v3: code points in these ranges weigh 100 (one), all others 200 (two); scale 100.
 const LIGHT: readonly [number, number][] = [
   [0, 4351],
@@ -324,7 +342,7 @@ function trimLink(raw: string): string {
 
 // Made on first use: nothing runs when the module loads, so a bundle that does not count drops it.
 let segmenter: Intl.Segmenter | null | undefined;
-const graphemes = (s: string): string[] => {
+export const graphemes = (s: string): string[] => {
   segmenter ??= typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
   return segmenter ? [...segmenter.segment(s)].map((g) => g.segment) : Array.from(s);
 };

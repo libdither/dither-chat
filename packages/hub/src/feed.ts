@@ -56,7 +56,6 @@ export function feedItemOf(extra: unknown): P.FeedItem | null {
   return f && typeof f === 'object' && FEED_ITEM_TYPES.includes(f.type) ? f : null;
 }
 
-/** Native ids to hub ids and pictures to signed paths, in a post and the posts it holds. */
 /**
  * An article's pictures (`![alt](url)`) through the hub's media path, as a post's other pictures are: cached, and
  * fetched by the hub rather than by each device. One the hub won't sign stays as it was (the page then shows its words).
@@ -70,15 +69,40 @@ export function articleView(md: string, media: (raw: string) => string | null): 
   });
 }
 
+/**
+ * A post's pictures and videos through the hub's media path: the poster, and the file a video or GIF plays from. A
+ * picture the hub won't sign is left out; a video whose file it won't sign keeps its poster and opens on the network.
+ */
+function mediaView(m: P.PostMedia, media: (raw: string) => string | null): P.PostMedia {
+  const { play, ...rest } = m;
+  const file = play && typeof play.url === 'string' ? media(play.url) : null;
+  return { ...rest, url: media(m.url) ?? '', ...(play && file ? { play: { ...play, url: file } } : {}) };
+}
+
+/** A link's card with its picture through the hub; a card whose address is not http(s) is left out. */
+function cardView(c: P.PostCard, media: (raw: string) => string | null): P.PostCard | null {
+  if (!c || typeof c.url !== 'string' || !/^https?:\/\//i.test(c.url)) return null;
+  const { image, ...rest } = c;
+  const pic = typeof image === 'string' && image ? media(image) : null;
+  return { ...rest, ...(pic ? { image: pic } : {}) };
+}
+
+/**
+ * Native ids to hub ids and every address a browser loads to a signed path (pictures, a video's file, a link card's
+ * picture, an article's pictures), in a post and the posts it holds.
+ */
 export function postView(p: P.PostFact, network: P.Network, media: (raw: string) => string | null): P.PostFact {
+  const { card: rawCard, ...rest } = p;
+  const card = rawCard ? cardView(rawCard, media) : null;
   return {
-    ...p,
+    ...rest,
+    ...(card ? { card } : {}),
     ...(p.article ? { article: articleView(p.article, media) } : {}),
     ...(p.author ? { author: hubId('idn', network, p.author) } : {}),
     ...(p.replyTo ? { replyTo: { id: p.replyTo.id, ...(p.replyTo.author ? { author: hubId('idn', network, p.replyTo.author) } : {}) } } : {}),
     ...(p.repostOf ? { repostOf: postView(p.repostOf, network, media) } : {}),
     ...(p.quoteOf ? { quoteOf: postView(p.quoteOf, network, media) } : {}),
-    ...(p.media ? { media: p.media.map((m) => ({ ...m, url: media(m.url) ?? '' })).filter((m) => m.url) } : {}),
+    ...(p.media ? { media: p.media.map((m) => mediaView(m, media)).filter((m) => m.url) } : {}),
     // An event's hosts and guests as hub identity ids (docs/events.md).
     ...(p.event ? { event: { ...p.event, hosts: (p.event.hosts ?? []).map((h) => hubId('idn', network, h)), ...(p.event.guests ? { guests: p.event.guests.map((g) => hubId('idn', network, g)) } : {}) } } : {}),
   };
@@ -103,6 +127,28 @@ export function scrubEventGuests(extra: Record<string, unknown> | undefined): Re
   const p2 = post && typeof post === 'object' && post.event ? withoutHiddenGuests(post) : post;
   const f2 = feed && typeof feed === 'object' && (feed.post?.event || feed.theirs?.event) ? { ...feed, ...(feed.post ? { post: withoutHiddenGuests(feed.post) } : {}), ...(feed.theirs ? { theirs: withoutHiddenGuests(feed.theirs) } : {}) } : feed;
   return p2 === post && f2 === feed ? extra : { ...extra, ...(post ? { post: p2 } : {}), ...(feed ? { feed: f2 } : {}) };
+}
+
+/** The posts sent in a message (`extra.shared`, protocol extra.ts), those that are posts at all. */
+export function sharedOf(extra: unknown): P.PostFact[] {
+  const s = (extra as { shared?: unknown } | null)?.shared;
+  return Array.isArray(s) ? (s as P.PostFact[]).filter((p) => p && typeof p === 'object' && typeof p.id === 'string') : [];
+}
+
+/** At most this much of a shared post's words in a preview. */
+const SHARED_WORDS = 80;
+
+/**
+ * What a message with no words of its own says in a list when it carries a post: "Shared a post: <its first words>".
+ * Null when it carries none.
+ */
+export function sharedLine(extra: unknown): string | null {
+  const p = sharedOf(extra)[0];
+  if (!p) return null;
+  const shown = p.repostOf ?? p;
+  const words = (typeof shown.text === 'string' ? shown.text : '').replace(/\s+/g, ' ').trim() || (typeof shown.title === 'string' ? shown.title.trim() : '');
+  if (!words) return 'Shared a post';
+  return `Shared a post: ${words.length > SHARED_WORDS ? `${words.slice(0, SHARED_WORDS - 1)}…` : words}`;
 }
 
 /** Every identity a feed item or a post names (native), so their facts can be checked. */

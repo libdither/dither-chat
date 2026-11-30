@@ -40,12 +40,25 @@ docs/chat.md "Servers"); the demo world answers the same way (`packages/hub/src/
   dither-calendar's terms (`NetworkEvents` in `packages/protocol/src/calendar.ts`): title, place in words, start and end
   in UTC, the RRULE, called-off occurrences as EXDATEs, moved ones with their RECURRENCE-ID, your Interested and a link
   to open it. dither-calendar does not read it yet: that side is still to build (see "Not built").
-- **Leaving.** A Leave button in a server's header (its About page) and **Leave Server** (red) in its right-click menu
-  (with a submenu per account when more than one online account in it can leave). It checks a fresh About and asks first
-  ("You stop getting its messages, and need an invite to come back"); where you own the server it says why you cannot
-  instead: "You own this server: Discord lets you leave only after you give it to someone else (Server Settings →
-  Members) or delete it, in Discord." After leaving, the server, its categories and channels go from the sidebar (and
-  if you were viewing that server and no other account of yours is still in it, you return to the inbox).
+- **Leaving and frozen archives.** A Leave button in a server's header (its About page), **Leave Server…** (red) in its
+  right-click menu (with a submenu per account when more than one online account in it can leave), and per-row or bulk
+  **Leave & Freeze** in Organize Servers. Opening Leave fetches `GET /api/spaces/:id/leave-info` and opens the Leave &
+  Freeze dialog (`web/src/ui/FrozenParts.tsx`): where you own the server it says why you cannot leave ("You own this
+  server: Discord lets you leave only after you give it to someone else (Server Settings → Members) or delete it, in
+  Discord."). Otherwise you can:
+  - **Keep a frozen archive (read-only, default on):** stored messages, channels and cached media stay readable and
+    searchable in dither-chat after the last account leaves (`place_archive` table), with a frozen bar in place of the
+    composer and a `❄` badge in the sidebar. Even a passive leave (kicked, banned, or left in the network's own app)
+    auto-freezes any space or conversation that already has stored messages so history never disappears unexpectedly;
+    empty places with zero stored messages are removed as before. Deleting an account also preserves frozen archives.
+  - **Remember the rejoin invite:** the hub passively records vanity addresses, permanent invites seen in About, and
+    invites used to join (`place_invite`, priority `vanity > manual > created > existing > joined`). In the Leave & Freeze
+    dialog you can review/edit the saved invite or tick **Create a never-expiring invite before leaving** when the server
+    allows creating invites and none is saved yet.
+  - **Rejoin or purge later:** clicking **Rejoin** (from the frozen bar, right-click menu, About page, or Organize
+    Servers' Frozen archives tab) resolves and joins the saved invite; once the live membership comes back, the hub
+    automatically removes the `place_archive` row while keeping the saved invite. **Delete Stored Archive…** (or
+    **Leave & delete history** with `keep: false`) permanently removes the stored archive and its messages.
 - **Invite links.** On a Discord server the invite card lists every link the account may see (all of them for
   someone with Manage Server, as Discord's Invites tab; else the ones made from here), each with its uses, limit and
   expiry, a QR code, and Turn off where you may. Making one shows Discord's own choices first: expire after 30 minutes
@@ -68,7 +81,11 @@ docs/chat.md "Servers"); the demo world answers the same way (`packages/hub/src/
 | `POST /api/spaces/:id/events/:eventId/rsvp {interested, occurrence?, accountId?}` | `ScheduledEventView` as it now stands (`rsvp`) |
 | `GET /api/events?from=&to=` | every account's events, each once |
 | `GET /api/calendar/network-events?since=` | `NetworkEvents`, changed since then (0: all) |
-| `POST /api/(spaces\|conversations)/:id/leave {accountId?, silent?}` | `LeaveResult`, after a fresh About's `leaving` says it may |
+| `GET /api/spaces/archive-info` | `SpacesArchiveInfoView`: stored message counts, saved invites and live community counts per account (Organize Servers) |
+| `GET /api/spaces/:id/leave-info[?account=]` | `SpaceLeaveInfoView`: fresh leave eligibility, stored stats, remembered invite, create-invite check and server cap |
+| `POST /api/(spaces\|conversations)/:id/leave {accountId?, silent?, keep?, inviteUrl?, inviteSource?, createInvite?}` | `LeaveResult` (`left`, `frozen`, `invite`), after a fresh About's `leaving` says it may |
+| `PUT /api/(spaces\|conversations)/:id/invite {url}` / `DELETE` | save (`manual`) or clear the remembered rejoin invite (`place_invite`) |
+| `DELETE /api/(spaces\|conversations)/:id/archive` | permanently delete a frozen archive and its stored messages (409 while still joined) |
 | `GET /api/spaces/:id/gate` / `POST {answer, accountId?}` | `SpaceGateView` / `GateResult`, the answer checked by `gateAnswerProblem` against a fresh read |
 | `POST /api/spaces/:id/nick {nick, accountId?}` | the About as it now stands (`setNick`) |
 | `POST /api/spaces/:id/about {change: {key: 'invite', op, maxAge?, maxUses?, code?}}` | as any setting (group-settings.md) |
@@ -83,7 +100,7 @@ Protocol (`packages/protocol/src/servers.ts`, all additive): capabilities `event
 `AboutInvite.links/vanity/options`, and `maxAge`, `maxUses`, `temporary`, `code` on the invite change. An adapter
 without a capability gets nothing new offered: the page reads as before.
 
-The page's parts are a lazy chunk (`web/src/ui/ServerParts.tsx`), loaded the first time a server's page opens.
+The page's parts are lazy chunks (`web/src/ui/ServerParts.tsx` for events, gates, nick and invite links; `web/src/ui/FrozenParts.tsx` for Leave & Freeze, Edit Invite, the frozen bar and frozen profile card), loaded on demand.
 
 ## Not built
 

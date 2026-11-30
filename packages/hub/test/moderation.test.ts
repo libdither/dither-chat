@@ -169,7 +169,7 @@ describe('a Signal group you admin', () => {
     expect(e.status).toBe(409);
     expect(e.message).toBe('You are its only admin: pick who becomes admin as you leave');
     expect((await reject(servers.leave('conversation', id, { admins: [hubId('idn', 'signal', 'nobody')] }))).status).toBe(400);
-    expect(await servers.leave('conversation', id, { admins: [sig('Sam Rivera')] })).toEqual({ left: true });
+    expect(await servers.leave('conversation', id, { admins: [sig('Sam Rivera')] })).toMatchObject({ left: true, frozen: false, invite: { url: 'https://signal.group/#CjQKIDemoClimbingCrewLink', source: 'existing' } });
     expect(sent.at(-1)!.cmd).toMatchObject({ t: 'leave', admins: [store.nativeOf('identity', sig('Sam Rivera'))!.nativeId] });
     expect(sent.at(-1)!.cmd.forget).toBeUndefined();
   });

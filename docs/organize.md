@@ -137,8 +137,13 @@ section at the end, each with its network, folder and usage, and for a place in 
 - **Select**: click, Shift+click for a range; keyboard ↑/↓ (or j/k), Space or Enter, Shift+↑/↓ to extend,
   Ctrl+A for all, `/` to filter.
 - **Act on the selection**: Move to… (`M`, a menu of folders plus New Folder), New folder (`N`, name it
-  inline), Pin/Unpin (`P`), Hide/Show (`H`), Out of folder (`U`). Selecting a folder for a move moves
-  the folder itself into a folder that may hold it (below), else its contents; a folder a move empties is removed.
+  inline), Pin/Unpin (`P`), Hide/Show (`H`), Out of folder (`U`), and **Leave & Freeze N…** (`L`, for selected active
+  servers that can be left, with an inline confirmation bar and optional permanent-invite creation).
+- **Cleanup and Frozen archives tabs**: **All active**, **Quiet & low use** (active servers ranked by least usage and
+  oldest activity first), and **Frozen archives (N)** (read-only left servers with remembered invite chips, **Browse**,
+  **Rejoin**, edit code, and delete actions). Networks with a known community cap (such as Discord's 100-server cap)
+  show each account's live count in the strip, and each row shows stored message counts and saved-invite badges from
+  `GET /api/spaces/archive-info`.
 - **By meaning** (the button in the filter): what you type is asked of every server and group as a question
   ("rust and systems" becomes "Is this community about rust and systems?"; a question you type ending in `?` is
   asked as it is), after a pause or on Enter. The list shows what matches, surest first, with how sure the model
@@ -176,6 +181,10 @@ comes off the shelf by itself. The order menu's **Quiet Servers on a Shelf** tur
 
 Why a shelf and not an "Old" folder: on a real sidebar of 165 servers, 60 were quiet by this rule, and most of them sat in
 school folders kept on purpose, not in the folder for old servers. Quiet says how a server is used, not what it is.
+
+Frozen archives (places you left whose stored messages are kept read-only, [servers.md](servers.md)) sit on a separate
+`❄ N` frozen shelf at the bottom of the rail and each open folder (even for a single frozen server, unless every item in
+that list is frozen). Opening a frozen server opens its shelf automatically while you browse it.
 
 ## Suggested layout
 

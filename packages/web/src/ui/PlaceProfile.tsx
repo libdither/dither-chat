@@ -27,6 +27,8 @@ import { canIndex, startIndexing } from '../indexjobs.ts';
 import { NetworkMute } from './NetworkMute.tsx';
 import { VoicePeople } from './Ringing.tsx';
 import { useServerParts } from './ServerPartsLazy.tsx';
+import { useFrozenParts } from './FrozenPartsLazy.tsx';
+import { openLeaveSpace } from '../servers.ts';
 import { Stories } from './StoriesLazy.tsx';
 import { useThreadParts } from './ThreadsLazy.tsx';
 import { useModeration } from './ModerationLazy.tsx';
@@ -51,6 +53,8 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
   // A server's scheduled events (ServerParts.tsx): how many, for the Events button.
   const [events, setEvents] = useState(0);
   const sp = useServerParts((kind === 'space' && db.spaces.get(id)?.kind === 'community') || !!view?.leaving || !!view?.nick || !!view?.invite?.options);
+  const frozen = space?.frozen ?? conv?.frozen ?? null;
+  const fp = useFrozenParts(!!frozen);
   // A thread's following, archiving and locking; a group's owner, removing and its picture (Threads.tsx).
   const tp = useThreadParts(!!view?.thread || !!view?.ownership);
   // Moderating, your label, leaving as the only admin (Moderation.tsx): a chunk loaded only where they apply.
@@ -111,6 +115,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
       }
       tags={
         <>
+          {frozen && <Tag icon="snowflake" tone="accent">Frozen archive</Tag>}
           {(conv?.encrypted || f.encrypted?.value === true) && <Tag icon="lock">End-to-end encrypted</Tag>}
           {f.nsfw?.value === true && <Tag tone="warn">Age-restricted</Tag>}
           {f.announceOnly?.value === true && <Tag>Only admins send</Tag>}
@@ -129,12 +134,26 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
           {conv && <Action icon="search" label="Search" onClick={() => go({ view: 'search', q: `in:${conv.id}` })} />}
           {link && <Action icon="link" label="Copy link" onClick={() => copy(link, 'Link copied')} />}
           {space?.kind === 'community' && events > 0 && <Action icon="calendar" label="Events" title="Its scheduled events" onClick={() => document.getElementById('srv-events')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} />}
-          {view?.leaving && (
+          {frozen && fp && (
+            <Action
+              primary
+              icon="plus"
+              label={`Rejoin ${noun.toLowerCase()}`}
+              onClick={() => void fp.rejoinPlace(kind, id, title, network, frozen)}
+            />
+          )}
+          {!frozen && view?.leaving && (
             <Action
               icon="back"
               label="Leave"
               title={view.leaving.can ? `Leave this ${noun.toLowerCase()}` : view.leaving.reason}
-              onClick={() => (view.leaving!.can && (view.leaving!.needsAdmin || view.leaving!.canForget) && md ? setLeavingHere(true) : void sp?.leavePlace(kind, id, title, view))}
+              onClick={() =>
+                kind === 'space' && space?.kind === 'community'
+                  ? openLeaveSpace(space.id, view.accountId ?? undefined)
+                  : view.leaving!.can && (view.leaving!.needsAdmin || view.leaving!.canForget) && md
+                    ? setLeavingHere(true)
+                    : void sp?.leavePlace(kind, id, title, view)
+              }
             />
           )}
           {indexable && <Action icon="archive" label="Index…" kind="index" title={`Index this ${noun.toLowerCase()}: its whole history, and its members`} onClick={() => startIndexing(kind, id)} />}
@@ -212,6 +231,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
   const GroupBlock = conv?.shape === 'group' ? peopleExtras()?.GroupBlock : undefined;
   const side = (
     <>
+      {frozen && fp && <fp.FrozenSpaceCard kind={kind} id={id} name={title} network={network} frozen={frozen} />}
       {leavingHere && view?.leaving && md && <md.LeaveCard kind={kind} id={id} name={title} view={view} onCancel={() => setLeavingHere(false)} />}
       {accountIds.length > 1 && (
         <Card title="Seen as" icon="eye">

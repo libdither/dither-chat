@@ -15,18 +15,18 @@
  * knows little about sometimes rises into view (rank.ts `drawZ`), and every row moves a little (`EXPLORE_FLOOR`);
  * `0` sorts by the mean.
  *
- * Mail (docs/inbox.md, "Mail in the learned order"): a second model, the order with mail, learns from the opens of
- * chats and mail threads alike, over the same features and mail's own (rank.ts MAIL_FEATURES), each refit beside the
- * first. DITHER_INBOX_MAIL: `shadow` (the default) works it out for every row and sends it as the view's `shadow`,
- * while chats keep the first model's order and mail rows the formula's; `model` sorts chats and mail by it (chats and
- * mail compete in one ranking); `off` neither fits nor scores it.
+ * Mail (docs/inbox.md, "Mail in the learned order"): a unified model, the order with mail, learns from the opens of
+ * chats and mail threads alike, over the same features and mail's own (rank.ts MAIL_FEATURES). DITHER_INBOX_MAIL:
+ * `model` (the default) sorts chats and mail by it (chats and mail compete in one ranking); `shadow` fits both and
+ * sends the mail-aware score as the view's `shadow` while keeping chats on the chat-only model and mail on the formula;
+ * `off` neither fits nor scores it.
  */
 import { Database } from 'bun:sqlite';
 import type { AttentionJudge, ScoreInput, Scored } from './attention.ts';
 import type { OwedTable } from './owed.ts';
 import type { NeedsModel } from './needsreply.ts';
 import { EXPLORE_REASON } from '@dither-chat/protocol';
-import { bondAt, bondScale, groupBondAt } from './bonds.ts';
+import { bondAt, chatBondAt, mergeBonds } from './bonds.ts';
 import { drawZ, epochOf, EXAM_AT, EXPLORE_EPOCH, EXPLORE_FLOOR, EXPLORE_SCALE, FEATURES, FIT, fitRankSteps, GUESSED_CURVE, HORIZON, mailRankFeatures, predict, PRIOR, rankFeatures, Z_CLIP, type Features, type MailSide, type Moment, type Prediction, type RankModel } from './rank.ts';
 import { flagged, isChoice, loadWorld, momentOf, mutedBy, Rebuild, seenAt, SELF_SQL } from './rankhistory.ts';
 import { noteWork } from './stalls.ts';
@@ -42,9 +42,9 @@ const DAY = 24 * HOUR;
 type RankMode = 'model' | 'shadow' | 'off';
 export const rankMode = (v: string | undefined): RankMode => (v === 'shadow' || v === 'off' ? v : 'model');
 export const exploreOn = (v: string | undefined): boolean => v !== '0';
-/** DITHER_INBOX_MAIL: the order with mail in shadow (the default), sorting the inbox, or neither. */
+/** DITHER_INBOX_MAIL: the order with mail sorting the inbox (the default), in shadow, or off. */
 type MailRankMode = 'shadow' | 'model' | 'off';
-export const mailRankMode = (v: string | undefined): MailRankMode => (v === 'model' || v === 'off' ? v : 'shadow');
+export const mailRankMode = (v: string | undefined): MailRankMode => (v === 'shadow' || v === 'off' ? v : 'model');
 
 /** It learns from the opens of the last two months, at most this many of the latest. */
 const TRAIN_WINDOW = 60 * DAY;
@@ -58,9 +58,9 @@ const SAY_AFTER = 10;
 const KEY = 'inbox_rank';
 const MAIL_KEY = 'inbox_rank_mail';
 /** Bump when the chat order's features, objective or open filter change: a model saved before refits at start. */
-export const RANK_MODEL_VERSION = 2;
+export const RANK_MODEL_VERSION = 4;
 /** Bump when the order with mail's features or rows change meaning: a model saved before is fitted again at start. */
-export const MAIL_MODEL_VERSION = 2;
+export const MAIL_MODEL_VERSION = 4;
 
 export class InboxRanker implements AttentionJudge {
   model: RankModel;
@@ -95,7 +95,7 @@ export class InboxRanker implements AttentionJudge {
     /** Sort by a Thompson sample instead of the mean (DITHER_INBOX_EXPLORE). */
     readonly explore = true,
     /** The order with mail (DITHER_INBOX_MAIL). */
-    readonly mailMode: MailRankMode = 'shadow',
+    readonly mailMode: MailRankMode = 'model',
   ) {
     const load = (key: string): RankModel | null => {
       const r = store.db.query(`SELECT value FROM meta WHERE key = ?`).get(key) as Row | null;
@@ -141,7 +141,7 @@ export class InboxRanker implements AttentionJudge {
       this.convPeers.set(conversationId, peers);
     }
     if (!peers.length) return 0;
-    return shape === 'direct' ? bondScale(bondAt(this.personBonds.get(peers[0]), now)) : groupBondAt(peers, this.personBonds, now);
+    return chatBondAt(shape, peers, this.personBonds, now);
   }
 
   /** A row's features: a mail thread's with mail's own (`mail`), else a conversation's. */
@@ -209,7 +209,7 @@ export class InboxRanker implements AttentionJudge {
 
   /** For `GET /api/attention/model`: what it learned, as weights on named features (no ids, nothing said). */
   view() {
-    const m = this.model;
+    const m = this.live;
     const diffOf = (m: RankModel, k: 'open' | 'send') => Object.fromEntries(FEATURES.map((f) => [f, round((m[k][f] ?? 0) - (PRIOR[k][f] ?? 0))]).filter(([, v]) => v !== 0));
     const diff = (k: 'open' | 'send') => diffOf(m, k);
     const mm = this.mailModel;
@@ -235,7 +235,7 @@ export class InboxRanker implements AttentionJudge {
    * the guess it started from, and how often the list was on screen down to there in a stay (`visit.depth`).
    */
   private examinationView() {
-    const m = this.model;
+    const m = this.live;
     const since = this.now() - TRAIN_WINDOW;
     const depths = this.store.db.query(`SELECT depth, COUNT(*) AS n FROM visit WHERE depth IS NOT NULL AND start_at >= ? GROUP BY depth`).all(since) as Row[];
     const stays = depths.reduce((a, r) => a + r.n, 0);
@@ -257,13 +257,13 @@ export class InboxRanker implements AttentionJudge {
 
   /** Whether to refit now. The log cleared since: back to the prior at once. */
   due(now = this.now()): boolean {
-    const fitAt = this.model.fitAt;
-    if (this.model.moments > 0 && !(this.store.db.query('SELECT 1 FROM visit LIMIT 1').get() as Row | null)) return true;
-    // Saved before the hub fitted its examination curve and how sure it is: fit again at start.
     const live = this.live;
+    const fitAt = live.fitAt;
+    if (live.moments > 0 && !(this.store.db.query('SELECT 1 FROM visit LIMIT 1').get() as Row | null)) return true;
+    // Saved before the hub fitted its examination curve and how sure it is: fit again at start.
     if (live.moments > 0 && (!live.cov || (FIT.curve && !live.curve))) return true;
-    // The order with mail was never fitted (or fitted before its features last changed), while the first was.
-    if (this.withMail && this.mailModel.fitAt === null && fitAt !== null) return true;
+    // Running in shadow: the order with mail was never fitted (or fitted at an older version), while the first was.
+    if (this.withMail && this.mailMode === 'shadow' && this.mailModel.fitAt === null && fitAt !== null) return true;
     if (fitAt === null) return this.maturedSince(-Infinity, now) > 0;
     return now - fitAt >= DAY || this.maturedSince(fitAt, now) >= REFIT_AFTER;
   }
@@ -335,7 +335,7 @@ export class InboxRanker implements AttentionJudge {
         put.run(MAIL_KEY, JSON.stringify(this.mailModel));
       }
       this.onFit?.();
-      return this.model;
+      return this.live;
     } finally {
       rebuild?.close();
       own?.close();
@@ -344,6 +344,16 @@ export class InboxRanker implements AttentionJudge {
 
   start() {
     if (this.mode === 'off' || this.timer) return;
+    // Warm closeness right away so `bond` and `mailBond` are active on boot, even when no refit is due yet.
+    if (!this.personBonds.size && this.bonds) {
+      void this.bonds()
+        .then((b) => {
+          if (!b || this.personBonds.size) return;
+          this.personBonds = mergeBonds(this.store.db, b);
+          this.onFit?.();
+        })
+        .catch(() => {});
+    }
     const check = () => {
       if (!this.busy && this.due()) this.refit().catch((e) => (console.error('inbox ranking: refit failed', e), jobFailed('inbox ranking: refit', e)));
     };

@@ -19,6 +19,7 @@ import type { AccountRow, Store } from './store.ts';
 import { DEMO_SELF_CAPS, DemoSelf } from './demoself.ts';
 import type { InprocAdapter } from './supervisor.ts';
 import { DEMO_CALL_CAPS, DemoRings, demoCallRoom } from './democalls.ts';
+import { DEMO_REVEAL_CAPS, DEMO_SURFACE_CAPS, DemoSurface } from './demosurface.ts';
 import { DemoStage, demoStageSeed } from './demostage.ts';
 import { DEMO_X2_ACCOUNT, DEMO_X_ACCOUNT, DemoX } from './demo-x.ts';
 import { DEMO_POST_ACCOUNTS, DemoPosts } from './demo-posts.ts';
@@ -1981,6 +1982,8 @@ class DemoAdapter implements InprocAdapter {
   private sending: DemoSending | null = null;
   /** Calls ringing this account (democalls.ts): Discord's demo accounts only. */
   private rings = new DemoRings((ev) => this.emit(ev));
+  /** The account's own client and its screen (demosurface.ts): Discord's demo accounts, with apps, and Signal's, which only shows. */
+  private surface: DemoSurface | null = null;
   /** Capabilities a verify script took away (action 'capabilities'), to see the page without them. */
   private without = new Set<P.Capability>();
   private network: P.Network;
@@ -2041,7 +2044,7 @@ class DemoAdapter implements InprocAdapter {
       const invite =
         this.network === 'signal' && target.nativeId === sgroup('climb', '', []).nativeId
           ? 'https://signal.group/#CjQKIDemoClimbingCrewLink'
-          : this.network === 'discord' && space?.fact.kind === 'community'
+          : this.network === 'discord' && space?.fact.kind === 'community' && target.nativeId !== g.hk
             ? `https://discord.gg/demo${target.nativeId.slice(-6)}`
             : null;
       place = { values: { ...base, ...DEMO_VALUES[target.nativeId] }, pinned: [...(DEMO_PINS[target.nativeId] ?? [])], invite };
@@ -2465,6 +2468,8 @@ class DemoAdapter implements InprocAdapter {
       ...(this.network === 'signal' ? (['suppressEmbeds'] as const) : []),
       // Voice calls, carried by the demo call room (democalls.ts).
       ...(this.network === 'discord' ? DEMO_CALL_CAPS : []),
+      // The account's own client: a chat or a message shown in it, and on Discord the apps in its channels (demosurface.ts).
+      ...(this.surface ? (this.network === 'discord' ? DEMO_SURFACE_CAPS : DEMO_REVEAL_CAPS) : []),
     ];
     this.emit({ t: 'hello', network: this.network, version: 'demo', capabilities: all.filter((c) => !this.without.has(c)) });
   }
@@ -2482,8 +2487,33 @@ class DemoAdapter implements InprocAdapter {
     const ago = (min: number) => epoch - min * 60_000;
     this.ago = ago;
 
+    if (this.network === 'discord' || this.network === 'signal') {
+      this.surface = new DemoSurface({
+        dir: this.dir,
+        label: this.acc.label,
+        self: this.self.nativeId,
+        emit,
+        later: (ms, fn) => this.later(ms, fn),
+        title: (c) => {
+          const conv = CONVS.find((x) => x.fact.nativeId === c && x.acc.includes(this.key));
+          return conv ? (conv.fact.name ?? 'chat') : null;
+        },
+        seeds:
+          this.network === 'discord'
+            ? [
+                { conversation: ch('dither-general'), app: snow('app-checkers'), name: 'Checkers Club', people: [D.lev.nativeId, D.pixelfox.nativeId], asks: true },
+                { conversation: ch('dither-hangout'), app: snow('app-sketch'), name: 'Sketch Along', people: [D.lev.nativeId], voice: true },
+              ]
+            : [],
+        // Signal's own app sends read receipts for a chat that is open in it.
+        ...(this.network === 'signal' ? { confirm: 'Signal tells them you have read their messages once the chat is open in its app.' } : {}),
+      });
+    }
+    const liveView = this.surface?.start() ?? null;
+    if (!liveView) this.surface = null;
     this.hello();
-    emit({ t: 'status', status: 'online', self: { ...this.self, isSelf: true } });
+    emit({ t: 'status', status: 'online', self: { ...this.self, isSelf: true }, ...(liveView ? { liveView } : {}) });
+    this.surface?.sayAll();
     const pool = POOLS[this.network] ?? M;
     for (const i of Object.values(pool)) if (i !== this.self && !(this.network === 'discord' && (i === D.zyan || i === D.zyn))) emit({ t: 'identity', identity: i });
     if (this.key === 'dmain') emit({ t: 'identity', identity: D.zyn });
@@ -3000,7 +3030,7 @@ class DemoAdapter implements InprocAdapter {
 
   command(cmd: P.AdapterCommand) {
     const reply = (result?: unknown) => 'id' in cmd && this.emit({ t: 'reply', id: cmd.id, ok: true, result });
-    const own = this.selfDemo?.command(cmd);
+    const own = this.selfDemo?.command(cmd) ?? this.surface?.command(cmd) ?? (cmd.t === 'action' ? this.surface?.action(cmd.action, cmd.args) : null);
     if (own && 'id' in cmd) {
       if ('error' in own) this.emit({ t: 'reply', id: cmd.id, ok: false, error: own.error });
       else reply(own.result);
@@ -3104,6 +3134,32 @@ class DemoAdapter implements InprocAdapter {
       case 'answer':
       case 'remove':
         try {
+          if ((cmd.t === 'resolve' || cmd.t === 'add') && this.servers && cmd.ref.kind === 'invite') {
+            const guild = this.servers.guildForInvite(cmd.ref.code);
+            if (guild && this.servers.hasLeft(guild)) {
+              const sp = SPACES.find((x) => x.fact.nativeId === guild);
+              if (sp) {
+                if (cmd.t === 'resolve') {
+                  reply({ what: 'space', name: sp.fact.name, nativeId: guild, description: sp.fact.topic, members: 1280, online: 214, actions: ['join'] } satisfies P.AddPreview);
+                  break;
+                }
+                if (cmd.action === 'join') {
+                  this.emit({ t: 'space', space: sp.fact });
+                  const sections = SPACES.filter((x) => x.fact.parents?.some((p) => p.nativeId === guild));
+                  for (const s of sections) this.emit({ t: 'space', space: s.fact });
+                  const under = new Set([guild, ...sections.map((s) => s.fact.nativeId)]);
+                  const chans = CONVS.filter((c) => c.fact.spaces?.some((p) => under.has(p.nativeId)));
+                  for (const c of chans) this.emit({ t: 'conversation', conversation: c.fact });
+                  const chIds = new Set(chans.map((c) => c.fact.nativeId));
+                  for (const t of CONVS.filter((c) => c.fact.parentConversation && chIds.has(c.fact.parentConversation))) this.emit({ t: 'conversation', conversation: t.fact });
+                  this.servers.joined(guild);
+                  this.servers.announce();
+                  reply({ space: guild, ...(chans[0] ? { conversation: chans[0].fact.nativeId } : {}) } satisfies P.AddResult);
+                  break;
+                }
+              }
+            }
+          }
           reply(this.adds.command(cmd));
         } catch (e) {
           this.emit({ t: 'reply', id: cmd.id, ok: false, error: (e as Error).message });
@@ -3414,6 +3470,8 @@ class DemoAdapter implements InprocAdapter {
   stop() {
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
+    this.surface?.stop();
+    this.surface = null;
     running.delete(this.key);
     if (!running.size && chatterTimer) {
       clearTimeout(chatterTimer);

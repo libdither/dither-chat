@@ -461,6 +461,10 @@ export function startActivity() {
       if (body.clientId && sentIds.has(body.clientId)) return;
       if (body.clientId) sentIds.add(body.clientId);
       log.note('sent', m[1]);
+    } else if (path === '/api/mail/send') {
+      if (body.clientId && sentIds.has(body.clientId)) return;
+      if (body.clientId) sentIds.add(body.clientId);
+      if (typeof body.draftKey === 'string' && body.draftKey.startsWith('t:')) log.note('sent', body.draftKey.slice(2));
     } else if (/^\/api\/messages\/[\w-]+\/react$/.test(path)) {
       if (!body.remove) log.note('reactions');
     } else if ((m = path.match(/^\/api\/conversations\/([\w-]+)\/read$/))) {

@@ -5,7 +5,8 @@ who it did not reach. Adapters put that in `MessageFact.extra` under the keys `p
 (`MessageExtra`). The hub keeps `extra` as it came (`message.extra`) and draws the known keys into `MessageView`
 (`packages/hub/src/msgextra.ts`); the timeline shows them (`packages/web/src/ui/MessageExtras.tsx`). Every key is
 optional, a hub that does not know a key keeps it and shows nothing of it, and an adapter sets only what its network
-has. Signal (dither-accounts, `extractors/signal`) fills all of them today.
+has. Signal (dither-accounts, `extractors/signal`) fills most of them today; X's direct messages fill `embeds`,
+`shared` and `expiresInSeconds` (docs/rich-messages.md "X").
 
 | `extra` key | Shown as | Where it comes from on Signal |
 |---|---|---|
@@ -16,6 +17,7 @@ has. Signal (dither-accounts, `extractors/signal`) fills all of them today.
 | `failed` | Under your message: "Not delivered to Sam (their safety number changed)". Only when it reached the others: when nobody gets it, the send fails as before and the composer says so. Someone who left Signal is not named, as Signal's apps do not name them: they are gone for good, so it would come back under every message to that group | `send`'s `results[].type` (`IDENTITY_FAILURE`, `RATE_LIMIT_FAILURE`, `NETWORK_FAILURE`, `INVALID_PRE_KEY_FAILURE`; `UNREGISTERED_FAILURE` left out) |
 | `missingAttachments` | "Attachment not downloaded: send.mp4 (4.8 MB)" instead of the file vanishing | an attachment with no `id`, or whose file is not on disk when signal-cli hands the message over (it downloads first) |
 | `attachmentNotes` | A voice note's "Voice message" label, and a file's own caption, under it (by position in `attachments`) | `attachments[].isVoiceNote`, `attachments[].caption` |
+| `shared` | The posts sent in the message, each as the feed's card under its words; a message that is only a post reads "Shared a post: …" in a list (docs/rich-messages.md "Shared posts") | X only: a post sent in a DM |
 | `sms` | An "SMS" or "MMS" mark by the time: the message went as a text, not over Signal. A change between texts and Signal messages starts a new run, so each run of texts carries the mark | Signal backups only (docs/import-signal.md): live sync never sees texts |
 | `sourceDevice`, `serverReceivedTs`, `serverDeliveredTs` | Kept, not shown yet | the envelope |
 | `movedAt` | "(moved)" beside "(edited)", with when in its tooltip: the message was moved here from another topic. An older Zulip extractor's `zulip.movedAt` reads the same | Zulip only: a message's `last_moved_timestamp` |

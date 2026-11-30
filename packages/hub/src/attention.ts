@@ -449,11 +449,13 @@ function noiseOf(s: ConvState, usage: ScoreInput['usage'], now: number): Noise {
   return { receivedPerDay, pushedPerDay, engagedPerDay, fit };
 }
 
-/** 0..1, and which part says the most. */
-function relationshipOf(s: ConvState, usage: ScoreInput['usage'], now: number): { strength: number; top: string; parts: Record<string, number> } {
-  const sent = decayed(s.sent, s.at, now, FEATURE_HALF_LIFE);
-  const received = decayed(s.received, s.at, now, FEATURE_HALF_LIFE);
-  const tally = tallyAt(s.tally, now);
+/** 0..1, and which part says the most. For a direct place, pools the correspondent's tally (e.g. brand-new email threads). */
+function relationshipOf(s: ConvState, usage: ScoreInput['usage'], now: number, shape?: P.Shape, author?: Tally | null): { strength: number; top: string; parts: Record<string, number> } {
+  const convTally = tallyAt(s.tally, now);
+  const aTally = shape === 'direct' && author ? tallyAt(author, now) : null;
+  const tally = aTally && aTally.addressed > convTally.addressed ? aTally : convTally;
+  const sent = Math.max(decayed(s.sent, s.at, now, FEATURE_HALF_LIFE), aTally ? aTally.replied : 0);
+  const received = Math.max(decayed(s.received, s.at, now, FEATURE_HALF_LIFE), aTally ? aTally.addressed : 0);
   const median = medianLatency(tally);
   const minutes = usage ? decayed(usage.score, usage.at, now) / 60 : 0;
   const parts = {
@@ -486,6 +488,13 @@ function duration(ms: number): string {
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const round = (x: number) => Math.round(x * 10) / 10;
 
+/** Split unread count into addressed (DMs and direct mentions), @everyone-style wildcards, and background chatter. */
+export function splitUnread(x: Pick<ScoreInput, 'shape' | 'unread' | 'mentions' | 'wildcards'>): { addressed: number; wild: number; other: number } {
+  const wild = x.shape === 'direct' ? 0 : Math.min(x.wildcards ?? 0, x.mentions, x.unread);
+  const addressed = x.shape === 'direct' ? x.unread : Math.min(x.mentions - wild, x.unread - wild);
+  return { addressed, wild, other: Math.max(0, x.unread - addressed - wild) };
+}
+
 /** The whole formula; docs/inbox.md explains it term by term. Pure: same input, same answer. */
 export function scoreConversation(x: ScoreInput): Scored {
   const W = WEIGHTS;
@@ -495,7 +504,7 @@ export function scoreConversation(x: ScoreInput): Scored {
   const age = x.lastMessageAt ? Math.max(0, now - x.lastMessageAt) : Infinity;
   parts.recency = W.recency * 2 ** (-age / W.recencyHalfLife);
   const noise = noiseOf(s, x.usage, now);
-  const rel = relationshipOf(s, x.usage, now);
+  const rel = relationshipOf(s, x.usage, now, x.shape, x.author);
   const turn = s.turn?.addressed != null && x.shape !== 'self' ? s.turn : null;
   // Owed reply: the chance you still answer it in time, at its age and how often you answer this person (everywhere),
   // then this conversation (owed.ts).
@@ -543,12 +552,12 @@ export function scoreConversation(x: ScoreInput): Scored {
     reasons.push({ w: parts.owed, text });
   }
 
-  // Unread: what is addressed to you counts most.
+  // Unread: what is addressed to you counts most. Full weight for the first day, then fades gently (4-day half-life)
+  // so weeks-old skipped unreads do not stay pinned near the top forever.
   if (x.unread > 0) {
-    const wild = x.shape === 'direct' ? 0 : Math.min(x.wildcards ?? 0, x.mentions, x.unread);
-    const addressed = x.shape === 'direct' ? x.unread : Math.min(x.mentions - wild, x.unread - wild);
-    const other = x.unread - addressed - wild;
-    parts.unread = W.unreadAny + W.unreadAddressed * Math.min(addressed, W.unreadCap) + W.unreadWildcard * Math.min(wild, W.unreadCap) + W.unreadOther * Math.min(other, W.unreadCap);
+    const { addressed, wild, other } = splitUnread(x);
+    const decay = Number.isFinite(age) && age > DAY ? 2 ** (-(age - DAY) / (4 * DAY)) : 1;
+    parts.unread = (W.unreadAny + W.unreadAddressed * Math.min(addressed, W.unreadCap) + W.unreadWildcard * Math.min(wild, W.unreadCap) + W.unreadOther * Math.min(other, W.unreadCap)) * decay;
     const said = [addressed ? plural(addressed, 'unread mention') : '', wild ? `${wild} @everyone` : ''].filter(Boolean).join(', ');
     const text = x.shape === 'direct' ? plural(x.unread, 'unread message') : said ? `${said}${other ? `, ${other} more unread` : ''}` : plural(x.unread, 'unread message');
     reasons.push({ w: parts.unread, text });
@@ -688,7 +697,7 @@ const FOLD_SQL = `
 const LISTED = `(c.shape IN ('direct', 'group', 'self') OR (c.shape = 'channel' AND NOT EXISTS (
   SELECT 1 FROM space_edge e WHERE e.child_kind = 'conversation' AND e.child_id = c.id)))`;
 
-const sameView = (a: P.AttentionView, b: P.AttentionView) =>
+export const sameView = (a: P.AttentionView, b: P.AttentionView) =>
   Math.abs(a.score - b.score) < 0.5 &&
   a.needs === b.needs &&
   a.owedSince === b.owedSince &&
@@ -698,7 +707,7 @@ const sameView = (a: P.AttentionView, b: P.AttentionView) =>
   a.reasons.join('\n') === b.reasons.join('\n');
 
 /** A shadow score moved enough to send again: as `score`, half a point (or it came or went). */
-export const sameShadow = (a: number | undefined, b: number | undefined) => (a === undefined || b === undefined ? a === b : Math.abs(a - b) < 0.5);
+const sameShadow = (a: number | undefined, b: number | undefined) => (a === undefined || b === undefined ? a === b : Math.abs(a - b) < 0.5);
 
 export class Attention {
   /** What the inbox lists, as last computed. */
@@ -718,8 +727,6 @@ export class Attention {
   judge?: AttentionJudge;
   /** The activity log's per-place features (docs/activity.md): shown by `explain`, not scored yet. */
   activity?: Pick<ActivityStore, 'features'>;
-  /** Sort by a message's loudness rather than its importance (main.ts: DITHER_ATTENTION=on). */
-  byLoudness = false;
   /** Learned notification preference -1..1 for a conversation (and peer in a DM), from loudlearn.ts. */
   affinityOf?: (cid: string, peer: string | null) => number;
   /** Other rows of the inbox: mail threads (mail/attention.ts). */
@@ -1078,10 +1085,8 @@ export class Attention {
     const seen = pushedUnread && ((db.query('SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?').get(cid) as Row | null)?.at ?? 0) >= state.lastPush!.ts;
     if (pushedUnread && !seen) {
       const t = db.query('SELECT decision, score, reasons, loud FROM triage WHERE message_id = ?').get(state.lastPush!.id) as Row | null;
-      // Once the loudness decides (DITHER_ATTENTION=on), the inbox sorts by it: its owed and exploration stay.
-      importance = this.byLoudness && t?.loud != null ? t.loud / 100 : (t?.score ?? null);
+      importance = t?.loud != null ? t.loud / 100 : (t?.score ?? null);
       alerted = t?.decision === 'push' && now - state.lastPush!.ts <= PIN_FOR;
-      // The list's rows have their importance; an alert or a Conversation says why it is one.
       if (!t || t.decision === 'push' || t.decision === 'quiet') pinged = (t ? (JSON.parse(t.reasons) as string[])[0] : null) ?? 'a message you have not read';
     }
     const members = (db.query('SELECT COUNT(*) AS n FROM participant WHERE conversation_id = ?').get(cid) as Row).n;

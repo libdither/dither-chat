@@ -72,11 +72,12 @@ describe('a mail row as the model sees it', () => {
     expect(bondAt([], t)).toBe(0);
   });
 
-  test('DITHER_INBOX_MAIL: shadow unless model or off', () => {
-    expect(mailRankMode(undefined)).toBe('shadow');
+  test('DITHER_INBOX_MAIL: model unless shadow or off', () => {
+    expect(mailRankMode(undefined)).toBe('model');
     expect(mailRankMode('model')).toBe('model');
+    expect(mailRankMode('shadow')).toBe('shadow');
     expect(mailRankMode('off')).toBe('off');
-    expect(mailRankMode('nonsense')).toBe('shadow');
+    expect(mailRankMode('nonsense')).toBe('model');
   });
 
   test('a stay remembers where its row stood in the shadow order, kept once', () => {
@@ -166,6 +167,8 @@ describe('the order with mail, in the hub', () => {
     const at = T0 + 10 * DAY;
     const w = await world((put) => {
       put({ messageId: '<s1@x>', from: [SAM], to: [ME], subject: 'Dinner?', receivedAt: at - 5 * H, flags: { seen: false } });
+      // Historical reply sent shortly after v1 (at - 3*H) while visit.sent was still 0: loadWorld reconstructs sent=1.
+      put({ mailboxId: 'Sent', messageId: '<s2@x>', inReplyTo: '<s1@x>', references: ['<s1@x>'], from: [ME], to: [SAM], subject: 'Re: Dinner?', receivedAt: at - 3 * H + 5 * MIN, flags: { seen: true } });
       put({ messageId: '<j1@x>', from: [JO], to: [SAM], cc: [ME], subject: 'Lease', receivedAt: at - 4 * H, flags: { seen: false } });
     });
     const sam = w.tid('<s1@x>');
@@ -186,9 +189,9 @@ describe('the order with mail, in the hub', () => {
 
     const lw = loadWorld(w.chat.db, mutedBy(w.triage), 0, undefined, { mail: true, bonds: null });
     const opens = lw.stays.filter((s) => isChoice(s) && s.targets.length);
-    expect(opens.map((s) => [s.key, s.shadowRank ?? null])).toEqual([
-      [`mail:${sam}`, 0],
-      [`mail:${jo}`, null],
+    expect(opens.map((s) => [s.key, s.shadowRank ?? null, s.sent])).toEqual([
+      [`mail:${sam}`, 0, 1],
+      [`mail:${jo}`, null, 0],
     ]);
     const seen: ReturnType<typeof seenAt>[] = [];
     const moments: NonNullable<ReturnType<typeof momentOf>>[] = [];

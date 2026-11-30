@@ -232,7 +232,7 @@ describe('group DMs', () => {
     const v = (await threads.picture(raid, { upload: null })) as P.AboutView;
     expect(v.fields.avatar?.canEdit).toBe(true);
     expect((await reject(threads.picture(conv('dev', 'channel'), { upload: null }))).status).toBe(400);
-    expect(await servers.leave('conversation', raid, { silent: true, accountId: MAIN })).toEqual({ left: true });
+    expect(await servers.leave('conversation', raid, { silent: true, accountId: MAIN })).toMatchObject({ left: true, frozen: true });
     expect(sent.at(-1)!.cmd).toMatchObject({ t: 'leave', silent: true });
   });
 });

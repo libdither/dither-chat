@@ -325,3 +325,35 @@ describe('drafts', () => {
     expect(() => tl.saveDraft('draft-four', { text: '  ', accounts: [X1], scheduledAt: Date.now() + 1_000 })).toThrow(/Nothing/);
   });
 });
+
+describe('polls (docs/feed.md "What a post can hold")', () => {
+  test('each X account says it can post a poll', () => {
+    for (const a of tl.sources().accounts) expect(a.poll).toBe(true);
+  });
+
+  test("a vote shows in the timeline of the account it went as, and not in the other account's", async () => {
+    await tl.read('following');
+    const open = tl.entries('following').entries.find((e) => /reading group do next/.test(e.post.text))!;
+    expect(open.post.poll!.mine).toBeUndefined();
+    const r = await posts.vote('x', open.post.id, ['3'], X1);
+    expect(asked(X1, 'postVote').at(-1)!.cmd).toMatchObject({ post: open.post.id, options: ['3'] });
+    expect(asked(X2, 'postVote')).toEqual([]);
+    tl.notePoll(r.accountId, 'x', open.post.id, r.post.poll!);
+    const after = tl.entries('following').entries.find((e) => e.post.id === open.post.id)!;
+    expect(after.post.poll).toMatchObject({ mine: ['3'], voters: open.post.poll!.voters! + 1 });
+  });
+
+  test('one press posts a poll, on the first post of a thread only; with a picture it is refused before anything is sent', async () => {
+    const v = await tl.publish({ key: 'press-poll', poll: { options: ['Push', 'Pull'], minutes: 30 }, destinations: [{ accountId: X1, text: 'Which one?', parts: ['And why?'] }] });
+    expect(v.results[0]).toMatchObject({ ok: true });
+    expect(v.results[0].post!.poll!.options.map((o) => o.text)).toEqual(['Push', 'Pull']);
+    const made = asked(X1, 'publish').slice(-2);
+    expect(made[0].cmd.poll).toEqual({ options: ['Push', 'Pull'], minutes: 30 });
+    expect(made[1].cmd.poll).toBeUndefined();
+    const n = asked(X1, 'publish').length;
+    await expect(tl.publish({ key: 'press-poll-2', poll: 'yes' as never, destinations: [{ accountId: X1, text: 'Q' }] })).rejects.toThrow(/poll/);
+    const bad = await tl.publish({ key: 'press-poll-3', poll: { options: ['Only'], minutes: 30 }, destinations: [{ accountId: X1, text: 'Q' }] });
+    expect(bad.results[0]).toMatchObject({ ok: false, error: 'A poll needs at least 2 choices.' });
+    expect(asked(X1, 'publish').length).toBe(n);
+  });
+});

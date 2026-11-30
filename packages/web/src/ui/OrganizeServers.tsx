@@ -2,17 +2,20 @@
  * The Organize view (docs/organize.md): rearrange many servers at once. A chunk of its own, loaded when it opens
  * (Reorganize.tsx OrganizeView), or at idle with the other pages left out of the first load (LazyPane.tsx).
  */
+import './OrganizeServers.css';
 import type * as P from '@dither-chat/protocol';
-import { categoryThreshold, NETWORK_META } from '@dither-chat/protocol';
+import { categoryThreshold, NETWORK_META, NETWORK_SPACE_CAP } from '@dither-chat/protocol';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { arrangedFolderItems, arrangedRail, freezeOrder, resort, setSort, SORT_LABELS, sortOf } from '../arrange.ts';
 import { ago } from '../format.ts';
-import { convTitle, folderLeaves, kindLabel, netName, parentFolder, placePref, railEntries, type RailEntry } from '../model.ts';
+import { activityOfSpace, allCommunities, convTitle, folderLeaves, kindLabel, netName, parentFolder, placePref, railEntries, type RailEntry } from '../model.ts';
 import { mayHold } from '../layout.ts';
-import { api, db, patchPlaces, rev, saveFolders, toast } from '../state.ts';
+import { leaveAccounts, openEditInvite, openLeaveSpace } from '../servers.ts';
+import { api, db, go, patchPlaces, rev, saveFolders, toast } from '../state.ts';
 import { usageSummary } from '../usage.ts';
 import { Avatar, Modal } from './bits.tsx';
-import { openMenu, type MenuEntry } from './ContextMenu.tsx';
+import { copy, openMenu, type MenuEntry } from './ContextMenu.tsx';
+import { loadFrozenParts } from './FrozenPartsLazy.tsx';
 import { Icon } from './icons.tsx';
 import { pct, Sensitivity } from './Sensitivity.tsx';
 import { SuggestedLayout } from './SuggestedLayout.tsx';
@@ -98,6 +101,7 @@ interface Row {
   /** Inside this folder. */
   folder?: string;
   hidden?: boolean;
+  frozen?: boolean;
   name: string;
   sub: string;
   icon: any;
@@ -126,14 +130,26 @@ function placeRow(key: string, folder?: string, hidden?: boolean): Row | null {
   if (kind === 'space') {
     const s = db.spaces.get(id);
     if (!s) return null;
-    return { key, folder, hidden, name: s.name, sub: `${netName(s.network)} ${NETWORK_META[s.network].spaceNoun}`, icon: <Avatar id={s.id} name={s.name} url={s.icon} size={30} square network={s.network} /> };
+    return {
+      key,
+      folder,
+      hidden,
+      frozen: !!s.frozen,
+      name: s.name,
+      sub: `${netName(s.network)} ${NETWORK_META[s.network].spaceNoun}`,
+      icon: (
+        <span class={s.frozen ? 'org-frz-row-icon' : undefined}>
+          <Avatar id={s.id} name={s.name} url={s.icon} size={30} square network={s.network} />
+        </span>
+      ),
+    };
   }
   if (kind === 'person') {
     const p = db.persons.get(id);
     return p ? { key, folder, hidden, name: p.name, sub: 'Person', icon: <Avatar id={p.id} name={p.name} url={p.avatar} size={30} /> } : null;
   }
   const c = db.conversations.get(id);
-  return c ? { key, folder, hidden, name: convTitle(c), sub: kindLabel(c), icon: <Avatar id={c.id} name={convTitle(c)} url={c.avatar} size={30} square network={c.network} /> } : null;
+  return c ? { key, folder, hidden, frozen: !!c.frozen, name: convTitle(c), sub: kindLabel(c), icon: <Avatar id={c.id} name={convTitle(c)} url={c.avatar} size={30} square network={c.network} /> } : null;
 }
 
 function allRows(): Row[] {
@@ -197,12 +213,19 @@ export function saveThreshold(c: P.CategoryView, threshold: number | null) {
   return api(`/api/categories/${c.id}`, { method: 'PATCH', body: { threshold } }).catch((e) => toast({ kind: 'error', title: 'Could not save', body: e.message }));
 }
 
+type OrgTab = 'active' | 'lowuse' | 'frozen';
+
 export function Organize({ onClose }: { onClose: () => void }) {
+  rev.value;
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState(0);
   const [anchor, setAnchor] = useState<number | null>(null);
   const [q, setQ] = useState('');
+  const [tab, setTab] = useState<OrgTab>('active');
   const [draft, setDraft] = useState<{ name: string } | null>(null);
+  const [archiveInfo, setArchiveInfo] = useState<P.SpacesArchiveInfoView | null>(null);
+  const [bulkLeave, setBulkLeave] = useState<{ createInvites: boolean; running: string | null } | null>(null);
+  const [rejoining, setRejoining] = useState<string | null>(null);
   /** Matching by meaning: the reranker's answer to the filter as a question, and how sure it must be. */
   const [meaning, setMeaning] = useState(false);
   const [probe, setProbe] = useState<{ question: string; p: Map<string, number>; provider: string } | null>(null);
@@ -212,16 +235,60 @@ export function Organize({ onClose }: { onClose: () => void }) {
   const filter = useRef<HTMLInputElement>(null);
   const draftInput = useRef<HTMLInputElement>(null);
 
+  const loadArchiveInfo = () =>
+    api<P.SpacesArchiveInfoView>('/api/spaces/archive-info')
+      .then(setArchiveInfo)
+      .catch(() => {});
+  useEffect(() => {
+    void loadArchiveInfo();
+  }, [db.spaces.size]);
+
   const needle = q.trim().toLowerCase();
   const every = allRows();
+  const frozenSpaces = allCommunities()
+    .filter((s) => !!s.frozen)
+    .sort((a, b) => (b.frozen?.at ?? 0) - (a.frozen?.at ?? 0));
+  const frozenRows: Row[] = frozenSpaces.map((s) => ({
+    key: `space:${s.id}`,
+    frozen: true,
+    name: s.name,
+    sub: `${netName(s.network)} ${NETWORK_META[s.network].spaceNoun}`,
+    icon: (
+      <span class="org-frz-row-icon">
+        <Avatar id={s.id} name={s.name} url={s.icon} size={30} square network={s.network} />
+      </span>
+    ),
+  }));
+  const activeRows = every.filter((r) => !r.frozen);
+  const lowUseRows = useMemo(() => {
+    if (tab !== 'lowuse') return [];
+    const seen = new Set<string>();
+    const spaces = activeRows.filter((r) => {
+      if (!r.key.startsWith('space:') || seen.has(r.key)) return false;
+      seen.add(r.key);
+      return true;
+    });
+    const rank = (r: Row) => {
+      const id = split(r.key).id;
+      const u = usageSummary('space', id);
+      return { mins: u.minutes, visit: u.lastVisit ?? 0, act: activityOfSpace(id) };
+    };
+    return [...spaces].sort((a, b) => {
+      const x = rank(a);
+      const y = rank(b);
+      return x.mins - y.mins || x.visit - y.visit || x.act - y.act;
+    });
+  }, [tab, rev.value]);
+  const pool = tab === 'frozen' ? frozenRows : tab === 'lowuse' ? lowUseRows : activeRows;
   const asked = meaning && probe && probe.question === probeQuestion(q) && !!needle;
   const scoreOf = (r: Row) => (asked ? probe!.p.get(r.key) : undefined);
-  const scored = asked ? every.filter((r) => scoreOf(r) !== undefined) : [];
+  const scored = asked ? pool.filter((r) => scoreOf(r) !== undefined) : [];
   const rows = asked
     ? scored.filter((r) => scoreOf(r)! >= cut).sort((a, b) => scoreOf(b)! - scoreOf(a)!)
     : meaning && needle
       ? []
-      : every.filter((r) => !needle || r.name.toLowerCase().includes(needle) || r.sub.toLowerCase().includes(needle));
+      : pool.filter((r) => !needle || r.name.toLowerCase().includes(needle) || r.sub.toLowerCase().includes(needle));
+  const cappedAccounts = [...db.accounts.values()].filter((a) => NETWORK_SPACE_CAP[a.network] != null);
   // The suggested layout, and each loose server's nearest folders (docs/organize.md).
   useEffect(() => void loadPlanner(), []);
   const plan = useMemo(() => currentPlan(), [rev.value, planner.value]);
@@ -252,12 +319,46 @@ export function Organize({ onClose }: { onClose: () => void }) {
     toast({ kind: 'info', title: `Category “${name}”`, body: 'Every place is being scored for it; its folder will be suggested here.' });
   };
   // Only what is still there counts: a place that moved into a folder is a different row now.
-  const selRows = every.filter((r) => sel.has(rowId(r)));
+  const selRows = pool.filter((r) => sel.has(rowId(r)));
   const keys = [...new Set(selRows.map((r) => r.key))];
+  const leavableSpaces = keys
+    .map(split)
+    .filter((x) => x.kind === 'space')
+    .map((x) => db.spaces.get(x.id))
+    .filter((s): s is P.SpaceView => !!s && !s.frozen && leaveAccounts(s, db.accounts).length > 0);
   const anyFolderMember = selRows.some((r) => r.folder);
   const allPinned = selRows.length > 0 && selRows.every((r) => !r.folder && placePref(split(r.key).kind as P.PlaceKind, split(r.key).id).pinned);
   const allHidden = selRows.length > 0 && selRows.every((r) => r.hidden);
   const mode = sortOf('rail');
+
+  const runBulkFreeze = async (createInvites: boolean) => {
+    const targets = [...leavableSpaces];
+    if (!targets.length) return;
+    let frozen = 0;
+    const failed: string[] = [];
+    for (let i = 0; i < targets.length; i++) {
+      const s = targets[i]!;
+      const leavers = leaveAccounts(s, db.accounts);
+      const acc = leavers[0];
+      if (!acc) continue;
+      setBulkLeave({ createInvites, running: `Leaving ${i + 1} of ${targets.length}: ${s.name}…` });
+      try {
+        await api<P.LeaveResult>(`/api/spaces/${s.id}/leave`, { body: { accountId: acc.id, keep: true, ...(createInvites ? { createInvite: true } : {}) } });
+        frozen++;
+      } catch (e) {
+        failed.push(`${s.name}: ${(e as Error).message}`);
+      }
+      if (i + 1 < targets.length) await new Promise((r) => setTimeout(r, 450));
+    }
+    setBulkLeave(null);
+    clear();
+    void loadArchiveInfo();
+    if (frozen > 0) {
+      toast({ kind: 'info', title: `Left & froze ${frozen} ${frozen === 1 ? 'server' : 'servers'}`, body: failed.length ? `${failed.length} skipped: ${failed[0]}` : 'Stored messages remain searchable in Frozen archives.' }, 4500);
+    } else if (failed.length) {
+      toast({ kind: 'error', title: 'Could not leave selected servers', body: failed[0] ?? '' });
+    }
+  };
 
   const toggle = (i: number, range = false, from = focus) => {
     const next = new Set(sel);
@@ -339,6 +440,10 @@ export function Organize({ onClose }: { onClose: () => void }) {
     } else if (k === 'p') togglePin(keys);
     else if (k === 'h') toggleHidden(keys);
     else if (k === 'u') moveToFolder(keys, null);
+    else if (k === 'l' && leavableSpaces.length) {
+      e.preventDefault();
+      setBulkLeave({ createInvites: true, running: null });
+    }
   };
 
   return (
@@ -385,6 +490,34 @@ export function Organize({ onClose }: { onClose: () => void }) {
           </div>
         </div>
 
+        <div class="org-frz-strip">
+          <div class="level-picker" role="tablist" aria-label="Server view">
+            <button role="tab" aria-selected={tab === 'active'} class={`chip-btn ${tab === 'active' ? 'on' : ''}`} onClick={() => (setTab('active'), clear())}>
+              All active
+            </button>
+            <button role="tab" aria-selected={tab === 'lowuse'} class={`chip-btn ${tab === 'lowuse' ? 'on' : ''}`} onClick={() => (setTab('lowuse'), clear())}>
+              <Icon name="moon" size={12} /> Quiet & low use
+            </button>
+            <button role="tab" aria-selected={tab === 'frozen'} class={`chip-btn ${tab === 'frozen' ? 'on' : ''}`} onClick={() => (setTab('frozen'), clear())}>
+              <Icon name="snowflake" size={12} /> Frozen archives{frozenSpaces.length > 0 ? ` (${frozenSpaces.length})` : ''}
+            </button>
+          </div>
+          {cappedAccounts.length > 0 && (
+            <div class="org-frz-caps" aria-label="Server limits">
+              {cappedAccounts.map((a) => {
+                const cap = NETWORK_SPACE_CAP[a.network]!;
+                const count = archiveInfo?.accountSpaces[a.id] ?? allCommunities().filter((s) => !s.frozen && s.accountIds.includes(a.id)).length;
+                return (
+                  <span class={`org-frz-cap ${count >= Math.floor(cap * 0.9) ? 'warn' : ''}`} title={`${netName(a.network)} · ${a.label}: ${count} of ${cap} servers`}>
+                    <span class="org-frz-dot" style={{ background: a.color }} />
+                    {netName(a.network)} · {a.label}: {count} / {cap}
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {meaning && needle && (
           <div class="org-probe" aria-label="Match by meaning">
             {asked ? (
@@ -404,10 +537,41 @@ export function Organize({ onClose }: { onClose: () => void }) {
           </div>
         )}
 
-        {!needle && plan && <SuggestedLayout plan={plan} />}
+        {!needle && tab === 'active' && plan && <SuggestedLayout plan={plan} />}
 
+        {tab !== 'frozen' && (
         <div class={`org-bar ${keys.length ? 'active' : ''}`} role="toolbar" aria-label="Selected places">
-          {draft ? (
+          {bulkLeave ? (
+            <div class="org-frz-bulk">
+              {bulkLeave.running ? (
+                <span>
+                  <Icon name="snowflake" size={13} /> {bulkLeave.running}
+                </span>
+              ) : (
+                <>
+                  <span>
+                    Leave & freeze <b>{leavableSpaces.length}</b> {leavableSpaces.length === 1 ? 'server' : 'servers'}? Stored messages stay read-only.
+                  </span>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={bulkLeave.createInvites}
+                      onChange={(e) => setBulkLeave({ ...bulkLeave, createInvites: (e.target as HTMLInputElement).checked })}
+                    />{' '}
+                    Create permanent invites where needed
+                  </label>
+                  <span class="org-frz-bulk-btns">
+                    <button class="btn primary small" onClick={() => void runBulkFreeze(bulkLeave.createInvites)}>
+                      <Icon name="snowflake" size={13} /> Confirm ({leavableSpaces.length})
+                    </button>
+                    <button class="btn ghost small" onClick={() => setBulkLeave(null)}>
+                      Cancel
+                    </button>
+                  </span>
+                </>
+              )}
+            </div>
+          ) : draft ? (
             <form
               class="org-draft"
               onSubmit={(e) => {
@@ -445,6 +609,11 @@ export function Organize({ onClose }: { onClose: () => void }) {
                   <Icon name="unlink" size={13} /> Out of folder <kbd>U</kbd>
                 </button>
               )}
+              {leavableSpaces.length > 0 && (
+                <button class="btn ghost small" onClick={() => setBulkLeave({ createInvites: true, running: null })}>
+                  <Icon name="snowflake" size={13} /> Leave & Freeze {leavableSpaces.length}… <kbd>L</kbd>
+                </button>
+              )}
               {keys.length > 0 && (
                 <button class="btn ghost small" onClick={clear}>
                   Clear
@@ -453,102 +622,202 @@ export function Organize({ onClose }: { onClose: () => void }) {
             </>
           )}
         </div>
+        )}
 
         <div class="org-list" ref={list} role="listbox" aria-multiselectable="true" aria-label="Your servers and folders">
           {rows.map((r, i) => {
-            const pref = r.folder || split(r.key).kind === 'person' ? null : placePref(split(r.key).kind as P.PlaceKind, split(r.key).id);
+            const sp = split(r.key);
+            const space = sp.kind === 'space' ? db.spaces.get(sp.id) : undefined;
+            const msgCount = sp.kind === 'space' ? archiveInfo?.messages[sp.id] : undefined;
+            const savedInvite = sp.kind === 'space' ? (space?.frozen?.invite ?? archiveInfo?.invites[sp.id]) : undefined;
+            const leavers = space && !space.frozen ? leaveAccounts(space, db.accounts) : [];
+            const pref = r.folder || sp.kind === 'person' ? null : placePref(sp.kind as P.PlaceKind, sp.id);
             const on = sel.has(rowId(r));
             const firstHidden = r.hidden && !rows[i - 1]?.hidden;
             // A place not in a folder (or loose inside an account's folder): where it could go, on its own line.
             const level = !r.folder || db.folders.find((f) => f.id === r.folder)?.items.some((i) => i.kind === 'folder');
-            const movable = level && !r.hidden && (r.key.startsWith('space:') || r.key.startsWith('conversation:'));
-            const near = movable ? moveTargets(r.key, r.folder, plan?.suggest[split(r.key).id] ?? [], plan?.near[split(r.key).id] ?? []) : [];
+            const movable = tab !== 'frozen' && level && !r.hidden && (r.key.startsWith('space:') || r.key.startsWith('conversation:'));
+            const near = movable ? moveTargets(r.key, r.folder, plan?.suggest[sp.id] ?? [], plan?.near[sp.id] ?? []) : [];
             return (
               <>
                 {firstHidden && <div class="org-section">Hidden</div>}
                 <div
-                  class={`org-row ${on ? 'on' : ''} ${r.folder ? 'in-folder' : ''} ${r.folder && parentFolder(r.folder) ? 'deep' : ''} ${r.key.startsWith('folder:') ? 'is-folder' : ''} ${r.hidden ? 'is-hidden' : ''}`}
+                  class={`org-row ${tab === 'frozen' ? 'org-frz-row' : ''} ${on ? 'on' : ''} ${r.folder ? 'in-folder' : ''} ${r.folder && parentFolder(r.folder) ? 'deep' : ''} ${r.key.startsWith('folder:') ? 'is-folder' : ''} ${r.hidden ? 'is-hidden' : ''}`}
                   role="option"
                   aria-selected={on}
                   tabIndex={i === focus ? 0 : -1}
                   onFocus={() => setFocus(i)}
                   onClick={(e) => {
                     setFocus(i);
-                    toggle(i, (e as MouseEvent).shiftKey);
+                    if (tab !== 'frozen') toggle(i, (e as MouseEvent).shiftKey);
                   }}
                 >
-                  <span class={`org-check ${on ? 'on' : ''}`} aria-hidden="true">
-                    {on && <Icon name="check" size={12} />}
-                  </span>
+                  {tab !== 'frozen' && (
+                    <span class={`org-check ${on ? 'on' : ''}`} aria-hidden="true">
+                      {on && <Icon name="check" size={12} />}
+                    </span>
+                  )}
                   <span class="org-icon">{r.icon}</span>
                   <span class="org-text">
                     <span class="org-name">
                       {r.name}
                       {pref?.pinned && <Icon name="star" size={11} class="row-star" />}
+                      {savedInvite && tab !== 'frozen' && (
+                        <span class="org-frz-tag" title={`Saved rejoin invite: ${savedInvite.url}`}>
+                          <Icon name="link" size={10} /> invite
+                        </span>
+                      )}
                     </span>
                     <span class="org-sub">
                       {r.sub}
+                      {space?.frozen && ` · Left ${ago(space.frozen.at)}`}
+                      {msgCount != null && msgCount > 0 && ` · ${msgCount.toLocaleString()} stored ${msgCount === 1 ? 'msg' : 'msgs'}`}
                       {r.folder && ` · in ${[parentFolder(r.folder)?.name, db.folders.find((f) => f.id === r.folder)?.name ?? 'a folder'].filter(Boolean).join(' › ')}`}
                     </span>
                   </span>
-                  <span class="org-moves" aria-label={movable ? `Move ${r.name} to` : undefined}>
-                    {movable && (
-                      <>
-                        {near.map((x) => {
-                          const f = db.folders.find((y) => y.id === x.folder);
-                          const outer = parentFolder(x.folder);
-                          return (
+                  {tab === 'frozen' && space?.frozen ? (
+                    <span class="org-frz-actions" onClick={(e) => e.stopPropagation()}>
+                      {savedInvite ? (
+                        <button class="org-frz-inv" title={`Copy ${savedInvite.url}`} onClick={() => copy(savedInvite.url, 'Invite link copied')}>
+                          <Icon name="link" size={11} />
+                          <span>{savedInvite.url.replace(/^https?:\/\//i, '')}</span>
+                        </button>
+                      ) : (
+                        <button class="btn ghost small" onClick={() => openEditInvite('space', space.id, space.name, space.network, null)}>
+                          <Icon name="link" size={12} /> Add code
+                        </button>
+                      )}
+                      <button
+                        class="btn ghost small"
+                        onClick={() => {
+                          onClose();
+                          go({ view: 'space', space: space.id });
+                        }}
+                      >
+                        Browse
+                      </button>
+                      <button
+                        class="btn primary small"
+                        disabled={rejoining === space.id}
+                        onClick={async () => {
+                          setRejoining(space.id);
+                          try {
+                            const m = await loadFrozenParts();
+                            await m.rejoinPlace('space', space.id, space.name, space.network, space.frozen!);
+                            void loadArchiveInfo();
+                          } finally {
+                            setRejoining(null);
+                          }
+                        }}
+                      >
+                        <Icon name="plus" size={12} /> {rejoining === space.id ? 'Rejoining…' : 'Rejoin'}
+                      </button>
+                      {savedInvite && (
+                        <button class="icon-btn small" title="Edit invite code" aria-label={`Edit invite for ${space.name}`} onClick={() => openEditInvite('space', space.id, space.name, space.network, savedInvite.url)}>
+                          <Icon name="pencil" size={13} />
+                        </button>
+                      )}
+                      <button
+                        class="icon-btn small"
+                        title="Delete stored archive…"
+                        aria-label={`Delete archive of ${space.name}`}
+                        onClick={() =>
+                          void loadFrozenParts().then(async (m) => {
+                            if (await m.purgePlaceArchive('space', space.id, space.name)) void loadArchiveInfo();
+                          })
+                        }
+                      >
+                        <Icon name="trash" size={13} />
+                      </button>
+                    </span>
+                  ) : (
+                    <>
+                      <span class="org-moves" aria-label={movable ? `Move ${r.name} to` : undefined}>
+                        {movable && (
+                          <>
+                            {near.map((x) => {
+                              const f = db.folders.find((y) => y.id === x.folder);
+                              const outer = parentFolder(x.folder);
+                              return (
+                                <button
+                                  class={`move-chip ${x.best ? 'best' : ''}`}
+                                  style={{ '--folder': f?.color ?? 'var(--accent)' } as any}
+                                  title={x.best ? `Move to ${x.name}: it fits best` : `Move to ${x.name}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    moveToFolder([r.key], x.folder);
+                                    toast({ kind: 'info', title: `Moved to “${x.name}”`, body: r.name });
+                                  }}
+                                >
+                                  <Icon name={x.best ? 'sparkles' : 'folder'} size={12} />
+                                  {/* The account's folder it sits in already goes without saying. */}
+                                  {outer && outer.id !== r.folder ? <span class="move-chip-in">{outer.name} ›</span> : null}
+                                  <span class="move-chip-name">{x.name}</span>
+                                </button>
+                              );
+                            })}
                             <button
-                              class={`move-chip ${x.best ? 'best' : ''}`}
-                              style={{ '--folder': f?.color ?? 'var(--accent)' } as any}
-                              title={x.best ? `Move to ${x.name}: it fits best` : `Move to ${x.name}`}
+                              class="move-chip other"
+                              title="Pick a folder"
+                              aria-label={near.length ? 'Other folders' : 'Move to a folder'}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                moveToFolder([r.key], x.folder);
-                                toast({ kind: 'info', title: `Moved to “${x.name}”`, body: r.name });
+                                const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                                openMenu(
+                                  { x: b.left, y: b.bottom + 4 },
+                                  {
+                                    label: 'Move to folder',
+                                    head: <div class="cm-sheet-title">Move {r.name} to…</div>,
+                                    items: [
+                                      ...db.folders.filter((f) => mayHold(asLayout(db.folders), f.id, r.key) && !near.some((x) => x.folder === f.id)).map((f): MenuEntry => ({ label: parentFolder(f.id) ? `${parentFolder(f.id)!.name} › ${f.name}` : f.name, icon: 'folder', run: () => moveToFolder([r.key], f.id) })),
+                                      { kind: 'sep' } as MenuEntry,
+                                      { label: 'New Folder…', icon: 'plus', run: () => (setSel(new Set([rowId(r)])), startDraft()) },
+                                    ],
+                                  },
+                                  e.currentTarget as HTMLElement,
+                                );
                               }}
                             >
-                              <Icon name={x.best ? 'sparkles' : 'folder'} size={12} />
-                              {/* The account's folder it sits in already goes without saying. */}
-                              {outer && outer.id !== r.folder ? <span class="move-chip-in">{outer.name} ›</span> : null}
-                              <span class="move-chip-name">{x.name}</span>
+                              <Icon name="more" size={14} />
+                              <span class="move-chip-name">{near.length ? 'Other…' : 'Move to…'}</span>
                             </button>
-                          );
-                        })}
-                        <button
-                          class="move-chip other"
-                          title="Pick a folder"
-                          aria-label={near.length ? "Other folders" : "Move to a folder"}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                            openMenu({ x: b.left, y: b.bottom + 4 }, {
-                              label: 'Move to folder',
-                              head: <div class="cm-sheet-title">Move {r.name} to…</div>,
-                              items: [
-                                ...db.folders.filter((f) => mayHold(asLayout(db.folders), f.id, r.key) && !near.some((x) => x.folder === f.id)).map((f): MenuEntry => ({ label: parentFolder(f.id) ? `${parentFolder(f.id)!.name} › ${f.name}` : f.name, icon: 'folder', run: () => moveToFolder([r.key], f.id) })),
-                                { kind: 'sep' } as MenuEntry,
-                                { label: 'New Folder…', icon: 'plus', run: () => (setSel(new Set([rowId(r)])), startDraft()) },
-                              ],
-                            }, e.currentTarget as HTMLElement);
-                          }}
-                        >
-                          <Icon name="more" size={14} />
-                          <span class="move-chip-name">{near.length ? 'Other…' : 'Move to…'}</span>
-                        </button>
-                      </>
-                    )}
-                  </span>
-                  <span class="org-usage">{asked ? <span class="org-score">{pct(scoreOf(r)!)}</span> : usageLine(r.key)}</span>
+                          </>
+                        )}
+                        {leavers.length > 0 && space && (
+                          <button
+                            class="org-frz-btn"
+                            title={`Leave & freeze ${space.name}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openLeaveSpace(space.id, leavers[0]!.id);
+                            }}
+                          >
+                            <Icon name="snowflake" size={12} /> Freeze
+                          </button>
+                        )}
+                      </span>
+                      <span class="org-usage">{asked ? <span class="org-score">{pct(scoreOf(r)!)}</span> : usageLine(r.key)}</span>
+                    </>
+                  )}
                 </div>
               </>
             );
           })}
-          {!rows.length && <p class="set-help">{meaning && needle && !asked ? '' : asked ? 'Nothing at this sensitivity: slide toward More.' : 'Nothing matches.'}</p>}
+          {!rows.length && (
+            <p class="set-help">
+              {tab === 'frozen'
+                ? 'No frozen archives yet. Use Leave & Freeze on any server to free up server slots while keeping stored messages searchable.'
+                : meaning && needle && !asked
+                  ? ''
+                  : asked
+                    ? 'Nothing at this sensitivity: slide toward More.'
+                    : 'Nothing matches.'}
+            </p>
+          )}
         </div>
         <p class="org-keys">
           <kbd>↑</kbd>
-          <kbd>↓</kbd> move · <kbd>Space</kbd> select · <kbd>Shift</kbd> range · <kbd>Ctrl</kbd>+<kbd>A</kbd> all · <kbd>M</kbd> move to folder · <kbd>N</kbd> new folder · <kbd>P</kbd> pin · <kbd>H</kbd> hide · <kbd>/</kbd> filter
+          <kbd>↓</kbd> move · <kbd>Space</kbd> select · <kbd>Shift</kbd> range · <kbd>Ctrl</kbd>+<kbd>A</kbd> all · <kbd>M</kbd> move to folder · <kbd>N</kbd> new folder · <kbd>P</kbd> pin · <kbd>H</kbd> hide · <kbd>L</kbd> leave & freeze · <kbd>/</kbd> filter
         </p>
       </div>
     </Modal>

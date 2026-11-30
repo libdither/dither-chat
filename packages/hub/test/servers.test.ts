@@ -8,9 +8,10 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
-import { DISCORD_INVITE_OPTIONS, gateAnswerProblem } from '@dither-chat/protocol';
+import { DISCORD_INVITE_OPTIONS, gateAnswerProblem, NETWORK_SPACE_CAP, parseAdd } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { Abouts } from '../src/about.ts';
+import { Adding } from '../src/add.ts';
 import { createDemoAccounts, DEMO_PIXEL_GUILD, demoFactory } from '../src/demo.ts';
 import { mediaSigner } from '../src/server.ts';
 import { Servers, ServersError } from '../src/servers.ts';
@@ -20,11 +21,13 @@ const dir = mkdtempSync(join(tmpdir(), 'dither-servers-'));
 let store: Store;
 let servers: Servers;
 let abouts: Abouts;
+let adding: Adding;
 const adapters = new Map<string, { command: (c: P.AdapterCommand) => void }>();
 const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 const sent: { account: string; cmd: { t: string } }[] = [];
 const notes: string[] = [];
 const MAIN = 'acc_demo-discord-main';
+const ALT = 'acc_demo-discord-alt';
 
 const space = (name: string) => {
   const r = store.one<{ id: string }>(`SELECT id FROM space WHERE network = 'discord' AND name = ?`, name);
@@ -81,6 +84,7 @@ beforeAll(() => {
   })();
   store.flush();
   abouts = new Abouts({ ...deps });
+  adding = new Adding({ ...deps, note: (_a, line) => notes.push(line), flush: () => {}, liveView: () => false });
   servers = new Servers({ ...deps, note: (_a, line) => notes.push(line), aboutView: (k, i, n, a, ab) => abouts.view(k, i, n, a, ab, Date.now(), undefined, true) });
 });
 
@@ -210,12 +214,129 @@ describe('leaving', () => {
     expect(sent.some((s) => s.cmd.t === 'leave')).toBe(false);
   });
 
-  test('a server you are only in: left, with its channels and events, and a line in the log', async () => {
+  test('a server you are only in: left & frozen by default, vanity remembered, events cleared, and a line in the log', async () => {
     const id = space('Rust Programming Language');
-    expect(await servers.leave('space', id, {})).toEqual({ left: true });
+    const beforeStats = store.spaceStoredStats(id);
+    expect(beforeStats.messages).toBeGreaterThan(0);
+    const info = await servers.leaveInfo(id, MAIN);
+    expect(info).toMatchObject({
+      spaceId: id,
+      accountId: MAIN,
+      leaving: { can: true },
+      storedMessages: beforeStats.messages,
+      storedChannels: beforeStats.channels,
+      canCreateInvite: true,
+      accountSpaceCap: NETWORK_SPACE_CAP.discord,
+    });
+    expect(info.invite?.url).toBe('https://discord.gg/rust-lang');
+    expect(info.invite?.source).toBe('vanity');
+
+    const res = await servers.leave('space', id, {});
+    expect(res).toMatchObject({ left: true, frozen: true, invite: { url: 'https://discord.gg/rust-lang', source: 'vanity' } });
     expect(store.vantageAccounts('space', id)).toEqual([]);
     expect(store.one(`SELECT 1 FROM conversation WHERE network = 'discord' AND name = 'General' AND id IN (SELECT target_id FROM vantage WHERE account_id = ?)`, MAIN)).toBeNull();
     expect(store.one('SELECT 1 FROM scheduled_event WHERE space_id = ?', id)).toBeNull();
-    expect(notes.at(-1)).toBe('[leave] left Rust Programming Language');
+    expect(notes.at(-1)).toBe('[leave] left Rust Programming Language (kept frozen archive)');
+    // Stored messages and frozen view stay accessible in bootstrap.
+    expect(store.spaceStoredStats(id).messages).toBe(beforeStats.messages);
+    const boot = store.bootstrap();
+    const sp = boot.spaces.find((s) => s.id === id)!;
+    expect(sp.accountIds).toEqual([]);
+    expect(sp.frozen).toMatchObject({ accountId: MAIN, reason: 'left', invite: { url: 'https://discord.gg/rust-lang', source: 'vanity' } });
+    // Frozen space cannot be deleted via purgeArchive while joined, and rejoin unfreezes it live!
+    const ref = parseAdd('https://discord.gg/rust-lang')[0]!;
+    const preview = await adding.resolve({ accountId: MAIN, ref });
+    expect(preview.joined).toBeNull();
+    expect(preview.actions).toContain('join');
+    const joined = await adding.add({ accountId: MAIN, ref, action: 'join' });
+    expect(joined.spaceId).toBe(id);
+    expect(store.vantageAccounts('space', id)).toEqual([MAIN]);
+    expect(store.placeArchive('space', id)).toBeNull();
+    // Remembered vanity invite stays across leave/rejoin cycles.
+    expect(store.placeInvite('space', id)).toMatchObject({ url: 'https://discord.gg/rust-lang', source: 'vanity' });
+  });
+});
+
+describe('frozen archives, invites and auto-freeze', () => {
+  test('auto-creates a never-expiring invite before leaving when none is saved, and rejoins cleanly with it', async () => {
+    const id = space('Hollow Knight Speedrunning');
+    const info = await servers.leaveInfo(id, ALT);
+    expect(info.invite).toBeNull();
+    expect(info.canCreateInvite).toBe(true);
+    expect(info.storedMessages).toBeGreaterThan(0);
+
+    const res = await servers.leave('space', id, { accountId: ALT, keep: true, createInvite: true });
+    expect(res.left).toBe(true);
+    expect(res.frozen).toBe(true);
+    expect(res.invite?.source).toBe('created');
+    expect(res.invite?.url).toMatch(/^https:\/\/discord\.gg\/demo/);
+    expect(res.invite?.expiresAt).toBeUndefined();
+
+    // Archive summary exposes message counts, invites and account space counts.
+    const summary = servers.archiveInfo();
+    expect(summary.messages[id]).toBe(info.storedMessages);
+    expect(summary.invites[id]?.url).toBe(res.invite!.url);
+
+    // Rejoin using the created invite unfreezes live.
+    const ref = parseAdd(res.invite!.url)[0]!;
+    const preview = await adding.resolve({ accountId: ALT, ref });
+    expect(preview.joined).toBeNull();
+    await adding.add({ accountId: ALT, ref, action: 'join' });
+    expect(store.vantageAccounts('space', id)).toEqual([ALT]);
+    expect(store.placeArchive('space', id)).toBeNull();
+  });
+
+  test('manual invite edit/clear, invalid invite rejection, and purgeArchive refusal while live', async () => {
+    const id = space('Hollow Knight Speedrunning');
+    expect(() => servers.setInvite('space', id, 'not a link at all !!!')).toThrow(ServersError);
+    const saved = servers.setInvite('space', id, 'hk-speed');
+    expect(saved).toMatchObject({ url: 'https://discord.gg/hk-speed', source: 'manual' });
+    // Refused while live.
+    expect(() => servers.purgeArchive('space', id)).toThrow(/Leave this space/);
+    servers.clearInvite('space', id);
+    expect(store.placeInvite('space', id)).toBeNull();
+  });
+
+  test('passive leave auto-freezes places with stored messages, deletes empty ones, and deleteAccount preserves archives', () => {
+    const acc = store.createAccount({ network: 'discord', label: 'temp', color: '#888', adapter: 'discord' });
+    // Empty space (0 messages): passive leave deletes it.
+    store.ingest(acc, { t: 'space', space: { nativeId: 'g-empty', kind: 'community', name: 'Empty Guild' } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'c-empty', shape: 'channel', name: 'general', spaces: [{ nativeId: 'g-empty' }] } });
+    const emptySpace = hubId('spc', 'discord', 'g-empty');
+    store.ingest(acc, { t: 'leave', kind: 'space', nativeId: 'g-empty' });
+    expect(store.one('SELECT 1 FROM space WHERE id = ?', emptySpace)).toBeNull();
+    expect(store.one('SELECT 1 FROM conversation WHERE id = ?', hubId('cnv', 'discord', 'c-empty'))).toBeNull();
+
+    // Populated space (GUILD_DELETE without per-channel leave events): passive leave auto-freezes space + channels.
+    store.ingest(acc, { t: 'space', space: { nativeId: 'g-kept', kind: 'community', name: 'Kept Guild' } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'c-kept', shape: 'channel', name: 'chat', spaces: [{ nativeId: 'g-kept' }] } });
+    store.ingest(acc, { t: 'message', message: { nativeId: 'm-kept-1', conversation: 'c-kept', author: 'u1', ts: 1000, body: 'important note' } });
+    const keptSpace = hubId('spc', 'discord', 'g-kept');
+    const keptConv = hubId('cnv', 'discord', 'c-kept');
+    store.ingest(acc, { t: 'leave', kind: 'space', nativeId: 'g-kept' });
+    expect(store.vantageAccounts('space', keptSpace)).toEqual([]);
+    expect(store.vantageAccounts('conversation', keptConv)).toEqual([]);
+    expect(store.placeArchive('space', keptSpace)).toMatchObject({ accountId: acc.id, reason: 'left' });
+    expect(store.placeArchive('conversation', keptConv)).toMatchObject({ accountId: acc.id, reason: 'left' });
+    expect(store.spaceStoredStats(keptSpace)).toEqual({ messages: 1, channels: 1 });
+
+    // Deleting the account preserves the frozen archive and clears last_account_id.
+    store.deleteAccount(acc.id);
+    expect(store.placeArchive('space', keptSpace)).toMatchObject({ accountId: null, reason: 'left' });
+    expect(store.spaceStoredStats(keptSpace)).toEqual({ messages: 1, channels: 1 });
+
+    // Purging deletes the archive, channels and messages cleanly.
+    expect(servers.purgeArchive('space', keptSpace)).toEqual({ deleted: true });
+    expect(store.one('SELECT 1 FROM space WHERE id = ?', keptSpace)).toBeNull();
+    expect(store.one('SELECT 1 FROM conversation WHERE id = ?', keptConv)).toBeNull();
+    expect(store.one('SELECT 1 FROM message WHERE conversation_id = ?', keptConv)).toBeNull();
+  });
+
+  test('explicit keep: false wipes stored history when leaving', async () => {
+    const id = space('Hollow Knight Speedrunning');
+    const res = await servers.leave('space', id, { accountId: ALT, keep: false });
+    expect(res.left).toBe(true);
+    expect(res.frozen).toBe(false);
+    expect(store.one('SELECT 1 FROM space WHERE id = ?', id)).toBeNull();
   });
 });

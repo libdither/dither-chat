@@ -29,15 +29,16 @@ interface Place {
   badge: number;
   unread: number;
   last: number;
+  frozen?: P.FrozenPlaceView;
 }
 
 const fromSpace = (s: P.SpaceView): Place => {
   const u = spaceUnread(s.id);
-  return { key: `space:${s.id}`, kind: 'space', id: s.id, name: s.name, topic: s.topic, icon: s.icon, network: s.network, noun: NETWORK_META[s.network].spaceNoun, accountIds: s.accountIds, convs: convsUnder(s.id), badge: u.badge, unread: u.unread, last: activityOfSpace(s.id) };
+  return { key: `space:${s.id}`, kind: 'space', id: s.id, name: s.name, topic: s.topic, icon: s.icon, network: s.network, noun: NETWORK_META[s.network].spaceNoun, accountIds: s.accountIds, convs: convsUnder(s.id), badge: u.badge, unread: u.unread, last: activityOfSpace(s.id), ...(s.frozen ? { frozen: s.frozen } : {}) };
 };
 const fromConv = (c: P.ConversationView): Place => {
   const u = unreadOf(c);
-  return { key: `conversation:${c.id}`, kind: 'conversation', id: c.id, name: convTitle(c), topic: c.topic, icon: c.avatar, network: c.network, noun: kindLabel(c).replace(/^\w+ /, ''), accountIds: c.vantages.map((v) => v.accountId), convs: [c], badge: u.badge, unread: u.unread, last: c.lastMessageAt ?? 0 };
+  return { key: `conversation:${c.id}`, kind: 'conversation', id: c.id, name: convTitle(c), topic: c.topic, icon: c.avatar, network: c.network, noun: kindLabel(c).replace(/^\w+ /, ''), accountIds: c.vantages.map((v) => v.accountId), convs: [c], badge: u.badge, unread: u.unread, last: c.lastMessageAt ?? 0, ...(c.frozen ? { frozen: c.frozen } : {}) };
 };
 const fromEntry = (e: RailEntry): Place => {
   if (e.kind === 'space') return fromSpace(e.space);
@@ -108,11 +109,15 @@ const Card = memo(
           </span>
           <Count n={p.badge} />
         </button>
-        {accounts.length > 0 && (
+        {(accounts.length > 0 || p.frozen) && (
           <div class="dir-accounts">
-            {accounts.map((a) => (
-              <AccountChip account={a} small />
-            ))}
+            {p.frozen ? (
+              <span class="space-frozen-pill">
+                <Icon name="snowflake" size={11} /> Frozen{p.frozen.invite ? ` · ${p.frozen.invite.url.replace(/^https?:\/\//i, '')}` : ''}
+              </span>
+            ) : (
+              accounts.map((a) => <AccountChip account={a} small />)
+            )}
           </div>
         )}
         <div class="dir-foot">
@@ -225,6 +230,7 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
   const [q, setQ] = useState('');
   const [net, setNet] = useState<P.Network | null>(null);
   const [showHidden, setShowHidden] = useState(false);
+  const [showFrozen, setShowFrozen] = useState(false);
   const [stats, setStats] = useState<P.PlaceStats>({ week: {}, mine: {} });
   const [editing, setEditing] = useState<Place | null>(null);
   const [managing, setManaging] = useState(false);
@@ -233,11 +239,14 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
   }, []);
   const week = (p: Place) => p.convs.reduce((n, c) => n + (stats.week[c.id] ?? 0), 0);
 
-  const manual = sort === 'manual';
+  const manual = sort === 'manual' && !showFrozen;
   const base = manual ? railEntries(showHidden ? 'hidden' : 'shown').map(fromEntry) : allPlaces();
+  const frozenCount = allPlaces().filter((p) => !!p.frozen).length;
   const needle = q.trim().toLowerCase();
   const shown = base.filter((p) => {
-    if (!showHidden && !manual && placePref(p.kind, p.id).hidden) return false;
+    if (showFrozen) {
+      if (!p.frozen) return false;
+    } else if (!showHidden && !manual && placePref(p.kind, p.id).hidden) return false;
     if (net && p.network !== net) return false;
     return !needle || p.name.toLowerCase().includes(needle) || p.topic?.toLowerCase().includes(needle) || (p.kind !== 'folder' && categoriesOf(p.kind, p.id).some((c) => c.name.toLowerCase().includes(needle)));
   });
@@ -249,7 +258,7 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
     if (sort === 'unread') xs.sort((a, b) => b.badge - a.badge || b.unread - a.unread || b.last - a.last);
     if (sort === 'name' || sort === 'network' || sort === 'category') xs.sort(byName);
     return xs;
-  }, [rev.value, sort, q, net, showHidden, stats]);
+  }, [rev.value, sort, q, net, showHidden, showFrozen, stats]);
 
   let sections: { title: string | null; color?: string | null; places: Place[]; network?: P.Network }[];
   if (sort === 'network') {
@@ -293,6 +302,9 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
           ))}
           <button class={`chip-btn ${showHidden ? 'on' : ''}`} onClick={() => setShowHidden(!showHidden)}>
             <Icon name="eye" size={13} /> Hidden
+          </button>
+          <button class={`chip-btn ${showFrozen ? 'on' : ''}`} onClick={() => setShowFrozen(!showFrozen)}>
+            <Icon name="snowflake" size={13} /> Frozen{frozenCount > 0 ? ` (${frozenCount})` : ''}
           </button>
           <button class="chip-btn" onClick={() => setManaging(true)}>
             <Icon name="layers" size={13} /> Edit categories

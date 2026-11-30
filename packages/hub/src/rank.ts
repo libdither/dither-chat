@@ -16,7 +16,7 @@
  * back to the prior (L2), so a few days of opens move it a little and a few weeks more.
  */
 import { decayed } from '@dither-chat/protocol';
-import { lastThere, type ScoreInput, type Scored } from './attention.ts';
+import { lastThere, splitUnread, type ScoreInput, type Scored } from './attention.ts';
 import { toward } from './tally.ts';
 export { bondAt } from './bonds.ts';
 
@@ -40,6 +40,7 @@ export const FEATURES = [
   'messageDay',
   'wrote',
   'unread',
+  'unreadOther',
   'mentions',
   'owed',
   'live',
@@ -85,6 +86,9 @@ export function rankFeatures(x: ScoreInput, s: Scored, bond = 0): Features {
   // Trailing messages/day from attention.ts's 30-day half-life received count, compressed on a continuous log scale.
   const rec30 = x.state.at ? x.state.received * toward(x.state.at, now) : 0;
   const msgsPerDay = (rec30 * Math.LN2) / 30;
+  // Split unread into addressed (DMs and direct mentions) vs background group/channel chatter so 100 unaddressed
+  // group messages do not masquerade as unread DMs.
+  const { addressed: unreadAddressed, wild, other: unreadOther } = splitUnread(x);
   return {
     bias: 1,
     formula: s.score / 10,
@@ -94,7 +98,8 @@ export function rankFeatures(x: ScoreInput, s: Scored, bond = 0): Features {
     message: 2 ** (-message / HOUR),
     messageDay: 2 ** (-message / DAY),
     wrote: 2 ** (-since(x.state.lastSent) / DAY),
-    unread: Math.min(x.unread, 10) / 10,
+    unread: Math.min(unreadAddressed + 0.5 * wild, 5) / 5,
+    unreadOther: Math.min(unreadOther, 10) / 10,
     // An @everyone counts half a mention of you (attention.ts unreadWildcard).
     mentions: Math.min(x.mentions - Math.min(x.wildcards ?? 0, x.mentions) / 2, 3) / 3,
     owed: (s.parts.owed ?? 0) / 60,
@@ -210,18 +215,27 @@ export const PRIOR: RankModel = { open: { bias: -5.1, formula: 0.66 }, send: { b
  */
 export const TRIAGE_FEATURES: readonly Feature[] = ['important', 'active', 'digest', 'notInteresting', 'votedUp', 'votedDown'];
 
-/** How hard each weight is pulled back to the prior: the formula's two little, everything else more; Infinity keeps it there. */
+/** How hard each weight is pulled back to the prior: bias light, formula anchored, mail provider strong (small sample), triage pinned at 0, everything else 30. */
 export const LAMBDA: Record<Feature, number> = Object.fromEntries(
-  FEATURES.map((f) => [f, f === 'bias' || f === 'formula' ? 1 : TRIAGE_FEATURES.includes(f) ? Infinity : 30]),
+  FEATURES.map((f) => [f, f === 'bias' ? 1 : f === 'mailGoogle' || f === 'mailProton' ? 100 : TRIAGE_FEATURES.includes(f) ? Infinity : 30]),
 ) as Record<Feature, number>;
 
 /**
- * What can only count for a row, never against it: something unread, a mention, a reply you owe, a conversation going
- * on, an alert or a Conversation message waiting, a DM. The fit may raise their weights above the prior's and not
- * lower them. A week of opens once taught it that unread DMs you owe are opened less (they were at the top anyway, so
- * every open elsewhere counted against them), and a fresh DM sank to row 14; in the replay the floor costs nothing.
+ * What can only count for a row, never against it: the formula's own score, addressed unread, a mention, a reply you
+ * owe, a conversation going on, an alert or a message waiting, a DM, signal-to-noise fit (positive = engaged/quiet,
+ * negative = drowning), relationship, people-graph closeness, and mail addressed To you, flagged, or from a known
+ * contact. The fit may raise their weights above the prior's and not lower them. Keeping `formula` and `noise` floored
+ * preserves owed replies, loudness affinity, and the drowning penalty instead of letting collinear click features
+ * invert them.
  */
-export const FLOORED: readonly Feature[] = ['unread', 'mentions', 'owed', 'live', 'pinged', 'direct'];
+export const FLOORED: readonly Feature[] = ['formula', 'unread', 'mentions', 'owed', 'live', 'pinged', 'direct', 'noise', 'relationship', 'bond', 'mailTo', 'mailFlagged', 'mailKnown', 'mailBond'];
+
+/**
+ * What can never count *for* a row: being a group chat, bigger group size, background unaddressed group chatter, high
+ * chatter velocity, a mute, CC'd mail, or mail from an unknown sender. Without a ceiling, frequent lurk/badge-clear
+ * opens in large active groups or a handful of CC'd emails teach positive weights that crowd out DMs and owed replies.
+ */
+export const CEILED: readonly Feature[] = ['group', 'groupSize', 'chatter', 'muted', 'unreadOther', 'mailCc', 'mailUnknown'];
 
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
 const logit = (p: number) => Math.log(p / (1 - p));
@@ -237,29 +251,28 @@ export interface Prediction {
 }
 
 /**
- * The chances and the value. With `z` (drawZ) and a model that knows its uncertainty, a Thompson sample: each logit
- * moved by `scale` × its spread (never less than `floor`, EXPLORE_FLOOR) × its draw.
+ * The chances and the value. With `z` (drawZ) and a model that knows its uncertainty, a Thompson sample: the open
+ * logit moves by `scale` × max(`floor`, spread) × `z.open`, and the send logit by `scale` × its own posterior spread
+ * × `z.send`. Points stay in log-odds space (`lo + log((1 + SEND_VALUE × send) / (1 + SEND_VALUE × priorSend))`) so
+ * high-priority rows never hit the `logit(1)` clamp at 200 and keep their ordering at the top of the inbox.
  */
 export function predict(m: RankModel, f: Features, z?: { open: number; send: number } | null, scale = EXPLORE_SCALE, floor = EXPLORE_FLOOR): Prediction {
   let lo = dot(m.open, f);
   let ls = dot(m.send, f);
   if (z && m.cov) {
     lo += scale * Math.max(floor, spread(m.cov.features, m.cov.open, f)) * z.open;
-    ls += scale * Math.max(floor, spread(m.cov.features, m.cov.send, f)) * z.send;
+    ls += scale * spread(m.cov.features, m.cov.send, f) * z.send;
   }
   const open = sigmoid(lo);
   const send = sigmoid(ls);
   const value = open * (1 + SEND_VALUE * send);
-  return { open, send, value, points: pointsOf(value) };
+  const effLo = lo + Math.log((1 + SEND_VALUE * send) / (1 + SEND_VALUE * sigmoid(PRIOR.send.bias!)));
+  return { open, send, value, points: pointsOfLogOdds(effLo) };
 }
 
-/**
- * A value as the formula's points: the open chance the prior would need to give it, with the prior's send chance,
- * then the formula's points that give that chance. Under the prior that is the formula's score itself.
- */
-export function pointsOf(value: number): number {
-  const as = Math.min(1 - 1e-9, value / (1 + SEND_VALUE * sigmoid(PRIOR.send.bias!)));
-  const points = (10 * (logit(as) - PRIOR.open.bias!)) / PRIOR.open.formula!;
+/** Log-odds back into the formula's points: under the prior (`lo = bias + formula × score / 10`), exact identity. */
+export function pointsOfLogOdds(lo: number): number {
+  const points = (10 * (lo - PRIOR.open.bias!)) / PRIOR.open.formula!;
   return Math.round(Math.max(-100, Math.min(200, points)) * 10) / 10;
 }
 
@@ -309,16 +322,17 @@ export function drain<T>(g: Generator<undefined, T>): T {
  * L2-regularised logistic regression toward `prior`, by coordinate Newton steps (as learn.ts). Dense: every row has
  * every feature.
  */
-export function fitLogistic(rows: readonly RankRow[], prior: Weights, lambda: Record<Feature, number> = LAMBDA, sweeps = 25, floor: readonly Feature[] = []): Weights {
-  return drain(fitSteps(rows, prior, lambda, sweeps, floor));
+export function fitLogistic(rows: readonly RankRow[], prior: Weights, lambda: Record<Feature, number> = LAMBDA, sweeps = 25, floor: readonly Feature[] = [], ceil: readonly Feature[] = []): Weights {
+  return drain(fitSteps(rows, prior, lambda, sweeps, floor, ceil));
 }
 
 /** `fitLogistic`, a feature at a time: the hub pauses between steps. */
-export function* fitSteps(rows: readonly RankRow[], prior: Weights, lambda: Record<Feature, number> = LAMBDA, sweeps = 25, floor: readonly Feature[] = []): Generator<undefined, Weights> {
+export function* fitSteps(rows: readonly RankRow[], prior: Weights, lambda: Record<Feature, number> = LAMBDA, sweeps = 25, floor: readonly Feature[] = [], ceil: readonly Feature[] = []): Generator<undefined, Weights> {
   const xs = rows.map((r) => vector(r.x));
   const w = FEATURES.map((k) => prior[k] ?? 0);
   const p0 = [...w];
   const floored = FEATURES.map((k) => floor.includes(k));
+  const ceiled = FEATURES.map((k) => ceil.includes(k));
   const z = xs.map((x) => x.reduce((a, v, j) => a + v * w[j], 0));
   for (let s = 0; s < sweeps; s++) {
     let moved = 0;
@@ -335,8 +349,9 @@ export function* fitSteps(rows: readonly RankRow[], prior: Weights, lambda: Reco
         H += rows[i].w * p * (1 - p) * x * x;
       }
       let d = Math.max(-2, Math.min(2, -g / H));
-      // Floored: never below the prior's weight.
+      // Floored: never below the prior's weight; ceiled: never above it.
       if (floored[j] && w[j] + d < p0[j]) d = p0[j] - w[j];
+      if (ceiled[j] && w[j] + d > p0[j]) d = p0[j] - w[j];
       if (!d) continue;
       w[j] += d;
       for (let i = 0; i < rows.length; i++) if (xs[i][j]) z[i] += d * xs[i][j];
@@ -384,6 +399,8 @@ export interface FitOptions {
   cov?: boolean;
   /** Features whose open weight may not fall below the prior's (`FLOORED`). */
   floor?: readonly Feature[];
+  /** Features whose open weight may not rise above the prior's (`CEILED`). */
+  ceil?: readonly Feature[];
 }
 
 /** Fit both chances from the moments, starting from the prior. `eta` is the position correction (`examination`). */
@@ -391,8 +408,8 @@ export function fitRank(moments: readonly Moment[], at: number, o: FitOptions = 
   return drain(fitRankSteps(moments, at, o));
 }
 
-/** How the hub fits: the examination curve fitted to your opens, each inbox open weighted by 1/examination, and the floor. */
-export const FIT: FitOptions = { eta: EXAMINATION_ETA, curve: 'ipw', floor: FLOORED };
+/** How the hub fits: the examination curve fitted to your opens, each inbox open weighted by 1/examination, and the sign constraints. */
+export const FIT: FitOptions = { eta: EXAMINATION_ETA, curve: 'ipw', floor: FLOORED, ceil: CEILED };
 
 /** One row as the fit sees it: opened within the horizon or not, and where it stood. */
 export interface FitRow {
@@ -414,7 +431,7 @@ export function* fitRankSteps(moments: readonly Moment[], at: number, o: FitOpti
     }
   // The guess first: an inbox open counts 1/examination times.
   let labelled = rows.map((r) => ({ x: r.x, y: r.opened ? 1 : 0, w: r.w * openWeight(r.opened, o.eta, o.cap) }));
-  let open = yield* fitSteps(labelled, PRIOR.open, o.lambda, 25, o.floor);
+  let open = yield* fitSteps(labelled, PRIOR.open, o.lambda, 25, o.floor, o.ceil);
   let curve: number[] | null = null;
   let curveFrom = 0;
   if (o.curve && rows.length) {
@@ -422,7 +439,7 @@ export function* fitRankSteps(moments: readonly Moment[], at: number, o: FitOpti
       ({ curve, from: curveFrom } = curveFit(rows, open));
       yield;
       labelled = o.curve === 'ipw' ? rows.map((r) => ({ x: r.x, y: r.opened ? 1 : 0, w: r.w * openWeight(r.opened, o.eta, o.cap, curve) })) : emRows(rows, open, curve);
-      open = yield* fitSteps(labelled, PRIOR.open, o.lambda, 25, o.floor);
+      open = yield* fitSteps(labelled, PRIOR.open, o.lambda, 25, o.floor, o.ceil);
     }
   }
   const sendW = send.length ? yield* fitSteps(send, PRIOR.send, o.lambda) : { ...PRIOR.send };
@@ -524,11 +541,11 @@ export const EXPLORE_EPOCH = 30 * 60_000;
 /** How far the sample may stray, as a share of the uncertainty: the replay's cost rule sets it (docs/inbox.md). */
 export const EXPLORE_SCALE = 1;
 /**
- * The least spread a sample moves a row's log-odds by. As opens pile up the fit grows sure of every row and the
- * sample stops straying, so the order would settle into the mean; the floor keeps some movement in it, so rows from
- * further down still come into view now and then (docs/inbox.md, "Exploring"). The replay's cost rule sets it.
+ * The least spread a sample moves a row's open log-odds by. As opens pile up the fit grows sure of every row and the
+ * sample stops straying, so the order would settle into the mean; the floor keeps gentle movement in it (~6 pt p95)
+ * without flinging stale chats above active DMs (docs/inbox.md, "Exploring").
  */
-export const EXPLORE_FLOOR = 0.4;
+export const EXPLORE_FLOOR = 0.2;
 
 /** Which draw holds now: changes at a refit and every EXPLORE_EPOCH. */
 export const epochOf = (m: Pick<RankModel, 'fitAt'>, now: number) => `${m.fitAt ?? 0}:${Math.floor(now / EXPLORE_EPOCH)}`;

@@ -12,6 +12,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { composeState, followNativeId, isPostId, NETWORK_META, placeName, POST_ACTS, postFieldsProblem, postIdOf, postNativeId, postRulesFor, rulesForReply, withoutHiddenGuests } from '@dither-chat/protocol';
+import { postPollProblem } from '@dither-chat/protocol/postpoll';
 import { hubId } from '@dither-chat/protocol/ids';
 import { recordEvents } from './eventseen.ts';
 import { unknownOutcome } from './outcome.ts';
@@ -29,7 +30,8 @@ interface PostsDeps {
     cmd:
       | { t: 'post'; post: string; cursor?: string }
       | { t: 'postAct'; post: string; act: P.PostAct }
-      | { t: 'publish'; text: string; replyTo?: string; quote?: string; replies?: P.ReplyGate; media?: P.OutgoingAttachment[] }
+      | { t: 'postVote'; post: string; options: string[] }
+      | { t: 'publish'; text: string; replyTo?: string; quote?: string; replies?: P.ReplyGate; media?: P.OutgoingAttachment[]; poll?: P.PostPollDraft }
       | { t: 'unpublish'; post: string }
       | { t: 'postReactors'; post: string; kind: 'like' | 'repost'; cursor?: string },
     timeoutMs?: number,
@@ -108,6 +110,8 @@ interface PublishIn {
   title?: unknown;
   place?: unknown;
   warning?: unknown;
+  /** A poll on it: `{ options, minutes }` (protocol postpoll.ts postPollProblem), where the account's adapter says 'postPoll'. */
+  poll?: unknown;
 }
 
 /** Why these files cannot go with one post on this network, or null. */
@@ -138,7 +142,9 @@ export class PostsError extends Error {
 
 /** A post as its message: its words, the post it answers, its pictures as attachments, the post itself in `extra`. */
 function postMessage(p: P.PostFact, conversation: string): P.MessageFact | null {
-  if (!p.author) return null;
+  // A post the network does not show (`unavailable`: deleted, limited, from an account that is gone) has nothing to
+  // log: it is drawn as its line where another post holds it (a quote, a thread's ancestor).
+  if (!p.author || p.unavailable) return null;
   return {
     nativeId: postNativeId(p.id),
     conversation,
@@ -315,10 +321,12 @@ export class Posts {
    * post follows: what you did to it, and its count by one. Returns the post as it stands.
    */
   async act(network: P.Network, post: string, act: P.PostAct, as?: string): Promise<{ post: P.PostView | null; viewer: P.PostViewer; accountId: string }> {
-    if (!POST_ACTS.includes(act)) throw new PostsError('act: like, unlike, repost or unrepost', 400);
+    if (!POST_ACTS.includes(act)) throw new PostsError('act: like, unlike, repost, unrepost, bookmark or unbookmark', 400);
     const rules = postRulesFor(network);
-    if (!rules || !(act.endsWith('like') ? rules.actions.like : rules.actions.repost)) throw new PostsError(`${NETWORK_META[network].name} has no ${act.replace(/^un/, '')} here.`, 409);
-    const accountId = this.able(network, 'postActions', act.replace(/^un/, ''), as);
+    const what = act.replace(/^un/, '') as 'like' | 'repost' | 'bookmark';
+    if (!rules || !rules.actions[what]) throw new PostsError(`${NETWORK_META[network].name} has no ${what} here.`, 409);
+    // A bookmark is the account's own, private list: its adapter says apart whether it keeps one ('postBookmarks').
+    const accountId = this.able(network, what === 'bookmark' ? 'postBookmarks' : 'postActions', what, as);
     let viewer: P.PostViewer;
     try {
       viewer = (await this.d.command<P.PostViewer>(accountId, { t: 'postAct', post, act }, WRITE_TIMEOUT_MS)) ?? {};
@@ -328,17 +336,59 @@ export class Posts {
     }
     const had = this.loggedPost(network, post);
     if (!had) return { post: null, viewer, accountId };
-    const key = act.endsWith('like') ? 'liked' : 'reposted';
+    const key = what === 'like' ? 'liked' : what === 'repost' ? 'reposted' : 'bookmarked';
     const on = !act.startsWith('un');
     const was = !!had.viewer?.[key];
     const now = viewer[key] ?? on;
-    const count = key === 'liked' ? 'likes' : 'reposts';
+    const count = what === 'like' ? 'likes' : what === 'repost' ? 'reposts' : 'bookmarks';
     const counts = { ...had.counts, ...(had.counts?.[count] !== undefined && was !== now ? { [count]: Math.max(0, had.counts[count]! + (now ? 1 : -1)) } : {}) };
     const next: P.PostFact = { ...had, counts, viewer: { ...had.viewer, ...viewer, [key]: now } };
     this.log(accountId, [next]);
     this.forget(network, post);
     for (const k of this.reactorsSeen.keys()) if (k.startsWith(`${network}:${post}:`)) this.reactorsSeen.delete(k);
     return { post: this.viewOf(network, accountId, next), viewer: next.viewer!, accountId };
+  }
+
+  /**
+   * Vote in a post's poll (docs/feed.md "A poll on a post"): the network's own choice, pressed once. Checked first against the
+   * poll as logged (closed, voted already where a vote is for good, one choice unless it takes several), so a press
+   * that cannot count never reaches the network. The answer is the post as it then stands: logged, so every page that
+   * shows it has your vote and the new counts.
+   */
+  async vote(network: P.Network, post: string, options: unknown, as?: string): Promise<{ post: P.PostView; accountId: string }> {
+    const net = NETWORK_META[network].name;
+    const rules = postRulesFor(network);
+    if (!rules?.poll) throw new PostsError(`${net} has no polls on posts here.`, 409);
+    if (!Array.isArray(options) || !options.length || options.some((o) => typeof o !== 'string' || !o || o.length > 100)) throw new PostsError('options: the choices voted for', 400);
+    const chosen = options as string[];
+    if (new Set(chosen).size !== chosen.length) throw new PostsError('A choice is picked twice.', 400);
+    const had = this.loggedPost(network, post);
+    const poll = had?.poll;
+    if (had && !poll) throw new PostsError('That post has no poll.', 409);
+    if (poll) {
+      const now = this.d.now?.() ?? Date.now();
+      if (poll.ended || (poll.expires !== undefined && poll.expires <= now)) throw new PostsError('This poll has ended.', 409);
+      // Whose vote the logged post holds is the account's that last read it: with one account on the network, yours.
+      const accounts = (this.d.store.db.query('SELECT COUNT(*) n FROM account WHERE network = ? AND enabled = 1').get(network) as Row).n as number;
+      if (!rules.poll.voteChangeable && poll.mine?.length && accounts === 1) throw new PostsError(`You already voted in this poll: ${net} takes one vote for good.`, 409);
+      if (!poll.multi && chosen.length > 1) throw new PostsError('This poll takes one choice.', 400);
+      const ids = new Set(poll.options.map((o) => o.id));
+      if (chosen.some((o) => !ids.has(o))) throw new PostsError('Not a choice of this poll.', 400);
+    }
+    const accountId = this.able(network, 'postVote', 'vote in polls', as);
+    let made: P.PostFact;
+    try {
+      made = await this.d.command<P.PostFact>(accountId, { t: 'postVote', post, options: chosen }, WRITE_TIMEOUT_MS);
+    } catch (e) {
+      if (unknownOutcome(e)) throw new PostsError(`${net} did not answer in ${WRITE_TIMEOUT_MS / 1000} seconds. Your vote may still have counted: look again in a minute.`, 504);
+      throw new PostsError((e as Error).message, 502);
+    }
+    if (!made?.id || !made.poll) throw new PostsError(`${net} did not say how the poll stands. Your vote may have counted: look again in a minute.`, 504);
+    // What the answer leaves out of the post as logged (what it quotes, what it answers) stays.
+    const next: P.PostFact = had ? { ...had, ...made } : made;
+    this.log(accountId, [next]);
+    this.forget(network, post);
+    return { post: this.viewOf(network, accountId, next), accountId };
   }
 
   private publishing = new Map<string, { at: number; p: Promise<P.PostView>; sig: string }>();
@@ -351,7 +401,7 @@ export class Posts {
   publish(network: P.Network, b: PublishIn): Promise<P.PostView> {
     const key = typeof b.key === 'string' && b.key.length <= 200 ? `${network}:${b.key}` : null;
     for (const [k, v] of this.publishing) if (Date.now() - v.at > PUBLISH_DEDUPE_MS) this.publishing.delete(k);
-    const sig = JSON.stringify([b.text, b.replyTo ?? null, b.quote ?? null, b.account ?? null, b.replies ?? null, (b.media ?? []).map((m) => m.path), b.title ?? null, b.place ?? null, b.warning ?? null]);
+    const sig = JSON.stringify([b.text, b.replyTo ?? null, b.quote ?? null, b.account ?? null, b.replies ?? null, (b.media ?? []).map((m) => m.path), b.title ?? null, b.place ?? null, b.warning ?? null, b.poll ?? null]);
     const had = key ? this.publishing.get(key) : null;
     // The same post again (a double press, a retried request): the first answer. Something else under the same key is
     // a page that kept its key by mistake: refused rather than dropped.
@@ -402,15 +452,21 @@ export class Posts {
     const media = b.media ?? [];
     const mediaProblem = postMediaProblem(media, rules, net);
     if (mediaProblem) throw new PostsError(mediaProblem, 422);
+    // A poll: the network's own limits, and never beside pictures or a quote (compose.ts, the composer's own check).
+    const poll = b.poll === undefined || b.poll === null ? null : (b.poll as P.PostPollDraft);
+    const pollProblem = poll ? postPollProblem(poll, rules, net, { media: media.length > 0, quote: !!quote }) : null;
+    if (pollProblem) throw new PostsError(pollProblem, 422);
     const st = composeState(text, rules);
     // Pictures alone are a post, and so is a title alone (a Reddit or Lemmy post with no body).
     if (!st.sendable && !((media.length || (title && rules.title)) && st.remaining >= 0)) throw new PostsError(st.remaining < 0 ? `Too long: ${-st.remaining} over ${net}'s ${rules.maxLength}.` : 'Nothing to post.', 422);
     const as = typeof b.account === 'string' && b.account ? b.account : undefined;
     const accountId = this.able(network, media.length ? 'postMedia' : 'publish', media.length ? 'post pictures' : 'post', as);
     if (media.length && !caps(this.d.store, accountId).includes('publish')) throw new PostsError(`The ${net} adapter cannot post yet.`, 409);
+    if (poll && !caps(this.d.store, accountId).includes('postPoll')) throw new PostsError(`The ${net} adapter cannot post a poll yet.`, 409);
+    const pollOut = poll ? { options: poll.options.map((o) => o.trim()), minutes: poll.minutes } : null;
     let made: P.PostFact;
     try {
-      made = await this.d.command<P.PostFact>(accountId, { t: 'publish', text, ...(replyTo ? { replyTo } : {}), ...(quote ? { quote } : {}), ...(replies ? { replies } : {}), ...(media.length ? { media } : {}), ...(title ? { title } : {}), ...(place ? { place } : {}), ...(warning ? { warning } : {}) }, WRITE_TIMEOUT_MS);
+      made = await this.d.command<P.PostFact>(accountId, { t: 'publish', text, ...(replyTo ? { replyTo } : {}), ...(quote ? { quote } : {}), ...(replies ? { replies } : {}), ...(media.length ? { media } : {}), ...(title ? { title } : {}), ...(place ? { place } : {}), ...(warning ? { warning } : {}), ...(pollOut ? { poll: pollOut } : {}) }, WRITE_TIMEOUT_MS);
     } catch (e) {
       if (unknownOutcome(e)) throw new PostsError(`${net} did not answer in ${WRITE_TIMEOUT_MS / 1000} seconds. It may still have posted: look on ${net} before posting again.`, 504);
       throw new PostsError((e as Error).message, 502);
@@ -571,12 +627,12 @@ export class Posts {
     const one = (p: P.PostFact): P.PostView => {
       const shown = p.repostOf ?? p;
       const m = s.one<Row>('SELECT id, extra FROM message WHERE id = ?', hubId('msg', network, postNativeId(shown.id)));
-      // What you did to it and its counts as logged: a like since a cached read shows (log() keeps them current).
+      // What you did to it, its counts and its poll as logged: a like or a vote since a cached read shows (log() keeps them current).
       let kept: P.PostFact | null = null;
       try {
         kept = m?.extra ? ((JSON.parse(m.extra) as { post?: P.PostFact }).post ?? null) : null;
       } catch {}
-      const q = kept && p === shown ? { ...p, ...(kept.viewer ? { viewer: kept.viewer } : {}), ...(kept.counts ? { counts: kept.counts } : {}) } : p;
+      const q = kept && p === shown ? { ...p, ...(kept.viewer ? { viewer: kept.viewer } : {}), ...(kept.counts ? { counts: kept.counts } : {}), ...(kept.poll && p.poll ? { poll: kept.poll } : {}) } : p;
       return { ...postView(q, network, media), messageId: m?.id ?? null };
     };
     const shown = [...(t.focal ? [t.focal] : []), ...t.ancestors, ...t.replies.flat()];

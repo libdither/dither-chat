@@ -94,8 +94,8 @@ export const windowOf = (t: Pick<OwedTable, 'ages'>): number => {
  * before, 8% of turns still open at 3 days were answered later, 3% of those open at a week.
  */
 export const MAIL_OWED_AGES: readonly number[] = [0, HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 3 * DAY, 5 * DAY, 7 * DAY, 10 * DAY, 14 * DAY];
-/** Mail's reply-rate buckets: far lower than chat's, as most mail from a person is never answered. */
-const MAIL_RATE_EDGES: readonly number[] = [0.1, 0.25, 0.5, 0.75];
+/** Mail's reply-rate buckets: 0.51 keeps brand-new correspondents (prior 0.5) in the middle bucket instead of polluting high-reply senders. */
+const MAIL_RATE_EDGES: readonly number[] = [0.1, 0.25, 0.51, 0.75];
 
 /**
  * Mail's table before the hub has fitted its own. Measured on one person's mail in 2024-26 where it could be (turns in
@@ -284,12 +284,22 @@ export function fitOwedTable(turns: OwedTurn[], o: FitOptions): OwedTable {
       out.turns[shape] = buckets.map(() => 0);
       continue;
     }
-    // The shape's own rows, from the prior's bucket rows averaged by how many turns each bucket has.
+    // Each bucket leans on its own prior row scaled by the shape's overall ratio to the weighted prior, so a huge
+    // bucket-0 tail (e.g. one-off emails) never drags high-reply correspondents down, while a shape with near-zero
+    // answers overall still scales empty buckets down cleanly.
     const whole = survival(mine, ages);
     const weights = buckets.map((b) => b.length / mine.length);
     const priorRow = ages.map((_, i) => pr.reduce((a, r, b) => a + r[i] * weights[b], 0));
     const shapeRow = smooth(whole, priorRow);
-    out.chance[shape] = buckets.map((b) => smooth(survival(b, ages), shapeRow));
+    const bucketPrior = (i: number, hasData: boolean) =>
+      ages.map((_, k) => {
+        if (k === ages.length - 1) return 0;
+        if (!same) return shapeRow[k];
+        if (hasData) return pr[i][k];
+        const ratio = priorRow[k] > 1e-6 ? Math.min(1.5, shapeRow[k] / priorRow[k]) : 1;
+        return Math.min(1, pr[i][k] * ratio);
+      });
+    out.chance[shape] = buckets.map((b, i) => smooth(survival(b, ages), bucketPrior(i, b.length >= PRIOR_TURNS)));
     // Nor fall as the rate rises: a bucket below its neighbour takes the neighbour's chance.
     for (let b = 1; b < out.chance[shape].length; b++) out.chance[shape][b] = out.chance[shape][b].map((c, i) => Math.max(c, out.chance[shape][b - 1][i]));
     out.turns[shape] = buckets.map((b) => b.length);

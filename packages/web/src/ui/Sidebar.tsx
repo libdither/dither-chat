@@ -1183,13 +1183,21 @@ function SpaceHeader({ space }: { space: P.SpaceView }) {
         </button>
       </div>
       {space.topic && <p class="space-topic">{space.topic}</p>}
-      {accounts.length > 0 && (
+      {space.frozen ? (
         <div class="space-accounts">
-          <span class="muted-label">via</span>
-          {accounts.map((a) => (
-            <AccountChip account={a} small />
-          ))}
+          <span class="space-frozen-pill">
+            <Icon name="snowflake" size={11} /> Frozen archive · Read-only
+          </span>
         </div>
+      ) : (
+        accounts.length > 0 && (
+          <div class="space-accounts">
+            <span class="muted-label">via</span>
+            {accounts.map((a) => (
+              <AccountChip account={a} small />
+            ))}
+          </div>
+        )
       )}
     </header>
   );
@@ -1250,10 +1258,20 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
       <div class="side-scroll tree">
         {(() => {
           const all = arrangedFolderItems(f);
-          const { shown, quiet } = shelve(all, (it) => `${it.kind}:${it.id}`);
+          const { shown, quiet, frozen } = shelve(all, (it) => `${it.kind}:${it.id}`);
           const list = `folder:${f.id}`;
           const on = openShelves.value.has(list);
-          return [...shown, ...(on ? quiet : [])].map(row).concat(quiet.length ? [<ShelfRow list={list} n={quiet.length} open={on} />] : []);
+          const fList = `frozen:${list}`;
+          const fOn = openShelves.value.has(fList);
+          return (
+            <>
+              {shown.map(row)}
+              {on && quiet.map(row)}
+              {quiet.length > 0 && <ShelfRow list={list} n={quiet.length} open={on} />}
+              {fOn && frozen.map(row)}
+              {frozen.length > 0 && <ShelfRow list={fList} n={frozen.length} open={fOn} frozen />}
+            </>
+          );
         })()}
       </div>
     </div>
@@ -1316,12 +1334,17 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
   }
 }
 
-/** A list's quiet servers, closed: one row with their count (quiet.ts). */
-function ShelfRow({ list, n, open }: { list: string; n: number; open: boolean }) {
+/** A list's quiet or frozen servers, closed: one row with their count (quiet.ts). */
+function ShelfRow({ list, n, open, frozen }: { list: string; n: number; open: boolean; frozen?: boolean }) {
   return (
-    <button class="row shelf-row" aria-expanded={open} onClick={() => toggleShelf(list)} title="Never opened here and nothing new in 6 months">
-      <Icon name={open ? 'chevronUp' : 'chevronDown'} size={14} />
-      <span>{open ? 'Put quiet servers away' : `${n} quiet ${n === 1 ? 'server' : 'servers'}`}</span>
+    <button
+      class={`row shelf-row ${frozen ? 'frozen' : ''}`}
+      aria-expanded={open}
+      onClick={() => toggleShelf(list)}
+      title={frozen ? 'Read-only archives of places you left' : 'Never opened here and nothing new in 6 months'}
+    >
+      <Icon name={open ? 'chevronUp' : frozen ? 'snowflake' : 'chevronDown'} size={14} />
+      <span>{open ? (frozen ? 'Hide frozen archives' : 'Put quiet servers away') : frozen ? `${n} frozen ${n === 1 ? 'archive' : 'archives'}` : `${n} quiet ${n === 1 ? 'server' : 'servers'}`}</span>
     </button>
   );
 }
@@ -1361,8 +1384,8 @@ function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean 
     e.kind === 'folder'
       ? `Folder · ${folderLeaves(e.folder).length} ${folderLeaves(e.folder).length === 1 ? 'place' : 'places'}`
       : e.kind === 'space'
-        ? `${netName(e.space.network)} ${NETWORK_META[e.space.network].spaceNoun}`
-        : kindLabel(e.conv);
+        ? `${netName(e.space.network)} ${NETWORK_META[e.space.network].spaceNoun}${e.space.frozen ? ' · Frozen' : ''}`
+        : `${kindLabel(e.conv)}${e.conv.frozen ? ' · Frozen' : ''}`;
   return (
     <button
       class={`row conv-row place-row ${dropClass(e.key)}`}
@@ -1414,8 +1437,9 @@ export function SpacesSidebar() {
           </span>
         </button>
         {(() => {
-          const { shown, quiet } = shelve(arrangedRail(), (e) => e.key);
+          const { shown, quiet, frozen } = shelve(arrangedRail(), (e) => e.key);
           const on = openShelves.value.has('rail');
+          const fOn = openShelves.value.has('frozen:rail');
           return (
             <>
               {shown.map((e) => (
@@ -1423,6 +1447,8 @@ export function SpacesSidebar() {
               ))}
               {on && quiet.map((e) => <SpacesEntry entry={e} />)}
               {quiet.length > 0 && <ShelfRow list="rail" n={quiet.length} open={on} />}
+              {fOn && frozen.map((e) => <SpacesEntry entry={e} />)}
+              {frozen.length > 0 && <ShelfRow list="frozen:rail" n={frozen.length} open={fOn} frozen />}
             </>
           );
         })()}
