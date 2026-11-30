@@ -54,14 +54,18 @@ export const VISIT_SOURCES: readonly VisitSource[] = ['notification', 'toast', '
 
 /**
  * What a page tells the hub over its socket (not an HTTP call) whenever it changes, and again every `WATCH_EVERY`
- * while it holds a chat: the chats it shows at their newest message while the page is in use (visible, focused, used
- * in the last five minutes), none otherwise. The hub sends no push about those chats unless a rule of yours made it
- * an alert (docs/notifications.md, "Read here, not pushed there").
+ * while it is in use: whether the page is active (visible, focused, used in the last five minutes), and the chats it
+ * shows at their newest message. The hub uses this for live device presence (`desk` moment, `delivery.inUse`) and to
+ * suppress redundant pushes for chats already being read (docs/notifications.md, "Read here, not pushed there").
  */
 export interface ClientWatching {
   t: 'watching';
-  /** The device's label, as its visits say: only a computer's (not a phone's) counts. */
+  /** This install of the app (same id as VisitRecord.device), when sent. */
+  device?: string;
+  /** The device's label, as its visits say (used to tell computers from phones). */
   label: string;
+  /** Whether the page is currently in use (visible, focused, recent input). Older clients omit it. */
+  active?: boolean;
   conversationIds: string[];
 }
 /** A page says what it watches again this often while it watches something; the hub forgets it after twice that. */

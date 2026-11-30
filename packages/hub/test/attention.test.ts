@@ -231,6 +231,21 @@ describe('unread', () => {
     expect(dm.needs).toBe(true);
     expect(dm.reasons).toContain('2 unread messages');
   });
+
+  test('learned loudness affinity lifts louder chats and sinks quieter chats with a plain reason', () => {
+    const now = T0;
+    const base = { now, shape: 'group' as const, members: 6, lastMessageAt: now - HOUR, state: freshState(), author: null, authorName: null, unread: 1, mentions: 0, pinged: null, muted: null, usage: null };
+    const neutral = scoreConversation(base);
+    const louder = scoreConversation({ ...base, affinity: 0.8 });
+    const quieter = scoreConversation({ ...base, affinity: -0.8 });
+    expect(neutral.parts.affinity).toBeUndefined();
+    expect(louder.parts.affinity).toBeCloseTo(WEIGHTS.affinity * 0.8, 1);
+    expect(quieter.parts.affinity).toBeCloseTo(-WEIGHTS.affinity * 0.8, 1);
+    expect(louder.score).toBeGreaterThan(neutral.score + 10);
+    expect(quieter.score).toBeLessThan(neutral.score - 10);
+    expect(louder.reasons).toContain('You marked this chat louder');
+    expect(quieter.reasons).toContain('You marked this chat quieter');
+  });
 });
 
 // ------------------------------------------------------------------ the fold

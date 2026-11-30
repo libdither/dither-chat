@@ -67,6 +67,23 @@ describe('a page says what it watches', () => {
     // Scrolled up, went idle or hidden: the page says it watches nothing.
     await say(desk, { label: 'Chrome on Linux', conversationIds: [] });
     expect(hub.watched('c-1')).toBe(false);
+    // Phone watching c-3 is tracked separately via watchedOnPhone.
+    expect(hub.watchedOnPhone('c-3')).toBe(true);
+    expect(hub.watchedOnPhone('c-1')).toBe(false);
+  });
+
+  test('live device presence tracks active desktops and phones even outside a chat timeline', async () => {
+    const desk = await page();
+    const phone = await page();
+    await say(desk, { device: 'dev-desk', label: 'Firefox on Linux', active: true, conversationIds: [] });
+    await say(phone, { device: 'dev-phone', label: 'Android app', active: true, conversationIds: [] });
+    const p = hub.presence();
+    expect(p.desktops).toBeGreaterThanOrEqual(1);
+    expect(p.phones).toBeGreaterThanOrEqual(1);
+    // Blur / idle clears presence immediately.
+    await say(desk, { device: 'dev-desk', label: 'Firefox on Linux', active: false, conversationIds: [] });
+    await say(phone, { device: 'dev-phone', label: 'Android app', active: false, conversationIds: [] });
+    expect(hub.presence(Date.now() + 2 * WATCH_EVERY + 1000)).toEqual({ desktops: 0, phones: 0 });
   });
 
   test('anything else on the socket is ignored', async () => {
@@ -93,27 +110,30 @@ describe('the notifier holds a push back', () => {
     activity = new ActivityStore(store);
   });
 
-  function notifier(watched: Set<string>, due: boolean) {
+  function notifier(watched: Set<string>, due: boolean, watchedOnPhone: Set<string> = new Set()) {
     const pushed: string[] = [];
+    const pushes: { messageId: string; level: string; skip: string[] }[] = [];
+    const live: Extract<P.ClientEvent, { t: 'notify' }>[] = [];
     const n = new Notifier({
       store,
       activity,
       devices: { addressed: () => false, quietOn: () => [] },
       push: {
-        desktops: () => [],
-        notify: async (_t, _b, _c, extra) => {
+        desktops: () => ['desk-push'],
+        notify: async (_t, _b, _c, extra, skip, level) => {
           pushed.push(String(extra.messageId));
+          pushes.push({ messageId: String(extra.messageId), level: level ?? 'push', skip: skip ?? [] });
           return { devices: 1, accepted: 1 };
         },
       },
       delivery: { listDue: () => true, conversationDue: () => due, plan: () => null },
-      server: { notify: () => {}, warm: async () => {}, watched: (cid) => watched.has(cid) },
+      server: { notify: (ev) => live.push(ev), warm: async () => {}, watched: (cid) => watched.has(cid), watchedOnPhone: (cid) => watchedOnPhone.has(cid) },
     });
     const send = async (mid: string, cid: string, tier: Tier, hold: Hold = {}) => {
       n.message('t', 'b', cid, mid, ['why'], {}, 'message', tier, 0.5, hold);
       await n.last;
     };
-    return { pushed, send };
+    return { pushed, pushes, live, send };
   }
   const skips = () => store.db.query('SELECT message_id, conversation_id, why FROM push_skip ORDER BY rowid').all();
 
@@ -155,5 +175,30 @@ describe('the notifier holds a push back', () => {
     expect(pushed).toEqual([]);
     expect(skips()).toEqual([]);
     activity.setSettings({ enabled: true });
+  });
+
+  test('deskToast shows a live toast on active desktops while keeping phone pushes silent', async () => {
+    store.db.exec('DELETE FROM push_skip');
+    const { pushes, live, send } = notifier(new Set(), true);
+    await send('m-plain', 'c-dm', 'quiet');
+    await send('m-desk', 'c-dm', 'quiet', { deskToast: true });
+    // Plain Show carries level='quiet' (no desktop toast); deskToast omits level (desktop toast shows).
+    expect(live[0].level).toBe('quiet');
+    expect(live[1].level).toBeUndefined();
+    // Both keep phone pushes silent and skip desktop web-push registrations.
+    expect(pushes[1]).toEqual({ messageId: 'm-desk', level: 'quiet', skip: ['desk-push'] });
+  });
+
+  test('watched on a phone suppresses pushes for that chat unless a rule made it an alert', async () => {
+    store.db.exec('DELETE FROM push_skip');
+    const { pushes, send } = notifier(new Set(), true, new Set(['c-phone']));
+    await send('p1', 'c-phone', 'push');
+    await send('p2', 'c-phone', 'quiet');
+    await send('p3', 'c-phone', 'push', { rule: true });
+    expect(pushes.map((x) => x.messageId)).toEqual(['p3']);
+    expect(skips()).toEqual([
+      { message_id: 'p1', conversation_id: 'c-phone', why: 'watched' },
+      { message_id: 'p2', conversation_id: 'c-phone', why: 'watched' },
+    ]);
   });
 });

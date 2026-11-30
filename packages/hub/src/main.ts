@@ -170,6 +170,7 @@ if (demo) {
 }
 const attention = new Attention(store, triage);
 attention.byLoudness = true;
+attention.affinityOf = (cid, peer) => loud.affinity({ conv: cid, author: peer });
 // The inbox's learned order (ranker.ts, docs/inbox.md). DITHER_INBOX_RANK=shadow works it out without sorting by it; off.
 // DITHER_INBOX_EXPLORE=0 sorts by its mean instead of a Thompson sample. DITHER_INBOX_MAIL: the order with mail is
 // worked out in shadow (the default), sorts chats and mail (`model`), or is left out (`off`).
@@ -285,7 +286,7 @@ async function triageOne(id: string, sp: Span) {
     store.dirty.messages.set(id, true);
     if (d.decision === 'push') lastSoundAt = Date.now();
     // Sound and Show reach the devices; Inbox and Unread stay in the app.
-    if (d.decision === 'push' || d.decision === 'quiet') deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, { rule: !!d.alwaysNotify, capped: capped(d.decision, d.facts) });
+    if (d.decision === 'push' || d.decision === 'quiet') deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, { rule: !!d.alwaysNotify, capped: capped(d.decision, d.facts), ...(d.deskToast ? { deskToast: true } : {}) });
     // The local model was too slow: the message went out silent, and is read again once it has had time.
     if (d.unjudged) setTimeout(() => void judgeLate(id), LATE_JUDGE_MS);
   } catch (e) {
@@ -306,11 +307,11 @@ async function judgeLate(id: string) {
     const conversationId = store.one<{ conversation_id: string }>('SELECT conversation_id FROM message WHERE id = ?', id)?.conversation_id;
     if (!conversationId || was === 'push' || was === 'silent') return;
     const d = await triage.decide(id);
-    if (!d || d.unjudged || d.decision !== 'push') return;
+    if (!d || d.unjudged || (d.decision !== 'push' && !d.deskToast)) return;
     store.setTriage(id, d, d.facts);
     store.dirty.messages.set(id, true);
     attention.triaged(id, d);
-    deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', 'push', d.score);
+    deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision as 'push' | 'quiet', d.score, d.deskToast ? { deskToast: true } : {});
   } catch (e) {
     console.error('late alert check failed', id, e);
     jobFailed('late alert check', e);
@@ -605,6 +606,7 @@ const server = new HubServer(store, sup, triage, {
   },
 });
 
+delivery.liveDesktop = (now) => server.presence(now).desktops > 0;
 notifier = new Notifier({ store, activity, devices, push, delivery, server, computerFirst: () => loud.prefs().computerFirst });
 
 
@@ -685,7 +687,7 @@ triage.bonds = () => {
   return bondMap;
 };
 ranker.bonds = () => server.closeness.get().then((r) => r.byIdentity);
-ranker.onFit = () => {
+const rescoreInbox = () => {
   void attention
     .rescoreAllSliced()
     .then((events) => server.broadcast(events))
@@ -693,6 +695,10 @@ ranker.onFit = () => {
       console.error('attention: rescore failed', e);
       jobFailed('attention: rescore', e);
     });
+};
+ranker.onFit = rescoreInbox;
+loud.onLearn = () => {
+  if (attention.hasScores) rescoreInbox();
 };
 ranker.start();
 // Scores live in memory and were worked out afresh: a client resuming from before this start takes the whole list,

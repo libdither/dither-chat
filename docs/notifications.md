@@ -26,10 +26,11 @@ The number is worked out from four separate parts (`packages/hub/src/loudness.ts
   tier model): DMs, direct mentions/replies, followed posts, continuous effective group intimacy
   `1 / log2(effectiveSize)` (smoothly blending listed `members` with `sqrt(members * (activeSpeakers + 1))` over 14d
   active speakers as history builds), sender and top-3 group member closeness (`bondScale(bondAt)`), trailing
-  chatter-velocity damping (`msgsPerDay` damped inversely with your own message share), first-contact novelty for
-  brand-new groups with high intimacy or closeness before your first visit or reply, and smooth participation decay
-  (`recent` recency whose half-life scales with intimacy, plus intimacy-scaled long-term `habit`). Bots stay low even
-  in DMs.
+  chatter-velocity damping (`msgsPerDay` damped inversely with your own message share or reading engagement),
+  reading engagement from `place_usage` (`readAffinityOf`: decayed visits and active reading minutes keep read-mostly
+  groups and channels warm even when you rarely post), first-contact novelty for brand-new groups with high intimacy
+  or closeness before your first visit or reply, and smooth participation decay (`recent` recency whose half-life
+  scales with intimacy, plus intimacy-scaled long-term `habit`). Bots stay low even in DMs.
 - **Can wait**: how long it can wait, as a chance over four half-lives (10 minutes, an hour, 6 hours, a week), an
   ordinal logistic model whose cuts are normalized by the number of active cuts so one mark counts as one example. It
   starts from the local model's answer to the alert question (`STOP_QUESTION` against `ALERT_BAR`), plus directness,
@@ -661,18 +662,18 @@ conversation's unread lines, so the notification grows instead of being replaced
   row. Only this message's own tier decides whether it sounds and which devices get it.
 - **When it sounds** (`alert`): only for an alert, when it is the first push about the conversation in five minutes
   (`BURST_MS`), or comes after only silent ones in this burst, or mentions or replies to you. Every other update
-  changes the notification silently. Nothing sounds while a page on a computer has been in use in the last two
-  minutes (a visit from a device whose label is not a phone's): you are already looking.
-- **Read here, not pushed there** (`server.ts` `watched`). A message's push is not sent at all, to any device, while
-  its chat is open at its newest message on a computer in use, unless a rule of yours made it an alert (Always
-  alert). The page says so itself over its live socket (`{ t: 'watching', label, conversationIds }`,
-  `P.ClientWatching`, from `activity.ts` `noteNewest`): the chats a timeline shows scrolled to its newest message
-  while the page is visible, focused and used in the last five minutes, none otherwise. It says it whenever that
-  changes, on each new socket, and again every 30 s (`WATCH_EVERY`) while it watches something; the hub forgets it
-  after a minute without word or when the socket closes. A page whose label says phone does not count. Such a page
-  marks the chat read as each message comes, so a push would only buzz the phone about what is being read: in a week
-  before this, 143 pushes (8% of the phone's) went out while their chat was open on the computer, and 129 were shown.
-  The page still gets its `notify` event. Each skip is logged (`push_skip`, `why` `watched`,
+  changes the notification silently. Nothing buzzes the phone while a computer is actively in use — detected instantly
+  over the live socket (`server.ts` `presence`, `delivery.ts` `liveDesktop`, falling back to recent unclosed visits in
+  the last two minutes). When a computer in use softens a Sound-worthy message down to Show (`triage.ts` `deskToast`),
+  the phone still gets only a silent shade row while active desktop pages still show an in-app toast so urgent
+  messages are never silently dropped while you sit at your desk.
+- **Read here, not pushed there** (`server.ts` `watched` and `watchedOnPhone`). A message's push is not sent at all
+  while its chat is open at its newest message on a computer in use (when *computer comes first* is on) or on a phone
+  in use, unless a rule of yours made it an alert (Always alert). Each page reports both its live active state and its
+  watched chats over its socket (`{ t: 'watching', device, label, active, conversationIds }`, `P.ClientWatching`, from
+  `activity.ts` `sayWatching` / `noteNewest`) whenever focus, active status or watched chats change, on each new
+  socket, and every 30 s (`WATCH_EVERY`) while active; the hub forgets it after a minute without word or when the
+  socket closes. Each skip is logged (`push_skip`, `why` `watched`,
   [activity.md](activity.md#push_skip-pushes-not-sent)).
 - **A Conversation's ten minutes** (`CONVERSATION_EVERY`, `delivery.ts` `capped`). A silent Conversation that is not
   in a DM and not about you (not a mention of you, a reply to you, one of your keywords or a reply to a post you
