@@ -476,7 +476,8 @@ Your own messages, and someone in your own zone, show none.
    wrong: a night owl who sleeps from 3 to 11 reads as someone three zones west, which is what Set time zone is for.
 
 `GET /api/people/clocks?ids=<identity ids>&tz=<your zone>` answers a `TheirClocksView` for up to 100 authors at once;
-the app asks for a chat's authors as their messages are drawn and keeps the answers three hours.
+the app asks for a chat's authors as their messages are drawn and keeps the answers three hours. An answer
+redraws only the times of the authors whose clock it changed (a change signal each, web theirclock.ts `clockRev`).
 
 **Their usual day**: a click on either time (on a phone, a tap on theirs) shows a card (ui/TheirDay.tsx, its own
 chunk) until a click elsewhere, a second click on the time, back or Escape: the message's time in their time or yours,
