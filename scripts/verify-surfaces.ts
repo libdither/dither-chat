@@ -136,7 +136,8 @@ try {
   async function open(path: string, convId: string) {
     await holds(`!document.querySelector('.cm, .cm-sheet') && !history.state?.layer`);
     const t0 = Date.now() - 1;
-    await p.goto(`${url}/#${path}`);
+    // ?perf=1: the page counts its components' draws (perf.ts), for "an app starting draws no list again" below.
+    await p.goto(`${url}/?perf=1#${path}`);
     await p.until(`(() => { const m = performance.getEntriesByName('dither:timeline').at(-1); return !!m && m.detail?.key === 'c:${convId}' && performance.timeOrigin + m.startTime >= ${t0}; })()`, 30_000);
   }
   const msgSel = '.msg:not(.system):not(.pending) .msg-body';
@@ -203,6 +204,19 @@ try {
   const strip = await p.eval<string>(`document.querySelector('.apps-strip').textContent`);
   check(strip.includes('Checkers Club') && strip.includes('Running here') && strip.includes('Join'), 'the channel says which app runs in it, with Join', strip);
   await shot('strip');
+
+  // What runs where has signals of its own: an app starting or ending elsewhere draws the strip, and no list again
+  // (state.ts NOT_DB; an event the lists took for a change would draw every row of the sidebar).
+  await p.eval('window.__ditherPerf.fresh(); 0');
+  for (const id of discord) await action(id, 'activityStart', { conversation: general.nativeId, app: 'mini-golf', name: 'Mini Golf' });
+  check(await holds(`document.querySelectorAll('.apps-strip .apps-row').length === 2`), 'an app someone starts is listed as it starts');
+  for (const id of discord) await action(id, 'activityEnd', { conversation: general.nativeId, app: 'mini-golf' });
+  check(await holds(`document.querySelectorAll('.apps-strip .apps-row').length === 1`), 'and gone as it ends');
+  const drawn = await p.eval<Record<string, number>>('JSON.parse(JSON.stringify(window.__ditherPerf.components.again))');
+  // The build's names are short ones: counted, not named. The strip and what is in it; a list is hundreds.
+  const count = Object.values(drawn).reduce((a, n) => a + n, 0);
+  check(count > 0 && count <= 8, 'the apps strip is all that draws again for it: no row, no message', drawn);
+
   await clickOn('.apps-strip [data-track="join app"]');
   check(await holds(`!!document.querySelector('.sv-full .sv-clip[data-scale] canvas') && !!document.querySelector('.sv-full .lv-state.connected')`), 'Join opens the app by itself, connected');
   const joined = await until('a client to be in the app', async () => {

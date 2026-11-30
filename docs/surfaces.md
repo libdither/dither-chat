@@ -69,7 +69,8 @@ party's runs on your device with your account's session.
   Show in the app works on a phone too.
 
 `GET /api/surfaces` gives every conversation with an app running and every app a client of yours is in; the page asks
-it after each bootstrap, and the `activities` page event carries what changed. `POST /api/accounts/<id>/activity/leave`
+it after each bootstrap, and the `activities` page event carries what changed. They are signals of their own on the
+page: an app starting somewhere draws its strip and nothing else again. `POST /api/accounts/<id>/activity/leave`
 leaves.
 
 ## The demo
@@ -89,7 +90,8 @@ shows and was sent), `activityMove { rect }`, `activityCover { covered }`, `acti
 - `packages/hub/test/surfaces.test.ts`: what the hub keeps and says, the rules above, and the routes.
 - `packages/hub/test/demosurface.test.ts`: the stand-in's screen with a small VNC viewer, and its account's side.
 - `scripts/verify-surfaces.ts`, in CI's `boot` job: the built page in headless Chromium against a demo hub of its own.
-  Show in Discord for a message and a channel, with the picked message found in the picture; Join, the crop's geometry,
+  Show in Discord for a message and a channel, with the picked message found in the picture; an app starting and
+  ending drawing the strip and no list again; Join, the crop's geometry,
   and presses through it landing on the square that was clicked, at two window sizes and after the app moves; the
   client's dialog answered through the page; Whole Screen, Open, Leave; an app ending under its window; a voice
   channel's app refused; no entry on Matrix; Signal's question answered no and yes; and a phone.

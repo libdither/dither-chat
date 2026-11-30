@@ -312,8 +312,11 @@ export function patchMessage(id: string, patch: (m: P.MessageView) => P.MessageV
   }
 }
 
-/** Events that change nothing in `db` the lists show: typing, toasts, read progress and status dots have signals of their own. */
-const NOT_DB = new Set<P.ClientEvent['t']>(['typing', 'notify', 'cleared', 'sync', 'readProgress', 'resync', 'sent', 'sends', 'plans', 'calendar', 'presence']);
+/**
+ * Events that change nothing in `db` the lists show: typing, toasts, read progress, status dots and the apps running
+ * in a channel (surfaces.ts) have signals of their own.
+ */
+const NOT_DB = new Set<P.ClientEvent['t']>(['typing', 'notify', 'cleared', 'sync', 'readProgress', 'resync', 'sent', 'sends', 'plans', 'calendar', 'presence', 'activities']);
 /** Events that change what lists show but no names or settings: `metaRev` stays. */
 const LIST_ONLY = new Set<P.ClientEvent['t']>(['message', 'message.deleted', 'identity', 'attention', 'usage', 'arrange', 'requests', 'accountsManager']);
 /** Events that change names (`metaRev` moves) but not what is where (versions.ts `changed('shown')`): people. */
