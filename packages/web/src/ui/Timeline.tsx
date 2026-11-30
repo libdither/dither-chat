@@ -1186,6 +1186,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   });
 
   const msgs = t?.messages ?? [];
+  /** How many messages the timeline held when this was drawn: a page is merged into `msgs` before the redraw it asks for (onScroll). */
+  const heldDrawn = msgs.length;
   const off = offline.value;
   // Settings → Adversarial features, or the chat's own say: kept deleted and disappeared messages not shown at all.
   const r = retention.value;
@@ -1356,6 +1358,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         loading: !!t?.loading,
         prefetching: !!t?.prefetch,
         offline: off,
+        undrawn: (timelines.get(tkey)?.messages.length ?? 0) !== heldDrawn,
       });
       if (plan.draw === 'immediate') {
         if (streamRaf.current) (cancelAnimationFrame(streamRaf.current), (streamRaf.current = 0));

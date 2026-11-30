@@ -108,6 +108,23 @@ test('stationary post-settle check after an older page loads does not trigger an
   expect(s.velocity).toBe(0);
 });
 
+test('a page that has come in but is not drawn yet fetches nothing after it', () => {
+  const s = new ScrollStream();
+  s.begin('c:1');
+  s.plan(sample({ scrollTop: 0, now: 100 }));
+  // At the top edge: an urgent load.
+  expect(s.plan(sample({ scrollTop: -3200, now: 150 }))).toEqual({ draw: 'none', fetch: 'urgent' });
+  // Its page is in memory and its load is over, and a scroll event comes before the redraw: what is drawn and how
+  // tall it is are still as they were (the loading line too), so without `undrawn` this is the top edge again with
+  // nothing buffered.
+  expect(s.plan(sample({ scrollTop: -3200, scrollHeight: 4043, now: 160 }))).toEqual({ draw: 'none', fetch: 'urgent' });
+  expect(s.plan(sample({ scrollTop: -3200, scrollHeight: 4043, now: 170, undrawn: true }))).toEqual({ draw: 'none', fetch: 'none' });
+  // Nor is what is buffered streamed from what an older draw knew of it.
+  expect(s.plan(sample({ scrollTop: -3200, scrollHeight: 4043, now: 180, start: 30, undrawn: true }))).toEqual({ draw: 'none', fetch: 'none' });
+  // Drawn: the page is under the view's top edge now, and nothing is asked for.
+  expect(s.plan(sample({ scrollTop: -3200, scrollHeight: 6400, now: 500 }))).toEqual({ draw: 'none', fetch: 'none' });
+});
+
 const msg = (id: string, ts: number, body = id): P.MessageView => ({ id, ts, body } as unknown as P.MessageView);
 
 test('mergeMessages prepends older pages, updates duplicates, and keeps time order', () => {
