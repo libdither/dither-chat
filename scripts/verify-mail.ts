@@ -70,14 +70,16 @@
  * Mail and its label), then the thread header's Move to Inbox (a copy from All Mail: back in Inbox once, still in All
  * Mail and its label, one message); Move to the trash (out of every mailbox but Trash); nothing off the side.
  *
+ *   bun run web:build && bun scripts/verify-mail.ts [--html] [--big] [--proton] [--gmail] [--only=<parts>]
+ *       starts a demo hub of its own for the run (as CI's `mail` job does, with --html), seeded for the flags given
  *   bun scripts/verify-mail.ts http://127.0.0.1:8700 [screenshot dir] [--html] [--big] [--proton] [--gmail] [--only=<parts>]
- * The hub must be a fresh demo hub (--demo) with its own data dir: reading marks threads read.
+ *       or uses one: it must be a fresh demo hub (--demo) with its own data dir, since reading marks threads read
  * --only=in-thread,composer runs just those parts of the plain run (phone, desktop, classification, filing, html,
  * search, in-thread, composer), in the run's own order: for working on one part. A change is checked with the whole run.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { launch } from './browser.ts';
 
 const args = process.argv.slice(2);
@@ -87,9 +89,35 @@ const protonRun = args.includes('--proton');
 const gmailRun = args.includes('--gmail');
 const PARTS = ['phone', 'desktop', 'classification', 'filing', 'html', 'search', 'in-thread', 'composer'] as const;
 const only = args.find((a) => a.startsWith('--only='))?.slice(7).split(',');
-const [base, shots] = args.filter((a) => !a.startsWith('--'));
-if (!base) throw new Error('usage: bun scripts/verify-mail.ts <hub url> [screenshot dir] [--html] [--big] [--proton] [--gmail] [--only=<parts>]');
+const plain = args.filter((a) => !a.startsWith('--'));
 for (const o of only ?? []) if (!(PARTS as readonly string[]).includes(o)) throw new Error(`--only: no part "${o}" (${PARTS.join(', ')})`);
+/** A demo hub of its own when no address is given: a free port, a throwaway data dir, the mail the flags ask for. */
+const own = /^https?:/.test(plain[0] ?? '') ? null : await ownHub();
+const base = own?.url ?? plain[0]!;
+const shots = own ? plain[0] : plain[1];
+async function ownHub() {
+  const data = mkdtempSync(join(tmpdir(), 'dither-mail-hub-'));
+  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
+  const port = s.port;
+  s.stop(true);
+  const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
+  const seeded = { ...(bigRun && { DITHER_DEMO_MAIL_BIG: '1' }), ...(protonRun && { DITHER_DEMO_MAIL_PROTON: '1' }), ...(gmailRun && { DITHER_DEMO_MAIL_GMAIL: '1' }) };
+  const proc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
+    cwd: resolve(import.meta.dir, '..'),
+    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0', ...seeded },
+    stdout: 'ignore',
+    stderr: 'inherit',
+  });
+  // A run that throws on its way (the demo mail not as seeded, a page that never gets there) leaves no hub behind.
+  process.on('exit', () => proc.kill());
+  const url = `http://127.0.0.1:${port}`;
+  const end = Date.now() + 60_000;
+  while (!(await fetch(`${url}/api/health`).then((r) => r.ok, () => false))) {
+    if (Date.now() > end || proc.exitCode !== null) throw new Error('the demo hub did not answer');
+    await Bun.sleep(200);
+  }
+  return { url, stop: async () => (proc.kill(), await proc.exited, rmSync(data, { recursive: true, force: true })) };
+}
 /** Whether the plain run does this part: all of them, unless --only names some. */
 const runs = (part: (typeof PARTS)[number]) => !only || only.includes(part);
 if (shots) mkdirSync(shots, { recursive: true });
@@ -115,8 +143,14 @@ const github = byTitle('libdither/dither-chat');
 const garden = byTitle('The garden plan');
 if (!dinner || !shipped || !lease || !github || !garden) throw new Error('the demo mail is not as seeded');
 /** Mail as chats: a person's chat holds their mail, by an email route (docs/mail.md "Mail as chats"). */
-const mailChats = (((await fetch(`${base}/api/bootstrap`).then((r) => r.json())) as any).mail?.chats ?? []) as any[];
+let mailChats: any[] = [];
 const routeOf = (address: string) => mailChats.find((c) => c.address.startsWith(address));
+// The chats are made as the hub folds its first pages of mail: a hub just started (a big one for longer) has the
+// threads listed before it has them.
+for (let i = 0; i < 120 && !(routeOf('sam@') && routeOf('alice')); i++) {
+  if (i) await Bun.sleep(500);
+  mailChats = ((await fetch(`${base}/api/bootstrap`).then((r) => r.json())) as any).mail?.chats ?? [];
+}
 const samRoute = routeOf('sam@');
 const aliceRoute = routeOf('alice');
 if (!samRoute || !aliceRoute) throw new Error('the demo mail has no chats for Sam and Alice');
@@ -2023,6 +2057,7 @@ try {
   await shot('mail-failure');
 } finally {
   await close();
+  await own?.stop();
 }
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);
