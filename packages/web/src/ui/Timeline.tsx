@@ -2516,7 +2516,9 @@ function MailBox({ tkey, ...p }: Parameters<typeof Composer>[0] & { /** The chat
   const place = p.targets.convId;
   const onPhone = phone.value;
   const open = mailCompose.value;
-  useEffect(() => {
+  // Set as the box is drawn, not a frame later: an answer in that frame (`r` typed ahead on a busy page) found the chat
+  // before's slot, or none, and opened in a window of its own.
+  useLayoutEffect(() => {
     if (onPhone || !tkey) return;
     const has = (threadId: string) => (isMailThread(place) ? threadId === place : !!timelines.get(tkey)?.messages.some((m) => m.mail?.threadId === threadId));
     mailSlot.value = { place, has };

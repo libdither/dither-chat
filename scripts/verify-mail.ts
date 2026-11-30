@@ -42,7 +42,8 @@
  *     line; discarding offers Undo, then the draft is gone.
  *   - the full editor in a chat, on a desktop (before writing, since it sends nothing): a thread's box opens it in its
  *     own place with what it held, no quote; out into the docked window and back; Esc keeps the draft behind a
- *     "Draft" pill; leaving the chat closes it; `r` opens it there again; the trash discards it.
+ *     "Draft" pill; leaving the chat closes it; `r` opens it there again, typed as the chat is drawn too; the trash
+ *     discards it, and its pill does not come back when its Undo ends.
  *
  * With --html (slice 3, htmlChecks below), the HTML frame (a mail's menu has "Show as sent", which frames it in place;
  * Show all takes its height cap off) in Chromium: no script
@@ -742,7 +743,8 @@ async function composer(themeName: string, full: boolean) {
 /**
  * The full editor in a chat, on a desktop (docs/mail.md "The full editor in a chat"): the lease thread's box opens it
  * in its own place with what it held; out into the docked window and back; Esc keeps the draft behind a "Draft" pill;
- * leaving the chat closes it; `r` opens it there again; the trash discards it. Nothing is sent.
+ * leaving the chat closes it; `r` opens it there again (typed as the chat is drawn, and after); the trash discards it,
+ * the pill staying away. Nothing is sent.
  */
 async function inThread(themeName: string) {
   const tag = `in a thread ${themeName}`;
@@ -796,23 +798,38 @@ async function inThread(themeName: string) {
   await page.until(`${doc(ED)}.includes('More to say.')`, 20000);
   check(`${tag}: the pill opens the draft in the box's place`, !(await has(BOX)) && !(await has('.mc-layer.dock')));
 
-  // Leaving the chat closes it; the draft is there on coming back, and r opens it in place.
+  // Leaving the chat closes it; the draft is there on coming back, and r opens it in place: typed ahead of the chat's
+  // being drawn (the page presses it as the chat's Draft pill lands, before anything a frame later has run), and after.
   await page.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${encodeURIComponent(samRoute.id)}`)}`);
   await page.until(`!!document.querySelector(${JSON.stringify(msg(booked.id))}) && !document.querySelector('.mc-layer')`, 15000);
   check(`${tag}: leaving the chat closes it, and another chat's box has no Draft`, !(await has('.mc-layer')) && (await has(BOX)) && !(await has(`${PANE} .mail-draft-pill`)));
+  await page.eval(
+    `(() => { const o = new MutationObserver(() => { if (!document.querySelector('${PANE} .mail-draft-pill')) return; o.disconnect(); document.activeElement?.blur(); document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true, cancelable: true })); }); o.observe(document.body, { childList: true, subtree: true }); })()`,
+  );
   await page.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${encodeURIComponent(lease.id)}`)}`);
-  await page.until(`!!document.querySelector('${PANE} .mail-draft-pill')`, 15000);
+  await page.until(`!!document.querySelector('.mc-layer .me-rich-doc')`, 20000);
+  check(`${tag}: r typed as the chat is drawn opens the editor in the box's place, not in a window`, (await has(ED)) && !(await has('.mc-layer.dock')));
+  await page.until(`${doc(ED)}.includes('More to say.')`, 20000);
+  await click(await at(`${ED} .me-rich-doc`));
+  await press('Escape', 'Escape', 27);
+  await page.until(`!!document.querySelector(${JSON.stringify(BOX)}) && !!document.querySelector('${PANE} .mail-draft-pill')`, 15000);
   await page.eval(`document.activeElement?.blur()`);
   await press('r', 'KeyR', 82);
   await page.until(`${doc(ED)}.includes('More to say.')`, 20000);
   check(`${tag}: r on the thread opens its draft in the box's place`, !(await has('.mc-layer.dock')));
 
-  // The trash discards it; the box is back, and once its Undo has passed the draft is gone.
+  // The trash discards it: the box is back, with Undo in the strip. Once that has passed the draft is gone, and its
+  // pill did not come back on the way (the page counts each time it is there).
+  await page.eval(
+    `(() => { window.__pillBack = 0; window.__pillWatch = new MutationObserver(() => { if (document.querySelector('${PANE} .mail-draft-pill')) window.__pillBack++; }); window.__pillWatch.observe(document.body, { childList: true, subtree: true }); })()`,
+  );
   await click(await at(`${ED} .mc-discard`));
-  await page.until(`!!document.querySelector(${JSON.stringify(BOX)}) && !document.querySelector('.mc-layer')`, 15000);
-  await holds(`!document.querySelector('.mc-out.discarded') && !document.querySelector('${PANE} .mail-draft-pill')`, 30000);
+  await page.until(`!!document.querySelector(${JSON.stringify(BOX)}) && !document.querySelector('.mc-layer') && !!document.querySelector('.mc-out.discarded .mc-undo')`, 15000);
+  check(`${tag}: discarded, the box is back with no Draft over it, and the strip offers Undo`, !(await has(`${PANE} .mail-draft-pill`)));
   const left = await settles(draftOf, (d) => !d);
-  check(`${tag}: discarded, the draft and its pill are gone`, !(await has(`${PANE} .mail-draft-pill`)) && !left, left);
+  await holds(`!document.querySelector('.mc-out.discarded')`, 30000);
+  const back = await page.eval<number>(`(window.__pillWatch.disconnect(), window.__pillBack)`);
+  check(`${tag}: its Undo over, the draft is gone, and its pill never came back`, !(await has(`${PANE} .mail-draft-pill`)) && !left && back === 0, { left: !!left, back });
 }
 
 async function composerDesktop(themeName: string, full: boolean) {
