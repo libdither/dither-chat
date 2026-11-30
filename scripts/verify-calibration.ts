@@ -204,7 +204,9 @@ try {
   await shot('desktop-past');
   await click(`[data-cal-id="${past.id}"] [data-settle="keep"]`);
   await p.until(`!document.querySelector('[data-cal-id="${past.id}"]')`, 5_000);
-  check((db.query(`SELECT settled FROM cal_item WHERE id = ?`).get(past.id) as { settled: string }).settled === 'keep', 'desktop: Keep settles it');
+  // The card goes as it is clicked, before the hub has the answer: the hub's row is what says it is settled.
+  const settled = await until('the keep settled', async () => (db.query(`SELECT settled FROM cal_item WHERE id = ?`).get(past.id) as { settled: string | null }).settled === 'keep', 5_000);
+  check(settled, 'desktop: Keep settles it');
   db.close();
 
   // Escape is back, as everywhere.
