@@ -194,13 +194,13 @@ export function sendsIn(places: string[]): { item: P.MailOutboxView; text: strin
 const threadsLoading = new Set<string>();
 /** Threads that would not load, with why: the chat says so instead of loading forever. */
 export const threadsFailed = new Map<string, string>();
-/** A thread the page does not hold, for its chat (mail/api.ts loadThread does the same for the mail chunk). */
-export async function loadMailThread(id: string): Promise<void> {
+/** A thread the page does not hold, for its chat (`quiet`: background/menu preload, does not mark the thread opened). */
+export async function loadMailThread(id: string, o: { quiet?: boolean } = {}): Promise<void> {
   if (threadsLoading.has(id)) return;
   threadsLoading.add(id);
   threadsFailed.delete(id);
   try {
-    const d = await api<P.MailThreadDetail>(`/api/mail/threads/${encodeURIComponent(id)}`);
+    const d = await api<P.MailThreadDetail>(`/api/mail/threads/${encodeURIComponent(id)}${o.quiet ? '?quiet=1' : ''}`);
     details.set(id, d);
   } catch (e) {
     threadsFailed.set(id, e instanceof Error ? e.message : String(e));

@@ -6,6 +6,7 @@
  * into the current month.
  */
 import type { Database } from 'bun:sqlite';
+import type * as P from '@dither-chat/protocol';
 
 const MONTH_DECAY = 3;
 
@@ -51,6 +52,14 @@ export function groupBondAt(keys: readonly string[], bonds: ReadonlyMap<string, 
   for (let i = 0; i < k; i++) mean += top[i];
   mean /= k;
   return Math.round((0.6 * top[0] + 0.4 * mean) * 1000) / 1000;
+}
+
+/** Closeness (0..1) for a chat DM or group given its non-self participant keys (`person_id ?? identity_id`). */
+export function chatBondAt(shape: P.Shape, peers: readonly string[] | undefined, bonds: ReadonlyMap<string, number[]> | null | undefined, t: number): number {
+  if (!bonds?.size || !peers?.length) return 0;
+  if (shape === 'direct') return bondScale(bondAt(bonds.get(peers[0]), t));
+  if (shape === 'group') return groupBondAt(peers, bonds, t);
+  return 0;
 }
 
 /**

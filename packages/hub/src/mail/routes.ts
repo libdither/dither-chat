@@ -69,8 +69,8 @@ const readRoutes: MailRouter = (hub) => [
   {
     method: 'GET',
     path: /^\/api\/mail\/threads\/([\w-]+)$/,
-    handle: ({ params }) => {
-      const d = hub.threadDetail(params[0]);
+    handle: ({ params, url }) => {
+      const d = hub.threadDetail(params[0], { quiet: url.searchParams.get('quiet') === '1' });
       return d ? ok(d satisfies P.MailThreadDetail) : bad('no such thread', 404);
     },
   },

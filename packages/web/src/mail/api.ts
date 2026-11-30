@@ -42,13 +42,13 @@ export async function loadList(key: string, more = false): Promise<void> {
 }
 
 /** A thread and its messages. Kept, so going back to it shows it at once while it loads again. */
-export async function loadThread(id: string): Promise<void> {
+export async function loadThread(id: string, o: { quiet?: boolean } = {}): Promise<void> {
   const had = details.get(id);
   if (had?.loading) return;
   if (had) details.set(id, { ...had, loading: true });
   mailChanged();
   try {
-    const d = await api<P.MailThreadDetail>(`/api/mail/threads/${encodeURIComponent(id)}`);
+    const d = await api<P.MailThreadDetail>(`/api/mail/threads/${encodeURIComponent(id)}${o.quiet ? '?quiet=1' : ''}`);
     db.mail.threads.set(d.thread.id, d.thread);
     details.set(id, d);
   } catch (e) {
@@ -111,7 +111,7 @@ export function mailThreadsChanged(ev: Extract<P.ClientEvent, { t: 'mail.threads
   // An open thread whose messages changed loads again; one only read or flagged keeps its messages.
   for (const t of ev.threads) {
     const d = details.get(t.id);
-    if (d && !d.loading && (d.thread.count !== t.count || d.thread.lastAt !== t.lastAt)) void loadThread(t.id);
+    if (d && !d.loading && (d.thread.count !== t.count || d.thread.lastAt !== t.lastAt)) void loadThread(t.id, { quiet: true });
     else if (d) details.set(t.id, { ...d, thread: t });
   }
 }

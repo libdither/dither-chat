@@ -36,7 +36,7 @@ import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { scoreConversation, WEIGHTS } from '../packages/hub/src/attention.ts';
-import { drawZ, epochOf, EXAM_AT, EXAMINATION_ETA, EXPLORE_FLOOR, EXPLORE_SCALE, FEATURES, FIT, fitRank, FLOORED, GUESSED_CURVE, logit, mailRankFeatures, MAIL_FEATURES, pointsOf, SEND_VALUE, sigmoid, spread, TRIAGE_FEATURES, HORIZON, LAMBDA, MAX_IPW, predict, PRIOR, rankFeatures, type Feature, type Features, type FitOptions, type Moment, type RankModel } from '../packages/hub/src/rank.ts';
+import { drawZ, epochOf, EXAM_AT, EXAMINATION_ETA, EXPLORE_FLOOR, EXPLORE_SCALE, FEATURES, FIT, fitRank, FLOORED, GUESSED_CURVE, logit, mailRankFeatures, MAIL_FEATURES, pointsOfLogOdds, SEND_VALUE, sigmoid, spread, TRIAGE_FEATURES, HORIZON, LAMBDA, MAX_IPW, predict, PRIOR, rankFeatures, type Feature, type Features, type FitOptions, type Moment, type RankModel } from '../packages/hub/src/rank.ts';
 import { closeness } from '../packages/hub/src/closeness.ts';
 import { isChoice, loadWorld, momentOf, mutedBy, Rebuild, seenAt, type Seen, type World } from '../packages/hub/src/rankhistory.ts';
 import { Store } from '../packages/hub/src/store.ts';
@@ -420,28 +420,31 @@ function explore(models: Record<number, RankModel>, opens: Open[], snaps: Snap[]
     const m = models[o.day];
     const s = snaps[i];
     if (!m.cov) return;
+    const priorSend = sigmoid(PRIOR.send.bias!);
     const parts = s.cands.map((c) => {
       const p = predict(m, c.x);
-      return { id: c.id, muted: c.muted, lo: logit(p.open), ls: logit(p.send), so: spread(m.cov!.features, m.cov!.open, c.x), ss: spread(m.cov!.features, m.cov!.send, c.x), value: p.value };
+      return { id: c.id, muted: c.muted, lo: logit(p.open), ls: logit(p.send), so: spread(m.cov!.features, m.cov!.open, c.x), ss: spread(m.cov!.features, m.cov!.send, c.x), points: p.points };
     });
     for (const c of parts) spreads.push(c.so);
-    for (const c of parts) (c.so = Math.max(floor, c.so)), (c.ss = Math.max(floor, c.ss));
+    for (const c of parts) c.so = Math.max(floor, c.so);
     const rankOf = (v: (c: (typeof parts)[number]) => number) => {
       const order = parts.map((c) => ({ c, v: v(c) })).sort((a, b) => Number(a.c.muted) - Number(b.c.muted) || b.v - a.v || (a.c.id < b.c.id ? -1 : 1));
       return { order, rank: Math.min(...s.targets.map((x) => order.findIndex((e) => e.c.id === x)).filter((r) => r >= 0)) };
     };
-    const mean = rankOf((c) => c.value);
+    const mean = rankOf((c) => c.points);
     const top10 = new Set(mean.order.slice(0, 10).map((e) => e.c.id));
     const out = { mean: 1 / (mean.rank + 1), seeds: [] as number[], lifted: [] as number[] };
     for (let k = 1; k <= seeds; k++) {
       const z = new Map(parts.map((c) => [c.id, drawZ(`${c.id}|${epochOf(m, o.t)}|${k}`)]));
       const sampled = (c: (typeof parts)[number]) => {
         const zz = z.get(c.id)!;
-        return sigmoid(c.lo + scale * c.so * zz.open) * (1 + SEND_VALUE * sigmoid(c.ls + scale * c.ss * zz.send));
+        const lo = c.lo + scale * c.so * zz.open;
+        const send = sigmoid(c.ls + scale * c.ss * zz.send);
+        return pointsOfLogOdds(lo + Math.log((1 + SEND_VALUE * send) / (1 + SEND_VALUE * priorSend)));
       };
       const r = rankOf(sampled);
       out.seeds.push(1 / (r.rank + 1));
-      out.lifted.push(r.order.slice(0, 10).filter((e) => !top10.has(e.c.id) && pointsOf(e.v) - pointsOf(e.c.value) >= 10).length);
+      out.lifted.push(r.order.slice(0, 10).filter((e) => !top10.has(e.c.id) && e.v - e.c.points >= 10).length);
     }
     rr.set(o, out);
   });

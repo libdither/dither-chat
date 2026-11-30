@@ -319,9 +319,10 @@ and through the journal like any message change. Marks are not part of the activ
 
 DM messages and mentions count 12 each (up to 3). An unread `@everyone`, `@all`, `@here` or `@topic` counts 6 (up
 to 3): it pinged you along with everyone else (`vantage.wildcards`, from the network's own count where it gives one,
-else from the messages the hub holds). Other unread messages count 3 each (up to 3). Anything unread adds 8. In the
-learned order's `mentions` feature an `@everyone` is half a mention. An unread busy group you never take part in therefore does not need you, and a mention in it lifts
-it.
+else from the messages the hub holds). Other unread messages count 3 each (up to 3). Anything unread adds 8. Unread
+weight stays full for the first day, then fades gently (4-day half-life) so weeks-old skipped unreads do not stay
+pinned near the top. In the learned order's `mentions` feature an `@everyone` is half a mention. An unread busy group
+you never take part in therefore does not need you, and a mention in it lifts it.
 
 Where triage put the conversation's newest unread message that it put in a tier at all (an alert, a Conversation or
 the list: [notifications.md](notifications.md)) counts too (`Attention.input`):
@@ -661,54 +662,46 @@ the order with mail ([Mail in the learned order](#mail-in-the-learned-order)).
 
 ### Mail in the learned order
 
-Mail threads from a person are rows of the same inbox (mail.md). One model for both: a second model, **the order with
-mail**, learns from the opens of chats and mail threads alike, and when it is turned on chats and mail compete in one
-ranking. Until then it runs in shadow.
+Mail threads from a person are rows of the same inbox (mail.md). One model for both: **the order with mail** learns
+from the opens of chats and mail threads alike, so chats and mail compete in one ranking by default.
 
 - **Mail opens** are in the visit log as `mail` stays on the thread's id (`mth_…`), from a thread's chat or an inbox
   row, with the row's position when opened from the inbox, as a chat's (`web/src/activity.ts`). A person's chat open on
   their email route counts as a stay on that route's newest thread. Before 2026-11-20 a mail row's open was a
   `conversation` stay with the thread's id, and the Mail page's (gone since 2026-11-23) had none; the rebuild reads
-  both.
+  both, and recovers historical mail replies sent during or within 30 minutes of a stay from `mail_message`.
 - **The rebuild** (`rankhistory.ts`, `loadWorld`'s `mail`) adds every thread the one-list inbox may have listed: from a
   person, in Inbox, not muted, on an account not hidden, and, if personal only because the sender looks human, rated
   by mail triage. Their messages fold in the same time order as the chats' (a second query, merged by time), as
-  `mail/attention.ts` folds them; each moment lists a thread by `MAIL_INBOX`'s rules as of then. What is not replayed
-  is as it is now: the account, flagged, the class, roles and mutes.
-- **The features** are the chats' where they mean the same thing (the formula, unread, To you as a mention, the reply
-  you owe, a conversation going on, you were here, relationship, direct or group), and mail's own (`MAIL_FEATURES` in
-  `rank.ts`), 0 on every chat's row: `mail`; how the latest message from someone else reached you, `mailTo` or `mailCc`
-  (neither: Bcc or a list); `mailUnknown`, a person only because they look human; `mailFlagged`; the account,
-  `mailGoogle` or `mailProton` (IMAP neither); `mailKnown`, the sender is a person the hub knows; and `mailBond`, how
-  close you are to them, from the people graph's closeness (people-graph.md "Who matters"): their months before this
-  one, each halved every three months back, as log(1 + x) / 5. All start at 0 and are pulled to it as the rest are.
-- **Fitting**: each refit rebuilds once and fits both: the first model on the moments of chats alone (unchanged by
-  mail), the order with mail on every moment. It is saved apart (`meta` `inbox_rank_mail`) with its version
-  (`MAIL_MODEL_VERSION`): a model of another version is the prior, and fitted again at the next check. So a refit
-  does about twice the fitting it did, in the same slices, and asks the people graph for its closeness (worked out on
-  its own thread, kept for half an hour).
-- **In shadow** (`DITHER_INBOX_MAIL=shadow`, the default) every row, chat or mail, carries the order with mail's score
-  as `AttentionView.shadow` (its mean, in the formula's points, with an alert's pin): chats keep the first model's
-  score, mail rows the formula's. Muted places have none. A device opening an inbox row records where the row would
-  have stood had the inbox been sorted by `shadow` (`shadowRank`, `web/src/visits.ts` `shadowRankOf`), beside the
-  `rank` it was at.
-- **Comparing**: the scorecard's "Mail in the inbox" chart, day by day: the mean of 1 ÷ row as shown and in the
-  shadow order, for every row and for mail rows alone, over the same opens (scorecard.md). Rows were seen where they
-  were shown, so the order shown has the better of it there; the shadow order closing the gap says more than its
-  level. The replay's `--mail` compares them without that lean ([The replay](#the-replay)).
-- `DITHER_INBOX_MAIL=model` sorts chats and mail by the order with mail (with exploring, as the first model); a mail
-  row moved far from its formula says "Higher: you often open mail like this …". `off` neither fits nor scores it.
-  `GET /api/attention/model` shows both models (`withMail`); `GET /api/attention/:id` the row's `learned.withMail`,
-  and for a mail thread what the order read of it (`learned.mail`).
+  `mail/attention.ts` folds them (with `To:` counting as a direct mention only in a direct thread or when at most
+  `MAIL_DIRECT_TO_MAX` = 3 people are in `To:`); each moment lists a thread by `MAIL_INBOX`'s rules as of then.
+  Background/menu thread preloads pass `?quiet=1` so they do not stamp `opened_at`.
+- **The features** are the chats' where they mean the same thing (the formula, addressed vs background unread, To you
+  as a mention, the reply you owe, a conversation going on, you were here, relationship, direct or group), and mail's
+  own (`MAIL_FEATURES` in `rank.ts`), 0 on every chat's row: `mail`; how the latest message from someone else reached
+  you, `mailTo` or `mailCc` (neither: Bcc or a list); `mailUnknown`, a person only because they look human;
+  `mailFlagged`; the account, `mailGoogle` or `mailProton` (IMAP neither, pulled harder toward 0 with λ = 100);
+  `mailKnown`, the sender is a person the hub knows; and `mailBond`, how close you are to them, from the people graph's
+  closeness (people-graph.md "Who matters"): their months before this one, each halved every three months back, as
+  log(1 + x) / 5.
+- **Fitting and scoring**: by default (`DITHER_INBOX_MAIL=model`) the hub fits the unified model on chats and mail
+  together, saving it under `meta` `inbox_rank_mail` with `MAIL_MODEL_VERSION`, and warms people-graph closeness on
+  startup so `bond` and `mailBond` are active before the first refit. `predict` converts open and send chances back
+  into formula points directly in log-odds space (`lo + log((1 + SEND_VALUE × send) / (1 + SEND_VALUE × priorSend))`)
+  so top rows keep their ordering instead of clamping at 200.
+- `DITHER_INBOX_MAIL=shadow` fits both models, keeps chats on the chat-only model and mail on the formula, and sends
+  the unified score as `AttentionView.shadow` (recorded as `shadowRank` on inbox opens for the scorecard). `off`
+  neither fits nor scores mail. `GET /api/attention/model` shows the active model and `withMail`; `GET /api/attention/:id`
+  shows `learned.withMail` and `learned.mail`.
 
-### The floor
+### The floor and ceiling
 
-Some things can only count for a row, never against it: something unread, a mention, a reply you owe, a
-conversation going on, an alert or a Conversation message waiting, a DM (`FLOORED` in `rank.ts`: `unread`,
-`mentions`, `owed`, `live`, `pinged`, `direct`). When the open chance is fitted, the weights of these may rise above
-the prior's and may not fall below it (`fitSteps`' `floor`, part of `FIT`). The prior gives each of them 0 on top of
-what the formula's score already carries, so the model can add to what the formula gives them and never take away.
-The send chance has no floor.
+Some things can only count for a row, never against it (`FLOORED` in `rank.ts`: `formula`, `unread`, `mentions`,
+`owed`, `live`, `pinged`, `direct`, `noise`, `relationship`, `bond`, `mailTo`, `mailFlagged`, `mailKnown`, `mailBond`),
+and some can never count *for* a row (`CEILED` in `rank.ts`: `group`, `groupSize`, `chatter`, `muted`, `unreadOther`,
+`mailCc`, `mailUnknown`). When the open chance is fitted, floored weights cannot fall below the prior's and ceiled
+weights cannot rise above it (`fitSteps`, part of `FIT`). This preserves owed replies, loudness affinity, and the
+drowning penalty instead of letting collinear click features invert them. The send chance has no floor or ceiling.
 
 **Why.** A week of opens once taught the model that unread DMs you owe a reply in are opened less. They were at the
 top of the list anyway, so every open of something else counted against them, and a fresh DM sank to row 14.
@@ -742,11 +735,9 @@ is seldom opened from the inbox, so it stays low. So the order is a Thompson sam
   snapshot rules ([When the list moves](#when-the-list-moves)) still decide when the order on screen changes. A row
   the model is sure of barely moves, so a reply you owe someone close stays where it was; one it knows little about
   sometimes rises into view.
-- **A floor.** Each spread is at least 0.4 in log-odds (`EXPLORE_FLOOR`). As opens piled up the fit grew sure of
-  nearly every row, and the sample all but stopped straying: by 2026-11-14 a row lifted 10 points or more came into
-  the first ten at 0.3% of held-out opens, against 7% to 26% when exploring began. The order you see is then the mean,
-  and what sits lower down stays there. With the floor every row moves a little, a sure one included (with the draw's
-  clip, at most 0.8 in log-odds, about 12 points), so something from further down comes into view now and then.
+- **A floor.** The open logit's spread is at least 0.2 in log-odds (`EXPLORE_FLOOR`), while the send logit uses its
+  own posterior spread without an artificial floor. As opens piled up the fit grew sure of nearly every row; a gentle
+  floor on open keeps some exploration (~6 points at p95) without flinging stale chats above active DMs.
 - **Why.** A row the sample lifted by 10 points or more says so, first: "Shown higher to learn: not much history with
   this one yet", in its tooltip and menu, and on How it sorts' *Why* for that conversation.
 - **Still learning without bias.** The visit log keeps the position the row had on screen when you opened it, which

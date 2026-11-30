@@ -268,11 +268,14 @@ export class MailHub {
 
   // ---------------------------------------------------------- for the routes
 
-  threadDetail(id: string): P.MailThreadDetail | null {
+  threadDetail(id: string, o: { quiet?: boolean } = {}): P.MailThreadDetail | null {
     const t = this.store.thread(id);
     if (!t) return null;
-    this.store.opened(id, this.now());
-    this.emit('opened', { threadId: id });
+    // Background/menu preloads (`quiet`) read the thread without recording a visit that would bump `visited` and relist it.
+    if (!o.quiet) {
+      this.store.opened(id, this.now());
+      this.emit('opened', { threadId: id });
+    }
     return { thread: this.store.threadView(t), messages: this.store.messageViews(id) };
   }
 

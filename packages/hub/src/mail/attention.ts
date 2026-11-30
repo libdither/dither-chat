@@ -23,7 +23,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { decayed, EXPLORE_REASON } from '@dither-chat/protocol';
-import { ALERT_PIN, sameShadow, emptyTally, foldMessage, freshState, PIN_FOR, scoreConversation, sumTallies, type Attention, type AttentionSource, type ConvState, type FoldMessage, type Place, type ScoreInput, type Scored, type Settled, type Tally } from '../attention.ts';
+import { ALERT_PIN, emptyTally, foldMessage, freshState, PIN_FOR, sameView, scoreConversation, sumTallies, type Attention, type AttentionSource, type ConvState, type FoldMessage, type Place, type ScoreInput, type Scored, type Settled, type Tally } from '../attention.ts';
 import type { Store } from '../store.ts';
 import type { MailSide } from '../rank.ts';
 import { foldMark } from '../replymarks.ts';
@@ -44,8 +44,10 @@ const DAY = 24 * HOUR;
  * MAIL_OWED_AGES says why). Its own reply rates and its own owed table follow from it.
  */
 export const MAIL_WINDOW = windowOf(DEFAULT_MAIL_OWED_TABLE);
-/** Bumped when the fold changes meaning: every thread from a person folds again, in the background. 2: MAIL_WINDOW. */
-const FOLD_VERSION = 2;
+/** In a group email, being in To counts as a direct mention only when at most this many people are in To (not a mass blast). */
+export const MAIL_DIRECT_TO_MAX = 3;
+/** Bumped when the fold changes meaning: every thread from a person folds again, in the background. 3: MAIL_DIRECT_TO_MAX. */
+const FOLD_VERSION = 3;
 
 /** When a thread from a person is in the one-list inbox (§10). */
 export const MAIL_INBOX = {
@@ -259,7 +261,7 @@ class MailAttention implements AttentionSource {
       db.query('DELETE FROM mail_owed_turn WHERE thread_id = ?').run(threadId);
       return null;
     }
-    const ms = this.hub.store.all(`SELECT id, received_at, from_addr, addressed, draft, in_reply_to, message_id_hdr, class FROM mail_message WHERE thread_id = ? ORDER BY received_at, id`, threadId);
+    const ms = this.hub.store.all(`SELECT id, received_at, from_addr, addressed, draft, in_reply_to, message_id_hdr, class, json_array_length(to_json) AS to_count FROM mail_message WHERE thread_id = ? ORDER BY received_at, id`, threadId);
     const feature = this.hub.store.one<{ sent_at: number | null }>('SELECT sent_at FROM mail_feature WHERE thread_id = ?', threadId);
     const mine = ms.filter((m) => m.addressed === 'self' && !m.draft);
     const mineIds = new Set(mine.map((m) => m.message_id_hdr).filter(Boolean));
@@ -270,6 +272,7 @@ class MailAttention implements AttentionSource {
         .all<{ message_id: string; v: string }>(`SELECT message_id, mark || ':' || at AS v FROM reply_mark WHERE target_kind = 'mail' AND conversation_id = ? AND undone_at IS NULL`, threadId)
         .map((r) => [r.message_id, r.v]),
     );
+    const place = this.place(t);
     const list: FoldMessage[] = ms
       .filter((m) => !m.draft)
       .map((m) => ({
@@ -280,7 +283,7 @@ class MailAttention implements AttentionSource {
         mine: m.addressed === 'self',
         // Mail from a machine in a thread from a person (an auto-reply) owes nothing.
         bot: m.class === 'bulk',
-        mentionsMe: m.addressed === 'to',
+        mentionsMe: m.addressed === 'to' && (place.shape === 'direct' || (m.to_count ?? 1) <= MAIL_DIRECT_TO_MAX),
         repliesToMe: !!m.in_reply_to && mineIds.has(m.in_reply_to),
         question: !!facts.get(m.id)?.question,
         pushed: !!facts.get(m.id)?.pushed,
@@ -292,7 +295,6 @@ class MailAttention implements AttentionSource {
       list.push({ id: `sent:${threadId}`, ts: sentAt, author: null, authorKey: null, mine: true, bot: false, mentionsMe: false, repliesToMe: false, question: false, pushed: false, ignore: false });
       list.sort((a, b) => a.ts - b.ts);
     }
-    const place = this.place(t);
     const s = freshState();
     const authors = new Map<string, Tally>();
     const tallyOf = (key: string) => authors.get(key) ?? authors.set(key, emptyTally()).get(key)!;
@@ -383,7 +385,7 @@ class MailAttention implements AttentionSource {
     if (!this.isListed(t, f?.owed_since ?? null, !!f?.unknown, now)) return null;
     const state: ConvState = f?.state ? JSON.parse(f.state) : freshState();
     const place = this.place(t);
-    const unread = this.hub.store.all<{ addressed: string; id: string }>(`SELECT id, addressed FROM mail_message WHERE thread_id = ? AND seen = 0 AND seen_local = 0 AND draft = 0 AND addressed != 'self'`, threadId);
+    const unread = this.hub.store.all<{ addressed: string; id: string; to_count: number | null }>(`SELECT id, addressed, json_array_length(to_json) AS to_count FROM mail_message WHERE thread_id = ? AND seen = 0 AND seen_local = 0 AND draft = 0 AND addressed != 'self'`, threadId);
     const turn = state.turn?.addressed != null ? state.turn : null;
     const other = turn?.author ?? this.lastOther(threadId);
     // Triage notified you about a message you have not read (slice 9), and you have not swiped that away since.
@@ -401,7 +403,7 @@ class MailAttention implements AttentionSource {
       author: (turn?.authorKey ?? other) ? this.authorTally((turn?.authorKey ?? other)!, now) : null,
       authorName: this.nameOf(other, t),
       unread: unread.length,
-      mentions: unread.filter((m) => m.addressed === 'to').length,
+      mentions: unread.filter((m) => m.addressed === 'to' && (place.shape === 'direct' || (m.to_count ?? 1) <= MAIL_DIRECT_TO_MAX)).length,
       // Mail has no Conversation tier: only an alert is pinned, and a list row counts by its importance.
       pinged: push?.pushed && push.alert ? (push.reason ?? 'a message you have not read') : null,
       alerted: !!push?.pushed && !!push.alert && now - state.lastPush!.ts <= PIN_FOR,
@@ -509,7 +511,7 @@ class MailAttention implements AttentionSource {
         }
         continue;
       }
-      if (prev && Math.abs(prev.score - v.score) < 0.5 && sameShadow(prev.shadow, v.shadow) && prev.needs === v.needs && prev.owedSince === v.owedSince && prev.replyMark === v.replyMark && prev.needsReply === v.needsReply && prev.reasons.join('\n') === v.reasons.join('\n')) continue;
+      if (prev && sameView(prev, v)) continue;
       this.views.set(id, v);
       items.push(v);
     }
