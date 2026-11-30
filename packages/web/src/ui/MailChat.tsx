@@ -467,6 +467,16 @@ function MailLetter({ m, text, blocks, foot, quoted, quoteAbove }: { m: P.Messag
   );
 }
 
+/** "Draft" among the pills over a mail chat's box: a message left in the full editor, which a click opens again (ui/mail/Composer.tsx DraftPill finds it). */
+export function DraftPillButton({ title, onClick }: { title: string; onClick: () => void }) {
+  return (
+    <button class="mail-pill set mail-draft-pill" data-track="mail draft" title={title} onClick={onClick}>
+      <Icon name="pencil" size={12} />
+      <span class="mail-pill-text">Draft</span>
+    </button>
+  );
+}
+
 /** Where a mail thread opens on its own (its chat), at a message. */
 const openThread = (threadId: string, msg?: string) => go({ view: 'inbox', conv: threadId, ...(msg ? { msg } : {}) });
 

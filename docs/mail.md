@@ -195,7 +195,26 @@ asked for, never copied into the message table.
   person> and Full editor. "Only Alice" sends the reply all to her alone (`mail/chatsend.ts`), says "Reply to Alice
   only" in the box, and is everyone again after the send. A pill at rest is a neutral fill; it is outlined while its
   list is open or when it is not at its default. Subjects are drawn without their Re: and Fwd: (`bareSubject`);
-  what is sent keeps them.
+  what is sent keeps them. A "Draft" pill joins them while a message waits in the full editor for one of the chat's
+  threads (below).
+- **The full editor in a chat** (web `ui/Timeline.tsx` `MailBox`, `ui/mail/ComposerCard.tsx`, `mail/chatsend.ts`
+  `editFromChat`): a mail chat's box has ⤢, which opens the mail composer ("Sending": formatting, the Markdown, HTML
+  and Plain views, From, Cc and Bcc, the subject, files) on the mail the box would have sent: the same people, the same
+  thread or new subject. What the box holds goes with you, read as Markdown, and the box is emptied; it is kept as a
+  draft at once. No quote: the thread is right above, and "Quote Sam" under the text adds it.
+  - **On a computer it takes the box's place** (`mc-layer inthread`, `ComposeOpen.inPlace`), in the pane, the line of
+    pills gone while it is there: as tall as what is written, up to two thirds of the pane, then it scrolls. Ctrl+Enter
+    sends. ✕ or Esc goes back to the box and keeps the draft; the trash discards it, with Undo.
+  - **It is the same composer and the same draft** as the floating one (the thread's, `t:<thread>`): ↗ pops it out
+    into the docked window, which stays while you go to other chats, and ⌄ there puts it back while its chat is open.
+    Its files, even ones still uploading, and its fields' undo go along; the text's own undo starts again.
+  - **Leaving the chat closes it** and keeps the draft. The "Draft" pill over the box opens it again, there. A thread
+    that already has a draft opens that draft as it is, and the box keeps its words.
+  - **Anything that answers on a thread the chat shows opens there too** (`openCompose`, `mailSlot`): Full editor in
+    the recipients' pill, "Reply in the full editor" in a message's menu, `r` and `a`, the Undo of a send. A forward
+    and a new email float, as before.
+  - **On a phone** ⤢ opens the composer as the page it is there.
+  - Tests: `web/test/mail-place.test.ts` (where an editor opens) and `verify-mail.ts`'s in-thread part (`--only=in-thread`).
 - **The subject tag** in a message's head, where the thread changes, has the pill's envelope and bare subject. A
   click or tap opens the thread's card ("3 mails · with Sam Rivera · newest today") with Archive and Star;
   archiving says "Archived · Undo", and an archived thread's tags show the archive glyph. Every mail message's menu
@@ -248,7 +267,8 @@ Tests: `hub/test/mail-chats.test.ts`.
   open their lines; an empty one has ✕ to take it away again, and the caret goes to To), the subject and your text. A reply's quote is under
   the text, in sight (see "A forward or a quote" below; deleted, "Quote Sam" puts it back); a forward carries the
   original and its files, each of which can be taken off. Ctrl+Enter
-  sends; ✕, Esc or back closes it and keeps the draft.
+  sends; ✕, Esc or back closes it and keeps the draft. In a mail chat on a desktop an answer opens in the box's place
+  instead ("The full editor in a chat", above).
 - **Out of the way, on a desktop** (`web/src/mail/dock.ts`, tested in `web/test/mail-dock.test.ts`): the header drags
   the panel anywhere on screen, and any edge or corner resizes it, the opposite edges staying put (at least 360 × 260,
   at most the window). ⤢ in the header maximizes it to the window, less a 16 px gap (none on a window under 720 × 520),

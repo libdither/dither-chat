@@ -8,6 +8,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { db, mailRev } from '../../state.ts';
 import type { MenuEntry } from '../ContextMenu.tsx';
 import { Loading } from '../Loader.tsx';
+import { composePlace, type MailSlot } from '../../mail/place.ts';
 
 type Screens = typeof import('./screens.ts');
 let screens: Screens | null = null;
@@ -95,16 +96,50 @@ export interface ComposeOpen {
   draftKey?: string;
   /** A draft in hand (Undo gives it back), shown at once. */
   draft?: P.MailDraft;
+  /**
+   * Drawn in a chat, in its box's place, not floating (docs/mail.md "The full editor in a chat"): the chat whose box
+   * it takes, a thread's or a person's email route. A computer only: a phone's composer is a page of its own.
+   */
+  inPlace?: string;
+  /** The chat it was popped out of, so it can go back in while that chat is open. */
+  home?: string;
   /** Each opening is new, so the same thread can be answered twice. */
   seq: number;
 }
 
 /** The composer that is open; null when none (Composer.tsx). */
 export const mailCompose = signal<ComposeOpen | null>(null);
+/**
+ * The mail chat whose box is on screen on a computer (Timeline.tsx MailBox), and whether it shows a thread: an answer
+ * on one of its threads opens the full editor there, in the box's place.
+ */
+export const mailSlot = signal<MailSlot | null>(null);
 let composeSeq = 0;
-export function openCompose(o: Omit<ComposeOpen, 'seq'>) {
-  mailCompose.value = { ...o, seq: ++composeSeq };
+/** `floating`: in a window of its own, even when its thread's chat is open (mail/place.ts). */
+export function openCompose({ floating, ...o }: Omit<ComposeOpen, 'seq'> & { floating?: boolean }) {
+  const inPlace = composePlace(o, mailSlot.value, floating);
+  const { inPlace: _, ...rest } = o;
+  mailCompose.value = { ...rest, ...(inPlace ? { inPlace } : {}), seq: ++composeSeq };
   void preloadMail();
+}
+
+/** The composer in a chat, in its box's place (Composer.tsx InPlaceComposer), once Mail's chunk is here. */
+export function InPlaceComposerLazy({ open }: { open: ComposeOpen }) {
+  const { m, failed } = useScreens();
+  if (m) return <m.InPlaceComposer key={open.seq} open={open} />;
+  return failed ? null : <Loading inline label="Opening the editor…" />;
+}
+
+/** "Draft" over a mail chat's box (Composer.tsx DraftPill): nothing until Mail's chunk is here. */
+export function MailDraftPillLazy(p: { place: string; threads: string[]; address?: string; Draw: (p: { title: string; onClick: () => void }) => preact.JSX.Element }) {
+  const { m } = useScreens();
+  return m ? <m.DraftPill {...p} /> : null;
+}
+
+/** What a chat box holds, opened in the full editor in its place (mail/chatsend.ts editFromChat). */
+export async function editMailFromChat(o: Parameters<typeof import('../../mail/chatsend.ts').editFromChat>[0]) {
+  const m = await preloadMail();
+  return m.editFromChat(o);
 }
 
 /** A draft thrown away, its Undo in the strip until `until` (Composer.tsx discardLater). */

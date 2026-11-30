@@ -483,6 +483,12 @@ export function MailEditor(p: MailEditorProps) {
           void take(files);
           return true;
         },
+        handleDOMEvents: {
+          // escape: ProseMirror calls preventDefault on every Escape and does nothing with it, which told the composer
+          // around it that something had taken the key. It skips an event a handler here answers for, so a plain
+          // Escape goes on untouched (one that ends a composition stays the editor's).
+          keydown: (_view, ev) => ev.key === 'Escape' && !ev.isComposing,
+        },
         handleKeyDown: (_view, ev) => {
           const mod = ev.ctrlKey || ev.metaKey;
           if (ev.key === 'Enter' && mod) {

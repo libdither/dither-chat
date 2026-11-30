@@ -15,11 +15,13 @@ import { bareSubject } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { details } from '../../mail/held.ts';
 import { canSendFrom, dismissSend, drafts, loadDrafts, loadOutbox, sendNow, undoSend } from '../../mail/drafts.ts';
-import { connected, db, go, mailRev, route } from '../../state.ts';
+import { connected, db, go, mailRev, route, timelineKey, timelines } from '../../state.ts';
 import { openMenu } from '../ContextMenu.tsx';
 import { Icon } from '../icons.tsx';
 import { undoDiscard } from './discard.ts';
-import { mailCompose, mailDiscarded, openCompose } from './lazy.tsx';
+import { type ComposeOpen, mailCompose, mailDiscarded, openCompose } from './lazy.tsx';
+import { phone } from '../../phone.ts';
+import { Loading } from '../Loader.tsx';
 
 type Card = typeof import('./ComposerCard.tsx');
 let card: Card | null = null;
@@ -46,10 +48,47 @@ export function ComposerLayer() {
   }, [open]);
   return (
     <>
-      {open && m && <m.Composer key={open.seq} open={open} />}
+      {/* One opened in a chat's place is drawn there (InPlaceComposer), on a computer. */}
+      {open && m && !(open.inPlace && !phone.value) && <m.Composer key={open.seq} open={open} />}
       <OutboxStrip />
     </>
   );
+}
+
+/** The composer in a chat, in its box's place (ComposerCard.tsx, the `inthread` layout). */
+export function InPlaceComposer({ open }: { open: ComposeOpen }) {
+  const [m, setM] = useState(card);
+  useEffect(() => {
+    if (!m) loadCard().then(setM, () => {});
+  }, []);
+  return m ? (
+    <m.Composer open={open} />
+  ) : (
+    <div class="mc-layer inthread">
+      <Loading inline label="Opening the editor…" />
+    </div>
+  );
+}
+
+/**
+ * "Draft" in the line over a mail chat's box: a message left in the full editor for one of the chat's threads (or a
+ * new one to just this address). It opens again in the box's place.
+ */
+export function DraftPill({ place, threads, address, Draw }: { place: string; threads: string[]; address?: string; /** The pill itself, the chat's (MailChat.tsx DraftPillButton). */ Draw: (p: { title: string; onClick: () => void }) => preact.JSX.Element }) {
+  mailRev.value;
+  useEffect(() => {
+    void loadDrafts();
+  }, [place]);
+  const open = mailCompose.value;
+  const to = address?.toLowerCase();
+  const d = drafts.value.find(
+    (x) =>
+      !mailDiscarded.value.some((y) => y.key === x.key) &&
+      (x.key.startsWith('t:') ? threads.includes(x.key.slice(2)) : !!to && x.draft.kind === 'new' && x.draft.to.length === 1 && x.draft.to[0].email.toLowerCase() === to && !x.draft.cc.length && !x.draft.bcc.length),
+  );
+  if (!d || open?.draftKey === d.key || open?.inPlace === place) return null;
+  const subject = bareSubject(d.draft.subject) || '(no subject)';
+  return <Draw title={`A draft you left: “${subject}”. Open it in the full editor.`} onClick={() => openCompose({ kind: d.draft.kind, draftKey: d.key, threadId: d.key.startsWith('t:') ? d.key.slice(2) : undefined, inPlace: place })} />;
 }
 
 // ------------------------------------------------------------------ the outbox strip
@@ -230,7 +269,7 @@ export function replyAllHelps(m: P.MailMessageView, a: P.MailAccountView | undef
   return others.size > 1;
 }
 
-export function answer(kind: P.MailComposeKind, m: P.MailMessageView) {
+export function answer(kind: P.MailComposeKind, m: Pick<P.MailMessageView, 'id' | 'threadId' | 'accountId'>) {
   openCompose({ kind, messageId: m.id, threadId: m.threadId, accountId: m.accountId });
 }
 
@@ -238,6 +277,20 @@ export function answer(kind: P.MailComposeKind, m: P.MailMessageView) {
 export function latestOf(threadId: string): P.MailMessageView | undefined {
   const ms = details.get(threadId)?.messages ?? [];
   return ms[ms.length - 1];
+}
+
+/**
+ * The newest message of the thread whose chat is open, for the keys: as the page holds the thread, or, for a thread
+ * that came with the first load (whose messages only its chat has), as the chat's timeline holds it.
+ */
+function newestShown(threadId: string): Pick<P.MailMessageView, 'id' | 'threadId' | 'accountId'> | undefined {
+  const m = latestOf(threadId);
+  if (m) return m;
+  const held = timelines.get(timelineKey('c', threadId))?.messages ?? [];
+  for (let i = held.length - 1; i >= 0; i--) {
+    const x = held[i].mail;
+    if (x?.threadId === threadId) return { id: held[i].id, threadId, accountId: x.accountId };
+  }
 }
 
 // Keys (§6.5), in a mail list or a thread's chat (docs/mail.md "Mail as chats"): c composes; r, a and f answer the
@@ -257,6 +310,6 @@ if (typeof window !== 'undefined')
     }
     const kind = ({ r: 'reply', a: 'replyAll', f: 'forward' } as const)[e.key as 'r' | 'a' | 'f'];
     if (!kind || !thread) return;
-    const m = latestOf(thread);
+    const m = newestShown(thread);
     if (m && canAnswer(db.mail.accounts.get(m.accountId))) (e.preventDefault(), answer(kind, m));
   });
