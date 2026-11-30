@@ -6,6 +6,7 @@
  * 'gates', 'inviteLinks', 'nick'. Hub side: the views at the end, from GET /api/spaces/:id/events and friends.
  */
 import type { MediaUrl } from './adapter.ts';
+import { parseAdd, type AddRef } from './add.ts';
 import type { Network } from './ontology.ts';
 
 // ---------------------------------------------------------------- scheduled events
@@ -79,10 +80,70 @@ export interface AboutLeaving {
   canForget?: boolean;
 }
 
+/** Where a remembered invite link came from. */
+export type PlaceInviteSource = 'vanity' | 'created' | 'existing' | 'joined' | 'manual';
+
+/** A remembered invite link for rejoining a space or group (kept across leave/rejoin). */
+export interface PlaceInviteView {
+  url: string;
+  source: PlaceInviteSource;
+  /** ms epoch when known to expire; null/absent for never or unknown. */
+  expiresAt?: number | null;
+  savedAt: number;
+}
+
+/** A place with no live vantage whose stored messages remain readable and searchable in a frozen read-only state. */
+export interface FrozenPlaceView {
+  /** ms epoch when frozen. */
+  at: number;
+  /** Last account that saw it, used as the default Rejoin account when still present. */
+  accountId: string | null;
+  reason: 'left' | 'imported' | 'removed';
+  /** Best remembered invite link for rejoining, when known. */
+  invite?: PlaceInviteView | null;
+}
+
 /** What `leave` answers. The adapter has emitted the leave event first. */
 export interface LeaveResult {
   left: boolean;
+  /** True when the hub kept the place and its stored messages frozen (read-only). */
+  frozen?: boolean;
+  /** The invite remembered for rejoining later, if any. */
+  invite?: PlaceInviteView | null;
+  /** Non-fatal note if creating an invite before leaving failed. */
+  inviteError?: string;
 }
+
+/** Canonical URL for a joinable AddRef (invite, place or Telegram public name). */
+export function inviteUrlOfRef(ref: AddRef): string | null {
+  if (ref.kind === 'invite') return ref.url;
+  if (ref.kind === 'place') {
+    if (ref.network === 'matrix') {
+      const via = ref.via?.length ? `?${ref.via.map((v) => `via=${encodeURIComponent(v)}`).join('&')}` : '';
+      return `https://matrix.to/#/${encodeURIComponent(ref.address)}${via}`;
+    }
+    return ref.address;
+  }
+  if (ref.kind === 'name' && ref.network === 'telegram') return `https://t.me/${ref.name}`;
+  return null;
+}
+
+const BARE_DISCORD_CODE = /^[A-Za-z0-9-]{2,32}$/;
+
+/** Parse and normalise a rejoin invite link or code for `network`; null when invalid or for another network. */
+export function normalizePlaceInvite(network: Network, raw: string): { url: string; ref: AddRef } | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const pick = (refs: AddRef[]) => refs.find((r) => r.network === network && r.kind !== 'person') ?? null;
+  let ref = pick(parseAdd(s));
+  if (!ref && network === 'discord' && BARE_DISCORD_CODE.test(s)) ref = pick(parseAdd(`https://discord.gg/${s}`));
+  if (!ref) return null;
+  const url = inviteUrlOfRef(ref);
+  return url ? { url, ref } : null;
+}
+
+/** Well-known per-account community cap for networks that enforce one (Discord free tier: 100). */
+export const NETWORK_SPACE_CAP: Partial<Record<Network, number>> = { discord: 100 };
 
 // ---------------------------------------------------------------- invite links
 
@@ -273,7 +334,7 @@ export interface SpaceGateView {
   reason?: string;
 }
 
-/** POST /api/(spaces|conversations)/:id/leave { accountId?, silent? } */
+/** POST /api/(spaces|conversations)/:id/leave */
 export interface LeaveRequest {
   accountId?: string;
   silent?: boolean;
@@ -281,4 +342,37 @@ export interface LeaveRequest {
   admins?: string[];
   /** Also forget the group's data on this device (AboutLeaving.canForget), confirmed on its own. */
   forget?: boolean;
+  /** Keep stored messages frozen (read-only) after leaving. Default true; false wipes stored history when leaving the last account. */
+  keep?: boolean;
+  /** Invite link or code to remember for rejoining later (validated by normalizePlaceInvite). */
+  inviteUrl?: string;
+  /** Where `inviteUrl` came from when supplied by the client (default 'manual'). */
+  inviteSource?: PlaceInviteSource;
+  /** Create a never-expiring, unlimited invite right before leaving if no permanent invite is already known. */
+  createInvite?: boolean;
+}
+
+/** GET /api/spaces/:id/leave-info: everything the Leave & Freeze dialog needs before acting. */
+export interface SpaceLeaveInfoView {
+  spaceId: string;
+  accountId: string | null;
+  leaving: AboutLeaving | null;
+  storedMessages: number;
+  storedChannels: number;
+  invite: PlaceInviteView | null;
+  canCreateInvite: boolean;
+  createInviteReason?: string;
+  accountSpaceCount: number;
+  accountSpaceCap?: number;
+  stale?: string;
+}
+
+/** GET /api/spaces/archive-info: cheap bulk summary for Organize Servers (counts, remembered invites, account caps). */
+export interface SpacesArchiveInfoView {
+  /** Stored message count per community space id. */
+  messages: Record<string, number>;
+  /** Remembered invite per community space id. */
+  invites: Record<string, PlaceInviteView>;
+  /** Live community count per account id. */
+  accountSpaces: Record<string, number>;
 }

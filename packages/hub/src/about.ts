@@ -4,7 +4,7 @@
  * account may make it.
  */
 import type * as P from '@dither-chat/protocol';
-import { ABOUT_LABEL, aboutChangeProblem, ADD_MEMBERS_MAX, addMembersNotBuilt, NETWORK_META } from '@dither-chat/protocol';
+import { ABOUT_LABEL, aboutChangeProblem, ADD_MEMBERS_MAX, addMembersNotBuilt, NETWORK_META, normalizePlaceInvite } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { addTables, givePace, takePace } from './add.ts';
 import type { Attempt } from './attempts.ts';
@@ -77,7 +77,9 @@ export class Abouts {
       }
     }
     const why = !accountId
-      ? `None of your accounts is in this ${kind}.`
+      ? this.d.store.placeArchive(kind, id)
+        ? `You left this ${kind}; showing what was kept.`
+        : `None of your accounts is in this ${kind}.`
       : !this.d.online(accountId)
         ? `${NETWORK_META[t.network].name} · ${name} is not connected; this is what it said last.`
         : `This account's adapter cannot read settings yet.`;
@@ -243,9 +245,9 @@ export class Abouts {
   keep(targetId: string, accountId: string, about: P.About) {
     // Settings that changed since this account last said (docs/history.md). Name, description and picture come with
     // the conversation itself and are logged there.
+    const kind = this.d.store.one<{ n: number }>('SELECT 1 AS n FROM space WHERE id = ?', targetId) ? 'space' : 'conversation';
     const prev = this.kept(targetId, accountId);
     if (prev && prev.accountId === accountId) {
-      const kind = this.d.store.one<{ n: number }>('SELECT 1 AS n FROM space WHERE id = ?', targetId) ? 'space' : 'conversation';
       for (const [k, f] of Object.entries(about.fields) as [P.AboutKey, P.AboutSetting][]) {
         if (k === 'name' || k === 'topic' || k === 'avatar' || f.value === null) continue;
         const was = prev.about.fields[k]?.value;
@@ -256,6 +258,8 @@ export class Abouts {
     this.d.store.db
       .query('INSERT INTO about (target_id, account_id, data, fetched_at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, account_id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at')
       .run(targetId, accountId, JSON.stringify(about), Date.now());
+    const native = this.d.store.nativeOf(kind, targetId);
+    if (native) recordAboutInvite(this.d.store, kind, targetId, native.network, about);
   }
 
   private kept(targetId: string, accountId: string | null): { about: P.About; at: number; accountId: string } | null {
@@ -432,6 +436,33 @@ function addingOf(s: Store, kind: Kind, id: string, network: P.Network, accountI
   if (able || kind !== 'conversation') return undefined;
   const group = s.one<{ shape: string }>('SELECT shape FROM conversation WHERE id = ?', id)?.shape === 'group';
   return group ? { can: false, reason: addMembersNotBuilt(network), who: 'known', mode: 'add' } : undefined;
+}
+
+/** Passively remember the best invite link seen in an About (vanity > permanent existing link > longest-lived link). */
+export function recordAboutInvite(store: Store, kind: 'space' | 'conversation', id: string, network: P.Network, about: P.About): P.PlaceInviteView | null {
+  const inv = about.invite;
+  if (!inv) return null;
+  if (inv.vanity) {
+    const n = normalizePlaceInvite(network, inv.vanity);
+    if (n) return store.maybeRecordInvite(kind, id, { url: n.url, source: 'vanity', expiresAt: null });
+  }
+  const now = Date.now();
+  const links = (inv.links ?? []).filter((l) => !l.temporary && (!l.expiresAt || l.expiresAt > now) && (!l.maxUses || (l.uses ?? 0) < l.maxUses));
+  const permanent = links.find((l) => !l.expiresAt && !l.maxUses);
+  if (permanent) {
+    const n = normalizePlaceInvite(network, permanent.url);
+    if (n) return store.maybeRecordInvite(kind, id, { url: n.url, source: 'existing', expiresAt: null });
+  }
+  const best = [...links].sort((a, b) => (b.expiresAt ?? Infinity) - (a.expiresAt ?? Infinity))[0];
+  if (best) {
+    const n = normalizePlaceInvite(network, best.url);
+    if (n) return store.maybeRecordInvite(kind, id, { url: n.url, source: 'existing', expiresAt: best.expiresAt ?? null });
+  }
+  if (inv.link) {
+    const n = normalizePlaceInvite(network, inv.link);
+    if (n) return store.maybeRecordInvite(kind, id, { url: n.url, source: 'existing', expiresAt: null });
+  }
+  return null;
 }
 
 /** Messages of a conversation the hub last saw pinned (their latest pin or unpin event is a pin), newest pin first. */

@@ -50,9 +50,15 @@ function SpaceIcon({ space }: { space: P.SpaceView }) {
     <span class="space-icon">
       <Avatar id={space.id} name={space.name} url={space.icon} size={44} square />
       <NetBadge network={space.network} size={18} class="space-net" />
-      <span class="space-accs">
-        <AccountDots network={space.network} accountIds={space.accountIds} size={9} />
-      </span>
+      {space.frozen ? (
+        <span class="space-frozen-badge" aria-hidden="true">
+          <Icon name="snowflake" size={10} />
+        </span>
+      ) : (
+        <span class="space-accs">
+          <AccountDots network={space.network} accountIds={space.accountIds} size={9} />
+        </span>
+      )}
     </span>
   );
 }
@@ -121,11 +127,11 @@ const RailSpace = memo(function RailSpace({ space: s, active, unread, badge, fol
       unread={unread}
       badge={badge}
       title={s.name}
-      sub={[`${netName(s.network)} ${NETWORK_META[s.network].spaceNoun}`, mentions(badge)].filter(Boolean).join(' · ')}
+      sub={[`${netName(s.network)} ${NETWORK_META[s.network].spaceNoun}`, s.frozen ? 'Frozen archive (read-only)' : mentions(badge)].filter(Boolean).join(' · ')}
       onClick={() => go({ view: 'space', space: s.id })}
       track={folder ? 'community (in a folder)' : 'community'}
       dnd={dnd(key, s.name, folder, !folder)}
-      class={`${dropClass(key, folder)} ${quiet ? 'quiet' : ''}`}
+      class={`${dropClass(key, folder)} ${quiet ? 'quiet' : ''} ${s.frozen ? 'frozen' : ''}`}
     >
       <SpaceIcon space={s} />
     </RailItem>
@@ -140,15 +146,20 @@ const RailConv = memo(function RailConv({ conv: c, title, active, unread, badge,
       unread={unread}
       badge={badge}
       title={title}
-      sub={[`${netName(c.network)} ${c.shape === 'group' ? 'group' : c.shape}`, mentions(badge)].filter(Boolean).join(' · ')}
+      sub={[`${netName(c.network)} ${c.shape === 'group' ? 'group' : c.shape}`, c.frozen ? 'Frozen archive (read-only)' : mentions(badge)].filter(Boolean).join(' · ')}
       onClick={() => go(folder ? { view: 'folder', folder, conv: c.id } : { view: 'inbox', conv: c.id })}
       track={folder ? 'chat (in a folder)' : 'chat'}
       dnd={dnd(key, title, folder, !folder)}
-      class={dropClass(key, folder)}
+      class={`${dropClass(key, folder)} ${c.frozen ? 'frozen' : ''}`}
     >
       <span class="space-icon">
         <Avatar id={c.id} name={title} url={c.avatar} size={44} square />
         <NetBadge network={c.network} size={18} class="space-net" />
+        {c.frozen && (
+          <span class="space-frozen-badge" aria-hidden="true">
+            <Icon name="snowflake" size={10} />
+          </span>
+        )}
       </span>
     </RailItem>
   );
@@ -201,8 +212,10 @@ function RailFolder({ folder: f, route: r, parent }: { folder: P.FolderView; rou
   const inside = routeIn(f, r);
   const key = `folder:${f.id}`;
   const items = open ? arrangedFolderItems(f) : [];
-  const { shown, quiet, dim } = shelve(items, (it) => `${it.kind}:${it.id}`);
+  const { shown, quiet, frozen, dim } = shelve(items, (it) => `${it.kind}:${it.id}`);
   const shelfOpen = openShelves.value.has(key);
+  const frozenKey = `frozen:${key}`;
+  const frozenOpen = openShelves.value.has(frozenKey) || frozen.some((it) => (it.kind === 'space' ? r.view === 'space' && r.space === it.id : it.kind === 'conversation' && 'conv' in r && r.conv === it.id));
   const item = (it: P.FolderView['items'][number]) => {
     if (it.kind === 'folder') {
       const c = db.folders.find((x) => x.id === it.id);
@@ -243,6 +256,8 @@ function RailFolder({ folder: f, route: r, parent }: { folder: P.FolderView; rou
       {shown.map(item)}
       {quiet.length > 0 && shelfOpen && quiet.map(item)}
       {quiet.length > 0 && <QuietShelf list={key} n={quiet.length} open={shelfOpen} />}
+      {frozen.length > 0 && frozenOpen && frozen.map(item)}
+      {frozen.length > 0 && <FrozenShelf list={frozenKey} n={frozen.length} open={frozenOpen} />}
     </div>
   );
 }
@@ -259,6 +274,22 @@ function QuietShelf({ list, n, open }: { list: string; n: number; open: boolean 
       onClick={() => toggleShelf(list)}
     >
       <span class="rail-shelf-face">{open ? <Icon name="chevronUp" size={16} /> : <><Icon name="moon" size={12} />{n}</>}</span>
+    </RailItem>
+  );
+}
+
+/** Frozen archives of a list, collapsed behind a ❄ N pill until opened. */
+function FrozenShelf({ list, n, open }: { list: string; n: number; open: boolean }) {
+  return (
+    <RailItem
+      class="rail-shelf frozen"
+      active={false}
+      title={open ? 'Hide frozen archives' : `${n} frozen ${n === 1 ? 'archive' : 'archives'}`}
+      sub="Read-only servers you left. Click to browse stored messages or rejoin."
+      track={open ? 'frozen shelf (close)' : 'frozen shelf (open)'}
+      onClick={() => toggleShelf(list)}
+    >
+      <span class="rail-shelf-face">{open ? <Icon name="chevronUp" size={16} /> : <><Icon name="snowflake" size={12} />{n}</>}</span>
     </RailItem>
   );
 }
@@ -344,9 +375,10 @@ export function Rail() {
   }, []);
   useFlip(scroll, snapshot.value.v);
   const all = arrangedRail();
-  // Quiet servers at the top level sit on a shelf at the end, as in each folder.
-  const { shown: entries, quiet } = shelve(all, (e) => e.key);
+  // Quiet and frozen servers at the top level sit on shelves at the end, as in each folder.
+  const { shown: entries, quiet, frozen } = shelve(all, (e) => e.key);
   const shelfOpen = openShelves.value.has('rail');
+  const frozenOpen = openShelves.value.has('frozen:rail') || frozen.some((e) => (e.kind === 'space' ? r.view === 'space' && r.space === e.space.id : e.kind === 'conversation' && 'conv' in r && r.conv === e.conv.id));
   const [drawn, more] = useShown(entries.length);
   const off = offline.value;
   const inInbox = is((r) => r.view === 'inbox' || r.view === 'foryou' || r.view === 'model');
@@ -386,6 +418,8 @@ export function Rail() {
         {more}
         {quiet.length > 0 && shelfOpen && quiet.map((e) => (e.kind === 'space' ? spaceEntry(e.space, r, undefined, true) : entryView(e, r)))}
         {quiet.length > 0 && <QuietShelf list="rail" n={quiet.length} open={shelfOpen} />}
+        {frozen.length > 0 && frozenOpen && frozen.map((e) => entryView(e, r))}
+        {frozen.length > 0 && <FrozenShelf list="frozen:rail" n={frozen.length} open={frozenOpen} />}
         <RailItem active={r.view === 'directory'} title="All communities" track="all communities" sub="Browse, sort and categorise" onClick={() => go({ view: 'directory' })}>
           <Icon name="grid" size={20} />
         </RailItem>

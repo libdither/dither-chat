@@ -1318,3 +1318,26 @@ CREATE TABLE IF NOT EXISTS send_queue (
 );
 CREATE INDEX IF NOT EXISTS send_queue_open ON send_queue(conversation_id, seq) WHERE state NOT IN ('sent', 'cancelled');
 CREATE INDEX IF NOT EXISTS send_queue_state ON send_queue(state, updated_at);
+
+-- Frozen places (docs/servers.md "Frozen archives"): spaces or conversations with no live vantage whose stored
+-- messages remain readable and searchable in a read-only archive until rejoined or explicitly deleted.
+CREATE TABLE IF NOT EXISTS place_archive (
+  kind            TEXT NOT NULL CHECK (kind IN ('space', 'conversation')),
+  id              TEXT NOT NULL,
+  archived_at     INTEGER NOT NULL,
+  last_account_id TEXT,
+  reason          TEXT NOT NULL DEFAULT 'left' CHECK (reason IN ('left', 'imported', 'removed')),
+  PRIMARY KEY (kind, id)
+) WITHOUT ROWID;
+
+-- Remembered invite links for rejoining a space or group: populated on join, from About (vanity/permanent links),
+-- created right before leaving, or saved by hand. Kept even across leave/rejoin cycles.
+CREATE TABLE IF NOT EXISTS place_invite (
+  kind       TEXT NOT NULL CHECK (kind IN ('space', 'conversation')),
+  id         TEXT NOT NULL,
+  url        TEXT NOT NULL,
+  source     TEXT NOT NULL CHECK (source IN ('vanity', 'created', 'existing', 'joined', 'manual')),
+  expires_at INTEGER,
+  saved_at   INTEGER NOT NULL,
+  PRIMARY KEY (kind, id)
+) WITHOUT ROWID;

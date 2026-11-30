@@ -2044,7 +2044,7 @@ class DemoAdapter implements InprocAdapter {
       const invite =
         this.network === 'signal' && target.nativeId === sgroup('climb', '', []).nativeId
           ? 'https://signal.group/#CjQKIDemoClimbingCrewLink'
-          : this.network === 'discord' && space?.fact.kind === 'community'
+          : this.network === 'discord' && space?.fact.kind === 'community' && target.nativeId !== g.hk
             ? `https://discord.gg/demo${target.nativeId.slice(-6)}`
             : null;
       place = { values: { ...base, ...DEMO_VALUES[target.nativeId] }, pinned: [...(DEMO_PINS[target.nativeId] ?? [])], invite };
@@ -3134,6 +3134,32 @@ class DemoAdapter implements InprocAdapter {
       case 'answer':
       case 'remove':
         try {
+          if ((cmd.t === 'resolve' || cmd.t === 'add') && this.servers && cmd.ref.kind === 'invite') {
+            const guild = this.servers.guildForInvite(cmd.ref.code);
+            if (guild && this.servers.hasLeft(guild)) {
+              const sp = SPACES.find((x) => x.fact.nativeId === guild);
+              if (sp) {
+                if (cmd.t === 'resolve') {
+                  reply({ what: 'space', name: sp.fact.name, nativeId: guild, description: sp.fact.topic, members: 1280, online: 214, actions: ['join'] } satisfies P.AddPreview);
+                  break;
+                }
+                if (cmd.action === 'join') {
+                  this.emit({ t: 'space', space: sp.fact });
+                  const sections = SPACES.filter((x) => x.fact.parents?.some((p) => p.nativeId === guild));
+                  for (const s of sections) this.emit({ t: 'space', space: s.fact });
+                  const under = new Set([guild, ...sections.map((s) => s.fact.nativeId)]);
+                  const chans = CONVS.filter((c) => c.fact.spaces?.some((p) => under.has(p.nativeId)));
+                  for (const c of chans) this.emit({ t: 'conversation', conversation: c.fact });
+                  const chIds = new Set(chans.map((c) => c.fact.nativeId));
+                  for (const t of CONVS.filter((c) => c.fact.parentConversation && chIds.has(c.fact.parentConversation))) this.emit({ t: 'conversation', conversation: t.fact });
+                  this.servers.joined(guild);
+                  this.servers.announce();
+                  reply({ space: guild, ...(chans[0] ? { conversation: chans[0].fact.nativeId } : {}) } satisfies P.AddResult);
+                  break;
+                }
+              }
+            }
+          }
           reply(this.adds.command(cmd));
         } catch (e) {
           this.emit({ t: 'reply', id: cmd.id, ok: false, error: (e as Error).message });

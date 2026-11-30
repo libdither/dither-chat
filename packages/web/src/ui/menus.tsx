@@ -7,7 +7,7 @@ import type * as P from '@dither-chat/protocol';
 import { followedPostOf, NETWORK_META, PICTURE_LAYOUTS, RULE_LABEL, RULE_LEVELS, showsInline } from '@dither-chat/protocol';
 import { fullTime } from '../format.ts';
 import { noteRowRead } from '../activity.ts';
-import { AUTOMATIC, OLDER_RULE, authorName, convTitle, deepLink, directsOf, effectiveLevel, externalProfile, heldHere, netName, placePref, plainBody, ruleOn, spaceLink, sumUnread, unreadOf, zulipMessageLink, type Level } from '../model.ts';
+import { AUTOMATIC, OLDER_RULE, authorName, convTitle, deepLink, directsOf, effectiveLevel, externalProfile, frozenPlaceOf, heldHere, netName, placePref, plainBody, ruleOn, spaceLink, sumUnread, unreadOf, zulipMessageLink, type Level } from '../model.ts';
 import { inheritedPictures, PICTURE_LABELS, setPlacePictures } from '../arrange.ts';
 import { deviceRule, myDevice, setDeviceRule } from '../devices.ts';
 import { android } from '../android.ts';
@@ -45,8 +45,8 @@ import { canEndPoll, endPoll, pin, pinChoices, pinnable } from '../polls.ts';
 import { readScope, threadConvEntries, threadMessageEntries } from '../threads.ts';
 import { sendingEntries } from './sendingMenu.tsx';
 import { accountEntries } from './accountMenu.tsx';
-import { leaveAccounts } from '../servers.ts';
-import { loadServerParts } from './ServerPartsLazy.tsx';
+import { leaveAccounts, openEditInvite, openLeaveSpace } from '../servers.ts';
+import { loadFrozenParts } from './FrozenPartsLazy.tsx';
 import { canReveal, revealInClient, revealLabel } from '../surfaces.ts';
 
 export { openAttachment };
@@ -472,30 +472,57 @@ export function conversationMenu(c: P.ConversationView, why?: string[], channelR
   const channel = c.shape === 'channel' || c.shape === 'thread';
   const noun = channel ? 'Channel' : 'Conversation';
   const placeKey = `conversation:${c.id}`;
+  const frozen = frozenPlaceOf(c);
+  const ownFrozen = c.frozen && frozen?.kind === 'conversation' ? c.frozen : null;
   return {
     label: `${convTitle(c)} actions`,
     head: <div class="cm-sheet-title">{convTitle(c)}</div>,
     items: groups(
       why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [],
-      [channelRow ? readChannelEntry(c) : markReadEntry(c)],
+      !frozen ? [channelRow ? readChannelEntry(c) : markReadEntry(c)] : [],
       [
         person && { label: 'Profile', icon: 'user', run: () => go({ view: 'profile', person: person.id }) },
         { label: `About This ${c.shape === 'direct' ? 'Chat' : noun}`, icon: 'info', run: () => openAbout('conversation', c.id) },
         { label: `Search in ${noun}`, icon: 'search', run: () => go({ view: 'search', q: `in:${c.id}` }) },
-        c.shape !== 'self' && canIndex('conversation', c.id) && { label: `Index This ${channel ? 'Channel' : 'Chat'}…`, icon: 'archive', run: () => startIndexing('conversation', c.id) },
-        c.shape !== 'self' && canCheck(c.id) && { label: 'Check for Missing Messages', icon: 'refresh', run: () => void checkChat(c.id) },
+        !frozen && c.shape !== 'self' && canIndex('conversation', c.id) && { label: `Index This ${channel ? 'Channel' : 'Chat'}…`, icon: 'archive', run: () => startIndexing('conversation', c.id) },
+        !frozen && c.shape !== 'self' && canCheck(c.id) && { label: 'Check for Missing Messages', icon: 'refresh', run: () => void checkChat(c.id) },
         { label: 'Copy Link', icon: 'link', run: () => copy(link ?? appLink({ view: 'inbox', conv: c.id }), 'Link copied') },
       ],
-      [
-        { label: muted ? `Unmute ${noun}` : `Mute ${noun}`, icon: muted ? 'bell' : 'bellOff', run: () => setRule('conversation', c.id, muted ? null : 'none') },
-        { label: 'Notification Settings', icon: 'bell', sub: notifyEntries('conversation', c.id, own, heldHere(eff)) },
-        deviceEntries('conversation', c.id),
-        { label: 'Pictures', icon: 'image', sub: pictureEntries('conversation', c.id) },
-      ],
+      ownFrozen
+        ? [
+            (c.shape === 'group' || c.shape === 'channel') && {
+              label: `Rejoin ${noun}`,
+              icon: 'plus',
+              track: 'rejoin conversation',
+              run: () => void loadFrozenParts().then((m) => m.rejoinPlace('conversation', c.id, convTitle(c), c.network, ownFrozen)),
+            },
+            (c.shape === 'group' || c.shape === 'channel') && {
+              label: ownFrozen.invite ? 'Edit Invite Code…' : 'Add Invite Code…',
+              icon: 'link',
+              track: 'edit invite',
+              run: () => openEditInvite('conversation', c.id, convTitle(c), c.network, ownFrozen.invite?.url),
+            },
+            {
+              label: 'Delete Stored Archive…',
+              icon: 'trash',
+              danger: true,
+              track: 'delete archive',
+              run: () => void loadFrozenParts().then((m) => m.purgePlaceArchive('conversation', c.id, convTitle(c))),
+            },
+          ]
+        : [],
+      !frozen
+        ? [
+            { label: muted ? `Unmute ${noun}` : `Mute ${noun}`, icon: muted ? 'bell' : 'bellOff', run: () => setRule('conversation', c.id, muted ? null : 'none') },
+            { label: 'Notification Settings', icon: 'bell', sub: notifyEntries('conversation', c.id, own, heldHere(eff)) },
+            deviceEntries('conversation', c.id),
+            { label: 'Pictures', icon: 'image', sub: pictureEntries('conversation', c.id) },
+          ]
+        : [],
       c.shape !== 'thread' ? arrangeEntries(placeKey) : [],
       // Follow a thread and how it notifies; start, post, browse threads (threads.ts).
-      threadConvEntries(c),
-      followEntries(c),
+      !frozen ? threadConvEntries(c) : [],
+      !frozen ? followEntries(c) : [],
       [
         canReveal(c.id) && { label: revealLabel(c.id), icon: 'monitor', track: 'show in client', run: () => void revealInClient(c.id) },
         { label: `Copy ${channel ? 'Channel' : 'Chat'} ID`, icon: 'idBadge', run: () => copy(c.nativeId, 'ID copied') },
@@ -546,12 +573,50 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
   const noun = section ? 'Category' : s.network === 'discord' ? 'Server' : NETWORK_META[s.network].spaceNoun.replace(/^./, (x) => x.toUpperCase());
   const convs = placeConvs('space', s.id);
   const link = spaceLink(s);
+  if (s.frozen) {
+    const fr = s.frozen;
+    return {
+      label: `${s.name} actions`,
+      head: <div class="cm-sheet-title">{s.name}</div>,
+      items: groups(
+        [
+          { label: `About This ${noun}`, icon: 'info', run: () => openAbout('space', s.id) },
+          !section && {
+            label: `Rejoin ${noun}`,
+            icon: 'plus',
+            track: 'rejoin space',
+            run: () => void loadFrozenParts().then((m) => m.rejoinPlace('space', s.id, s.name, s.network, fr)),
+          },
+          !section && {
+            label: fr.invite ? 'Edit Invite Code…' : 'Add Invite Code…',
+            icon: 'link',
+            track: 'edit invite',
+            run: () => openEditInvite('space', s.id, s.name, s.network, fr.invite?.url),
+          },
+        ],
+        section ? [] : arrangeEntries(`space:${s.id}`),
+        !section
+          ? [
+              {
+                label: 'Delete Stored Archive…',
+                icon: 'trash',
+                danger: true,
+                track: 'delete archive',
+                run: () => void loadFrozenParts().then((m) => m.purgePlaceArchive('space', s.id, s.name)),
+              },
+            ]
+          : [],
+        [
+          fr.invite?.url && { label: 'Copy Invite Link', icon: 'copy', run: () => copy(fr.invite!.url, 'Invite link copied') },
+          link && !section && { label: 'Copy Link', icon: 'link', run: () => copy(link, 'Link copied') },
+          { label: `Copy ${noun} ID`, icon: 'idBadge', run: () => copy(s.nativeId, 'ID copied') },
+          { label: 'Copy dither-chat ID', icon: 'idBadge', run: () => copy(s.id, 'ID copied') },
+        ],
+      ),
+    };
+  }
   const leavers = leaveAccounts(s, db.accounts);
-  const leaveAs = (a: P.AccountView) => () =>
-    void loadServerParts().then(
-      (m) => m.leaveSpace(s.id, s.name, a.id),
-      (e) => toast({ kind: 'error', title: `Could not leave ${s.name}`, body: (e as Error).message }),
-    );
+  const leaveAs = (a: P.AccountView) => () => openLeaveSpace(s.id, a.id);
   return {
     label: `${s.name} actions`,
     head: <div class="cm-sheet-title">{s.name}</div>,
@@ -569,7 +634,7 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
       ],
       section ? [] : arrangeEntries(`space:${s.id}`),
       leavers.length === 1
-        ? [{ label: `Leave ${noun}`, icon: 'back', danger: true, track: 'leave space', run: leaveAs(leavers[0]!) }]
+        ? [{ label: `Leave ${noun}…`, icon: 'back', danger: true, track: 'leave space', run: leaveAs(leavers[0]!) }]
         : leavers.length > 1
           ? [
               {

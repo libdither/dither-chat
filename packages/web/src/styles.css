@@ -287,6 +287,19 @@ code {
   left: -2px;
   bottom: -2px;
 }
+.space-frozen-badge {
+  position: absolute;
+  left: -2px;
+  top: -2px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: color-mix(in oklab, #38bdf8 22%, var(--bg-rail));
+  border: 1.5px solid var(--bg-rail);
+  color: #38bdf8;
+  display: grid;
+  place-items: center;
+}
 .rail-folder {
   width: 100%;
 }
@@ -1172,6 +1185,18 @@ button.inbox-status:hover {
   gap: 5px;
   margin-top: 10px;
   flex-wrap: wrap;
+}
+.space-frozen-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: color-mix(in oklab, #0ea5e9 14%, transparent);
+  border: 1px solid color-mix(in oklab, #0ea5e9 34%, transparent);
+  color: color-mix(in oklab, #0ea5e9 75%, var(--text));
 }
 .muted-label {
   color: var(--text-faint);
@@ -18884,11 +18909,24 @@ button.pair-last:hover {
   background: color-mix(in srgb, var(--folder) 22%, transparent);
   border-radius: 12px;
 }
-.rail-item.quiet .rail-btn {
-  opacity: 0.55;
+.rail-item.quiet .rail-btn,
+.rail-item.frozen .rail-btn {
+  opacity: 0.6;
 }
-.rail-item.quiet .rail-btn:hover {
+.rail-item.frozen .rail-btn .avatar {
+  filter: saturate(0.45);
+}
+.rail-item.quiet .rail-btn:hover,
+.rail-item.frozen .rail-btn:hover,
+.rail-item.frozen.active .rail-btn {
   opacity: 1;
+}
+.rail-shelf.frozen .rail-btn {
+  border-color: color-mix(in oklab, #0ea5e9 48%, transparent);
+  color: color-mix(in oklab, #0ea5e9 75%, var(--rail-ink));
+}
+.shelf-row.frozen {
+  color: color-mix(in oklab, #0ea5e9 75%, var(--text));
 }
 .rail-shelf .rail-btn {
   height: 26px;

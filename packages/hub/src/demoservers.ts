@@ -158,6 +158,20 @@ export class DemoServers {
     if (g) this.h.emit({ t: 'gate', space: guild, gate: g });
   }
 
+  hasLeft(guild: string): boolean {
+    return this.left.has(guild);
+  }
+
+  /** Match a Discord invite code (vanity, created link, or default demo code) to a guild id this account knows. */
+  guildForInvite(code: string): string | null {
+    const low = code.toLowerCase();
+    if (low === 'rust-lang') return this.ids.rust;
+    if (low === 'libdither') return this.ids.dither;
+    for (const [guild, list] of this.links) if (list.some((l) => l.code === code)) return guild;
+    for (const guild of this.h.guilds()) if (code === `demo${guild.slice(-6)}`) return guild;
+    return null;
+  }
+
   private inGuild(space: string) {
     if (this.left.has(space) || !this.h.guilds().includes(space)) throw new Error('This demo account is not in that server');
   }
@@ -178,7 +192,11 @@ export class DemoServers {
               link: links[0]?.url ?? about.invite.link,
               links,
               options: DISCORD_INVITE_OPTIONS,
-              ...(target.nativeId === this.ids.dither ? { vanity: 'https://discord.gg/libdither' } : {}),
+              ...(target.nativeId === this.ids.dither
+                ? { vanity: 'https://discord.gg/libdither' }
+                : target.nativeId === this.ids.rust
+                  ? { vanity: 'https://discord.gg/rust-lang' }
+                  : {}),
             },
           }
         : {}),

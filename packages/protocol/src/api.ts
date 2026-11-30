@@ -28,6 +28,7 @@ import type { FileInfo } from './files.ts';
 import type { PictureLayout } from './pictures.ts';
 import type { AboutModerationView, MemberMod, MessageModeration } from './moderation.ts';
 import type { RichView, VoiceFact } from './rich.ts';
+import type { FrozenPlaceView } from './servers.ts';
 import type { PollView } from './poll.ts';
 import type { ElsewhereView, MailAccess, MailAccountView, MailboxView, MailBootstrap, MailChatView, MailOutboxView, MailThreadView, MessageMailView, PlaceRungView } from './mail.ts';
 import type { CalendarLinkView, CalendarNotifyRef, CalendarPlanView } from './calendar.ts';
@@ -180,6 +181,8 @@ export interface SpaceView {
   icon: string | null;
   accountIds: string[];
   nativeMute: NativeMute | null;
+  /** Present when no account is in this space and its stored history is kept frozen (read-only). */
+  frozen?: FrozenPlaceView;
 }
 
 export interface SpaceEdgeView {
@@ -241,6 +244,8 @@ export interface ConversationView {
   forum?: ForumView;
   /** A followed post's conversation (variant 'follow'): whether the hub still checks it for replies. */
   follow?: PostFollow;
+  /** Present when no account is in this conversation and its stored history is kept frozen (read-only). */
+  frozen?: FrozenPlaceView;
 }
 
 /**
