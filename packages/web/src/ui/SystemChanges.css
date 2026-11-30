@@ -1,0 +1,55 @@
+/* A line like "Sam updated the group." said as what it did (SystemChanges.tsx): one line, cut short where it runs
+   long; a click lists each change below it. */
+.msg.system .sys-what {
+  flex: 0 1 auto;
+  min-width: 0;
+  /* Beside its time, not wrapped onto a row of its own. */
+  max-width: calc(100% - 10em);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.msg.system .sys-what b {
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.msg.system .sys-what q {
+  color: var(--text-dim);
+}
+.msg.system .sys-what:hover {
+  color: var(--text-dim);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.msg.system .sys-what[aria-expanded='true'] {
+  white-space: normal;
+}
+.sys-pic {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: cover;
+  vertical-align: -3px;
+}
+.msg.system .sys-changes {
+  /* Below the line and its time. */
+  order: 1;
+  flex-basis: 100%;
+  margin: 2px 0 4px 18px;
+  padding: 6px 10px;
+  max-width: 520px;
+  border-left: 2px solid var(--border);
+  font-size: 12.5px;
+}
+.msg.system .sys-changes .hist-item > span:not([class]) {
+  /* The words wrap beside the change's icon, not under it. */
+  flex: 1 1 0;
+  min-width: 0;
+}
