@@ -456,6 +456,30 @@ function useMdContext(network: P.Network) {
 }
 
 /** The text; `tail` (your message's ticks) sits right after its last word. */
+type SystemChunk = typeof import('./SystemChanges.tsx');
+let systemChunk: SystemChunk | null = null;
+let systemLoad: Promise<SystemChunk> | null = null;
+
+/**
+ * A line like "Sam updated the group.": once its chunk is here, it says what the line did, from the chat's History on
+ * any network, and a click lists each change (SystemChanges.tsx). The chunk loads with the first such line shown.
+ */
+function SystemLine({ m }: { m: P.MessageView }) {
+  const [chunk, setChunk] = useState(systemChunk);
+  useEffect(() => {
+    if (chunk) return;
+    systemLoad ??= import('./SystemChanges.tsx').then((c) => (systemChunk = c));
+    systemLoad.then(setChunk, () => (systemLoad = null));
+  }, []);
+  return chunk ? (
+    <chunk.SystemChanges m={m}>
+      <Body m={m} />
+    </chunk.SystemChanges>
+  ) : (
+    <Body m={m} />
+  );
+}
+
 function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
   // Only mentions and room links read the db (names may arrive later); other bodies render once.
   // A role's name comes with the message (docs/rich-messages.md); a relative <t:…:R> moves on with the list.
@@ -807,7 +831,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   if (m.kind === 'system')
     return (
       <div class="msg system" id={`m-${m.id}`} {...menuProps}>
-        <Icon name="chevronRight" size={12} /> <Body m={m} /> <span class="msg-time">{clock(m.ts)}</span>
+        <Icon name="chevronRight" size={12} /> <SystemLine m={m} /> <span class="msg-time">{clock(m.ts)}</span>
         <ReactionBar m={m} />
       </div>
     );
