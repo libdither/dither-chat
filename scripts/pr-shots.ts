@@ -143,7 +143,8 @@ if (import.meta.main) {
       for (const s of sides) {
         const hub = await demoHub(s.dir, s.web, join(work, `data-${s.side}`), env);
         stops.push(hub.stop);
-        const b = await launch();
+        // No jank whatever the environment says: a picture is of the page at rest.
+        const b = await launch({ jank: null });
         stops.push(b.close);
         console.log(`${s.side}: the steps, against ${hub.url}`);
         await run(shotsFor(s.side, hub.url, b.page, out));
