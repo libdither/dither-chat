@@ -67,6 +67,7 @@ import { chatKey } from '../chatroutes.ts';
 import { threadDialog } from '../threads.ts';
 import { showCardsOnce } from '../stream.ts';
 import { subThreads } from '../channelrows.ts';
+import { rowNets, rowNetTitle } from '../rownets.ts';
 import { groups, type MenuSpec } from './ContextMenu.tsx';
 import { openAbout } from '../opening.ts';
 import { arrangeDrop, arrangedFolderItems, arrangedPeople, arrangedRail, snapshot } from '../arrange.ts';
@@ -847,7 +848,7 @@ const PersonRow = memo(function PersonRow({ person, directs, active, onClick }: 
   metaRev.value;
   const last = directs.reduce<P.ConversationView | null>((a, c) => (!a || (c.lastMessageAt ?? 0) > (a.lastMessageAt ?? 0) ? c : a), null);
   const u = sumUnread(directs);
-  const nets = [...new Set(directs.map((d) => d.network))];
+  const { shown, more } = rowNets(directs);
   const ctx = useMenu(() => personMenu(person));
   return (
     <button class={`row conv-row ${active ? 'active' : ''} ${u.unread ? 'unread' : ''}`} data-person={person.id} data-track={rowTrack('person', !!u.unread)} onClick={onClick} {...ctx}>
@@ -862,13 +863,20 @@ const PersonRow = memo(function PersonRow({ person, directs, active, onClick }: 
           </span>
           <CallMark convIds={directs.map((d) => d.id)} />
           <VoiceNowMark person={person.id} convIds={directs.map((d) => d.id)} />
-          <span class="row-nets">
-            {directs.map((d) => (
-              <span class="row-net" title={`${netName(d.network)}${d.vantages.length ? ' · ' + d.vantages.map((v) => db.accounts.get(v.accountId)?.label).join(', ') : ''}`}>
-                <NetBadge network={d.network} size={14} />
-                <AccountDots network={d.network} accountIds={d.vantages.map((v) => v.accountId)} size={6} />
+          {/* One badge for each network, with how many chats: a badge for each chat left no room for the name (rownets.ts). */}
+          <span class="row-nets counted">
+            {shown.map((n) => (
+              <span class="row-net" data-network={n.network} title={rowNetTitle(n, netName(n.network), n.accountIds.flatMap((id) => db.accounts.get(id)?.label ?? []))}>
+                <NetBadge network={n.network} size={14} />
+                <AccountDots network={n.network} accountIds={n.accountIds} size={6} />
+                {n.chats > 1 && <span class="row-net-n">{n.chats}</span>}
               </span>
             ))}
+            {more.length > 0 && (
+              <span class="row-nets-more" title={more.map((n) => netName(n.network)).join(', ')}>
+                +{more.length}
+              </span>
+            )}
           </span>
           <span class="row-time">
             <Ago ts={last?.lastMessageAt} />
@@ -876,7 +884,7 @@ const PersonRow = memo(function PersonRow({ person, directs, active, onClick }: 
         </span>
         <span class="row-bottom">
           <span class="row-preview">
-            {last && nets.length > 1 && <NetGlyph network={last.network} size={10} />}
+            {last && shown.length > 1 && <NetGlyph network={last.network} size={10} />}
             {last ? preview(last) : ''}
           </span>
           <Count n={u.badge} />

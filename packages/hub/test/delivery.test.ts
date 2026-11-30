@@ -210,6 +210,20 @@ describe('one notification per conversation', () => {
     expect(p.conv.icon).toBe(p.sender.icon!);
   });
 
+  test('live desktop presence via socket immediately marks computer inUse and silences phone buzz', () => {
+    const d = new Delivery(store, new Triage(store));
+    const t = Date.now() + 9 * 60 * 60_000;
+    let active = false;
+    d.liveDesktop = () => active;
+    expect(d.inUse(t)).toBe(false);
+    active = true;
+    expect(d.inUse(t)).toBe(true);
+    say('ld1', 'dm', 'ann', t, 'live presence check');
+    expect(d.plan(conv('dm'), msg('ld1'), 'push', true, t)!.alert).toBe(false);
+    active = false;
+    expect(d.inUse(t + 10_000)).toBe(false);
+  });
+
   test("a Discord group with no picture: the sender's until the extractor names Discord's default one, then that, logged as no change", () => {
     let dc = store.createAccount({ network: 'discord', label: 'dc', color: '#111', adapter: 'discord' });
     store.ingest(dc, { t: 'status', status: 'online', self: { nativeId: 'dme', displayName: 'Me' } });

@@ -982,6 +982,24 @@ button.inbox-status:hover {
   position: relative;
   display: flex;
 }
+/* A person's row in the People list: one badge for each network, the number of chats on it beside the badge, and "+N"
+   for the networks past the fourth (rownets.ts). It keeps its width, so a long name ends in an ellipsis before it. */
+.row-nets.counted {
+  gap: 5px;
+  flex: none;
+}
+.row-nets.counted .row-net {
+  align-items: center;
+  gap: 2px;
+}
+.row-net-n,
+.row-nets-more {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
 .row-star {
   color: var(--warn);
 }

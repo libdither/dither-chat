@@ -23,7 +23,7 @@
  * (80-100). Both middle steps are Show (silent in the phone's shade). List-only and natively muted places cap at Inbox.
  */
 import type * as P from '@dither-chat/protocol';
-import { BAND_NAME, bandOf } from '@dither-chat/protocol';
+import { BAND_NAME, bandOf, decayed } from '@dither-chat/protocol';
 import { describe, features, voteWeight, type Facts, type Namer } from './learn.ts';
 
 type Band = P.LoudBand;
@@ -61,6 +61,8 @@ export interface Participation {
   chatter?: number;
   /** Your decayed share of messages here (0..1, Laplace-smoothed). */
   share?: number;
+  /** Reading engagement from place_usage (0..1, decayed visits & reading minutes). */
+  read?: number;
   /** Distinct non-self speakers over the last 14 days, when known. */
   activeSpeakers?: number;
 }
@@ -75,6 +77,17 @@ interface ChatterStats {
 
 /** Log-compressed trailing message velocity, 0 (silent/new) to 1 (100+ msgs/day). */
 export const chatterScale = (msgsPerDay: number) => Math.min(1, Math.log1p(Math.max(0, msgsPerDay)) / Math.log1p(100));
+
+/**
+ * Reading engagement in a place from `place_usage` (0..1): blends active reading minutes (half-life 7d) and visit
+ * frequency so read-mostly chats you open every day stay warm even if you rarely post.
+ */
+export function readAffinityOf(usage: { score: number; visitScore: number; at: number } | null | undefined, now: number): number {
+  if (!usage) return 0;
+  const minutes = Math.max(0, decayed(usage.score, usage.at, now)) / 60;
+  const visits = Math.max(0, decayed(usage.visitScore, usage.at, now));
+  return round3(0.5 * (1 - Math.exp(-minutes / 45)) + 0.5 * (1 - Math.exp(-visits / 4)));
+}
 
 /**
  * Social intimacy of a place: 1 for a DM, 1 / log2(effectiveSize) for a group, 0.1 for a channel or thread.
@@ -98,7 +111,7 @@ export function intimacyOf(shape: string, members?: number, activeSpeakers?: num
 }
 
 /** Continuous participation features as of a message: smooth decay instead of a 24h cliff or 10% threshold. */
-export function participationOf(shape: string, members: number | undefined, sinceOwn: number | null, answerRate: number, chatter?: ChatterStats): Participation {
+export function participationOf(shape: string, members: number | undefined, sinceOwn: number | null, answerRate: number, chatter?: ChatterStats, read = 0): Participation {
   const intimacy = intimacyOf(shape, members, chatter?.activeSpeakers, chatter?.total ?? 0);
   // Half-life: ~2.25h in a DM, ~75m in a 4-person group, ~33m in a 100-person group, ~27m in a channel.
   const halfLife = 15 * MIN + intimacy * 2 * HOUR;
@@ -106,23 +119,27 @@ export function participationOf(shape: string, members: number | undefined, sinc
   const habit = Math.min(1, Math.max(0, answerRate) * (shape === 'group' ? Math.min(1, intimacy * 2.5) : 1));
   const chatterScore = chatter ? round3(chatterScale(chatter.msgsPerDay)) : 0;
   const share = chatter ? round3(Math.min(1, Math.max(0, chatter.share))) : 0;
+  const readVal = round3(Math.min(1, Math.max(0, read)));
   return {
     intimacy: round3(intimacy),
     recent: round3(recent),
     habit: round3(habit),
     ...(chatterScore > 0 ? { chatter: chatterScore } : {}),
     ...(share > 0 ? { share } : {}),
+    ...(readVal > 0.01 ? { read: readVal } : {}),
     ...(chatter?.activeSpeakers ? { activeSpeakers: chatter.activeSpeakers } : {}),
   };
 }
 
-/** Starting want probability from social topology, people-graph closeness, and trailing chatter volume. */
+/** Starting want probability from social topology, people-graph closeness, reading engagement, and trailing chatter volume. */
 export function wantPrior(f: Facts, part: Participation): number {
   if (f.bot) return 0.2;
   const chatter = part.chatter ?? f.chatter ?? 0;
   const share = part.share ?? 0;
-  // High volume where you rarely speak damps want; chats where you contribute >= 1/3 of messages aren't penalized as noise.
-  const noise = chatter * (1 - Math.min(1, share * 3));
+  const read = part.read ?? 0;
+  // High volume where you neither post nor regularly read damps want; chats you read or post in aren't penalized as noise.
+  const engaged = Math.min(1, Math.max(share * 3, read));
+  const noise = chatter * (1 - engaged);
   if (f.shape === 'direct') {
     const base = f.known ? 0.85 : 0.78;
     const bond = f.authorBond ?? (f.known ? 0.3 : 0.2);
@@ -140,14 +157,15 @@ export function wantPrior(f: Facts, part: Participation): number {
     } else if (f.known) {
       base += 0.06 * part.intimacy;
     }
+    if (read > 0) base += 0.16 * read * (0.4 + 0.6 * part.intimacy);
     base -= 0.28 * noise * (1 - 0.5 * part.intimacy);
     if (f.novel) base = Math.max(base, 0.82);
     return clampP(Math.max(0.05, base));
   }
   if (f.cap || f.native === 'none') return 0.12;
   if (f.everyone && f.notify) return 0.4;
-  if (f.notify && f.native === 'all') return clampP(Math.max(0.12, 0.44 - 0.15 * noise));
-  return clampP(Math.max(0.03, 0.05 + 0.3 * (f.score ?? 0.15) + 0.12 * (f.authorBond ?? 0) - 0.08 * noise));
+  if (f.notify && f.native === 'all') return clampP(Math.max(0.12, 0.44 + 0.08 * read - 0.15 * noise));
+  return clampP(Math.max(0.03, 0.05 + 0.3 * (f.score ?? 0.15) + 0.12 * (f.authorBond ?? 0) + 0.1 * read - 0.08 * noise));
 }
 
 const WANT_RECENT = 1.2;
@@ -242,6 +260,7 @@ function attnFeatures(f: Facts, ws: readonly string[], part: Participation): [st
   const chatter = part.chatter ?? f.chatter ?? 0;
   if (chatter > 0.05) out.push(['part:chatter', chatter]);
   if ((part.share ?? 0) > 0.02) out.push(['part:share', part.share!]);
+  if ((part.read ?? 0) > 0.02) out.push(['part:read', part.read!]);
   if ((f.authorBond ?? 0) > 0.05) out.push(['bond:author', f.authorBond!]);
   if ((f.chatBond ?? 0) > 0.05) out.push(['bond:chat', f.chatBond!]);
   return out;
@@ -646,6 +665,8 @@ function featureLabel(k: string, n: Namer | null | undefined): string {
       return 'Chat volume';
     case 'part:share':
       return 'Your share of the chat';
+    case 'part:read':
+      return 'Reading here regularly';
     case 'bond:author':
       return 'Closeness to sender';
     case 'bond:chat':

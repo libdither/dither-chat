@@ -126,6 +126,12 @@ network's badge only when it came from another network's account, so a Discord m
 picture says it was written on Discord. A group with no name of its own is titled with its first three people's names
 as their messages name them (`convTitle`).
 
+**A person's row.** In the people list a person's row shows the networks you have direct chats with them on: one badge
+for each network, latest first, with the number of chats beside it where there are several (a person with twenty mail
+addresses shows one envelope and "20"), and your accounts' dots as an inbox row has them. Past four networks the rest
+are a "+N" (`rowNets` in `rownets.ts`). The row keeps the name readable: a long name ends in an ellipsis before the
+badges.
+
 The chat has one name, the person's: the header, the inbox row, the people list and the message box's line ("Message
 Kit on Telegram") say it. **The messages name accounts.** On a page of several routes every message head shows the
 sending account's own picture and its name as you see it, theirs and yours alike, so Kit's Discord account and Kit's

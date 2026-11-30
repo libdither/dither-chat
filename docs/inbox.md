@@ -120,7 +120,7 @@ and the reasons. In points, roughly 0 to 100. A conversation **needs you** at 20
 lately moves a row, it does not make it need you.
 
 ```
-score = max(owed, unread + pinged, live) + importance + relationship + noise + recency + visited
+score = max(owed, unread + pinged, live) + importance + relationship + noise + affinity + recency + visited
                                                                        (muted: −50 + recency)
 
 owed         = 60 × P(needs a reply)                                  needsreply.ts, over the owed table (owed.ts)
@@ -130,6 +130,7 @@ importance   = 25 × triage's importance, 0..1                          of the n
 live         = 30 × 2^(−since your last message / 30 min)              you and they wrote within an hour of each other
 relationship = 25 × strength                                           strength 0..1
 noise        = 20 × fit if fit < 0, else 8 × fit                       fit −1..1
+affinity     = 15 × learned preference, −1..1                          loudlearn.ts `affinity` (Louder lifts, Quieter sinks)
 recency      = 10 × 2^(−since last message / 1 day)
 visited      = 30 × 2^(−since you were last there / 2 h)                a place you stayed in for a visit (3 s or more)
 ```
