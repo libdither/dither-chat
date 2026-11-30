@@ -8,7 +8,7 @@ type Parts = typeof import('./ServerParts.tsx');
 let parts: Parts | null = null;
 let loading: Promise<Parts> | null = null;
 
-export function loadServerParts(): Promise<Parts> {
+function loadServerParts(): Promise<Parts> {
   return (loading ??= import('./ServerParts.tsx').then(
     (m) => (parts = m),
     (e) => {

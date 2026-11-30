@@ -111,7 +111,7 @@ function useClearOfComposer(on: boolean, at: unknown): number {
   const [lift, setLift] = useState(0);
   useLayoutEffect(() => {
     if (!on) return;
-    const under = () => [...document.querySelectorAll<HTMLElement>('.composer')].filter((el) => {
+    const under = () => [...document.querySelectorAll<HTMLElement>('.composer, .frz-bar')].filter((el) => {
       const r = el.getBoundingClientRect();
       return r.height > 0 && r.right > innerWidth - STACK && r.left < innerWidth;
     });

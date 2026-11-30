@@ -268,9 +268,15 @@ describe('pins, roles, statuses, receipts, reactions taken back', () => {
 
   test('a message gone from the hub takes its history with it', () => {
     const id = say(sig, 'g9', 'x', 'me');
+    const cid = hubId('cnv', 'signal', 'g9');
     store.ingest(sig, { t: 'receipt', conversation: 'g9', messages: [`m${n}`], who: 'ann', state: 'read', ts: 1 });
     store.ingest(sig, { t: 'pin', conversation: 'g9', message: `m${n}`, pinned: true });
+    // Passive leave freezes a conversation that has stored messages so history stays readable.
     store.ingest(sig, { t: 'leave', kind: 'conversation', nativeId: 'g9' });
+    expect(store.placeArchive('conversation', cid)).not.toBeNull();
+    expect(store.one<{ n: number }>('SELECT COUNT(*) AS n FROM receipt WHERE message_id = ?', id)!.n).toBe(1);
+    // Purging the frozen archive removes the conversation, its messages and their receipts/events.
+    expect(store.purgeArchive('conversation', cid)).toBe(true);
     expect(store.one<{ n: number }>('SELECT COUNT(*) AS n FROM receipt WHERE message_id = ?', id)!.n).toBe(0);
     expect(store.one<{ n: number }>('SELECT COUNT(*) AS n FROM message_event WHERE message_id = ?', id)!.n).toBe(0);
   });

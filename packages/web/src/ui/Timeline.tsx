@@ -1,4 +1,5 @@
 import { isArrivedCopy } from '../arrived.ts';
+import { useFrozenParts } from './FrozenPartsLazy.tsx';
 import type * as P from '@dither-chat/protocol';
 import { ATTACHMENT_LIMITS, durationLabel, NETWORK_META, RULE_LABEL, RULE_LEVELS, sendBlocker, showsGone, showsInline, type PictureLayout } from '@dither-chat/protocol';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -24,6 +25,7 @@ import {
   crumbs,
   directsOf,
   effectiveLevel,
+  frozenPlaceOf,
   heldHere,
   identityName,
   netName,
@@ -2513,6 +2515,8 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   const unreadAt = useMemo(() => (c ? firstUnread([c]) : null), [convId]);
   useEffect(() => setReply(null), [convId]);
   useEffect(() => void (!isMailPlace(convId) && reactionContext(convId)), [convId]);
+  const frozenPlace = c ? frozenPlaceOf(c) : null;
+  const fp = useFrozenParts(!!frozenPlace);
   if (!c) return <Empty icon="groups" title="Conversation not found" />;
   // A mail thread as a chat of its own (mail/chats.ts): everyone on it answered, from the box.
   if (isMailThread(c.id))
@@ -2581,6 +2585,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
         awaited={peer ? { who: peer.id, name: peer.name, last: c.lastMessageAt } : undefined}
         lead={
           !held &&
+          !frozenPlace &&
           (accounts.length > 1 ? (
             <>
               <SendAsLead c={c} accounts={accounts} value={sendAsValue!} onPick={(v) => setPrefs({ sendAs: { ...pref('sendAs'), [c.id]: v } })} />
@@ -2593,6 +2598,8 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
       />
       {held ? (
         <RequestBar r={held} />
+      ) : frozenPlace ? (
+        fp && <fp.FrozenBar {...frozenPlace} />
       ) : shows === 'cards' ? null : (
         <Composer
           targets={{ convId: c.id, accountId: sendAsValue }}
@@ -2716,6 +2723,8 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
   // A message too far back to page to: its route alone (the list under the name says so; one pick returns to all).
   const onMissing = () => at && onView(at.id);
   const held = heldRequest(db.requests, focus.id);
+  const frozenPlace = frozenPlaceOf(focus);
+  const fp = useFrozenParts(!!frozenPlace);
   return (
     <section class="pane">
       <ConvHeader c={focus} onBack={onBack} chat={{ person, directs, all: view === 'all', onView }} />
@@ -2748,6 +2757,8 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
       />
       {held ? (
         <RequestBar r={held} />
+      ) : frozenPlace ? (
+        fp && <fp.FrozenBar {...frozenPlace} />
       ) : (
         <Composer
           targets={{ convId: focus.id }}

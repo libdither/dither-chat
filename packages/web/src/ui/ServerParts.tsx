@@ -384,18 +384,3 @@ export async function leavePlace(kind: 'space' | 'conversation', id: string, nam
     toast({ kind: 'error', title: `Could not leave ${name}`, body: (e as Error).message });
   }
 }
-
-/** Leave a server from its right-click menu: checks a fresh About first so ownership refusals and warnings show. */
-export async function leaveSpace(spaceId: string, name: string, accountId?: string) {
-  try {
-    const q = accountId ? `?account=${encodeURIComponent(accountId)}` : '';
-    const view = await api<P.AboutView>(`/api/spaces/${spaceId}/about${q}`);
-    if (!view.leaving) {
-      toast({ kind: 'error', title: `You cannot leave ${name}`, body: view.stale ?? 'Leaving this server from here is not available.' });
-      return;
-    }
-    await leavePlace('space', spaceId, name, view);
-  } catch (e) {
-    toast({ kind: 'error', title: `Could not leave ${name}`, body: (e as Error).message });
-  }
-}

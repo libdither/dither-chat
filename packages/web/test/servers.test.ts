@@ -1,7 +1,8 @@
 /** A server's page beyond its settings (servers.ts, docs/servers.md): how a repeat reads, and when an answer may go. */
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { calledOff, gateReady, leaveAccounts, repeatText, routeShowsPlace } from '../src/servers.ts';
+import { inviteUrlOfRef, normalizePlaceInvite, parseAdd, sendBlocker } from '@dither-chat/protocol';
+import { calledOff, gateReady, leaveAccounts, rejoinAccounts, repeatText, routeShowsPlace } from '../src/servers.ts';
 
 test('repeats in words', () => {
   expect(repeatText(null)).toBeNull();
@@ -52,4 +53,26 @@ test('routeShowsPlace matches only routes showing the left space or conversation
   expect(routeShowsPlace({ view: 'inbox', conv: 'c1' }, 'conversation', 'c1')).toBe(true);
   expect(routeShowsPlace({ view: 'profile', conv: 'c1' }, 'conversation', 'c1')).toBe(true);
   expect(routeShowsPlace({ view: 'inbox', conv: 'c2' }, 'conversation', 'c1')).toBe(false);
+});
+
+test('rejoinAccounts filters online join-capable accounts on that network and puts preferred first', () => {
+  const accs = new Map<string, Pick<P.AccountView, 'id' | 'network' | 'status' | 'capabilities'>>([
+    ['d1', { id: 'd1', network: 'discord', status: 'online', capabilities: ['join', 'resolve'] }],
+    ['d2', { id: 'd2', network: 'discord', status: 'offline', capabilities: ['join'] }],
+    ['d3', { id: 'd3', network: 'discord', status: 'online', capabilities: ['join'] }],
+    ['m1', { id: 'm1', network: 'matrix', status: 'online', capabilities: ['join'] }],
+  ]);
+  expect(rejoinAccounts('discord', accs, 'd3').map((a) => a.id)).toEqual(['d3', 'd1']);
+  expect(rejoinAccounts('matrix', accs, 'd3').map((a) => a.id)).toEqual(['m1']);
+  expect(rejoinAccounts('signal', accs).map((a) => a.id)).toEqual([]);
+});
+
+test('normalizePlaceInvite, inviteUrlOfRef and frozen sendBlocker', () => {
+  expect(normalizePlaceInvite('discord', 'rust-lang')?.url).toBe('https://discord.gg/rust-lang');
+  expect(normalizePlaceInvite('discord', 'https://discord.gg/libdither')?.url).toBe('https://discord.gg/libdither');
+  expect(normalizePlaceInvite('discord', 'https://t.me/dithernews')).toBeNull();
+  expect(normalizePlaceInvite('discord', 'bad space!!')).toBeNull();
+  expect(normalizePlaceInvite('matrix', '#nixos:nixos.org')?.url).toBe('https://matrix.to/#/%23nixos%3Anixos.org');
+  expect(inviteUrlOfRef(parseAdd('https://discord.gg/pixelart')[0]!)).toBe('https://discord.gg/pixelart');
+  expect(sendBlocker({ network: 'discord', frozen: { at: 1, accountId: null, reason: 'left' } }, undefined)).toMatch(/Read-only archive/);
 });

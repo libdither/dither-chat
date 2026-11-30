@@ -210,12 +210,24 @@ export function visibleAccount(id: string) {
   return db.accounts.has(id) || db.mail.accounts.has(id);
 }
 export function visibleConv(c: P.ConversationView) {
+  if (c.frozen) return true;
   // A loop, not `some` with a closure: this runs for every conversation in several passes of a first draw.
   for (const v of c.vantages) if (visibleAccount(v.accountId)) return true;
   return false;
 }
 function visibleSpace(s: P.SpaceView) {
-  return s.accountIds.some(visibleAccount);
+  return !!s.frozen || s.accountIds.some(visibleAccount);
+}
+
+/** If this conversation (or the community containing it) is frozen read-only, returns the frozen place to show in the FrozenBar. */
+export function frozenPlaceOf(c: P.ConversationView): { kind: 'space' | 'conversation'; id: string; name: string; network: P.Network; frozen: P.FrozenPlaceView } | null {
+  const host = c.parentId ? (db.conversations.get(c.parentId) ?? c) : c;
+  for (const sid of host.spaceIds) {
+    const root = rootCommunity(sid);
+    if (root?.frozen) return { kind: 'space', id: root.id, name: root.name, network: root.network, frozen: root.frozen };
+  }
+  if (c.frozen) return { kind: 'conversation', id: c.id, name: convTitle(c), network: c.network, frozen: c.frozen };
+  return null;
 }
 
 // ------------------------------------------------------------------ names
@@ -1458,6 +1470,7 @@ type BaseRow = ConvInboxRow & { last: number; unread: number; badge: number; mut
 
 /** A conversation's own row before grouping, or null where it has none. */
 function baseRow(c: P.ConversationView, held: Set<string>): BaseRow | null {
+  if (c.frozen) return null;
   const a = db.attention.get(c.id);
   // A network's notifications are the Feed page's Activity (docs/feed.md "The Feed page"); logged posts none.
   if ((!a && !inboxShape(c)) || !visibleConv(c) || held.has(c.id) || isQuietConv(c)) return null;

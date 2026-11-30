@@ -26,6 +26,7 @@ import { SamePane } from './SamePane.tsx';
 import { GraphPane } from './GraphPane.tsx';
 import { MessageHistoryLayer } from './MessageHistoryLazy.tsx';
 import { ThreadsLayerLazy } from './ThreadsLazy.tsx';
+import { FrozenLayerLazy } from './FrozenPartsLazy.tsx';
 import { Rail } from './Rail.tsx';
 import { TitleBar } from './TitleBar.tsx';
 import { FindShortcut, SearchPane } from './SearchLazy.tsx';
@@ -510,6 +511,7 @@ export function App() {
       <AppsHostLazy />
       <SendingLayer />
       <IndexLayer />
+      <FrozenLayerLazy />
       <Palette />
       <FindShortcut />
       <MailComposerLazy />

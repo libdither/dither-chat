@@ -1,6 +1,19 @@
-/** A server's page beyond its settings (ui/ServerParts.tsx, docs/servers.md): the words and checks it shows. */
+/** A server's page beyond its settings (ui/ServerParts.tsx, ui/FrozenParts.tsx, docs/servers.md): the words and checks it shows. */
 import type * as P from '@dither-chat/protocol';
+import { signal } from '@preact/signals';
 import type { Route } from './routes.ts';
+
+/** Open the Leave & Freeze dialog for a community space (mounted lazily by FrozenLayer in App.tsx). */
+export const leavingSpace = signal<{ spaceId: string; accountId?: string } | null>(null);
+export function openLeaveSpace(spaceId: string, accountId?: string) {
+  leavingSpace.value = { spaceId, ...(accountId ? { accountId } : {}) };
+}
+
+/** Open the Edit Invite Code modal for a place (mounted lazily by FrozenLayer in App.tsx). */
+export const editingInvite = signal<{ kind: 'space' | 'conversation'; id: string; name: string; network: P.Network; current?: string | null } | null>(null);
+export function openEditInvite(kind: 'space' | 'conversation', id: string, name: string, network: P.Network, current?: string | null) {
+  editingInvite.value = { kind, id, name, network, current: current ?? null };
+}
 
 /** Connected accounts in this community that can leave it from here (empty for sections/categories). */
 export function leaveAccounts<A extends Pick<P.AccountView, 'id' | 'status' | 'capabilities'>>(
@@ -13,6 +26,20 @@ export function leaveAccounts<A extends Pick<P.AccountView, 'id' | 'status' | 'c
     const a = accounts.get(id);
     if (a?.status === 'online' && a.capabilities.includes('leave')) out.push(a);
   }
+  return out;
+}
+
+/** Connected accounts on `network` that can join an invite, putting `preferredId` first when present. */
+export function rejoinAccounts<A extends Pick<P.AccountView, 'id' | 'network' | 'status' | 'capabilities'>>(
+  network: P.Network,
+  accounts: ReadonlyMap<string, A>,
+  preferredId?: string | null,
+): A[] {
+  const out: A[] = [];
+  for (const a of accounts.values()) {
+    if (a.network === network && a.status === 'online' && a.capabilities.includes('join')) out.push(a);
+  }
+  if (preferredId) out.sort((a, b) => (a.id === preferredId ? -1 : b.id === preferredId ? 1 : 0));
   return out;
 }
 

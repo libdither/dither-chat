@@ -7,7 +7,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
-import { ADD_ACTIONS, addCapability, addRefKey, describeAddRef, LINK_RELATIONSHIPS, NETWORK_META, notBuiltLine, REQUEST_ANSWERS, validAddRef } from '@dither-chat/protocol';
+import { ADD_ACTIONS, addCapability, addRefKey, describeAddRef, inviteUrlOfRef, LINK_RELATIONSHIPS, NETWORK_META, notBuiltLine, REQUEST_ANSWERS, validAddRef } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { AccountRow, Store } from './store.ts';
 
@@ -565,6 +565,16 @@ export class Adding {
     if (!hit) return null;
     this.previews.delete(k);
     if (hit.at <= this.now() - PREVIEW_CACHE.ttlMs) return null;
+    // If this cached preview said "already joined" but this account has since left (e.g. frozen archive), ask fresh.
+    const j = hit.raw.joined;
+    if (j) {
+      const kind = str(j.space) ? 'space' : str(j.conversation) ? 'conversation' : null;
+      const native = str(j.space) ?? str(j.conversation);
+      if (kind && native) {
+        const id = hubId(kind === 'space' ? 'spc' : 'cnv', ref.network, native);
+        if (!this.d.store.one('SELECT 1 FROM vantage WHERE account_id = ? AND target_kind = ? AND target_id = ?', accountId, kind, id)) return null;
+      }
+    }
     this.previews.set(k, hit);
     return hit;
   }
@@ -609,13 +619,13 @@ export class Adding {
     hit.raw = p;
   }
 
-  /** In it already by the hub's own spaces and conversations, when the network's id for it is the one the hub keeps. */
+  /** In it already by the hub's live vantages (not frozen archives), when the network's id for it is the one the hub keeps. */
   private joinedHere(net: P.Network, what: P.AddPreview['what'], nativeId: string | null): { space?: string; conversation?: string } | null {
     if (!nativeId || what === 'person') return null;
     const space = hubId('spc', net, nativeId);
-    if (this.d.store.one('SELECT 1 FROM space WHERE id = ?', space)) return { space };
+    if (this.d.store.one(`SELECT 1 FROM vantage WHERE target_kind = 'space' AND target_id = ? LIMIT 1`, space)) return { space };
     const conversation = hubId('cnv', net, nativeId);
-    if (this.d.store.one('SELECT 1 FROM conversation WHERE id = ?', conversation)) return { conversation };
+    if (this.d.store.one(`SELECT 1 FROM vantage WHERE target_kind = 'conversation' AND target_id = ? LIMIT 1`, conversation)) return { conversation };
     return null;
   }
 
@@ -665,6 +675,14 @@ export class Adding {
     const r = (await this.ask<P.AddResult>(acc, { t: 'add', ref, action, ...(b.confirm === true ? { confirm: true as const } : {}) }, ADD_TIMEOUTS.add, true)) ?? {};
     this.d.note(acc.id, `[add] ${VERB[action]} ${describeAddRef(ref)}${b.confirm === true ? ', confirmed' : ''}${outcome(r)}`);
     if (str(r.confirm)) givePace(this.d.store.db, acc.id, kind, at);
+    // Remember the invite/address used to join so it stays available if the user leaves and freezes later.
+    if ((action === 'join' || action === 'ask') && !r.check && !str(r.confirm)) {
+      const inviteUrl = inviteUrlOfRef(ref);
+      if (inviteUrl) {
+        if (str(r.space)) this.d.store.maybeRecordInvite('space', hubId('spc', acc.network, r.space!), { url: inviteUrl, source: 'joined' });
+        else if (str(r.conversation)) this.d.store.maybeRecordInvite('conversation', hubId('cnv', acc.network, r.conversation!), { url: inviteUrl, source: 'joined' });
+      }
+    }
     this.acted(acc, ref, action, r);
     return this.result(acc, r);
   }
