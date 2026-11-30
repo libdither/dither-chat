@@ -1464,6 +1464,22 @@ moves it. It reads a `computed` instead that follows the change signal and gives
 a computed tells what reads it only when its value changes. AccountDots reads `dotsSource` (ui/bits.tsx), and a mail
 row's swipes `filingSource` (ui/mail/Filing.tsx). The check counts such a computed as a change signal.
 
+### People nobody asked about (2026-11-30)
+
+Opening a channel brings who wrote its messages, and every one of them the client did not hold was a
+`changed('identity')`: `metaRev` moved, and every row of the list and every message drew again, for people none of
+them shows. A channel fetched ahead did not, since a look ahead and an older page put new people in without a word
+(state.ts `fillTimeline`). So the every-click check passed or failed by the hour: its world's times are counted back
+from midnight, the demo's from now, and which unread channel was first on the list, one fetched ahead or not, went
+with the time of day.
+
+Now someone arriving moves `metaRev` only when something may already show them (syncmodel.ts `identityShown`): the
+client holds them, they are an account of a person, or something asked for them by id and found nobody, which
+`db.identities` remembers (`Identities.missed`). Anyone else is `changed('unasked')`: `rev` moves, for what lists
+everyone, and no name is drawn again; the messages that came with them draw with them held. What finds someone
+another way than by id (a mention by handle, drawn before they arrived) keeps what it drew until names next move, as
+it did for a channel fetched ahead.
+
 ## Every click (2026-11-20)
 
 `scripts/verify-response.ts` (CI's `response` job, in four parts) builds the app without minifying, so components
