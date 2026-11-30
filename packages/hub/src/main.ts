@@ -20,7 +20,6 @@ import { FakeNoticeSource, seedDemoNotices } from './notices/fake.ts';
 import { clearRead } from './clears.ts';
 import { capped, Delivery } from './delivery.ts';
 import { Notifier } from './notify.ts';
-import { listByPrior, PhoneList, phoneListBudget, phoneListMode } from './phonelist.ts';
 import { RequestNotifier, requestChain, type RequestNotice } from './requestnotify.ts';
 import { Devices } from './devices.ts';
 import { Embeddings, Jev } from './embeddings.ts';
@@ -34,7 +33,6 @@ import { RoutedSupervisor } from './remote.ts';
 import { Supervisor } from './supervisor.ts';
 import { STOP_QUESTION, Triage, URGENT, type Judge } from './triage.ts';
 import { LoudLearner } from './loudlearn.ts';
-import { attentionMode } from './loudness.ts';
 import { TriageVotes } from './votes.ts';
 import { Scorecard, seedDemoScores } from './scorecard.ts';
 import { seedDemoCalibration } from './demo-calibration.ts';
@@ -138,24 +136,21 @@ activity.prune(Date.now(), true);
 startup.mark('activity log');
 const triage = new Triage(store, activity);
 const votes = new TriageVotes(store, triage);
-// One loudness scale (loudness.ts, docs/notifications.md): DITHER_ATTENTION=tiers leaves it out, `shadow` (the default)
-// works it out and stores it beside the tiers while they decide, `on` lets it decide.
-const loud = new LoudLearner(store, attentionMode(process.env.DITHER_ATTENTION));
+// One loudness scale (loudness.ts, docs/notifications.md): decides what sounds, shows silently, waits in the inbox, or stays unread.
+const loud = new LoudLearner(store);
 triage.loud = loud;
 loud.mark = (id, marks) => void votes.mark(id, marks);
 loud.namer = votes.namer();
 // Notices' and mail's marks teach the scale too (loudlearn.ts otherExamples), and mail's own vote route says so.
 loud.others = (now) => votes.others.flatMap((o) => o.examples(now));
 votes.onMark = (id, marks) => loud.fromMark(id, marks);
-if (loud.mode !== 'shadow') console.log(`attention: ${loud.mode} (DITHER_ATTENTION)`);
 /** When the last sound went out: a second one minutes later costs more (loudness.ts momentKeys). */
 let lastSoundAt: number | null = null;
 // For you (docs/foryou.md): served items and their events are logged only while the activity log is on.
 const foryou = new ForYou(store, {
   logging: () => activity.enabled,
   levelOf: (id) => triage.effectiveLevel(id).level,
-  // Once the loudness decides, ordered by what the calibration feed's answers taught of each chat and person.
-  ...(loud.mode === 'on' ? { worth: (c: { conv: string; author: string | null }) => loud.worth(c) } : {}),
+  worth: (c: { conv: string; author: string | null }) => loud.worth(c),
 });
 // How the models did, day by day (scorecard.ts, docs/scorecard.md): each day scored once its outcomes are in. A demo
 // world has three invented weeks of it.
@@ -173,7 +168,7 @@ if (demo) {
   }, 2000);
 }
 const attention = new Attention(store, triage);
-attention.byLoudness = loud.mode === 'on';
+attention.byLoudness = true;
 // The inbox's learned order (ranker.ts, docs/inbox.md). DITHER_INBOX_RANK=shadow works it out without sorting by it; off.
 // DITHER_INBOX_EXPLORE=0 sorts by its mean instead of a Thompson sample. DITHER_INBOX_MAIL: the order with mail is
 // worked out in shadow (the default), sorts chats and mail (`model`), or is left out (`off`).
@@ -194,8 +189,8 @@ ranker.needsModel = () => attention.needsModel;
 const devices = new Devices(store, triage);
 // One notification per conversation, buzzing once a burst (docs/notifications.md).
 const delivery = new Delivery(store, triage);
-// A chat's row keeps its loudest band for an hour once the loudness decides.
-if (loud.mode === 'on') delivery.keepTop = 3_600_000;
+// A chat's row keeps its loudest band for an hour.
+delivery.keepTop = 3_600_000;
 triage.momentOf = (now) => ({ desk: delivery.inUse(now), sinceSound: lastSoundAt !== null && lastSoundAt <= now ? now - lastSoundAt : null });
 // A person waiting on you: the inbox's needs-reply chance, more the longer they have waited (up to twice, at a day).
 triage.owedOf = (cid) => {
@@ -288,11 +283,8 @@ async function triageOne(id: string, sp: Span) {
     done = true;
     store.dirty.messages.set(id, true);
     if (d.decision === 'push') lastSoundAt = Date.now();
-    // Once the loudness decides: the inbox band sends nothing.
-    const band = loud.mode === 'on' && d.loud?.live && !d.forced ? d.loud.band : null;
-    if (band === 'inbox' || band === 'unread') {
-      // Ranked in the inbox, or left unread: nothing goes to the devices.
-    } else if (d.decision === 'push' || d.decision === 'quiet' || d.decision === 'digest') deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, listByPrior(d.facts), { rule: !!d.alwaysNotify, capped: capped(d.decision, d.facts) });
+    // Sound and Show reach the devices; Inbox and Unread stay in the app.
+    if (d.decision === 'push' || d.decision === 'quiet') deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, { rule: !!d.alwaysNotify, capped: capped(d.decision, d.facts) });
     // The local model was too slow: the message went out silent, and is read again once it has had time.
     if (d.unjudged) setTimeout(() => void judgeLate(id), LATE_JUDGE_MS);
   } catch (e) {
@@ -324,7 +316,7 @@ async function judgeLate(id: string) {
   }
 }
 
-/** Chat's and mail's notifications (notify.ts), through the phone's list (phonelist.ts). Made once push and server are. */
+/** Chat's, mail's and notices' notifications (notify.ts). Made once push and server are. */
 let notifier: Notifier | null = null;
 const deliver: Notifier['message'] = (...a) => notifier?.message(...a);
 const deliverMail = (n: MailNotice) => notifier?.mail(n);
@@ -387,9 +379,7 @@ onRing(store, (n) => {
 setInterval(
   () =>
     span('notifications: read and requests', {}, () => {
-      void clearRead({ delivery, phone, push, live: (ev) => store.dirty.extra.push(ev), failed: pushClearFailed });
-      // List rows 12 hours old leave the phones; held ones whose chat was read are over (phonelist.ts).
-      for (const cid of phone.sweep()) push.clear(cid).catch(pushClearFailed);
+      void clearRead({ delivery, push, live: (ev) => store.dirty.extra.push(ev), failed: pushClearFailed });
       for (const n of requestNotices.due()) deliverRequest(n);
       // Rings the network left hanging stop, as missed (callstate.ts).
       sweepCalls(store);
@@ -452,20 +442,10 @@ setInterval(
 );
 
 const push = new PushService(store, loadVapidKeys(dataDir), process.env.DITHER_PUSH_SUBJECT ?? process.env.DITHER_PUBLIC_URL ?? 'https://github.com/libdither/dither-chat');
-// Which list rows reach the phones (docs/notifications.md, "The phone's list"). DITHER_PHONE_LIST=shadow sends them all
-// and logs what it would have held; off, as before it. DITHER_PHONE_LIST_BUDGET: list pushes a day (5), or off.
-const phone = new PhoneList(store.db, {
-  mode: phoneListMode(process.env.DITHER_PHONE_LIST),
-  budget: phoneListBudget(process.env.DITHER_PHONE_LIST_BUDGET),
-  kept: (now) => triage.marked(now).convs,
-  readTs: (cid) => delivery.readAllTs(cid),
-});
-// A tap or a swipe: the phone's list counts it, and a browser no longer shows that notification (clears.ts).
+// A tap or a swipe: a browser no longer shows that notification (clears.ts).
 activity.noted = (w) => {
-  phone.noted(w);
   push.browsers.noted(w);
 };
-if (phone.mode !== 'on') console.log(`phone list: ${phone.mode} (DITHER_PHONE_LIST)`);
 
 /**
  * jev, the machine's reranker, unless DITHER_CATEGORY_MODEL says otherwise ("keyword", or an Ollama model name). A demo
@@ -552,7 +532,6 @@ if (sup instanceof RoutedSupervisor) sup.approvals = approvals;
 delivery.other = {
   gather: (id, m) => mailTriaged?.gather(id, m) ?? notices?.gather(id, m) ?? null,
   readTs: (id) => mailTriaged?.readTs(id) ?? notices?.readTs(id) ?? null,
-  readAllTs: (id) => mailTriaged?.readTs(id) ?? notices?.readAllTs(id) ?? null,
 };
 // Notifications sent before a restart still leave the phones when their chat is read (delivery.ts).
 delivery.restore();
@@ -625,7 +604,7 @@ const server = new HubServer(store, sup, triage, {
   },
 });
 
-notifier = new Notifier({ store, activity, devices, push, delivery, server, phone, computerFirst: () => loud.prefs().computerFirst });
+notifier = new Notifier({ store, activity, devices, push, delivery, server, computerFirst: () => loud.prefs().computerFirst });
 
 
 const realAccounts = store.accounts().filter((a) => !a.demo);

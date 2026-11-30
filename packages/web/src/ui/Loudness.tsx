@@ -54,7 +54,6 @@ export function WhyLoud({ m, marks = true, onDone }: { m: { id: string; triage?:
           <div class="loud-head">
             <b>{BAND_NAME[v.band]}</b>
             <span class="loud-num">{Math.round(v.loudness)}</span>
-            {!v.live && <small> · worked out beside the tiers, not what was sent</small>}
           </div>
           <LoudScale loudness={v.loudness} band={v.band} />
           {v.rule && <div class="loud-rule">{v.rule}</div>}
@@ -169,12 +168,6 @@ function Choice<T extends string>({ value, options, onPick, label }: { value: T;
   );
 }
 
-const MODE_NOTE: Record<P.AttentionMode, string> = {
-  tiers: 'Notifications follow the tiers; the scale is off.',
-  shadow: 'Worked out beside the tiers for now: what it says is shown and scored, the tiers still decide.',
-  on: 'The scale decides what sounds, what shows silently in the shade, and what stays in the inbox.',
-};
-
 /** Settings → How readily it sounds: the nudge, the computer first, asking, drifting, and what it learned. */
 export function LoudnessSettings() {
   useEffect(() => void loadAttention(), []);
@@ -184,7 +177,6 @@ export function LoudnessSettings() {
   const set = (patch: Partial<P.AttentionPrefs>) => void setAttentionPrefs(patch);
   return (
     <div class="loud-settings" data-mode={s.mode}>
-      <small class="set-help">{MODE_NOTE[s.mode]}</small>
       <b>How readily it sounds</b>
       <Choice
         label="How readily it sounds"

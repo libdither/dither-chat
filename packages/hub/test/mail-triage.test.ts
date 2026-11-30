@@ -16,6 +16,7 @@ import { Attention } from '../src/attention.ts';
 import { Delivery } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
 import { emptyModel, OLD_VOTE, predict, voteWeight } from '../src/learn.ts';
+import { LoudLearner } from '../src/loudlearn.ts';
 import { mailAttention } from '../src/mail/attention.ts';
 import { mailClassifier } from '../src/mail/classify.ts';
 import { FakeMailBackend, type FakeInput } from '../src/mail/fake.ts';
@@ -73,6 +74,10 @@ async function world(seed: (put: (i: FakeInput) => void) => void = () => {}, lat
   const hub = new MailHub({ db: chat.db, backend: fake, log: () => {} });
   const triage = new Triage(chat);
   const votes = new TriageVotes(chat, triage);
+  const loud = new LoudLearner(chat);
+  triage.loud = loud;
+  loud.others = (now) => votes.others.flatMap((o) => o.examples(now));
+  votes.onMark = (id, marks) => loud.fromMark(id, marks);
   const attention = new Attention(chat, triage);
   const devices = new Devices(chat, triage);
   const delivery = new Delivery(chat, triage);
@@ -172,10 +177,10 @@ describe('what notifies', () => {
 
   test('at your level: what is on the list at 60% is below it at 90%, and the other way at 30%', async () => {
     const w = await world();
-    w.votes.setLevel(0.9);
+    w.chat.setListLevel(0.9);
     expect(await w.arrive({ messageId: '<sam-hi@x>', subject: 'Dinner?' })).toMatchObject({ decision: 'drop', delivered: 0 });
     expect(JSON.parse(w.row('<sam-hi@x>')!.reasons)[0]).toBe('Below the list: importance 80%');
-    w.votes.setLevel(0.3);
+    w.chat.setListLevel(0.3);
     expect(await w.arrive({ messageId: '<sam-lo@x>', to: [{ name: 'Climbers', email: 'climbers@lists.example' }], subject: 'Sunday' })).toMatchObject({ decision: 'digest', delivered: 1 });
     expect(w.sent.map((n) => [n.messageId, n.level, n.importance])).toEqual([[w.mid('<sam-lo@x>'), 'digest', 0.313]]);
   });
@@ -326,9 +331,9 @@ describe('marks', () => {
   test('"less like this" on Sam’s mail lowers Sam’s importance on Signal, once they are one person', async () => {
     const w = await world();
     const before = await w.signalFromSam('see you at 7');
-    // A DM nobody read for urgency: a Conversation, whatever its importance.
+    // A DM nobody read for urgency shows silently.
     expect(before.decision.decision).toBe('quiet');
-    expect(before.decision.probs!.important).toBe(0.8);
+    expect(before.decision.probs!.important).toBe(0.88);
     const r = await w.arrive({ messageId: '<sam-v@x>', subject: 'Dinner' });
     expect(r!.decision).toBe('digest');
     // Merge Sam by mail into Sam on Signal (after the decision: the mark follows the merge).
@@ -338,6 +343,7 @@ describe('marks', () => {
     const person = pOf(w.samSignal);
     expect(pOf(samMail)).toBe(person);
     const res = w.votes.mark(w.mid('<sam-v@x>'), { less: true });
+    w.votes.onMark?.(w.mid('<sam-v@x>'), { less: true });
     expect(res.marks).toEqual({ less: true });
     expect(res.policy.votes).toBe(1);
     // Kept with mail's own decisions, as the vote it replaces was.
@@ -345,7 +351,7 @@ describe('marks', () => {
     expect(w.triage.learned.w.important[`author:${person}`]).toBeLessThan(0);
     // It says nothing about alerts.
     expect(w.triage.learned.w.alert).toEqual({});
-    // The next Signal message from Sam: less important than before the mark, and still a Conversation.
+    // The next Signal message from Sam: less important than before the mark, and still shows silently.
     const after = await w.signalFromSam('running late');
     expect(after.decision.probs!.important).toBeLessThan(before.decision.probs!.important);
     expect(after.decision.decision).toBe('quiet');
@@ -359,6 +365,7 @@ describe('marks', () => {
     expect(JSON.parse(next!.reasons)[0]).toBe('Below the list, learned from your marks (was List)');
     // Taken back: nothing is left of it.
     expect(w.votes.mark(w.mid('<sam-v@x>'), { less: false }).marks).toEqual({});
+    w.votes.onMark?.(w.mid('<sam-v@x>'), { less: false });
     expect(w.row('<sam-v@x>')!.feedback).toBeNull();
     expect(w.triage.learned.w).toEqual({ alert: {}, important: {} });
   });
@@ -402,7 +409,7 @@ describe('marks', () => {
     expect(w.mt.rated(thread)).toBe(false);
     expect(listed()).toBe(false);
     // With the list's level at 40%, his next one is on it: rated, notified, and in the inbox.
-    w.votes.setLevel(0.4);
+    w.chat.setListLevel(0.4);
     const next = await w.arrive({ messageId: '<theo-2@x>', from: [THEO], subject: 'Re: Climbing on Sunday?', inReplyTo: '<theo-1@x>', references: ['<theo-1@x>'], text: 'Or Saturday? Tell me which.' });
     expect(next).toMatchObject({ decision: 'digest', delivered: 1 });
     expect(w.tid('<theo-2@x>')).toBe(thread);

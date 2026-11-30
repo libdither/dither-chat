@@ -329,10 +329,9 @@ the list: [notifications.md](notifications.md)) counts too (`Attention.input`):
   learned one (`ALERT_PIN`): a conversation with an alert you have not seen sorts before everything else, whatever
   the order learned. Its reason starts "Alerted you:". The pin lasts a day at most (`PIN_FOR`): what could not wait
   an hour is, a day later, an unread message like any other.
-- **Its importance**, 0 to 1, adds 25 times itself, whatever its tier. For a message on the list that is the row's
-  reason: "On your list: importance 72%". With the loudness scale on (`DITHER_ATTENTION=on`,
-  [notifications.md](notifications.md#one-scale-loudness)) the importance is its loudness over 100 instead: how loud
-  it is now, with a person owed a reply already in it. The learned order and its exploring stay as they are.
+- **Its loudness**, over 100 (`loudness.ts`, [notifications.md](notifications.md#one-scale-loudness)), adds 25 times
+  itself: how loud it is now, with a person owed a reply already in it. The learned order and its exploring stay as
+  they are.
 
 **The loudness edge.** A row whose latest message the page holds with a loudness of 30 or more (Show and above)
 has a thin bar on its left while it is unread, stronger the louder it was (`loudness.ts` `loudByConv`, `loudEdge`).
@@ -546,7 +545,9 @@ conversation it predicts two chances from its metadata (`rank.ts`), each a logis
 - **open**: you open it within the next 3 hours, given it is listed;
 - **send**: you write in it, given you open it.
 
-They combine into one expected value, `open × (1 + send)`: an open that leads to a message counts twice. That value
+They combine into one expected value, `open × (1 + 3 × send)` (`SEND_VALUE = 3`): an open that leads to a message of
+yours counts four times a passive read. Brief passive glances (under 10 seconds with no message sent, not from a
+notification or toast) are excluded from `isChoice` so badge-clearing clicks do not pull noisy chats up. That value
 is turned back into the formula's points (the formula score whose prior open chance would give it), so the client
 still sorts by one `AttentionView.score` and Ctrl+K's lift means the same. Under the prior the points are exactly
 the formula's. Muted places keep the formula's score and stay at the bottom; `needs` and the reasons stay the
@@ -603,7 +604,8 @@ against, and a ceiling a later fit can use: a row that was never on screen canno
 **Features**, all metadata: the formula's score, how long since you were there (an hour and a day half-life, and
 never), since the latest message (the same two), since you wrote, unread messages and mentions, the owed and
 conversation-going-on parts, an alert or Conversation message still unread (`pinged`), relationship strength, noise,
-decayed visits and minutes, and the shape (DM, group, notes). Never what was said. Triage's importance reaches it
+decayed visits and minutes, the shape (DM, group, notes), and `groupSize` (`min(log2(members / 2) / 8, 1)` for group
+chats) so small groups and large megagroups can separate cleanly. Never what was said. Triage's importance reaches it
 only through the formula's score. The inbox as rebuilt for learning (`seenAt` in `rankhistory.ts`) reads alerts,
 Conversations and importance as the live score does; it does not replay a swipe, so a row swiped away counts a
 little more there than it did.

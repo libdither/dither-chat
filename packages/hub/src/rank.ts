@@ -25,7 +25,7 @@ const DAY = 24 * HOUR;
 /** "Opened within the next few hours": the open chance's horizon. */
 export const HORIZON = 3 * HOUR;
 /** An open that leads to a message of yours is worth this much more than one that does not. */
-export const SEND_VALUE = 1;
+export const SEND_VALUE = 3;
 
 /** The features, in a fixed order. All from metadata: times, counts, shapes, the formula's parts. */
 export const FEATURES = [
@@ -48,6 +48,7 @@ export const FEATURES = [
   'minutes',
   'direct',
   'group',
+  'groupSize',
   'self',
   'muted',
   'important',
@@ -98,6 +99,7 @@ export function rankFeatures(x: ScoreInput, s: Scored): Features {
     minutes: u ? Math.log1p(decayed(u.score, u.at, now) / 60) : 0,
     direct: x.shape === 'direct' ? 1 : 0,
     group: x.shape === 'group' ? 1 : 0,
+    groupSize: x.shape === 'group' && x.members > 2 ? Math.min(Math.log2(x.members / 2) / 8, 1) : 0,
     self: x.shape === 'self' ? 1 : 0,
     muted: x.muted ? 1 : 0,
     // Where triage put the newest unread message, and your votes here lately (votes.ts): TRIAGE_FEATURES.
@@ -192,7 +194,7 @@ export interface RankModel {
   curveFrom?: number;
   /** How sure the fit is of each chance's weights (Laplace, `posteriorSteps`), for exploring; absent: not worked out. */
   cov?: Covariance | null;
-  /** The order with mail's version (ranker.ts MAIL_MODEL_VERSION) it was fitted at. */
+  /** The model version (ranker.ts RANK_MODEL_VERSION / MAIL_MODEL_VERSION) it was fitted at. */
   v?: number;
 }
 

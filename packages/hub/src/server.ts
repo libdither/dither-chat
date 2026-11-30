@@ -2463,15 +2463,6 @@ export class HubServer {
       const days = Math.max(1, Math.min(400, Math.floor(Number(url.searchParams.get('days') ?? 60)) || 60));
       return ok(this.opts.scorecard.view(days));
     }
-    // What the shadow model would have done lately (shadow.ts): counts only.
-    if (path === '/api/triage/shadow' && method === 'GET') return this.opts.votes ? ok(this.opts.votes.shadow()) : bad('No triage here', 404);
-    // The importance at which a message reaches the phone's list: { level: 0.01 to 0.99 }.
-    if (path === '/api/triage/level' && method === 'PUT' && this.opts.votes) {
-      const b = await body<{ level?: unknown }>();
-      if (typeof b.level !== 'number' || !(b.level > 0 && b.level < 1)) return bad('Say level: a number between 0 and 1');
-      this.opts.votes.setLevel(b.level);
-      return ok(this.opts.votes.view());
-    }
     if (path === '/api/triage/policy/relearn' && method === 'POST' && this.opts.votes) {
       this.opts.votes.learn('you asked');
       return ok(this.opts.votes.view());

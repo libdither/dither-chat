@@ -96,6 +96,10 @@ export interface Facts {
   judge?: number;
   /** Kept to the list: a rule of yours (List only), or the place is muted on its network. Never a Conversation or an alert. */
   cap?: boolean;
+  /** Listed members in a group chat (0 or absent for channels / unknown). */
+  members?: number;
+  /** First burst in a brand-new small group you have never written in: surfaces once, then decays. */
+  novel?: boolean;
   /**
    * Where the two chances start, when its source says rather than the network (notices/triage.ts: from the notice's
    * urgency). Kept with the facts, so learning and the backtest start from the same place as the decision did.
@@ -240,6 +244,8 @@ export function features(f: Facts, ws: readonly string[] = [], xs?: Record<strin
   }
   if (f.native) out.push([`native:${f.native}`, 1]);
   if (f.notify !== undefined) out.push([f.notify ? 'notify' : '!notify', 1]);
+  if (f.shape === 'group' && f.members && f.members > 0) out.push([`size:${f.members <= 6 ? 'small' : f.members <= 20 ? 'medium' : 'large'}`, 1]);
+  if (f.novel) out.push(['novel', 1]);
   // "In this server, unless it is about you": each scope with whether it mentions or replies to you.
   const you = f.mention || f.reply ? 'you' : '!you';
   out.push([`conv:${f.conversation}&${you}`, 1]);
@@ -449,6 +455,10 @@ const FLAG_WORDS: Record<string, string> = {
   'native:all': 'where the network notifies every message',
   'native:mentions': 'where the network notifies only mentions',
   'native:none': 'where the network is muted',
+  'size:small': 'in small groups',
+  'size:medium': 'in medium groups',
+  'size:large': 'in large groups',
+  novel: 'in a new small group',
   you: 'about you',
   '!you': 'not about you',
 };

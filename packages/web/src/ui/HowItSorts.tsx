@@ -7,12 +7,12 @@
 import type * as P from '@dither-chat/protocol';
 import { EXPLORE_REASON } from '@dither-chat/protocol';
 import { ago, fullTime } from '../format.ts';
-import { BELOW_DAYS, isMailItem, lineKey, linesOf, listPreview, reasonsOf, topImportance, type BoardItem, type BoardLine } from '../board.ts';
+import { BELOW_DAYS, isMailItem, lineKey, linesOf, reasonsOf, topImportance, type BoardItem, type BoardLine } from '../board.ts';
 import { authorName, board, boardUnread, communitiesOf, convLabel, convTitle, plainBody } from '../model.ts';
 import type { FunctionComponent } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { db, go, loadMailTriage, mailRev, rev } from '../state.ts';
-import { forgetFactor, loadNeedsCalibration, loadPolicy, loadShadow, needsCalibration, relearn, triagePolicy, triageShadow } from '../triage.ts';
+import { forgetFactor, loadNeedsCalibration, loadPolicy, needsCalibration, relearn, triagePolicy } from '../triage.ts';
 import { MarkToggles, percent, TIER_ICON } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -382,19 +382,6 @@ function ScorecardLazy() {
   return View ? <View /> : null;
 }
 
-/** What the candidate model, which learns from what you do and only watches, would have put on the list lately. */
-function ShadowLine() {
-  const s = triageShadow.value;
-  useEffect(() => void loadShadow(), []);
-  if (!s || !s.decided) return null;
-  const days = s.since ? Math.max(1, Math.min(s.days, Math.ceil((Date.now() - s.since) / 86_400_000))) : s.days;
-  return (
-    <p class="muted shadow-line" title="A second model learns from what you do after messages (answers, opens, taps) as well as your marks. It only watches: it decides nothing until it is switched on.">
-      The candidate model would have put {plural(s.shadow, 'message')} on the list where {s.live} {s.live === 1 ? 'was' : 'were'} ({s.both} the same) over the last {plural(days, 'day')}.
-    </p>
-  );
-}
-
 /** What was learned, in words, by what it moves: the chance of an alert up or down, the importance up or down. */
 const LEARNED: { head: P.TriageHead; up: boolean; title: string }[] = [
   { head: 'alert', up: true, title: 'More likely to alert' },
@@ -403,7 +390,7 @@ const LEARNED: { head: P.TriageHead; up: boolean; title: string }[] = [
   { head: 'important', up: false, title: 'Less important' },
 ];
 
-/** Where alerts start, the list's level, how well the models fit your marks, and what they learned from them. */
+/** Where mail and notice alerts start, how well the models fit your marks, and what they learned from them. */
 function Learned() {
   const p = triagePolicy.value;
   const [busy, setBusy] = useState(false);
@@ -417,20 +404,13 @@ function Learned() {
       setBusy(false);
     }
   };
-  const level = p.thresholds.important;
-  const preview = listPreview(p.preview, level);
   return (
     <div class="board-block learned">
       <h3>
         <Icon name="sparkles" size={15} /> What it learned from your marks
       </h3>
       <p class="muted" data-learned="bars">
-        Alerts start when the local model's answer reaches {p.bars.direct} in DMs and messages about you, {p.bars.other} in chats you take part in. Your marks move them from there: one chat at once, a person or a
-        server after a few, everything only after many.
-      </p>
-      <p class="muted" data-learned="list">
-        The list holds what reaches an importance of {percent(level)}
-        {preview ? `: ${preview}` : ''}. Importance starts from what Discord, Signal and the rest would notify you about, and moves with what you open and what you mark. The level is yours to set in Settings.
+        Chat notifications use the loudness scale in Settings. Mail and notices still use the alert and importance marks below.
       </p>
       <p class="muted" data-learned="marks">
         {p.votes === 0
@@ -438,7 +418,6 @@ function Learned() {
           : `${plural(p.votes, 'mark')}; the model gets ${p.errors} of them wrong, ${p.baseline} without what it learned.`}
         {p.learnedAt ? ` Last learned ${ago(p.learnedAt)} (${p.lastReason}).` : ''}
       </p>
-      <ShadowLine />
       {LEARNED.map((g) => {
         const fs = p.factors.filter((f) => f.head === g.head && f.weight > 0 === g.up);
         if (!fs.length) return null;

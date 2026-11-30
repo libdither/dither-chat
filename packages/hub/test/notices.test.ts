@@ -17,7 +17,6 @@ import { Delivery } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
 import { emptyModel, features, train, THRESHOLDS, type Example, type Model } from '../src/learn.ts';
 import { Notifier } from '../src/notify.ts';
-import { PhoneList } from '../src/phonelist.ts';
 import { FakeNoticeSource, type FakeNotification } from '../src/notices/fake.ts';
 import { groupId, noticeId, Notices, type NoticeDelivery } from '../src/notices/index.ts';
 import { decideNotice, factsOf, startOf, type NoticeContext, type NoticeInput } from '../src/notices/triage.ts';
@@ -527,27 +526,6 @@ describe('notices on the fake source', () => {
     expect(w.notices.readTs(group)).toBe(Number.MAX_SAFE_INTEGER);
   });
 
-  test('a held list episode of a group is read only once nothing in it is unread', async () => {
-    const w = world({ sends: () => false });
-    const delivery = new Delivery(w.store, w.triage);
-    delivery.other = w.notices;
-    const phone = new PhoneList(w.store.db, { mode: 'on', kept: () => new Set(), readTs: (cid) => delivery.readAllTs(cid) });
-    w.fake.attach(w.notices);
-    w.fake.emit(GH, note({ id: 'h', urgency: 'normal' }));
-    await w.notices.idle();
-    const group = groupId(GH, 'o/r');
-    expect(w.row('h')).toMatchObject({ decision: 'digest', delivered: 0, unread: 1 });
-    w.store.db
-      .query(`INSERT INTO phone_episode (conversation_id, day, mode, arm, propensity, sent, first_ts, started_at, last_at, posts) VALUES (?, '2026-11-12', 'on', 'gated', 0.5, 0, ?, ?, ?, 0)`)
-      .run(group, T0, T0, T0);
-    const outcome = () => w.store.one<{ outcome: string | null }>('SELECT outcome FROM phone_episode WHERE conversation_id = ?', group)?.outcome ?? null;
-    phone.sweep(T0 + 5_000);
-    expect(outcome()).toBeNull();
-    w.notices.markRead(noticeId(GH, 'h'));
-    phone.sweep(T0 + 10_000);
-    expect(outcome()).toBe('read');
-  });
-
   test('quiet hours count a held notice once, and only one that would have notified', async () => {
     const w = world();
     w.store.setQuietHours({ enabled: true, start: '00:00', end: '23:59', timezone: 'UTC', allowStarred: false });
@@ -643,7 +621,6 @@ describe('Notifier.notice', () => {
       push: { desktops: () => ['reg-desk'], notify: async (title, body, conv, extra, skip = [], level = 'push') => (pushes.push({ title, body, conv, extra, skip, level }), { devices: 1, accepted: 1 }) },
       delivery,
       server: { notify: (ev) => void pages.push(ev), warm: async () => {}, watched: () => false },
-      phone: { list: () => ({ send: true }) as any, higher: () => {} },
     });
     const sent: NoticeDelivery[] = [];
     w.fake.attach(w.notices);

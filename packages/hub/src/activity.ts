@@ -11,8 +11,15 @@ import type * as P from '@dither-chat/protocol';
 import { DEFAULT_ACTIVITY, NOTIFICATION_EVENTS, RETENTION_CHOICES, VISIT_EXITS, VISIT_SOURCES, VISIT_VIEWS } from '@dither-chat/protocol';
 import type { Store } from './store.ts';
 import type { NumericFeatures } from './interact.ts';
-import type { DeviceWord } from './phonelist.ts';
 import { sliced, whole, type SliceOptions } from './slices.ts';
+
+/** What the activity log heard from a device about a notification (`noted`). */
+interface DeviceWord {
+  event: string;
+  conversationId: string | null;
+  device: string;
+  at: number;
+}
 
 type Row = Record<string, any>;
 

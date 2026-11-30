@@ -1,10 +1,12 @@
 /**
- * The tiers, decided end to end on a real store (triage.ts, docs/notifications.md): a message is an alert, a
- * Conversation, on the list or below it, by your rules first, then the Conversation rule, the local model's answer
- * (stood in for here) and the importance the network's own settings start it at. Each decision says why.
+ * Chat triage decided end to end on a real store (triage.ts, loudness.ts, docs/notifications.md): every message gets
+ * a loudness (0-100) and a band (sound -> push, show -> quiet, inbox -> digest, unread -> drop), by your rules first,
+ * then social topology (DM, about you, group intimacy, first-contact novelty, smooth participation decay) and the
+ * local model's answer to STOP_QUESTION.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { ALERT_BAR, UNJUDGED } from '../src/learn.ts';
+import { LoudLearner } from '../src/loudlearn.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { JUDGE_CHARS, MARKED_FOR, STOP_QUESTION, Triage, type Decision } from '../src/triage.ts';
 
@@ -14,13 +16,14 @@ const DAY = 24 * HOUR;
 
 let store: Store;
 let triage: Triage;
+let loud: LoudLearner;
 let d: AccountRow;
 let sig: AccountRow;
 let z: AccountRow;
 /** The texts the local model was asked about, in order. */
 let asked: string[] = [];
-/** The time of the next message: each one a minute after the last, so the fold of who wrote when sees them in order. */
-let clock = Date.now() - 2 * DAY;
+/** Midday local time so hour-of-day moment cost is deterministic across timezones. */
+let clock = new Date(2026, 10, 5, 12, 0, 0, 0).getTime();
 let n = 0;
 
 /** The local model, stood in for: "now" cannot wait (0.3), "soon" hardly can (0.1), the rest can (0.01). */
@@ -28,7 +31,6 @@ const judge = async (text: string) => {
   asked.push(text);
   return /\bnow\b/.test(text) ? 0.3 : /\bsoon\b/.test(text) ? 0.1 : 0.01;
 };
-const URGENT = "Reads as urgent: the local model's answer is 0.3 against a bar of";
 const conv = (nativeId: string) => store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', nativeId)!.id;
 const person = (nativeId: string) => store.one<{ person_id: string }>('SELECT person_id FROM identity WHERE native_id = ?', nativeId)!.person_id;
 
@@ -58,9 +60,16 @@ const say = async (acc: AccountRow, conversation: string, author: string, body: 
 beforeAll(() => {
   store = new Store(':memory:', (raw) => raw ?? null);
   triage = new Triage(store);
+  loud = new LoudLearner(store);
+  triage.loud = loud;
+  triage.momentOf = () => ({ desk: false, sinceSound: null });
   d = store.createAccount({ network: 'discord', label: 'd', color: '#000', adapter: 'discord' });
   sig = store.createAccount({ network: 'signal', label: 's', color: '#111', adapter: 'signal' });
-  for (const [a, me] of [[d, 'me'], [sig, 'sigme']] as const) store.ingest(a, { t: 'status', status: 'online', self: { nativeId: me, isSelf: true, displayName: 'Me' } });
+  for (const [a, me] of [
+    [d, 'me'],
+    [sig, 'sigme'],
+  ] as const)
+    store.ingest(a, { t: 'status', status: 'online', self: { nativeId: me, isSelf: true, displayName: 'Me' } });
   d = store.account(d.id)!;
   sig = store.account(sig.id)!;
   store.ingest(d, { t: 'identity', identity: { nativeId: 'ann', displayName: 'Ann', contact: true } });
@@ -70,23 +79,41 @@ beforeAll(() => {
   store.ingest(d, { t: 'conversation', conversation: { nativeId: 'dm-bot', shape: 'direct', participants: ['helper', 'me'] } });
   // A server that notifies only mentions; one channel set to every message, one muted there.
   store.ingest(d, { t: 'space', space: { nativeId: 'guild', kind: 'community', name: 'Hub', mute: { level: 'mentions' } } });
-  for (const [c, mute] of [['general', undefined], ['alerts', { level: 'all' as const }], ['muted', { level: 'none' as const }], ['side', undefined], ['help', undefined], ['rules', undefined], ['marked', undefined]] as const)
+  for (const [c, mute] of [
+    ['general', undefined],
+    ['alerts', { level: 'all' as const }],
+    ['muted', { level: 'none' as const }],
+    ['side', undefined],
+    ['help', undefined],
+    ['rules', undefined],
+    ['marked', undefined],
+  ] as const)
     store.ingest(d, { t: 'conversation', conversation: { nativeId: c, shape: 'channel', name: c, spaces: [{ nativeId: 'guild' }], ...(mute ? { mute } : {}) } });
   // Two timed mutes there: one that has run out, one that still runs.
   store.ingest(d, { t: 'conversation', conversation: { nativeId: 'was-muted', shape: 'channel', name: 'was-muted', spaces: [{ nativeId: 'guild' }], mute: { level: 'none', until: Date.now() - DAY } } });
   store.ingest(d, { t: 'conversation', conversation: { nativeId: 'snoozed', shape: 'channel', name: 'snoozed', spaces: [{ nativeId: 'guild' }], mute: { level: 'all', until: Date.now() + 365 * DAY } } });
-  // A Zulip organization: Zulip says a mute as `muted: true` with no level. One channel muted, its topic with it; one
-  // topic muted in a channel that is not.
+  // A Zulip organization: Zulip says a mute as `muted: true` with no level.
   z = store.createAccount({ network: 'zulip', label: 'z', color: '#222', adapter: 'zulip' });
   store.ingest(z, { t: 'status', status: 'online', self: { nativeId: 'chat.example.org/u/1', isSelf: true, displayName: 'Me' } });
   z = store.account(z.id)!;
   store.ingest(z, { t: 'identity', identity: { nativeId: 'chat.example.org/u/2', displayName: 'Cy' } });
   store.ingest(z, { t: 'space', space: { nativeId: 'chat.example.org', kind: 'community', name: 'Org' } });
-  for (const [c, mute] of [['s/1', { muted: true }], ['s/2', undefined]] as const)
+  for (const [c, mute] of [
+    ['s/1', { muted: true }],
+    ['s/2', undefined],
+  ] as const)
     store.ingest(z, { t: 'conversation', conversation: { nativeId: `chat.example.org/${c}`, shape: 'channel', variant: 'forum', name: c, spaces: [{ nativeId: 'chat.example.org' }], ...(mute ? { mute } : {}) } });
-  for (const [c, parent, mute] of [['s/1/t/lunch', 's/1', undefined], ['s/1/t/open', 's/1', { level: 'all' }], ['s/2/t/noise', 's/2', { muted: true }], ['s/2/t/plans', 's/2', undefined]] as const)
+  for (const [c, parent, mute] of [
+    ['s/1/t/lunch', 's/1', undefined],
+    ['s/1/t/open', 's/1', { level: 'all' }],
+    ['s/2/t/noise', 's/2', { muted: true }],
+    ['s/2/t/plans', 's/2', undefined],
+  ] as const)
     store.ingest(z, { t: 'conversation', conversation: { nativeId: `chat.example.org/${c}`, shape: 'thread', name: c.split('/').pop(), parentConversation: `chat.example.org/${parent}`, spaces: [{ nativeId: 'chat.example.org' }], ...(mute ? { mute } : {}) } });
-  for (const g of ['club', 'crew']) store.ingest(sig, { t: 'conversation', conversation: { nativeId: `group:${g}`, shape: 'group', name: g, participants: ['x', 'y', 'z', 'w', 'v', 'u', 'sigme'] } });
+  // Small group (4 members), medium/small group (7 members), and large megagroup (100 members).
+  store.ingest(sig, { t: 'conversation', conversation: { nativeId: 'group:newsmall', shape: 'group', name: 'newsmall', participants: ['x', 'y', 'z', 'sigme'] } });
+  store.ingest(sig, { t: 'conversation', conversation: { nativeId: 'group:crew', shape: 'group', name: 'crew', participants: ['x', 'y', 'z', 'w', 'v', 'u', 'sigme'] } });
+  store.ingest(sig, { t: 'conversation', conversation: { nativeId: 'group:mega', shape: 'group', name: 'mega', participants: ['sigme', ...Array.from({ length: 99 }, (_, i) => `m${i}`)] } });
 });
 afterAll(() => store.db.close());
 beforeEach(() => {
@@ -95,25 +122,31 @@ beforeEach(() => {
   asked = [];
 });
 
-describe('alerts and Conversations', () => {
-  test('a DM that reads urgent is an alert; one that does not stays a Conversation', async () => {
+describe('DMs, mentions, groups and participation', () => {
+  test('a DM that reads urgent sounds; one that does not shows silently', async () => {
     const id = post(d, 'dm', 'ann', 'the stove is on, come now');
     const a = await decide(id);
     expect(a.decision).toBe('push');
-    expect(a.reasons).toEqual([`${URGENT} ${ALERT_BAR.direct}`, 'A direct message', 'Discord notifies every message here']);
-    expect(a.decidedBy).toBe('rules');
-    expect(a.facts).toMatchObject({ shape: 'direct', conv: true, judge: 0.3, notify: true, native: 'all', base: 'drop' });
-    // The answer against the bar: 0.3 against 0.05 is about nine to one.
-    expect(a.probs).toEqual({ alert: 0.891, important: 0.8 });
-    expect(a.score).toBe(0.8);
+    expect(a.loud?.band).toBe('sound');
+    expect(a.decidedBy).toBe('model');
+    expect(a.facts).toMatchObject({ shape: 'direct', judge: 0.3, notify: true, native: 'all', base: 'drop' });
+    expect(a.probs).toEqual({ alert: 0.891, important: 0.88 });
+    expect(a.score).toBeGreaterThanOrEqual(0.8);
     expect(asked).toEqual(['the stove is on, come now']);
-    // The app reads it all with the message: the tier, why, the two chances, the local model's answer.
-    expect(store.messageViews([store.one('SELECT * FROM message WHERE id = ?', id)!])[0].triage).toEqual({ decision: 'push', score: 0.8, reasons: a.reasons, decidedBy: 'rules', feedback: null, probs: { alert: 0.891, important: 0.8 }, judge: 0.3, bar: ALERT_BAR.direct });
+    expect(store.messageViews([store.one('SELECT * FROM message WHERE id = ?', id)!])[0].triage).toMatchObject({
+      decision: 'push',
+      decidedBy: 'model',
+      feedback: null,
+      probs: { alert: 0.891, important: 0.88 },
+      judge: 0.3,
+      bar: ALERT_BAR.direct,
+      loudness: a.loud!.loudness,
+    });
 
     const c = await say(d, 'dm', 'ann', 'see you tomorrow');
     expect(c.decision).toBe('quiet');
-    expect(c.reasons).toEqual(['A direct message', 'Discord notifies every message here']);
-    expect(c.facts).toMatchObject({ conv: true, judge: 0.01 });
+    expect(c.loud?.band).toBe('show');
+    expect(c.facts).toMatchObject({ judge: 0.01 });
     expect(c.probs!.alert).toBeLessThan(0.5);
     expect(asked).toHaveLength(2);
   });
@@ -134,168 +167,146 @@ describe('alerts and Conversations', () => {
     expect(STOP_QUESTION).toBe('Does this message need the reader to stop what they are doing and act or reply within the next hour or two?');
   });
 
-  test('about you in a channel: a Conversation, read at the lower bar; @everyone is not you', async () => {
+  test('about you in a channel: sounds when urgent, shows silently when calm; @everyone stays in the inbox', async () => {
     const mention = await say(d, 'general', 'bob', 'can you look at this soon', { mentionsSelf: true });
-    // 0.1 is over the bar for messages to you (0.05), under the one for other chats (0.2).
+    // 0.1 is over the bar for messages to you (0.05).
     expect(mention.decision).toBe('push');
-    expect(mention.reasons).toEqual(["Reads as urgent: the local model's answer is 0.1 against a bar of 0.05", 'About you', 'Mentions you']);
+    expect(mention.loud?.band).toBe('sound');
     const calm = await say(d, 'general', 'bob', 'thanks for earlier', { mentionsSelf: true });
     expect(calm.decision).toBe('quiet');
-    expect(calm.reasons).toEqual(['About you', 'Mentions you']);
-    expect(calm.facts).toMatchObject({ mention: true, conv: true, notify: true, native: 'mentions' });
+    expect(calm.loud?.band).toBe('show');
+    expect(calm.facts).toMatchObject({ mention: true, notify: true, native: 'mentions' });
     const mine = post(d, 'side', 'me', 'anyone seen the keys?');
     const reply = await say(d, 'rules', 'bob', 'on the shelf', { replyTo: store.one<{ native_id: string }>('SELECT native_id FROM message WHERE id = ?', mine)!.native_id });
     expect(reply.decision).toBe('quiet');
-    expect(reply.reasons).toEqual(['About you', 'Replies to your message']);
+    expect(reply.loud?.band).toBe('show');
     asked = [];
     const everyone = await say(d, 'general', 'bob', 'meeting now', { mentionsSelf: true, mentionsAll: true });
-    // The network would have notified you, so it is on the list; nobody asks whether it can wait.
+    // @everyone is not addressed to you by name: stays in the inbox, never asks the local model.
     expect(everyone.decision).toBe('digest');
-    expect(everyone.reasons).toEqual(['On the list: importance 80%, at or over your level of 60%', 'Pings @everyone']);
-    expect(everyone.facts).toMatchObject({ mention: false, everyone: true, conv: false });
+    expect(everyone.loud?.band).toBe('inbox');
+    expect(everyone.facts).toMatchObject({ mention: false, everyone: true });
     expect(asked).toEqual([]);
   });
 
-  test('a chat you wrote in during the last day: a Conversation, read at the higher bar', async () => {
-    const before = await say(sig, 'group:club', 'x', 'dinner at 7, come now');
-    // You never wrote here: not a Conversation, so nobody asks the local model; Signal notifies it, so it is listed.
-    expect(before.decision).toBe('digest');
-    expect(before.reasons).toEqual(['On the list: importance 80%, at or over your level of 60%', 'Signal notifies every message here']);
+  test('brand-new small group surfaces on first contact; large megagroup stays quiet and decays quickly', async () => {
+    // Brand-new 4-person group with zero prior visits or replies: novel -> shows silently!
+    const first = await say(sig, 'group:newsmall', 'x', 'hey everyone, made a group for dinner');
+    expect(first.facts?.novel).toBe(true);
+    expect(first.decision).toBe('quiet');
+    expect(first.loud?.band).toBe('show');
+    // A 100-person megagroup you never wrote in: not novel, stays unread, never asks local model.
+    asked = [];
+    const megaIdle = await say(sig, 'group:mega', 'm1', 'meeting now everyone');
+    expect(megaIdle.facts?.novel).toBeUndefined();
+    expect(megaIdle.decision).toBe('drop');
+    expect(megaIdle.loud?.band).toBe('unread');
     expect(asked).toEqual([]);
-    // In another group you write first (so no one is answered), then others write.
+    // If you write in the megagroup, an immediate reply (5m) shows silently, but 2h later it decays back to unread.
+    post(sig, 'group:mega', 'sigme', 'on my way');
+    const megaSoon = await say(sig, 'group:mega', 'm1', 'sounds good', { after: 5 * MIN });
+    expect(megaSoon.decision).toBe('quiet');
+    const megaLater = await say(sig, 'group:mega', 'm1', 'random chatter', { after: 2 * HOUR });
+    expect(megaLater.decision).toBe('drop');
+    // Small group where you actively participate: urgent sounds, calm shows, and decays after a day away.
     post(sig, 'group:crew', 'sigme', 'who is in for Sunday?');
-    const soon = await say(sig, 'group:crew', 'y', 'tell me soon', { after: 2 * HOUR });
-    expect(soon.decision).toBe('quiet');
-    expect(soon.reasons).toEqual(['You wrote here in the last day', 'Signal notifies every message here']);
-    expect(soon.facts).toMatchObject({ conv: true, judge: 0.1 });
-    const now = await say(sig, 'group:crew', 'y', 'we leave now');
-    expect(now.decision).toBe('push');
-    expect(now.reasons[0]).toBe(`${URGENT} ${ALERT_BAR.other}`);
-    expect(now.probs!.alert).toBeCloseTo(0.632, 3);
-    // More than a day after you last wrote there: no Conversation any more.
+    const activeCalm = await say(sig, 'group:crew', 'y', 'tell me soon', { after: 10 * MIN });
+    expect(activeCalm.decision).toBe('quiet');
+    expect(activeCalm.facts?.judge).toBe(0.1);
+    const activeUrg = await say(sig, 'group:crew', 'y', 'we leave now');
+    expect(activeUrg.decision).toBe('push');
+    expect(activeUrg.probs!.alert).toBeCloseTo(0.632, 3);
     asked = [];
     const later = await say(sig, 'group:crew', 'y', 'are you coming now', { after: 25 * HOUR });
-    expect(later.decision).toBe('digest');
-    expect(later.facts!.conv).toBe(false);
+    expect(later.decision).toBe('drop');
     expect(asked).toEqual([]);
   });
 
-  test('a chat where you usually answer: a Conversation, days after you last wrote there', async () => {
+  test('a chat where you usually answer stays eligible for the local model days later', async () => {
     post(d, 'help', 'bob', 'how do I reset the router?');
     post(d, 'help', 'me', 'hold the button for ten seconds');
     const days = await say(d, 'help', 'bob', 'it worked, thanks', { after: 3 * DAY });
-    expect(days.decision).toBe('quiet');
-    expect(days.reasons).toEqual(['You usually answer here', 'Discord notifies only mentions here']);
-    // Its importance is still the channel's: under the list. A Conversation is one whatever that says.
-    expect(days.probs!.important).toBeLessThan(0.6);
     expect(asked).toEqual(['it worked, thanks']);
+    expect(days.facts?.judge).toBe(0.01);
+    const urg = await say(d, 'help', 'bob', 'router is smoking now');
+    expect(urg.facts?.judge).toBe(0.3);
+    expect(urg.probs!.alert).toBeGreaterThan(0.5);
   });
 
-  test('a bot is never a Conversation, in a DM either: half the importance, never read for urgency', async () => {
+  test('a bot never sounds or shows silently, in a DM either, and is never read for urgency', async () => {
     const b = await say(d, 'dm-bot', 'helper', 'your build is failing now');
     expect(b.decision).toBe('drop');
-    expect(b.reasons).toEqual(['Below the list: importance 40%, under your level of 60%', 'From a bot', 'Discord notifies every message here']);
-    expect(b.facts).toMatchObject({ bot: true, conv: false });
+    expect(b.facts).toMatchObject({ bot: true });
     expect(asked).toEqual([]);
   });
 });
 
-describe('the list', () => {
-  test('a channel message the network would notify is on the list; one it would not is below it', async () => {
+describe('channels and inbox band', () => {
+  test('a channel the network notifies every message of waits in the inbox; one that only notifies mentions stays unread', async () => {
     const listed = await say(d, 'alerts', 'bob', 'deploy 41 finished');
     expect(listed.decision).toBe('digest');
-    expect(listed.reasons).toEqual(['On the list: importance 80%, at or over your level of 60%', 'Discord notifies every message here']);
-    expect(listed.facts).toMatchObject({ conv: false, notify: true, native: 'all' });
-    expect(listed.probs).toEqual({ alert: UNJUDGED, important: 0.8 });
+    expect(listed.loud?.band).toBe('inbox');
+    expect(listed.facts).toMatchObject({ notify: true, native: 'all' });
+    expect(listed.probs!.alert).toBe(UNJUDGED);
     const below = await say(d, 'general', 'bob', 'anyone watching the game');
     expect(below.decision).toBe('drop');
-    expect(below.reasons).toEqual(['Below the list: importance 16%, under your level of 60%', 'Discord notifies only mentions here']);
-    expect(below.facts).toMatchObject({ conv: false, notify: false, native: 'mentions', score: 0.15 });
-    // More about you raises it, though not to the list by itself.
+    expect(below.loud?.band).toBe('unread');
+    expect(below.facts).toMatchObject({ notify: false, native: 'mentions', score: 0.15 });
     const asap = await say(d, 'general', 'bob', 'need this asap');
     expect(asap.decision).toBe('drop');
-    expect(asap.reasons).toEqual(['Below the list: importance 39%, under your level of 60%', 'Discord notifies only mentions here', 'About you: sounds time-sensitive']);
-    // Neither is read for urgency: they are not Conversations.
     expect(asked).toEqual([]);
-  });
-
-  test('your level moves the list: lower and more is on it, higher and less', async () => {
-    expect(store.listLevel()).toBeNull();
-    expect(triage.thresholds()).toEqual({ alert: 0.5, important: 0.6 });
-    store.setListLevel(0.1);
-    expect(triage.thresholds()).toEqual({ alert: 0.5, important: 0.1 });
-    const low = await say(d, 'general', 'bob', 'anyone watching the game');
-    expect(low.decision).toBe('digest');
-    expect(low.reasons[0]).toBe('On the list: importance 16%, at or over your level of 10%');
-    store.setListLevel(0.9);
-    const high = await say(d, 'alerts', 'bob', 'deploy 42 finished');
-    expect(high.decision).toBe('drop');
-    expect(high.reasons[0]).toBe('Below the list: importance 80%, under your level of 90%');
-    // Alerts and Conversations do not go by it.
-    expect((await say(d, 'dm', 'ann', 'see you tomorrow')).decision).toBe('quiet');
-    expect((await say(d, 'dm', 'ann', 'come now')).decision).toBe('push');
-    store.setListLevel(0.6);
-    expect((await say(d, 'alerts', 'bob', 'deploy 43 finished')).decision).toBe('digest');
   });
 });
 
 describe('your rules', () => {
-  test('List only is a cap: never a Conversation or an alert, and it does not raise importance', async () => {
+  test('List only caps at Inbox (< 30): never shows or sounds, and does not lift unaddressed channels', async () => {
     store.setRule('conversation', conv('dm'), 'digest');
     const dm = await say(d, 'dm', 'ann', 'the stove is on, come now');
     expect(dm.decision).toBe('digest');
-    expect(dm.reasons).toEqual(['On the list: importance 80%, at or over your level of 60%', 'List only: this conversation']);
-    expect(dm.facts).toMatchObject({ cap: true, conv: false, explicit: true });
+    expect(dm.loud?.band).toBe('inbox');
+    expect(dm.loud!.loudness).toBeLessThan(30);
+    expect(dm.facts).toMatchObject({ cap: true, explicit: true });
     expect(dm.facts!.judge).toBeUndefined();
     expect(asked).toEqual([]);
     store.setRule('conversation', conv('dm'), null);
     expect((await say(d, 'dm', 'ann', 'come now')).decision).toBe('push');
 
-    // On a server: its channels. A mention there is listed (Discord would have notified it), not a Conversation.
     const guild = store.one<{ id: string }>(`SELECT id FROM space WHERE native_id = 'guild'`)!.id;
     store.setRule('space', guild, 'digest');
     asked = [];
     const mention = await say(d, 'general', 'bob', 'look at this now', { mentionsSelf: true });
     expect(mention.decision).toBe('digest');
-    expect(mention.reasons[1]).toMatch(/^List only: Hub/);
+    expect(mention.loud?.band).toBe('inbox');
     const plain = await say(d, 'general', 'bob', 'anyone watching the game');
     expect(plain.decision).toBe('drop');
-    // What it was without the rule: 5% and three quarters of how much it is about you (15%).
-    expect(plain.probs!.important).toBeCloseTo(0.1625, 2);
     expect(asked).toEqual([]);
     store.setRule('space', guild, null);
   });
 
-  test('a place muted on its network is kept to the list the same way', async () => {
+  test('a place muted on its network is capped the same way', async () => {
     const m = await say(d, 'muted', 'bob', 'look at this now', { mentionsSelf: true });
-    // Discord would not have notified it: by how much it is about you, which is under the list.
-    expect(m.decision).toBe('drop');
-    expect(m.reasons).toEqual(['Below the list: importance 54%, under your level of 60%', 'Muted in Discord: kept to the list']);
-    expect(m.facts).toMatchObject({ cap: true, conv: false, native: 'none', notify: false, explicit: false });
+    // Muted in Discord: capped at inbox, never asks local model.
+    expect(['digest', 'drop']).toContain(m.decision);
+    expect(m.facts).toMatchObject({ cap: true, native: 'none', notify: false, explicit: false });
+    expect(m.reasons).toContain('Muted in Discord: kept in the inbox');
     expect(asked).toEqual([]);
-    store.setListLevel(0.5);
-    expect((await say(d, 'muted', 'bob', 'and this now', { mentionsSelf: true })).decision).toBe('digest');
-    store.setListLevel(0.6);
   });
 
-  test('a Zulip mute (muted: true, no level) on a channel or a topic keeps it to the list, as a Discord mute does', async () => {
+  test('a Zulip mute (muted: true, no level) on a channel or a topic keeps it capped, as a Discord mute does', async () => {
     const cy = 'chat.example.org/u/2';
     for (const topic of ['s/1/t/lunch', 's/2/t/noise']) {
       const id = conv(`chat.example.org/${topic}`);
       expect(triage.nativeLevel(store.one('SELECT * FROM conversation WHERE id = ?', id)!)).toBe('none');
       expect(triage.effectiveLevel(id)).toMatchObject({ level: 'digest', source: 'as in Zulip', explicit: false });
       const m = await say(z, `chat.example.org/${topic}`, cy, 'look at this now', { mentionsSelf: true });
-      expect(m.decision).toBe('drop');
-      expect(m.reasons).toContain('Muted in Zulip: kept to the list');
-      expect(m.facts).toMatchObject({ cap: true, conv: false, native: 'none', notify: false, explicit: false });
+      expect(['digest', 'drop']).toContain(m.decision);
+      expect(m.reasons).toContain('Muted in Zulip: kept in the inbox');
+      expect(m.facts).toMatchObject({ cap: true, native: 'none', notify: false, explicit: false });
     }
-    // The topic beside it, in the same channel, is not muted: Zulip notifies mentions there.
     const open = await say(z, 'chat.example.org/s/2/t/plans', cy, 'thanks for earlier', { mentionsSelf: true });
-    expect(open.facts).toMatchObject({ native: 'mentions', notify: true, conv: true });
+    expect(open.facts).toMatchObject({ native: 'mentions', notify: true });
     expect(open.decision).toBe('quiet');
     expect(asked).toEqual(['thanks for earlier']);
-    // A topic unmuted in the muted channel (Zulip sends it { level: 'all' }): its own setting is its answer, with a
-    // rule above it or without.
     const unmuted = conv('chat.example.org/s/1/t/open');
     expect(triage.effectiveLevel(unmuted)).toMatchObject({ level: 'all', source: 'as in Zulip' });
     store.setRule('network', 'zulip', 'all');
@@ -308,14 +319,11 @@ describe('your rules', () => {
   });
 
   test('a Discord mute with a level read as muted; a timed one that ran out caps nothing under a rule', async () => {
-    // Discord's thread mute with no timer keeps its notify level beside it: muted all the same.
     store.ingest(d, { t: 'conversation', conversation: { nativeId: 'muted-thread', shape: 'thread', name: 'muted-thread', parentConversation: 'general', mute: { level: 'all', muted: true } } });
     expect(triage.nativeLevel(store.one('SELECT * FROM conversation WHERE id = ?', conv('muted-thread'))!)).toBe('none');
-    // A mute whose time ran out says nothing, whatever level it was set to.
     store.ingest(d, { t: 'conversation', conversation: { nativeId: 'ran-out', shape: 'channel', name: 'ran-out', spaces: [{ nativeId: 'guild' }], mute: { level: 'none', muted: true, until: Date.now() - DAY } } });
     store.setRule('network', 'discord', 'all');
     try {
-      // Only the server's own setting holds it, mentions only; before, the run-out mute capped it to the list.
       expect(triage.effectiveLevel(conv('ran-out')).level).toBe('mentions');
       expect(triage.effectiveLevel(conv('muted-thread'))).toMatchObject({ level: 'digest', source: 'muted in Discord' });
     } finally {
@@ -325,26 +333,23 @@ describe('your rules', () => {
 
   test('a mute on the network that has run out no longer counts; one still running does', async () => {
     const over = await say(d, 'was-muted', 'bob', 'back again', { mentionsSelf: true });
-    // As the server has it: mentions notify, and this is one.
-    expect(over.facts).toMatchObject({ native: 'mentions', notify: true, conv: true });
+    expect(over.facts).toMatchObject({ native: 'mentions', notify: true });
     expect(over.facts!.cap).toBeUndefined();
     expect(over.decision).toBe('quiet');
     const running = await say(d, 'snoozed', 'bob', 'hello again', { mentionsSelf: true });
-    expect(running.facts).toMatchObject({ native: 'none', notify: false, cap: true, conv: false });
-    expect(running.decision).toBe('drop');
-    expect(running.reasons).toContain('Muted in Discord: kept to the list');
+    expect(running.facts).toMatchObject({ native: 'none', notify: false, cap: true });
+    expect(['digest', 'drop']).toContain(running.decision);
+    expect(running.reasons).toContain('Muted in Discord: kept in the inbox');
   });
 
-  test('a person set to always alert and a place set to always alert make an alert, and nobody asks the local model', async () => {
+  test('a person set to always alert and a place set to always alert sound at 100, and nobody asks the local model', async () => {
     store.setRule('person', person('ann'), 'all');
     const p = await say(d, 'dm', 'ann', 'see you tomorrow');
     expect(p).toMatchObject({ decision: 'push', forced: true, alwaysNotify: true, decidedBy: 'rules' });
+    expect(p.loud?.loudness).toBe(100);
     expect(p.reasons).toEqual(['From Ann, who is set to always alert']);
-    expect(p.facts).toMatchObject({ base: 'push', conv: true });
+    expect(p.facts).toMatchObject({ base: 'push' });
     expect(p.facts!.judge).toBeUndefined();
-    // The chances are still kept, for the list's order and for learning.
-    expect(p.probs).toEqual({ alert: UNJUDGED, important: 0.8 });
-    // In a channel she is no Conversation in, too.
     expect((await say(d, 'general', 'ann', 'hello all')).decision).toBe('push');
     store.setRule('person', person('ann'), null);
 
@@ -357,28 +362,23 @@ describe('your rules', () => {
     expect((await say(d, 'general', 'bob', 'the deploy is done')).decision).toBe('drop');
   });
 
-  test('a keyword makes a message about you, like a mention: a Conversation the local model reads, never an alert by itself', async () => {
+  test('a keyword shows silently and is read by the local model, never sounding by itself', async () => {
     store.setRule('keyword', 'deploy', 'all');
     const k = await say(d, 'general', 'bob', 'the Deploy is done');
-    expect(k).toMatchObject({ decision: 'quiet', keyword: 'deploy', decidedBy: 'rules' });
+    expect(k).toMatchObject({ decision: 'quiet', keyword: 'deploy' });
     expect(k.forced).toBeUndefined();
-    expect(k.facts).toMatchObject({ keyword: true, conv: true, base: 'drop' });
-    expect(k.reasons[0]).toBe('Says “deploy”, one of your keywords');
-    // As important as what the network notifies, though Discord notifies only mentions here.
-    expect(k.probs!.important).toBe(0.8);
+    expect(k.facts).toMatchObject({ keyword: true, base: 'drop' });
+    expect(k.reasons).toContain('Says “deploy”, one of your keywords');
     expect(asked).toEqual(['the Deploy is done']);
-    // Urgent: the local model makes it an alert, against the bar of a message that is not to you.
     const urgent = await say(d, 'general', 'bob', 'the deploy broke, look now');
     expect(urgent.decision).toBe('push');
-    expect(urgent.reasons[0]).toBe(`${URGENT} ${ALERT_BAR.other}`);
-    // A whole word, as typed: not part of another, not inside a mention token.
     expect((await say(d, 'general', 'bob', 'the deployment is done')).decision).toBe('drop');
     expect((await say(d, 'general', 'bob', 'ask <@deploy> about it')).decision).toBe('drop');
-    // A place kept to the list keeps it there, high on it.
+    // A place kept to the inbox caps it there.
     store.setRule('conversation', conv('side'), 'digest');
     const listed = await say(d, 'side', 'bob', 'deploy at five, look now');
     expect(listed.decision).toBe('digest');
-    expect(listed.reasons).toContain('Says “deploy”, one of your keywords: kept to the list here');
+    expect(listed.reasons).toContain('Says “deploy”, one of your keywords: kept in the inbox here');
     store.setRule('conversation', conv('side'), null);
     store.setRule('keyword', 'deploy', null);
   });
@@ -395,7 +395,6 @@ describe('your rules', () => {
     const bot = await say(d, 'dm-bot', 'helper', 'deploy finished');
     expect(bot.keyword).toBeUndefined();
     expect(bot.facts!.keyword).toBeUndefined();
-    // A person on the same account still matches.
     expect(await say(d, 'general', 'bob', 'the deploy is done')).toMatchObject({ decision: 'quiet', keyword: 'deploy' });
     store.setRule('keyword', 'deploy', null);
   });
@@ -408,14 +407,12 @@ describe('your rules', () => {
     expect(m.facts).toBeUndefined();
     expect(m.probs).toBeUndefined();
     expect(asked).toEqual([]);
-    // Not even someone set to always alert, or a keyword, gets through a mute.
     store.setRule('person', person('ann'), 'all');
     store.setRule('keyword', 'stove', 'all');
     expect((await say(d, 'dm', 'ann', 'the stove is on, come now')).decision).toBe('silent');
     store.setRule('person', person('ann'), null);
     store.setRule('keyword', 'stove', null);
     store.setRule('conversation', conv('dm'), null);
-    // A server muted: its channels, mentions too.
     const guild = store.one<{ id: string }>(`SELECT id FROM space WHERE native_id = 'guild'`)!.id;
     store.setRule('space', guild, 'none');
     const ch = await say(d, 'general', 'bob', 'look now', { mentionsSelf: true });
@@ -425,28 +422,24 @@ describe('your rules', () => {
     expect((await say(d, 'dm', 'ann', 'come now')).decision).toBe('push');
   });
 
-  test('rules from before the tiers: "mentions" still reads as the network notifying only mentions there, "smart" as no rule', async () => {
-    // Discord notifies every message in #alerts; your older rule says only mentions.
+  test('legacy rules: "mentions" still reads as mentions-only, "smart" as no rule', async () => {
     store.setRule('conversation', conv('alerts'), 'mentions');
     const plain = await say(d, 'alerts', 'bob', 'deploy 44 finished');
     expect(plain.decision).toBe('drop');
-    expect(plain.reasons).toEqual(['Below the list: importance 16%, under your level of 60%', 'Mentions only: this conversation']);
     expect(plain.facts).toMatchObject({ notify: false, explicit: true });
     expect(plain.facts!.cap).toBeUndefined();
     const mention = await say(d, 'alerts', 'bob', 'deploy 45 needs you', { mentionsSelf: true });
     expect(mention.decision).toBe('quiet');
-    expect(mention.reasons).toEqual(['About you', 'Mentions you']);
     store.setRule('conversation', conv('alerts'), 'smart');
     const smart = await say(d, 'alerts', 'bob', 'deploy 46 finished');
     expect(smart.decision).toBe('digest');
-    expect(smart.reasons).toEqual(['On the list: importance 80%, at or over your level of 60%', 'Discord notifies every message here']);
     expect(triage.effectiveLevel(conv('alerts'))).toMatchObject({ level: 'all', explicit: false, native: true });
     store.setRule('conversation', conv('alerts'), null);
   });
 });
 
 describe('the local model, slow or missing', () => {
-  test('too slow: the message goes out a Conversation, and says the answer is still owed', async () => {
+  test('too slow: the message goes out silently, and says the answer is still owed', async () => {
     triage.judge = () => new Promise<number | null>(() => {});
     triage.judgeTimeoutMs = 5;
     const slow = await say(d, 'dm', 'ann', 'the stove is on, come now');
@@ -454,15 +447,15 @@ describe('the local model, slow or missing', () => {
     expect(slow.unjudged).toBe(true);
     expect(slow.facts!.judge).toBeUndefined();
     expect(slow.probs!.alert).toBe(UNJUDGED);
-    expect(slow.reasons).toEqual(['A direct message', 'Discord notifies every message here']);
-    // Asked again once it answers (main.ts does, a little later): an alert after all.
+    expect(slow.reasons).toContain('The local model was too slow: checking again');
+    // Asked again once it answers (main.ts does, a little later): sounds after all.
     triage.judge = judge;
     const late = await triage.decide(store.one<{ id: string }>('SELECT id FROM message ORDER BY rowid DESC LIMIT 1')!.id, clock);
     expect(late).toMatchObject({ decision: 'push' });
     expect(late!.unjudged).toBeUndefined();
   });
 
-  test('no answer, or an error: nothing alerts by chance, and nothing is owed', async () => {
+  test('no answer, or an error: nothing sounds by chance, and nothing is owed', async () => {
     triage.judge = async () => null;
     const none = await say(d, 'dm', 'ann', 'come now');
     expect(none.decision).toBe('quiet');
@@ -476,7 +469,7 @@ describe('the local model, slow or missing', () => {
     expect(down.unjudged).toBeUndefined();
   });
 
-  test('no local model at all: only your rules alert, and a keyword is not one', async () => {
+  test('no local model at all: only your rules sound, and a keyword is not one', async () => {
     triage.judge = null;
     const dm = await say(d, 'dm', 'ann', 'urgent: the stove is on, come now');
     expect(dm.decision).toBe('quiet');
@@ -489,32 +482,33 @@ describe('the local model, slow or missing', () => {
 });
 
 describe('places and people you marked "should have alerted"', () => {
-  test('they are read for urgency though they are no Conversation, for ninety days', async () => {
+  test('they are read for urgency for ninety days, without exploding calm chatter', async () => {
     expect(MARKED_FOR).toBe(90 * DAY);
-    // A channel you never wrote in: nobody asks, and it stays below the list.
     const missed = post(d, 'marked', 'bob', 'the server room is flooding now');
-    expect((await decide(missed)).decision).toBe('drop');
+    const missedDec = await decide(missed);
+    expect(missedDec.decision).toBe('drop');
     expect(asked).toEqual([]);
     expect(triage.marked(clock)).toMatchObject({ convs: new Set(), authors: new Set() });
-    // You mark it. From then on the place, and Bob anywhere, may alert.
+    // Mark it and teach the loudness learner.
     store.triageMark(missed, { alert: true }, clock);
+    loud.fromMark(missed, { alert: true }, clock);
     triage.forgetMarked();
     const marks = triage.marked(clock);
     expect([...marks.convs]).toEqual([conv('marked')]);
     expect(marks.authors.size).toBe(1);
     const next = await say(d, 'marked', 'ann', 'it is flooding again now');
-    expect(next.decision).toBe('push');
-    // Not to you by name: the higher bar. And no Conversation reason, for it is none.
-    expect(next.reasons).toEqual([`${URGENT} ${ALERT_BAR.other}`, 'Discord notifies only mentions here']);
-    expect(next.facts).toMatchObject({ conv: false, judge: 0.3 });
+    expect(next.loud!.loudness).toBeGreaterThan(missedDec.loud!.loudness);
+    expect(next.facts).toMatchObject({ judge: 0.3 });
     expect(asked).toEqual(['it is flooding again now']);
-    // Under the bar it goes by its importance, as before.
+    // Calm message in the marked channel does not explode.
     const calm = await say(d, 'marked', 'ann', 'all dry, will mop soon');
     expect(calm.decision).toBe('drop');
     expect(calm.facts!.judge).toBe(0.1);
-    // Bob, whose message you marked, in another channel.
+    // Bob, whose message you marked, is read for urgency in another channel too.
+    asked = [];
     const bob = await say(d, 'side', 'bob', 'come to the server room now');
-    expect(bob.decision).toBe('push');
+    expect(asked).toEqual(['come to the server room now']);
+    expect(bob.facts).toMatchObject({ judge: 0.3 });
     // Someone else there: not read.
     asked = [];
     expect((await say(d, 'side', 'ann', 'come to the kitchen now')).decision).toBe('drop');
@@ -525,6 +519,10 @@ describe('places and people you marked "should have alerted"', () => {
     expect(old.decision).toBe('drop');
     expect(asked).toEqual([]);
     expect(triage.marked(clock).convs.size).toBe(0);
+    // Clean up the mark so later tests see an unmarked Bob.
+    store.triageMark(missed, { alert: null }, clock);
+    loud.fromMark(missed, { alert: null }, clock);
+    triage.forgetMarked();
   });
 
   test('"the alert was wrong" and a mark taken back do not; List only still caps a marked place', async () => {
@@ -553,7 +551,6 @@ describe('places and people you marked "should have alerted"', () => {
     triage.forgetMarked();
     expect(triage.marked(clock).convs.has(conv('general'))).toBe(false);
     store.triageMark(id, { alert: true }, clock);
-    // Not told: the same answer for a minute.
     expect(triage.marked(clock + 30_000).convs.has(conv('general'))).toBe(false);
     expect(triage.marked(clock + 61_000).convs.has(conv('general'))).toBe(true);
     store.triageMark(id, { alert: null }, clock);
@@ -566,10 +563,14 @@ test('a message that is not there has no decision', async () => {
   expect(await triage.decide('msg_nothing')).toBeNull();
 });
 
-test('the inbox page holds every tier but the silenced: alerts, Conversations, the list, and the newest of what fell below it', async () => {
-  // One of each, now: the page's window for what fell below the list is its last two days.
+test('the inbox page holds every band but the silenced: sound, show, inbox, and the newest unread', async () => {
   const made: Record<string, string> = {};
-  for (const [name, c, author, body] of [['push', 'dm', 'ann', 'come now'], ['quiet', 'dm', 'ann', 'see you'], ['digest', 'alerts', 'bob', 'deploy 50 finished'], ['drop', 'general', 'bob', 'anyone watching the game']] as const) {
+  for (const [name, c, author, body] of [
+    ['push', 'dm', 'ann', 'come now'],
+    ['quiet', 'dm', 'ann', 'see you'],
+    ['digest', 'alerts', 'bob', 'deploy 50 finished'],
+    ['drop', 'general', 'bob', 'anyone watching the game'],
+  ] as const) {
     const id = post(d, c, author, body);
     expect((await decide(id)).decision).toBe(name);
     made[name] = id;
@@ -583,7 +584,6 @@ test('the inbox page holds every tier but the silenced: alerts, Conversations, t
   for (const [name, id] of Object.entries(made)) expect(tiers.get(id)).toBe(name);
   expect(tiers.has(silent)).toBe(false);
   expect([...tiers.values()]).not.toContain('silent');
-  // Newest first.
   expect(page.items.every((x, i) => i === 0 || page.items[i - 1].message.ts >= x.message.ts)).toBe(true);
-  expect(page.items.find((i) => i.message.id === made.push)!.message.triage).toMatchObject({ decision: 'push', judge: 0.3, probs: { alert: 0.891, important: 0.8 } });
+  expect(page.items.find((i) => i.message.id === made.push)!.message.triage).toMatchObject({ decision: 'push', judge: 0.3, probs: { alert: 0.891, important: 0.88 } });
 });

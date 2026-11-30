@@ -89,8 +89,12 @@ export interface Stay {
   targets: string[];
 }
 
-/** Opens worth learning from and asking about: a choice you made. App start and resuming are not. */
-export const isChoice = (s: Pick<Stay, 'source' | 'active'>) => s.source !== 'start' && s.source !== 'resume' && (s.active >= 3 || s.source === 'notification' || s.source === 'toast');
+/**
+ * Opens worth learning from and asking about: a choice you made. App start and resuming are not, and a brief passive
+ * glance (under 10 s with no message sent, not from a notification or toast) is usually clearing an unread badge.
+ */
+export const isChoice = (s: Pick<Stay, 'source' | 'active'> & { sent?: number }) =>
+  s.source !== 'start' && s.source !== 'resume' && (s.active >= 10 || (s.sent ?? 0) > 0 || s.source === 'notification' || s.source === 'toast');
 
 export interface World {
   convs: Map<string, Conv>;

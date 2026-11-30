@@ -56,8 +56,10 @@ const SAY_AFTER = 10;
 
 const KEY = 'inbox_rank';
 const MAIL_KEY = 'inbox_rank_mail';
+/** Bump when the chat order's features, objective or open filter change: a model saved before refits at start. */
+export const RANK_MODEL_VERSION = 2;
 /** Bump when the order with mail's features or rows change meaning: a model saved before is fitted again at start. */
-export const MAIL_MODEL_VERSION = 1;
+export const MAIL_MODEL_VERSION = 2;
 
 export class InboxRanker implements AttentionJudge {
   model: RankModel;
@@ -101,7 +103,8 @@ export class InboxRanker implements AttentionJudge {
         return null;
       }
     };
-    this.model = load(KEY) ?? PRIOR;
+    const saved = load(KEY);
+    this.model = saved && saved.v === RANK_MODEL_VERSION ? saved : PRIOR;
     const mail = load(MAIL_KEY);
     this.mailModel = mail && mail.v === MAIL_MODEL_VERSION ? mail : PRIOR;
   }
@@ -298,9 +301,9 @@ export class InboxRanker implements AttentionJudge {
       }
       const put = this.store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`);
       if (chatsToo) {
-        this.model = moments.length ? await run(fitRankSteps(moments, now, FIT)) : { ...PRIOR, fitAt: now };
+        this.model = { ...(moments.length ? await run(fitRankSteps(moments, now, FIT)) : { ...PRIOR, fitAt: now }), v: RANK_MODEL_VERSION };
         put.run(KEY, JSON.stringify(this.model));
-      } else this.model = { ...this.model, fitAt: now };
+      } else this.model = { ...this.model, fitAt: now, v: RANK_MODEL_VERSION };
       if (mail) {
         this.mailModel = { ...(withMail.length ? await run(fitRankSteps(withMail, now, FIT)) : { ...PRIOR, fitAt: now }), v: MAIL_MODEL_VERSION };
         put.run(MAIL_KEY, JSON.stringify(this.mailModel));

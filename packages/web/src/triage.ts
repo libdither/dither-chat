@@ -49,23 +49,9 @@ export async function loadPolicy() {
   } catch {}
 }
 
-/** The importance a message needs to reach the phone's list, 0 to 1. */
-export async function setListLevel(level: number) {
-  triagePolicy.value = await api<P.TriagePolicyView>('/api/triage/level', { method: 'PUT', body: { level } });
-}
-
 /** Forget something it learned, for good; or let it be learned again. */
 export async function forgetFactor(key: string, rejected: boolean) {
   triagePolicy.value = await api<P.TriagePolicyView>(`/api/triage/factors/${encodeURIComponent(key)}`, { body: { rejected } });
-}
-
-/** What the candidate model, running in shadow, would have put on the list lately. */
-export const triageShadow = signal<P.TriageShadowView | null>(null);
-
-export async function loadShadow() {
-  try {
-    triageShadow.value = await api<P.TriageShadowView>('/api/triage/shadow');
-  } catch {}
 }
 
 /** How well "needs a reply" chances matched what you did (docs/inbox.md, "Needs a reply"): How it sorts shows it. */

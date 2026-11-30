@@ -29,7 +29,7 @@
     "live.message.fields": { "measured": 71, "budget": 71, "reason": "The order with mail runs in shadow (docs/inbox.md \"Mail in the learned order\"): every inbox row's view carries its score as `shadow`, one field per attention view" },
     "live.message.events": { "measured": 4, "budget": 4, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" },
     "live.triaged.bytes": { "measured": 858, "budget": 876 },
-    "live.triaged.fields": { "measured": 40, "budget": 40 },
+    "live.triaged.fields": { "measured": 41, "budget": 41, "reason": "Unified loudness triage (triage.ts, loudness.ts): every decided chat message carries triage.loudness (0-100) on the live message view" },
     "live.triaged.events": { "measured": 2, "budget": 2 },
     "sync.missed.bytes": { "measured": 1205, "budget": 1218, "reason": "The hub's code (`build`, its git commit) in the bootstrap and each sync answer: a page back after a restart says whether it was an update (docs/sync.md \"Restarts\")" },
     "sync.missed.fields": { "measured": 56, "budget": 56, "reason": "The hub's code (`build`, its git commit) in the bootstrap and each sync answer: a page back after a restart says whether it was an update (docs/sync.md \"Restarts\")" },

@@ -1,17 +1,16 @@
 /**
- * One loudness scale (loudness.ts, loudlearn.ts, checkin.ts, docs/notifications.md): the bands from want, can-wait,
- * owed and the moment; your rules on top; each answer moving only the part it names; check-ins picked half at random
- * with their chance kept; and the tiers deciding while it runs in shadow.
+ * One loudness scale (loudness.ts, loudlearn.ts, docs/notifications.md): the bands from want (social topology,
+ * intimacy, novelty, smooth participation), can-wait, owed and the moment; your rules on top; each answer moving only
+ * the part it names; single-mark calibration without explosion; negative implicit outcomes; and the hub deciding by it.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { asBand, bandOf, LOUD_BANDS } from '@dither-chat/protocol';
-import type { Facts } from '../src/learn.ts';
-import { BAND_DECISION, emptyAttnModel, loudness, momentKeys, trainAttn, type AttnExample, type LoudInput, type Moment } from '../src/loudness.ts';
+import { judgedAlert, type Example, type Facts } from '../src/learn.ts';
+import { BAND_DECISION, emptyAttnModel, intimacyOf, loudness, momentKeys, participationOf, trainAttn, wantPrior, type AttnExample, type LoudInput, type Moment } from '../src/loudness.ts';
 import { behaviourLabel, LoudLearner, markRouted, routed } from '../src/loudlearn.ts';
-import type { Example } from '../src/learn.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { dayBounds, dayOf, loudnessScores } from '../src/scorecard.ts';
 import { Triage } from '../src/triage.ts';
@@ -24,7 +23,7 @@ const DAY = 24 * HOUR;
 
 const facts = (f: Partial<Facts> = {}): Facts => ({ network: 'signal', shape: 'direct', conversation: 'c1', spaces: [], author: 'p1', bot: false, mention: false, reply: false, question: false, urgent: false, active: false, media: false, base: 'drop', known: true, ...f });
 const free: Moment = { desk: false, hour: 14, sinceSound: null, quiet: false };
-const input = (x: Partial<LoudInput> = {}): LoudInput => ({ facts: facts(), words: ['coming', 'leave'], importance: 0.8, alert: 0.9, why: ['dm'], moment: free, ...x });
+const input = (x: Partial<LoudInput> = {}): LoudInput => ({ facts: facts(), words: ['coming', 'leave'], alert: 0.9, part: participationOf('direct', 2, null, 0), moment: free, ...x });
 
 describe('the scale', () => {
   const m = emptyAttnModel();
@@ -46,15 +45,37 @@ describe('the scale', () => {
     expect(quiet.reasons.some((r) => r.text.startsWith('Quiet hours') && r.by < 0)).toBe(true);
   });
 
-  test('a busy channel you do not take part in stays out of the way; one that keeps for days is not shown now', () => {
-    const channel = loudness(input({ facts: facts({ shape: 'channel', author: 'p9', known: false }), importance: 0.2, alert: undefined, why: [] }), m);
-    expect(['unread', 'inbox']).toContain(channel.band);
-    // A group you are not talking in, that the network notifies: wanted, keeps for days, so it waits.
-    const keeps = loudness(input({ facts: facts({ shape: 'group' }), alert: undefined, why: [] }), m);
-    expect(['show', 'inbox']).toContain(keeps.band);
-    expect(keeps.loudness).toBeLessThan(55);
-    // A friend's "ok" in a DM shows now, silently, as a Conversation did.
+  test('a busy channel or idle group stays out of the way; a friend DM still shows silently', () => {
+    const channel = loudness(input({ facts: facts({ shape: 'channel', author: 'p9', known: false, native: 'mentions', notify: false }), alert: undefined, part: participationOf('channel', 0, null, 0) }), m);
+    expect(channel.band).toBe('unread');
+    // A small idle group you have not participated in waits in the inbox, not the shade.
+    const smallIdle = loudness(input({ facts: facts({ shape: 'group', members: 4 }), alert: undefined, part: participationOf('group', 4, null, 0) }), m);
+    expect(smallIdle.band).toBe('inbox');
+    // A large megagroup (100+ members) stays quiet in unread.
+    const mega = loudness(input({ facts: facts({ shape: 'group', members: 120 }), alert: undefined, part: participationOf('group', 120, null, 0) }), m);
+    expect(mega.band).toBe('unread');
+    // A friend's "ok" in a DM shows now, silently.
     expect(loudness(input({ alert: 0.01 }), m).band).toBe('show');
+  });
+
+  test('social topology: group intimacy, smooth participation decay, and first-contact novelty', () => {
+    expect(intimacyOf('direct')).toBe(1);
+    expect(intimacyOf('group', 4)).toBeCloseTo(0.5, 4);
+    expect(intimacyOf('group', 100)).toBeLessThan(0.16);
+    expect(intimacyOf('channel')).toBe(0.1);
+    // Brand-new small group (<=10 members, novel=true) surfaces at show even with zero prior self messages.
+    const novelSmall = loudness(input({ facts: facts({ shape: 'group', members: 4, novel: true }), alert: undefined, part: participationOf('group', 4, null, 0) }), m);
+    expect(novelSmall.band).toBe('show');
+    expect(wantPrior(facts({ shape: 'group', members: 4, novel: true }), participationOf('group', 4, null, 0))).toBeGreaterThanOrEqual(0.8);
+    // Smooth participation decay: in a 118-person group, active 5m ago shows silently, but 2h later decays back to unread (no 24h cliff).
+    const activeMega = loudness(input({ facts: facts({ shape: 'group', members: 118 }), alert: 0.01, part: participationOf('group', 118, 5 * MIN, 0) }), m);
+    const laterMega = loudness(input({ facts: facts({ shape: 'group', members: 118 }), alert: 0.01, part: participationOf('group', 118, 2 * HOUR, 0) }), m);
+    expect(activeMega.band).toBe('show');
+    expect(laterMega.band).toBe('unread');
+    // In a small 4-person group where you regularly answer (habit), calm messages show silently.
+    const regularSmall = loudness(input({ facts: facts({ shape: 'group', members: 4 }), alert: 0.01, part: participationOf('group', 4, 3 * DAY, 0.5) }), m);
+    expect(regularSmall.band).toBe('show');
+    expect(regularSmall.loudness).toBeGreaterThan(loudness(input({ facts: facts({ shape: 'group', members: 4 }), alert: 0.01, part: participationOf('group', 4, null, 0) }), m).loudness);
   });
 
   test('a second sound within minutes costs more than the first', () => {
@@ -66,10 +87,11 @@ describe('the scale', () => {
     expect(momentKeys({ ...free, hour: 2 })).toContain('hour:night');
   });
 
-  test('your rules stay absolute: Always alert is 100, List only at most the bottom of Show', () => {
-    expect(loudness(input({ rule: 'always', alert: 0.01, importance: 0.05 }), m)).toMatchObject({ loudness: 100, band: 'sound' });
+  test('your rules stay absolute: Always alert is 100, List only caps strictly at Inbox (< 30)', () => {
+    expect(loudness(input({ rule: 'always', alert: 0.01 }), m)).toMatchObject({ loudness: 100, band: 'sound' });
     const listed = loudness(input({ rule: 'list' }), m);
-    expect(listed.loudness).toBeLessThan(55);
+    expect(listed.band).toBe('inbox');
+    expect(listed.loudness).toBeLessThan(30);
   });
 
   test('the nudge: less readily sounds less, more readily more; nothing caps it', () => {
@@ -93,13 +115,13 @@ describe('the scale', () => {
     expect(urgent?.by).toBeGreaterThan(0);
     expect(r.some((x) => x.text === 'A direct message' && x.by > 0)).toBe(true);
     // A person waiting on you adds, most where it decides between a quiet row and the inbox.
-    const later = (owed: number) => loudness(input({ alert: 0.01, importance: 0.3, why: [], owed }), m).loudness;
+    const later = (owed: number) => loudness(input({ facts: facts({ shape: 'group', members: 4 }), alert: 0.01, part: participationOf('group', 4, null, 0), owed }), m).loudness;
     expect(later(0.9)).toBeGreaterThan(later(0));
   });
 });
 
 describe('each answer moves only the part it names', () => {
-  const base: AttnExample = { facts: facts({ shape: 'group', conversation: 'g1', author: 'ann', spaces: ['s1'] }), words: ['deploy', 'failed'], why: ['wrote'], importance: 0.5, alert: 0.3, moment: { keys: ['all', 'hour:day', 'desk'], by: 0 }, weight: 0, at: 0 };
+  const base: AttnExample = { facts: facts({ shape: 'group', members: 4, conversation: 'g1', author: 'ann', spaces: ['s1'] }), words: ['deploy', 'failed'], part: participationOf('group', 4, 10 * MIN, 0), alert: 0.3, moment: { keys: ['all', 'hour:day', 'desk'], by: 0 }, weight: 0, at: 0 };
   const ans = (x: Record<string, unknown>) => ({ at: 0, scope: null, reason: null, wait: null, ...x });
   const fit = (rows: AttnExample[]) => trainAttn(rows, new Set(), 0);
 
@@ -148,13 +170,38 @@ describe('each answer moves only the part it names', () => {
     expect(Object.keys(mm.wait)).toEqual(['conv:g1']);
   });
 
-  test('what you did: answered 0.3, opened 0.1, but not right after a sound, swiped 0.05', () => {
+  test('single-mark calibration: one should_alert in a 101-member group does not explode calm messages, and moment updates shrink toward prior', () => {
+    const megaF = facts({ shape: 'group', members: 101, conversation: 'mega', author: 'ann', known: false, notify: true, native: 'all' });
+    const megaPart = participationOf('group', 101, null, 0);
+    const marked = markRouted('should_alert', (x) => ({ facts: megaF, words: ['urgent'], part: megaPart, alert: judgedAlert(0.3, 0.2), weight: 1, at: 0, ...x }));
+    const fitted = trainAttn(marked, new Set(), 0);
+    const calm = loudness({ facts: { ...megaF, author: 'bob' }, words: ['hello'], part: megaPart, alert: 0.01, moment: free }, fitted);
+    expect(calm.band).toBe('unread');
+    expect(calm.loudness).toBeLessThan(15);
+    // Repeated moment nudges stay bounded via L2 shrinkage instead of growing linearly.
+    const manyBad = Array.from({ length: 20 }, (_, i) => routed(ans({ answer: 'quieter', reason: 'bad_moment', at: i }), base, 1)).flat();
+    const mBad = trainAttn(manyBad, new Set(), 0);
+    expect(mBad.moment.desk).toBeGreaterThan(0);
+    expect(mBad.moment.desk).toBeLessThanOrEqual(1.5);
+    const oneBad = trainAttn(routed(ans({ answer: 'quieter', reason: 'bad_moment' }), base, 1), new Set(), 0);
+    expect(oneBad.moment.desk).toBeCloseTo(0.25, 2);
+  });
+
+  test('what you did: direct engagement positives and real negative burst outcomes', () => {
     const o = { id: 'm', conv: 'c', ts: 0, engaged: false, seenLive: false, nextOwn: null, answered: false, reacted: false, decision: 'quiet', notified: true, shown: true, suppressed: false, dismissed: false, tapped: null, tapDwell: null, opened: null, openDwell: null, burstFirst: true, lullFirst: true, unprompted: false, addressed: false, observed: 2 * DAY };
     expect(behaviourLabel({ ...o, answered: true, nextOwn: 10 * MIN })).toEqual({ want: 1, weight: 0.3 });
-    expect(behaviourLabel({ ...o, opened: 30 * MIN, openDwell: 20 })).toEqual({ want: 1, weight: 0.1 });
+    expect(behaviourLabel({ ...o, reacted: true })).toEqual({ want: 1, weight: 0.3 });
+    expect(behaviourLabel({ ...o, tapped: 10 * MIN, tapDwell: 20 })).toEqual({ want: 1, weight: 0.15 });
+    // Quick reflex tap right after a sound is not a positive label.
     expect(behaviourLabel({ ...o, decision: 'push', tapped: 30_000, tapDwell: 20 })).toBeNull();
-    expect(behaviourLabel({ ...o, decision: 'push', tapped: 30 * MIN, tapDwell: 20 })).toEqual({ want: 1, weight: 0.1 });
-    expect(behaviourLabel({ ...o, dismissed: true })).toEqual({ want: 0, weight: 0.05 });
+    expect(behaviourLabel({ ...o, decision: 'push', tapped: 30 * MIN, tapDwell: 20 })).toEqual({ want: 1, weight: 0.15 });
+    // Brief passive open (< 15s) does NOT teach want=1; a longer unprompted read (>= 15s) is a weak positive.
+    expect(behaviourLabel({ ...o, notified: false, shown: false, unprompted: true, opened: 30 * MIN, openDwell: 8 })).toBeNull();
+    expect(behaviourLabel({ ...o, notified: false, shown: false, unprompted: true, opened: 30 * MIN, openDwell: 20 })).toEqual({ want: 1, weight: 0.05 });
+    // Negative implicit labels: dismissed, ignored notified burst after 24h, unengaged unaddressed burst.
+    expect(behaviourLabel({ ...o, dismissed: true })).toEqual({ want: 0, weight: 0.1 });
+    expect(behaviourLabel({ ...o, notified: true, shown: true, opened: null, observed: 2 * DAY })).toEqual({ want: 0, weight: 0.08 });
+    expect(behaviourLabel({ ...o, notified: false, shown: false, opened: null, observed: 2 * DAY })).toEqual({ want: 0, weight: 0.03 });
   });
 });
 
@@ -190,7 +237,7 @@ describe('through the hub', () => {
     triage = new Triage(store);
     triage.judge = async (text) => (/coming|leave/.test(text) ? 0.6 : 0.01);
     votes = new TriageVotes(store, triage);
-    loud = new LoudLearner(store, 'shadow');
+    loud = new LoudLearner(store);
     loud.mark = (id, marks) => void votes.mark(id, marks);
     triage.loud = loud;
     triage.momentOf = () => ({ desk: false, sinceSound: null });
@@ -200,13 +247,13 @@ describe('through the hub', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test('in shadow the tiers decide, and the loudness is stored beside them', async () => {
-    const T = Date.now();
+  test('the scale decides directly and stores loudness beside the decision', async () => {
+    const T = Date.UTC(2026, 10, 5, 14, 0);
     const id = post('dm', 'ann', T - 40 * MIN);
     const d = await decide(id, T - 40 * MIN);
     expect(d.decision).toBe('push');
-    expect(d.loud?.live).toBe(false);
-    expect(d.loud?.why).toContain('dm');
+    expect(d.loud?.live).toBe(true);
+    expect(d.loud?.band).toBe('sound');
     const row = store.one<{ loud: number }>('SELECT loud FROM triage WHERE message_id = ?', id)!;
     expect(row.loud).toBe(d.loud!.loudness);
     const view = store.messageView(id)!;
@@ -214,18 +261,14 @@ describe('through the hub', () => {
     expect(view.triage?.loudness).toBe(d.loud!.loudness);
   });
 
-  test('on, the band decides; a rule of yours still wins', async () => {
-    const on = new LoudLearner(store, 'on');
-    triage.loud = on;
-    try {
-      const T = Date.now();
-      const id = post('g', 'bo', T - 30 * MIN, 'lunch pics from saturday');
-      const d = await decide(id, T - 30 * MIN);
-      expect(d.loud?.live).toBe(true);
-      expect(d.decision).toBe(BAND_DECISION[d.loud!.band]);
-    } finally {
-      triage.loud = loud;
-    }
+  test('the band decides for groups too, including first-contact novelty for brand-new small groups', async () => {
+    const T = Date.UTC(2026, 10, 5, 15, 0);
+    const id = post('g', 'bo', T - 30 * MIN, 'lunch pics from saturday');
+    const d = await decide(id, T - 30 * MIN);
+    expect(d.loud?.live).toBe(true);
+    expect(d.facts?.novel).toBe(true);
+    expect(d.loud?.band).toBe('show');
+    expect(d.decision).toBe(BAND_DECISION[d.loud!.band]);
   });
 
   test('an answer asks why at most once a chat a day, and never twice in a row for the same answer', async () => {
@@ -264,8 +307,8 @@ describe('through the hub', () => {
     loud.ask = null;
   });
 
-  test('"could have waited" and "shouldn\'t have reached me" still teach the tiers, as "Not urgent" and "Less like this" did', async () => {
-    const T = Date.now();
+  test('"could have waited" and "shouldn\'t have reached me" also record legacy triage marks for mail/notices', async () => {
+    const T = Date.UTC(2026, 10, 5, 16, 0);
     const a = post('dm', 'ann', T - 20 * MIN);
     expect((await decide(a, T - 20 * MIN)).decision).toBe('push');
     loud.answer({ messageId: a, answer: 'could_wait', source: 'notification' });
@@ -365,7 +408,7 @@ describe('what you said in place teaches the scale', () => {
     triage.judge = async () => 0.05;
     votes = new TriageVotes(store, triage);
     // Decisions keep their loudness and what it was worked out from (a learner of its own, as main.ts has).
-    triage.loud = new LoudLearner(store, 'shadow');
+    triage.loud = new LoudLearner(store);
     triage.momentOf = () => ({ desk: false, sinceSound: null });
   });
   afterAll(() => {
@@ -390,10 +433,10 @@ describe('what you said in place teaches the scale', () => {
     }
     // An old vote from before the tiers, at half weight.
     store.db.query(`UPDATE triage SET feedback = 'digest', feedback_at = ? WHERE message_id = ?`).run(T - 20 * DAY, quiet[0]);
-    const was = { up: new LoudLearner(store, 'shadow').loudNow(loudish[0])!, down: new LoudLearner(store, 'shadow').loudNow(quiet[0])! };
+    const was = { up: new LoudLearner(store).loudNow(loudish[0])!, down: new LoudLearner(store).loudNow(quiet[0])! };
     store.db.exec(`DELETE FROM attn_answer`);
     store.db.exec(`DELETE FROM meta WHERE key = 'attn_model'`);
-    const l = fresh(new LoudLearner(store, 'shadow'));
+    const l = fresh(new LoudLearner(store));
     const kept = store.raw<{ answer: string; n: number }>(`SELECT answer, COUNT(*) AS n FROM attn_answer WHERE source = 'mark' GROUP BY answer ORDER BY answer`);
     expect(kept).toEqual([
       { answer: 'less', n: 6 },
@@ -401,7 +444,7 @@ describe('what you said in place teaches the scale', () => {
     ]);
     // Again: nothing changes (each mark has its own answer id).
     expect(l.syncMarks()).toBe(0);
-    expect(fresh(new LoudLearner(store, 'shadow')).syncMarks()).toBe(0);
+    expect(fresh(new LoudLearner(store)).syncMarks()).toBe(0);
     // The first round learns them: the marked server issues louder, the photo dumps quieter.
     l.daily(T);
     expect(l.loudNow(loudish[0])!).toBeGreaterThan(was.up);
@@ -410,18 +453,19 @@ describe('what you said in place teaches the scale', () => {
     // A model that has learned the marks does not need a round of its own after the next start.
     l.daily(T + MIN);
     const learnedAt = l.model.learnedAt;
-    const again = fresh(new LoudLearner(store, 'shadow'));
+    const again = fresh(new LoudLearner(store));
     again.daily(T + 2 * MIN);
     expect(again.model.learnedAt).toBe(learnedAt);
   });
 
   test('each mark moves the scale its own way, at full weight; an old vote at half', () => {
-    const facts = { network: 'signal', shape: 'group', conversation: 'c1', spaces: [], author: 'p1', bot: false, urgent: false, media: false, base: 'drop' } as never;
-    const base: AttnExample = { facts, words: ['lunch'], why: [], importance: 0.4, alert: 0.1, weight: 0, at: 0 };
+    const facts = { network: 'signal', shape: 'group', members: 4, conversation: 'c1', spaces: [], author: 'p1', bot: false, urgent: false, media: false, base: 'drop' } as never;
+    const part = participationOf('group', 4, null, 0);
+    const base: AttnExample = { facts, words: ['lunch'], part, alert: 0.1, weight: 0, at: 0 };
     const e = (x: Partial<AttnExample>): AttnExample => ({ ...base, ...x, weight: 1, at: 0 });
     const m0 = emptyAttnModel();
-    const at = (rows: AttnExample[]) => loudness({ facts, words: ['lunch'], importance: 0.4, alert: 0.1, why: [], moment: free }, trainAttn(rows, new Set(), 0)).loudness;
-    const start = loudness({ facts, words: ['lunch'], importance: 0.4, alert: 0.1, why: [], moment: free }, m0).loudness;
+    const at = (rows: AttnExample[]) => loudness({ facts, words: ['lunch'], part, alert: 0.1, moment: free }, trainAttn(rows, new Set(), 0)).loudness;
+    const start = loudness({ facts, words: ['lunch'], part, alert: 0.1, moment: free }, m0).loudness;
     const times = (k: number, x: AttnExample[]) => Array.from({ length: k }, () => x).flat();
     expect(at(times(5, markRouted('should_alert', e)))).toBeGreaterThan(start);
     expect(at(times(5, markRouted('less', e)))).toBeLessThan(start);
@@ -436,7 +480,7 @@ describe('what you said in place teaches the scale', () => {
 
   test("a notification's buttons reach the scale, and count as signals given in place", async () => {
     const T = Date.now();
-    const l = fresh(new LoudLearner(store, 'shadow'));
+    const l = fresh(new LoudLearner(store));
     const a = post('g', 'ann', T - 9 * MIN, 'are we still on for tonight?');
     await decide(a, T - 9 * MIN);
     const signals = l.signals(T);
@@ -449,7 +493,7 @@ describe('what you said in place teaches the scale', () => {
 
   test("notices' and mail's marks teach it too, from where they are kept, and the old route takes them", async () => {
     const T = Date.now();
-    const l = fresh(new LoudLearner(store, 'shadow'));
+    const l = fresh(new LoudLearner(store));
     const facts = { network: 'email', shape: 'direct', conversation: 'mail-thread', spaces: [], author: 'sender', bot: false, urgent: false, media: false, base: 'drop' } as never;
     const others: Example[] = [
       { facts, words: ['newsletter'], y: { important: 0 }, weight: 1, vote: true, at: T - HOUR },

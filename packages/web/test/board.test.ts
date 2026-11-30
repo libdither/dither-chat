@@ -1,6 +1,6 @@
 /** src/board.ts: How it sorts' four sections, its lines per conversation, and the badge counted from them. */
 import { expect, test } from 'bun:test';
-import { BELOW_DAYS, BELOW_SHOWN, isMailItem, lineKey, linesOf, listPreview, reasonsOf, topImportance, topTier, triageBoard, type BoardItem } from '../src/board.ts';
+import { BELOW_DAYS, BELOW_SHOWN, isMailItem, lineKey, linesOf, reasonsOf, topImportance, topTier, triageBoard, type BoardItem } from '../src/board.ts';
 
 const DAY = 86_400_000;
 const now = 100 * DAY;
@@ -185,24 +185,4 @@ test('the highest tier among messages, by what was decided', () => {
   expect(topTier([msg('a', 'drop')])).toBe('drop');
   expect(topTier([msg('a', 'silent')])).toBe(null);
   expect(topTier([])).toBe(null);
-});
-
-test("the list's preview: chats a day at a level, from the hub's rows, said in words", () => {
-  const preview = [
-    { level: 0.1, perDay: 61.4 },
-    { level: 0.5, perDay: 2.9 },
-    { level: 0.6, perDay: 16.9 },
-    { level: 0.8, perDay: 1 },
-    { level: 0.9, perDay: 0 },
-  ];
-  expect(listPreview(preview, 0.6)).toBe('about 17 chats a day at this level (last week)');
-  expect(listPreview(preview, 0.1)).toBe('about 61 chats a day at this level (last week)');
-  // Under three a day the decimal stays; exactly one is one chat.
-  expect(listPreview(preview, 0.5)).toBe('about 2.9 chats a day at this level (last week)');
-  expect(listPreview(preview, 0.8)).toBe('about 1 chat a day at this level (last week)');
-  expect(listPreview(preview, 0.9)).toBe('about 0 chats a day at this level (last week)');
-  // A level between two tenths reads the nearest; one the hub has no row for says nothing.
-  expect(listPreview(preview, 0.62)).toBe('about 17 chats a day at this level (last week)');
-  expect(listPreview(preview, 0.3)).toBe(null);
-  expect(listPreview([], 0.6)).toBe(null);
 });

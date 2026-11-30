@@ -22,11 +22,11 @@ const DAY = 24 * HOUR;
 /** A message counts as answered when you write in its conversation within this long. */
 export const ANSWER_WINDOW = 30 * MIN;
 /** You wrote there this recently: you are already in the conversation. */
-export const ENGAGED = 15 * MIN;
+const ENGAGED = 15 * MIN;
 /** Alternations (your message right after someone else's) are counted over this long. */
 const ALTERNATION_WINDOW = 30 * MIN;
 /** Rates lose half their weight in a month, as in attention.ts. */
-export const RATE_HALF_LIFE = 30 * DAY;
+const RATE_HALF_LIFE = 30 * DAY;
 /** A visit on any device that was in use this recently: you are at a screen. */
 const DEVICE_ACTIVE = 2 * MIN;
 /** Rates start from this many messages' worth of a prior: a new conversation sits at the prior. */
@@ -34,11 +34,11 @@ const PRIOR_WEIGHT = 2;
 /** The prior chance you answer a message from someone else: logit 0 for a rate of it. */
 const ANSWER_PRIOR = 0.05;
 /** An opening: someone else's message after this long without one in its conversation. */
-export const OPENING_LULL = 5 * MIN;
+const OPENING_LULL = 5 * MIN;
 /** An opening counts as answered when you write there within this long. */
-export const OPENING_ANSWER = 3 * HOUR;
+const OPENING_ANSWER = 3 * HOUR;
 /** Openings' worth of "not answered" every conversation starts with: a new one sits at 0. */
-export const OPENING_PRIOR = 5;
+const OPENING_PRIOR = 5;
 /** The prior chance you open a push, and its weight. */
 const OPEN_PRIOR = 0.3;
 /** Longest gap that still counts for time since you last looked: 30 days. */

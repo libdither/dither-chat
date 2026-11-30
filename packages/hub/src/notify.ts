@@ -7,7 +7,6 @@ import type { Delivery } from './delivery.ts';
 import type { Devices } from './devices.ts';
 import type { MailNotice } from './mail/triage.ts';
 import type { NoticeDelivery } from './notices/index.ts';
-import type { PhoneList } from './phonelist.ts';
 import type { PushService } from './push.ts';
 import type { HubServer } from './server.ts';
 import type { Store } from './store.ts';
@@ -24,8 +23,6 @@ interface NotifierDeps {
   push: Pick<PushService, 'desktops' | 'notify'>;
   delivery: Pick<Delivery, 'listDue' | 'conversationDue' | 'plan'> & Partial<Pick<Delivery, 'inUse'>>;
   server: Pick<HubServer, 'notify' | 'warm' | 'watched'>;
-  /** Which list rows reach the phones (phonelist.ts). */
-  phone: Pick<PhoneList, 'list' | 'higher'>;
   /** The computer comes first (Settings): a chat being read on a computer gets no push. Absent: it does. */
   computerFirst?: () => boolean;
 }
@@ -89,35 +86,28 @@ export class Notifier {
   }
 
   /**
-   * An alert ('push') goes everywhere and sounds. A Conversation ('quiet') and a list row ('digest') go only to phones,
-   * silently, and to open pages as an entry in the list rather than a notification (docs/notifications.md). A message's
-   * push carries its tier, its importance and its id, so the row can be sorted and marked from where it shows. `level`
-   * says the same to an app from before the tiers, which knows only 'push' and 'quiet'. Each one gets an id the devices
-   * see (`nid`), so what they say happened to it lands in the activity log.
-   *
-   * A list row reaches the phones only as the phone's list allows (phonelist.ts, `prior`: the start alone puts it on
-   * the list); held, nothing is sent at all, as within the list's ten minutes (open pages show no list row anyway,
-   * state.ts `showsHere`). A Conversation or an alert in a chat ends its list episode.
+   * A sound ('push') goes everywhere and sounds. A silent show ('quiet') and a list row ('digest', for mail and
+   * notices) go only to phones, silently, and to open pages as an entry in the list rather than a notification
+   * (docs/notifications.md). A message's push carries its tier, its score and its id, so the row can be sorted and
+   * marked from where it shows. Each one gets an id the devices see (`nid`), so what they say happened to it lands in
+   * the activity log.
    *
    * A held one (a reminder you set on a network, the summary when quiet hours end) carries `keep`: it shows no
    * message's time, and no read closes it, only a tap or a swipe (docs/notifications.md, "Read elsewhere, gone here").
    *
    * A message's push is not sent at all, and the skip is logged (`push_skip`), when its chat is open at its newest
    * message on a computer in use (server.ts `watched`), unless a rule of yours made it an alert; or when it is a
-   * capped silent Conversation (`hold.capped`) and its chat had a push in the last ten minutes. Its line goes with the
-   * chat's next push, as a list row's does.
+   * capped silent show (`hold.capped`) and its chat had a push in the last ten minutes. Its line goes with the chat's
+   * next push.
    */
-  message(title: string, body: string, conversationId: string, messageId: string, reasons: string[], pushExtra: Record<string, unknown> = {}, kind: 'message' | 'held' = 'held', tier: Tier = 'push', importance: number | null = null, prior = true, hold: Hold = {}) {
-    const { store, activity, devices, push, delivery, server, phone } = this.d;
+  message(title: string, body: string, conversationId: string, messageId: string, reasons: string[], pushExtra: Record<string, unknown> = {}, kind: 'message' | 'held' = 'held', tier: Tier = 'push', importance: number | null = null, hold: Hold = {}) {
+    const { store, activity, devices, push, delivery, server } = this.d;
     // A chat's row in the list is brought up to date now and then, not with every message.
     if (tier === 'digest' && !delivery.listDue(conversationId)) return;
     if (kind === 'message') {
       const skip = !hold.rule && (this.d.computerFirst?.() ?? true) && server.watched(conversationId) ? 'watched' : hold.capped && !delivery.conversationDue(conversationId) ? 'capped' : null;
       if (skip) return activity.skipped({ messageId, conversationId, why: skip });
     }
-    if (kind === 'message' && tier === 'digest') {
-      if (!phone.list(conversationId, prior, store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ?', messageId)?.ts ?? Date.now(), Date.now(), importance).send) return;
-    } else if (kind === 'message') phone.higher(conversationId);
     const nid = activity.notification({ kind, messageId, conversationId });
     // Devices whose own rules keep this off them: their push is not sent, and their open pages show no toast.
     const addressed = kind === 'message' && devices.addressed(messageId);
@@ -152,10 +142,8 @@ export class Notifier {
    * conversation is the thread, which the app and the worker open beside the inbox.
    */
   mail(n: MailNotice) {
-    const { activity, devices, push, delivery, server, phone } = this.d;
+    const { activity, devices, push, delivery, server } = this.d;
     if (n.level === 'digest' && !delivery.listDue(n.threadId)) return;
-    if (n.level !== 'digest') phone.higher(n.threadId);
-    else if (!phone.list(n.threadId, n.prior ?? true, Date.now(), Date.now(), n.importance).send) return;
     const nid = activity.notification({ kind: 'message', messageId: n.messageId, conversationId: n.threadId });
     const quiet = devices.quietOn(n.threadId, n.addressed);
     const level = n.level === 'push' ? 'push' : 'quiet';
@@ -179,10 +167,8 @@ export class Notifier {
    * carries `noticeId`, which the worker and the app open under Notices. Returns whether it went out.
    */
   notice(n: NoticeDelivery): boolean {
-    const { activity, devices, push, delivery, server, phone } = this.d;
+    const { activity, devices, push, delivery, server } = this.d;
     if (n.level === 'digest' && !delivery.listDue(n.group)) return false;
-    if (n.level !== 'digest') phone.higher(n.group);
-    else if (!phone.list(n.group, n.prior, Date.now(), Date.now(), n.importance).send) return false;
     const nid = activity.notification({ kind: 'message', messageId: n.id, conversationId: n.group });
     const quiet = devices.quietOn(n.group, n.addressed);
     const level = n.level === 'push' ? 'push' : 'quiet';

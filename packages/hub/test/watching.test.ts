@@ -97,7 +97,6 @@ describe('the notifier holds a push back', () => {
     const pushed: string[] = [];
     const n = new Notifier({
       store,
-      phone: { list: () => ({ send: true }), higher: () => {} } as any,
       activity,
       devices: { addressed: () => false, quietOn: () => [] },
       push: {
@@ -111,7 +110,7 @@ describe('the notifier holds a push back', () => {
       server: { notify: () => {}, warm: async () => {}, watched: (cid) => watched.has(cid) },
     });
     const send = async (mid: string, cid: string, tier: Tier, hold: Hold = {}) => {
-      n.message('t', 'b', cid, mid, ['why'], {}, 'message', tier, 0.5, true, hold);
+      n.message('t', 'b', cid, mid, ['why'], {}, 'message', tier, 0.5, hold);
       await n.last;
     };
     return { pushed, send };
