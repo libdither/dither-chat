@@ -8,10 +8,15 @@ export function Sheet({ onClose, label, class: cls, tall, children }: { onClose:
   const gone = useRef(false);
   // The finger that held something down to open this lifts over its backdrop, and may click there.
   const opened = useRef(performance.now());
+  const mounted = useRef(true);
+  useLayoutEffect(() => () => void (mounted.current = false), []);
   const dismiss = () => {
     if (gone.current) return;
     gone.current = true;
-    slideAway(panel.current, onClose);
+    // Taken away before the slide ends (an item picked: it closes the sheet and goes somewhere, which closes every
+    // layer, this one again): nothing is left to close, and the close would land on the sheet opened since. A menu
+    // opened within 200 ms of a pick in the one before closed itself.
+    slideAway(panel.current, () => mounted.current && onClose());
   };
   useLayer(dismiss);
   useSheetDrag(panel, () => {
