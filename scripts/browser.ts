@@ -2,6 +2,10 @@
  * A private headless Chromium driven over the DevTools protocol, for verifying the PWA and taking
  * screenshots. It has its own throwaway profile and HOME; pass caCert to trust the hub's private CA.
  * Uses no dependency beyond chromium itself (and nix for certutil). Which browser: findBrowser().
+ *
+ * With $DITHER_JANK set, every page's main thread is held at random moments (jankOf below): any check that uses this
+ * file then runs as on a starved machine, which is where a race in the page shows. scripts/jank.ts runs a check many
+ * times that way and counts the failures (docs/testing.md "A race in the page").
  */
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,8 +46,55 @@ export function findBrowser(): string {
   throw new Error('no browser found: install chromium or Google Chrome, or set DITHER_CHROMIUM to one');
 }
 
-/** args: extra Chromium flags, e.g. a fake microphone for call tests. */
-export async function launch(opts: { caCert?: string; host?: string; args?: string[] } = {}) {
+/** How a page's main thread is held: for `min` to `max` ms at a time, with up to `gap` ms between two holds. */
+export interface Jank {
+  min: number;
+  max: number;
+  gap: number;
+  /** What the holds' lengths and gaps are drawn from: the same seed gives the same holds, in every document. */
+  seed: number;
+}
+
+/**
+ * $DITHER_JANK read: `1` holds for 50 to 400 ms with gaps of up to 400 ms, about half the time in all, which is what
+ * found a page fetched twice once in 18 tries where a hundred plain runs found nothing. `<min>-<max>/<gap>` sets
+ * them, and `@<seed>` after either names the seed (one is picked otherwise). Empty, unset or `0`: no jank.
+ */
+export function jankOf(spec: string | undefined, pick: () => number = () => Math.floor(Math.random() * 1e6)): Jank | null {
+  if (!spec || spec === '0') return null;
+  const m = /^(?:1|(\d+)-(\d+)\/(\d+))(?:@(\d+))?$/.exec(spec);
+  if (!m) throw new Error(`DITHER_JANK: "${spec}" is not 1 or <min>-<max>/<gap> in ms, with @<seed> after it if wanted`);
+  const [min, max, gap] = m[1] === undefined ? [50, 400, 400] : [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (max < min) throw new Error(`DITHER_JANK: a hold of ${min} to ${max} ms ends before it starts`);
+  return { min, max, gap, seed: m[4] === undefined ? pick() : Number(m[4]) };
+}
+
+/** The same again, as $DITHER_JANK takes it. */
+export const jankSpec = (j: Jank) => `${j.min}-${j.max}/${j.gap}@${j.seed}`;
+
+/**
+ * What runs in each new document: a loop that spins for a while, then leaves the thread for a while. Only the page
+ * itself: a frame of the same site shares its thread, and is held with it.
+ */
+const jankScript = (j: Jank) => `(() => {
+  if (window.top !== window) return;
+  let s = ${j.seed >>> 0};
+  const rnd = () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const hold = () => {
+    const until = performance.now() + ${j.min} + rnd() * ${j.max - j.min};
+    while (performance.now() < until);
+    setTimeout(hold, rnd() * ${j.gap});
+  };
+  setTimeout(hold, rnd() * ${j.gap});
+})()`;
+
+/**
+ * args: extra Chromium flags, e.g. a fake microphone for call tests. jank: hold each page's main thread (jankOf),
+ * $DITHER_JANK's when not given; null for none whatever the environment says.
+ */
+export async function launch(opts: { caCert?: string; host?: string; args?: string[]; jank?: Jank | null } = {}) {
+  const jank = opts.jank === undefined ? jankOf(process.env.DITHER_JANK) : opts.jank;
+  if (jank) console.log(`jank: each page's main thread held ${jank.min} to ${jank.max} ms at a time, up to ${jank.gap} ms apart (DITHER_JANK=${jankSpec(jank)})`);
   const home = mkdtempSync(join(tmpdir(), 'dither-browser-'));
   if (opts.caCert) {
     const nss = join(home, '.pki/nssdb');
@@ -86,7 +137,7 @@ export async function launch(opts: { caCert?: string; host?: string; args?: stri
     rmSync(home, { recursive: true, force: true });
     throw new Error(`chromium did not start in ${after} s (${state}); its stderr ends:\n${tail || '(nothing)'}`);
   }
-  const first = await attach(target.webSocketDebuggerUrl, port);
+  const first = await attach(target.webSocketDebuggerUrl, port, jank);
   const pages = [first];
   return {
     page: first.page,
@@ -96,6 +147,8 @@ export async function launch(opts: { caCert?: string; host?: string; args?: stri
     profileDir: home,
     /** The DevTools port, for targets of its own (service workers, other pages). */
     port,
+    /** How its pages' main threads are held, if they are. */
+    jank,
     /** Another page of the same browser (same profile, so the same service worker), in a window of its own if asked. */
     async newPage(url: string, o: { newWindow?: boolean } = {}): Promise<Page> {
       const { targetId } = await first.page.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank', newWindow: !!o.newWindow });
@@ -105,7 +158,7 @@ export async function launch(opts: { caCert?: string; host?: string; args?: stri
         if (!t) await Bun.sleep(100);
       }
       if (!t) throw new Error('no new page');
-      const next = await attach(t.webSocketDebuggerUrl, port);
+      const next = await attach(t.webSocketDebuggerUrl, port, jank);
       pages.push(next);
       await next.page.goto(url);
       return next.page;
@@ -120,7 +173,7 @@ export async function launch(opts: { caCert?: string; host?: string; args?: stri
 }
 
 /** A DevTools session with one page. */
-async function attach(wsUrl: string, port: number): Promise<{ page: Page; ws: WebSocket }> {
+async function attach(wsUrl: string, port: number, jank: Jank | null): Promise<{ page: Page; ws: WebSocket }> {
   const ws = new WebSocket(wsUrl);
   await new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = rej)));
   let seq = 0;
@@ -196,6 +249,8 @@ async function attach(wsUrl: string, port: number): Promise<{ page: Page; ws: We
   };
   await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
   await page.send('Page.enable');
+  // Before any document of this page: a reload or a new address is held from its first script on.
+  if (jank) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: jankScript(jank) });
   await page.send('Runtime.enable');
   await page.send('Network.enable');
   page.on('Runtime.exceptionThrown', (p) => errors.push(p.exceptionDetails?.exception?.description ?? p.exceptionDetails?.text));

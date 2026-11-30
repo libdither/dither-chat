@@ -214,6 +214,32 @@ kill %1 %2 %3 %4                                                       # or let 
   17,000 times in a day, each with a few turns of the event loop and its queries (0.6 s of jobs.test.ts's repeat run).
   Stop the loop, `advance` the clock to just before what the test waits for, then start the loop again.
 
+### A race in the page
+
+The same for the web app: a count in a browser check that is off once in CI and never on a desktop, even one held to
+two cores or with its CPU throttled, is a race between the page's own tasks. A throttle slows every task alike and
+keeps their order. What changes the order is the main thread being held at odd moments, as a starved runner holds it.
+
+- `DITHER_JANK=1 bun scripts/verify-timeline-scroll.ts` (or any check that uses `scripts/browser.ts`): every page the
+  check opens spins its main thread for 50 to 400 ms at a time, with gaps of up to 400 ms, from its first script on
+  and again after each reload. `DITHER_JANK=20-150/100` sets the hold and the longest gap. The check prints the seed
+  it took (`DITHER_JANK=50-400/400@7`), which names the same holds again.
+- `bun scripts/jank.ts -- <the check and its arguments>` runs the check 20 times that way, three at a time, each with
+  a seed of its own, and counts: which runs failed, the lines they failed on (most common first), each run's whole
+  output in a directory, and the command for one of them again. `--runs=`, `--parallel=`, `--jank=`, `--seed=`.
+  `{port}` and `{dir}` in the check's arguments become a free port and an empty directory for each run:
+  `bun scripts/jank.ts --runs=60 -- bun scripts/verify-perf.ts --ci --only desktop --web packages/web/dist --port {port} --work {dir}`.
+- Judge by counts, as above: the scroll that fetched two older pages for one was 420 messages for 360 in 1 CI run of
+  60 and in none of 100 plain runs on a desktop. `jank.ts` on `verify-perf.ts --ci --only desktop` failed 3 runs of 24
+  on the build before its fix, on the line CI failed on (`1x.older.msgs 360 420`), and none of 24 on the build after
+  (docs/perf.md, "Two pages for one at the top edge"). The counts verify-perf judges hold still while the page is
+  held, so a failure there is the page's order and not noise.
+- Then log what the code decided in the odd runs (a temporary build that pushes the decision's inputs to an array on
+  `window`, read back by the check when its count is off), and write the test that makes that order happen every
+  time.
+- A check that passes plain and fails held is not always a bug in the app: a wait in the check that is too short
+  for a page running at half speed fails too. Read which line failed before believing either.
+
 ### The hygiene check
 
 `bun run check:tests` (scripts/check-tests.ts) runs in CI's typecheck job and takes about 0.1 s. It reads every
