@@ -169,11 +169,10 @@ if (demo) {
   }, 2000);
 }
 const attention = new Attention(store, triage);
-attention.byLoudness = true;
 attention.affinityOf = (cid, peer) => loud.affinity({ conv: cid, author: peer });
 // The inbox's learned order (ranker.ts, docs/inbox.md). DITHER_INBOX_RANK=shadow works it out without sorting by it; off.
-// DITHER_INBOX_EXPLORE=0 sorts by its mean instead of a Thompson sample. DITHER_INBOX_MAIL: the order with mail is
-// worked out in shadow (the default), sorts chats and mail (`model`), or is left out (`off`).
+// DITHER_INBOX_EXPLORE=0 sorts by its mean instead of a Thompson sample. DITHER_INBOX_MAIL: the order with mail sorts
+// chats and mail together (`model`, the default), runs in shadow (`shadow`), or is left out (`off`).
 const ranker = new InboxRanker(
   store,
   triage,

@@ -81,9 +81,9 @@ function signNames(m: P.MessageView): (string | null | undefined)[] {
  */
 export function MailWords({ m, quoteAbove }: { m: P.MessageView; quoteAbove?: boolean }) {
   const x = m.mail!;
-  // Its menu files the thread (ChatMail.tsx mailMessageItems): the thread and mail's chunk are fetched now, not on open.
+  // Its menu files the thread (ChatMail.tsx mailMessageItems): the thread and mail's chunk are fetched quietly, not as an open.
   useEffect(() => {
-    if (!mailThread(x.threadId)) void loadMailThread(x.threadId);
+    if (!mailThread(x.threadId)) void loadMailThread(x.threadId, { quiet: true });
     void preloadMail().catch(() => {});
   }, [x.threadId]);
   if (!m.body.trim() && x.bodyState !== 'cached')

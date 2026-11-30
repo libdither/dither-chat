@@ -230,6 +230,10 @@ describe('unread', () => {
     expect(mentioned.parts.unread).toBe(dm.parts.unread);
     expect(dm.needs).toBe(true);
     expect(dm.reasons).toContain('2 unread messages');
+    // Unread stays full weight for the first day, then fades over days so weeks-old skipped unreads do not camp near the top.
+    const stale = scoreConversation({ ...base, shape: 'direct', unread: 1, lastMessageAt: now - 20 * DAY });
+    const fresh = scoreConversation({ ...base, shape: 'direct', unread: 1, lastMessageAt: now - HOUR });
+    expect(stale.parts.unread).toBeLessThan(fresh.parts.unread * 0.1);
   });
 
   test('learned loudness affinity lifts louder chats and sinks quieter chats with a plain reason', () => {

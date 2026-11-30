@@ -128,9 +128,9 @@ describe('the floor and ceiling: sign constraints on open weights', () => {
   const unreadIgnored = rows(400, (i) => (i % 2 ? [{ shape: 'direct', unread: 6 }, 0] : [{ shape: 'direct', unread: 0 }, 1]));
   const at = (w: ReturnType<typeof fitLogistic>, k: (typeof FEATURES)[number]) => w[k] ?? 0;
 
-  test('what is floored and ceiled: positive need/addressing floored, group/chatter/background unread ceiled', () => {
-    expect([...FLOORED].sort()).toEqual(['direct', 'formula', 'live', 'mailFlagged', 'mailTo', 'mentions', 'owed', 'pinged', 'unread']);
-    expect([...CEILED].sort()).toEqual(['chatter', 'group', 'groupSize', 'muted', 'unreadOther']);
+  test('what is floored and ceiled: positive need/addressing/signal floored, group/chatter/background unread/cc/unknown ceiled', () => {
+    expect([...FLOORED].sort()).toEqual(['bond', 'direct', 'formula', 'live', 'mailBond', 'mailFlagged', 'mailKnown', 'mailTo', 'mentions', 'noise', 'owed', 'pinged', 'relationship', 'unread']);
+    expect([...CEILED].sort()).toEqual(['chatter', 'group', 'groupSize', 'mailCc', 'mailUnknown', 'muted', 'unreadOther']);
     for (const k of [...FLOORED, ...CEILED]) expect(FEATURES).toContain(k);
     // The hub fits with both.
     expect(FIT.floor).toBe(FLOORED);
@@ -533,7 +533,7 @@ describe('the hub learns from your opens', () => {
   test('it refits from the log, a little at a time, and the place you keep opening moves up', async () => {
     let now = NOW;
     const triage = new Triage(store);
-    const r = new InboxRanker(store, triage, 'model', join(dir, 'hub.sqlite'), () => now, false);
+    const r = new InboxRanker(store, triage, 'model', join(dir, 'hub.sqlite'), () => now, false, 'off');
     const att = new Attention(store, triage, () => now);
     att.judge = r;
     // The next day, an hour after "climb" spoke, as on every other day.
@@ -556,15 +556,15 @@ describe('the hub learns from your opens', () => {
     expect(learned).toBeLessThanOrEqual(formula);
     expect((att.explain(cid('climb'))!.learned as any).open).toBeGreaterThan((before.learned as any).open);
     // Saved: a new ranker starts from what was learned.
-    expect(new InboxRanker(store, triage, 'model', undefined, () => now).model).toEqual(m);
+    expect(new InboxRanker(store, triage, 'model', undefined, () => now, true, 'off').model).toEqual(m);
   });
 
   test('exploring sorts by a sample that holds still within an epoch; off, by the mean; a big lift says why', () => {
     const triage = new Triage(store);
-    const saved = new InboxRanker(store, triage, 'model', undefined, () => NOW).model;
+    const saved = new InboxRanker(store, triage, 'model', undefined, () => NOW, true, 'off').model;
     expect(saved.cov).toBeTruthy();
     const att = new Attention(store, triage, () => NOW);
-    const r = new InboxRanker(store, triage, 'model', undefined, () => NOW);
+    const r = new InboxRanker(store, triage, 'model', undefined, () => NOW, true, 'off');
     att.judge = r;
     att.rescoreAll(NOW);
     const ids = ['climb', 'work', 'news', 'band', 'film'].map(cid);
@@ -579,19 +579,19 @@ describe('the hub learns from your opens', () => {
     }
     // Off: exactly the mean.
     const off = new Attention(store, triage, () => NOW);
-    off.judge = new InboxRanker(store, triage, 'model', undefined, () => NOW, false);
+    off.judge = new InboxRanker(store, triage, 'model', undefined, () => NOW, false, 'off');
     off.rescoreAll(NOW);
     for (const id of ids) expect(off.view(id)!.score).toBe((off.explain(id)!.learned as any).points);
     expect(r.view().explore).toMatchObject({ on: true, sampling: true, epochMinutes: 30, zClip: Z_CLIP, floor: EXPLORE_FLOOR });
     // A model saved before the curve and the covariance: due at once, so the first check after start fits them.
-    const soon = new InboxRanker(store, triage, 'model', undefined, () => saved.fitAt! + MIN);
+    const soon = new InboxRanker(store, triage, 'model', undefined, () => saved.fitAt! + MIN, true, 'off');
     expect(soon.due()).toBe(false);
     soon.model = { ...saved, cov: undefined };
     expect(soon.due()).toBe(true);
     soon.model = { ...saved, curve: undefined };
     expect(soon.due()).toBe(true);
     // Much doubt about a row: a draw lifts it, and its why says so, first.
-    const doubt = new InboxRanker(store, triage, 'model', undefined, () => NOW);
+    const doubt = new InboxRanker(store, triage, 'model', undefined, () => NOW, true, 'off');
     const free = saved.cov!.features;
     doubt.model = { ...saved, cov: { ...saved.cov!, open: free.map((_, i) => free.map((_, j) => (i === j ? 4 : 0))) } };
     const lifted = new Attention(store, triage, () => NOW);
@@ -609,7 +609,7 @@ describe('the hub learns from your opens', () => {
     const triage = new Triage(store);
     for (const mode of ['shadow', 'off'] as const) {
       const att = new Attention(store, triage, () => NOW);
-      att.judge = new InboxRanker(store, triage, mode, undefined, () => NOW);
+      att.judge = new InboxRanker(store, triage, mode, undefined, () => NOW, true, 'off');
       att.rescoreAll(NOW);
       const id = cid('climb');
       expect(att.view(id)!.score).toBeCloseTo(att.explain(id)!.score, 1);
@@ -619,7 +619,7 @@ describe('the hub learns from your opens', () => {
 
   test('the model as weights on named features, and back to the prior when the log is cleared', async () => {
     const triage = new Triage(store);
-    const r = new InboxRanker(store, triage, 'model', undefined, () => NOW);
+    const r = new InboxRanker(store, triage, 'model', undefined, () => NOW, true, 'off');
     const v = r.view();
     expect(Object.keys(v.learned.open).every((k) => (FEATURES as readonly string[]).includes(k))).toBe(true);
     // The examination curve it fitted, beside the guess, per stretch of rows.
@@ -664,10 +664,38 @@ describe('the hub learns from your opens', () => {
     expect(isChoice({ source: 'notification', active: 2, sent: 0 })).toBe(true);
     expect(isChoice({ source: 'toast', active: 1, sent: 0 })).toBe(true);
     expect(isChoice({ source: 'start', active: 60, sent: 1 })).toBe(false);
+    // High-priority rows keep distinct points in log-odds space instead of clamping together at 200.
+    const topA = predict({ ...PRIOR, open: { bias: 1.0 }, send: { bias: 0.5 } }, dmF);
+    const topB = predict({ ...PRIOR, open: { bias: 2.5 }, send: { bias: 0.5 } }, dmF);
+    expect(topA.points).toBeLessThan(180);
+    expect(topB.points).toBeLessThan(180);
+    expect(topB.points).toBeGreaterThan(topA.points + 20);
     // An older saved inbox_rank model without the current RANK_MODEL_VERSION resets to PRIOR on load so it refits cleanly.
     store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('inbox_rank', ?)`).run(JSON.stringify({ ...PRIOR, open: { ...PRIOR.open, group: 0.9 }, fitAt: NOW, moments: 50, rows: 500, v: RANK_MODEL_VERSION - 1 }));
-    const reloaded = new InboxRanker(store, new Triage(store), 'model', undefined, () => NOW);
+    const reloaded = new InboxRanker(store, new Triage(store), 'model', undefined, () => NOW, true, 'off');
     expect(reloaded.model).toEqual(PRIOR);
+  });
+
+  test('startup warms personBonds immediately so closeness scores before any refit', async () => {
+    const triage = new Triage(store);
+    const samId = store.one<{ id: string }>(`SELECT id FROM identity WHERE native_id = 'sam'`)!.id;
+    const dmId = cid('dm');
+    const r = new InboxRanker(store, triage, 'model', undefined, () => NOW, false, 'model');
+    r.mailModel = { ...PRIOR, open: { ...PRIOR.open, bond: 1.5 }, fitAt: NOW, moments: 20, rows: 200, v: RANK_MODEL_VERSION };
+    let warmed = 0;
+    r.onFit = () => warmed++;
+    const m = Math.floor(new Date(NOW).getUTCFullYear() * 12 + new Date(NOW).getUTCMonth() - 1);
+    r.bonds = async () => ({ [samId]: [m, 1000] });
+    const dmIn = input({ shape: 'direct', members: 2 });
+    const dmSc = scoreConversation(dmIn);
+    const before = r.rank(dmId, dmIn, dmSc)!.score;
+    r.start();
+    r.stop();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(warmed).toBe(1);
+    const after = r.rank(dmId, dmIn, dmSc)!.score;
+    expect(after).toBeGreaterThan(before + 10);
   });
 });
 
