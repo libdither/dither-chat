@@ -54,8 +54,11 @@ export interface Shots {
   type(text: string): Promise<void>;
   /** Wait until the expression is true in the page (15 s unless given). */
   until(expr: string, ms?: number): Promise<void>;
-  /** A picture of the page as it is, toasts closed and the pointer out of the way: <name>-<side>.png. */
-  shot(name: string): Promise<void>;
+  /**
+   * A picture of the page as it is, with the pointer out of the way and no toasts (they come when the demo world
+   * says something, at a moment of its own, and cover what is shown), unless `toasts` asks for them: <name>-<side>.png.
+   */
+  shot(name: string, o?: { toasts?: boolean }): Promise<void>;
 }
 
 /** The pictures of a directory as rows for a description: a name with both sides is a pair, the rest stand alone. */
@@ -209,7 +212,9 @@ async function demoHub(dir: string, web: string, data: string, env: Record<strin
   s.stop(true);
   const proc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', '--web', web], {
     cwd: dir,
-    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0', ...env },
+    // Nobody writes in while it is looked at, and the inbox sorts by its model's mean, not a random sample of it:
+    // the two hubs then show the same world in the same order, and a pair differs only by the change.
+    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0', DITHER_INBOX_EXPLORE: '0', ...env },
     stdout: 'ignore',
     stderr: 'inherit',
   });
@@ -260,14 +265,25 @@ function shotsFor(side: Side, hub: string, page: Page, out: string): Shots {
       await page.send('Input.insertText', { text });
       await frames();
     },
-    async shot(name) {
+    async shot(name, o = {}) {
       if (!/^[\w.-]+$/.test(name)) throw new Error(`shot: "${name}" is not a file's name (letters, digits, - _ .)`);
-      // Toasts say what just happened and cover what is shown; a hovered row is not what the page looks like at rest.
-      await page.eval(`document.querySelectorAll('.toast-x').forEach((b) => b.click())`);
+      // Hidden for the picture, not closed: one that comes between a close and the picture would be in it.
+      if (!o.toasts) await page.eval(`document.head.insertAdjacentHTML('beforeend', '<style id="pr-shots-no-toasts">.toasts { visibility: hidden !important; }</style>')`);
+      // A hovered row is not what the page looks like at rest.
       if (!phone) await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2, button: 'none' });
       await frames();
+      // At rest: two looks 200 ms apart that agree to the pixel. What a step set off (a focus ring that comes a
+      // moment after the page, a list still sliding) is otherwise in one side's picture and not the other's.
+      let png = '';
+      for (let i = 0; i < 15; i++) {
+        const now = (await page.send<{ data: string }>('Page.captureScreenshot', { format: 'png' })).data;
+        if (now === png) break;
+        png = now;
+        await Bun.sleep(200);
+      }
       const file = join(out, `${name}-${side}.png`);
-      await page.shot(file);
+      await Bun.write(file, Buffer.from(png, 'base64'));
+      await page.eval(`document.getElementById('pr-shots-no-toasts')?.remove()`);
       console.log(`  ${basename(file)}`);
     },
   };
