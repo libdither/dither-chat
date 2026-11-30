@@ -6,7 +6,7 @@ import { cachedTimeline, copyAt, freshFromHub, persistSoon, touchTimeline } from
 import { waitDone, waitOn } from './waits.ts';
 import { LoadsUnderWay } from './underway.ts';
 import { arrivedInto, carryArrived, doneArrived, dropArrived, heldEnds, isArrivedCopy, stripArrived } from './arrived.ts';
-import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, identityVersion, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, streamChannelOf, prefKey, putIdentity as put, upsertInto } from './syncmodel.ts';
+import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, identityShown, identityVersion, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, streamChannelOf, prefKey, putIdentity as put, upsertInto } from './syncmodel.ts';
 import { changed, mailChanged, presenceRev, timelineChanged, timelineRev } from './versions.ts';
 import { applyTyping, type TypingState } from './typers.ts';
 import { afterFailure, openOutbox, restoredState, type OutboxEntry, type OutboxFile, type SendMedia } from './outbox.ts';
@@ -278,7 +278,17 @@ export { api, apiHooks } from './api.ts';
 
 // ------------------------------------------------------------------ applying hub data
 
-const putIdentity = (i: P.IdentityView) => void (put(db, i) && changed('identity'));
+/**
+ * Someone a page, a sync or the inbox brought. One the page holds, one of a person's accounts, or one it asked for and
+ * did not have (syncmodel.ts `identityShown`) may be drawn somewhere, as a name, a picture or nobody: names are drawn
+ * again (`changed('identity')`). One nothing asked for is drawn nowhere, and what came with them (a page of messages, a
+ * row's newer last message) draws itself with them held: the rows and messages already there stay as they are, and
+ * opening a channel full of strangers does not draw every row of the list again (docs/perf.md).
+ */
+function putIdentity(i: P.IdentityView) {
+  const shown = identityShown(db, i);
+  if (put(db, i)) changed(shown ? 'identity' : 'unasked');
+}
 /** People a page brought that the client may not know yet (For you's items). */
 export const adoptIdentities = (list: P.IdentityView[]) => list.forEach(putIdentity);
 
