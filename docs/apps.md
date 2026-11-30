@@ -49,7 +49,8 @@ resolves it, as it would one typed there.
 - **User commands** (an app's commands on a person, from a profile): they need a place to run in, which a profile
   does not have. Message commands are built.
 - **Activities** a command or button launches, and forms an app shows as its own page (Discord's iframe modals): the
-  interaction says it failed and why; answer it on Discord.
+  interaction says it failed and why; answer it on Discord. An activity that is running in a channel is listed there
+  and can be joined in the account's own client ([surfaces.md](surfaces.md)).
 - **Premium buttons** (buying something from an app).
 
 ## How it goes, end to end

@@ -27,6 +27,7 @@ export * from './poll.ts';
 export * from './threads.ts';
 export * from './moderation.ts';
 export * from './sending.ts';
+export * from './surface.ts';
 export * from './sendqueue.ts';
 export * from './feed.ts';
 export type { MixOrder } from './mix.ts';

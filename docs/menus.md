@@ -43,7 +43,7 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
 | Previews | Remove Link Preview (own, with a preview, on Signal and Telegram while the message can still be edited; asks first, as it goes as an edit) ([sending.md](sending.md#remove-embeds-report)) |
 | On Discord | Save Message or Remove From Saved, Remind Me (times, or Pick a Time…), Saved Messages; Remove Embeds (own, with previews); Report on Discord (others': opens it in Discord). Each where the account can ([sending.md](sending.md)) |
 | Moderator | Delete Message (Moderator), Remove Embeds (Moderator), Remove Reactions ›, on others' messages where the account moderates ([moderation.md](moderation.md)) |
-| Developer | Copy Message ID (the network's), Copy dither-chat ID |
+| Developer | Show in Discord (or the network's own app, where an account runs it: [surfaces.md](surfaces.md)), Copy Message ID (the network's), Copy dither-chat ID |
 
 Copy Message Link gives the network's own link where there is one (`discord.com/channels/…/…/…`,
 `matrix.to/#/room/event`) and this app's link otherwise (Signal has none).
@@ -68,7 +68,7 @@ Mute Channel and Notification Settings › (Automatic, Always alert, List only, 
 New Folder…), Take Out of folder, Hide · the thread entries where an account can ([threads.md](threads.md)):
 Follow Thread / Unfollow Thread and Thread Notifications › (a thread), Start Thread (a text or announcement channel),
 New Post (a forum or media channel), Browse Threads or Archived Posts · Stop Following or Follow Again (a post you
-follow, [feed.md](feed.md#following-a-post)) · Copy Channel ID, Copy dither-chat ID.
+follow, [feed.md](feed.md#following-a-post)) · Show in Discord (the network's own app, [surfaces.md](surfaces.md)), Copy Channel ID, Copy dither-chat ID.
 
 A person reached by several routes is one row in the inbox ([chats.md](chats.md)), and that row's menu acts on the
 whole chat: Mark As Read (every route) · Profile · Search in Chat · Copy Link · Mute Chat and Notification Settings ›
