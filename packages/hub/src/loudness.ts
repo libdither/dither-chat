@@ -214,6 +214,17 @@ function attnLambda(k: string): number {
   }
 }
 
+/**
+ * Can-wait cuts are normalized by the number of labelled cuts (1/3 each for Sound) and urgZ starts deep in the tail
+ * (UNJUDGED = 0.02, logit -3.89), so chat/person/word need gentler L2 shrinkage than want for one Sound or
+ * Should-have-alerted mark to move urgency meaningfully (while space and global features stay firmly regularised).
+ */
+function waitLambda(k: string): number {
+  const kind = kindOf(k);
+  const base = attnLambda(k);
+  return kind === 'conv' || kind === 'author' || kind === 'w' ? base * 0.5 : base;
+}
+
 /** A person, not a channel, a bot or a mail list: owed is about people only. */
 const isPerson = (f: Pick<Facts, 'shape' | 'bot' | 'author' | 'known' | 'mention' | 'reply' | 'members'>) =>
   !f.bot && !!f.author && (f.shape === 'direct' || (f.shape === 'group' && (!!f.mention || !!f.reply || (!!f.known && (!f.members || f.members <= 10)))));
@@ -490,7 +501,7 @@ export function trainAttn(examples: readonly AttnExample[], rejected: ReadonlySe
     }
   }
   m.want = fit(rowsWant, attnLambda);
-  m.wait = fit(rowsWait, attnLambda);
+  m.wait = fit(rowsWait, waitLambda);
   m.owed = fit(rowsOwed, () => 1.5);
   for (const k of Object.keys(momNum)) {
     const v = momNum[k] / (momDen[k] + MOMENT_LAMBDA);

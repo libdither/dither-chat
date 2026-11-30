@@ -550,6 +550,10 @@
    "Icon",
    "M$1"
   ],
+  "a folder / row (channel, unread)": [
+   "Icon",
+   "M$1"
+  ],
   "a group / # people": [
    "AddButton",
    "HoverReactions",
