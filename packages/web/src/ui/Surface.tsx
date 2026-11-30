@@ -11,6 +11,7 @@ import { convTitle, netName } from '../model.ts';
 import { phone, useLayer } from '../phone.ts';
 import { db, toast } from '../state.ts';
 import { leaveActivity, surfaces, surfaceShown } from '../surfaces.ts';
+import { metaRev, rev } from '../versions.ts';
 import { LiveView } from './Accounts.tsx';
 import { Icon } from './icons.tsx';
 import './Surface.css';
@@ -19,6 +20,7 @@ const close = () => (surfaceShown.value = null);
 
 export function SurfaceLayer() {
   const shown = surfaceShown.value;
+  rev.value; // the account, which may be removed under it
   const account = shown && db.accounts.get(shown.accountId);
   if (!shown || !account) return null;
   // The app by itself is a laptop's: a phone gets the client's whole screen, as its live view always was.
@@ -28,6 +30,7 @@ export function SurfaceLayer() {
 
 function ActivityWindow({ account }: { account: P.AccountView }) {
   const s = surfaces.value.get(account.id) ?? null;
+  metaRev.value; // the conversation's name
   const seen = useRef(false);
   const [state, setState] = useState('connecting');
   useLayer(close);
@@ -91,7 +94,7 @@ function ActivityWindow({ account }: { account: P.AccountView }) {
  * moved so that only `rect` shows (protocol cropLayout). The viewer scales its picture to the element it is given, so
  * a click lands on the same point of the screen it would in the whole view.
  */
-export function CroppedScreen({ accountId, rect, screen, onState }: { accountId: string; rect: P.ScreenRect; screen: { width: number; height: number }; onState?: (s: string) => void }) {
+function CroppedScreen({ accountId, rect, screen, onState }: { accountId: string; rect: P.ScreenRect; screen: { width: number; height: number }; onState?: (s: string) => void }) {
   const stage = useRef<HTMLDivElement>(null);
   const target = useRef<HTMLDivElement>(null);
   const rfbRef = useRef<any>(null);

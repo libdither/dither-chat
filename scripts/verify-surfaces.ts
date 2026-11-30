@@ -19,7 +19,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
-import { DEMO_ALLOW, DEMO_SCREEN } from '../packages/hub/src/demosurface.ts';
+import { DEMO_ALLOW, DEMO_SCREEN, type DemoSurfaceLog } from '../packages/hub/src/demosurface.ts';
 import { launch } from './browser.ts';
 
 const REPO = resolve(import.meta.dir, '..');
@@ -53,15 +53,7 @@ async function until<T>(what: string, f: () => Promise<T | null | undefined | fa
 }
 
 /** What a demo account's stand-in screen shows and was sent (demosurface.ts DemoSurfaceLog). */
-interface Log {
-  shown: { conversation: string; message?: string } | null;
-  reveals: number;
-  app: { conversation: string; app: string; rect: P.ScreenRect; marked: string[] } | null;
-  covered: boolean;
-  presses: { x: number; y: number; cell?: string }[];
-  keys: number[];
-  viewers: number;
-}
+type Log = DemoSurfaceLog;
 const action = async <T>(accountId: string, name: string, a?: unknown): Promise<T> => {
   const r = (await (await fetch(`${url}/api/accounts/${accountId}/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: name, args: a }) })).json()) as { ok?: boolean; result?: T; error?: string };
   if (!r.ok) throw new Error(`${name}: ${r.error ?? JSON.stringify(r)}`);
@@ -154,7 +146,13 @@ try {
     await p.until(`!document.querySelector('.lv-full')`, 15_000);
   };
   const toastText = () => p.eval<string>(`[...document.querySelectorAll('.toasts .toast')].map((t) => t.textContent).join(' | ')`);
-  const shot = async (name: string) => shots && (await p.shot(join(shots, `${name}.png`)));
+  /** A picture for a person to look at: without the notices the demo world happens to raise meanwhile. */
+  const shot = async (name: string) => {
+    if (!shots) return;
+    await p.eval(`document.querySelector('.toasts')?.style.setProperty('visibility', 'hidden')`);
+    await p.shot(join(shots, `${name}.png`));
+    await p.eval(`document.querySelector('.toasts')?.style.removeProperty('visibility')`);
+  };
 
   // ---------------------------------------------------------------- show in the client: a message
   await p.size(1280, 800);
@@ -313,6 +311,35 @@ try {
   await shot('strip-joined');
   await clickOn('.apps-strip [data-track="open app"]');
   check(await holds(`!!document.querySelector('.sv-full .sv-clip[data-scale] canvas')`), 'Open shows the app again');
+  // Escape and back. While the app has the keyboard an Escape is the app's, as every key is; from the window's own
+  // bar it closes the window, as back does (docs/desktop.md "Escape and back").
+  const escape = async () => {
+    await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+  };
+  const appOpen = `!!document.querySelector('.sv-full .sv-clip[data-scale] canvas') && !!document.querySelector('.sv-full .lv-state.connected')`;
+  const reopen = async () => {
+    await clickOn('.apps-strip [data-track="open app"]');
+    await p.until(appOpen, 20_000);
+  };
+  await p.until(appOpen, 20_000);
+  const mid = await crop();
+  await click(mid.clip.x + mid.clip.width / 2, mid.clip.y + mid.clip.height / 2);
+  const keysBefore = (await log(joined.id)).keys.length;
+  await escape();
+  const keyed = await until('the Escape to reach the app', async () => {
+    const now = await log(joined.id);
+    return now.keys.length > keysBefore ? now : null;
+  });
+  check(keyed.keys.at(-1) === 0xff1b && (await p.eval<boolean>(`!!document.querySelector('.sv-full')`)), 'an Escape typed into the app goes to the app, and the window stays', keyed.keys);
+  await p.eval(`document.querySelector('.sv-full [data-track="close"]').focus()`);
+  await escape();
+  check(await holds(`!document.querySelector('.lv-full')`), "an Escape from the window's bar closes the window");
+  check((await log(joined.id)).app !== null, 'and leaves you in the app');
+  await reopen();
+  await p.eval(`history.back()`);
+  check(await holds(`!document.querySelector('.lv-full')`), 'back closes it too');
+  await reopen();
   await clickOn('.sv-full [data-track="close"]');
   await p.until(`!document.querySelector('.lv-full')`, 15_000);
   check((await log(joined.id)).app !== null, 'closing the window leaves you in the app');

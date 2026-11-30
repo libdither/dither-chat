@@ -18,7 +18,7 @@ export const surfaceShown = signal<{ accountId: string; mode: 'screen' | 'app' }
 
 type ActivitiesEvent = Extract<P.ClientEvent, { t: 'activities' }>;
 
-export function applyActivities(ev: Pick<ActivitiesEvent, 'channels' | 'surfaces'>) {
+function applyActivities(ev: Pick<ActivitiesEvent, 'channels' | 'surfaces'>) {
   if (ev.channels.length) {
     const next = new Map(activities.value);
     for (const c of ev.channels) {
@@ -38,7 +38,7 @@ export function applyActivities(ev: Pick<ActivitiesEvent, 'channels' | 'surfaces
 }
 
 /** After a bootstrap: what runs where now. A hub from before this answers 404: nothing. */
-export async function loadActivities() {
+async function loadActivities() {
   const v = await api<P.ActivitiesView>('/api/surfaces').catch(() => null);
   if (!v) return;
   activities.value = new Map();

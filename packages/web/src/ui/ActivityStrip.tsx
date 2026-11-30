@@ -6,6 +6,7 @@
 import { authorName } from '../model.ts';
 import { phone } from '../phone.ts';
 import { activities, canJoinActivities, joinActivity, joining, leaveActivity, surfaceFor, surfaceShown } from '../surfaces.ts';
+import { metaRev, rev } from '../versions.ts';
 import { Icon } from './icons.tsx';
 
 function who(ids: string[]): string {
@@ -16,6 +17,8 @@ function who(ids: string[]): string {
 
 export function ActivityStrip({ conversationId }: { conversationId: string }) {
   const list = activities.value.get(conversationId)?.activities;
+  rev.value; // which account of yours can join: they come, go and change what they can do
+  metaRev.value; // the names of who is in each
   if (phone.value || !list?.length) return null;
   const can = canJoinActivities(conversationId);
   return (

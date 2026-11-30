@@ -228,6 +228,7 @@ const UNCOVERED: Record<string, string> = {
   'ui/Sheet.tsx': "a phone's sheets: verify-phone.ts",
   'ui/TheirDay.tsx': "someone's usual day needs an author whose clock is not yours (DITHER_DEMO_SCENARIO=clocks): verify-their-time.ts closes it by Escape and back",
   'ui/Stories.tsx': 'stories: a network that has them',
+  'ui/Surface.tsx': "an app's window needs an account whose client is in an app, and a screen to show: verify-surfaces.ts closes it by Escape and back",
   'ui/Viewer.tsx': 'the demo pictures open in the viewer on a phone: verify-phone.ts',
   'ui/VideoPlayer.tsx': "a video filling the page where the browser has no full screen: verify-video.ts takes it down with back",
 };
