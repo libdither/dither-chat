@@ -47,6 +47,7 @@ import { sendingEntries } from './sendingMenu.tsx';
 import { accountEntries } from './accountMenu.tsx';
 import { leaveAccounts, openEditInvite, openLeaveSpace } from '../servers.ts';
 import { loadFrozenParts } from './FrozenPartsLazy.tsx';
+import { canReveal, revealInClient, revealLabel } from '../surfaces.ts';
 
 export { openAttachment };
 
@@ -221,6 +222,8 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): M
     [canDelete(m) && { label: m.network === 'gmessages' ? 'Delete From Your Phone' : 'Delete Message', icon: 'trash', hint: 'Del', danger: true, track: 'delete', run: () => deleteMessage(m) }],
     moderatorEntries(m),
     [
+      // The message in the network's own app, in the account's live view: to check what the hub holds against it (docs/surfaces.md).
+      !m.deleted && canReveal(m.conversationId) && { label: revealLabel(m.conversationId), icon: 'monitor', track: 'show in client', run: () => void revealInClient(m.conversationId, m.id) },
       { label: 'Copy Message ID', icon: 'idBadge', track: 'copy message id', run: () => copy(m.nativeId, 'Message ID copied') },
       { label: 'Copy dither-chat ID', icon: 'idBadge', track: 'copy dither-chat id', run: () => copy(m.id, 'ID copied') },
     ],
@@ -521,6 +524,7 @@ export function conversationMenu(c: P.ConversationView, why?: string[], channelR
       !frozen ? threadConvEntries(c) : [],
       !frozen ? followEntries(c) : [],
       [
+        canReveal(c.id) && { label: revealLabel(c.id), icon: 'monitor', track: 'show in client', run: () => void revealInClient(c.id) },
         { label: `Copy ${channel ? 'Channel' : 'Chat'} ID`, icon: 'idBadge', run: () => copy(c.nativeId, 'ID copied') },
         { label: 'Copy dither-chat ID', icon: 'idBadge', run: () => copy(c.id, 'ID copied') },
       ],

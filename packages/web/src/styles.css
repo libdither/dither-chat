@@ -4562,6 +4562,37 @@ textarea.chip-box {
   border-bottom: 1px solid var(--border-soft);
 }
 
+/* The apps running in a conversation (ui/ActivityStrip.tsx, docs/surfaces.md). */
+.apps-strip {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--bg-raised);
+}
+.apps-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 20px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+}
+.apps-icon {
+  border-radius: 4px;
+}
+.apps-name {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.apps-who {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* forum */
 .forum {
   flex: 1;

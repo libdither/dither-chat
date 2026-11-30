@@ -18,6 +18,7 @@ import { addTables, ingestRelationships, ingestRequests, pendingLinks } from './
 import { accountSelfView, ingestSelf } from './accountself.ts';
 import { lateNews } from './latenews.ts';
 import { eraseVoice, ingestCallEvent, voiceKept } from './callstate.ts';
+import { activityPeopleKept, eraseActivityPeople, ingestSurfaceEvent, surfaceAccountChanged } from './surfaces.ts';
 import { ingestStories } from './media.ts';
 import { applyPollUpdate, pollSeen, pollViews } from './polls.ts';
 import { ingestServers } from './servers.ts';
@@ -881,6 +882,8 @@ export class Store {
     if (patch.status !== undefined || patch.enabled !== undefined) {
       const a = this.account(id);
       if (a) this.presenceNow.accountUp(id, a.status === 'online' && !!a.enabled);
+      // The same for the apps it said run somewhere, and the one its own client is in (surfaces.ts).
+      surfaceAccountChanged(this, id);
     }
   }
 
@@ -1164,6 +1167,11 @@ export class Store {
         case 'voice':
         case 'voiceStatus':
           ingestCallEvent(this, acc, ev);
+          break;
+        // The apps running in a conversation, and the one the account's own client has open (surfaces.ts).
+        case 'activities':
+        case 'activitySurface':
+          ingestSurfaceEvent(this, acc, ev);
           break;
         case 'scheduledEvents':
         case 'scheduledEvent':
@@ -3198,7 +3206,7 @@ export class Store {
       statuses: any(logged, 'status'),
       presence: any(logged, 'presence'),
       members: any('SELECT 1 FROM membership'),
-      voice: voiceKept(this),
+      voice: voiceKept(this) || activityPeopleKept(this),
       profiles: any('SELECT 1 FROM profile_version'),
     };
   }
@@ -3209,7 +3217,7 @@ export class Store {
       this.db.query('DELETE FROM member_coverage').run();
       return this.db.query('DELETE FROM membership').run().changes;
     }
-    if (what === 'voice') return eraseVoice(this);
+    if (what === 'voice') return eraseVoice(this) + eraseActivityPeople(this);
     // Earlier versions of profiles; the last answer each network gave stays, as it does with the switch off.
     if (what === 'profiles') return this.db.query('DELETE FROM profile_version').run().changes;
     if (what === 'statuses' || what === 'presence')

@@ -31,6 +31,7 @@ import { Rail } from './Rail.tsx';
 import { TitleBar } from './TitleBar.tsx';
 import { FindShortcut, SearchPane } from './SearchLazy.tsx';
 import { SECTIONS } from './settingsSections.ts';
+import { surfaceShown } from '../surfaces.ts';
 import { lazyPane, preloadPanes, whenTouched } from './LazyPane.tsx';
 import { showSection } from './bits.tsx';
 import { FolderSidebar, InboxSidebar, PeopleSidebar, SpaceSidebar, SpacesSidebar } from './Sidebar.tsx';
@@ -77,6 +78,9 @@ const IndexDialog = lazyPane(() => import('./Indexing.tsx').then((m) => m.IndexL
 const Reactions = lazyPane(() => import('./Reactions.tsx').then((m) => m.ReactionLayer), 'reactions', { layer: true });
 const ViewerLayer = () => (viewer.value || fileViewer.value ? <Viewer /> : null);
 const IndexLayer = () => (indexing.value ? <IndexDialog /> : null);
+// An account's own client over the page: its screen, or the app it is in (Surface.tsx, docs/surfaces.md).
+const Surface = lazyPane(() => import('./Surface.tsx').then((m) => m.SurfaceLayer), 'the live view', { layer: true });
+const SurfaceHost = () => (surfaceShown.value ? <Surface /> : null);
 
 /** The reaction picker and who reacted, while one is open. The emoji catalog loads once the app is idle, so even the first picker opens whole rather than filling in. */
 function ReactionLayer() {
@@ -517,6 +521,7 @@ export function App() {
       <MailComposerLazy />
       <WhyFollowUpLazy />
       <ViewerLayer />
+      <SurfaceHost />
     </div>
   );
 }

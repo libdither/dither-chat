@@ -95,6 +95,7 @@ import { ReplyMarks, type ReplyMark } from './replymarks.ts';
 import { mailAttention } from './mail/attention.ts';
 import { AnswerClock, clientReport, jobFailed, lossCovered, PerClientCap, reportedInRequest, reportError, withRequest } from './errors.ts';
 import { callRoute } from './callstate.ts';
+import { handlesSurfaces, surfaceRoute } from './surfaces.ts';
 import { PHONE } from './delivery.ts';
 import { handlesPolls, pollRoute } from './polls.ts';
 import { SendExtras } from './sendextras.ts';
@@ -1319,6 +1320,22 @@ export class HubServer {
     // Calls ringing you and voice channels (callstate.ts, docs/calls.md "Ringing").
     if (path.startsWith('/api/calls/') || path === '/api/voice') {
       const r = await callRoute({ store: s, online: (a) => this.sup.online(a), command: (a, c, t) => this.sup.command(a, c, t), flush: () => this.flush() }, req, url, path);
+      if (r) return r;
+    }
+    // Apps running in a conversation, and a conversation or message shown in the account's own client (surfaces.ts, docs/surfaces.md).
+    if (handlesSurfaces(path)) {
+      const r = await surfaceRoute(
+        {
+          store: s,
+          online: (a) => this.sup.online(a),
+          command: (a, c, t) => this.sup.command(a, c, t),
+          pickAccount: (c, a) => this.pickAccount(c, a),
+          liveView: (a) => !!this.sup.liveViewUrl?.(a) || !!s.account(a)?.live_view,
+          flush: () => this.flush(),
+        },
+        req,
+        path,
+      );
       if (r) return r;
     }
     // Voting in polls, making them and ending them early (polls.ts, docs/polls.md).

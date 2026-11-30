@@ -9,12 +9,31 @@ import type * as P from '@dither-chat/protocol';
 import { applyMailBootstrap, applyMailEvent, emptyMail } from './mail/model.ts';
 import { applyPresence } from './presence.ts';
 
+/**
+ * People by id, remembering who was asked for while not held. Only those can be drawn somewhere as nobody (a bare
+ * id, "Unknown", initials), so only their arriving has something already on screen to draw again: state.ts
+ * `putIdentity`, docs/perf.md "People nobody asked about".
+ */
+class Identities extends Map<string, P.IdentityView> {
+  /** Asked for by id and not held, since they last arrived. */
+  readonly missed = new Set<string>();
+  override get(id: string): P.IdentityView | undefined {
+    const i = super.get(id);
+    if (!i && id) this.missed.add(id);
+    return i;
+  }
+  /** The one held, without it counting as asked for: for the code that stores them. */
+  peek(id: string): P.IdentityView | undefined {
+    return super.get(id);
+  }
+}
+
 export function emptyDb() {
   return {
     selfPersonId: null as string | null,
     accounts: new Map<string, P.AccountView>(),
     persons: new Map<string, P.PersonView>(),
-    identities: new Map<string, P.IdentityView>(),
+    identities: new Identities(),
     spaces: new Map<string, P.SpaceView>(),
     conversations: new Map<string, P.ConversationView>(),
     folders: [] as P.FolderView[],
@@ -116,11 +135,27 @@ export const identityVersion = () => identityEdits;
 /** Keeps the object it has when nothing in it changed. Returns whether something did. */
 export function putIdentity(db: Db, i: P.IdentityView): boolean {
   db.identityByNative.set(`${i.network}:${i.nativeId}`, i.id);
-  const old = db.identities.get(i.id);
+  const old = db.identities.peek(i.id);
   if (old && (old === i || JSON.stringify(old) === JSON.stringify(i))) return false;
   db.identities.set(i.id, i);
   identityEdits++;
   return true;
+}
+
+/**
+ * Events that change nothing in `db` the lists show: typing, toasts, read progress, status dots and the apps running
+ * in a channel (surfaces.ts) have signals of their own. An event not here is a change to the lists (state.ts
+ * `applyEvents`): one that belongs here and is left out draws every row of the sidebar again each time it comes.
+ */
+export const NOT_DB: ReadonlySet<P.ClientEvent['t']> = new Set<P.ClientEvent['t']>(['typing', 'notify', 'cleared', 'sync', 'readProgress', 'resync', 'sent', 'sends', 'plans', 'calendar', 'presence', 'activities']);
+
+/**
+ * Whether someone arriving may be drawn somewhere already: the client holds them, they are one of a person's accounts,
+ * or something asked for them and found nobody. Asked before `putIdentity` stores them; an arrival answers the asking.
+ */
+export function identityShown(db: Db, i: P.IdentityView): boolean {
+  const asked = db.identities.missed.delete(i.id);
+  return asked || !!i.personId || db.identities.has(i.id);
 }
 
 /**

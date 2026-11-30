@@ -6,7 +6,7 @@ import { cachedTimeline, copyAt, freshFromHub, persistSoon, touchTimeline } from
 import { waitDone, waitOn } from './waits.ts';
 import { LoadsUnderWay } from './underway.ts';
 import { arrivedInto, carryArrived, doneArrived, dropArrived, heldEnds, isArrivedCopy, stripArrived } from './arrived.ts';
-import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, identityVersion, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, streamChannelOf, prefKey, putIdentity as put, upsertInto } from './syncmodel.ts';
+import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, identityShown, identityVersion, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, NOT_DB, streamChannelOf, prefKey, putIdentity as put, upsertInto } from './syncmodel.ts';
 import { changed, mailChanged, presenceRev, timelineChanged, timelineRev } from './versions.ts';
 import { applyTyping, type TypingState } from './typers.ts';
 import { afterFailure, openOutbox, restoredState, type OutboxEntry, type OutboxFile, type SendMedia } from './outbox.ts';
@@ -278,13 +278,17 @@ export { api, apiHooks } from './api.ts';
 
 // ------------------------------------------------------------------ applying hub data
 
-const putIdentity = (i: P.IdentityView) => void (put(db, i) && changed('identity'));
 /**
- * An identity brought with a timeline page: one the client did not know yet goes in without moving `metaRev` (which
- * would otherwise redraw every sidebar row on a channel switch; this timeline draws it via `timelineChanged`). One it
- * already knew and that changed still moves `metaRev`.
+ * Someone a page, a sync or the inbox brought. One the page holds, one of a person's accounts, or one it asked for and
+ * did not have (syncmodel.ts `identityShown`) may be drawn somewhere, as a name, a picture or nobody: names are drawn
+ * again (`changed('identity')`). One nothing asked for is drawn nowhere, and what came with them (a page of messages, a
+ * row's newer last message) draws itself with them held: the rows and messages already there stay as they are, and
+ * opening a channel full of strangers does not draw every row of the list again (docs/perf.md).
  */
-const putPageIdentity = (i: P.IdentityView) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i));
+function putIdentity(i: P.IdentityView) {
+  const shown = identityShown(db, i);
+  if (put(db, i)) changed(shown ? 'identity' : 'unasked');
+}
 /** People a page brought that the client may not know yet (For you's items). */
 export const adoptIdentities = (list: P.IdentityView[]) => list.forEach(putIdentity);
 
@@ -318,8 +322,6 @@ export function patchMessage(id: string, patch: (m: P.MessageView) => P.MessageV
   }
 }
 
-/** Events that change nothing in `db` the lists show: typing, toasts, read progress and status dots have signals of their own. */
-const NOT_DB = new Set<P.ClientEvent['t']>(['typing', 'notify', 'cleared', 'sync', 'readProgress', 'resync', 'sent', 'sends', 'plans', 'calendar', 'presence']);
 /** Events that change what lists show but no names or settings: `metaRev` stays. */
 const LIST_ONLY = new Set<P.ClientEvent['t']>(['message', 'message.deleted', 'identity', 'attention', 'usage', 'arrange', 'requests', 'accountsManager']);
 /** Events that change names (`metaRev` moves) but not what is where (versions.ts `changed('shown')`): people. */
@@ -687,7 +689,10 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     let got = t.messages.length;
     if (caught === 'refused') {
       const page = await api<P.MessagePage & { quoted?: P.MessageView[]; conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
-      page.identities.forEach(putPageIdentity);
+      // A glance or an older page: people the client did not know yet go in without moving `metaRev`, which would
+      // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
+      const quietIds = t.glance || older;
+      page.identities.forEach(quietIds ? (i) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i)) : putIdentity);
       if (page.quoted?.length) {
         let updated = false;
         for (const m of page.quoted) {
@@ -763,7 +768,7 @@ async function fromNetwork(t: Timeline, conversationId: string, beforeTs?: numbe
   const r = await api<{ count?: number; done?: boolean }>(`/api/conversations/${conversationId}/history`, { body: { beforeTs, limit: 50 } }).catch(() => null);
   if (!r?.count) return false;
   const page = await api<P.MessagePage>(`/api/conversations/${conversationId}/messages?limit=60${beforeTs ? `&before=${beforeTs}` : ''}`).catch(() => null);
-  page?.identities.forEach(putPageIdentity);
+  page?.identities.forEach(beforeTs !== undefined ? (i) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i)) : putIdentity);
   if (page?.messages.length) mergeMessages(t.messages, page.messages);
   return !r.done;
 }
@@ -777,7 +782,7 @@ async function streamFromNetwork(t: Timeline, channelId: string, before?: P.Mess
   if (!r?.count) return false;
   const cursor = before ? `&before=${before.ts}:${encodeURIComponent(before.id)}` : '';
   const page = await api<P.MessagePage>(`/api/conversations/${channelId}/stream?limit=60${cursor}`).catch(() => null);
-  page?.identities.forEach(putPageIdentity);
+  page?.identities.forEach(before ? (i) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i)) : putIdentity);
   if (page?.messages.length) mergeMessages(t.messages, page.messages);
   return !r.done || !!page?.hasMore;
 }
@@ -793,7 +798,7 @@ export async function jumpTo(conversationId: string, messageId: string) {
   }
   const page = await api<P.MessageContext>(`/api/messages/${messageId}/context`).catch(() => null);
   if (!page) return toast({ kind: 'error', title: 'Message not found', body: 'It may have been deleted.' });
-  page.identities.forEach(putPageIdentity);
+  page.identities.forEach(putIdentity);
   timelines.set(key, { key, messages: page.messages, hasMore: page.hasMore, loading: false, detached: page.hasNewer });
   timelineChanged(key);
 }

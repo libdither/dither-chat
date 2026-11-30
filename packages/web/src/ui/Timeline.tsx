@@ -135,6 +135,7 @@ import { counting, markPainted, rendered } from '../perf.ts';
 import { memo } from './memo.ts';
 import { heldRequest } from '../requests.ts';
 import { LinkBanner, RequestBar, RequestSentMark, RequestSentNote } from './Requests.tsx';
+import { ActivityStrip } from './ActivityStrip.tsx';
 import { countKey } from '../clicklog.ts';
 import { badgeShows, focusedPair, focusPair, headNames, loadChat, PairDropdown, PairLead, RouteTag, SendAsLead, SendLine, setView, viewOf } from './Pairs.tsx';
 import { nicknamable, NicknamedName, ownName } from './Nickname.tsx';
@@ -2575,6 +2576,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           {/* Only where no account of yours can join its voice: where one can, the header has Join, and the dock the call. */}
           {voice && !room && !canCall(c) && <div class="voice-note"><Icon name="voice" size={14} /> No account here can join its voice. This is the channel's text chat.</div>}
           {voice && <VoicePeople conversationId={c.id} size={22} names class="voice-here" />}
+          <ActivityStrip conversationId={c.id} />
           <NotStartedNote c={c} />
           <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
         </>
