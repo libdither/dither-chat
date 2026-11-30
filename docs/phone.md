@@ -59,7 +59,9 @@ on a pull crossing its line, and nowhere else.
 
 **Back.** Every sheet, menu, dialog, viewer and the details panel is a layer with a history entry of its own,
 so Android's back button (or `history.back()`) closes the top one before it leaves the page. Navigating from
-inside one takes over its entry instead of stacking a new one. The palette ([palette.md](palette.md)) is one layer
+inside one takes over its entry instead of stacking a new one. A sheet closed that way slides away for 200 ms first;
+one already taken away by then (an item picked, which closes it and then goes somewhere) closes nothing more, so a
+sheet opened right after a pick stays open. The palette ([palette.md](palette.md)) is one layer
 whose entry is made again while pages are left, so back takes one page off at a time and closes it at its bottom
 page. Installed iOS apps have no back gesture of their own; the swipe right is it.
 
