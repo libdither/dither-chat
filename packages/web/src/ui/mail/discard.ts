@@ -18,11 +18,14 @@ export function discardLater(x: Omit<MailDiscarded, 'until'>) {
 async function finishDiscard(key: string) {
   const x = mailDiscarded.value.find((y) => y.key === key);
   if (!x || Date.now() < x.until) return;
-  mailDiscarded.value = mailDiscarded.value.filter((y) => y.key !== key);
   goneKeys.add(key);
   await flushDraft(key);
   const had = await readDraft(key);
   await deleteDraft(key);
+  // Off the list of the discarded only now that the draft is off the page's drafts (deleteDraft): taken off first, its
+  // "Draft" pill and its line under the views came back for the time the hub took. The strip's Undo ends by `until`.
+  // This discard's entry only: the same thread's next draft may have been discarded meanwhile.
+  mailDiscarded.value = mailDiscarded.value.filter((y) => y !== x);
   for (const f of had?.draft.files ?? []) void fetch(`/api/uploads/${f.uploadId}`, { method: 'DELETE' }).catch(() => {});
 }
 export function undoDiscard(x: MailDiscarded) {

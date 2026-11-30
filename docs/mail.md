@@ -212,7 +212,8 @@ asked for, never copied into the message table.
     that already has a draft opens that draft as it is, and the box keeps its words.
   - **Anything that answers on a thread the chat shows opens there too** (`openCompose`, `mailSlot`): Full editor in
     the recipients' pill, "Reply in the full editor" in a message's menu, `r` and `a`, the Undo of a send. A forward
-    and a new email float, as before.
+    and a new email float, as before. The chat's slot is set as its box is drawn (a layout effect), so a key typed
+    ahead of the chat's opening lands there too.
   - **On a phone** ⤢ opens the composer as the page it is there.
   - Tests: `web/test/mail-place.test.ts` (where an editor opens) and `verify-mail.ts`'s in-thread part (`--only=in-thread`).
 - **The subject tag** in a message's head, where the thread changes, has the pill's envelope and bare subject. A
@@ -294,7 +295,10 @@ Tests: `hub/test/mail-chats.test.ts`.
 - **Undo** (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y to redo; the browser's own Undo too) goes back through the whole composer,
   not each box: typing (a step per word or pause), a chip made, opened or taken off, a file attached or taken off, the
   quote, From. Discard leaves "Discarded … Undo" in the strip for 8 s; Undo opens the draft again, and only then do
-  the draft and its files go (a draft discarded as the page closes stays, rather than being lost).
+  the draft and its files go (a draft discarded as the page closes stays, rather than being lost). Its "Draft" pill
+  and its Drafts line stay away from the discard on: it is off the list of the discarded only once it is off the
+  page's drafts (`ui/mail/discard.ts`), and the drafts' list is the latest one asked for (`mail/drafts.ts`
+  `loadDrafts`).
 - **Who a reply goes to** (`hub/src/mail/compose.ts`): the original's Reply-To, else its From; to your own message, its
   To again. Reply all adds its To and Cc without your addresses. `Re: ` once (`Fwd: ` for a forward), whatever markers
   the subject had. From is the address the original came to. The quote is "On Tue, Nov 3, 2026 at 10:42 AM, Sam Lee

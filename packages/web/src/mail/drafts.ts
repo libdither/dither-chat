@@ -158,16 +158,22 @@ export async function deleteDraft(key: string) {
   dropLocal(key);
   setState(key, null);
   await api(`/api/mail/drafts/${encodeURIComponent(key)}`, { method: 'DELETE' }).catch(() => {});
+  // Off the page's list at once, not when the hub's list is back (which says so again, or that it is still there).
+  drafts.value = drafts.value.filter((d) => d.key !== key);
   void loadDrafts();
 }
 
 /** Every draft, the hub's and this device's, newest first. */
 export const drafts = signal<P.MailDraftView[]>([]);
+let draftLoads = 0;
 export async function loadDrafts() {
+  const load = ++draftLoads;
   const hub = await api<{ drafts: P.MailDraftView[] }>('/api/mail/drafts').then(
     (r) => r.drafts,
     () => null,
   );
+  // Asked again since: that answer is the newer, and this one would put back a draft deleted in between.
+  if (load !== draftLoads) return;
   const all = new Map<string, P.MailDraftView>();
   for (const d of hub ?? drafts.value) all.set(d.key, d);
   for (const d of localDrafts()) if (!all.has(d.key) || all.get(d.key)!.updatedAt < d.updatedAt) all.set(d.key, d);
