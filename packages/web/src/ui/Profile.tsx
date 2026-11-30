@@ -4,7 +4,7 @@
  * and how you stand with them (accounts, notifications, your note). The actions from their menu sit in the hero.
  */
 import type * as P from '@dither-chat/protocol';
-import { RELATIONSHIP_LABEL, withList } from '@dither-chat/protocol';
+import { MATCH_STRONG, RELATIONSHIP_LABEL, withList } from '@dither-chat/protocol';
 import { connections, connectionTags, withChanges } from '../connections.ts';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { memoOn } from './memo.ts';
@@ -24,7 +24,8 @@ import { copy, groups, useMenu, type MenuEntry, type MenuSpec } from './ContextM
 import { Icon } from './icons.tsx';
 import { nicknameEntries, NicknameInput, ownName } from './Nickname.tsx';
 import { ActivityCard } from './ActivityCard.tsx';
-import { SameBox } from './SameBox.tsx';
+import { SameBox, useSideMatches } from './SameBox.tsx';
+import { rankMergeSuggestions } from '../same/suggestions.ts';
 import { HistoryCard } from './HistoryCard.tsx';
 import { PeopleInCommon, tiesOf, useCloseTo, VoiceCard } from './VoiceClose.tsx';
 import { copyEntries, identityMenu, personMenu } from './menus.tsx';
@@ -117,8 +118,6 @@ function FactPeople({ ids }: { ids: string[] }) {
     </>
   );
 }
-
-const normalized = (s: string | null | undefined) => (s ?? '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 /** What a conversation's picture shows: its own, else its server's. */
 function placePicture(c: P.ConversationView) {
@@ -546,13 +545,18 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const { profile, abouts, counts, learn, update, asking, refresh } = useProfile(personId, identityId);
   const S = selfParts.value;
   useEffect(() => void loadSelf(), []);
-  const [merging, setMerging] = useState(false);
+  const mergeInput = useRef<HTMLInputElement>(null);
+  const [moreSugs, setMoreSugs] = useState(false);
   // The hero's name field (HeroName.tsx), open from its pencil or More's Set Nickname…
   const [naming, setNaming] = useState<'person' | null>(null);
   // How this page changed where an account stands with them (`account|identity` → the newest word), until the profile
   // is fetched again: ended (stranger), or made (Add friend, Accept). connections.ts withChanges.
   const [changed, setChanged] = useState<Record<string, P.PersonRelationship>>({});
-  useEffect(() => setChanged({}), [personId, identityId]);
+  useEffect(() => {
+    setChanged({});
+    setFilter('');
+    setMoreSugs(false);
+  }, [personId, identityId]);
   const change = (accountId: string | null, identityId: string, rel: P.PersonRelationship) => accountId && setChanged((x) => ({ ...x, [`${accountId}|${identityId}`]: rel }));
   // Add friend, Accept and the like, from the hero or an account's line: the network's new word, kept and shown.
   const connected = (a: P.PersonAboutView) => {
@@ -563,20 +567,23 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const person = personId ? db.persons.get(personId) : undefined;
   // Same person? suggestions with them in: by their person, or the identity when no person holds it.
   const sameSide = personId ?? (identityId ? (db.identities.get(identityId)?.personId ?? identityId) : null);
-  // The hub's merge search: people by any name or handle (an email address too), and email identities no person holds.
+  const sideIsSelf = !!person?.isSelf || (identityId ? isSelfIdentity(identityId) : false);
+  const sideMatches = useSideMatches(sideIsSelf ? null : sameSide);
+  // The hub's merge search: people by any name or handle (an email address too), and loose identities no person holds.
   const [found, setFound] = useState<{ q: string; persons: P.PersonView[]; identities: P.IdentityView[] } | null>(null);
   const q = filter.trim();
+  const exceptId = person?.id ?? identityId ?? null;
   useEffect(() => {
-    if (!merging || !q) return;
+    if (!q || sideIsSelf) return;
     const t = setTimeout(
       () =>
-        api<{ persons: P.PersonView[]; identities: P.IdentityView[] }>(`/api/persons/candidates?q=${encodeURIComponent(q)}${person ? `&except=${person.id}` : ''}`)
+        api<{ persons: P.PersonView[]; identities: P.IdentityView[] }>(`/api/persons/candidates?q=${encodeURIComponent(q)}${exceptId ? `&except=${encodeURIComponent(exceptId)}` : ''}`)
           .then((r) => setFound({ q, ...r }))
           .catch(() => {}),
       150,
     );
     return () => clearTimeout(t);
-  }, [merging, q, person?.id]);
+  }, [q, exceptId, sideIsSelf]);
 
   // Your own picture (PictureEditor.tsx): only your own profile's Abouts list what you may change.
   // The people graph's ties of theirs, for People in common and the glance.
@@ -704,23 +711,43 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const askedBy = said.filter((a) => a.relationship === 'requesting');
 
   // ---- merging
+  const myIdSet = new Set(ids.map((i) => i.id));
   const candidates = [...db.persons.values()].filter((x) => x.id !== person?.id && !x.isSelf);
-  const myNames = new Set(ids.flatMap((i) => [normalized(i.displayName), normalized(i.handle)]).concat(normalized(name)).filter(Boolean));
-  const similar = candidates.filter((x) => myNames.has(normalized(x.name)) || x.identityIds.some((id) => myNames.has(normalized(db.identities.get(id)?.displayName)) || myNames.has(normalized(db.identities.get(id)?.handle))));
   const needle = filter.trim().toLowerCase();
-  const named = (x: P.PersonView) => x.name.toLowerCase().includes(needle) || x.identityIds.some((id) => [db.identities.get(id)?.handle, db.identities.get(id)?.displayName].some((v) => v?.toLowerCase().includes(needle)));
-  const local = needle ? candidates.filter(named).slice(0, 12) : similar;
+  const named = (x: P.PersonView) => x.name.toLowerCase().includes(needle) || x.identityIds.some((id) => [db.identities.get(id)?.handle, db.identities.get(id)?.displayName, db.identities.get(id)?.nativeId].some((v) => v?.toLowerCase().includes(needle)));
+  const local = needle ? candidates.filter(named).slice(0, 12) : [];
   const fromHub = found && found.q === filter.trim() ? found : null;
-  const matches = needle ? [...local, ...(fromHub?.persons ?? []).filter((x) => !x.isSelf && !local.some((l) => l.id === x.id))] : local;
-  const looseMail = needle ? (fromHub?.identities ?? []).filter((i) => i.network === 'email' && !i.personId) : [];
+  const matches = needle ? [...local, ...(fromHub?.persons ?? []).filter((x) => !x.isSelf && x.id !== person?.id && !local.some((l) => l.id === x.id))] : [];
+  const localLoose = needle
+    ? [...db.identities.values()]
+        .filter((i) => !i.personId && !i.isBot && i.network !== 't3' && i.network !== 'calendar' && !myIdSet.has(i.id) && !isSelfIdentity(i.id) && [i.nickname, i.displayName, i.handle, i.nativeId].some((v) => v?.toLowerCase().includes(needle)))
+        .slice(0, 12)
+    : [];
+  const loose = needle
+    ? [...localLoose, ...(fromHub?.identities ?? []).filter((i) => !i.personId && !i.isBot && !myIdSet.has(i.id) && !isSelfIdentity(i.id) && !localLoose.some((l) => l.id === i.id))]
+    : [];
   const shownAs = new Map((fromHub?.identities ?? []).map((i) => [i.id, i]));
   const nameOf = (id: string) => db.identities.get(id) ?? shownAs.get(id);
-  /** "Sam Rivera on Signal", "Sam Rivera <sam@rivera.example>": who that is, by where they are. */
-  const elsewhere = (x: P.PersonView) => {
-    const is = x.identityIds.map(nameOf).filter((i): i is P.IdentityView => !!i);
-    const mail = is.find((i) => i.network === 'email');
-    const chat = [...new Set(is.filter((i) => i.network !== 'email').map((i) => netName(i.network)))];
-    return `${x.name}${mail ? ` <${mail.nativeId}>` : ''}${chat.length ? ` on ${chat.join(' and ')}` : ''}`;
+  const mergeSugs =
+    !isSelf && !needle
+      ? rankMergeSuggestions({
+          side: sameSide,
+          myNames: [name, person?.nickname],
+          myIdentities: ids,
+          myIdentityIds: myIdSet,
+          hub: [...sideMatches.suggestions, ...sideMatches.faint],
+          local: candidates.map((p) => ({
+            id: p.id,
+            name: p.name,
+            avatar: p.avatar,
+            identities: p.identityIds.map((id) => db.identities.get(id)).filter((i): i is P.IdentityView => !!i),
+          })),
+          emailOf: (id) => db.identities.get(id)?.nativeId,
+        })
+      : [];
+  const focusMerge = () => {
+    document.querySelector('.pf-accounts')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    mergeInput.current?.focus();
   };
   const mergeIdentity = async (identity: string) => {
     const { personId: from } = await api<{ personId: string }>(`/api/identities/${identity}/person`, { body: {} });
@@ -729,7 +756,6 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const merge = async (from: string) => {
     const into = await ensure();
     await api('/api/persons/merge', { body: { into, from } });
-    setMerging(false);
     setFilter('');
     toast({ kind: 'info', title: 'Merged', body: 'They now count as one person, on this hub only.' });
   };
@@ -950,7 +976,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
       actions={
         <>
           {!isSelf && messageOptions > 0 && (messageOptions === 1 ? <Action primary icon="send" label="Message" onClick={message} /> : <Action primary icon="send" label="Message" menu={messageMenu} />)}
-          {!isSelf && <Action icon="merge" label="Merge" title="Merge another identity in" onClick={() => setMerging(!merging)} />}
+          {!isSelf && <Action icon="merge" label="Merge" title="Merge another identity in" onClick={focusMerge} />}
           {!isSelf && (
             <ConnectActions identities={ids} abouts={abouts} onChanged={connected} />
           )}
@@ -962,49 +988,95 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
     />
   );
 
-  const mergeUi = (
-    <>
-      {!isSelf && similar.length > 0 && !merging && (
-        <p class="pf-hint">
-          Same name elsewhere: {similar.slice(0, 3).map(elsewhere).join(', ')}.{' '}
-          <button class="link-btn" onClick={() => setMerging(true)}>
-            Merge?
+  const visibleSugs = moreSugs ? mergeSugs : mergeSugs.slice(0, 4);
+  const mergeUi = !isSelf && (
+    <div class="merge-box">
+      <div class="pf-merge-field">
+        <Icon name="merge" size={13} />
+        <input
+          ref={mergeInput}
+          class="input"
+          placeholder="Merge another account…"
+          aria-label="Search people to merge in"
+          value={filter}
+          onInput={(e) => setFilter((e.target as HTMLInputElement).value)}
+        />
+        {filter && (
+          <button class="icon-btn small" title="Clear" aria-label="Clear" onClick={() => setFilter('')}>
+            <Icon name="x" size={12} />
           </button>
-        </p>
-      )}
-      {!isSelf && merging && (
-        <div class="merge-box">
-          <input class="input" placeholder="Search people to merge in" value={filter} onInput={(e) => setFilter((e.target as HTMLInputElement).value)} ref={(el) => void (el && document.activeElement !== el && !filter && el.focus())} />
-          {matches.map((o) => (
-            <button class="link-row" onClick={() => merge(o.id)}>
-              <Avatar id={o.id} name={o.name} url={o.avatar} size={22} /> {o.name}
+        )}
+      </div>
+      {needle &&
+        matches.map((o) => (
+          <button class="link-row" key={o.id} onClick={() => merge(o.id)}>
+            <Avatar id={o.id} name={o.name} url={o.avatar} size={22} /> {o.name}
+            <span class="row-nets">
+              {[...new Set(o.identityIds.map((x) => nameOf(x)?.network).filter(Boolean))].map((n) => (
+                <NetBadge network={n as P.Network} size={13} />
+              ))}
+            </span>
+          </button>
+        ))}
+      {needle &&
+        loose.map((i) => {
+          const label = i.network === 'email' ? (i.displayName ? `${i.displayName} <${i.nativeId}>` : i.nativeId) : i.nickname || i.displayName || i.handle || i.nativeId;
+          const handle = i.network !== 'email' && i.handle && i.handle !== label ? i.handle : null;
+          return (
+            <button class="link-row" key={i.id} onClick={() => mergeIdentity(i.id)}>
+              <Avatar id={i.id} name={label} url={i.avatar} size={22} />
+              <span class="pf-merge-name">
+                <span>{label}</span>
+                {handle && <span class="pf-merge-sub">{handle}</span>}
+              </span>
               <span class="row-nets">
-                {[...new Set(o.identityIds.map((x) => db.identities.get(x)?.network).filter(Boolean))].map((n) => (
-                  <NetBadge network={n as P.Network} size={13} />
-                ))}
+                <NetBadge network={i.network} size={13} />
               </span>
             </button>
+          );
+        })}
+      {needle && !matches.length && !loose.length && <p class="pf-hint">Nobody by that name.</p>}
+      {!needle && mergeSugs.length > 0 && (
+        <div class="pf-merge-sugs">
+          <span class="pf-merge-label">Suggested</span>
+          {visibleSugs.map((s) => (
+            <div class="pf-merge-item" key={s.key}>
+              <button class="link-row pf-merge-row" disabled={sideMatches.busy === s.key} onClick={() => void (s.match ? sideMatches.merge(s.match) : merge(s.targetId))}>
+                <Avatar id={s.targetId} name={s.name} url={s.avatar} size={22} />
+                <span class="pf-merge-text">
+                  <span class="pf-merge-name">
+                    <b>{s.name}</b>
+                    {s.sub && <span class="pf-merge-sub">{s.sub}</span>}
+                  </span>
+                  <small>{s.reason}</small>
+                </span>
+                <span class="row-nets">
+                  {s.networks.map((n) => (
+                    <NetBadge network={n} size={13} />
+                  ))}
+                </span>
+                {s.p !== undefined && <span class={`pf-merge-pct ${s.p >= MATCH_STRONG ? 'strong' : s.p >= 0.6 ? 'mid' : 'weak'}`}>{Math.round(s.p * 100)}%</span>}
+              </button>
+              {s.match && (
+                <button class="icon-btn small pf-merge-no" title="Not the same" aria-label={`Not the same: ${s.name}`} disabled={sideMatches.busy === s.key} onClick={() => void sideMatches.no(s.match!)}>
+                  <Icon name="x" size={12} />
+                </button>
+              )}
+            </div>
           ))}
-          {looseMail.map((i) => (
-            <button class="link-row" onClick={() => mergeIdentity(i.id)}>
-              <Avatar id={i.id} name={i.displayName ?? i.nativeId} size={22} /> {i.displayName ? `${i.displayName} <${i.nativeId}>` : i.nativeId}
-              <span class="row-nets">
-                <NetBadge network="email" size={13} />
-              </span>
+          {mergeSugs.length > 4 && (
+            <button class="link-btn pf-merge-more" onClick={() => setMoreSugs(!moreSugs)}>
+              {moreSugs ? 'Show fewer' : `Show ${mergeSugs.length - 4} more`}
             </button>
-          ))}
-          {needle && !matches.length && !looseMail.length && <p class="pf-hint">Nobody by that name.</p>}
-          <button class="btn ghost small" onClick={() => setMerging(false)}>
-            Done
-          </button>
+          )}
         </div>
       )}
-    </>
+    </div>
   );
 
   const sameBox = (
     <>
-      {!isSelf && sameSide && <SameBox side={sameSide} />}
+      {!isSelf && sameSide && <SameBox side={sameSide} matches={sideMatches} />}
     </>
   );
 

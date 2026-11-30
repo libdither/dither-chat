@@ -9102,6 +9102,109 @@ body.dragging * {
   flex-direction: column;
   gap: 4px;
 }
+.pf-accounts .merge-box {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.pf-merge-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.pf-merge-field > svg {
+  position: absolute;
+  left: 9px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+.pf-merge-field .input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px 5px 27px;
+  font-size: 12.5px;
+}
+.pf-merge-sugs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+}
+.pf-merge-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  padding: 2px 4px;
+}
+.pf-merge-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.pf-merge-row {
+  flex: 1;
+  min-width: 0;
+}
+.pf-merge-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  line-height: 1.25;
+}
+.pf-merge-text small {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pf-merge-name {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+.pf-merge-name > b,
+.pf-merge-name > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pf-merge-sub {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pf-merge-pct {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+.pf-merge-pct.strong {
+  color: var(--good);
+}
+.pf-merge-pct.mid {
+  color: var(--warn);
+}
+.pf-merge-no {
+  flex-shrink: 0;
+  color: var(--text-faint);
+}
+.pf-merge-more {
+  align-self: flex-start;
+  font-size: 12px;
+  padding: 2px 6px;
+}
 .set-block .link-row small {
   margin-left: auto;
   color: var(--text-faint);

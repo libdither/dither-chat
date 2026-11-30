@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
-import { claimsOf, fitScales, jaroWinkler, nameHandle, norm, ownKeys, pairKey, phoneKey, puppetOf, run } from '../src/matches.ts';
+import { claimsOf, domainKey, fitScales, jaroWinkler, nameHandle, norm, ownKeys, pairKey, phoneKey, puppetOf, run } from '../src/matches.ts';
 import { keepAbout } from '../src/people.ts';
 import { COLLECT_PACE, ProfileCollector, SameMatches } from '../src/samepeople.ts';
 import { Store, type AccountRow } from '../src/store.ts';
@@ -392,5 +392,113 @@ describe('Zulip addresses', () => {
     // Every pair is two of Sam's three accounts.
     const sam = [zid('chat.example.org/u/7'), did('samq'), eid('sam.quill@example.org')];
     expect(all(r).map((s) => s.key).sort()).toEqual([pairKey(sam[0], sam[1]), pairKey(sam[0], sam[2]), pairKey(sam[1], sam[2])].sort());
+  });
+});
+
+describe('recall improvements: domains, feed networks, close handles and side faint matches', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dither-matches-recall-'));
+  let store: Store;
+  const bid = (n: string) => hubId('idn', 'bluesky', n);
+  const rid = (n: string) => hubId('idn', 'reddit', n);
+  const mstid = (n: string) => hubId('idn', 'mastodon', n);
+
+  beforeAll(() => {
+    store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
+    const acc = (network: P.Network, self: string) => {
+      const a = store.createAccount({ network, label: network, color: '#111', adapter: network });
+      store.ingest(a, { t: 'status', status: 'online', self: { nativeId: self, displayName: 'Me', isSelf: true } });
+      return a;
+    };
+    const dc = acc('discord', 'me-d');
+    const sg = acc('signal', 'me-s');
+    const bs = acc('bluesky', 'did:plc:me');
+    const rd = acc('reddit', 't2_me');
+    const ms = acc('mastodon', '100');
+
+    // Feed networks matched by bio claims: Discord linking Bluesky, Reddit, Mastodon.
+    store.ingest(dc, { t: 'identity', identity: { nativeId: 'nora-d', displayName: 'Nora', handle: 'nora.d' } });
+    store.ingest(bs, { t: 'identity', identity: { nativeId: 'did:plc:nora', displayName: 'Nora', handle: 'nora.example' } });
+    store.ingest(rd, { t: 'identity', identity: { nativeId: 't2_nora', displayName: 'nora_writes', handle: 'nora_writes' } });
+    store.ingest(ms, { t: 'identity', identity: { nativeId: '201', displayName: 'Nora', handle: 'nora@toot.example' } });
+    keepAbout(store, did('nora-d'), dc.id, 'discord', { bio: 'https://nora.example · /u/nora_writes · @nora@toot.example' }, Date.now());
+
+    // Two profiles sharing a rare personal website (no name overlap).
+    store.ingest(dc, { t: 'identity', identity: { nativeId: 'kestrel', displayName: 'Kestrel', handle: 'kstl' } });
+    store.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-corin', displayName: 'Corin', handle: 'corin.01' } });
+    keepAbout(store, did('kestrel'), dc.id, 'discord', { links: [{ label: 'Website', value: 'https://www.corinkestrel.example/' }] }, Date.now());
+    keepAbout(store, sid('uuid-corin'), sg.id, 'signal', { bio: 'notes at corinkestrel.example' }, Date.now());
+
+    // Four coworkers linking the same company site: must not pair.
+    for (const [k, net, a, name, handle, bio] of [
+      ['c1', 'discord', dc, 'Ada Finch', 'adaf', 'frontend engineer at https://bigcorp.example'],
+      ['c2', 'signal', sg, 'Ben Okafor', 'beno', 'systems design https://bigcorp.example'],
+      ['c3', 'discord', dc, 'Cara Zhou', 'caraz', 'product lead https://bigcorp.example'],
+      ['c4', 'signal', sg, 'Dan Novak', 'dann', 'security research https://bigcorp.example'],
+    ] as const) {
+      store.ingest(a, { t: 'identity', identity: { nativeId: k, displayName: name, handle } });
+      keepAbout(store, hubId('idn', net, k), a.id, net, { bio }, Date.now());
+    }
+
+    // Close spelling handles (Jaro-Winkler >= 0.92) with no shared exact name/word: prefix blocking lets them meet in faint.
+    store.ingest(dc, { t: 'identity', identity: { nativeId: 'qv1', displayName: 'Quinn V', handle: 'quinnvale' } });
+    store.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-qv2', displayName: 'Q. Vale', handle: 'quinnvales' } });
+  });
+
+  afterAll(() => {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const all = (r: { suggestions: P.MatchSuggestion[]; faint: P.MatchSuggestion[] }) => [...r.suggestions, ...r.faint];
+
+  test('ownKeys covers Bluesky (with custom domain), Mastodon, Reddit, Substack, LessWrong and Lemmy', () => {
+    expect(ownKeys({ network: 'bluesky', native_id: 'did:plc:nora', handle: 'nora.example' }).map((k) => k.key)).toEqual(['bluesky:nora.example', 'domain:nora.example']);
+    expect(ownKeys({ network: 'bluesky', native_id: 'did:plc:b', handle: 'bob.bsky.social' }).map((k) => k.key)).toEqual(['bluesky:bob.bsky.social']);
+    expect(ownKeys({ network: 'mastodon', native_id: '201', handle: 'nora@toot.example' }).map((k) => k.key)).toEqual(['mastodon:nora@toot.example']);
+    expect(ownKeys({ network: 'reddit', native_id: 't2_nora', handle: 'nora_writes' }).map((k) => k.key)).toEqual(['reddit:nora_writes']);
+    expect(ownKeys({ network: 'substack', native_id: '1', handle: 'slowgraph' }).map((k) => k.key)).toEqual(['substack:slowgraph']);
+    expect(ownKeys({ network: 'lesswrong', native_id: '1', handle: 'maren-holt' }).map((k) => k.key)).toEqual(['lesswrong:maren-holt']);
+    expect(ownKeys({ network: 'lemmy', native_id: '1', handle: 'pip@lemmy.example' }).map((k) => k.key)).toEqual(['lemmy:pip@lemmy.example']);
+  });
+
+  test('domainKey keeps personal sites and drops generic platforms', () => {
+    expect(domainKey('https://www.MySite.dev/about')).toBe('mysite.dev');
+    expect(domainKey('github.com')).toBeNull();
+    expect(domainKey('alice.bsky.social')).toBeNull();
+    expect(domainKey('alice.github.io')).toBe('alice.github.io');
+  });
+
+  test('bio links match Bluesky custom domain, Reddit and Mastodon accounts', () => {
+    const r = run(store.db);
+    expect(r.suggestions.find((s) => s.key === pairKey(did('nora-d'), bid('did:plc:nora')))?.p).toBeGreaterThan(0.9);
+    expect(r.suggestions.find((s) => s.key === pairKey(did('nora-d'), rid('t2_nora')))?.p).toBeGreaterThan(0.9);
+    expect(r.suggestions.find((s) => s.key === pairKey(did('nora-d'), mstid('201')))?.p).toBeGreaterThan(0.9);
+  });
+
+  test('a rare shared personal domain matches, while a site four people share does not', () => {
+    const r = run(store.db);
+    const shared = r.suggestions.find((s) => s.key === pairKey(did('kestrel'), sid('uuid-corin')));
+    expect(shared?.p).toBeGreaterThan(0.7);
+    expect(shared?.evidence[0]).toMatchObject({ kind: 'claims' });
+    expect(all(r).some((s) => s.key === pairKey(did('c1'), sid('c2')))).toBe(false);
+  });
+
+  test('close handles meet via prefix blocking and show up in side faint matches', async () => {
+    const m = new SameMatches({ store, file: null, jevUrl: null });
+    await m.refresh();
+    const v = m.view({ side: did('qv1') });
+    const f = v.faint?.find((s) => s.key === pairKey(did('qv1'), sid('uuid-qv2')));
+    expect(f).toBeDefined();
+    expect(f!.p).toBeGreaterThanOrEqual(0.15);
+    expect(f!.p).toBeLessThan(0.35);
+    expect(f!.evidence.some((e) => e.text.includes('Names alike'))).toBe(true);
+    m.stop();
+  });
+
+  test('mergeCandidates also finds loose non-email identities, excluding self and except', () => {
+    const hit = store.mergeCandidates('quinnvales', did('qv1'));
+    expect(hit.identities.some((i) => i.id === sid('uuid-qv2') && !i.personId)).toBe(true);
+    const excluded = store.mergeCandidates('quinnvale', did('qv1'));
+    expect(excluded.identities.some((i) => i.id === did('qv1'))).toBe(false);
   });
 });

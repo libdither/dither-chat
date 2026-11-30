@@ -67,13 +67,15 @@ export class SameMatches {
     };
     let suggestions = (r?.suggestions ?? []).filter(open);
     if (opts.side) suggestions = suggestions.filter((x) => x.a.id === opts.side || x.b.id === opts.side);
+    const faintOpen = (r?.faint ?? []).filter(open);
+    const faint = opts.side ? faintOpen.filter((x) => x.a.id === opts.side || x.b.id === opts.side).slice(0, 8) : faintOpen.slice(0, 60);
     const ids = new Set(suggestions.flatMap((x) => [x.a.id, x.b.id]));
     const live = (r?.groups ?? []).filter((g) => g.sides.every((id) => ids.has(id)));
     const ret = s.retention();
     return {
       suggestions: suggestions.map((x) => ({ ...x, a: this.side(x.a), b: this.side(x.b) })),
       groups: opts.side ? live.filter((g) => g.sides.includes(opts.side!)) : live,
-      ...(opts.side ? {} : { faint: (r?.faint ?? []).filter(open).map((x) => ({ ...x, a: this.side(x.a), b: this.side(x.b) })) }),
+      faint: faint.map((x) => ({ ...x, a: this.side(x.a), b: this.side(x.b) })),
       at: this.at,
       running: !!this.running,
       picturesWaiting: this.pictures(10_000).length,

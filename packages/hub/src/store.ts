@@ -3890,9 +3890,10 @@ export class Store {
 
   /**
    * Who could be merged into a person (the profile's merge box): people by their name or any of their identities'
-   * names and handles (so an email address finds its person), and email identities no person holds yet. Never you.
+   * names and handles (so an email address finds its person), and loose identities no person holds yet. Never you or
+   * bots. `except` may be a person id or a loose identity id.
    */
-  mergeCandidates(q: string, exceptPersonId: string | null, limit = 12): { persons: P.PersonView[]; identities: P.IdentityView[] } {
+  mergeCandidates(q: string, exceptId: string | null, limit = 12): { persons: P.PersonView[]; identities: P.IdentityView[] } {
     const needle = q.trim();
     if (!needle) return { persons: [], identities: [] };
     const like = `%${likeEscape(needle)}%`;
@@ -3902,10 +3903,15 @@ export class Store {
            AND (i.nickname LIKE ?1 ESCAPE '\\' OR i.display_name LIKE ?1 ESCAPE '\\' OR i.handle LIKE ?1 ESCAPE '\\' OR i.native_id LIKE ?1 ESCAPE '\\')))
          ORDER BY p.name LIMIT ?3`,
       )
-      .all(like, exceptPersonId ?? '', limit) as Row[];
+      .all(like, exceptId ?? '', limit) as Row[];
     const loose = this.db
-      .query(`SELECT * FROM identity WHERE network = 'email' AND person_id IS NULL AND (display_name LIKE ?1 ESCAPE '\\' OR native_id LIKE ?1 ESCAPE '\\') ORDER BY display_name, native_id LIMIT ?2`)
-      .all(like, limit) as Row[];
+      .query(
+        `SELECT i.* FROM identity i WHERE i.person_id IS NULL AND i.is_bot = 0 AND i.network NOT IN ('t3', 'calendar')
+           AND i.id != ?2 AND NOT EXISTS (SELECT 1 FROM account a WHERE a.self_identity = i.id)
+           AND (i.nickname LIKE ?1 ESCAPE '\\' OR i.display_name LIKE ?1 ESCAPE '\\' OR i.handle LIKE ?1 ESCAPE '\\' OR i.native_id LIKE ?1 ESCAPE '\\')
+         ORDER BY COALESCE(i.nickname, i.display_name, i.handle, i.native_id) LIMIT ?3`,
+      )
+      .all(like, exceptId ?? '', limit) as Row[];
     const views = persons.map((p) => this.personView(p));
     return { persons: views, identities: [...this.identitiesByIds(views.flatMap((p) => p.identityIds)), ...loose.map((r) => this.identityView(r))] };
   }

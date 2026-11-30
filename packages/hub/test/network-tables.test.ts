@@ -68,18 +68,9 @@ const SAMPLE: Record<P.Network, { native_id: string; handle?: string }> = {
 };
 
 test('ownKeys: what an account is known by, for Same person?', () => {
-  const noKey = 'no own key yet, so a profile linking their account here finds no one: matches.ts ownKeys';
   covers((n) => ownKeys({ network: n, ...SAMPLE[n] }).length > 0, {
-    gmessages: { gap: `people are their phone numbers; ${noKey}` },
     messenger: { na: 'known by its native id, which a bridge stand-in names (the native: key every account has)' },
-    instagram: { gap: noKey },
     calendar: { na: 'no people' },
     t3: { na: 'agent threads: no people' },
-    mastodon: { gap: noKey },
-    reddit: { gap: noKey },
-    lemmy: { gap: noKey },
-    substack: { gap: noKey },
-    bluesky: { gap: noKey },
-    lesswrong: { gap: noKey },
   });
 });
