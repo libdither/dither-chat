@@ -22,7 +22,7 @@ import { connected, db, mailRev, startUpload } from '../../state.ts';
 import { readable, refusalOf, type UploadJob } from '../../upload.ts';
 import { Icon } from '../icons.tsx';
 import { discardLater, goneKeys } from './discard.ts';
-import { mailCompose, type ComposeOpen } from './lazy.tsx';
+import { mailCompose, mailSlot, openCompose, type ComposeOpen } from './lazy.tsx';
 import { Loading } from '../Loader.tsx';
 import type { EditorMode, MailEditorApi, MailEditorProps } from './editor/MailEditor.tsx';
 import { PicturesChoice, SizeMeter, useDraftSize } from './SendSize.tsx';
@@ -484,9 +484,21 @@ function useDock(on: boolean) {
 
 // ------------------------------------------------------------------ the composer
 
+/**
+ * A composer moving between a chat's place and a window of its own: what it holds beyond its draft (files still
+ * uploading, the fields' undo, the view), taken up by the composer that opens next on the same draft.
+ */
+let carried: { key: string; ed: Ed; hist: EditHistory<Ed>; mode: EditorMode } | null = null;
+
+/**
+ * Three layouts, one composer: a page of its own on a phone; on a computer a window docked over whatever is open
+ * (`dock`), or, opened from a mail chat, in that chat's box's place with the thread right above (`inthread`,
+ * docs/mail.md "The full editor in a chat").
+ */
 export function Composer({ open }: { open: ComposeOpen }) {
   mailRev.value;
   const p = phone.value;
+  const inThread = !p && !!open.inPlace;
   const [load, setLoad] = useState<{ loading: boolean; error: string | null }>({ loading: true, error: null });
   const [key, setKey] = useState<string | null>(null);
   const [ed, setEd] = useState<Ed | null>(null);
@@ -514,9 +526,10 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const made = useRef(new Set<NewFile>());
   const d = ed?.d ?? null;
   const files = ed?.files ?? [];
-  const dock = useDock(!p);
-  const min = !p && dock.min;
-  const max = !p && !min && dock.max;
+  const floats = !p && !inThread;
+  const dock = useDock(floats);
+  const min = floats && dock.min;
+  const max = floats && !min && dock.max;
   const [dropping, setDropping] = useState(false);
   /** Maximized when the HTML view opened, so made small again when it closes. */
   const maxedForHtml = useRef(false);
@@ -527,8 +540,16 @@ export function Composer({ open }: { open: ComposeOpen }) {
     openDraft(open).then(
       (o) => {
         if (!live) return;
+        // Moved here from a chat's place or from its window: its files, its undo and its view come along.
+        const c = carried?.key === o.key ? carried : null;
+        carried = null;
+        if (c) {
+          hist.current = c.hist;
+          for (const f of c.ed.files) made.current.add(f);
+          setMode(c.mode);
+        }
         setKey(o.key);
-        setEd({ d: o.draft, files: [], addr: { to: '', cc: '', bcc: '' } });
+        setEd(c ? c.ed : { d: o.draft, files: [], addr: { to: '', cc: '', bcc: '' } });
         setStart(o.start);
         setResumed(o.resumed);
         setShowCc(o.draft.cc.length > 0);
@@ -545,7 +566,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
 
   // A reply starts in the text, a new message in To.
   useEffect(() => {
-    if (d && !load.loading && Editor && d.kind !== 'new' && d.to.length) requestAnimationFrame(() => editorApi.current?.focus());
+    if (d && !load.loading && Editor && (d.kind !== 'new' || inThread) && d.to.length) requestAnimationFrame(() => editorApi.current?.focus());
   }, [load.loading, !!Editor]);
 
   /** A change, as a step of undo (typing: a burst in one field is one step). */
@@ -655,6 +676,25 @@ export function Composer({ open }: { open: ComposeOpen }) {
   };
   const closeRef = useRef(close);
   closeRef.current = close;
+  // Taken off the screen while it is still the open one (its chat was left): closed as Close does, the draft kept.
+  useEffect(
+    () => () => {
+      if (mailCompose.peek()?.seq === open.seq) closeRef.current();
+    },
+    [],
+  );
+  /** Out of the chat into a window of its own (which stays while you go elsewhere), or back into the chat's place. */
+  const moveTo = (place: string | null) => {
+    editorApi.current?.flush();
+    const e = cur.current;
+    if (!e || !key) return;
+    carried = { key, ed: e, hist: hist.current, mode };
+    const home = open.inPlace ?? open.home;
+    openCompose({ kind: e.d.kind, draftKey: key, draft: e.d, threadId: open.threadId, messageId: open.messageId, accountId: open.accountId, ...(place ? { inPlace: place } : { floating: true, ...(home ? { home } : {}) }) });
+  };
+  // Popped out of a chat that is open now (or an answer on a thread it shows): it can go back in.
+  const slot = mailSlot.value;
+  const backTo = floats && slot && d && (slot.place === open.home || (key?.startsWith('t:') && d.kind !== 'forward' && slot.has(key.slice(2)))) ? slot.place : null;
   const minRef = useRef(min);
   minRef.current = min;
   /** Minimized to a bar at the bottom edge, or open again; the draft goes on saving either way. */
@@ -799,8 +839,8 @@ export function Composer({ open }: { open: ComposeOpen }) {
   );
 
   return (
-    <div class={`mc-layer ${p ? 'phone' : `dock${min ? ' min' : max ? ' max' : ''}`}`} style={p ? undefined : dock.style}>
-      {!p &&
+    <div class={`mc-layer ${p ? 'phone' : inThread ? 'inthread' : `dock${min ? ' min' : max ? ' max' : ''}`}`} style={floats ? dock.style : undefined}>
+      {floats &&
         !min &&
         !max &&
         EDGES.map((g) => <div key={g} class={`mc-grip ${g}`} data-edge={g} aria-hidden="true" title={g.length === 2 ? 'Drag to resize' : undefined} onPointerDown={(e) => dock.grip(e, g)} />)}
@@ -820,19 +860,31 @@ export function Composer({ open }: { open: ComposeOpen }) {
       >
         <header
           class="mc-head"
-          title={p ? undefined : min ? 'Open the message again' : max ? 'Double-click to put it back' : 'Drag to move; double-click to put it back'}
-          onPointerDown={p || min || max ? undefined : dock.drag}
+          title={!floats ? undefined : min ? 'Open the message again' : max ? 'Double-click to put it back' : 'Drag to move; double-click to put it back'}
+          onPointerDown={!floats || min || max ? undefined : dock.drag}
           onClick={min ? (e) => !(e.target as Element).closest('button') && setMin(false) : undefined}
-          onDblClick={p || min ? undefined : (e) => !(e.target as Element).closest('button, input, select') && dock.reset()}
+          onDblClick={!floats || min ? undefined : (e) => !(e.target as Element).closest('button, input, select') && dock.reset()}
         >
-          <button class="icon-btn" onClick={close} aria-label="Close; the draft is kept" title="Close (the draft is kept)">
-            <Icon name="x" />
-          </button>
+          {!inThread && (
+            <button class="icon-btn" onClick={close} aria-label="Close; the draft is kept" title="Close (the draft is kept)">
+              <Icon name="x" />
+            </button>
+          )}
           <h2 class="mc-title">{min && d?.subject ? d.subject : title}</h2>
           <span class="mc-saved" role="status">
             {state === 'saving' ? 'Saving…' : state === 'saved' ? 'Draft saved' : state === 'local' ? 'Saved on this device' : resumed ? 'Draft' : ''}
           </span>
-          {!p && (
+          {inThread && (
+            <button class="icon-btn mc-pop" data-track="mail editor: pop out" onClick={() => moveTo(null)} disabled={!d} aria-label="Pop out into a window of its own" title="Pop out: a window of its own, which stays open while you go elsewhere">
+              <Icon name="external" size={15} />
+            </button>
+          )}
+          {backTo && !min && (
+            <button class="icon-btn mc-pop" data-track="mail editor: back into the chat" onClick={() => moveTo(backTo)} aria-label="Back into the chat" title="Back into the chat, in its box's place">
+              <Icon name="chevronDown" size={16} />
+            </button>
+          )}
+          {floats && (
             <button
               ref={minBtn}
               class="icon-btn mc-min"
@@ -844,7 +896,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
               <Icon name={min ? 'chevronUp' : 'minus'} size={16} />
             </button>
           )}
-          {!p && (
+          {floats && (
             <button
               class="icon-btn mc-max"
               onClick={() => dock.setMax(!max)}
@@ -858,6 +910,11 @@ export function Composer({ open }: { open: ComposeOpen }) {
           <button class="icon-btn mc-discard" onClick={discard} disabled={!d} aria-label="Discard the draft" title="Discard the draft (Undo in the strip below)">
             <Icon name="trash" size={16} />
           </button>
+          {inThread && (
+            <button class="icon-btn mc-fold" data-track="mail editor: back to the box" onClick={close} aria-label="Back to the box; the draft is kept" title="Back to the box (the draft is kept; Esc)">
+              <Icon name="x" />
+            </button>
+          )}
         </header>
         {account?.dryRun && <div class="mc-banner">Dry run: nothing reaches the account.</div>}
         {why && (
@@ -919,7 +976,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
               text={ed.addr.to}
               accountId={d.accountId}
               onEdit={setField('to')}
-              focus={d.kind === 'new' || !d.to.length}
+              focus={(d.kind === 'new' && !inThread) || !d.to.length}
               extra={
                 (!showCc || !showBcc) && (
                   <span class="mc-more">
@@ -973,7 +1030,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
                 mode={d.plainOnly ? 'plain' : mode === 'plain' ? 'rich' : mode}
                 onMode={(m) => {
                   // The HTML view wants the room: a docked composer grows to the window for it, and back after.
-                  if (m === 'html' && !p && !min && !max) {
+                  if (m === 'html' && floats && !min && !max) {
                     maxedForHtml.current = true;
                     dock.setMax(true);
                   } else if (m !== 'html' && maxedForHtml.current) {

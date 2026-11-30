@@ -39,6 +39,9 @@
  *     that opens again; the picture bar's choice for one mail; a forward of a big newsletter keeps its layout, Link
  *     says how many of its pictures can tell, and it sends its pictures inside the mail when asked from the Drafts
  *     line; discarding offers Undo, then the draft is gone.
+ *   - the full editor in a chat, on a desktop (before writing, since it sends nothing): a thread's box opens it in its
+ *     own place with what it held, no quote; out into the docked window and back; Esc keeps the draft behind a
+ *     "Draft" pill; leaving the chat closes it; `r` opens it there again; the trash discards it.
  *
  * With --html (slice 3, htmlChecks below), the HTML frame (a designed mail shows as sent in place, Show all takes its
  * height cap off) in Chromium: no script
@@ -693,6 +696,82 @@ async function composer(themeName: string, full: boolean) {
     await page.eval(`document.querySelector('${card}').scrollIntoView({ block: 'center' })`);
     await shot(`mail-composer-phone-${t}-formatted-reply`);
   }
+}
+
+/**
+ * The full editor in a chat, on a desktop (docs/mail.md "The full editor in a chat"): the lease thread's box opens it
+ * in its own place with what it held; out into the docked window and back; Esc keeps the draft behind a "Draft" pill;
+ * leaving the chat closes it; `r` opens it there again; the trash discards it. Nothing is sent.
+ */
+async function inThread(themeName: string) {
+  const tag = `in a thread ${themeName}`;
+  const ED = '.center .pane .mc-layer.inthread';
+  const doc = (layer: string) => `(document.querySelector(${JSON.stringify(`${layer} .me-rich-doc`)})?.innerText ?? '').trim()`;
+  const draftOf = async () => ((await fetch(`${base}/api/mail/drafts?key=${encodeURIComponent(`t:${lease.id}`)}`).then((r) => r.json())) as any).drafts[0]?.draft as { text: string; quote: boolean } | undefined;
+  await page.size(1400, 900);
+  await theme(themeName, `#/inbox/c/${encodeURIComponent(lease.id)}`);
+  await page.until(`!!document.querySelector(${JSON.stringify(BOX)}) && document.querySelectorAll('${PANE} .msg').length >= 3`, 15000);
+  check(`${tag}: the box has the way to the full editor`, await has('.composer .composer-full'));
+  const words = 'That works for me. I can sign on **Monday**.';
+  await typeInBox(words);
+  await click(await at('.composer .composer-full'));
+  await page.until(`${doc(ED)}.includes('I can sign on Monday.')`, 20000);
+  const opened = await page.eval<{ box: boolean; to: string; subject: string; bold: string; quote: boolean; add: string; pills: boolean; title: string }>(
+    `({ box: !!document.querySelector(${JSON.stringify(BOX)}), to: [...document.querySelectorAll('${ED} .mc-chip')].map((c) => c.textContent).join(','), subject: document.querySelector('${ED} .mc-subject')?.value ?? '', bold: document.querySelector('${ED} .me-rich-doc strong')?.textContent ?? '', quote: !!document.querySelector('${ED} .me-rich-doc blockquote, ${ED} .me-island'), add: document.querySelector('${ED} .mc-quote-add')?.textContent ?? '', pills: !!document.querySelector('${PANE} .mail-pill'), title: document.querySelector('${ED} .mc-title')?.textContent ?? '' })`,
+  );
+  check(`${tag}: the full editor takes the box's place, with what the box held, its Markdown read`, !opened.box && opened.bold === 'Monday' && !opened.pills, opened);
+  check(`${tag}: it answers everyone on the thread, on its subject`, opened.title === 'Reply all' && opened.to.includes('Jo Park') && opened.to.includes('Alice Chen') && opened.subject === 'Re: Lease renewal', opened);
+  check(`${tag}: no quote, and a way to add it`, !opened.quote && opened.add.includes('Quote'), opened);
+  const fit = await page.eval<{ top: number; thread: number; h: number; pane: number; lastMsg: number }>(
+    `(() => { const e = document.querySelector('${ED}').getBoundingClientRect(); const t = document.querySelector('${PANE} .timeline-scroll').getBoundingClientRect(); const m = [...document.querySelectorAll('${PANE} .msg')].pop().getBoundingClientRect(); return { top: Math.round(e.top), thread: Math.round(t.bottom), h: Math.round(e.height), pane: document.querySelector('${PANE}').clientHeight, lastMsg: Math.round(m.bottom) }; })()`,
+  );
+  check(`${tag}: under the thread, whose last mail is in sight right above it, and no taller than two thirds of the pane`, fit.top >= fit.thread - 1 && fit.lastMsg <= fit.top + 1 && fit.lastMsg > fit.thread - 200 && fit.h <= fit.pane * 0.66 + 1, fit);
+  check(`${tag}: no sideways overflow`, !(await overflow()).length, await overflow());
+  await shot(`mail-${tag.replace(/ /g, '-')}`);
+  const kept = await settles(draftOf, (d) => !!d?.text.includes('I can sign on'));
+  check(`${tag}: kept as a draft at once, with no quote`, !!kept?.text.includes('I can sign on') && kept.quote === false, kept);
+
+  // Typed on, then out into a window of its own and back: the same message.
+  await click(await at(`${ED} .me-rich-doc`));
+  await page.send('Input.insertText', { text: ' More to say.' });
+  await page.until(`${doc(ED)}.includes('More to say.')`, 5000);
+  await click(await at(`${ED} .mc-pop`));
+  await page.until(`${doc('.mc-layer.dock')}.includes('More to say.')`, 20000);
+  check(`${tag}: popped out, it is the docked window with the same words, and the box is back, empty`, !(await has(ED)) && (await page.eval<string>(`document.querySelector(${JSON.stringify(BOX)})?.value ?? 'none'`)) === '' && (await page.eval<string>(`document.querySelector('.mc-layer.dock .me-rich-doc strong')?.textContent ?? ''`)) === 'Monday');
+  await shot(`mail-${tag.replace(/ /g, '-')}-popped`);
+  await click(await at('.mc-layer.dock .mc-pop'));
+  await page.until(`${doc(ED)}.includes('More to say.')`, 20000);
+  check(`${tag}: and back into the chat`, !(await has('.mc-layer.dock')) && !(await has(BOX)));
+
+  // Esc: back to the box, the draft kept behind a pill, which opens it again in place.
+  await click(await at(`${ED} .me-rich-doc`));
+  await press('Escape', 'Escape', 27);
+  await page.until(`!!document.querySelector(${JSON.stringify(BOX)}) && !!document.querySelector('${PANE} .mail-draft-pill')`, 15000);
+  check(`${tag}: Esc goes back to the box, and the line over it says Draft`, !(await has('.mc-layer')) && (await page.eval<string>(`document.querySelector('${PANE} .mail-draft-pill').textContent`)) === 'Draft');
+  const typed = await settles(draftOf, (d) => !!d?.text.includes('More to say.'));
+  check(`${tag}: the draft holds what was typed in the editor`, !!typed?.text.includes('More to say.'), typed?.text);
+  await shot(`mail-${tag.replace(/ /g, '-')}-draft`);
+  await click(await at(`${PANE} .mail-draft-pill`));
+  await page.until(`${doc(ED)}.includes('More to say.')`, 20000);
+  check(`${tag}: the pill opens the draft in the box's place`, !(await has(BOX)) && !(await has('.mc-layer.dock')));
+
+  // Leaving the chat closes it; the draft is there on coming back, and r opens it in place.
+  await page.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${encodeURIComponent(samRoute.id)}`)}`);
+  await page.until(`!!document.querySelector(${JSON.stringify(msg(booked.id))}) && !document.querySelector('.mc-layer')`, 15000);
+  check(`${tag}: leaving the chat closes it, and another chat's box has no Draft`, !(await has('.mc-layer')) && (await has(BOX)) && !(await has(`${PANE} .mail-draft-pill`)));
+  await page.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${encodeURIComponent(lease.id)}`)}`);
+  await page.until(`!!document.querySelector('${PANE} .mail-draft-pill')`, 15000);
+  await page.eval(`document.activeElement?.blur()`);
+  await press('r', 'KeyR', 82);
+  await page.until(`${doc(ED)}.includes('More to say.')`, 20000);
+  check(`${tag}: r on the thread opens its draft in the box's place`, !(await has('.mc-layer.dock')));
+
+  // The trash discards it; the box is back, and once its Undo has passed the draft is gone.
+  await click(await at(`${ED} .mc-discard`));
+  await page.until(`!!document.querySelector(${JSON.stringify(BOX)}) && !document.querySelector('.mc-layer')`, 15000);
+  await holds(`!document.querySelector('.mc-out.discarded') && !document.querySelector('${PANE} .mail-draft-pill')`, 30000);
+  const left = await settles(draftOf, (d) => !d);
+  check(`${tag}: discarded, the draft and its pill are gone`, !(await has(`${PANE} .mail-draft-pill`)) && !left, left);
 }
 
 async function composerDesktop(themeName: string, full: boolean) {
@@ -1904,6 +1983,8 @@ try {
     if (withHtml) await htmlChecks();
     await search();
     // Last: it sends, which changes the demo world.
+    await inThread('dither-dark');
+    await inThread('dither-light');
     await composer('dither-light', false);
     await composerDesktop('dither-light', false);
     await composerDesktop('dither-dark', true);

@@ -77,7 +77,7 @@ import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill
 import { openPalette } from './Palette.tsx';
 import { BackBar, ElsewhereRows, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder } from './MailChat.tsx';
 import { threadRows } from '../mail/elsewhere.ts';
-import { openCompose, sendMailFromChat } from './mail/lazy.tsx';
+import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
 import { openAbout } from '../opening.ts';
 import { Avatar, Empty, FromChips, Menu, variantIcon } from './bits.tsx';
@@ -1797,7 +1797,7 @@ const loadPanels = () =>
     },
   ));
 
-export function Composer({ targets, placeholder, reply, clearReply, disabledReason, routed, draft, post, also }: {
+export function Composer({ targets, placeholder, reply, clearReply, disabledReason, routed, draft, post, also, full }: {
   targets: { convId: string; accountId?: string };
   /** The other chats shown above the box (a person's routes, a stream's threads): Edit on a held send of one of them puts its text here. */
   also?: string[];
@@ -1806,6 +1806,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   draft?: string;
   /** Sends a new topic's first message instead (StreamPane): false when it did not go, and the text comes back. */
   post?: (body: string, attachments: string[]) => Promise<boolean>;
+  /** A mail chat: opens the full mail editor on what the box holds (MailBox); true when the words went into it, and the box is emptied. */
+  full?: (body: string) => Promise<boolean>;
   /** A person page: the line over the box says where the message goes (ui/Pairs.tsx), so the placeholder is just "Message". */
   routed?: boolean;
   reply: P.MessageView | null;
@@ -2141,6 +2143,26 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       {field}
     </>
   );
+  // A mail chat's way to the full editor (formatting, Cc and Bcc, files), which takes the box's words with it.
+  const [opening, setOpening] = useState(false);
+  const fullBtn = full && !edit && !disabledReason && (
+    <button
+      class="icon-btn composer-full"
+      data-track="full editor"
+      disabled={opening}
+      title="Full editor: formatting, Cc and Bcc, files. What you wrote here goes with you."
+      aria-label="Open the full editor"
+      onClick={() => {
+        const body = text.trim();
+        setOpening(true);
+        void full(body)
+          .then((moved) => moved && textNow.current.trim() === body && type(''))
+          .finally(() => setOpening(false));
+      }}
+    >
+      <Icon name="expand" size={onPhone ? 18 : 16} />
+    </button>
+  );
   const emojiBtn = conv && !disabledReason && (
     <button
       class="icon-btn composer-emoji"
@@ -2324,6 +2346,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           )}
           <div class={`composer-box ${disabledReason ? 'disabled' : ''}`}>
             {box}
+            {fullBtn}
             {emojiBtn}
             {/* Once you type, the text has the camera's width (as in Signal and WhatsApp): the box takes a second line
                 only when the words need one. The panel's camera tile is still there. */}
@@ -2340,6 +2363,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         <div class={`composer-box ${disabledReason ? 'disabled' : ''}`}>
           {plus}
           {box}
+          {fullBtn}
           {emojiBtn}
           <div class={`send-split ${extras.button ? 'two' : ''}`}>
             {sendBtn}
@@ -2452,14 +2476,20 @@ function mailBlocker(accountId: string | undefined): string | null {
  * A chat box's mail send (mail/chatsend.ts): into the thread the subject chip says (or the one replied to), the newest
  * message of it as the timeline holds it answered. False when it did not go: the text stays in the box.
  */
+/** Where a mail chat's box sends: the thread its pill says (or the one replied to), that thread's newest message here, and who. */
+function mailFrom(place: string, tkey: string, reply: P.MessageView | null) {
+  const held = timelines.get(tkey)?.messages ?? [];
+  const pick = isMailThread(place) ? { threadId: place, subject: null } : subjectOf(place);
+  const threadId = reply?.mail?.threadId ?? pick.threadId;
+  const latest = [...held].reverse().find((m) => m.mail && m.mail.threadId === threadId) ?? null;
+  // A thread's box: everyone on it, or the one person its pill picked ("Only Alice", MailChat.tsx MailThreadLead).
+  const one = isMailThread(place) ? onlyOf(place) : null;
+  return { pick, threadId, latest, one };
+}
+
 function mailPost(place: string, tkey: string, reply: P.MessageView | null) {
   return async (body: string) => {
-    const held = timelines.get(tkey)?.messages ?? [];
-    const pick = isMailThread(place) ? { threadId: place, subject: null } : subjectOf(place);
-    const threadId = reply?.mail?.threadId ?? pick.threadId;
-    const latest = [...held].reverse().find((m) => m.mail && m.mail.threadId === threadId) ?? null;
-    // A thread's box: everyone on it, or the one person its pill picked ("Only Alice", MailChat.tsx MailThreadLead).
-    const one = isMailThread(place) ? onlyOf(place) : null;
+    const { pick, threadId, latest, one } = mailFrom(place, tkey, reply);
     const r = await sendMailFromChat({ place, text: body, subject: reply ? null : pick.subject, threadId, replyTo: reply?.mail ? reply : null, latest, only: one ? [one] : null });
     if (!r.ok) toast({ kind: 'error', title: 'The mail did not go', body: r.error });
     else {
@@ -2471,6 +2501,44 @@ function mailPost(place: string, tkey: string, reply: P.MessageView | null) {
     return r.ok;
   };
 }
+
+/**
+ * A mail chat's box (docs/mail.md "The full editor in a chat"): the chat box, with a button that opens the full mail
+ * editor on what it holds; on a computer the editor then takes the box's place, the thread right above it, until it
+ * is sent, closed (the draft is kept, and the line over the box says "Draft") or popped out into a window of its own.
+ * Leaving the chat closes it the same way. An answer started elsewhere on a thread this chat shows (a message's menu,
+ * the `r` and `a` keys, an Undo) opens here too.
+ */
+function MailBox({ tkey, ...p }: Parameters<typeof Composer>[0] & { /** The chat's timeline; null while the box is not a mail chat's (a person's other routes): then it is the chat box as it is. */ tkey: string | null }) {
+  const place = p.targets.convId;
+  const onPhone = phone.value;
+  const open = mailCompose.value;
+  useEffect(() => {
+    if (onPhone || !tkey) return;
+    const has = (threadId: string) => (isMailThread(place) ? threadId === place : !!timelines.get(tkey)?.messages.some((m) => m.mail?.threadId === threadId));
+    mailSlot.value = { place, has };
+    return () => {
+      if (mailSlot.peek()?.place === place) mailSlot.value = null;
+    };
+  }, [place, tkey, onPhone]);
+  if (!tkey) return <Composer {...p} />;
+  if (!onPhone && open?.inPlace === place) return <InPlaceComposerLazy open={open} />;
+  const reply = p.reply;
+  return (
+    <Composer
+      {...p}
+      full={async (text) => {
+        const o = mailFrom(place, tkey, reply);
+        const r = await editMailFromChat({ place, text, subject: reply ? null : o.pick.subject, threadId: o.threadId, replyTo: reply?.mail ? reply : null, latest: o.latest, only: o.one ? [o.one] : null });
+        if (!r.ok) toast({ kind: 'error', title: 'The editor did not open', body: r.error });
+        return r.ok && r.moved;
+      }}
+    />
+  );
+}
+
+/** The mail editor has this chat's box's place now (MailBox): the line over the box gives way to the editor's own. */
+const editorIn = (place: string) => !phone.value && mailCompose.value?.inPlace === place;
 
 /** The subjects of the mail threads a timeline holds, newest first: what the subject chip offers. */
 function heldSubjects(tkey: string): { threadId: string; subject: string }[] {
@@ -2552,8 +2620,19 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
         <MailThreadHeader c={c} onBack={onBack} />
         <BackBar place={c.id} />
         <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
-        <TypingBar convIds={[c.id]} tkey={timelineKey('c', c.id)} lead={<MailThreadLead c={c} tkey={timelineKey('c', c.id)} />} />
-        <Composer targets={{ convId: c.id }} placeholder={threadPlaceholder(c.id)} reply={reply} clearReply={() => setReply(null)} disabledReason={composerBlocker(c)} post={mailPost(c.id, timelineKey('c', c.id), reply)} />
+        <TypingBar
+          convIds={[c.id]}
+          tkey={timelineKey('c', c.id)}
+          lead={
+            !editorIn(c.id) && (
+              <>
+                <MailThreadLead c={c} tkey={timelineKey('c', c.id)} />
+                <MailDraftPillLazy place={c.id} threads={[c.id]} />
+              </>
+            )
+          }
+        />
+        <MailBox tkey={timelineKey('c', c.id)} targets={{ convId: c.id }} placeholder={threadPlaceholder(c.id)} reply={reply} clearReply={() => setReply(null)} disabledReason={composerBlocker(c)} post={mailPost(c.id, timelineKey('c', c.id), reply)} />
       </section>
     );
   // A network's notifications about you: cards, and no composer (docs/feed.md).
@@ -2773,12 +2852,15 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
         tkey={tkey}
         awaited={{ who: person.id, name: person.name, last: Math.max(0, ...directs.map((d) => d.lastMessageAt ?? 0)) || null }}
         lead={
-          !held && (
+          !held &&
+          !editorIn(focus.id) && (
             <>
               <PairLead person={person} directs={directs} focus={focus} onFocus={onFocus} />
               {/* An email route: the thread it goes into, or a new subject (MailChat.tsx SubjectChip). */}
               {focus.network === 'email' && !reply && <SubjectChip routeId={focus.id} subjects={heldSubjects(tkey)} />}
               {focus.network === 'email' && reply?.mail && <ReplySubject m={reply} />}
+              {/* A message left in the full editor for one of its threads (ui/mail/Composer.tsx DraftPill). */}
+              {isMailPlace(focus.id) && <MailDraftPillLazy place={focus.id} threads={heldSubjects(tkey).map((x) => x.threadId)} address={db.mail.chats.get(focus.id)?.address} />}
             </>
           )
         }
@@ -2788,7 +2870,8 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
       ) : frozenPlace ? (
         fp && <fp.FrozenBar {...frozenPlace} />
       ) : (
-        <Composer
+        <MailBox
+          tkey={isMailPlace(focus.id) ? tkey : null}
           targets={{ convId: focus.id }}
           also={shown.map((d) => d.id)}
           placeholder={focus.network === 'email' ? `Email ${person.name}` : `Message ${person.name}`}

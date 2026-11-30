@@ -19,7 +19,9 @@ import { connected, db, go, mailRev, route } from '../../state.ts';
 import { openMenu } from '../ContextMenu.tsx';
 import { Icon } from '../icons.tsx';
 import { undoDiscard } from './discard.ts';
-import { mailCompose, mailDiscarded, openCompose } from './lazy.tsx';
+import { type ComposeOpen, mailCompose, mailDiscarded, openCompose } from './lazy.tsx';
+import { phone } from '../../phone.ts';
+import { Loading } from '../Loader.tsx';
 
 type Card = typeof import('./ComposerCard.tsx');
 let card: Card | null = null;
@@ -46,9 +48,56 @@ export function ComposerLayer() {
   }, [open]);
   return (
     <>
-      {open && m && <m.Composer key={open.seq} open={open} />}
+      {/* One opened in a chat's place is drawn there (InPlaceComposer), on a computer. */}
+      {open && m && !(open.inPlace && !phone.value) && <m.Composer key={open.seq} open={open} />}
       <OutboxStrip />
     </>
+  );
+}
+
+/** The composer in a chat, in its box's place (ComposerCard.tsx, the `inthread` layout). */
+export function InPlaceComposer({ open }: { open: ComposeOpen }) {
+  const [m, setM] = useState(card);
+  useEffect(() => {
+    if (!m) loadCard().then(setM, () => {});
+  }, []);
+  return m ? (
+    <m.Composer open={open} />
+  ) : (
+    <div class="mc-layer inthread">
+      <Loading inline label="Opening the editor…" />
+    </div>
+  );
+}
+
+/**
+ * "Draft" in the line over a mail chat's box: a message left in the full editor for one of the chat's threads (or a
+ * new one to just this address). It opens again in the box's place.
+ */
+export function DraftPill({ place, threads, address }: { place: string; threads: string[]; address?: string }) {
+  mailRev.value;
+  useEffect(() => {
+    void loadDrafts();
+  }, [place]);
+  const open = mailCompose.value;
+  const to = address?.toLowerCase();
+  const d = drafts.value.find(
+    (x) =>
+      !mailDiscarded.value.some((y) => y.key === x.key) &&
+      (x.key.startsWith('t:') ? threads.includes(x.key.slice(2)) : !!to && x.draft.kind === 'new' && x.draft.to.length === 1 && x.draft.to[0].email.toLowerCase() === to && !x.draft.cc.length && !x.draft.bcc.length),
+  );
+  if (!d || open?.draftKey === d.key || open?.inPlace === place) return null;
+  const subject = bareSubject(d.draft.subject) || '(no subject)';
+  return (
+    <button
+      class="mail-pill set mail-draft-pill"
+      data-track="mail draft"
+      title={`A draft you left: “${subject}”. Open it in the full editor.`}
+      onClick={() => openCompose({ kind: d.draft.kind, draftKey: d.key, threadId: d.key.startsWith('t:') ? d.key.slice(2) : undefined, inPlace: place })}
+    >
+      <Icon name="pencil" size={12} />
+      <span class="mail-pill-text">Draft</span>
+    </button>
   );
 }
 

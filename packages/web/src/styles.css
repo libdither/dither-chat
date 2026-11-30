@@ -15422,6 +15422,38 @@ button.msg-edited.link:hover {
   inset: 0;
   z-index: 105;
 }
+/* In a mail chat, in its box's place (ComposerCard.tsx `inthread`): part of the pane, the thread right above it. It is
+   as tall as what is written, up to about two thirds of the pane; then its fields and text scroll. */
+.mc-layer.inthread {
+  position: static;
+  z-index: auto;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(66%, 680px);
+  margin: 0 12px 12px;
+}
+.mc-layer.inthread .mc {
+  flex: 0 1 auto;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+/* As tall as its fields and text (the docked card's fill what room it has). */
+.mc-layer.inthread .mc-scroll {
+  flex: 0 1 auto;
+}
+.mc-layer.inthread .mc:focus-within {
+  border-color: var(--accent);
+}
+.mc-layer.inthread .mc-head {
+  padding: 4px 6px 4px 12px;
+}
+.mc-layer.inthread .mc-title {
+  font-size: 13px;
+}
 .mc {
   display: flex;
   flex-direction: column;
@@ -15685,6 +15717,10 @@ button.msg-edited.link:hover {
   align-items: flex-start;
   gap: 6px;
   margin: 2px 0 6px;
+}
+/* Under the editor, whose bar reaches 12 px down into the scroller's padding (.me-bar): clear of it. */
+.me + .mc-quote {
+  margin-top: 16px;
 }
 /* The reply's quote: one quiet line (··· to look, × to leave it out), or a quiet way to put it back. */
 .mc-quote-line {
