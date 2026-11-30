@@ -28,7 +28,7 @@ import { namedTokens } from './mentionrefs.ts';
 import { describeActivity, type ActivityStore, type Features } from './activity.ts';
 import { alertBar, emptyModel, judgedAlert, THRESHOLDS, UNJUDGED, words, type Facts, type Level, type Model, type Namer } from './learn.ts';
 import { InteractionLog } from './interact.ts';
-import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, type Participation } from './loudness.ts';
+import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, type Participation } from './loudness.ts';
 import { bondAt, bondScale, groupBondAt } from './bonds.ts';
 import type { LoudLearner } from './loudlearn.ts';
 import type { StoredLoud } from './store.ts';
@@ -63,6 +63,8 @@ export interface Decision {
   reminder?: boolean;
   /** The local model was asked and did not answer in time: the caller may decide again later (`late`). */
   unjudged?: boolean;
+  /** Softened from Sound to Show only because a computer is in use: keep phone silent, still toast an active desktop. */
+  deskToast?: boolean;
   /** Its loudness on the one scale (loudness.ts). */
   loud?: StoredLoud;
 }
@@ -368,7 +370,11 @@ export class Triage {
     const chatter = fold.chatter(m.conversation_id, m.ts);
     const chatterVal = Math.round(chatterScale(chatter.msgsPerDay) * 1000) / 1000;
     if (chatterVal > 0) f.chatter = chatterVal;
-    const part: Participation = participationOf(f.shape, f.members, sinceOwn, answerRate, chatter);
+    const usageRow =
+      (f.shape === 'direct' && f.known && f.author ? this.store.one<Row>('SELECT score, visit_score, score_at FROM place_usage WHERE kind = ? AND id = ?', 'person', f.author) : null) ??
+      this.store.one<Row>('SELECT score, visit_score, score_at FROM place_usage WHERE kind = ? AND id = ?', 'conversation', m.conversation_id);
+    const read = readAffinityOf(usageRow ? { score: usageRow.score, visitScore: usageRow.visit_score, at: usageRow.score_at } : null, now);
+    const part: Participation = participationOf(f.shape, f.members, sinceOwn, answerRate, chatter, read);
     if (
       f.shape === 'group' &&
       !f.cap &&
@@ -393,7 +399,7 @@ export class Triage {
         !!f.keyword ||
         !!f.novel ||
         part.recent >= 0.25 ||
-        (f.shape === 'group' && ((part.intimacy >= 0.35 && part.habit >= 0.1) || ((f.authorBond ?? 0) >= 0.55 && part.intimacy >= 0.22))) ||
+        (f.shape === 'group' && ((part.intimacy >= 0.35 && (part.habit >= 0.1 || (part.read ?? 0) >= 0.5)) || ((f.authorBond ?? 0) >= 0.55 && part.intimacy >= 0.22))) ||
         (f.shape !== 'group' && part.habit >= 0.1) ||
         marked.convs.has(m.conversation_id) ||
         (!!f.author && marked.authors.has(f.author)));
@@ -446,6 +452,9 @@ export class Triage {
         const held = this.store.quietHeld();
         this.store.setQuietHeld({ count: (held?.count ?? 0) + 1, conversationId: m.conversation_id, messageId });
       }
+    }
+    if (!d.forced && !quiet && !silently && moment.desk && out.band === 'show' && loudness({ ...loudInput, moment: { ...moment, desk: false } }, model, prefs.readily).band === 'sound') {
+      d.deskToast = true;
     }
 
     d.loud = {

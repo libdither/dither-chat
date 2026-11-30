@@ -322,6 +322,8 @@ export const WEIGHTS = {
   needs: 20,
   /** Muted places sit here, ordered among themselves by recency. */
   mutedFloor: -50,
+  /** Learned notification preference -1..1 (loudlearn.ts `affinity`): Louder lifts a chat, Quieter sinks it. */
+  affinity: 15,
   /** A local model's importance 0..1 times this (follow-up; nothing provides it yet). */
   judged: 10,
 };
@@ -366,6 +368,8 @@ export interface ScoreInput {
   needsModel?: NeedsModel | null;
   /** The open turn's messages from others, as facts (needsreply.ts), for the needs-reply model. */
   turnMessages?: readonly MessageFacts[] | null;
+  /** Learned loudness preference for this chat (and peer in a DM), -1..1 (loudlearn.ts `affinity`). */
+  affinity?: number;
 }
 
 /** Added to the score of a conversation with an alert you have not seen: above any score the formula or the model gives. */
@@ -595,6 +599,12 @@ export function scoreConversation(x: ScoreInput): Scored {
   if (noise.fit <= -0.3) reasons.push({ w: parts.noise, text: `Busy (about ${Math.round(noise.receivedPerDay)} messages a day) and you rarely take part` });
   else if (noise.fit >= 0.3 && noise.receivedPerDay < 5) reasons.push({ w: parts.noise, text: 'Quiet, and you take part when it speaks' });
 
+  if (x.affinity) {
+    const a = Math.max(-1, Math.min(1, x.affinity));
+    parts.affinity = W.affinity * a;
+    if (Math.abs(a) >= 0.25) reasons.push({ w: parts.affinity, text: a > 0 ? 'You marked this chat louder' : 'You marked this chat quieter' });
+  }
+
   if (x.judged) {
     parts.judged = W.judged * x.judged.importance;
     reasons.push({ w: parts.judged, text: `Model: ${x.judged.reason}` });
@@ -710,6 +720,8 @@ export class Attention {
   activity?: Pick<ActivityStore, 'features'>;
   /** Sort by a message's loudness rather than its importance (main.ts: DITHER_ATTENTION=on). */
   byLoudness = false;
+  /** Learned notification preference -1..1 for a conversation (and peer in a DM), from loudlearn.ts. */
+  affinityOf?: (cid: string, peer: string | null) => number;
   /** Other rows of the inbox: mail threads (mail/attention.ts). */
   readonly sources: AttentionSource[] = [];
   /** How you answer an author elsewhere (their mail, mail/attention.ts), summed with their chat tallies. */
@@ -1087,6 +1099,8 @@ export class Attention {
       : null;
     const usageKey = c.shape === 'direct' && peer?.person_id ? ['person', peer.person_id] : ['conversation', cid];
     const u = db.query('SELECT score, visit_score, score_at, last_visit FROM place_usage WHERE kind = ? AND id = ?').get(usageKey[0], usageKey[1]) as Row | null;
+    const peerKey = c.shape === 'direct' ? (peer?.person_id ?? peer?.id ?? null) : null;
+    const affinity = this.affinityOf?.(cid, peerKey) ?? 0;
     return {
       listed,
       now,
@@ -1109,6 +1123,7 @@ export class Attention {
       needsModel: this.needsModel,
       // Only a turn that can still be owed: past the window it weighs nothing whatever its messages.
       turnMessages: turn && this.needsModel && now - turn.addressed! < REPLY_WINDOW ? this.turnMessages(cid, c.shape, turn, c.last_message_at, now) : null,
+      ...(affinity ? { affinity } : {}),
     };
   }
 

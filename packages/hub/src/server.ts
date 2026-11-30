@@ -106,7 +106,8 @@ import { Auth, bearerOf, clientIp, COOKIE, cookieOf, fileTicket, fromOwnPage, MI
 
 /** A page's socket, and what it says it is watching (`P.ClientWatching`), with when it said so. */
 /** `resume`: the position it asked to be caught up from, as its first frame (docs/sync.md "On the socket"). */
-type ClientData = { kind: 'client'; watching?: { label: string; conversationIds: string[]; at: number }; resume?: P.SyncPosition };
+type Watching = { device: string | null; label: string; phone: boolean; active: boolean; conversationIds: string[]; at: number };
+type ClientData = { kind: 'client'; watching?: Watching; resume?: P.SyncPosition };
 /** A catch-up on the socket longer than this goes gzip'd, as the same answer by POST would go compressed. */
 const RESUME_GZIP_OVER = 2048;
 
@@ -3528,7 +3529,7 @@ export class HubServer {
     this.store.dirty.extra.push(ev);
   }
 
-  /** A page's word over its socket: what it is watching (`P.ClientWatching`). Anything else is ignored. */
+  /** A page's word over its socket: its live active state and watched chats (`P.ClientWatching`). Anything else is ignored. */
   private clientSaid(ws: ServerWebSocket<ClientData>, msg: string, now = Date.now()) {
     let m: Partial<P.ClientWatching>;
     try {
@@ -3538,9 +3539,26 @@ export class HubServer {
     }
     if (m?.t !== 'watching' || !Array.isArray(m.conversationIds)) return;
     const ids = m.conversationIds.filter((x): x is string => typeof x === 'string').slice(0, 20);
-    ws.data.watching = ids.length ? { label: String(m.label ?? '').slice(0, 100), conversationIds: ids, at: now } : undefined;
+    // Older clients only send `watching` with conversationIds; default `active` to `ids.length > 0`.
+    const active = typeof m.active === 'boolean' ? m.active : ids.length > 0;
+    const label = String(m.label ?? '').slice(0, 100);
+    const device = typeof m.device === 'string' && m.device ? m.device.slice(0, 64) : null;
+    ws.data.watching = active || ids.length ? { device, label, phone: PHONE.test(label), active, conversationIds: ids, at: now } : undefined;
     // A held send counts down while its chat is shown, and stops where it no longer is (sendqueue.ts).
     this.queue.watchChanged();
+  }
+
+  /** Connected pages currently in use (within twice `P.WATCH_EVERY`), split by desktop vs phone. */
+  presence(now = Date.now()): { desktops: number; phones: number } {
+    let desktops = 0;
+    let phones = 0;
+    for (const ws of this.clients) {
+      const w = ws.data.watching;
+      if (!w || !w.active || now - w.at > 2 * WATCH_EVERY) continue;
+      if (w.phone) phones++;
+      else desktops++;
+    }
+    return { desktops, phones };
   }
 
   /**
@@ -3550,7 +3568,19 @@ export class HubServer {
   watched(conversationId: string, now = Date.now()): boolean {
     for (const ws of this.clients) {
       const w = ws.data.watching;
-      if (w && now - w.at <= 2 * WATCH_EVERY && !PHONE.test(w.label) && w.conversationIds.includes(conversationId)) return true;
+      if (w && w.active && !w.phone && now - w.at <= 2 * WATCH_EVERY && w.conversationIds.includes(conversationId)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Is this chat open at its newest message on a phone in use (within twice `P.WATCH_EVERY`)?
+   * Pushing to the phone about the chat you are actively reading there only creates noise (notify.ts).
+   */
+  watchedOnPhone(conversationId: string, now = Date.now()): boolean {
+    for (const ws of this.clients) {
+      const w = ws.data.watching;
+      if (w && w.active && w.phone && now - w.at <= 2 * WATCH_EVERY && w.conversationIds.includes(conversationId)) return true;
     }
     return false;
   }

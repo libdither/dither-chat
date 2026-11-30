@@ -102,6 +102,8 @@ export class Delivery {
   keepTop = 0;
   /** Mail threads (mail/triage.ts). */
   other: OtherThreads | null = null;
+  /** Live desktop presence from connected sockets (server.ts `presence`): instant, and works with activity log off. */
+  liveDesktop?: (now: number) => boolean;
 
   constructor(
     private store: Store,
@@ -163,6 +165,7 @@ export class Delivery {
 
   /** A computer is in use (the loudness's moment, loudness.ts). */
   inUse(now = Date.now()): boolean {
+    if (this.liveDesktop?.(now)) return true;
     // Asked for every message (not only when a push is planned), and visit has no index on end_at: keep the answer a
     // few seconds. Visits reach the hub in batches anyway, so this is no staler than what it reads.
     const c = this.inUseAt;
@@ -175,6 +178,7 @@ export class Delivery {
 
   /** Someone is at a computer with the app in use. Phones pass this way only while their app is open, which suppresses anyway. */
   private elsewhere(now: number): boolean {
+    if (this.liveDesktop?.(now)) return true;
     const rows = this.store.raw<Row>('SELECT device_label FROM visit WHERE end_at >= ? AND active > 0 AND closed = 0', now - ACTIVE_MS);
     return rows.some((r) => !PHONE.test(r.device_label ?? ''));
   }

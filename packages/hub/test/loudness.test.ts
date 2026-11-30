@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { asBand, bandOf, LOUD_BANDS } from '@dither-chat/protocol';
 import { judgedAlert, type Example, type Facts } from '../src/learn.ts';
-import { BAND_DECISION, emptyAttnModel, intimacyOf, loudness, momentKeys, participationOf, trainAttn, wantPrior, type AttnExample, type LoudInput, type Moment } from '../src/loudness.ts';
+import { BAND_DECISION, emptyAttnModel, intimacyOf, loudness, momentKeys, participationOf, readAffinityOf, trainAttn, wantPrior, type AttnExample, type LoudInput, type Moment } from '../src/loudness.ts';
 import { behaviourLabel, LoudLearner, markRouted, routed } from '../src/loudlearn.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { dayBounds, dayOf, loudnessScores } from '../src/scorecard.ts';
@@ -529,5 +529,53 @@ describe('what you said in place teaches the scale', () => {
     // A notice's or mail's id on the old route: nothing of a chat message to keep, and no error.
     expect(() => l.fromMark('ntc_none', { less: true }, T)).not.toThrow();
     expect(l.model.want['conv:mail-thread'] ?? 0).toBeLessThan(0);
+  });
+
+  test('reading engagement (place_usage) keeps read-mostly chats warm and damps chatter penalty', () => {
+    const T = Date.UTC(2026, 10, 10, 12, 0);
+    expect(readAffinityOf(null, T)).toBe(0);
+    const active = readAffinityOf({ score: 3600, visitScore: 8, at: T }, T);
+    const stale = readAffinityOf({ score: 3600, visitScore: 8, at: T - 14 * DAY }, T);
+    expect(active).toBeGreaterThan(0.75);
+    expect(stale).toBeLessThan(active);
+    const f = facts({ shape: 'group', members: 18, known: false, author: 'p2', chatter: 0.7 });
+    const noisy = { msgsPerDay: 40, share: 0, activeSpeakers: 12 };
+    const lurking = participationOf('group', 18, null, 0, noisy, active);
+    const ignored = participationOf('group', 18, null, 0, noisy, 0);
+    expect(wantPrior(f, lurking)).toBeGreaterThan(wantPrior(f, ignored) + 0.15);
+  });
+
+  test('LoudLearner.affinity reflects learned want and fires onLearn; desk-softened urgent DMs set deskToast', async () => {
+    const T = Date.UTC(2026, 10, 10, 14, 0);
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'aff', shape: 'group', name: 'AffinityChat', participants: ['ann', 'bo', 'cy', 'me'] } });
+    const l = fresh(new LoudLearner(store));
+    let learned = 0;
+    l.onLearn = () => learned++;
+    const convId = store.one<{ id: string }>(`SELECT id FROM conversation WHERE name = 'AffinityChat'`)!.id;
+    expect(l.affinity({ conv: convId })).toBe(0);
+    const id = post('aff', 'ann', T - 5 * MIN, 'quick sync?');
+    await decide(id, T - 5 * MIN);
+    const r = l.answer({ messageId: id, answer: 'shouldnt', source: 'sheet' }, T);
+    await l.why({ answerId: r.answerId, reason: 'not_chat' }, T);
+    expect(learned).toBeGreaterThanOrEqual(2);
+    expect(l.affinity({ conv: convId })).toBeLessThan(-0.1);
+
+    // Desk-softened urgent DM: Show band with deskToast=true when desk=true alone kept it from Sound.
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'dm-desk', shape: 'direct', participants: ['ann', 'me'] } });
+    const prevMoment = triage.momentOf;
+    const prevJudge = triage.judge;
+    triage.judge = async () => 0.55;
+    const dm1 = post('dm-desk', 'ann', T, 'can you check this soon?');
+    triage.momentOf = () => ({ desk: false, sinceSound: null });
+    const away = await decide(dm1, T);
+    expect(away.loud?.band).toBe('sound');
+    expect(away.deskToast).toBeUndefined();
+    const dm2 = post('dm-desk', 'ann', T + 1000, 'can you check this soon?');
+    triage.momentOf = () => ({ desk: true, sinceSound: null });
+    const atDesk = await decide(dm2, T + 1000);
+    expect(atDesk.loud?.band).toBe('show');
+    expect(atDesk.deskToast).toBe(true);
+    triage.momentOf = prevMoment;
+    triage.judge = prevJudge;
   });
 });
