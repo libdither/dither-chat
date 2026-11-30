@@ -151,6 +151,34 @@ export function seedHtmlMail(fake: FakeMailBackend, account: string, me: { name:
     html: demoStoreNewsletter(),
   });
 
+  // An order confirmation as shops send them: a preview line the mail hides, a layout table around everything, the
+  // order's lines as a table of short cells, a button, and a footer.
+  put({
+    messageId: id('order-7731'),
+    from: [{ name: 'Northbound Outfitters', email: 'orders@store.example' }],
+    to: [me],
+    subject: 'Order #7731 is confirmed',
+    receivedAt: now - 4 * H,
+    flags: { seen: false },
+    text: 'Thanks for your order #7731. Rain shell $80.00, Wool beanie $18.00, shipping $5.00, total $103.00. Track it: https://store.example/orders/7731',
+    html:
+      '<html><head><style>.pre{display:none!important;max-height:0;overflow:hidden}.btn{display:inline-block;background:#0f4c5c;color:#ffffff;padding:10px 18px;border-radius:6px;text-decoration:none}' +
+      '.items td{padding:6px 10px;border-bottom:1px solid #e3e8ec}</style></head><body bgcolor="#eef2f5">' +
+      '<div class="pre">Your order is confirmed and will ship tomorrow. &zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;</div>' +
+      '<table width="600" align="center" cellpadding="0" cellspacing="0" style="background:#ffffff"><tr><td style="padding:24px">' +
+      '<img src="https://cdn.store.example/logo.png" width="140" height="36" alt="Northbound Outfitters">' +
+      '<h2 style="color:#0f4c5c">Thanks for your order</h2>' +
+      '<p>Order <b>#7731</b> is confirmed. It ships tomorrow and should reach you by Friday.</p>' +
+      '<table class="items" width="100%" cellpadding="0" cellspacing="0"><tr><th align="left">Item</th><th>Qty</th><th align="right">Price</th></tr>' +
+      '<tr><td>Rain shell, moss, M</td><td align="center">1</td><td align="right">$80.00</td></tr><tr><td>Wool beanie, grey</td><td align="center">1</td><td align="right">$18.00</td></tr>' +
+      '<tr><td>Shipping</td><td></td><td align="right">$5.00</td></tr><tr><td><b>Total</b></td><td></td><td align="right"><b>$103.00</b></td></tr></table>' +
+      '<p style="margin:20px 0"><a class="btn" href="https://store.example/orders/7731">Track your order</a></p>' +
+      '<table width="100%"><tr><td width="50%" valign="top"><p><b>Ships to</b><br>12 Harbour Road<br>Portland</p></td><td width="50%" valign="top"><p><b>Paid with</b><br>Card ending 4242</p></td></tr></table>' +
+      '<hr><p style="font-size:11px;color:#5b6b78">You are receiving this because you placed an order at Northbound Outfitters. <a href="https://store.example/prefs">Email preferences</a> · <a href="https://store.example/privacy">Privacy policy</a></p>' +
+      '<p style="font-size:11px;color:#5b6b78">© 2026 Northbound Outfitters, 12 Harbour Road, Portland</p>' +
+      '</td></tr></table></body></html>',
+  });
+
   // A letter with a picture inside it, a quote of what you wrote, and two files.
   const files: Record<string, Uint8Array | string> = {
     '2': demoPng(300, 180, [76, 140, 74], [214, 196, 120]),

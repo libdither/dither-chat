@@ -119,34 +119,64 @@ asked for, never copied into the message table.
 - **A mail as a chat message** (`MessageView.mail`, `MessageMailView`): `ts` is when it reached the server, as mail
   sorts; the body is the words above the quote when the body is here, else the preview; `rich` when its HTML is more
   than plain text would show (what the reader's body renderers decide); `quoted` when there is quoted text under it;
-  `blocks`, its words with their formatting, when its HTML can be told that way (below); 
+  `blocks`, its words with their formatting, when its HTML can be told that way (below), `blocksFoot` where the
+  mail's own footer starts in them, or `blocksLater` in their place when the tree is too long for a page of messages;
   `opens` on the first message of its thread; `inReplyTo`, the Message-ID it answers. One mail that reached two of
   your accounts (two rows with one Message-ID) is shown once in a person's chat, as its earliest copy, with both
   accounts in `seenVia`. `only`, on a mail of yours in a thread with others that went to fewer of them than are on it
   (`mail_thread.participants`, less your addresses), lists who it went to, so the thread says "to Alice only".
 - **Formatted words** (`MailBlock`, `MailInline`, hub `mail/blocks.ts`, tests `hub/test/mail-blocks.test.ts`): the hub
   walks the sanitised HTML (never the raw mail) with HTMLRewriter into a small tree: paragraphs (their lines split by
-  breaks), headings, lists (ordered, with a start), quotes, code blocks and rules; bold, italic, underline, struck
-  through, inline code, links (http(s) and mailto only) and line breaks. Whitespace collapses as HTML does, a `<div>`
-  is a line, an empty line ends a paragraph, and it stops where the quoted mail starts (a quote the sanitiser marked
-  that only more quotes follow, with an "On … wrote:" line right above it; a quote with an answer after it stays as a
-  quote). Sent as `blocks` on the body's view (`MailBodyView.blocks`) and on a chat page's mail when the tree says
-  more than the text part: formatting of its own, no text part (an HTML-only mail: the flattener's "• " and
-  "text [href]" do not show), or HTML that is not plain (a personal mail with a logo keeps its bold). No tree for a
-  designed mail: a table, a picture that is not small (over 200 × 120 px, or of no known size), more than three small
-  ones (a small one is left out of the words), more than one element with a background; and none past 400 nodes or
-  8 KB of JSON above the quote. Kept beside the sanitiser's cached result. `MessageView.body` stays the plain text,
-  so search, excerpts and notifications are as they were. The chat (`ui/MailChat.tsx`) draws the tree as elements,
-  never as HTML: headings sized for a chat row, code blocks and anything wide scrolling sideways inside the message; a
-  link shows its words, or its address shortened when its words are its address, opens as chat's links do, and one
-  whose words name another site asks first (`ui/mail/linkOut.tsx`, shared with the frame). Plain text is never read
-  as Markdown: a text-only mail is drawn as before. Markdown sent from the chat box comes back drawn with its
-  formatting, from the HTML it was sent as.
-- **A designed mail** (`rich` with no `blocks`: newsletters, receipts, a letter with a photo in it) shows as it was
-  sent, in place, without a click: the frame "Show as sent" opens (`HtmlBody`, the same picture and tracker policy,
-  nothing loads that it would not load), mounted only once the message comes within 600 px of the view, its height
-  capped at about 60% of the pane with a fade and "Show all" (`ui/mail/ChatMail.tsx` `Capped`). "Just the words" folds
-  it back to its words (for the session), where … has "Show as sent" again.
+  breaks), headings, lists (ordered, with a start), quotes, code blocks, rules, pictures and tables of short cells;
+  bold, italic, underline, struck through, inline code, links (http(s) and mailto only) and line breaks. Whitespace
+  collapses as HTML does, a `<div>` is a line, an empty line ends a paragraph, and it stops where the quoted mail
+  starts (a quote the sanitiser marked that only more quotes follow, with an "On … wrote:" line right above it; a
+  quote with an answer after it stays as a quote). Sent as `blocks` on the body's view (`MailBodyView.blocks`) and on
+  a chat page's mail when the tree says more than the text part: formatting of its own, no text part (an HTML-only
+  mail: the flattener's "• " and "text [href]" do not show), or HTML that is not plain (a personal mail with a logo
+  keeps its bold). Kept beside the sanitiser's cached result. `MessageView.body` stays the plain text, so search,
+  excerpts and notifications are as they were. The chat (`ui/MailChat.tsx`) draws the tree as elements, never as HTML:
+  headings sized for a chat row, code blocks and anything wide scrolling sideways inside the message; a link shows its
+  words, or its address shortened when its words are its address, opens as chat's links do, and one whose words name
+  another site asks first (`ui/mail/linkOut.tsx`, shared with the frame). Plain text is never read as Markdown: a
+  text-only mail is drawn as before. Markdown sent from the chat box comes back drawn with its formatting, from the
+  HTML it was sent as.
+- **A designed mail** (newsletters, receipts, a letter with a photo in it) is read as its words too, in the order it is
+  laid out, not framed:
+  - **Tables.** One that lays the mail out gives its cells one after another. One whose rows are short cells side by
+    side (a receipt's lines, a timetable) stays rows, a `grid` block: not nested, nothing but words in its cells, 2 to
+    8 columns, at most 400 cells of at most 220 characters and three lines, and a row with two cells that say
+    something. `survey` decides which before the walk; `head` marks a first row of `th`. Empty rows and columns go, a
+    row of one cell is a paragraph, and a last cell that is an amount is drawn at the right.
+  - **Pictures** bigger than a logo are `img` blocks with the address the sanitiser gave them (this hub's proxy, or a
+    part of the mail) and their size; one held back has no address, and the chat draws a box of its shape with what it
+    shows in words, which loads the mail's pictures when clicked. Left out: small ones (up to 200 × 120 px, or a side
+    of 48 px or less), empty bands four times wider than tall, `data:` pictures, and any past the 40th. Loaded ones
+    are drawn no wider than the message and no taller than 320 px. When the words have a picture, the picture bar
+    ("Pictures and trackers": what loaded, what is held back and why, Load all, ⋯) shows over them once the mail is
+    near the view.
+  - **What the mail hides** is not words: an element its own style or its style sheet does not show (`display:none`,
+    `visibility:hidden`, `mso-hide:all`, no opacity, no height or width with its overflow hidden: the sheet is written
+    into the elements first, `inlineCss`), and the zero-width filler of a preview line. A leading "View in your
+    browser" line goes too.
+  - **Buttons.** A link filled with a colour, or alone in a filled cell, of at most 40 characters is `btn`, drawn as a
+    button.
+  - **The footer** (`blocksFoot`, `footAt`): read from the end, the blocks that are the mail's own small print
+    (unsubscribe, manage preferences, why you got it, ©, the privacy policy), with up to three short blocks between
+    them (its sender's address, the links to its pages) and the rule above them, when at least 40 characters of words, a picture or a table stay above. The chat
+    folds it behind the …, with the signature.
+  - **Length.** A tree is at most 4,000 nodes and 96 KB of JSON above the quote (a sample of real mail: half are under
+    3 KB, nine in ten under 17 KB, made in about 2 ms). One over 8 KB does not ride on a page of messages
+    (`blocksLater`): the chat shows the mail's first lines as text and asks for its body when it comes within 600 px
+    of the view. The chat cuts a mail of more than about a screen (2,200 characters, a picture counting 450) at
+    `min(60vh, 520px)` with a fade, "Show all" and "Show as sent" (`MailLetter` `longLetter`); Show all holds for the
+    session.
+  - **As sent.** "Show as sent" (behind the …, beside "Show all" on a long mail, and in the message's menu) frames the
+    mail in place as it was sent (`HtmlBody`, the same picture and tracker policy, nothing loads that it would not
+    load), its height capped at about 60% of the pane with a fade and "Show all" (`ui/mail/ChatMail.tsx` `Capped`).
+    "Just the words" (the chip under the frame, or the menu) folds it back. The choice holds for the session. Only a
+    mail with HTML and no tree (nothing to tell above the quote, or past the caps) is framed without being asked,
+    mounted once it comes within 600 px of the view.
 - **Letter furniture** (`web/src/mail/letter.ts`, `web/test/mail-letter.test.ts`): a chat draws a mail's words as a
   chat message, in a person's chat and in a group thread alike. Folded behind a faint … at the end of the last line:
   only what is certainly not the message, what follows a `-- ` line (the delimiter itself is never drawn) and a last line that is only the sender's name (first name, full name, or
@@ -492,8 +522,9 @@ files made without the hub surviving a reload of the page (its draft does).
   Text, code, Markdown, JSON, CSV, PDF and archives open in the file viewers, pictures in the image viewer, anything
   else in its app or as a download. A message the server deletes, or an account deleted 24 hours after its access
   ended, takes its files with it.
-- **In a chat** a mail is drawn from its words' tree when it has one (bold, lists, links with their words, code: "Mail
-  as chats", "Formatted words"), and a designed one shows framed in place; "Show as sent" is the same frame. A plain
+- **In a chat** a mail is drawn from its words' tree when it has one (bold, lists, links with their words, code, and a
+  designed mail's pictures and tables: "Mail as chats", "Formatted words", "A designed mail"); "Show as sent" frames it
+  in place. A plain
   HTML part with a list, or a link whose words are not its address, is `formatted` too (its text part loses the list's
   shape or the link's words), so the reader shows it as its HTML in the app's theme. A held picture of no known size
   is marked `dc-img-unsized` in the sanitised HTML.
