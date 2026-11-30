@@ -12,6 +12,7 @@ import { Attention, freshState, scoreConversation, VOTE_HALF_LIFE, voteDirection
 import { EXPLORE_REASON } from '@dither-chat/protocol';
 import {
   bucketOf,
+  CEILED,
   curveFit,
   decreasing,
   drain,
@@ -117,21 +118,23 @@ describe('fitting', () => {
   });
 });
 
-describe('the floor: what can only count for a row', () => {
+describe('the floor and ceiling: sign constraints on open weights', () => {
   const rows = (n: number, f: (i: number) => [Partial<ScoreInput>, 0 | 1]): RankRow[] =>
     Array.from({ length: n }, (_, i) => {
       const [o, y] = f(i);
       return { x: feats(o), y, w: 1 };
     });
-  // A week as it once went: the rows with something unread were at the top anyway and you opened what was under them.
-  const unreadIgnored = rows(400, (i) => (i % 2 ? [{ unread: 6 }, 0] : [{ unread: 0 }, 1]));
+  // A week as it once went: the rows with addressed unread were at the top anyway and you opened what was under them.
+  const unreadIgnored = rows(400, (i) => (i % 2 ? [{ shape: 'direct', unread: 6 }, 0] : [{ shape: 'direct', unread: 0 }, 1]));
   const at = (w: ReturnType<typeof fitLogistic>, k: (typeof FEATURES)[number]) => w[k] ?? 0;
 
-  test('what is floored: unread, a mention, a reply owed, a conversation going on, an alert or a Conversation waiting, a DM', () => {
-    expect([...FLOORED].sort()).toEqual(['direct', 'live', 'mentions', 'owed', 'pinged', 'unread']);
-    for (const k of FLOORED) expect(FEATURES).toContain(k);
-    // The hub fits with it.
+  test('what is floored and ceiled: positive need/addressing floored, group/chatter/background unread ceiled', () => {
+    expect([...FLOORED].sort()).toEqual(['direct', 'formula', 'live', 'mailFlagged', 'mailTo', 'mentions', 'owed', 'pinged', 'unread']);
+    expect([...CEILED].sort()).toEqual(['chatter', 'group', 'groupSize', 'muted', 'unreadOther']);
+    for (const k of [...FLOORED, ...CEILED]) expect(FEATURES).toContain(k);
+    // The hub fits with both.
     expect(FIT.floor).toBe(FLOORED);
+    expect(FIT.ceil).toBe(CEILED);
   });
 
   test('without it the fit learns that unread rows are opened less; with it that weight never goes under the prior’s', () => {
@@ -142,7 +145,7 @@ describe('the floor: what can only count for a row', () => {
     expect(at(floored, 'unread')).toBe(0);
     // None of the floored ones is under the prior's; what is not floored still learns from the same rows.
     for (const f of FLOORED) expect(at(floored, f)).toBeGreaterThanOrEqual(at(PRIOR.open, f));
-    expect(at(floored, 'formula')).not.toBe(at(PRIOR.open, 'formula'));
+    expect(at(floored, 'bias')).not.toBe(at(PRIOR.open, 'bias'));
     // Step by step, as the hub fits, it is the same answer.
     expect(drain(fitSteps(unreadIgnored, PRIOR.open, LAMBDA, 25, FLOORED))).toEqual(floored);
     expect(drain(fitSteps(unreadIgnored, PRIOR.open))).toEqual(free);
@@ -150,7 +153,7 @@ describe('the floor: what can only count for a row', () => {
 
   test('every floored feature holds, each against rows that say it counts against', () => {
     const cases: [(typeof FEATURES)[number], Partial<ScoreInput>][] = [
-      ['unread', { unread: 6 }],
+      ['unread', { shape: 'direct', unread: 6 }],
       ['mentions', { unread: 3, mentions: 3 }],
       ['pinged', { unread: 1, pinged: 'A direct message' }],
       ['direct', { shape: 'direct' }],
@@ -165,7 +168,7 @@ describe('the floor: what can only count for a row', () => {
   });
 
   test('it is a floor, not a pin: the fit may raise a floored weight, and one not named is free to fall', () => {
-    const opened = rows(400, (i) => (i % 2 ? [{ unread: 6 }, 1] : [{ unread: 0 }, 0]));
+    const opened = rows(400, (i) => (i % 2 ? [{ shape: 'direct', unread: 6 }, 1] : [{ shape: 'direct', unread: 0 }, 0]));
     const raised = at(fitLogistic(opened, PRIOR.open, LAMBDA, 25, FLOORED), 'unread');
     expect(raised).toBeGreaterThan(0.05);
     // Above the floor it is the fit it would have been without one.
@@ -181,9 +184,25 @@ describe('the floor: what can only count for a row', () => {
     expect(at(fitLogistic(dmsIgnored, prior, LAMBDA, 25, FLOORED), 'direct')).toBe(0.8);
   });
 
+  test('ceiled features never rise above their prior even when large noisy groups are opened frequently', () => {
+    const lurked = rows(400, (i) => (i % 2 ? [{ shape: 'group', members: 200, unread: 15 }, 1] : [{ shape: 'direct', members: 2, unread: 0 }, 0]));
+    const free = fitLogistic(lurked, PRIOR.open);
+    expect(at(free, 'groupSize')).toBeGreaterThan(0.05);
+    expect(at(free, 'unreadOther')).toBeGreaterThan(0.05);
+    const ceiled = fitLogistic(lurked, PRIOR.open, LAMBDA, 25, FLOORED, CEILED);
+    for (const f of CEILED) expect(at(ceiled, f)).toBeLessThanOrEqual(at(PRIOR.open, f));
+    // Addressed unread (DMs/mentions) is separated from unaddressed group chatter (unreadOther).
+    const gUnr = feats({ shape: 'group', members: 100, unread: 20, mentions: 0 });
+    expect(gUnr.unread).toBe(0);
+    expect(gUnr.unreadOther).toBe(1);
+    const dmUnr = feats({ shape: 'direct', members: 2, unread: 3 });
+    expect(dmUnr.unread).toBeCloseTo(0.6, 3);
+    expect(dmUnr.unreadOther).toBe(0);
+  });
+
   test('a whole fit takes it as an option: the open chance is floored, with it and with the curve', () => {
-    const quiet = feats({ unread: 0 });
-    const unread = feats({ unread: 6 });
+    const quiet = feats({ shape: 'direct', unread: 0 });
+    const unread = feats({ shape: 'direct', unread: 6 });
     const moments: Moment[] = Array.from({ length: 200 }, (_, i) => ({
       at: T0 + i * HOUR,
       rows: [

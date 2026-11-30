@@ -181,8 +181,9 @@ While a turn is open, `age` is the time since its first addressed message, and
 before, 8% of the turns still open at 3 days were answered later. So a mail thread's turns (mail/attention.ts) settle
 within 14 days (`MAIL_WINDOW`, passed to the fold as `Place.window`), its reply rates count an answer up to then, and
 its chance is mail's own table (`DEFAULT_MAIL_OWED_TABLE`): ages from 0 to 14 days (0, 1, 3, 6 and 12 hours, 1, 2, 3,
-5, 7 and 10 days) and rate buckets far lower than chat's (edges 0.1, 0.25, 0.5, 0.75), since most mail from a person
-is never answered. The hub fits it once a day on its own mail turns (`mail_owed_turn`, and those still open) as it
+5, 7 and 10 days) and rate buckets far lower than chat's (edges 0.1, 0.25, 0.51, 0.75 — keeping brand-new
+correspondents at the 0.5 prior in the middle bucket rather than polluting high-reply senders), since most mail from a person
+is never answered. Each bucket leans on its own prior scaled by the shape's empirical ratio so a large bucket-0 tail does not pull high-reply correspondents down. For a direct email thread, relationship strength pools the correspondent's cross-thread mail and chat reply history so a new subject from a regular correspondent does not start at zero. The hub fits it once a day on its own mail turns (`mail_owed_turn`, and those still open) as it
 fits chat's, and keeps it in `mail_setting`. Someone new (a rate of ½) is still shown as owed after 5 days and not
 after 10; someone you never answer about never. Changing the window folds every mail thread again (its version in
 `mail_setting`).
@@ -603,12 +604,15 @@ stretch of rows, the share of those stays that showed it (`onScreen`). It is wha
 against, and a ceiling a later fit can use: a row that was never on screen cannot have been seen.
 
 **Features**, all metadata: the formula's score, how long since you were there (an hour and a day half-life, and
-never), since the latest message (the same two), since you wrote, unread messages and mentions, the owed and
+never), since the latest message (the same two), since you wrote, addressed unread messages (`unread`: DMs and direct
+mentions) split from background group/channel chatter (`unreadOther`), mentions, the owed and
 conversation-going-on parts, an alert or Conversation message still unread (`pinged`), relationship strength, noise,
 decayed visits and minutes, the shape (DM, group, notes), `groupSize` (`min(log2(members / 2) / 8, 1)` for group
 chats), `bond` (log-compressed people-graph closeness from `closeness.ts` for DM peers and top-3 group participants),
 and `chatter` (log-compressed trailing messages/day from `ConvState.received`) so intimate groups and high-volume
-megagroups separate cleanly. Never what was said. Triage's importance reaches it
+megagroups separate cleanly. Sign constraints (`FLOORED` on `formula`, `unread`, `mentions`, `owed`, `live`, `pinged`,
+`direct`, `mailTo`, `mailFlagged`; `CEILED` on `group`, `groupSize`, `chatter`, `muted`, `unreadOther`) keep
+lurk-opens in busy groups from overpowering DMs, owed replies, and direct emails. Never what was said. Triage's importance reaches it
 only through the formula's score. The inbox as rebuilt for learning (`seenAt` in `rankhistory.ts`) reads alerts,
 Conversations and importance as the live score does; it does not replay a swipe, so a row swiped away counts a
 little more there than it did.

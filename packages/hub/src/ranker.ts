@@ -58,9 +58,9 @@ const SAY_AFTER = 10;
 const KEY = 'inbox_rank';
 const MAIL_KEY = 'inbox_rank_mail';
 /** Bump when the chat order's features, objective or open filter change: a model saved before refits at start. */
-export const RANK_MODEL_VERSION = 2;
+export const RANK_MODEL_VERSION = 3;
 /** Bump when the order with mail's features or rows change meaning: a model saved before is fitted again at start. */
-export const MAIL_MODEL_VERSION = 2;
+export const MAIL_MODEL_VERSION = 3;
 
 export class InboxRanker implements AttentionJudge {
   model: RankModel;

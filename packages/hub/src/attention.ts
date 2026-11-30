@@ -449,11 +449,13 @@ function noiseOf(s: ConvState, usage: ScoreInput['usage'], now: number): Noise {
   return { receivedPerDay, pushedPerDay, engagedPerDay, fit };
 }
 
-/** 0..1, and which part says the most. */
-function relationshipOf(s: ConvState, usage: ScoreInput['usage'], now: number): { strength: number; top: string; parts: Record<string, number> } {
-  const sent = decayed(s.sent, s.at, now, FEATURE_HALF_LIFE);
-  const received = decayed(s.received, s.at, now, FEATURE_HALF_LIFE);
-  const tally = tallyAt(s.tally, now);
+/** 0..1, and which part says the most. For a direct place, pools the correspondent's tally (e.g. brand-new email threads). */
+function relationshipOf(s: ConvState, usage: ScoreInput['usage'], now: number, shape?: P.Shape, author?: Tally | null): { strength: number; top: string; parts: Record<string, number> } {
+  const convTally = tallyAt(s.tally, now);
+  const aTally = shape === 'direct' && author ? tallyAt(author, now) : null;
+  const tally = aTally && aTally.addressed > convTally.addressed ? aTally : convTally;
+  const sent = Math.max(decayed(s.sent, s.at, now, FEATURE_HALF_LIFE), aTally ? aTally.replied : 0);
+  const received = Math.max(decayed(s.received, s.at, now, FEATURE_HALF_LIFE), aTally ? aTally.addressed : 0);
   const median = medianLatency(tally);
   const minutes = usage ? decayed(usage.score, usage.at, now) / 60 : 0;
   const parts = {
@@ -495,7 +497,7 @@ export function scoreConversation(x: ScoreInput): Scored {
   const age = x.lastMessageAt ? Math.max(0, now - x.lastMessageAt) : Infinity;
   parts.recency = W.recency * 2 ** (-age / W.recencyHalfLife);
   const noise = noiseOf(s, x.usage, now);
-  const rel = relationshipOf(s, x.usage, now);
+  const rel = relationshipOf(s, x.usage, now, x.shape, x.author);
   const turn = s.turn?.addressed != null && x.shape !== 'self' ? s.turn : null;
   // Owed reply: the chance you still answer it in time, at its age and how often you answer this person (everywhere),
   // then this conversation (owed.ts).
