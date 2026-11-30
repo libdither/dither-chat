@@ -150,7 +150,7 @@ try {
   await page.until(`document.querySelectorAll('.feed-reactors .post-reactor').length >= 5`, 10000);
   await page.eval(`[...document.querySelectorAll('.feed-reactors .post-reactor')].find((b) => /Alice Chen/.test(b.textContent)).click()`);
   await page.until(`location.hash.startsWith('#/p/') && !!document.querySelector('.pf-posts .post-item')`, 20000);
-  await page.until(`!!document.querySelector('.pf-follow')`, 5000).catch(() => {});
+  await page.until(`!!document.querySelector('.pf-follow') && !!document.querySelector('.pf-accounts .pf-link-row')`, 10000).catch(() => {});
   const prof = await page.eval<any>(`(() => ({
     posts: document.querySelectorAll('.pf-posts .post-item').length,
     pinned: [...document.querySelectorAll('.pf-posts .post-mark')].some((m) => m.textContent.includes('Pinned')),
@@ -158,7 +158,7 @@ try {
     replying: [...document.querySelectorAll('.pf-posts .post-mark')].some((m) => m.textContent.includes('Replying to')),
     quote: !!document.querySelector('.pf-posts .post-item .post-quoted'),
     counts: document.querySelector('.pf-follow')?.textContent ?? '',
-    connections: document.querySelector('.pf-standing')?.textContent ?? '',
+    connections: [...document.querySelectorAll('.pf-accounts .pf-link-row')].map((r) => r.textContent).join(' | '),
     tags: [...document.querySelectorAll('.pf-tag[data-kind]')].map((t) => t.dataset.kind),
     bio: document.querySelector('.pf-bio')?.textContent ?? '',
     recent: [...document.querySelectorAll('.pf-msg')].map((m) => m.textContent),

@@ -35,7 +35,7 @@ import type { StoredLoud } from './store.ts';
 import { blockedByYou, requestHeld } from './add.ts';
 import { quietAuthor } from './accountself.ts';
 import { inQuietHours } from './quiethours.ts';
-import { FEED_REASON, feedItemOf, QUIET_FEED } from './feed.ts';
+import { FEED_REASON, feedItemOf, QUIET_FEED, sharedLine } from './feed.ts';
 
 type Row = Record<string, any>;
 
@@ -620,7 +620,7 @@ export class Triage {
     const where = this.placeName(c);
     const feedType: P.FeedItemType | null = c.variant === 'feed' ? (feedItemOf(m.extra ? JSON.parse(m.extra) : null)?.type ?? 'other') : null;
     const title = c.shape === 'direct' || feedType ? `${where} · ${NETWORK_META[c.network as P.Network].name}` : where;
-    const body = `${c.shape === 'direct' ? '' : authorName + (feedType && feedType !== 'other' ? ` (${FEED_REASON[feedType]})` : '') + ': '}${previewText(namedTokens(s, c.network, m.body), m.kind) || (m.kind === 'media' ? 'Sent an attachment' : '')}`;
+    const body = `${c.shape === 'direct' ? '' : authorName + (feedType && feedType !== 'other' ? ` (${FEED_REASON[feedType]})` : '') + ': '}${previewText(namedTokens(s, c.network, m.body), m.kind) || (m.extra?.includes('"shared"') ? sharedLine(JSON.parse(m.extra)) : null) || (m.kind === 'media' ? 'Sent an attachment' : '')}`;
 
     if (eff.level === 'none') {
       reasons.push(`Silenced: ${eff.source}`);

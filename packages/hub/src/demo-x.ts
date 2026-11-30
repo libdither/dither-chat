@@ -6,8 +6,12 @@
  * The feed, newest first: a reply, five likes on one post, a repost of it, a quote, a mention, two follows, two likes
  * on another post. The newest four arrive live on the first run, so triage decides them (reply, mention and quote
  * at most a silent row on the list; likes never).
+ *
+ * Its Following also holds one post of each kind a post can be (docs/feed.md "What a post can hold": `kindPosts`), and
+ * its messages one group conversation with posts shared into it, calls and notices (`groupMessages`). It answers
+ * votes, bookmarks, a poll on a new post and follows, and serves the demo's video file through `fetchMedia`.
  */
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import type { AccountRow } from './store.ts';
@@ -116,8 +120,14 @@ const BIO: Record<Who, { bio: string; followers: number; following: number; post
   work: { bio: 'The work account: release notes, talks, hiring.', followers: 120, following: 80, posts: 210 },
 };
 
-/** Someone's profile as the network shows it, without posts (what a `personAbout` event carries). */
-function aboutOf(who: Who): P.PersonAbout {
+/** Who the accounts follow from the start: Alice and Nora, who follow back, and Quinn, who does not. */
+const FOLLOWED: readonly Who[] = ['alice', 'nora', 'quinn'];
+
+/**
+ * Someone's profile as the network shows it, without posts (what a `personAbout` event carries). `following`: whether
+ * the account follows them now, when that changed here.
+ */
+function aboutOf(who: Who, following: boolean = FOLLOWED.includes(who)): P.PersonAbout {
   const b = BIO[who];
   const i = X[who];
   return {
@@ -128,7 +138,7 @@ function aboutOf(who: Who): P.PersonAbout {
     createdAt: Date.UTC(2014 + (Number(i.nativeId.slice(-2)) % 9), Number(i.nativeId.slice(-3, -1)) % 12, 3),
     counts: { followers: b.followers, following: b.following, posts: b.posts },
     // You follow Alice and Nora, who follow you back (Friends, docs/profile.md "Connections"), and Quinn, who does not.
-    ...(who === 'self' || who === 'work' ? {} : { followsYou: !!b.followsYou, relationship: who === 'alice' || who === 'nora' || who === 'quinn' ? ('following' as const) : ('stranger' as const) }),
+    ...(who === 'self' || who === 'work' ? {} : { followsYou: !!b.followsYou, relationship: following ? ('following' as const) : ('stranger' as const) }),
     links: [{ label: 'Website', value: `${i.handle}.example`, url: `https://${i.handle}.example` }],
   };
 }
@@ -175,6 +185,111 @@ function homePosts(epoch: number) {
   };
 }
 
+/** The demo's clip (demo-clip.webm: a test pattern and a tone, 10 s, 480×270), asked for as a network's file is. */
+const CLIP = 'demo:x-clip.webm';
+const CLIP_FILE = { url: CLIP, mime: 'video/webm', width: 480, height: 270 };
+/** The same file asked for as sound: a voice message. */
+const VOICE = 'demo:x-voice.webm';
+const CLIP_MS = 10_008;
+const POSTER = shot('#16202c', `<rect x="60" y="45" width="360" height="180" rx="10" fill="#243447"/><g fill="#5cc8ff"><rect x="90" y="80" width="200" height="14" rx="4"/><rect x="90" y="110" width="260" height="14" rx="4"/><rect x="90" y="140" width="160" height="14" rx="4"/><rect x="90" y="170" width="230" height="14" rx="4"/></g>`, 480, 270);
+const LOOP = shot('#3b2f63', `<g fill="none" stroke="#f7d154" stroke-width="10"><circle cx="240" cy="135" r="70"/><path d="M240 65 l22 -18 M240 65 l22 18"/></g>`, 480, 270);
+const RACK = shot('#3a1d1d', `<g fill="#522"><rect x="120" y="40" width="400" height="280" rx="8"/></g><g fill="#e8590c">${[80, 130, 180, 230, 280].map((y) => `<rect x="150" y="${y - 20}" width="340" height="26" rx="4"/>`).join('')}</g><circle cx="470" cy="173" r="9" fill="#ffd43b"/>`);
+const NOTES = shot('#0f3d3e', `<rect x="60" y="60" width="520" height="240" rx="12" fill="#e9f5f2"/><g fill="#0f3d3e"><rect x="100" y="100" width="300" height="20" rx="5"/><rect x="100" y="140" width="440" height="12" rx="4"/><rect x="100" y="165" width="400" height="12" rx="4"/><rect x="100" y="190" width="420" height="12" rx="4"/></g>`);
+const THUMB = shot('#7c5cff', `<g fill="#fff"><rect x="60" y="60" width="80" height="16" rx="4"/><rect x="60" y="92" width="60" height="16" rx="4"/><rect x="60" y="124" width="72" height="16" rx="4"/></g>`, 200, 200);
+
+/** The Markdown of the demo's X Article, as its thread gives it. */
+const ARTICLE = `Every draft I like started as a list.
+
+## Why a list
+
+A list has no transitions to hide behind. Each line either says something or it does not, and a line that says nothing is easy to see and easy to cut.
+
+## Putting it in order
+
+The essay is what you find out when you try to put the list in an order a stranger could follow:
+
+1. What the reader already believes.
+2. The one thing you want them to believe after.
+3. The shortest road between the two.
+
+> If two lines can swap places and nothing breaks, one of them is not doing any work.
+
+## When to stop
+
+When the list reads aloud as sentences, it is a draft. Stop there and sleep on it.`;
+
+const HOUR = 60;
+const POLL_OPEN = 20 * HOUR;
+
+/**
+ * One of each thing a post on X can hold beyond words and pictures (docs/feed.md "What a post can hold"): a video, a
+ * GIF, a picture under a warning, link cards large and small, a Space, polls open, voted in and closed, a Community
+ * Note, an edited post, a quote that is gone, a bookmarked post, an Article, a Community's post, a reply gate, and an
+ * answer to a post that cannot be shown. All older than the day's first posts, so they sit below them in Following.
+ */
+function kindPosts(epoch: number) {
+  const p = (n: number, who: Who, min: number, text: string, x: Partial<P.PostFact> = {}) => post(epoch, 500 + n, X[who], min, text, x);
+  const opt = (...texts: string[]) => texts.map((text, i) => ({ id: String(i + 1), text }));
+  const goneId = pid(560);
+  const gone: P.PostFact = { id: goneId, url: `https://x.com/i/web/status/${goneId}`, ts: 0, text: '', unavailable: 'This Post is from an account that no longer exists.' };
+  const limitedId = pid(561);
+  const limited: P.PostFact = { id: limitedId, url: `https://x.com/i/web/status/${limitedId}`, ts: epoch - 8 * HOUR * MIN, text: '', unavailable: "You're unable to view this Post because this account owner limits who can view their Posts." };
+  return {
+    video: p(0, 'quinn', 5 * HOUR + 10, 'Ten seconds from the rehearsal: the slide that is only a list.', {
+      media: [{ kind: 'video', url: POSTER, width: 480, height: 270, alt: 'A slide with four lines on it', durationMs: CLIP_MS, play: CLIP_FILE }],
+      counts: { replies: 2, reposts: 5, likes: 64, views: 4_800, bookmarks: 3 },
+    }),
+    gif: p(1, 'sam', 5 * HOUR + 25, 'When the proof finally type-checks.', { media: [{ kind: 'gif', url: LOOP, width: 480, height: 270, alt: 'An arrow going round in a circle', play: CLIP_FILE }], counts: { likes: 31, views: 1_900 } }),
+    warned: p(2, 'nora', 5 * HOUR + 40, 'What the rack looked like after node 217 caught fire for real this time.', { media: [{ kind: 'image', url: RACK, width: 640, height: 360, alt: 'A server rack, scorched', warning: 'Graphic violence' }], counts: { replies: 7, likes: 88, views: 6_100 } }),
+    cardLarge: p(3, 'alice', 6 * HOUR, 'Wrote up last month at work: what we measured, and the two things that did not work.', {
+      card: { url: 'https://alicechen.example/notes/fan-out', title: 'Fan-out in six hops', description: 'Fan-out, anti-entropy and the bug that looked like a clock. Numbers from a 400-node testbed.', site: 'alicechen.example', image: NOTES, size: 'large' },
+      counts: { replies: 4, reposts: 11, likes: 96, views: 7_200, bookmarks: 21 },
+    }),
+    cardSmall: p(4, 'theo', 6 * HOUR + 20, 'The changelog for repo-tools 2.0 is up.', {
+      card: { url: 'https://repo-tools.example/changelog/2.0', title: 'repo-tools 2.0', description: 'Faster blame, submodule-aware grep, and a config file at last.', site: 'repo-tools.example', image: THUMB, size: 'small' },
+      counts: { likes: 12, views: 900 },
+    }),
+    space: p(5, 'lee', 6 * HOUR + 40, 'Talking sheaves with people who route packets, in ten minutes.', {
+      card: { url: 'https://x.com/i/spaces/1DemoSpaceSheaves', title: 'Sheaves for people who route packets', site: 'X Spaces', kind: 'audio', size: 'small' },
+      counts: { likes: 19, views: 2_300 },
+    }),
+    pollOpen: p(6, 'maya', 7 * HOUR, 'Which paper should the reading group do next?', {
+      poll: { question: '', options: opt('Chord', 'Kademlia', 'Pastry', 'Something newer'), expires: epoch + POLL_OPEN * MIN, counts: { 1: 14, 2: 22, 3: 5, 4: 9 }, voters: 50 },
+      counts: { replies: 3, likes: 8, views: 1_400 },
+    }),
+    pollVoted: p(7, 'ravi', 7 * HOUR + 30, 'Refill the neighbour table by push or by pull?', {
+      poll: { question: '', options: opt('Push', 'Pull', 'Both, badly'), expires: epoch + 3 * 24 * HOUR * MIN, counts: { 1: 31, 2: 58, 3: 11 }, voters: 100, mine: ['2'] },
+      counts: { replies: 9, likes: 15, views: 3_300 },
+    }),
+    pollClosed: p(8, 'theo', 2 * 24 * HOUR, 'Tabs or spaces, for the last time.', {
+      poll: { question: '', options: opt('Tabs', 'Spaces'), expires: epoch - 24 * HOUR * MIN, ended: true, counts: { 1: 412, 2: 588 }, voters: 1_000 },
+      counts: { replies: 140, reposts: 30, likes: 210, views: 48_000 },
+    }),
+    noted: p(9, 'nora', 8 * HOUR, 'Leap seconds end next year, so this whole class of bug is about to go away.', {
+      note: { text: 'The decision is to stop adding leap seconds by 2035, not next year. Clocks will still disagree until then.', url: `https://x.com/i/birdwatch/n/${pid(570)}` },
+      counts: { replies: 22, reposts: 14, likes: 130, views: 19_000 },
+    }),
+    edited: p(10, 'quinn', 8 * HOUR + 20, 'The talk is on the 14th at 18:30, not 18:00. Doors half an hour before.', { edited: true, counts: { likes: 27, views: 2_000 } }),
+    quotedGone: p(11, 'theo', 8 * HOUR + 40, 'This thread was the best explanation of blame I had read. A shame.', { quoteOf: gone, counts: { likes: 6, views: 700 } }),
+    saved: p(12, 'lee', 9 * HOUR + 30, 'Reading list for the winter: three papers on covers, one on gluing, and a comic about a torus.', { viewer: { bookmarked: true }, counts: { replies: 1, reposts: 8, likes: 72, views: 5_000, bookmarks: 40 } }),
+    article: p(13, 'quinn', 10 * HOUR, 'Every draft I like started as a list. The essay is what you find out when you try to put the list in an order that a stranger could follow.', {
+      title: 'Lists first',
+      media: [{ kind: 'image', url: NOTES, width: 640, height: 360, alt: 'A page of notes' }],
+      counts: { replies: 12, reposts: 60, likes: 540, views: 41_000, bookmarks: 210 },
+    }),
+    community: p(14, 'maya', 11 * HOUR, 'Does anyone have the errata for the second edition of the graph theory notes?', { place: { id: pid(580), name: 'Graph Theory', url: `https://x.com/i/communities/${pid(580)}` }, counts: { replies: 4, likes: 11, views: 600 } }),
+    gated: p(15, 'alice', 12 * HOUR, 'Looking for two people to review the gossip write-up before it goes out. People I follow can reply.', { replies: 'following', counts: { replies: 2, likes: 9, views: 800 } }),
+    // An answer to a post X does not show: the thread draws a quiet line where that post would be.
+    limited,
+    underLimited: p(16, 'sam', 7 * HOUR + 50, 'Counterpoint: the lemma is fine, the notation is the crime.', { replyTo: { id: limitedId }, root: limitedId, counts: { likes: 5, views: 300 } }),
+  };
+}
+/** The kinds as Following lists them, newest first. */
+const kindList = (epoch: number) => {
+  const k = kindPosts(epoch);
+  return [k.video, k.gif, k.warned, k.cardLarge, k.cardSmall, k.space, k.pollOpen, k.pollVoted, k.underLimited, k.noted, k.edited, k.quotedGone, k.saved, k.article, k.community, k.gated, k.pollClosed];
+};
+
 /** One page of a home timeline, as the account's Home tab shows it. */
 function homeTimeline(epoch: number, feed: P.HomeFeed, cursor: string | undefined, work: boolean): P.HomePage {
   const h = homePosts(epoch);
@@ -188,7 +303,7 @@ function homeTimeline(epoch: number, feed: P.HomeFeed, cursor: string | undefine
   if (feed === 'following')
     return cursor === 'following-2'
       ? { items: [it(h.old1), it(h.old2), it(h.old3)], more: null, top: null }
-      : { items: [it(h.gossip), it(h.noraRepost), it(h.theoA, { above: [h.leeQ] }), it(h.maya), it(h.sam)], more: 'following-2', top: 'top-f' };
+      : { items: [it(h.gossip), it(h.noraRepost), it(h.theoA, { above: [h.leeQ] }), it(h.maya), it(h.sam), ...kindList(epoch).map((p) => it(p))], more: 'following-2', top: 'top-f' };
   return cursor === 'foryou-2'
     ? { items: [it(h.old3), it(h.quinnLong)], more: null, top: null }
     : {
@@ -273,7 +388,7 @@ function threads(epoch: number, made: readonly P.PostFact[] = [], late: readonly
   // Every other post the demo knows: yours, the feeds', profiles', the home timelines' (a conversation's parent first).
   const others = () => {
     const h = homePosts(epoch);
-    return [...Object.values(mine), ...[...feed(epoch), ...workFeed(epoch)].flatMap((x) => [x.item.post, x.item.theirs]), ...(Object.keys(X) as Who[]).flatMap((w) => postsOf(w, epoch)), ...Object.values(h).map((p) => p.repostOf ?? p)];
+    return [...Object.values(mine), ...[...feed(epoch), ...workFeed(epoch)].flatMap((x) => [x.item.post, x.item.theirs]), ...(Object.keys(X) as Who[]).flatMap((w) => postsOf(w, epoch)), ...Object.values(h).map((p) => p.repostOf ?? p), ...Object.values(kindPosts(epoch))];
   };
   // A reply and the first answers under it, as X shows one in a thread.
   const chain = (p: P.PostFact) => {
@@ -287,8 +402,10 @@ function threads(epoch: number, made: readonly P.PostFact[] = [], late: readonly
         ? { focal: { ...r, root: r.id }, ancestors: [], replies: [chain(theo), chain(kenji), chain(paula), chain(quinn)], more: null }
         : { focal: { ...r, root: r.id }, ancestors: [], replies: [...lateUnder(r.id), cont1, raviIn, alice, maya].map(chain), more: 'more-1' };
     const at = all.find((p) => p.id === id);
-    const known = at ?? others().find((p) => p?.id === id);
-    if (!known) return null;
+    const found = at ?? others().find((p) => p?.id === id);
+    if (!found) return null;
+    // An Article's body comes only with its own thread, as X gives it.
+    const known = found.id === kindPosts(epoch).article.id ? { ...found, article: ARTICLE } : found;
     const ancestors: P.PostFact[] = [];
     for (let p = known; p.replyTo; ) {
       const up = all.find((q) => q.id === p.replyTo!.id) ?? others().find((q) => q?.id === p.replyTo!.id);
@@ -302,6 +419,40 @@ function threads(epoch: number, made: readonly P.PostFact[] = [], late: readonly
     return { focal: known, ancestors, replies: replies.map(chain), more: null };
   };
   return Object.assign(thread, { known: (id: string) => all.find((p) => p.id === id) ?? others().find((p) => p?.id === id) ?? null });
+}
+
+/** The group conversation's native id (X names a group by an id of its own). */
+const GROUP = `g${pid(700)}`;
+
+/**
+ * A group conversation in X's messages, as the extractor reports one (docs/rich-messages.md "X"): who added whom and
+ * the group's name as system lines naming people, a link with its card, a post sent with words and one sent alone,
+ * calls as lines, a GIF, a voice message, a message that disappears, and yours read by Alice. Oldest first.
+ */
+function groupMessages(epoch: number): { fact: P.MessageFact; readBy?: Who }[] {
+  const at = (who: Who) => `<@${X[who].nativeId}>`;
+  const k = kindPosts(epoch);
+  const D = 3 * 24 * HOUR;
+  let n = 0;
+  const m = (min: number, who: Who, body: string, x: Partial<P.MessageFact> = {}): { fact: P.MessageFact } => ({ fact: { nativeId: `${GROUP}-${++n}`, conversation: GROUP, author: X[who].nativeId, ts: epoch - min * MIN, kind: 'text', body, ...x } });
+  const notice = (min: number, who: Who, body: string, what: string) => m(min, who, body, { kind: 'system', extra: { notice: what } });
+  return [
+    notice(D + 50, 'alice', `${at('alice')} added you, ${at('ravi')}.`, 'AddedGroupMembers'),
+    notice(D + 49, 'self', 'You named the group “Allotment”.', 'ChangedGroupTitle'),
+    notice(D + 48, 'self', `You added ${at('maya')}.`, 'AddedGroupMembers'),
+    m(D + 40, 'alice', 'Plot 14 is ours from March. The committee sent the rules: https://allotments.example/plots/14', {
+      extra: { embeds: [{ url: 'https://allotments.example/plots/14', title: 'Plot 14, north row', provider: 'allotments.example', image: NOTES }] },
+    }),
+    m(D + 30, 'ravi', 'This is how I feel about the water rota.', { extra: { shared: [k.pollVoted] } }),
+    m(D + 28, 'maya', '', { extra: { shared: [k.video, k.quotedGone.quoteOf!] } }),
+    m(D + 20, 'alice', '📞 Missed voice call', { kind: 'call', extra: { notice: 'AVCallMissed' } }),
+    m(D + 12, 'ravi', '📹 Video call, 1:01', { kind: 'call', extra: { notice: 'AVCallEnded' } }),
+    m(D + 10, 'maya', '', { kind: 'media', attachments: [{ kind: 'video', mime: 'video/webm', name: 'digging.webm', width: 480, height: 270, url: CLIP, gif: true }] }),
+    m(D + 8, 'ravi', '', { kind: 'media', attachments: [{ kind: 'audio', mime: 'audio/webm', name: 'voice-message.webm', url: VOICE, voice: { seconds: 10 } }] }),
+    notice(D + 6, 'alice', `${at('alice')} set messages to disappear after 1 week.`, 'DefaultTtlChanged'),
+    m(D + 5, 'alice', 'The gate code is 4-1-7 until the lock is changed.', { extra: { expiresInSeconds: 7 * 24 * 3600 } }),
+    { ...m(D + 2, 'self', 'I can do the Saturday watering.', { extra: { expiresInSeconds: 7 * 24 * 3600 } }), readBy: 'alice' },
+  ];
 }
 
 /** What the demo's X says a post in another language means, as its "Translate post" would (by Grok). */
@@ -337,6 +488,13 @@ export class DemoX implements InprocAdapter {
   /** What you did here: posts liked and reposted, and posts written. */
   private liked = new Set<string>();
   private reposted = new Set<string>();
+  /** Bookmarks: one post is saved from the start, until it is taken off here. */
+  private bookmarked = new Set<string>();
+  private unsaved = new Set<string>();
+  /** The option chosen in each poll voted in here (X takes one, once). */
+  private votes = new Map<string, string>();
+  /** Who this account follows now, where that changed here (connect, disconnect). */
+  private follows = new Map<Who, boolean>();
   private made: P.PostFact[] = [];
   /** Replies written by others after the start (action newReply): a post you follow has news. */
   private late: P.PostFact[] = [];
@@ -368,8 +526,7 @@ export class DemoX implements InprocAdapter {
     const marker = join(this.dir, 'seeded');
     const firstRun = !existsSync(marker);
     const self = this.work ? 'work' : 'self';
-    // No `connect` or `disconnect`: it cannot follow or unfollow, as the real extractor cannot yet.
-    emit({ t: 'hello', network: 'x', version: 'demo', capabilities: ['send', 'history', 'markRead', 'typing', 'react', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'translate', 'openDirect', 'home', 'unpublish', 'postMedia'] });
+    emit({ t: 'hello', network: 'x', version: 'demo', capabilities: ['send', 'history', 'markRead', 'typing', 'react', 'profile', 'posts', 'postActions', 'publish', 'postReactors', 'translate', 'openDirect', 'home', 'unpublish', 'postMedia', 'postBookmarks', 'postVote', 'postPoll', 'resolve', 'connect', 'disconnect'] });
     emit({ t: 'status', status: 'online', self: { ...this.me, isSelf: true } });
     // Identity facts first, then what X showed about each of them (their profile came with the notification).
     for (const [k, i] of Object.entries(X)) if (k !== self) emit({ t: 'identity', identity: i });
@@ -398,6 +555,15 @@ export class DemoX implements InprocAdapter {
     });
     // Read up to the ones that arrive live.
     if (!this.work) emit({ t: 'read', conversation: 'feed', upToTs: this.epoch - items[items.length - LIVE - 1].min * MIN });
+    // The first account's messages: one group, all of it read.
+    if (!this.work) {
+      const msgs = groupMessages(this.epoch);
+      const last = msgs[msgs.length - 1]!.fact;
+      emit({ t: 'conversation', conversation: { nativeId: GROUP, shape: 'group', name: 'Allotment', participants: [X.self, X.alice, X.ravi, X.maya].map((i) => i.nativeId), lastMessageAt: last.ts } });
+      for (const x of msgs) emit({ t: 'message', live: false, message: x.fact });
+      for (const x of msgs) if (x.readBy) emit({ t: 'receipt', conversation: GROUP, messages: [x.fact.nativeId], who: X[x.readBy].nativeId, state: 'read', ts: x.fact.ts + MIN });
+      emit({ t: 'read', conversation: GROUP, upToTs: last.ts });
+    }
     if (firstRun) writeFileSync(marker, String(Date.now()));
   }
 
@@ -408,7 +574,7 @@ export class DemoX implements InprocAdapter {
   command(cmd: P.AdapterCommand) {
     const reply = (result?: unknown) => 'id' in cmd && this.emit({ t: 'reply', id: cmd.id, ok: true, result });
     const fail = (error: string) => 'id' in cmd && this.emit({ t: 'reply', id: cmd.id, ok: false, error });
-    if (cmd.t !== 'profile' && cmd.t !== 'post' && cmd.t !== 'postReactors' && cmd.t !== 'translate' && cmd.t !== 'history' && cmd.t !== 'action' && cmd.t !== 'home') this.writes.push(cmd.t === 'postAct' ? `postAct:${cmd.act}` : cmd.t);
+    if (cmd.t !== 'profile' && cmd.t !== 'post' && cmd.t !== 'postReactors' && cmd.t !== 'translate' && cmd.t !== 'history' && cmd.t !== 'action' && cmd.t !== 'home' && cmd.t !== 'fetchMedia' && cmd.t !== 'resolve') this.writes.push(cmd.t === 'postAct' ? `postAct:${cmd.act}` : cmd.t);
     switch (cmd.t) {
       case 'home': {
         this.homeLog.push({ feed: cmd.feed, ...(cmd.cursor ? { cursor: cmd.cursor } : {}), at: Date.now() });
@@ -433,7 +599,43 @@ export class DemoX implements InprocAdapter {
         if (who === (this.work ? 'work' : 'self')) return reply({ ...aboutOf(who), posts: [...this.made.filter((p) => !p.replyTo).reverse(), ...postsOf(who, this.epoch)].filter((p) => !this.deleted.has(p.id)) } satisfies P.PersonAbout);
         // A repost or a quote names its author: their facts come first, as the real extractor sends them.
         for (const k of ['quinn'] as Who[]) this.emit({ t: 'identity', identity: X[k] });
-        return reply({ ...aboutOf(who), posts: postsOf(who, this.epoch) } satisfies P.PersonAbout);
+        return reply({ ...aboutOf(who, this.followsNow(who)), posts: postsOf(who, this.epoch) } satisfies P.PersonAbout);
+      }
+      case 'fetchMedia':
+        // The clip a video, a GIF and a voice message here play from; everything else is inline (data:).
+        if (cmd.url !== CLIP && cmd.url !== VOICE) return fail('demo media is inline');
+        return reply({ mime: cmd.url === VOICE ? 'audio/webm' : 'video/webm', base64: readFileSync(join(import.meta.dir, 'demo-clip.webm')).toString('base64') });
+      case 'resolve':
+      case 'add': {
+        const handle = cmd.ref.kind === 'person' ? cmd.ref.handle : cmd.ref.kind === 'name' ? cmd.ref.name : '';
+        const who = (Object.keys(X) as Who[]).find((w) => X[w].handle === handle.replace(/^@/, '') || X[w].nativeId === handle);
+        if (!who || who === (this.work ? 'work' : 'self')) return fail(`Nobody on X is called @${handle.replace(/^@/, '')}`);
+        if (cmd.t === 'resolve') return reply({ what: 'person', name: X[who].displayName ?? handle, nativeId: X[who].nativeId, relationship: this.followsNow(who) ? 'following' : 'stranger', actions: this.followsNow(who) ? ['message'] : ['message', 'follow'] } satisfies P.AddPreview);
+        if (cmd.action !== 'follow') return fail('On X you follow people');
+        this.follows.set(who, true);
+        return reply({ identity: X[who].nativeId, relationship: 'following' } satisfies P.AddResult);
+      }
+      case 'remove': {
+        const who = this.whoOf(cmd.identity);
+        if (!who) return fail('no such user');
+        if (cmd.relationship !== 'following' || !this.followsNow(who)) return fail('That changed; look again');
+        this.follows.set(who, false);
+        return reply({ identity: X[who].nativeId, relationship: 'stranger' } satisfies P.AddResult);
+      }
+      case 'postVote': {
+        if (this.failNext) {
+          this.failNext = false;
+          return fail('X said no (the demo was asked to refuse this one)');
+        }
+        const known = this.made.find((p) => p.id === cmd.post) ?? threads(this.epoch, this.made, this.late).known(cmd.post);
+        if (!known?.poll) return fail('X did not give this poll');
+        const now = this.viewed(known).poll!;
+        if (now.ended || (now.expires && now.expires <= Date.now())) return fail('This poll has ended.');
+        if (now.mine?.length) return fail('You have already voted in this poll.');
+        const choice = cmd.options[0];
+        if (cmd.options.length !== 1 || !now.options.some((o) => o.id === choice)) return fail('Choose one of the poll’s options');
+        this.votes.set(known.id, choice!);
+        return reply(this.viewed(known) satisfies P.PostFact);
       }
       case 'post': {
         this.postLog.push({ post: cmd.post, ...(cmd.cursor ? { cursor: cmd.cursor } : {}), at: Date.now() });
@@ -450,10 +652,12 @@ export class DemoX implements InprocAdapter {
           return fail('X said no (the demo was asked to refuse this one)');
         }
         const on = !cmd.act.startsWith('un');
-        const set = cmd.act.endsWith('like') ? this.liked : this.reposted;
+        const set = cmd.act.endsWith('bookmark') ? this.bookmarked : cmd.act.endsWith('like') ? this.liked : this.reposted;
         if (on) set.add(cmd.post);
         else set.delete(cmd.post);
-        return reply({ liked: this.liked.has(cmd.post), reposted: this.reposted.has(cmd.post) } satisfies P.PostViewer);
+        if (cmd.act === 'unbookmark') this.unsaved.add(cmd.post);
+        else if (cmd.act === 'bookmark') this.unsaved.delete(cmd.post);
+        return reply({ liked: this.liked.has(cmd.post), reposted: this.reposted.has(cmd.post), bookmarked: this.saved(cmd.post) } satisfies P.PostViewer);
       }
       case 'publish': {
         const known = threads(this.epoch, this.made, this.late).known;
@@ -461,6 +665,7 @@ export class DemoX implements InprocAdapter {
         if (cmd.replyTo && !to) return fail('That post is gone');
         const quoted = cmd.quote ? known(cmd.quote) : null;
         if (cmd.replies && cmd.replyTo) return fail('Who can reply is set on a new post only');
+        if (cmd.poll && (cmd.media?.length || cmd.quote)) return fail('A poll goes with words only on X');
         const id = pid((this.work ? 3000 : 2000) + this.made.length + this.deleted.size);
         const p: P.PostFact = {
           id,
@@ -471,6 +676,7 @@ export class DemoX implements InprocAdapter {
           ...(to ? { replyTo: { id: to.id, ...(to.author ? { author: to.author } : {}) }, root: to.root ?? to.id } : {}),
           ...(quoted ? { quoteOf: quoted } : {}),
           ...(cmd.replies && cmd.replies !== 'everyone' ? { replies: cmd.replies } : {}),
+          ...(cmd.poll ? { poll: { question: '', options: cmd.poll.options.map((text, i) => ({ id: String(i + 1), text })), expires: Date.now() + cmd.poll.minutes * MIN, counts: Object.fromEntries(cmd.poll.options.map((_, i) => [String(i + 1), 0])), voters: 0 } } : {}),
           // A picture posted here is drawn as a card naming the file: the demo keeps no files.
           ...(cmd.media?.length ? { media: cmd.media.map((m) => ({ kind: m.kind === 'video' ? ('video' as const) : m.mime === 'image/gif' ? ('gif' as const) : ('image' as const), url: shot('#334155', `<text x="40" y="190" font-family="sans-serif" font-size="30" fill="#e2e8f0">${m.name.replace(/[<&>"]/g, '')}</text>`), width: 640, height: 360 })) } : {}),
           counts: { replies: 0, reposts: 0, likes: 0, views: 0 },
@@ -542,13 +748,34 @@ export class DemoX implements InprocAdapter {
     return reply({ id: rid, post: to.id });
   }
 
-  /** A post as you see it: what you did to it, and its counts with it. */
+  /** Whether this account follows them now. */
+  private followsNow(who: Who): boolean {
+    return this.follows.get(who) ?? FOLLOWED.includes(who);
+  }
+
+  /** Whether a post is in this account's bookmarks: saved here, or saved from the start and not taken off. */
+  private saved(id: string): boolean {
+    return this.bookmarked.has(id) || (!this.work && id === kindPosts(this.epoch).saved.id && !this.unsaved.has(id));
+  }
+
+  /** A post as you see it: what you did to it, its counts with it, and your vote in its poll. */
   private viewed(p: P.PostFact): P.PostFact {
     const liked = this.liked.has(p.id);
     const reposted = this.reposted.has(p.id);
-    if (!liked && !reposted) return p;
-    const c = p.counts ?? {};
-    return { ...p, viewer: { liked, reposted }, counts: { ...c, likes: (c.likes ?? 0) + Number(liked), reposts: (c.reposts ?? 0) + Number(reposted) } };
+    const bookmarked = this.saved(p.id);
+    const vote = this.votes.get(p.id);
+    // The second account has voted in nothing and saved nothing.
+    const base = this.work && (p.viewer?.bookmarked || p.poll?.mine) ? { ...p, viewer: undefined, ...(p.poll ? { poll: { ...p.poll, mine: undefined } } : {}) } : p;
+    const was = !!base.viewer?.bookmarked;
+    if (!liked && !reposted && bookmarked === was && !vote) return base;
+    const c = base.counts ?? {};
+    const poll = vote && base.poll ? { ...base.poll, mine: [vote], counts: { ...base.poll.counts, [vote]: (base.poll.counts?.[vote] ?? 0) + 1 }, voters: (base.poll.voters ?? 0) + 1 } : base.poll;
+    return {
+      ...base,
+      ...(poll ? { poll } : {}),
+      viewer: { liked, reposted, ...(bookmarked ? { bookmarked } : {}) },
+      counts: { ...c, likes: (c.likes ?? 0) + Number(liked), reposts: (c.reposts ?? 0) + Number(reposted), ...(c.bookmarks !== undefined || bookmarked ? { bookmarks: Math.max(0, (c.bookmarks ?? 0) + Number(bookmarked) - Number(was)) } : {}) },
+    };
   }
 
   stop() {}

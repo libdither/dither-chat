@@ -29,7 +29,8 @@ import { PostActions, type AnswerCtx } from './Actions.tsx';
 import { Comments, COMMENT_STYLES, StyleMenu, type CommentStyle } from './Comments.tsx';
 import { PostComposer } from './Composer.tsx';
 import { FollowButton } from './Follow.tsx';
-import { Counts, Folded, Pics, Place, QuotedIn, Row, Text, Who } from './Post.tsx';
+import { Counts, Folded, Place, QuotedIn, Row, Text, Who } from './Post.tsx';
+import { Extras, Gate, Pics } from './PostParts.tsx';
 import { flip, snap } from './Seg.tsx';
 import { heldThread, readThread, seedPost } from './threadcache.ts';
 import { replyTree, treeSize, type TreeNode } from './tree.ts';
@@ -119,9 +120,15 @@ function Focal({ p, kit, network, joined, answer, children }: { p: P.PostView; k
           <kit.Avatar id={who ?? shown.id} name={kit.name(who)} url={kit.avatarUrl(who)} size={44} />
         </button>
         <Who id={who} kit={kit} />
+        {shown.edited && (
+          <span class="post-tag" title="Its author changed it after posting">
+            Edited
+          </span>
+        )}
       </div>
       {shown.replyTo && !joined && <span class="post-mark">Replying to {replyTo ? `@${replyTo}` : 'a post'}</span>}
       <Place p={shown} />
+      <Gate p={shown} kit={kit} />
       {shown.title && <h2 class="post-title thread-focal-title">{shown.title}</h2>}
       <Folded warning={shown.warning} kit={kit}>
         {shown.article ? (
@@ -130,9 +137,10 @@ function Focal({ p, kit, network, joined, answer, children }: { p: P.PostView; k
         ) : (
           <>
             <Text p={shown} kit={kit} network={network} cls="thread-focal-text" />
-            <Pics media={shown.media} />
+            <Pics media={shown.media} kit={kit} href={shown.url} />
           </>
         )}
+        <Extras p={shown} kit={kit} network={network} account={answer.account} />
       </Folded>
       {shown.quoteOf && <QuotedIn p={shown.quoteOf} kit={kit} network={network} />}
       <div class="thread-focal-time">{kit.fullTime(shown.ts)}</div>

@@ -38,6 +38,7 @@ import type { ContactCardView, MissingAttachmentFact, QuoteView, SendFailureView
 import type { ForumView, ThreadView } from './threads.ts';
 import type { EventRsvp, FeedItem, HomeFeed, HomeReason, PostFact, ReplyGate } from './feed.ts';
 import type { MixOrder } from './mix.ts';
+import type { PostPollDraft } from './compose.ts';
 import type { NoticesBoot } from './notices.ts';
 
 export interface AccountView {
@@ -839,6 +840,11 @@ export interface MessageView {
    * each `author` a hub identity id and its pictures signed media paths.
    */
   post?: PostFact;
+  /**
+   * Posts sent in the message (`extra.shared`, docs/rich-messages.md "Shared posts"): hub ids and signed pictures, drawn
+   * under its words as the feed's cards are, each opening its thread.
+   */
+  shared?: PostFact[];
 }
 
 /**
@@ -994,6 +1000,8 @@ export interface FeedAccountView {
   publish: boolean;
   media: boolean;
   unpublish: boolean;
+  /** It can put a poll on a post it writes (capability 'postPoll'). */
+  poll: boolean;
   /** Its notifications conversation (variant 'feed'), the Activity source's, when it has one. */
   feedConvId: string | null;
 }
@@ -1096,6 +1104,8 @@ export interface PublishRequest {
   media?: string[];
   /** Who may reply. Absent: everyone. */
   replies?: ReplyGate;
+  /** A poll on the first post of each destination (postpoll.ts postPollProblem): never with `media`. */
+  poll?: PostPollDraft;
 }
 
 export interface PublishResult {

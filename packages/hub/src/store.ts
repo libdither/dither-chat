@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { dirname, join } from 'node:path';
 import { hubId, randomId } from '@dither-chat/protocol/ids';
 import type * as P from '@dither-chat/protocol';
-import { calendarAccountUrl, canonicalReactionKey, CUT_SETTINGS_DEFAULT, DEFAULT_RETENTION, isPictureLayout, MENTION_SCOPES, parseSearch, PROTOCOL_VERSION, REACTION_RULES } from '@dither-chat/protocol';
+import { calendarAccountUrl, canonicalReactionKey, CUT_SETTINGS_DEFAULT, DEFAULT_RETENTION, isPictureLayout, MENTION_SCOPES, parseSearch, PROTOCOL_VERSION, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
 import { activityChart, type Zone } from './activitychart.ts';
 import { binsFor, estimateMessages, snowflakeTime, type ChannelInput } from './msgcount.ts';
 import { Journal } from './journal.ts';
@@ -25,7 +25,7 @@ import { ingestServers } from './servers.ts';
 import { ingestApps } from './apps.ts';
 import { ingestThreadFacts, threadParts, type ThreadParts } from './threads.ts';
 import { type DueReminder, ingestSaved, savedTables } from './saved.ts';
-import { feedItemOf, feedView, postView, scrubEventGuests } from './feed.ts';
+import { feedItemOf, feedView, postAuthors, postView, scrubEventGuests, sharedLine, sharedOf } from './feed.ts';
 import { keepAbout } from './people.ts';
 import { alertBar, type Facts } from './learn.ts';
 import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra } from './rich.ts';
@@ -136,6 +136,16 @@ export function loudViewOf(raw: string): P.LoudView | null {
   const v = json<StoredLoud | null>(raw, null);
   if (!v || typeof v.loudness !== 'number') return null;
   return { loudness: v.loudness, band: v.band, live: !!v.live, ...(v.rule ? { rule: v.rule } : {}), ...(v.parts ? { parts: v.parts } : {}), reasons: v.reasons ?? [] };
+}
+
+/**
+ * A stored message in a list's one line: its words (previewText), else what it carries when it has none of its own (a
+ * post sent in a chat: "Shared a post: …", feed.ts sharedLine).
+ */
+export function previewOfRow(m: { body: string; kind: string; extra?: string | null }): string {
+  const t = previewText(m.body, m.kind);
+  if (t || !m.extra || !m.extra.includes('"shared"')) return t;
+  return sharedLine(json<Record<string, unknown> | null>(m.extra, null)) ?? t;
 }
 
 export function previewText(body: string, kind: string): string {
@@ -3389,7 +3399,7 @@ export class Store {
 
   private preview(m: Row | null | undefined): P.MessagePreview | null {
     if (!m) return null;
-    return { id: m.id, authorId: m.author_id, ts: m.ts, kind: m.kind, text: m.deleted ? 'Message deleted' : previewText(m.body, m.kind) };
+    return { id: m.id, authorId: m.author_id, ts: m.ts, kind: m.kind, text: m.deleted ? 'Message deleted' : previewOfRow(m as { body: string; kind: string; extra?: string | null }) };
   }
 
   conversationView(id: string): P.ConversationView | null {
@@ -3822,11 +3832,14 @@ export class Store {
       const feed = fi ? feedView(fi, r.network, (u) => this.media(u, seenVia[0])) : null;
       // A logged post (posts.ts, docs/feed.md "Threads"): the post as the network last showed it.
       const post = extra.post && typeof extra.post === 'object' && typeof extra.post.id === 'string' ? postView({ ...extra.post, text: r.body }, r.network, (u) => this.media(u, seenVia[0])) : null;
+      // Posts sent in the message (docs/rich-messages.md "Shared posts"): as a feed's cards, hub ids and signed pictures.
+      const shared = sealed ? [] : sharedOf(extra).map((p) => postView(withoutHiddenGuests(p), r.network, (u) => this.media(u, seenVia[0])));
       return {
         ...(encryptionWarning ? { encryptionWarning } : {}),
         ...(forward ? { forward } : {}),
         ...(feed ? { feed } : {}),
         ...(post ? { post } : {}),
+        ...(shared.length ? { shared } : {}),
         ...extras,
         id: r.id,
         conversationId: r.conversation_id,
@@ -3998,6 +4011,8 @@ export class Store {
     for (const m of msgs) {
       if (m.authorId) ids.add(m.authorId);
       for (const r of m.reactions) for (const i of r.identityIds) ids.add(i);
+      // Who wrote the posts it carries (already hub ids: postView).
+      for (const p of m.shared ?? []) for (const a of postAuthors(p)) ids.add(a);
     }
     // Mentions inside bodies: <@nativeId>
     const natives = new Map<string, Set<string>>();

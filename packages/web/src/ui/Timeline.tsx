@@ -153,7 +153,7 @@ import { NextUnreadBar, takeQuietOpen } from './NextUnreadLazy.tsx';
 import { CallRoomLazy, roomCall, roomHasChat, roomSide, RoomSwitch } from './CallRoomLazy.tsx';
 import { CallSlot, fillsPage } from './CallSlot.tsx';
 import { ScheduledStrip, useSendExtras } from './SendExtras.tsx';
-import { FeedViewLazy, FollowChatLazy, PostsListLazy, ThreadLazy } from './feed/lazy.tsx';
+import { FeedViewLazy, FollowChatLazy, PostsListLazy, SharedPostsLazy, ThreadLazy } from './feed/lazy.tsx';
 import { postMessageKey } from '../feed.ts';
 
 
@@ -893,6 +893,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             <Body m={m.forward.text !== undefined ? { ...m, body: m.forward.text } : m} tail={ticks} />
             <Attachments m={m} layout={pictures} />
             <Embeds m={m} />
+            <SharedPostsLazy m={m} />
             <InviteCards m={m} body={m.forward.text ?? m.body} />
             <RichFoot m={m} />
           </ForwardCard>
@@ -911,6 +912,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             <MissingFiles m={m} />
             <ContactCards m={m} />
             {gif ? <PlainGif e={gif} /> : <Embeds m={m} />}
+            <SharedPostsLazy m={m} />
             <InviteCards m={m} body={m.body} />
             <RichFoot m={m} />
           </>

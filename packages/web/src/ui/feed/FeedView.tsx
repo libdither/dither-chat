@@ -26,6 +26,22 @@ export { PostsList, ThreadView } from './Thread.tsx';
 export { FeedPane, FeedSidebar } from './FeedPage.tsx';
 export { FollowChat } from './FollowChat.tsx';
 
+/**
+ * Posts sent in a chat message (docs/rich-messages.md "Shared posts"): each as the feed's card, small, one under
+ * another. A press opens the post's thread here, as a press on a card in the feed does.
+ */
+export function SharedPosts({ posts, network, kit }: { posts: P.PostFact[]; network: P.Network; kit: Kit }) {
+  return (
+    <div class="shared-posts" data-shared={posts.length}>
+      {posts.map((p) => (
+        <div class="shared-post" key={p.id}>
+          <Row p={p} kit={kit} network={network} line={false} size={24} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** The feed below its header. Read on the hub as it shows (the network is told nothing); older pages as it scrolls. */
 export function FeedView({ c, kit }: { c: P.ConversationView; kit: Kit }) {
   const tkey = timelineKey('c', c.id);

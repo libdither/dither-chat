@@ -8,6 +8,7 @@
 
 import type { AttachmentKind } from './ontology.ts';
 import type { MediaUrl } from './adapter.ts';
+import type { PostFact } from './feed.ts';
 
 /**
  * The message a reply quotes, as the reply itself carries it. Shown when the hub does not have the quoted message
@@ -75,6 +76,12 @@ export interface MessageExtra {
   blast?: boolean;
   /** The event (its id on the network) an event conversation, or a message about one, belongs to. */
   event?: string;
+  /**
+   * Posts sent in the message (an X post shared into a chat): drawn under its words as the feed's cards are (feed.ts
+   * PostFact; MessageView.shared). Not `post`, which says the message itself is a post. The post's author comes as an
+   * identity fact first; a post the network had not resolved yet holds only its id and address.
+   */
+  shared?: PostFact[];
   quote?: QuoteFact;
   contacts?: SharedContactFact[];
   /** A reply to a story (or, with `emoji`, a reaction to one). `author`: whose story, native id. */
@@ -87,8 +94,8 @@ export interface MessageExtra {
   /** Which of the author's devices sent it, and when the network's server took and handed it out (ms epoch). */
   sourceDevice?: number;
   /**
-   * A disappearing message's timer, in seconds (Signal's `expiresInSeconds`): it goes this long after it is read, or
-   * after it is sent for your own.
+   * A disappearing message's timer, in seconds (Signal's `expiresInSeconds`, X's time to live): it goes this long after
+   * it is read, or after it is sent for your own.
    */
   expiresInSeconds?: number;
   serverReceivedTs?: number;

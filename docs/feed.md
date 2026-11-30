@@ -248,6 +248,33 @@ key, as dither-accounts' `bluesky` kind writes them: `did:plc:…~3k…`). A Blu
 A long-form post (Substack's, LessWrong's) also carries `article`, its whole body as Markdown, but only in its own
 thread (`PostThread.focal`); its card keeps `text`, the short preview, so timelines stay light.
 
+### What a post can hold
+
+Beyond words and pictures a `PostFact` carries these, and the one card draws each (`web/src/ui/feed/PostParts.tsx`,
+used by a card in a list, a thread's post and its replies, a quoted post and a post sent in a chat). X's adapter in
+dither-accounts fills all of them; another network that fills one gets it drawn with no code of its own.
+
+| What | Protocol | Hub | Web |
+|---|---|---|---|
+| A video | `PostMedia` kind `video`, `durationMs`, `play { url, mime, width?, height? }` | `play.url` signed like the poster (feed.ts `mediaView`), in the post, what it quotes and what it reposts | the poster with a play mark and the length ("0:10"); pressed, it plays in place in the app's own player (ui/Video.tsx), the list not moving. A video with no `play` (X gave no file) opens the post on the network |
+| A GIF | kind `gif` with `play` | the same | loops silently in place, no controls, a GIF mark |
+| A warning on media | `PostMedia.warning` (the network's words: "Graphic violence") | passed on | a cover saying it; nothing of the picture or video is loaded until it is pressed |
+| A link card | `PostFact.card`: `PostCard { url, title?, description?, site?, image?, size?, kind? }` | `image` signed (feed.ts `cardView`); a card whose address is not http(s) is dropped | `size: 'large'` a picture over the title, else a thumbnail beside it; the site's name, the title, two lines of description; `kind` (`player`, `audio` for a Space or a broadcast, `app`, `product`) marked on it. The whole card is the link |
+| A poll | `PostFact.poll`: a `PollFact` (docs/polls.md), never beside a card. X's has no question of its own (the post's words are it) and choices `'1'` to `'4'` | as it came; a vote replaces it (below) | "A poll on a post", below |
+| A Community Note | `note { text, url? }` | passed on | "Readers added context", the note, a link to it and its sources |
+| Edited | `edited` | passed on | "Edited" beside the name |
+| A post that cannot be shown | `unavailable`: the network's sentence ("This Post is from an account that no longer exists.") | passed on, the post never logged as a message with words | that sentence in a quiet line, where the post would be: inside a quote, above the reply that answers it in a thread. It has no bar and opens nothing |
+| Bookmarks | `counts.bookmarks`, `viewer.bookmarked` | changed by a press ("Answering") | a count beside views, and the bar's Bookmark |
+| An Article | `article` (Markdown) with `title` | as Substack's (above) | its title on the card, its whole body in its thread |
+| A Community | `place { id?, name }` | passed on | "in Graph Theory" over the post, as a subreddit |
+| Who can reply | `replies` | passed on | a line under the post when not everyone can: "People the author follows can reply" |
+
+**Media through the hub.** A video's file is asked for as a picture is: `/media/<signature>/<address>?a=<account>`,
+kept in the media cache, an address that is not http(s) asked of the account that showed it (`fetchMedia`). The route
+answers a byte range (`Range: bytes=…` → 206 with `Content-Range`), which is how a browser seeks in a video and reads
+the end of a file for its length. A file the hub won't sign leaves the post its poster, which then opens the post on
+the network.
+
 ## The feed's page
 
 The Feed page's Activity (every account's, or one's), then the feed **by post**, newest activity first, and no
@@ -427,7 +454,7 @@ with no Show more.
 ## Answering
 
 Posts are no longer only read: under every post in a thread (the post large, each reply in every style) is **the
-bar X has**: Reply, Repost, Like, and the views X counts. Code: `protocol/src/compose.ts` (the rules), `hub/src/posts.ts`
+bar X has**: Reply, Repost, Like, Bookmark, and the views X counts. Code: `protocol/src/compose.ts` (the rules), `hub/src/posts.ts`
 (`act`, `publish`, `reactors`), `hub/src/reactors.ts` (the ranking), `web/src/ui/feed/Actions.tsx` and `Composer.tsx`.
 
 - **Like and Repost are one press each** (`POST /api/posts/:network/:id/act`, `{ act: 'like' | 'unlike' | 'repost' |
@@ -444,6 +471,11 @@ bar X has**: Reply, Repost, Like, and the views X counts. Code: `protocol/src/co
   (`title`, `place` and `warning` too, above) checks the text with the same count the page shows, and posts once per `key` (a composer's own id): a double press or
   a retried request within ten minutes is answered with the first post. Too long or empty is refused (422) before
   anything is sent.
+- **Bookmark is one press too**, where the network has it (`POST_RULES.actions.bookmark`) and the account's adapter
+  says `postBookmarks`: the same route with `{ act: 'bookmark' | 'unbookmark' }`. The bar's button fills, the count
+  beside it one more where the network counts them, and it goes back with a toast if the network says no. An account
+  without the capability has no button, and the hub refuses the press (409) before anything is sent. A bookmark is
+  private on X: nobody is told.
 - **Nothing is sent but the press.** No like, view or read is sent on its own; reading a thread still tells X nothing.
 
 ### The composer, as each network counts
@@ -473,6 +505,35 @@ where the network has it. The `publish` command carries `title`, `place` (the na
 `warning`.
 
 Ctrl/Cmd+Enter posts, Escape closes; what you write is kept on the device per post answered until it is posted.
+
+### A poll on a post
+
+**Reading and voting** (`PostParts.tsx` `PostPoll`, `posts.ts` `vote`). A poll you have not voted in, still open, on
+an account whose adapter says `postVote`, shows its choices as buttons: pick one, then **Vote**. Two presses, because
+a vote on X is for good (`POST_RULES.x.poll.voteChangeable` is false), as docs/polls.md does wherever a vote cannot
+be taken back. Once you voted, or the poll ended, or the account cannot vote, it shows results: a bar and a
+percentage per choice, the leading one bold, yours ticked, then "51 votes · 20 hours left" or "Final results".
+
+`POST /api/posts/:network/:post/vote` (`{ options: [id], account? }`, the `postVote` command) answers `{ post }`: the
+post as the network then showed it, which the hub logs in place of the one it had (what the answer leaves out, the
+quoted post, stays) and puts into that account's timelines (`timelines.ts` `notePoll`), so the card in the list, the
+thread and a copy sent in a chat all show the vote without a reload. Before anything is sent the hub checks the poll
+as logged: ended (409 "This poll has ended."), voted already where a vote is final and the network has one account of
+yours (409), more than one choice on a poll that takes one (400), a choice that is not the poll's (400), an account
+without `postVote` (409). What the network refuses comes back in its own words (502) and is said under the poll; the
+choice stays picked. No answer in time is a 504 saying the vote may have counted.
+
+**Writing one** (`PollForm.tsx`; rules in `compose.ts` `POST_RULES.<network>.poll`, checked by `postpoll.ts` `postPollProblem` on
+the page and in the hub with the same words). The composer has a **poll** button where every account chosen says
+`postPoll` (`FeedAccountView.poll`) and the network's rules have one. X: two to four choices of at most 25 characters
+each, a length from 5 minutes to 7 days (offered: 5 and 30 minutes, 1 and 6 hours, 1, 3 and 7 days; 1 day at first).
+The post's words are the question. A new row appears as the last is filled; each row counts what is left. A poll
+never goes with pictures or a quote: the button is hidden once a picture is added, Add pictures greys while a poll is
+on, and a quote's composer has none. In a thread written in parts the poll goes on the first. A post with a poll
+cannot be saved as a draft or scheduled (drafts keep no poll): Save and Schedule grey while one is on.
+`POST /api/posts/:network/publish` and `POST /api/feed/publish` take `poll: { options, minutes }`; a poll that breaks
+a rule is refused (422) with the sentence the page shows, an account without `postPoll` with 409, both before
+anything is sent. The choices are trimmed.
 
 ### Who reacted
 
@@ -584,6 +645,16 @@ post when none is named) has someone answer a post now, first on its first page 
 follow has news. scripts/perf-world.ts leaves it out (`createDemoAccounts(store, { x: false })`): the perf
 baselines predate it.
 
+Your account's Following also has **one post of each kind** ("What a post can hold"; `demo-x.ts` `kindPosts`): a
+ten-second video and a GIF (a small WebM in the repo, served through `fetchMedia`), a picture under a warning, a large
+and a small link card and a Space's, a poll open, one you voted in and one closed, a post with a Community Note, an
+edited one, a quote of a post from an account that is gone, one you bookmarked, an Article with its body in its
+thread, a post in a Community, one only the people its author follows can answer, and a reply under a post X will
+not show. The demo answers `postVote` (one vote for good; a closed poll and a second vote refused in X's words),
+bookmarks, a poll on `publish`, and `resolve`, `add` and `remove` for following (docs/profile.md). Action `failNext`
+makes it refuse the next write. And one **group conversation in X's messages**, "Allotment" (docs/rich-messages.md
+"X").
+
 It also has one account each of Mastodon, Reddit, Lemmy, Substack, Bluesky and LessWrong (`demo-posts.ts`, made up throughout, on
 `.example` hosts): two timelines each, posts with titles, places and content warnings, a boost and restacks, a
 Reddit post whose comments go nine levels deep, Lemmy's ancestors, Bluesky's `<did>~<rkey>` ids, a quote post and a
@@ -645,6 +716,22 @@ count X's own.
   with screenshots (`--shots <dir>`). It checks Activity on the Feed page, the feed by post (your post small, the reply under it, the
   reactions line, the list of who liked and reposted it, the quote, the mention, the follows),
   the bar, nothing sent to X, a profile's posts, counts and that you follow each other, and the decisions.
+- `packages/hub/test/post-kinds.test.ts`: a video's file and a card's picture signed, in a quoted and a reposted
+  post too; the demo holding one post of each kind; a bookmark put on and taken off, counted once, refused without
+  `postBookmarks`; a vote replacing the logged post, refused before X is asked (ended, voted already, not a choice,
+  two choices, no `postVote`), X's own refusal passed on; a poll on publish checked and trimmed, refused with a
+  picture, a quote, or no `postPoll`; a post sent in a chat in the message's view with hub ids and signed pictures,
+  its author an identity, the preview "Shared a post: …"; the group's notices, calls, timer, GIF, voice message,
+  link card and read receipt; the routes; a byte range of a media file.
+- `packages/hub/test/timelines.test.ts` "polls": a source saying it takes a poll, a vote showing in that account's
+  entries and no other's, a poll going on a thread's first part, refusals.
+- `scripts/verify-x-kinds.ts` (CI's `boot` job): in a real browser on a fresh demo hub, every press real input, on a
+  computer and a phone: each kind of post on Following (a video played in place with the list not moving, a GIF
+  looping, a warning that loads nothing until pressed, the cards and their links, the three polls, the note, Edited,
+  the quote that is gone, the Community and who can reply), a bookmark on and off reaching X once each, a vote in a
+  thread showing on the list's card and sent once, an Article's body, the quiet line above a reply, the composer's
+  poll (hidden with a picture, two to four choices, a length, its problems said, posted), X's refusal of a vote said
+  in its words, and the group chat (below). `--shots <dir>` keeps screenshots.
 - `packages/hub/test/follows.test.ts`: following reads first (the replies there stay in the posts conversation), a
   reply found by the check five minutes on comes unread and told and marked new until read, a reply to it too, one
   you read comes in read, a Conversation by default and changed by a rule, the gaps doubling to six hours and

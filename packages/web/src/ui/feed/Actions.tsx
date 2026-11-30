@@ -16,6 +16,7 @@ import { postRulesFor } from '@dither-chat/protocol/compose';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { api, db, openProfile } from '../../state.ts';
 import type { Kit } from './lazy.tsx';
+import { accountCan } from './PostParts.tsx';
 
 const HOVER_MS = 450;
 const LEAVE_MS = 220;
@@ -208,7 +209,7 @@ function CountButton({
   icon,
   listLabel,
 }: {
-  kind: 'reply' | 'repost' | 'like';
+  kind: 'reply' | 'repost' | 'like' | 'bookmark';
   on: boolean;
   n?: number;
   label: string;
@@ -268,7 +269,7 @@ function CountButton({
           if (who && e.key === 'ArrowDown') (e.preventDefault(), setShown('pop'));
         }}
       >
-        <kit.Icon name={icon ?? (kind === 'like' ? 'heart' : kind === 'repost' ? 'repeat' : 'reply')} size={16} />
+        <kit.Icon name={icon ?? (kind === 'like' ? 'heart' : kind === 'repost' ? 'repeat' : kind === 'bookmark' ? 'bookmark' : 'reply')} size={16} />
         {n !== undefined && n > 0 && <span class="pa-n">{kit.feed.shortCount(n)}</span>}
         {pre && <span class="pre-dot pa-pre" data-pre={pre} aria-hidden="true" />}
       </button>
@@ -306,7 +307,7 @@ export function PostActions({ p, ctx, big }: { p: P.PostFact; ctx: AnswerCtx; bi
   // A new read of the post (another post in its place, or its counts changed): drawn again from it, or from what was
   // done to it here. Not at the first draw, which the states above start from: an effect runs after the paint, and
   // run then it would undo a press made in between (a like on a thread just drawn, before this ran).
-  const facts = `${p.id}|${p.viewer?.liked}|${p.viewer?.reposted}|${p.counts?.likes}|${p.counts?.reposts}`;
+  const facts = `${p.id}|${p.viewer?.liked}|${p.viewer?.reposted}|${p.viewer?.bookmarked}|${p.counts?.likes}|${p.counts?.reposts}|${p.counts?.bookmarks}`;
   const drawnFrom = useRef(facts);
   useEffect(() => {
     if (drawnFrom.current === facts) return;
@@ -315,11 +316,13 @@ export function PostActions({ p, ctx, big }: { p: P.PostFact; ctx: AnswerCtx; bi
     setViewer(k?.viewer ?? p.viewer ?? {});
     setCounts(k?.counts ?? p.counts ?? {});
   }, [facts]);
+  // A bookmark is the account's own: offered where the network has them and an account here can keep one.
+  const saves = !!rules?.actions.bookmark && accountCan(network, 'postBookmarks', ctx.account);
   if (!rules) return null;
   const mine = kit.isSelf(p.author ?? null);
   const act = (act: P.PostAct) => {
-    const key = act.endsWith('like') ? 'liked' : 'reposted';
-    const count = key === 'liked' ? 'likes' : 'reposts';
+    const key = act.endsWith('bookmark') ? 'bookmarked' : act.endsWith('like') ? 'liked' : 'reposted';
+    const count = key === 'bookmarked' ? 'bookmarks' : key === 'liked' ? 'likes' : 'reposts';
     if (busy.has(key)) return;
     const on = !act.startsWith('un');
     const was = !!viewer[key];
@@ -352,7 +355,7 @@ export function PostActions({ p, ctx, big }: { p: P.PostFact; ctx: AnswerCtx; bi
         setViewer((v) => (v2 = { ...v, [key]: was }));
         setCounts((c) => (c2 = c[count] !== undefined && was !== on ? { ...c, [count]: Math.max(0, c[count]! + (on ? -1 : 1)) } : c));
         setTimeout(() => ctx.onActed?.(p.id, { viewer: v2, counts: c2 }));
-        const said = { like: rules.words.like, unlike: rules.words.unlike, repost: rules.words.repost, unrepost: rules.words.unrepost }[act];
+        const said = { like: rules.words.like, unlike: rules.words.unlike, repost: rules.words.repost, unrepost: rules.words.unrepost, bookmark: 'Bookmark', unbookmark: 'Remove the bookmark' }[act];
         kit.toast({ title: `Could not ${said[0]!.toLowerCase()}${said.slice(1)}`, body: (e as Error).message, kind: 'error' });
       },
     );
@@ -405,6 +408,9 @@ export function PostActions({ p, ctx, big }: { p: P.PostFact; ctx: AnswerCtx; bi
           kit={kit}
           disabled={busy.has('liked')}
         />
+      )}
+      {saves && (
+        <CountButton kind="bookmark" on={!!viewer.bookmarked} n={counts.bookmarks} label={viewer.bookmarked ? 'Remove the bookmark' : 'Bookmark'} onPress={() => act(viewer.bookmarked ? 'unbookmark' : 'bookmark')} who={null} kit={kit} disabled={busy.has('bookmarked')} />
       )}
       {(counts.views ?? 0) > 0 && (
         <span class="pa-views" title={`${counts.views!.toLocaleString()} views`}>

@@ -286,9 +286,9 @@ friends and twitter follows should be similar kinds of things"). Code: `packages
 
 | Kind | What it covers | The row says | Ends with |
 |---|---|---|---|
-| **Friend** | a Discord friend; an X (or Instagram) account you follow and that follows you | Friends on Discord · You follow each other on X | Remove friend · (Unfollow, once X can) |
+| **Friend** | a Discord friend; an X (or Instagram) account you follow and that follows you | Friends on Discord · You follow each other on X | Remove friend · Unfollow |
 | **Contact** | in your Telegram, Signal or WhatsApp address book (Google Messages too) | In your Telegram contacts | Remove contact |
-| **You follow** | you follow them, they do not follow you | You follow them on X | (Unfollow, once X can) |
+| **You follow** | you follow them, they do not follow you | You follow them on X | Unfollow |
 | **Follows you** | they follow you, you do not follow them | Follows you on X | nothing |
 | **Request sent** | a friend request of yours waiting | Friend request sent on Discord | Cancel request |
 | **Blocked** | blocked | Blocked on Discord | Unblock |
@@ -299,9 +299,10 @@ friends and twitter follows should be similar kinds of things"). Code: `packages
   hero has one tag per kind with the networks it is on ("Friend" with Discord and X marks, "Contact" with Telegram,
   Signal and WhatsApp); a screen reader hears what it stands for ("Friend: Friends on Discord; You follow each other
   on X"), the hover shows the same. Two Remove friend buttons (Discord main and alt) are named apart by account.
-- **Nothing X cannot do.** Neither X adapter (the extractor nor the demo) can follow or unfollow (no `connect` or
-  `disconnect` capability), so an X row has no Unfollow and the hero no Follow or Follow back. They come with those
-  capabilities, through the same `connect` and `remove` paths as Discord's (docs/add.md).
+- **Following on X.** An X account whose adapter says `resolve`, `connect` and `disconnect` (dither-accounts' does,
+  and the demo's) has **Unfollow** on its row and **Follow** or **Follow back** in the hero and on the row offering
+  it ("You don't follow them on X"), through the same `connect` and `remove` paths as Discord's (docs/add.md). An
+  adapter without them shows neither: nothing is offered that the account cannot do.
 - **Changed on the page.** Ending one or making one (Remove friend, Unblock, Add friend, Accept) shows at once and
   stays until the profile is fetched again: Remove friend and then Add friend says Request sent (connections.ts
   `withChanges`).

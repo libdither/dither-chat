@@ -11,12 +11,14 @@
  * with Discord and X, Contact with Telegram, Signal and WhatsApp), and no button that only says how you stand; its
  * Accounts card has each connection under the account of theirs it is with, grouped by kind in the network's own words
  * ("You follow each other on X"), as lists, with Remove friend where the account can, each button named for its
- * account, and no Unfollow or Follow on X, which cannot; the tags have their words for a screen reader; About keeps the follower counts and no
+ * account, and Unfollow on X; the tags have their words for a screen reader; About keeps the follower counts and no
  * longer says Follows you; one-way follows, a request sent and a block read the same way; People's Friends has the X
  * mutuals beside the Discord friends and Following has the follows; nothing sideways on a phone; nothing sent to any
  * network (X's writeLog, every other account's addLog) until, clicked: Remove friend on Jordan and Unblock on Owl,
  * each then Add friend (Jordan's from the hero, Owl's from the "Not friends on Discord" line under the account), which
- * says Request sent, and the networks got exactly a remove and an add each; no script errors.
+ * says Request sent, and the networks got exactly a remove and an add each; then Follow on Ravi's X profile, who
+ * follows you, makes it "You follow each other", and Unfollow takes it back, X sent exactly an add and a remove; no
+ * script errors.
  */
 import { mkdirSync, mkdtempSync, openSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -132,8 +134,8 @@ try {
   check('Accounts: each connection under the account of theirs it is with, on its network', p.title?.startsWith('Accounts') && p.rows.length === 6 && p.rows.every((r: any) => r.under && accountNet(r.under) === r.net), p.rows.map((r: any) => [r.net, r.under && accountNet(r.under)]));
   check('…each a list named for its kind, a row an item', p.groups.every((g: string, i: number) => p.lists[i] === ({ friend: 'Friends', contact: 'Contacts' } as any)[g]) && p.groups.includes('friend') && p.groups.includes('contact') && p.rows.every((r: any) => r.item), [p.groups, p.lists]);
   const fr = p.rows.filter((r: any) => r.kind === 'friend');
-  check("Friends: Discord on both accounts with Remove friend, and X in X's words, with no Unfollow (X cannot)", fr.length === 3 && fr.filter((r: any) => r.net === 'discord' && r.text === 'Friends on Discord' && r.remove === 'Remove friend').length === 2 && fr.some((r: any) => r.net === 'x' && r.text === 'You follow each other on X' && r.remove === null), fr);
-  check('…the two Remove friend buttons named apart, by account', fr.filter((r: any) => r.label).map((r: any) => r.label).sort().join(' | ') === 'Remove friend on Discord alt | Remove friend on Discord main', fr.map((r: any) => r.label));
+  check("Friends: Discord on both accounts with Remove friend, and X in X's words, with Unfollow", fr.length === 3 && fr.filter((r: any) => r.net === 'discord' && r.text === 'Friends on Discord' && r.remove === 'Remove friend').length === 2 && fr.some((r: any) => r.net === 'x' && r.text === 'You follow each other on X' && r.remove === 'Unfollow' && r.label === 'Unfollow on X personal'), fr);
+  check('…the two Remove friend buttons named apart, by account', fr.filter((r: any) => r.remove === 'Remove friend').map((r: any) => r.label).sort().join(' | ') === 'Remove friend on Discord alt | Remove friend on Discord main', fr.map((r: any) => r.label));
   const ct = p.rows.filter((r: any) => r.kind === 'contact');
   check('Contacts: each address book in its own words', ct.length === 3 && ct.some((r: any) => r.text === 'In your Telegram contacts' && r.remove === 'Remove contact') && ct.some((r: any) => r.text === 'In your Signal contacts'), ct);
   check('About keeps the counts as facts, and no Follows you', /2,310 followers/.test(p.counts) && !/Follows you/.test(p.counts), p.counts);
@@ -147,8 +149,8 @@ try {
   p = await profile(`#/i/${quinn.id}`);
   check('Quinn: You follow, one way', tag('following')?.text === 'You follow' && p.rows.length === 1 && p.rows[0].text === 'You follow them on X', p);
   p = await profile(`#/i/${raviX.id}`);
-  // X cannot follow from here (no connect capability), so no Follow back, nor a button that would fail.
-  check('Ravi on X: Follows you, and no Follow button X could not carry out', tag('follower')?.text === 'Follows you' && p.rows[0]?.text === 'Follows you on X' && p.rows[0]?.remove === null && p.follow === null, p);
+  // X follows from here (capability 'connect'): Follow in the hero, and the line under his account that says why.
+  check('Ravi on X: Follows you, with Follow to follow back', tag('follower')?.text === 'Follows you' && p.rows[0]?.text === 'Follows you on X' && p.rows[0]?.remove === null && p.follow === 'Follow' && p.rows.some((r: any) => r.kind === 'offer' && r.text === "You don't follow them on X"), p);
   if (shots) await page.shot(join(shots, 'connections-follows-you-desktop.png'));
   p = await profile(`#/i/${mara.id}`);
   check('Mara: Request sent, with Cancel request', tag('requested')?.text === 'Request sent' && p.rows[0]?.text === 'Friend request sent on Discord' && p.rows[0]?.remove === 'Cancel request', p);
@@ -231,6 +233,23 @@ try {
   check('…and the networks were sent exactly those: a remove and an add each, nothing else', others.every((id: string) => sent(id).remove === want(id) && sent(id).add === want(id) && !sent(id).answer), logs);
   xw = await writes();
   check('…and still nothing to X', !xw.includes(null) && xw.length === 0, xw);
+
+  // ------------------------------------------------------------------ following on X, and taking it back (clicked)
+  await profile(`#/i/${raviX.id}`);
+  await page.eval(`document.querySelector('.pf-action[data-action="follow"]').click()`);
+  await page.until(`!!document.querySelector('.pf-tag[data-kind="friend"]') && !document.querySelector('.pf-action[data-action="follow"]')`, 10000);
+  const followed = await page.eval<any>(`({ row: document.querySelector('.pf-accounts .pf-link-row[data-network="x"] b')?.textContent ?? null, offers: document.querySelectorAll('.pf-accounts [data-kind="offer"]').length, remove: document.querySelector('.pf-accounts .pf-link-row[data-network="x"] [data-remove]')?.textContent ?? null })`);
+  check('Follow on Ravi: you follow each other now, with Unfollow, and the offer is gone', followed.row === 'You follow each other on X' && followed.offers === 0 && followed.remove === 'Unfollow', followed);
+  xw = await writes();
+  check('…X was sent one follow', xw.join() === 'add', xw);
+  if (shots) await page.shot(join(shots, 'connections-followed-desktop.png'));
+  await page.eval(`document.querySelector('.pf-accounts .pf-link-row[data-network="x"] [data-remove]').click()`);
+  await page.until(`!!document.querySelector('[data-confirm-remove="following"]')`, 5000);
+  await page.eval(`document.querySelector('[data-confirm-remove="following"]').click()`);
+  await page.until(`!!document.querySelector('.pf-action[data-action="follow"]') && !document.querySelector('.pf-tag[data-kind="friend"]')`, 10000);
+  check('Unfollow: back to Follows you, with Follow', (await page.eval<string>(`document.querySelector('.pf-tag[data-kind="follower"]')?.textContent ?? ''`)).includes('Follows you'));
+  xw = await writes();
+  check('…X was sent one unfollow after it, and nothing else', xw.join() === 'add,remove', xw);
 
   const errors = page.errors.filter((e) => !/WebSocket connection|Failed to load resource/.test(e));
   check('no script errors', !errors.length, errors);

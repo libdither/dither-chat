@@ -19,10 +19,13 @@ import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 // Its own path, so the rules ride in this chunk, not the app's start.
 import { composeState, postRulesFor, rulesForReply, type PostRules } from '@dither-chat/protocol/compose';
+import { postPollProblem } from '@dither-chat/protocol/postpoll';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../../state.ts';
 import type { Kit } from './lazy.tsx';
+import { newPoll, PollForm, pollToSend } from './PollForm.tsx';
 import { QuotedIn } from './Post.tsx';
+import { accountCan } from './PostParts.tsx';
 
 const DRAFT = 'dither.compose.';
 const readDraft = (k: string) => {
@@ -108,6 +111,9 @@ export function PostComposer({
   const fresh = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
   const [key, setKey] = useState(fresh);
   useEffect(() => setKey(fresh()), [draftKey]);
+  // A poll under the words (X): not on a quote, and only where the account posting can make one.
+  const [poll, setPoll] = useState<P.PostPollDraft | null>(null);
+  const pollable = !!base?.poll && !target.quote && accountCan(network, 'postPoll', account ?? kit.account);
   const area = useRef<HTMLTextAreaElement>(null);
   const back = useRef<HTMLDivElement>(null);
   // Reply pressed under the post: its one-line box opens.
@@ -134,17 +140,20 @@ export function PostComposer({
   const st = composeState(text, rules);
   const words = rules.words;
   const to = target.replyTo ? kit.handle(target.replyTo.author ?? null) : null;
+  const asked = poll && pollable ? pollToSend(poll) : null;
+  const pollProblem = asked ? postPollProblem(asked, rules, NETWORK_META[network].name) : null;
   const send = () => {
-    if (!st.sendable || sending) return;
+    if (!st.sendable || sending || pollProblem) return;
     setSending(true);
     setError(null);
     api<P.PostView>(`/api/posts/${network}/publish`, {
       method: 'POST',
-      body: { text, key, ...(warning?.trim() ? { warning: warning.trim() } : {}), ...(target.replyTo ? { replyTo: target.replyTo.id } : {}), ...(target.quote ? { quote: target.quote.id } : {}), ...((account ?? kit.account) ? { account: account ?? kit.account } : {}) },
+      body: { text, key, ...(warning?.trim() ? { warning: warning.trim() } : {}), ...(target.replyTo ? { replyTo: target.replyTo.id } : {}), ...(target.quote ? { quote: target.quote.id } : {}), ...(asked ? { poll: asked } : {}), ...((account ?? kit.account) ? { account: account ?? kit.account } : {}) },
     }).then(
       (p) => {
         setSending(false);
         setText('');
+        setPoll(null);
         keepDraft(draftKey, '');
         setKey(fresh());
         onPosted(p);
@@ -170,6 +179,7 @@ export function PostComposer({
             setText('');
             keepDraft(draftKey, '');
             setError(null);
+            setPoll(null);
             setOpen(false);
           }
           onCancel?.();
@@ -227,12 +237,23 @@ export function PostComposer({
         />
       </div>
       {target.quote && <QuotedIn p={target.quote} kit={kit} network={network} still />}
+      {poll && pollable && <PollForm poll={poll} rules={base!.poll!} kit={kit} onChange={setPoll} onRemove={() => setPoll(null)} disabled={sending} />}
       {/* Said once when it goes over or comes back, not at every key. */}
       <span class="sr-only" aria-live="polite">
         {st.level === 'over' ? `Too long by ${-st.remaining}` : ''}
       </span>
       <div class="compose-foot">
         {rules.markdown && <span class="compose-hint">Markdown</span>}
+        {pollable && !poll && (
+          <button class="icon-btn compose-poll-add" title="Add a poll" aria-label="Add a poll" onClick={() => setPoll(newPoll(base!.poll!))} disabled={sending}>
+            <kit.Icon name="list" size={16} />
+          </button>
+        )}
+        {pollProblem && asked!.options.length > 0 && (
+          <span class="compose-error" role="note" data-poll-problem>
+            {pollProblem}
+          </span>
+        )}
         {rules.warning && (
           <button class={`link-btn compose-cw ${warning !== null ? 'on' : ''}`} aria-pressed={warning !== null} title={warning === null ? 'Add a content warning' : 'No content warning'} onClick={() => setWarning(warning === null ? '' : null)} disabled={sending}>
             CW
@@ -255,7 +276,7 @@ export function PostComposer({
             Cancel
           </button>
         )}
-        <button class="btn primary compose-send" onClick={send} disabled={!st.sendable || sending} title={`${label} on ${NETWORK_META[network].name} (Ctrl+Enter)`}>
+        <button class="btn primary compose-send" onClick={send} disabled={!st.sendable || sending || !!pollProblem} title={`${label} on ${NETWORK_META[network].name} (Ctrl+Enter)`}>
           {sending ? 'Posting…' : label}
         </button>
       </div>

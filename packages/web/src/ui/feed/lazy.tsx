@@ -14,6 +14,7 @@ import { useLongPress } from '../longpress.ts';
 import { Sheet } from '../Sheet.tsx';
 import { Icon } from '../icons.tsx';
 import { HeadOrb } from '../Offline.tsx';
+import { Video } from '../Video.tsx';
 import { languageName, needsTranslation } from '@dither-chat/protocol';
 import { Loading } from '../Loader.tsx';
 import { phone } from '../../phone.ts';
@@ -49,6 +50,8 @@ export const kit = {
   Linked,
   /** The hub out of reach, on a phone page (Offline.tsx). */
   HeadOrb,
+  /** The app's video player (Video.tsx), which chats draw with already. */
+  Video,
   /** A long press on a phone (Reactions.tsx), a sheet from the bottom, a toast: as the rest of the app has them. */
   useLongPress,
   Sheet,
@@ -97,6 +100,22 @@ export function RecentPostsLazy({ abouts }: { abouts: P.PersonAboutView[] }) {
   const { m } = useChunk(with_.length > 0);
   if (!with_.length || !m) return null;
   return <m.RecentPosts abouts={with_} kit={kit} />;
+}
+
+/**
+ * Posts sent in a message (`MessageView.shared`, docs/rich-messages.md "Shared posts"): the feed's own card for each,
+ * small, under the message's words; a press opens the post's thread here. Until the chunk is in, a line that says so.
+ */
+export function SharedPostsLazy({ m }: { m: P.MessageView }) {
+  const posts = m.shared ?? [];
+  const { m: c } = useChunk(posts.length > 0);
+  if (!posts.length) return null;
+  if (c) return <c.SharedPosts posts={posts} network={m.network} kit={kit} />;
+  return (
+    <div class="shared-posts loading" aria-busy="true">
+      Shared {posts.length > 1 ? `${posts.length} posts` : 'a post'}…
+    </div>
+  );
 }
 
 /** A post's thread (docs/feed.md "Threads"), opened by its key (feed.ts postKey) where a conversation would be. */

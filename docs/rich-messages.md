@@ -91,6 +91,44 @@ What the Discord extractor (dither-accounts `extractors/discord`) reads, all fro
 - System message types that read as generic or wrong before (13 a stream, 14 to 17 Server Discovery, 22, 25 to 41,
   45, 64, 66 and Discord's notices) have words.
 
+## Shared posts
+
+A message can carry posts: on X, a post sent to someone in a DM. `extra.shared` is a list of `PostFact`s (protocol
+`extra.ts`), the same shape a feed's post has. The hub passes them on as `MessageView.shared` (store.ts, feed.ts
+`postView`): authors as hub identity ids (and sent along as identities, so the card has a name and a face), pictures,
+a video's file and a link card's picture as signed media paths. The timeline draws each under the message's words as
+**the feed's own card**, small (`ui/feed/lazy.tsx` `SharedPostsLazy`, `FeedView.tsx` `SharedPosts`; the feed's chunk
+loads the first time a chat shows one): its pictures or video, a link card, a poll with its results, a note, counts.
+Several stack. A press opens **the post's thread inside dither-chat** (`pst_<network>_<post id>`, docs/feed.md
+"Threads"), not the network; a post that cannot be shown (`unavailable`) is the network's sentence in a quiet line
+and opens nothing.
+
+A message that is only a post has no body, so wherever a message is one line (the inbox's row, a push, a
+notification, triage's reasons) it reads **"Shared a post: <its first words>"** (feed.ts `sharedLine`; a repost's
+words are the original's; 80 characters). The post's words are not in the message's search text: the post itself is
+found where it was logged (docs/feed.md "Posts are logged as messages") once it has been read.
+
+## X
+
+X's direct messages bring these, each in a shape another network already uses, so nothing in the hub or the page is
+X's own:
+
+| What X has | Arrives as | Shown as |
+|---|---|---|
+| A post sent in a DM | `extra.shared` | its card under the words ("Shared posts") |
+| A link with a card | `extra.embeds` | a link preview, as Signal's and Discord's (docs/messages.md) |
+| A voice or video call: missed, or finished with its length | a message of kind `call`, its body the line ("📞 Missed voice call", "📹 Video call, 1:01") | a call line (docs/calls.md) |
+| Someone added or removed, the group renamed, its picture changed, the timer changed | kind `system`, the sentence naming people as `<@nativeId>` (`extra.notice` keeps X's own name for the event, not shown) | a system line in the timeline, each person a mention that opens their profile |
+| Disappearing messages | `extra.expiresInSeconds` on each message that will go | the timer after the message's time ("1w"), as Signal's (docs/sending.md) |
+| Seen | `receipt` events | the read tick on your message |
+| A GIF | an attachment with `gif: true` | loops in place, as a Discord GIF (docs/media-kinds.md) |
+| A voice message | an attachment with `voice { seconds }` | the voice player ("What comes through") |
+
+The demo world has one such conversation, a group named "Allotment" on your X account (`packages/hub/src/demo-x.ts`
+`groupMessages`): every row above once, a message that is only two posts (one of them gone), and one of yours that
+was seen. `packages/hub/test/post-kinds.test.ts` reads it back through the hub and `scripts/verify-x-kinds.ts` draws
+it.
+
 ## Not built
 
 - Polls and their results, pins, DM call messages: other work owns them.

@@ -22,7 +22,8 @@ import type * as P from '@dither-chat/protocol';
 import { openProfile } from '../../state.ts';
 import { useEffect, useRef } from 'preact/hooks';
 import type { Kit } from './lazy.tsx';
-import { Counts, Folded, Pics, QuotedIn, Row, Text, Who } from './Post.tsx';
+import { Counts, Folded, QuotedIn, Row, Text, Who } from './Post.tsx';
+import { Extras, Pics } from './PostParts.tsx';
 import { REPLY_ICONS, Seg } from './Seg.tsx';
 import { runOf, runPair, treeChains, type TreeNode } from './tree.ts';
 import { freshReplies } from './fresh.ts';
@@ -147,7 +148,8 @@ function Body({ p, ctx }: { p: P.PostView; ctx: CommentCtx }) {
     <>
       <Folded warning={p.warning} kit={ctx.kit}>
         <Text p={p} kit={ctx.kit} network={ctx.network} cls="post-text ct-text" />
-        <Pics media={p.media} />
+        <Pics media={p.media} kit={ctx.kit} href={p.url} />
+        <Extras p={p} kit={ctx.kit} network={ctx.network} />
       </Folded>
       {p.quoteOf && <QuotedIn p={p.quoteOf} kit={ctx.kit} network={ctx.network} />}
       {ctx.below ? ctx.below(p) : <Counts p={{ ...p, counts: p.counts ? { likes: p.counts.likes, reposts: p.counts.reposts } : undefined }} kit={ctx.kit} network={ctx.network} />}
