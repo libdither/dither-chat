@@ -77,8 +77,8 @@ async function mailPeople() {
     await settled();
     const card = await p.eval<string>(`document.querySelector('.pf-between-card')?.innerText ?? ''`);
     check(card.includes('Re: Lease renewal') && card.includes('All mail') && (await p.eval<number>(`document.querySelectorAll('.pf-between-card .pf-mail-row').length`)) >= 2, `${tag}: their page has their mail in Between you, the threads and all mail with them`, card.split('\n'));
-    const hint = await p.eval<string>(`[...document.querySelectorAll('.pf-hint')].map((e) => e.innerText).join(' | ')`);
-    check(/Alice Chen on [^|]*Discord/.test(hint), `${tag}: the hint names the other Alice Chen and where she is`, hint);
+    const mergeText = await p.eval<string>(`document.querySelector('.pf-accounts .merge-box')?.innerText ?? ''`);
+    check(mergeText.includes('Alice Chen') && (await p.eval<boolean>(`!!document.querySelector('.pf-accounts .merge-box input')`)), `${tag}: Accounts shows the merge search and suggests the other Alice Chen`, mergeText);
     const quiet = await p.eval<{ banner: boolean; recent: boolean; stale: string }>(
       `({ banner: !!document.querySelector('.pf-banner-note'), recent: document.querySelectorAll('.pf-between-card .pf-msg:not(.pf-mail-row)').length + document.querySelectorAll('.pf-between-card .chip-btn').length, stale: [...document.querySelectorAll('.pf-stale')].map((e) => e.innerText).join(' ') })`,
     );
@@ -109,15 +109,15 @@ async function mailPeople() {
   const list = await p.eval<{ label: string; rows: number }>(`({ label: document.querySelector('.mail-list')?.getAttribute('aria-label') ?? '', rows: document.querySelectorAll('.mail-list .mail-row').length })`);
   check(list.label === 'Mail with Alice Chen' && list.rows === threads && decodeURIComponent(await p.eval<string>('location.hash')).includes(`w:${mail.personId}`), 'all mail with them lists their threads', list);
 
-  // On the other Alice's page: the hint says who, and merging carries the mail.
+  // On the other Alice's page: Accounts shows the merge search with her email suggested, and merging carries the mail.
   await p.goto(`${hub}/#/p/${alice.id}`);
   await settled();
-  const hint = await p.eval<string>(`[...document.querySelectorAll('.pf-hint')].map((e) => e.innerText).join(' | ')`);
-  check(hint.includes('Alice Chen <alice.chen@example.org>'), 'the hint shows the address that may be her', hint);
+  const sugs = await p.eval<string>(`document.querySelector('.pf-accounts .merge-box')?.innerText ?? ''`);
+  check(sugs.includes('alice.chen@example.org'), 'the merge suggestions show the address that may be her', sugs);
   check(!(await p.eval<boolean>(`!!document.querySelector('.pf-mail-row')`)), 'before a merge her page has no mail');
-  // The merge search finds people by address.
+  // The hero Merge button focuses the merge search, which finds people by address.
   await click('.pf-action[title="Merge another identity in"]');
-  await p.until(`!!document.querySelector('.merge-box input')`, 3000);
+  await p.until(`document.activeElement === document.querySelector('.merge-box input')`, 3000);
   await typeInto('.merge-box input', 'jo@park');
   await p.until(`[...document.querySelectorAll('.merge-box .link-row')].some((r) => r.textContent.includes('Jo Park'))`, 4000).catch(() => {});
   const byAddress = await p.eval<string[]>(`[...document.querySelectorAll('.merge-box .link-row')].map((r) => r.textContent.trim())`);
@@ -210,7 +210,7 @@ try {
   const hero = await text('.pf-title h1');
   const pick = await p.eval<string>(`[...document.querySelectorAll('.pf-acct')].map((e) => e.querySelector('.pf-acct-name')?.textContent ?? '').find((n) => n && n !== ${JSON.stringify(hero.trim())}) ?? ''`);
   const pressIn = (row: string, label: string) =>
-    p.eval(`(() => { const r = [...document.querySelectorAll('.pf-acct')].find((e) => e.querySelector('.pf-acct-name')?.textContent === ${JSON.stringify(row)}); r.querySelector('.pf-acct-edit') || r.querySelector('.pf-acct-edit-btn').click(); return new Promise((ok) => setTimeout(() => { [...r.querySelectorAll('.pf-acct-edit .btn')].find((b) => b.textContent.trim() === ${JSON.stringify(label)}).click(); ok(true); }, 100)); })()`);
+    p.eval(`(() => { const r = [...document.querySelectorAll('.pf-acct')].find((e) => e.querySelector('.pf-acct-name')?.textContent === ${JSON.stringify(row)}) ?? document.querySelector('.pf-acct[data-chosen]'); r.querySelector('.pf-acct-edit') || r.querySelector('.pf-acct-edit-btn').click(); return new Promise((ok) => setTimeout(() => { [...r.querySelectorAll('.pf-acct-edit .btn')].find((b) => b.textContent.trim() === ${JSON.stringify(label)}).click(); ok(true); }, 100)); })()`);
   await pressIn(pick, 'Make Main Account');
   await p.until(`!!document.querySelector('.pf-acct[data-chosen]') && document.querySelector('.pf-title h1')?.innerText.trim() === ${JSON.stringify(pick)}`, 5000).catch(() => {});
   check(!!pick && (await text('.pf-title h1')).trim() === pick && (await text('.pf-acct-note')).includes('speaks for them'), 'Make Main Account: its name is hers, and the card says so', { pick, hero: await text('.pf-title h1') });

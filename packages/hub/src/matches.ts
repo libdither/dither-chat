@@ -174,6 +174,36 @@ export function nameHandle(network: Network, handle: string | null | undefined):
 /** A handle as a key compares it: lower case, no leading @. */
 const handleKey = (s: string) => s.trim().replace(/^@/, '').toLowerCase();
 
+/** Shared platforms and utility hosts that say nothing about who owns a domain. */
+const COMMON_DOMAINS = new Set([
+  'x.com', 'twitter.com', 't.me', 'telegram.me', 'github.com', 'instagram.com', 'bsky.app', 'bsky.social',
+  'reddit.com', 'substack.com', 'lesswrong.com', 'luma.com', 'lu.ma', 'partiful.com', 'linkedin.com',
+  'tiktok.com', 'twitch.tv', 'youtube.com', 'youtu.be', 'steamcommunity.com', 'matrix.to', 'discord.com',
+  'discord.gg', 'signal.org', 'signal.me', 'wa.me', 'whatsapp.com', 'facebook.com', 'fb.com', 'messenger.com',
+  'threads.net', 'mastodon.social', 'hachyderm.io', 'medium.com', 'notion.so', 'notion.site', 'linktr.ee',
+  'carrd.co', 'spotify.com', 'open.spotify.com', 'soundcloud.com', 'bandcamp.com', 'patreon.com', 'ko-fi.com',
+  'buymeacoffee.com', 'paypal.me', 'venmo.com', 'cash.app', 'google.com', 'cal.com', 'calendly.com', 'zoom.us',
+  'wikipedia.org', 'amazon.com', 'amzn.to', 'apple.com', 'bit.ly', 'tinyurl.com', 't.co', 'gmail.com',
+  'proton.me', 'protonmail.com', 'outlook.com', 'icloud.com', 'yahoo.com',
+]);
+const COMMON_DOMAIN_SUFFIX = /(^|\.)(bsky\.social|google\.com|wikipedia\.org|amazon\.com|apple\.com)$/;
+const URL_DOMAIN = /https?:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?=[\s/?#),.;"'<>]|$)/gi;
+const BARE_DOMAIN = /(?<![@/\w.-])(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|me|co|ai|xyz|site|page|app|blog|tech|studio|design|edu|gov|uk|ca|de|fr|nl|se|ch|eu|au|jp|example))\b/gi;
+
+/** A personal website's host as a key, lower case without www; null for generic platforms. */
+export function domainKey(raw: string): string | null {
+  const host = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/[/?#].*$/, '')
+    .replace(/^www\./, '')
+    .replace(/\.$/, '');
+  if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host) || !/\.[a-z]{2,}$/.test(host)) return null;
+  if (COMMON_DOMAINS.has(host) || COMMON_DOMAIN_SUFFIX.test(host)) return null;
+  return host;
+}
+
 interface Claim {
   /** `site:handle`, or `phone:<digits>` / `email:<address>`. */
   key: string;
@@ -199,8 +229,13 @@ export function claimsOf(about: P.PersonAbout): Claim[] {
     const v = l.value?.trim();
     if (!v) continue;
     if (s) {
-      const h = handleKey(s.site === 'domain' ? v.replace(/^https?:\/\//, '').replace(/\/$/, '') : v);
-      add({ key: `${s.site}:${h}`, text: `links ${l.label} ${v}`, ...(s.network ? { network: s.network, handle: h } : {}), ...(l.verified ? { verified: true } : {}) });
+      if (s.site === 'domain') {
+        const d = domainKey(v);
+        if (d) add({ key: `domain:${d}`, text: `links ${d}`, ...(l.verified ? { verified: true } : {}) });
+      } else {
+        const h = handleKey(v);
+        add({ key: `${s.site}:${h}`, text: `links ${l.label} ${v}`, ...(s.network ? { network: s.network, handle: h } : {}), ...(l.verified ? { verified: true } : {}) });
+      }
     }
     // A link's address can name a site the label does not (a website that is someone's GitHub).
     if (l.url) for (const c of claimsInText(l.url)) add({ ...c, ...(l.verified ? { verified: true } : {}) });
@@ -235,16 +270,41 @@ function claimsInText(text: string): Claim[] {
     const p = phoneKey(m[0]);
     if (p) out.push({ key: `phone:${p}`, text: `gives a phone number ending ${p.slice(-4)}` });
   }
+  // Personal websites in bios or link URLs (generic platforms are filtered out by domainKey).
+  for (const re of [URL_DOMAIN, BARE_DOMAIN])
+    for (const m of text.matchAll(re)) {
+      const d = domainKey(m[1]);
+      if (d) out.push({ key: `domain:${d}`, text: `links ${d}` });
+    }
   return out;
 }
+
+const OWN_SITE: Partial<Record<Network, string>> = {
+  x: 'x',
+  telegram: 'telegram',
+  discord: 'discord',
+  matrix: 'matrix',
+  instagram: 'instagram',
+  bluesky: 'bluesky',
+  mastodon: 'mastodon',
+  reddit: 'reddit',
+  substack: 'substack',
+  lesswrong: 'lesswrong',
+  lemmy: 'lemmy',
+};
 
 /** The keys an identity itself is known by: its handle on its network, its phone number or address. */
 export function ownKeys(i: { network: Network; native_id: string; handle?: string | null }): { key: string; text: string }[] {
   const out: { key: string; text: string }[] = [];
   const net = NETWORK_META[i.network]?.name ?? i.network;
   const h = i.handle ? handleKey(i.handle) : null;
-  const site = i.network === 'x' ? 'x' : i.network === 'telegram' ? 'telegram' : i.network === 'discord' ? 'discord' : i.network === 'matrix' ? 'matrix' : null;
+  const site = OWN_SITE[i.network];
   if (site && h) out.push({ key: `${site}:${h}`, text: `${net} ${i.handle}` });
+  // A Bluesky custom-domain handle (not *.bsky.social) is a DNS-verified domain they own.
+  if (i.network === 'bluesky' && h) {
+    const d = domainKey(h);
+    if (d) out.push({ key: `domain:${d}`, text: `Bluesky ${i.handle}` });
+  }
   if (i.network === 'matrix') out.push({ key: `matrix:${i.native_id.toLowerCase()}`, text: `Matrix ${i.native_id}` });
   if (i.network === 'email') out.push({ key: `email:${i.native_id.toLowerCase()}`, text: i.native_id.toLowerCase() });
   // Event sites (docs/events.md): Luma's profile link is its username, Partiful's the user id itself.
@@ -257,9 +317,11 @@ export function ownKeys(i: { network: Network; native_id: string; handle?: strin
       ? phoneKey(i.native_id.split('@')[0])
       : i.network === 'signal' && i.native_id.startsWith('tel:')
         ? phoneKey(i.native_id.slice(4))
-        : (i.network === 'telegram' || i.network === 'signal') && i.handle && /^\+?\d[\d\s().-]{7,}$/.test(i.handle)
-          ? phoneKey(i.handle)
-          : null;
+        : i.network === 'gmessages'
+          ? (phoneKey(i.native_id) ?? (i.handle ? phoneKey(i.handle) : null))
+          : (i.network === 'telegram' || i.network === 'signal') && i.handle && /^\+?\d[\d\s().-]{7,}$/.test(i.handle)
+            ? phoneKey(i.handle)
+            : null;
   if (phone) out.push({ key: `phone:${phone}`, text: `the phone number ending ${phone.slice(-4)}` });
   return out;
 }
@@ -291,6 +353,8 @@ const W = {
   claimBoth: 7,
   /** Two profiles linking the same third account (both link one GitHub). */
   claimShared: 5,
+  /** Two profiles linking the same personal website (only when rare: at most three sides). */
+  claimDomain: 4.2,
   contact: 7,
   bridge: 9,
   picture: 3.2,
@@ -299,7 +363,7 @@ const W = {
   handleDigits: 1.4,
   handleName: 2.4,
   nameRare: 3.7,
-  nameJW: 1.1,
+  nameJW: 1.6,
   token: 0.7,
   friendsMax: 3.5,
   bio: 1.4,
@@ -350,8 +414,8 @@ interface Side {
 
 const STOP = new Set('the and for you are with this that from your have just like what about they them their there here when were been will would could should into than then also only more most some such very much'.split(' '));
 
-/** Bio words for comparing bios: at least four letters, no common ones. */
-const bioWords = (s: string) => new Set(tokens(s).filter((t) => t.length >= 4 && !STOP.has(t) && !/^\d+$/.test(t)));
+/** Bio words for comparing bios: at least four letters, no URLs or common words. */
+const bioWords = (s: string) => new Set(tokens(s.replace(/https?:\/\/\S+/gi, ' ')).filter((t) => t.length >= 4 && !STOP.has(t) && !/^\d+$/.test(t)));
 
 interface Loaded {
   sides: Map<string, Side>;
@@ -558,19 +622,29 @@ function candidates(L: Loaded): Set<string> {
     else if (l[l.length - 1] !== sid) l.push(sid);
   };
   for (const s of L.sides.values()) {
-    for (const k of s.keys.keys()) put(`k:${k}`, s.id);
-    for (const c of s.claims) put(`k:${c.key}`, s.id);
-    for (const n of s.names) if (n.length >= 4) put(`n:${n}`, s.id);
+    for (const k of s.keys.keys()) put(`${k.startsWith('domain:') ? 'd' : 'k'}:${k}`, s.id);
+    for (const c of s.claims) put(`${c.key.startsWith('domain:') ? 'd' : 'k'}:${c.key}`, s.id);
+    for (const n of s.names) {
+      if (n.length >= 4) put(`n:${n}`, s.id);
+      if (n.length >= 6 && !/^\d+$/.test(n)) put(`q:${n.slice(0, 5)}`, s.id);
+    }
     for (const h of s.handles) {
-      if (h.length >= 4) put(`n:${h}`, s.id);
+      if (h.length >= 4 && !/^\d+$/.test(h)) {
+        put(`n:${h}`, s.id);
+        put(`w:${h}`, s.id);
+      }
+      if (h.length >= 6 && !/^\d+$/.test(h)) put(`q:${h.slice(0, 5)}`, s.id);
       const bare = h.replace(/\d+$/, '');
-      if (bare.length >= 4 && bare !== h) put(`n:${bare}`, s.id);
+      if (bare.length >= 4 && bare !== h) {
+        put(`n:${bare}`, s.id);
+        put(`w:${bare}`, s.id);
+      }
     }
     for (const w of s.words) if (w.length >= 4) put(`w:${w}`, s.id);
     for (const h of s.hashes) for (let b = 0; b < 4; b++) put(`p${b}:${(h >> BigInt(b * 16)) & 0xffffn}`, s.id);
   }
   // Common keys say nothing and cost much: a name forty people share is no lead, a word a dozen share no lead.
-  const LIMIT: Record<string, number> = { k: 8, n: 40, w: 12, p: 6 };
+  const LIMIT: Record<string, number> = { k: 8, d: 3, n: 40, w: 12, p: 6, q: 15 };
   for (const [k, l] of index) {
     if (l.length < 2 || l.length > (LIMIT[k[0]] ?? 6)) continue;
     for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) if (l[i] !== l[j]) pairs.add(pairKey(l[i], l[j]));
@@ -611,10 +685,22 @@ function nameCounts(L: Loaded): Map<string, number> {
   return df;
 }
 
+/** How many sides claim each personal domain, so a company site many coworkers link counts for nothing. */
+function domainCounts(L: Loaded): Map<string, number> {
+  const df = new Map<string, number>();
+  for (const s of L.sides.values()) {
+    const seen = new Set<string>();
+    for (const c of s.claims) if (c.key.startsWith('domain:')) seen.add(c.key);
+    for (const k of s.keys.keys()) if (k.startsWith('domain:')) seen.add(k);
+    for (const k of seen) df.set(k, (df.get(k) ?? 0) + 1);
+  }
+  return df;
+}
+
 const netName = (n: Network) => NETWORK_META[n]?.name ?? n;
 const on = (s: Side) => [...s.networks].map(netName).join(' and ');
 
-function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>): Scored {
+function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>, domainDf: Map<string, number>): Scored {
   const ev: P.MatchEvidence[] = [];
   const add = (kind: P.MatchEvidenceKind, text: string, weight: number) => ev.push({ kind, text, weight });
 
@@ -623,7 +709,7 @@ function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>): Scored {
     for (const c of x.claims) {
       if (!y.keys.has(c.key)) continue;
       const to = y.idents.find((i) => ownKeys(i).some((k) => k.key === c.key))?.network;
-      const what = c.key.startsWith('phone:') ? 'number' : c.key.startsWith('email:') ? 'address' : 'account';
+      const what = c.key.startsWith('phone:') ? 'number' : c.key.startsWith('email:') ? 'address' : c.key.startsWith('domain:') ? 'domain' : 'account';
       return `${x.name}'s ${c.from ? netName(c.from) : on(x)} profile ${c.text}${c.verified ? ' (verified)' : ''}: ${y.name}'s ${to ? `${netName(to)} ` : ''}${what}`;
     }
     return null;
@@ -636,6 +722,10 @@ function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>): Scored {
   if (!claimed) {
     const shared = a.claims.find((c) => !c.key.startsWith('domain:') && b.claims.some((d) => d.key === c.key));
     if (shared) add('claims', `Both profiles ${shared.text}`, W.claimShared);
+    else {
+      const dom = a.claims.find((c) => c.key.startsWith('domain:') && (domainDf.get(c.key) ?? 2) <= 3 && b.claims.some((d) => d.key === c.key));
+      if (dom) add('claims', `Both profiles ${dom.text}`, W.claimDomain * ((domainDf.get(dom.key) ?? 2) <= 2 ? 1 : 0.7));
+    }
   }
   // Contacts and bridges: the same phone number or address, a bridge's stand-in for the other.
   for (const [k, t] of a.keys) {
@@ -683,9 +773,15 @@ function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>): Scored {
   } else if (!handle && !bare) {
     let jw = 0;
     let pair: [string, string] | null = null;
-    for (const x of a.names) for (const y of b.names) if (x.length >= 6 && y.length >= 6) {
-      const s = jaroWinkler(x, y);
-      if (s > jw) [jw, pair] = [s, [x, y]];
+    const aAll = new Set([...a.names, ...a.handles]);
+    const bAll = new Set([...b.names, ...b.handles]);
+    for (const x of aAll) {
+      if (x.length < 6 || /^\d+$/.test(x)) continue;
+      for (const y of bAll) {
+        if (y.length < 6 || /^\d+$/.test(y)) continue;
+        const s = jaroWinkler(x, y);
+        if (s > jw) [jw, pair] = [s, [x, y]];
+      }
     }
     if (jw >= 0.92 && pair) add('name', `Names alike: ${pair[0]} and ${pair[1]}`, W.nameJW);
     else {
@@ -786,12 +882,12 @@ export function fitScales(rows: { x: Record<string, number>; y: 0 | 1 }[]): { sc
 }
 
 /** Each person you merged on several networks, compared as its networks' parts: what a yes looks like. */
-function mergedExamples(L: Loaded, df: Map<string, number>): Record<string, number>[] {
+function mergedExamples(L: Loaded, df: Map<string, number>, domainDf: Map<string, number>): Record<string, number>[] {
   const out: Record<string, number>[] = [];
   for (const s of L.sides.values()) {
     if (s.networks.size < 2) continue;
     const parts = [...s.networks].map((n) => partOf(s, n));
-    for (let i = 1; i < parts.length; i++) out.push(compare(L, parts[0], parts[i], df).byKind);
+    for (let i = 1; i < parts.length; i++) out.push(compare(L, parts[0], parts[i], df, domainDf).byKind);
     if (out.length > 200) break;
   }
   return out;
@@ -846,12 +942,13 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
   const now = opts.now ?? Date.now();
   const L = load(db, now);
   const df = nameCounts(L);
+  const domainDf = domainCounts(L);
   const pairs = candidates(L);
 
   // Learn from decisions: each decided pair as it was when decided, merges made before as yes.
   const rows: { x: Record<string, number>; y: 0 | 1 }[] = [];
   for (const d of L.decisions.values()) if (d.features && d.decision !== 'later') rows.push({ x: d.features, y: d.decision === 'yes' ? 1 : 0 });
-  const yesBefore = mergedExamples(L, df);
+  const yesBefore = mergedExamples(L, df, domainDf);
   for (const x of yesBefore) rows.push({ x, y: 1 });
   const fit = fitScales(rows);
 
@@ -865,7 +962,7 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
     if (eventStranger(a) && eventStranger(b)) continue;
     const d = L.decisions.get(k);
     if (d && d.decision !== 'yes') continue;
-    const s = compare(L, a, b, df);
+    const s = compare(L, a, b, df, domainDf);
     let z = W.base + (fit?.bias ?? 0);
     for (const [kind, w] of Object.entries(s.byKind)) z += w * (fit?.scales[kind] ?? 1);
     const p = sigmoid(z);
@@ -877,7 +974,7 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
 
   const view = (s: Scored & { p: number }): P.MatchSuggestion => ({ key: s.key, a: sideView(s.a), b: sideView(s.b), p: Math.round(s.p * 1000) / 1000, evidence: s.evidence });
   const suggestions = shownPairs.map(view);
-  const faint = scored.filter((s) => s.p < MATCH_SHOWN).slice(0, 60).map(view);
+  const faint = scored.filter((s) => s.p < MATCH_SHOWN).slice(0, limit).map(view);
 
   // Groups: suggestions joined by a side they share, held by links of at least even odds.
   const parent = new Map<string, string>();

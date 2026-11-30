@@ -25,7 +25,7 @@ command (`packages/protocol/src/about.ts` `PersonAbout`).
   else as `:name:`.
 - **Actions.** One row. A person: Message (straight to your chat with them, every route together, where the message
   box's line chooses the accounts; with no chat yet, starting one, a menu where there are several ways: each account's
-  own menu always has it), Merge (opens the search for someone to merge in; again closes it), Copy (a menu: the
+  own menu always has it), Merge (scrolls to and focuses the merge search in Accounts), Copy (a menu: the
   handle, id and profile link, a submenu per account for someone with several), Block (a menu, only where one of your
   accounts can block them: Block or Unblock on each such network), More. A place: Open, Their profile (a DM), Mark
   read, Mute, Search, Copy link, More. **More** is the same menu the person or place has everywhere else, minus what
@@ -112,10 +112,10 @@ Right:
   the same as the hero's buttons (docs/add.md "Profile buttons"). A row whose name is the person's leads with its handle
   instead of repeating the name, on the line with its buttons; the network, since when and their own name go under it
   (with no handle the chip shows their own name, so it is not said twice). Until 2026-11-27 that row wrapped its
-  handle, buttons and lines into one squeezed line. A hint when someone elsewhere has the same name,
-  saying where ("Alice Chen on Signal", "Alice Chen <alice@…>"), and the merge search, which finds people by any name
-  or handle (an email address too) and email addresses no person holds yet (`GET /api/persons/candidates`), sit under
-  it. Before 2026-11-23 each account was a tile with its bio on it and its menu behind ⋯; before 2026-11-11 the hero
+  handle, buttons and lines into one squeezed line. The merge search sits under the accounts by default, showing ranked
+  suggestions (Same person? matches for this person, including faint 15–35% leads with dismiss, followed by local exact
+  and close name matches) when empty, and searching people and loose identities across all networks by name, handle or
+  address (`GET /api/persons/candidates`) as you type. Before 2026-11-23 each account was a tile with its bio on it and its menu behind ⋯; before 2026-11-11 the hero
   had a chip per handle and the right column a plain row per identity, with one picture for the person.
 - **In common** (on your own page, your friends and **Your places**): **People**, the friends you share and the people
   they talk with most, in one list (`PeopleInCommon` in ui/VoiceClose.tsx; below, "People in common"), how many of each

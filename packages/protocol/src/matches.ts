@@ -72,8 +72,8 @@ export interface MatchGroup {
 
 export interface MatchesView {
   suggestions: MatchSuggestion[];
-  /** Fainter pairs, under MATCH_SHOWN and at least MATCH_FAINT, the likeliest first (at most 60): the page shows them
-   * when asked. Not on a side's list. */
+  /** Fainter pairs, under MATCH_SHOWN and at least MATCH_FAINT, the likeliest first (at most 60 whole-list, or up to
+   * 8 for a single side's profile). */
   faint?: MatchSuggestion[];
   groups: MatchGroup[];
   /** When the list was worked out, and whether a newer run is going. */

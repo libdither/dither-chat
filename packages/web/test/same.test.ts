@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { hashOf } from '../src/same/hash.ts';
 import { components } from '../src/same/merge.ts';
+import { rankMergeSuggestions } from '../src/same/suggestions.ts';
 
 /** A 9×8 RGBA image from a brightness per cell. */
 const img = (f: (x: number, y: number) => number) => {
@@ -29,5 +30,49 @@ describe('merging several pairs', () => {
     const c = components([pair('per_a', 'idn_b'), pair('idn_b', 'idn_c'), pair('per_d', 'idn_e')]);
     expect(c.map((x) => x.sides.sort())).toEqual([['idn_b', 'idn_c', 'per_a'], ['idn_e', 'per_d']]);
     expect(c[0].keys).toHaveLength(2);
+  });
+});
+
+describe('profile Accounts merge suggestions', () => {
+  test('ranks hub strong and faint matches first, dedupes, then adds local exact and close name fallbacks', () => {
+    const hub: P.MatchSuggestion[] = [
+      {
+        key: 'per_1+per_2',
+        a: { id: 'per_1', name: 'Sam', identities: [{ id: 'idn_1', network: 'signal', handle: 'sam.r' }] },
+        b: { id: 'per_2', name: 'Sam Rivera', identities: [{ id: 'idn_2', network: 'discord', handle: 'samrivera' }] },
+        p: 0.72,
+        evidence: [{ kind: 'picture', text: 'The same profile picture', weight: 3.2 }],
+      },
+      {
+        key: 'idn_3+per_1',
+        a: { id: 'idn_3', name: 'Sam R', identities: [{ id: 'idn_3', network: 'x', handle: 'samr_9' }] },
+        b: { id: 'per_1', name: 'Sam', identities: [{ id: 'idn_1', network: 'signal', handle: 'sam.r' }] },
+        p: 0.22,
+        evidence: [{ kind: 'name', text: 'Names alike: samr and samr9', weight: 1.6 }],
+      },
+    ];
+    const local = [
+      // Already in hub suggestions: must be deduped.
+      { id: 'per_2', name: 'Sam Rivera', identities: [{ id: 'idn_2', network: 'discord' as const, displayName: 'Sam Rivera', handle: 'samrivera', nativeId: '2' }] },
+      // Exact name fallback (email person).
+      { id: 'per_3', name: 'Sam', identities: [{ id: 'idn_4', network: 'email' as const, displayName: 'Sam', nativeId: 'sam@rivera.example' }] },
+      // Close word fallback.
+      { id: 'per_4', name: 'Rivera Studio', identities: [{ id: 'idn_5', network: 'telegram' as const, displayName: 'Rivera Studio', handle: 'riverastudio', nativeId: '5' }] },
+      // Unrelated person on same Matrix server: server domain must not trigger Similar name.
+      { id: 'per_5', name: 'Jordan Lee', identities: [{ id: 'idn_6', network: 'matrix' as const, displayName: 'Jordan Lee', handle: '@jlee:matrix.example', nativeId: '@jlee:matrix.example' }] },
+    ];
+    const out = rankMergeSuggestions({
+      side: 'per_1',
+      myNames: ['Sam', 'Sam Rivera'],
+      myIdentities: [{ id: 'idn_1', network: 'matrix', displayName: 'Sam', handle: '@sam.r:matrix.example' }],
+      myIdentityIds: new Set(['idn_1']),
+      hub,
+      local,
+    });
+    expect(out.map((x) => x.targetId)).toEqual(['per_2', 'idn_3', 'per_3', 'per_4']);
+    expect(out[0]).toMatchObject({ p: 0.72, reason: 'The same profile picture' });
+    expect(out[1]).toMatchObject({ p: 0.22, targetId: 'idn_3' });
+    expect(out[2]).toMatchObject({ sub: '<sam@rivera.example>', reason: 'Same name' });
+    expect(out[3]).toMatchObject({ reason: 'Similar name' });
   });
 });
