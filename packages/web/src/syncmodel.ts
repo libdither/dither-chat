@@ -143,6 +143,13 @@ export function putIdentity(db: Db, i: P.IdentityView): boolean {
 }
 
 /**
+ * Events that change nothing in `db` the lists show: typing, toasts, read progress, status dots and the apps running
+ * in a channel (surfaces.ts) have signals of their own. An event not here is a change to the lists (state.ts
+ * `applyEvents`): one that belongs here and is left out draws every row of the sidebar again each time it comes.
+ */
+export const NOT_DB: ReadonlySet<P.ClientEvent['t']> = new Set<P.ClientEvent['t']>(['typing', 'notify', 'cleared', 'sync', 'readProgress', 'resync', 'sent', 'sends', 'plans', 'calendar', 'presence', 'activities']);
+
+/**
  * Whether someone arriving may be drawn somewhere already: the client holds them, they are one of a person's accounts,
  * or something asked for them and found nobody. Asked before `putIdentity` stores them; an arrival answers the asking.
  */

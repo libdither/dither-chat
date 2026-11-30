@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test';
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { changed, convsChangedSince, dataVersion, flush, metaDataVersion, metaRev, onceListed, placesDataVersion, rev, timelineChanged, timelineRev } from '../src/versions.ts';
-import { applyEventTo, conversationMetaChanged, emptyDb, identityShown, identityVersion, onlyOpens, prefKey, putIdentity } from '../src/syncmodel.ts';
+import { applyEventTo, conversationMetaChanged, emptyDb, identityShown, identityVersion, NOT_DB, onlyOpens, prefKey, putIdentity } from '../src/syncmodel.ts';
 import { sameProps } from '../src/ui/memo.ts';
 
 /** How many times each signal moved while `fn` ran and the flush after it. */
@@ -134,6 +134,13 @@ test('someone arriving may be drawn already only when held, asked for, or an acc
   expect(identityShown(db, ident({ id: 'i2', nativeId: 'n2' }))).toBe(false);
   // An account of a person: what lists a person's accounts never asked for it by id.
   expect(identityShown(db, ident({ id: 'i3', nativeId: 'n3', personId: 'p1' }))).toBe(true);
+});
+
+test('what has signals of its own is no change to the lists', () => {
+  // Each of these comes often and shows in one place: a status dot, who is typing, the apps running in a channel.
+  for (const t of ['typing', 'presence', 'readProgress', 'activities'] as const) expect(NOT_DB.has(t)).toBe(true);
+  // What a row or a count shows is one.
+  for (const t of ['conversation', 'message', 'person', 'account'] as const) expect(NOT_DB.has(t)).toBe(false);
 });
 
 const conv = (extra: Partial<P.ConversationView> = {}): P.ConversationView => ({
