@@ -28,7 +28,8 @@ let version = 0;
 export const dataVersion = () => version;
 let placesVersion = 0;
 /**
- * The same, but not for who wrote (identities that came with a page of messages or the inbox, `changed('identity')`)
+ * The same, but not for who wrote (identities that came with a page of messages or the inbox, `changed('identity')`
+ * and `changed('unasked')`)
  * nor the inbox's messages (`changed('inbox')`): what counts, finds and orders conversations, places and people reads
  * neither (model.ts `placesMemo`), so the inbox arriving after a start does not work out the rail and the badge again.
  */
@@ -82,14 +83,16 @@ let scheduled = false;
  * offers), which moves `metaRev` but not what is where. 'open': only which folders are open, which moves what is where
  * (`metaDataVersion`) but nothing a message or a row shows, so `metaRev` stays and the rail draws it from `rev`.
  * 'identity': only identities, the names and pictures of who wrote: as 'shown', but `placesDataVersion` stays.
+ * 'unasked': only identities nothing had asked for (state.ts `putIdentity`): nothing drawn shows them, so `rev` moves,
+ * for what lists everyone, and `metaRev` and `placesDataVersion` stay.
  * 'inbox': only the inbox's messages (`inbox`, `mailTriage`), and 'devices' only the hub's list of devices: `rev`
  * moves, `placesDataVersion` stays.
  * `convs` with 'list': all that changed were these conversations' last messages, counts and inbox scores (an empty set:
  * nothing a place, a count or an order reads, such as reactions' usage); see `convsChangedSince`.
  */
-export function changed(kind: 'list' | 'meta' | 'shown' | 'open' | 'identity' | 'inbox' | 'devices', convs?: ReadonlySet<string>) {
+export function changed(kind: 'list' | 'meta' | 'shown' | 'open' | 'identity' | 'unasked' | 'inbox' | 'devices', convs?: ReadonlySet<string>) {
   version++;
-  if (kind !== 'identity' && kind !== 'inbox' && kind !== 'devices') {
+  if (kind !== 'identity' && kind !== 'unasked' && kind !== 'inbox' && kind !== 'devices') {
     placesVersion++;
     placesLog.set(placesVersion, kind === 'list' && convs && convs.size <= SCOPED_MAX ? convs : null);
     placesLog.delete(placesVersion - LOG_KEPT);
