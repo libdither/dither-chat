@@ -159,7 +159,7 @@
     "js/shared/scorecard.gzip": { "measured": 2981, "budget": 3041, "reason": "The loudness scale (docs/notifications.md): six scorecard charts for its check-ins and its comparison with the tiers; and its own chunk (ui/Loudness.tsx) for the Why sheet, the follow-up, the check-in card and its settings" },
     "js/shared/selfparts.bytes": { "measured": 602, "budget": 615 },
     "js/shared/selfparts.gzip": { "measured": 416, "budget": 425 },
-    "js/shared/startup.bytes": { "measured": 712751, "budget": 724679, "reason": "Smooth upward chat scroll streaming (docs/perf.md \"Scrolling up\"): bulk O(N+K) mergeMessages in syncmodel.ts and silent background prefetching with quiet older-page identity ingestion in state.ts" },
+    "js/shared/startup.bytes": { "measured": 725004, "budget": 739505, "reason": "Frozen server archives on the startup shell (docs/servers.md, docs/organize.md): snowflake icon, frozen shelf in quiet.ts/Rail.tsx/Sidebar.tsx, frozen context menus in menus.tsx, FrozenPartsLazy loader, and toast lift above FrozenBar" },
     "js/shared/startup.gzip": { "measured": 245207, "budget": 249363, "reason": "Smooth upward chat scroll streaming (docs/perf.md \"Scrolling up\"): bulk O(N+K) mergeMessages in syncmodel.ts and silent background prefetching with quiet older-page identity ingestion in state.ts" },
     "js/shared/text.bytes": { "measured": 3146, "budget": 3209, "reason": "A link out of a mail (ui/mail/linkOut.tsx: open as chat's links do, ask first when its words name another site) shared by the framed mail and a mail's formatted words in a chat" },
     "js/shared/text.gzip": { "measured": 1466, "budget": 1496 },
