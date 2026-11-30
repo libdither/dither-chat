@@ -400,3 +400,31 @@ pages (a chat of each network and shape, profiles, Settings, the feed, mail, sea
 details panel open, a narrow window's and a phone's, and fails when a box that scrolls up and down is wider inside than
 it is, as drawn or with one of the hub's texts (a string from an `/api/` answer) made 40 characters longer with an
 unbroken word. A box meant to scroll sideways sets `overflow-x` in a rule of its own (a code block, a row of chips).
+
+## Screenshots for a pull request
+
+A pull request that changes something you can see shows it in its description: each changed view after and, where
+there was one, before. `scripts/pr-shots.ts` takes both from one file of steps and puts them where the description
+can show them.
+
+```sh
+bun scripts/pr-shots.ts take steps.ts --out /tmp/shots     # the base's build and this checkout's, a demo hub each
+bun scripts/pr-shots.ts push /tmp/shots --pr 123           # onto the pr-screenshots branch as pr-123/, and the table
+```
+
+- **The steps** are a TypeScript file whose default export drives one page: `open('#/inbox', { theme, phone })`,
+  `click(selector)`, `type(text)`, `until(expression)`, `shot('name')`, and `page` itself for anything else
+  (scripts/browser.ts). It runs twice, with `side` saying which: a step for something the base does not have goes
+  under `if (side === 'after')`. The file's opening comment in the script has one whole. It can live anywhere;
+  nothing of it is committed.
+- **take** builds the base (the commit this branch left `origin/main` at, in a worktree of its own that it removes)
+  and this checkout, starts a demo hub from each on a free port with a throwaway data dir, and writes
+  `<name>-before.png` and `<name>-after.png`. Both worlds are seeded the same, so a pair differs only by the change.
+  `--only after` for a view that is new, `--env DITHER_DEMO_MAIL_BIG=1` for a hub seeded another way, `--web <dist>`
+  to use a build already made. About 20 s for three views.
+- **Read every picture before pushing.** Only the demo world's invented people and words may show: never a live hub,
+  a real account or a real screen. `take` pushes nothing for that reason.
+- **push** commits the pictures to the `pr-screenshots` branch (which holds only pictures and is never merged) under
+  `pr-<number>/`, pushes it, and prints the Markdown for the description: a before | after row for each name with
+  both sides, the rest alone. `--dry-run` stops before the push. Taken again after a later commit, the same names
+  replace the old pictures and the description's links stay as they are.
