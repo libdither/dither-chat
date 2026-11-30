@@ -88,6 +88,8 @@ export class LoudLearner {
   namer: Namer | null = null;
   /** Notices' and mail's marks (votes.ts `others`). */
   others: ((now: number) => Example[]) | null = null;
+  /** Called after the model refits so the inbox can rescore conversations whose affinity moved. */
+  onLearn?: () => void;
   private otherCache: { at: number; examples: AttnExample[] } | null = null;
   /** Model missing, upgraded (v1 → v2), or new marks at start: the first round refits. */
   private stale = false;
@@ -469,6 +471,7 @@ export class LoudLearner {
       const ex = [...this.answerExamples(now), ...this.implicitExamples(now, daily)];
       this.model = trainAttn(ex, new Set(this.rejected), now);
       this.store.setMetaValue('attn_model', { model: this.model, rejected: this.rejected, marks: true } satisfies Saved);
+      this.onLearn?.();
     } catch (e) {
       console.error('attention: could not learn', e);
       jobFailed('attention: learn', e);
@@ -489,6 +492,16 @@ export class LoudLearner {
   worth(c: { conv: string; author: string | null }): number {
     const z = (this.model.want[`conv:${c.conv}`] ?? 0) + (c.author ? (this.model.want[`author:${c.author}`] ?? 0) : 0);
     return 2 / (1 + Math.exp(-z));
+  }
+
+  /**
+   * Learned preference for a conversation (and for a DM, its peer) from your loudness answers and marks:
+   * -1 (quieter / less like this) to +1 (louder / this chat matters), 0 when neutral or unlearned.
+   */
+  affinity(c: { conv: string; author?: string | null }): number {
+    const z = (this.model.want[`conv:${c.conv}`] ?? 0) + (c.author ? (this.model.want[`author:${c.author}`] ?? 0) : 0);
+    if (Math.abs(z) < 0.05) return 0;
+    return Math.round(Math.tanh(z / 2) * 1000) / 1000;
   }
 
   view(now = Date.now()): P.AttentionStateView {

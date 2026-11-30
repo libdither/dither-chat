@@ -22,7 +22,7 @@ interface NotifierDeps {
   devices: Pick<Devices, 'addressed' | 'quietOn'>;
   push: Pick<PushService, 'desktops' | 'notify'>;
   delivery: Pick<Delivery, 'listDue' | 'conversationDue' | 'plan'> & Partial<Pick<Delivery, 'inUse'>>;
-  server: Pick<HubServer, 'notify' | 'warm' | 'watched'>;
+  server: Pick<HubServer, 'notify' | 'warm' | 'watched'> & Partial<Pick<HubServer, 'watchedOnPhone'>>;
   /** The computer comes first (Settings): a chat being read on a computer gets no push. Absent: it does. */
   computerFirst?: () => boolean;
 }
@@ -35,6 +35,8 @@ export interface Hold {
   rule?: boolean;
   /** A silent Conversation not in a DM and not about you (delivery.ts `capped`): at most one push per chat per ten minutes. */
   capped?: boolean;
+  /** Softened from Sound to Show only because a computer is in use: keep phones silent, still show a toast on active desktops. */
+  deskToast?: boolean;
 }
 
 /** The pictures a push names: the phone fetches each from the hub while it draws the notification. */
@@ -105,7 +107,8 @@ export class Notifier {
     // A chat's row in the list is brought up to date now and then, not with every message.
     if (tier === 'digest' && !delivery.listDue(conversationId)) return;
     if (kind === 'message') {
-      const skip = !hold.rule && (this.d.computerFirst?.() ?? true) && server.watched(conversationId) ? 'watched' : hold.capped && !delivery.conversationDue(conversationId) ? 'capped' : null;
+      const watchedHere = ((this.d.computerFirst?.() ?? true) && server.watched(conversationId)) || !!server.watchedOnPhone?.(conversationId);
+      const skip = !hold.rule && watchedHere ? 'watched' : hold.capped && !delivery.conversationDue(conversationId) ? 'capped' : null;
       if (skip) return activity.skipped({ messageId, conversationId, why: skip });
     }
     const nid = activity.notification({ kind, messageId, conversationId });
@@ -115,7 +118,8 @@ export class Notifier {
     const level = tier === 'push' ? 'push' : 'quiet';
     const look = store.notifyLook(conversationId, kind === 'message' ? messageId : undefined);
     const keep = kind === 'held' ? { keep: true as const } : {};
-    server.notify({ t: 'notify', messageId, conversationId, title, body, reasons, ...look, ...keep, ...(nid ? { nid } : {}), ...(quiet.length ? { quiet } : {}), ...(tier !== 'push' ? { level: tier } : {}) });
+    const pageShow = tier === 'push' || !!hold.deskToast;
+    server.notify({ t: 'notify', messageId, conversationId, title, body, reasons, ...look, ...keep, ...(nid ? { nid } : {}), ...(quiet.length ? { quiet } : {}), ...(pageShow ? {} : { level: tier }) });
     const skip = tier === 'push' ? quiet : [...quiet, ...push.desktops()];
     const vote = kind === 'message' ? { messageId, level, tier, ...(importance !== null ? { importance } : {}) } : {};
     const grouped = kind === 'message' ? delivery.plan(conversationId, messageId, tier, addressed) : null;

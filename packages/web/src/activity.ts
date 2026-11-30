@@ -256,13 +256,14 @@ export function noteNewest(owner: object, conversationIds: string[] | null) {
   sayWatching();
 }
 
-/** Tells the hub when what this page watches changed, and again every WATCH_EVERY while it watches something. */
+/** Tells the hub when this page's active state or watched chats change, and again every WATCH_EVERY while active. */
 function sayWatching() {
   if (typeof document === 'undefined') return;
-  const ids = inUse() ? [...new Set([...atNewest.values()].flat())].sort() : [];
-  const key = ids.join(',');
-  if (key === watchSaid && (!ids.length || Date.now() - watchSaidAt < WATCH_EVERY)) return;
-  const msg: P.ClientWatching = { t: 'watching', label: deviceLabel(), conversationIds: ids };
+  const active = inUse();
+  const ids = active ? [...new Set([...atNewest.values()].flat())].sort() : [];
+  const key = `${active ? 1 : 0}:${ids.join(',')}`;
+  if (key === watchSaid && (!active || Date.now() - watchSaidAt < WATCH_EVERY)) return;
+  const msg: P.ClientWatching = { t: 'watching', device: deviceId(), label: deviceLabel(), active, conversationIds: ids };
   if (!sayLive(JSON.stringify(msg))) return;
   watchSaid = key;
   watchSaidAt = Date.now();
