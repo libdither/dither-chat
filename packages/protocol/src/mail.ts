@@ -256,8 +256,8 @@ export interface MailBodyView {
   sizes?: { raw: number | null; text: number; html: number; files: number };
   /**
    * The words above the quote as a tree with their formatting (MailBlock), when the HTML's words can be told that way
-   * and say more than `text` does (hub mail/blocks.ts). Absent for a text-only mail, a designed one (tables, pictures,
-   * colours) and one past the size cap.
+   * and say more than `text` does (hub mail/blocks.ts). A designed mail has one too (its tables read in order, its
+   * pictures as blocks). Absent for a text-only mail, one with nothing to tell and one past the size cap.
    */
   blocks?: MailBlock[];
   /** Where the mail's own footer starts in `blocks` (unsubscribe, its sender's address, "view in your browser"): folded. */
@@ -911,8 +911,8 @@ export interface MessageMailView {
   /** The body here: `MessageView.body` holds its text (the words above the quote) when it is 'cached', else the preview. */
   bodyState: 'cached' | 'none' | 'loading' | 'failed';
   /**
-   * It has HTML that its words would lose (styles, pictures, tables). Without `blocks` the chat shows it framed, as
-   * sent; with them, "Show as sent" is behind its ….
+   * It has HTML that its words would lose (styles, layout). Without `blocks` (or `blocksLater`) the chat shows it
+   * framed, as sent; with them it draws its words, and "Show as sent" frames it when asked.
    */
   rich: boolean;
   /** Its words with their formatting (MailBodyView.blocks): drawn instead of `MessageView.body`, which stays the plain text. */

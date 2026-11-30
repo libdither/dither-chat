@@ -317,8 +317,21 @@ function useNear<T extends Element>(on: boolean) {
   return { ref, near };
 }
 
-/** Mail folded back to its words with "Just the words", this session: it stays so when the chat draws it again. */
-const justWords = new Set<string>();
+/**
+ * How the reader asked to see a mail, this session (the chip under it, or its menu): as it was sent, or as its words.
+ * It stays so when the chat draws the mail again. Not asked: its words, or framed when it has none to tell.
+ */
+const shownAs = signal<ReadonlyMap<string, 'sent' | 'words'>>(new Map());
+function showAs(id: string, how: 'sent' | 'words') {
+  shownAs.value = new Map(shownAs.value).set(id, how);
+}
+/** Shown as sent now: asked for, or a mail with HTML that has no tree of words (`tree`), which is framed until asked otherwise. */
+const shownSent = (m: P.MessageView, tree: boolean): boolean => (shownAs.value.get(m.id) ?? (m.mail!.rich && !tree && m.mail!.bodyState === 'cached' ? 'sent' : 'words')) === 'sent';
+
+/** A picture somewhere in the words: the mail's picture bar goes over them (what loaded, what is held back and why). */
+const hasPicture = (bs: P.MailBlock[]): boolean => bs.some((b) => b.t === 'img' || (b.t === 'quote' && hasPicture(b.c)) || (b.t === 'list' && b.items.some(hasPicture)));
+
+const AS_SENT = 'Show the mail as it was sent: its colours, pictures and layout';
 
 /** Long mail shown whole with "Show all", this session. */
 const shownWhole = new Set<string>();
@@ -346,10 +359,12 @@ const asBlockLetter = (l: Letter): BlockLetter => ({
 });
 
 /**
- * The letter, then ··· when something is behind it: the folded name and signature, the quoted mail (unless it is the
- * message above), "Show as sent" for a mail whose HTML its words would lose. ··· opens them under the message and
- * closes them again. Its files show under it either way. A designed mail (`rich` with no `blocks`: tables, pictures,
- * colours) shows as sent, framed in place, once it comes near the view; "Just the words" folds it back.
+ * The letter, then ··· when something is behind it: the folded name and signature, the mail's own footer, the quoted
+ * mail (unless it is the message above), "Show as sent" for a mail whose HTML its words would lose. ··· opens them
+ * under the message and closes them again. Its files show under it either way. A designed mail is drawn from its
+ * words too (its pictures, its tables of short cells, its buttons), cut at about a screen with "Show all" when long;
+ * "Show as sent" (the chip, or the message's menu) frames it in place as it was sent, and "Just the words" folds it
+ * back. Only a mail with HTML and no tree of words (nothing to tell, or too big) is framed without being asked.
  */
 function MailLetter({ m, text, blocks, foot, quoted, quoteAbove }: { m: P.MessageView; text: string; blocks?: P.MailBlock[]; foot?: number; quoted: boolean; quoteAbove?: boolean }) {
   metaRev.value; // the names it may be signed with (signNames)
@@ -357,11 +372,11 @@ function MailLetter({ m, text, blocks, foot, quoted, quoteAbove }: { m: P.Messag
   const x = m.mail!;
   const [open, setOpen] = useState(false);
   const framed = x.rich && !blocks && x.bodyState === 'cached';
-  // What the reader picked here; until then a designed mail shows as sent. Not fixed at the first draw: a mail drawn
+  // What the reader picked; until then a mail with no tree shows as sent. Not fixed at the first draw: a mail drawn
   // before its tree came is not left framed once it has one.
-  const [chosen, setSent] = useState<boolean | null>(null);
-  const sent = chosen ?? (framed && !justWords.has(m.id));
-  const { ref, near } = useNear<HTMLDivElement>(sent && framed);
+  const sent = shownSent(m, !!blocks);
+  const pics = !!blocks && hasPicture(blocks);
+  const { ref, near } = useNear<HTMLDivElement>(pics || (sent && framed));
   const names = signNames(m);
   // The mail's own footer (unsubscribe, why you get it) folds with the signature, behind the ….
   const main = blocks && foot ? blocks.slice(0, foot) : blocks;
@@ -373,16 +388,12 @@ function MailLetter({ m, text, blocks, foot, quoted, quoteAbove }: { m: P.Messag
   // A long mail is cut at about a screen, with "Show all" (this session).
   const long = !!blocks && longLetter(l.paras);
   const [all, setAll] = useState(() => shownWhole.has(m.id));
-  const asSent = (on: boolean) => {
-    if (on) justWords.delete(m.id);
-    else justWords.add(m.id);
-    setSent(on);
-  };
+  const asSent = (on: boolean) => showAs(m.id, on ? 'sent' : 'words');
   // Shown as sent: at once when asked for, once near the view when it is the default.
   if (sent && (near || !framed))
     return (
       <>
-        <ChatMailBodyLazy m={m} show="sent" cap={framed} />
+        <ChatMailBodyLazy m={m} show="sent" cap />
         <div class="mail-opens">
           <button class="mail-open-chip on" data-track="mail as sent" aria-pressed="true" title="Back to its words" onClick={() => asSent(false)}>
             Just the words
@@ -398,6 +409,7 @@ function MailLetter({ m, text, blocks, foot, quoted, quoteAbove }: { m: P.Messag
   );
   return (
     <PictureOf.Provider value={m.id}>
+      {pics && near && <ChatMailBodyLazy m={m} show="pictures" />}
       {l.paras.length ? (
         <div ref={ref} class={`msg-body mail-words ${blocks ? 'mail-blocks' : ''} ${long && !all ? 'mail-long' : ''}`}>
           {l.paras.map((p, pi) => (
@@ -411,18 +423,26 @@ function MailLetter({ m, text, blocks, foot, quoted, quoteAbove }: { m: P.Messag
         </div>
       )}
       {long && (
-        <button
-          class="mail-open-chip mail-all"
-          data-track="mail show all"
-          aria-expanded={all}
-          onClick={() => {
-            if (all) shownWhole.delete(m.id);
-            else shownWhole.add(m.id);
-            setAll(!all);
-          }}
-        >
-          {all ? 'Show less' : 'Show all'}
-        </button>
+        // The … of a long mail is under the cut, so the way to the mail as it was sent is here too.
+        <div class="mail-opens mail-all">
+          <button
+            class="mail-open-chip"
+            data-track="mail show all"
+            aria-expanded={all}
+            onClick={() => {
+              if (all) shownWhole.delete(m.id);
+              else shownWhole.add(m.id);
+              setAll(!all);
+            }}
+          >
+            {all ? 'Show less' : 'Show all'}
+          </button>
+          {x.rich && (
+            <button class="mail-open-chip" data-track="mail as sent" title={AS_SENT} onClick={() => asSent(true)}>
+              Show as sent
+            </button>
+          )}
+        </div>
       )}
       {behind && !l.paras.length && dots(false)}
       {behind && open && (
@@ -436,7 +456,7 @@ function MailLetter({ m, text, blocks, foot, quoted, quoteAbove }: { m: P.Messag
           )}
           {quote && <ChatMailBodyLazy m={m} show="quote" />}
           {x.rich && (
-            <button class="mail-open-chip" data-track="mail as sent" title="Show the mail as it was sent: its colours, pictures and layout" onClick={() => asSent(true)}>
+            <button class="mail-open-chip" data-track="mail as sent" title={AS_SENT} onClick={() => asSent(true)}>
               Show as sent
             </button>
           )}
@@ -549,6 +569,10 @@ export function mailMessageMenu(m: P.MessageView, reply: () => void): MenuSpec {
       { label: 'Reply', icon: 'reply', track: 'reply', run: reply },
       { label: many ? 'Reply all in the full editor' : 'Reply in the full editor', icon: 'pencil', track: 'full editor', run: () => openCompose({ kind: many ? 'replyAll' : 'reply', messageId: m.id, threadId: x.threadId, accountId: x.accountId }) },
       { label: 'Forward', icon: 'forward', track: 'forward', run: () => openCompose({ kind: 'forward', messageId: m.id, threadId: x.threadId, accountId: x.accountId }) },
+      // The mail as it was sent (its layout, colours and every picture), or back to its words.
+      ...(x.rich && x.bodyState === 'cached'
+        ? [shownSent(m, !!(bodies.get(m.id)?.blocks ?? x.blocks) || !!x.blocksLater) ? ({ label: 'Just the words', icon: 'fileText', track: 'mail as sent', run: () => showAs(m.id, 'words') } as const) : ({ label: 'Show as sent', icon: 'eye', track: 'mail as sent', run: () => showAs(m.id, 'sent') } as const)]
+        : []),
       ...extras.filter((e) => !trash.includes(e)),
       { kind: 'sep' },
       { label: 'Open the thread on its own', icon: 'mail', track: 'open thread', run: () => openThread(x.threadId, m.id) },
