@@ -131,7 +131,7 @@ export function InPlaceComposerLazy({ open }: { open: ComposeOpen }) {
 }
 
 /** "Draft" over a mail chat's box (Composer.tsx DraftPill): nothing until Mail's chunk is here. */
-export function MailDraftPillLazy(p: { place: string; threads: string[]; address?: string }) {
+export function MailDraftPillLazy(p: { place: string; threads: string[]; address?: string; Draw: (p: { title: string; onClick: () => void }) => preact.JSX.Element }) {
   const { m } = useScreens();
   return m ? <m.DraftPill {...p} /> : null;
 }

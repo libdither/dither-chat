@@ -75,7 +75,7 @@ import {
 import { mailRev } from '../versions.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill, threadsFailed } from '../mail/chats.ts';
 import { openPalette } from './Palette.tsx';
-import { BackBar, ElsewhereRows, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder } from './MailChat.tsx';
+import { BackBar, DraftPillButton, ElsewhereRows, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder } from './MailChat.tsx';
 import { threadRows } from '../mail/elsewhere.ts';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
@@ -2627,7 +2627,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
             !editorIn(c.id) && (
               <>
                 <MailThreadLead c={c} tkey={timelineKey('c', c.id)} />
-                <MailDraftPillLazy place={c.id} threads={[c.id]} />
+                <MailDraftPillLazy place={c.id} threads={[c.id]} Draw={DraftPillButton} />
               </>
             )
           }
@@ -2860,7 +2860,7 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
               {focus.network === 'email' && !reply && <SubjectChip routeId={focus.id} subjects={heldSubjects(tkey)} />}
               {focus.network === 'email' && reply?.mail && <ReplySubject m={reply} />}
               {/* A message left in the full editor for one of its threads (ui/mail/Composer.tsx DraftPill). */}
-              {isMailPlace(focus.id) && <MailDraftPillLazy place={focus.id} threads={heldSubjects(tkey).map((x) => x.threadId)} address={db.mail.chats.get(focus.id)?.address} />}
+              {isMailPlace(focus.id) && <MailDraftPillLazy place={focus.id} threads={heldSubjects(tkey).map((x) => x.threadId)} address={db.mail.chats.get(focus.id)?.address} Draw={DraftPillButton} />}
             </>
           )
         }

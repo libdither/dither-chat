@@ -214,6 +214,7 @@ asked for, never copied into the message table.
     the recipients' pill, "Reply in the full editor" in a message's menu, `r` and `a`, the Undo of a send. A forward
     and a new email float, as before.
   - **On a phone** ⤢ opens the composer as the page it is there.
+  - Tests: `web/test/mail-place.test.ts` (where an editor opens) and `verify-mail.ts`'s in-thread part (`--only=in-thread`).
 - **The subject tag** in a message's head, where the thread changes, has the pill's envelope and bare subject. A
   click or tap opens the thread's card ("3 mails · with Sam Rivera · newest today") with Archive and Star;
   archiving says "Archived · Undo", and an archived thread's tags show the archive glyph. Every mail message's menu

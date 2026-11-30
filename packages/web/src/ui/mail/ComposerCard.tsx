@@ -515,6 +515,13 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const editorApi = useRef<MailEditorApi | null>(null);
   const clientId = useRef<string | null>(null);
   const loadedSig = useRef('');
+  /**
+   * The draft as it opened, before the editor put its quote in. When the editor is ready before the draft is, it says
+   * so in the same pass the draft is first drawn in, and that pass's save check then meets a draft that is neither
+   * new nor the loaded one's latest form: it is still the untouched one.
+   */
+  const openedSig = useRef('');
+  const untouched = (sig: string) => sig === loadedSig.current || sig === openedSig.current;
   const fileInput = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLElement>(null);
   // The state as of the last change, for a change made before the page draws again.
@@ -554,7 +561,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
         setResumed(o.resumed);
         setShowCc(o.draft.cc.length > 0);
         setShowBcc(o.draft.bcc.length > 0);
-        loadedSig.current = JSON.stringify(o.draft);
+        loadedSig.current = openedSig.current = JSON.stringify(o.draft);
         setLoad({ loading: false, error: null });
       },
       (e) => live && setLoad({ loading: false, error: String(e?.message ?? e) }),
@@ -619,7 +626,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const all: P.MailDraft | null = d ? { ...d, files: [...d.files, ...done] } : null;
   const sig = all ? JSON.stringify(all) : '';
   useEffect(() => {
-    if (!key || !all || load.loading || sending === 'sending' || sig === loadedSig.current) return;
+    if (!key || !all || load.loading || sending === 'sending' || untouched(sig)) return;
     if (isBlank(all) && !resumed) return;
     saveDraft(key, all);
   }, [sig]);
@@ -652,7 +659,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
       void deleteDraft(key);
       return false;
     }
-    if (force || sig !== loadedSig.current || draftState.value[key] === 'saving') {
+    if (force || !untouched(sig) || draftState.value[key] === 'saving') {
       saveDraft(key, all);
       void flushDraft(key);
     }

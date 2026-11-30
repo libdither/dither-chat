@@ -70,8 +70,10 @@
  * Mail and its label), then the thread header's Move to Inbox (a copy from All Mail: back in Inbox once, still in All
  * Mail and its label, one message); Move to the trash (out of every mailbox but Trash); nothing off the side.
  *
- *   bun scripts/verify-mail.ts http://127.0.0.1:8700 [screenshot dir] [--html] [--big] [--proton] [--gmail]
+ *   bun scripts/verify-mail.ts http://127.0.0.1:8700 [screenshot dir] [--html] [--big] [--proton] [--gmail] [--only=<parts>]
  * The hub must be a fresh demo hub (--demo) with its own data dir: reading marks threads read.
+ * --only=in-thread,composer runs just those parts of the plain run (phone, desktop, classification, filing, html,
+ * search, in-thread, composer), in the run's own order: for working on one part. A change is checked with the whole run.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -83,8 +85,13 @@ const withHtml = args.includes('--html');
 const bigRun = args.includes('--big');
 const protonRun = args.includes('--proton');
 const gmailRun = args.includes('--gmail');
+const PARTS = ['phone', 'desktop', 'classification', 'filing', 'html', 'search', 'in-thread', 'composer'] as const;
+const only = args.find((a) => a.startsWith('--only='))?.slice(7).split(',');
 const [base, shots] = args.filter((a) => !a.startsWith('--'));
-if (!base) throw new Error('usage: bun scripts/verify-mail.ts <hub url> [screenshot dir] [--html] [--big] [--proton] [--gmail]');
+if (!base) throw new Error('usage: bun scripts/verify-mail.ts <hub url> [screenshot dir] [--html] [--big] [--proton] [--gmail] [--only=<parts>]');
+for (const o of only ?? []) if (!(PARTS as readonly string[]).includes(o)) throw new Error(`--only: no part "${o}" (${PARTS.join(', ')})`);
+/** Whether the plain run does this part: all of them, unless --only names some. */
+const runs = (part: (typeof PARTS)[number]) => !only || only.includes(part);
 if (shots) mkdirSync(shots, { recursive: true });
 
 const boot = (await fetch(`${base}/api/bootstrap`).then((r) => r.json())) as any;
@@ -993,7 +1000,8 @@ async function leftAsLeft(tag: string) {
   check(`${tag}: a reply starts with its quote`, await holds(`!!document.querySelector('.me-rich-doc blockquote, .me-island')`));
   await typeBody('');
   await holds(`!document.querySelector('.me-rich-doc blockquote, .me-island')`);
-  await click(await at('.mc-head .icon-btn', `el => (el.getAttribute('aria-label') ?? '').startsWith('Close')`));
+  // Its chat is open beside the list, so it opened in the box's place: there ✕ is "Back to the box".
+  await click(await at('.mc-head .icon-btn', `el => /^(Close|Back to the box)/.test(el.getAttribute('aria-label') ?? '')`));
   await holds(`!document.querySelector('.mc-layer')`);
   await reply();
   const reopened = () => page.eval<{ quote: boolean; island: boolean; add: boolean }>(`({ quote: !!document.querySelector('.me-rich-doc blockquote'), island: !!document.querySelector('.me-island'), add: !!document.querySelector('.mc-quote-add') })`);
@@ -1979,24 +1987,34 @@ try {
       await big('dither-dark', false, false);
       await big('dither-light', false, false);
     }
-    await phone('dither-dark', true);
-    await phone('dither-light', false);
-    await desktop('dither-dark');
-    await desktop('dither-light');
-    await classification('dither-dark', true);
-    await classification('dither-light', true);
-    await classification('dither-light', false);
-    await classification('dither-dark', false);
-    await filing();
-    if (withHtml) await htmlChecks();
-    await search();
+    if (runs('phone')) {
+      await phone('dither-dark', true);
+      await phone('dither-light', false);
+    }
+    if (runs('desktop')) {
+      await desktop('dither-dark');
+      await desktop('dither-light');
+    }
+    if (runs('classification')) {
+      await classification('dither-dark', true);
+      await classification('dither-light', true);
+      await classification('dither-light', false);
+      await classification('dither-dark', false);
+    }
+    if (runs('filing')) await filing();
+    if (withHtml && runs('html')) await htmlChecks();
+    if (runs('search')) await search();
+    if (runs('in-thread')) {
+      await inThread('dither-dark');
+      await inThread('dither-light');
+    }
     // Last: it sends, which changes the demo world.
-    await inThread('dither-dark');
-    await inThread('dither-light');
-    await composer('dither-light', false);
-    await composerDesktop('dither-light', false);
-    await composerDesktop('dither-dark', true);
-    await composer('dither-dark', true);
+    if (runs('composer')) {
+      await composer('dither-light', false);
+      await composerDesktop('dither-light', false);
+      await composerDesktop('dither-dark', true);
+      await composer('dither-dark', true);
+    }
   }
   check('no errors on the page', !page.errors.length, page.errors.slice(0, 5));
 } catch (e) {
