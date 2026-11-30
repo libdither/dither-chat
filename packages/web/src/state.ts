@@ -279,6 +279,12 @@ export { api, apiHooks } from './api.ts';
 // ------------------------------------------------------------------ applying hub data
 
 const putIdentity = (i: P.IdentityView) => void (put(db, i) && changed('identity'));
+/**
+ * An identity brought with a timeline page: one the client did not know yet goes in without moving `metaRev` (which
+ * would otherwise redraw every sidebar row on a channel switch; this timeline draws it via `timelineChanged`). One it
+ * already knew and that changed still moves `metaRev`.
+ */
+const putPageIdentity = (i: P.IdentityView) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i));
 /** People a page brought that the client may not know yet (For you's items). */
 export const adoptIdentities = (list: P.IdentityView[]) => list.forEach(putIdentity);
 
@@ -681,10 +687,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     let got = t.messages.length;
     if (caught === 'refused') {
       const page = await api<P.MessagePage & { quoted?: P.MessageView[]; conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
-      // A glance or an older page: people the client did not know yet go in without moving `metaRev`, which would
-      // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
-      const quietIds = t.glance || older;
-      page.identities.forEach(quietIds ? (i) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i)) : putIdentity);
+      page.identities.forEach(putPageIdentity);
       if (page.quoted?.length) {
         let updated = false;
         for (const m of page.quoted) {
@@ -760,7 +763,7 @@ async function fromNetwork(t: Timeline, conversationId: string, beforeTs?: numbe
   const r = await api<{ count?: number; done?: boolean }>(`/api/conversations/${conversationId}/history`, { body: { beforeTs, limit: 50 } }).catch(() => null);
   if (!r?.count) return false;
   const page = await api<P.MessagePage>(`/api/conversations/${conversationId}/messages?limit=60${beforeTs ? `&before=${beforeTs}` : ''}`).catch(() => null);
-  page?.identities.forEach(beforeTs !== undefined ? (i) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i)) : putIdentity);
+  page?.identities.forEach(putPageIdentity);
   if (page?.messages.length) mergeMessages(t.messages, page.messages);
   return !r.done;
 }
@@ -774,7 +777,7 @@ async function streamFromNetwork(t: Timeline, channelId: string, before?: P.Mess
   if (!r?.count) return false;
   const cursor = before ? `&before=${before.ts}:${encodeURIComponent(before.id)}` : '';
   const page = await api<P.MessagePage>(`/api/conversations/${channelId}/stream?limit=60${cursor}`).catch(() => null);
-  page?.identities.forEach(before ? (i) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i)) : putIdentity);
+  page?.identities.forEach(putPageIdentity);
   if (page?.messages.length) mergeMessages(t.messages, page.messages);
   return !r.done || !!page?.hasMore;
 }
@@ -790,7 +793,7 @@ export async function jumpTo(conversationId: string, messageId: string) {
   }
   const page = await api<P.MessageContext>(`/api/messages/${messageId}/context`).catch(() => null);
   if (!page) return toast({ kind: 'error', title: 'Message not found', body: 'It may have been deleted.' });
-  page.identities.forEach(putIdentity);
+  page.identities.forEach(putPageIdentity);
   timelines.set(key, { key, messages: page.messages, hasMore: page.hasMore, loading: false, detached: page.hasNewer });
   timelineChanged(key);
 }
