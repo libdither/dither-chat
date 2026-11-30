@@ -352,6 +352,10 @@ describe('how you answer someone, over all of it', () => {
     }, at);
     const v = w.mail().get(tid(w.hub, '<q3@x>'))!;
     expect(v.reasons.some((r) => /^You usually reply to Sam Rivera within 30 minutes; unanswered for 2 hours/.test(r))).toBe(true);
+    // A brand-new thread from a correspondent you answer regularly inherits their pooled relationship strength.
+    const exp = w.attention.explain(tid(w.hub, '<q3@x>')) as { relationship: number; parts: Record<string, number> };
+    expect(exp.relationship).toBeGreaterThan(0.25);
+    expect(exp.parts.relationship).toBeGreaterThan(6);
     // Chat's scoring of the same person sums these (attention.ts otherTallies), and nobody else's.
     const person = w.chat.one<{ person_id: string }>('SELECT person_id FROM identity WHERE id = ?', hubId('idn', 'email', SAM.email))!.person_id;
     const t = w.attention.otherTallies!(person);

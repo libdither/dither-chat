@@ -83,6 +83,27 @@ describe('the owed table', () => {
     expect(owedChance(chat, 'direct', 0.5, 0)).toBeLessThan(0.1);
   });
 
+  test('a huge low-reply mail tail does not drag high-reply correspondents down, and first-time senders stay in bucket 2', () => {
+    const turns: OwedTurn[] = [];
+    // 500 unanswered one-off personal emails (rate = 0.5 on first contact, then bucket 0 for repeat senders).
+    for (let i = 0; i < 500; i++) {
+      const addressed = T0 + i * DAY;
+      turns.push({ conversationId: `oneoff_${i}`, shape: 'direct', authorKey: `stranger_${i % 50}`, addressed, answeredAt: null, timed: true });
+    }
+    // 40 turns from a regular correspondent answered 90% of the time within 4 hours (lands cleanly in bucket 4).
+    for (let i = 0; i < 40; i++) {
+      const addressed = T0 + (600 + i * 2) * DAY;
+      turns.push({ conversationId: `reg_${i}`, shape: 'direct', authorKey: 'close', addressed, answeredAt: i % 10 === 0 ? null : addressed + 4 * HOUR, timed: true });
+    }
+    const t = fitOwedTable(turns, { now: T0 + 2000 * DAY, prior: DEFAULT_MAIL_OWED_TABLE });
+    // First-time senders (rate = 0.5) fall into bucket 2 (< 0.51), not bucket 3.
+    expect(t.rateEdges[2]).toBe(0.51);
+    expect(t.turns.direct[4]).toBeGreaterThan(20);
+    expect(owedChance(t, 'direct', 0.85, 0)).toBeGreaterThan(0.75);
+    expect(owedChance(t, 'direct', 0.85, 3 * HOUR)).toBeGreaterThan(0.75);
+    expect(owedChance(t, 'direct', 0.85, 6 * HOUR)).toBeGreaterThan(0.4);
+  });
+
   test('a turn still open within its window, and a reaction, say nothing about how turns end', () => {
     const now = T0 + 10 * DAY;
     const turns: OwedTurn[] = Array.from({ length: 300 }, (_, i) => ({ conversationId: 'c', shape: 'direct', authorKey: 'p', addressed: now - HOUR - i, answeredAt: null, timed: true }));

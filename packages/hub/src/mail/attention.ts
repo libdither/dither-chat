@@ -139,7 +139,7 @@ class MailAttention implements AttentionSource {
     }
     try {
       const t = JSON.parse(s.one<{ value: string }>(`SELECT value FROM mail_setting WHERE key = 'owedTable'`)?.value ?? 'null');
-      if (validTable(t, MAIL_OWED_AGES)) this.owedTable = t;
+      if (validTable(t, MAIL_OWED_AGES) && t.rateEdges.join(',') === DEFAULT_MAIL_OWED_TABLE.rateEdges.join(',')) this.owedTable = t;
     } catch {
       // A table of another shape: the default until the next fit.
     }
@@ -398,7 +398,7 @@ class MailAttention implements AttentionSource {
       members: place.members,
       lastMessageAt: t.last_at,
       state,
-      author: turn?.authorKey ? this.authorTally(turn.authorKey, now) : null,
+      author: (turn?.authorKey ?? other) ? this.authorTally((turn?.authorKey ?? other)!, now) : null,
       authorName: this.nameOf(other, t),
       unread: unread.length,
       mentions: unread.filter((m) => m.addressed === 'to').length,

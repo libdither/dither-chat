@@ -179,8 +179,9 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
   const last = c.lastMessageAt ?? 0;
   const listed = (unread > 0 && t - last <= W.unread) || (!!turn && t - turn.addressed! <= W.owed) || t - last <= W.recent || (there !== null && t - there <= W.opened);
   if (!listed) return null;
-  const person = turn?.authorKey?.startsWith('per_') ? turn.authorKey : null;
-  const author = turn?.authorKey ? sumTallies([...(w.mailTallies?.get(turn.authorKey)?.values() ?? []), ...(person ? (w.tallies.get(person)?.values() ?? []) : [])], t) : null;
+  const authorKey = turn?.authorKey ?? (m.from ? (w.personOf?.get(m.from) ?? m.from) : null);
+  const person = authorKey?.startsWith('per_') ? authorKey : null;
+  const author = authorKey ? sumTallies([...(w.mailTallies?.get(authorKey)?.values() ?? []), ...(person ? (w.tallies.get(person)?.values() ?? []) : [])], t) : null;
   const sender = m.from ? (w.personOf?.get(m.from) ?? null) : null;
   return {
     conv: c,
