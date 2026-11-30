@@ -152,7 +152,7 @@
     "js/shared/Video.bytes": { "measured": 1043, "budget": 1064 },
     "js/shared/Video.gzip": { "measured": 654, "budget": 662 },
     "js/shared/cutsettings.bytes": { "measured": 477, "budget": 487 },
-    "js/shared/cutsettings.gzip": { "measured": 344, "budget": 345 },
+    "js/shared/cutsettings.gzip": { "measured": 346, "budget": 353, "reason": "Chunk import hash fluctuation (+1-2 gzip bytes) after #476 updated web mail preload calls; previous budget of 345 left only 1 byte of headroom over 344 measured" },
     "js/shared/discard.bytes": { "measured": 684, "budget": 698, "reason": "The mail editor (docs/mail.md \"Writing\"): rich text with pictures in place, Markdown and HTML views, forwards and quotes kept whole; the rich editor and the CodeMirror views load as chunks of their own when a message is first written" },
     "js/shared/discard.gzip": { "measured": 441, "budget": 450 },
     "js/shared/dist.bytes": { "measured": 10649, "budget": 10862 },
