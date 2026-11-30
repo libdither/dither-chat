@@ -8,7 +8,7 @@ import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { clock, fullTime } from '../format.ts';
-import { clockOf, clocksRev, fullWallClock, theirTimeAt } from '../theirclock.ts';
+import { clockOf, clockRev, fullWallClock, theirTimeAt } from '../theirclock.ts';
 import { Icon } from './icons.tsx';
 
 export interface DayCard {
@@ -62,8 +62,8 @@ export function dayCardProps(card: Omit<DayCard, 'el'>) {
  * as a tooltip and yours opens the card too; on a touch screen only theirs does, on a tap.
  */
 export function TimeStamps({ m, name, hover }: { m: P.MessageView; name: string; hover: boolean }) {
-  clocksRev.value;
   const id = m.authorId!;
+  clockRev(id).value;
   const c = clockOf(id);
   const t = c ? theirTimeAt(c, m.ts) : null;
   return (

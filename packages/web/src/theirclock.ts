@@ -4,7 +4,7 @@
  * messages are drawn, and kept a few hours; and their time at a moment, to show beside yours.
  */
 import type * as P from '@dither-chat/protocol';
-import { signal } from '@preact/signals';
+import { batch, signal, type Signal } from '@preact/signals';
 import { api } from './api.ts';
 import { zoneOffset } from './format.ts';
 
@@ -17,8 +17,18 @@ const wanted = new Set<string>();
 const inFlight = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 
-/** Bumped when clocks come in: what shows one reads it, and is drawn again. */
-export const clocksRev = signal(0);
+/**
+ * Each author's change signal, bumped only when their clock changes (comes in, or comes in different): what shows
+ * one reads its author's, so an answer redraws only the times whose clock moved, not every message's (an answer
+ * that changes nothing, as most asks-again do, redraws none).
+ */
+const revs = new Map<string, Signal<number>>();
+export function clockRev(identityId: string): Signal<number> {
+  let s = revs.get(identityId);
+  if (!s) revs.set(identityId, (s = signal(0)));
+  return s;
+}
+const bump = (ids: string[]) => batch(() => ids.forEach((id) => revs.get(id) && revs.get(id)!.value++));
 
 /** This device's zone, as the hub is told it. */
 export const myZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -46,10 +56,15 @@ async function flush() {
   try {
     const v = await api<P.TheirClocksView>(`/api/people/clocks?ids=${ids.join(',')}&tz=${encodeURIComponent(myZone())}`);
     const now = Date.now();
-    for (const id of ids) kept.set(id, { clock: v.clocks[id] ?? null, at: now });
-    // A profile is being asked for a zone: ask again shortly, once it has come.
-    if (v.asking?.length) setTimeout(() => v.asking!.forEach((id) => (kept.delete(id), want(id))), ASKING_AGAIN_MS);
-    clocksRev.value++;
+    const moved: string[] = [];
+    for (const id of ids) {
+      const clock = v.clocks[id] ?? null;
+      if (JSON.stringify(kept.get(id)?.clock ?? null) !== JSON.stringify(clock)) moved.push(id);
+      kept.set(id, { clock, at: now });
+    }
+    // A profile is being asked for a zone: ask again shortly, once it has come. What is kept shows meanwhile.
+    if (v.asking?.length) setTimeout(() => v.asking!.forEach(want), ASKING_AGAIN_MS);
+    bump(moved);
   } catch {
     // Asked again the next time one is drawn.
   } finally {
@@ -60,7 +75,7 @@ async function flush() {
 /** Their clock changed here (a zone set by hand): forget it, so it is asked for again. */
 export function forgetClock(identityId: string) {
   kept.delete(identityId);
-  clocksRev.value++;
+  bump([identityId]);
 }
 
 /** Their offset from UTC at a moment, in minutes east; null for a zone this browser does not know. */
