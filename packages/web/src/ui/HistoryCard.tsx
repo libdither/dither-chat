@@ -30,7 +30,7 @@ const LONG = new Set(['topic', 'bio']);
 const PICTURE = new Set(['avatar', 'banner']);
 
 /** A setting's value in words. Older entries kept it as text ("604800", "true"). */
-function settingValue(key: P.AboutKey, v: unknown): string {
+export function settingValue(key: P.AboutKey, v: unknown): string {
   if (v === null || v === undefined) return 'nothing';
   const parsed: unknown = typeof v !== 'string' ? v : v === 'true' ? true : v === 'false' ? false : /^\d+$/.test(v) ? Number(v) : v;
   return valueText(key, parsed);
