@@ -89,9 +89,11 @@ shows and was sent), `activityMove { rect }`, `activityCover { covered }`, `acti
 
 - `packages/hub/test/surfaces.test.ts`: what the hub keeps and says, the rules above, and the routes.
 - `packages/hub/test/demosurface.test.ts`: the stand-in's screen with a small VNC viewer, and its account's side.
+- `packages/web/test/versions.test.ts`: the `activities` event is no change to the lists (syncmodel.ts `NOT_DB`), so
+  an app starting draws its strip and no row again.
 - `scripts/verify-surfaces.ts`, in CI's `boot` job: the built page in headless Chromium against a demo hub of its own.
-  Show in Discord for a message and a channel, with the picked message found in the picture; an app starting and
-  ending drawing the strip and no list again; Join, the crop's geometry,
+  Show in Discord for a message and a channel, with the picked message found in the picture; an app listed as it
+  starts and gone as it ends; Join, the crop's geometry,
   and presses through it landing on the square that was clicked, at two window sizes and after the app moves; the
   client's dialog answered through the page; Whole Screen, Open, Leave; an app ending under its window; a voice
   channel's app refused; no entry on Matrix; Signal's question answered no and yes; and a phone.
