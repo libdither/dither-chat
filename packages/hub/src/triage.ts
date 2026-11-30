@@ -28,7 +28,8 @@ import { namedTokens } from './mentionrefs.ts';
 import { describeActivity, type ActivityStore, type Features } from './activity.ts';
 import { alertBar, emptyModel, judgedAlert, THRESHOLDS, UNJUDGED, words, type Facts, type Level, type Model, type Namer } from './learn.ts';
 import { InteractionLog } from './interact.ts';
-import { BAND_DECISION, emptyAttnModel, loudness, momentKeys, participationOf, type Participation } from './loudness.ts';
+import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, type Participation } from './loudness.ts';
+import { bondAt, bondScale, groupBondAt } from './bonds.ts';
 import type { LoudLearner } from './loudlearn.ts';
 import type { StoredLoud } from './store.ts';
 import { blockedByYou, requestHeld } from './add.ts';
@@ -74,8 +75,8 @@ export const STOP_QUESTION = 'Does this message need the reader to stop what the
 export const JUDGE_CHARS = 500;
 /** A place or person you marked "should have alerted" may be read by the local model for this long. */
 export const MARKED_FOR = 90 * 86_400_000;
-/** Small groups up to this size get a first-contact novelty boost on their initial burst before you've ever spoken or visited. */
-const NOVEL_GROUP_MAX = 10;
+/** Brand-new groups get a first-contact novelty boost on their initial burst when intimacy or closeness >= NOVEL_FLOOR. */
+const NOVEL_FLOOR = 0.3;
 const NOVEL_BURST_MS = 10 * 60_000;
 /**
  * Networks whose messages a machine writes: T3 Code's coding threads and calendars. Your keywords never match there,
@@ -107,6 +108,8 @@ export class Triage {
   momentOf: ((now: number) => { desk: boolean; sinceSound: number | null }) | null = null;
   /** The inbox's needs-reply chance for a chat (attention.ts), where it has one. */
   owedOf: ((conversationId: string) => number | null) | null = null;
+  /** Non-blocking people-graph closeness map (`person_id` and `identity_id` → monthly pairs, bonds.ts). */
+  bonds: (() => ReadonlyMap<string, number[]> | null) | null = null;
   private interactions: InteractionLog | null = null;
   private markedCache: { at: number; convs: Set<string>; authors: Set<string> } | null = null;
 
@@ -362,10 +365,20 @@ export class Triage {
     const lastOwn = fold.lastOwn(m.conversation_id);
     const sinceOwn = lastOwn !== null && lastOwn <= m.ts ? m.ts - lastOwn : null;
     const answerRate = fold.answerRate(m.conversation_id, m.ts);
-    if (f.shape === 'group' && !f.cap && !f.bot && (f.members ?? 0) > 0 && (f.members ?? 0) <= NOVEL_GROUP_MAX && lastOwn === null && this.isNovelGroup(m.conversation_id, m.ts)) {
+    const chatter = fold.chatter(m.conversation_id, m.ts);
+    const chatterVal = Math.round(chatterScale(chatter.msgsPerDay) * 1000) / 1000;
+    if (chatterVal > 0) f.chatter = chatterVal;
+    const part: Participation = participationOf(f.shape, f.members, sinceOwn, answerRate, chatter);
+    if (
+      f.shape === 'group' &&
+      !f.cap &&
+      !f.bot &&
+      lastOwn === null &&
+      Math.max(part.intimacy, f.chatBond ?? 0, f.authorBond ?? 0) >= NOVEL_FLOOR &&
+      this.isNovelGroup(m.conversation_id, m.ts)
+    ) {
       f.novel = true;
     }
-    const part: Participation = participationOf(f.shape, f.members, sinceOwn, answerRate);
     const marked = this.marked(now);
     const eligible =
       !f.cap &&
@@ -380,7 +393,7 @@ export class Triage {
         !!f.keyword ||
         !!f.novel ||
         part.recent >= 0.25 ||
-        (f.shape === 'group' && part.intimacy >= 0.35 && part.habit >= 0.1) ||
+        (f.shape === 'group' && ((part.intimacy >= 0.35 && part.habit >= 0.1) || ((f.authorBond ?? 0) >= 0.55 && part.intimacy >= 0.22))) ||
         (f.shape !== 'group' && part.habit >= 0.1) ||
         marked.convs.has(m.conversation_id) ||
         (!!f.author && marked.authors.has(f.author)));
@@ -505,12 +518,28 @@ export class Triage {
       m.ts,
     );
     const members = c.shape === 'group' ? (s.one<Row>('SELECT COUNT(*) AS n FROM participant WHERE conversation_id = ?', c.id)?.n ?? 0) : 0;
+    const authorKey: string | null = author?.person_id ?? author?.id ?? null;
+    const bonds = this.bonds?.() ?? null;
+    const authorBond = bonds && authorKey && !author?.is_bot ? Math.round(bondScale(bondAt(bonds.get(authorKey), m.ts)) * 1000) / 1000 : undefined;
+    let chatBond: number | undefined;
+    if (bonds && c.shape === 'group') {
+      const peers = s
+        .raw<{ k: string }>(
+          `SELECT COALESCE(i.person_id, pa.identity_id) AS k FROM participant pa JOIN identity i ON i.id = pa.identity_id
+           LEFT JOIN person p ON p.id = i.person_id
+           WHERE pa.conversation_id = ? AND i.is_bot = 0 AND (p.is_self IS NULL OR p.is_self = 0)
+             AND pa.identity_id NOT IN (SELECT self_identity FROM account WHERE self_identity IS NOT NULL)`,
+          c.id,
+        )
+        .map((r) => r.k);
+      chatBond = groupBondAt(peers, bonds, m.ts);
+    }
     return {
       network: c.network,
       shape: c.shape,
       conversation: c.id,
       spaces: this.ancestors(parent ?? c.id).map((x) => x.id as string),
-      author: author?.person_id ?? author?.id ?? null,
+      author: authorKey,
       bot: !!author?.is_bot,
       mention: !!m.mentions_self && !m.mentions_all && !m.mentions_group,
       everyone: !!m.mentions_self && !!m.mentions_all,
@@ -524,6 +553,8 @@ export class Triage {
       long: m.body.length > 280,
       known: !!author?.person_id,
       ...(members > 0 ? { members } : {}),
+      ...(authorBond !== undefined ? { authorBond } : {}),
+      ...(chatBond !== undefined ? { chatBond } : {}),
       ...(c.variant === 'follow' ? { followed: true } : {}),
     };
   }

@@ -621,14 +621,19 @@ describe('the hub learns from your opens', () => {
     expect(r.due()).toBe(false);
   });
 
-  test('groupSize feature, SEND_VALUE = 3, passive glance filter, and RANK_MODEL_VERSION refit', async () => {
-    const dmF = rankFeatures(input({ shape: 'direct', members: 2 }), scoreConversation(input({ shape: 'direct', members: 2 })));
-    const smallG = rankFeatures(input({ shape: 'group', members: 4 }), scoreConversation(input({ shape: 'group', members: 4 })));
-    const largeG = rankFeatures(input({ shape: 'group', members: 200 }), scoreConversation(input({ shape: 'group', members: 200 })));
+  test('groupSize, bond, chatter, SEND_VALUE = 3, passive glance filter, and RANK_MODEL_VERSION refit', async () => {
+    const dmF = rankFeatures(input({ shape: 'direct', members: 2 }), scoreConversation(input({ shape: 'direct', members: 2 })), 0.85);
+    const smallG = rankFeatures(input({ shape: 'group', members: 4 }), scoreConversation(input({ shape: 'group', members: 4 })), 0.6);
+    const busyIn = input({ shape: 'group', members: 200, state: { ...freshState(), at: NOW, received: 1000 } });
+    const largeG = rankFeatures(busyIn, scoreConversation(busyIn), 0.1);
     expect(dmF.groupSize).toBe(0);
+    expect(dmF.bond).toBeCloseTo(0.85, 3);
     expect(smallG.groupSize).toBeCloseTo(0.125, 3);
+    expect(smallG.bond).toBeCloseTo(0.6, 3);
     expect(largeG.groupSize).toBeGreaterThan(0.8);
     expect(largeG.groupSize).toBeLessThanOrEqual(1);
+    expect(largeG.chatter).toBeGreaterThan(0.5);
+    expect(dmF.chatter).toBe(0);
     // High send probability carries 3x weight over passive open (SEND_VALUE = 3).
     const highSend = predict({ ...PRIOR, send: { bias: 2 } }, dmF);
     const lowSend = predict({ ...PRIOR, send: { bias: -4 } }, dmF);

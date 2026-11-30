@@ -604,8 +604,10 @@ against, and a ceiling a later fit can use: a row that was never on screen canno
 **Features**, all metadata: the formula's score, how long since you were there (an hour and a day half-life, and
 never), since the latest message (the same two), since you wrote, unread messages and mentions, the owed and
 conversation-going-on parts, an alert or Conversation message still unread (`pinged`), relationship strength, noise,
-decayed visits and minutes, the shape (DM, group, notes), and `groupSize` (`min(log2(members / 2) / 8, 1)` for group
-chats) so small groups and large megagroups can separate cleanly. Never what was said. Triage's importance reaches it
+decayed visits and minutes, the shape (DM, group, notes), `groupSize` (`min(log2(members / 2) / 8, 1)` for group
+chats), `bond` (log-compressed people-graph closeness from `closeness.ts` for DM peers and top-3 group participants),
+and `chatter` (log-compressed trailing messages/day from `ConvState.received`) so intimate groups and high-volume
+megagroups separate cleanly. Never what was said. Triage's importance reaches it
 only through the formula's score. The inbox as rebuilt for learning (`seenAt` in `rankhistory.ts`) reads alerts,
 Conversations and importance as the live score does; it does not replay a swipe, so a row swiped away counts a
 little more there than it did.

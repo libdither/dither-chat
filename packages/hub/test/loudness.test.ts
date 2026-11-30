@@ -78,6 +78,22 @@ describe('the scale', () => {
     expect(regularSmall.loudness).toBeGreaterThan(loudness(input({ facts: facts({ shape: 'group', members: 4 }), alert: 0.01, part: participationOf('group', 4, null, 0) }), m).loudness);
   });
 
+  test('closeness bonds, active speakers, and trailing chatter velocity shape group want smoothly', () => {
+    // Active speakers vs lurkers: a 40-member group with only 4 active speakers is warmer than one with 35 active speakers.
+    expect(intimacyOf('group', 40, 4, 30)).toBeGreaterThan(intimacyOf('group', 40, 35, 30));
+    // People-graph closeness boosts a close friend in a group over a stranger in the same group.
+    const basePart = participationOf('group', 12, null, 0);
+    const stranger = loudness(input({ facts: facts({ shape: 'group', members: 12, known: false, authorBond: 0, chatBond: 0 }), alert: undefined, part: basePart }), m);
+    const closeFriend = loudness(input({ facts: facts({ shape: 'group', members: 12, known: true, authorBond: 0.9, chatBond: 0.8 }), alert: undefined, part: basePart }), m);
+    expect(closeFriend.loudness).toBeGreaterThan(stranger.loudness);
+    // Trailing chatter velocity damps a noisy 6-person group where you never speak, but spares one where you actively participate.
+    const quietSmall = participationOf('group', 6, null, 0, { msgsPerDay: 1, activeSpeakers: 3, share: 0, total: 10 });
+    const noisyLurk = participationOf('group', 6, null, 0, { msgsPerDay: 100, activeSpeakers: 5, share: 0, total: 100 });
+    const noisyMine = participationOf('group', 6, null, 0, { msgsPerDay: 100, activeSpeakers: 5, share: 0.35, total: 100 });
+    expect(wantPrior(facts({ shape: 'group', members: 6 }), noisyLurk)).toBeLessThan(wantPrior(facts({ shape: 'group', members: 6 }), quietSmall));
+    expect(wantPrior(facts({ shape: 'group', members: 6 }), noisyMine)).toBeGreaterThan(wantPrior(facts({ shape: 'group', members: 6 }), noisyLurk));
+  });
+
   test('a second sound within minutes costs more than the first', () => {
     const first = loudness(input({ alert: 0.6 }), m);
     const burst = loudness(input({ alert: 0.6, moment: { ...free, sinceSound: 2 * MIN } }), m);
@@ -184,7 +200,7 @@ describe('each answer moves only the part it names', () => {
     expect(mBad.moment.desk).toBeGreaterThan(0);
     expect(mBad.moment.desk).toBeLessThanOrEqual(1.5);
     const oneBad = trainAttn(routed(ans({ answer: 'quieter', reason: 'bad_moment' }), base, 1), new Set(), 0);
-    expect(oneBad.moment.desk).toBeCloseTo(0.25, 2);
+    expect(oneBad.moment.desk).toBeCloseTo(0.4, 2);
   });
 
   test('what you did: direct engagement positives and real negative burst outcomes', () => {

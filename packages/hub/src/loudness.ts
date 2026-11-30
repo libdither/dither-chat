@@ -49,51 +49,105 @@ const UNJUDGED = 0.02;
 /** An unjudged message that is directly to you or in a brand-new small group: not known to keep for days. */
 const UNJUDGED_DIRECT = 0.12;
 
-/** Continuous participation in a conversation, scaled by social topology (intimacy). */
+/** Continuous participation in a conversation, scaled by social topology (intimacy) and chatter volume. */
 export interface Participation {
-  /** 1 for a DM, 1 / log2(max(2, members)) for a group, 0.1 for a channel/thread. */
+  /** 1 for a DM, 1 / log2(effectiveSize) for a group (blending members and active speakers), 0.1 for a channel/thread. */
   intimacy: number;
   /** Smoothly decaying recency of your last message here, 0 to 1 (half-life scales with intimacy). */
   recent: number;
-  /** Long-term opening-answer habit here, 0 to 1, scaled down for large groups. */
+  /** Long-term opening-answer habit here, 0 to 1, scaled by effective intimacy. */
   habit: number;
+  /** Log-compressed trailing chatter velocity (0..1, log1p(msgsPerDay) / log1p(100)). */
+  chatter?: number;
+  /** Your decayed share of messages here (0..1, Laplace-smoothed). */
+  share?: number;
+  /** Distinct non-self speakers over the last 14 days, when known. */
+  activeSpeakers?: number;
 }
 
-/** Social intimacy of a place: 1 for a DM, 1 / log2(members) for a group, 0.1 for a channel or thread. */
-export function intimacyOf(shape: string, members?: number): number {
+/** Trailing chatter stats from interact.ts (`Interactions.chatter`). */
+interface ChatterStats {
+  msgsPerDay: number;
+  activeSpeakers: number;
+  share: number;
+  total: number;
+}
+
+/** Log-compressed trailing message velocity, 0 (silent/new) to 1 (100+ msgs/day). */
+export const chatterScale = (msgsPerDay: number) => Math.min(1, Math.log1p(Math.max(0, msgsPerDay)) / Math.log1p(100));
+
+/**
+ * Social intimacy of a place: 1 for a DM, 1 / log2(effectiveSize) for a group, 0.1 for a channel or thread.
+ * As message history accumulates (`historyTotal`), raw `members` smoothly blends with `sqrt(members * (activeSpeakers + 1))`
+ * so lurkers in a quiet friend group don't dilute its intimacy while noisy megagroups stay quiet.
+ */
+export function intimacyOf(shape: string, members?: number, activeSpeakers?: number, historyTotal = 0): number {
   if (shape === 'direct') return 1;
-  if (shape === 'group') return members && members > 0 ? 1 / Math.log2(Math.max(2, members)) : 0.35;
+  if (shape === 'group') {
+    const raw = members && members > 0 ? Math.max(2, members) : 6;
+    let eff = raw;
+    if (activeSpeakers !== undefined && historyTotal > 0) {
+      const w = Math.min(1, historyTotal / 15);
+      const active = Math.max(2, activeSpeakers + 1);
+      const adjusted = members && members > 0 ? Math.sqrt(raw * active) : active;
+      eff = (1 - w) * raw + w * adjusted;
+    }
+    return 1 / Math.log2(Math.max(2, eff));
+  }
   return 0.1;
 }
 
 /** Continuous participation features as of a message: smooth decay instead of a 24h cliff or 10% threshold. */
-export function participationOf(shape: string, members: number | undefined, sinceOwn: number | null, answerRate: number): Participation {
-  const intimacy = intimacyOf(shape, members);
+export function participationOf(shape: string, members: number | undefined, sinceOwn: number | null, answerRate: number, chatter?: ChatterStats): Participation {
+  const intimacy = intimacyOf(shape, members, chatter?.activeSpeakers, chatter?.total ?? 0);
   // Half-life: ~2.25h in a DM, ~75m in a 4-person group, ~33m in a 100-person group, ~27m in a channel.
   const halfLife = 15 * MIN + intimacy * 2 * HOUR;
   const recent = sinceOwn !== null ? 2 ** (-Math.max(0, sinceOwn) / halfLife) : 0;
   const habit = Math.min(1, Math.max(0, answerRate) * (shape === 'group' ? Math.min(1, intimacy * 2.5) : 1));
-  return { intimacy: round3(intimacy), recent: round3(recent), habit: round3(habit) };
+  const chatterScore = chatter ? round3(chatterScale(chatter.msgsPerDay)) : 0;
+  const share = chatter ? round3(Math.min(1, Math.max(0, chatter.share))) : 0;
+  return {
+    intimacy: round3(intimacy),
+    recent: round3(recent),
+    habit: round3(habit),
+    ...(chatterScore > 0 ? { chatter: chatterScore } : {}),
+    ...(share > 0 ? { share } : {}),
+    ...(chatter?.activeSpeakers ? { activeSpeakers: chatter.activeSpeakers } : {}),
+  };
 }
 
-/** Starting want probability from social topology and rules alone (never from a separate tier model). */
+/** Starting want probability from social topology, people-graph closeness, and trailing chatter volume. */
 export function wantPrior(f: Facts, part: Participation): number {
   if (f.bot) return 0.2;
-  if (f.shape === 'direct') return f.known ? 0.88 : 0.8;
+  const chatter = part.chatter ?? f.chatter ?? 0;
+  const share = part.share ?? 0;
+  // High volume where you rarely speak damps want; chats where you contribute >= 1/3 of messages aren't penalized as noise.
+  const noise = chatter * (1 - Math.min(1, share * 3));
+  if (f.shape === 'direct') {
+    const base = f.known ? 0.85 : 0.78;
+    const bond = f.authorBond ?? (f.known ? 0.3 : 0.2);
+    return clampP(base + 0.1 * bond);
+  }
   if (f.followed) return 0.78;
-  if (f.mention || f.reply) return 0.85;
+  if (f.mention || f.reply) return clampP(0.85 + 0.08 * (f.authorBond ?? 0));
   if (f.group || f.keyword) return 0.75;
   if (f.shape === 'group') {
     if (f.cap || f.native === 'none') return 0.15;
     let base = 0.08 + 0.65 * part.intimacy;
-    if (f.known) base += 0.06 * part.intimacy;
+    if (f.authorBond !== undefined || f.chatBond !== undefined) {
+      const bond = 0.55 * (f.authorBond ?? 0) + 0.45 * (f.chatBond ?? 0);
+      base += 0.28 * bond * (0.4 + 0.6 * part.intimacy);
+    } else if (f.known) {
+      base += 0.06 * part.intimacy;
+    }
+    base -= 0.28 * noise * (1 - 0.5 * part.intimacy);
     if (f.novel) base = Math.max(base, 0.82);
-    return clampP(base);
+    return clampP(Math.max(0.05, base));
   }
   if (f.cap || f.native === 'none') return 0.12;
   if (f.everyone && f.notify) return 0.4;
-  if (f.notify && f.native === 'all') return 0.44;
-  return clampP(0.05 + 0.3 * (f.score ?? 0.15));
+  if (f.notify && f.native === 'all') return clampP(Math.max(0.12, 0.44 - 0.15 * noise));
+  return clampP(Math.max(0.03, 0.05 + 0.3 * (f.score ?? 0.15) + 0.12 * (f.authorBond ?? 0) - 0.08 * noise));
 }
 
 const WANT_RECENT = 1.2;
@@ -116,7 +170,7 @@ const MOMENT_START: Record<string, number> = { all: 0, desk: Math.log(3), 'hour:
 /** How far your answers may move a moment's cost from its start, in log. */
 const MOMENT_REACH = 1.5;
 /** L2 shrinkage on moment cost updates: a few answers move it cleanly without drifting unboundedly. */
-const MOMENT_LAMBDA = 3;
+const MOMENT_LAMBDA = 1.5;
 /** Your nudge (Settings: how readily it sounds), on the cost of a sound. */
 const NUDGE: Record<P.AttentionPrefs['readily'], number> = { less: 1.6, learned: 1, more: 0.6 };
 
@@ -180,11 +234,16 @@ const logit = (p: number) => Math.log(clampP(p) / (1 - clampP(p)));
 
 const partOf = (f: Facts, p?: Participation): Participation => (f.bot ? { intimacy: 0, recent: 0, habit: 0 } : (p ?? { intimacy: intimacyOf(f.shape, f.members), recent: 0, habit: 0 }));
 
-/** The features of a message for the want and can-wait models: learn.ts's, plus smooth participation. */
+/** The features of a message for the want and can-wait models: learn.ts's, plus smooth participation, chatter, and closeness. */
 function attnFeatures(f: Facts, ws: readonly string[], part: Participation): [string, number][] {
   const out = features(f, ws);
   if (part.recent > 0.01) out.push(['part:recent', part.recent]);
   if (part.habit > 0.01) out.push(['part:habit', part.habit]);
+  const chatter = part.chatter ?? f.chatter ?? 0;
+  if (chatter > 0.05) out.push(['part:chatter', chatter]);
+  if ((part.share ?? 0) > 0.02) out.push(['part:share', part.share!]);
+  if ((f.authorBond ?? 0) > 0.05) out.push(['bond:author', f.authorBond!]);
+  if ((f.chatBond ?? 0) > 0.05) out.push(['bond:chat', f.chatBond!]);
   return out;
 }
 
@@ -206,6 +265,7 @@ function attnLambda(k: string): number {
     case 'space':
       return interaction ? 8.0 : 6.0;
     case 'part':
+    case 'bond':
       return 5.0;
     case 'all':
       return 80;
@@ -222,12 +282,12 @@ function attnLambda(k: string): number {
 function waitLambda(k: string): number {
   const kind = kindOf(k);
   const base = attnLambda(k);
-  return kind === 'conv' || kind === 'author' || kind === 'w' ? base * 0.5 : base;
+  return kind === 'conv' || kind === 'author' ? base * 0.75 : base;
 }
 
-/** A person, not a channel, a bot or a mail list: owed is about people only. */
-const isPerson = (f: Pick<Facts, 'shape' | 'bot' | 'author' | 'known' | 'mention' | 'reply' | 'members'>) =>
-  !f.bot && !!f.author && (f.shape === 'direct' || (f.shape === 'group' && (!!f.mention || !!f.reply || (!!f.known && (!f.members || f.members <= 10)))));
+/** A person, not a channel, a bot or a mail list: owed is about people only (group intimacy scales it smoothly). */
+const isPerson = (f: Pick<Facts, 'shape' | 'bot' | 'author' | 'known' | 'mention' | 'reply' | 'authorBond'>, intimacy: number) =>
+  !f.bot && !!f.author && (f.shape === 'direct' || (f.shape === 'group' && (!!f.mention || !!f.reply || ((!!f.known || (f.authorBond ?? 0) >= 0.3) && intimacy >= 0.25))));
 
 /** Where the parts stand for a message, in log-odds and costs, before the bands. */
 interface Resolved {
@@ -256,20 +316,28 @@ function score(r: Resolved): Scored {
   const lost = (d: number) => want * wait.reduce((s, p, k) => s + p * (1 - 2 ** (-d / HALF_LIFE[k])), 0) + (r.owed * Math.min(d, DAY)) / DAY;
   const cost = (b: Step) => (b === 'sound' ? (r.quiet ? Infinity : INTERRUPT.sound * Math.exp(r.soundLog)) : b === 'show' ? INTERRUPT.show * Math.exp(r.showLog) : INTERRUPT[b]);
   const base = lost(DELAY.unread);
-  const v = STEPS.map((b) => base - lost(DELAY[b]) - cost(b));
+  const gain = STEPS.map((b) => base - lost(DELAY[b]));
+  const c = STEPS.map(cost);
+  const v = STEPS.map((_, k) => gain[k] - c[k]);
   let i = 0;
   for (let k = 1; k < v.length; k++) if (v[k] > v[i]) i = k;
   // List only / natively muted places stay in the inbox (step 1, loudness 10..29.9) and never push.
   const capped = r.rule === 'list' && i > 1;
   if (capped) i = 1;
   const [lo, hi] = STEP_RANGE[STEPS[i]];
-  const down = i > 0 ? v[i] - v[i - 1] : null;
-  const up = i < v.length - 1 ? v[i] - v[i + 1] : null;
+  // Compare against the best rival on each side (not just i±1); for `unread` (i === 0), measure the highest fraction
+  // gain[k] / cost[k] across all louder steps so a message 71% of the way to Sound ranks above one 24% to Inbox.
+  const down = i > 0 ? v[i] - Math.max(...v.slice(0, i)) : null;
+  const up = i < v.length - 1 ? v[i] - Math.max(...v.slice(i + 1)) : null;
   let pos: number;
   if (capped) pos = 0.99;
   else if (down !== null && up !== null) pos = down + up > 0 && Number.isFinite(up) ? down / (down + up) : 0;
   else if (down !== null) pos = 1 - Math.exp(-down / 0.2);
-  else pos = up !== null && Number.isFinite(up) ? Math.exp(-up / 0.02) : 0;
+  else {
+    let best = 0;
+    for (let k = 1; k < STEPS.length; k++) if (c[k] > 0 && Number.isFinite(c[k])) best = Math.max(best, gain[k] / c[k]);
+    pos = best;
+  }
   pos = Math.max(0, Math.min(0.999, Number.isFinite(pos) ? pos : 0));
   let loudness = Math.round((lo + pos * (hi - lo)) * 10) / 10;
   if (i < STEPS.length - 1 && loudness >= hi) loudness = Math.round((hi - 0.1) * 10) / 10;
@@ -278,10 +346,13 @@ function score(r: Resolved): Scored {
 }
 
 /** The owed part before what was learned: the inbox's needs-reply chance where it knows it, else from the message. */
-function owedStart(i: LoudInput): number {
-  if (!isPerson(i.facts)) return 0;
-  if (typeof i.owed === 'number') return i.owed;
+function owedStart(i: LoudInput, part: Participation): number {
+  if (!isPerson(i.facts, part.intimacy)) return 0;
   const f = i.facts;
+  if (typeof i.owed === 'number') {
+    const scale = f.shape === 'direct' || f.mention || f.reply ? 1 : Math.min(1, part.intimacy * 2);
+    return i.owed * scale;
+  }
   return f.shape === 'direct' ? (f.question ? 0.5 : 0.25) : f.question && (f.mention || f.reply) ? 0.35 : f.mention || f.reply ? 0.15 : 0;
 }
 
@@ -317,8 +388,8 @@ export function partPoints(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs
   });
   const without = (alt: Partial<Resolved>) => Math.round((s - score({ ...r, ...alt }).loudness) * 10) / 10;
   const f = i.facts;
-  const person = learned((k) => k.startsWith('author:'));
-  const chat = learned((k) => k.startsWith('conv:') || k.startsWith('space:') || k.startsWith('part:'));
+  const person = learned((k) => k.startsWith('author:') || k === 'bond:author');
+  const chat = learned((k) => k.startsWith('conv:') || k.startsWith('space:') || k.startsWith('part:') || k === 'bond:chat' || k === 'group:size');
   const topic = learned((k) => k.startsWith('w:'));
   const chatWait = (!f.bot && f.shape === 'direct' ? WAIT_DIRECT : 0) + (!f.bot && f.novel ? WAIT_NOVEL : 0) + waitRecent(part.intimacy) * part.recent + WAIT_HABIT * part.habit;
   const chatWant = WANT_RECENT * part.recent + WANT_HABIT * part.habit;
@@ -347,7 +418,7 @@ function resolve(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs['readily'
   const r: Resolved = {
     wantZ: wantZ0 + sum(m.want),
     urgZ: urgZ0 + sum(m.wait),
-    owed: Math.min(1, owedStart(i) * owedMult),
+    owed: Math.min(1, owedStart(i, part) * owedMult),
     soundLog: keys.reduce((s, k) => s + mom(k), 0) + nudge,
     // A silent row costs the same at a desk: the computer coming first is about sounds.
     showLog: nudge / 2,
@@ -384,9 +455,18 @@ export function loudness(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs['
   if (!f.bot && f.followed) add('A reply to a post you follow', by({ wantZ: r.wantZ - (logit(wantPrior(f, part)) - logit(0.3)), urgZ: r.urgZ - WAIT_SOFT_ABOUT }));
   if (!f.bot && (f.mention || f.reply || f.group)) add(f.mention ? 'Mentions you' : f.reply ? 'Replies to your message' : 'Mentions a group you are in', by({ wantZ: r.wantZ - (logit(wantPrior(f, part)) - logit(0.3)), urgZ: r.urgZ - (f.mention || f.reply ? WAIT_ABOUT : WAIT_SOFT_ABOUT) }));
   if (!f.bot && f.keyword) add('Says one of your keywords', by({ wantZ: r.wantZ - (logit(wantPrior(f, part)) - logit(0.3)), urgZ: r.urgZ - WAIT_SOFT_ABOUT }));
-  if (!f.bot && f.novel) add('A new small group', by({ wantZ: r.wantZ - (logit(0.82) - logit(0.35)), urgZ: r.urgZ - WAIT_NOVEL }));
+  if (!f.bot && f.novel) add('A new group', by({ wantZ: r.wantZ - (logit(0.82) - logit(0.35)), urgZ: r.urgZ - WAIT_NOVEL }));
   if (part.recent >= 0.15) add('You were talking here recently', by({ wantZ: r.wantZ - WANT_RECENT * part.recent, urgZ: r.urgZ - waitRecent(part.intimacy) * part.recent }), 'part:recent');
   if (part.habit >= 0.1) add('You often reply here', by({ wantZ: r.wantZ - WANT_HABIT * part.habit, urgZ: r.urgZ - WAIT_HABIT * part.habit }), 'part:habit');
+  if (!f.bot && (f.authorBond ?? 0) >= 0.45 && f.shape !== 'direct') {
+    const noBond = wantPrior({ ...f, authorBond: 0 }, part);
+    add('Someone you talk with often', by({ wantZ: r.wantZ - (logit(wantPrior(f, part)) - logit(noBond)) }), 'bond:author');
+  }
+  const chatter = part.chatter ?? f.chatter ?? 0;
+  if (!f.bot && chatter >= 0.5 && (part.share ?? 0) < 0.1 && !f.mention && !f.reply) {
+    const quietPrior = wantPrior({ ...f, chatter: 0 }, { ...part, chatter: 0 });
+    add('Busy chat', by({ wantZ: r.wantZ + (logit(quietPrior) - logit(wantPrior(f, part))) }), 'part:chatter');
+  }
   if (!f.bot && f.shape === 'group' && f.members && f.members > 20 && !f.mention && !f.reply) {
     add(`Large group (${f.members} members)`, by({ wantZ: r.wantZ + (logit(0.45) - logit(wantPrior(f, part))) }));
   }
@@ -399,7 +479,7 @@ export function loudness(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs['
     .sort((a, b) => Math.abs(b.z) - Math.abs(a.z))
     .slice(0, 3);
   for (const e of learned) {
-    const what = e.k === 'part:recent' ? 'Recent talking' : e.k === 'part:habit' ? 'Usually replying' : namer ? describe(e.k, namer) : e.k;
+    const what = featureLabel(e.k, namer);
     const n = by(e.head === 'want' ? { wantZ: r.wantZ - e.z } : { urgZ: r.urgZ - e.z });
     add(`${what}: ${e.head === 'want' ? (e.z > 0 ? 'you said it matters' : 'you said it does not matter') : e.z > 0 ? 'you said it could not wait' : 'you said it could wait'}`, n, e.k);
   }
@@ -556,10 +636,29 @@ const round4 = (x: number) => Math.round(x * 1e4) / 1e4;
 /** Older answers count less, as marks do (learn.ts voteWeight). */
 export const answerWeight = voteWeight;
 
+function featureLabel(k: string, n: Namer | null | undefined): string {
+  switch (k) {
+    case 'part:recent':
+      return 'Recent talking';
+    case 'part:habit':
+      return 'Usually replying';
+    case 'part:chatter':
+      return 'Chat volume';
+    case 'part:share':
+      return 'Your share of the chat';
+    case 'bond:author':
+      return 'Closeness to sender';
+    case 'bond:chat':
+      return 'Closeness to group';
+    default:
+      return n ? describe(k, n) : k;
+  }
+}
+
 /** The biggest things learned, in words, for "What it learned" (with Forget). */
 export function learnedList(m: AttnModel, n: Namer | null, max = 12): { key: string; text: string; by: number }[] {
   const out: { key: string; text: string; by: number }[] = [];
-  const name = (k: string) => (k === 'part:recent' ? 'Recent talking' : k === 'part:habit' ? 'Usually replying' : n ? describe(k, n) : k);
+  const name = (k: string) => featureLabel(k, n);
   for (const [k, w] of Object.entries(m.want)) if (Math.abs(w) >= 0.15) out.push({ key: `want|${k}`, text: `${name(k)}: ${w > 0 ? 'matters more' : 'matters less'}`, by: w });
   for (const [k, w] of Object.entries(m.wait)) if (Math.abs(w) >= 0.15) out.push({ key: `wait|${k}`, text: `${name(k)}: ${w > 0 ? 'can wait less' : 'can wait longer'}`, by: w });
   for (const [k, w] of Object.entries(m.owed)) if (Math.abs(w) >= 0.15) out.push({ key: `owed|${k}`, text: `${name(k)}: ${w > 0 ? 'waiting on you counts more' : 'waiting on you counts less'}`, by: w });

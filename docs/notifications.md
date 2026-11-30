@@ -21,19 +21,23 @@ still use the two-chance importance/alert model (`learn.ts`, `votes.ts`), and th
 
 The number is worked out from four separate parts (`packages/hub/src/loudness.ts`, model `v: 2`):
 
-- **Want**: the chance you would be glad to have seen it at all. Starts directly from social topology and rules (never
-  from a separate tier model): DMs, direct mentions/replies, followed posts, group intimacy `1 / log2(max(2, members))`
-  so small group chats sit higher than large megagroups, first-contact novelty for brand-new small groups (`<= 10`
-  members) before your first visit or reply, and smooth participation decay (`recent` recency whose half-life scales
-  with intimacy, plus intimacy-scaled long-term `habit`). Bots stay low even in DMs.
+- **Want**: the chance you would be glad to have seen it at all. Starts directly from social topology, people-graph
+  closeness (`closeness.ts` / `bonds.ts`), trailing chatter volume (`interact.ts`), and rules (never from a separate
+  tier model): DMs, direct mentions/replies, followed posts, continuous effective group intimacy
+  `1 / log2(effectiveSize)` (smoothly blending listed `members` with `sqrt(members * (activeSpeakers + 1))` over 14d
+  active speakers as history builds), sender and top-3 group member closeness (`bondScale(bondAt)`), trailing
+  chatter-velocity damping (`msgsPerDay` damped inversely with your own message share), first-contact novelty for
+  brand-new groups with high intimacy or closeness before your first visit or reply, and smooth participation decay
+  (`recent` recency whose half-life scales with intimacy, plus intimacy-scaled long-term `habit`). Bots stay low even
+  in DMs.
 - **Can wait**: how long it can wait, as a chance over four half-lives (10 minutes, an hour, 6 hours, a week), an
   ordinal logistic model whose cuts are normalized by the number of active cuts so one mark counts as one example. It
   starts from the local model's answer to the alert question (`STOP_QUESTION` against `ALERT_BAR`), plus directness,
   first-contact novelty, and smooth participation.
-- **Owed**: a person waiting on your reply (people only, never a channel, bot, or large unaddressed group), growing
-  with how long they have waited.
+- **Owed**: a person waiting on your reply (people only, never a channel, bot, or large unaddressed group; scaled
+  smoothly by intimacy in groups), growing with how long they have waited.
 - **The moment's cost**: what a sound costs now. It starts at one and is dearer while a computer is in use, at night,
-  and minutes after another sound. Updates are L2-shrunk toward the start (`MOMENT_LAMBDA = 3`) so the cost stays
+  and minutes after another sound. Updates are L2-shrunk toward the start (`MOMENT_LAMBDA = 1.5`) so the cost stays
   calibrated and bounded.
 
 What is lost by waiting is `want × Σ wait_k (1 − 2^(−delay/h_k)) + owed × min(delay, day) / day`. The hub weighs five

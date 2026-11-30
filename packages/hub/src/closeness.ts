@@ -444,6 +444,12 @@ export class Closeness {
 
   constructor(private d: { store: Store; file: string | null; log?: (line: string) => void }) {}
 
+  /** Non-blocking read of the latest cached run, kicking off a background compute if missing or stale. */
+  peek(): ClosenessRun | null {
+    if (!this.last || Date.now() - this.at >= KEEP_MS) void this.get().catch(() => {});
+    return this.last;
+  }
+
   async get(): Promise<ClosenessRun> {
     if (this.last && Date.now() - this.at < KEEP_MS) return this.last;
     this.running ??= this.compute()

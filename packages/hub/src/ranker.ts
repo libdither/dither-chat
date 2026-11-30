@@ -26,8 +26,9 @@ import type { AttentionJudge, ScoreInput, Scored } from './attention.ts';
 import type { OwedTable } from './owed.ts';
 import type { NeedsModel } from './needsreply.ts';
 import { EXPLORE_REASON } from '@dither-chat/protocol';
-import { bondAt, drawZ, epochOf, EXAM_AT, EXPLORE_EPOCH, EXPLORE_FLOOR, EXPLORE_SCALE, FEATURES, FIT, fitRankSteps, GUESSED_CURVE, HORIZON, mailRankFeatures, predict, PRIOR, rankFeatures, Z_CLIP, type Features, type MailSide, type Moment, type Prediction, type RankModel } from './rank.ts';
-import { flagged, isChoice, loadWorld, momentOf, mutedBy, Rebuild, seenAt } from './rankhistory.ts';
+import { bondAt, bondScale, groupBondAt } from './bonds.ts';
+import { drawZ, epochOf, EXAM_AT, EXPLORE_EPOCH, EXPLORE_FLOOR, EXPLORE_SCALE, FEATURES, FIT, fitRankSteps, GUESSED_CURVE, HORIZON, mailRankFeatures, predict, PRIOR, rankFeatures, Z_CLIP, type Features, type MailSide, type Moment, type Prediction, type RankModel } from './rank.ts';
+import { flagged, isChoice, loadWorld, momentOf, mutedBy, Rebuild, seenAt, SELF_SQL } from './rankhistory.ts';
 import { noteWork } from './stalls.ts';
 import { BUSY_MS, type Store } from './store.ts';
 import type { Triage } from './triage.ts';
@@ -77,10 +78,12 @@ export class InboxRanker implements AttentionJudge {
   needsModel?: () => NeedsModel | null;
   /** The order with mail (DITHER_INBOX_MAIL), fitted beside `model`; the prior until it has been. */
   mailModel: RankModel;
-  /** The people graph's closeness by identity (closeness.ts), for mail's `mailBond`; asked for at each refit. */
+  /** The people graph's closeness by identity (closeness.ts), for chat `bond` and mail's `mailBond`; asked for at each refit. */
   bonds?: () => Promise<Record<string, number[]> | null>;
-  /** Each person's closeness by month, from the last refit's `bonds`. */
+  /** Each person's and identity's closeness by month, from the last refit's `bonds`. */
   private personBonds = new Map<string, number[]>();
+  /** Non-self participant keys (`person_id ?? identity_id`) per conversation, refreshed on refit and lazy-filled for new chats. */
+  private convPeers = new Map<string, string[]>();
 
   constructor(
     private store: Store,
@@ -121,9 +124,29 @@ export class InboxRanker implements AttentionJudge {
 
   // ---------------------------------------------------------------- scoring
 
+  /** Live closeness (0..1) for a chat DM or group from cached `personBonds`. */
+  private chatBond(conversationId: string, shape: ScoreInput['shape'], now: number): number {
+    if (!this.personBonds.size || (shape !== 'direct' && shape !== 'group')) return 0;
+    let peers = this.convPeers.get(conversationId);
+    if (!peers) {
+      peers = (
+        this.store.db
+          .query(
+            `SELECT COALESCE(i.person_id, pa.identity_id) AS k FROM participant pa JOIN identity i ON i.id = pa.identity_id
+             LEFT JOIN person p ON p.id = i.person_id
+             WHERE pa.conversation_id = ? AND i.is_bot = 0 AND COALESCE(p.is_self, 0) = 0 AND i.id NOT IN ${SELF_SQL}`,
+          )
+          .all(conversationId) as { k: string }[]
+      ).map((r) => r.k);
+      this.convPeers.set(conversationId, peers);
+    }
+    if (!peers.length) return 0;
+    return shape === 'direct' ? bondScale(bondAt(this.personBonds.get(peers[0]), now)) : groupBondAt(peers, this.personBonds, now);
+  }
+
   /** A row's features: a mail thread's with mail's own (`mail`), else a conversation's. */
-  private features(x: ScoreInput, formula: Scored, mail?: MailSide | null): Features {
-    if (!mail) return rankFeatures(x, formula);
+  private features(conversationId: string, x: ScoreInput, formula: Scored, mail?: MailSide | null): Features {
+    if (!mail) return rankFeatures(x, formula, this.chatBond(conversationId, x.shape, x.now));
     const bond = mail.person ? bondAt(this.personBonds.get(mail.person), x.now) : 0;
     return mailRankFeatures(x, formula, { ...mail, known: !!mail.person, bond });
   }
@@ -137,7 +160,7 @@ export class InboxRanker implements AttentionJudge {
     if (this.mode === 'off' || x.muted) return null;
     if (mail && !(this.withMail && this.mailMode === 'model')) return null;
     const m = this.live;
-    const f = this.features(x, formula, mail);
+    const f = this.features(conversationId, x, formula, mail);
     const p = predict(m, f);
     // The same draw for the conversation until the epoch turns: live updates move it only as its features do.
     const z = this.explore && m.cov ? drawZ(`${conversationId}|${epochOf(m, x.now)}`) : null;
@@ -163,7 +186,7 @@ export class InboxRanker implements AttentionJudge {
    */
   shadow(conversationId: string, x: ScoreInput, formula: Scored, mail?: MailSide | null): number | null {
     if (!this.withMail || this.mailMode !== 'shadow' || x.muted) return null;
-    const p = predict(this.mailModel, this.features(x, formula, mail));
+    const p = predict(this.mailModel, this.features(conversationId, x, formula, mail));
     this.lastShadow.set(conversationId, p.points);
     return p.points;
   }
@@ -181,6 +204,7 @@ export class InboxRanker implements AttentionJudge {
   forget(conversationId: string) {
     this.last.delete(conversationId);
     this.lastShadow.delete(conversationId);
+    this.convPeers.delete(conversationId);
   }
 
   /** For `GET /api/attention/model`: what it learned, as weights on named features (no ids, nothing said). */
@@ -273,13 +297,15 @@ export class InboxRanker implements AttentionJudge {
     try {
       const since = now - TRAIN_WINDOW;
       const mail = this.withMail;
-      const bonds = mail ? await this.bonds?.().catch(() => null) : null;
+      const bonds = await this.bonds?.().catch(() => null);
       // Two more weeks of stays before the window, for where you had been by its first open.
       const w = loadWorld(db, mutedBy(this.triage), since - 14 * DAY, await run(flagged(db)), { mail, bonds });
       w.owedTable = this.owedTable?.();
       w.mailOwedTable = this.mailOwedTable?.();
       w.needsModel = this.needsModel?.() ?? null;
       if (w.bonds) this.personBonds = w.bonds;
+      this.convPeers.clear();
+      for (const c of w.convs.values()) if (c.peers?.length) this.convPeers.set(c.id, c.peers);
       const opens = w.stays.filter((s) => isChoice(s) && s.targets.length && s.start >= since && s.start + HORIZON <= now).slice(-MAX_MOMENTS);
       // Chats alone for the first model (unless the order with mail sorts the inbox), and everything for that one.
       const chatsToo = !mail || this.mailMode !== 'model';

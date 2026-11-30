@@ -20,7 +20,9 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { alertBar, judgedAlert, words, type Facts } from '../packages/hub/src/learn.ts';
-import { emptyAttnModel, loudness, participationOf, TIER_BAND, type Participation } from '../packages/hub/src/loudness.ts';
+import { chatterScale, emptyAttnModel, loudness, participationOf, TIER_BAND, type Participation } from '../packages/hub/src/loudness.ts';
+import { bondAt, bondScale, groupBondAt, mergeBonds } from '../packages/hub/src/bonds.ts';
+import { closeness } from '../packages/hub/src/closeness.ts';
 import { Interactions, SELF_SQL } from '../packages/hub/src/interact.ts';
 import { inQuietHours } from '../packages/hub/src/quiethours.ts';
 import { Store } from '../packages/hub/src/store.ts';
@@ -90,16 +92,28 @@ function main() {
   const always = new Map<string, boolean>();
   const membersOf = new Map<string, number>();
   for (const r of db.query(`SELECT conversation_id AS conv, COUNT(*) AS n FROM participant GROUP BY conversation_id`).all() as Row[]) membersOf.set(r.conv, r.n);
+  const peersOf = new Map<string, string[]>();
+  for (const r of db
+    .query(
+      `SELECT pa.conversation_id AS conv, COALESCE(i.person_id, pa.identity_id) AS k FROM participant pa JOIN identity i ON i.id = pa.identity_id
+       LEFT JOIN person p ON p.id = i.person_id WHERE i.is_bot = 0 AND COALESCE(p.is_self, 0) = 0 AND pa.identity_id NOT IN ${SELF_SQL}`,
+    )
+    .all() as Row[]) {
+    let list = peersOf.get(r.conv);
+    if (!list) peersOf.set(r.conv, (list = []));
+    list.push(r.k);
+  }
+  const bonds = mergeBonds(db, closeness(db).byIdentity);
   const firstMsgOf = new Map<string, number>();
   for (const r of db.query(`SELECT conversation_id AS conv, MIN(ts) AS ts FROM message WHERE deleted = 0 GROUP BY conversation_id`).all() as Row[]) firstMsgOf.set(r.conv, r.ts);
   const firstVisitOf = new Map<string, number>();
   for (const r of db.query(`SELECT conversation_id AS conv, MIN(start_at) AS at FROM visit WHERE conversation_id IS NOT NULL AND active >= 3 GROUP BY conversation_id`).all() as Row[]) firstVisitOf.set(r.conv, r.at);
 
-  // Smooth participation as of each message, from a fold of who wrote when; your answers within 30 minutes.
+  // Smooth participation, trailing chatter velocity, and closeness as of each message (no lookahead).
   const fold = new Interactions();
   const wanted = new Map(rows.map((r) => [r.id as string, r]));
   const parts = new Map<string, Participation>();
-  const novels = new Set<string>();
+  const extras = new Map<string, Partial<Facts>>();
   const quick = new Set<string>();
   const pending = new Map<string, { id: string; ts: number }[]>();
   for (const m of db
@@ -113,12 +127,30 @@ function main() {
       const f = JSON.parse(r.facts) as Facts;
       const members = f.members ?? membersOf.get(m.conv);
       const lastOwn = fold.lastOwn(m.conv);
-      parts.set(m.id, participationOf(f.shape, members, lastOwn === null ? null : Math.max(0, m.ts - lastOwn), fold.answerRate(m.conv, m.ts)));
+      const chatter = fold.chatter(m.conv, m.ts);
+      const part = participationOf(f.shape, members, lastOwn === null ? null : Math.max(0, m.ts - lastOwn), fold.answerRate(m.conv, m.ts), chatter);
+      parts.set(m.id, part);
+      const authorBond = f.author && !f.bot ? r3(bondScale(bondAt(bonds.get(f.author), m.ts))) : undefined;
+      const chatBond = f.shape === 'group' ? groupBondAt(peersOf.get(m.conv) ?? [], bonds, m.ts) : undefined;
       const fv = firstVisitOf.get(m.conv);
       const fm = firstMsgOf.get(m.conv);
-      if (f.shape === 'group' && (members ?? 0) >= 3 && (members ?? 99) <= 10 && fold.lastOwn(m.conv) === null && (fv === undefined || fv > m.ts) && fm !== undefined && m.ts - fm <= NOVEL_MS) {
-        novels.add(m.id);
-      }
+      const novel =
+        f.shape === 'group' &&
+        !f.cap &&
+        !f.bot &&
+        lastOwn === null &&
+        Math.max(part.intimacy, chatBond ?? 0, authorBond ?? 0) >= 0.3 &&
+        (fv === undefined || fv > m.ts) &&
+        fm !== undefined &&
+        m.ts - fm <= NOVEL_MS;
+      const chatterVal = r3(chatterScale(chatter.msgsPerDay));
+      extras.set(m.id, {
+        ...(members !== undefined ? { members } : {}),
+        ...(authorBond !== undefined ? { authorBond } : {}),
+        ...(chatBond !== undefined ? { chatBond } : {}),
+        ...(chatterVal > 0 ? { chatter: chatterVal } : {}),
+        ...(novel ? { novel: true } : {}),
+      });
       (pending.get(m.conv) ?? pending.set(m.conv, []).get(m.conv)!).push({ id: m.id, ts: m.ts });
     }
     if (m.mine) {
@@ -148,8 +180,7 @@ function main() {
   const tierChat = new Map<string, number>();
   for (const r of rows) {
     const raw = JSON.parse(r.facts) as Facts;
-    const members = raw.members ?? membersOf.get(r.conv);
-    const f: Facts = { ...raw, ...(members !== undefined ? { members } : {}), ...(novels.has(r.id) ? { novel: true } : {}) };
+    const f: Facts = { ...raw, ...(extras.get(r.id) ?? {}) };
     if (!always.has(r.conv)) {
       const eff = triage.effectiveLevel(r.conv);
       always.set(r.conv, eff.level === 'all' && !eff.native);

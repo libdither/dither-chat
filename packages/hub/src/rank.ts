@@ -17,6 +17,8 @@
  */
 import { decayed } from '@dither-chat/protocol';
 import { lastThere, type ScoreInput, type Scored } from './attention.ts';
+import { toward } from './tally.ts';
+export { bondAt } from './bonds.ts';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -49,6 +51,8 @@ export const FEATURES = [
   'direct',
   'group',
   'groupSize',
+  'bond',
+  'chatter',
   'self',
   'muted',
   'important',
@@ -71,13 +75,16 @@ export const FEATURES = [
 export type Feature = (typeof FEATURES)[number];
 export type Features = Record<Feature, number>;
 
-/** One conversation at one moment, as the model sees it. `s` is the formula's score of the same input. */
-export function rankFeatures(x: ScoreInput, s: Scored): Features {
+/** One conversation at one moment, as the model sees it. `s` is the formula's score of the same input; `bond` is 0..1 people-graph closeness. */
+export function rankFeatures(x: ScoreInput, s: Scored, bond = 0): Features {
   const now = x.now;
   const since = (t: number | null | undefined) => (t ? Math.max(0, now - t) : Infinity);
   const there = since(lastThere(x.usage));
   const message = since(x.lastMessageAt);
   const u = x.usage;
+  // Trailing messages/day from attention.ts's 30-day half-life received count, compressed on a continuous log scale.
+  const rec30 = x.state.at ? x.state.received * toward(x.state.at, now) : 0;
+  const msgsPerDay = (rec30 * Math.LN2) / 30;
   return {
     bias: 1,
     formula: s.score / 10,
@@ -100,6 +107,8 @@ export function rankFeatures(x: ScoreInput, s: Scored): Features {
     direct: x.shape === 'direct' ? 1 : 0,
     group: x.shape === 'group' ? 1 : 0,
     groupSize: x.shape === 'group' && x.members > 2 ? Math.min(Math.log2(x.members / 2) / 8, 1) : 0,
+    bond: Math.max(0, Math.min(1, bond)),
+    chatter: Math.min(1, Math.log1p(Math.max(0, msgsPerDay)) / Math.log1p(100)),
     self: x.shape === 'self' ? 1 : 0,
     muted: x.muted ? 1 : 0,
     // Where triage put the newest unread message, and your votes here lately (votes.ts): TRIAGE_FEATURES.
@@ -155,25 +164,6 @@ export function mailRankFeatures(x: ScoreInput, s: Scored, m: MailFacts): Featur
     mailKnown: m.known ? 1 : 0,
     mailBond: Math.log1p(Math.max(0, m.bond)) / 5,
   };
-}
-
-const MONTH_DECAY = 3;
-/**
- * How close you were to someone at `t`: their closeness by month (closeness.ts, identity → [month, weight × 10] pairs,
- * months as year × 12 + month, UTC), summed over the months before `t`'s, each halved every MONTH_DECAY months back.
- * The month `t` is in is left out: it was not over yet.
- */
-export function bondAt(months: readonly number[] | undefined, t: number): number {
-  if (!months?.length) return 0;
-  const d = new Date(t);
-  const now = d.getUTCFullYear() * 12 + d.getUTCMonth();
-  let sum = 0;
-  for (let i = 0; i + 1 < months.length; i += 2) {
-    const m = months[i];
-    if (m >= now) continue;
-    sum += (months[i + 1] / 10) * 2 ** (-(now - 1 - m) / MONTH_DECAY);
-  }
-  return sum;
 }
 
 const vector = (f: Features): number[] => FEATURES.map((k) => f[k]);

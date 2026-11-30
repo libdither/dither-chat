@@ -33,6 +33,7 @@ import { RoutedSupervisor } from './remote.ts';
 import { Supervisor } from './supervisor.ts';
 import { STOP_QUESTION, Triage, URGENT, type Judge } from './triage.ts';
 import { LoudLearner } from './loudlearn.ts';
+import { mergeBonds } from './bonds.ts';
 import { TriageVotes } from './votes.ts';
 import { Scorecard, seedDemoScores } from './scorecard.ts';
 import { seedDemoCalibration } from './demo-calibration.ts';
@@ -671,7 +672,18 @@ setTimeout(() => {
 }, 10 * 60_000).unref();
 calendars.start();
 span('attention: first scoring', {}, () => attention.start((events) => server.broadcast(events)));
-// Mail's sender closeness (rank.ts `mailBond`) is the people graph's, worked out on its own thread (closeness.ts).
+// People-graph closeness (closeness.ts, worker thread) feeds both chat triage (bondAt) and inbox ranking.
+let bondRun: unknown = null;
+let bondMap: Map<string, number[]> | null = null;
+triage.bonds = () => {
+  const run = server.closeness.peek();
+  if (!run) return bondMap;
+  if (run !== bondRun) {
+    bondRun = run;
+    bondMap = mergeBonds(store.db, run.byIdentity);
+  }
+  return bondMap;
+};
 ranker.bonds = () => server.closeness.get().then((r) => r.byIdentity);
 ranker.onFit = () => {
   void attention

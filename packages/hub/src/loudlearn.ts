@@ -42,8 +42,8 @@ const IMPLICIT_PER_PLACE = 10;
 const AFTER_SOUND = 2 * MIN;
 /** A passive unprompted open only counts as positive want when you actually stayed to read, not a quick badge-clear. */
 const LONG_OPEN_DWELL = 15;
-/** Target log-cost offsets for L2-shrunk moment fitting (loudness.ts MOMENT_LAMBDA = 3). */
-const MOMENT_NUDGE = 0.35;
+/** Target log-cost offsets for L2-shrunk moment fitting (loudness.ts MOMENT_LAMBDA = 1.5). */
+const MOMENT_NUDGE = 0.45;
 const MOMENT_STEP = 1.0;
 
 /** Answers that may be followed by "why", and which side's reasons it offers. */
