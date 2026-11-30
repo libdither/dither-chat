@@ -11,6 +11,7 @@ import type * as P from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { loadTranslation, openProfile, translation } from '../../state.ts';
 import type { Kit } from './lazy.tsx';
+import { Extras, Gate, Gone, Pics } from './PostParts.tsx';
 import { askTranslation, trRev, trState } from './translate.ts';
 
 /**
@@ -112,23 +113,6 @@ export function Text({ p, kit, network, cls }: { p: P.PostFact; kit: Kit; networ
   );
 }
 
-/** Pictures in a thread: each opens the full picture. Its size known, its place is kept before it loads, so nothing
- * under it moves when it comes. */
-export function Pics({ media }: { media?: P.PostMedia[] }) {
-  const shown = (media ?? []).slice(0, 4);
-  if (!shown.length) return null;
-  return (
-    <div class={`post-media n${shown.length}`}>
-      {shown.map((m) => (
-        <a class="post-pic" href={m.url} target="_blank" rel="noreferrer" title={m.alt || 'Open the picture'}>
-          <img src={m.url} alt={m.alt ?? ''} loading="lazy" {...(m.width && m.height ? { width: m.width, height: m.height } : {})} />
-          {m.kind !== 'image' && <span class="post-pic-kind">{m.kind === 'gif' ? 'GIF' : '▶'}</span>}
-        </a>
-      ))}
-    </div>
-  );
-}
-
 export function Counts({ p, kit, big, network }: { p: P.PostFact; kit: Kit; big?: boolean; network?: P.Network }) {
   const c = p.counts;
   if (!c) return null;
@@ -141,6 +125,7 @@ export function Counts({ p, kit, big, network }: { p: P.PostFact; kit: Kit; big?
     [c.reposts, one(w.reposts), w.reposts.toLowerCase()],
     [c.quotes, 'quote', 'quotes'],
     [c.likes, one(w.likes), w.likes.toLowerCase()],
+    [c.bookmarks, 'bookmark', 'bookmarks'],
     [c.views, 'view', 'views'],
   ];
   const shown = items.filter(([n]) => n !== undefined && (big || n > 0));
@@ -170,6 +155,14 @@ export function QuotedIn({ p, kit, network, still }: { p: P.PostFact; kit: Kit; 
     if (e.metaKey || e.ctrlKey) return void window.open(href, '_blank', 'noopener');
     kit.openPost(network, p.id);
   };
+  // A quoted post the network does not show: its words for why, where the quote would be.
+  if (p.unavailable)
+    return (
+      <div class="post-quoted thread-quoted still" data-quote={p.id}>
+        <Gone p={p} kit={kit} />
+      </div>
+    );
+  const kind = p.media?.[0] && p.media[0].kind !== 'image' ? p.media[0].kind : null;
   return (
     <div
       class={`post-quoted thread-quoted ${still ? 'still' : ''}`}
@@ -185,7 +178,10 @@ export function QuotedIn({ p, kit, network, still }: { p: P.PostFact; kit: Kit; 
         <span class="post-handle">· {kit.ago(p.ts)}</span>
       </span>
       {p.text && <span class="post-clip">{p.text}</span>}
-      {p.media?.[0] && <img class="thread-quoted-pic" src={p.media[0].url} alt={p.media[0].alt ?? ''} loading="lazy" />}
+      {p.media?.[0] && !p.media[0].warning && <img class="thread-quoted-pic" src={p.media[0].url} alt={p.media[0].alt ?? ''} loading="lazy" />}
+      {(p.poll || p.card || kind || p.media?.[0]?.warning) && (
+        <span class="post-mark">{p.poll ? 'Poll' : p.media?.[0]?.warning ? p.media[0].warning : kind === 'gif' ? 'GIF' : kind === 'video' ? 'Video' : (p.card!.title ?? p.card!.site ?? 'Link')}</span>
+      )}
     </div>
   );
 }
@@ -233,7 +229,7 @@ export function Who({ id, kit }: { id: string | null; kit: Kit }) {
 }
 
 /** A post in a thread, small: their picture on the left with the line down to the next, then who, when and what. */
-export function Row({ p, kit, network, line, focal, size = 36, above, tag, aside, hideQuote, below }: {
+export function Row({ p, kit, network, line, focal, size = 36, above, tag, aside, hideQuote, below, account }: {
   p: P.PostFact;
   kit: Kit;
   network: P.Network;
@@ -251,9 +247,21 @@ export function Row({ p, kit, network, line, focal, size = 36, above, tag, aside
   hideQuote?: string;
   /** In place of its counts: what can be done to it (Actions.tsx), and a composer answering it. */
   below?: ComponentChildren;
+  /** The account a vote in its poll goes as (the Feed page: the one whose timeline showed it); else the hub picks. */
+  account?: string;
 }) {
   const shown = p.repostOf ?? p;
   const who = shown.author ?? null;
+  // A post the network does not show (what this one answers, in a thread): its words for why, in the post's place.
+  if (shown.unavailable)
+    return (
+      <article class={`thread-post thread-gone ${line ? 'line' : ''}`} data-post={shown.id}>
+        <span class="thread-face thread-gone-face" style={{ width: `${size}px` }} aria-hidden="true" />
+        <div class="thread-main">
+          <Gone p={shown} kit={kit} />
+        </div>
+      </article>
+    );
   const open = (e: MouseEvent) => {
     if (focal || !kit.feed.opensPost(e)) return;
     kit.openPost(network, shown.id);
@@ -275,14 +283,21 @@ export function Row({ p, kit, network, line, focal, size = 36, above, tag, aside
           <span class="post-handle" title={kit.fullTime(shown.ts)}>
             · {kit.ago(shown.ts)}
           </span>
+          {shown.edited && (
+            <span class="post-tag" title="Its author changed it after posting">
+              Edited
+            </span>
+          )}
           {tag && <span class={`post-tag ${tag === 'new' ? 'new' : ''}`}>{tag}</span>}
           {aside && <span class="post-aside">{aside}</span>}
         </div>
         <Place p={shown} />
+        <Gate p={shown} kit={kit} />
         {shown.title && <h3 class="post-title">{shown.title}</h3>}
         <Folded warning={shown.warning} kit={kit}>
           <Text p={shown} kit={kit} network={network} cls="post-text" />
-          <Pics media={shown.media} />
+          <Pics media={shown.media} kit={kit} href={shown.url} />
+          <Extras p={shown} kit={kit} network={network} account={account} />
         </Folded>
         {shown.quoteOf && shown.quoteOf.id !== hideQuote && <QuotedIn p={shown.quoteOf} kit={kit} network={network} />}
         {below ?? <Counts p={shown} kit={kit} network={network} />}

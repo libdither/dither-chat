@@ -1757,7 +1757,7 @@ export class HubServer {
         return bad((e as Error).message, 502);
       }
     }
-    // Answering on a network with posts (posts.ts, docs/feed.md "Answering"): like, repost, post. Each is one press.
+    // Answering on a network with posts (posts.ts, docs/feed.md "Answering"): like, repost, bookmark, post. Each is one press.
     if ((m = path.match(/^\/api\/posts\/([a-z]+)\/([A-Za-z0-9_.~:-]{1,120})\/act$/)) && method === 'POST') {
       const network = m[1] as P.Network;
       if (!(network in NETWORK_META)) return bad('no such network', 404);
@@ -1772,12 +1772,26 @@ export class HubServer {
         return bad((e as Error).message, e instanceof PostsError ? e.status : 500);
       }
     }
+    // A vote in a post's poll (posts.ts vote, docs/feed.md "A poll on a post"): one press, as the account whose timeline showed it.
+    if ((m = path.match(/^\/api\/posts\/([a-z]+)\/([A-Za-z0-9_.~:-]{1,120})\/vote$/)) && method === 'POST') {
+      const network = m[1] as P.Network;
+      if (!(network in NETWORK_META)) return bad('no such network', 404);
+      const b = await body<{ options?: unknown; account?: unknown }>();
+      try {
+        const r = await this.posts.vote(network, m[2], b.options, typeof b.account === 'string' && b.account ? b.account : undefined);
+        if (r.post.poll) this.timelines.notePoll(r.accountId, network, m[2], r.post.poll);
+        this.flush();
+        return ok(r);
+      } catch (e) {
+        return bad((e as Error).message, e instanceof PostsError ? e.status : 500);
+      }
+    }
     if ((m = path.match(/^\/api\/posts\/([a-z]+)\/publish$/)) && method === 'POST') {
       const network = m[1] as P.Network;
       if (!(network in NETWORK_META)) return bad('no such network', 404);
-      const b = await body<{ text?: unknown; replyTo?: unknown; quote?: unknown; key?: unknown; account?: unknown; warning?: unknown }>();
+      const b = await body<{ text?: unknown; replyTo?: unknown; quote?: unknown; key?: unknown; account?: unknown; warning?: unknown; poll?: unknown }>();
       try {
-        const v = await this.posts.publish(network, { text: b.text, replyTo: b.replyTo, quote: b.quote, key: b.key, account: b.account, warning: b.warning });
+        const v = await this.posts.publish(network, { text: b.text, replyTo: b.replyTo, quote: b.quote, key: b.key, account: b.account, warning: b.warning, ...(b.poll !== undefined && b.poll !== null ? { poll: b.poll } : {}) });
         this.flush();
         return ok(v);
       } catch (e) {

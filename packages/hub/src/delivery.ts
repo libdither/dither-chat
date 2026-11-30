@@ -1,5 +1,6 @@
 import type { Store } from './store.ts';
 import { previewText } from './store.ts';
+import { sharedLine } from './feed.ts';
 import { namedTokens } from './mentionrefs.ts';
 import type { Facts } from './learn.ts';
 import type { Triage } from './triage.ts';
@@ -214,7 +215,7 @@ export class Delivery {
     const via = s.vantageAccounts('conversation', c.id)[0] ?? null;
     const readTs = s.one<Row>(`SELECT MAX(last_read_ts) AS ts, MAX(unread) AS unread FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`, c.id);
     const rows = s.raw<Row>(
-      `SELECT m.id, m.ts, m.body, m.kind, m.deleted, m.author_id, i.display_name, i.handle, i.avatar_url, i.seen_via, i.person_id,
+      `SELECT m.id, m.ts, m.body, m.kind, m.extra, m.deleted, m.author_id, i.display_name, i.handle, i.avatar_url, i.seen_via, i.person_id,
               p.name AS person_name, p.avatar_url AS person_avatar, t.decision
        FROM message m LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN person p ON p.id = i.person_id LEFT JOIN triage t ON t.message_id = m.id
        WHERE m.conversation_id = ? AND m.ts <= ? ORDER BY m.ts DESC, m.id DESC LIMIT 40`,
@@ -237,7 +238,7 @@ export class Delivery {
       if (lines.length >= LINES && !own) continue;
       const key = r.person_id ?? r.author_id ?? 'someone';
       const author = r.person_name ?? r.display_name ?? r.handle ?? 'Someone';
-      const body = (previewText(namedTokens(s, c.network, r.body), r.kind) || (r.kind === 'media' ? 'Sent an attachment' : '')).slice(0, BODY);
+      const body = (previewText(namedTokens(s, c.network, r.body), r.kind) || (r.extra?.includes('"shared"') ? sharedLine(JSON.parse(r.extra)) : null) || (r.kind === 'media' ? 'Sent an attachment' : '')).slice(0, BODY);
       lines.push({ author, key, body, ts: r.ts });
       const icon = r.avatar_url ? s.media(r.avatar_url, r.seen_via ?? via) : r.person_avatar ? s.personPicture(r.person_id, r.person_avatar) : null;
       if (icon && small(icon)) icons[key] ??= icon;

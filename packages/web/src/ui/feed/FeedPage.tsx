@@ -19,6 +19,7 @@ import type * as P from '@dither-chat/protocol';
 import { isEventNetwork, NETWORK_META } from '@dither-chat/protocol';
 // Their own paths, so the rules and the orders ride in this chunk, not the app's start.
 import { composeState, postFieldsProblem, postRulesFor, splitThread, timelineName, type PostRules } from '@dither-chat/protocol/compose';
+import { postPollProblem } from '@dither-chat/protocol/postpoll';
 import { MIX_ORDERS, SHARE_WEIGHTS } from '@dither-chat/protocol/mix';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, db, go, loadTimeline, markRead, previousRoute, timelineKey, timelines } from '../../state.ts';
@@ -26,6 +27,7 @@ import { rev, timelineRev } from '../../versions.ts';
 import type { Kit } from './lazy.tsx';
 import { PostActions, type AnswerCtx } from './Actions.tsx';
 import { PostComposer, Ring } from './Composer.tsx';
+import { newPoll, PollForm, pollToSend } from './PollForm.tsx';
 import { accountsKey, addMine, dropDraft, dropMix, dropPost, drafts, editing, line, loadDrafts, loadSources, more, newMix, openSource, refresh, saveDraft, saveMix, sources, tuning } from './feedstate.ts';
 import { density, setDensity, type Density } from './look.ts';
 import { Row } from './Post.tsx';
@@ -771,6 +773,7 @@ function EntryCard({ e, kit, via, acted, onActed, answering, setAnswering }: {
         network={e.network}
         line={false}
         size={FACE[density.value]}
+        account={acting}
         above={
           <>
             {reason}
@@ -970,6 +973,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
   const [split, setSplit] = useState(true);
   const [gate, setGate] = useState<P.ReplyGate>('everyone');
   const [pics, setPics] = useState<Pic[]>([]);
+  const [poll, setPoll] = useState<P.PostPollDraft | null>(null);
   const [when, setWhen] = useState<string | null>(null);
   const [draftId, setDraftId] = useState(fresh);
   const [key, setKey] = useState(fresh);
@@ -982,7 +986,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
   const file = useRef<HTMLInputElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  const blank = !text.trim() && !own && !pics.length && when === null && !Object.values(fields).some((f) => f.title || f.place) && !warning;
+  const blank = !text.trim() && !own && !pics.length && !poll && when === null && !Object.values(fields).some((f) => f.title || f.place) && !warning;
   // Roomy opens it; snug or dense closes it to its line, when nothing is written in it.
   useEffect(() => void (roomy ? setOpen(true) : blank && !sheet && setOpen(false)), [roomy]);
   // Snug or dense: a click outside it with nothing written closes it to its line again. On the click, not the press:
@@ -1034,7 +1038,11 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
   const noMedia = chosen.filter((a) => !a.media);
   const maxPics = chosen.length ? Math.min(...chosen.map((a) => rulesOf(a).media.images)) : 0;
   const video = pics.some((p) => p.mime.startsWith('video/'));
-  const canAddPic = !noMedia.length && pics.length < (video ? 1 : maxPics);
+  // A poll (X): where every account posting can make one, and never beside pictures. It goes now, not from a draft.
+  const pollRules = chosen.length > 0 && chosen.every((a) => a.poll && rulesOf(a).poll) ? rulesOf(chosen[0]).poll! : null;
+  const asked = poll && pollRules && !pics.length ? pollToSend(poll) : null;
+  const pollProblem = asked ? (chosen.map((a) => postPollProblem(asked, rulesOf(a), NETWORK_META[a.network].name)).find(Boolean) ?? null) : null;
+  const canAddPic = !noMedia.length && !asked && pics.length < (video ? 1 : maxPics);
   const uploading = pics.some((p) => !p.id && !p.error);
   const offline = chosen.filter((a) => !a.online);
   // A titled post (Reddit, Lemmy) may have no words of its own.
@@ -1045,7 +1053,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
   const needsFields = chosen.filter((a) => rulesOf(a).title || rulesOf(a).place);
   const takesWarning = chosen.some((a) => rulesOf(a).warning);
   const setField = (id: string, k: keyof P.PostFields, v: string) => setFields((f) => ({ ...f, [id]: { ...f[id], [k]: v } }));
-  const sendable = chosen.length > 0 && !empty && !over.length && !fieldProblems.length && !uploading && !pics.some((p) => p.error) && !offline.length && !(pics.length && noMedia.length);
+  const sendable = chosen.length > 0 && !empty && !over.length && !fieldProblems.length && !pollProblem && !uploading && !pics.some((p) => p.error) && !offline.length && !(pics.length && noMedia.length);
   const scheduleAt = when ? new Date(when).getTime() : null;
 
   const toggle = (id: string) => {
@@ -1058,6 +1066,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
     setText('');
     setOwn(null);
     setPics([]);
+    setPoll(null);
     setWhen(null);
     setGate('everyone');
     setFields({});
@@ -1095,6 +1104,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
           destinations: destinations(only),
           ...(pics.length ? { media: pics.map((p) => p.id!) } : {}),
           ...(gate !== 'everyone' ? { replies: gate } : {}),
+          ...(asked ? { poll: asked } : {}),
         } satisfies P.PublishRequest,
       });
       const had = only ? (results ?? []).filter((r) => !only.includes(r.accountId)) : [];
@@ -1155,7 +1165,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
   const failed = (results ?? []).filter((r) => !r.ok);
   // Save, and Post (or Schedule): at the foot on a computer, at the top right of a phone's sheet, clear of the keyboard.
   const saveBtn = (
-    <button class={sheet ? 'link-btn' : 'btn'} disabled={sending || (!text.trim() && !own)} onClick={() => void save(false)} title="Keep it on the hub, in Drafts">
+    <button class={sheet ? 'link-btn' : 'btn'} disabled={sending || !!asked || (!text.trim() && !own)} onClick={() => void save(false)} title={asked ? 'A post with a poll goes now: a draft keeps no poll' : 'Keep it on the hub, in Drafts'}>
       Save
     </button>
   );
@@ -1285,6 +1295,12 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
           ))}
         </div>
       )}
+      {asked && <PollForm poll={poll!} rules={pollRules!} kit={kit} onChange={setPoll} onRemove={() => setPoll(null)} disabled={sending} />}
+      {pollProblem && asked!.options.length > 0 && (
+        <p class="feed-note" role="note" data-poll-problem>
+          <kit.Icon name="info" size={13} /> {pollProblem}
+        </p>
+      )}
       {plans.some((p) => p.parts.length > 1) && (
         <p class="feed-note" role="note">
           <kit.Icon name="thread" size={13} /> Posts as a thread: {plans.filter((p) => p.parts.length > 1).map((p) => `${p.parts.length} posts on ${handleOf(kit, p.a)}`).join(', ')}.{' '}
@@ -1343,6 +1359,11 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
         <button class="icon-btn" disabled={!canAddPic || sending} title={noMedia.length ? `Pictures cannot be posted from ${noMedia.map((a) => handleOf(kit, a)).join(', ')} yet` : 'Add pictures or a video'} aria-label="Add pictures" onClick={() => file.current?.click()}>
           <kit.Icon name="image" size={18} />
         </button>
+        {pollRules && !pics.length && (
+          <button class="icon-btn feed-poll-add" aria-pressed={!!poll} title={poll ? 'Remove the poll' : 'Add a poll'} aria-label="Poll" onClick={() => (setPoll(poll ? null : newPoll(pollRules)), setWhen(null))} disabled={sending}>
+            <kit.Icon name="list" size={18} />
+          </button>
+        )}
         {takesWarning && (
           <button class={`icon-btn feed-cw ${warning !== null ? 'on' : ''}`} aria-pressed={warning !== null} title={warning === null ? 'Add a content warning' : 'No content warning'} aria-label="Content warning" onClick={() => setWarning(warning === null ? '' : null)} disabled={sending}>
             CW
@@ -1368,7 +1389,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
             <Ring st={composeState(p.parts.length > 1 ? p.parts[p.parts.length - 1] : textOf(p.a), p.rules)} rules={p.rules} />
           </span>
         ))}
-        <button class="icon-btn" title={when === null ? 'Schedule' : 'Not scheduled'} aria-label="Schedule" aria-pressed={when !== null} disabled={sending || !!pics.length} onClick={() => setWhen(when === null ? localInput(Date.now() + 3_600_000) : null)}>
+        <button class="icon-btn" title={when === null ? 'Schedule' : 'Not scheduled'} aria-label="Schedule" aria-pressed={when !== null} disabled={sending || !!pics.length || !!asked} onClick={() => setWhen(when === null ? localInput(Date.now() + 3_600_000) : null)}>
           <kit.Icon name="clock" size={18} />
         </button>
         {!sheet && saveBtn}

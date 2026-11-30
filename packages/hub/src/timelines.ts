@@ -176,6 +176,7 @@ export class Timelines {
         publish: c.includes('publish'),
         media: c.includes('postMedia'),
         unpublish: c.includes('unpublish'),
+        poll: c.includes('postPoll'),
         feedConvId: feedConv?.id ?? null,
       };
     });
@@ -579,6 +580,18 @@ export class Timelines {
     }
   }
 
+  /** A vote in a post's poll, as the account whose timeline showed it: its own items hold the poll as it now stands. */
+  notePoll(accountId: string, network: P.Network, post: string, poll: P.PollFact) {
+    const rows = this.db.query('SELECT rowid, item FROM feed_item WHERE account_id = ? AND message_id = ?').all(accountId, hubId('msg', network, postNativeId(post))) as Row[];
+    for (const r of rows) {
+      try {
+        const it = JSON.parse(r.item) as P.HomeItem;
+        shownOf(it.post).poll = poll;
+        this.db.query('UPDATE feed_item SET item = ? WHERE rowid = ?').run(JSON.stringify(it), r.rowid);
+      } catch {}
+    }
+  }
+
   // ------------------------------------------------------------------ posting
 
   private results = new Map<string, { at: number; p: Promise<P.PublishView> }>();
@@ -615,6 +628,8 @@ export class Timelines {
     }
     if (r.replies !== undefined && !REPLY_GATES.includes(r.replies)) throw new PostsError('replies: everyone, following, mentioned or verified', 400);
     const ids = Array.isArray(r.media) ? r.media.filter((x): x is string => typeof x === 'string') : [];
+    if (r.poll !== undefined && (!r.poll || typeof r.poll !== 'object')) throw new PostsError('poll: { options, minutes }', 400);
+    if (r.poll && ids.length) throw new PostsError('A poll goes without pictures or a video.', 422);
     const media = ids.length ? await this.d.files?.(ids) : [];
     if (ids.length && !media) throw new PostsError('A picture is gone from the hub: add it again.', 410);
     const key = r.key!;
@@ -635,6 +650,8 @@ export class Timelines {
               // Who can reply only where the network has such a choice: X's goes, Mastodon's has none to give.
               ...(i === 0 && r.replies && postRulesFor(acc.network)?.replyGates.includes(r.replies) ? { replies: r.replies } : {}),
               ...(i === 0 && media?.length ? { media } : {}),
+              // A poll goes on the first post: a thread's later parts carry none.
+              ...(i === 0 && r.poll ? { poll: r.poll } : {}),
               // A title and a place go with the first post; a content warning with every part, as it covers the words.
               ...(i === 0 && d.title ? { title: d.title } : {}),
               ...(i === 0 && d.place ? { place: d.place } : {}),
