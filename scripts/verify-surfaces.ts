@@ -149,9 +149,9 @@ try {
   /** A picture for a person to look at: without the notices the demo world happens to raise meanwhile. */
   const shot = async (name: string) => {
     if (!shots) return;
-    await p.eval(`document.querySelector('.toasts')?.style.setProperty('visibility', 'hidden')`);
+    await p.eval(`(async () => { document.querySelector('.toasts')?.style.setProperty('display', 'none'); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); })()`);
     await p.shot(join(shots, `${name}.png`));
-    await p.eval(`document.querySelector('.toasts')?.style.removeProperty('visibility')`);
+    await p.eval(`document.querySelector('.toasts')?.style.removeProperty('display')`);
   };
 
   // ---------------------------------------------------------------- show in the client: a message
