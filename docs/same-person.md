@@ -23,12 +23,14 @@ people graph. You, bots, and T3 and calendar accounts are left out.
 
 Not every pair is compared. Pairs come from keys two sides share (blocking):
 
-- **Claims and contacts**: a profile's connected accounts and bio links (X, Telegram, GitHub, Instagram, Bluesky,
-  Reddit, Twitch, YouTube, Steam, Matrix, LinkedIn, TikTok, Luma, Partiful), phone numbers (last ten digits) and email addresses, set against what each
-  side's own accounts are: a Signal or WhatsApp number, a Telegram phone, a Matrix id, a handle on a site.
+- **Claims and contacts**: a profile's connected accounts, bio links and personal websites (X, Telegram, GitHub,
+  Instagram, Bluesky including custom-domain handles, Mastodon, Reddit, Substack, LessWrong, Lemmy, Twitch, YouTube,
+  Steam, Matrix, LinkedIn, TikTok, Luma, Partiful, and rare personal domains shared by at most three sides), phone
+  numbers (last ten digits) and email addresses, set against what each side's own accounts are.
 - **Bridges**: a Matrix puppet of a Discord, Telegram, Signal, WhatsApp, X, Instagram or Facebook user
   (`@discord_…:server`) and the account it stands for.
-- **Names and handles**, the rarer the more they count; a handle on one that is the name on the other.
+- **Names and handles**, the rarer the more they count; a handle on one that is the name on the other; and 5-character
+  prefixes for close spellings (`>= 6` chars, capped at 15 sides) so Jaro-Winkler can compare near-matches.
 - **Pictures**: profile picture hashes, in four bands of 16 bits so near ones meet too.
 - **People around them**: people already one person across networks who are friends or group mates of both (group
   chats of 60 or fewer; a profile's friends and mutual friends). Server membership is left out, as a server says little
@@ -143,7 +145,7 @@ until you forget them under Message history ("Profile versions").
 
 ## API
 
-- `GET /api/matches` (`?side=` for one side's suggestions, without `faint`): `MatchesView`.
+- `GET /api/matches` (`?side=` for one side's suggestions, including up to 8 `faint` pairs for the profile's Accounts merge box): `MatchesView`.
 - `POST /api/matches/refresh`: work it out again.
 - `POST /api/matches/decide` `{ key, decision: 'no' | 'later' }`, or `{ key, undo: true }`.
 - `POST /api/matches/merge` `{ sides }`: returns `{ person }`.

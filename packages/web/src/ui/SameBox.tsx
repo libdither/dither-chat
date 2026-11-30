@@ -4,11 +4,77 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { MATCH_STRONG } from '@dither-chat/protocol';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, go, toast } from '../state.ts';
 import { Avatar, NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { Card } from './ProfileShell.tsx';
+
+interface SideMatches {
+  suggestions: P.MatchSuggestion[];
+  faint: P.MatchSuggestion[];
+  busy: string | null;
+  merge: (s: P.MatchSuggestion) => Promise<void>;
+  no: (s: P.MatchSuggestion) => Promise<void>;
+}
+
+/** Shared `/api/matches?side=` state for a profile's "Maybe the same person" card and Accounts merge box. */
+export function useSideMatches(side: string | null): SideMatches {
+  const [suggestions, setSuggestions] = useState<P.MatchSuggestion[]>([]);
+  const [faint, setFaint] = useState<P.MatchSuggestion[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (timer.current) clearTimeout(timer.current);
+    if (!side) {
+      setSuggestions([]);
+      setFaint([]);
+      return;
+    }
+    let alive = true;
+    const load = () =>
+      api<P.MatchesView>(`/api/matches?side=${encodeURIComponent(side)}`)
+        .then((v) => {
+          if (!alive) return;
+          setSuggestions(v.suggestions);
+          setFaint(v.faint ?? []);
+          if (v.running) timer.current = setTimeout(load, 2000);
+        })
+        .catch(() => {
+          if (!alive) return;
+          setSuggestions([]);
+          setFaint([]);
+        });
+    void load();
+    return () => {
+      alive = false;
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, [side]);
+  const drop = (key: string) => {
+    setSuggestions((xs) => xs.filter((x) => x.key !== key));
+    setFaint((xs) => xs.filter((x) => x.key !== key));
+  };
+  const merge = async (s: P.MatchSuggestion) => {
+    setBusy(s.key);
+    try {
+      const r = await api<{ person: string }>('/api/matches/merge', { body: { sides: [s.a.id, s.b.id] } });
+      drop(s.key);
+      toast({ kind: 'info', title: 'Merged', body: `${s.a.name} and ${s.b.name} are one person now.` }, 4000);
+      go({ view: 'profile', person: r.person });
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not merge', body: (e as Error).message });
+    }
+    setBusy(null);
+  };
+  const no = async (s: P.MatchSuggestion) => {
+    setBusy(s.key);
+    await api('/api/matches/decide', { body: { key: s.key, decision: 'no' } }).catch(() => {});
+    setBusy(null);
+    drop(s.key);
+  };
+  return { suggestions, faint, busy, merge, no };
+}
 
 const ICON: Record<P.MatchEvidenceKind, string> = {
   claims: 'link',
@@ -24,32 +90,9 @@ const ICON: Record<P.MatchEvidenceKind, string> = {
 };
 
 /** `side`: the person's id, or the identity's when no person holds it. */
-export function SameBox({ side }: { side: string }) {
-  const [list, setList] = useState<P.MatchSuggestion[]>([]);
-  const [busy, setBusy] = useState<string | null>(null);
-  const load = () =>
-    api<P.MatchesView>(`/api/matches?side=${encodeURIComponent(side)}`)
-      .then((v) => setList(v.suggestions.slice(0, 4)))
-      .catch(() => setList([]));
-  useEffect(() => void load(), [side]);
+export function SameBox({ side, matches }: { side: string; matches: SideMatches }) {
+  const list = matches.suggestions.slice(0, 4);
   if (!list.length) return null;
-  const merge = async (s: P.MatchSuggestion) => {
-    setBusy(s.key);
-    try {
-      const r = await api<{ person: string }>('/api/matches/merge', { body: { sides: [s.a.id, s.b.id] } });
-      toast({ kind: 'info', title: 'Merged', body: `${s.a.name} and ${s.b.name} are one person now.` }, 4000);
-      go({ view: 'profile', person: r.person });
-    } catch (e) {
-      toast({ kind: 'error', title: 'Could not merge', body: (e as Error).message });
-    }
-    setBusy(null);
-  };
-  const no = async (s: P.MatchSuggestion) => {
-    setBusy(s.key);
-    await api('/api/matches/decide', { body: { key: s.key, decision: 'no' } }).catch(() => {});
-    setBusy(null);
-    setList(list.filter((x) => x.key !== s.key));
-  };
   return (
     <Card title="Maybe the same person" icon="merge" count={list.length} extra={<button class="link-btn" onClick={() => go({ view: 'people', same: true })}>All</button>}>
       {list.map((s) => {
@@ -82,10 +125,10 @@ export function SameBox({ side }: { side: string }) {
               ))}
             </ul>
             <div class="sp-actions">
-              <button class="btn small" disabled={busy === s.key} onClick={() => void merge(s)}>
+              <button class="btn small" disabled={matches.busy === s.key} onClick={() => void matches.merge(s)}>
                 <Icon name="merge" size={14} /> Merge
               </button>
-              <button class="btn small ghost" disabled={busy === s.key} onClick={() => void no(s)}>
+              <button class="btn small ghost" disabled={matches.busy === s.key} onClick={() => void matches.no(s)}>
                 Not the same
               </button>
             </div>
