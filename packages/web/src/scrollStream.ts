@@ -50,6 +50,12 @@ export interface ScrollSample {
   prefetching: boolean;
   /** Whether the app is offline. */
   offline: boolean;
+  /**
+   * Whether the timeline holds messages that are not drawn into this sample yet: a page goes into memory a task
+   * before the redraw it asks for (versions.ts schedule), and until then `more` and `start` say what was buffered
+   * before it came.
+   */
+  undrawn?: boolean;
 }
 
 interface StreamPlan {
@@ -99,6 +105,9 @@ export class ScrollStream {
     }
     this.lastTop = s.scrollTop;
     this.lastTime = s.now;
+    // A page has just come in and is not drawn: with its load over and nothing known of it, the top edge read as
+    // "nothing buffered, nothing loading", and the page after it was fetched as well. The redraw on its way asks again.
+    if (s.undrawn) return { draw: 'none', fetch: 'none' };
 
     const topRemaining = Math.max(0, s.scrollHeight + s.scrollTop - s.clientHeight);
     const hasBuffered = s.more || s.start > 0;

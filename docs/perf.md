@@ -1797,6 +1797,13 @@ What caused upward scroll jitter and what changed:
   page's answer in. The page froze with its heap growing by the second (`check-overflow.ts` hung on one chat now and
   then in CI). Every load under way now has its own promise (`underway.ts`), and the open waits on whichever load it
   finds, or goes on at once when there is none.
+- **Two pages for one at the top edge.** An older page goes into the timeline's memory a task before the redraw it
+  asks for (`versions.ts` `schedule`). A scroll event or the post-settle check in between read the top edge as it was
+  drawn (nothing buffered, the loading line still counted in the height) with the load already over, and fetched the
+  page after it as well: 120 messages drawn where 60 were asked for. Rare on a quiet machine, and what made
+  `verify-perf.ts`'s `older.msgs` come out 420 for 360 in CI now and then (10 of 180 passes with the page's main
+  thread held at random moments). `ScrollStream.plan` now takes `undrawn` (the timeline holds messages this draw has
+  not seen) and asks for nothing until the redraw.
 
 Interleaved A/B medians (2 runs each, 0.1 scale, 8 gestures):
 
