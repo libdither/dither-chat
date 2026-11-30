@@ -9,7 +9,8 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { archivedInAll } from '../../mail/filing.ts';
 import { canWrite, destination, move, moveKind, star } from '../../mail/ops.ts';
-import { db, mailRev, toast } from '../../state.ts';
+import { api, db, mailRev, toast } from '../../state.ts';
+import { mailChanged } from '../../versions.ts';
 import { bodies, bodyState, details, loadBody, retryBody } from '../../mail/api.ts';
 import type { MenuEntry } from '../ContextMenu.tsx';
 import { Icon } from '../icons.tsx';
@@ -49,7 +50,7 @@ function asMailMessage(m: P.MessageView): P.MailMessageView {
  * `show`: 'words' its words, for a message the hub had no body for (drawn by `words`, the chat's letter); 'quote' the text with its quote open; 'sent' the mail as it was sent (its HTML where it has one); 'files'
  * only its files (a message with attachments shows them under its words without being opened).
  */
-export function ChatMailBody({ m, show, words, cap }: { m: P.MessageView; show: 'words' | 'quote' | 'sent' | 'files'; words?: (text: string, quoted: boolean, blocks?: P.MailBlock[]) => preact.JSX.Element; cap?: boolean }) {
+export function ChatMailBody({ m, show, words, cap }: { m: P.MessageView; show: 'words' | 'quote' | 'sent' | 'files'; words?: (text: string, quoted: boolean, blocks?: P.MailBlock[], foot?: number) => preact.JSX.Element; cap?: boolean }) {
   mailRev.value;
   useEffect(() => void loadBody(m.id), [m.id]);
   const body = bodies.get(m.id);
@@ -69,7 +70,7 @@ export function ChatMailBody({ m, show, words, cap }: { m: P.MessageView; show: 
   const account = db.mail.accounts.get(message.accountId);
   if (show === 'files') return <MailFiles body={body} />;
   // Words the hub did not hold yet (mail you sent from elsewhere has no body until asked): up to its quote.
-  if (show === 'words' && words && (body.text || body.blocks)) return words((body.text ?? '').slice(0, body.quoteAt ?? undefined).trimEnd(), !!body.quoteAt, body.blocks);
+  if (show === 'words' && words && (body.text || body.blocks)) return words((body.text ?? '').slice(0, body.quoteAt ?? undefined).trimEnd(), !!body.quoteAt, body.blocks, body.blocksFoot);
   if (show === 'words') return body.text ? <TextBody message={message} account={account} body={{ ...body, text: body.text.slice(0, body.quoteAt ?? undefined).trimEnd(), quoteAt: null }} /> : <div class="msg-body chat-mail-empty">No text</div>;
   if (show === 'quote' && body.text) return <div class="chat-mail-quote"><QuoteOpen body={body} message={message} account={account} /></div>;
   for (const r of BODY_RENDERERS) {
@@ -77,6 +78,13 @@ export function ChatMailBody({ m, show, words, cap }: { m: P.MessageView; show: 
     if (out !== null && out !== undefined) return cap ? <Capped>{out}</Capped> : <div class="chat-mail-sent">{out}</div>;
   }
   return null;
+}
+
+/** A held picture in a mail's words was clicked: this mail's pictures load, and its words come again with them. */
+export async function loadMailPictures(messageId: string) {
+  const r = await api<{ body: P.MailBodyView | null }>('/api/mail/images', { body: { messageId, pictures: 'all' } });
+  if (r.body) bodies.set(messageId, r.body);
+  mailChanged();
 }
 
 /**

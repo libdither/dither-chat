@@ -254,7 +254,7 @@ describe('a person’s chat', () => {
     for (const m of r.json.messages.filter((m) => m.mail)) for (const a of [m.mail!.from, ...m.mail!.to, ...m.mail!.cc]) expect(have.has(a.identityId!)).toBe(true);
   });
 
-  test("a formatted mail's words carry their tree (blocks) to the quote; the body stays its text; a designed one has none", async () => {
+  test("a formatted mail's words carry their tree (blocks) to the quote; the body stays its text; a designed one is read in its order", async () => {
     // The body is here once asked for (a chat draws a mail's words from the body it holds); its view has the tree too.
     const b = await call<P.MailBodyView>('GET', `/api/mail/messages/${messageOf('<t1@x>')}/body`);
     await call('GET', `/api/mail/messages/${messageOf('<n1@x>')}/body`);
@@ -268,10 +268,10 @@ describe('a person’s chat', () => {
     // Your plain answer has no tree: its text says it all.
     const t2 = r.json.messages.find((m) => m.id === messageOf('<t2@x>'))!;
     expect(t2.mail!.blocks).toBeUndefined();
-    // The newsletter is a layout table: no tree, and rich, so the chat shows it as sent.
+    // The newsletter is a layout table: read in its order, and rich, so "Show as sent" is behind its ….
     const n = await call<P.MessagePage>('GET', `/api/mail/chats/${threadOf('<n1@x>')}/messages?limit=10`);
     expect(n.json.messages[0].mail).toMatchObject({ rich: true });
-    expect(n.json.messages[0].mail!.blocks).toBeUndefined();
+    expect(n.json.messages[0].mail!.blocks).toEqual([{ t: 'h', level: 1, c: ['Issue 600'] }]);
     expect(b.json.blocks).toEqual(t1.mail!.blocks);
   });
 
