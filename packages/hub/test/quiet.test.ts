@@ -85,27 +85,27 @@ describe('triage', () => {
     store.setQuietHeld(null);
   });
 
-  test('an alert during quiet hours is held: it stays a Conversation, silent, and says why', async () => {
+  test('an alert during quiet hours is held: it stays silent and says why', async () => {
     const id = say('ann', URGENT);
     const r = await triage.decide(id, NIGHT);
     expect(r?.decision).toBe('quiet');
     expect(r?.reasons[0]).toBe(HELD);
-    // What it would have been is still said, after that.
-    expect(r?.reasons[1]).toMatch(/^Reads as urgent/);
     expect(r?.probs!.alert).toBeGreaterThanOrEqual(0.5);
     expect(store.quietHeld()).toEqual({ count: 1, conversationId: store.one<{ conversation_id: string }>('SELECT conversation_id FROM message WHERE id = ?', id)!.conversation_id, messageId: id });
   });
-  test('an alert that is not a Conversation is held as a row on the list', async () => {
+  test('a channel set to always alert is held silent during quiet hours', async () => {
     const alerts = store.one<{ id: string }>(`SELECT id FROM conversation WHERE native_id = 'alerts'`)!.id;
     store.setRule('conversation', alerts, 'all');
-    const r = await triage.decide(say('ann', 'the deploy failed', 'alerts'), NIGHT);
-    expect(r?.facts?.conv).toBe(false);
-    expect(r?.decision).toBe('digest');
-    expect(r?.reasons.slice(0, 2)).toEqual([HELD, 'Always alert: this conversation']);
-    expect(store.quietHeld()?.count).toBe(1);
-    // A place is not a person: it does not get through, allowed or not.
-    expect(store.quietHours()!.allowStarred).toBe(true);
-    store.setRule('conversation', alerts, null);
+    try {
+      const r = await triage.decide(say('ann', 'the deploy failed', 'alerts'), NIGHT);
+      expect(r?.decision).toBe('quiet');
+      expect(r?.reasons.slice(0, 2)).toEqual([HELD, 'Always alert: this conversation']);
+      expect(store.quietHeld()?.count).toBe(1);
+      // A place is not a person: it does not get through, allowed or not.
+      expect(store.quietHours()!.allowStarred).toBe(true);
+    } finally {
+      store.setRule('conversation', alerts, null);
+    }
   });
   test('outside them, and with them off, it alerts', async () => {
     expect((await triage.decide(say('ann', URGENT), DAY))?.decision).toBe('push');

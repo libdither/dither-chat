@@ -256,18 +256,7 @@ try {
   check('…and says nothing of three chances, thresholds, a prompt or exploring', !/three chances|threshold|prompt|explor/i.test(said.words));
   const policy = await hub('/api/triage/policy');
   const learned = await page.eval<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll('.learned [data-learned]')].map((e) => [e.dataset.learned, e.innerText]))`);
-  check('what it learned says the two bars alerts start at', learned.bars?.includes(`Alerts start when the local model's answer reaches ${policy.bars.direct} in DMs and messages about you, ${policy.bars.other} in chats you take part in`), learned.bars);
-  const level = policy.thresholds.important;
-  const row = policy.preview.find((x: any) => Math.round(x.level * 10) === Math.round(level * 10));
-  const perDay = row ? `about ${row.perDay < 3 ? row.perDay : Math.round(row.perDay)} ${row.perDay === 1 ? 'chat' : 'chats'} a day at this level (last week)` : null;
-  check("…the list's level, with how many chats a day it held last week", learned.list?.includes(`an importance of ${Math.round(level * 100)}%`) && (!perDay || learned.list.includes(perDay)), learned.list);
-  const shadow = await hub('/api/triage/shadow');
-  const shadowLine = await page.eval<string>(`document.querySelector('.learned .shadow-line')?.innerText ?? ''`);
-  check(
-    shadow.decided ? 'the candidate model: what it would have put on the list, where what was, and how many the same' : 'no line about the candidate model while it has decided nothing',
-    shadow.decided ? shadowLine.includes(`The candidate model would have put ${shadow.shadow} message${shadow.shadow === 1 ? '' : 's'} on the list where ${shadow.live} ${shadow.live === 1 ? 'was' : 'were'} (${shadow.both} the same) over the last `) : shadowLine === '',
-    shadowLine || shadow,
-  );
+  check('what it learned explains chat uses loudness and mail/notices use marks', !!learned.bars && learned.bars.includes('loudness scale'), learned.bars);
 
   // ------------------------------------------------------------------ a message's bell
 
@@ -300,45 +289,14 @@ try {
     await Bun.sleep(200);
   }
 
-  // ------------------------------------------------------------------ Settings: the phone's list
+  // ------------------------------------------------------------------ Settings: loudness
 
   await page.goto(`${base}/#/settings`);
-  await page.until(`!!document.querySelector('#set-list input[type=range]')`, 10000);
+  await page.until(`!!document.querySelector('#set-loudness .loud-settings')`, 10000);
   await Bun.sleep(300);
   const settings = await page.eval<string>(`document.querySelector('#set-notifications').innerText`);
-  check('Settings explains the three tiers in a sentence', /Alerts sound; conversations are people talking with you, silent; the list is everything else that is important enough, silent, the most important first\./.test(settings));
-  check('…and has no level picker for everything or a network, and no daily digest', !(await page.eval<boolean>(`!!document.querySelector('#set-defaults, #daily-digest')`)) && !/daily digest|Smart triage|Default notifications|All of (Discord|Signal|Matrix)/i.test(await page.eval<string>(`document.querySelector('.settings-scroll').innerText`)));
-  const list = () => page.eval<{ value: string; level: string; preview: string }>(`({ value: document.querySelector('#set-list input[type=range]').value, level: document.querySelector('#set-list [data-list-level]').textContent.trim(), preview: document.querySelector('#set-list [data-list-preview]').textContent.trim() })`);
-  const previewAt = (l: number) => {
-    const r = policy.preview.find((x: any) => Math.round(x.level * 10) === Math.round(l * 10));
-    return r ? `about ${r.perDay < 3 ? r.perDay : Math.round(r.perDay)} ${r.perDay === 1 ? 'chat' : 'chats'} a day at this level (last week)` : '';
-  };
-  let l = await list();
-  check("the list's slider is at the hub's level, as a percentage, with last week's chats a day", l.value === String(Math.round(level * 10)) && l.level === `${Math.round(level * 100)}%` && l.preview === previewAt(level), l);
-  const range = await page.eval<{ min: string; max: string; step: string }>(`(() => { const r = document.querySelector('#set-list input[type=range]'); return { min: r.min, max: r.max, step: r.step }; })()`);
-  check('…over the levels 0.1 to 0.9 in steps of 0.1', range.min === '1' && range.max === '9' && range.step === '1', range);
-  const other = Math.round(level * 10) === 3 ? 0.4 : 0.3;
-  const slide = (to: number, ev: 'input' | 'change') => page.eval(`(() => { const r = document.querySelector('#set-list input[type=range]'); r.value = ${JSON.stringify(String(Math.round(to * 10)))}; r.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); })()`);
-  await slide(other, 'input');
-  await Bun.sleep(200);
-  l = await list();
-  check('under the thumb: that level and its own preview, before anything is saved', l.level === `${Math.round(other * 100)}%` && l.preview === previewAt(other) && (await hub('/api/triage/policy')).thresholds.important === level, l);
-  await slide(other, 'change');
-  let saved = level;
-  for (let i = 0; i < 20 && saved !== other; i++) {
-    await Bun.sleep(150);
-    saved = (await hub('/api/triage/policy')).thresholds.important;
-  }
-  l = await list();
-  check('let go, it is saved on the hub and stays shown', saved === other && l.level === `${Math.round(other * 100)}%` && l.value === String(Math.round(other * 10)), { saved, l });
-  if (shots) await page.shot(`${shots}/desk-settings-list.png`);
-  await slide(level, 'input');
-  await slide(level, 'change');
-  for (let i = 0; i < 20 && saved !== level; i++) {
-    await Bun.sleep(150);
-    saved = (await hub('/api/triage/policy')).thresholds.important;
-  }
-  check('…and set back', saved === level, saved);
+  check('Settings explains the loudness scale in a sentence', /Every message gets a loudness from 0 to 100/.test(settings));
+  check('…and has no level picker for everything or a network, and no daily digest or list slider', !(await page.eval<boolean>(`!!document.querySelector('#set-defaults, #daily-digest, #set-list')`)) && !/daily digest|Smart triage|Default notifications|All of (Discord|Signal|Matrix)/i.test(await page.eval<string>(`document.querySelector('.settings-scroll').innerText`)));
 
   const errors = page.errors.filter((e) => !/ERR_INTERNET_DISCONNECTED|ERR_CONNECTION_REFUSED|WebSocket connection/.test(e));
   check('no script errors', !errors.length, errors);

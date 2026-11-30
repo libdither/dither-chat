@@ -77,12 +77,12 @@ describe('a followed Zulip topic', () => {
     expect(r.forced).toBeUndefined();
     expect(r.facts).toMatchObject({ native: 'all', notify: true, base: 'drop', shape: 'thread' });
     expect(r.reasons).toContain('Zulip notifies every message here');
-    // With no local model nothing alerts by chance: it goes on the list at the importance of what Zulip notifies.
+    // With no local model nothing alerts by chance: it waits in the inbox.
     triage.judge = null;
     const dec = await say(z, 'chat.example.org/s/1/t/followed', 'chat.example.org/u/2', 'deploy at noon, please look now');
     expect(dec.decision).toBe('digest');
-    expect(dec.facts).toMatchObject({ notify: true, conv: false });
-    expect(dec.probs!.important).toBe(0.8);
+    expect(dec.facts).toMatchObject({ notify: true });
+    expect(dec.loud?.band).toBe('inbox');
   });
 
   test('a topic left to its channel notifies only mentions there', () => {
@@ -116,12 +116,12 @@ describe('a group you are in, mentioned', () => {
     const group = await say(z, 'chat.example.org/s/1/t/plain', 'chat.example.org/u/2', 'can the team look soon', { mentionsSelf: true, mentionsGroup: true });
     // 0.1 is over the bar for messages to you (0.05), under the one for other chats (0.2).
     expect(group.decision).toBe('quiet');
-    expect(group.facts).toMatchObject({ mention: false, group: true, everyone: false, conv: true, notify: true });
-    expect(group.reasons).toEqual(['About you', 'Mentions a group you are in']);
+    expect(group.facts).toMatchObject({ mention: false, group: true, everyone: false, notify: true });
+    expect(group.reasons).toContain('Mentions a group you are in');
     expect(ALERT_BAR.other).toBeGreaterThan(0.1);
     const all = await say(z, 'chat.example.org/s/1/t/plain', 'chat.example.org/u/2', 'can everyone look soon', { mentionsSelf: true, mentionsAll: true, mentionsGroup: true });
     // @all wins over the group flag: not about you.
-    expect(all.facts).toMatchObject({ everyone: true, conv: false });
+    expect(all.facts).toMatchObject({ everyone: true });
     expect(all.facts!.group).toBeUndefined();
     expect(byName.facts!.score!).toBeGreaterThan(group.facts!.score!);
     expect(group.facts!.score!).toBeGreaterThan(all.facts!.score!);

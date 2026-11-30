@@ -97,7 +97,7 @@ export const LABEL_WEIGHTS: LabelWeights = { answered: 0.5, opened: 0.5, dismiss
 /** An open counts when you stayed at least this many seconds. */
 export const OPEN_DWELL = 5;
 
-export interface Label {
+interface Label {
   y: Partial<Record<Head, 0 | 1>>;
   weight: number;
   /** Which rules said so, for reports. */

@@ -80,8 +80,6 @@ export interface NoticeDelivery {
   importance: number | null;
   /** About you by name (a mention, a review asked of you): what a device set to "Mentions only" still shows. */
   addressed: boolean;
-  /** The start alone puts it on the list (phonelist.ts): not a low one, unless it is about you. */
-  prior: boolean;
   look: { network: 'notice' };
 }
 
@@ -492,7 +490,6 @@ export class Notices implements NoticeSink {
       level: d.decision as 'push' | 'digest',
       importance: d.importance,
       addressed: mention,
-      prior: n.urgency !== 'low' || mention,
       look: { network: 'notice' },
     };
   }
@@ -557,13 +554,6 @@ export class Notices implements NoticeSink {
   readTs(group: string): number | null {
     if (!group.startsWith('ntg_')) return null;
     const r = this.st.db.query('SELECT MIN(shown_ts) AS at FROM notice WHERE grp = ? AND unread = 1 AND shown_ts IS NOT NULL').get(group) as Row | null;
-    return r?.at == null ? Number.MAX_SAFE_INTEGER : r.at - 1;
-  }
-
-  /** Read up to this time counting every notice (phonelist.ts's held episodes): just before the oldest unread. */
-  readAllTs(group: string): number | null {
-    if (!group.startsWith('ntg_')) return null;
-    const r = this.st.db.query('SELECT MIN(at) AS at FROM notice WHERE grp = ? AND unread = 1').get(group) as Row | null;
     return r?.at == null ? Number.MAX_SAFE_INTEGER : r.at - 1;
   }
 

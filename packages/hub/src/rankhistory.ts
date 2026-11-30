@@ -17,7 +17,8 @@ import { QUIET_VARIANTS_SQL } from './feed.ts';
 import type * as P from '@dither-chat/protocol';
 import { decayed } from '@dither-chat/protocol';
 import { emptyTally, foldMessage, freshState, PIN_FOR, scoreConversation, sumTallies, voteDirection, votesAt, type ConvState, type ScoreInput, type Scored, type Tally } from './attention.ts';
-import { bondAt, HORIZON, mailRankFeatures, rankFeatures, type MailFacts, type Moment, type Opened } from './rank.ts';
+import { bondAt, bondScale, groupBondAt, mergeBonds } from './bonds.ts';
+import { HORIZON, mailRankFeatures, rankFeatures, type MailFacts, type Moment, type Opened } from './rank.ts';
 import { MAIL_INBOX, MAIL_WINDOW } from './mail/attention.ts';
 import type { Triage } from './triage.ts';
 import { DEFAULT_MAIL_OWED_TABLE, type OwedTable } from './owed.ts';
@@ -53,6 +54,8 @@ export interface Conv {
   lastOwn: number | null;
   /** The open turn's messages from others as facts (needsreply.ts), with when, up to TURN_FACTS of them. */
   turnFacts: (MessageFacts & { ts: number })[];
+  /** Non-self participant keys (`person_id ?? identity_id`) for DMs and groups, for people-graph `bond`. */
+  peers?: string[];
   /** A mail thread's (world option `mail`): what the fold keeps of it besides a chat's. */
   mail?: MailConv;
 }
@@ -89,8 +92,12 @@ export interface Stay {
   targets: string[];
 }
 
-/** Opens worth learning from and asking about: a choice you made. App start and resuming are not. */
-export const isChoice = (s: Pick<Stay, 'source' | 'active'>) => s.source !== 'start' && s.source !== 'resume' && (s.active >= 3 || s.source === 'notification' || s.source === 'toast');
+/**
+ * Opens worth learning from and asking about: a choice you made. App start and resuming are not, and a brief passive
+ * glance (under 10 s with no message sent, not from a notification or toast) is usually clearing an unread badge.
+ */
+export const isChoice = (s: Pick<Stay, 'source' | 'active'> & { sent?: number }) =>
+  s.source !== 'start' && s.source !== 'resume' && (s.active >= 10 || (s.sent ?? 0) > 0 || s.source === 'notification' || s.source === 'toast');
 
 export interface World {
   convs: Map<string, Conv>;
@@ -142,6 +149,8 @@ export interface Seen {
   input: ScoreInput;
   /** When you were last there (from the log), or null. */
   lastThere: number | null;
+  /** People-graph closeness (0..1) for chat DMs and groups as of `t`. */
+  bond?: number;
   /** A mail thread's facts as of then. */
   mail?: MailFacts;
 }
@@ -237,9 +246,18 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
     if (!c.listed && ((!mentions && !pushedUnread) || c.muted)) continue;
     const turn = c.state.turn?.addressed != null ? c.state.turn : null;
     const author = turn?.authorKey ? sumTallies([...(w.tallies.get(turn.authorKey)?.values() ?? [])], t) : null;
+    const bond =
+      !w.bonds?.size || !c.peers?.length
+        ? 0
+        : c.shape === 'direct'
+          ? bondScale(bondAt(w.bonds.get(c.peers[0]), t))
+          : c.shape === 'group'
+            ? groupBondAt(c.peers, w.bonds, t)
+            : 0;
     out.push({
       conv: c,
       lastThere: there,
+      ...(bond > 0 ? { bond } : {}),
       input: {
         now: t,
         shape: c.shape,
@@ -302,6 +320,18 @@ export function loadWorld(db: Database, mutedOf: (id: string, shape: string) => 
     peerOf.set(r.id, r.person_id);
     dmsOf.set(r.person_id, [...(dmsOf.get(r.person_id) ?? []), r.id]);
   }
+  const peersByConv = new Map<string, string[]>();
+  for (const r of db
+    .query(
+      `SELECT c.id, COALESCE(i.person_id, pa.identity_id) AS k FROM conversation c JOIN participant pa ON pa.conversation_id = c.id
+       JOIN identity i ON i.id = pa.identity_id LEFT JOIN person p ON p.id = i.person_id
+       WHERE c.shape IN ('direct', 'group') AND i.is_bot = 0 AND COALESCE(p.is_self, 0) = 0 AND i.id NOT IN ${SELF_SQL}`,
+    )
+    .all() as Row[]) {
+    let list = peersByConv.get(r.id);
+    if (!list) peersByConv.set(r.id, (list = []));
+    list.push(r.k);
+  }
   // Candidates: what the inbox always lists, and anything that ever mentioned you or was pushed.
   const convs = new Map<string, Conv>();
   const extra = flaggedIds
@@ -312,6 +342,7 @@ export function loadWorld(db: Database, mutedOf: (id: string, shape: string) => 
     .query(`SELECT c.id, c.shape, ${LISTED} AS listed, (SELECT COUNT(*) FROM participant WHERE conversation_id = c.id) AS members FROM conversation c WHERE ${LISTED} OR ${extra}`)
     .all(...(flaggedIds ? [JSON.stringify([...flaggedIds])] : [])) as Row[]) {
     const peer = peerOf.get(r.id);
+    const peers = peersByConv.get(r.id);
     convs.set(r.id, {
       id: r.id,
       shape: r.shape,
@@ -324,9 +355,11 @@ export function loadWorld(db: Database, mutedOf: (id: string, shape: string) => 
       incoming: [],
       lastOwn: null,
       turnFacts: [],
+      ...(peers?.length ? { peers } : {}),
     });
   }
-  const mail = o.mail && hasMail(db) ? loadMail(db, convs, o.bonds) : null;
+  const bonds = o.bonds ? mergeBonds(db, o.bonds) : undefined;
+  const mail = o.mail && hasMail(db) ? loadMail(db, convs) : null;
   const stays: Stay[] = [];
   for (const v of db
     .query(
@@ -354,14 +387,14 @@ export function loadWorld(db: Database, mutedOf: (id: string, shape: string) => 
     if (!convs.has(r.cid)) continue;
     votes.set(r.cid, [...(votes.get(r.cid) ?? []), { at: r.at, dir: voteDirection(r.decision, r.feedback) }]);
   }
-  return { convs, stays, logStart: stays[0]?.start ?? Infinity, tallies: new Map(), self, selfPerson, votes, ...(mail ?? {}) };
+  return { convs, stays, logStart: stays[0]?.start ?? Infinity, tallies: new Map(), self, selfPerson, votes, ...(bonds ? { bonds } : {}), ...(mail ?? {}) };
 }
 
 /** What loadWorld can be asked for besides chats. */
 interface WorldOptions {
   /** Mail threads from a person as candidates too. */
   mail?: boolean;
-  /** The people graph's closeness by identity (closeness.ts `byIdentity`), for mail's `mailBond`. */
+  /** The people graph's closeness by identity (closeness.ts `byIdentity`), for chat `bond` and mail's `mailBond`. */
   bonds?: Record<string, number[]> | null;
 }
 
@@ -372,7 +405,7 @@ const hasColumn = (db: Database, table: string, col: string) => (db.query(`SELEC
  * Mail threads the one-list inbox may have listed (mail/attention.ts): from a person, in Inbox, not muted, on an
  * account not hidden, and, personal only by rule 11, rated by mail triage now. Their people and closeness.
  */
-function loadMail(db: Database, convs: Map<string, Conv>, bonds?: Record<string, number[]> | null): Pick<World, 'mailTallies' | 'personOf' | 'bonds'> {
+function loadMail(db: Database, convs: Map<string, Conv>): Pick<World, 'mailTallies' | 'personOf'> {
   const lc = (x: string | null) => (x ?? '').trim().toLowerCase();
   for (const r of db
     .query(
@@ -406,18 +439,7 @@ function loadMail(db: Database, convs: Map<string, Conv>, bonds?: Record<string,
   }
   const personOf = new Map<string, string>();
   for (const r of db.query(`SELECT native_id, person_id FROM identity WHERE network = 'email' AND person_id IS NOT NULL`).all() as Row[]) personOf.set(lc(r.native_id), r.person_id);
-  const out = new Map<string, number[]>();
-  if (bonds) {
-    const ids = Object.keys(bonds);
-    const q = db.query(`SELECT id, person_id FROM identity WHERE person_id IS NOT NULL AND id IN (SELECT value FROM json_each(?))`);
-    for (let i = 0; i < ids.length; i += 5000)
-      for (const r of q.all(JSON.stringify(ids.slice(i, i + 5000))) as Row[]) {
-        const months = out.get(r.person_id);
-        if (months) months.push(...bonds[r.id]);
-        else out.set(r.person_id, [...bonds[r.id]]);
-      }
-  }
-  return { mailTallies: new Map(), personOf, bonds: out };
+  return { mailTallies: new Map(), personOf };
 }
 
 const FOLD = `
@@ -663,7 +685,7 @@ export function momentOf(w: World, stay: Stay, t: number, seen = seenAt(w, t), h
     rows: sample(seen, opened, t).map(({ seen: s, weight }) => {
       const chosen = stay.targets.includes(s.conv.id);
       const sc = scored.get(s.conv.id)!;
-      return { x: s.mail ? mailRankFeatures(s.input, sc, s.mail) : rankFeatures(s.input, sc), weight, mail: !!s.mail, open: opened.get(s.conv.id) ?? null, chosen, sent: chosen ? stay.sent > 0 : undefined, pos: pos.get(s.conv.id) };
+      return { x: s.mail ? mailRankFeatures(s.input, sc, s.mail) : rankFeatures(s.input, sc, s.bond ?? 0), weight, mail: !!s.mail, open: opened.get(s.conv.id) ?? null, chosen, sent: chosen ? stay.sent > 0 : undefined, pos: pos.get(s.conv.id) };
     }),
   };
 }

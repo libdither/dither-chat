@@ -229,10 +229,9 @@ describe('who gets a clear', () => {
     const notifier = new Notifier({
       store,
       push,
-      phone: { list: () => ({ send: true }) as never, higher: () => {} },
       activity: { notification: () => null, sent: () => {}, skipped: () => {} },
       devices: { addressed: () => false, quietOn: () => [] },
-      delivery: { listDue: () => true, plan: () => null },
+      delivery: { listDue: () => true, conversationDue: () => true, plan: () => null },
       server: { notify: (ev) => void pages.push(ev), warm: async () => {}, watched: () => false },
     });
     notifier.message('Reminder', 'about this', 'cnv_r', 'msg_r', ['A reminder you set on Discord'], {}, 'held', 'push');
@@ -427,7 +426,7 @@ describe('the caps', () => {
   });
 });
 
-test('a round: open pages hear `cleared` once, the phone list is told, the app and the browsers get their clears', async () => {
+test('a round: open pages hear `cleared` once, the app and the browsers get their clears', async () => {
   const delivery = new Delivery(store, new Triage(store));
   let sg = store.createAccount({ network: 'signal', label: 'phone', color: '#000', adapter: 'signal' });
   store.ingest(sg, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
@@ -444,15 +443,13 @@ test('a round: open pages hear `cleared` once, the phone list is told, the app a
   reset();
 
   const live: P.ClientEvent[] = [];
-  const phone: string[] = [];
   const failed: unknown[] = [];
-  const round = () => clearRead({ delivery, phone: { read: (c) => void phone.push(c) }, push, live: (ev) => void live.push(ev), failed: (e) => void failed.push(e) });
+  const round = () => clearRead({ delivery, push, live: (ev) => void live.push(ev), failed: (e) => void failed.push(e) });
   await round();
   expect(live).toEqual([]);
   store.markRead(cid, Date.now());
   await round();
   expect(live).toEqual([{ t: 'cleared', reads: [{ id: cid, upTo: ts }] }]);
-  expect(phone).toEqual([cid]);
   expect(clears().map((s) => [s.to, s.body.clear, s.body.upTo]).sort()).toEqual([
     ['app', cid, ts],
     ['chrome', cid, ts],

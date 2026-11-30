@@ -164,7 +164,7 @@ describe('notifications', () => {
       const id = store.one<{ native_id: string }>(`SELECT native_id FROM message WHERE native_id LIKE ?`, `${prefix}%`)!.native_id;
       const d = await decide(id);
       expect(['digest', 'drop']).toContain(d.decision);
-      expect(d.reasons.some((r) => r.includes('kept to the list'))).toBe(true);
+      expect(d.reasons.some((r) => r.includes('kept in the inbox'))).toBe(true);
     }
     // X notified you of it, so it starts at the network's importance: on the list at the default level.
     const reply = store.one<{ native_id: string }>(`SELECT native_id FROM message WHERE native_id LIKE 'reply:%'`)!.native_id;

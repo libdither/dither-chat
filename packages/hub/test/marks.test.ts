@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { emptyModel, OLD_VOTE, STOOD, STOOD_PER_PLACE, validModel, voteWeight, type Model } from '../src/learn.ts';
+import { LoudLearner } from '../src/loudlearn.ts';
 import { HubServer } from '../src/server.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { Triage, type Decision } from '../src/triage.ts';
@@ -20,10 +21,10 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
 /**
- * The local model, stood in for. Its answers sit either side of the bar for a DM (0.05): "later" a little under it,
- * "maybe" a little over, "now" well over; the rest far under.
+ * The local model, stood in for. Its answers sit either side of a DM's daytime sound boundary: "later" (0.015) shows
+ * silently, "maybe" (0.025) sounds lightly, "now" (0.3) sounds strongly; the rest stay quiet.
  */
-const judge = async (text: string) => (/\bnow\b/.test(text) ? 0.3 : /\bmaybe\b/.test(text) ? 0.07 : /\blater\b/.test(text) ? 0.04 : 0.01);
+const judge = async (text: string) => (/\bnow\b/.test(text) ? 0.3 : /\bmaybe\b/.test(text) ? 0.025 : /\blater\b/.test(text) ? 0.015 : 0.01);
 
 const stores: Store[] = [];
 afterAll(() => {
@@ -38,6 +39,9 @@ function world(before?: (store: Store) => void) {
   const triage = new Triage(store);
   triage.judge = judge;
   const votes = new TriageVotes(store, triage);
+  const loud = new LoudLearner(store);
+  triage.loud = loud;
+  triage.momentOf = () => ({ desk: false, sinceSound: null });
   let d: AccountRow = store.createAccount({ network: 'discord', label: 'd', color: '#000', adapter: 'discord' });
   store.ingest(d, { t: 'status', status: 'online', self: { nativeId: 'me', isSelf: true, displayName: 'Me' } });
   d = store.account(d.id)!;
@@ -49,15 +53,25 @@ function world(before?: (store: Store) => void) {
   for (const c of ['alerts', 'news', 'builds']) store.ingest(d, { t: 'conversation', conversation: { nativeId: c, shape: 'channel', name: c, spaces: [{ nativeId: 'guild' }], mute: { level: 'all' } } });
   store.ingest(d, { t: 'conversation', conversation: { nativeId: 'general', shape: 'channel', name: 'general', spaces: [{ nativeId: 'guild' }] } });
   let n = 0;
+  // Midday two days ago so hour-of-day moment cost is deterministic and recent for marks.
+  const baseClock = new Date();
+  baseClock.setDate(baseClock.getDate() - 2);
+  baseClock.setHours(12, 0, 0, 0);
   const w = {
     store,
     triage,
     votes,
+    loud,
     d,
     /** The time of the last message: each comes a minute after the one before. */
-    clock: Date.now() - 2 * DAY,
+    clock: baseClock.getTime(),
     conv: (nativeId: string) => store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', nativeId)!.id,
     row: (id: string) => store.one<Record<string, any>>('SELECT * FROM triage WHERE message_id = ?', id)!,
+    mark(id: string, marks: P.TriageMarks, at = w.clock) {
+      const r = votes.mark(id, marks, at);
+      loud.fromMark(id, marks, at);
+      return r;
+    },
     /** A live message, decided as of when it came and kept as main.ts keeps it. */
     async say(conversation: string, author: string, body: string): Promise<{ id: string; dec: Decision }> {
       w.clock += MIN;
@@ -74,64 +88,55 @@ function world(before?: (store: Store) => void) {
 }
 
 describe('"should have alerted" and "the alert was wrong"', () => {
-  test('a mark on a Conversation message is kept, and the next one like it in that conversation alerts', async () => {
+  test('a mark on a silent DM is kept, and raises loudness so the next one like it sounds', async () => {
     const w = world();
     const first = await w.say('dm', 'ann', 'are you coming later');
-    // Just under the bar: a Conversation.
-    expect(first.dec).toMatchObject({ decision: 'quiet', decidedBy: 'rules' });
-    expect(first.dec.facts!.judge).toBe(0.04);
+    expect(first.dec).toMatchObject({ decision: 'quiet', decidedBy: 'model' });
+    expect(first.dec.facts!.judge).toBe(0.015);
     expect(first.dec.probs!.alert).toBeLessThan(0.5);
 
-    const r = w.votes.mark(first.id, { alert: true }, w.clock);
+    const r = w.mark(first.id, { alert: true }, w.clock);
     expect(r.marks).toEqual({ alert: true });
     expect(w.row(first.id)).toMatchObject({ decision: 'quiet', alert_mark: 1, less_mark: null, marked_at: w.clock, feedback: null });
-    // What was learned, and how it fits: one mark, which the start alone got wrong.
     expect(r.policy).toMatchObject({ votes: 1, errors: 0, baseline: 1, learnedAt: w.clock, lastReason: 'a mark' });
     expect(r.policy.factors.find((f) => f.head === 'alert')).toMatchObject({ text: 'In your DM with Ann, not about you', votes: 1 });
     expect(r.policy.factors.every((f) => f.head === 'alert' && f.weight > 0)).toBe(true);
     expect(w.triage.learned.w.important).toEqual({});
-    // The app reads the mark with the message.
-    expect(w.store.messageViews([w.store.one('SELECT * FROM message WHERE id = ?', first.id)!])[0].triage).toMatchObject({ decision: 'quiet', marks: { alert: true }, judge: 0.04 });
+    expect(w.store.messageViews([w.store.one('SELECT * FROM message WHERE id = ?', first.id)!])[0].triage).toMatchObject({ decision: 'quiet', marks: { alert: true }, judge: 0.015 });
 
     const next = await w.say('dm', 'ann', 'are you coming later');
-    expect(next.dec).toMatchObject({ decision: 'push', decidedBy: 'learned' });
-    expect(next.dec.reasons[0]).toBe('Alert, learned from your marks (was Conversation)');
-    expect(next.dec.reasons[1]).toMatch(/^More likely to alert: /);
-    expect(next.dec.reasons).toContain('More likely to alert: In your DM with Ann, not about you');
-    expect(next.dec.probs!.alert).toBeGreaterThanOrEqual(0.5);
-    // The local model said what it said before: the mark is what tipped it.
-    expect(next.dec.facts!.judge).toBe(0.04);
+    expect(next.dec.loud!.loudness).toBeGreaterThan(first.dec.loud!.loudness);
+    expect(next.dec.decision).toBe('push');
+    expect(next.dec.facts!.judge).toBe(0.015);
     // One mark moves its conversation, not every DM: Bob's is where it was.
     expect((await w.say('dm2', 'bob', 'are we on for later')).dec.decision).toBe('quiet');
   });
 
-  test('a mark on an alert stops the next one like it; taken back, it alerts again', async () => {
+  test('a mark on a sound stops the next borderline one like it; taken back, it sounds again', async () => {
     const w = world();
     const first = await w.say('dm2', 'bob', 'maybe call me');
     expect(first.dec.decision).toBe('push');
-    expect(first.dec.facts!.judge).toBe(0.07);
-    const r = w.votes.mark(first.id, { alert: false }, w.clock);
+    expect(first.dec.facts!.judge).toBe(0.025);
+    const r = w.mark(first.id, { alert: false }, w.clock);
     expect(r.marks).toEqual({ alert: false });
     expect(w.row(first.id)).toMatchObject({ decision: 'push', alert_mark: 0, marked_at: w.clock });
-    expect(r.policy).toMatchObject({ votes: 1, errors: 0, baseline: 1 });
     expect(r.policy.factors.find((f) => f.head === 'alert')).toMatchObject({ text: 'In your DM with Bob, not about you' });
     expect(r.policy.factors.every((f) => f.weight < 0)).toBe(true);
 
     const next = await w.say('dm2', 'bob', 'maybe call me');
-    expect(next.dec).toMatchObject({ decision: 'quiet', decidedBy: 'learned' });
-    expect(next.dec.reasons[0]).toBe('Conversation, learned from your marks (was Alert)');
-    expect(next.dec.reasons[1]).toMatch(/^Less likely to alert: /);
-    // What clearly cannot wait still alerts there; and Ann's DM is where it was.
+    expect(next.dec.loud!.loudness).toBeLessThan(first.dec.loud!.loudness);
+    expect(next.dec.decision).toBe('quiet');
+    // What clearly cannot wait still sounds there; and Ann's DM is where it was.
     expect((await w.say('dm2', 'bob', 'call me now')).dec.decision).toBe('push');
     expect((await w.say('dm', 'ann', 'maybe call me')).dec.decision).toBe('push');
 
     // null takes the mark back: nothing is left to learn from.
-    const back = w.votes.mark(first.id, { alert: null }, w.clock);
+    const back = w.mark(first.id, { alert: null }, w.clock);
     expect(back.marks).toEqual({});
     expect(w.row(first.id)).toMatchObject({ alert_mark: null, marked_at: null });
     expect(back.policy).toMatchObject({ votes: 0, factors: [] });
     expect(w.triage.learned).toEqual(emptyModel());
-    expect((await w.say('dm2', 'bob', 'maybe call me')).dec).toMatchObject({ decision: 'push', decidedBy: 'rules' });
+    expect((await w.say('dm2', 'bob', 'maybe call me')).dec.decision).toBe('push');
   });
 
   test('a mark makes its place and its author eligible at once: the next decision reads the marks again', async () => {
@@ -139,22 +144,21 @@ describe('"should have alerted" and "the alert was wrong"', () => {
     const missed = await w.say('general', 'bob', 'the basement is flooding now');
     expect(missed.dec.decision).toBe('drop');
     expect(missed.dec.facts!.judge).toBeUndefined();
-    // Read once already: without being told, triage would not look again for a minute.
     expect(w.triage.marked(w.clock).convs.size).toBe(0);
-    w.votes.mark(missed.id, { alert: true }, w.clock);
+    w.mark(missed.id, { alert: true }, w.clock);
     expect(w.triage.marked(w.clock).convs.has(w.conv('general'))).toBe(true);
     const next = await w.say('general', 'ann', 'flooding again now');
-    expect(next.dec.decision).toBe('push');
-    expect(next.dec.facts).toMatchObject({ conv: false, judge: 0.3 });
+    expect(next.dec.loud!.loudness).toBeGreaterThan(missed.dec.loud!.loudness);
+    expect(next.dec.facts).toMatchObject({ judge: 0.3 });
   });
 });
 
 describe('"less like this"', () => {
-  test('lowers importance there: the next one in that channel is below the list, and says what it learned from', async () => {
+  test('lowers loudness there: the next one in that channel drops out of the inbox', async () => {
     const w = world();
     const first = await w.say('alerts', 'bob', 'build 41 finished');
-    expect(first.dec).toMatchObject({ decision: 'digest', score: 0.8 });
-    const r = w.votes.mark(first.id, { less: true }, w.clock);
+    expect(first.dec.decision).toBe('digest');
+    const r = w.mark(first.id, { less: true }, w.clock);
     expect(r.marks).toEqual({ less: true });
     expect(w.row(first.id)).toMatchObject({ decision: 'digest', less_mark: 1, alert_mark: null, marked_at: w.clock });
     expect(r.policy).toMatchObject({ votes: 1, errors: 0, baseline: 1 });
@@ -162,42 +166,38 @@ describe('"less like this"', () => {
     expect(w.triage.learned.w.alert).toEqual({});
 
     const next = await w.say('alerts', 'bob', 'build 42 finished');
-    expect(next.dec).toMatchObject({ decision: 'drop', decidedBy: 'learned' });
-    expect(next.dec.reasons[0]).toBe('Below the list, learned from your marks (was List)');
-    expect(next.dec.reasons).toContain('Less likely to matter: In #alerts · Hub, not about you');
-    expect(next.dec.reasons.some((r) => /^Below the list: importance \d+%, under your level of 60%$/.test(r))).toBe(true);
-    expect(next.dec.reasons.at(-1)).toBe('Discord notifies every message here');
-    expect(next.dec.score).toBeLessThan(0.6);
-    // Another channel of that server, from someone else: still on the list after one mark.
+    expect(next.dec.loud!.loudness).toBeLessThan(first.dec.loud!.loudness);
+    expect(next.dec.decision).toBe('drop');
+    // Another channel of that server, from someone else: still in the inbox after one mark.
     expect((await w.say('news', 'ann', 'the paper is out')).dec.decision).toBe('digest');
 
     // false takes it back, as null does.
-    expect(w.votes.mark(first.id, { less: false }, w.clock).marks).toEqual({});
+    expect(w.mark(first.id, { less: false }, w.clock).marks).toEqual({});
     expect(w.row(first.id)).toMatchObject({ less_mark: null, marked_at: null });
-    expect((await w.say('alerts', 'bob', 'build 43 finished')).dec).toMatchObject({ decision: 'digest', decidedBy: 'rules' });
+    expect((await w.say('alerts', 'bob', 'build 43 finished')).dec.decision).toBe('digest');
   });
 
-  test('in a DM it lowers the importance and leaves the tier: a Conversation is one whatever its importance', async () => {
+  test('in a DM it lowers want and loudness while keeping it silent', async () => {
     const w = world();
     const first = await w.say('dm', 'ann', 'look at this meme');
-    w.votes.mark(first.id, { less: true }, w.clock);
+    w.mark(first.id, { less: true }, w.clock);
     const next = await w.say('dm', 'ann', 'look at this other meme');
     expect(next.dec.decision).toBe('quiet');
-    expect(next.dec.probs!.important).toBeLessThan(0.6);
-    expect(next.dec.decidedBy).toBe('rules');
+    expect(next.dec.probs!.important).toBeLessThan(first.dec.probs!.important);
+    expect(next.dec.loud!.loudness).toBeLessThan(first.dec.loud!.loudness);
   });
 
   test('both marks on one message; each is set or taken back by itself', async () => {
     const w = world();
     const m = await w.say('dm2', 'bob', 'maybe look at this');
     expect(m.dec.decision).toBe('push');
-    expect(w.votes.mark(m.id, { alert: false, less: true }, w.clock).marks).toEqual({ alert: false, less: true });
+    expect(w.mark(m.id, { alert: false, less: true }, w.clock).marks).toEqual({ alert: false, less: true });
     expect(w.triage.learned.w.alert[`conv:${w.conv('dm2')}`]).toBeLessThan(0);
     expect(w.triage.learned.w.important[`conv:${w.conv('dm2')}`]).toBeLessThan(0);
-    expect(w.votes.mark(m.id, { less: false }, w.clock).marks).toEqual({ alert: false });
+    expect(w.mark(m.id, { less: false }, w.clock).marks).toEqual({ alert: false });
     expect(w.triage.learned.w.important).toEqual({});
     expect(w.triage.learned.w.alert[`conv:${w.conv('dm2')}`]).toBeLessThan(0);
-    expect(w.votes.mark(m.id, { alert: null }, w.clock).marks).toEqual({});
+    expect(w.mark(m.id, { alert: null }, w.clock).marks).toEqual({});
     expect(w.row(m.id).marked_at).toBeNull();
   });
 });
@@ -321,7 +321,7 @@ describe('what stood', () => {
 });
 
 describe('what you did', () => {
-  test('a message you answered teaches importance: the newest ten in a place for the live model, all of them for the candidate', async () => {
+  test('a message you answered teaches importance: the newest ten in a place for mail/notices model', async () => {
     const w = world();
     const ids: string[] = [];
     for (let i = 0; i < IMPLICIT_PER_PLACE + 2; i++) {
@@ -338,14 +338,10 @@ describe('what you did', () => {
     expect(live.every((e) => e.y?.important === 1 && e.y.alert === undefined && e.weight === 0.5)).toBe(true);
     expect(live.map((e) => e.id)).not.toContain(ids[0]);
     expect(live.map((e) => e.id)).not.toContain(marked);
-    const candidate = w.votes.candidateExamples(now);
-    expect(candidate.filter((e) => !e.vote)).toHaveLength(IMPLICIT_PER_PLACE + 1);
-    expect(candidate.filter((e) => e.vote)).toHaveLength(1);
-    expect(w.store.triagePolicy<{ candidateFrom: unknown }>()!.candidateFrom).toEqual({ votes: 1, implicit: IMPLICIT_PER_PLACE + 1 });
   });
 });
 
-describe('the list’s level and what the app is shown', () => {
+describe('what the app is shown', () => {
   test('the view: thresholds, the bars, the preview; nothing of the old prompt', async () => {
     const w = world();
     // The preview is worked out in the background: until then the view has none.
@@ -362,34 +358,13 @@ describe('the list’s level and what the app is shown', () => {
     expect(v).not.toHaveProperty('model');
   });
 
-  test('setLevel: kept, rounded to a hundredth, never 0 or 1; decisions and the view go by it', async () => {
-    const w = world();
-    w.votes.setLevel(0.456);
-    expect(w.store.listLevel()).toBe(0.46);
-    expect(w.votes.view().thresholds).toEqual({ alert: 0.5, important: 0.46 });
-    w.votes.setLevel(5);
-    expect(w.store.listLevel()).toBe(0.99);
-    w.votes.setLevel(-1);
-    expect(w.store.listLevel()).toBe(0.01);
-    w.votes.setLevel(0);
-    expect(w.store.listLevel()).toBe(0.01);
-    w.votes.setLevel(0.9);
-    expect((await w.say('alerts', 'bob', 'build 1 finished')).dec.decision).toBe('drop');
-    w.votes.setLevel(0.6);
-    expect((await w.say('alerts', 'bob', 'build 2 finished')).dec.decision).toBe('digest');
-    // Kept across a restart.
-    w.votes.setLevel(0.3);
-    expect(new Triage(w.store).thresholds().important).toBe(0.3);
-  });
-
-  test('the backtest in the view goes by your level', async () => {
+  test('the backtest in the view goes by the list threshold', async () => {
     const w = world();
     const m = await w.say('alerts', 'bob', 'build 3 finished');
     w.votes.mark(m.id, { less: true }, w.clock);
     w.triage.learned = emptyModel();
-    // At 60% the start (80%) put it on the list: wrong. At 90% it was below anyway: right.
     expect(w.votes.view(w.clock)).toMatchObject({ votes: 1, baseline: 1 });
-    w.votes.setLevel(0.9);
+    w.store.setListLevel(0.9);
     expect(w.votes.view(w.clock)).toMatchObject({ votes: 1, baseline: 0 });
   });
 
@@ -493,14 +468,11 @@ describe('a model saved before the tiers', () => {
       expect(triage.learned.w.important[`conv:${cid}`]).toBeLessThan(0);
       expect(triage.learned.w.important['w:paper']).toBeUndefined();
       expect(triage.learned.w.alert).toEqual({});
-      const kept = store.triagePolicy<{ model: Model; candidate: Model; candidateFrom: unknown; rejected: string[]; lastReason: string; learnedAt: number }>()!;
+      const kept = store.triagePolicy<{ model: Model; rejected: string[]; lastReason: string; learnedAt: number }>()!;
       expect(kept.model).toEqual(triage.learned);
       expect(kept.lastReason).toBe('the tiers replaced the levels');
       expect(kept.learnedAt).toBeNull();
       expect(kept.rejected).toEqual(['w:paper']);
-      // The old candidate goes the same way.
-      expect(validModel(kept.candidate)).toBe(true);
-      expect(kept.candidateFrom).toEqual({ votes: 1, implicit: 0 });
       expect(votes.view().lastReason).toBe('the tiers replaced the levels');
       // The next start finds a model of these chances and keeps it as it is.
       const again = new Triage(store);
@@ -520,17 +492,16 @@ describe('a model saved before the tiers', () => {
     expect(w.votes.view()).toMatchObject({ learnedAt: 456, lastReason: 'a mark', rejected: [{ key: 'all', text: 'Anything' }] });
     const fresh = world();
     expect(fresh.triage.learned).toEqual(emptyModel());
-    expect(fresh.triage.candidate).toBeNull();
     expect(fresh.store.triagePolicy()).toBeNull();
   });
 });
 
 describe('the routes', () => {
-  test('marks by message id, the old vote body, the policy, the level, the shadow counts, and which rules can be set', async () => {
+  test('marks by message id, the old vote body, the policy, removed tier routes, and which rules can be set', async () => {
     const w = world();
     const dir = mkdtempSync(join(tmpdir(), 'dither-marks-routes-'));
     const sup = { authorize: () => null, online: () => false, command: async () => ({}) } as any;
-    const hub = new HubServer(w.store, sup, w.triage, { port: 0, hostname: '127.0.0.1', dataDir: dir, webDist: dir, open: true, secret: 's', votes: w.votes });
+    const hub = new HubServer(w.store, sup, w.triage, { port: 0, hostname: '127.0.0.1', dataDir: dir, webDist: dir, open: true, secret: 's', votes: w.votes, loud: w.loud });
     const base = `http://127.0.0.1:${hub.start().port}`;
     const call = async (method: string, path: string, body?: unknown) => {
       const r = await fetch(base + path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) });
@@ -567,18 +538,9 @@ describe('the routes', () => {
       expect(policy.json).toMatchObject({ votes: 3, thresholds: { alert: 0.5, important: 0.6 }, bars: { direct: 0.05, other: 0.2 } });
       expect(policy.json.preview.map((p: { level: number }) => p.level)).toEqual(LIST_LEVELS);
 
-      // The list's level: a number strictly between 0 and 1.
-      const set = await call('PUT', '/api/triage/level', { level: 0.3 });
-      expect(set.status).toBe(200);
-      expect(set.json.thresholds).toEqual({ alert: 0.5, important: 0.3 });
-      expect(w.store.listLevel()).toBe(0.3);
-      for (const level of [0, 1, -0.2, 1.5, '0.5', null]) expect((await call('PUT', '/api/triage/level', { level })).status).toBe(400);
-      expect(w.store.listLevel()).toBe(0.3);
-
-      const shadow = await call('GET', '/api/triage/shadow');
-      expect(shadow.status).toBe(200);
-      expect(Object.keys(shadow.json).sort()).toEqual(['both', 'days', 'decided', 'live', 'shadow', 'since']);
-      expect(shadow.json).toMatchObject({ days: 7, live: expect.any(Number), shadow: expect.any(Number), both: expect.any(Number) });
+      // The old list-level and shadow tier routes are gone.
+      expect((await call('PUT', '/api/triage/level', { level: 0.3 })).status).toBe(404);
+      expect((await call('GET', '/api/triage/shadow')).status).toBe(404);
 
       // Rules: Always alert, List only, Mute, or none. The levels from before the tiers are refused.
       const target = w.conv('news');

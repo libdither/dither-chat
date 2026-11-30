@@ -5,15 +5,10 @@
  * decisions stand and what you did is read again.
  *
  * What each chance learns from:
- *  - alert: your marks; alerts you left unmarked for half a day (a little, as "that was right"); Conversation
- *    messages the local model read that did not alert and were not marked (a little, as "that was right too").
- *    Only decisions made since the tiers: what was Important before them was not an alert.
+ *  - alert: your marks; alerts you left unmarked for half a day (a little, as "that was right"); messages the local
+ *    model read that did not alert and were not marked (a little, as "that was right too").
  *  - important: "less like this"; what you did after a message (labels.ts: answered, opened, swiped away); and the
  *    votes from before the tiers, at half weight.
- *
- * Next to it, a candidate model learns from the same and from every outcome of the last two weeks, with the
- * interaction and content features kept with each decision (interact.ts, embeddings.ts, triage_input). It runs in
- * shadow (shadow.ts): its chances are kept with every decision, it never decides.
  */
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
@@ -21,7 +16,6 @@ import { ALERT_BAR, backtest, describe, emptyModel, isTier, OLD_VOTE, STOOD, STO
 import { SHOWN, type Store } from './store.ts';
 import type { Triage } from './triage.ts';
 import { gatherOutcomes, implicitLabel } from './labels.ts';
-import { shadowSummary } from './shadow.ts';
 import { jobFailed } from './errors.ts';
 
 type Row = Record<string, any>;
@@ -34,13 +28,10 @@ interface State {
   rejected: string[];
   learnedAt: number | null;
   lastReason: string | null;
-  /** The shadow model, and how many examples of each kind it learned from. */
-  candidate?: Model | null;
-  candidateFrom?: { votes: number; implicit: number } | null;
 }
 
 /** What you did is learned from over this long. */
-export const IMPLICIT_WINDOW = 14 * DAY;
+const IMPLICIT_WINDOW = 14 * DAY;
 /** What you did is read again at the daily refit, or after this long: a pass over two weeks of messages, a few seconds on a busy hub. */
 const IMPLICIT_TTL = DAY;
 /** Of what you did, the live model takes this many per conversation, the newest: one busy chat must not outweigh the rest. */
@@ -67,7 +58,6 @@ export interface OtherVotes {
 export class TriageVotes {
   private state: State;
   private implicitCache: { at: number; examples: Example[] } | null = null;
-  private shadowCache: { at: number; view: P.TriageShadowView } | null = null;
   private previewCache: { at: number; rows: P.TriagePolicyView['preview'] } | null = null;
   /** Mail's marks (mail/triage.ts). */
   readonly others: OtherVotes[] = [];
@@ -86,15 +76,13 @@ export class TriageVotes {
       rejected: saved.rejected ?? [],
       learnedAt: ok ? (saved.learnedAt ?? null) : null,
       lastReason: ok ? (saved.lastReason ?? null) : null,
-      candidate: validModel(saved.candidate) ? saved.candidate : null,
-      candidateFrom: validModel(saved.candidate) ? (saved.candidateFrom ?? null) : null,
     };
     if (!ok && saved.model) {
       // Start over at once from the marks and the old votes, which is quick. What you did is two weeks of messages
       // to read, seconds on a busy hub: the first tick does that (`daily`, which finds nothing learned yet).
       const ex = [...this.marked(Date.now()), ...this.stood(Date.now())];
       const model = train(ex, new Set(this.state.rejected));
-      this.state = { ...this.state, model, candidate: model, candidateFrom: { votes: ex.filter((e) => e.vote).length, implicit: 0 }, lastReason: 'the tiers replaced the levels' };
+      this.state = { ...this.state, model, lastReason: 'the tiers replaced the levels' };
       this.store.setTriagePolicy(this.state);
     }
     this.publish();
@@ -210,11 +198,6 @@ export class TriageVotes {
   /** Once a day: marks age, decisions stand and what you did joins in. */
   daily(now = Date.now()) {
     if (!this.state.learnedAt || now - this.state.learnedAt > DAY) this.learn('daily', now);
-    else if (this.state.candidate == null) {
-      // A hub from before the shadow model: it learns at the first tick, not a day later.
-      this.learnCandidate(now);
-      this.save();
-    }
   }
 
   learn(reason: string, now = Date.now(), ex?: Example[]) {
@@ -223,46 +206,7 @@ export class TriageVotes {
     ex ??= this.examples(now);
     const model = train(ex, new Set(this.state.rejected));
     this.state = { ...this.state, model, learnedAt: now, lastReason: reason };
-    this.learnCandidate(now, ex.filter((e) => e.vote));
     this.save();
-  }
-
-  /**
-   * What the candidate learns from: the marks and old votes, and every outcome of the last two weeks (not only the
-   * newest in each place), each with the interaction and content features kept when it was decided.
-   */
-  candidateExamples(now = Date.now(), marked: Example[] = this.marked(now)): Example[] {
-    const s = this.store;
-    const inputs = s.db.query('SELECT features FROM triage_input WHERE message_id = ?');
-    // Content features are read now, not as kept: a labelled message's probe score is cross-fitted (embeddings.ts),
-    // so it never learned from its own label.
-    const content = this.triage.content;
-    const xOf = (id: string | undefined) => {
-      const r = id ? (inputs.get(id) as Row | null) : null;
-      const kept = r ? (JSON.parse(r.features).x as Record<string, number> | undefined) : undefined;
-      const c = id && content ? content(id) : null;
-      return c && Object.keys(c).length ? { ...kept, ...c } : kept;
-    };
-    return [...marked, ...this.implicit(now)].map((e) => ({ ...e, x: xOf(e.id) }));
-  }
-
-  private learnCandidate(now: number, marked?: Example[]) {
-    try {
-      const cx = this.candidateExamples(now, marked);
-      this.state.candidate = train(cx, new Set(this.state.rejected));
-      this.state.candidateFrom = { votes: cx.filter((e) => e.vote).length, implicit: cx.filter((e) => !e.vote).length };
-    } catch (e) {
-      console.error('triage: the shadow model could not learn', e);
-      jobFailed('triage: shadow model', e);
-    }
-  }
-
-  /** What the shadow model would have done lately, worked out at most every few minutes. */
-  shadow(now = Date.now()): P.TriageShadowView {
-    if (this.shadowCache && now - this.shadowCache.at < 5 * 60_000) return this.shadowCache.view;
-    const view = shadowSummary(this.store.db, this.triage.thresholds().important, now);
-    this.shadowCache = { at: now, view };
-    return view;
   }
 
   /**
@@ -312,12 +256,6 @@ export class TriageVotes {
     return rows;
   }
 
-  /** Set the importance at which a message reaches the list. */
-  setLevel(level: number) {
-    this.store.setListLevel(Math.round(Math.min(0.99, Math.max(0.01, level)) * 100) / 100);
-    this.shadowCache = null;
-  }
-
   /** Forget a feature for good (it is never learned again), or let it be learned again. */
   forget(key: string, rejected: boolean, now = Date.now()) {
     const st = this.state;
@@ -352,7 +290,6 @@ export class TriageVotes {
 
   private publish() {
     this.triage.learned = this.state.model;
-    this.triage.candidate = this.state.candidate ?? null;
     this.triage.namer ??= this.namer();
   }
 

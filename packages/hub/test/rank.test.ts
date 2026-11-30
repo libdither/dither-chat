@@ -46,8 +46,8 @@ import {
   type RankModel,
   type RankRow,
 } from '../src/rank.ts';
-import { exploreOn, InboxRanker } from '../src/ranker.ts';
-import { KEEP_RECENT, KEEP_SAMPLE, positions, sample, seenAt, type Conv, type Seen, type World } from '../src/rankhistory.ts';
+import { exploreOn, InboxRanker, RANK_MODEL_VERSION } from '../src/ranker.ts';
+import { isChoice, KEEP_RECENT, KEEP_SAMPLE, positions, sample, seenAt, type Conv, type Seen, type World } from '../src/rankhistory.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
 
@@ -619,6 +619,36 @@ describe('the hub learns from your opens', () => {
     expect((await r.refit({ stepMs: 5, pauseMs: 0 })).moments).toBe(0);
     expect(r.model.open).toEqual(PRIOR.open);
     expect(r.due()).toBe(false);
+  });
+
+  test('groupSize, bond, chatter, SEND_VALUE = 3, passive glance filter, and RANK_MODEL_VERSION refit', async () => {
+    const dmF = rankFeatures(input({ shape: 'direct', members: 2 }), scoreConversation(input({ shape: 'direct', members: 2 })), 0.85);
+    const smallG = rankFeatures(input({ shape: 'group', members: 4 }), scoreConversation(input({ shape: 'group', members: 4 })), 0.6);
+    const busyIn = input({ shape: 'group', members: 200, state: { ...freshState(), at: NOW, received: 1000 } });
+    const largeG = rankFeatures(busyIn, scoreConversation(busyIn), 0.1);
+    expect(dmF.groupSize).toBe(0);
+    expect(dmF.bond).toBeCloseTo(0.85, 3);
+    expect(smallG.groupSize).toBeCloseTo(0.125, 3);
+    expect(smallG.bond).toBeCloseTo(0.6, 3);
+    expect(largeG.groupSize).toBeGreaterThan(0.8);
+    expect(largeG.groupSize).toBeLessThanOrEqual(1);
+    expect(largeG.chatter).toBeGreaterThan(0.5);
+    expect(dmF.chatter).toBe(0);
+    // High send probability carries 3x weight over passive open (SEND_VALUE = 3).
+    const highSend = predict({ ...PRIOR, send: { bias: 2 } }, dmF);
+    const lowSend = predict({ ...PRIOR, send: { bias: -4 } }, dmF);
+    expect(highSend.value / lowSend.value).toBeGreaterThan(3);
+    // isChoice filters quick passive badge-clearing opens (<10s, sent=0) while keeping replies, taps, and longer reads.
+    expect(isChoice({ source: 'inbox', active: 5, sent: 0 })).toBe(false);
+    expect(isChoice({ source: 'inbox', active: 5, sent: 1 })).toBe(true);
+    expect(isChoice({ source: 'inbox', active: 10, sent: 0 })).toBe(true);
+    expect(isChoice({ source: 'notification', active: 2, sent: 0 })).toBe(true);
+    expect(isChoice({ source: 'toast', active: 1, sent: 0 })).toBe(true);
+    expect(isChoice({ source: 'start', active: 60, sent: 1 })).toBe(false);
+    // An older saved inbox_rank model without the current RANK_MODEL_VERSION resets to PRIOR on load so it refits cleanly.
+    store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('inbox_rank', ?)`).run(JSON.stringify({ ...PRIOR, open: { ...PRIOR.open, group: 0.9 }, fitAt: NOW, moments: 50, rows: 500, v: RANK_MODEL_VERSION - 1 }));
+    const reloaded = new InboxRanker(store, new Triage(store), 'model', undefined, () => NOW);
+    expect(reloaded.model).toEqual(PRIOR);
   });
 });
 

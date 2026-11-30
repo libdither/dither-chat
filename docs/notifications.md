@@ -1,14 +1,14 @@
-# Notifications: one loudness scale, the tiers beside it, and what they learn from you
+# Notifications: one loudness scale and what it learns from you
 
-Every new message from someone else gets a **loudness**, 0 to 100, on [one scale](#one-scale-loudness): what it is
+Every new chat message from someone else gets a **loudness**, 0 to 100, on [one scale](#one-scale-loudness): what it is
 worth to see it now rather than later, against what an interruption costs at that moment. Where it falls says how it
 reaches you: it sounds, shows silently in the shade, sits in the inbox, or stays unread in its chat. It learns mostly
 from your answers: Louder and Quieter on a message, Sound, Show or Inbox on [the calibration
-feed](#the-calibration-feed), and the buttons on a notification.
+feed](#the-calibration-feed), the buttons on a notification, and per-burst engagement outcomes.
 
-The scale replaces [the three tiers](#the-tiers) (Alert, Conversation, List) once it is switched on. Until then it is
-worked out beside them, in shadow: shown on each message's bell and scored, while the tiers still decide what is sent.
-`DITHER_ATTENTION` on the hub picks: `tiers` (the scale off), `shadow` (the default) or `on`.
+The scale is the sole decision engine for chat notifications: the older three-tier rule (`tiers.ts`), candidate shadow
+model (`shadow.ts`), `DITHER_ATTENTION` switch, and phone-list gate (`phonelist.ts`) were removed. Mail and notices
+still use the two-chance importance/alert model (`learn.ts`, `votes.ts`), and their marks also teach the loudness scale.
 
 ## One scale: loudness
 
@@ -19,16 +19,26 @@ worked out beside them, in shadow: shown on each message's bell and scored, whil
 | **Inbox** | 10 to 30 | nothing sent; listed in the inbox |
 | **Unread** | 0 to 10 | unread in its chat only |
 
-The number is worked out from four separate parts (`packages/hub/src/loudness.ts`):
+The number is worked out from four separate parts (`packages/hub/src/loudness.ts`, model `v: 2`):
 
-- **Want**: the chance you would be glad to have seen it at all. It starts from the importance (below) and the
-  Conversation reasons (a DM, about you, one of your keywords, a chat you wrote in, one where you answer), each with a
-  strong start.
-- **Can wait**: how long it can wait, as a chance over four half-lives (10 minutes, an hour, 6 hours, a week). It
-  starts from the local model's answer to the alert question, where it was asked, and the same reasons.
-- **Owed**: a person waiting on your reply (people only, never a channel), growing with how long they have waited.
+- **Want**: the chance you would be glad to have seen it at all. Starts directly from social topology, people-graph
+  closeness (`closeness.ts` / `bonds.ts`), trailing chatter volume (`interact.ts`), and rules (never from a separate
+  tier model): DMs, direct mentions/replies, followed posts, continuous effective group intimacy
+  `1 / log2(effectiveSize)` (smoothly blending listed `members` with `sqrt(members * (activeSpeakers + 1))` over 14d
+  active speakers as history builds), sender and top-3 group member closeness (`bondScale(bondAt)`), trailing
+  chatter-velocity damping (`msgsPerDay` damped inversely with your own message share), first-contact novelty for
+  brand-new groups with high intimacy or closeness before your first visit or reply, and smooth participation decay
+  (`recent` recency whose half-life scales with intimacy, plus intimacy-scaled long-term `habit`). Bots stay low even
+  in DMs.
+- **Can wait**: how long it can wait, as a chance over four half-lives (10 minutes, an hour, 6 hours, a week), an
+  ordinal logistic model whose cuts are normalized by the number of active cuts so one mark counts as one example. It
+  starts from the local model's answer to the alert question (`STOP_QUESTION` against `ALERT_BAR`), plus directness,
+  first-contact novelty, and smooth participation.
+- **Owed**: a person waiting on your reply (people only, never a channel, bot, or large unaddressed group; scaled
+  smoothly by intimacy in groups), growing with how long they have waited.
 - **The moment's cost**: what a sound costs now. It starts at one and is dearer while a computer is in use, at night,
-  and minutes after another sound. It is learned for each kind of moment, from your answers about sounds then.
+  and minutes after another sound. Updates are L2-shrunk toward the start (`MOMENT_LAMBDA = 1.5`) so the cost stays
+  calibrated and bounded.
 
 What is lost by waiting is `want × Σ wait_k (1 − 2^(−delay/h_k)) + owed × min(delay, day) / day`. The hub weighs five
 steps, each with its delay and its interruption cost (a sound 3 minutes; worth showing within 20 minutes, 55 to 80;
@@ -38,10 +48,11 @@ number where it was before the bands were four, so nothing that sounded sounds m
 nothing caps the sounds a day. Settings shows how many sounded today, for your information, and has one nudge on what
 was learned: **Less readily / As it learned / More readily**.
 
-Your rules stay absolute: Always alert is 100, Mute 0, List only caps it at a quiet row (below 55), quiet hours take
-the sound band away (it shows silently instead), and a message its sender sent silently goes no higher than show.
-Nothing explores on sounds: no message is made louder to learn from it. A notification's row keeps its loudest band
-for an hour, so a quieter message after a sound does not take its place silently.
+Your rules stay absolute: Always alert is 100, Mute 0, List only (and natively muted places) cap strictly at Inbox
+(below 30, never pushing to devices), quiet hours take the sound band away (it shows silently instead, and counts
+toward the quiet-hours summary), and a message its sender sent silently goes no higher than show. Nothing explores on
+sounds: no message is made louder to learn from it. A notification's row keeps its loudest band for an hour, so a
+quieter message after a sound does not take its place silently.
 
 Several Show notifications fold into one row of the shade on Android, *N chats* ([android.md](android.md)); the fold is
 only how they look, each still comes when its message does. Browsers group an app's notifications themselves.
@@ -219,10 +230,13 @@ are kept (votes.ts `others`).
 | A vote from before the tiers (push, quiet, digest, drop) | the band it asked for, at half weight |
 | A notification's Worth it, Could have waited, Louder, Quieter | as in [Answers](#answers) |
 
- Then what you did: a reply 0.3, an open of five seconds or more 0.1 (never one right after a sound,
-which says only that it sounded), a swipe 0.05. Each part is fitted with the same L2 pooling as the importance. *What
-it learned* in Settings lists what moved most, each with **Forget**. A feed answer also stands as a mark: Show or
-Inbox on one that sounded as Alert was wrong, Sound on one that did not as Should have alerted.
+Then what you did (`loudlearn.ts` `behaviourLabel`): direct engagement is positive — a reply or reaction (0.3), a
+notification tap (0.15, never one right after a sound), or a long unprompted open of 15 seconds or more (0.05) — while
+swiping away unopened (0.1), ignoring a notified burst for a day (0.08), or ignoring an unaddressed burst (0.03) is
+negative. Brief passive opens do not inflate want. Interaction features (`&you` / `&!you`) carry tighter L2 penalties
+than main effects so a single mark moves a place smoothly without exploding it. *What it learned* in Settings lists
+what moved most, each with **Forget**. A feed answer also stands as a mark: Show or Inbox on one that sounded as Alert
+was wrong, Sound on one that did not as Should have alerted.
 
 ### Settings
 
@@ -245,39 +259,22 @@ decisions):
 Of the 1,056 messages answered within 30 minutes, the scale put 84.7% at show or louder; the tiers made 82.1% an
 alert or a Conversation. Most of the rest are group messages with no Conversation reason, which the tiers miss too.
 
-## The tiers
+## Removed: tiers and the phone's list
 
-What decides until the scale is switched on (`DITHER_ATTENTION=on`). Triage puts every new message from someone else in one of three tiers, below them, or silences it:
+The older three-tier chat decision engine (`tiers.ts`, `shadow.ts`, `DITHER_ATTENTION`, the Settings list-level slider,
+and `PUT /api/triage/level` / `GET /api/triage/shadow`) and the separate phone-list gate (`phonelist.ts`,
+`DITHER_PHONE_LIST`, `DITHER_PHONE_LIST_BUDGET`, `phone_episode` / `phone_push` / `phone_snooze`) were removed once
+the loudness scale replaced them. Chat sends only `sound` (`push`) and `show` (`quiet`) to devices; `inbox` (`digest`)
+and `unread` (`drop`) stay in the app. Mail and notices still use `learn.ts` and `votes.ts` for their own decisions and
+marks.
 
-| Tier | `decision` | Decided by | Phone | Desktop | Inbox |
-| --- | --- | --- | --- | --- | --- |
-| **Alert** | `push` | the alert chance at 0.5 or more, or a rule of yours (a person or place set to Always alert) | sounds, with a heads-up | a notification, and a toast in an open page | first in the list until you have seen it |
-| **Conversation** | `quiet` | a rule, no model: a DM, a mention of you, a reply to you or one of your keywords, a chat you wrote in during the last day, or one where you usually answer | a silent row of its own, in Android's Conversations section | nothing | a boost while it is unread |
-| **List** | `digest` | its importance is at or above your level (0.6 until you set it) | a silent row in one collapsed bundle, sorted by importance, when [the phone's list](#the-phones-list) lets it through | nothing | listed, and its importance counts toward its place |
-| **Below the list** | `drop` | its importance is under your level | nothing | nothing | unread in its chat, nowhere else |
-| silent | `silent` | a place you muted, a message request you have not accepted, a like, repost or follow in a [feed](#the-feed) | nothing | nothing | the unread badge only |
-
-An Alert is for what cannot wait an hour or two. A Conversation is people talking with you. The List is whatever else
-is important enough for a ranked list on the phone. The rest stays unread in its chat.
-
-The stored codes (`push`, `quiet`, `digest`, `drop`, `silent`) are those of the four levels the tiers replaced. Only
-what they mean and what the app calls them changed (`TIER_LABEL` in `packages/protocol/src/ontology.ts`). If you knew
-the levels, [What was removed](#what-was-removed) and [The migration](#the-migration) say what became of them.
-
-Two chances are worked out for a message, each from 0 to 1 (`P.TriageProbs`): `alert`, that it cannot wait, and
-`important`, that you would want to see it. `TriageView.score` is the importance. Whether a message is a Conversation
-is a rule, not a chance.
-
-The numbers quoted on this page come from replaying ten days of one person's hub
-([triage-replay.md](triage-replay.md)), unless it says otherwise.
-
-Code: `packages/hub/src/triage.ts` (the decision, the rules, quiet hours), `tiers.ts` (the Conversation rule),
-`learn.ts` (the two chances and how they are learned, pure), `votes.ts` (marks, training, the policy view, the
-candidate model), `labels.ts` (labels from what you did), `interact.ts` (who wrote when: the openings tally, and the
-interaction features), `shadow.ts` (the shadow summary), `delivery.ts` (one notification per conversation),
-`phonelist.ts` (which list rows reach the phones), `notify.ts` (sending), `main.ts` (`judgeLate`, `alertJudge`),
-`attention.ts` and `rank.ts` (the inbox, [inbox.md](inbox.md)), `mail/triage.ts` (mail); `scripts/triage-replay.ts` (the offline replay); `packages/web/src/triage.ts`,
-`ui/HowItSorts.tsx` (How it sorts), `public/sw.js`; `apps/android/.../Notifications.kt` ([android.md](android.md)).
+Code: `packages/hub/src/triage.ts` (chat decision, rules, quiet hours), `loudness.ts` (the loudness scale, pure),
+`loudlearn.ts` (answers, implicit outcomes, training), `calfeed.ts` (the calibration feed), `learn.ts` and `votes.ts`
+(shared feature extraction and mail/notices marks), `labels.ts` (outcomes), `interact.ts` (who wrote when),
+`delivery.ts` (one notification per conversation), `notify.ts` (sending), `main.ts` (`judgeLate`, `alertJudge`),
+`attention.ts` and `rank.ts` (the inbox, [inbox.md](inbox.md)), `mail/triage.ts` (mail); `scripts/loudness-replay.ts`
+(the offline replay); `packages/web/src/ui/Loudness.tsx`, `ui/HowItSorts.tsx`, `public/sw.js`;
+`apps/android/.../Notifications.kt` ([android.md](android.md)).
 
 ## The decision
 
@@ -850,71 +847,6 @@ which can be hours old, and the message showed only once the catch-up came back.
   (CI `android-device`) in the Android app on an emulator: the copy kept with the app closed, shown by an offline
   start from the notification's intent, a second push shown by the open page, and both gone with the records once the
   hub answers.
-
-## The phone's list
-
-Triage puts a message on the list; what reaches the phone is decided once more, per chat
-(`packages/hub/src/phonelist.ts`), because what importance learns from is "you opened this chat somewhere within a
-day", mostly at a computer, and that lifts channels the network itself keeps silent. Since the tiers, 3,661 list
-decisions in 34 hours came from 29 chats, and 3,404 of them were neither something the network would have notified you
-about nor to you: learning alone had lifted them. The decision, its tier, How it sorts and the inbox do not change: only which list rows go to phones
-(and to the ntfy topic). A held row is sent nowhere, as one within the list's ten minutes is.
-
-- **The gate.** A list row goes to the phones when the start alone puts it on the list: the network would have
-  notified you (`Facts.notify`), or it is to you (a mention of you, a reply to you, a DM). Or the chat has a keep mark:
-  a message in it marked **Should have alerted** in the last 90 days (`MARKED_FOR`), the one mark that says "more from
-  here" (there is no mark of its own for "keep these rows"). Everything else on the list stays off the phones. Of the
-  3,661 list decisions above, 257 (in 19 chats) pass, all because the network would notify; of the 394 list rows that
-  were sent, 105.
-- **Trials.** So a held chat can still show it is worth a row, up to three a day (`TRIALS_PER_DAY`) go anyway. At a
-  chat's first held message of the day (the hub's local day) one coin is tossed for it, with the chance
-  `3 / the chats held a day`, read from the coins of up to seven days before (from two days of them on; before that,
-  from the last three days' list decisions the gate would have held), and 0 once the day's three are spent. A won coin
-  sends the row as any list row. One coin a chat a day, so a busy channel is no likelier to be tried than a quiet one,
-  and the chance kept is exactly the one tossed with.
-- **Eight at most.** At most eight list rows are open on the phones at once (`LIST_CAP`), by the hub's own count of
-  what it sent and has not seen tapped, swiped, read anywhere, replaced by a Conversation or an alert, or expired. At
-  eight, a new chat's row waits; a chat already showing is still brought up to date.
-- **A swipe snoozes.** After the phone swipes a chat's row away (one row, or Clear all), that chat's list rows wait six
-  hours (`SNOOZE_MS`), or until a Conversation or an alert comes in it. Dismissals from one device within two seconds
-  (`BULK_MS`) are a clear-all: the episodes end as `cleared`, never as a swipe of that chat, and nothing learns a "no"
-  from either (`labels.ts` weighs dismissals at 0). Only a phone's word counts: its push registration, or the page of
-  the app that registered it (`push_subscription.device`); a computer's toast or tap says nothing here.
-- **Twelve hours.** A list row twelve hours old (`EXPIRE_MS`) leaves the phones: a `{ clear }` push to the
-  registrations that take one, so the shade matches the hub's count. The Android app's own cap of 20 rows stays, above
-  the hub's eight.
-- **Five pushes a day.** With the gate alone the phones still had 60 to 200 list pushes a day, and about 1% of them
-  were followed by opening the chat within three hours, so the list has a daily budget (`DAILY_BUDGET`, the hub's
-  local day). Every list push spends one: a new row, or an open row brought up to date. Spent, the rest of the day's
-  list rows wait (an open row stays as it was; a new chat gets none until tomorrow). So the budget goes to the day's
-  most important rows rather than its first, a push also needs its importance (triage's, the list's own order) at the
-  day's **bar**: on each of the last seven days, the importance of the fifth most important push the list was asked
-  for (0 on a day with fewer), and the median of those. On a day like the last ones about five clear it, early or
-  late; a busy day spends the budget sooner, a quiet one may leave some. With fewer than two days kept the bar is 0,
-  first come first served. A push of unknown importance passes the bar. A trial needs only the budget, and once the
-  budget is spent the day's coins are 0, so their chances stay exact.
-
-**Episodes** (`phone_episode`): a chat's run on the list, from its first list message that asked for the phone until
-it ended, with its day, why it went (`arm`: `prior`, `keep`, `trial`) or was held (`gated`), the coin's chance
-(`propensity`) for `trial` and `gated`, how many pushes it took, and how it ended (`outcome`: `tapped`, `dismissed`,
-`cleared`, `read`, `expired`, `superseded`). A held episode ends when its chat is read anywhere past its first message,
-or at twelve hours. Snoozes are in `phone_snooze`. Both are kept whether or not the activity log is on, so a restart
-keeps the count, the snoozes and the day's coins; taps and swipes come through the activity log, so with it off only
-reading and expiry end an episode. Each push the list was asked for that passed the gate, the snoozes and the cap is
-kept in `phone_push`, with its importance and whether the budget sent it: the bar is read from it, and a replay can
-be. Episodes and pushes go after 90 days. Once an hour the log has a line: what was sent and held (`held budget` for
-the budget or the bar), how many rows are open, and how much of the day's budget is spent and at what bar.
-
-**`DITHER_PHONE_LIST`**: `on` (the default); `shadow`, every list row goes out as before and the episodes and the
-hourly line say what the gate would have done (`sent` is what it would have sent; nothing is cleared at twelve hours);
-`off`, as before this, nothing kept. Turning it off is the rollback: no app change was needed for any of it.
-**`DITHER_PHONE_LIST_BUDGET`**: list pushes a day, a whole number (5 by default; 0 sends none), or `off` for no
-budget and no bar.
-
-Alerts and Conversations are not touched: their pushes are the same byte for byte with the gate on
-(`test/phonelist.test.ts`). They end a chat's list episode and lift its snooze. Requests (a row on the list) and
-mail's list rows: requests are not gated; mail goes through the same gate (the start puts it on the list for someone
-you correspond with who wrote to you or copied you in).
 
 ## Mail
 

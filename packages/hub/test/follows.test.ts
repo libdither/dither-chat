@@ -152,12 +152,13 @@ describe('following a post', () => {
     expect(follows.state('x', post, true)!.fresh).toEqual([deeper]);
   });
 
-  test('is a Conversation by default, and changes like any chat', async () => {
+  test('shows silently by default, and changes like any chat', async () => {
     const triage = new Triage(store);
     const id = msg(first);
     const d = await triage.decide(id);
     expect(d?.decision).toBe('quiet');
-    expect(d?.reasons).toContain('A reply to a post you follow');
+    expect(d?.facts?.followed).toBe(true);
+    expect(d?.loud?.band).toBe('show');
     store.setRule('conversation', cid, 'digest');
     try {
       expect((await triage.decide(id))?.decision).not.toBe('quiet');

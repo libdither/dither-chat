@@ -27,7 +27,6 @@
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { FORGET_MS, type Delivery, type Read } from './delivery.ts';
-import type { PhoneList } from './phonelist.ts';
 import type { PushService } from './push.ts';
 
 type Row = Record<string, any>;
@@ -212,7 +211,6 @@ export class BrowserClears {
 export function clearRead(
   d: {
     delivery: Pick<Delivery, 'read'>;
-    phone: Pick<PhoneList, 'read'>;
     push: Pick<PushService, 'clear' | 'clearBrowsers'>;
     /** To open pages, with the next flush (store.ts `dirty.extra`). */
     live: (ev: P.ClientEvent) => void;
@@ -225,6 +223,5 @@ export function clearRead(
   // Of the moment, like typing: a page that was away tidies up when it comes back (web state.ts). `upTo`, as in a
   // clear push: an alert that reached the device after the read stays.
   d.live({ t: 'cleared', reads: reads.map((r) => ({ id: r.id, upTo: r.upTo })) });
-  for (const r of reads) d.phone.read(r.id);
   return Promise.all([...reads.map((r) => d.push.clear(r.id, r.upTo).catch(d.failed)), d.push.clearBrowsers(reads, now).catch(d.failed)]);
 }

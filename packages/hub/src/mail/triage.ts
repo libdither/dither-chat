@@ -40,7 +40,6 @@
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { fit, type Grouped, type Line } from '../delivery.ts';
-import { listByPrior } from '../phonelist.ts';
 import { describeWeight, importance, learnedFrom, isTier, OLD_VOTE, predict, prior, TIER_NAME, voteWeight, words as wordsOf, type Example, type Facts, type Level } from '../learn.ts';
 import type { Store } from '../store.ts';
 import { inQuietHours, URGENT, type Triage } from '../triage.ts';
@@ -99,8 +98,6 @@ export interface MailNotice {
   importance: number | null;
   /** You in To, or a reply to you: what a device set to "Mentions only" still shows. */
   addressed: boolean;
-  /** The start alone puts it on the list (phonelist.ts `listByPrior`): its row may go to the phones. */
-  prior?: boolean;
   look: { network: 'email'; icon?: string };
 }
 
@@ -557,7 +554,6 @@ class MailTriage {
       level: x.decision as 'push' | 'digest',
       importance: x.score,
       addressed: !!x.facts?.mention || !!x.facts?.reply,
-      prior: listByPrior(x.facts),
       look: { network: 'email', ...(w.icon ? { icon: w.icon } : {}) },
     };
   }

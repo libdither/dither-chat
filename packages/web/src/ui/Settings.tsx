@@ -1,10 +1,8 @@
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { Loading } from './Loader.tsx';
-import { listPreview } from '../board.ts';
 import { liveRules, netName, ruleIcon, ruleName } from '../model.ts';
 import { api, db, go, mailRev, pref, rev, setPrefs, setRule, toast } from '../state.ts';
-import { loadPolicy, setListLevel, triagePolicy } from '../triage.ts';
 import { addingAccount, RowName } from './Accounts.tsx';
 import { FeatureIcons, KindBadge } from './AccountFeatures.tsx';
 import { accountRows } from '../accountrows.ts';
@@ -13,7 +11,6 @@ import { drawLater, Later } from './Later.tsx';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { DeviceRules } from './DeviceRules.tsx';
-import { percent } from './Marks.tsx';
 import { PushSettings } from './Push.tsx';
 import { LoudnessSettingsLazy } from './LoudnessLazy.tsx';
 import { PrivacySettings } from './Privacy.tsx';
@@ -97,39 +94,6 @@ function SectionsButton() {
 }
 
 /** The steps the list's level can be set to: 0.1 to 0.9. */
-const LIST_STEPS = 9;
-
-/**
- * The phone's list: the importance a message needs to reach it, in steps of ten percent, with how many chats a day
- * the list would have held last week at the step under the thumb.
- */
-function ListLevel() {
-  const p = triagePolicy.value;
-  const [at, setAt] = useState<number | null>(null);
-  useEffect(() => void loadPolicy(), []);
-  if (!p) return null;
-  const level = at ?? p.thresholds.important;
-  const step = Math.min(LIST_STEPS, Math.max(1, Math.round(level * 10)));
-  const value = (e: Event) => Number((e.target as HTMLInputElement).value) / 10;
-  const save = (v: number) =>
-    setListLevel(v)
-      .catch((e) => toast({ kind: 'error', title: 'Could not save the level', body: e.message }))
-      .finally(() => setAt(null));
-  return (
-    <div class="list-level" id="set-list">
-      <b>The phone's list</b>
-      <small>A message reaches the list when its importance is at or above this level. Lower it for a longer list.</small>
-      <div class="sensitivity">
-        <input type="range" min={1} max={LIST_STEPS} step={1} value={step} aria-label="The importance a message needs to reach the list" onInput={(e) => setAt(value(e))} onChange={(e) => save(value(e))} />
-        <span class="sensitivity-label" data-list-level>
-          {percent(level)}
-        </span>
-        <span data-list-preview>{listPreview(p.preview, step / 10)}</span>
-      </div>
-    </div>
-  );
-}
-
 function ruleLabel(r: P.RuleView): { icon: P.Network | null; text: string } {
   if (r.scope === 'network') return { icon: r.target as P.Network, text: `All of ${netName(r.target as P.Network)}` };
   if (r.scope === 'global') return { icon: null, text: 'Everything' };
@@ -282,9 +246,8 @@ export function SettingsPane() {
         <section class="set-block" id="set-notifications">
           <h3>Notifications</h3>
           <p class="set-help">
-            Alerts sound; conversations are people talking with you, silent; the list is everything else that is important enough, silent, the most important first.
+            Every message gets a loudness from 0 to 100: Sound buzzes everywhere, Show sits silently in the phone's shade, Inbox waits in the app, and Unread stays quiet.
           </p>
-          <ListLevel />
           <div id="set-loudness">
             <LoudnessSettingsLazy />
           </div>

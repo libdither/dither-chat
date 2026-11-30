@@ -100,13 +100,3 @@ export function topTier(items: { triage?: P.TriageView | null }[]): P.NotifyTier
   for (const m of items) if (m.triage && m.triage.decision !== 'silent') best = Math.max(best, order.indexOf(m.triage.decision));
   return best < 0 ? null : (order[best] as P.NotifyTier);
 }
-
-/**
- * "about 17 chats a day at this level (last week)": what the list would have held at a level, from the hub's preview
- * (one row for each tenth). Whole numbers, and one decimal under three a day; null when the hub has no row for it.
- */
-export function listPreview(preview: P.TriagePolicyView['preview'], level: number): string | null {
-  const step = Math.round(level * 10);
-  const n = preview.find((x) => Math.round(x.level * 10) === step)?.perDay;
-  return n === undefined ? null : `about ${n < 3 ? n : Math.round(n)} ${n === 1 ? 'chat' : 'chats'} a day at this level (last week)`;
-}

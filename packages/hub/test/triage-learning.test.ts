@@ -318,9 +318,9 @@ describe('through the hub', () => {
     const d = (await triage.decide(id, T0 + 2 * DAY))!;
     expect(d.features?.x).toMatchObject({ engaged: 0 });
     expect(Object.keys(d.features!.x!)).toEqual(expect.arrayContaining(['rr:conv', 'rr:author', 'alt', 'since:seen', 'device:active', 'open:rate']));
-    // The live decision does not use them: a DM nobody read for urgency is a Conversation.
+    // A DM nobody read for urgency shows silently.
     expect(d.decision).toBe('quiet');
-    expect(d.facts).toMatchObject({ conv: true, shape: 'direct' });
-    expect(d.probs).toEqual({ alert: 0.02, important: 0.8 });
+    expect(d.facts).toMatchObject({ shape: 'direct' });
+    expect(d.probs).toEqual({ alert: 0.02, important: 0.88 });
   });
 });

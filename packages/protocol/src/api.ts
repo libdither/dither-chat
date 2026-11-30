@@ -421,7 +421,7 @@ export interface TriagePolicyView {
   /** Marks the model gets wrong, and that its starting chances alone would. */
   errors: number;
   baseline: number;
-  /** A message alerts at `alert` or more, and reaches the list at `important` or more (your level, PUT /api/triage/level). */
+  /** A message alerts at `alert` or more, and reaches the list at `important` or more (mail and notices). */
   thresholds: TriageProbs;
   /** The local model's answer at which a message alerts before any mark: in DMs and messages about you, and elsewhere. */
   bars: { direct: number; other: number };
@@ -430,22 +430,6 @@ export interface TriagePolicyView {
   learnedAt: number | null;
   /** Why it last learned. */
   lastReason: string | null;
-}
-
-/**
- * What the candidate model, run in shadow next to the live one, would have done over the last `days`
- * (GET /api/triage/shadow, docs/notifications.md). Counts of decisions, never which.
- */
-export interface TriageShadowView {
-  days: number;
-  /** The oldest decision with a shadow, or null with none yet. */
-  since: number | null;
-  /** Decisions with a shadow, outside the Conversation tier. */
-  decided: number;
-  /** Of those, at the list or above: as decided, as the shadow's importance would have, and by both. */
-  live: number;
-  shadow: number;
-  both: number;
 }
 
 /** A link preview or bot card attached to a message. */

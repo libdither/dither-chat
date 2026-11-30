@@ -122,9 +122,10 @@ function triageView(t: Row): P.TriageView {
   };
 }
 
-/** What triage keeps of a message's loudness (loudness.ts), deciding or in shadow. */
+/** What triage keeps of a message's loudness (loudness.ts). */
 export interface StoredLoud extends P.LoudView {
-  /** The Conversation reasons that held, and the moment's kinds: what the answers about it teach. */
+  /** Smooth participation as of the decision, and the moment's kinds: what answers about it teach. */
+  part?: { intimacy: number; recent: number; habit: number };
   why?: string[];
   moment?: string[];
 }

@@ -22,11 +22,16 @@ const DAY = 24 * HOUR;
 /** A message counts as answered when you write in its conversation within this long. */
 export const ANSWER_WINDOW = 30 * MIN;
 /** You wrote there this recently: you are already in the conversation. */
-export const ENGAGED = 15 * MIN;
+const ENGAGED = 15 * MIN;
 /** Alternations (your message right after someone else's) are counted over this long. */
 const ALTERNATION_WINDOW = 30 * MIN;
 /** Rates lose half their weight in a month, as in attention.ts. */
-export const RATE_HALF_LIFE = 30 * DAY;
+const RATE_HALF_LIFE = 30 * DAY;
+/** Trailing chatter velocity and participation share halve every week. */
+const VEL_HALF_LIFE = 7 * DAY;
+/** Distinct active speakers are counted over the last two weeks, capped per chat to keep memory bounded. */
+const SPEAKER_WINDOW = 14 * DAY;
+const MAX_SPEAKERS = 64;
 /** A visit on any device that was in use this recently: you are at a screen. */
 const DEVICE_ACTIVE = 2 * MIN;
 /** Rates start from this many messages' worth of a prior: a new conversation sits at the prior. */
@@ -34,11 +39,11 @@ const PRIOR_WEIGHT = 2;
 /** The prior chance you answer a message from someone else: logit 0 for a rate of it. */
 const ANSWER_PRIOR = 0.05;
 /** An opening: someone else's message after this long without one in its conversation. */
-export const OPENING_LULL = 5 * MIN;
+const OPENING_LULL = 5 * MIN;
 /** An opening counts as answered when you write there within this long. */
-export const OPENING_ANSWER = 3 * HOUR;
+const OPENING_ANSWER = 3 * HOUR;
 /** Openings' worth of "not answered" every conversation starts with: a new one sits at 0. */
-export const OPENING_PRIOR = 5;
+const OPENING_PRIOR = 5;
 /** The prior chance you open a push, and its weight. */
 const OPEN_PRIOR = 0.3;
 /** Longest gap that still counts for time since you last looked: 30 days. */
@@ -86,9 +91,30 @@ interface ConvState {
   lastOther: number | null;
   /** Times of your messages that followed someone else's, newest last. */
   alternations: number[];
+  /** Trailing message counts (7d half-life) for chatter velocity and your share of the chat. */
+  velAt: number;
+  velOther: number;
+  velOwn: number;
+  /** Distinct non-self speakers and their latest message timestamp (14d window, capped at MAX_SPEAKERS). */
+  speakers: Map<string, number>;
 }
 
 const decay = (from: number, to: number) => 2 ** (-(to - from) / RATE_HALF_LIFE);
+const velDecay = (from: number, to: number) => 2 ** (-(to - from) / VEL_HALF_LIFE);
+
+function addVel(s: ConvState, when: number, mine: boolean) {
+  let w = 1;
+  if (when >= s.velAt) {
+    const f = velDecay(s.velAt, when);
+    s.velOther *= f;
+    s.velOwn *= f;
+    s.velAt = when;
+  } else {
+    w = velDecay(when, s.velAt);
+  }
+  if (mine) s.velOwn += w;
+  else s.velOther += w;
+}
 
 function add(r: Rate, when: number, answered: boolean) {
   let w = 1;
@@ -131,7 +157,24 @@ export class Interactions {
 
   private conv(id: string): ConvState {
     let s = this.convs.get(id);
-    if (!s) this.convs.set(id, (s = { rate: { at: 0, n: 0, k: 0 }, pending: [], open: { at: 0, n: 0, k: 0 }, openings: [], lastAny: null, lastOwn: null, lastOther: null, alternations: [] }));
+    if (!s)
+      this.convs.set(
+        id,
+        (s = {
+          rate: { at: 0, n: 0, k: 0 },
+          pending: [],
+          open: { at: 0, n: 0, k: 0 },
+          openings: [],
+          lastAny: null,
+          lastOwn: null,
+          lastOther: null,
+          alternations: [],
+          velAt: 0,
+          velOther: 0,
+          velOwn: 0,
+          speakers: new Map(),
+        }),
+      );
     return s;
   }
 
@@ -181,6 +224,7 @@ export class Interactions {
     const late = m.ts < this.clock - ANSWER_WINDOW;
     this.advance(m.ts);
     const s = this.conv(m.conv);
+    addVel(s, m.ts, m.mine);
     const lull = s.lastAny === null || m.ts - s.lastAny > OPENING_LULL;
     if (m.ts > (s.lastAny ?? 0)) s.lastAny = m.ts;
     if (m.mine) {
@@ -198,6 +242,18 @@ export class Interactions {
       return;
     }
     s.lastOther = Math.max(s.lastOther ?? 0, m.ts);
+    if (m.author) {
+      const prev = s.speakers.get(m.author);
+      if (prev === undefined || m.ts > prev) s.speakers.set(m.author, m.ts);
+      if (s.speakers.size > MAX_SPEAKERS) {
+        const cutoff = Math.max(this.clock, m.ts) - SPEAKER_WINDOW;
+        for (const [k, ts] of s.speakers) if (ts < cutoff) s.speakers.delete(k);
+        if (s.speakers.size > MAX_SPEAKERS) {
+          const keep = [...s.speakers.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_SPEAKERS);
+          s.speakers = new Map(keep);
+        }
+      }
+    }
     // History arriving late (a backfill) says nothing about how you answer now.
     if (late) return;
     // An opening: the first message after a lull, when you were not already writing there.
@@ -226,6 +282,29 @@ export class Interactions {
   /** You last wrote in a conversation, or null. */
   lastOwn(conv: string): number | null {
     return this.convs.get(conv)?.lastOwn ?? null;
+  }
+
+  /**
+   * Trailing chatter stats in a conversation as of `t`:
+   * - `msgsPerDay`: decayed rate of others' messages/day (7d half-life);
+   * - `activeSpeakers`: distinct non-self speakers over the last 14 days;
+   * - `share`: your decayed share of messages here, smoothed (`own / (own + other + 5)`);
+   * - `total`: decayed total messages (7d half-life), used to blend member count with active speakers.
+   */
+  chatter(conv: string, t: number): { msgsPerDay: number; activeSpeakers: number; share: number; total: number } {
+    const s = this.convs.get(conv);
+    if (!s || s.velAt === 0) return { msgsPerDay: 0, activeSpeakers: 0, share: 0, total: 0 };
+    const f = velDecay(s.velAt, Math.max(t, s.velAt));
+    const other = s.velOther * f;
+    const own = s.velOwn * f;
+    let activeSpeakers = 0;
+    for (const ts of s.speakers.values()) if (ts <= t && t - ts <= SPEAKER_WINDOW) activeSpeakers++;
+    return {
+      msgsPerDay: r3((other * Math.LN2) / 7),
+      activeSpeakers,
+      share: r3(own / (own + other + 5)),
+      total: r3(own + other),
+    };
   }
 
   /**
