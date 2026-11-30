@@ -1,0 +1,37 @@
+# The mail check on main once a night, whatever changed that day (docs/testing.md "The mail check"). A pull request
+# runs it only when it changes a path on scripts/ci-changes.ts's MAIL list; this run finds what that list misses, and
+# also runs the three other worlds the check knows, each on a demo hub seeded for it: years of Archive (--big), an
+# account whose summaries carry no headers (--proton), and a Gmail account (--gmail). Any failure fails the job.
+# Nothing else: no issue, no notification beyond GitHub's own. The same locally:
+# bun run web:build && bun scripts/verify-mail.ts --html (or --big, --proton, --gmail).
+name: Mail nightly
+
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mail-nightly
+  cancel-in-progress: false
+
+jobs:
+  mail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        world: [--html, --big, --proton, --gmail]
+    steps:
+      # The browser's files from a cold disk in the background, as in ci.yml's boot.
+      - run: b=$(command -v chromium || command -v google-chrome) && (find -L "$(dirname "$(readlink -f "$b")")" -type f -print0 | xargs -0 cat > /dev/null 2>&1 &) || true
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bun run web:build && bun scripts/verify-mail.ts ${{ matrix.world }}

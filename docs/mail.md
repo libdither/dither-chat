@@ -1056,7 +1056,7 @@ indexing the summaries. It runs on a clock of its own (`test/fixtures/clock.ts`,
 clock's time), so the horizon, the progress line and the bodies ahead come out the same on every run.
 
 A demo hub with a big mailbox: `DITHER_DEMO_MAIL_BIG=1` adds 40,000 Archive messages over three years, 400 older Inbox
-messages and an unsynced "Projects" folder of 1,000, on a fake server that answers in 250 ms. `bun scripts/verify-mail.ts <hub> [shots] --big`
+messages and an unsynced "Projects" folder of 1,000, on a fake server that answers in 250 ms. `bun scripts/verify-mail.ts --big` (which starts such a hub itself; or `<hub> [shots] --big` against one you started)
 then checks endless scroll, the progress line, a folder opened for the first time, and older mail fetched past what the
 hub holds, at 390 px and on a desktop in both themes, before its usual checks.
 
@@ -1302,8 +1302,11 @@ is fetched by id, and the window stays "missed" until it is read.
   `hub/src/demo.ts`): a reply thread, a Cc'd thread with a file, list mail, an HTML-only message with a tracker and
   scripts, and an old receipt in a folder the hub does not follow, which only a search of the server finds.
 
+      bun run web:build && bun scripts/verify-mail.ts --html      # a demo hub of its own, as CI's `mail` job runs it
       bun packages/hub/src/main.ts --demo --data /tmp/mail-demo --port 8700 --web <built web>
-      bun scripts/verify-mail.ts http://127.0.0.1:8700 [screenshot dir]
+      bun scripts/verify-mail.ts http://127.0.0.1:8700 [screenshot dir]   # or against one you started
+
+  CI runs it only for a change that can reach mail, and on main once a night (docs/testing.md "The mail check").
 
   The demo's people answer what you send them 3 s later (`FakeOpts.answer`), so a demo hub notifies about mail.
   `DITHER_MAIL_HOLD_MS=500` shortens the 10 s Undo for scripts (`verify-notifications.ts` uses it).

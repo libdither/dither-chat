@@ -17,24 +17,54 @@
 | `response` | every control on each kind of page clicked, in four parts side by side: a click that draws most of a list again (every message, every row) fails unless scripts/response-known.json has it (scripts/verify-response.ts, docs/perf.md "Every click") | `bun scripts/verify-response.ts` (`--shard 1/4` for a part) |
 | `memory` | the same round of pages again and again on a tenth-size world, a computer's and a phone's side by side: DOM nodes, listeners, intervals, object URLs, sockets, observers, marks and the app's caches may not keep growing; the heap and the hub's memory printed (scripts/verify-memory.ts, docs/perf.md "Memory") | `bun scripts/verify-memory.ts` |
 | `perf` | load and chat switching on a tenth-size world, a warm-up and one run, then a cold start and a relaunch over a slow phone link, its counts against a baseline; then upward scroll smoothness and render counts on desktop and phone (docs/perf.md) | `bun scripts/verify-perf.ts --ci`, `bun scripts/verify-scroll-up.ts --ci` |
+| `mail` | only for a change to what mail is made of ([below](#the-mail-check)): mail as chats clicked and typed through on a phone and a computer in both themes, against a demo hub of its own: reading, filing, search, the full editor in a chat's place, sending, a designed mail's frame (scripts/verify-mail.ts, docs/mail.md "Running it locally") | `bun run web:build && bun scripts/verify-mail.ts --html` |
 | `check` | passes only when each job above passed, or was skipped because `changes` said so | |
 
 - `check` is the one check branch protection requires, and what auto-merge waits on. A new job goes into its `needs`.
 - A pull request that only changes docs (any `*.md`, anything under `docs/`) or the Android app (`apps/android/`)
   skips everything but `changes` and `check`. Anything else, or a diff that can't be read, runs everything. A push to
   main and a manual run (Actions > CI > Run workflow) always run everything.
-- `perf`, the longest job, does not wait for `changes`: it starts at once, runs the same script itself, and skips its
+- `mail` runs only when `changes` says the change can reach mail ([below](#the-mail-check)), on a pull request and on
+  a push to main alike; a manual run always runs it. Skipped that way, it counts as passed in `check`.
+- `perf`, the longest of the other jobs, does not wait for `changes`: it starts at once, runs the same script itself, and skips its
   steps when `changes` would skip it, so on such a pull request it passes rather than reads as skipped.
 - A new push to a pull request cancels its older run. Runs on main never cancel each other.
 - The Android app has workflows of its own, outside `check`: android.yml (unit tests and the APK, when apps/android
   changes) and android-device.yml (the app on an emulator; [below](#android-on-an-emulator)).
-- Two workflows run once a night on main, outside `check`, and never block a merge: stress.yml (the hub's suite many
-  times over; [below](#the-stress-run)) and perf-nightly.yml (verify-perf at 1× and 4× CPU, five runs each, its
-  numbers kept on the `perf-history` branch and charted; [below](#the-nightly-perf-run)).
+- Three workflows run once a night on main, outside `check`, and never block a merge: stress.yml (the hub's suite many
+  times over; [below](#the-stress-run)), perf-nightly.yml (verify-perf at 1× and 4× CPU, five runs each, its
+  numbers kept on the `perf-history` branch and charted; [below](#the-nightly-perf-run)) and mail-nightly.yml (the
+  mail check whatever changed, and on its three other worlds; [below](#the-mail-check)).
 - The run takes as long as its slowest job, and every job sets up in a few seconds, so a long step gets a job of its
   own rather than waiting behind another: `perf` (about 70 s of browser runs, 21 s of them the slow link's), `test-hub-mail` (one file of 20 to
   30 s) and `test-hub` (the other 69 files) run side by side. A code pull request's run took about 70 s on 2026-11-10,
   against 140 s with verify-perf inside `boot`.
+
+### The mail check
+
+`scripts/verify-mail.ts --html` is 414 checks in a browser and takes about two and a half minutes on a desktop. While
+it was only run by hand it found bugs that nothing else did (Esc in the mail editor, the reply keys in a thread before
+a second load, an untouched reply kept as a draft, a menu on a phone closing itself after a pick in the one before).
+So it is a job, `mail`, but as minutes of browser work that most changes cannot affect, only for a change that can
+reach what it looks at:
+
+- `scripts/ci-changes.ts` holds the list (`MAIL`), each kind of path with its reason: mail's own code in the web app,
+  the hub and the protocol (any path under their `src/` with `mail` in it); the demo world the check reads
+  (`packages/hub/src/demo*.ts`); what a mail chat is drawn in and what the check clicks on its way (the timeline and
+  its box, menus, sheets, search, the sidebar, Accounts, routes, phone layers, themes, the shared stylesheet); the
+  check itself, `scripts/browser.ts` and the workflow; and what the app is built from (a `package.json`, `bun.lock`,
+  vite's config). `packages/hub/test/ci-changes.test.ts` holds what runs for which paths.
+- `git diff --name-only origin/main... | bun scripts/ci-changes.ts` says whether a branch will run it, and which path
+  made it (`mail=true: packages/web/src/ui/Timeline.tsx is what a mail chat is drawn in: running the mail check`).
+- A new file that mail is drawn in or written from goes on the list in the pull request that makes it.
+- The list is a judgement, and something off it can still break mail. `.github/workflows/mail-nightly.yml` runs the
+  check on main once a night (05:23 UTC) whatever changed, and by hand from Actions > Mail nightly > Run workflow. It
+  also runs the check's three other worlds, each on a demo hub seeded for it: `--big` (years of Archive and a folder
+  the hub does not follow), `--proton` (an account whose summaries carry no headers) and `--gmail`. A failure there
+  fails that job and nothing else: what it finds gets fixed, and the path that let it through goes on the list.
+- Without an address the check starts a demo hub of its own on a free port and a throwaway data dir, seeded for the
+  flags it was given, and stops it when it ends. With one (`bun scripts/verify-mail.ts http://127.0.0.1:8700`) it uses
+  that hub, which must be a fresh demo hub: reading marks its threads read, and the composer's run sends.
 
 `bun run test` runs every package at once, the hub on 4 workers, and prints each package's output whole when it
 finishes. Flags after `--` go to each package's `bun test`, e.g. `bun scripts/test-all.ts hub -- -t "gap fill"` or
