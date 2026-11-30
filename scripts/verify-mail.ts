@@ -15,8 +15,8 @@
  *     and Trash are in ⋯ there);
  *   - an HTML-only message shows its words with their formatting (its bold, a link's own words), and none of its
  *     script; a mail written with formatting (bold, lists, a link with its words, a quote, code) is drawn with it, no
- *     frame, its name folded behind …; a letter with a picture in it shows as sent in place, "Just the words" folds it
- *     back and … "Show as sent" frames it again;
+ *     frame, its name folded behind …; a letter with a picture in it shows its words with the picture among them, and
+ *     … "Show as sent" frames it in place, with "Just the words" to fold it back;
  *   - the Accounts screen's mail account;
  *   - from a person (slice 8): with Mail on, the Inbox has no newsletters or notifications, the Updates chip lists them;
  *     Everything has the newsletters too; an old People link still lists; on a desktop, "Not a person" and "This is a
@@ -36,12 +36,13 @@
  *     new message whose To completes from your mail and from the account's server; a clicked chip opens to edit and
  *     goes back in its place; the editor's bar (B, lists, heading, table), its Markdown and HTML views, a table and
  *     centred text kept through edits there; Plain; Ctrl+Z; a picture pasted into the text; closing keeps a draft
- *     that opens again; the picture bar's choice for one mail; a forward of a big newsletter keeps its layout, Link
+ *     that opens again; a big newsletter drawn from its words, cut at about a screen, the picture bar's choice for
+ *     that one mail over them, and "Show as sent" from its menu; a forward of it keeps its layout, Link
  *     says how many of its pictures can tell, and it sends its pictures inside the mail when asked from the Drafts
  *     line; discarding offers Undo, then the draft is gone.
  *
- * With --html (slice 3, htmlChecks below), the HTML frame (a designed mail shows as sent in place, Show all takes its
- * height cap off) in Chromium: no script
+ * With --html (slice 3, htmlChecks below), the HTML frame (a mail's menu has "Show as sent", which frames it in place;
+ * Show all takes its height cap off) in Chromium: no script
  * runs in it, even put there by hand; no request leaves for anywhere but the hub; a link click goes through the app's
  * opener and never moves the frame, and one whose text names another site asks first; the remote-image banner and the
  * proxy; quotes folded; cid: pictures; files open in the viewers; swiping back over a body works on a phone; a white
@@ -357,19 +358,18 @@ async function phone(themeName: string, first: boolean) {
     const [plan] = (await mailsOf(garden.id)).filter((m) => m.addressed !== 'self');
     await layersSettled();
     await page.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${encodeURIComponent(aliceRoute.id)}?m=${plan.id}`)}`);
-    // A letter with a picture in it shows as it was sent, in place, without a click; "Just the words" folds it back.
-    await page.until(`!!document.querySelector(${JSON.stringify(`${msg(plan.id)} .chat-mail-framed .mail-html.ready iframe`)})`, 15000);
-    check(`${tag}: a mail with a picture in it shows as sent, in place`, !(await has(`${msg(plan.id)} .mail-words`)));
-    await tap(await at(`${msg(plan.id)} .mail-open-chip`, `el => el.textContent.includes('Just the words')`));
-    await page.until(`!!document.querySelector(${JSON.stringify(`${msg(plan.id)} .mail-quote-dots`)})`, 15000);
-    check(`${tag}: Just the words folds it back to its words`, !(await has(`${msg(plan.id)} .chat-mail-framed`)) && (await page.eval<string>(`document.querySelector(${JSON.stringify(`${msg(plan.id)} .mail-words`)})?.textContent ?? ''`)).includes('sketch of the beds'));
+    // A letter with a picture in it is drawn from its words, the picture among them, with no frame.
+    await page.until(`(() => { const i = document.querySelector(${JSON.stringify(`${msg(plan.id)} .mail-words img.mail-pic`)}); return !!i && i.complete && i.naturalWidth > 0; })()`, 15000);
+    check(`${tag}: a mail with a picture in it shows its words and the picture, not a frame`, !(await has(`${msg(plan.id)} .chat-mail-framed`)) && (await page.eval<string>(`document.querySelector(${JSON.stringify(`${msg(plan.id)} .mail-words`)})?.textContent ?? ''`)).includes('sketch of the beds'));
     check(`${tag}: the quote is folded behind …`, !(await has(`${msg(plan.id)} .chat-mail-quote`)));
     await tap(await at(`${msg(plan.id)} .mail-quote-dots`));
     await holds(`(document.querySelector(${JSON.stringify(`${msg(plan.id)} .chat-mail-quote`)})?.textContent ?? '').includes('Could you send the plan')`);
     check(`${tag}: … shows the quote`, await page.eval(`(document.querySelector(${JSON.stringify(`${msg(plan.id)} .chat-mail-quote`)})?.textContent ?? '').includes('Could you send the plan')`));
-    // Show as sent puts the frame back, and it stays so (the html checks find it there).
+    // Show as sent frames it in place, with "Just the words" to fold it back, and it stays so for the session.
     await tap(await at(`${msg(plan.id)} .mail-open-chip`, `el => el.textContent.includes('Show as sent')`));
-    check(`${tag}: … Show as sent frames it again`, await holds(`!!document.querySelector(${JSON.stringify(`${msg(plan.id)} .chat-mail-framed .mail-html.ready`)})`));
+    check(`${tag}: … Show as sent frames it in place`, await holds(`!!document.querySelector(${JSON.stringify(`${msg(plan.id)} .chat-mail-framed .mail-html.ready`)})`));
+    await tap(await at(`${msg(plan.id)} .mail-open-chip`, `el => el.textContent.includes('Just the words')`));
+    check(`${tag}: Just the words folds it back to its words`, await holds(`!document.querySelector(${JSON.stringify(`${msg(plan.id)} .chat-mail-framed`)}) && !!document.querySelector(${JSON.stringify(`${msg(plan.id)} .mail-words img.mail-pic`)})`));
 
     // A mail written with formatting (her trip notes) is drawn with it, as elements, in her chat.
     const [trip] = await mailsOf(byTitle('Trip notes for Saturday').id);
@@ -935,31 +935,31 @@ async function forwardWithPictures(tag: string) {
   const card = msg(news.id);
   await layersSettled();
   await page.eval(`location.hash = ${JSON.stringify(inList('v:updates:*', sale.id))}`);
-  // A designed newsletter shows as it was sent, framed in place, without a click (the frame grows as it lays out).
-  await page.until(`!!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed .mail-html.ready`)})`, 15000);
-  check(`${tag}: a designed newsletter shows as sent, in place`, !(await has(`${card} .mail-words`)));
-  // Taller than the pane allows: capped, with Show all, once the grown frame is measured.
-  await page.until(`!!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed.capped .chat-mail-all`)})`, 15000);
-  const cap = await page.eval<{ box: number; pane: number }>(`(() => ({ box: document.querySelector('${card} .chat-mail-cap').getBoundingClientRect().height, pane: document.querySelector('${card}').closest('.pane').clientHeight }))()`);
-  check(`${tag}: its height capped at about 60% of the pane, with Show all`, cap.box <= cap.pane * 0.6 + 2 && (await has(`${card} .chat-mail-framed.capped .chat-mail-all`)), cap);
-  // Its picture bar: this mail's own choice (none, the ones unlikely to tell, all), from ⋯.
+  // A designed newsletter is drawn from its words, its pictures among them, with no frame: long, so cut at about a
+  // screen with Show all (its words come with its body, once it is near the view).
+  const pics = `document.querySelectorAll(${JSON.stringify(`${card} .mail-words img.mail-pic`)}).length`;
+  await page.until(`!!document.querySelector(${JSON.stringify(`${card} .mail-words.mail-long`)}) && ${pics} > 0`, 15000);
+  check(`${tag}: a designed newsletter shows its words and pictures, not a frame`, !(await has(`${card} .chat-mail-framed`)));
+  const cut = await page.eval<{ box: number; whole: number }>(`(() => { const w = document.querySelector('${card} .mail-words'); return { box: w.clientHeight, whole: w.scrollHeight }; })()`);
+  check(`${tag}: cut at about a screen, with Show all and Show as sent under it`, cut.box <= 520 && cut.whole > cut.box && (await page.eval<string>(`document.querySelector('${card} .mail-all')?.textContent ?? ''`)) === 'Show allShow as sent', cut);
+  // Its picture bar, over the words: this mail's own choice (none, the ones unlikely to tell, all), from ⋯.
   await click(await at('.mail-img-more'));
   const picMenu = await page.eval<string[]>(`[...document.querySelectorAll('[role=menuitemradio]')].map((e) => e.textContent.trim())`);
   check(`${tag}: the picture bar's ⋯ offers this mail none, only the ones unlikely to tell, or all`, ['No pictures', 'Only the ones unlikely to tell', 'All pictures'].every((x) => picMenu.includes(x)), picMenu);
-  // A choice serves the mail again: its frame loads the new page and lays out, moving what is around it.
-  const frameSrc = `document.querySelector('${card} .mail-frame')?.src ?? ''`;
-  const redrawn = async (before: string) =>
-    page.until(`${frameSrc} !== ${JSON.stringify(before)} && !!document.querySelector('${card} .mail-html.ready')`, 10000).catch(() => {});
-  let before = await page.eval<string>(frameSrc);
+  // A choice draws the words again: every picture a box of its shape that says what it shows, then pictures again.
+  const heldBoxes = `document.querySelectorAll(${JSON.stringify(`${card} .mail-words .mail-pic.held`)}).length`;
   await click(await at('[role=menuitemradio]', `el => el.textContent.trim() === 'No pictures'`));
-  await holds(`/not loaded/.test(document.querySelector('.mail-img-banner')?.textContent ?? '')`);
-  await redrawn(before);
-  check(`${tag}: No pictures, for this mail only`, /not loaded/.test(await page.eval<string>(`document.querySelector('.mail-img-banner')?.textContent ?? ''`)));
+  check(`${tag}: No pictures, for this mail only: its bar says so, and its words hold a box for each`, await holds(`/not loaded/.test(document.querySelector('.mail-img-banner')?.textContent ?? '') && ${pics} === 0 && ${heldBoxes} > 0`), await page.eval(`[document.querySelector('.mail-img-banner')?.textContent, ${pics}, ${heldBoxes}]`));
   await click(await at('.mail-img-more'));
-  before = await page.eval<string>(frameSrc);
   await click(await at('[role=menuitem]', `el => el.textContent.trim() === 'Back to the usual'`));
-  await holds(`!/not loaded|your choice/.test(document.querySelector('.mail-img-banner')?.textContent ?? '')`);
-  await redrawn(before);
+  check(`${tag}: Back to the usual loads them again`, await holds(`!/not loaded|your choice/.test(document.querySelector('.mail-img-banner')?.textContent ?? '') && ${pics} > 0`));
+  // Show as sent, from the mail's menu: framed in place (the frame grows as it lays out), and taller than the pane
+  // allows, so capped, with Show all, once the grown frame is measured.
+  await openMenuOn(`${card} .msg-body`);
+  await click(await menuItem('Show as sent'));
+  await page.until(`!!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed.capped .chat-mail-all`)})`, 15000);
+  const cap = await page.eval<{ box: number; pane: number }>(`(() => ({ box: document.querySelector('${card} .chat-mail-cap').getBoundingClientRect().height, pane: document.querySelector('${card}').closest('.pane').clientHeight }))()`);
+  check(`${tag}: Show as sent in its menu frames it in place, its height capped at about 60% of the pane, with Show all`, cap.box <= cap.pane * 0.6 + 2 && (await has(`${card} .chat-mail-framed.capped .chat-mail-all`)), cap);
   // Forward, from the mail's menu, on its words again.
   await click(await at(`${card} .mail-open-chip`, `el => el.textContent.includes('Just the words')`));
   await page.until(`!!document.querySelector(${JSON.stringify(`${card} .msg-body`)})`, 5000);
@@ -1589,10 +1589,18 @@ async function swipe(a: Pt, b: Pt, steps = 14) {
 const menuItem = (text: string) => at('.cm-item, .cm-sheet button', `el => el.textContent.includes(${JSON.stringify(text)})`);
 
 /**
- * A designed mail in a chat as it was sent: framed in place already, and when it is taller than the pane allows,
- * Show all takes its cap off (so all of it can be pressed).
+ * A mail in a chat as it was sent: "Show as sent" (behind its …, or beside Show all when it is long) frames it in
+ * place, and it stays so for the session; when it is taller than the pane allows, Show all takes its cap off (so all of
+ * it can be pressed).
  */
 async function asSent(card: string, press: (p: Pt) => Promise<void>) {
+  const framed = `${card} .chat-mail-framed`;
+  const chip = `[...document.querySelectorAll(${JSON.stringify(`${card} .mail-open-chip`)})].some((el) => el.textContent.includes('Show as sent'))`;
+  await page.until(`!!document.querySelector(${JSON.stringify(`${card} .mail-quote-dots, ${framed}`)})`, 15000);
+  if (!(await has(framed))) {
+    if (!(await page.eval<boolean>(chip))) await press(await at(`${card} .mail-quote-dots`));
+    await press(await at(`${card} .mail-open-chip`, `el => el.textContent.includes('Show as sent')`));
+  }
   await page.until(`!!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed${FRAME}`)})?.contentDocument?.querySelector('.dc-mail')`, 15000);
   if (await has(`${card} .chat-mail-framed.capped`)) {
     await press(await at(`${card} .chat-mail-all`));

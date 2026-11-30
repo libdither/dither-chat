@@ -13,6 +13,7 @@ import type { Store } from '../store.ts';
 import { parseCursor } from '../chats.ts';
 import { AWAITS_MS, excerptOf } from '../rungs.ts';
 import type { MailHub } from './index.ts';
+import { PAGE_BYTES } from './blocks.ts';
 import type { MailPlaces, Placed } from './places.ts';
 
 type Row = Record<string, any>;
@@ -172,7 +173,12 @@ function mailViews(hub: MailHub, places: MailPlaces, chat: Store, rows: Row[], p
     };
     const only = onlyOf(r);
     if (only) mail.only = only;
-    if (body?.blocks) mail.blocks = body.blocks;
+    // A long tree is not a page's to carry: the chat asks for the body when the mail comes near the view.
+    if (body?.blocks && JSON.stringify(body.blocks).length > PAGE_BYTES) mail.blocksLater = true;
+    else if (body?.blocks) {
+      mail.blocks = body.blocks;
+      if (body.blocksFoot !== undefined) mail.blocksFoot = body.blocksFoot;
+    }
     return {
       id: r.id,
       conversationId: p ? p.routeId : r.thread_id,

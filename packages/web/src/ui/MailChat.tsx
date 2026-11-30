@@ -6,7 +6,8 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { createContext } from 'preact';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { chatSends, chosenRung, chooseRung, loadMailThread, mailThread, refill, sendsIn, sendsShown } from '../mail/chats.ts';
 import { bareSubject, linkIsAddress } from '@dither-chat/protocol';
 import { archivedInAll } from '../mail/filing.ts';
@@ -17,11 +18,11 @@ import { askLink, linkMismatch } from './mail/linkOut.tsx';
 import { linkify } from '../mail/text.ts';
 import { db, go, mailRev, metaRev, openChat, openProfile, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
-import { details } from '../mail/held.ts';
+import { bodies, details } from '../mail/held.ts';
 import { Icon } from './icons.tsx';
 import './MailChat.css';
 import { MailTile } from './MailLists.tsx';
-import { ChatMailBodyLazy, MailThreadActionsLazy, mailMessageExtras, mailThreadFiling, openCompose, preloadMail } from './mail/lazy.tsx';
+import { ChatMailBodyLazy, MailThreadActionsLazy, loadMailPictures, mailMessageExtras, mailThreadFiling, openCompose, preloadMail } from './mail/lazy.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { identityName } from '../model.ts';
 import { contextMenu, openMenu, useMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
@@ -86,17 +87,35 @@ export function MailWords({ m, quoteAbove }: { m: P.MessageView; quoteAbove?: bo
     if (!mailThread(x.threadId)) void loadMailThread(x.threadId, { quiet: true });
     void preloadMail().catch(() => {});
   }, [x.threadId]);
+  mailRev.value;
   if (!m.body.trim() && x.bodyState !== 'cached')
-    return <ChatMailBodyLazy m={m} show="words" words={(text, quoted, blocks) => <MailLetter m={m} text={text} blocks={blocks} quoted={quoted} quoteAbove={quoteAbove} />} />;
-  return <MailLetter m={m} text={m.body} blocks={x.blocks} quoted={x.quoted} quoteAbove={quoteAbove} />;
+    return <ChatMailBodyLazy m={m} show="words" words={(text, quoted, blocks, foot) => <MailLetter m={m} text={text} blocks={blocks} foot={foot} quoted={quoted} quoteAbove={quoteAbove} />} />;
+  // Its body, once this page has it, is newer than the page of messages: a picture choice made since shows.
+  const body = bodies.get(m.id);
+  if (body?.blocks) return <MailLetter m={m} text={m.body} blocks={body.blocks} foot={body.blocksFoot} quoted={x.quoted} quoteAbove={quoteAbove} />;
+  // A long mail's words come with its body, asked for when it comes near the view.
+  if (x.blocksLater) return <LaterWords m={m} quoteAbove={quoteAbove} />;
+  return <MailLetter m={m} text={m.body} blocks={x.blocks} foot={x.blocksFoot} quoted={x.quoted} quoteAbove={quoteAbove} />;
+}
+
+/** A long mail, before its words are here: its first lines as text, then the words once it is near the view. */
+function LaterWords({ m, quoteAbove }: { m: P.MessageView; quoteAbove?: boolean }) {
+  const { ref, near } = useNear<HTMLDivElement>(true);
+  if (near) return <ChatMailBodyLazy m={m} show="words" words={(text, quoted, blocks, foot) => <MailLetter m={m} text={text} blocks={blocks} foot={foot} quoted={quoted} quoteAbove={quoteAbove} />} />;
+  return (
+    <div ref={ref} class="msg-body mail-words mail-later">
+      {m.body.slice(0, 400)}
+    </div>
+  );
 }
 
 /** A mail's link: its words, or its address shortened when it has none of its own; one whose words name another site asks first. */
-function MailLink({ href, c }: { href: string; c: P.MailInline[] }) {
+function MailLink({ href, c, btn }: { href: string; c: P.MailInline[]; btn?: boolean }) {
   const words = inlineText(c);
   return (
     <a
       href={href}
+      class={btn ? 'mail-btn' : undefined}
       target="_blank"
       rel="noreferrer noopener"
       title={href}
@@ -123,7 +142,7 @@ function Inline({ xs, link }: { xs: P.MailInline[]; link?: boolean }) {
       {xs.map((x) => {
         if (typeof x === 'string') return link ? x : <Linked text={x} />;
         if (x.t === 'br') return <br />;
-        if (x.t === 'a') return link ? <Inline xs={x.c} link /> : <MailLink href={x.href} c={x.c} />;
+        if (x.t === 'a') return link ? <Inline xs={x.c} link /> : <MailLink href={x.href} c={x.c} btn={x.btn} />;
         const Tag = MARK[x.t];
         return (
           <Tag>
@@ -150,6 +169,30 @@ function Block({ b }: { b: P.MailBlock }) {
       </div>
     );
   if (b.t === 'hr') return <hr class="mail-hr" />;
+  if (b.t === 'img') return <Picture b={b} />;
+  if (b.t === 'grid')
+    return (
+      <div class="mail-grid-box">
+        <table class={`mail-grid ${b.head ? 'head' : ''}`}>
+          <tbody>
+            {b.rows.map((r, ri) => (
+              <tr>
+                {r.map((c, ci) => {
+                  const Cell = b.head && ri === 0 ? 'th' : 'td';
+                  // The last cell of a row of words and an amount is the amount: at the right, as a receipt has it.
+                  const end = ci > 0 && ci === r.length - 1 && /^[^\p{L}]*[\d][^\p{L}]{0,14}$|^[\p{Sc}\d.,\s+-]+$/u.test(inlineText(c).trim());
+                  return (
+                    <Cell class={end ? 'end' : undefined}>
+                      <Inline xs={c} />
+                    </Cell>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
   if (b.t === 'pre') return <pre class="mail-pre">{b.text}</pre>;
   if (b.t === 'quote')
     return (
@@ -172,6 +215,47 @@ function Block({ b }: { b: P.MailBlock }) {
     </ol>
   ) : (
     <ul class="mail-wlist">{items}</ul>
+  );
+}
+
+/** The mail a picture is drawn in, for its "load" (a held picture asks for this mail's pictures). */
+const PictureOf = createContext<string | null>(null);
+
+/**
+ * A picture of the mail, drawn by the app: no wider than the message and no taller than 320 px, at its own size when
+ * that is smaller. A held one is a box of its shape with what it shows in words; a click loads this mail's pictures.
+ */
+function Picture({ b }: { b: Extract<P.MailBlock, { t: 'img' }> }) {
+  const of = useContext(PictureOf);
+  const [busy, setBusy] = useState(false);
+  const shape = b.w && b.h ? { aspectRatio: `${b.w} / ${b.h}`, width: `${Math.min(b.w, 520)}px` } : b.w ? { width: `${Math.min(b.w, 520)}px` } : undefined;
+  if (!b.src)
+    return (
+      <button
+        class={`mail-pic held ${b.w && b.h ? '' : 'unsized'}`}
+        style={shape}
+        data-track="mail picture: load"
+        disabled={busy || !of}
+        title="This picture was not loaded. Click to load this mail's pictures."
+        onClick={() => {
+          if (!of) return;
+          setBusy(true);
+          void loadMailPictures(of)
+            .catch((e) => toast({ kind: 'error', title: 'Could not load the pictures', body: (e as Error).message }))
+            .finally(() => setBusy(false));
+        }}
+      >
+        <Icon name="image" size={14} />
+        <span>{b.alt || 'Picture'}</span>
+      </button>
+    );
+  const img = <img class="mail-pic" src={b.src} alt={b.alt ?? ''} title={b.alt} width={b.w} height={b.h} style={shape} loading="lazy" decoding="async" />;
+  return b.href ? (
+    <a class="mail-pic-link" href={b.href} target="_blank" rel="noreferrer noopener" title={b.href}>
+      {img}
+    </a>
+  ) : (
+    img
   );
 }
 
@@ -233,8 +317,40 @@ function useNear<T extends Element>(on: boolean) {
   return { ref, near };
 }
 
-/** Mail folded back to its words with "Just the words", this session: it stays so when the chat draws it again. */
-const justWords = new Set<string>();
+/**
+ * How the reader asked to see a mail, this session (the chip under it, or its menu): as it was sent, or as its words.
+ * It stays so when the chat draws the mail again. Not asked: its words, or framed when it has none to tell.
+ */
+const shownAs = signal<ReadonlyMap<string, 'sent' | 'words'>>(new Map());
+function showAs(id: string, how: 'sent' | 'words') {
+  shownAs.value = new Map(shownAs.value).set(id, how);
+}
+/** Shown as sent now: asked for, or a mail with HTML that has no tree of words (`tree`), which is framed until asked otherwise. */
+const shownSent = (m: P.MessageView, tree: boolean): boolean => (shownAs.value.get(m.id) ?? (m.mail!.rich && !tree && m.mail!.bodyState === 'cached' ? 'sent' : 'words')) === 'sent';
+
+/** A picture somewhere in the words: the mail's picture bar goes over them (what loaded, what is held back and why). */
+const hasPicture = (bs: P.MailBlock[]): boolean => bs.some((b) => b.t === 'img' || (b.t === 'quote' && hasPicture(b.c)) || (b.t === 'list' && b.items.some(hasPicture)));
+
+const AS_SENT = 'Show the mail as it was sent: its colours, pictures and layout';
+
+/** Long mail shown whole with "Show all", this session. */
+const shownWhole = new Set<string>();
+
+/** More than about a screen of words and pictures: over 1,800 characters, or four pictures. */
+function longLetter(paras: BlockLine[][]): boolean {
+  let chars = 0;
+  let pics = 0;
+  const block = (b: P.MailBlock) => {
+    if (b.t === 'img') pics++;
+    else if (b.t === 'p' || b.t === 'h') chars += inlineText(b.c).length;
+    else if (b.t === 'pre') chars += b.text.length;
+    else if (b.t === 'grid') chars += b.rows.reduce((n, r) => n + 40 + r.reduce((k, c) => k + inlineText(c).length, 0), 0);
+    else if (b.t === 'quote') b.c.forEach(block);
+    else if (b.t === 'list') b.items.forEach((i) => i.forEach(block));
+  };
+  for (const p of paras) for (const l of p) 'block' in l ? block(l.block) : (chars += inlineText(l.c).length + 30);
+  return chars + pics * 450 > 2200;
+}
 
 /** A text letter as lines of text nodes, so one walker draws both. */
 const asBlockLetter = (l: Letter): BlockLetter => ({
@@ -243,36 +359,41 @@ const asBlockLetter = (l: Letter): BlockLetter => ({
 });
 
 /**
- * The letter, then ··· when something is behind it: the folded name and signature, the quoted mail (unless it is the
- * message above), "Show as sent" for a mail whose HTML its words would lose. ··· opens them under the message and
- * closes them again. Its files show under it either way. A designed mail (`rich` with no `blocks`: tables, pictures,
- * colours) shows as sent, framed in place, once it comes near the view; "Just the words" folds it back.
+ * The letter, then ··· when something is behind it: the folded name and signature, the mail's own footer, the quoted
+ * mail (unless it is the message above), "Show as sent" for a mail whose HTML its words would lose. ··· opens them
+ * under the message and closes them again. Its files show under it either way. A designed mail is drawn from its
+ * words too (its pictures, its tables of short cells, its buttons), cut at about a screen with "Show all" when long;
+ * "Show as sent" (the chip, or the message's menu) frames it in place as it was sent, and "Just the words" folds it
+ * back. Only a mail with HTML and no tree of words (nothing to tell, or too big) is framed without being asked.
  */
-function MailLetter({ m, text, blocks, quoted, quoteAbove }: { m: P.MessageView; text: string; blocks?: P.MailBlock[]; quoted: boolean; quoteAbove?: boolean }) {
+function MailLetter({ m, text, blocks, foot, quoted, quoteAbove }: { m: P.MessageView; text: string; blocks?: P.MailBlock[]; foot?: number; quoted: boolean; quoteAbove?: boolean }) {
   metaRev.value; // the names it may be signed with (signNames)
   mailRev.value; // and your mail account's
   const x = m.mail!;
   const [open, setOpen] = useState(false);
   const framed = x.rich && !blocks && x.bodyState === 'cached';
-  // What the reader picked here; until then a designed mail shows as sent. Not fixed at the first draw: a mail drawn
+  // What the reader picked; until then a mail with no tree shows as sent. Not fixed at the first draw: a mail drawn
   // before its tree came is not left framed once it has one.
-  const [chosen, setSent] = useState<boolean | null>(null);
-  const sent = chosen ?? (framed && !justWords.has(m.id));
-  const { ref, near } = useNear<HTMLDivElement>(sent && framed);
+  const sent = shownSent(m, !!blocks);
+  const pics = !!blocks && hasPicture(blocks);
+  const { ref, near } = useNear<HTMLDivElement>(pics || (sent && framed));
   const names = signNames(m);
-  const l = blocks ? letterBlocks(blocks, names) : asBlockLetter(letter(text, names));
+  // The mail's own footer (unsubscribe, why you get it) folds with the signature, behind the ….
+  const main = blocks && foot ? blocks.slice(0, foot) : blocks;
+  const l0 = main ? letterBlocks(main, names) : asBlockLetter(letter(text, names));
+  const footer: BlockLine[][] = blocks && foot ? blocks.slice(foot).map((b): BlockLine[] => [{ block: b }]) : [];
+  const l: BlockLetter = footer.length ? { paras: l0.paras, rest: [...(l0.rest ?? []), ...footer] } : l0;
   const quote = quoted && !quoteAbove;
   const behind = !!l.rest || quote || x.rich;
-  const asSent = (on: boolean) => {
-    if (on) justWords.delete(m.id);
-    else justWords.add(m.id);
-    setSent(on);
-  };
+  // A long mail is cut at about a screen, with "Show all" (this session).
+  const long = !!blocks && longLetter(l.paras);
+  const [all, setAll] = useState(() => shownWhole.has(m.id));
+  const asSent = (on: boolean) => showAs(m.id, on ? 'sent' : 'words');
   // Shown as sent: at once when asked for, once near the view when it is the default.
   if (sent && (near || !framed))
     return (
       <>
-        <ChatMailBodyLazy m={m} show="sent" cap={framed} />
+        <ChatMailBodyLazy m={m} show="sent" cap />
         <div class="mail-opens">
           <button class="mail-open-chip on" data-track="mail as sent" aria-pressed="true" title="Back to its words" onClick={() => asSent(false)}>
             Just the words
@@ -287,9 +408,10 @@ function MailLetter({ m, text, blocks, quoted, quoteAbove }: { m: P.MessageView;
     </button>
   );
   return (
-    <>
+    <PictureOf.Provider value={m.id}>
+      {pics && near && <ChatMailBodyLazy m={m} show="pictures" />}
       {l.paras.length ? (
-        <div ref={ref} class={`msg-body mail-words ${blocks ? 'mail-blocks' : ''}`}>
+        <div ref={ref} class={`msg-body mail-words ${blocks ? 'mail-blocks' : ''} ${long && !all ? 'mail-long' : ''}`}>
           {l.paras.map((p, pi) => (
             // The rest of the mail opens from the end of its last line, not from a row of its own.
             <BlockPara p={p} dots={behind && pi === l.paras.length - 1 ? dots : undefined} />
@@ -298,6 +420,28 @@ function MailLetter({ m, text, blocks, quoted, quoteAbove }: { m: P.MessageView;
       ) : (
         <div ref={ref} class={`msg-body mail-words mail-words-empty ${x.hasAttachments ? 'none' : ''}`}>
           {!x.hasAttachments && 'No text'}
+        </div>
+      )}
+      {long && (
+        // The … of a long mail is under the cut, so the way to the mail as it was sent is here too.
+        <div class="mail-opens mail-all">
+          <button
+            class="mail-open-chip"
+            data-track="mail show all"
+            aria-expanded={all}
+            onClick={() => {
+              if (all) shownWhole.delete(m.id);
+              else shownWhole.add(m.id);
+              setAll(!all);
+            }}
+          >
+            {all ? 'Show less' : 'Show all'}
+          </button>
+          {x.rich && (
+            <button class="mail-open-chip" data-track="mail as sent" title={AS_SENT} onClick={() => asSent(true)}>
+              Show as sent
+            </button>
+          )}
         </div>
       )}
       {behind && !l.paras.length && dots(false)}
@@ -312,14 +456,14 @@ function MailLetter({ m, text, blocks, quoted, quoteAbove }: { m: P.MessageView;
           )}
           {quote && <ChatMailBodyLazy m={m} show="quote" />}
           {x.rich && (
-            <button class="mail-open-chip" data-track="mail as sent" title="Show the mail as it was sent: its colours, pictures and layout" onClick={() => asSent(true)}>
+            <button class="mail-open-chip" data-track="mail as sent" title={AS_SENT} onClick={() => asSent(true)}>
               Show as sent
             </button>
           )}
         </div>
       )}
       {x.hasAttachments && <ChatMailBodyLazy m={m} show="files" />}
-    </>
+    </PictureOf.Provider>
   );
 }
 
@@ -425,6 +569,10 @@ export function mailMessageMenu(m: P.MessageView, reply: () => void): MenuSpec {
       { label: 'Reply', icon: 'reply', track: 'reply', run: reply },
       { label: many ? 'Reply all in the full editor' : 'Reply in the full editor', icon: 'pencil', track: 'full editor', run: () => openCompose({ kind: many ? 'replyAll' : 'reply', messageId: m.id, threadId: x.threadId, accountId: x.accountId }) },
       { label: 'Forward', icon: 'forward', track: 'forward', run: () => openCompose({ kind: 'forward', messageId: m.id, threadId: x.threadId, accountId: x.accountId }) },
+      // The mail as it was sent (its layout, colours and every picture), or back to its words.
+      ...(x.rich && x.bodyState === 'cached'
+        ? [shownSent(m, !!(bodies.get(m.id)?.blocks ?? x.blocks) || !!x.blocksLater) ? ({ label: 'Just the words', icon: 'fileText', track: 'mail as sent', run: () => showAs(m.id, 'words') } as const) : ({ label: 'Show as sent', icon: 'eye', track: 'mail as sent', run: () => showAs(m.id, 'sent') } as const)]
+        : []),
       ...extras.filter((e) => !trash.includes(e)),
       { kind: 'sep' },
       { label: 'Open the thread on its own', icon: 'mail', track: 'open thread', run: () => openThread(x.threadId, m.id) },

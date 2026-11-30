@@ -55,10 +55,16 @@ export const mailMessageExtras = (msg: P.MessageView): MenuEntry[] => screens?.m
 export const mailThreadFiling = (threadId: string, long: boolean): MenuEntry[] => screens?.threadFiling(threadId, long) ?? [];
 
 /** A mail message in a chat, opened up (ChatMail.tsx): its quote, the mail as sent (`cap`: framed in place, its height capped), or its files. */
-export function ChatMailBodyLazy(p: { m: P.MessageView; show: 'words' | 'quote' | 'sent' | 'files'; words?: (text: string, quoted: boolean, blocks?: P.MailBlock[]) => preact.JSX.Element; cap?: boolean }) {
+export function ChatMailBodyLazy(p: { m: P.MessageView; show: 'words' | 'quote' | 'sent' | 'files' | 'pictures'; words?: (text: string, quoted: boolean, blocks?: P.MailBlock[], foot?: number) => preact.JSX.Element; cap?: boolean }) {
   const { m, failed } = useScreens();
   if (m) return <m.ChatMailBody {...p} />;
-  return failed || p.show === 'files' ? null : <Loading inline label="Loading the mail…" />;
+  return failed || p.show === 'files' || p.show === 'pictures' ? null : <Loading inline label="Loading the mail…" />;
+}
+
+/** A mail's held pictures, loaded from its words (ChatMail.tsx loadMailPictures). */
+export async function loadMailPictures(messageId: string) {
+  const m = await preloadMail();
+  return m.loadMailPictures(messageId);
 }
 
 /** What a chat box writes, sent as mail (mail/chatsend.ts), once Mail's chunk is here. */

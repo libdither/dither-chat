@@ -528,3 +528,100 @@
   flex: none;
   white-space: nowrap;
 }
+
+/* A designed mail read as its words (hub mail/blocks.ts): its pictures, its rows of short cells, its buttons. */
+.mail-pic {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  max-height: 320px;
+  object-fit: contain;
+  object-position: left top;
+  border-radius: 8px;
+}
+.mail-pic-link {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+}
+.mail-pic.held {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-height: 160px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border);
+  background: var(--bg-raised);
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: normal;
+  cursor: pointer;
+}
+.mail-pic.held.unsized {
+  display: inline-flex;
+  width: auto;
+}
+.mail-pic.held:hover {
+  color: var(--text);
+  border-color: var(--text-faint);
+}
+.mail-grid-box {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.mail-grid {
+  border-collapse: collapse;
+  white-space: normal;
+}
+.mail-grid td,
+.mail-grid th {
+  padding: 3px 18px 3px 0;
+  text-align: left;
+  vertical-align: top;
+}
+.mail-grid td:last-child,
+.mail-grid th:last-child {
+  padding-right: 0;
+}
+.mail-grid .end {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mail-grid.head th {
+  color: var(--text-dim);
+  font-weight: 600;
+  border-bottom: 1px solid var(--border-soft);
+}
+.mail-words a.mail-btn {
+  display: inline-block;
+  padding: 3px 11px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+.mail-words a.mail-btn:hover {
+  border-color: var(--link);
+  color: var(--link);
+}
+/* A long mail, cut at about a screen until "Show all". */
+.mail-long {
+  max-height: min(60vh, 520px);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 64px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 64px), transparent);
+}
+.mail-all {
+  margin-top: 4px;
+}
+.mail-later {
+  color: var(--text-dim);
+  max-height: 6em;
+  overflow: hidden;
+}

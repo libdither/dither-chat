@@ -211,8 +211,8 @@ export type MailInline =
   | string
   /** Bold, italic, underlined, struck through, inline code. */
   | { t: 'b' | 'i' | 'u' | 's' | 'code'; c: MailInline[] }
-  /** A link: http(s) or mailto. */
-  | { t: 'a'; href: string; c: MailInline[] }
+  /** A link: http(s) or mailto. `btn`: the mail draws it as a button (its one thing to do). */
+  | { t: 'a'; href: string; c: MailInline[]; btn?: true }
   /** A line break. */
   | { t: 'br' };
 
@@ -226,7 +226,14 @@ export type MailBlock =
   /** A code block, its text as written. */
   | { t: 'pre'; text: string }
   /** A rule. */
-  | { t: 'hr' };
+  | { t: 'hr' }
+  /**
+   * A picture the mail shows, bigger than a logo: `src` on this hub (its picture proxy, or one of the mail's own
+   * parts), absent while it is held back; `href` where it is a link.
+   */
+  | { t: 'img'; src?: string; w?: number; h?: number; alt?: string; href?: string }
+  /** Rows of short cells: a receipt's lines, a table of data. `head`: its first row is its headers. */
+  | { t: 'grid'; rows: MailInline[][][]; head?: true };
 
 export interface MailBodyView {
   messageId: string;
@@ -249,10 +256,12 @@ export interface MailBodyView {
   sizes?: { raw: number | null; text: number; html: number; files: number };
   /**
    * The words above the quote as a tree with their formatting (MailBlock), when the HTML's words can be told that way
-   * and say more than `text` does (hub mail/blocks.ts). Absent for a text-only mail, a designed one (tables, pictures,
-   * colours) and one past the size cap.
+   * and say more than `text` does (hub mail/blocks.ts). A designed mail has one too (its tables read in order, its
+   * pictures as blocks). Absent for a text-only mail, one with nothing to tell and one past the size cap.
    */
   blocks?: MailBlock[];
+  /** Where the mail's own footer starts in `blocks` (unsubscribe, its sender's address, "view in your browser"): folded. */
+  blocksFoot?: number;
   bcc: MailAddressView[];
   replyTo: MailAddressView[];
   /** Slice 3. */
@@ -902,12 +911,16 @@ export interface MessageMailView {
   /** The body here: `MessageView.body` holds its text (the words above the quote) when it is 'cached', else the preview. */
   bodyState: 'cached' | 'none' | 'loading' | 'failed';
   /**
-   * It has HTML that its words would lose (styles, pictures, tables). Without `blocks` the chat shows it framed, as
-   * sent; with them, "Show as sent" is behind its ….
+   * It has HTML that its words would lose (styles, layout). Without `blocks` (or `blocksLater`) the chat shows it
+   * framed, as sent; with them it draws its words, and "Show as sent" frames it when asked.
    */
   rich: boolean;
   /** Its words with their formatting (MailBodyView.blocks): drawn instead of `MessageView.body`, which stays the plain text. */
   blocks?: MailBlock[];
+  /** MailBodyView.blocksFoot. */
+  blocksFoot?: number;
+  /** Its words' tree is too long for a page of messages: the chat asks for its body (MailBodyView.blocks) when it comes near. */
+  blocksLater?: true;
   /** The text under the words: the quoted mail it answers, folded in the chat. */
   quoted: boolean;
   /** The first message of its thread here: the chat shows the subject on it. */
