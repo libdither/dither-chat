@@ -2285,6 +2285,14 @@ button.inbox-status:hover {
 .pic img.top {
   object-position: top;
 }
+/* A picture you just sent: this device's copy under it (sentcopies.ts), placed as the picture itself is. */
+.pic img[style*='background-image'] {
+  background-size: cover;
+  background-position: center;
+}
+.pic img.top[style*='background-image'] {
+  background-position: top;
+}
 .pic .veil {
   width: 100%;
   height: 100%;

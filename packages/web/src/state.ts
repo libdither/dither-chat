@@ -11,6 +11,7 @@ import { changed, mailChanged, presenceRev, timelineChanged, timelineRev } from 
 import { applyTyping, type TypingState } from './typers.ts';
 import { afterFailure, openOutbox, restoredState, type OutboxEntry, type OutboxFile, type SendMedia } from './outbox.ts';
 import { seenUpTo } from './sendrows.ts';
+import { keepSent, keptFiles, noteSends } from './sentcopies.ts';
 import { hubTransport, UploadJob } from './upload.ts';
 import { href, parseHash, type Route } from './routes.ts';
 import { inboxFilterOf, type InboxFilter } from './ordering.ts';
@@ -1026,8 +1027,8 @@ export const startUpload = (f: File) => new UploadJob(f, f.name, f.type || 'appl
 /** The uploads of sends not yet through, by tempId, for their progress on the pending copy. */
 const sendUploads = new Map<string, UploadJob[]>();
 export const uploadsOf = (tempId: string): UploadJob[] => sendUploads.get(tempId) ?? [];
-/** A send's files as kept with it, for its pending copy's tiles; none once it is through. */
-export const filesOf = (tempId: string): OutboxFile[] => outgoing.get(tempId)?.files ?? [];
+/** A send's files as kept with it, for its pending copy's tiles; once the hub has it, its photos and videos a while longer (sentcopies.ts). */
+export const filesOf = (tempId: string): OutboxFile[] => outgoing.get(tempId)?.files ?? keptFiles(tempId);
 
 /** `uploads`: the composer's uploads of `files`, one each, already under way. */
 type SendOpts = { accountId?: string; replyTo?: string; files?: File[]; uploads?: UploadJob[]; media?: SendMedia; /** docs/sending.md */ silent?: boolean; mentionReplied?: boolean };
@@ -1065,6 +1066,7 @@ function thisDevice(): string | undefined {
  */
 function setHubSends(rows: P.SendRow[], hubNow: number) {
   hubSends.value = { rows, offset: hubNow - Date.now() };
+  noteSends(rows);
   // One whose files are still coming keeps this device's copy: it uploads them on, after a reload too (carryOn).
   const known = new Set(rows.filter((r) => !r.filesComing).map((r) => r.clientId));
   const through = pending.value.filter((p) => known.has(p.tempId) && !delivering.has(p.tempId) && !carrying.has(p.tempId));
@@ -1078,6 +1080,7 @@ function putHubSend(row: P.SendRow) {
   const i = rows.findIndex((r) => r.clientId === row.clientId);
   if (i >= 0 && rows[i].updatedAt > row.updatedAt) return;
   hubSends.value = { rows: i >= 0 ? rows.map((r, k) => (k === i ? row : r)) : [...rows, row], offset };
+  noteSends(hubSends.value.rows);
 }
 
 /**
@@ -1315,8 +1318,10 @@ async function carryOn(tempId: string, jobs: UploadJob[]) {
   pending.value = pending.value.filter((x) => x.tempId !== tempId);
 }
 
-/** A send the hub has: nothing of it is kept on this device any more. */
+/** A send the hub has: nothing of it is kept on this device any more, but its pictures for a while (sentcopies.ts). */
 function forget(tempId: string) {
+  const files = outgoing.get(tempId)?.files;
+  if (files) keepSent(tempId, files), noteSends(hubSends.value.rows);
   outgoing.delete(tempId);
   sendUploads.delete(tempId);
   void outbox.remove(tempId);

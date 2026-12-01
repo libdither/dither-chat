@@ -16,6 +16,7 @@ import { connected, filesOf, startUpload, uploadsOf } from '../state.ts';
 import { readable, refusalOf, type UploadJob } from '../upload.ts';
 import { cutSettings, loadCutSettings } from '../cutsettings.ts';
 import { sendLine } from '../sendline.ts';
+import { release, urlOf } from '../sentcopies.ts';
 import { isMedia } from '../camera.ts';
 import { viewer } from '../viewer.ts';
 import { Icon } from './icons.tsx';
@@ -240,9 +241,10 @@ export function PendingFiles({ tempId, names, held }: { tempId: string; names: s
   const jobs = uploadsOf(tempId);
   const [urls, setUrls] = useState<(string | null)[]>([]);
   useEffect(() => {
-    const u = files.map((f) => (/^(image|video)\//.test(f.type) ? URL.createObjectURL(f.blob) : null));
-    setUrls(u);
-    return () => u.forEach((x) => x && URL.revokeObjectURL(x));
+    // One URL per photo, shared with the message it becomes (sentcopies.ts): that one draws it under its own at once.
+    const shown = files.filter((f) => /^(image|video)\//.test(f.type));
+    setUrls(files.map((f) => (shown.includes(f) ? urlOf(f.blob) : null)));
+    return () => shown.forEach((f) => release(f.blob));
   }, [files.length, tempId]);
   const states = jobs.map(fileState);
   const online = connected.value;
