@@ -115,8 +115,9 @@ export function registerServiceWorker() {
     .then((reg) => {
       registration = reg;
       watch(reg);
-      // Each check downloads sw.js. A deploy restarts the hub, which the sync notices (dither:reconnected): coming
-      // back to the app only checks when the last check is a while ago. What it finds goes in by the same rule.
+      // Each check downloads sw.js. A deploy restarts the hub, which the sync notices (dither:reconnected), or swaps in
+      // a new web build alone, which the hub says on the socket (dither:webbuild): coming back to the app only checks
+      // when the last check is a while ago. What it finds goes in by the same rule.
       let last = 0;
       const check = (force: boolean) => {
         if (!navigator.onLine || (!force && Date.now() - last < 10 * 60_000)) return;
@@ -125,6 +126,7 @@ export function registerServiceWorker() {
       };
       document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check(false));
       window.addEventListener('dither:reconnected', () => check(true));
+      window.addEventListener('dither:webbuild', () => check(true));
       setInterval(() => check(true), 3_600_000);
       // Off the startup path: the first paint should not share the link with sw.js.
       setTimeout(() => check(true), 3000);

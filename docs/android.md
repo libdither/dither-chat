@@ -424,12 +424,15 @@ These live in the web app, so the PWA gets them too.
    write is on its way before the page can go. While the app stays open, the save after
    a conversation opens writes only the rest (a record of its own) and the pages that changed, and keeps the stored
    bootstrap, unless that is
-   over ten minutes old: writing the bootstrap again cost a phone a few hundred milliseconds each time. Caps: 12 MB of bootstrap (above that it is
-   not kept, because reading it back would cost about what the network does), 1.5 MB for the rest and 3 million
-   characters for the kept pages. Only a build
-   with the same `packages/protocol` reads it back (the vite config hashes the protocol into
-   `__SNAPSHOT_SCHEMA__`), and one that fails to render is dropped and the page reloads from the hub. Nothing in it
-   is ever sent anywhere.
+   over ten minutes old: writing the bootstrap again cost a phone a few hundred milliseconds each time. Written again,
+   the bootstrap keeps the hub's compact edges (`?edges=spaces`: a conversation's places as positions beside it).
+   Caps: 48 million characters of bootstrap (above that the one stored stays and is caught up from its own position;
+   reading it back is the same JSON.parse the hub's answer costs, so the cap only keeps it from filling the device),
+   1.5 MB for the rest and 3 million characters for the kept pages. Until 2026-11-30 the cap was 12 million and a
+   bootstrap over it dropped the snapshot: the live hub's is 11.9 MB from the hub and over 12 written again from the
+   page, so every reload started from the network. Only a build of the same `SNAPSHOT_VERSION` (snapshot.ts) reads it
+   back (docs/sync.md "The snapshot's version"), and one that fails to render is dropped and the page reloads from the
+   hub. Nothing in it is ever sent anywhere.
 3. **Compression at the hub** (`packages/hub/src/compress.ts`): zstd, or gzip for clients without it, on every text
    response of 1 KB or more. A real bootstrap is 4.9 MB of JSON: 758 KB as zstd in 9 ms, 901 KB as gzip in 19 ms.
    Caddy passes it through untouched. The web build's own files are packed once with zstd at level 19 when the hub

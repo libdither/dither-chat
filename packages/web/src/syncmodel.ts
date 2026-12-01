@@ -227,7 +227,9 @@ export function applyBootstrapTo(db: Db, b: P.Bootstrap) {
   db.accountsManager = b.accountsManager ?? null;
   db.rules = b.rules;
   db.devices = b.devices ?? [];
-  db.attention = new Map((b.attention ?? []).map((a) => [a.id, a]));
+  // Absent just after the hub started, while it works the scores out: the ones held stay, and the whole list comes on
+  // the socket (as a `replace`) once they are in.
+  if (b.attention) db.attention = new Map(b.attention.map((a) => [a.id, a]));
   db.presence = new Map((b.presence ?? []).map((v) => [v.identityId, v]));
   db.sync = b.sync ?? null;
   db.requests = b.requests ?? [];

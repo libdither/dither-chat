@@ -25,7 +25,7 @@
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { askAgain, type Candidate, type CodeRestarts, codeRestartsOffline, codeRestartsProblem, codeRestartsSettled, codeRestartsUnfinished, deadlines, deployedNotice, failedNotice, interrupted, type Known, lockHeld, type Pending, pick, type ProcView, reexecFrom, releasesInUse, ROLLBACK_MS, short, timeToShip, unmarkedRelease, worthAsking } from './plan.ts';
+import { askAgain, type Candidate, type CodeRestarts, codeRestartsOffline, codeRestartsProblem, codeRestartsSettled, codeRestartsUnfinished, deadlines, deployedNotice, failedNotice, interrupted, type Known, lockHeld, type Pending, pick, type ProcView, reexecFrom, releasesInUse, ROLLBACK_MS, short, timeToShip, unmarkedRelease, webAlone, worthAsking } from './plan.ts';
 
 const HOME = homedir();
 const ROOT = process.env.DITHER_DEPLOY_ROOT ?? join(HOME, '.local/share/dither-deploy');
@@ -600,7 +600,11 @@ async function deploy(a: App, state: State, byHand?: string): Promise<'shipped' 
     log(`${a.name}: ${short(target)} waits for the next run: too little of this one's time is left for its check`);
     return 'waiting';
   }
-  const calls = await callsOn();
+  // A change to the web app alone needs no restart: the hub serves the new build where it runs (docs/deploy.md "The
+  // web app alone"). Not for an overlay: its release is not the branch commit.
+  const alone = !a.overlay && a.key === 'chat' && webAlone((tryRun(['git', '-C', repoOf(a), 'diff', '--name-only', current, target]) ?? '').split('\n').filter(Boolean));
+  // A call goes on through a new web build: only a restart waits for it.
+  const calls = alone ? 0 : await callsOn();
   if (calls) {
     log(`${a.name}: ${short(target)} waits: ${calls} call${calls === 1 ? '' : 's'} on`);
     return 'waiting';
@@ -632,6 +636,11 @@ async function deploy(a: App, state: State, byHand?: string): Promise<'shipped' 
   const range = deployedBranch && tryRun(['git', '-C', repoOf(a), 'merge-base', '--is-ancestor', deployedBranch, target]) !== null ? `${deployedBranch}..${target}` : `${target}~1..${target}`;
   const subjects = git(repoOf(a), 'log', '--first-parent', '--format=%s', range).split('\n').filter(Boolean);
 
+  if (alone) {
+    const swapped = await swapWeb(a, state, rel, current, target, subjects, fail);
+    if (swapped) return swapped;
+    log(`${a.name}: the hub that runs cannot swap its web build; restarting it instead`);
+  }
   if (a.key === 'chat') backup();
   // The build took this run's time too: a check that could not finish waits for the next run (the release is built).
   if (!timeToShip(Date.now(), RUN)) {
@@ -675,6 +684,56 @@ async function deploy(a: App, state: State, byHand?: string): Promise<'shipped' 
   // Something still under way when the check ended (restarts for changed code, after gaps): said, at normal urgency.
   if (note) log(`${a.name}: ${note}`);
   await notice(a.key, n.title, note ? `${n.body}\n${note}` : n.body, note ? 'normal' : 'low', a.name);
+  prune(a);
+  return 'shipped';
+}
+
+const webOf = (a: App, sha: string) => join(releaseOf(a, sha), 'packages/web/dist');
+
+/** The hub serves the web build in `dir` from now on (POST /api/web); false from a hub too old to; throws why not. */
+async function serveWeb(dir: string): Promise<boolean> {
+  const r = await fetch(`${HUB}/api/web`, { method: 'POST', headers: { ...hubAuth(), 'content-type': 'application/json' }, body: JSON.stringify({ dir }), signal: AbortSignal.timeout(30_000) });
+  if (r.status === 404) return false;
+  if (!r.ok) throw new Error(`POST /api/web answered ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  return true;
+}
+
+/** What the hub serves at `path` is the file in `dir`, byte for byte. */
+async function servesWeb(dir: string, path: string): Promise<boolean> {
+  const r = await fetch(`${HUB}${path}`, { headers: { ...hubAuth(), 'accept-encoding': 'identity' }, signal: AbortSignal.timeout(30_000) });
+  return r.ok && (await r.text()) === readFileSync(join(dir, path === '/' ? 'index.html' : path.slice(1)), 'utf8');
+}
+
+/**
+ * A release that changed the web app alone: the hub, still running, serves its web build, and every page hears to
+ * check for it. No restart, so no database copy, no sockets dropped, nothing worked out again. Checked by what the
+ * hub then serves; if that is not the new build, the old one goes back, and the commit counts as failed. Null: the hub
+ * that runs predates POST /api/web, so the deploy restarts it as before.
+ */
+async function swapWeb(a: App, state: State, rel: string, current: string, target: string, subjects: string[], fail: (why: string) => void): Promise<'shipped' | 'failed' | null> {
+  log(`${a.name}: ${short(rel)} changes the web app alone: swapping in its build, no restart`);
+  try {
+    if (!(await serveWeb(webOf(a, rel)))) return null;
+    if (!(await servesWeb(webOf(a, rel), '/')) || !(await servesWeb(webOf(a, rel), '/sw.js'))) throw new Error('the hub does not serve the new build');
+  } catch (e) {
+    const why = (e as Error).message;
+    log(`${a.name}: ${short(rel)} did not go in: ${why}; back to ${short(current)}'s build`);
+    fail(why);
+    const back = await serveWeb(webOf(a, current)).then(
+      () => true,
+      () => false,
+    );
+    const n = failedNotice(a.name, target, why, back ? current : null, true);
+    await notice(`${a.key}-failed`, n.title, n.body, 'high', a.name);
+    return 'failed';
+  }
+  // The links follow once it serves it: a restart from here on starts on the release whose build it serves.
+  link(a, 'previous', current);
+  link(a, 'current', rel);
+  saveState(state);
+  log(`${a.name}: ${short(rel)} is served (web app alone)`);
+  const n = deployedNotice(a.name, target, subjects);
+  await notice(a.key, n.title, `${n.body}\nThe web app alone: the hub kept running.`, 'low', a.name);
   prune(a);
   return 'shipped';
 }

@@ -383,6 +383,16 @@ being applied, 231 ms of it parsing and applying (and then the whole app rendere
 took 17 ms from the network coming back to the data being current, for a 332-byte answer. In `verify-sync.ts` on a demo
 hub, a message sent while the browser was offline was on screen 100 ms after the network came back.
 
+## The snapshot's version
+
+The snapshot (packages/web/src/snapshot.ts) and the kept pages are read back only by a build of the same
+`SNAPSHOT_VERSION`. Raise it in the same pull request as a change that makes an older snapshot wrong for the new code
+to read: a field of the bootstrap, the inbox or a kept page renamed or removed, given a new meaning, or newly read as
+always there. An added field the code takes as optional needs nothing: an older hub leaves it out too, and the
+catch-up brings each thing that changes with it in full. A snapshot that still fails to render is dropped once and the
+page starts from the hub (main.tsx). Until 2026-11-30 the version was a hash of every file in `packages/protocol`,
+which threw every device's snapshot away at 37 of the 134 merges in the week before, for comments and optional fields.
+
 ## Kept pages
 
 The newest 40 messages of each conversation (or person's chat) opened most recently, or fetched ahead

@@ -355,6 +355,28 @@ describe('the embedder on a hub', () => {
     expect(typeof emb.features(id('m0')).emb).toBe('number');
   });
 
+  test('a restart loads the refit it saved and gives the same features; past a day it refits', async () => {
+    const id = (n: string) => store.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', n)!.id;
+    const before = ['n1', 'n2', 'm0'].map((n) => emb.features(id(n)));
+    emb.close();
+    let clock = now + 3_600_000;
+    emb = new Embeddings(store.db, join(dir, 'embeddings.sqlite'), { jev, now: () => clock, batch: 8, meanSample: 50 });
+    expect(emb.status().heads).toEqual([]);
+    expect(await emb.loadHeads()).toBe(true);
+    expect(emb.status().heads).toEqual(['important']);
+    expect(['n1', 'n2', 'm0'].map((n) => emb.features(id(n)))).toEqual(before);
+    // The day runs from the refit, not from the restart.
+    expect(emb.refitDue('idle')).toBe(false);
+    clock = now + 86_400_000 + 1;
+    expect(emb.refitDue('new')).toBe(true);
+    emb.close();
+    emb = new Embeddings(store.db, join(dir, 'embeddings.sqlite'), { jev, now: () => clock, batch: 8, meanSample: 50 });
+    expect(await emb.loadHeads()).toBe(false);
+    expect(emb.status().heads).toEqual([]);
+    clock = now;
+    expect(await emb.loadHeads()).toBe(true);
+  });
+
   test('jev down: the step fails, the features stay what they were', async () => {
     jev.down = true;
     store.ingest(acc, { t: 'message', message: { nativeId: 'n3', conversation: 'grp', author: 'friend2', ts: now - 100, body: 'dinner?' } });

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compress, PackedFiles, pickEncoding } from '../src/compress.ts';
+import { compress, PackedFiles, pickEncoding, zstdAt } from '../src/compress.ts';
 
 const req = (enc: string | null, method = 'GET') => new Request('http://hub/api/bootstrap', { method, headers: enc ? { 'accept-encoding': enc } : {} });
 const big = { items: Array.from({ length: 2000 }, (_, i) => ({ id: `cnv_${i}`, name: 'general' })) };
@@ -117,4 +117,14 @@ test('a big answer is compressed with a 4 MB window: what repeats further back t
   // zstd's default window at level 3 (2 MB) sends the ids twice.
   const twice = Bun.zstdCompressSync(Buffer.from(JSON.stringify(body)), { level: 3 }).byteLength;
   expect(bytes.byteLength).toBeLessThan(twice * 0.8);
+});
+
+test('zstd comes back in one piece, the same bytes as in 16 KB pieces', async () => {
+  const zlib = (await import('node:zlib')) as unknown as { zstdCompress: (b: Uint8Array, o: object, cb: (e: Error | null, r: Buffer) => void) => void; constants: Record<string, number> };
+  const raw = new TextEncoder().encode(JSON.stringify({ items: Array.from({ length: 40_000 }, (_, i) => ({ id: `cnv_${i.toString(36)}_${(i * 2654435761) >>> 0}`, at: 1796000000000 + i * 17 })) }));
+  const params = { [zlib.constants.ZSTD_c_compressionLevel]: 3, [zlib.constants.ZSTD_c_windowLog]: 22 };
+  const pieces = await new Promise<Buffer>((ok, no) => zlib.zstdCompress(raw, { params }, (e, r) => (e ? no(e) : ok(r))));
+  const whole = await zstdAt(raw, 3);
+  expect(raw.byteLength).toBeGreaterThan(1_000_000);
+  expect(Buffer.compare(whole, pieces)).toBe(0);
 });

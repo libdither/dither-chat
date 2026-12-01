@@ -135,6 +135,17 @@ CI answers) is `state.json` beside it.
 named by `DITHER_DEPLOY_ACCOUNTS_PRIVATE` (its git URL; unset, public `master` alone is deployed). Its release is `live` with the picked `master` commit merged in; once that holds, it is pushed back as `live`. A merge that
 conflicts is told and not deployed.
 
+**The web app alone.** A merge that changes nothing the hub runs (`webAlone` in plan.ts: only `packages/web/`,
+`packages/deploy/`, docs, tests, CI, scripts, top-level `*.md` and `budgets.json`, compared with the release that runs)
+does not restart it. The release is built as any other, then the deployer asks the hub, with its service token, to
+serve that release's web build (`POST /api/web {dir}`, which takes only the web build of a release beside the one the
+hub started from), and checks that `/` and `/sw.js` are then the new files; only then do `current` and `previous`
+move. The hub tells every open page on its socket (`webBuild`, not journaled), and each checks for the new build at
+once, which goes in by the usual rule (pwa.ts). No database copy, no dropped sockets, no first scoring or catch-up
+again, and a call goes on through it. If the hub does not serve the new build, the old one goes back and the commit
+counts as failed; a hub too old to answer `/api/web` is restarted as before. A later restart starts on `current`,
+whose web build is the one served. Of the 134 merges in the week to 2026-11-30, 51 were of this kind.
+
 **Holding.** A pull request labelled `hold-deploy` does not deploy by itself, nor does anything merged after it
 (those commits contain it); what merged before it still does. You are told once. Use it for a change that needs hands,
 such as one that must go out with a change to the other app. To stop an app's deploys altogether, put a file at

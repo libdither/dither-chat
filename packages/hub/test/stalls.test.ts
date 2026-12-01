@@ -477,36 +477,34 @@ describe('a flush', () => {
 });
 
 describe('a bootstrap just after a start', () => {
-  test('waits for the first scores, worked out a slice at a time, rather than working them all out at once', async () => {
+  test('goes without the first scores while they are worked out a slice at a time, never working them all out at once', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dither-stalls-boot-'));
     const store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
-    let release!: () => void;
-    let asked!: () => void;
-    const askedYet = new Promise<void>((r) => (asked = r));
     const listedWhenReady: boolean[] = [];
     let ready = false;
     const attention = {
       get hasScores() {
-        asked();
         return ready;
       },
-      firstScores: new Promise<void>((r) => (release = r)),
+      // Never settles: an answer that waited for it would never come.
+      firstScores: new Promise<void>(() => {}),
       list() {
         listedWhenReady.push(ready);
-        return [];
+        return [{ id: 'cnv_1' }];
       },
       sync: () => [],
     };
     const hub = new HubServer(store, { authorize: () => null, online: () => false } as any, new Triage(store), { port: 0, hostname: '127.0.0.1', dataDir: dir, webDist: dir, open: true, secret: 's', attention: attention as any });
     const port = hub.start().port!;
     try {
-      const answer = fetch(`http://127.0.0.1:${port}/api/bootstrap`).then((r) => r.json());
-      // The request is in, has asked, and waits.
-      await askedYet;
+      const before = await fetch(`http://127.0.0.1:${port}/api/bootstrap`).then((r) => r.json());
+      expect(Array.isArray(before.conversations)).toBe(true);
+      // Left out, not empty: the page keeps the scores it has until the whole list comes on the socket.
+      expect('attention' in before).toBe(false);
       expect(listedWhenReady).toEqual([]);
       ready = true;
-      release();
-      expect(Array.isArray((await answer).conversations)).toBe(true);
+      const after = await fetch(`http://127.0.0.1:${port}/api/bootstrap`).then((r) => r.json());
+      expect(after.attention).toEqual([{ id: 'cnv_1' }]);
       expect(listedWhenReady).toEqual([true]);
     } finally {
       hub.stop();

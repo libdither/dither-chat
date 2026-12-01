@@ -23,8 +23,15 @@ const MIN_BYTES = 1024;
 const WINDOW_LOG = 22;
 const zstd = promisify((zlib as unknown as { zstdCompress: (b: Uint8Array, o: object, cb: (e: Error | null, r: Buffer) => void) => void }).zstdCompress);
 const ZSTD = (zlib as unknown as { constants: Record<string, number> }).constants;
-/** zstd at `level` with the window above, on a thread of the pool, not the hub's. */
-const zstdAt = (raw: Uint8Array, level: number) => zstd(raw, { params: { [ZSTD.ZSTD_c_compressionLevel]: level, [ZSTD.ZSTD_c_windowLog]: WINDOW_LOG } });
+/**
+ * zstd at `level` with the window above, on a thread of the pool, not the hub's. The output buffer is as big as the
+ * input, so the whole answer comes back in one piece: at node:zlib's default of 16 KB, each piece went back through the
+ * hub's thread before the pool compressed the next, and behind background work that runs in 20 ms slices a 2 MB answer
+ * waited for 100-odd turns of it. A bootstrap took 4 s that way on a calm hub and up to 85 s after a restart, where
+ * 1.5 s was the work itself (docs/perf.md "Compressing off the hub's thread"). Same bytes as before.
+ */
+export const zstdAt = (raw: Uint8Array, level: number) =>
+  zstd(raw, { chunkSize: Math.max(64 * 1024, raw.byteLength), params: { [ZSTD.ZSTD_c_compressionLevel]: level, [ZSTD.ZSTD_c_windowLog]: WINDOW_LOG } });
 
 type Encoding = 'zstd' | 'gzip';
 
@@ -54,7 +61,8 @@ export async function compress(req: Request, res: Response | undefined): Promise
   const raw = new Uint8Array(await res.arrayBuffer());
   const headers = new Headers(res.headers);
   headers.append('vary', 'accept-encoding');
-  if (raw.byteLength < MIN_BYTES) return new Response(raw, { status: res.status, headers });
+  // The client gave up waiting (a page that timed out asks again): nobody reads it, so it is not compressed either.
+  if (raw.byteLength < MIN_BYTES || req.signal?.aborted) return new Response(raw, { status: res.status, headers });
   // zstd on a thread of the pool, not the hub's: a bootstrap is megabytes, a few hundred ms to compress.
   const body = new Uint8Array(enc === 'zstd' ? await zstdAt(raw, 3) : Bun.gzipSync(raw, { level: 4 }));
   headers.set('content-encoding', enc);
@@ -96,9 +104,11 @@ export class PackedFiles {
 
   /**
    * Packs every text file under `root` in the background, one at a time on the thread pool: what index.html loads
-   * first (it and the files it names), then the rest. Resolves when all are packed.
+   * first (it and the files it names), then the rest. Resolves when all are packed. Files packed from anywhere else (a
+   * web build served before this one, POST /api/web) are let go.
    */
   packAll(root: string): Promise<void> {
+    for (const f of this.ready.keys()) if (!f.startsWith(join(root, '/'))) this.ready.delete(f);
     const files: string[] = [];
     const walk = (dir: string) => {
       let names: string[];
