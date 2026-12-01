@@ -30,7 +30,7 @@ interface Kept {
 
 const kept = new Map<string, Kept>();
 /** Bumped when a copy is kept, named or dropped, or a size is read: what reads them draws again. */
-export const keptRev = signal(0);
+const keptRev = signal(0);
 
 /** One object URL per kept blob, shared by the row's tiles and the message's pictures, so neither decodes it again. */
 const urls = new Map<Blob, string>();
@@ -98,7 +98,7 @@ export function noteSends(rows: P.SendRow[], now = Date.now()) {
 }
 
 /** Drop the copies whose sends went out more than KEPT_AFTER_MS ago. */
-export function sweep(now = Date.now()) {
+function sweep(now = Date.now()) {
   for (const [clientId, k] of kept) if (k.doneAt !== null && now - k.doneAt > KEPT_AFTER_MS) drop(clientId);
 }
 
