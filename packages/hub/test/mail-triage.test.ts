@@ -3,7 +3,8 @@
  * store, chat's Triage and TriageVotes: bulk never notifies; someone you write to, writing to you, is a row on the
  * list; only someone set to always alert is an alert, and quiet hours hold it; a device's "Email off"; "less like
  * this" on Sam's mail lowers Sam's importance on Signal, once merged; a sender nobody knows reaches the one-list inbox
- * only when on the list; decisions from before the tiers; and the rest of what keeps mail from sounding. Nothing here
+ * only when on the list; decisions from before the tiers; a sign-in code alerts though it is bulk; and the rest of
+ * what keeps mail from sounding. Nothing here
  * sends a push: notifications are caught where main.ts would send them.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
@@ -22,6 +23,7 @@ import { mailClassifier } from '../src/mail/classify.ts';
 import { FakeMailBackend, type FakeInput } from '../src/mail/fake.ts';
 import { MailHub } from '../src/mail/index.ts';
 import { mailPeople } from '../src/mail/people.ts';
+import { signInCode } from '../src/mail/codes.ts';
 import { mailTriage, QUIET_REASON, type MailNotice } from '../src/mail/triage.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
@@ -288,6 +290,42 @@ describe('what notifies', () => {
     w.triage.learned = { w: { alert: { all: 10 }, important: { all: 10 } } };
     const again = await w.arrive({ messageId: '<spoof-2@x>', replyTo: [{ name: null, email: 'payments@elsewhere.example' }], subject: 'Invoice' });
     expect(again!.decision).toBe('digest');
+  });
+});
+
+describe('sign-in codes', () => {
+  const ACME = { name: 'Acme', email: 'no-reply@acme.example' };
+
+  test('read from the subject: codes and sign-in links, not talk about code', () => {
+    for (const s of ['Your Acme login code', 'Your verification code is ready', '482913 is your Acme code', 'Security code for your account', 'Code to sign in to Acme', 'Your one-time passcode', 'Your sign-in link', 'Verify your email address', 'Acme: your code'])
+      expect([s, signInCode(s)]).toEqual([s, true]);
+    for (const s of ['Code review tips for this week', 'Our new code of conduct', 'Issue 600: async closures', 'Your order has shipped', 'Hi', '', null])
+      expect([s, signInCode(s)]).toEqual([s, false]);
+  });
+
+  test('a code alerts though its mail is bulk: at once, through quiet hours; not late, not spoofed', async () => {
+    const w = await world();
+    const h = new Date().getUTCHours();
+    const at = (x: number) => `${String((x + 24) % 24).padStart(2, '0')}:00`;
+    w.chat.setQuietHours({ enabled: true, start: at(h - 1), end: at(h + 2), timezone: 'UTC', allowStarred: false });
+    const r = await w.arrive({ messageId: '<code-1@x>', from: [ACME], subject: 'Your Acme login code', text: 'Use 482913 to sign in.' });
+    expect(w.chat.one<{ class: string }>('SELECT class FROM mail_message WHERE id = ?', w.mid('<code-1@x>'))!.class).toBe('bulk');
+    expect(r).toMatchObject({ decision: 'push', level: 'push', delivered: 1, decided_by: 'rules' });
+    expect(JSON.parse(r!.reasons)).toEqual(['A sign-in code: you are waiting for it']);
+    expect(w.sent.at(-1)).toMatchObject({ messageId: w.mid('<code-1@x>'), level: 'push', title: 'Acme' });
+    expect(w.chat.quietHeld()).toBeNull();
+    // Other bulk mail from the same sender is still never triaged.
+    await w.arrive({ messageId: '<acme-news@x>', from: [ACME], subject: 'What is new at Acme' }, false);
+    expect(w.row('<acme-news@x>')).toBeNull();
+    // A code that took a quarter of an hour to get here is no use: rated, nobody notified.
+    const late = await w.arrive({ messageId: '<code-late@x>', from: [ACME], subject: 'Your Acme login code', receivedAt: Date.now() - 20 * MIN });
+    expect(late).toMatchObject({ decision: 'push', delivered: 0 });
+    expect(JSON.parse(late!.reasons)).toContain('A sign-in code that came in late: no notification');
+    // One that looks spoofed is the list at most.
+    const spoof = await w.arrive({ messageId: '<code-spoof@x>', from: [ACME], replyTo: [{ name: null, email: 'help@elsewhere.example' }], subject: 'Your Acme login code' });
+    expect(spoof).toMatchObject({ level: 'digest', delivered: 1 });
+    expect(JSON.parse(spoof!.reasons)[0].startsWith('No alert: Replies go to help@elsewhere.example')).toBe(true);
+    expect(w.sent.map((n) => n.level)).toEqual(['push', 'digest']);
   });
 });
 

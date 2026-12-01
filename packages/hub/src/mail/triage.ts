@@ -2,12 +2,14 @@
  * Triage of mail (docs/mail.md "Triage and notifications", docs/mail-design.md §10): each new message from a person
  * gets a tier from chat's own decision model (learn.ts), and what reaches a tier notifies through the same push path,
  * one notification per thread (delivery.ts). Mail has two of chat's tiers: an alert, only from someone you set to
- * always alert, and the list, by importance; there is no Conversation tier, and the local model does not read mail.
+ * always alert or for a sign-in code, and the list, by importance; there is no Conversation tier, and the local model does not read mail.
  *
  * **What is triaged**: mail that arrives live (`ingested` with `live`; never backfill or search hits), classed
- * personal (classify.ts), not yours and not a draft. Bulk is never triaged: no notification, no list. Its body is
- * waited for (it is fetched on arrival, bodies.ts) at most MAIL_TRIAGE.bodyWaitMs; then the model reads the subject
- * and the start of the text.
+ * personal (classify.ts), not yours and not a draft. Bulk is never triaged: no notification, no list. Except a
+ * sign-in code (codes.ts, read from the subject), from anyone and of either class: someone is waiting for it, so it
+ * is an alert, never held by quiet hours, and notifies nobody past MAIL_TRIAGE.codeFreshMs. Its body is waited for
+ * (it is fetched on arrival, bodies.ts) at most MAIL_TRIAGE.bodyWaitMs; then the model reads the subject and the
+ * start of the text.
  *
  * **Quietly, what a sync found** (`sweep`): a thread from a sender nobody knows that the one-list inbox could list
  * (MailAttention.candidates: its window, never a year of mail) but whose newest message was never rated, because it
@@ -46,6 +48,7 @@ import { inQuietHours, URGENT, type Triage } from '../triage.ts';
 import type { OtherVotes, TriageVotes } from '../votes.ts';
 import { mailAttention, type MailTriageFacts } from './attention.ts';
 import { bigOf } from './backfill.ts';
+import { signInCode } from './codes.ts';
 import { settled } from './headerless.ts';
 import type { MailHub } from './index.ts';
 import { mailPeople, type MailSender } from './people.ts';
@@ -63,6 +66,8 @@ const MAIL_TRIAGE = {
   bodyWaitMs: 5_000,
   /** Mail that reached the server longer ago than this when it comes here (a catch-up) notifies nobody. */
   freshMs: 60 * MIN,
+  /** A sign-in code (codes.ts) this old is no use any more: it notifies nobody. */
+  codeFreshMs: 15 * MIN,
   /** The model reads the subject and this much of the text above any quote. */
   textChars: 2_048,
   /** Longer than this, above the quote, is `long`. */
@@ -251,14 +256,17 @@ class MailTriage {
 
   private arrived(ids: string[]) {
     if (!this.deps || !ids.length) return;
-    const rows = this.hub.store.all<{ id: string; account_id: string; received_at: number; cached: number }>(
-      `SELECT m.id, m.account_id, m.received_at, EXISTS (SELECT 1 FROM mail_body WHERE message_id = m.id) AS cached FROM mail_message m
-       WHERE m.id IN (SELECT value FROM json_each(?)) AND m.class = 'personal' AND m.addressed != 'self' AND m.draft = 0
+    const rows = this.hub.store.all<{ id: string; account_id: string; received_at: number; cached: number; class: string; subject: string }>(
+      `SELECT m.id, m.account_id, m.received_at, m.class, m.subject, EXISTS (SELECT 1 FROM mail_body WHERE message_id = m.id) AS cached FROM mail_message m
+       WHERE m.id IN (SELECT value FROM json_each(?)) AND m.class IN ('personal', 'bulk') AND m.addressed != 'self' AND m.draft = 0
          AND NOT EXISTS (SELECT 1 FROM mail_triage WHERE message_id = m.id)`,
       JSON.stringify(ids),
     );
     const now = this.now();
     for (const r of rows) {
+      // Bulk only when it is a sign-in code, read from its subject: someone is waiting for it. Its body is waited
+      // for too, as it says whether the code looks spoofed.
+      if (r.class !== 'personal' && !signInCode(r.subject)) continue;
       if (r.cached) {
         this.run(r.id);
         continue;
@@ -377,7 +385,8 @@ class MailTriage {
     const st = this.hub.store;
     if (!d) return null;
     const m = st.one<Row>('SELECT * FROM mail_message WHERE id = ?', id);
-    if (!m || m.class !== 'personal' || m.addressed === 'self' || m.draft || st.one('SELECT 1 FROM mail_triage WHERE message_id = ?', id)) return null;
+    if (!m || (m.class !== 'personal' && !(m.class === 'bulk' && signInCode(m.subject))) || m.addressed === 'self' || m.draft) return null;
+    if (st.one('SELECT 1 FROM mail_triage WHERE message_id = ?', id)) return null;
     const t = st.thread(m.thread_id);
     if (!t) return null;
     const quiet = !!o.quiet;
@@ -469,9 +478,12 @@ class MailTriage {
     const personRule = person ? d.store.rules().find((r) => r.scope === 'person' && r.target === person.id) : null;
     // Always alert is a person rule; stars left the app (store.ts clearStars).
     const starred = personRule?.level === 'all';
+    // A sign-in code you are waiting for (codes.ts): an alert, whoever sent it and whatever its class.
+    const code = signInCode(m.subject);
     // Where the sender and the address lines put it, which is what a mail client would have notified you about.
     let base: Level;
     if (starred) (base = 'push'), reasons.push(`From ${name}, who is set to always alert`);
+    else if (code) (base = 'push'), reasons.push('A sign-in code: you are waiting for it');
     else if (known && f.mention) (base = 'quiet'), reasons.push(`${name} wrote to you`);
     else if (known && m.addressed === 'cc') (base = 'quiet'), reasons.push(`${name} copied you in`);
     else {
@@ -484,9 +496,9 @@ class MailTriage {
     const ws = wordsOf(all);
     const p = predict(d.triage.learned, facts, ws);
     const th = d.triage.thresholds();
-    // Mail has no Conversation tier, and nothing reads it for urgency: someone set to always alert is an alert (never
-    // when the sender looks spoofed), the rest is on the list or below it by its importance.
-    const alert = starred && !body.spoof;
+    // Mail has no Conversation tier, and nothing reads it for urgency: someone set to always alert, or a sign-in code,
+    // is an alert (never when the sender looks spoofed), the rest is on the list or below it by its importance.
+    const alert = (starred || code) && !body.spoof;
     const tierOf = (important: number): Level => (alert ? 'push' : important >= th.important ? 'digest' : 'drop');
     const level = tierOf(p.probs.important);
     let decidedBy: Decided['decidedBy'] = 'rules';
@@ -502,7 +514,7 @@ class MailTriage {
       reasons.unshift(`${TIER_NAME[level]}, ${learnedFrom(level, before)} (was ${TIER_NAME[before]})`, ...words);
       decidedBy = 'learned';
     } else if (level === 'drop') reasons.unshift(`Below the list: importance ${Math.round(p.probs.important * 100)}%`);
-    if (starred && body.spoof) reasons.unshift(`No alert: ${body.spoof}`);
+    if ((starred || code) && body.spoof) reasons.unshift(`No alert: ${body.spoof}`);
     let decision: P.TriageDecision = level;
     let hold: string | null = null;
     if (quiet) {
@@ -511,7 +523,8 @@ class MailTriage {
       reasons.push(hold);
     } else if (level === 'push' || level === 'digest') {
       const q = d.store.quietHours();
-      if (level === 'push' && inQuietHours(q, now) && !(q!.allowStarred && starred)) {
+      // A code is never held: you asked for it a moment ago, so you are up.
+      if (level === 'push' && !code && inQuietHours(q, now) && !(q!.allowStarred && starred)) {
         // Held: a silent row on the list, counted for the summary when quiet hours end.
         decision = 'digest';
         reasons.unshift(`Held by quiet hours until ${q!.end}`);
@@ -520,6 +533,7 @@ class MailTriage {
       }
       if (m.seen || m.seen_local) hold = 'Already read: no notification';
       else if (now - m.received_at > MAIL_TRIAGE.freshMs) hold = 'Came in late: no notification';
+      else if (code && now - m.received_at > MAIL_TRIAGE.codeFreshMs) hold = 'A sign-in code that came in late: no notification';
       else if (!st.one(`SELECT 1 FROM mail_location l JOIN mailbox b ON b.id = l.mailbox_id WHERE l.message_id = ? AND b.role = 'inbox'`, m.id)) hold = 'Not in Inbox: no notification';
       if (hold) reasons.push(hold);
     }

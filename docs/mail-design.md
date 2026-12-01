@@ -802,7 +802,7 @@ Starred and Sent moved to the folder menu.
 `everyone` (Cc or a list), `reply` (to you), `question`/`urgent` from subject and text, `link`, `long`, `media`. Its
 `base` is `push` for a known sender with you in To, `quiet` for one in Cc, `digest` for an unknown sender. It runs
 `predict` with the live model on words from the subject and the first 2 KB of text, and stores the result in
-`mail_triage`. **Bulk is never triaged**: `drop`, with no notification and no digest. Votes (notification, How it sorts (once the Triage board),
+`mail_triage`. **Bulk is never triaged**: `drop`, with no notification and no digest (except a sign-in code, which alerts: mail.md, "Triage and notifications"). Votes (notification, How it sorts (once the Triage board),
 the reader's ⋯) join `votes.ts`'s examples; the author feature is the person, so voting Sam's mail up raises Sam on
 Signal too, and the reverse. Quiet hours hold mail as they hold chat.
 
