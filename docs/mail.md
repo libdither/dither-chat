@@ -596,8 +596,8 @@ follows mailboxes you open), so what happens to it there later reaches the hub o
   merged with a chat contact or know by another address; in Junk; list or machine headers (List-Id,
   List-Unsubscribe, Precedence bulk/list/junk, Auto-Submitted, from a summary or, on Proton, from the body); a
   category label (Gmail's, or Proton's `Category/Social`, `Promotions`, `Updates`, `Newsletters` and `Transactions`:
-  receipts and sign-in codes are a machine's mail); an automated address
-  (no-reply, notifications, …); more than 10 recipients with you in neither To nor Cc; anything else is from a
+  receipts and sign-in codes are a machine's mail, though a code still alerts: "Triage and notifications"); an
+  automated address (no-reply, notifications, …); more than 10 recipients with you in neither To nor Cc; anything else is from a
   person nobody knows yet (`unknown`). People come before the bulk rules, so a newsletter's author you write to is a
   person. A thread is from a person if any message in it is. The rule that decided is kept (`class_why`).
 - **Mail → Inbox** leaves newsletters and notifications out: they fold into one **Updates** row ("Updates · 3 new",
@@ -720,10 +720,17 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
 - **New mail from a person is triaged** with chat's own importance model and chat's marks
   (`hub/src/mail/triage.ts`, [notifications.md](notifications.md)). Mail has two of chat's three tiers. It is a row
   on the **List** when its importance is at or above your level, and **below the list** when it is not. It is an
-  **Alert** only when its sender is set to Always alert. There is no Conversation tier for mail, and no local model
-  reads it for urgency. Mail that arrives (`ingested` with `live`) is triaged and may notify; what a sync, a backfill
+  **Alert** only when its sender is set to Always alert, or when it is a sign-in code (below). There is no
+  Conversation tier for mail, and no local model reads it for urgency. Mail that arrives (`ingested` with `live`) is triaged and may notify; what a sync, a backfill
   or a search lists never notifies (but see "quietly" below). Bulk is never triaged: no notification, no list. Yours
   and drafts are not either.
+- **Sign-in codes are the exception** (`hub/src/mail/codes.ts`). Mail whose subject says it carries a one-time code
+  or a sign-in link ("Your verification code", "Login code for …", "123456 is your code", "Sign-in link", "Verify
+  your email") is triaged whatever its class and is an **Alert**: you asked
+  for it a moment ago and it expires in minutes. Quiet hours do not hold it. A spoofed one is no alert, as below;
+  one that reached the server more than 15 minutes before it came here notifies nobody. Before this, a code from a
+  no-reply address or under Gmail's Updates was bulk and never notified. On a year of a real hub's mail the
+  subject rule matched about one message every three days, nearly all of them codes or sign-in links.
 - **Where importance starts.** At 0.8 for someone you correspond with (you wrote to them, they wrote in a thread of
   yours, or you merged them with a chat contact) who wrote to you or copied you in: what a mail client would have
   notified you about. For a list or Bcc from them, and anything from a sender nobody knows, lower, by how much it is
