@@ -69,7 +69,7 @@ export function sortBucket(x: SortInput, t = SORT_THRESHOLDS): SortBucket {
  * How much a mail counts toward its sender's record, by its age: half every READ_HALF_LIFE, so what you read lately
  * counts most (the backtest: AUC 0.69 counting all of it alike, 0.78 at 30 days, about the same down to a week).
  */
-export const READ_HALF_LIFE = 30 * DAY;
+const READ_HALF_LIFE = 30 * DAY;
 export const readWeight = (age: number) => 0.5 ** (age / READ_HALF_LIFE);
 /** Older mail counts for under 1/4000 of a new one: not read at all. */
 const READ_LOOKBACK = 365 * DAY;
