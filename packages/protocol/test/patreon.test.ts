@@ -11,7 +11,7 @@ test('Patreon comes after Partiful in the networks and the networks of posts; it
 
 test("Patreon's name, colour and nouns; its reactions, files and features", () => {
   expect(NETWORK_META.patreon).toEqual({ name: 'Patreon', color: '#FF424D', spaceNoun: 'creator', sectionNoun: 'section' });
-  expect(REACTION_RULES.patreon).toEqual({ exclusive: false, freeText: false });
+  expect(REACTION_RULES.patreon).toEqual({ exclusive: true, freeText: false });
   expect(ATTACHMENT_LIMITS.patreon).toEqual({ bytes: 0, files: 0 });
   expect(NETWORK_FEATURES.patreon).toEqual(['chat', 'spaces', 'feed']);
 });

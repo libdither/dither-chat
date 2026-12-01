@@ -209,7 +209,7 @@ export class DemoPatreon implements InprocAdapter {
     const notes: { id: string; who: Person; min: number; body: string; item: P.FeedItem }[] = [
       { id: 'notif:n-7001', who: WREN, min: 120, body: 'Hollow Pine Audio posted Episode 12: The Lantern Keeper', item: { type: 'other', text: 'Hollow Pine Audio posted Episode 12: The Lantern Keeper', post: post('880001') } },
       { id: 'notif:n-7002', who: WREN, min: 61, body: 'Wren Hollis liked your comment', item: { type: 'like', post: post('c-5502') } },
-      { id: 'notif:n-7003', who: WREN, min: 60, body: 'The gull is always back. The gull is eternal.', item: { type: 'reply', post: post('c-5503'), theirs: post('c-5502') } },
+      { id: 'notif:n-7003', who: WREN, min: 60, body: 'The gull is always back. The gull is eternal.', item: { type: 'reply', post: post('c-5502'), theirs: post('c-5503') } },
     ];
     for (const n of notes) emit({ t: 'message', live: false, message: { nativeId: n.id, conversation: 'feed', author: n.who.id, ts: at(n.min), kind: n.item.type === 'reply' ? 'text' : 'system', body: n.body, ...(n.item.type === 'reply' ? { mentionsSelf: true } : {}), extra: { feed: n.item } } });
   }

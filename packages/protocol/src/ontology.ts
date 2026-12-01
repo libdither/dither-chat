@@ -197,8 +197,9 @@ export const REACTION_RULES: Record<Network, ReactionRules> = {
   luma: { exclusive: true, freeText: false },
   // Partiful: reactions on an event's comments and in its chats (Stream Chat), several per person.
   partiful: { exclusive: false, freeText: false },
-  // Patreon: its chats are Stream Chat's, several emoji per person; a post's like is the Feed page's.
-  patreon: { exclusive: false, freeText: false },
+  // Patreon: its chats are Stream Chat's, but patreon.com sends each reaction with enforce_unique: one per person, a new
+  // one replacing the old. A post's like is the Feed page's.
+  patreon: { exclusive: true, freeText: false },
 };
 
 export function discordEmojiUrl(id: string, animated?: boolean): string {
