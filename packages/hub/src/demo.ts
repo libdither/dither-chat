@@ -3672,6 +3672,52 @@ export function seedDemoMail(fake: FakeMailBackend, now = Date.now()) {
     text: 'CI passed on feat/mail-read.\n\nReply to this email directly or view it on GitHub.',
   });
 
+  // Earlier issues of This Week in Rust, read: a sender you read (docs/mail.md "Sorting bulk mail").
+  for (let k = 1; k <= 3; k++)
+    put({
+      messageId: id(`rust-weekly-${k}`),
+      from: [{ name: 'This Week in Rust', email: 'newsletter@rust-weekly.example' }],
+      to: [ME],
+      subject: `This Week in Rust ${512 - k}`,
+      receivedAt: now - k * 7 * D - 5 * H,
+      bulk: { listId: '<weekly.rust-weekly.example>', unsubscribe: '<https://rust-weekly.example/unsubscribe>', precedence: 'bulk', autoSubmitted: null },
+      text: 'Hello and welcome to another issue of This Week in Rust!',
+    });
+  // A notice that asks something of you, and a receipt: Updates' Needs you and Receipts sections.
+  put({
+    messageId: id('library-due'),
+    from: [{ name: 'City Library', email: 'notices@library.example' }],
+    to: [ME],
+    subject: 'Two books are due back on Friday',
+    receivedAt: now - 6 * H,
+    flags: { seen: false },
+    bulk: { listId: null, unsubscribe: null, precedence: 'bulk', autoSubmitted: 'auto-generated' },
+    text: 'Two of your books are due back on Friday. Renew them online or bring them to any branch.',
+  });
+  put({
+    messageId: id('lantern-receipt'),
+    from: [{ name: 'Lantern & Co.', email: 'orders@lantern-co.example' }],
+    to: [ME],
+    subject: 'Your receipt for order 4471',
+    receivedAt: now - 4 * D,
+    bulk: { listId: null, unsubscribe: null, precedence: 'bulk', autoSubmitted: 'auto-generated' },
+    text: 'Thank you for your order. Two brass lanterns, $64.00.',
+  });
+  // A shop's offers, never opened: Updates folds them under Rarely opened, and its top suggests unsubscribing.
+  const offers = ['Winter sale: 30% off lanterns', 'New arrivals for the cabin', 'Last chance: free shipping ends tonight', 'Our gift guide is here', 'A deal on candles, this week only'];
+  offers.forEach((subject, k) =>
+    put({
+      messageId: id(`offers-${k}`),
+      from: [{ name: 'Lantern & Co.', email: 'offers@lantern-co.example' }],
+      to: [ME],
+      subject,
+      receivedAt: now - (25 - k * 5) * D - 2 * H,
+      flags: { seen: false },
+      bulk: { listId: '<offers.lantern-co.example>', unsubscribe: '<https://lantern-co.example/leave>, <mailto:leave@lantern-co.example>', precedence: 'bulk', autoSubmitted: null, unsubscribePost: 'List-Unsubscribe=One-Click' },
+      text: `${subject}. Shop the collection at lantern-co.example.`,
+    }),
+  );
+
   // HTML only, with a tracking pixel and a script: the reader shows its text part, made from the HTML.
   put({
     messageId: id('shipped'),

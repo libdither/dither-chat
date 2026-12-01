@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { mailPlatform, parseMailList, platformScope, viewList } from '@dither-chat/protocol';
-import { accountTrouble, applyMailBootstrap, PROBLEM_GRACE_MS, scopeAccounts, listTitle, applyMailEvent, emptyMail, inList, isGroupThread, listName, listScope, listSearch, listThreads, mergePage, rankable, rankedThreads, searchIn, senderLine, threadName, threadSnippet, unreadInbox, updatesFold } from '../src/mail/model.ts';
+import { accountTrouble, applyMailBootstrap, PROBLEM_GRACE_MS, scopeAccounts, listTitle, applyMailEvent, emptyMail, inList, isGroupThread, listName, listScope, listSearch, listThreads, mergePage, rankable, rankedThreads, searchIn, senderLine, sortSection, sortSections, threadName, threadSnippet, unreadInbox, updatesFold } from '../src/mail/model.ts';
 
 const ACC = 'acc_a';
 const t = (id: string, lastAt: number, x: Partial<P.MailThreadView> = {}): P.MailThreadView => ({
@@ -223,4 +223,27 @@ test('Ranked: the scored threads first, by score, then the rest by date; Everyth
   expect([rankable('v:inbox:*'), rankable(`v:inbox:${ACC}`), rankable('v:all:*'), rankable('v:updates:*'), rankable('mb:mbx_in')]).toEqual([true, true, false, false, false]);
   expect(ids(listThreads(s, 'v:all:*'))).toEqual(['new', 'news', 'owed', 'recent', 'old']);
   expect(listTitle(s, 'v:all:*')).toBe('Everything');
+});
+
+test("Updates in sections: what needs you while unread and recent, records, senders you read, the rest", () => {
+  const now = 1_800_000_000_000;
+  const DAY = 86_400_000;
+  const sort = (bucket: P.MailSortBucket, often = false): Partial<P.MailThreadView> => ({ class: 'bulk', sort: { bucket, why: '', often } });
+  const code = t('code', now - 60_000, { ...sort('alert'), unread: 1 });
+  const bill = t('bill', now - 2 * DAY, { ...sort('act', true), unread: 1 });
+  const billRead = t('billRead', now - 2 * DAY, sort('act', true));
+  const oldAsk = t('oldAsk', now - 30 * DAY, { ...sort('act'), unread: 1 });
+  const receipt = t('receipt', now - DAY, sort('record'));
+  const blog = t('blog', now - DAY, sort('read', true));
+  const unsorted = t('unsorted', now - DAY, { class: 'bulk' });
+  const promo = t('promo', now - DAY, sort('rest'));
+  expect([code, bill, billRead, oldAsk, receipt, blog, unsorted, promo].map((x) => sortSection(x, now))).toEqual(['act', 'act', 'read', 'rest', 'record', 'read', 'read', 'rest']);
+  const secs = sortSections([promo, code, receipt, blog, bill, oldAsk], now);
+  expect(secs.map((x) => [x.key, ids(x.threads)])).toEqual([
+    ['act', ['code', 'bill']],
+    ['record', ['receipt']],
+    ['read', ['blog']],
+    ['rest', ['promo', 'oldAsk']],
+  ]);
+  expect(secs.map((x) => x.label)).toEqual(['Needs you', 'Receipts, bookings and bills', 'From senders you read', 'Rarely opened']);
 });

@@ -19968,3 +19968,99 @@ button.pair-last:hover {
   padding: 2px 9px;
   color: var(--on-accent);
 }
+
+/* Updates in sections (docs/mail.md "Sorting bulk mail", ui/mail/ThreadList.tsx): a divider each, Rarely opened folded. */
+.mail-sort-divider .mail-sort-toggle {
+  order: 2;
+  font-size: 11px;
+}
+/* Unsubscribe suggestions at the top of Updates (ui/mail/Unsubscribe.tsx). */
+.unsub-card {
+  margin: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+.unsub-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.unsub-title {
+  flex: 1;
+  min-width: 0;
+}
+.unsub-list,
+.unsub-chosen ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.unsub-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+.unsub-who {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+  color: var(--text);
+}
+.unsub-name,
+.unsub-address {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.unsub-address,
+.unsub-facts,
+.unsub-how,
+.unsub-foot {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.unsub-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 4px;
+}
+.unsub-note {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.unsub-note.bad {
+  color: var(--warn);
+}
+.unsub-chosen {
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.unsub-chosen li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 3px 0;
+}
+.unsub-foot {
+  margin: 0;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border);
+}

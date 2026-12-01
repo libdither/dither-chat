@@ -383,6 +383,8 @@ Alerts start from one question put to jev, the machine's local model service, ab
 ([notifications.md](notifications.md#alert)): `DITHER_JEV_URL` says where it is (`127.0.0.1:7862`), and the hub
 refuses an address that is not on this machine or a private network. `DITHER_ALERT_MODEL=off` asks nothing, so only
 your rules alert; `keyword` is the demo hub's stand-in. Without jev running the hub works the same way as with `off`.
+Mail not from a person is sorted with five questions to jev about its sender, subject and opening (docs/mail.md,
+"Sorting bulk mail"): `DITHER_SORT_MODEL=off` asks nothing (codes and your reading alone), `keyword` is the demo's.
 
 ## Moving the hub to another machine
 
