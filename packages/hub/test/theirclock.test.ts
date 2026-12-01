@@ -325,8 +325,10 @@ describe('the endpoints', () => {
 
   beforeAll(() => {
     store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
-    // Their messages run up to now: the hub reads the last 90 days from the real clock.
-    const now = Date.now();
+    // Their messages run up to the last week since NOW: the hub reads the last 90 days from the real clock, and a
+    // whole number of weeks keeps Ann's sample the same whatever the hour the test runs (from the real hour it fell
+    // short of sure enough to show for half of each day).
+    const now = NOW + Math.floor((Date.now() - NOW) / (7 * DAY)) * 7 * DAY;
     store.db.transaction(() => {
       const sig = store.createAccount({ network: 'signal', label: 's', color: '#000', adapter: 'signal' });
       const dc = store.createAccount({ network: 'discord', label: 'd', color: '#111', adapter: 'discord' });
