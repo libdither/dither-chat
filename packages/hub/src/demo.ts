@@ -3686,7 +3686,7 @@ export function seedDemoMail(fake: FakeMailBackend, now = Date.now()) {
   // A notice that asks something of you, and a receipt: Updates' Needs you and Receipts sections.
   put({
     messageId: id('library-due'),
-    from: [{ name: 'City Library', email: 'notices@library.example' }],
+    from: [{ name: 'City Library', email: 'no-reply@library.example' }],
     to: [ME],
     subject: 'Two books are due back on Friday',
     receivedAt: now - 6 * H,

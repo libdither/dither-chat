@@ -1,17 +1,18 @@
 /**
- * Unsubscribe suggestions (docs/mail.md "Unsubscribing"): senders of bulk mail you rarely open, and unsubscribing from
- * them, one at a time, only when you say so.
+ * One sender of bulk mail, as the bar over a mail thread's box shows it (docs/mail.md "Unsubscribing"): how much of
+ * its mail you open, whether answers to it go anywhere, and unsubscribing from it, only when you press the button.
  *
- * **Suggested**: a sender with at least minMails bulk messages in the last windowDays, of which you opened under
- * maxOpened (read as sort.ts reads it: seen on the server, starred, or opened here), that is not mail you need unread:
- * under `needed` of its sorted mail is a code, asks you to act or is a record (receipts, bills, shipping), and none of it
- * is a sign-in code. Not a sender you said is a person, and not one you already chose for.
+ * **Rarely opened**: at least minMails bulk messages in the last windowDays, of which you opened under maxOpened (read
+ * as sort.ts reads it: seen on the server, starred, or opened here), and not mail you need unread: under `needed` of
+ * its sorted mail is a code, asks you to act or is a record (receipts, bills, shipping), and none of it is a sign-in
+ * code. The bar says so more plainly then; it offers Unsubscribe either way.
+ *
+ * **No-reply**: the address an answer goes to (the newest mail's Reply-To, else its sender) reads as no-reply.
  *
  * **How** (`methodOf`), from its newest List-Unsubscribe: an https address with List-Unsubscribe-Post
  * `List-Unsubscribe=One-Click` (RFC 8058) is one POST from the hub, to the public internet only (images.ts
  * pinnedFetch); else a mailto is one short mail from the account that got it, through the outbox like any mail you
- * send (so a dry-run account sends nothing); else an https address is a page the app opens for you to finish. A sender
- * with none of them has nothing to do here.
+ * send (so a dry-run account sends nothing); else an https address is a page the app opens for you to finish.
  */
 import type * as P from '@dither-chat/protocol';
 import { jobFailed } from '../errors.ts';
@@ -25,6 +26,10 @@ type Done = P.MailUnsubscribeResult & { detail?: string };
 const DAY = 86_400_000;
 
 const UNSUBSCRIBE = { windowDays: 180, minMails: 3, maxOpened: 0.1, needed: 0.3, timeoutMs: 15_000 };
+
+/** An address no answer reaches: no-reply, do-not-reply and their spellings. */
+const NO_REPLY = /^(no|do[-_.]?not)[-_.]?reply([-_.+].*)?@/i;
+export const isNoReply = (address: string) => NO_REPLY.test(address);
 
 /** Read: as sort.ts reads it. */
 const READ_SQL = `(m.seen = 1 OR m.flagged = 1 OR m.seen_local = 1 OR EXISTS (SELECT 1 FROM mail_thread t WHERE t.id = m.thread_id AND t.opened_at >= m.received_at))`;
@@ -67,55 +72,52 @@ class Unsubscriber {
 
   constructor(private hub: MailHub) {}
 
-  page(now = Date.now()): P.MailUnsubscribePage {
+  /** `threadId`: the thread it is looked at from, left out of the counts (opening it reads it). */
+  sender(address: string, threadId: string | null = null, now = Date.now()): P.MailSenderView {
     const st = this.hub.store;
     const since = now - UNSUBSCRIBE.windowDays * DAY;
-    const rows = st.all<Row>(
-      `SELECT m.from_addr AS address, COUNT(*) AS n, SUM(${READ_SQL}) AS opened, MAX(m.received_at) AS last_at,
-              MAX(CASE WHEN ${READ_SQL} THEN m.received_at END) AS last_opened,
-              SUM(s.bucket IN ('alert', 'act', 'record')) AS needed, COUNT(s.bucket) AS sorted
-       FROM mail_message m LEFT JOIN mail_sort s ON s.message_id = m.id
-       WHERE m.class = 'bulk' AND m.draft = 0 AND m.received_at >= ? AND m.from_addr IS NOT NULL
-         AND m.account_id IN (SELECT id FROM mail_account WHERE hidden = 0 AND gone_at IS NULL)
-         AND m.from_addr NOT IN (SELECT address FROM mail_unsubscribe)
-         AND m.from_addr NOT IN (SELECT key FROM mail_override WHERE scope = 'sender' AND class = 'personal')
-       GROUP BY m.from_addr
-       HAVING n >= ? AND opened < n * ? AND (sorted = 0 OR needed < sorted * ?)
-       ORDER BY n DESC LIMIT 200`,
-      since,
-      UNSUBSCRIBE.minMails,
-      UNSUBSCRIBE.maxOpened,
-      UNSUBSCRIBE.needed,
+    const r =
+      st.one<Row>(
+        `SELECT COUNT(*) AS n, SUM(${READ_SQL}) AS opened, SUM(s.bucket IN ('alert', 'act', 'record')) AS needed, COUNT(s.bucket) AS sorted
+         FROM mail_message m LEFT JOIN mail_sort s ON s.message_id = m.id
+         WHERE m.from_addr = ? AND m.class = 'bulk' AND m.draft = 0 AND m.received_at >= ? AND m.thread_id IS NOT ?`,
+        address,
+        since,
+        threadId,
+      ) ?? {};
+    const n = r.n ?? 0;
+    const opened = r.opened ?? 0;
+    const needed = r.needed ?? 0;
+    const person = !!st.one(`SELECT 1 FROM mail_override WHERE scope = 'sender' AND class = 'personal' AND key = ?`, address);
+    const rarely = !person && n >= UNSUBSCRIBE.minMails && opened < n * UNSUBSCRIBE.maxOpened && (!r.sorted || needed < r.sorted * UNSUBSCRIBE.needed) && !(needed > 0 && this.anyCode(address, since));
+    const c = st.one<Row>('SELECT state, detail, at FROM mail_unsubscribe WHERE address = ?', address);
+    return {
+      address,
+      count: n,
+      opened,
+      days: UNSUBSCRIBE.windowDays,
+      rarely,
+      noReply: isNoReply(this.answersTo(address)),
+      method: this.way(address)?.method ?? null,
+      chosen: c ? { state: c.state, detail: c.detail ?? null, at: c.at } : null,
+    };
+  }
+
+  /** Where an answer to its newest mail goes: the Reply-To its body gave, else the sender. */
+  private answersTo(address: string): string {
+    const r = this.hub.store.one<Row>(
+      `SELECT b.reply_to FROM mail_message m LEFT JOIN mail_body b ON b.message_id = m.id WHERE m.from_addr = ? AND m.draft = 0 ORDER BY m.received_at DESC LIMIT 1`,
+      address,
     );
-    const suggestions: P.MailUnsubscribeSuggestion[] = [];
-    for (const r of rows) {
-      // A sign-in code from it, even one the model did not sort: you need its mail.
-      if ((r.needed ?? 0) > 0 && this.anyCode(r.address, since)) continue;
-      const newest = this.newest(r.address);
-      if (!newest) continue;
-      suggestions.push({
-        address: r.address,
-        name: newest.from_name ?? null,
-        count: r.n,
-        opened: r.opened ?? 0,
-        lastAt: r.last_at,
-        lastOpenedAt: r.last_opened ?? null,
-        method: this.way(r.address)?.method ?? null,
-        threadId: newest.thread_id,
-      });
-    }
-    const chosen = st
-      .all<Row>('SELECT * FROM mail_unsubscribe ORDER BY at DESC LIMIT 100')
-      .map((c) => ({ address: c.address, name: this.newest(c.address)?.from_name ?? null, state: c.state, method: c.method ?? null, detail: c.detail ?? null, at: c.at }));
-    return { suggestions, days: UNSUBSCRIBE.windowDays, chosen };
+    let to: { email?: string }[] = [];
+    try {
+      to = JSON.parse(r?.reply_to ?? '[]');
+    } catch {}
+    return to.find((a) => a?.email)?.email ?? address;
   }
 
   private anyCode(address: string, since: number): boolean {
     return !!this.hub.store.one(`SELECT 1 FROM mail_sort s JOIN mail_message m ON m.id = s.message_id WHERE m.from_addr = ? AND m.received_at >= ? AND s.bucket = 'alert' LIMIT 1`, address, since);
-  }
-
-  private newest(address: string): Row | null {
-    return this.hub.store.one<Row>(`SELECT id, thread_id, account_id, from_name FROM mail_message WHERE from_addr = ? AND class = 'bulk' ORDER BY received_at DESC LIMIT 1`, address);
   }
 
   /** The way its newest mail with a List-Unsubscribe gives, and the account that got it. */
@@ -193,10 +195,6 @@ class Unsubscriber {
       .query('INSERT INTO mail_unsubscribe (address, state, method, detail, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (address) DO UPDATE SET state = excluded.state, method = excluded.method, detail = excluded.detail, at = excluded.at')
       .run(address, state, method, detail, now);
   }
-
-  forget(address: string) {
-    this.hub.store.db.query('DELETE FROM mail_unsubscribe WHERE address = ?').run(address);
-  }
 }
 
 const UNSUBSCRIBERS = new WeakMap<MailHub, Unsubscriber>();
@@ -214,9 +212,13 @@ export const unsubscribeRoutes: MailRouter = (hub) => {
   UNSUBSCRIBERS.set(hub, u);
   return [
     {
+      // ?address=&thread=: that sender, for the bar over the thread's box (its counts leave the thread out).
       method: 'GET',
       path: /^\/api\/mail\/unsubscribe$/,
-      handle: () => ok(u.page() satisfies P.MailUnsubscribePage),
+      handle: ({ url }) => {
+        const a = addressOf(url.searchParams.get('address'));
+        return a ? ok(u.sender(a, url.searchParams.get('thread')) satisfies P.MailSenderView) : bad('Say which sender: ?address=');
+      },
     },
     {
       // { address }: unsubscribe from that sender now, the way its mail gives.
@@ -232,19 +234,6 @@ export const unsubscribeRoutes: MailRouter = (hub) => {
           jobFailed('mail: unsubscribe', e);
           return bad((e as Error).message, 500);
         }
-      },
-    },
-    {
-      // { address, keep: true }: stop suggesting it. keep: false forgets any choice for it, so it may be suggested again.
-      method: 'POST',
-      path: /^\/api\/mail\/unsubscribe\/keep$/,
-      handle: async ({ body }) => {
-        const b = await body<{ address?: unknown; keep?: unknown }>();
-        const a = addressOf(b.address);
-        if (!a || typeof b.keep !== 'boolean') return bad('Say { address, keep: true | false }');
-        if (b.keep) u.record(a, 'kept', null, null);
-        else u.forget(a);
-        return ok();
       },
     },
   ];

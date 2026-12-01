@@ -169,28 +169,24 @@ export interface MailSortView {
 /** How a sender can be unsubscribed from, read from List-Unsubscribe and List-Unsubscribe-Post. */
 export type MailUnsubscribeMethod = 'one-click' | 'mailto' | 'link';
 
-/** A sender you rarely read (GET /api/mail/unsubscribe). */
-export interface MailUnsubscribeSuggestion {
+/**
+ * One sender of bulk mail (GET /api/mail/unsubscribe?address=&thread=), for the bar over a mail thread's box: how
+ * much of its mail you open, whether answers to it go anywhere, and unsubscribing from it.
+ */
+export interface MailSenderView {
   address: string;
-  name: string | null;
-  /** Its bulk mail in the window, and how many of them you opened. */
+  /** Its bulk mail in the last `days` but the thread asked from, and how many of them you opened. */
   count: number;
   opened: number;
-  /** When its newest came, and when you last opened one of its (null: never). */
-  lastAt: number;
-  lastOpenedAt: number | null;
-  /** How it can be done; null: it gives no way, so the hub can only file its mail for you. */
-  method: MailUnsubscribeMethod | null;
-  /** The thread of its newest mail, to look at before choosing. */
-  threadId: string;
-}
-
-export interface MailUnsubscribePage {
-  suggestions: MailUnsubscribeSuggestion[];
-  /** Days of mail it looked at. */
   days: number;
-  /** Senders already done, failed or kept (newest first), so a choice can be taken back. */
-  chosen: { address: string; name: string | null; state: 'kept' | 'done' | 'failed' | 'opened'; method: MailUnsubscribeMethod | null; detail: string | null; at: number }[];
+  /** You rarely open it: 3 or more mails, under 1 in 10 opened, and none of it receipts, codes or mail asking something of you. */
+  rarely: boolean;
+  /** Answers go nowhere: the address a reply goes to (its Reply-To, else it) is a no-reply one. */
+  noReply: boolean;
+  /** How it can be unsubscribed from; null: it gives no way. */
+  method: MailUnsubscribeMethod | null;
+  /** What came of unsubscribing from it, and when; null: you have not. */
+  chosen: { state: MailUnsubscribeResult['state']; detail: string | null; at: number } | null;
 }
 
 /** POST /api/mail/unsubscribe's answer: done, or a page to open (`url`) when the sender has no one-click way. */

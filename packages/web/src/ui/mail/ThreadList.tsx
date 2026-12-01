@@ -16,7 +16,6 @@ import { Icon } from '../icons.tsx';
 import { listTime } from './listTime.ts';
 import { ThreadRow } from './ThreadRow.tsx';
 import { DitherOrb, Loading } from '../Loader.tsx';
-import { UnsubscribeCard } from './Unsubscribe.tsx';
 
 /** Inbox's mail not from a person, as one row where its newest sorts (slice 8): opening it is the Updates view. */
 function UpdatesRow({ fold }: { fold: UpdatesFold }) {
@@ -98,7 +97,6 @@ export function ThreadList({ list, active }: { list: string; active?: string }) 
   };
   const rows = updates ? [] : threads.map(row);
   if (updates) {
-    rows.push(<UnsubscribeCard key="unsubscribe" seen={threads.length * 10_000 + threads.filter((t) => t.sort).length} />);
     const sections = sortSections(threads);
     for (const sec of sections) {
       const fold = sec.key === 'rest' && sections.length > 1;

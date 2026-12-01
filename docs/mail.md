@@ -802,8 +802,8 @@ Tests: `hub/test/mail-triage.test.ts`; `verify-notifications.ts`'s mail run.
 
 Mail not from a person (newsletters, receipts, notifications, marketing) is sorted into buckets
 (`hub/src/mail/sort.ts`, table `mail_sort` in `schema-sort.sql`). Nothing moves on the server and nothing notifies
-that did not before. The bucket only decides where a thread shows in **Updates**, and which senders the unsubscribe
-suggestions (below) leave out.
+that did not before. The bucket only decides where a thread shows in **Updates**, and which senders the bar over a thread's box
+never calls rarely opened (below).
 
 - **The buckets**, first match wins: a sign-in code (`codes.ts` on the subject, or the model); mail that asks you to
   do something soon or warns of a problem with an account, a payment, an order or a delivery, or is about something
@@ -837,29 +837,33 @@ read), tested on the last 30% in time (about 12 a day):
   4.5 (24% read), records 1.4, asks something of you 0.9 (28% read), codes 0.5 (62% read). Where "a sender you read"
   starts sets the trade: at 10% (the hub's) Rarely opened is 4.8 a day holding 10% of what you read; at 20% it is
   7.1 a day holding 30%.
-- **Unsubscribe suggestions** made at the start of the test from the 180 days before it, and judged on what came
-  after: the rule below picks 46 senders (33 with an unsubscribe header) who then sent 2.9 mails a day, of which you
+- **Rarely opened** (the rule below), judged at the start of the test from the 180 days before it on what came
+  after: it picks 46 senders (33 with an unsubscribe header) who then sent 2.9 mails a day, of which you
   read 3.5%: 5% of all the bulk mail you read after. Under 1 in 5 opened instead would pick 58, and lose 12%.
 
 ## Unsubscribing
 
-The top of Updates says how many senders you rarely open; opened, it lists them (`hub/src/mail/unsubscribe.ts`,
-`ui/mail/Unsubscribe.tsx`). Nothing is done for a sender until you press its button.
+A mail thread's chat says, in a bar over its box, what you need about its sender before answering or leaving
+(`hub/src/mail/unsubscribe.ts`, `ui/mail/SenderBar.tsx`). Nothing is done for a sender until you press its button,
+and nothing about senders shows in the lists.
 
-- **Suggested**: 3 or more bulk mails in the last 180 days, under 1 in 10 of them opened, and under 30% of what was
-  sorted of it is a code, asks something of you or is a record (and no sign-in code at all). Not a sender you said
-  is a person, and not one you chose for already.
-- **Each row**: the name and address (it opens their newest mail), how many they sent, how many you opened, when the
-  last came, how it can be done, and **Keep** and **Unsubscribe**. Keep stops suggesting it; **Chosen** lists every
-  choice, with Undo for a Keep.
-- **How**, from its newest List-Unsubscribe: with List-Unsubscribe-Post `List-Unsubscribe=One-Click` (RFC 8058, from
-  dither-accounts' `bulk.unsubscribePost`), the hub sends one POST of `List-Unsubscribe=One-Click` to its https
-  address, to the public internet only (`images.ts` `pinnedFetch`), and a 2xx or 3xx answer is done. Else a mailto is
-  one short mail from the account that got it, through the outbox like any mail you send (Undo, dry run and all).
-  Else an https address is the sender's page, opened in a new tab for you to finish. A sender with none of them has
-  only Keep.
-- `GET /api/mail/unsubscribe` (`MailUnsubscribePage`), `POST /api/mail/unsubscribe {address}`
-  (`MailUnsubscribeResult`), `POST /api/mail/unsubscribe/keep {address, keep}`; table `mail_unsubscribe`.
+- **No-reply**: "No-reply address: answers are not read" when the address an answer goes to (the newest mail's
+  Reply-To once its body is here, else the sender) is `no-reply@`, `noreply@`, `do-not-reply@` or the like
+  (`isNoReply`). The box still sends.
+- **How much you open it**, its other mail only (opening this thread reads it): "You opened 3 of 4 others in 6
+  months", or "You rarely open their mail: none of 5 others in 6 months" when they are 3 or more bulk mails in the
+  last 180 days, under 1 in 10 of them opened, and under 30% of what was sorted of them is a code, asks something of
+  you or is a record (and no sign-in code at all), and not a sender you said is a person. A rarely opened sender's
+  Unsubscribe is drawn red; any other's is plain.
+- **Unsubscribe**, from its newest List-Unsubscribe: with List-Unsubscribe-Post `List-Unsubscribe=One-Click` (RFC
+  8058, from dither-accounts' `bulk.unsubscribePost`), the hub sends one POST of `List-Unsubscribe=One-Click` to its
+  https address, to the public internet only (`images.ts` `pinnedFetch`), and a 2xx or 3xx answer is done. Else a
+  mailto is one short mail from the account that got it, through the outbox like any mail you send (Undo, dry run and
+  all). Else an https address is the sender's page, opened in a new tab for you to finish. A sender with none of them
+  has no button. Afterwards the bar says "Unsubscribed", that their page was opened, or what went wrong (Try again).
+- No bar for a sender that is none of these: not no-reply, no way out, nothing chosen.
+- `GET /api/mail/unsubscribe?address=&thread=` (`MailSenderView`), `POST /api/mail/unsubscribe {address}`
+  (`MailUnsubscribeResult`); table `mail_unsubscribe`.
 
 Tests: `hub/test/mail-sort.test.ts`, `web/test/mail-model.test.ts` (Updates in sections).
 

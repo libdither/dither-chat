@@ -1,7 +1,7 @@
 /**
- * Sorting bulk mail (mail/sort.ts) and unsubscribe suggestions (mail/unsubscribe.ts) on FakeMailBackend: each bulk
+ * Sorting bulk mail (mail/sort.ts) and a sender's bar with Unsubscribe (mail/unsubscribe.ts) on FakeMailBackend: each bulk
  * message gets a bucket from the model's answers and how you read its sender; the thread's view carries it; its body
- * coming sorts it again; senders you rarely open are suggested, never ones whose mail you need unread; one-click is
+ * coming sorts it again; a sender you rarely open says so, never one whose mail you need unread; one-click is
  * one POST, a mailto goes out through the outbox, a plain link is handed back to open. Nothing reaches the internet:
  * the one-click POST goes to a fake fetch.
  */
@@ -14,7 +14,7 @@ import { FakeMailBackend, type FakeInput } from '../src/mail/fake.ts';
 import { MailHub } from '../src/mail/index.ts';
 import { mailPeople } from '../src/mail/people.ts';
 import { keywordSortJudge, MAIL_SORT, mailSort, readChance, sortBucket, type SortJudge } from '../src/mail/sort.ts';
-import { mailUnsubscriber, methodOf, parseMailto } from '../src/mail/unsubscribe.ts';
+import { isNoReply, mailUnsubscriber, methodOf, parseMailto } from '../src/mail/unsubscribe.ts';
 import { Store } from '../src/store.ts';
 
 const ACC = 'acc_sortMail';
@@ -179,32 +179,43 @@ describe('sorting', () => {
   });
 });
 
-describe('unsubscribe suggestions', () => {
+describe('a sender, over its thread\'s box', () => {
   const DEALS = { name: 'Deals Daily', email: 'deals@dealsdaily.example' };
   const DIGEST = { name: 'Town Digest', email: 'digest@town.example' };
+  const HELPDESK = { name: 'Lamp Shop', email: 'noreply@lampshop.example' };
   const seed = (put: (i: FakeInput) => void) => {
     const now = Date.now();
     for (let k = 0; k < 4; k++) put({ from: [DEALS], subject: `Spring sale: ${20 + k}% off`, receivedAt: now - (20 - k) * DAY, bulk: { listId: null, unsubscribe: '<mailto:leave@dealsdaily.example?subject=stop>', precedence: 'bulk', autoSubmitted: null } });
     for (let k = 0; k < 3; k++) put({ from: [DIGEST], subject: `This week in town ${k}`, receivedAt: now - (15 - k) * DAY, bulk: { listId: null, unsubscribe: '<https://town.example/prefs>', precedence: 'bulk', autoSubmitted: null } });
+    put({ messageId: '<lamp@x>', from: [HELPDESK], replyTo: [{ name: null, email: 'help@lampshop.example' }], subject: 'Your lamp has shipped', receivedAt: now - 2 * DAY, bulk: { listId: null, unsubscribe: null, precedence: 'bulk', autoSubmitted: null } });
   };
 
-  test('senders you rarely open, never ones whose mail you need unread or that you read', async () => {
+  test('how much of it you open, whether it is rarely, whether answers reach anyone, and how to unsubscribe', async () => {
     const w = await world(seed);
     await w.sortAll();
     const u = mailUnsubscriber(w.hub)!;
-    const page = u.page();
-    expect(page.suggestions.map((s) => [s.address, s.count, s.opened, s.method])).toEqual([
-      [NEWS.email, 6, 0, 'one-click'],
-      [DEALS.email, 4, 0, 'mailto'],
-      [DIGEST.email, 3, 0, 'link'],
-    ]);
-    expect(page.suggestions[0]).toMatchObject({ name: 'Garden Weekly', lastOpenedAt: null });
-    // Keep: no longer suggested, and listed as chosen so it can be taken back.
-    u.record(DIGEST.email, 'kept', null, null);
-    expect(u.page().suggestions.map((s) => s.address)).not.toContain(DIGEST.email);
-    expect(u.page().chosen.map((c) => [c.address, c.state])).toEqual([[DIGEST.email, 'kept']]);
-    u.forget(DIGEST.email);
-    expect(u.page().suggestions.map((s) => s.address)).toContain(DIGEST.email);
+    expect(u.sender(NEWS.email)).toEqual({ address: NEWS.email, count: 6, opened: 0, days: 180, rarely: true, noReply: false, method: 'one-click', chosen: null });
+    // From one of its threads: that thread is left out (opening it reads it).
+    expect(u.sender(NEWS.email, w.sortOf('<m6@x>')!.thread_id)).toMatchObject({ count: 5, opened: 0, rarely: true });
+    expect(u.sender(DEALS.email)).toMatchObject({ count: 4, rarely: true, method: 'mailto' });
+    expect(u.sender(DIGEST.email)).toMatchObject({ count: 3, rarely: true, method: 'link' });
+    // Read, or mail you need unread (receipts), is never "rarely", however often it comes.
+    expect(u.sender(BLOG.email)).toMatchObject({ count: 4, opened: 3, rarely: false });
+    expect(u.sender(SHOP.email)).toMatchObject({ count: 4, opened: 0, rarely: false, method: 'mailto' });
+    // A code from no-reply@: answers go nowhere, and it gives no way out.
+    expect(u.sender(ACME.email)).toMatchObject({ noReply: true, method: null, rarely: false });
+    // noreply@ with a Reply-To a person reads: answers do reach someone, once its body says so.
+    expect(u.sender(HELPDESK.email).noReply).toBe(true);
+    await w.hub.body(w.mid('<lamp@x>'));
+    expect(u.sender(HELPDESK.email).noReply).toBe(false);
+    // A sender you said is a person is not "rarely".
+    w.chat.db.query(`INSERT INTO mail_override (scope, key, class, at) VALUES ('sender', ?, 'personal', 1)`).run(NEWS.email);
+    expect(u.sender(NEWS.email).rarely).toBe(false);
+  });
+
+  test('which addresses take no answer', () => {
+    for (const a of ['no-reply@x.example', 'noreply@x.example', 'no_reply@x.example', 'donotreply@x.example', 'do-not-reply@x.example', 'noreply+bills@x.example', 'NoReply@X.example']) expect(isNoReply(a)).toBe(true);
+    for (const a of ['reply@x.example', 'news@noreply.example', 'nora@x.example', 'notifications@x.example']) expect(isNoReply(a)).toBe(false);
   });
 
   test('one-click is one POST; a mailto goes out through the outbox; a plain link comes back to open', async () => {
@@ -227,9 +238,7 @@ describe('unsubscribe suggestions', () => {
     expect(out.map((o) => [o.to.map((t) => t.email), o.subject])).toEqual([[['leave@dealsdaily.example'], 'stop']]);
     expect(await u.unsubscribe(DIGEST.email)).toEqual({ state: 'opened', method: 'link', url: 'https://town.example/prefs' });
     expect(posts).toHaveLength(2);
-    const page = u.page();
-    expect(page.suggestions).toEqual([]);
-    expect(new Map(page.chosen.map((c) => [c.address, c.state]))).toEqual(new Map([[NEWS.email, 'done'], [DEALS.email, 'done'], [DIGEST.email, 'opened']]));
+    expect([NEWS, DEALS, DIGEST].map((s) => u.sender(s.email).chosen?.state)).toEqual(['done', 'done', 'opened']);
     // A sender whose mail gives no way.
     await expect(u.unsubscribe(ACME.email)).rejects.toThrow('This sender gives no way to unsubscribe.');
   });

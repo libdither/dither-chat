@@ -10,10 +10,11 @@
  *   rest    the rest: a sender you rarely read
  *
  * Nothing moves on the server and nothing notifies that did not before: the bucket is how the Updates list groups its
- * threads, and what the unsubscribe suggestions (unsubscribe.ts) leave out. The model reads the sender's name, the
- * subject and the start of the preview (`sortText`), on this machine only (docs/deploy.md, "Categories and local
- * models"). A message is sorted when it comes (from its subject, if its body is not here yet) and again when its body
- * comes; bulk mail of the last BACKLOG_DAYS days without a bucket is sorted in the background, a batch at a time.
+ * threads, and which senders the bar over a thread's box (unsubscribe.ts) never calls rarely opened. The model reads
+ * the sender's name, the subject and the start of the preview (`sortText`), on this machine only (docs/deploy.md,
+ * "Categories and local models"). A message is sorted when it comes (from its subject, if its body is not here yet)
+ * and again when its body comes; bulk mail of the last BACKLOG_DAYS days without a bucket is sorted in the
+ * background, a batch at a time.
  * scripts/mail-sort-backtest.ts measures all of it against what you read.
  */
 import type * as P from '@dither-chat/protocol';

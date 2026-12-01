@@ -49,6 +49,12 @@ export function MailThreadActionsLazy(p: { threadId: string }) {
   return m ? <m.MailThreadActions {...p} /> : null;
 }
 
+/** Over a mail thread's box: a no-reply sender, how much of its mail you open, and Unsubscribe (SenderBar.tsx). */
+export function MailSenderBarLazy(p: { threadId: string }) {
+  const { m } = useScreens();
+  return m ? <m.MailSenderBar {...p} /> : null;
+}
+
 /** A mail message's star, tier and its thread's filing for its menu: none until mail's chunk is here (it loads at idle). */
 export const mailMessageExtras = (msg: P.MessageView): MenuEntry[] => screens?.mailMessageItems(msg) ?? [];
 
