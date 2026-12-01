@@ -2843,6 +2843,106 @@ button.post-poll-option.on:hover {
 .post-note-more:hover {
   text-decoration: underline;
 }
+/* A post locked to the reader (PostFact.locked): a lock, who may see it and from how much, and Unlock on the site. */
+.post-lock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  max-width: 520px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.post-lock .icon {
+  flex: none;
+  color: var(--text-faint);
+}
+.post-lock-why {
+  flex: 1 1 12em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.post-lock-price {
+  color: var(--text-faint);
+}
+.post-lock-open {
+  color: var(--accent);
+  font-weight: 600;
+  font-size: 12.5px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.post-lock-open:hover {
+  text-decoration: underline;
+}
+/* A post's files (PostFact.files): a row each, opening the file; audio with the browser's player under its row. */
+.post-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 520px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.post-file {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  overflow: hidden;
+}
+.post-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  color: inherit;
+  text-decoration: none;
+}
+.post-file-row:hover {
+  background: var(--bg-hover);
+}
+.post-file-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--bg-hover);
+  color: var(--text-dim);
+}
+.post-file-words {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.post-file-name {
+  overflow: hidden;
+  font-weight: 600;
+  font-size: 13.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.post-file-meta {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.post-file-get {
+  flex: none;
+  color: var(--text-faint);
+}
+.post-file-audio {
+  display: block;
+  width: calc(100% - 24px);
+  height: 36px;
+  margin: 0 12px 8px;
+}
 /* A post the network does not show: its words, quietly, where the post would be. */
 .post-gone {
   display: flex;

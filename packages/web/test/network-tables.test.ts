@@ -44,6 +44,7 @@ const SAMPLE: Record<P.Network, { identity: { nativeId: string; handle?: string 
   zulip: { identity: { nativeId: 'chat.example.org/u/7', handle: 'ann@example.org' }, conversation: 'chat.example.org/s/3/t/plans' },
   luma: { identity: { nativeId: 'usr-ann', handle: 'annl' }, conversation: 'event:evt-1' },
   partiful: { identity: { nativeId: 'pfann' }, conversation: 'event:pfe1' },
+  patreon: { identity: { nativeId: 'user:5001', handle: 'annl' }, conversation: 'dm_creator_to_fan:6001-5001' },
 };
 
 const notBuilt = (what: string) => ({ gap: `no ${what} built for it yet` });

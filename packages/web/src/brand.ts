@@ -26,5 +26,7 @@ export const GLYPH = {
   // Not brands either: plain marks of our own for the event sites (docs/events.md), a spark for Luma, a balloon for Partiful.
   luma: "M12 1.5c.75 5.2 2.8 8.85 10.5 10.5-7.7 1.65-9.75 5.3-10.5 10.5-.75-5.2-2.8-8.85-10.5-10.5C9.2 10.35 11.25 6.7 12 1.5z",
   partiful: "M12 1a7 7 0 0 0-7 7c0 4.3 3.4 8.4 5.9 9.5l-.9 1.5h1.4c-.2.9-.7 1.8-1.6 2.6l1 .9c1.1-1 1.7-2.2 2-3.5H14l-.9-1.5C15.6 16.4 19 12.3 19 8a7 7 0 0 0-7-7zm-2.6 3.2c.6 0 1 .5 1 1-1.4.4-2.3 1.4-2.6 2.8-.6 0-1-.4-1-1 .4-1.6 1.4-2.5 2.6-2.8z",
+  // Not from Simple Icons' current set: Patreon's older mark, a bar and a circle, drawn plainly.
+  patreon: "M0 .48h4.22v23.04H0zM15.385.48a8.64 8.64 0 1 0 0 17.27 8.64 8.64 0 0 0 0-17.27z",
   substack: "M22.539 8.242H1.46V5.406h21.08v2.836zM1.46 10.812V24L12 18.11 22.54 24V10.812H1.46zM22.54 0H1.46v2.836h21.08V0z",
 } as const;

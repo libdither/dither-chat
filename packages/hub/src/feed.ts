@@ -79,6 +79,12 @@ function mediaView(m: P.PostMedia, media: (raw: string) => string | null): P.Pos
   return { ...rest, url: media(m.url) ?? '', ...(play && file ? { play: { ...play, url: file } } : {}) };
 }
 
+/** A locked post's lock with an unlock link only where it is http(s). */
+function lockView(l: P.PostLock): P.PostLock {
+  const { url, ...rest } = l;
+  return { ...rest, reason: typeof l.reason === 'string' ? l.reason : '', ...(typeof url === 'string' && /^https?:\/\//i.test(url) ? { url } : {}) };
+}
+
 /** A link's card with its picture through the hub; a card whose address is not http(s) is left out. */
 function cardView(c: P.PostCard, media: (raw: string) => string | null): P.PostCard | null {
   if (!c || typeof c.url !== 'string' || !/^https?:\/\//i.test(c.url)) return null;
@@ -103,6 +109,10 @@ export function postView(p: P.PostFact, network: P.Network, media: (raw: string)
     ...(p.repostOf ? { repostOf: postView(p.repostOf, network, media) } : {}),
     ...(p.quoteOf ? { quoteOf: postView(p.quoteOf, network, media) } : {}),
     ...(p.media ? { media: p.media.map((m) => mediaView(m, media)).filter((m) => m.url) } : {}),
+    // A post's files (Patreon's audio and PDFs) through the hub as its pictures are; one it won't sign is left out.
+    ...(p.files ? { files: p.files.flatMap((f) => (f && typeof f.url === 'string' ? [{ ...f, url: media(f.url) ?? '' }] : [])).filter((f) => f.url) } : {}),
+    // Where a locked post unlocks, http(s) only.
+    ...(p.locked ? { locked: lockView(p.locked) } : {}),
     // An event's hosts and guests as hub identity ids (docs/events.md).
     ...(p.event ? { event: { ...p.event, hosts: (p.event.hosts ?? []).map((h) => hubId('idn', network, h)), ...(p.event.guests ? { guests: p.event.guests.map((g) => hubId('idn', network, g)) } : {}) } } : {}),
   };

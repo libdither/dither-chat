@@ -83,6 +83,7 @@ const WHAT_NETWORKS_SHARE: Record<P.Network, string> = {
   zulip: 'Name, picture and role in the organization, their status, time zone and the profile fields the organization asks for.',
   luma: 'Name, username, picture, a short bio and the links they chose (X, Instagram, LinkedIn, TikTok, YouTube, a website), as their Luma profile shows them, and the events you saw them at.',
   partiful: 'Name, picture, bio and the links they chose, as Partiful shows them on an event, and the events you saw them at.',
+  patreon: 'Name, picture and profile link, and for a creator their page’s summary and tiers, as Patreon shows them.',
 };
 
 /** What a network says when someone wrote nothing. */

@@ -4,16 +4,18 @@
 /**
  * What a post holds beyond its words (docs/feed.md "What a post can hold"), drawn the same for every network that
  * brings it: pictures, a video that plays in place, a GIF that loops, a picture under the network's warning, a link's
- * card, a poll, a note readers added, and a post that cannot be shown.
+ * card, a poll, a note readers added, a post that cannot be shown, a post locked to the reader and a post's files.
  */
 import { Fragment, h } from 'preact';
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 // Its own path, so the rules ride in this chunk, not the app's start.
 import { postRulesFor } from '@dither-chat/protocol/compose';
+import { NETWORK_META } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { api, db, metaRev } from '../../state.ts';
 import type { Kit } from './lazy.tsx';
+import { fileKind, fileMeta, lockHref, lockPrice } from './postfiles.ts';
 
 /** Whether an account on the network can do this: `account` when the page names one, else any connected one. */
 export function accountCan(network: P.Network, cap: P.Capability, account?: string): boolean {
@@ -296,11 +298,74 @@ export function Gate({ p, kit }: { p: P.PostFact; kit: Kit }) {
   );
 }
 
-/** Everything under a post's words and pictures: its link card or poll, and a note readers added. */
+/**
+ * A post the reader may not see all of (PostFact.locked: a Patreon post for a tier they are not in): a lock, the
+ * network's words for who may see it, the least that unlocks it, and Unlock on the network. Its `text` (a teaser, or
+ * nothing) is drawn under it as any post's words are.
+ */
+export function Lock({ p, kit, network }: { p: P.PostFact; kit: Kit; network: P.Network }) {
+  const l = p.locked;
+  if (!l) return null;
+  const price = lockPrice(l);
+  const href = lockHref(l);
+  return (
+    <div class="post-lock" data-locked={p.id} onClick={(e) => e.stopPropagation()}>
+      <kit.Icon name="lock" size={14} />
+      <span class="post-lock-why">
+        {l.reason || 'Locked'}
+        {price && <span class="post-lock-price"> · from {price}</span>}
+      </span>
+      {href && (
+        <a class="post-lock-open" href={href} target="_blank" rel="noreferrer noopener">
+          Unlock on {NETWORK_META[network]?.name ?? 'the site'}
+        </a>
+      )}
+    </div>
+  );
+}
+
+const FILE_ICON = { audio: 'headphones', document: 'fileText', archive: 'archive', file: 'file' } as const;
+
+/**
+ * A post's files that are not pictures or video (PostFact.files: Patreon's audio, PDFs, zips): a row each with its
+ * picture, name, kind, length and size, opening the file; audio plays here, in the browser's own player, loading
+ * nothing until pressed.
+ */
+function Files({ files, kit }: { files?: P.PostFile[]; kit: Kit }) {
+  const shown = (files ?? []).filter((f) => f && typeof f.url === 'string' && f.url);
+  if (!shown.length) return null;
+  return (
+    <ul class="post-files" onClick={(e) => e.stopPropagation()}>
+      {shown.map((f) => {
+        const kind = fileKind(f);
+        return (
+          <li key={f.url} class={`post-file ${kind}`} data-file={f.name}>
+            <a class="post-file-row" href={f.url} target="_blank" rel="noreferrer noopener" download={f.name} title={`Open ${f.name}`}>
+              <span class="post-file-icon" aria-hidden="true">
+                <kit.Icon name={FILE_ICON[kind]} size={18} />
+              </span>
+              <span class="post-file-words">
+                <span class="post-file-name">{f.name}</span>
+                <span class="post-file-meta">{fileMeta(f)}</span>
+              </span>
+              <span class="post-file-get" aria-hidden="true">
+                <kit.Icon name="download" size={14} />
+              </span>
+            </a>
+            {kind === 'audio' && <audio class="post-file-audio" controls preload="none" src={f.url} aria-label={`Play ${f.name}`} />}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Everything under a post's words and pictures: its files, its link card or poll, and a note readers added. */
 export function Extras({ p, kit, network, account }: { p: P.PostFact; kit: Kit; network: P.Network; account?: string }) {
-  if (!p.card && !p.poll && !p.note) return null;
+  if (!p.card && !p.poll && !p.note && !p.files?.length) return null;
   return (
     <>
+      <Files files={p.files} kit={kit} />
       {p.poll ? <PostPoll p={p} kit={kit} network={network} account={account} /> : <LinkCard card={p.card} kit={kit} />}
       <Note note={p.note} kit={kit} />
     </>

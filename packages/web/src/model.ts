@@ -135,6 +135,8 @@ export function externalProfile(i: P.IdentityView): string | null {
   // Event sites (docs/events.md): Luma's user page by handle or id, Partiful's by id.
   if (i.network === 'luma') return `https://luma.com/user/${encodeURIComponent(i.handle || i.nativeId)}`;
   if (i.network === 'partiful') return `https://partiful.com/u/${encodeURIComponent(i.nativeId)}`;
+  // Patreon: the vanity page where there is one, else the user page by id (`user:<id>`).
+  if (i.network === 'patreon') return i.handle ? `https://www.patreon.com/${encodeURIComponent(i.handle)}` : /^user:\d+$/.test(i.nativeId) ? `https://www.patreon.com/user?u=${i.nativeId.slice(5)}` : null;
   if (i.network === 'zulip') {
     const m = i.nativeId.match(/^([^/]+)\/u\/(\d+)$/);
     return m ? `${zulipBase(m[1]!)}/#user/${m[2]}` : null;
@@ -1677,5 +1679,7 @@ export function deepLink(c: P.ConversationView): string | null {
   if (c.network === 'zulip') return zulipLink(c);
   // A Partiful event's conversation is on its event's page (Luma's address is a slug the id does not give).
   if (c.network === 'partiful' && c.nativeId.startsWith('event:')) return `https://partiful.com/e/${encodeURIComponent(c.nativeId.slice(6))}`;
+  // Patreon's chats are Stream channels (`<type>:<id>`), opened on its Messages page by the id after the type.
+  if (c.network === 'patreon' && /^(dm_creator_to_fan|community_chat_lounge):/.test(c.nativeId)) return `https://www.patreon.com/messages/${encodeURIComponent(c.nativeId.slice(c.nativeId.indexOf(':') + 1))}?mode=user`;
   return null;
 }

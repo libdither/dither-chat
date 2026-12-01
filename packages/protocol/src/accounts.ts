@@ -34,6 +34,8 @@ export const NETWORK_FEATURES: Record<Network, AccountFeature[]> = {
   // Event sites: their chats and event conversations, and the Feed page's events (docs/events.md).
   luma: ['chat', 'feed'],
   partiful: ['chat', 'feed'],
+  // Patreon: DMs with creators and their community chats (a space each), and the Feed page's posts (docs/feed.md).
+  patreon: ['chat', 'spaces', 'feed'],
   email: ['mail'],
   calendar: ['chat', 'calendar'],
   // Posts only, on the Feed page (docs/feed.md): no chats.

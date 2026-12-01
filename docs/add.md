@@ -148,6 +148,7 @@ What each network will do once its adapter has it. **None of the real adapters d
 | Zulip | a channel's link (`…/#narrow/channel/12-name`) or `#name`; people by email | Join (subscribe) | none; Message opens a DM | none: Zulip has no requests |
 | Instagram, X, Messenger | handles, profile names | none | Follow (Instagram, X) | message requests, follow requests |
 | Luma, Partiful | none: events come from Explore (docs/events.md) | RSVP, from an event's page | none | none |
+| Patreon | none: creators come from your memberships (docs/feed.md "Patreon") | none from here | none | none |
 
 ### What a dither-accounts adapter would call
 

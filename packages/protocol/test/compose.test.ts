@@ -1,7 +1,7 @@
 /** Writing a post (compose.ts, docs/feed.md "Answering"): X's count and counter, Mastodon's, Reddit's, Lemmy's, Substack's, Bluesky's, LessWrong's, from one set of rules. */
 import { describe, expect, test } from 'bun:test';
 import { isPostId } from '../src/feed.ts';
-import { BLUESKY_RULES, composeState, LEMMY_RULES, LESSWRONG_RULES, MASTODON_RULES, placeName, POST_RULES, postFieldsProblem, postLength, postRulesFor, REDDIT_RULES, rulesForReply, SUBSTACK_RULES, splitThread, timelineName } from '../src/compose.ts';
+import { BLUESKY_RULES, composeState, homeFeedsOf, LEMMY_RULES, LESSWRONG_RULES, MASTODON_RULES, placeName, POST_RULES, postFieldsProblem, postLength, postRulesFor, REDDIT_RULES, rulesForReply, SUBSTACK_RULES, splitThread, timelineName } from '../src/compose.ts';
 
 const X = POST_RULES.x;
 
@@ -74,7 +74,22 @@ test("LessWrong's: comments only, in Markdown, 100,000 characters, no pictures; 
   expect(postFieldsProblem({ title: 'T' }, LESSWRONG_RULES, true, 'LessWrong')).toBe('A reply on LessWrong takes no title or place.');
   expect([timelineName('lesswrong', 'following'), timelineName('lesswrong', 'foryou')]).toEqual(['Subscribed', 'For you']);
   // Every other network that has posts starts one here, but for the event sites, where nothing is posted.
-  expect(Object.entries(POST_RULES).filter(([, r]) => r.replyOnly).map(([n]) => n)).toEqual(['lesswrong', 'luma', 'partiful']);
+  expect(Object.entries(POST_RULES).filter(([, r]) => r.replyOnly).map(([n]) => n)).toEqual(['lesswrong', 'luma', 'partiful', 'patreon']);
+});
+
+test("Patreon's: a patron's comments only, plain words, no pictures; a like, no repost or quote; Following alone", () => {
+  const rules = POST_RULES.patreon!;
+  expect(rules.replyOnly).toBe(true);
+  expect(rules.actions).toEqual({ like: true, repost: false, quote: false, reply: true });
+  expect([rules.markdown, rules.likeIcon, rules.likersVisible, rules.media]).toEqual([false, 'heart', 'author', { images: 0, gif: false, video: false }]);
+  expect([rules.words.reply, rules.words.like]).toEqual(['Comment', 'Like']);
+  expect(homeFeedsOf('patreon')).toEqual(['following']);
+  expect(timelineName('patreon', 'following')).toBe('Following');
+  // Patreon names no limit: a long comment goes.
+  expect(composeState('a'.repeat(20_000), rulesForReply(rules))).toMatchObject({ sendable: true });
+  expect(postFieldsProblem({ title: 'T' }, rules, true, 'Patreon')).toBe('A reply on Patreon takes no title or place.');
+  // A creator's poll is voted in once; nothing here writes one.
+  expect(rules.poll?.voteChangeable).toBe(false);
 });
 
 test('a post id is opaque: Bluesky\'s `<did>~<rkey>` fits, LessWrong\'s `p-` and `c-` ones too, a slash or a space does not', () => {

@@ -6,16 +6,18 @@ per post of yours. Everyone in it becomes a person on the hub with their profile
 person's recent posts. The same page puts your accounts' home timelines together in feeds of your own, in an order you
 swap at will, and posts as several accounts at once.
 
-X, Mastodon, Reddit, Lemmy, Substack, Bluesky and LessWrong bring feeds (all but X by the accounts dither-accounts runs
-for them).
+X, Mastodon, Reddit, Lemmy, Substack, Bluesky, LessWrong and Patreon bring feeds (all but X by the accounts
+dither-accounts runs for them), and the event sites Luma and Partiful bring events (docs/events.md).
 The shapes are not X's own: each network's notifications and timelines arrive the same way, and the page names them
 in the network's own words (section "A feed of posts, for any network"). Mastodon, Reddit, Lemmy, Substack, Bluesky and
-LessWrong accounts bring posts only: they have no chats here, and the inbox and a direct send say so.
+LessWrong accounts bring posts only: they have no chats here, and the inbox and a direct send say so. X, the event
+sites and Patreon have chats as well (section "Patreon").
 
 Code: `packages/protocol/src/feed.ts` (the shapes), `packages/hub/src/feed.ts` (what makes a feed, its refusals, its
 messages' `feed` for the page), `people.ts` (`keepAbout`: unasked profiles), `triage.ts` (its notifications),
 `timelines.ts` (home timelines, your feeds, posting to several accounts, drafts), `demo-x.ts` (the demo's two X
-accounts), `demo-posts.ts` (its Mastodon, Reddit, Lemmy, Substack, Bluesky and LessWrong accounts); `packages/protocol/src/mix.ts` (a feed's orders, pure);
+accounts), `demo-posts.ts` (its Mastodon, Reddit, Lemmy, Substack, Bluesky and LessWrong accounts), `demo-patreon.ts`
+(its Patreon account); `packages/protocol/src/mix.ts` (a feed's orders, pure);
 `packages/web/src/feed.ts` (units by post, pure), `ui/feed/` (the Feed page, threads and a profile's posts, a lazy
 chunk; `FeedPage.tsx` the page, `Units.tsx` the notification cards, `Post.tsx` a post). The X extractor is in
 dither-accounts.
@@ -268,6 +270,8 @@ dither-accounts fills all of them; another network that fills one gets it drawn 
 | An Article | `article` (Markdown) with `title` | as Substack's (above) | its title on the card, its whole body in its thread |
 | A Community | `place { id?, name }` | passed on | "in Graph Theory" over the post, as a subreddit |
 | Who can reply | `replies` | passed on | a line under the post when not everyone can: "People the author follows can reply" |
+| A post locked to you | `locked`: `PostLock { reason, minAmount?, currency?, url? }` (Patreon: a post for a tier you are not in); `text` is the teaser anyone sees, or '' | passed on; an unlock link that is not http(s) is dropped (feed.ts `lockView`) | a box under the title: a lock, the network's words ("Join Lantern Bearer to unlock"), the least that unlocks it a month ("from $5 a month", `minAmount` in the currency's smallest unit), and "Unlock on Patreon" opening `url`; the teaser under it as the post's words. A quoted locked post says "Locked" |
+| Files | `files`: `PostFile { name, url, mime?, bytes?, durationMs? }`, ones that are not pictures or video (Patreon's audio, PDFs, zips) | each `url` signed like a picture (feed.ts `postView`); one the hub won't sign is left out | a row each: a picture for its kind (audio, a document, an archive, a file), its name, "Audio · 32:14 · 30.0 MB" or "PDF · 2.1 MB", opening the file; audio has the browser's own player under its row, loading nothing until pressed (`ui/feed/postfiles.ts` the words, `PostParts.tsx` `Files`) |
 
 **Media through the hub.** A video's file is asked for as a picture is: `/media/<signature>/<address>?a=<account>`,
 kept in the media cache, an address that is not http(s) asked of the account that showed it (`fetchMedia`). The route
@@ -329,6 +333,7 @@ that answer it), and who reacted and how (identity ids by kind, with the network
 | Substack | your note or post | comments | likes, restacks (named) |
 | Bluesky | your post | replies, as a tree; quote posts | likes, reposts (named) |
 | LessWrong | your post or comment | comments, as a tree | upvotes, as karma only (no names) |
+| Patreon | your comment | replies to it | likes (the creator's named in notifications) |
 | YouTube | your video or comment | comments, one level of replies | likes, a count only |
 | Discourse | your topic or post | replies | likes (named) |
 
@@ -358,7 +363,33 @@ and the feeds:
 | LessWrong | Subscribed (posts by the people whose new posts you subscribe to, the last 90 days) | For you (the front page's own feed: posts, quick takes and comment threads) |
 
 The event sites (Luma, Partiful) bring **Explore** (`explore`, their city's events) and **Your events** (`following`)
-instead, and no For you (`homeFeedsOf`; [events.md](events.md#the-feeds)).
+instead, and no For you (`homeFeedsOf`; [events.md](events.md#the-feeds)). Patreon brings **Following** alone (below).
+
+### Patreon
+
+Patreon comes from a **patron's** side (dither-accounts' `patreon` kind, its docs/patreon.md): the creators you
+support or follow, never your own page as one. It is a chat network with a feed, as X and Partiful are:
+
+- **Feed**: one timeline, **Following** (`homeFeedsOf('patreon')` is `['following']`): the posts of the creators you
+  support or follow, newest first. A post's `place` is its creator's page (`campaign:<id>`), its `title` the post's
+  title, `text` its teaser or plain words, `article` its whole body (Markdown) in its thread only. A post for a tier
+  you are not in comes `locked` with its teaser; audio, PDFs and other files come as `files`; a creator's poll as
+  `poll`, voted in once from here where the account offers `postVote` (no change of vote: Patreon says nothing of
+  one). The like is Patreon's heart on a post or a comment; there is no repost or quote, refused (409) before anything
+  is sent.
+- **Comments only** (`replyOnly`, as LessWrong's): a patron comments on a post and answers a comment (ids `c-<id>`),
+  in plain words with no pictures, and never writes a post; the composer leaves Patreon out of a new post, and its
+  own timeline draws no composer. Patreon names no limit on a comment, so the count is LessWrong's 100,000.
+- **Notifications**: the read-only `feed` conversation, one message per notification (`notif:<id>`): `reply` for a
+  reply to your comment, `like` for a like on it ("liked your comment", "replied to your comment"), `other` for the
+  rest in Patreon's own sentence ("Hollow Pine Audio posted …"). Writing there is refused with "Patreon's
+  notifications are read-only here: answer on Patreon"; Open on Patreon goes to its notifications page.
+- **Chats** (docs/chats.md): a direct message with a creator (Stream Chat's `dm_creator_to_fan:<campaign>-<you>`,
+  shape `direct`); each creator you are a member of as a **space** (noun "creator"), its community chats as channels
+  in it (`community_chat_lounge:<id>`) and a message's replies as a thread (`<channel>|<first message>`, shape
+  `thread`). Reactions are Stream Chat's, several per person; words only, no files from here.
+- The extractor reads without being seen: it never marks a chat or a notification read, never joins or leaves a
+  chat, and connects to Stream Chat invisibly.
 
 Deep comment trees come as `PostThread.replies` chains, as every network's do; a branch deeper than the page draws
 ends in "Continue this thread", which opens that comment as a thread of its own, read by its id.
@@ -663,6 +694,11 @@ LessWrong posts, likers named where the network names them, a
 notifications feed in each network's words, profiles, and the logs (`writeLog`, `postLog`, `homeLog`,
 `publishLog`). It refuses a repost on Reddit, Lemmy and LessWrong, a new Reddit or Lemmy post without its title and place, and any
 new LessWrong post.
+And one Patreon account (`demo-patreon.ts`, made up throughout): two creators, Hollow Pine Audio (an audio drama) and
+Tamsin Draws Maps; four posts in Following (an episode with an audio file that plays and its script as a PDF, a bonus
+post locked to a $5 tier, a poll, a picture), comments with a reply from the creator, three notifications, a direct
+message with one creator, each creator a space with a community chat and, in one, a thread. It answers likes, a vote
+(once), comments and replies to comments, deleting your own, and refuses a new post; `writeLog` lists what it did.
 `DITHER_DEMO_POSTS=0` (or `createDemoAccounts(store, { posts: false })`) leaves them out: the X verify scripts
 count X's own.
 
@@ -769,9 +805,20 @@ count X's own.
   Lemmy's community, Substack's publication, Mastodon's warning until Show and a boost) and bar (no Repost on Reddit
   and Lemmy, Favourite and Boost, Restack), an upvote reaching Reddit once, a Reddit thread's tree and Continue this
   thread, a Reddit post with its title and subreddit, a toot with a CW, Activity in Mastodon's words, Bluesky's card
-  with its quoted picture and its bar (Reply, Repost, Like), and each
-  network's cards at phone width. `--shots <dir>` keeps screenshots.
+  with its quoted picture and its bar (Reply, Repost, Like), Patreon's locked post (its tier, price, Unlock on
+  Patreon and teaser), its audio file playing in place and its PDF, its bar (Comment, Like), its poll, its thread
+  with files and comments, no composer and no Patreon in the composer's accounts, and each network's cards at phone
+  width. `--shots <dir>` keeps screenshots.
+- `packages/hub/test/patreon.test.ts`: the demo Patreon account: Following alone (no For you), a locked post's lock
+  and teaser, files with their sizes and length, a file signed through the media path and an unlock link that is not
+  http(s) dropped, comment threads and a reply opened by its id, a like taken back and a repost refused with nothing
+  sent, a poll voted in once, comments only (a new post refused with nothing sent, no pictures), the notifications in
+  Patreon's words and read-only, a space per creator, its community chat, a thread under it and a direct message.
+- `packages/protocol/test/patreon.test.ts` and `compose.test.ts`: Patreon's place in the lists, its name, colour,
+  nouns, reactions, files and features, and its post rules. `packages/web/test/postfiles.test.ts`: a lock's price in
+  its currency (cents, and yen with no smaller unit), its link http(s) only, file sizes, lengths and kinds;
+  `feed.test.ts`: Patreon's words ("liked your comment") and notifications page.
 - `packages/web/test/tree.test.ts`: chains and logged branches as one tree, a post seen twice, posts outside the
   thread, cycles, what is hidden to load, the tree read back as chains.
 
-Not run against a real X, Mastodon, Reddit, Lemmy, Substack, Bluesky or LessWrong account.
+Not run against a real X, Mastodon, Reddit, Lemmy, Substack, Bluesky, LessWrong or Patreon account.
