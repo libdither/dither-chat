@@ -202,13 +202,16 @@ describe('DMs, mentions, groups and participation', () => {
     expect(megaIdle.decision).toBe('drop');
     expect(megaIdle.loud?.band).toBe('unread');
     expect(asked).toEqual([]);
-    // If you write in the megagroup, an immediate reply (5m) shows silently, but 2h later it decays back to unread.
+    // If you write in the megagroup, an immediate reply (5m) shows silently, but once the talk has moved on (a busy
+    // stretch of others' messages, continuation.ts) it is back to unread.
     post(sig, 'group:mega', 'sigme', 'on my way');
     const megaSoon = await say(sig, 'group:mega', 'm1', 'sounds good', { after: 5 * MIN });
     expect(megaSoon.decision).toBe('quiet');
-    const megaLater = await say(sig, 'group:mega', 'm1', 'random chatter', { after: 2 * HOUR });
+    for (let i = 0; i < 15; i++) post(sig, 'group:mega', `m${2 + (i % 5)}`, 'other talk', { after: 5 * MIN });
+    const megaLater = await say(sig, 'group:mega', 'm1', 'random chatter', { after: 50 * MIN });
     expect(megaLater.decision).toBe('drop');
-    // Small group where you actively participate: urgent sounds, calm shows, and decays after a day away.
+    // Small group where you actively participate: urgent sounds, calm shows, and decays once the group has talked on
+    // without you (a day of others' messages; a day of silence alone keeps it your conversation, continuation.ts).
     post(sig, 'group:crew', 'sigme', 'who is in for Sunday?');
     const activeCalm = await say(sig, 'group:crew', 'y', 'tell me soon', { after: 10 * MIN });
     expect(activeCalm.decision).toBe('quiet');
@@ -216,8 +219,9 @@ describe('DMs, mentions, groups and participation', () => {
     const activeUrg = await say(sig, 'group:crew', 'y', 'we leave now');
     expect(activeUrg.decision).toBe('push');
     expect(activeUrg.probs!.alert).toBeCloseTo(0.632, 3);
+    for (let i = 0; i < 12; i++) post(sig, 'group:crew', ['x', 'z', 'w', 'v'][i % 4], 'other plans', { after: 2 * HOUR });
     asked = [];
-    const later = await say(sig, 'group:crew', 'y', 'are you coming now', { after: 25 * HOUR });
+    const later = await say(sig, 'group:crew', 'y', 'are you coming now', { after: HOUR });
     expect(later.decision).toBe('drop');
     expect(asked).toEqual([]);
   });

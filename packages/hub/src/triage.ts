@@ -363,7 +363,8 @@ export class Triage {
     const f = d.facts;
     const m = this.store.one<Row>('SELECT conversation_id, ts, body FROM message WHERE id = ?', messageId);
     if (!m) return;
-    const fold = this.interact().fold;
+    const log = this.interact();
+    const fold = log.fold;
     const lastOwn = fold.lastOwn(m.conversation_id);
     const sinceOwn = lastOwn !== null && lastOwn <= m.ts ? m.ts - lastOwn : null;
     const answerRate = fold.answerRate(m.conversation_id, m.ts);
@@ -374,7 +375,7 @@ export class Triage {
       (f.shape === 'direct' && f.known && f.author ? this.store.one<Row>('SELECT score, visit_score, score_at FROM place_usage WHERE kind = ? AND id = ?', 'person', f.author) : null) ??
       this.store.one<Row>('SELECT score, visit_score, score_at FROM place_usage WHERE kind = ? AND id = ?', 'conversation', m.conversation_id);
     const read = readAffinityOf(usageRow ? { score: usageRow.score, visitScore: usageRow.visit_score, at: usageRow.score_at } : null, now);
-    const part: Participation = participationOf(f.shape, f.members, sinceOwn, answerRate, chatter, read);
+    const part: Participation = participationOf(f.shape, f.members, sinceOwn, answerRate, chatter, read, log.continuation(messageId));
     if (
       f.shape === 'group' &&
       !f.cap &&

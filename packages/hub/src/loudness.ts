@@ -25,6 +25,7 @@
 import type * as P from '@dither-chat/protocol';
 import { BAND_NAME, bandOf, decayed } from '@dither-chat/protocol';
 import { describe, features, voteWeight, type Facts, type Namer } from './learn.ts';
+import { continuationRecent, continuationScore, type ContinuationFacts } from './continuation.ts';
 
 type Band = P.LoudBand;
 /** The scale's five steps (above): the low one is the bottom of Show. */
@@ -53,8 +54,14 @@ const UNJUDGED_DIRECT = 0.12;
 export interface Participation {
   /** 1 for a DM, 1 / log2(effectiveSize) for a group (blending members and active speakers), 0.1 for a channel/thread. */
   intimacy: number;
-  /** Smoothly decaying recency of your last message here, 0 to 1 (half-life scales with intimacy). */
+  /**
+   * How much it carries on your conversation here, 0 to 1. In a group, channel or thread, from the exchange since your
+   * last turn (continuation.ts); in a DM, or where that is not known, the recency of your last message (half-life
+   * scales with intimacy).
+   */
   recent: number;
+  /** In a group, channel or thread within three days of your turn: the chance you answer it, from the exchange alone. */
+  cont?: number;
   /** Long-term opening-answer habit here, 0 to 1, scaled by effective intimacy. */
   habit: number;
   /** Log-compressed trailing chatter velocity (0..1, log1p(msgsPerDay) / log1p(100)). */
@@ -110,12 +117,17 @@ export function intimacyOf(shape: string, members?: number, activeSpeakers?: num
   return 0.1;
 }
 
-/** Continuous participation features as of a message: smooth decay instead of a 24h cliff or 10% threshold. */
-export function participationOf(shape: string, members: number | undefined, sinceOwn: number | null, answerRate: number, chatter?: ChatterStats, read = 0): Participation {
+/**
+ * Continuous participation features as of a message. `cont` is the exchange since your last turn (continuation.ts):
+ * where given, outside a DM, it says how much the message carries on your conversation in place of the clock. A reply
+ * to you or a mention are weighed as such elsewhere, so here they count only as the exchange's shape.
+ */
+export function participationOf(shape: string, members: number | undefined, sinceOwn: number | null, answerRate: number, chatter?: ChatterStats, read = 0, cont?: ContinuationFacts | null): Participation {
   const intimacy = intimacyOf(shape, members, chatter?.activeSpeakers, chatter?.total ?? 0);
   // Half-life: ~2.25h in a DM, ~75m in a 4-person group, ~33m in a 100-person group, ~27m in a channel.
   const halfLife = 15 * MIN + intimacy * 2 * HOUR;
-  const recent = sinceOwn !== null ? 2 ** (-Math.max(0, sinceOwn) / halfLife) : 0;
+  const shaped = cont && shape !== 'direct' ? continuationScore({ ...cont, replyToMe: false, mentionsMe: false }) : null;
+  const recent = shaped !== null ? continuationRecent(shaped) : sinceOwn !== null ? 2 ** (-Math.max(0, sinceOwn) / halfLife) : 0;
   const habit = Math.min(1, Math.max(0, answerRate) * (shape === 'group' ? Math.min(1, intimacy * 2.5) : 1));
   const chatterScore = chatter ? round3(chatterScale(chatter.msgsPerDay)) : 0;
   const share = chatter ? round3(Math.min(1, Math.max(0, chatter.share))) : 0;
@@ -123,6 +135,7 @@ export function participationOf(shape: string, members: number | undefined, sinc
   return {
     intimacy: round3(intimacy),
     recent: round3(recent),
+    ...(shaped !== null ? { cont: shaped } : {}),
     habit: round3(habit),
     ...(chatterScore > 0 ? { chatter: chatterScore } : {}),
     ...(share > 0 ? { share } : {}),
@@ -475,7 +488,7 @@ export function loudness(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs['
   if (!f.bot && (f.mention || f.reply || f.group)) add(f.mention ? 'Mentions you' : f.reply ? 'Replies to your message' : 'Mentions a group you are in', by({ wantZ: r.wantZ - (logit(wantPrior(f, part)) - logit(0.3)), urgZ: r.urgZ - (f.mention || f.reply ? WAIT_ABOUT : WAIT_SOFT_ABOUT) }));
   if (!f.bot && f.keyword) add('Says one of your keywords', by({ wantZ: r.wantZ - (logit(wantPrior(f, part)) - logit(0.3)), urgZ: r.urgZ - WAIT_SOFT_ABOUT }));
   if (!f.bot && f.novel) add('A new group', by({ wantZ: r.wantZ - (logit(0.82) - logit(0.35)), urgZ: r.urgZ - WAIT_NOVEL }));
-  if (part.recent >= 0.15) add('You were talking here recently', by({ wantZ: r.wantZ - WANT_RECENT * part.recent, urgZ: r.urgZ - waitRecent(part.intimacy) * part.recent }), 'part:recent');
+  if (part.recent >= 0.15) add(part.cont !== undefined ? 'Carries on your conversation here' : 'You were talking here recently', by({ wantZ: r.wantZ - WANT_RECENT * part.recent, urgZ: r.urgZ - waitRecent(part.intimacy) * part.recent }), 'part:recent');
   if (part.habit >= 0.1) add('You often reply here', by({ wantZ: r.wantZ - WANT_HABIT * part.habit, urgZ: r.urgZ - WAIT_HABIT * part.habit }), 'part:habit');
   if (!f.bot && (f.authorBond ?? 0) >= 0.45 && f.shape !== 'direct') {
     const noBond = wantPrior({ ...f, authorBond: 0 }, part);
