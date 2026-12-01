@@ -208,6 +208,16 @@ marked `filesComing` (`packages/hub/src/sendqueue.ts`). From then on the send is
 - A piece that has moved nothing for 30 s (`STALL_MS`) is given up as no answer and tried again, so a link gone
   silent does not hang an upload.
 
+### Once it is sent
+
+The outbox lets go of a send as soon as the hub has it, but the send is still drawn: as the hub's row until the message
+it became is here, then as that message, whose pictures come from the network. `sentcopies.ts` keeps this device's
+copies of its photos and videos until two minutes after it went out (`KEPT_AFTER_MS`), so the row keeps its tiles
+rather than dropping to file names, and each of the message's pictures is drawn over this copy (as the `<img>`'s
+background, `ui/Pictures.tsx`) until its own bytes have painted, rather than loading from nothing, top down. The row and
+the message share one object URL per photo, so the copy is not decoded again. A message that came without sizes takes
+the copy's. A send whose photos went cut keeps nothing: this copy is sharper than what the chat got.
+
 ## Uploading in pieces
 
 ```
@@ -272,6 +282,8 @@ limit, and streaming in the adapters (dither-accounts' extractors).
   with Never, all or none (one file that cannot be cut keeps the message waiting), a file gone, expiry, cancel, a
   restart, and a chat that moved on (held uncut, then whole once let go, or cut if the phone is still away).
   `server.test.ts` ("sending files") does one and the cut setting over HTTP.
+- `packages/web/test/sentcopies.test.ts`: which sends keep their copies, a message's pictures matched to them, a cut
+  send keeping nothing, and when they are let go.
 - `packages/web/test/progressive.test.ts`: the wasm's output against jpegtran's own, a file it cannot read, what is
   packed and what is left. `sendline.test.ts`: the line's words.
 - `scripts/verify-pictures.ts` (CI): a pasted photo made progressive in headless Chromium, its pieces held and let go

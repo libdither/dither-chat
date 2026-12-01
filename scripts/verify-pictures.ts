@@ -310,6 +310,9 @@ try {
         sentAt = got;
         check(first.held, 'sent mid-upload, the hub takes the send at once, waiting for its file', first);
         await p.until(`!!document.querySelector('.pending .pend-tile')`, 10_000);
+        // From here until its message is drawn, the row keeps its tile: it never drops to the file's name
+        // (docs/uploads.md "Once it is sent").
+        await p.eval(`(window.__named = false, new MutationObserver(() => { if (document.querySelector('.pending .pending-file')) window.__named = true; }).observe(document.body, { subtree: true, childList: true }), true)`);
         const line = await until('the pending line', async () => ((await pendLine()).startsWith('Sending') ? pendLine() : null), 10_000);
         check(/^Sending · .+ of .+/.test(line), 'the pending copy says how much is up', line);
         await shot('pending-sending');
@@ -343,6 +346,9 @@ try {
     );
     await p.until(`!document.querySelector('.pending .pend-tile') && !!document.querySelector('#m-${m.id}')`, 15_000);
     check(true, 'the page swaps the pending copy for the message');
+    check(!(await p.eval<boolean>(`window.__named`)), 'the pending copy kept its photo until the message came, never just its name');
+    const under = await p.eval<string>(`document.querySelector('#m-${m.id} .pic img')?.style.backgroundImage ?? ''`);
+    check(/^url\("blob:/.test(under), "the message's picture is drawn over this device's copy while its own bytes come", under);
     // The demo's person answers each message a few seconds later. The next send is pressed with that answer in view,
     // so the chat has not moved on when it goes (else it waits for you: docs/sync.md "The send queue").
     const answer = await until(

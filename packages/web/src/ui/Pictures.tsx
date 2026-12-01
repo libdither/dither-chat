@@ -9,7 +9,8 @@ import { signal } from '@preact/signals';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import type { PictureLayout } from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
-import { fitPicture, mosaicRows, tileAspect, type PictureRef } from '../pictures.ts';
+import { fitPicture, mosaicRows, picturesOf, tileAspect, type PictureRef } from '../pictures.ts';
+import { keptFor, keptPicture } from '../sentcopies.ts';
 import { viewer, type ViewerImage } from '../viewer.ts';
 import { AttachmentNote } from './MessageExtras.tsx';
 import { AltBadge, Veil, veiled } from './rich/parts.tsx';
@@ -31,7 +32,14 @@ function sizeOf(p: PictureRef): [number, number] | null {
   const h = p.a.height ?? p.a.info?.height;
   if (w && h) return [w, h];
   naturalRev.value;
-  return natural.get(p.a.url) ?? null;
+  return natural.get(p.a.url) ?? ownCopy(p)?.size ?? null;
+}
+
+/** A picture you just sent from this device: its copy here (sentcopies.ts), drawn under it while its own bytes come. */
+function ownCopy(p: PictureRef) {
+  if (!keptFor(p.m.id)) return null;
+  const own = picturesOf(p.m);
+  return keptPicture(p.m.id, own.findIndex((x) => x.i === p.i), own.length, p.a.name ?? null);
 }
 
 function measured(p: PictureRef, e: Event) {
@@ -53,7 +61,9 @@ const images = (pics: PictureRef[]): ViewerImage[] =>
   });
 
 function Tile({ p, all, index, cls, style, top, over, children }: { p: PictureRef; all: PictureRef[]; index: number; cls: string; style?: Record<string, string>; top?: boolean; over?: number; children?: ComponentChildren }) {
-  const img = <img src={p.a.url} alt={p.a.alt ?? p.a.name ?? ''} loading="lazy" decoding="async" class={top ? 'top' : undefined} onLoad={(e) => measured(p, e)} />;
+  // Its copy on this device, if you just sent it, as the picture's background: what has not come yet shows that.
+  const own = ownCopy(p);
+  const img = <img src={p.a.url} alt={p.a.alt ?? p.a.name ?? ''} loading="lazy" decoding="async" class={top ? 'top' : undefined} style={own ? { backgroundImage: `url("${own.url}")` } : undefined} onLoad={(e) => measured(p, e)} />;
   return (
     <a class={`pic ${cls}`} data-i={index} data-att={p.i} data-msg={p.m.id} href={p.a.url} target="_blank" rel="noreferrer" title={p.a.caption} style={style} onClick={(e) => openViewer(e, images(all), index)}>
       {veiled(p.a) ? <Veil a={p.a}>{img}</Veil> : img}
