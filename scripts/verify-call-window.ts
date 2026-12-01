@@ -150,6 +150,21 @@ try {
   const selfId = await p.eval<string>(`document.querySelector('.call-video.self').dataset.tile`);
   check(!!selfId && selfId.startsWith('p:') && !!mine, 'your own tile is you, with your camera', selfId);
 
+  // ------------------------------------------------------------ Grid in a call of two, by a real pointer
+  // Two people: Auto keeps you in a corner, so Grid has to put you among the tiles or it draws what Speaker does.
+  check(await p.eval(`document.querySelector('.call-video.self').classList.contains('inset')`), 'two people: Auto puts you in a corner');
+  const wg = await win(p);
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: wg.x + 40, y: wg.y + 40 });
+  await click(p, ...mid((await rectOf(p, '.call-win-layout'))!));
+  check(await wait(p, `!!document.querySelector('.call-win-menu')`, 2000), 'a click on the layout button opens the menu');
+  await click(p, ...mid((await rectOf(p, '.call-win-menu [data-choice="grid"]'))!));
+  check(await wait(p, `!document.querySelector('.call-video.self').classList.contains('inset') && document.querySelector('.call-videos').dataset.me === 'tile'`, 2000), 'Grid picked puts you among the tiles');
+  await click(p, ...mid((await rectOf(p, '.call-win-menu [data-choice="auto"]'))!));
+  check(await wait(p, `document.querySelector('.call-video.self').classList.contains('inset')`, 2000), 'and Auto puts you back in the corner');
+  await click(p, ...mid((await rectOf(p, '.call-win-layout'))!));
+  await wait(p, `!document.querySelector('.call-win-menu')`, 2000);
+  await rects(p);
+
   // ------------------------------------------------------------ the menu
   check(await p.eval(`!document.querySelector('.call-win-menu')`), 'the menu starts closed');
   await p.eval(`document.querySelector('.call-win-layout').click()`);
@@ -250,7 +265,14 @@ try {
   await rects(p);
   const f1 = await win(p);
   check(Math.abs(f1.x - (f0.x - 240)) <= 2 && Math.abs(f1.y - (f0.y + 100)) <= 2, 'dragging the window moves it', { f0, f1 });
-  await dragMouse(p, f1.x + 40, f1.y + 40, 1399, 899);
+  // Its move button is a handle too, though it sits among the buttons.
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: f1.x + 40, y: f1.y + 40 });
+  const [gx, gy] = mid((await rectOf(p, '.call-win-grip'))!);
+  await dragMouse(p, gx, gy, gx - 100, gy + 60);
+  await rects(p);
+  const f1g = await win(p);
+  check(Math.abs(f1g.x - (f1.x - 100)) <= 2 && Math.abs(f1g.y - (f1.y + 60)) <= 2, 'dragging the move button moves it', { f1, f1g });
+  await dragMouse(p, f1g.x + 40, f1g.y + 40, 1399, 899);
   await rects(p);
   const f2 = await win(p);
   check(f2.x + f2.w <= 1400 && f2.y + f2.h <= 900, 'it stays on screen', f2);

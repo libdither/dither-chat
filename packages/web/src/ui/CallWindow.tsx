@@ -121,7 +121,9 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   const auto = autoChoices({ people: call.participants.length, share, phone: isPhone });
   // A share coming on switches to Speaker only while you have not picked an arrangement yourself (Auto).
   const arrange: Arrange = saved.arrange ?? auto.arrange;
-  const me: MeMode = saved.me ?? auto.me;
+  // Grid picked yourself puts you among the tiles too: with two people Auto keeps you in a corner, which would leave Grid
+  // drawing the same one tile as Speaker.
+  const me: MeMode = saved.me ?? (saved.arrange === 'grid' ? 'tile' : auto.me);
   const corner: Corner = saved.corner ?? 'br';
   const place = placeFor(saved.place, slot?.kind ?? null, isPhone);
   // What the menu shows checked: your choice, or Auto's here (a room's speakers are Fill).
@@ -293,7 +295,9 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   // Moving the window: anywhere on it, past 5 px so a click still shows a tile big. Floating, dropped at the top of
   // the call's chat it docks; docked or filling, dragged down it floats again.
   const onWinDown = (e: PointerEvent) => {
-    if (e.button || full || (e.target as Element).closest('.call-win-ctl, .call-win-resize, .call-win-split, .call-win-controls, .call-tile-menu, .call-video.inset')) return;
+    const t = e.target as Element;
+    // The grip is among the buttons but is a handle: a press on it moves the window like a press anywhere else.
+    if (e.button || full || (!t.closest('.call-win-grip') && t.closest('.call-win-ctl, .call-win-resize, .call-win-split, .call-win-controls, .call-tile-menu, .call-video.inset'))) return;
     let base = float;
     let origin = { x: e.clientX, y: e.clientY };
     let floated = place === 'float';

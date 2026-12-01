@@ -670,10 +670,11 @@ has three rows of radios (one tab stop a row, the arrow keys move through it):
   someone else takes over only after a second of talking), else the one it showed last, else the first that isn't
   yours. Auto is Grid, or Speaker while someone shares a screen, and on a phone.
 - **Your camera**: your tile like the others, a small inset in a corner (drag it; it settles in the nearest corner), or
-  hidden. When it is the only tile, it is shown whatever the choice. In a window narrower than a phone's (420 px of
+  hidden. Auto puts you in a corner in a call of two, else among the tiles; Grid picked yourself puts you among them
+  too, so with two people it is the two side by side. When it is the only tile, it is shown whatever the choice. In a window narrower than a phone's (420 px of
   tiles), with a shared screen big, the inset joins the strip instead of covering the screen.
 - **Place**: Floating over the app (it first opens at the top right under the page's header, over older messages and
-  clear of the newest ones and the message box; drag it anywhere on it; resize from its lower right corner, or by the
+  clear of the newest ones and the message box; drag it anywhere on it, its move button included; resize from its lower right corner, or by the
   arrow keys on that corner; it stays on screen and never covers the call bar), Above chat, or Fill. Above chat and Fill apply on the
   call's own chat only: there the page has a slot under its header (`ui/CallSlot.tsx`), and the window moves into it,
   animating from where it was. Above chat is a strip in the chat's flow, the header and its buttons above it and the
