@@ -4,7 +4,7 @@
  */
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { activityVerbs, cardSentence, clip, feedBarLine, feedCards, feedUnits, feedVerb, isPostKey, namesPhrase, parsePostKey, postHref, postKey, postMessageKey, reactionCounts, reactWords, reactorsPhrase, shortCount } from '../src/feed.ts';
+import { activityVerbs, cardSentence, clip, feedBarLine, feedCards, feedUnits, feedVerb, isPostKey, namesPhrase, notificationsUrl, parsePostKey, postHref, postKey, postMessageKey, reactionCounts, reactWords, reactorsPhrase, shortCount } from '../src/feed.ts';
 
 const post = (id: string, text = `post ${id}`): P.PostFact => ({ id, url: `https://x.com/me/status/${id}`, ts: 0, author: 'idn_me', text });
 let n = 0;
@@ -139,4 +139,13 @@ test("LessWrong in its own words: an upvote on karma, no repost, votes on the ba
   expect(feedVerb('like', 'lesswrong')).toBe('upvoted your post');
   expect(activityVerbs('lesswrong')).toBe('upvote or reply to');
   expect(feedBarLine('lesswrong')).toBe('Replies, votes and follows happen on LessWrong.');
+});
+
+test("Patreon in its own words: what is liked or answered is your comment, and its notifications page", () => {
+  expect(feedVerb('like', 'patreon')).toBe('liked your comment');
+  expect(feedVerb('reply', 'patreon')).toBe('replied to your comment');
+  expect(feedVerb('follow', 'patreon')).toBe('followed you');
+  expect(activityVerbs('patreon')).toBe('like or reply to');
+  expect(reactWords('patreon')).toMatchObject({ liked: 'liked', likes: 'Likes', likeIcon: 'heart' });
+  expect(notificationsUrl('patreon')).toBe('https://www.patreon.com/notifications?mode=user');
 });

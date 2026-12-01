@@ -25,8 +25,9 @@ Not every pair is compared. Pairs come from keys two sides share (blocking):
 
 - **Claims and contacts**: a profile's connected accounts, bio links and personal websites (X, Telegram, GitHub,
   Instagram, Bluesky including custom-domain handles, Mastodon, Reddit, Substack, LessWrong, Lemmy, Twitch, YouTube,
-  Steam, Matrix, LinkedIn, TikTok, Luma, Partiful, and rare personal domains shared by at most three sides), phone
-  numbers (last ten digits) and email addresses, set against what each side's own accounts are.
+  Steam, Matrix, LinkedIn, TikTok, Luma, Partiful, Patreon by its `patreon.com/<vanity>` page, and rare personal
+  domains shared by at most three sides), phone numbers (last ten digits) and email addresses, set against what each
+  side's own accounts are.
 - **Bridges**: a Matrix puppet of a Discord, Telegram, Signal, WhatsApp, X, Instagram or Facebook user
   (`@discord_…:server`) and the account it stands for.
 - **Names and handles**, the rarer the more they count; a handle on one that is the name on the other; and 5-character
@@ -130,7 +131,7 @@ person clicking through them, through the same command as opening a profile:
 | Telegram | 60 s | 500 |
 | Discord | 90 s | 400 |
 | Zulip | 90 s | 400 |
-| Luma, Partiful | 10 min | 60 |
+| Luma, Partiful, Patreon | 10 min | 60 |
 | X | 5 min | 120 |
 | Messenger | 5 min | 100 |
 | WhatsApp | 6 min | 100 |

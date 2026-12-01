@@ -30,7 +30,7 @@ import { Comments, COMMENT_STYLES, StyleMenu, type CommentStyle } from './Commen
 import { PostComposer } from './Composer.tsx';
 import { FollowButton } from './Follow.tsx';
 import { Counts, Folded, Place, QuotedIn, Row, Text, Who } from './Post.tsx';
-import { Extras, Gate, Pics } from './PostParts.tsx';
+import { Extras, Gate, Lock, Pics } from './PostParts.tsx';
 import { flip, snap } from './Seg.tsx';
 import { heldThread, readThread, seedPost } from './threadcache.ts';
 import { replyTree, treeSize, type TreeNode } from './tree.ts';
@@ -130,6 +130,7 @@ function Focal({ p, kit, network, joined, answer, children }: { p: P.PostView; k
       <Place p={shown} />
       <Gate p={shown} kit={kit} />
       {shown.title && <h2 class="post-title thread-focal-title">{shown.title}</h2>}
+      <Lock p={shown} kit={kit} network={network} />
       <Folded warning={shown.warning} kit={kit}>
         {shown.article ? (
           // Its pictures are in it; the cover (media) is the post's picture for cards, usually its first one again.

@@ -114,6 +114,8 @@ const SITES: { re: RegExp; site: string; network?: Network }[] = [
   { re: /(?:^|[\s/(])(?:www\.)?lesswrong\.com\/users\/([A-Za-z0-9_-]{1,64})\b/g, site: 'lesswrong', network: 'lesswrong' },
   { re: /(?:^|[\s/(])(?:www\.)?(?:luma\.com|lu\.ma)\/(?:user|u)\/([A-Za-z0-9_.-]{2,64})\b/g, site: 'luma', network: 'luma' },
   { re: /(?:^|[\s/(])(?:www\.)?partiful\.com\/u\/([A-Za-z0-9_-]{2,64})\b/g, site: 'partiful', network: 'partiful' },
+  // Patreon: a creator's page is patreon.com/<vanity> (or /c/<vanity>); the site's own paths are not names.
+  { re: /(?:^|[\s/(])(?:www\.)?patreon\.com\/(?:c\/)?(?!(?:posts|home|messages|notifications|user|login|signup|search|settings|join|checkout|collection|api|c|explore|about|policy|portal|product|pricing|apps|create)\b)([A-Za-z0-9_]{2,64})\b/g, site: 'patreon', network: 'patreon' },
   { re: /(?:^|[\s/(])(?:www\.)?linkedin\.com\/in\/([A-Za-z0-9_-]{3,100})\b/g, site: 'linkedin' },
   { re: /(?:^|[\s/(])(?:www\.)?tiktok\.com\/@([A-Za-z0-9_.]{2,24})\b/g, site: 'tiktok' },
   { re: /(?:^|[\s/(])(?:www\.)?twitch\.tv\/([A-Za-z0-9_]{3,25})\b/g, site: 'twitch' },
@@ -146,6 +148,7 @@ const LABEL_SITES: Record<string, { site: string; network?: Network }> = {
   linkedin: { site: 'linkedin' },
   luma: { site: 'luma', network: 'luma' },
   partiful: { site: 'partiful', network: 'partiful' },
+  patreon: { site: 'patreon', network: 'patreon' },
   mastodon: { site: 'mastodon', network: 'mastodon' },
   domain: { site: 'domain' },
   website: { site: 'domain' },
@@ -291,6 +294,8 @@ const OWN_SITE: Partial<Record<Network, string>> = {
   substack: 'substack',
   lesswrong: 'lesswrong',
   lemmy: 'lemmy',
+  // Patreon: the handle is the vanity in patreon.com/<vanity>.
+  patreon: 'patreon',
 };
 
 /** The keys an identity itself is known by: its handle on its network, its phone number or address. */

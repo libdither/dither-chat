@@ -125,6 +125,12 @@ const NET_HELP: Record<P.Network, { adapter: string; blurb: string; fields: { ke
     fields: [{ key: 'city', label: 'City (optional)', placeholder: "Partiful's place, like sf or nyc", optional: true }],
     config: ['city'],
   },
+  // Runs only in dither-accounts (its docs/patreon.md), as a patron: the creators you support or follow, never as one.
+  patreon: {
+    adapter: 'patreon',
+    blurb: "Brings the posts of the creators you support or follow to the Feed page, with their comments and your notifications, where you can like and comment. Your messages with creators come as chats, and each creator's community chats as a space. It runs in dither-accounts; after you add it, sign in to Patreon there.",
+    fields: [],
+  },
   // Runs only in dither-accounts, beside T3 Code on the same machine (its docs/t3.md).
   t3: {
     adapter: 't3',

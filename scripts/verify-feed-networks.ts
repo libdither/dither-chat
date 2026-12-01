@@ -7,7 +7,9 @@
  * Reddit thread's comment tree with Continue this thread opening the deep branch as a thread of its own; each
  * network's bar (Upvote and no Repost on Reddit and Lemmy, Favourite and Boost on Mastodon, Restack on Substack, Repost and Like on Bluesky, Comment and Upvote on LessWrong with no composer of its own) and a
  * press reaching the network once; the composer asking a Reddit post for its title and subreddit, and Mastodon's
- * content warning, and no LessWrong among the composer's accounts; Activity in each network's words; and a phone.
+ * content warning, and no LessWrong among the composer's accounts; Activity in each network's words; Patreon's
+ * Following (demo-patreon.ts) with a locked post's lock, a post's audio file played in place and its PDF, a creator's
+ * poll, comments only and its notifications' words; and a phone.
  *
  *   bun scripts/verify-feed-networks.ts [--port <port>] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
  *
@@ -36,7 +38,7 @@ mkdirSync(work, { recursive: true });
 const shots = opt('shots', '');
 if (shots) mkdirSync(shots, { recursive: true });
 
-const ACC = { mastodon: 'acc_demo-mastodon', reddit: 'acc_demo-reddit', lemmy: 'acc_demo-lemmy', substack: 'acc_demo-substack', bluesky: 'acc_demo-bluesky', lesswrong: 'acc_demo-lesswrong' };
+const ACC = { mastodon: 'acc_demo-mastodon', reddit: 'acc_demo-reddit', lemmy: 'acc_demo-lemmy', substack: 'acc_demo-substack', bluesky: 'acc_demo-bluesky', lesswrong: 'acc_demo-lesswrong', patreon: 'acc_demo-patreon' };
 
 let failed = 0;
 const check = (name: string, ok: boolean, detail: unknown = '') => {
@@ -72,8 +74,8 @@ const hub = Bun.spawn(['bun', join(root, 'packages/hub/src/main.ts'), '--demo', 
 await until(async () => (await fetch(`${base}/api/health`).catch(() => null))?.ok ?? false, 30_000, 'the hub did not start');
 let boot = await json('/api/bootstrap');
 if (!boot.accounts.every((a: any) => a.demo)) throw new Error('not a demo hub');
-// Eight networks with posts, and the two event sites (docs/events.md).
-await until(async () => (boot = await json('/api/bootstrap')).conversations.filter((c: any) => c.variant === 'feed').length === 10, 15_000, 'ten feed conversations');
+// Eight networks with posts, the two event sites (docs/events.md) and Patreon.
+await until(async () => (boot = await json('/api/bootstrap')).conversations.filter((c: any) => c.variant === 'feed').length === 11, 15_000, 'eleven feed conversations');
 
 const { page, close } = await launch();
 const q = (s: string) => JSON.stringify(s);
@@ -186,6 +188,40 @@ try {
   check('Upvote pressed: on, and LessWrong asked once', (await count(`${lw} .pa-btn.like.on`)) === 1 && (await writes(ACC.lesswrong)).filter((w) => w === 'postAct:like').length === 1, await writes(ACC.lesswrong));
   if (shots) await page.shot(join(shots, 'networks-lesswrong-desktop.png'));
 
+  // Patreon (docs/feed.md "Patreon"): a creator's posts, a lock, files, a poll; comments only.
+  await open(ACC.patreon);
+  const locked = await entry('director.s commentary');
+  check(
+    'a locked Patreon post: the lock with its tier and price, Unlock on Patreon, and its teaser',
+    /Join Lantern Bearer to unlock · from \$5 a month/.test(await text(`${locked} .post-lock`)) &&
+      (await page.eval<string>(`document.querySelector(${q(`${locked} .post-lock-open`)})?.getAttribute('href') ?? ''`)) === 'https://www.patreon.com/hollowpine/membership' &&
+      /Unlock on Patreon/.test(await text(`${locked} .post-lock-open`)) &&
+      /Two hours of me/.test(await text(`${locked} .post-text`)),
+    await text(`${locked} .post-lock`),
+  );
+  const episode = await entry('Episode 12: The Lantern Keeper');
+  const files = await page.eval<string[]>(`[...document.querySelectorAll(${q(`${episode} .post-file`)})].map((f) => f.querySelector('.post-file-name').textContent + ' | ' + f.querySelector('.post-file-meta').textContent)`);
+  check('a Patreon post’s files: the audio with its length and size, the PDF with its size', JSON.stringify(files) === JSON.stringify(['Episode 12 - The Lantern Keeper.mp3 | Audio · 32:14 · 30.0 MB', 'Episode 12 script.pdf | PDF · 2.1 MB']), files);
+  check('…the audio has a player in place, and the PDF none', (await count(`${episode} .post-file.audio audio[controls]`)) === 1 && (await count(`${episode} .post-file.document audio`)) === 0);
+  await page.eval(`document.querySelector(${q(`${episode} .post-file.audio audio`)}).play().catch(() => {})`);
+  await page.until(`(() => { const a = document.querySelector(${q(`${episode} .post-file.audio audio`)}); return !!a && a.currentTime > 0; })()`, 10000);
+  check('…and it plays here', true);
+  check('Patreon’s bar: Comment and Like, no Repost', JSON.stringify(await bar(episode)) === JSON.stringify(['Comment', 'Like']), await bar(episode));
+  check('Patreon’s own timeline has no composer: a patron only comments', !(await count('.feed-main .feed-compose-closed, .feed-main .feed-composer')));
+  const poll = await entry('Which region should I map next');
+  check('a creator’s poll, open to vote in', (await count(`${poll} .post-poll .post-poll-option[role="radio"]`)) === 3, await text(`${poll} .post-poll`));
+  if (shots) await page.shot(join(shots, 'networks-patreon-desktop.png'));
+  await tap(`${episode} .post-title`);
+  await page.until(`document.querySelectorAll('.feed-thread .post-file').length === 2 && /The gull is eternal/.test(document.querySelector('.feed-thread')?.textContent ?? '')`, 15000);
+  check('its thread: the files under the post, and the comments with a reply to one', (await count('.feed-thread .thread-focal .post-file')) === 2);
+  if (shots) await page.shot(join(shots, 'networks-patreon-thread.png'));
+  await page.goto(`${base}/#/feed/${ACC.patreon}:following/p/pst_patreon_880002`);
+  await page.until(`!!document.querySelector('.feed-thread .thread-focal .post-lock')`, 15000);
+  check('a locked post’s thread: its lock over the teaser', /Join Lantern Bearer/.test(await text('.feed-thread .thread-focal .post-lock')));
+  if (shots) await page.shot(join(shots, 'networks-patreon-locked-thread.png'));
+  await page.goto(`${base}/#/feed`);
+  await page.until(`document.querySelectorAll('.feed-entry').length >= 8`, 15000);
+
   await open(ACC.mastodon);
   const spoiler = await entry('Spoilers: the finale');
   check('a Mastodon post behind its content warning: the warning, not the words', (await count(`${spoiler} .post-warning`)) === 1 && !/did not see that ending/.test(await text(spoiler)));
@@ -218,7 +254,7 @@ try {
   // The composer: a Reddit post asks for its title and subreddit
   await tap('.feed-main .feed-compose-closed');
   await page.until(`!!document.querySelector('.feed-composer textarea')`, 10000);
-  check('the composer offers no LessWrong account: only comments go there', (await count(`.feed-as-face[data-as="${ACC.lesswrong}"]`)) === 0 && (await count(`.feed-as-face[data-as="${ACC.reddit}"]`)) === 1);
+  check('the composer offers no LessWrong or Patreon account: only comments go there', (await count(`.feed-as-face[data-as="${ACC.lesswrong}"], .feed-as-face[data-as="${ACC.patreon}"]`)) === 0 && (await count(`.feed-as-face[data-as="${ACC.reddit}"]`)) === 1);
   for (const a of await page.eval<string[]>(`[...document.querySelectorAll('.feed-as-face.on')].map((b) => b.dataset.as)`)) await tap(`.feed-as-face[data-as="${a}"]`);
   await tap(`.feed-as-face[data-as="${ACC.reddit}"]`);
   await page.until(`!!document.querySelector('.feed-fields[data-fields="reddit"]')`, 3000);

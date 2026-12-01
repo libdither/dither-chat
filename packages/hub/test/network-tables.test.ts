@@ -65,6 +65,7 @@ const SAMPLE: Record<P.Network, { native_id: string; handle?: string }> = {
   zulip: { native_id: 'chat.example.org/u/7', handle: 'ann@example.org' },
   luma: { native_id: 'usr-ann', handle: 'annl' },
   partiful: { native_id: 'pfann' },
+  patreon: { native_id: 'user:5001', handle: 'annl' },
 };
 
 test('ownKeys: what an account is known by, for Same person?', () => {

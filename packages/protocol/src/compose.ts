@@ -254,8 +254,36 @@ export const EVENT_RULES: PostRules = {
   replyOnly: true,
 };
 
+/**
+ * Patreon's, from a patron's side (docs/feed.md "Patreon"): comments on a creator's post and replies to comments, in
+ * plain words, no pictures. A post is the creator's, so none starts here (`replyOnly`). The like is Patreon's heart on
+ * a post (a vote on a comment); there is no repost or quote, and only the creator sees who liked. Patreon names no
+ * limit on a comment, so the count is LessWrong's generous one, far past what anyone writes. Its one timeline is
+ * Following: the posts of the creators you support or follow, newest first.
+ */
+export const PATREON_RULES: PostRules = {
+  words: { post: 'Post', reply: 'Comment', quote: 'Quote', placeholder: 'Write a comment', replyPlaceholder: 'Write a comment', quotePlaceholder: 'Add a comment', like: 'Like', unlike: 'Unlike', repost: 'Repost', unrepost: 'Undo repost', likedBy: 'Liked by', repostedBy: 'Reposted by' },
+  likeIcon: 'heart',
+  timelines: { following: 'Following', foryou: 'For you' },
+  feeds: ['following'],
+  maxLength: 100_000,
+  count: 'chars',
+  urlLength: 0,
+  counter: 'text',
+  warnAt: 1_000,
+  markdown: false,
+  actions: { like: true, repost: false, quote: false, reply: true },
+  likersVisible: 'author',
+  media: { images: 0, gif: false, video: false },
+  replyGates: [],
+  replyOnly: true,
+  // A creator's poll, voted in from here where the account offers 'postVote' (never written: no 'postPoll'). Patreon
+  // says nothing of changing a vote, so a vote is taken as final, and the page says so before it goes.
+  poll: { minOptions: 2, maxOptions: 10, optionMax: 100, minMinutes: 0, maxMinutes: 0, lengths: [], defaultMinutes: 0, voteChangeable: false },
+};
+
 /** The rules of each network that has posts. */
-export const POST_RULES: Readonly<Record<string, PostRules>> = { x: X_RULES, mastodon: MASTODON_RULES, reddit: REDDIT_RULES, lemmy: LEMMY_RULES, substack: SUBSTACK_RULES, bluesky: BLUESKY_RULES, lesswrong: LESSWRONG_RULES, luma: EVENT_RULES, partiful: EVENT_RULES };
+export const POST_RULES: Readonly<Record<string, PostRules>> = { x: X_RULES, mastodon: MASTODON_RULES, reddit: REDDIT_RULES, lemmy: LEMMY_RULES, substack: SUBSTACK_RULES, bluesky: BLUESKY_RULES, lesswrong: LESSWRONG_RULES, luma: EVENT_RULES, partiful: EVENT_RULES, patreon: PATREON_RULES };
 export const postRulesFor = (network: string): PostRules | null => (Object.hasOwn(POST_RULES, network) ? POST_RULES[network]! : null);
 
 /** The rules for a reply or comment: the network's, with its reply limit where it has one. */

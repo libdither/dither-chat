@@ -227,6 +227,9 @@ export function activityVerbs(network?: P.Network | null): string {
       return 'upvote or reply to';
     case 'substack':
       return 'like, restack or reply to';
+    // Patreon: a patron's own words there are comments, liked or answered.
+    case 'patreon':
+      return 'like or reply to';
     default:
       return 'like, repost, reply to or quote';
   }
@@ -234,6 +237,8 @@ export function activityVerbs(network?: P.Network | null): string {
 
 /** What they did, after their names, in the network's words ("favourited your post" on Mastodon). */
 export function feedVerb(type: P.FeedItemType, network?: P.Network | null): string {
+  // On Patreon what a patron writes is a comment, so what is liked or answered is one (docs/feed.md "Patreon").
+  if (network === 'patreon' && (type === 'like' || type === 'reply')) return type === 'like' ? 'liked your comment' : 'replied to your comment';
   if (type === 'like') return `${reactWords(network).liked} your post`;
   if (type === 'repost') return `${reactWords(network).reposted} your post`;
   return FEED_VERB[type];
@@ -279,6 +284,8 @@ export function notificationsUrl(network: P.Network, own?: string | null): strin
       return 'https://substack.com/activity';
     case 'bluesky':
       return 'https://bsky.app/notifications';
+    case 'patreon':
+      return 'https://www.patreon.com/notifications?mode=user';
     default:
       return null;
   }

@@ -11,7 +11,7 @@ import type * as P from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { loadTranslation, openProfile, translation } from '../../state.ts';
 import type { Kit } from './lazy.tsx';
-import { Extras, Gate, Gone, Pics } from './PostParts.tsx';
+import { Extras, Gate, Gone, Lock, Pics } from './PostParts.tsx';
 import { askTranslation, trRev, trState } from './translate.ts';
 
 /**
@@ -179,8 +179,8 @@ export function QuotedIn({ p, kit, network, still }: { p: P.PostFact; kit: Kit; 
       </span>
       {p.text && <span class="post-clip">{p.text}</span>}
       {p.media?.[0] && !p.media[0].warning && <img class="thread-quoted-pic" src={p.media[0].url} alt={p.media[0].alt ?? ''} loading="lazy" />}
-      {(p.poll || p.card || kind || p.media?.[0]?.warning) && (
-        <span class="post-mark">{p.poll ? 'Poll' : p.media?.[0]?.warning ? p.media[0].warning : kind === 'gif' ? 'GIF' : kind === 'video' ? 'Video' : (p.card!.title ?? p.card!.site ?? 'Link')}</span>
+      {(p.locked || p.poll || p.card || kind || p.media?.[0]?.warning) && (
+        <span class="post-mark">{p.locked ? 'Locked' : p.poll ? 'Poll' : p.media?.[0]?.warning ? p.media[0].warning : kind === 'gif' ? 'GIF' : kind === 'video' ? 'Video' : (p.card!.title ?? p.card!.site ?? 'Link')}</span>
       )}
     </div>
   );
@@ -294,6 +294,7 @@ export function Row({ p, kit, network, line, focal, size = 36, above, tag, aside
         <Place p={shown} />
         <Gate p={shown} kit={kit} />
         {shown.title && <h3 class="post-title">{shown.title}</h3>}
+        <Lock p={shown} kit={kit} network={network} />
         <Folded warning={shown.warning} kit={kit}>
           <Text p={shown} kit={kit} network={network} cls="post-text" />
           <Pics media={shown.media} kit={kit} href={shown.url} />
