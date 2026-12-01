@@ -3,7 +3,8 @@ import { expect, mock, test } from 'bun:test';
 import { stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
-const { buildRest, mailRest, MAX_MAIL_BODIES, MAX_MAIL_CHARS, saveDelay, SAVE_WITHIN_MS } = await import('../src/snapshot.ts');
+const { buildRest, compactEdges, mailRest, MAX_MAIL_BODIES, MAX_MAIL_CHARS, saveDelay, SAVE_WITHIN_MS } = await import('../src/snapshot.ts');
+const { applyBootstrapTo, emptyDb } = await import('../src/syncmodel.ts');
 
 const msg = (id: string, ts: number, extra: Record<string, unknown> = {}): any => ({ id, conversationId: 'c', ts, authorId: `idn_${id}`, body: 'x', replyToId: null, reactions: [], attachments: [], embeds: [], ...extra });
 const tl = (key: string, n: number, extra: Record<string, unknown> = {}): any => ({ key, messages: Array.from({ length: n }, (_, i) => msg(`${key}-${i}`, i)), hasMore: true, loading: false, ...extra });
@@ -46,4 +47,25 @@ test('a save waits for things to settle, but never past SAVE_WITHIN_MS from the 
   expect(saveDelay({ now: 1000 + SAVE_WITHIN_MS + 50, askedAt: 1000, ms: 1500, first: false })).toBe(0);
   // Nothing kept yet on this device: the hub's answer is written straight away.
   expect(saveDelay({ now: 1000, askedAt: 1000, ms: 1500, first: true })).toBe(0);
+});
+
+test("the bootstrap written again keeps the hub's compact edges, and reads back to the same places", () => {
+  const conv = (id: string, spaceIds: string[]): any => ({ id, spaceIds });
+  const edge = (parentId: string, childKind: 'space' | 'conversation', childId: string, position: string | null): any => ({ parentId, childKind, childId, position });
+  const full: any = {
+    identities: [], accounts: [], persons: [], spaces: [{ id: 'spc_a' }, { id: 'spc_b' }, { id: 'spc_c' }], rules: [], folders: [],
+    conversations: [conv('cnv_1', ['spc_a']), conv('cnv_2', ['spc_a', 'spc_b']), conv('cnv_3', [])],
+    // cnv_3 sits in spc_c without spc_c in its spaceIds: it goes as an edge of its own.
+    edges: [edge('spc_a', 'space', 'spc_b', '1'), edge('spc_a', 'conversation', 'cnv_1', '0|a'), edge('spc_a', 'conversation', 'cnv_2', null), edge('spc_b', 'conversation', 'cnv_2', '5'), edge('spc_c', 'conversation', 'cnv_3', '2')],
+  };
+  const before = emptyDb();
+  applyBootstrapTo(before, full);
+  const compact = compactEdges(full.conversations, before.parents, before.children);
+  expect(compact.conversationEdges).toEqual([['0|a'], [null, '5'], []]);
+  expect(compact.edges.map((e) => `${e.parentId}>${e.childId}`).sort()).toEqual(['spc_a>spc_b', 'spc_c>cnv_3']);
+  const after = emptyDb();
+  applyBootstrapTo(after, { ...full, ...compact });
+  const sorted = (m: Map<string, any[]>) => [...m].map(([k, es]) => [k, es.map((e) => JSON.stringify(e)).sort()]).sort();
+  expect(sorted(after.children)).toEqual(sorted(before.children));
+  expect(sorted(after.parents)).toEqual(sorted(before.parents));
 });

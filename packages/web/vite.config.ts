@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import preact from '@preact/preset-vite';
 import { defineConfig, type Plugin } from 'vite';
@@ -54,14 +54,6 @@ function chunkCycleGuard(): Plugin {
   };
 }
 
-/** Changes whenever the wire types do, so a snapshot (src/snapshot.ts) is only read back by code that expects its shape. */
-function protocolHash() {
-  const dir = join(import.meta.dirname, '../protocol/src');
-  const hash = createHash('sha256');
-  for (const f of readdirSync(dir).filter((f) => f.endsWith('.ts')).sort()) hash.update(f).update(readFileSync(join(dir, f)));
-  return hash.digest('hex').slice(0, 12);
-}
-
 /** This build's git short sha, for the page's error reports (src/errors.ts); 'dev' when git cannot say. */
 function buildSha() {
   try {
@@ -73,7 +65,7 @@ function buildSha() {
 
 export default defineConfig({
   plugins: [preact(), serviceWorkerBuild(), chunkCycleGuard()],
-  define: { __SNAPSHOT_SCHEMA__: JSON.stringify(protocolHash()), __BUILD_SHA__: JSON.stringify(buildSha()) },
+  define: { __BUILD_SHA__: JSON.stringify(buildSha()) },
   server: {
     port: 5319,
     proxy: {

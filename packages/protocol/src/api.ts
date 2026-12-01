@@ -1747,7 +1747,10 @@ export interface Bootstrap {
   /** Absent from hubs that predate per-device rules. */
   devices?: DeviceView[];
   reactionUsage: ReactionUsage[];
-  /** The inbox's ranking (docs/inbox.md). Absent from hubs that predate it. */
+  /**
+   * The inbox's ranking (docs/inbox.md). Absent from hubs that predate it, and just after a start while the first scores
+   * are worked out: then the page keeps what it holds, and the whole list follows as an `attention` event with `replace`.
+   */
   attention?: AttentionView[];
   now: number;
   /** Where in the hub's change journal this bootstrap stands, so the next reconnect asks only for what changed since (docs/sync.md). */
@@ -1962,6 +1965,11 @@ export type ClientEvent =
    * few restarts took from here to answering again, when it knows. Of the moment: not journaled.
    */
   | { t: 'stopping'; usualMs?: number }
+  /**
+   * The hub serves a new web build without restarting (a deploy that changed the web app alone, docs/deploy.md): a page
+   * checks for it now, and it goes in by the usual rule (pwa.ts). Of the moment: not journaled.
+   */
+  | { t: 'webBuild' }
   | { t: 'resync' };
 
 // ------------------------------------------------------------------ delta sync (docs/sync.md)

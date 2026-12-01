@@ -951,10 +951,13 @@ What the profile found besides, each a single statement that reads from the disk
   a slice now.
 - **The first scores at a start** are worked out a slice at a time (#132), but a bootstrap that came first worked them
   all out at once: 1.6–2.0 s at 0 s on the copy and on deploy 35 ("attention: first scoring, attention: rescore all,
-  GET /api/bootstrap ×2"). A bootstrap now waits for them.
+  GET /api/bootstrap ×2"). A bootstrap then waited for them, which on the live hub by 2026-11-30 was about 15 s after
+  every restart. Now it goes without them (no `attention` in the answer): the page keeps the scores it holds, and the
+  whole list follows on the socket as a `replace` once they are in, journaled, so a page that resumes later gets it
+  too.
 
 `test/stalls.test.ts` holds each: the slow-write line, the rescore's three reads a slice each, and a bootstrap that
-waits for the first scores instead of asking for them.
+goes without the first scores instead of asking for them.
 
 With NORMAL and these together, the same six minutes on the copy (a fresh browser at four minutes, profiled, at a low
 load) held the hub 24 times for 200 ms or more, 5.6 s in all, the longest 0.32 s; without the test's own bootstrap
@@ -1663,6 +1666,19 @@ same. The full-size bootstrap is 406.7 KB on the wire against 389.5 KB (−4.2%;
 attention, on the perf world as verify-perf starts it), about 85 ms less over the slow link. It goes through
 node:zlib's zstd, which takes a window, rather than `Bun.zstdCompress`, which does not: 10 ms rather than 7 for the
 4.4 MB, on the thread pool.
+
+### Compressing off the hub's thread (2026-11-30)
+
+node:zlib compresses on the thread pool, but hands its output back in pieces of `chunkSize`, 16 KB by default, and
+each piece goes through the hub's own thread before the pool goes on. Behind background work that runs in 20 ms
+slices (the embedder's refit, activity features, the rescore) each of those turns waited for a slice: the live hub's
+11.9 MB bootstrap (1.9 MB as zstd) took 1.5 s with `accept-encoding: identity`, 4.1–4.5 s as zstd on a calm hub, 18 s
+during activity features, and p50 29 s, p90 55 s, at most 85 s in the day's traces, most of them just after a restart.
+The page gives up on a quiet request at 20 s, asks again, and the hub went on building the answers nobody read, several
+of them on top of each other for minutes after a deploy. With three 20 ms slice loops beside it, a 6.2 MB answer took
+3,559 ms in 16 KB pieces and 81 ms in 2 MB ones. `zstdAt` now sets `chunkSize` to the input's size, so the answer
+comes back in one piece; the bytes are the same (compress.test.ts). A bootstrap whose page has already gone is
+neither built nor compressed (`req.signal`).
 
 What else the bootstrap's bytes are, at full size and level 3 with that window (each the bytes saved by leaving it out,
 so as a share of 411 KB): conversations' ids 79 KB, topics 51 KB, last messages' ids 25 KB and texts 28 KB, the edges

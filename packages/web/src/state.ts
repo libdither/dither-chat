@@ -468,6 +468,10 @@ export function applyEvents(events: P.ClientEvent[]) {
       case 'stopping':
         hubStopping(ev.usualMs);
         break;
+      // A new web build without a restart (docs/deploy.md "The web app alone"): pwa.ts checks for it now.
+      case 'webBuild':
+        window.dispatchEvent(new Event('dither:webbuild'));
+        break;
       // The calendar's plans and whether it answers (plans.ts): signals of their own, nothing in `db`.
       case 'plans':
       case 'calendar':

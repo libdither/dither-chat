@@ -55,9 +55,12 @@ from before the tiers: they scored the old ping label, an answer within 15 minut
 | `knn` | The mean cosine to the 5 nearest labelled positives minus the same for negatives. It uses the narrowest scope (the same author, else the conversation, else everything) that has ≥10 examples of both kinds. An example leaves itself out. |
 | `jev:<q>` | `logit(P(yes))`, clipped at 0.001. P(yes) is uncalibrated, and the learning model's weight calibrates it. |
 
-Labels for the probe and kNN, refitted daily (`refit()`), at each start (the models live in memory), and once more when
-the backfill first runs out. A refit is seconds of work on the live hub, so it runs a slice at a time (`slices.ts`,
-docs/perf.md "After a restart"):
+Labels for the probe and kNN, refitted daily (`refit()`) and once more when the backfill first runs out. Each refit
+saves what it fitted in the embedder's `meta` (key `heads`: the probe's weights, the cross-fitted logits, and the kNN
+examples by id, whose vectors are the store's), and a start loads that instead of refitting when it is less than a day
+old (`loadHeads()`), so the day runs from the refit and not from the restart. Until 2026-11-30 the models lived in
+memory and every start refit: two to three and a half minutes of slices and about 50 s of the hub's thread on the live
+hub, right while the pages came back. A refit runs a slice at a time (`slices.ts`, docs/perf.md "After a restart"):
 
 - important: answered (a reply, a reaction, or your next message there) within 3 hours; not important: not
   answered by then. Only messages from others in conversations where you wrote or reacted in the last 30 days, and

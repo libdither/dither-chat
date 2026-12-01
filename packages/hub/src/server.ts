@@ -1,8 +1,8 @@
 import { unknownOutcome } from './outcome.ts';
 import type { Server, ServerWebSocket, Socket, WebSocketHandler } from 'bun';
 import { createHmac } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { join, normalize, resolve } from 'node:path';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join, normalize, resolve } from 'node:path';
 import { codeBuild } from './restarts.ts';
 import { pathToFileURL } from 'node:url';
 import type * as P from '@dither-chat/protocol';
@@ -1172,6 +1172,7 @@ export class HubServer {
       return link ? link.proxy(req, url) : calendarOff(path);
     }
     if (path.startsWith('/api/sessions')) return this.sessionsRoute(req, path, me);
+    if (path === '/api/web' && req.method === 'POST') return this.swapWeb(req, me);
     // Approvals (approvals.ts): you, by your session (the page answers) or the service token.
     if (path === '/api/approvals' || path.startsWith('/api/approvals/')) {
       if (!this.opts.approvals) return Response.json({ error: 'approvals are off on this hub' }, { status: 404 });
@@ -1298,14 +1299,17 @@ export class HubServer {
       return ok();
     }
     if (path === '/api/bootstrap') {
-      // Just after a start the first scores are still being worked out a slice at a time: wait for them rather than
-      // work them all out here at once (a second or more of the hub's thread).
+      // A page that gave up waiting has asked again: building its answer would only hold up the one it waits for now.
+      if (req.signal?.aborted) return new Response(null, { status: 499 });
+      // Just after a start the first scores are still being worked out a slice at a time. The answer goes without them
+      // rather than wait (15 s on the live hub) or work them all out here at once (a second or more of the hub's
+      // thread): the page keeps the scores it has, and the whole list follows on the socket once they are in (main.ts).
       const attention = this.opts.attention;
-      if (attention && !attention.hasScores) await attention.firstScores;
+      const scores = attention && attention.hasScores ? attention.list() : undefined;
       // Everything changed so far is in the journal, so the position below covers what this reads.
       this.flush();
       const calendar = this.opts.calendar?.link();
-      return ok({ ...s.bootstrap({ edgesInConversations: url.searchParams.get('edges') === 'spaces' }), attention: this.opts.attention?.list(), devices: this.opts.devices?.list(), ...(this.opts.mail ? { mail: this.opts.mail.bootstrap() } : {}), requests: requestViews(s), sends: (({ t: _, ...q }) => q)(this.queue.event()), ...(calendar ? { calendar: calendar.view() } : {}), ...(this.opts.notices ? { notices: this.opts.notices.boot() } : {}), sync: s.journal.position(), boot: this.boot, ...(this.build ? { build: this.build } : {}) } satisfies P.Bootstrap);
+      return ok({ ...s.bootstrap({ edgesInConversations: url.searchParams.get('edges') === 'spaces' }), ...(scores ? { attention: scores } : {}), devices: this.opts.devices?.list(), ...(this.opts.mail ? { mail: this.opts.mail.bootstrap() } : {}), requests: requestViews(s), sends: (({ t: _, ...q }) => q)(this.queue.event()), ...(calendar ? { calendar: calendar.view() } : {}), ...(this.opts.notices ? { notices: this.opts.notices.boot() } : {}), sync: s.journal.position(), boot: this.boot, ...(this.build ? { build: this.build } : {}) } satisfies P.Bootstrap);
     }
     // Plans the calendar found in chats, from the hub's cache (calendar.ts): the chips under messages.
     if (path === '/api/plans' && method === 'GET') {
@@ -3532,8 +3536,37 @@ export class HubServer {
 
   // ---------------------------------------------------------------- static PWA
 
+  /**
+   * POST /api/web `{ dir }`, the service token only: serve the web build in `dir` from now on, without a restart. The
+   * deployer sends it for a release that changed the web app alone (docs/deploy.md "The web app alone"): every socket
+   * stays open, and nothing the hub holds in memory is worked out again. `dir` must be the web build of a release
+   * beside the one the hub started from.
+   */
+  private async swapWeb(req: Request, me: Who | null): Promise<Response> {
+    if (me?.kind !== 'token') return Response.json({ error: 'the service token only' }, { status: 403 });
+    const { dir } = (await req.json().catch(() => ({}))) as { dir?: unknown };
+    const next = typeof dir === 'string' ? webDirBeside(this.opts.webDist, dir) : null;
+    if (!next) return Response.json({ error: 'not the web build of a release beside this one' }, { status: 400 });
+    const was = this.webDir;
+    this.webDir = next;
+    if (next !== was) {
+      console.log(`web build: now ${next}`);
+      void this.packed.packAll(next);
+      // Pages check for the new build now; one not here checks when it starts. Not journaled.
+      const frame = JSON.stringify([{ t: 'webBuild' } satisfies P.ClientEvent]);
+      for (const c of this.clients)
+        try {
+          c.send(frame);
+        } catch {}
+    }
+    return Response.json({ ok: true, dir: next });
+  }
+
+  /** The web build served now: the start's, until the deployer swaps in another (swapWeb). */
+  private webDir: string | null = null;
+
   private static(path: string, req: Request): Response {
-    const root = resolve(this.opts.webDist);
+    const root = this.webDir ?? resolve(this.opts.webDist);
     const candidate = resolve(join(root, normalize(decodeURIComponent(path))));
     if (candidate.startsWith(root) && existsSync(candidate) && statSync(candidate).isFile()) {
       const immutable = path.startsWith('/assets/');
@@ -3622,4 +3655,25 @@ export class HubServer {
     }
     return false;
   }
+}
+
+/**
+ * `dir` as a real path when it is the web build (`packages/web/dist`, with an index.html) of a release in the same
+ * folder as the one `started` (the web build the hub started with) is in, or that one itself; else null.
+ */
+export function webDirBeside(started: string, dir: string): string | null {
+  let a: string;
+  let b: string;
+  try {
+    a = realpathSync(resolve(started));
+    b = realpathSync(resolve(dir));
+  } catch {
+    return null;
+  }
+  const tail = join('packages', 'web', 'dist');
+  const release = (d: string) => (d.endsWith(`/${tail}`) ? d.slice(0, -tail.length - 1) : null);
+  const ra = release(a);
+  const rb = release(b);
+  if (!ra || !rb || dirname(ra) !== dirname(rb) || !existsSync(join(b, 'index.html'))) return null;
+  return b;
 }

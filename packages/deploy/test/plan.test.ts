@@ -3,7 +3,7 @@
  * what the notice says.
  */
 import { expect, test } from 'bun:test';
-import { askAgain, type Candidate, codeRestartsOffline, codeRestartsProblem, codeRestartsSettled, codeRestartsUnfinished, deadlines, deployedNotice, failedNotice, interrupted, lockHeld, MIN_CHECK_MS, pick, pullsOf, recheckAfter, reexecFrom, releasesInUse, ROLLBACK_MS, RUN_BUDGET_MS, timeToShip, unmarkedRelease, worthAsking } from '../src/plan.ts';
+import { askAgain, type Candidate, codeRestartsOffline, codeRestartsProblem, codeRestartsSettled, codeRestartsUnfinished, deadlines, deployedNotice, failedNotice, interrupted, lockHeld, MIN_CHECK_MS, pick, pullsOf, recheckAfter, reexecFrom, releasesInUse, ROLLBACK_MS, RUN_BUDGET_MS, timeToShip, unmarkedRelease, webAlone, worthAsking } from '../src/plan.ts';
 
 const c = (sha: string, check: Candidate['check']): Candidate => ({ sha, check });
 
@@ -173,4 +173,15 @@ test('a release folder without the built marker is marked when something runs fr
   expect(unmarkedRelease(true, false)).toBe('mark'); // current, previous, or an outlived extractor's
   expect(unmarkedRelease(false, true)).toBe('mark'); // built before the marker existed
   expect(unmarkedRelease(false, false)).toBe('rebuild'); // a half-built leftover nothing uses
+});
+
+test('a change to the web app, docs, tests or scripts alone swaps the web build; anything the hub runs restarts it', () => {
+  expect(webAlone(['packages/web/src/ui/App.tsx', 'docs/perf.md', 'packages/web/test/x.test.ts', 'README.md', 'budgets.json'])).toBe(true);
+  expect(webAlone(['packages/hub/test/stalls.test.ts', 'scripts/verify-perf.ts', '.github/workflows/ci.yml', 'packages/deploy/src/deployer.ts'])).toBe(true);
+  expect(webAlone(['packages/web/src/state.ts', 'packages/protocol/src/api.ts'])).toBe(false);
+  expect(webAlone(['packages/web/package.json', 'bun.lock'])).toBe(false);
+  expect(webAlone(['packages/hub/src/server.ts'])).toBe(false);
+  expect(webAlone(['packages/adapter-signal/src/mapping.ts'])).toBe(false);
+  expect(webAlone(['packages/hub/README.md'])).toBe(false);
+  expect(webAlone([])).toBe(false);
 });

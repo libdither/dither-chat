@@ -828,6 +828,23 @@ interface EmbeddingsOptions {
 type HeadModel = { probe: Probe | null; oof: Map<string, number>; knn: KnnIndex | null };
 
 /**
+ * The fitted heads as kept in the embedder's `meta` (key `heads`), so a start loads them instead of refitting: the
+ * refit is two to three minutes of slices and 50 s of the hub's thread on the live hub, and it ran after every restart
+ * because the models lived in memory only. The kNN examples are kept by id and label; their vectors are the store's.
+ */
+interface SavedHeads {
+  at: number;
+  heads: Partial<Record<Head, { probe: { w: number[]; b: number } | null; oof: [string, number][]; ex: [string, 0 | 1][] | null }>>;
+}
+
+function saveHeads(at: number, heads: Partial<Record<Head, HeadModel>>): string {
+  const out: SavedHeads = { at, heads: {} };
+  for (const [h, m] of Object.entries(heads) as [Head, HeadModel][])
+    out.heads[h] = { probe: m.probe ? { w: [...m.probe.w], b: m.probe.b } : null, oof: [...m.oof], ex: m.knn ? m.knn.examples.map((e) => [e.id, e.y]) : null };
+  return JSON.stringify(out);
+}
+
+/**
  * The embedder and the features. `tick()` does one step (new messages first, then the backfill); `start()` runs
  * steps on a slow timer; `refit()` relearns the probes and the kNN examples from the labels; `features()` reads
  * what there is for a message, at once.
@@ -868,6 +885,10 @@ export class Embeddings {
   start() {
     const loop = async () => {
       let next = 20_000;
+      if (!this.loaded) {
+        this.loaded = true;
+        await this.loadHeads().catch((e) => console.error(`embeddings: the saved models did not load (${(e as Error).message}); refitting`));
+      }
       try {
         const did = await this.tick();
         next = did === 'new' ? 1_000 : did === 'backfill' ? 4_000 : 20_000;
@@ -1035,6 +1056,40 @@ export class Embeddings {
   }
   private preparing: Promise<void> | null = null;
   private prepareQuietUntil = 0;
+  private loaded = false;
+
+  /**
+   * The heads the last refit saved, if it was within a day: their vectors read a slice at a time (`o`: a test's clock
+   * and pauses). The next refit is a day after that one, as if the hub had not restarted. Returns whether they loaded.
+   */
+  async loadHeads(o: SliceOptions = {}): Promise<boolean> {
+    const text = this.store.get('heads');
+    if (!text) return false;
+    const saved = JSON.parse(text) as SavedHeads;
+    if (!(saved.at > this.now() - DAY)) return false;
+    const store = this.store;
+    this.heads = await sliced(
+      'embeddings: saved models',
+      (function* () {
+        const heads: Partial<Record<Head, HeadModel>> = {};
+        for (const [h, m] of Object.entries(saved.heads) as [Head, NonNullable<SavedHeads['heads'][Head]>][]) {
+          let knn: KnnIndex | null = null;
+          if (m.ex) {
+            const vectors = yield* store.manySteps(m.ex.map(([id]) => id));
+            knn = new KnnIndex(m.ex.flatMap(([id, y]) => {
+              const v = vectors.get(id);
+              return v ? [{ id, conversation: v.conversation, author: v.author, x: v.v, y }] : [];
+            }));
+          }
+          heads[h] = { probe: m.probe ? { w: Float64Array.from(m.probe.w), b: m.probe.b } : null, oof: new Map(m.oof), knn };
+        }
+        return heads;
+      })(),
+      o,
+    );
+    this.lastRefit = saved.at;
+    return true;
+  }
 
   /** Refit in slices (slices.ts), so requests are answered while it runs. */
   private async refitSoftly() {
@@ -1052,6 +1107,7 @@ export class Embeddings {
   async refit(o: SliceOptions = {}) {
     this.heads = await sliced('embeddings refit', this.refitSteps(), o);
     this.lastRefit = this.now();
+    this.store.set('heads', saveHeads(this.lastRefit, this.heads));
   }
 
   private *refitSteps(): Generator<number, Partial<Record<Head, HeadModel>>> {

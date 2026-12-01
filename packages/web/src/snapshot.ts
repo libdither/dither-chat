@@ -9,9 +9,10 @@
  * newest messages of the conversations opened most recently or fetched ahead, a record each in another (keptpages.ts).
  * Capped, see the limits below and there. The hub stays the only source of truth: nothing here is ever sent back.
  *
- * A snapshot is only read by a build of the same protocol (the vite config hashes packages/protocol into
- * __SNAPSHOT_SCHEMA__), so a deploy that changes the shapes starts once from the network instead of from data
- * the new code does not expect.
+ * A snapshot is only read by a build of the same SNAPSHOT_VERSION, so a deploy that changes what it holds in a way
+ * older data would break starts once from the network instead of from data the new code does not expect. It used to be
+ * a hash of packages/protocol, which threw every device's snapshot away at a quarter of all merges, for a comment or an
+ * added field the code reads as optional anyway (docs/sync.md "The snapshot's version").
  */
 import type * as P from '@dither-chat/protocol';
 import { INDEX_KEY, PageCache, type IndexRecord, type KeptPage, type PageRecord, type PageWrites } from './keptpages.ts';
@@ -21,11 +22,20 @@ import { changed, dataVersion, mailChanged, timelineChanged } from './versions.t
 import { bodies as mailBodies, details as mailDetails } from './mail/held.ts';
 import { sized } from './perf.ts';
 
-declare const __SNAPSHOT_SCHEMA__: string;
-const SCHEMA = typeof __SNAPSHOT_SCHEMA__ === 'string' ? __SNAPSHOT_SCHEMA__ : 'dev';
+/**
+ * Raise it when a change makes a snapshot an older build wrote wrong for this one to read: a field of the bootstrap,
+ * the inbox or a kept page renamed or removed, given a new meaning, or newly read as always there. Not for an added
+ * field the code takes as optional (an older hub leaves it out too) or anything the catch-up brings again.
+ */
+const SNAPSHOT_VERSION = 1;
+const SCHEMA = `v${SNAPSHOT_VERSION}`;
 
-/** Past this the bootstrap is not kept at all: reading it back would cost about what the network does. */
-const MAX_BOOTSTRAP_CHARS = 12_000_000;
+/**
+ * Past this the bootstrap is not written again: what is stored stays, and is caught up from its own position. Reading
+ * it back is one JSON.parse, the same the hub's answer costs, so the cap is only against filling the device: the live
+ * hub's is 12 MB, and the 12 M cap there had every reload start from the network.
+ */
+const MAX_BOOTSTRAP_CHARS = 48_000_000;
 const MAX_INBOX = 100;
 /** Mail the reader opened last (docs/mail.md): its threads and bodies, so they open offline too. */
 const MAX_MAIL_THREADS = 20;
@@ -118,16 +128,34 @@ export function mailRest(m: { details: P.MailThreadDetail[]; bodies: P.MailBodyV
   return out;
 }
 
+/**
+ * Edges as the hub sends them with `?edges=spaces` (syncmodel.ts indexEdges reads both forms): each conversation's to
+ * the places in its spaceIds as positions beside it, by its index in `conversations`. Written out as edges they were
+ * the bootstrap's largest part after conversations, a conversation's id again for each place it is in.
+ */
+export function compactEdges(conversations: P.ConversationView[], parents: Map<string, P.SpaceEdgeView[]>, children: Map<string, P.SpaceEdgeView[]>): Pick<P.Bootstrap, 'edges' | 'conversationEdges'> {
+  const edges: P.SpaceEdgeView[] = [];
+  for (const es of children.values()) for (const e of es) if (e.childKind !== 'conversation') edges.push(e);
+  const conversationEdges = conversations.map((c) => {
+    const es = (parents.get(c.id) ?? []).filter((e) => e.childKind === 'conversation');
+    // One to a place not in its spaceIds (a moment between two events) goes as an edge, so nothing is lost.
+    for (const e of es) if (!c.spaceIds.includes(e.parentId)) edges.push(e);
+    return c.spaceIds.map((sid) => es.find((e) => e.parentId === sid)?.position ?? null);
+  });
+  return { edges, conversationEdges };
+}
+
 /** The bootstrap again, from what the client holds now: newer than the one it started from. */
 function currentBootstrap(): P.Bootstrap {
+  const conversations = [...db.conversations.values()];
   return {
     selfPersonId: db.selfPersonId,
     accounts: [...db.accounts.values()],
     persons: [...db.persons.values()],
     identities: [...db.identities.values()],
     spaces: [...db.spaces.values()],
-    edges: [...db.children.values()].flat(),
-    conversations: [...db.conversations.values()],
+    ...compactEdges(conversations, db.parents, db.children),
+    conversations,
     folders: db.folders,
     placePrefs: [...db.placePrefs.values()],
     categories: db.categories,
@@ -441,9 +469,9 @@ async function persistNow(full = true) {
   const rest = buildRest({ inbox: inbox.value, identities: db.identities, quoted, mail, mailTriage: mailTriage.value });
   if (text === null) return void (await Promise.all([pagesSaved, patchRest(rest)]));
   if (text.length > MAX_BOOTSTRAP_CHARS) {
-    console.warn(`snapshot: the bootstrap is ${text.length} characters, over ${MAX_BOOTSTRAP_CHARS}; not kept`);
-    bootstrapAt = 0;
-    return void (await Promise.all([pagesSaved, dropSnapshot()]));
+    // The one stored stays, with the rest beside it: it is caught up from its own position like any older one.
+    console.warn(`snapshot: the bootstrap is ${text.length} characters, over ${MAX_BOOTSTRAP_CHARS}; the stored one stays`);
+    return void (await Promise.all([pagesSaved, patchRest(rest)]));
   }
   const s: Snapshot = { schema: SCHEMA, savedAt: Date.now(), bootstrap: text, rest };
   bootstrapAt = s.savedAt;

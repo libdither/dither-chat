@@ -241,3 +241,14 @@ export function lockHeld(lock: { pid?: unknown; start?: unknown } | null, self: 
   if (!lock || typeof lock.pid !== 'number' || lock.pid === self) return null;
   return alive(lock.pid, typeof lock.start === 'string' ? lock.start : undefined) ? lock.pid : null;
 }
+
+/**
+ * Whether a change leaves what the hub runs as it is, so the deploy swaps in the new web build without a restart
+ * (docs/deploy.md "The web app alone"): the web app, docs, tests, CI, scripts and this deployer, which each run starts
+ * afresh from `current`. Anything else (the hub, the protocol, an adapter, the lockfile) restarts it. Nothing changed:
+ * false, so an empty diff never skips a restart that something else asked for.
+ */
+export function webAlone(files: string[]): boolean {
+  const spared = (f: string) => /^(packages\/(web|deploy)\/|docs\/|\.github\/|scripts\/|packages\/[^/]+\/test\/)/.test(f) || /^[^/]+\.md$|^budgets\.json$/.test(f);
+  return files.length > 0 && files.every(spared);
+}
