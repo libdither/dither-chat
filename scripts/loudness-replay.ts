@@ -3,7 +3,7 @@
  * loudness scale (loudness.ts) as it starts, before any answer, against what was previously decided for the same
  * messages. Counts and rates only, never message text, names or ids.
  *
- *   bun scripts/loudness-replay.ts --live <hub.sqlite> --out <scratch dir> [--days 30]
+ *   bun scripts/loudness-replay.ts --live <hub.sqlite> --out <scratch dir> [--days 30] [--continuation off]
  *   bun scripts/loudness-replay.ts --db <a copy> --out <scratch dir>
  *
  * It never opens the live database for writing: it copies it with VACUUM INTO (read-only) and works on the copy. Each
@@ -24,6 +24,7 @@ import { chatterScale, emptyAttnModel, loudness, participationOf, TIER_BAND, typ
 import { bondAt, bondScale, groupBondAt, mergeBonds } from '../packages/hub/src/bonds.ts';
 import { closeness } from '../packages/hub/src/closeness.ts';
 import { Interactions, SELF_SQL } from '../packages/hub/src/interact.ts';
+import { ContinuationLog } from '../packages/hub/src/continuation.ts';
 import { inQuietHours } from '../packages/hub/src/quiethours.ts';
 import { Store } from '../packages/hub/src/store.ts';
 import { Triage } from '../packages/hub/src/triage.ts';
@@ -44,6 +45,8 @@ const opt = (name: string, dflt?: string) => {
 const outDir = resolve(opt('out', join(import.meta.dir, '..', '.replay'))!);
 const days = Number(opt('days', '30'));
 const readily = (opt('readily', 'learned') as P.AttentionPrefs['readily']) ?? 'learned';
+/** `--continuation off`: participation by the clock alone, as before continuation.ts, to compare. */
+const useContinuation = opt('continuation', 'on') !== 'off';
 
 function copyLive(): string {
   const given = opt('db');
@@ -111,6 +114,7 @@ function main() {
 
   // Smooth participation, trailing chatter velocity, and closeness as of each message (no lookahead).
   const fold = new Interactions();
+  const conts = new ContinuationLog();
   const wanted = new Map(rows.map((r) => [r.id as string, r]));
   const parts = new Map<string, Participation>();
   const extras = new Map<string, Partial<Facts>>();
@@ -118,17 +122,21 @@ function main() {
   const pending = new Map<string, { id: string; ts: number }[]>();
   for (const m of db
     .query(
-      `SELECT m.id, m.conversation_id AS conv, m.ts, COALESCE(i.person_id, m.author_id) AS author, m.author_id IN ${SELF_SQL} AS mine
-       FROM message m LEFT JOIN identity i ON i.id = m.author_id WHERE m.ts >= ? AND m.ts <= ? AND m.deleted = 0 ORDER BY m.ts`,
+      `SELECT m.id, m.conversation_id AS conv, m.ts, COALESCE(i.person_id, m.author_id) AS author, m.author_id IN ${SELF_SQL} AS mine,
+         c.shape, m.reply_to_id AS reply_to, (m.mentions_self AND NOT m.mentions_all) AS ms,
+         CASE WHEN m.author_id IN ${SELF_SQL} THEN rtrim(m.body, ' ' || char(9) || char(10) || char(13)) LIKE '%?' END AS q
+       FROM message m LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN conversation c ON c.id = m.conversation_id
+       WHERE m.ts >= ? AND m.ts <= ? AND m.deleted = 0 ORDER BY m.ts`,
     )
     .iterate(from - 60 * DAY, end + HOUR) as Iterable<Row>) {
+    if (m.shape !== 'direct' && m.shape !== 'self') conts.see(m.conv, { id: m.id, author: m.author, ts: m.ts, replyTo: m.reply_to, mine: !!m.mine, question: !!m.mine && !!m.q, mentionsSelf: !!m.ms });
     const r = wanted.get(m.id);
     if (r) {
       const f = JSON.parse(r.facts) as Facts;
       const members = f.members ?? membersOf.get(m.conv);
       const lastOwn = fold.lastOwn(m.conv);
       const chatter = fold.chatter(m.conv, m.ts);
-      const part = participationOf(f.shape, members, lastOwn === null ? null : Math.max(0, m.ts - lastOwn), fold.answerRate(m.conv, m.ts), chatter);
+      const part = participationOf(f.shape, members, lastOwn === null ? null : Math.max(0, m.ts - lastOwn), fold.answerRate(m.conv, m.ts), chatter, 0, useContinuation ? conts.of(m.id) : null);
       parts.set(m.id, part);
       const authorBond = f.author && !f.bot ? r3(bondScale(bondAt(bonds.get(f.author), m.ts))) : undefined;
       const chatBond = f.shape === 'group' ? groupBondAt(peersOf.get(m.conv) ?? [], bonds, m.ts) : undefined;

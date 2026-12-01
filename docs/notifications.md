@@ -29,8 +29,10 @@ The number is worked out from four separate parts (`packages/hub/src/loudness.ts
   chatter-velocity damping (`msgsPerDay` damped inversely with your own message share or reading engagement),
   reading engagement from `place_usage` (`readAffinityOf`: decayed visits and active reading minutes keep read-mostly
   groups and channels warm even when you rarely post), first-contact novelty for brand-new groups with high intimacy
-  or closeness before your first visit or reply, and smooth participation decay (`recent` recency whose half-life
-  scales with intimacy, plus intimacy-scaled long-term `habit`). Bots stay low even in DMs.
+  or closeness before your first visit or reply, and participation: in a DM the recency of your last message (a
+  half-life that scales with intimacy), in a group, channel or thread how much it carries on your conversation there
+  ([Still talking with you](#still-talking-with-you)), plus intimacy-scaled long-term `habit`. Bots stay low even in
+  DMs.
 - **Can wait**: how long it can wait, as a chance over four half-lives (10 minutes, an hour, 6 hours, a week), an
   ordinal logistic model whose cuts are normalized by the number of active cuts so one mark counts as one example. It
   starts from the local model's answer to the alert question (`STOP_QUESTION` against `ALERT_BAR`), plus directness,
@@ -68,6 +70,70 @@ it shows now, minimized. The hub's migration (`bandsWithoutNextLook` in `store.t
 next look to show: the scale's view on each message (`triage.loud_view`), the old check-ins' bands, the answers'
 bands (`attn_answer.band`), and dropped the `next_look` table and the `nextLook` and `times` settings. The model's
 targets are kept by answer, not by band, so they needed nothing; the replay reads next look as show.
+
+### Still talking with you
+
+In a group, channel or thread, "you were talking here" is read from the exchange since your last turn, not from the
+clock (`packages/hub/src/continuation.ts`). The clock forgot a channel in half an hour (a half-life of 27 minutes
+there, 75 in a group of four): an answer to you five hours later in a quiet channel, with nothing between, arrived
+as if you had never spoken there; and in a busy one everything stayed loud for half an hour though the talk had moved
+on.
+
+A fold over each conversation's messages (`Continuations`, beside the interaction fold in `interact.ts`, warmed from
+the last four days) keeps your last turn (your messages ten minutes apart or closer), and for each message from
+someone else within three days of it says:
+
+| Fact | What |
+| --- | --- |
+| `othersSince`, `peopleSince` | messages and people between your turn and it: by far the strongest |
+| `interlocutor` | its author is someone you were talking with: you replied to them, wrote within half an hour after them, or they replied to you or into your chain |
+| `askedQuestion`, `myTurnReplied` | your turn ended with a question mark (read in SQL; no text reaches the fold); your turn answered someone |
+| `replyToMe`, `replyInChain`, `replyElsewhere` | it replies to you; to a reply in your chain; to a message outside it, someone else's exchange |
+| `afterLull` | the first message after five quiet minutes: a new topic more often |
+| `sinceMine` | how long since your turn: barely matters once the rest is known |
+
+`continuationScore` turns them into the chance you answer it, a logistic model fitted on the backtest below; a reply
+to you or a mention is 1. `continuationRecent` maps that chance onto the 0-to-1 participation the loudness weighs
+(`part.recent`): 0.06 and below is 0, 0.55 and above is 1, which lines it up with the clock's at equal answer rates
+(both answered about 31% of the time between 0.7 and 0.9). A reply to you or a mention are weighed as such elsewhere
+(they set want and can-wait on their own), so participation counts only the exchange's shape. Where there is no
+turn of yours in the last three days, and in DMs, participation is the clock's as before. A message that carries on
+your conversation says so in its reasons, *Carries on your conversation here*, and is read by the local model for
+the alert question (participation 0.25 or more), as one the clock thought recent was.
+
+**The backtest** (`scripts/continuation-backtest.ts`, on a copy: `--db <copy>`). Every message from someone else in
+a group, channel or thread you wrote in within the last two years (imported history included), within three days of
+your last turn: 44,820 on one person's hub (2026-12-01). The label is what you did: your next message came within
+three hours and replies to it, or at most two messages came between them; or you reacted to it. The weights were
+fitted on messages before 2026-11-04 and tested on the 13,447 after. "Away" is your last message more than 15
+minutes before it: there a notification is what would bring you.
+
+| Held out, away | AUC | precision / recall at the clock's volume (24.5 a day) |
+| --- | ---: | ---: |
+| clock (as before) | 0.681 | 11.5% / 29.7% |
+| continuation | 0.887 | 22.0% / 56.6% |
+
+At the bar for asking the local model (participation 0.25), at about the same count a day, it trades 16.6 messages a
+day the clock picked that you answered 1.6% of the time for 13.9 a day you answered 18.8% of the time. By shape,
+away and not about you, over the whole two years:
+
+| What came between | messages | answered | the clock had it at 0.25 or more |
+| --- | ---: | ---: | ---: |
+| 0 to 3 messages, under an hour | 1,210 | 35% | 99% |
+| 0 to 3 messages, 1 to 6 hours | 1,479 | 34% | 42% |
+| 0 to 3 messages, 6 to 24 hours | 1,168 | 31% | 0% |
+| 0 to 3 messages, 1 to 3 days | 528 | 41% | 0% |
+| 4 to 10 messages | 4,328 | 21% | 29% |
+| over 10 messages | 27,927 | 3% | 5% |
+| an explicit reply to someone else | 8,316 | 2% | 6% |
+
+The hours do not matter; what came between does. The loudness replay over the last 30 days
+(`scripts/loudness-replay.ts`, `--continuation off` for the clock) moves about four messages a day from unread or the inbox
+to a silent show (silent shows, once a chat's ten minutes: 36.7 a day against 35.1) and changes no sound; of the
+messages you answered within 30 minutes, 79.4% were at show or louder (78.8% by the clock). It replays the local
+model's stored answers only, so a message that becomes one to ask cannot sound there; live, it is asked. Limits: the label is an answer, so a message you were glad to read and did not answer counts
+as a miss; few channels (45 answered over two years), most of the signal is groups; history imported from before
+the hub has no notifications, so it is free of the old model's bias, but the weeks since are not.
 
 ### Why, on every message
 

@@ -14,6 +14,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import { QUIET_CONVS_SQL, QUIET_VARIANTS_SQL } from './feed.ts';
+import { CONTINUATION_HORIZON, ContinuationLog, type ContinuationFacts } from './continuation.ts';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -388,12 +389,39 @@ function dmPeer(db: Database, conv: string): string | null {
  * The live hub's fold: catches up from the database by row order before each decision. The first call folds the
  * last two months, about a second on a busy hub.
  */
+interface LoggedMessage {
+  id: string;
+  conv: string;
+  ts: number;
+  author: string | null;
+  mine: number;
+  shape: string;
+  reply_to: string | null;
+  /** Yours: it ends with a question mark (read in SQL, so no text reaches the fold). */
+  q: number | null;
+  /** It mentions you (not @everyone). */
+  ms: number;
+}
+
+const LOGGED_SQL = `SELECT m.rowid AS rid, m.id, m.conversation_id AS conv, m.ts, m.deleted, COALESCE(i.person_id, m.author_id) AS author, m.author_id IN ${SELF_SQL} AS mine,
+  c.shape, m.reply_to_id AS reply_to, CASE WHEN m.author_id IN ${SELF_SQL} THEN rtrim(m.body, ' ' || char(9) || char(10) || char(13)) LIKE '%?' END AS q, (m.mentions_self AND NOT m.mentions_all) AS ms
+  FROM message m LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN conversation c ON c.id = m.conversation_id`;
+
 export class InteractionLog {
   readonly fold = new Interactions();
+  /** The exchange in each group, channel and thread (continuation.ts), folded from the same messages. */
+  readonly continuations = new ContinuationLog();
   private cursor = -1;
   private peers = new Map<string, string | null>();
 
   constructor(private db: Database) {}
+
+  private take(m: LoggedMessage, fold = true) {
+    const mine = !!m.mine;
+    if (fold) this.fold.message({ conv: m.conv, ts: m.ts, author: m.author, mine });
+    if (m.shape === 'direct' || m.shape === 'self') return;
+    this.continuations.see(m.conv, { id: m.id, author: m.author, ts: m.ts, replyTo: m.reply_to, mine, question: mine && !!m.q, mentionsSelf: !!m.ms });
+  }
 
   catchUp(now = Date.now()) {
     const db = this.db;
@@ -407,20 +435,24 @@ export class InteractionLog {
         )
         .iterate(since, top.r ?? 0) as Iterable<InteractMessage>)
         this.fold.message({ ...m, mine: !!m.mine });
+      // The exchange needs only the days a turn of yours still counts, and a day before them for what you replied to.
+      for (const m of db.query(`${LOGGED_SQL} WHERE m.ts >= ? AND m.deleted = 0 AND m.rowid <= ? AND m.conversation_id NOT IN ${QUIET_CONVS_SQL} ORDER BY m.ts`).iterate(now - CONTINUATION_HORIZON - DAY, top.r ?? 0) as Iterable<LoggedMessage>)
+        this.take(m, false);
       this.cursor = top.r ?? 0;
     }
     for (;;) {
-      const rows = db
-        .query(
-          `SELECT m.rowid AS rid, m.conversation_id AS conv, m.ts, m.deleted, COALESCE(i.person_id, m.author_id) AS author, m.author_id IN ${SELF_SQL} AS mine
-           FROM message m LEFT JOIN identity i ON i.id = m.author_id WHERE m.rowid > ? ORDER BY m.rowid LIMIT 2000`,
-        )
-        .all(this.cursor) as (InteractMessage & { rid: number; deleted: number })[];
+      const rows = db.query(`${LOGGED_SQL} WHERE m.rowid > ? ORDER BY m.rowid LIMIT 2000`).all(this.cursor) as (LoggedMessage & { rid: number; deleted: number })[];
       const quiet = rows.length ? new Set((db.query(`SELECT id FROM conversation WHERE variant IN ${QUIET_VARIANTS_SQL}`).all() as { id: string }[]).map((r) => r.id)) : new Set<string>();
-      for (const m of rows) if (!m.deleted && !quiet.has(m.conv)) this.fold.message({ conv: m.conv, ts: m.ts, author: m.author, mine: !!m.mine });
+      for (const m of rows) if (!m.deleted && !quiet.has(m.conv)) this.take(m);
       if (rows.length) this.cursor = rows[rows.length - 1].rid;
       if (rows.length < 2000) break;
     }
+  }
+
+  /** A message from someone else in a group, channel or thread: the exchange as it stood just before it, if you took part in the last three days. */
+  continuation(messageId: string): ContinuationFacts | null {
+    this.catchUp();
+    return this.continuations.of(messageId);
   }
 
   /** Every interaction feature for a message from `author` in `conv` at `t`. */
