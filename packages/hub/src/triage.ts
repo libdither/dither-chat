@@ -130,6 +130,11 @@ export class Triage {
     this.interact();
   }
 
+  /** The live interaction + continuation fold (interact.ts), shared with elsewhere relevance scoring. */
+  interactionLog(): InteractionLog {
+    return this.interact();
+  }
+
   private interact(): InteractionLog {
     this.interactions ??= new InteractionLog(this.store.db);
     this.interactions.catchUp();

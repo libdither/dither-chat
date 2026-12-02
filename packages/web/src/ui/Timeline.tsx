@@ -75,8 +75,8 @@ import {
 import { mailRev } from '../versions.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill, threadsFailed } from '../mail/chats.ts';
 import { openPalette } from './Palette.tsx';
-import { BackBar, DraftPillButton, ElsewhereRows, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder } from './MailChat.tsx';
-import { threadRows } from '../mail/elsewhere.ts';
+import { ElsewhereMenu, ElsewhereRows } from './Elsewhere.tsx';
+import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder } from './MailChat.tsx';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
 import { openAbout } from '../opening.ts';
@@ -423,6 +423,8 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
         <button class="hdr-btn" data-track="search here" title={all ? 'Search in every chat with them' : 'Search in this conversation'} aria-label={all ? 'Search in every chat with them' : 'Search in this conversation'} onClick={() => go({ view: 'search', q: `in:${all ? chat!.person.id : c.id}` })}>
           <Icon name="search" size={16} />
         </button>
+        {/* Elsewhere (ui/Elsewhere.tsx): at-a-glance activity across groups, threads & posts, plus DM widening. */}
+        {chat ? <ElsewhereMenu person={chat.person} /> : isDirect && person && !person.isSelf && <ElsewhereMenu person={person} />}
         <LevelMenu c={c} also={all ? chat!.directs.filter((d) => d.id !== c.id) : undefined} />
         <button class={`hdr-btn phone-hide ${detailsShown() ? 'on' : ''}`} data-track="details" onClick={() => showDetails(!detailsShown())} title="Details" aria-label="Details">
           <Icon name="panel" size={16} />
@@ -1596,10 +1598,18 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   // Mail (mail/chats.ts): the subject where the thread changes, except in the thread's own chat, which it names.
   const ownThread = tkey.startsWith('c:mth_');
   let lastThread: string | null = null;
-  // What a person wrote in threads with others (MailChat.tsx ElsewhereRows), a row per thread at its own time among the
-  // chat's own messages, under its own day.
-  const elsewherePerson = tkey.startsWith('p:') ? db.persons.get(tkey.slice(2)) : undefined;
-  const elsewhere = elsewherePerson ? threadRows(t?.elsewhere ?? []) : [];
+  // Unified elsewhere rows (docs/chats.md "Elsewhere", ui/Elsewhere.tsx): multi-person mail threads, group chats,
+  // channels and public posts, gathered per day gap between DM messages on both multi-route chats and 1-route DMs.
+  const elsewherePerson = tkey.startsWith('p:')
+    ? db.persons.get(tkey.slice(2))
+    : tkey.startsWith('c:')
+      ? (() => {
+          const dc = db.conversations.get(tkey.slice(2));
+          return dc?.shape === 'direct' && dc.peerPersonId ? db.persons.get(dc.peerPersonId) : undefined;
+        })()
+      : undefined;
+  const elsewhereWiden: P.Widen = elsewherePerson && !elsewherePerson.isSelf ? (elsewherePerson.widen ?? 'relevant') : 'off';
+  const elsewhere = elsewherePerson && !elsewherePerson.isSelf && elsewhereWiden !== 'off' ? (t?.elsewhere ?? []) : [];
   let ew = 0;
   const elsewhereUpTo = (ts: number) => {
     while (ew < elsewhere.length && elsewhere[ew].ts <= ts) {
@@ -1610,7 +1620,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         const span = setDaySpan(day);
         items.push(<div key={`day-${span.key}`} class="day-sep"><span>{dayLabel(day)}</span></div>);
       }
-      items.push(<ElsewhereRows key={`ew-${elsewhere[from].place}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} rows={elsewhere.slice(from, ew)} />);
+      const chunk = elsewhere.slice(from, ew);
+      items.push(<ElsewhereRows key={`ew-${chunk[0].messageId}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} items={chunk} widen={elsewhereWiden} />);
       above = null;
     }
   };
@@ -2645,6 +2656,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
     return (
       <section class="pane feed-pane">
         <ConvHeader c={c} onBack={onBack} />
+        <BackBar place={c.id} />
         <FeedViewLazy c={c} />
       </section>
     );
@@ -2655,6 +2667,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
     ) : (
       <section class="pane feed-pane">
         <ConvHeader c={c} onBack={onBack} />
+        <BackBar place={c.id} />
         <PostsListLazy c={c} />
       </section>
     );
@@ -2687,6 +2700,8 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           {voice && !room && !canCall(c) && <div class="voice-note"><Icon name="voice" size={14} /> No account here can join its voice. This is the channel's text chat.</div>}
           {voice && <VoicePeople conversationId={c.id} size={22} names class="voice-here" />}
           <ActivityStrip conversationId={c.id} />
+          {/* Opened from a row in someone's chat (ui/TheirGroups.tsx): back to them. */}
+          <BackBar place={c.id} />
           <NotStartedNote c={c} />
           <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
         </>

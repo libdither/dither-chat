@@ -3379,7 +3379,27 @@ export class Store {
   personView(r: Row, identityIds?: string[], vias?: Map<string, { via: string; url: string | null }[]>): P.PersonView {
     const ids = identityIds ?? (this.db.query('SELECT id FROM identity WHERE person_id = ?').all(r.id) as Row[]).map((x) => x.id);
     const avatar = !r.avatar_url ? null : vias ? this.media(r.avatar_url, pickVia(vias.get(r.id), r.avatar_url)) : this.personPicture(r.id, r.avatar_url);
-    return { id: r.id, name: r.name, avatar, starred: false, isSelf: !!r.is_self, identityIds: ids, nameSource: (r.name_source ?? 'network') as P.NameSource, ...(ids.length > 1 && r.face_id ? { faceId: r.face_id } : {}), ...(ids.length > 1 && r.face_pinned ? { facePinned: true } : {}), ...(ids.length > 1 && r.picture_identity_id ? { pictureIdentityId: r.picture_identity_id } : {}), ...(r.name_identity_id && r.name_field ? { nameFrom: { identityId: r.name_identity_id, field: r.name_field } } : {}), ...(r.nickname ? { nickname: r.nickname } : {}) };
+    return { id: r.id, name: r.name, avatar, starred: false, isSelf: !!r.is_self, identityIds: ids, nameSource: (r.name_source ?? 'network') as P.NameSource, ...(ids.length > 1 && r.face_id ? { faceId: r.face_id } : {}), ...(ids.length > 1 && r.face_pinned ? { facePinned: true } : {}), ...(ids.length > 1 && r.picture_identity_id ? { pictureIdentityId: r.picture_identity_id } : {}), ...(r.name_identity_id && r.name_field ? { nameFrom: { identityId: r.name_identity_id, field: r.name_field } } : {}), ...(r.nickname ? { nickname: r.nickname } : {}), ...(this.widens().has(r.id) ? { widen: this.widens().get(r.id) } : {}) };
+  }
+
+  private widened: Map<string, P.Widen> | null = null;
+  /** Whose chat changed its elsewhere level from the default (`relevant`, elsewhere.ts): by person, read once and kept. */
+  widens(): Map<string, P.Widen> {
+    if (!this.widened) {
+      this.widened = new Map();
+      for (const r of this.db.query(`SELECT chat_id, level FROM chat_widen WHERE chat_id LIKE 'person:%'`).all() as Row[]) {
+        const raw = String(r.level);
+        const lv: P.Widen = raw === 'off' || raw === 'relevant' || raw === 'active' || raw === 'all' ? raw : raw === 'shared' ? 'active' : 'relevant';
+        if (lv !== 'relevant') this.widened.set(String(r.chat_id).slice(7), lv);
+      }
+    }
+    return this.widened;
+  }
+  /** A person's chat was widened or narrowed (elsewhere.ts setWiden): their view goes out again. */
+  noteWiden(personId: string, level: P.Widen) {
+    if (level === 'relevant') this.widens().delete(personId);
+    else this.widens().set(personId, level);
+    this.dirty.persons.add(personId);
   }
 
   /**

@@ -1124,6 +1124,8 @@ const CONVS: DemoConv[] = [
       [DAY + 60, M.ferrous, 'crane or naersk in 2026?'],
       [DAY + 55, M.kai, 'crane, no contest'],
       [DAY - 200, M.self, '+1 crane, I use it for libdither'],
+      // An answer to you from someone you DM: their chat shows it once you widen it (docs/chats.md "Their groups").
+      [3 * H, M.kai, 'same, the deps cache is one line in CI. want the snippet?', { reply: 2 }],
       [2 * H, M.ferrous, `${at(M.self)} do you cache the deps derivation in CI?`, { reply: 2 }],
     ],
     unread: 1,

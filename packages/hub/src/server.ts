@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import type * as P from '@dither-chat/protocol';
 import type { DownloadAs } from '@dither-chat/protocol';
 import { chatIdOf, chatRef, chatRoutes, chatView, chooseRoute, defaultRoute, isEmailRoute, parseCursor } from './chats.ts';
-import { ATTACHMENT_LIMITS, CALENDAR_URL_DEFAULT, LIVE_RESUME, calendarAccountUrl, CLICK_BODY_MAX, directTarget, discordEmojiUrl, downloadsAs, IMPORT_CHUNK, KEPT_KINDS, MAX_UPLOAD, NETWORK_META, NETWORKS, postIdOf, PICTURE_MAX as P_PICTURE_MAX, PICTURE_TYPES as P_PICTURE_TYPES, RETENTION_GUARDED, RULE_LEVELS, CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, RUNGS, sendBlocker, UPLOAD_CHUNK, WATCH_EVERY } from '@dither-chat/protocol';
+import { ATTACHMENT_LIMITS, CALENDAR_URL_DEFAULT, LIVE_RESUME, calendarAccountUrl, CLICK_BODY_MAX, directTarget, discordEmojiUrl, downloadsAs, IMPORT_CHUNK, KEPT_KINDS, MAX_UPLOAD, NETWORK_META, NETWORKS, postIdOf, PICTURE_MAX as P_PICTURE_MAX, PICTURE_TYPES as P_PICTURE_TYPES, RETENTION_GUARDED, RULE_LEVELS, CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, RUNGS, sendBlocker, WIDENS, UPLOAD_CHUNK, WATCH_EVERY } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { ACCOUNT_COLORS, loudViewOf, type Store } from './store.ts';
 import type { AdapterSocketData, Supervisor } from './supervisor.ts';
@@ -79,7 +79,8 @@ import type { Notices } from './notices/index.ts';
 import type { Approvals } from './approvals.ts';
 import { mailPeople } from './mail/people.ts';
 import { mailPlaces } from './mail/places.ts';
-import { personPage } from './mail/chatpage.ts';
+import { mailElsewhere, personPage } from './mail/chatpage.ts';
+import { chatElsewhere, isWiden, setWiden, summarizeElsewherePlaces, widenOf } from './elsewhere.ts';
 import { isRung, setPlaceRung } from './rungs.ts';
 import { Adding, profileLinksOf, requestHeld, requestViews } from './add.ts';
 import { feedRefusalFor, isFeed } from './feed.ts';
@@ -1531,7 +1532,21 @@ export class HubServer {
       return page ? ok(page) : bad('no such message', 404);
     }
     if ((m = path.match(/^\/api\/conversations\/([\w-]+)\/messages$/)) && num('after') !== null) return ok(s.messagesAfter(m[1], num('after')!, Math.min(num('limit') ?? 60, 200)));
-    if ((m = path.match(/^\/api\/conversations\/([\w-]+)\/messages$/))) return ok(s.messages(m[1], num('before'), Math.min(num('limit') ?? 60, 200)));
+    if ((m = path.match(/^\/api\/conversations\/([\w-]+)\/messages$/))) {
+      const before = num('before');
+      const page: P.MessagePage = s.messages(m[1], before, Math.min(num('limit') ?? 60, 200));
+      const conv = s.conversationView(m[1]);
+      if (conv?.shape === 'direct' && conv.peerPersonId && !s.one('SELECT 1 FROM person WHERE id = ? AND is_self = 1', conv.peerPersonId) && widenOf(s, `person:${conv.peerPersonId}`) !== 'off') {
+        const lo = page.hasMore && page.messages.length ? page.messages[0].ts : 0;
+        const hi = before ?? Number.MAX_SAFE_INTEGER;
+        const places = mailPlaces(this.opts.mail);
+        const mail = places?.chat ? mailElsewhere(this.opts.mail!, places, s, conv.peerPersonId, lo, hi) : [];
+        const chat = chatElsewhere(s, conv.peerPersonId, lo, hi, { triage: this.triage });
+        const elsewhere = [...mail, ...chat].sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
+        if (elsewhere.length) return ok({ ...page, elsewhere });
+      }
+      return ok(page);
+    }
     if ((m = path.match(/^\/api\/persons\/([\w-]+)\/profile$/)) || (m = path.match(/^\/api\/identities\/([\w-]+)\/profile$/))) {
       const p = s.profile(path.startsWith('/api/persons/') ? { personId: m[1] } : { identityId: m[1] });
       const mail = p && mailPeople(this.opts.mail)?.profile(p.identityIds);
@@ -1956,10 +1971,26 @@ export class HubServer {
       if (!ref) return bad('no such chat', 404);
       const id = chatIdOf(ref);
       const convs = () => [...new Set(chatRoutes(s, ref).filter((r) => !isEmailRoute(r)).map((r) => r.conversationId))];
-      if (!m[2] && method === 'GET') return ok(chatView(s, ref));
+      if (!m[2] && method === 'GET') {
+        if (ref.kind === 'person' && (url.searchParams.get('elsewhere') === '1' || url.searchParams.get('counts') === '1')) {
+          const now = Date.now();
+          const places = mailPlaces(this.opts.mail);
+          const mail = places?.chat ? mailElsewhere(this.opts.mail!, places, s, ref.personId, 0, now + 1, now) : [];
+          const chat = chatElsewhere(s, ref.personId, 0, now + 1, { triage: this.triage, now, limit: 300 });
+          return ok(chatView(s, ref, { elsewherePlaces: summarizeElsewherePlaces([...mail, ...chat], now) }));
+        }
+        return ok(chatView(s, ref));
+      }
       if (!m[2] && method === 'PATCH') {
-        const b = await body<{ route?: { conversationId?: unknown; accountId?: unknown } | null; name?: unknown }>();
+        const b = await body<{ route?: { conversationId?: unknown; accountId?: unknown } | null; name?: unknown; widen?: unknown }>();
         if (b.name !== undefined) return bad(NICKNAME_MOVED);
+        // Elsewhere (docs/chats.md): only a person's chat has it.
+        if (b.widen !== undefined) {
+          if (ref.kind !== 'person') return bad('only a person\'s chat shows activity elsewhere', 409);
+          if (!isWiden(b.widen)) return bad(`widen: one of ${WIDENS.join(', ')}`);
+          setWiden(s, id, b.widen);
+          this.flush();
+        }
         if (b.route !== undefined) {
           const r = b.route === null ? null : { conversationId: String(b.route.conversationId ?? ''), accountId: String(b.route.accountId ?? '') };
           if (!chooseRoute(s, ref, r)) return bad('that is not a route of this chat', 409);
@@ -1971,10 +2002,18 @@ export class HubServer {
         const before = parseCursor(url.searchParams.get('before'));
         const limit = Math.min(num('limit') ?? 60, 200);
         // With mail (docs/mail.md "Mail as chats"): their mail with you alone, merged in by the same cursor, and what
-        // they wrote in threads with others in the page's range.
+        // they wrote elsewhere (multi-person mail threads, group chats, channels and public posts) in the page's range.
         const places = ref.kind === 'person' ? mailPlaces(this.opts.mail) : null;
-        if (ref.kind === 'person' && places?.chat) return ok(personPage(this.opts.mail!, places, s, ref.personId, before, limit));
-        return ok(ref.kind === 'person' ? s.personTimeline(ref.personId, before, limit) : s.mergedTimeline([ref.conversationId], before, limit));
+        if (ref.kind !== 'person') return ok(s.mergedTimeline([ref.conversationId], before, limit));
+        const level = widenOf(s, id);
+        const page: P.MessagePage = places?.chat
+          ? personPage(this.opts.mail!, places, s, ref.personId, before, limit, Date.now(), { elsewhere: level !== 'off' })
+          : s.personTimeline(ref.personId, before, limit);
+        if (level === 'off') return ok(page);
+        const lo = page.hasMore && page.messages.length ? page.messages[0].ts : 0;
+        const chat = chatElsewhere(s, ref.personId, lo, before ? before.ts : Number.MAX_SAFE_INTEGER, { triage: this.triage });
+        if (!chat.length) return ok(page);
+        return ok({ ...page, elsewhere: [...(page.elsewhere ?? []), ...chat].sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1)) });
       }
       if (m[2] === '/messages' && method === 'POST') {
         const b = await body<SendBody & { route?: { conversationId?: string; accountId?: string } }>();

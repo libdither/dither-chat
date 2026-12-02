@@ -225,15 +225,16 @@ asked for, never copied into the message table.
   is either side's. A person you only mail with has a chat too.
 - **What they wrote elsewhere** (`MessagePage.elsewhere`, `ElsewhereView`): their messages, to you (To or Cc), in
   threads with others, in the page's range (from its oldest message, or the start on the last page, up to where the
-  newer page began, or now), newest last. Each has its excerpt (three lines, 280 characters of the words above the
-  quote) and `awaits`: to you, or naming you, under a week old, and you have neither written in nor opened the thread
-  since (where mail's attention has folded the thread, the turn it says you owe must cover it). The chat
-  (`ui/MailChat.tsx` `ElsewhereRows`) draws one row per thread, at their newest message there, under its own day line:
-  `✉ <subject> · with <others> · <time> ⌄`. The whole line opens and closes the row; open, it shows the text and
-  "Answer there" (or "Open there" when nothing awaits you), which opens the thread at that message with "Back to <their full name>" over it. A thread that awaits
-  you starts open, the rest closed; one you closed while it waits says "Waiting on you" at the right. Right-click or
-  long-press: "Open in <subject>" and "Hide in this chat"; hidden threads leave a faint "1 hidden thread · Show" line in
-  their place. On a narrow row "with …" goes first, then the subject is cut.
+  newer page began, or now), newest last. Scored on the same unified relevance scale (`hub/src/elsewhere.ts`
+  `scoreElsewhere`, docs/chats.md "Elsewhere") as chat groups, channels and public posts — weighing thread size
+  (`1 / log2(participants)`), `To:` vs `Cc:`, replies to your mail and prior participation — and rendered by one
+  unified `ElsewhereRows` component (`ui/Elsewhere.tsx`). Each has its excerpt (three lines, 280 characters of the
+  words above the quote) and `awaits`: to you in a relevant thread, under a week old, and you have neither written in
+  nor opened the thread since (where mail's attention has folded the thread, the turn it says you owe must cover it).
+  Promoted rows show a 1-click jump button on the subject (`✉ <subject> · with <others>`), a 1-line preview and a
+  toggle chevron; lower-relevance threads (such as large `Cc:` blasts) fold into the gap's compacted summary line until
+  expanded or widened. A thread that awaits you starts open; right-click or long-press offers "Open in <subject>" and
+  "Hide in this chat".
 - **Rungs** (`RUNGS`: `hidden`, `closed`, `open`): how a thread shows in a person's chat, when you chose
   (`PUT /api/rungs {view, place, rung}`, `null` takes it back; table `place_rung`; `view` is `person:<id>`, `place` the
   thread). Kept on the hub, so a row you closed on one device is closed on the others. Without a choice the row is

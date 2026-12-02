@@ -685,8 +685,8 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     }
     // A kept copy needs only what changed since it was kept: messages after its newest, and edits inside it.
     const from = t.from;
-    // The hub's sync of timelines knows chat only: one with mail is asked for again.
-    const caught = !older && !!from && t.messages.length > 0 && !holdsMail(key) ? await syncTimelines([t], () => from) : 'refused';
+    // The hub's sync of timelines knows chat only: one with mail or their groups is asked for again.
+    const caught = !older && !!from && t.messages.length > 0 && !byPages(key) ? await syncTimelines([t], () => from) : 'refused';
     // No network: what is shown stays, and the sync after the next connection brings it up to date, or a try of its
     // own when the socket outlived the blip.
     if (caught === 'failed') return void retryKept(key);
@@ -872,6 +872,23 @@ export function openMessage(conversationId: string, messageId: string) {
 }
 
 /** Load a timeline's newest page again, keeping what it held. */
+/**
+ * A timeline whose pages carry more than the chat's own messages, which the hub's sync of timelines does not: mail, and
+ * a DM showing activity elsewhere (docs/chats.md "Elsewhere"). It is brought up to date by its pages.
+ */
+function byPages(key: string): boolean {
+  if (holdsMail(key)) return true;
+  if (key.startsWith('p:')) return (db.persons.get(key.slice(2))?.widen ?? 'relevant') !== 'off';
+  if (key.startsWith('c:')) {
+    const c = db.conversations.get(key.slice(2));
+    if (c?.shape === 'direct' && c.peerPersonId) {
+      const p = db.persons.get(c.peerPersonId);
+      if (p && !p.isSelf) return (p.widen ?? 'relevant') !== 'off';
+    }
+  }
+  return false;
+}
+
 /** What they wrote elsewhere, by message: newer copies replace older ones. */
 function mergeElsewhere(had: P.ElsewhereView[] | undefined, got: P.ElsewhereView[]): P.ElsewhereView[] {
   const by = new Map((had ?? []).map((e) => [e.messageId, e]));
@@ -880,14 +897,14 @@ function mergeElsewhere(had: P.ElsewhereView[] | undefined, got: P.ElsewhereView
 }
 
 /**
- * A timeline with mail, brought up to date after mail moved (a message, a read, a send): its newest page again, laid
- * over what it holds, so nothing it shows goes away meanwhile.
+ * A timeline with mail or elsewhere rows, brought up to date by its newest page laid over what it holds, so nothing it
+ * shows goes away meanwhile.
  */
 async function refreshMail(key: string) {
   const t = timelines.get(key);
   if (!t || t.loading || t.detached) return;
   const [kind, id] = [key.slice(0, 1), key.slice(2)];
-  const url = kind === 'p' ? `/api/chats/person:${id}/messages` : mailPageUrl(id);
+  const url = kind === 'p' ? `/api/chats/person:${id}/messages` : isMailPlace(id) ? mailPageUrl(id) : `/api/conversations/${id}/messages`;
   const page = await api<P.MessagePage>(`${url}?limit=60`).catch(() => null);
   if (!page || timelines.get(key) !== t) return;
   page.identities.forEach(putIdentity);
@@ -951,7 +968,7 @@ async function catchUp(key: string) {
   if (!t || catching.has(key)) return;
   catching.add(key);
   try {
-    if (holdsMail(key)) await refreshMail(key);
+    if (byPages(key)) await refreshMail(key);
     else if (!pos || (await syncTimelines([t], () => pos)) === 'refused') await reload(key);
   } finally {
     catching.delete(key);
