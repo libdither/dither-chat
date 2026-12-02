@@ -281,6 +281,33 @@ extractors). Declared attachment sizes are also checked when a send enters the s
 timeouts scale with payload size (at least 180 s, up to 10 min). Forward stays capped at 25 MiB because it reads
 attachments into memory.
 
+## Shrinking files on the hub
+
+Chunked uploads (`POST /api/uploads/start`) accept up to `MAX_RAW_UPLOAD` (250 MiB, within a 2 GiB total spool budget
+`MAX_UPLOAD_SPOOL`, refusing past that with HTTP 507) so oversized media can be inspected and compressed on the hub
+(`packages/hub/src/transform.ts`) before sending:
+
+```
+GET    /api/uploads/tools                  → { image, video, audio }
+GET    /api/uploads/:id/file               bytes for composer preview (Range + mediaHeaders)
+POST   /api/uploads/:id/options            { targetBytes? | conversationId, accountId? } → UploadOptionsView
+POST   /api/uploads/:id/transform          { optionId, targetBytes? | conversationId, accountId? } → UploadTransformJob
+GET    /api/uploads/transforms/:jobId      → UploadTransformJob (404 once gone or after restart)
+DELETE /api/uploads/transforms/:jobId      cancels and kills the process group
+```
+
+- **Byte-sniffed & hardened:** file types come from `fileinfo.analyze` + `ffprobe` (never trusting the client's MIME).
+  Images run through ImageMagick (`magick` with explicit coder prefixes, `-limit memory/map/disk`, `-auto-orient`,
+  `-strip`); video, animated GIF→MP4, and audio run through `ffmpeg` (`-nostdin -protocol_whitelist file`, bounded
+  `-threads 2`, `nice -n 15`, 1 video encode at a time).
+- **Verified sizes & honest floors:** video tries fast capped CRF first and falls back to 2-pass average bitrate only if
+  the first pass exceeds `targetBytes`; images do at most two bounded retries and audio at most one. Videos or audio too long to fit
+  at a watchable bitrate (<150 kbps video, <24 kbps audio, or >60 min video) report `canFit: false` with a plain reason.
+- **First-class derived uploads:** a finished transform is adopted into the upload spool (`Uploads.adoptFile`) as its
+  own upload id with `from: <originalId>`, so previewing, sending, `SendQueue`, `SendLater`, restart survival, and sweep
+  all work identically. Deleting the original cascades to unheld derived uploads. Progress broadcasts live as
+  `{ t: 'uploadTransform', job }`.
+
 ## Tests
 
 - `packages/hub/test/uploads.test.ts`: streaming over the cap, a dropped connection leaving no partial file, pieces

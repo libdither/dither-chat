@@ -18,6 +18,8 @@
         matrix-continuwuity # local Matrix homeserver for the adapter testbed
         sqlite
         libjxl.bin          # cjxl/djxl: pictures kept as JPEG XL and rebuilt for devices without it (hub jxl.ts)
+        ffmpeg-headless     # ffmpeg/ffprobe: hub-side video/audio inspection and compression (hub transform.ts)
+        imagemagick         # magick: hub-side image compression and format conversion (hub transform.ts)
       ];
       waBridge = pkgs: pkgs.callPackage ./packages/adapter-whatsapp/bridge/package.nix { };
     in {

@@ -41,6 +41,7 @@ import type { EventRsvp, FeedItem, HomeFeed, HomeReason, PostFact, ReplyGate } f
 import type { MixOrder } from './mix.ts';
 import type { PostPollDraft } from './compose.ts';
 import type { NoticesBoot } from './notices.ts';
+import type { UploadTransformJob } from './transform.ts';
 
 export interface AccountView {
   id: string;
@@ -327,6 +328,8 @@ export interface UploadView {
   name: string;
   mime: string;
   size: number;
+  /** Original upload id when this upload was produced by a hub transform (transform.ts). */
+  from?: string;
 }
 
 /**
@@ -1885,6 +1888,8 @@ export type ClientEvent =
    * pending copy by id before the answer to its POST arrives. Of the moment, like `typing`: not journaled.
    */
   | { t: 'sent'; conversationId: string; clientId: string; messageId: string }
+  /** Progress or completion of a hub-side upload transform job (transform.ts). Ephemeral, not journaled. */
+  | { t: 'uploadTransform'; job: UploadTransformJob }
   /**
    * The hub's send queue (docs/sync.md "The send queue"): every send still open (queued, sending, held, in doubt,
    * failed) and the ones sent in the last two minutes, whole. `now` is the hub's clock, for a countdown's seconds.
