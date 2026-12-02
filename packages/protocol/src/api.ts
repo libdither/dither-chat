@@ -21,6 +21,7 @@ import type {
   Shape,
   SpaceKind,
   TriageDecision,
+  UploadLimits,
   Variant,
 } from './ontology.ts';
 import type { ArrangeSettings, UsageKind, UsageView } from './usage.ts';
@@ -59,6 +60,8 @@ export interface AccountView {
   self?: AccountSelfView;
   /** A calendar account's service address (docs/calendar.md); null when its config has none that works. */
   url?: string | null;
+  /** Dynamic per-file upload limit reported by the adapter (e.g. Discord Nitro, Matrix homeserver config). */
+  uploadLimits?: UploadLimits;
 }
 
 /** How an account that dither-accounts runs came to be there, and where its page is. */
@@ -184,6 +187,8 @@ export interface SpaceView {
   nativeMute: NativeMute | null;
   /** Present when no account is in this space and its stored history is kept frozen (read-only). */
   frozen?: FrozenPlaceView;
+  /** Space-level upload limit reported by the adapter (e.g. Discord server boost tier). */
+  uploadLimits?: UploadLimits;
 }
 
 export interface SpaceEdgeView {

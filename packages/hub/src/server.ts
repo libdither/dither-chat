@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import type * as P from '@dither-chat/protocol';
 import type { DownloadAs } from '@dither-chat/protocol';
 import { chatIdOf, chatRef, chatRoutes, chatView, chooseRoute, defaultRoute, isEmailRoute, parseCursor } from './chats.ts';
-import { ATTACHMENT_LIMITS, CALENDAR_URL_DEFAULT, LIVE_RESUME, calendarAccountUrl, CLICK_BODY_MAX, directTarget, discordEmojiUrl, downloadsAs, IMPORT_CHUNK, KEPT_KINDS, MAX_UPLOAD, NETWORK_META, NETWORKS, postIdOf, PICTURE_MAX as P_PICTURE_MAX, PICTURE_TYPES as P_PICTURE_TYPES, RETENTION_GUARDED, RULE_LEVELS, CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, RUNGS, sendBlocker, UPLOAD_CHUNK, WATCH_EVERY } from '@dither-chat/protocol';
+import { ATTACHMENT_LIMITS, CALENDAR_URL_DEFAULT, LIVE_RESUME, calendarAccountUrl, CLICK_BODY_MAX, directTarget, discordEmojiUrl, downloadsAs, formatLimitMb, IMPORT_CHUNK, KEPT_KINDS, MAX_UPLOAD, NETWORK_META, NETWORKS, postIdOf, PICTURE_MAX as P_PICTURE_MAX, PICTURE_TYPES as P_PICTURE_TYPES, RETENTION_GUARDED, RULE_LEVELS, CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, RUNGS, sendBlocker, UPLOAD_CHUNK, WATCH_EVERY } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { ACCOUNT_COLORS, loudViewOf, type Store } from './store.ts';
 import type { AdapterSocketData, Supervisor } from './supervisor.ts';
@@ -548,6 +548,7 @@ export class HubServer {
       pickAccount: (c, a) => this.pickAccount(c, a),
       files: (ids) => this.uploads.names(ids),
       dropFiles: (ids) => this.uploads.remove(ids),
+      checkAttachments: (cid, aid, ids) => this.checkAttachments(cid, aid, ids, false),
       broadcast: (evs) => this.broadcast(evs),
       flush: () => this.flush(),
       messages: (ids) => {
@@ -562,6 +563,7 @@ export class HubServer {
       broadcast: (evs) => this.broadcast(evs),
       files: (ids) => this.uploads.names(ids),
       dropFiles: (ids) => this.uploads.remove(ids),
+      checkAttachments: (cid, aid, ids) => this.checkAttachments(cid, aid, ids, true),
       told: (row) => this.heldTold(row),
       clock: opts.clock,
       upload: (id) => this.uploads.state(id),
@@ -3116,10 +3118,10 @@ export class HubServer {
     const accCaps = JSON.parse(acc.capabilities) as P.Capability[];
     const name = NETWORK_META[conv.network].name;
     if (files.length) {
-      const limit = ATTACHMENT_LIMITS[conv.network];
+      const limit = s.effectiveAttachmentLimit(conversationId, accountId) ?? ATTACHMENT_LIMITS[conv.network];
       if (!accCaps.includes('sendMedia')) return bad(`${acc.label} cannot send files on ${name}`, 409);
       if (files.length > limit.files) return bad(`${name} takes ${limit.files} files at a time`, 413);
-      if (files.some((f) => f.size > limit.bytes)) return bad(`${name} takes files up to ${limit.bytes / 1024 / 1024} MB`, 413);
+      if (files.some((f) => f.size > limit.bytes)) return bad(`${name} takes files up to ${formatLimitMb(limit.bytes)}`, 413);
     }
     // Asked for, but not something this account does: refused rather than sent with a ping or a sound after all.
     const can = accCaps;
@@ -3135,11 +3137,14 @@ export class HubServer {
     const text = lowerForSend(s, conversationId, accCaps, b.body ?? '');
     const preview = files.length || sticker ? null : await this.linkPreview(accountId, text);
     let result: unknown;
+    const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+    // Scale file send timeout with payload size (~8 s per MB, floor 180 s, cap 10 min) so larger files don't land in doubt.
+    const sendTimeout = files.length ? Math.min(600_000, Math.max(180_000, 60_000 + Math.ceil(totalBytes / (128 * 1024)) * 1000)) : undefined;
     try {
       result = await this.sup.command(
         accountId,
         { t: 'send', conversation: conv.nativeId, body: text, replyTo, ...(files.length ? { attachments: files } : {}), ...(preview ? { preview } : {}), ...(sticker ? { sticker } : {}), ...(media.viewOnce ? { viewOnce: true } : {}), ...extras },
-        files.length ? 180_000 : undefined,
+        sendTimeout,
       );
     } finally {
       if (preview?.image) rmSync(preview.image, { force: true });
@@ -3229,6 +3234,22 @@ export class HubServer {
     } catch (e) {
       return { error: `The network refused it: ${(e as Error).message}`, status: 502 };
     }
+  }
+
+  /** Checks declared upload sizes (and optionally count) against the destination's effective limit before queuing/scheduling. */
+  private checkAttachments(conversationId: string, requested: string | undefined, ids: string[], checkCount: boolean): { error: string; status: number } | null {
+    if (!ids.length) return null;
+    const conv = this.store.nativeOf('conversation', conversationId);
+    if (!conv) return null;
+    const accountId = requested ?? this.pickAccount(conversationId);
+    const limit = this.store.effectiveAttachmentLimit(conversationId, accountId) ?? ATTACHMENT_LIMITS[conv.network];
+    const name = NETWORK_META[conv.network].name;
+    if (checkCount && ids.length > limit.files) return { error: `${name} takes ${limit.files} files at a time`, status: 413 };
+    for (const id of ids) {
+      const st = this.uploads.state(id);
+      if (st && st.size > limit.bytes) return { error: `${name} takes files up to ${formatLimitMb(limit.bytes)}`, status: 413 };
+    }
+    return null;
   }
 
   private sendRefusal(conversationId: string, accountId: string | null): string | null {

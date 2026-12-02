@@ -263,7 +263,11 @@
   }
 
   // ------------------------------------------------------------- whitelisting
-  const pickUser = (u) => u && { id: u.id, username: u.username, global_name: u.globalName ?? u.global_name ?? null, discriminator: u.discriminator, avatar: u.avatar, bot: !!u.bot };
+  const pickUser = (u) => {
+    if (!u) return u;
+    const pt = u.premiumType ?? u.premium_type;
+    return { id: u.id, username: u.username, global_name: u.globalName ?? u.global_name ?? null, discriminator: u.discriminator, avatar: u.avatar, bot: !!u.bot, ...(typeof pt === 'number' ? { premium_type: pt } : {}) };
+  };
   const pickChannel = (c) =>
     c && {
       id: c.id,
@@ -279,7 +283,7 @@
       thread_metadata: c.threadMetadata ? { archived: !!c.threadMetadata.archived, locked: !!c.threadMetadata.locked } : c.thread_metadata,
       last_message_id: c.lastMessageId ?? c.last_message_id ?? null,
     };
-  const pickGuild = (g) => g && { id: g.id, name: g.name, icon: g.icon, description: g.description ?? null, rules_channel_id: g.rulesChannelId ?? g.rules_channel_id ?? null };
+  const pickGuild = (g) => g && { id: g.id, name: g.name, icon: g.icon, description: g.description ?? null, rules_channel_id: g.rulesChannelId ?? g.rules_channel_id ?? null, premium_tier: Number(g.premiumTier ?? g.premium_tier ?? 0) || 0 };
   const pickEmoji = (e) => e && { id: e.id ?? null, name: e.name ?? null, animated: !!e.animated };
   const pickAttachment = (a) => a && { id: a.id, filename: a.filename, content_type: a.content_type, size: a.size, width: a.width, height: a.height, url: a.url, proxy_url: a.proxy_url };
   // Discord's own proxy for embed images when there is one: the hub fetches these, and must not hit whatever host a message names.
@@ -528,6 +532,7 @@
     'PRESENCE_UPDATE',
     'PRESENCE_UPDATES',
     'CONNECTION_OPEN_SUPPLEMENTAL',
+    'CURRENT_USER_UPDATE',
   ];
   function subscribeDispatch() {
     const d = mod.Dispatcher;
@@ -722,6 +727,8 @@
         return { channelId: a.channelId, messageId: a.messageId, mentionCount: a.mentionCount };
       case 'TYPING_START':
         return { channelId: a.channelId, userId: a.userId, user: resolveUser(a.userId), nick: nickOf(a.guildId, a.userId) };
+      case 'CURRENT_USER_UPDATE':
+        return { user: pickUser(a.user || currentUser()) };
       default:
         return {};
     }

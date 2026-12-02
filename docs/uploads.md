@@ -261,10 +261,25 @@ GET|PUT /api/sending/cut  { afterMs, atLeast }              Settings → Sending
 
 ## Limits
 
-`MAX_UPLOAD` stays 25 MiB. Uploads no longer sit in the hub's memory, but the adapters still read a file whole to
-send it. Discord's base64-encodes it into the command it hands its client. Signal, WhatsApp, Telegram and Google
-Messages also take `MAX_UPLOAD` as their limit in `ATTACHMENT_LIMITS`. Raising it means checking each network's real
-limit, and streaming in the adapters (dither-accounts' extractors).
+`ATTACHMENT_LIMITS` holds each network's default per-file limit (`10 MB` on Discord without Nitro, `24 MB` on Matrix,
+`25 MB` elsewhere). Adapters can override it dynamically with no protocol bump:
+
+- **Account-level (`{ t: 'uploadLimits', limits }`):** emitted once the session knows its tier or server config (and
+  re-emitted on reconnect; `null` clears a lapsed limit). Discord reports Nitro tiers from `currentUser().premiumType`
+  (Nitro Basic/Classic: 50 MB, Nitro: 500 MB); Matrix queries `/_matrix/client/v1/media/config` (falling back to
+  `/_matrix/media/v3/config`) for `m.upload.size`, keeping 1 MB of encryption/overhead headroom.
+- **Space-level (`SpaceFact.uploadLimits`):** emitted on servers/spaces that raise the limit (Discord server boost
+  level 2: 50 MB, level 3: 100 MB; `null` clears it when boosts drop).
+- **Resolution (`effectiveAttachmentLimit`):** takes the account's reported limit (which may be lower or higher than
+  the network default), takes the higher of that and any enclosing community space's limit (walking threads and
+  categories up to their server), and clamps to `MAX_UPLOAD` (25 MiB).
+
+`MAX_UPLOAD` stays 25 MiB as the transport ceiling while adapters still read a file whole to send it (Discord
+base64-encodes it into the command it hands its client). So a Discord Nitro account or boosted server rises from 10 MB
+to 25 MB today; lifting the ceiling past 25 MB requires streaming uploads in the adapters (including dither-accounts'
+extractors). Declared attachment sizes are also checked when a send enters the send queue or Send later, and file send
+timeouts scale with payload size (at least 180 s, up to 10 min). Forward stays capped at 25 MiB because it reads
+attachments into memory.
 
 ## Tests
 

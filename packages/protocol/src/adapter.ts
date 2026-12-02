@@ -33,7 +33,7 @@ import type { GateAnswer, ScheduledEventFact, SpaceGate } from './servers.ts';
 import type { MessageModeration, ModAction, ReactionClear } from './moderation.ts';
 import type { LinkPreviewOut } from './extra.ts';
 import type { HomeFeed, PostAct, ReplyGate } from './feed.ts';
-import type { AccountStatus, AttachmentKind, Attention, MessageKind, Network, ReactionStyle, Shape, SpaceKind, Variant } from './ontology.ts';
+import type { AccountStatus, AttachmentKind, Attention, MessageKind, Network, ReactionStyle, Shape, SpaceKind, UploadLimits, Variant } from './ontology.ts';
 import type { SelfCapability, SelfCommand, SelfEvent } from './self.ts';
 import type { VoiceFact } from './rich.ts';
 import type { MediaCapability, MediaCommand, MediaEvent, VoiceOut } from './media.ts';
@@ -277,6 +277,8 @@ export interface SpaceFact {
   /** Parent spaces. Discord category -> its guild; Matrix subspace -> every space that lists it. */
   parents?: SpaceRef[];
   mute?: NativeMute;
+  /** Space-level upload limit (e.g. Discord server boost tier); null clears a previously reported limit. */
+  uploadLimits?: UploadLimits | null;
 }
 
 export interface ConversationFact {
@@ -532,6 +534,8 @@ export type AdapterEvent =
   | { t: 'identity'; identity: IdentityFact }
   | { t: 'space'; space: SpaceFact }
   | { t: 'conversation'; conversation: ConversationFact }
+  /** Dynamic per-file upload limit for this account (e.g. Discord Nitro, Matrix homeserver config); null clears it. */
+  | { t: 'uploadLimits'; limits: UploadLimits | null }
   | { t: 'leave'; kind: 'space' | 'conversation'; nativeId: string }
   /**
    * Create or replace (edits re-send the whole message). live=false marks backfill: no notifications. `late` (with

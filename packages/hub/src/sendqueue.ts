@@ -58,6 +58,8 @@ interface SendQueueDeps {
   /** Upload ids to their file names, or null when any is gone. */
   files: (ids: string[]) => string[] | null;
   dropFiles: (ids: string[]) => void;
+  /** Checks declared attachment sizes/count against the destination's limit before queuing. */
+  checkAttachments?: (conversationId: string, accountId: string | undefined, ids: string[]) => { error: string; status: number } | null;
   /** A send waits for you and no device shows its chat: tell you (a notification), once per send. */
   told?: (row: P.SendRow) => void;
   clock?: Clock;
@@ -222,6 +224,10 @@ export class SendQueue {
     const states = coming ? ids.map((id) => this.d.upload!(id)) : [];
     const names = coming ? (states.every(Boolean) ? states.map((u) => u!.name) : null) : ids.length ? this.d.files(ids) : [];
     if (!names) throw refuse('that upload has expired, attach the file again', 410);
+    if (ids.length && this.d.checkAttachments) {
+      const problem = this.d.checkAttachments(conversationId, typeof b.accountId === 'string' ? b.accountId : undefined, ids);
+      if (problem) throw refuse(problem.error, problem.status);
+    }
     const now = this.clock.now();
     const seen = this.seenOf(conversationId, b.seenUpTo);
     const fields = {
