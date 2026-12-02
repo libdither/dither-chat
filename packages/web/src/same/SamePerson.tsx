@@ -5,18 +5,33 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { MATCH_FAINT, MATCH_SHOWN, MATCH_STRONG } from '@dither-chat/protocol';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { Fragment } from 'preact';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
 import { api, go, toast } from '../state.ts';
 import { Avatar, Empty, Modal, NetBadge, openAdversarial } from '../ui/bits.tsx';
 import { Icon } from '../ui/icons.tsx';
 import { Loading } from '../ui/Loader.tsx';
-import { components } from './merge.ts';
+import { compareRanked, components, nextCardAfterRemoval, pairCloseness, type SortBy } from './merge.ts';
 import { hashPictures } from './pictures.ts';
 import './SamePerson.css';
 
 type Filter = 'all' | 'strong' | 'groups';
+
+type UndoEntry =
+  | { id: number; kind: 'merge'; label: string; keys: string[]; undoId: Promise<string | null> }
+  | { id: number; kind: 'decide'; label: string; key: string; keys: string[] };
+
+const SORT_KEY = 'dither.same.sort';
+const readSort = (): SortBy => {
+  try {
+    const v = localStorage.getItem(SORT_KEY);
+    if (v === 'relevance' || v === 'closest' || v === 'odds') return v;
+  } catch {}
+  return 'relevance';
+};
+const groupCardKey = (g: P.MatchGroup) => `grp:${g.sides.join('+')}`;
 
 const KIND: Record<P.MatchEvidenceKind, { icon: string; label: string }> = {
   claims: { icon: 'link', label: 'Profile link' },
@@ -43,24 +58,24 @@ const BANDS: { min: number; title: string }[] = [
 const bandOf = (p: number) => BANDS.findIndex((b) => p >= b.min);
 const range = (i: number) => `${pct(BANDS[i].min)}${i ? ` to ${pct(BANDS[i - 1].min)}` : ' or more'}`;
 
-/** Pairs in bands, a heading where each band starts. */
-function Banded({ pairs, card }: { pairs: P.MatchSuggestion[]; card: (s: P.MatchSuggestion) => preact.ComponentChildren }) {
+/** Pairs in bands (when sorted by odds), a heading where each band starts. */
+function Banded({ pairs, banded, card }: { pairs: P.MatchSuggestion[]; banded: boolean; card: (s: P.MatchSuggestion) => preact.ComponentChildren }) {
   let at = -1;
   return (
     <>
       {pairs.map((s) => {
-        const b = bandOf(s.p);
-        const head = b !== at;
+        const b = banded ? bandOf(s.p) : -1;
+        const head = banded && b !== at;
         at = b;
         return (
-          <>
+          <Fragment key={s.key}>
             {head && (
               <h3 class="sp-band">
                 {BANDS[b].title} <small>{range(b)}</small>
               </h3>
             )}
             {card(s)}
-          </>
+          </Fragment>
         );
       })}
     </>
@@ -75,49 +90,34 @@ function idLabel(i: P.MatchSide['identities'][number]): string {
   return i.handle && i.network !== 'email' ? i.handle : (i.name ?? netName(i.network));
 }
 
-/** Optimistically merge sides into one person: hides the card at once and rolls back only on error. */
-function mergeOptimistic(sides: string[], names: string[], onDone: () => void, onFail: () => void) {
-  onDone();
-  toast({ kind: 'info', title: 'Merged', body: `${names.join(' and ')} are one person now. Split them again from their profile.` }, 4000);
-  void api('/api/matches/merge', { body: { sides } }).catch((e) => {
-    onFail();
-    toast({ kind: 'error', title: 'Could not merge', body: (e as Error).message });
-  });
-}
-
-/** Not the same, or Later, with Undo on the toast. */
-/** `after`: the pair is out of the list; `undone`: Undo put it back. */
-async function decide(s: P.MatchSuggestion, decision: P.MatchDecision, after: () => void, undone: () => void) {
-  try {
-    await api('/api/matches/decide', { body: { key: s.key, decision } });
-  } catch (e) {
-    toast({ kind: 'error', title: 'Could not save that', body: (e as Error).message });
-    return;
-  }
-  after();
-  toast(
-    {
-      kind: 'info',
-      title: decision === 'no' ? 'Not the same' : 'Later',
-      body: decision === 'no' ? `${s.a.name} and ${s.b.name} won't be suggested again.` : `Back in a month.`,
-      actionLabel: 'Undo',
-      action: () => void api('/api/matches/decide', { body: { key: s.key, undo: true } }).then(undone, (e) => toast({ kind: 'error', title: 'Could not undo that', body: (e as Error).message })),
-    },
-    6000,
-  );
-}
-
 export default function SamePerson({ onBack }: { onBack: () => void }) {
   const [view, setView] = useState<P.MatchesView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
+  const [sort, setSort] = useState<SortBy>(readSort);
   const [q, setQ] = useState('');
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [hashing, setHashing] = useState<number | null>(null);
   const [review, setReview] = useState(false);
   const [faintOpen, setFaintOpen] = useState(false);
+  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+  const [undoing, setUndoing] = useState(false);
   const alive = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const pinRef = useRef<{ nextKey: string; targetTop: number } | null>(null);
+  const undoStackRef = useRef<UndoEntry[]>([]);
+  undoStackRef.current = undoStack;
+  const undoSeq = useRef(0);
+  const undoBusy = useRef<Set<number>>(new Set());
+  const inFlightKeys = useRef<Set<string>>(new Set());
+
+  const pickSort = (next: SortBy) => {
+    setSort(next);
+    try {
+      localStorage.setItem(SORT_KEY, next);
+    } catch {}
+  };
 
   const load = (refresh = false) => {
     if (timer.current) clearTimeout(timer.current);
@@ -126,7 +126,7 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
         if (!alive.current) return;
         setError(null);
         setView(v);
-        setHidden(new Set());
+        setHidden(new Set(inFlightKeys.current));
         // While a run is going, look again shortly.
         if (v.running) timer.current = setTimeout(() => load(), 2000);
       })
@@ -157,21 +157,193 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
       });
   }, [view?.picturesWaiting]);
 
-  const drop = (keys: string[]) => setHidden((h) => new Set([...h, ...keys]));
-  const undrop = (keys: string[]) => {
-    setHidden((h) => new Set([...h].filter((k) => !keys.includes(k))));
-    load();
-  };
-  const all = (view?.suggestions ?? []).filter((s) => !hidden.has(s.key));
+  const rawAll = view?.suggestions ?? [];
+  const rawFaint = view?.faint ?? [];
+  const all = rawAll.filter((s) => !hidden.has(s.key));
   const needle = q.trim().toLowerCase();
   const hit = (s: P.MatchSuggestion) => !needle || [s.a, s.b].some((x) => x.name.toLowerCase().includes(needle) || x.identities.some((i) => (i.handle ?? '').toLowerCase().includes(needle)));
   const matching = all.filter(hit);
   const strong = all.filter((s) => s.p >= MATCH_STRONG);
-  const faint = (view?.faint ?? []).filter((s) => !hidden.has(s.key) && hit(s));
+  const faint = rawFaint.filter((s) => !hidden.has(s.key) && hit(s));
   const groups = (view?.groups ?? []).filter((g) => g.keys.every((k) => !hidden.has(k)));
   const inGroup = new Set(groups.flatMap((g) => g.keys));
-  const shown = filter === 'strong' ? matching.filter((s) => s.p >= MATCH_STRONG) : filter === 'groups' ? [] : matching.filter((s) => !inGroup.has(s.key) || filter === 'all');
   const byKey = useMemo(() => new Map(all.map((s) => [s.key, s])), [view, hidden]);
+
+  const groupCloseness = (g: P.MatchGroup) => {
+    const seen = new Set<string>();
+    let total = 0;
+    for (const k of g.keys) {
+      const p = byKey.get(k);
+      if (!p) continue;
+      for (const side of [p.a, p.b]) {
+        if (seen.has(side.id)) continue;
+        seen.add(side.id);
+        total += side.closeness ?? 0;
+      }
+    }
+    return total;
+  };
+  const visibleGroups = (filter === 'groups' || filter === 'all' ? groups.filter((g) => !needle || g.keys.some((k) => matching.some((m) => m.key === k))) : []).sort((x, y) =>
+    compareRanked(sort, { p: x.p, closeness: groupCloseness(x) }, { p: y.p, closeness: groupCloseness(y) }),
+  );
+  const mainPairs = (filter === 'strong' ? matching.filter((s) => s.p >= MATCH_STRONG) : filter === 'groups' ? [] : matching.filter((s) => !inGroup.has(s.key))).sort((x, y) =>
+    compareRanked(sort, { p: x.p, closeness: pairCloseness(x) }, { p: y.p, closeness: pairCloseness(y) }),
+  );
+  const sortedFaint = faint.slice().sort((x, y) => compareRanked(sort, { p: x.p, closeness: pairCloseness(x) }, { p: y.p, closeness: pairCloseness(y) }));
+
+  // Under Relevant/Closest, interleave groups and pairs together by their rank so close friends aren't buried under stranger groups.
+  type RankedItem =
+    | { kind: 'group'; cardKey: string; group: P.MatchGroup; p: number; closeness: number }
+    | { kind: 'pair'; cardKey: string; pair: P.MatchSuggestion; p: number; closeness: number };
+  const rankedItems: RankedItem[] =
+    sort === 'odds'
+      ? []
+      : [
+          ...visibleGroups.map((group): RankedItem => ({ kind: 'group', cardKey: groupCardKey(group), group, p: group.p, closeness: groupCloseness(group) })),
+          ...mainPairs.map((pair): RankedItem => ({ kind: 'pair', cardKey: pair.key, pair, p: pair.p, closeness: pairCloseness(pair) })),
+        ].sort((a, b) => compareRanked(sort, a, b));
+
+  // Exact DOM order of top-level cards, so removing a card pins the next card's button right under the pointer/tap.
+  const orderedCardKeys = [
+    ...(sort === 'odds' ? [...visibleGroups.map(groupCardKey), ...mainPairs.map((s) => s.key)] : rankedItems.map((x) => x.cardKey)),
+    ...(filter === 'all' && faintOpen ? sortedFaint.map((s) => s.key) : []),
+  ];
+
+  // After a card is removed, shift scrollTop by the tiny delta (if any) so the next card's Merge button lands at the exact viewport Y clicked.
+  useLayoutEffect(() => {
+    const pin = pinRef.current;
+    if (!pin) return;
+    pinRef.current = null;
+    const scroller = bodyRef.current;
+    if (!scroller) return;
+    const nextBtn = scroller.querySelector<HTMLElement>(`[data-sp-card="${CSS.escape(pin.nextKey)}"] .sp-actions .btn`);
+    if (!nextBtn) return;
+    const delta = nextBtn.getBoundingClientRect().top - pin.targetTop;
+    if (Math.abs(delta) > 0.5) scroller.scrollTop += delta;
+  }, [hidden, view]);
+
+  const pinBeforeHide = (cardKey: string | null, removingKeys: Set<string>, triggerBtn?: HTMLElement | null) => {
+    if (!cardKey || !triggerBtn) return;
+    const removingCards = new Set<string>([cardKey, ...removingKeys]);
+    for (const g of visibleGroups) if (g.keys.some((k) => removingKeys.has(k))) removingCards.add(groupCardKey(g));
+    const nextKey = nextCardAfterRemoval(orderedCardKeys, cardKey, removingCards);
+    if (!nextKey) return;
+    pinRef.current = { nextKey, targetTop: triggerBtn.getBoundingClientRect().top };
+  };
+
+  const drop = (keys: string[]) => setHidden((h) => new Set([...h, ...keys]));
+  const undrop = (keys: string[], reload = true) => {
+    setHidden((h) => new Set([...h].filter((k) => !keys.includes(k))));
+    if (reload) load();
+  };
+
+  const runUndo = async (entryId: number) => {
+    const entry = undoStackRef.current.find((x) => x.id === entryId);
+    if (!entry || undoBusy.current.has(entryId)) return;
+    undoBusy.current.add(entryId);
+    setUndoing(true);
+    try {
+      if (entry.kind === 'merge') {
+        const uid = await entry.undoId;
+        if (!uid) {
+          setUndoStack((s) => s.filter((x) => x.id !== entryId));
+          return;
+        }
+        await api('/api/matches/unmerge', { body: { undoId: uid } });
+        setUndoStack((s) => s.filter((x) => x.id !== entryId));
+        undrop(entry.keys, true);
+        toast({ kind: 'info', title: 'Undone', body: `Restored ${entry.label}.` }, 3500);
+      } else {
+        await api('/api/matches/decide', { body: { key: entry.key, undo: true } });
+        setUndoStack((s) => s.filter((x) => x.id !== entryId));
+        undrop(entry.keys, true);
+      }
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not undo that', body: (e as Error).message });
+    } finally {
+      undoBusy.current.delete(entryId);
+      setUndoing(undoBusy.current.size > 0);
+    }
+  };
+
+  const undoLast = () => {
+    const top = undoStackRef.current[undoStackRef.current.length - 1];
+    if (top) void runUndo(top.id);
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
+      if (review || !undoStackRef.current.length) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      e.preventDefault();
+      undoLast();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [review]);
+
+  /** Optimistically merge sides into one person: hides affected cards at once, pins next button, supports Undo. */
+  const handleMerge = (sides: string[], names: string[], extraKeys: string[], cardKey: string | null, triggerBtn?: HTMLElement | null) => {
+    const sideSet = new Set(sides);
+    const allKnown = [...rawAll, ...rawFaint];
+    const keys = [...new Set([...extraKeys, ...allKnown.filter((x) => sideSet.has(x.a.id) || sideSet.has(x.b.id)).map((x) => x.key)])];
+    pinBeforeHide(cardKey, new Set(keys), triggerBtn);
+    for (const k of keys) inFlightKeys.current.add(k);
+    drop(keys);
+    const id = ++undoSeq.current;
+    const label = names.join(' and ');
+    const undoId = api<{ person: string; undoId?: string }>('/api/matches/merge', { body: { sides } })
+      .then((r) => {
+        for (const k of keys) inFlightKeys.current.delete(k);
+        return r.undoId ?? null;
+      })
+      .catch((e) => {
+        for (const k of keys) inFlightKeys.current.delete(k);
+        setUndoStack((st) => st.filter((x) => x.id !== id));
+        undrop(keys, false);
+        toast({ kind: 'error', title: 'Could not merge', body: (e as Error).message });
+        return null;
+      });
+    const entry: UndoEntry = { id, kind: 'merge', label, keys, undoId };
+    setUndoStack((st) => [...st.slice(-49), entry]);
+    toast(
+      {
+        kind: 'info',
+        title: 'Merged',
+        body: `${label} are one person now.`,
+        actionLabel: 'Undo',
+        action: () => void runUndo(id),
+      },
+      6000,
+    );
+  };
+
+  /** Not the same, or Later: saves decision, pins next button, and pushes onto Undo stack + toast. */
+  const handleDecide = async (s: P.MatchSuggestion, decision: P.MatchDecision, cardKey: string | null, triggerBtn?: HTMLElement | null) => {
+    try {
+      await api('/api/matches/decide', { body: { key: s.key, decision } });
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not save that', body: (e as Error).message });
+      return;
+    }
+    pinBeforeHide(cardKey, new Set([s.key]), triggerBtn);
+    drop([s.key]);
+    const id = ++undoSeq.current;
+    const label = `${s.a.name} and ${s.b.name}`;
+    setUndoStack((st) => [...st.slice(-49), { id, kind: 'decide', label, key: s.key, keys: [s.key] }]);
+    toast(
+      {
+        kind: 'info',
+        title: decision === 'no' ? 'Not the same' : 'Later',
+        body: decision === 'no' ? `${label} won't be suggested again.` : `Back in a month.`,
+        actionLabel: 'Undo',
+        action: () => void runUndo(id),
+      },
+      6000,
+    );
+  };
 
   return (
     <section class="pane sp-pane" aria-label="Same person?">
@@ -184,6 +356,15 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
           <p>People who may be one person with accounts on several networks</p>
         </div>
         <span class="pg-head-tools">
+          <button
+            class="btn small ghost sp-undo-btn"
+            disabled={!undoStack.length || undoing}
+            title={undoStack.length ? `Undo ${undoStack[undoStack.length - 1].label} (Ctrl+Z)` : 'Nothing to undo yet'}
+            aria-label={undoStack.length ? `Undo ${undoStack[undoStack.length - 1].label}` : 'Undo'}
+            onClick={undoLast}
+          >
+            <Icon name="reply" size={14} /> Undo{undoStack.length > 1 ? ` (${undoStack.length})` : ''}
+          </button>
           <button class="icon-btn small" title="Work it out again" aria-label="Work it out again" onClick={() => load(true)}>
             <Icon name="refresh" size={16} />
           </button>
@@ -199,7 +380,7 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
       ) : !view ? (
         <Loading fill label="Loading…" />
       ) : (
-        <div class="sp-body">
+        <div class="sp-body sp-body-pin" ref={bodyRef}>
           <Status view={view} hashing={hashing} />
           <div class="dir-controls sp-controls">
             <div class="search dir-search sp-find">
@@ -219,6 +400,19 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
                 </button>
               ))}
             </div>
+            <div class="level-picker" role="group" aria-label="Sort by">
+              {(
+                [
+                  ['relevance', 'Relevant', 'Mix of how likely and how close they are to you'],
+                  ['closest', 'Closest', 'People you talk to most first'],
+                  ['odds', 'Most likely', 'Highest match chance first, in bands'],
+                ] as const
+              ).map(([k, label, tip]) => (
+                <button class={`chip-btn ${sort === k ? 'on' : ''}`} aria-pressed={sort === k} title={tip} onClick={() => pickSort(k)}>
+                  {label}
+                </button>
+              ))}
+            </div>
             {strong.length > 1 && (
               <button class="btn small" onClick={() => setReview(true)}>
                 <Icon name="merge" size={14} /> Merge all over {pct(MATCH_STRONG)}…
@@ -230,17 +424,52 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
               {view.at ? 'No pairs look like one person right now.' : 'Working it out…'} More turn up as profiles are opened{view.profiles.collecting ? ' and collected' : ''}, and as pictures are compared.
             </Empty>
           ) : (
-            <div class="sp-list">
-              {(filter === 'groups' || filter === 'all') &&
-                groups
-                  .filter((g) => !needle || g.keys.some((k) => matching.some((m) => m.key === k)))
-                  .map((g) => <GroupCard group={g} pairs={g.keys.map((k) => byKey.get(k)).filter((x): x is P.MatchSuggestion => !!x)} onDone={drop} onUndo={undrop} />)}
-              <Banded pairs={shown.filter((s) => filter !== 'all' || !inGroup.has(s.key))} card={(s) => <PairCard s={s} onDone={() => drop([s.key])} onUndo={() => undrop([s.key])} />} />
-              {filter === 'all' && faint.length > 0 && (
+            <div class="sp-list sp-list-pin">
+              {sort === 'odds' ? (
                 <>
-                  {faintOpen && <Banded pairs={faint} card={(s) => <PairCard s={s} onDone={() => drop([s.key])} onUndo={() => undrop([s.key])} />} />}
+                  {visibleGroups.map((g) => (
+                    <GroupCard
+                      key={groupCardKey(g)}
+                      cardKey={groupCardKey(g)}
+                      group={g}
+                      pairs={g.keys.map((k) => byKey.get(k)).filter((x): x is P.MatchSuggestion => !!x)}
+                      onMerge={handleMerge}
+                      onDecide={handleDecide}
+                    />
+                  ))}
+                  <Banded
+                    pairs={mainPairs}
+                    banded
+                    card={(s) => <PairCard key={s.key} cardKey={s.key} s={s} onMerge={handleMerge} onDecide={handleDecide} />}
+                  />
+                </>
+              ) : (
+                rankedItems.map((item) =>
+                  item.kind === 'group' ? (
+                    <GroupCard
+                      key={item.cardKey}
+                      cardKey={item.cardKey}
+                      group={item.group}
+                      pairs={item.group.keys.map((k) => byKey.get(k)).filter((x): x is P.MatchSuggestion => !!x)}
+                      onMerge={handleMerge}
+                      onDecide={handleDecide}
+                    />
+                  ) : (
+                    <PairCard key={item.cardKey} cardKey={item.cardKey} s={item.pair} onMerge={handleMerge} onDecide={handleDecide} />
+                  ),
+                )
+              )}
+              {filter === 'all' && sortedFaint.length > 0 && (
+                <>
+                  {faintOpen && (
+                    <Banded
+                      pairs={sortedFaint}
+                      banded={sort === 'odds'}
+                      card={(s) => <PairCard key={s.key} cardKey={s.key} s={s} onMerge={handleMerge} onDecide={handleDecide} />}
+                    />
+                  )}
                   <button class="btn small ghost sp-faint" onClick={() => setFaintOpen(!faintOpen)} aria-expanded={faintOpen}>
-                    {faintOpen ? 'Hide the fainter pairs' : `${faint.length} fainter ${faint.length === 1 ? 'pair' : 'pairs'}, ${pct(MATCH_FAINT)} to ${pct(MATCH_SHOWN)}`}
+                    {faintOpen ? 'Hide the fainter pairs' : `${sortedFaint.length} fainter ${sortedFaint.length === 1 ? 'pair' : 'pairs'}, ${pct(MATCH_FAINT)} to ${pct(MATCH_SHOWN)}`}
                   </button>
                 </>
               )}
@@ -252,9 +481,26 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
         <Review
           pairs={strong}
           onClose={() => setReview(false)}
-          onMerged={(keys) => {
+          onMerged={(keys, undoId, count) => {
             drop(keys);
             setReview(false);
+            if (undoId) {
+              const id = ++undoSeq.current;
+              const label = count === 1 ? '1 merged person' : `${count} merged people`;
+              setUndoStack((st) => [...st.slice(-49), { id, kind: 'merge', label, keys, undoId: Promise.resolve(undoId) }]);
+              toast(
+                {
+                  kind: 'info',
+                  title: `Merged ${count === 1 ? 'one person' : `${count} people`}`,
+                  body: 'Split any of them again from their profile.',
+                  actionLabel: 'Undo',
+                  action: () => void runUndo(id),
+                },
+                6000,
+              );
+            } else {
+              toast({ kind: 'info', title: `Merged ${count === 1 ? 'one person' : `${count} people`}`, body: 'Split any of them again from their profile.' }, 4000);
+            }
             load();
           }}
         />
@@ -288,7 +534,9 @@ function SideView({ side, sharedPlaces }: { side: P.MatchSide; sharedPlaces?: Se
   const open = () => go(side.id.startsWith('per_') ? { view: 'profile', person: side.id } : { view: 'profile', identity: side.id });
   const dmLine = side.direct
     ? `DM${side.directMessages ? ` · ${side.directMessages.toLocaleString()} ${side.directMessages === 1 ? 'msg' : 'msgs'}` : ''}${side.lastDirectAt ? ` · ${ago(side.lastDirectAt)}` : ''}`
-    : null;
+    : (side.closeness ?? 0) >= 2
+      ? 'Active in your chats'
+      : null;
   return (
     <button class="sp-side sp-side-rich" onClick={open} title="Open their profile">
       <Avatar id={side.id} name={side.name} url={side.avatar} size={40} network={side.identities.length === 1 ? side.identities[0].network : undefined} />
@@ -431,18 +679,35 @@ function Odds({ p }: { p: number }) {
   );
 }
 
-function PairCard({ s, onDone, onUndo }: { s: P.MatchSuggestion; onDone: () => void; onUndo: () => void }) {
+type OnMerge = (sides: string[], names: string[], extraKeys: string[], cardKey: string | null, triggerBtn?: HTMLElement | null) => void;
+type OnDecide = (s: P.MatchSuggestion, decision: P.MatchDecision, cardKey: string | null, triggerBtn?: HTMLElement | null) => Promise<void>;
+
+function PairCard({ s, cardKey, onMerge, onDecide }: { s: P.MatchSuggestion; cardKey: string | null; onMerge: OnMerge; onDecide: OnDecide }) {
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState(false);
   const shared = s.sharedPlaces?.length ? new Set(s.sharedPlaces) : undefined;
-  const merge = () => mergeOptimistic([s.a.id, s.b.id], [s.a.name, s.b.name], onDone, onUndo);
-  const act = async (decision: P.MatchDecision) => {
+  const merge = (btn: HTMLElement) => onMerge([s.a.id, s.b.id], [s.a.name, s.b.name], [s.key], cardKey, btn);
+  const act = async (decision: P.MatchDecision, btn: HTMLElement) => {
     setBusy(true);
-    await decide(s, decision, onDone, onUndo);
+    await onDecide(s, decision, cardKey, btn);
     setBusy(false);
   };
   return (
-    <article class="sp-card">
+    <article class="sp-card" data-sp-card={cardKey ?? undefined}>
+      <div class="sp-actions sp-actions-top">
+        <button class="btn small" disabled={busy} onClick={(e) => merge(e.currentTarget)}>
+          <Icon name="merge" size={14} /> Merge
+        </button>
+        <button class="btn small ghost" disabled={busy} onClick={(e) => void act('no', e.currentTarget)}>
+          Not the same
+        </button>
+        <button class="btn small ghost" disabled={busy} onClick={(e) => void act('later', e.currentTarget)}>
+          Later
+        </button>
+        <button class="btn small ghost sp-why-btn" onClick={() => setWhy(!why)} aria-expanded={why}>
+          {why ? 'Hide math' : `Why ${pct(s.p)}?`}
+        </button>
+      </div>
       <div class="sp-pair">
         <SideView side={s.a} sharedPlaces={shared} />
         <Odds p={s.p} />
@@ -454,26 +719,24 @@ function PairCard({ s, onDone, onUndo }: { s: P.MatchSuggestion; onDone: () => v
         ))}
       </ul>
       {why && <WhyBreakdown s={s} />}
-      <div class="sp-actions">
-        <button class="btn small" disabled={busy} onClick={merge}>
-          <Icon name="merge" size={14} /> Merge
-        </button>
-        <button class="btn small ghost" disabled={busy} onClick={() => void act('no')}>
-          Not the same
-        </button>
-        <button class="btn small ghost" disabled={busy} onClick={() => void act('later')}>
-          Later
-        </button>
-        <button class="btn small ghost sp-why-btn" onClick={() => setWhy(!why)} aria-expanded={why}>
-          {why ? 'Hide math' : `Why ${pct(s.p)}?`}
-        </button>
-      </div>
     </article>
   );
 }
 
 /** Three or more joined by pairs: merge them all, or look at each pair. */
-function GroupCard({ group, pairs, onDone, onUndo }: { group: P.MatchGroup; pairs: P.MatchSuggestion[]; onDone: (keys: string[]) => void; onUndo: (keys: string[]) => void }) {
+function GroupCard({
+  group,
+  cardKey,
+  pairs,
+  onMerge,
+  onDecide,
+}: {
+  group: P.MatchGroup;
+  cardKey: string;
+  pairs: P.MatchSuggestion[];
+  onMerge: OnMerge;
+  onDecide: OnDecide;
+}) {
   const [open, setOpen] = useState(false);
   const sides = group.sides.map((id) => pairs.flatMap((p) => [p.a, p.b]).find((x) => x.id === id)).filter((x): x is P.MatchSide => !!x);
   const shared = new Set(pairs.flatMap((p) => p.sharedPlaces ?? []));
@@ -482,15 +745,24 @@ function GroupCard({ group, pairs, onDone, onUndo }: { group: P.MatchGroup; pair
     if (topEv.length >= 2) break;
     if (!topEv.some((x) => x.text === e.text)) topEv.push(e);
   }
-  const merge = () =>
-    mergeOptimistic(
+  const merge = (btn: HTMLElement) =>
+    onMerge(
       sides.map((x) => x.id),
       sides.map((x) => x.name),
-      () => onDone(group.keys),
-      () => onUndo(group.keys),
+      group.keys,
+      cardKey,
+      btn,
     );
   return (
-    <article class="sp-card sp-group">
+    <article class="sp-card sp-group" data-sp-card={cardKey}>
+      <div class="sp-actions sp-actions-top">
+        <button class="btn small" onClick={(e) => merge(e.currentTarget)}>
+          <Icon name="merge" size={14} /> Merge all {sides.length}
+        </button>
+        <button class="btn small ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
+          {open ? 'Hide pairs' : `Each pair (${pairs.length})`}
+        </button>
+      </div>
       <div class="sp-group-head">
         <b>{sides.length} accounts that may be one person</b>
         <Odds p={group.p} />
@@ -507,18 +779,10 @@ function GroupCard({ group, pairs, onDone, onUndo }: { group: P.MatchGroup; pair
           ))}
         </ul>
       )}
-      <div class="sp-actions">
-        <button class="btn small" onClick={merge}>
-          <Icon name="merge" size={14} /> Merge all {sides.length}
-        </button>
-        <button class="btn small ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
-          {open ? 'Hide pairs' : `Each pair (${pairs.length})`}
-        </button>
-      </div>
       {open && (
         <div class="sp-group-pairs">
           {pairs.map((p) => (
-            <PairCard s={p} onDone={() => onDone([p.key])} onUndo={() => onUndo([p.key])} />
+            <PairCard key={p.key} cardKey={null} s={p} onMerge={onMerge} onDecide={onDecide} />
           ))}
         </div>
       )}
@@ -530,7 +794,7 @@ function GroupCard({ group, pairs, onDone, onUndo }: { group: P.MatchGroup; pair
  * Merge all over the strong mark, after a look down the list: each pair ticked, untick any that are wrong. Pairs that
  * share someone become one merge.
  */
-function Review({ pairs, onClose, onMerged }: { pairs: P.MatchSuggestion[]; onClose: () => void; onMerged: (keys: string[]) => void }) {
+function Review({ pairs, onClose, onMerged }: { pairs: P.MatchSuggestion[]; onClose: () => void; onMerged: (keys: string[], undoId: string | undefined, count: number) => void }) {
   const [on, setOn] = useState<Set<string>>(() => new Set(pairs.map((p) => p.key)));
   const [busy, setBusy] = useState(false);
   const picked = pairs.filter((p) => on.has(p.key));
@@ -538,9 +802,8 @@ function Review({ pairs, onClose, onMerged }: { pairs: P.MatchSuggestion[]; onCl
   const go = async () => {
     setBusy(true);
     try {
-      await api('/api/matches/merge', { body: { batches: sets.map((c) => c.sides) } });
-      toast({ kind: 'info', title: `Merged ${sets.length === 1 ? 'one person' : `${sets.length} people`}`, body: 'Split any of them again from their profile.' }, 4000);
-      onMerged(sets.flatMap((c) => c.keys));
+      const r = await api<{ persons: string[]; undoId?: string }>('/api/matches/merge', { body: { batches: sets.map((c) => c.sides) } });
+      onMerged(sets.flatMap((c) => c.keys), r.undoId, sets.length);
     } catch (e) {
       toast({ kind: 'error', title: 'Could not merge all selected', body: (e as Error).message });
     }

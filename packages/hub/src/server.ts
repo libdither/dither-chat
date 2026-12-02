@@ -513,8 +513,15 @@ export class HubServer {
       logged: () => ({ presence: store.logsPresence(), statuses: store.logsStatuses() }),
     });
     this.theirAnswers = new Answers({ db: store.db, clocks: this.clocks });
-    this.matches = new SameMatches({ store, file: opts.matches?.file ?? null, jevUrl: opts.matches?.jevUrl ?? null, log: (l) => console.log(l), flush: () => this.flush() });
     this.closeness = new Closeness({ store, file: opts.matches?.file ?? null, log: (l) => console.log(l) });
+    this.matches = new SameMatches({
+      store,
+      file: opts.matches?.file ?? null,
+      jevUrl: opts.matches?.jevUrl ?? null,
+      closeness: () => this.closeness.peek(),
+      log: (l) => console.log(l),
+      flush: () => this.flush(),
+    });
     this.searchThread = opts.searchFile ? new SearchThread({ store, file: opts.searchFile, secret: opts.secret, log: (l) => console.log(l) }) : null;
     // Its timer starts in start() with the others: a hub built and never started (a test's) runs nothing after its
     // store closes.
@@ -1502,16 +1509,26 @@ export class HubServer {
         if (!Array.isArray(b.batches) || b.batches.length > 200 || !b.batches.every((g) => Array.isArray(g) && g.length <= 50 && g.every((x) => typeof x === 'string')))
           return bad('batches: lists of ids to make one person each');
         try {
-          const persons = this.matches.mergeMany(b.batches as string[][]);
-          return ok({ persons });
+          const { persons, undoId } = this.matches.mergeManyWithUndo(b.batches as string[][]);
+          return ok({ persons, undoId });
         } catch (e) {
           return bad((e as Error).message, (e as { status?: number }).status ?? 400);
         }
       }
       if (!Array.isArray(b.sides) || b.sides.length > 50 || !b.sides.every((x) => typeof x === 'string')) return bad('sides: the ids to make one person');
       try {
-        const person = this.matches.merge(b.sides as string[]);
-        return ok({ person });
+        const { persons, undoId } = this.matches.mergeManyWithUndo([b.sides as string[]]);
+        return ok({ person: persons[0], undoId });
+      } catch (e) {
+        return bad((e as Error).message, (e as { status?: number }).status ?? 400);
+      }
+    }
+    if (path === '/api/matches/unmerge' && method === 'POST') {
+      const b = await body<{ undoId?: unknown }>();
+      if (typeof b.undoId !== 'string' || !/^u_[a-z0-9_]{2,64}$/.test(b.undoId)) return bad('undoId: the id returned by /api/matches/merge');
+      try {
+        const { restoredKeys } = this.matches.unmerge(b.undoId);
+        return ok({ restoredKeys });
       } catch (e) {
         return bad((e as Error).message, (e as { status?: number }).status ?? 400);
       }

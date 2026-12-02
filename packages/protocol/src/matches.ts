@@ -66,6 +66,8 @@ export interface MatchSide {
   places?: string[];
   /** Whether at least one profile (`about`) is stored for this side. */
   hasProfile?: boolean;
+  /** How close this side is to you (faded talk, replies, visits, voice and mutual friends; higher is closer). */
+  closeness?: number;
 }
 
 export interface MatchSuggestion {

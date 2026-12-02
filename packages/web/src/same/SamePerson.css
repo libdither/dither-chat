@@ -1,4 +1,18 @@
-/* Same person? rich side details and score breakdown (same/SamePerson.tsx, docs/same-person.md). */
+/* Same person? rich side details, pinned spam-merge bar, undo and score breakdown (same/SamePerson.tsx, docs/same-person.md). */
+.sp-body-pin {
+  overflow-anchor: none;
+}
+.sp-list-pin {
+  padding-bottom: 65vh;
+}
+.sp-actions-top {
+  align-items: center;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.sp-undo-btn:disabled {
+  opacity: 0.45;
+}
 .sp-side-rich {
   align-items: flex-start;
   padding: 5px 7px;

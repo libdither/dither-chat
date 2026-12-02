@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { hashOf } from '../src/same/hash.ts';
-import { components } from '../src/same/merge.ts';
+import { compareRanked, components, nextCardAfterRemoval, pairCloseness } from '../src/same/merge.ts';
 import { rankMergeSuggestions } from '../src/same/suggestions.ts';
 
 /** A 9×8 RGBA image from a brightness per cell. */
@@ -30,6 +30,49 @@ describe('merging several pairs', () => {
     const c = components([pair('per_a', 'idn_b'), pair('idn_b', 'idn_c'), pair('per_d', 'idn_e')]);
     expect(c.map((x) => x.sides.sort())).toEqual([['idn_b', 'idn_c', 'per_a'], ['idn_e', 'per_d']]);
     expect(c[0].keys).toHaveLength(2);
+  });
+
+  test('sort modes rank by relevance, closeness, or match probability', () => {
+    const items = [
+      { id: 'stranger-sure', p: 0.99, closeness: 0 },
+      { id: 'friend-likely', p: 0.85, closeness: 120 },
+      { id: 'bestie-maybe', p: 0.4, closeness: 400 },
+      { id: 'acquaintance-sure', p: 0.95, closeness: 12 },
+    ];
+    expect(items.slice().sort((a, b) => compareRanked('odds', a, b)).map((x) => x.id)).toEqual([
+      'stranger-sure',
+      'acquaintance-sure',
+      'friend-likely',
+      'bestie-maybe',
+    ]);
+    expect(items.slice().sort((a, b) => compareRanked('closest', a, b)).map((x) => x.id)).toEqual([
+      'bestie-maybe',
+      'friend-likely',
+      'acquaintance-sure',
+      'stranger-sure',
+    ]);
+    expect(items.slice().sort((a, b) => compareRanked('relevance', a, b)).map((x) => x.id)).toEqual([
+      'friend-likely',
+      'acquaintance-sure',
+      'bestie-maybe',
+      'stranger-sure',
+    ]);
+    const p: P.MatchSuggestion = {
+      key: 'a+b',
+      a: { id: 'a', name: 'A', identities: [], closeness: 14.5 },
+      b: { id: 'b', name: 'B', identities: [], closeness: 3.5 },
+      p: 0.9,
+      evidence: [],
+    };
+    expect(pairCloseness(p)).toBe(18);
+  });
+
+  test('nextCardAfterRemoval picks the next remaining card or falls back to previous', () => {
+    const order = ['c1', 'c2', 'c3', 'c4'];
+    expect(nextCardAfterRemoval(order, 'c1', new Set(['c1']))).toBe('c2');
+    expect(nextCardAfterRemoval(order, 'c1', new Set(['c1', 'c2']))).toBe('c3');
+    expect(nextCardAfterRemoval(order, 'c4', new Set(['c4']))).toBe('c3');
+    expect(nextCardAfterRemoval(order, 'c1', new Set(order))).toBeNull();
   });
 });
 

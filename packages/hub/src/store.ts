@@ -67,6 +67,15 @@ export interface SearchOptions {
   people?: boolean;
 }
 
+/** Pre-merge rows captured so Same person? merges can be undone cleanly. */
+export interface MergeSnapshot {
+  persons: Row[];
+  identities: { id: string; person_id: string | null }[];
+  chatRoutes: Row[];
+  folderItems: Row[];
+  notifyRules: Row[];
+}
+
 /** Objects touched since the last flush; the server turns these into ClientEvents. */
 class Dirty {
   accounts = new Set<string>();
@@ -2524,6 +2533,102 @@ export class Store {
     for (const r of this.db.query('SELECT id FROM identity WHERE person_id = ?').all(intoId) as Row[]) this.dirty.identities.add(r.id);
     this.touchDirectsOf(intoId);
     this.personsChanged?.([intoId]);
+  }
+
+  /** Capture person/identity/pref rows for a set of sides before merging, so undo can restore them verbatim. */
+  snapshotPersonsForMerge(sideIds: readonly string[]): MergeSnapshot {
+    const personIds = new Set<string>();
+    const identIds = new Set<string>();
+    for (const id of sideIds) {
+      if (id.startsWith('per_')) personIds.add(id);
+      else identIds.add(id);
+    }
+    if (identIds.size) {
+      const rows = this.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify([...identIds])) as Row[];
+      for (const r of rows) if (r.person_id) personIds.add(r.person_id as string);
+    }
+    const pList = [...personIds];
+    const pJson = JSON.stringify(pList);
+    const iJson = JSON.stringify([...identIds]);
+    const identities = (
+      pList.length && identIds.size
+        ? this.db.query('SELECT id, person_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?)) OR id IN (SELECT value FROM json_each(?))').all(pJson, iJson)
+        : pList.length
+          ? this.db.query('SELECT id, person_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?))').all(pJson)
+          : identIds.size
+            ? this.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(iJson)
+            : []
+    ) as { id: string; person_id: string | null }[];
+    const persons = pList.length ? (this.db.query('SELECT * FROM person WHERE id IN (SELECT value FROM json_each(?))').all(pJson) as Row[]) : [];
+    const chatIds = JSON.stringify(pList.map((id) => `person:${id}`));
+    const chatRoutes = pList.length ? (this.db.query('SELECT * FROM chat_route WHERE chat_id IN (SELECT value FROM json_each(?))').all(chatIds) as Row[]) : [];
+    const folderItems = pList.length ? (this.db.query(`SELECT * FROM folder_item WHERE item_kind = 'person' AND item_id IN (SELECT value FROM json_each(?))`).all(pJson) as Row[]) : [];
+    const notifyRules = pList.length ? (this.db.query(`SELECT * FROM notify_rule WHERE scope = 'person' AND target IN (SELECT value FROM json_each(?))`).all(pJson) as Row[]) : [];
+    return { persons, identities, chatRoutes, folderItems, notifyRules };
+  }
+
+  /** Undo a merge using its pre-merge snapshot. Refuses with 409 if a later merge moved any of these identities elsewhere. */
+  restoreMergeSnapshot(snap: MergeSnapshot, createdPersonIds: readonly string[], mergedIntoIds: readonly string[]) {
+    const existingPersonIds = new Set(snap.persons.map((p) => p.id as string));
+    const snapIdentIds = new Set(snap.identities.map((i) => i.id));
+    const toDelete = [...new Set(createdPersonIds.filter((id) => !existingPersonIds.has(id)))];
+    const allowed = new Set([...existingPersonIds, ...toDelete, ...mergedIntoIds]);
+    if (snap.identities.length) {
+      const cur = this.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify([...snapIdentIds])) as { id: string; person_id: string | null }[];
+      for (const r of cur) {
+        if (r.person_id && !allowed.has(r.person_id)) {
+          throw Object.assign(new Error('Undo the later merge involving this person first'), { status: 409 });
+        }
+      }
+    }
+    if (toDelete.length) {
+      const strangers = this.db.query('SELECT id FROM identity WHERE person_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(toDelete)) as { id: string }[];
+      if (strangers.some((r) => !snapIdentIds.has(r.id))) {
+        throw Object.assign(new Error('Undo the later merge involving this person first'), { status: 409 });
+      }
+    }
+    const allPersonIds = [...new Set([...existingPersonIds, ...toDelete])];
+    const removedNow: string[] = [];
+    this.db.transaction(() => {
+      for (const id of toDelete) {
+        if (this.db.query('SELECT 1 FROM person WHERE id = ?').get(id)) removedNow.push(id);
+      }
+      const detach = this.db.query('UPDATE identity SET person_id = NULL WHERE id = ?');
+      for (const i of snap.identities) detach.run(i.id);
+      if (allPersonIds.length) {
+        const allJson = JSON.stringify(allPersonIds);
+        const chatJson = JSON.stringify(allPersonIds.map((id) => `person:${id}`));
+        this.db.query('DELETE FROM chat_route WHERE chat_id IN (SELECT value FROM json_each(?))').run(chatJson);
+        this.db.query(`DELETE FROM folder_item WHERE item_kind = 'person' AND item_id IN (SELECT value FROM json_each(?))`).run(allJson);
+        this.db.query(`DELETE FROM notify_rule WHERE scope = 'person' AND target IN (SELECT value FROM json_each(?))`).run(allJson);
+      }
+      const delPerson = this.db.query('DELETE FROM person WHERE id = ?');
+      for (const id of toDelete) delPerson.run(id);
+      for (const p of snap.persons) {
+        const cols = Object.keys(p);
+        this.db.query(`INSERT OR REPLACE INTO person (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => p[c]));
+      }
+      const attach = this.db.query('UPDATE identity SET person_id = ? WHERE id = ?');
+      for (const i of snap.identities) attach.run(i.person_id, i.id);
+      for (const r of snap.chatRoutes) {
+        this.db.query('INSERT OR REPLACE INTO chat_route (chat_id, conversation_id, account_id, set_at) VALUES (?, ?, ?, ?)').run(r.chat_id, r.conversation_id, r.account_id, r.set_at);
+      }
+      for (const f of snap.folderItems) {
+        if (this.db.query('SELECT 1 FROM folder WHERE id = ?').get(f.folder_id)) {
+          this.db.query('INSERT OR REPLACE INTO folder_item (folder_id, item_kind, item_id, position) VALUES (?, ?, ?, ?)').run(f.folder_id, f.item_kind, f.item_id, f.position);
+        }
+      }
+      for (const n of snap.notifyRules) {
+        this.db.query('INSERT OR REPLACE INTO notify_rule (id, scope, target, level, created_at) VALUES (?, ?, ?, ?, ?)').run(n.id, n.scope, n.target, n.level, n.created_at);
+      }
+    })();
+    for (const id of removedNow) this.dirty.removed.push({ t: 'person.removed', id });
+    for (const p of snap.persons) {
+      this.dirty.persons.add(p.id as string);
+      this.touchDirectsOf(p.id as string);
+    }
+    for (const i of snap.identities) this.dirty.identities.add(i.id);
+    if (allPersonIds.length) this.personsChanged?.(allPersonIds);
   }
 
   /** Detach an identity into its own person again. */

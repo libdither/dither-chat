@@ -58,9 +58,26 @@ export function useSideMatches(side: string | null): SideMatches {
   const merge = async (s: P.MatchSuggestion) => {
     setBusy(s.key);
     try {
-      const r = await api<{ person: string }>('/api/matches/merge', { body: { sides: [s.a.id, s.b.id] } });
+      const r = await api<{ person: string; undoId?: string }>('/api/matches/merge', { body: { sides: [s.a.id, s.b.id] } });
       drop(s.key);
-      toast({ kind: 'info', title: 'Merged', body: `${s.a.name} and ${s.b.name} are one person now.` }, 4000);
+      toast(
+        {
+          kind: 'info',
+          title: 'Merged',
+          body: `${s.a.name} and ${s.b.name} are one person now.`,
+          ...(r.undoId
+            ? {
+                actionLabel: 'Undo',
+                action: () =>
+                  void api('/api/matches/unmerge', { body: { undoId: r.undoId } }).then(
+                    () => toast({ kind: 'info', title: 'Undone', body: `${s.a.name} and ${s.b.name} are separate again.` }, 4000),
+                    (e) => toast({ kind: 'error', title: 'Could not undo merge', body: (e as Error).message }),
+                  ),
+              }
+            : {}),
+        },
+        6000,
+      );
       go({ view: 'profile', person: r.person });
     } catch (e) {
       toast({ kind: 'error', title: 'Could not merge', body: (e as Error).message });
