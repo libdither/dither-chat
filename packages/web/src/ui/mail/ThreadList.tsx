@@ -5,10 +5,10 @@
  * the sync is going.
  */
 import { parseMailList } from '@dither-chat/protocol';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { loadList } from '../../mail/api.ts';
 import { inboxSnap } from '../../inbox.ts';
-import { hasMore, listThreads, listTitle, rankable, rankedThreads, syncLine, updatesFold, type UpdatesFold } from '../../mail/model.ts';
+import { hasMore, listThreads, listTitle, rankable, rankedThreads, sortSections, syncLine, updatesFold, type UpdatesFold } from '../../mail/model.ts';
 import { db, go, mailRev, pref } from '../../state.ts';
 import { mailChanged } from '../../versions.ts';
 import { Empty } from '../bits.tsx';
@@ -63,6 +63,9 @@ export function ThreadList({ list, active }: { list: string; active?: string }) 
   const threads = ranked ? ranked.threads : listThreads(s, list);
   const head = ranked?.head ?? 0;
   const parsed = parseMailList(list);
+  // Updates: in sections by what it is (docs/mail.md "Sorting bulk mail"), the rarely opened folded.
+  const updates = !!parsed && !('mailbox' in parsed) && parsed.view === 'updates';
+  const [restOpen, setRestOpen] = useState(false);
   const scope = parsed && !('mailbox' in parsed) ? parsed.accountId : null;
   const showAccount = !scope && s.accounts.size > 1;
   const accounts = [...s.accounts.values()].filter((a) => !scope || a.id === scope);
@@ -88,10 +91,29 @@ export function ThreadList({ list, active }: { list: string; active?: string }) 
   const fold = updatesFold(s, list);
   // Where it sorts among the rows by date (after the ranked ones); after them when it is older than all of them.
   const foldAt = fold ? threads.findIndex((t, i) => i >= head && t.lastAt < fold.lastAt) : -1;
-  const rows = threads.map((t) => {
+  const row = (t: (typeof threads)[number]) => {
     const account = showAccount ? s.accounts.get(t.accountId) : undefined;
     return <ThreadRow key={t.id} thread={t} active={t.id === active} dot={account?.color} dotTitle={account ? (account.address ?? account.label) : undefined} />;
-  });
+  };
+  const rows = updates ? [] : threads.map(row);
+  if (updates) {
+    const sections = sortSections(threads);
+    for (const sec of sections) {
+      const fold = sec.key === 'rest' && sections.length > 1;
+      rows.push(
+        <div key={`sec-${sec.key}`} class="mail-list-divider mail-sort-divider" role="separator">
+          {sec.label}
+          {fold && (
+            <button class="link-btn mail-sort-toggle" aria-expanded={restOpen} onClick={() => setRestOpen(!restOpen)}>
+              {restOpen ? 'Hide' : `Show ${sec.threads.length}`}
+            </button>
+          )}
+        </div>,
+      );
+      // The active thread shows even while its section is folded.
+      for (const t of sec.threads) if (!fold || restOpen || t.id === active) rows.push(row(t));
+    }
+  }
   if (fold) rows.splice(foldAt < 0 ? rows.length : foldAt, 0, <UpdatesRow key={fold.key} fold={fold} />);
   // Where the ranked rows end: the rest are by date.
   if (head > 0 && rows.length > head)

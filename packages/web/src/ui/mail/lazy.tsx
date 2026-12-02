@@ -49,6 +49,12 @@ export function MailThreadActionsLazy(p: { threadId: string }) {
   return m ? <m.MailThreadActions {...p} /> : null;
 }
 
+/** In a mail thread's header: "No-reply address" under the subject, or Unsubscribe with its buttons (Sender.tsx). */
+export function MailSenderLazy(p: { threadId: string; part: 'tag' | 'button' }) {
+  const { m } = useScreens();
+  return m ? <m.MailSender {...p} /> : null;
+}
+
 /** A mail message's star, tier and its thread's filing for its menu: none until mail's chunk is here (it loads at idle). */
 export const mailMessageExtras = (msg: P.MessageView): MenuEntry[] => screens?.mailMessageItems(msg) ?? [];
 

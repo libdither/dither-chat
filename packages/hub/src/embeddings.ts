@@ -688,7 +688,7 @@ export class EmbeddingStore {
 
 export interface JevClient {
   embed(texts: string[]): Promise<(number[] | null)[]>;
-  judge(question: string, texts: string[]): Promise<(number | null)[]>;
+  judge(question: string, texts: string[], instruct?: string): Promise<(number | null)[]>;
 }
 
 /** jev's HTTP API (~/Projects/jev): `/v1/embed` and `/v1/judge`, both cached on its side. */
@@ -703,8 +703,8 @@ export class Jev implements JevClient {
     return r.embeddings as (number[] | null)[];
   }
 
-  async judge(question: string, texts: string[]) {
-    const r = await this.post('/v1/judge', { question, texts, instruct: JEV_INSTRUCT });
+  async judge(question: string, texts: string[], instruct = JEV_INSTRUCT) {
+    const r = await this.post('/v1/judge', { question, texts, instruct });
     if (!Array.isArray(r.p) || r.p.length !== texts.length) throw new Error('jev gave no answers');
     return r.p as (number | null)[];
   }

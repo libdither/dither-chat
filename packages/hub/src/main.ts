@@ -13,6 +13,7 @@ import { FakeMailBackend, MailHub, ManagerMailBackend } from './mail/index.ts';
 import { mailPeople } from './mail/people.ts';
 import { mailAttention } from './mail/attention.ts';
 import { mailTriage, type MailNotice } from './mail/triage.ts';
+import { keywordSortJudge, mailSort } from './mail/sort.ts';
 import { APPROVALS_ACCOUNT, Notices, type NoticeDelivery } from './notices/index.ts';
 import { Approvals } from './approvals.ts';
 import { DemoApprovalLink } from './approvals-demo.ts';
@@ -507,6 +508,22 @@ const mailTriaged = mailTriage(mail);
 if (mailTriaged) {
   mailTriaged.connect({ store, triage, votes, deliver: (n) => deliverMail(n) });
   mailChain = (id) => mailTriaged.chain(id);
+}
+// Mail not from a person sorted into buckets by the local model and your reading (mail/sort.ts): DITHER_SORT_MODEL
+// `off` asks nothing (codes and your reading alone), `keyword` is the demo hub's stand-in.
+const sorter = mailSort(mail);
+if (sorter) {
+  const name = process.env.DITHER_SORT_MODEL ?? (demo ? 'keyword' : 'jev');
+  if (name === 'keyword') sorter.judge = keywordSortJudge;
+  else if (name !== 'off') {
+    try {
+      const jev = new Jev(process.env.DITHER_JEV_URL ?? 'http://127.0.0.1:7862', 60_000);
+      sorter.judge = (question, texts, instruct) => jev.judge(question, texts, instruct);
+    } catch (e) {
+      console.error(`mail sort: ${(e as Error).message}; sorted by your reading alone`);
+    }
+  }
+  sorter.start();
 }
 // Notices (docs/notices.md): dither-accounts' notifications interface, or a fake source in a demo world; off otherwise.
 const demoNotices = demo ? new FakeNoticeSource() : null;

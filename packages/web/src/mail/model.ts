@@ -289,6 +289,39 @@ export function rankedThreads(s: MailState, key: string, attention: Iterable<P.A
 }
 
 /** What a list shows: the loaded pages, or before they come, what the threads at hand say of it. */
+/** Updates' sections (docs/mail.md "Sorting bulk mail"), in order. */
+const SORT_SECTIONS = [
+  { key: 'act', label: 'Needs you' },
+  { key: 'record', label: 'Receipts, bookings and bills' },
+  { key: 'read', label: 'From senders you read' },
+  { key: 'rest', label: 'Rarely opened' },
+] as const;
+type SortSection = (typeof SORT_SECTIONS)[number]['key'];
+
+/** How long a code or a mail asking something of you stays under Needs you while unread. */
+const NEEDS_YOU_MS = 14 * 86_400_000;
+
+/**
+ * Which of Updates' sections a thread is in: a code or a mail asking something of you while it is unread and recent;
+ * records; then the senders you read (and what is not sorted yet); the rest last.
+ */
+export function sortSection(t: P.MailThreadView, now = Date.now()): SortSection {
+  const s = t.sort;
+  if (!s) return 'read';
+  if (s.bucket === 'alert' || s.bucket === 'act') return t.unread > 0 && now - t.lastAt < NEEDS_YOU_MS ? 'act' : s.often ? 'read' : 'rest';
+  return s.bucket;
+}
+
+/** Updates' threads by section, each newest first as the list has them; empty sections left out. */
+export function sortSections(threads: P.MailThreadView[], now = Date.now()): { key: SortSection; label: string; threads: P.MailThreadView[] }[] {
+  const by = new Map<SortSection, P.MailThreadView[]>();
+  for (const t of threads) {
+    const k = sortSection(t, now);
+    by.set(k, [...(by.get(k) ?? []), t]);
+  }
+  return SORT_SECTIONS.filter((x) => by.has(x.key)).map((x) => ({ key: x.key, label: x.label, threads: by.get(x.key)! }));
+}
+
 export function listThreads(s: MailState, key: string): P.MailThreadView[] {
   const l = s.lists.get(key);
   if (l?.loaded) return l.ids.map((id) => s.threads.get(id)).filter((t): t is P.MailThreadView => !!t);

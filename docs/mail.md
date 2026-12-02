@@ -32,7 +32,7 @@ Email beside your chats, through dither-accounts' `mail` interface. The design, 
   as it always has. The hub pages Inbox by date (`<lastAt>:<id>` cursors) as before, and every scored thread comes in
   the bootstrap's window, so the ranked rows are all there from the start and paging never meets a moving score.
   **Newest**: tap the Ranked chip again (its two arrows say it turns) and Inbox is by date, the chip says Newest; tap it again to rank.
-  The choice is this device's (`prefs.mailOrder`). Everything, Updates, Starred, Sent and mailboxes are always by date.
+  The choice is this device's (`prefs.mailOrder`). Everything, Starred, Sent and mailboxes are always by date; Updates is by date within its sections ("Sorting bulk mail").
 - **Rows**: threads newest first, bold while unread, with who wrote ("Alex, Jo, me"), how many messages, the subject, a
   star and a paper clip; each line ends in an ellipsis.
 - **The reader**: a thread's messages oldest first. Unread messages and the latest are open, the rest fold to a line:
@@ -601,7 +601,8 @@ follows mailboxes you open), so what happens to it there later reaches the hub o
   person nobody knows yet (`unknown`). People come before the bulk rules, so a newsletter's author you write to is a
   person. A thread is from a person if any message in it is. The rule that decided is kept (`class_why`).
 - **Mail → Inbox** leaves newsletters and notifications out: they fold into one **Updates** row ("Updates · 3 new",
-  who from), where its newest sorts; it opens the Updates view. **Everything** has them in place, by date.
+  who from), where its newest sorts; it opens the Updates view, in sections by what the mail is ("Sorting bulk
+  mail"). **Everything** has them in place, by date.
 - **"Not a person"** on a thread (its menu in Mail, the reader's ⋯, its row in the inbox) sends the thread and its
   latest sender to Updates, from now on. **"This is a person"** brings a sender back, and is offered for Updates and
   for a sender nobody knows. Nothing moves on the server: Updates is a view of Inbox. The hub emits `override`.
@@ -796,6 +797,77 @@ Decisions from before the tiers were converted once, as chat's ([notifications.m
 Important and Active mail became rows on the list, Digest went below it, each keeping what it was (`was`), and the
 votes on them count half a mark.
 Tests: `hub/test/mail-triage.test.ts`; `verify-notifications.ts`'s mail run.
+
+## Sorting bulk mail
+
+Mail not from a person (newsletters, receipts, notifications, marketing) is sorted into buckets
+(`hub/src/mail/sort.ts`, table `mail_sort` in `schema-sort.sql`). Nothing moves on the server and nothing notifies
+that did not before. The bucket only decides where a thread shows in **Updates**, and which senders a thread's header
+never calls rarely opened (below).
+
+- **The buckets**, first match wins: a sign-in code (`codes.ts` on the subject, or the model); mail that asks you to
+  do something soon or warns of a problem with an account, a payment, an order or a delivery, or is about something
+  you did (a reply, a mention); a record (a receipt, a booking, a shipping update, a bill, a statement); a sender you
+  read; the rest.
+- **The model** is jev, the machine's local yes/no model (docs/deploy.md, "Categories and local models"). It is asked
+  the five questions in `SORT_QUESTIONS` about the sender's name, the subject and the first 300 characters of the
+  preview (`sortText`), 40 messages a batch. `DITHER_SORT_MODEL=off` asks nothing; a demo hub uses words in the text
+  (`keywordSortJudge`). With the model off or not answering, the buckets come from the code rule and your reading
+  alone, and the model is asked again on the next pass.
+- **Your reading** (`readChance`): how much of that sender's bulk mail of the last year you read (seen on the server,
+  starred, or opened here), each mail counting half as much for every 30 days of its age, so what you read lately
+  counts most; drawn toward its domain's while the sender has sent little, and the domain's toward 17%. At 10% or
+  more it is a sender you read.
+- **When**: as it comes (from the subject if its body is not here yet; the body is asked for), and again when its body
+  comes. Bulk mail of the last 30 days without a bucket is sorted in the background on start and once a day after.
+- **Updates in sections** (`web/src/mail/model.ts` `sortSections`, `ui/mail/ThreadList.tsx`), each newest first:
+  **Needs you** (a code, or mail that asks something of you, while it is unread and under two weeks old), **Receipts,
+  bookings and bills**, **From senders you read** (and what is not sorted yet), and **Rarely opened**, folded behind
+  "Show N". A thread's view carries its newest message's bucket and why (`MailThreadView.sort`: "You opened 2 of 14
+  from this sender").
+
+The backtest (`scripts/mail-sort-backtest.ts --db <copy> --jev <url>`) scores the same rules against what was read
+(counts only, never what a mail says). On one hub's year of bulk mail (3,534 messages from 612 senders, 17% of them
+read), tested on the last 30% in time (about 12 a day):
+
+- **Who you read predicts what you read**: AUC 0.78 for `readChance` as the hub counts it (recent mail counting
+  most; 0.69 with every mail alike), against 0.71 for the local model's answers alone and 0.56 for Gmail's category.
+  A model fitted on all of them together does no better (0.77).
+- **The buckets**, a day: Rarely opened 4.8 (4% of it read, 10% of all the bulk mail you read), from senders you read
+  4.5 (24% read), records 1.4, asks something of you 0.9 (28% read), codes 0.5 (62% read). Where "a sender you read"
+  starts sets the trade: at 10% (the hub's) Rarely opened is 4.8 a day holding 10% of what you read; at 20% it is
+  7.1 a day holding 30%.
+- **Rarely opened** (the rule below), judged at the start of the test from the 180 days before it on what came
+  after: it picks 46 senders (33 with an unsubscribe header) who then sent 2.9 mails a day, of which you
+  read 3.5%: 5% of all the bulk mail you read after. Under 1 in 5 opened instead would pick 58, and lose 12%.
+
+## Unsubscribing
+
+A mail thread's header says what you need about its sender before answering or leaving (`hub/src/mail/unsubscribe.ts`,
+`ui/mail/Sender.tsx`). Nothing is done for a sender until you press its button, and nothing about senders shows in
+the lists.
+
+- **No-reply**: "No-reply address" under the subject, beside the people on the thread (its hover: "Answers to this
+  address are not read"), when the address an answer goes to (the newest mail's Reply-To once its body is here, else
+  the sender) is `no-reply@`, `noreply@`, `do-not-reply@` or the like (`isNoReply`). The box still sends.
+- **Unsubscribe**, a button before the thread's Archive, Star and ⋯ (on a phone, a word under the subject, by the
+  sender, so the subject keeps its room), from its newest List-Unsubscribe: with
+  List-Unsubscribe-Post `List-Unsubscribe=One-Click` (RFC 8058, from dither-accounts' `bulk.unsubscribePost`), the hub
+  sends one POST of `List-Unsubscribe=One-Click` to its https address, to the public internet only (`images.ts`
+  `pinnedFetch`), and a 2xx or 3xx answer is done. Else a mailto is one short mail from the account that got it,
+  through the outbox like any mail you send (Undo, dry run and all). Else an https address is the sender's page,
+  opened in a new tab for you to finish. A sender with none of them has no button. A toast says how it went
+  ("Unsubscribed", "Unsubscribe mail sent", that their page was opened, or what went wrong, with Open their page);
+  once done, the button gives way to "Unsubscribed", and after a failure it reads Try again.
+- **How much you open it**, its other mail only (opening this thread reads it), in the button's hover: "You opened 3
+  of 4 others in 6 months", or "You rarely open their mail: none of 5 others in 6 months" when they are 3 or more bulk
+  mails in the last 180 days, under 1 in 10 of them opened, and under 30% of what was sorted of them is a code, asks
+  something of you or is a record (and no sign-in code at all), and not a sender you said is a person. A rarely
+  opened sender's Unsubscribe is drawn red; any other's is plain.
+- `GET /api/mail/unsubscribe?address=&thread=` (`MailSenderView`), `POST /api/mail/unsubscribe {address}`
+  (`MailUnsubscribeResult`); table `mail_unsubscribe`.
+
+Tests: `hub/test/mail-sort.test.ts`, `web/test/mail-model.test.ts` (Updates in sections).
 
 ## Summaries without headers (Proton)
 

@@ -148,6 +148,53 @@ export interface MailThreadView {
   pending?: boolean;
   /** Triage's newest decision on a message in it from someone else (slice 9): the Triage board's mail row. */
   triage?: MailTriageItem;
+  /** Bulk: the bucket of its newest sorted message (mail/sort.ts), which the Updates list groups by. */
+  sort?: MailSortView;
+}
+
+/**
+ * Where mail not from a person is sorted (docs/mail.md "Sorting bulk mail"): a sign-in code, something that asks you
+ * to act, a record (receipt, booking, bill, shipping), a sender you read, or the rest.
+ */
+export type MailSortBucket = 'alert' | 'act' | 'record' | 'read' | 'rest';
+
+export interface MailSortView {
+  bucket: MailSortBucket;
+  /** Why, in a few words: "You opened 2 of 14 from this sender". */
+  why: string;
+  /** You open this sender's mail often enough (sort.ts SORT_THRESHOLDS.read): where it goes once it needs nothing of you. */
+  often: boolean;
+}
+
+/** How a sender can be unsubscribed from, read from List-Unsubscribe and List-Unsubscribe-Post. */
+export type MailUnsubscribeMethod = 'one-click' | 'mailto' | 'link';
+
+/**
+ * One sender of bulk mail (GET /api/mail/unsubscribe?address=&thread=), for a mail thread's header: how
+ * much of its mail you open, whether answers to it go anywhere, and unsubscribing from it.
+ */
+export interface MailSenderView {
+  address: string;
+  /** Its bulk mail in the last `days` but the thread asked from, and how many of them you opened. */
+  count: number;
+  opened: number;
+  days: number;
+  /** You rarely open it: 3 or more mails, under 1 in 10 opened, and none of it receipts, codes or mail asking something of you. */
+  rarely: boolean;
+  /** Answers go nowhere: the address a reply goes to (its Reply-To, else it) is a no-reply one. */
+  noReply: boolean;
+  /** How it can be unsubscribed from; null: it gives no way. */
+  method: MailUnsubscribeMethod | null;
+  /** What came of unsubscribing from it, and when; null: you have not. */
+  chosen: { state: MailUnsubscribeResult['state']; detail: string | null; at: number } | null;
+}
+
+/** POST /api/mail/unsubscribe's answer: done, or a page to open (`url`) when the sender has no one-click way. */
+export interface MailUnsubscribeResult {
+  state: 'done' | 'failed' | 'opened';
+  method: MailUnsubscribeMethod | null;
+  url?: string;
+  error?: string;
 }
 
 export interface MailMessageView {
