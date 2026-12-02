@@ -648,6 +648,8 @@ function MediaFold({
   children: ComponentChildren;
 }) {
   const [open, setOpen] = useHeldState(stateKey, true);
+  const [stubMounted, setStubMounted] = useState(!open);
+  if (!open && !stubMounted) setStubMounted(true);
   const toggle = (e: MouseEvent, next: boolean) => {
     pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.media-morph'));
     setOpen(next);
@@ -663,22 +665,24 @@ function MediaFold({
 
   return (
     <div class={`media-morph ${open ? 'open' : ''}`}>
-      <div class={`media-acc ${!open ? 'open' : ''}`} aria-hidden={open}>
-        <div class="media-acc-in">
-          <button
-            class="media-stub"
-            aria-expanded={false}
-            title={`Expand ${label}`}
-            style={accent ? { borderLeftColor: accent } : undefined}
-            onClick={(e) => toggle(e, true)}
-          >
-            <span class="media-stub-ic" aria-hidden="true">
-              <Icon name="unfold" size={11} />
-            </span>
-            <span class="media-stub-label">{label}</span>
-          </button>
+      {stubMounted && (
+        <div class={`media-acc ${!open ? 'open' : ''}`} aria-hidden={open}>
+          <div class="media-acc-in">
+            <button
+              class="media-stub"
+              aria-expanded={false}
+              title={`Expand ${label}`}
+              style={accent ? { borderLeftColor: accent } : undefined}
+              onClick={(e) => toggle(e, true)}
+            >
+              <span class="media-stub-ic" aria-hidden="true">
+                <Icon name="unfold" size={11} />
+              </span>
+              <span class="media-stub-label">{label}</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
       <div class={`media-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
         <div class="media-acc-in">
           <div class={`media-open ${clickToFold ? 'media-click-fold' : ''}`} onClick={onOpenClick}>
