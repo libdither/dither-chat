@@ -350,14 +350,6 @@ CREATE TABLE IF NOT EXISTS chat_route (
   set_at          INTEGER NOT NULL
 );
 
--- How much of a person's activity elsewhere their DM promotes out of compaction (docs/chats.md "Elsewhere"):
--- protocol WIDENS. No row is 'relevant' (the default).
-CREATE TABLE IF NOT EXISTS chat_widen (
-  chat_id  TEXT PRIMARY KEY,
-  level    TEXT NOT NULL,
-  set_at   INTEGER NOT NULL
-);
-
 -- How a place shows in a view, when you chose (docs/mail.md "Mail as chats", rungs.ts): a view is a chat id
 -- ('person:<id>'), a place what shows in it (a mail thread 'mth_…'); `rung` one of protocol RUNGS (hidden, closed,
 -- open). Without a row the view's default holds.

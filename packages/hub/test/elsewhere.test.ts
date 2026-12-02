@@ -3,8 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hubId } from '@dither-chat/protocol/ids';
-import { chatView } from '../src/chats.ts';
-import { chatElsewhere, scoreElsewhere, setWiden, summarizeElsewherePlaces, widenOf } from '../src/elsewhere.ts';
+import { chatElsewhere, scoreElsewhere } from '../src/elsewhere.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 
 // Unified elsewhere (docs/chats.md "Elsewhere"): scoring groups, channels, multi-person email threads and public posts.
@@ -109,28 +108,4 @@ test('chatElsewhere scores groups, channels, continuations and public feed posts
   const after = chatElsewhere(store, alice, 0, Number.MAX_SAFE_INTEGER, { now: NOW });
   const c1After = after.find((e) => e.messageId === byNative.get('c1')!.messageId)!;
   expect(c1After.awaits).toBe(false);
-});
-
-test('widen defaults to relevant, persists non-default values, and summarizes glance places', () => {
-  expect(widenOf(store, `person:${alice}`)).toBe('relevant');
-  const row = store.one<Record<string, unknown>>('SELECT * FROM person WHERE id = ?', alice)!;
-  expect(store.personView(row).widen).toBeUndefined();
-
-  setWiden(store, `person:${alice}`, 'off', NOW);
-  expect(widenOf(store, `person:${alice}`)).toBe('off');
-  expect(store.personView(row).widen).toBe('off');
-
-  setWiden(store, `person:${alice}`, 'active', NOW);
-  const items = chatElsewhere(store, alice, 0, Number.MAX_SAFE_INTEGER, { now: NOW });
-  const places = summarizeElsewherePlaces(items, NOW);
-  const v = chatView(store, { kind: 'person', personId: alice }, { elsewherePlaces: places });
-  expect(v.widen).toBe('active');
-  expect(v.elsewherePlaces?.length).toBe(4);
-  // Awaiting places rank ahead of non-awaiting compacted places
-  expect(v.elsewherePlaces![0].awaits).toBe(true);
-  expect(v.elsewherePlaces!.at(-1)!.tier).toBe('all');
-
-  setWiden(store, `person:${alice}`, 'relevant', NOW);
-  expect(widenOf(store, `person:${alice}`)).toBe('relevant');
-  expect(store.personView(row).widen).toBeUndefined();
 });

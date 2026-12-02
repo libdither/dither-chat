@@ -1,17 +1,17 @@
 /**
  * Unified elsewhere logic (docs/chats.md "Elsewhere", ui/Elsewhere.tsx): groups multi-party activity (chat groups,
- * channels, multi-person email threads and public feed posts) by place in each gap of a DM, promotes what matches the
- * widen level up to `ROWS_SHOWN`, and compacts the rest into a clickable summary line. Pure, so tests can import it.
+ * channels, multi-person email threads and public feed posts) by place in each gap of a DM, promotes the most relevant
+ * places up to `ROWS_SHOWN`, and folds the rest into progressive peel layers right on the timeline. Pure, so tests can
+ * import it.
  */
 import type * as P from '@dither-chat/protocol';
 import { bareSubject } from '@dither-chat/protocol';
 import type { ElsewhereRow } from './mail/elsewhere.ts';
 
-/** Maximum closed promoted rows in one gap before lower-priority ones join the compacted line. */
+/** Maximum closed promoted rows in one gap before lower-priority ones join the progressive accordion layers. */
 export const ROWS_SHOWN = 3;
 
-const TIER_RANK: Record<Exclude<P.Widen, 'off'>, number> = { relevant: 1, active: 2, all: 3 };
-const WIDEN_RANK: Record<P.Widen, number> = { off: 0, relevant: 1, active: 2, all: 3 };
+const TIER_RANK: Record<P.ElsewhereTier, number> = { relevant: 1, active: 2, all: 3 };
 
 /** One place's messages of theirs in one gap of the DM timeline. */
 export interface PlaceRun {
@@ -22,8 +22,8 @@ export interface PlaceRun {
   row: ElsewhereRow;
   /** Highest relevance score in this run (0..1). */
   relevance: number;
-  /** Best (lowest) widen tier in this run ('relevant' | 'active' | 'all'). */
-  tier: Exclude<P.Widen, 'off'>;
+  /** Best (lowest) relevance tier in this run ('relevant' | 'active' | 'all'). */
+  tier: P.ElsewhereTier;
   /** Any item directly replied to / mentioned you, or continued your exchange. */
   toYou: boolean;
 }
@@ -47,7 +47,7 @@ export function placeRuns(items: P.ElsewhereView[]): PlaceRun[] {
       xs.sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
       const latest = xs[xs.length - 1];
       let relevance = 0;
-      let tier: Exclude<P.Widen, 'off'> = 'all';
+      let tier: P.ElsewhereTier = 'all';
       for (const x of xs) {
         const r = x.relevance ?? (x.awaits ? 1 : 0.5);
         if (r > relevance) relevance = r;
@@ -68,33 +68,36 @@ export function placeRuns(items: P.ElsewhereView[]): PlaceRun[] {
 }
 
 /**
- * Split visible runs in a gap into `shown` (open rows + promoted closed rows up to `ROWS_SHOWN`) and `compacted`
- * (everything below the current `widen` threshold plus overflow past `ROWS_SHOWN`).
+ * Split visible runs in a gap into `shown` (open rows + top `ROWS_SHOWN` relevant rows) and progressive `layers`
+ * underneath: when a gap holds both closer/active places and quieter broad/public places, layer 0 peels open the closer
+ * places first and layer 1 peels open the rest, so one click never dumps every noisy channel at once.
  */
-export function partitionRuns(runs: PlaceRun[], widen: P.Widen, isOpen: (r: PlaceRun) => boolean): { shown: PlaceRun[]; compacted: PlaceRun[] } {
-  if (widen === 'off') return { shown: [], compacted: [] };
-  const cap = WIDEN_RANK[widen];
+export function partitionRuns(runs: PlaceRun[], isOpen: (r: PlaceRun) => boolean): { shown: PlaceRun[]; layers: PlaceRun[][] } {
   const openSet = new Set<PlaceRun>();
   const eligible: PlaceRun[] = [];
   const below: PlaceRun[] = [];
   for (const r of runs) {
     if (isOpen(r)) openSet.add(r);
-    else if (TIER_RANK[r.tier] <= cap) eligible.push(r);
+    else if (r.tier === 'relevant') eligible.push(r);
     else below.push(r);
   }
-  // Keep top ROWS_SHOWN eligible closed rows by tier -> relevance -> recency; overflow joins `compacted`.
+  // Keep top ROWS_SHOWN relevant closed rows by relevance -> recency; overflow joins the first peel layer.
   let kept = eligible;
   let overflow: PlaceRun[] = [];
   if (eligible.length > ROWS_SHOWN) {
-    const ranked = [...eligible].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || b.relevance - a.relevance || b.row.ts - a.row.ts);
+    const ranked = [...eligible].sort((a, b) => b.relevance - a.relevance || b.row.ts - a.row.ts);
     const keepSet = new Set(ranked.slice(0, ROWS_SHOWN));
     kept = eligible.filter((r) => keepSet.has(r));
     overflow = eligible.filter((r) => !keepSet.has(r));
   }
   const shownSet = new Set([...openSet, ...kept]);
   const shown = runs.filter((r) => shownSet.has(r));
-  const compacted = [...overflow, ...below].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || b.row.ts - a.row.ts);
-  return { shown, compacted };
+  const rest = [...overflow, ...below].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || b.relevance - a.relevance || b.row.ts - a.row.ts);
+  if (!rest.length) return { shown, layers: [] };
+  const closer = rest.filter((r) => r.tier !== 'all');
+  const quieter = rest.filter((r) => r.tier === 'all');
+  const layers = closer.length && quieter.length ? [closer, quieter] : [rest];
+  return { shown, layers };
 }
 
 /** Compact summary text for folded places in a gap, e.g. "5 messages in #general, Crew, X posts, +2 more". */
@@ -105,19 +108,4 @@ export function compactSummary(compacted: PlaceRun[]): string {
   const names = compacted.slice(0, 3).map((r) => elsewhereTitle(r.row.e));
   const extra = compacted.length > 3 ? `, +${compacted.length - 3} more` : '';
   return `${count} ${noun} in ${names.join(', ')}${extra}`;
-}
-
-/** Initial places shown in the header glance card before clicking "Show more places". */
-export const GLANCE_INITIAL = 5;
-
-/** Split glance places into initial visible list and expandable remainder ("Show more places"). */
-export function glanceSlice(places: P.ElsewherePlaceSummary[], widen: P.Widen): { initial: P.ElsewherePlaceSummary[]; more: P.ElsewherePlaceSummary[] } {
-  const cap = WIDEN_RANK[widen === 'off' ? 'relevant' : widen];
-  const matching = places.filter((p) => p.awaits || TIER_RANK[p.tier] <= cap);
-  // If nothing matches `relevant` yet, still show up to 3 most recent places so the glance card is immediately useful.
-  const base = matching.length ? matching : places.slice(0, 3);
-  const initial = base.slice(0, GLANCE_INITIAL);
-  const initialSet = new Set(initial);
-  const more = places.filter((p) => !initialSet.has(p));
-  return { initial, more };
 }

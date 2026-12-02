@@ -1,15 +1,44 @@
-/* Unified elsewhere rows & header glance card (docs/chats.md "Elsewhere", ui/Elsewhere.tsx). */
+/* Inline progressive accordion rows for elsewhere activity (docs/chats.md "Elsewhere", ui/Elsewhere.tsx). */
 
 .elsewhere {
-  margin: 4px 16px 0 52px;
+  margin: 4px 16px 2px 52px;
   font-size: 13px;
   color: var(--text-dim);
   container-type: inline-size;
 }
+
+/* Smooth CSS grid-row accordion (used for row unfold, earlier messages, and gap tier peeling). */
+.ew-acc {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease;
+}
+.ew-acc.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.ew-acc-in {
+  overflow: hidden;
+  min-height: 0;
+  visibility: visible;
+  transition: visibility 0s linear 0s;
+}
+.ew-acc:not(.open) .ew-acc-in {
+  pointer-events: none;
+  visibility: hidden;
+  transition: visibility 0s linear 260ms;
+}
+
 .elsewhere-row {
-  margin-bottom: 6px;
-  padding-left: 10px;
+  margin-bottom: 5px;
+  padding: 2px 8px 2px 10px;
   border-left: 2px solid var(--border-soft);
+  border-radius: 0 7px 7px 0;
+  transition: background 180ms ease, border-color 180ms ease, padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.elsewhere-row:hover {
+  background: var(--hover);
 }
 .elsewhere-row.ew-kind-conversation,
 .elsewhere-row.ew-kind-feed {
@@ -18,6 +47,13 @@
 .elsewhere-row.waits {
   border-left-style: solid;
   border-left-color: var(--accent);
+}
+.elsewhere-row.ew-open {
+  padding: 6px 10px 7px 11px;
+  background: color-mix(in oklab, var(--accent) 5%, transparent);
+}
+.elsewhere-row.ew-open:hover {
+  background: color-mix(in oklab, var(--accent) 7%, transparent);
 }
 
 /* Split row header: left button jumps to the place in 1 click; right button shows 1-line preview and unfolds. */
@@ -90,9 +126,6 @@
 .elsewhere .ew-toggle:hover {
   color: var(--text-dim);
 }
-.elsewhere .ew-toggle > svg {
-  flex: none;
-}
 .elsewhere .ew-preview {
   flex: 1 1 auto;
   min-width: 0;
@@ -135,6 +168,30 @@
   font-size: 11px;
   white-space: nowrap;
 }
+
+/* Progressive depth indicator dots (1-line -> messages -> earlier context). */
+.elsewhere .ew-depth {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding-left: 2px;
+}
+.elsewhere .ew-depth i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--text-faint);
+  opacity: 0.32;
+  transition: opacity 160ms ease, background 160ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.elsewhere .ew-depth i.lit {
+  opacity: 1;
+  background: var(--accent);
+  transform: scale(1.15);
+}
+
 @container (max-width: 440px) {
   .elsewhere-with {
     display: none;
@@ -145,7 +202,7 @@
 }
 
 .elsewhere-body {
-  padding: 2px 0 3px;
+  padding: 4px 0 1px;
 }
 .elsewhere-text {
   margin: 0 0 3px;
@@ -158,12 +215,33 @@
 .elsewhere-text.to-you {
   color: var(--text);
 }
+.elsewhere .ew-earlier-list {
+  margin-bottom: 4px;
+  padding-left: 8px;
+  border-left: 1px dashed var(--border-soft);
+}
+.elsewhere-text.ew-older {
+  font-size: 12px;
+  color: var(--text-faint);
+}
 .elsewhere .ew-earlier {
   display: block;
-  margin: 0 0 3px;
+  margin: 0 0 4px;
   padding: 0;
   color: var(--text-faint);
   font-size: 11.5px;
+}
+
+/* Card footer: 1-click jump on the left, inline per-place controls on the right. */
+.elsewhere .ew-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-soft);
 }
 .elsewhere-answer {
   display: inline-flex;
@@ -173,31 +251,105 @@
   font-size: 12px;
   font-weight: 600;
 }
-
-/* Very compacted summary line for lower-relevance / overflow places in a gap. */
-.elsewhere .ew-compact {
-  display: block;
-  max-width: 100%;
-  margin: 0 0 6px;
-  padding: 1px 0 1px 12px;
-  overflow: hidden;
+.elsewhere .ew-tune {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--bg-3);
+}
+.elsewhere .ew-tune-btn {
+  padding: 2px 6px;
   border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.elsewhere .ew-tune-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.elsewhere .ew-tune-btn.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Progressive peel line for quieter / overflow places in a gap. */
+.elsewhere .ew-peel-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 1px 0 5px;
+  padding-left: 10px;
+}
+.elsewhere .ew-compact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 6px 2px 2px;
+  border: none;
+  border-radius: 6px;
   background: none;
   color: var(--text-faint);
   font: inherit;
   font-size: 11.5px;
   text-align: left;
-  white-space: nowrap;
-  text-overflow: ellipsis;
   cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
 }
 .elsewhere .ew-compact:hover {
+  background: var(--hover);
   color: var(--text-dim);
-  text-decoration: underline;
+}
+.elsewhere .ew-compact > svg {
+  flex: none;
+}
+.elsewhere .ew-compact-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .elsewhere .ew-collapse {
+  flex: none;
+  padding-left: 6px;
   font-size: 11px;
 }
+.elsewhere .ew-dots {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.elsewhere .ew-dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  margin-left: -1.5px;
+}
+.elsewhere .ew-dot:first-child {
+  margin-left: 0;
+}
+.elsewhere .ew-dot-group {
+  background: var(--net-matrix);
+}
+.elsewhere .ew-dot-mail {
+  background: var(--net-signal);
+}
+.elsewhere .ew-dot-feed {
+  background: var(--accent);
+}
+
 .elsewhere-hidden {
   margin-bottom: 6px;
   padding-left: 12px;
@@ -219,161 +371,10 @@
   }
 }
 
-/* Header glance popover: at-a-glance activity + Show more places expander + timeline widen control. */
-.ew-glance {
-  width: min(350px, 88vw);
-  padding: 8px;
-}
-.ew-glance .ew-g-head {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 2px 4px 8px;
-  border-bottom: 1px solid var(--border-soft);
-}
-.ew-glance .ew-g-heading {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-dim);
-}
-.ew-glance .ew-widen-seg {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--bg-3);
-}
-.ew-glance .ew-seg-btn {
-  padding: 4px 6px;
-  border: none;
-  border-radius: 5px;
-  background: none;
-  color: var(--text-dim);
-  font: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.ew-glance .ew-seg-btn:hover {
-  color: var(--text);
-}
-.ew-glance .ew-seg-btn.on {
-  background: var(--bg-1);
-  color: var(--text);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
-}
-.ew-glance .ew-g-empty {
-  padding: 12px 6px 6px;
-  color: var(--text-faint);
-  font-size: 12px;
-}
-.ew-glance .ew-g-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 340px;
-  overflow-y: auto;
-  padding-top: 6px;
-}
-.ew-glance .ew-g-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  padding: 6px 8px;
-  border: none;
-  border-left: 2px solid transparent;
-  border-radius: 6px;
-  background: none;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.ew-glance .ew-g-row:hover {
-  background: var(--hover);
-}
-.ew-glance .ew-g-row.waits {
-  border-left-color: var(--accent);
-}
-.ew-glance .ew-g-top {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  font-size: 12.5px;
-}
-.ew-glance .ew-g-top > svg {
-  flex: none;
-  color: var(--text-dim);
-}
-.ew-glance .ew-g-title {
-  flex: 0 1 auto;
-  min-width: 2.5em;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-weight: 500;
-  color: var(--text-dim);
-}
-.ew-glance .ew-g-title.unread {
-  font-weight: 600;
-  color: var(--text);
-}
-.ew-glance .ew-g-sub {
-  flex: 0 1000 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--text-faint);
-  font-size: 11.5px;
-}
-.ew-glance .ew-g-badge {
-  flex: none;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10.5px;
-  font-weight: 600;
-}
-.ew-glance .ew-g-time {
-  flex: none;
-  margin-left: auto;
-  color: var(--text-faint);
-  font-size: 11px;
-  white-space: nowrap;
-}
-.ew-glance .ew-g-preview {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding-left: 18px;
-  font-size: 12px;
-  color: var(--text-faint);
-}
-.ew-glance .ew-g-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.ew-glance .ew-g-count {
-  flex: none;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-3);
-  font-size: 10.5px;
-  line-height: 15px;
-}
-.ew-glance .ew-g-more {
-  align-self: flex-start;
-  margin-top: 4px;
-  padding: 4px 8px;
-  font-size: 12px;
+@media (prefers-reduced-motion: reduce) {
+  .ew-acc,
+  .elsewhere-row,
+  .elsewhere .ew-depth i {
+    transition: none;
+  }
 }

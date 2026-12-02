@@ -75,7 +75,7 @@ import {
 import { mailRev } from '../versions.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill, threadsFailed } from '../mail/chats.ts';
 import { openPalette } from './Palette.tsx';
-import { ElsewhereMenu, ElsewhereRows } from './Elsewhere.tsx';
+import { ElsewhereRows } from './Elsewhere.tsx';
 import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder } from './MailChat.tsx';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
@@ -423,8 +423,6 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
         <button class="hdr-btn" data-track="search here" title={all ? 'Search in every chat with them' : 'Search in this conversation'} aria-label={all ? 'Search in every chat with them' : 'Search in this conversation'} onClick={() => go({ view: 'search', q: `in:${all ? chat!.person.id : c.id}` })}>
           <Icon name="search" size={16} />
         </button>
-        {/* Elsewhere (ui/Elsewhere.tsx): at-a-glance activity across groups, threads & posts, plus DM widening. */}
-        {chat ? <ElsewhereMenu person={chat.person} /> : isDirect && person && !person.isSelf && <ElsewhereMenu person={person} />}
         <LevelMenu c={c} also={all ? chat!.directs.filter((d) => d.id !== c.id) : undefined} />
         <button class={`hdr-btn phone-hide ${detailsShown() ? 'on' : ''}`} data-track="details" onClick={() => showDetails(!detailsShown())} title="Details" aria-label="Details">
           <Icon name="panel" size={16} />
@@ -1608,8 +1606,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
           return dc?.shape === 'direct' && dc.peerPersonId ? db.persons.get(dc.peerPersonId) : undefined;
         })()
       : undefined;
-  const elsewhereWiden: P.Widen = elsewherePerson && !elsewherePerson.isSelf ? (elsewherePerson.widen ?? 'relevant') : 'off';
-  const elsewhere = elsewherePerson && !elsewherePerson.isSelf && elsewhereWiden !== 'off' ? (t?.elsewhere ?? []) : [];
+  const elsewhere = elsewherePerson && !elsewherePerson.isSelf ? (t?.elsewhere ?? []) : [];
   let ew = 0;
   const elsewhereUpTo = (ts: number) => {
     while (ew < elsewhere.length && elsewhere[ew].ts <= ts) {
@@ -1621,7 +1618,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         items.push(<div key={`day-${span.key}`} class="day-sep"><span>{dayLabel(day)}</span></div>);
       }
       const chunk = elsewhere.slice(from, ew);
-      items.push(<ElsewhereRows key={`ew-${chunk[0].messageId}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} items={chunk} widen={elsewhereWiden} />);
+      items.push(<ElsewhereRows key={`ew-${chunk[0].messageId}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} items={chunk} />);
       above = null;
     }
   };

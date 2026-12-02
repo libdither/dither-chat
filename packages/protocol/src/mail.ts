@@ -8,7 +8,7 @@
  * Built in slices (docs/mail-design.md §12). Fields a later slice fills are here already, with the value they have
  * until then: a seam, not a promise. Each says which slice fills it.
  */
-import type { IdentityView, TriageView, Widen } from './api.ts';
+import type { IdentityView, TriageView } from './api.ts';
 import type { Network } from './ontology.ts';
 import type { FileInfo } from './files.ts';
 import type { MailboxRole, MailWriteKind } from './mail-iface.ts';
@@ -1006,11 +1006,14 @@ export interface MailChatView {
 /** Why an elsewhere item scored as it did (docs/chats.md "Elsewhere"). */
 export type ElsewhereWhy = 'reply' | 'mention' | 'continuation' | 'intimate' | 'engaged' | 'post' | 'other';
 
+/** Progressive disclosure tier for an elsewhere item (`relevant` promoted; `active` then `all` peel open inline). */
+export type ElsewhereTier = 'relevant' | 'active' | 'all';
+
 /**
  * Something a person wrote somewhere else, shown in their DM (docs/chats.md "Elsewhere", docs/mail.md "What they
  * wrote elsewhere"): a message in a multi-person email thread, a group/channel/thread, or a public post/comment on a
  * feed network. Scored on one unified relevance scale (`relevance`, `tier`) so the DM promotes what matters and
- * compacts the rest into a clickable summary line.
+ * compacts the rest into a progressive inline accordion.
  */
 export interface ElsewhereView {
   /** Where it is: a mail thread `mth_…`, a conversation, or a feed/posts conversation. */
@@ -1036,8 +1039,8 @@ export interface ElsewhereView {
   awaits: boolean;
   /** Unified relevance score, 0 to 1 (place size/intimacy, conversation likelihood and engagement). */
   relevance?: number;
-  /** Minimum widen step that promotes this row out of compaction (`relevant`, `active`, or `all`). */
-  tier?: Exclude<Widen, 'off'>;
+  /** Progressive disclosure tier (`relevant` promoted; `active` then `all` peel open from the inline accordion). */
+  tier?: ElsewhereTier;
   /** Short excerpt of the message, shown on hover/preview and when expanded. */
   excerpt?: string;
 }

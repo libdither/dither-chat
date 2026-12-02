@@ -1,37 +1,29 @@
 /**
- * Unified elsewhere UI (docs/chats.md "Elsewhere", docs/mail.md "What they wrote elsewhere"):
+ * Unified inline elsewhere UI (docs/chats.md "Elsewhere", docs/mail.md "What they wrote elsewhere"):
  *
- * - `ElsewhereMenu`, in every DM header: an at-a-glance card showing where this person has been active lately
- *   (groups, channels, multi-person email threads and public feed posts), ranked by relevance and recency, with
- *   1-click jump to any place, an independent "Show more places" expander, and a timeline widen bar.
- * - `ElsewhereRows`, between two DM messages: unified rows for groups, multi-person email threads and feed posts.
- *   Each promoted row has a 1-click jump on the place name, a 1-line muted preview right on the closed row, and
- *   unfolds on click to show more messages; everything else in the gap sits in one small clickable summary line
- *   ("5 messages in #general, Crew, X posts") that expands in place.
+ * No top-bar button and no global widen toggle — everything lives directly on the DM timeline as progressive line
+ * accordions:
+ * - Promoted rows show a 1-click jump on the place name, a muted 1-line preview, and progressive depth dots that
+ *   smoothly unfold via CSS grid-row accordions (1-line → latest messages + inline Always / 1-line / Hide controls →
+ *   earlier messages).
+ * - Quieter / overflow places in the same gap sit in one quiet line ("2 messages in …") that peels open smoothly one
+ *   relevance tier at a time (active/closer places first, then broad/public ones) and folds back up in place.
  */
 import type * as P from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
-import { ago, clock, fullTime } from '../format.ts';
-import { compactSummary, elsewhereTitle, glanceSlice, partitionRuns, placeRuns, type PlaceRun } from '../elsewhere.ts';
+import { clock, fullTime } from '../format.ts';
+import { compactSummary, elsewhereTitle, partitionRuns, placeRuns, type PlaceRun } from '../elsewhere.ts';
 import { chosenRung } from '../mail/chats.ts';
 import { rowOpen, toggled } from '../mail/elsewhere.ts';
-import { mailRev, metaRev, openChat, toast } from '../state.ts';
+import { mailRev, openChat, toast } from '../state.ts';
 import { useMenu, type MenuSpec } from './ContextMenu.tsx';
-import { Menu, NetGlyph } from './bits.tsx';
+import { NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { choose, follow } from './MailChat.tsx';
-import { elsewhereFor, loadChat, setWiden } from './Pairs.tsx';
 import './elsewhere.css';
 
-/** Messages an open row shows before offering "Show N earlier". */
+/** Messages an open row shows before offering "+ N earlier". */
 const SHOWN = 3;
-
-const STEPS: { level: P.Widen; label: string; tip: string }[] = [
-  { level: 'off', label: 'Off', tip: 'Only your 1:1 chats and 1:1 mail' },
-  { level: 'relevant', label: 'Relevant', tip: 'Replies, active conversations and close groups/threads; the rest compacted' },
-  { level: 'active', label: 'Active', tip: 'Also groups and channels you read or take part in' },
-  { level: 'all', label: 'All', tip: 'Promote all groups, channels, threads and public posts' },
-];
 
 const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
@@ -41,153 +33,75 @@ function PlaceKindIcon({ e, size = 12 }: { e: Pick<P.ElsewhereView, 'placeKind' 
   return <Icon name={e.title.startsWith('#') ? 'hash' : 'groups'} size={size} />;
 }
 
-/** One-line preview text stripped of newlines for scannable closed rows and glance items. */
+const dotKind = (e: Pick<P.ElsewhereView, 'placeKind'>) =>
+  e.placeKind === 'mail-thread' ? 'mail' : e.placeKind === 'feed' ? 'feed' : 'group';
+
+/** One-line preview text stripped of newlines for scannable closed rows. */
 const oneLine = (s: string | undefined) => (s ? s.replace(/\s+/g, ' ').trim() : '');
-
-// ------------------------------------------------------------------ header glance popover
-
-/** The DM header's button: at-a-glance activity across groups, threads & posts, plus progressive timeline widening. */
-export function ElsewhereMenu({ person }: { person: P.PersonView }) {
-  metaRev.value;
-  const { widen, places } = elsewhereFor(person.id);
-  const first = person.name.split(' ')[0];
-  const widened = widen === 'active' || widen === 'all';
-  const off = widen === 'off';
-  return (
-    <Menu
-      align="right"
-      trigger={(toggle) => (
-        <button
-          class={`hdr-btn widen ${widened ? 'on' : ''} ${off ? 'dim' : ''}`}
-          data-track="elsewhere glance"
-          onClick={() => {
-            void loadChat(person.id, { elsewhere: true });
-            toggle();
-          }}
-          title={`${first} elsewhere (${STEPS.find((s) => s.level === widen)!.label})`}
-          aria-label={`${first} elsewhere`}
-        >
-          <Icon name={off ? 'eyeOff' : 'groups'} size={16} />
-          {widened && <span class="hdr-dot" aria-hidden="true" />}
-        </button>
-      )}
-    >
-      {(close) => <GlanceCard person={person} widen={widen} places={places} close={close} />}
-    </Menu>
-  );
-}
-
-function GlanceCard({ person, widen, places, close }: { person: P.PersonView; widen: P.Widen; places: P.ElsewherePlaceSummary[] | undefined; close: () => void }) {
-  const [showMore, setShowMore] = useState(false);
-  const first = person.name.split(' ')[0];
-  const { initial, more } = places ? glanceSlice(places, widen) : { initial: [], more: [] };
-  const shown = showMore ? [...initial, ...more] : initial;
-
-  return (
-    <div class="ew-glance">
-      <div class="ew-g-head">
-        <span class="ew-g-heading">{first} elsewhere</span>
-        <div class="ew-widen-seg" role="radiogroup" aria-label="Show in this DM">
-          {STEPS.map((s) => (
-            <button
-              key={s.level}
-              role="radio"
-              aria-checked={widen === s.level}
-              data-track={`elsewhere widen (${s.level})`}
-              data-widen={s.level}
-              title={s.tip}
-              class={`ew-seg-btn ${widen === s.level ? 'on' : ''}`}
-              onClick={() => void setWiden(person.id, s.level)}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {places === undefined ? (
-        <div class="ew-g-empty">Loading…</div>
-      ) : shown.length === 0 ? (
-        <div class="ew-g-empty">No group chats, threads or posts seen for {first}.</div>
-      ) : (
-        <div class="ew-g-list">
-          {shown.map((p) => {
-            const title = elsewhereTitle(p);
-            const sub = p.placeKind === 'mail-thread' ? (p.others.length ? `with ${p.others.slice(0, 2).join(', ')}${p.others.length > 2 ? ` +${p.others.length - 2}` : ''}` : '') : (p.space ?? '');
-            const preview = oneLine(p.excerpt);
-            return (
-              <button
-                key={p.place}
-                class={`ew-g-row ${p.awaits ? 'waits' : ''}`}
-                data-track="elsewhere glance jump"
-                title={`Jump to ${title}${sub ? ` · ${sub}` : ''}, ${fullTime(p.ts)}`}
-                onClick={() => {
-                  close();
-                  follow(p.place, person.name, p.messageId);
-                }}
-              >
-                <span class="ew-g-top">
-                  <PlaceKindIcon e={p} size={13} />
-                  <span class={`ew-g-title ${p.unread ? 'unread' : ''}`}>{title.replace(/^#/, '')}</span>
-                  {sub && <span class="ew-g-sub">· {sub}</span>}
-                  {p.awaits && <span class="ew-g-badge">Waiting</span>}
-                  <span class="ew-g-time">{ago(p.ts)}</span>
-                </span>
-                {(preview || p.count > 1) && (
-                  <span class="ew-g-preview">
-                    <span class="ew-g-text">{preview || (p.placeKind === 'feed' ? 'Activity' : 'Message')}</span>
-                    {p.count > 1 && <span class="ew-g-count">{p.count}</span>}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-          {more.length > 0 && (
-            <button class="ew-g-more link-btn" data-track="elsewhere glance more" onClick={() => setShowMore(!showMore)}>
-              {showMore ? 'Show fewer places' : `Show ${counted(more.length, 'more place')}`}
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ------------------------------------------------------------------ unified DM timeline rows
 
 /**
  * Everything a person wrote elsewhere (groups, channels, multi-person email threads and public posts) between two DM
- * messages on one day: awaiting rows open, promoted rows show 1-click jump + 1-line preview, and the rest sit in a
- * tiny clickable summary line ("5 messages in #general, Crew, X posts").
+ * messages on one day, drawn as progressive line accordions with per-place controls right on the rows.
  */
-export function ElsewhereRows({ view, person, items, widen }: { view: string; person: P.PersonView; items: P.ElsewhereView[]; widen: P.Widen }) {
+export function ElsewhereRows({ view, person, items }: { view: string; person: P.PersonView; items: P.ElsewhereView[] }) {
   mailRev.value; // rungs live in db.mail
-  const [expanded, setExpanded] = useState(false);
-  if (widen === 'off') return null;
+  const [peeled, setPeeled] = useState(0);
 
   const runs = placeRuns(items);
   const hidden = runs.filter((r) => chosenRung(view, r.place)?.rung === 'hidden');
   const visible = runs.filter((r) => !hidden.includes(r));
-  const isOpen = (r: PlaceRun) => rowOpen(chosenRung(view, r.place), r.row);
-  const { shown, compacted } = expanded ? { shown: visible, compacted: [] } : partitionRuns(visible, widen, isOpen);
+  const rungOf = (r: PlaceRun) => chosenRung(view, r.place);
+  const isOpen = (r: PlaceRun) => rowOpen(rungOf(r), r.row);
+  const { shown, layers } = partitionRuns(visible, isOpen);
 
-  if (!shown.length && !compacted.length && !hidden.length) return null;
+  if (!shown.length && !layers.length && !hidden.length) return null;
+
+  const shownPeeled = Math.min(peeled, layers.length);
+  const remaining = layers.slice(shownPeeled).flat();
 
   return (
     <div class="elsewhere" role="group" aria-label={`What ${person.name} wrote elsewhere`}>
       {shown.map((r) => (
-        <ElsewhereRowItem key={r.place} view={view} person={person} r={r} open={isOpen(r)} />
+        <ElsewhereRowItem key={r.place} view={view} person={person} r={r} open={isOpen(r)} rung={rungOf(r)?.rung} />
       ))}
-      {compacted.length > 0 && (
-        <button class="ew-compact" data-track="elsewhere expand compact" onClick={() => setExpanded(true)}>
-          {compactSummary(compacted)}
-        </button>
+
+      {layers.map((layer, idx) => (
+        <div key={idx} class={`ew-acc ${shownPeeled > idx ? 'open' : ''}`} aria-hidden={shownPeeled <= idx}>
+          <div class="ew-acc-in">
+            {layer.map((r) => (
+              <ElsewhereRowItem key={r.place} view={view} person={person} r={r} open={isOpen(r)} rung={rungOf(r)?.rung} />
+            ))}
+          </div>
+        </div>
+      ))}
+
+      {layers.length > 0 && (
+        <div class="ew-peel-bar">
+          {remaining.length > 0 ? (
+            <button
+              class="ew-compact"
+              data-track="elsewhere peel"
+              aria-expanded={shownPeeled > 0}
+              onClick={() => setPeeled(shownPeeled + 1)}
+            >
+              <span class="ew-dots" aria-hidden="true">
+                {remaining.slice(0, 4).map((r) => (
+                  <i key={r.place} class={`ew-dot ew-dot-${dotKind(r.row.e)}`} />
+                ))}
+              </span>
+              <span class="ew-compact-text">{shownPeeled > 0 ? `+${compactSummary(remaining)}` : compactSummary(remaining)}</span>
+              <Icon name="chevronDown" size={11} />
+            </button>
+          ) : null}
+          {shownPeeled > 0 && (
+            <button class="ew-compact ew-collapse" data-track="elsewhere fold" onClick={() => setPeeled(0)}>
+              <span>{remaining.length > 0 ? 'Fold' : 'Fold quieter'}</span>
+              <Icon name="chevronUp" size={11} />
+            </button>
+          )}
+        </div>
       )}
-      {expanded && visible.length > partitionRuns(visible, widen, isOpen).shown.length && (
-        <button class="ew-compact ew-collapse" data-track="elsewhere collapse compact" onClick={() => setExpanded(false)}>
-          Compact less relevant
-        </button>
-      )}
+
       {hidden.length > 0 && (
         <div class="elsewhere-hidden">
           {counted(hidden.length, 'hidden place')} ·{' '}
@@ -200,7 +114,19 @@ export function ElsewhereRows({ view, person, items, widen }: { view: string; pe
   );
 }
 
-function ElsewhereRowItem({ view, person, r, open }: { view: string; person: P.PersonView; r: PlaceRun; open: boolean }) {
+function ElsewhereRowItem({
+  view,
+  person,
+  r,
+  open,
+  rung,
+}: {
+  view: string;
+  person: P.PersonView;
+  r: PlaceRun;
+  open: boolean;
+  rung: P.Rung | undefined;
+}) {
   const [showAllMsgs, setShowAllMsgs] = useState(false);
   const first = person.name.split(' ')[0];
   const e = r.row.e;
@@ -210,12 +136,20 @@ function ElsewhereRowItem({ view, person, r, open }: { view: string; person: P.P
   const to = [...r.items].reverse().find((x) => x.awaits) ?? e;
   const preview = oneLine(to.excerpt ?? e.excerpt);
   const unread = r.items.some((x) => x.unread);
+  const hasEarlier = r.items.length > SHOWN;
+  const earlierItems = hasEarlier ? r.items.slice(0, r.items.length - SHOWN) : [];
+  const latestItems = hasEarlier ? r.items.slice(-SHOWN) : r.items;
+  const stage = !open ? 1 : showAllMsgs && hasEarlier ? 3 : 2;
   const menu = useMenu(() => placeMenu(view, person, r, title, to.messageId));
-  const toggle = () => void choose(view, r.place, toggled(open, r.row));
-  const visibleItems = showAllMsgs ? r.items : r.items.slice(-SHOWN);
+  const toggle = () => {
+    if (open) setShowAllMsgs(false);
+    void choose(view, r.place, toggled(open, r.row));
+  };
+  const togglePin = () => void choose(view, r.place, rung === 'open' ? null : 'open');
+  const hidePlace = () => hideWithUndo(view, r.place, title);
 
   return (
-    <div class={`elsewhere-row ew-kind-${e.placeKind} ${r.row.waits ? 'waits' : ''}`} {...menu}>
+    <div class={`elsewhere-row ew-kind-${e.placeKind} ${r.row.waits ? 'waits' : ''} ${open ? 'ew-open' : ''}`} {...menu}>
       <div class="ew-head">
         <button
           class="ew-jump"
@@ -238,27 +172,83 @@ function ElsewhereRowItem({ view, person, r, open }: { view: string; person: P.P
           {r.items.length > 1 && <span class="ew-count">+{r.items.length - 1}</span>}
           <span class="elsewhere-time">{clock(e.ts)}</span>
           {!open && r.row.waits ? <span class="elsewhere-waiting">Waiting on you</span> : !open && r.toYou ? <span class="ew-to-you">To you</span> : null}
-          <Icon name={open ? 'chevronUp' : 'chevronDown'} size={12} />
+          <span class="ew-depth" aria-hidden="true">
+            <i class="lit" />
+            <i class={stage >= 2 ? 'lit' : ''} />
+            {hasEarlier && <i class={stage >= 3 ? 'lit' : ''} />}
+          </span>
         </button>
       </div>
-      {open && (
-        <div class="elsewhere-body">
-          {!showAllMsgs && r.items.length > SHOWN && (
-            <button class="link-btn ew-earlier" data-track="elsewhere earlier" onClick={() => setShowAllMsgs(true)}>
-              Show {counted(r.items.length - SHOWN, 'earlier message')}
-            </button>
-          )}
-          {visibleItems.map((x) => (
-            <p class={`elsewhere-text ${x.why === 'reply' || x.why === 'mention' || x.why === 'continuation' ? 'to-you' : ''}`} key={x.messageId}>
-              <b>{first}:</b> {x.excerpt ?? <i>no text</i>}
-            </p>
-          ))}
-          <button class="link-btn elsewhere-answer" data-track="elsewhere answer" onClick={() => follow(r.place, person.name, to.messageId)}>
-            {to.awaits ? 'Answer there' : 'Open there'} <Icon name="chevronRight" size={12} />
-          </button>
+      <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
+        <div class="ew-acc-in">
+          <div class="elsewhere-body">
+            {hasEarlier && (
+              <>
+                <div class={`ew-acc ${showAllMsgs ? 'open' : ''}`} aria-hidden={!showAllMsgs}>
+                  <div class="ew-acc-in">
+                    <div class="ew-earlier-list">
+                      {earlierItems.map((x) => (
+                        <p class={`elsewhere-text ew-older ${x.why === 'reply' || x.why === 'mention' || x.why === 'continuation' ? 'to-you' : ''}`} key={x.messageId}>
+                          <b>{first}:</b> {x.excerpt ?? <i>no text</i>}
+                        </p>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                {!showAllMsgs && (
+                  <button class="link-btn ew-earlier" data-track="elsewhere earlier" onClick={() => setShowAllMsgs(true)}>
+                    + Peek {counted(earlierItems.length, 'earlier message')}
+                  </button>
+                )}
+              </>
+            )}
+            {latestItems.map((x) => (
+              <p class={`elsewhere-text ${x.why === 'reply' || x.why === 'mention' || x.why === 'continuation' ? 'to-you' : ''}`} key={x.messageId}>
+                <b>{first}:</b> {x.excerpt ?? <i>no text</i>}
+              </p>
+            ))}
+            <div class="ew-foot">
+              <button class="link-btn elsewhere-answer" data-track="elsewhere answer" onClick={() => follow(r.place, person.name, to.messageId)}>
+                {to.awaits ? 'Answer there' : 'Open there'} <Icon name="chevronRight" size={12} />
+              </button>
+              <div class="ew-tune" role="group" aria-label={`Display for ${title}`}>
+                <button
+                  class={`ew-tune-btn ${rung === 'open' ? 'on' : ''}`}
+                  data-track="elsewhere always"
+                  aria-pressed={rung === 'open'}
+                  title={rung === 'open' ? 'Stop always unfolding this place' : 'Always unfold this place in this chat'}
+                  onClick={togglePin}
+                >
+                  Always
+                </button>
+                <button class="ew-tune-btn" data-track="elsewhere fold row" title="Fold back to 1-line preview" onClick={toggle}>
+                  1-line
+                </button>
+                <button class="ew-tune-btn" data-track="elsewhere hide row" title="Hide this place in this chat" onClick={hidePlace}>
+                  Hide
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
-      )}
+      </div>
     </div>
+  );
+}
+
+function hideWithUndo(view: string, place: string, title: string) {
+  const was = chosenRung(view, place);
+  void choose(view, place, 'hidden').then(
+    (ok) =>
+      ok &&
+      toast({
+        kind: 'info',
+        title: 'Hidden in this chat',
+        body: title,
+        action: () => void choose(view, place, was?.rung ?? null),
+        actionLabel: 'Undo',
+        chat: openChat(),
+      }),
   );
 }
 
@@ -268,26 +258,7 @@ function placeMenu(view: string, person: P.PersonView, r: PlaceRun, title: strin
     head: title,
     items: [
       { label: `Open in ${title}`, icon: 'external', track: 'open', run: () => follow(r.place, person.name, msgId) },
-      {
-        label: 'Hide in this chat',
-        icon: 'eyeOff',
-        track: 'hide',
-        run: () => {
-          const was = chosenRung(view, r.place);
-          void choose(view, r.place, 'hidden').then(
-            (ok) =>
-              ok &&
-              toast({
-                kind: 'info',
-                title: 'Hidden in this chat',
-                body: title,
-                action: () => void choose(view, r.place, was?.rung ?? null),
-                actionLabel: 'Undo',
-                chat: openChat(),
-              }),
-          );
-        },
-      },
+      { label: 'Hide in this chat', icon: 'eyeOff', track: 'hide', run: () => hideWithUndo(view, r.place, title) },
     ],
   };
 }

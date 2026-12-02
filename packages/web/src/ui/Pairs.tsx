@@ -11,15 +11,14 @@
  * (chatroutes.ts pickHolds), unless a draft waits in the picked route's box.
  */
 import type * as P from '@dither-chat/protocol';
-import { DEFAULT_WIDEN } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { badgeDiffers, cameFromThem, headIdents, lastRouteTells, leadTells, tagTells, tagText, tells, yourAccount, yourName, type HeadName, type RouteKey, type Side } from '../chatroutes.ts';
 import { ago, hueOf, initials } from '../format.ts';
-import { convLabel, directsOf, identityName, netColor, netName, visibleAccount } from '../model.ts';
+import { convLabel, identityName, netColor, netName, visibleAccount } from '../model.ts';
 import { phone } from '../phone.ts';
-import { api, applyEvents, db, go, isSelfIdentity, metaRev, pref, setPrefs, timelineKey, timelines, toast, toLatest } from '../state.ts';
+import { api, db, go, isSelfIdentity, metaRev, pref, setPrefs, timelineKey, timelines } from '../state.ts';
 import { Avatar, Count, FromChips, Menu, NetBadge, NetGlyph } from './bits.tsx';
 import { TimerLabel } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
@@ -125,12 +124,11 @@ export function headNames(convIds: string[]): Map<string, { name: string; ident?
 /** What the hub says of each person's chat (GET /api/chats/person:<id>): the route chosen last time, if any. */
 const chats = signal<Record<string, P.ChatView>>({});
 
-/** Ask the hub for a person's chat again: on opening their page, or with `elsewhere` for the header glance card. */
-export async function loadChat(personId: string, o: { elsewhere?: boolean } = {}) {
-  const c = await api<P.ChatView>(`/api/chats/person:${personId}${o.elsewhere ? '?elsewhere=1' : ''}`).catch(() => null);
+/** Ask the hub for a person's chat again: on opening their page, so a route chosen on another device counts. */
+export async function loadChat(personId: string) {
+  const c = await api<P.ChatView>(`/api/chats/person:${personId}`).catch(() => null);
   if (!c) return;
-  const prev = chats.value[personId];
-  chats.value = { ...chats.value, [personId]: prev?.elsewherePlaces && !c.elsewherePlaces ? { ...c, elsewherePlaces: prev.elsewherePlaces } : c };
+  chats.value = { ...chats.value, [personId]: c };
   // A route this browser kept before the hub kept them (prefs.via, a conversation id): moved there once.
   const old = pref('via')[personId];
   if (old !== undefined) {
@@ -138,37 +136,6 @@ export async function loadChat(personId: string, o: { elsewhere?: boolean } = {}
     setPrefs({ via: rest });
     const r = c.routes.find((x) => x.conversationId === old);
     if (r && c.route?.why !== 'chosen') void chooseRoute(personId, r.conversationId, r.accountId);
-  }
-}
-
-/** How much of their activity elsewhere a person's DM promotes (docs/chats.md "Elsewhere"), and their recent places. */
-export const elsewhereFor = (personId: string): { widen: P.Widen; places: P.ElsewherePlaceSummary[] | undefined } => ({
-  widen: db.persons.get(personId)?.widen ?? DEFAULT_WIDEN,
-  places: chats.value[personId]?.elsewherePlaces,
-});
-
-/**
- * Choose it: kept on the hub, which sends the person again to every device. Here at once, then any open timeline of
- * theirs (person chat or single-route DM) is refreshed if turning on from off or off from on.
- */
-export async function setWiden(personId: string, widen: P.Widen) {
-  const p = db.persons.get(personId);
-  if (!p) return;
-  const put = (w: P.Widen) => applyEvents([{ t: 'person', person: { ...p, ...(w === DEFAULT_WIDEN ? { widen: undefined } : { widen: w }) } }]);
-  const was = p.widen ?? DEFAULT_WIDEN;
-  put(widen);
-  const c = await api<P.ChatView>(`/api/chats/person:${personId}`, { method: 'PATCH', body: { widen } }).catch((err) => {
-    put(was);
-    toast({ kind: 'error', title: 'Could not save that', body: String(err?.message ?? err) });
-    return null;
-  });
-  if (!c) return;
-  const prev = chats.value[personId];
-  chats.value = { ...chats.value, [personId]: prev?.elsewherePlaces ? { ...c, elsewherePlaces: prev.elsewherePlaces } : c };
-  // When toggling on/off, reload active timelines so the hub includes or omits elsewhere items.
-  if (was === 'off' || widen === 'off') {
-    const keys = [timelineKey('p', personId), ...directsOf(personId).map((d) => timelineKey('c', d.id))];
-    for (const k of keys) if (timelines.has(k)) void toLatest(k);
   }
 }
 

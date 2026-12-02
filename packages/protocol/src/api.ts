@@ -115,8 +115,6 @@ export interface PersonView {
   nameFrom?: NameFrom;
   /** Your nickname for them, no account's (PATCH `{ nickname }`): `name` is it, over every account's name. */
   nickname?: string;
-  /** How much of what they say elsewhere their chat promotes (docs/chats.md "Elsewhere"); absent: `relevant`. */
-  widen?: Widen;
 }
 
 /** Which of an account's names a person's name is (docs/profile.md, "Which account speaks for them"). */
@@ -164,43 +162,6 @@ export interface ChatView {
   nameSource: NameSource | null;
   routes: ChatRoute[];
   route: { conversationId: string; accountId: string; why: 'chosen' | 'latest'; at?: number } | null;
-  /** A person's chat: how much of what they say elsewhere it promotes (docs/chats.md "Elsewhere"). Default: `relevant`. */
-  widen?: Widen;
-  /**
-   * A person's chat, asked with `?elsewhere=1`: their recent active places outside DMs (groups, channels, multi-person
-   * email threads and public posts), ranked by relevance and recency, for the header glance card.
-   */
-  elsewherePlaces?: ElsewherePlaceSummary[];
-}
-
-/**
- * How much of a person's activity elsewhere their DM promotes out of compaction (docs/chats.md "Elsewhere"):
- * none (`off`); replies, continuations and intimate places (`relevant`, the default); also places you regularly read
- * or take part in (`active`); everything you can see them in (`all`).
- */
-export type Widen = 'off' | 'relevant' | 'active' | 'all';
-export const WIDENS: readonly Widen[] = ['off', 'relevant', 'active', 'all'];
-export const DEFAULT_WIDEN: Widen = 'relevant';
-
-/** One place in a person's header glance card (`ChatView.elsewherePlaces`): newest message, count and relevance. */
-export interface ElsewherePlaceSummary {
-  place: string;
-  placeKind: 'conversation' | 'mail-thread' | 'feed';
-  title: string;
-  space?: string;
-  network?: Network;
-  others: string[];
-  messageId: string;
-  ts: number;
-  /** How many of their messages in this place over the last 30 days (at least 1 when newest is older). */
-  count: number;
-  unread: boolean;
-  awaits: boolean;
-  /** Unified relevance score, 0 to 1 (size/intimacy, conversation likelihood and engagement). */
-  relevance: number;
-  /** Minimum widen step that promotes this place out of compaction. */
-  tier: Exclude<Widen, 'off'>;
-  excerpt?: string;
 }
 
 /** One of your accounts observing a space or conversation, with its read state. */

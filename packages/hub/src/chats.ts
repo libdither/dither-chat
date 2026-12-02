@@ -9,7 +9,6 @@
  */
 import type * as P from '@dither-chat/protocol';
 import type { Store } from './store.ts';
-import { widenOf } from './elsewhere.ts';
 
 type Row = Record<string, any>;
 
@@ -97,8 +96,7 @@ export function defaultRoute(store: Store, chatId: string, routes: P.ChatRoute[]
   return { conversationId: hit.conversationId, accountId: hit.accountId, why: 'latest' };
 }
 
-/** `elsewherePlaces`: their recent active places outside DMs (elsewhere.ts), asked for when the glance card opens. */
-export function chatView(store: Store, ref: ChatRef, o: { elsewherePlaces?: P.ElsewherePlaceSummary[] } = {}): P.ChatView {
+export function chatView(store: Store, ref: ChatRef): P.ChatView {
   const id = chatIdOf(ref);
   const routes = chatRoutes(store, ref);
   const person = ref.kind === 'person' ? store.one<Row>('SELECT name, name_source FROM person WHERE id = ?', ref.personId) : null;
@@ -112,8 +110,6 @@ export function chatView(store: Store, ref: ChatRef, o: { elsewherePlaces?: P.El
     nameSource: person ? (person.name_source as P.NameSource) : null,
     routes,
     route: defaultRoute(store, id, routes),
-    // Elsewhere (elsewhere.ts): how much the chat promotes, and when asked, their recent active places.
-    ...(ref.kind === 'person' ? { widen: widenOf(store, id), ...(o.elsewherePlaces ? { elsewherePlaces: o.elsewherePlaces } : {}) } : {}),
   };
 }
 

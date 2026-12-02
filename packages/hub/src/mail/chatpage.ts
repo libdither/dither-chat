@@ -225,7 +225,7 @@ export function chatMailPage(hub: MailHub, places: MailPlaces, chat: Store, thre
  * A person's chat (GET /api/chats/person:<id>/messages): their chat timeline and their mail with you alone, merged by
  * `(ts, id)` under one cursor, `limit` over both; and what they wrote in threads with others in the page's range.
  */
-export function personPage(hub: MailHub, places: MailPlaces, chat: Store, personId: string, before: Cursor | null, limit: number, now = Date.now(), o: { elsewhere?: boolean } = {}): P.MessagePage {
+export function personPage(hub: MailHub, places: MailPlaces, chat: Store, personId: string, before: Cursor | null, limit: number, now = Date.now()): P.MessagePage {
   const chats = chat.personTimeline(personId, before, limit);
   const threads = places.personThreads(personId);
   const page = mailRows(hub, threads, before, limit, true);
@@ -236,7 +236,6 @@ export function personPage(hub: MailHub, places: MailPlaces, chat: Store, person
   const hasMore = chats.hasMore || page.hasMore || all.length > limit;
   const identities = new Map<string, P.IdentityView>();
   for (const i of [...chats.identities, ...mail.identities]) if (!identities.has(i.id)) identities.set(i.id, i);
-  if (o.elsewhere === false) return { ...chats, messages, identities: [...identities.values()], hasMore };
   // The range this page stands for: from its oldest message (the start, on the last page) up to where the newer page
   // began (now, on the newest), so the pages' ranges meet without a gap or an overlap.
   const lo = hasMore && messages.length ? messages[0].ts : 0;

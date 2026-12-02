@@ -10,7 +10,7 @@
  * - notification rules (muted places stay compacted unless directly addressing you).
  */
 import type * as P from '@dither-chat/protocol';
-import { DEFAULT_WIDEN, NETWORK_META, WIDENS } from '@dither-chat/protocol';
+import { NETWORK_META } from '@dither-chat/protocol';
 import { CONTINUATION_HORIZON, Continuations, continuationRecent, continuationScore, type ContinuationFacts } from './continuation.ts';
 import { FEED_REASON, feedItemOf, QUIET_VARIANTS } from './feed.ts';
 import { chatterScale, intimacyOf, readAffinityOf } from './loudness.ts';
@@ -21,46 +21,18 @@ import type { Triage } from './triage.ts';
 type Row = Record<string, any>;
 
 const SHARED_MS = 90 * 24 * 3_600_000;
-const COUNT_MS = 30 * 24 * 3_600_000;
 /** At most this many chat/feed elsewhere items per timeline page. */
 const MAX_PAGE = 200;
 /** Bounded messages read per conversation when computing historical continuation outside the live 4-day fold. */
 const HIST_CONT_LIMIT = 600;
 
-/** Relevance cutoffs for the three non-off tiers (`relevant`, `active`, `all`). */
+/** Relevance cutoffs for the three progressive tiers (`relevant`, `active`, `all`). */
 const RELEVANT_CUT = 0.45;
 const ACTIVE_CUT = 0.22;
 /** Continuation score at which an unanswered group message counts as waiting on you (matches continuation.ts FULL). */
 const AWAITS_CONT = 0.55;
 
-const TIER_RANK: Record<Exclude<P.Widen, 'off'>, number> = { relevant: 1, active: 2, all: 3 };
-
-export const isWiden = (x: unknown): x is P.Widen => typeof x === 'string' && (WIDENS as readonly string[]).includes(x);
-
-/** Map any stored widen value (including pre-unification 'you'/'shared') to a current Widen. */
-function normalizeWiden(raw: string | null | undefined): P.Widen {
-  if (!raw) return DEFAULT_WIDEN;
-  if (isWiden(raw)) return raw;
-  if (raw === 'you') return 'relevant';
-  if (raw === 'shared') return 'active';
-  return DEFAULT_WIDEN;
-}
-
-/** How much of their activity elsewhere a chat promotes; defaults to `relevant`. */
-export function widenOf(store: Store, chatId: string): P.Widen {
-  const r = store.one<{ level: string }>('SELECT level FROM chat_widen WHERE chat_id = ?', chatId);
-  return normalizeWiden(r?.level);
-}
-
-/** Choose it; a person's view carries non-default values (PersonView.widen) so every device stays in sync. */
-export function setWiden(store: Store, chatId: string, level: P.Widen, now = Date.now()) {
-  if (level === DEFAULT_WIDEN) store.db.query('DELETE FROM chat_widen WHERE chat_id = ?').run(chatId);
-  else
-    store.db
-      .query('INSERT INTO chat_widen (chat_id, level, set_at) VALUES (?, ?, ?) ON CONFLICT (chat_id) DO UPDATE SET level = excluded.level, set_at = excluded.set_at')
-      .run(chatId, level, now);
-  if (chatId.startsWith('person:')) store.noteWiden(chatId.slice(7), level);
-}
+const TIER_RANK: Record<P.ElsewhereTier, number> = { relevant: 1, active: 2, all: 3 };
 
 // ------------------------------------------------------------------ pure relevance scorer
 
@@ -105,7 +77,7 @@ interface ElsewhereScoreInput {
 
 interface ElsewhereScore {
   relevance: number;
-  tier: Exclude<P.Widen, 'off'>;
+  tier: P.ElsewhereTier;
   why: P.ElsewhereWhy;
 }
 
@@ -168,7 +140,7 @@ export function scoreElsewhere(i: ElsewhereScoreInput): ElsewhereScore {
   // A muted place stays compacted unless it directly replies to or mentions you.
   if (i.rule === 'mute' && !direct) relevance = Math.min(relevance, 0.2);
 
-  const tier: Exclude<P.Widen, 'off'> = direct || relevance >= RELEVANT_CUT ? 'relevant' : relevance >= ACTIVE_CUT ? 'active' : 'all';
+  const tier: P.ElsewhereTier = direct || relevance >= RELEVANT_CUT ? 'relevant' : relevance >= ACTIVE_CUT ? 'active' : 'all';
 
   let why: P.ElsewhereWhy;
   if (i.replyToMe) why = 'reply';
@@ -464,52 +436,4 @@ export function chatElsewhere(store: Store, personId: string, lo: number, hi: nu
       .slice(0, limit);
   }
   return kept.sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
-}
-
-/**
- * Summarize unified `ElsewhereView` items (chat groups, channels, mail threads and feed posts together) into one row
- * per place for the DM header's glance card, ranked by waiting → relevance tier → recency.
- */
-export function summarizeElsewherePlaces(items: P.ElsewhereView[], now = Date.now(), maxPlaces = 40): P.ElsewherePlaceSummary[] {
-  const by = new Map<string, { items: P.ElsewhereView[]; latest: P.ElsewhereView; awaits: boolean; unread: boolean; maxRel: number; bestTier: Exclude<P.Widen, 'off'> }>();
-  for (const e of items) {
-    const tier = e.tier ?? 'relevant';
-    const rel = e.relevance ?? (e.awaits ? 1 : 0.5);
-    const had = by.get(e.place);
-    if (!had) {
-      by.set(e.place, { items: [e], latest: e, awaits: e.awaits, unread: e.unread, maxRel: rel, bestTier: tier });
-    } else {
-      had.items.push(e);
-      if (e.ts > had.latest.ts || (e.ts === had.latest.ts && e.messageId > had.latest.messageId)) had.latest = e;
-      if (e.awaits) had.awaits = true;
-      if (e.unread) had.unread = true;
-      if (rel > had.maxRel) had.maxRel = rel;
-      if (TIER_RANK[tier] < TIER_RANK[had.bestTier]) had.bestTier = tier;
-    }
-  }
-  const cutoff = now - COUNT_MS;
-  return [...by.values()]
-    .map((g): P.ElsewherePlaceSummary => {
-      const recent = g.items.filter((x) => x.ts >= cutoff).length;
-      // Jump target: awaiting message if one waits on you, else newest.
-      const target = [...g.items].reverse().find((x) => x.awaits) ?? g.latest;
-      return {
-        place: g.latest.place,
-        placeKind: g.latest.placeKind,
-        title: g.latest.title,
-        ...(g.latest.space ? { space: g.latest.space } : {}),
-        ...(g.latest.network ? { network: g.latest.network } : {}),
-        others: g.latest.others,
-        messageId: target.messageId,
-        ts: g.latest.ts,
-        count: Math.max(1, recent || g.items.length),
-        unread: g.unread,
-        awaits: g.awaits,
-        relevance: g.maxRel,
-        tier: g.bestTier,
-        ...(target.excerpt ? { excerpt: target.excerpt } : g.latest.excerpt ? { excerpt: g.latest.excerpt } : {}),
-      };
-    })
-    .sort((a, b) => Number(b.awaits) - Number(a.awaits) || TIER_RANK[a.tier] - TIER_RANK[b.tier] || b.ts - a.ts || b.relevance - a.relevance)
-    .slice(0, maxPlaces);
 }

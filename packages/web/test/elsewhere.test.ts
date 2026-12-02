@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { compactSummary, GLANCE_INITIAL, glanceSlice, partitionRuns, placeRuns, ROWS_SHOWN } from '../src/elsewhere.ts';
+import { compactSummary, partitionRuns, placeRuns, ROWS_SHOWN } from '../src/elsewhere.ts';
 
 // Unified elsewhere UI helpers (docs/chats.md "Elsewhere").
 const item = (place: string, ts: number, o: Partial<P.ElsewhereView> = {}): P.ElsewhereView => ({
@@ -31,7 +31,7 @@ test('placeRuns gathers groups, mail threads and feed posts by place at newest m
   ]);
 });
 
-test('partitionRuns promotes matching tiers up to ROWS_SHOWN and compacts everything else', () => {
+test('partitionRuns promotes relevant runs up to ROWS_SHOWN and splits compacted runs into progressive peel layers', () => {
   const runs = placeRuns([
     item('awaiting', 1, { tier: 'relevant', relevance: 1, awaits: true }),
     item('rel1', 2, { tier: 'relevant', relevance: 0.8 }),
@@ -41,24 +41,23 @@ test('partitionRuns promotes matching tiers up to ROWS_SHOWN and compacts everyt
     item('act1', 6, { tier: 'active', relevance: 0.3 }),
     item('all1', 7, { tier: 'all', relevance: 0.1 }),
   ]);
-  // At 'relevant': awaiting (open) + top 3 closed relevant show; 4th relevant + active + all compact.
-  const rel = partitionRuns(runs, 'relevant', (r) => r.row.waits);
-  expect(rel.shown.map((r) => r.place)).toEqual(['awaiting', 'rel1', 'rel2', 'rel3']);
-  expect(rel.shown.length - 1).toBe(ROWS_SHOWN);
-  expect(rel.compacted.map((r) => r.place)).toEqual(['rel4', 'act1', 'all1']);
+  // Awaiting (open) + top 3 closed relevant show; 4th relevant + active form layer 0, broad 'all' forms layer 1.
+  const part = partitionRuns(runs, (r) => r.row.waits);
+  expect(part.shown.map((r) => r.place)).toEqual(['awaiting', 'rel1', 'rel2', 'rel3']);
+  expect(part.shown.length - 1).toBe(ROWS_SHOWN);
+  expect(part.layers.map((l) => l.map((r) => r.place))).toEqual([['rel4', 'act1'], ['all1']]);
 
-  // At 'off': nothing shows or compacts.
-  expect(partitionRuns(runs, 'off', () => false)).toEqual({ shown: [], compacted: [] });
-
-  // With only active + all places: at 'relevant' all compact, at 'active' active promotes.
-  const quiet = placeRuns([
-    item('act1', 10, { tier: 'active', relevance: 0.35 }),
-    item('all1', 11, { tier: 'all', relevance: 0.1 }),
+  // When every compacted run is in the same tier, one single peel layer suffices.
+  const sameTier = placeRuns([
+    item('all1', 10, { tier: 'all', relevance: 0.12 }),
+    item('all2', 11, { tier: 'all', relevance: 0.08 }),
   ]);
-  expect(partitionRuns(quiet, 'relevant', () => false).shown).toEqual([]);
-  expect(partitionRuns(quiet, 'relevant', () => false).compacted.map((r) => r.place)).toEqual(['act1', 'all1']);
-  expect(partitionRuns(quiet, 'active', () => false).shown.map((r) => r.place)).toEqual(['act1']);
-  expect(partitionRuns(quiet, 'all', () => false).shown.map((r) => r.place)).toEqual(['act1', 'all1']);
+  expect(partitionRuns(sameTier, () => false).shown).toEqual([]);
+  expect(partitionRuns(sameTier, () => false).layers.map((l) => l.map((r) => r.place))).toEqual([['all1', 'all2']]);
+
+  // Manually pinned open ('Always') promotes a lower-tier place directly into shown.
+  expect(partitionRuns(sameTier, (r) => r.place === 'all2').shown.map((r) => r.place)).toEqual(['all2']);
+  expect(partitionRuns(sameTier, (r) => r.place === 'all2').layers.map((l) => l.map((r) => r.place))).toEqual([['all1']]);
 });
 
 test('compactSummary formats compact counts and place names', () => {
@@ -76,36 +75,4 @@ test('compactSummary formats compact counts and place names', () => {
     item('x1', 2, { placeKind: 'feed', title: 'X posts' }),
   ]);
   expect(compactSummary(feeds)).toBe('2 posts in X posts');
-});
-
-test('glanceSlice picks initial matching places and puts the rest behind Show more places', () => {
-  const p = (id: string, tier: Exclude<P.Widen, 'off'>, awaits = false): P.ElsewherePlaceSummary => ({
-    place: id,
-    placeKind: 'conversation',
-    title: id,
-    others: [],
-    messageId: `m-${id}`,
-    ts: 100,
-    count: 1,
-    unread: false,
-    awaits,
-    relevance: tier === 'relevant' ? 0.8 : tier === 'active' ? 0.3 : 0.1,
-    tier,
-  });
-  const list = [p('r1', 'relevant', true), p('r2', 'relevant'), p('a1', 'active'), p('x1', 'all')];
-  const s = glanceSlice(list, 'relevant');
-  expect(s.initial.map((x) => x.place)).toEqual(['r1', 'r2']);
-  expect(s.more.map((x) => x.place)).toEqual(['a1', 'x1']);
-
-  // Many relevant places still cap at GLANCE_INITIAL
-  const many = Array.from({ length: GLANCE_INITIAL + 3 }, (_, i) => p(`r${i}`, 'relevant'));
-  const sMany = glanceSlice(many, 'relevant');
-  expect(sMany.initial).toHaveLength(GLANCE_INITIAL);
-  expect(sMany.more).toHaveLength(3);
-
-  // If nothing matches relevant, still show up to 3 most recent places
-  const onlyAll = [p('x1', 'all'), p('x2', 'all'), p('x3', 'all'), p('x4', 'all')];
-  const sAll = glanceSlice(onlyAll, 'relevant');
-  expect(sAll.initial).toHaveLength(3);
-  expect(sAll.more).toHaveLength(1);
 });

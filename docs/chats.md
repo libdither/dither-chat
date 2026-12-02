@@ -347,37 +347,28 @@ group-notification signals (`loudness.ts`, `continuation.ts`, `interact.ts`, `pl
   actually read or take part in, damped by unengaged chatter velocity; muted places stay compacted unless directly
   addressing you.
 
-Each item receives a promotion tier (`relevant` ≥ 0.45, `active` ≥ 0.22, else `all`), and `ChatView.widen` (protocol
-`Widen`, stored in `chat_widen`, synced on `PersonView.widen`) sets how much the DM promotes out of compaction:
+Each item receives a progressive disclosure tier (`relevant` ≥ 0.45, `active` ≥ 0.22, else `all`). There is no top-bar
+toggle or global widen setting — every control lives inline on the DM timeline itself.
 
-| step | DM timeline behaviour |
-| --- | --- |
-| `off` | 1:1 chats and 1:1 email only; hides all multi-party rows |
-| `relevant` *(default)* | promotes replies/mentions, likely continuations, and intimate groups/email threads; compacts everything else |
-| `active` | also promotes larger groups, channels and threads you regularly read or take part in; compacts the rest |
-| `all` | promotes every group, channel, thread and public post (still capped per gap, overflow compacted) |
-
-**In the timeline (`ElsewhereRows`).** Items in a gap between DM messages are gathered by place on one unified view:
+**In the timeline (`ElsewhereRows`).** Items in a gap between DM messages are gathered by place on one unified view and
+drawn as smooth CSS grid-row progressive accordions:
 
 - **Waiting on you (`awaits`)** — an unanswered reply/mention, high-likelihood continuation (`continuationScore ≥ 0.55`),
-  or owed email in a relevant thread, under a week old — starts open with up to three messages (and a "Show N earlier"
-  expander) plus "Answer there".
-- **Promoted closed rows** (up to three per gap) show a 1-click jump button on the place name (`<icon> <place> ·
-  <server/others>`), a muted 1-line preview of their newest message, count and time, and unfold in place on click.
-- **Everything else in the gap** (places below the current `widen` step, including big channels, large `Cc:` threads
-  and public feed posts, plus any overflow past three) folds into one small clickable text line (`5 messages in
-  #general, Crew, X posts`), which expands into 1-line preview rows in place — where you can jump in one click or
-  expand further.
-- Per-place rungs (`PUT /api/rungs`, `place_rung`) remember manual open/closed/hidden choices across devices, and
-  jumping to any group, channel, email thread or feed view shows "Back to `<name>`" over it (`BackBar`).
+  or owed email in a relevant thread, under a week old — starts unfolded with up to three messages (and a nested
+  `+ Peek N earlier` accordion when there are more) plus "Answer there".
+- **Promoted 1-line rows** (up to three `relevant` places per gap) show a 1-click jump button on the place name
+  (`<icon> <place> · <server/others>`), a muted 1-line preview of their newest message, count, time and progressive
+  depth dots (`•••`), smoothly unfolding in place on click.
+- **Inline per-place controls** sit in the footer of every unfolded row (`Always`, `1-line`, `Hide`), persisted via
+  `PUT /api/rungs` (`place_rung`) across devices: `Always` keeps a place unfolded in this DM, `1-line` folds it back to
+  a preview, and `Hide` silences it with an inline `N hidden places · Show` restore link (and Undo toast).
+- **Progressive tier peeling** folds everything quieter in the gap (and any overflow past three) into one quiet line
+  with colored place-kind dots (`2 messages in my flake.lock…, NixOS`). Clicking smoothly glides open closer/active
+  places first, then broader/public places on the next click, with an inline `Fold` / `Fold quieter` button to glide
+  them back shut.
+- Jumping to any group, channel, email thread or feed view shows "Back to `<name>`" over it (`BackBar`).
 
-**Header glance card (`ElsewhereMenu`).** Every DM's header has an elsewhere button that fetches
-`GET /api/chats/person:<id>?elsewhere=1` (`ChatView.elsewherePlaces`): an at-a-glance list of their recent places
-ranked by waiting → tier → recency, each with a 1-line preview and 1-click jump, an independent **Show more places**
-expander for peeking wider without changing your timeline setting, and the 4-step `Off · Relevant · Active · All` bar.
-
-Not yet: new group/feed messages reach an already-open DM on its next load rather than live; merging or splitting a
-person leaves a non-default `chat_widen` row on the person id it was set on.
+Not yet: new group/feed messages reach an already-open DM on its next load rather than live.
 
 ## Not yet
 
