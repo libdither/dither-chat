@@ -1,19 +1,23 @@
 /**
  * Unified inline elsewhere UI (docs/chats.md "Elsewhere", docs/mail.md "What they wrote elsewhere"):
  *
- * Whisper + Switchable on a soft borderless veil — no top-bar icon, no global toggle, no vertical sidebars:
- * - At most one newest awaiting relevant message (plus any explicitly pinned `'open'` places) peeks inside a
- *   barely-there rounded veil (`Nix + Rust  kai: …  ↩ @ 48m  ⇕`) with dither-chat's reply-need cue (warm orange
- *   for direct @mention/reply, muted accent with conversation odds otherwise).
- * - Unfolding smoothly expands that soft veil around the transcript without duplicating preview text; inner
- *   dropdowns ("N earlier messages", time chapters, "+N quieter") morph directly into their rows.
- * - Clicking any message jumps straight to that exact message in its group/thread (ignoring text selection), while
- *   the crisp `⤡` fold icon, header, or left veil margin collapses the block back down cleanly.
- * - Everything else in the inter-DM gap collapses onto one muted soft-veiled line whose accordion flips between
- *   `By group` and `By time`.
+ * Whisper + Switchable on a soft borderless veil — no top-bar icon, no global toggle, no Always show / Hide:
+ * - Everything is shown, just at its natural level of collapse (whisper row, By group / By time rollup, +N quieter,
+ *   N earlier messages, and collapsible embeds/pictures which default to expanded).
+ * - One consistent rule everywhere:
+ *   - Every jumpable item (place header, `N earlier messages` row, individual message, and `By time` row) has a
+ *     dedicated `↗` jump button on its LEFT. Clicking `↗` on a place or `N earlier messages` opens that chat and
+ *     multi-highlights all of those messages.
+ *   - Clicking anything else (place name, `N earlier messages` text, message body, embed/picture, or left collapser)
+ *     controls EXPANDING / COLLAPSING (ignoring text selection and links).
+ *   - Holding the configured modifier (`elsewhereJumpKey`, default `Shift`, configurable to `Ctrl` or `Alt` in
+ *     Settings) lets a normal click anywhere on a row or message jump directly.
+ * - Preloads visible group/channel/email timelines quietly (`glance: true`) on DM load so jumping is instant and
+ *   unfolded transcripts show formatted text, embeds, pictures, and concise context from other participants.
  */
 import type * as P from '@dither-chat/protocol';
-import { useState } from 'preact/hooks';
+import { signal } from '@preact/signals';
+import { useEffect, useState } from 'preact/hooks';
 import { ago, fullTime, since, stamp } from '../format.ts';
 import {
   elsewhereNoun,
@@ -23,21 +27,196 @@ import {
   rollupSummary,
   splitWhisper,
   timeBuckets,
+  transcriptWithContext,
   type PlaceRun,
   type TimeBucket,
 } from '../elsewhere.ts';
-import { chosenRung } from '../mail/chats.ts';
-import { mailRev, openChat, toast } from '../state.ts';
-import { useMenu, type MenuSpec } from './ContextMenu.tsx';
+import { renderMarkdown } from '../markdown.ts';
+import { authorName, identityName } from '../model.ts';
+import { isPicture } from '../pictures.ts';
+import { connected, db, isSelfIdentity, loadTimeline, pref, timelineKey, timelineRev, timelines } from '../state.ts';
 import { NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
-import { choose, follow } from './MailChat.tsx';
+import { follow } from './MailChat.tsx';
+import { openViewer } from './Pictures.tsx';
 import './elsewhere.css';
 
 /** Messages an unfolded place transcript shows before offering an in-place earlier-messages morph. */
 const SHOWN = 3;
+/** Max places preloaded eagerly per DM gap so jumping is instant without saturating background fetches. */
+const PRELOAD_CAP = 6;
+/** Bounded in-memory cache of expanded accordions & modes so jumping to a group and coming back keeps your exact layout. */
+const MAX_HELD_STATES = 400;
+const heldState = new Map<string, unknown>();
 
-const counted = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+export function useHeldState<T>(key: string, initial: T): [T, (next: T) => void] {
+  const [val, setVal] = useState<T>(() => (heldState.has(key) ? (heldState.get(key) as T) : initial));
+  useEffect(() => {
+    setVal(heldState.has(key) ? (heldState.get(key) as T) : initial);
+  }, [key]);
+  const set = (next: T) => {
+    heldState.delete(key);
+    heldState.set(key, next);
+    if (heldState.size > MAX_HELD_STATES) {
+      const oldest = heldState.keys().next().value;
+      if (oldest !== undefined) heldState.delete(oldest);
+    }
+    setVal(next);
+  };
+  return [val, set];
+}
+
+const jumpKey = (): 'shift' | 'ctrl' | 'alt' => pref('elsewhereJumpKey') ?? 'shift';
+const jumpKeyLabel = () => (jumpKey() === 'ctrl' ? 'Ctrl' : jumpKey() === 'alt' ? 'Alt' : 'Shift');
+const jumpModPressed = (e: MouseEvent | KeyboardEvent) => {
+  const k = jumpKey();
+  return k === 'ctrl' ? e.ctrlKey || e.metaKey : k === 'alt' ? e.altKey : e.shiftKey;
+};
+/** Prevent browser Shift-selection when starting a modifier-click jump. */
+const preventModSelect = (e: MouseEvent) => {
+  if (jumpModPressed(e)) e.preventDefault();
+};
+
+let activePin: { stop: () => void } | null = null;
+
+/**
+ * Hold `anchor` at its exact viewport Y while an accordion expands or collapses inside the column-reverse
+ * `.timeline-scroll` scroller, so the clicked button stays under the pointer and content expands downward into scroll.
+ * Also works on short chats (`scrollHeight <= clientHeight`) by converting the top flex slack into `margin-top` so
+ * downward expansion immediately has scrollable room instead of pushing the clicked row upward.
+ */
+export function pinAnchor(anchor: HTMLElement | null) {
+  activePin?.stop();
+  if (!anchor) return;
+  const scroller = anchor.closest<HTMLElement>('.timeline-scroll');
+  if (!scroller) return;
+  const inner = scroller.firstElementChild as HTMLElement | null;
+
+  // On short chats where content doesn't yet fill the viewport, convert the empty flex slack above `.timeline-inner`
+  // into `padding-top` (0px visual shift) so expanding downward immediately grows `scrollHeight` instead of lifting rows up.
+  // Note: `scroller.scrollHeight` is always `>= scroller.clientHeight`, so measure `inner.offsetHeight` directly.
+  if (inner) {
+    const short = scroller.clientHeight - inner.offsetHeight;
+    if (short > 0.5) {
+      const base =
+        inner.dataset.ewBasePad !== undefined
+          ? Number(inner.dataset.ewBasePad)
+          : parseFloat(getComputedStyle(inner).paddingTop) || 0;
+      inner.dataset.ewBasePad = String(base);
+      const curExtra = Number(inner.dataset.ewTopPad || 0);
+      const nextExtra = Math.ceil(curExtra + short);
+      inner.dataset.ewTopPad = String(nextExtra);
+      inner.style.paddingTop = `${base + nextExtra}px`;
+    }
+  }
+
+  const targetTop = anchor.getBoundingClientRect().top;
+  scroller.classList.add('pics-holding');
+  let raf = 0;
+  let stopped = false;
+  const started = performance.now();
+  const DURATION = 320; // covers the 240ms CSS grid-row accordion transition
+
+  const adjust = () => {
+    if (stopped || !anchor.isConnected) return false;
+    const d = anchor.getBoundingClientRect().top - targetTop;
+    if (Math.abs(d) > 0.25) scroller.scrollTop += d;
+    return true;
+  };
+
+  let ro: ResizeObserver | null = null;
+  if (inner && typeof ResizeObserver === 'function') {
+    ro = new ResizeObserver(() => {
+      adjust();
+    });
+    ro.observe(inner);
+  }
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    cancelAnimationFrame(raf);
+    ro?.disconnect();
+    scroller.removeEventListener('wheel', stop);
+    scroller.removeEventListener('touchstart', stop);
+    if (activePin?.stop === stop) activePin = null;
+    // Wait two frames before releasing `.pics-holding` so any queued browser scroll event fires while holding is active.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (!activePin) {
+          scroller.classList.remove('pics-holding');
+          // Clean up temporary short-chat top padding if the chat is back at bottom and no longer overflows.
+          if (inner && inner.dataset.ewTopPad && Math.abs(scroller.scrollTop) < 1 && scroller.scrollHeight <= scroller.clientHeight + 1) {
+            inner.style.paddingTop = '';
+            delete inner.dataset.ewTopPad;
+            delete inner.dataset.ewBasePad;
+          }
+        }
+      }),
+    );
+  };
+
+  const step = () => {
+    if (!adjust()) return stop();
+    if (performance.now() - started >= DURATION) return stop();
+    raf = requestAnimationFrame(step);
+  };
+
+  scroller.addEventListener('wheel', stop, { passive: true });
+  scroller.addEventListener('touchstart', stop, { passive: true });
+  activePin = { stop };
+  raf = requestAnimationFrame(step);
+}
+
+/** Live signal while the user holds the configured jump modifier key (ref-counted global listener). */
+const jumpModHeld = signal(false);
+let modListeners = 0;
+
+function useJumpMod(): boolean {
+  useEffect(() => {
+    const sync = (e: KeyboardEvent | MouseEvent) => {
+      const next = jumpModPressed(e);
+      if (jumpModHeld.value !== next) jumpModHeld.value = next;
+    };
+    const clear = () => {
+      if (jumpModHeld.value) jumpModHeld.value = false;
+    };
+    if (modListeners++ === 0) {
+      window.addEventListener('keydown', sync);
+      window.addEventListener('keyup', sync);
+      window.addEventListener('blur', clear);
+    }
+    return () => {
+      if (--modListeners === 0) {
+        window.removeEventListener('keydown', sync);
+        window.removeEventListener('keyup', sync);
+        window.removeEventListener('blur', clear);
+        jumpModHeld.value = false;
+      }
+    };
+  }, []);
+  return jumpModHeld.value;
+}
+
+function mdContextOf(network: P.Network) {
+  return {
+    network,
+    user: (nativeId: string) => {
+      const id = db.identityByNative.get(`${network}:${nativeId}`);
+      if (!id) return null;
+      return { name: isSelfIdentity(id) ? identityName(id) : authorName(id), self: isSelfIdentity(id) };
+    },
+    room: (nativeId: string) => {
+      for (const c of db.conversations.values()) if (c.network === network && c.nativeId === nativeId) return c.name;
+      return null;
+    },
+    person: (id: string) => db.persons.get(id)?.name ?? null,
+    identity: (id: string) => {
+      const i = db.identities.get(id);
+      return i ? { name: isSelfIdentity(id) ? identityName(id) : authorName(id), network: i.network } : null;
+    },
+  };
+}
 
 function PlaceKindIcon({ e, size = 12 }: { e: Pick<P.ElsewhereView, 'placeKind' | 'title' | 'network'>; size?: number }) {
   if (e.placeKind === 'mail-thread') return <Icon name="mail" size={size} />;
@@ -51,11 +230,20 @@ const dotKind = (e: Pick<P.ElsewhereView, 'placeKind'>) =>
 /** One-line preview text stripped of newlines for scannable quiet lines. */
 const oneLine = (s: string | undefined) => (s ? s.replace(/\s+/g, ' ').trim() : '');
 
-/** Whether a click on a message row should jump (ignore text selection or clicks on nested buttons). */
-function clickJumps(e: MouseEvent): boolean {
+/** Whether a click on a message/media row should act (ignore text selection or clicks on nested buttons/links). */
+function clickOnBody(e: MouseEvent): boolean {
   if (window.getSelection()?.toString()) return false;
   const el = e.target as HTMLElement | null;
-  return !el?.closest('button, a');
+  return !el?.closest('button, a, video, audio');
+}
+
+/** Quietly preload a conversation or mail thread into `timelines` so jumping is instant and embeds/context are ready. */
+function preloadPlace(place: string, placeKind: P.ElsewhereView['placeKind']) {
+  if (placeKind === 'feed' || !connected.value) return;
+  if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('ahead') === '0') return;
+  const key = timelineKey('c', place);
+  if (timelines.has(key)) return;
+  void loadTimeline(key, false, { glance: true });
 }
 
 type ReplyCueKind = 'direct' | 'odds' | null;
@@ -66,6 +254,31 @@ function replyKindOf(e: Pick<P.ElsewhereView, 'awaits' | 'why'>): ReplyCueKind {
 }
 
 const veilTint = (kind: ReplyCueKind) => (kind === 'direct' ? 'ew-veil-direct' : kind === 'odds' ? 'ew-veil-odds' : '');
+const goTint = (kind: ReplyCueKind) => (kind === 'direct' ? 'direct' : kind === 'odds' ? 'odds' : '');
+
+/** Compact summary label for a single embed when collapsed. */
+export function embedSummary(e: P.EmbedView): string {
+  if (e.title) return `Embed: ${e.title}`;
+  if (e.video) return e.video.gifv ? 'GIF' : 'Video';
+  if (e.image) return 'Image';
+  if (e.provider || e.author) return `Embed: ${e.provider || e.author}`;
+  return 'Embed';
+}
+
+/** Compact summary label for a collapsed embed/attachment block. */
+function mediaSummary(m: P.MessageView): string {
+  const parts: string[] = [];
+  const pics = m.attachments.filter((a) => isPicture(m, a));
+  const otherAtts = m.attachments.filter((a) => !isPicture(m, a));
+  if (pics.length) parts.push(pics.length === 1 ? '1 photo' : `${pics.length} photos`);
+  for (const a of otherAtts) {
+    if (a.kind === 'video') parts.push(a.gif ? 'GIF' : 'video');
+    else if (a.kind === 'audio') parts.push('audio');
+    else parts.push(a.name || 'file');
+  }
+  for (const e of m.embeds) parts.push(embedSummary(e));
+  return parts.join(' · ') || 'Attachment';
+}
 
 /** Light needs-a-reply indicator mirroring the inbox sidebar's `.row-owed`: orange for direct @/reply, accent + odds otherwise. */
 function ReplyCue({ e, compact = false }: { e: Pick<P.ElsewhereView, 'awaits' | 'why' | 'relevance' | 'ts'>; compact?: boolean }) {
@@ -98,20 +311,27 @@ function ReplyCue({ e, compact = false }: { e: Pick<P.ElsewhereView, 'awaits' | 
  * Everything a person wrote elsewhere (groups, channels, multi-person email threads and public posts) across an
  * inter-DM gap, drawn on soft borderless veils as a switchable rollup + whisper row(s).
  */
-export function ElsewhereRows({ view, person, items }: { view: string; person: P.PersonView; items: P.ElsewhereView[] }) {
-  mailRev.value; // rungs live in db.mail
-  const [rollupOpen, setRollupOpen] = useState(false);
-  const [mode, setMode] = useState<'group' | 'time'>('group');
-  const [quieterOpen, setQuieterOpen] = useState(false);
+export function ElsewhereRows({ person, items }: { view?: string; person: P.PersonView; items: P.ElsewhereView[] }) {
+  const gapKey = `${person.id}:${items[0]?.messageId ?? ''}`;
+  const [rollupOpen, setRollupOpen] = useHeldState(`${gapKey}:rollup`, false);
+  const [mode, setMode] = useHeldState<'group' | 'time'>(`${gapKey}:mode`, 'group');
+  const [quieterOpen, setQuieterOpen] = useHeldState(`${gapKey}:quieter`, false);
+  const modJump = useJumpMod();
 
   const runs = placeRuns(items);
-  const hidden = runs.filter((r) => chosenRung(view, r.place)?.rung === 'hidden');
-  const visible = runs.filter((r) => !hidden.includes(r));
-  const rungOf = (r: PlaceRun) => chosenRung(view, r.place)?.rung;
+  const { whispers, rollupItems, rollupRuns, primaryRuns, quieterRuns } = splitWhisper(runs, () => undefined);
 
-  if (!visible.length && !hidden.length) return null;
+  // Preload visible group/channel/email pages on DM load so jumping is instant and embeds/context are ready.
+  const preloadKey = [...whispers, ...primaryRuns]
+    .slice(0, PRELOAD_CAP)
+    .map((r) => `${r.placeKind}:${r.place}`)
+    .join('|');
+  useEffect(() => {
+    for (const r of [...whispers, ...primaryRuns].slice(0, PRELOAD_CAP)) preloadPlace(r.place, r.row.e.placeKind);
+  }, [preloadKey]);
 
-  const { whispers, rollupItems, rollupRuns, primaryRuns, quieterRuns } = splitWhisper(visible, rungOf);
+  if (!runs.length) return null;
+
   const buckets = timeBuckets(rollupItems);
   const singleDirect = rollupRuns.length === 1 && buckets.length <= 1;
   const canSwitch = rollupRuns.length > 1 || buckets.length > 1;
@@ -123,17 +343,20 @@ export function ElsewhereRows({ view, person, items }: { view: string; person: P
     null;
 
   return (
-    <div class="elsewhere" role="group" aria-label={`What ${person.name} wrote elsewhere`}>
+    <div class={`elsewhere ${modJump ? 'ew-mod-jump' : ''}`} role="group" aria-label={`What ${person.name} wrote elsewhere`}>
       {rollupItems.length > 0 &&
         (singleDirect ? (
-          <RollupPlaceRow view={view} person={person} r={rollupRuns[0]} rung={rungOf(rollupRuns[0])} quietLead />
+          <PlaceRow gapKey={gapKey} person={person} r={rollupRuns[0]} variant="quiet" />
         ) : (
           <div class={`ew-block ew-veil ${rollupOpen ? 'ew-open' : ''}`}>
             <button
               class={`ew-line ${rollupOpen ? 'ew-head-open' : ''}`}
               aria-expanded={rollupOpen}
               data-track="elsewhere rollup"
-              onClick={() => setRollupOpen(!rollupOpen)}
+              onClick={(e) => {
+                pinAnchor(e.currentTarget as HTMLElement);
+                setRollupOpen(!rollupOpen);
+              }}
             >
               <span class="ew-dots" aria-hidden="true">
                 {rollupRuns.slice(0, 4).map((r) => (
@@ -155,7 +378,10 @@ export function ElsewhereRows({ view, person, items }: { view: string; person: P
                     class="ew-rail-hit"
                     aria-label="Collapse activity"
                     title="Collapse activity"
-                    onClick={() => setRollupOpen(false)}
+                    onClick={(e) => {
+                      pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-block'));
+                      setRollupOpen(false);
+                    }}
                   />
                   {canSwitch && (
                     <div class="ew-switch-bar">
@@ -166,7 +392,10 @@ export function ElsewhereRows({ view, person, items }: { view: string; person: P
                           aria-selected={mode === 'group'}
                           class={`ew-link ${mode === 'group' ? 'on' : ''}`}
                           data-track="elsewhere mode group"
-                          onClick={() => setMode('group')}
+                          onClick={(e) => {
+                            pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-switch-bar'));
+                            setMode('group');
+                          }}
                         >
                           By group
                         </button>
@@ -176,7 +405,10 @@ export function ElsewhereRows({ view, person, items }: { view: string; person: P
                           aria-selected={mode === 'time'}
                           class={`ew-link ${mode === 'time' ? 'on' : ''}`}
                           data-track="elsewhere mode time"
-                          onClick={() => setMode('time')}
+                          onClick={(e) => {
+                            pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-switch-bar'));
+                            setMode('time');
+                          }}
                         >
                           By time
                         </button>
@@ -187,7 +419,7 @@ export function ElsewhereRows({ view, person, items }: { view: string; person: P
                   {mode === 'group' ? (
                     <>
                       {primaryRuns.map((r) => (
-                        <RollupPlaceRow key={r.place} view={view} person={person} r={r} rung={rungOf(r)} />
+                        <PlaceRow key={r.place} gapKey={gapKey} person={person} r={r} variant="rollup" />
                       ))}
                       {quieterRuns.length > 0 && (
                         <div class="ew-morph">
@@ -197,7 +429,10 @@ export function ElsewhereRows({ view, person, items }: { view: string; person: P
                                 class="ew-line"
                                 aria-expanded={false}
                                 data-track="elsewhere quieter"
-                                onClick={() => setQuieterOpen(true)}
+                                onClick={(e) => {
+                                  pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-morph'));
+                                  setQuieterOpen(true);
+                                }}
                               >
                                 <span class="ew-dots" aria-hidden="true">
                                   {quieterRuns.slice(0, 4).map((r) => (
@@ -216,9 +451,16 @@ export function ElsewhereRows({ view, person, items }: { view: string; person: P
                           <div class={`ew-acc ${quieterOpen ? 'open' : ''}`} aria-hidden={!quieterOpen}>
                             <div class="ew-acc-in">
                               {quieterRuns.map((r) => (
-                                <RollupPlaceRow key={r.place} view={view} person={person} r={r} rung={rungOf(r)} />
+                                <PlaceRow key={r.place} gapKey={gapKey} person={person} r={r} variant="rollup" />
                               ))}
-                              <button class="ew-link ew-fold-quiet" data-track="elsewhere quieter fold" onClick={() => setQuieterOpen(false)}>
+                              <button
+                                class="ew-link ew-fold-quiet"
+                                data-track="elsewhere quieter fold"
+                                onClick={(e) => {
+                                  pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-morph'));
+                                  setQuieterOpen(false);
+                                }}
+                              >
                                 <Icon name="fold" size={10} /> Fold quieter
                               </button>
                             </div>
@@ -227,7 +469,7 @@ export function ElsewhereRows({ view, person, items }: { view: string; person: P
                       )}
                     </>
                   ) : (
-                    buckets.map((b) => <TimeBucketRow key={b.key} person={person} bucket={b} />)
+                    buckets.map((b) => <TimeBucketRow key={b.key} gapKey={gapKey} person={person} bucket={b} />)
                   )}
                 </div>
               </div>
@@ -236,71 +478,90 @@ export function ElsewhereRows({ view, person, items }: { view: string; person: P
         ))}
 
       {whispers.map((r) => (
-        <WhisperRow key={r.place} view={view} person={person} r={r} rung={rungOf(r)} />
+        <PlaceRow key={r.place} gapKey={gapKey} person={person} r={r} variant="whisper" />
       ))}
-
-      {hidden.length > 0 && (
-        <div class="elsewhere-hidden">
-          {counted(hidden.length, 'hidden place')} ·{' '}
-          <button class="ew-link" data-track="elsewhere show hidden" onClick={() => hidden.forEach((r) => void choose(view, r.place, null))}>
-            Show
-          </button>
-        </div>
-      )}
     </div>
   );
 }
 
-/** One quiet whisper row with a soft borderless veil (both folded and unfolded), reply-need cue, and in-place transcript. */
-function WhisperRow({
-  view,
-  person,
-  r,
-  rung,
-}: {
-  view: string;
-  person: P.PersonView;
-  r: PlaceRun;
-  rung: P.Rung | undefined;
-}) {
-  const [open, setOpen] = useState(false);
+/**
+ * Uniform place row used for whispers, standalone quiet places, and nested `By group` rows alike:
+ * - Left-side `↗` button jumps to that place and multi-highlights all of the person's messages in this gap.
+ * - Clicking the place name or anywhere else on the header toggles collapse/expand (or jumps when holding Shift/Ctrl/Alt).
+ */
+function PlaceRow({ gapKey, person, r, variant }: { gapKey: string; person: P.PersonView; r: PlaceRun; variant: 'whisper' | 'rollup' | 'quiet' }) {
+  const [open, setOpen] = useHeldState(`${gapKey}:p:${r.place}`, false);
   const first = person.name.split(' ')[0];
   const target = focusItem(r);
   const title = elsewhereTitle(target);
   const shownTitle = target.placeKind === 'conversation' ? title.replace(/^#/, '') : title;
   const sub = target.placeKind === 'mail-thread' ? (target.others.length ? `with ${target.others.join(', ')}` : '') : (target.space ?? '');
   const preview = oneLine(target.excerpt);
+  const noun = elsewhereNoun(r.items, r.items.length);
   const cueKind = replyKindOf(target);
-  const menu = useMenu(() => placeMenu(view, person, r, title, target.messageId));
+  const veiled = variant !== 'rollup' || open;
+  const allIds = r.items.map((x) => x.messageId);
+
+  const jumpPlace = () => follow(r.place, person.name, target.messageId, allIds);
+
+  const onToggleClick = (e: MouseEvent) => {
+    if (jumpModPressed(e)) {
+      e.preventDefault();
+      jumpPlace();
+      return;
+    }
+    pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-place-row'));
+    if (!open) preloadPlace(r.place, target.placeKind);
+    setOpen(!open);
+  };
 
   return (
-    <div class={`ew-block ew-veil ${veilTint(cueKind)} ${open ? 'ew-open' : ''}`} {...menu}>
-      <div class={`ew-whisper ${open ? 'ew-head-open' : ''}`}>
+    <div class={`ew-block ${veiled ? `ew-veil ${veilTint(cueKind)}` : ''} ${open ? 'ew-open' : ''}`}>
+      <div class={`ew-place-row ${open ? 'ew-head-open' : ''}`}>
         <button
-          class="ew-jump"
+          class={`ew-go-btn ${goTint(cueKind)}`}
           data-track="elsewhere jump"
+          aria-label={`Open ${title}`}
           title={`Open ${title}${target.space ? ` · ${target.space}` : ''}`}
-          onClick={() => follow(r.place, person.name, target.messageId)}
+          onClick={jumpPlace}
         >
-          <PlaceKindIcon e={target} size={11} />
-          <span class="ew-place">{shownTitle}</span>
+          <Icon name="external" size={11} />
         </button>
         <button
-          class="ew-whisper-toggle"
+          class="ew-place-toggle"
           aria-expanded={open}
           data-track={open ? 'elsewhere close' : 'elsewhere open'}
-          title={open ? 'Collapse' : `${person.name} in ${title}, ${fullTime(target.ts)}`}
-          onClick={() => setOpen(!open)}
+          title={
+            open
+              ? `Collapse (${jumpKeyLabel()}+click to open ${title})`
+              : `${person.name} in ${title}, ${fullTime(target.ts)} (${jumpKeyLabel()}+click to open)`
+          }
+          onMouseDown={preventModSelect}
+          onClick={onToggleClick}
         >
-          {open ? (
-            <span class="ew-whisper-sub">{sub}</span>
+          <span class="ew-place-tag">
+            <PlaceKindIcon e={target} size={11} />
+            <span class="ew-place">{shownTitle}</span>
+          </span>
+          {variant === 'whisper' ? (
+            open ? (
+              <span class="ew-whisper-sub">{sub}</span>
+            ) : (
+              <span class="ew-whisper-text">
+                <b>{first}:</b> {preview || <i>no text</i>}
+              </span>
+            )
           ) : (
-            <span class="ew-whisper-text">
-              <b>{first}:</b> {preview || <i>no text</i>}
-            </span>
+            <>
+              <span class="ew-line-count">
+                · {r.items.length} {noun}
+              </span>
+              {variant === 'rollup' && !open && preview && <span class="ew-line-excerpt">{preview}</span>}
+              {open && sub && <span class="ew-whisper-sub">· {sub}</span>}
+            </>
           )}
           <span class="ew-line-meta">
-            <ReplyCue e={target} />
+            {variant === 'quiet' ? <ReplyCue e={target} compact /> : <ReplyCue e={target} />}
             <span class="ew-fold-ic" aria-hidden="true">
               <Icon name={open ? 'fold' : 'unfold'} size={11} />
             </span>
@@ -309,93 +570,32 @@ function WhisperRow({
       </div>
       <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
         <div class="ew-acc-in">
-          <PlaceTranscript
-            view={view}
-            person={person}
-            r={r}
-            rung={rung}
-            cueKind={cueKind}
-            hideSub
-            onCollapse={() => setOpen(false)}
-          />
+          <PlaceTranscript gapKey={gapKey} person={person} r={r} cueKind={cueKind} hideSub onCollapse={() => setOpen(false)} />
         </div>
       </div>
     </div>
   );
 }
 
-/** One quiet muted place line (inside "By group", or standalone with a soft veil when it is the sole quiet place in the gap). */
-function RollupPlaceRow({
-  view,
-  person,
-  r,
-  rung,
-  quietLead = false,
-}: {
-  view: string;
-  person: P.PersonView;
-  r: PlaceRun;
-  rung: P.Rung | undefined;
-  quietLead?: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-  const target = focusItem(r);
-  const title = elsewhereTitle(target);
-  const shownTitle = target.placeKind === 'conversation' ? title.replace(/^#/, '') : title;
-  const preview = oneLine(target.excerpt);
-  const noun = elsewhereNoun(r.items, r.items.length);
-  const cueKind = replyKindOf(target);
-  const menu = useMenu(() => placeMenu(view, person, r, title, target.messageId));
-  const veiled = quietLead || open;
+/** One chronological time chapter inside "By time" — left `↗` button opens that message; clicking anything else collapses (Shift/Ctrl/Alt+click jumps). */
+function TimeBucketRow({ gapKey, person, bucket }: { gapKey: string; person: P.PersonView; bucket: TimeBucket }) {
+  const [open, setOpen] = useHeldState(`${gapKey}:b:${bucket.key}`, false);
 
-  return (
-    <div class={`ew-block ${veiled ? `ew-veil ${veilTint(cueKind)}` : ''} ${open ? 'ew-open' : ''}`} {...menu}>
-      <button
-        class={`ew-line ${open ? 'ew-head-open' : ''}`}
-        aria-expanded={open}
-        data-track={open ? 'elsewhere close' : 'elsewhere open'}
-        title={open ? 'Collapse' : `${person.name} in ${title}, ${fullTime(target.ts)}`}
-        onClick={() => setOpen(!open)}
-      >
-        <span class="ew-dots" aria-hidden="true">
-          <i class={`ew-dot ew-dot-${dotKind(target)} ${r.row.waits ? 'waits' : ''}`} />
-        </span>
-        <span class="ew-line-main">
-          {quietLead ? (
-            <>
-              {r.items.length} {noun} in {shownTitle}
-            </>
-          ) : (
-            <>
-              <b>{shownTitle}</b> · {r.items.length} {noun}
-            </>
-          )}
-        </span>
-        {!quietLead && !open && preview && <span class="ew-line-excerpt">{preview}</span>}
-        <span class="ew-line-meta">
-          {quietLead ? <ReplyCue e={target} compact /> : <ReplyCue e={target} />}
-          <span class="ew-fold-ic" aria-hidden="true">
-            <Icon name={open ? 'fold' : 'unfold'} size={11} />
-          </span>
-        </span>
-      </button>
-      <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
-        <div class="ew-acc-in">
-          <PlaceTranscript view={view} person={person} r={r} rung={rung} cueKind={cueKind} onCollapse={() => setOpen(false)} />
-        </div>
-      </div>
-    </div>
-  );
-}
+  const expand = (e: MouseEvent) => {
+    pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-block'));
+    for (const r of bucket.runs.slice(0, 4)) preloadPlace(r.place, r.row.e.placeKind);
+    setOpen(true);
+  };
+  const collapse = (e: MouseEvent) => {
+    pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-block'));
+    setOpen(false);
+  };
 
-/** One chronological time chapter inside "By time" — morphs into the messages; click a message to jump, click header/margin/fold icon to collapse. */
-function TimeBucketRow({ person, bucket }: { person: P.PersonView; bucket: TimeBucket }) {
-  const [open, setOpen] = useState(false);
   return (
     <div class={`ew-block ew-morph ${open ? 'ew-veil ew-open' : ''}`}>
       <div class={`ew-acc ${!open ? 'open' : ''}`} aria-hidden={open}>
         <div class="ew-acc-in">
-          <button class="ew-line" aria-expanded={false} data-track="elsewhere bucket" onClick={() => setOpen(true)}>
+          <button class="ew-line" aria-expanded={false} data-track="elsewhere bucket" onClick={expand}>
             <span class="ew-line-main">
               <b>{bucket.label}</b> · {rollupSummary(bucket.items, bucket.runs, Date.now(), false)}
             </span>
@@ -410,8 +610,8 @@ function TimeBucketRow({ person, bucket }: { person: P.PersonView; bucket: TimeB
       <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
         <div class="ew-acc-in">
           <div class="ew-body">
-            <button class="ew-rail-hit" aria-label={`Collapse ${bucket.label}`} title={`Collapse ${bucket.label}`} onClick={() => setOpen(false)} />
-            <button class="ew-bucket-head" aria-label={`Collapse ${bucket.label}`} title={`Collapse ${bucket.label}`} onClick={() => setOpen(false)}>
+            <button class="ew-rail-hit" aria-label={`Collapse ${bucket.label}`} title={`Collapse ${bucket.label}`} onClick={collapse} />
+            <button class="ew-bucket-head" aria-label={`Collapse ${bucket.label}`} title={`Collapse ${bucket.label}`} onClick={collapse}>
               <b>{bucket.label}</b>
               <span class="ew-fold-ic" aria-hidden="true">
                 <Icon name="fold" size={11} />
@@ -421,22 +621,39 @@ function TimeBucketRow({ person, bucket }: { person: P.PersonView; bucket: TimeB
               {bucket.items.map((x) => {
                 const title = elsewhereTitle(x);
                 const shown = x.placeKind === 'conversation' ? title.replace(/^#/, '') : title;
+                const rk = replyKindOf(x);
                 return (
                   <div
-                    class={`ew-msg ew-msg-jump ${x.awaits || x.why === 'reply' || x.why === 'mention' ? 'hi' : ''}`}
+                    class={`ew-msg ew-msg-fold ${x.awaits || x.why === 'reply' || x.why === 'mention' ? 'hi' : ''}`}
                     key={x.messageId}
-                    title={`Open message in ${title}`}
+                    title={`Click to collapse (${jumpKeyLabel()}+click to open in ${title})`}
+                    onMouseDown={preventModSelect}
                     onClick={(e) => {
-                      if (clickJumps(e)) follow(x.place, person.name, x.messageId);
+                      if (!clickOnBody(e)) return;
+                      if (jumpModPressed(e)) {
+                        e.preventDefault();
+                        follow(x.place, person.name, x.messageId);
+                      } else {
+                        collapse(e);
+                      }
                     }}
                   >
+                    <button
+                      class={`ew-go-btn ${goTint(rk)}`}
+                      data-track="elsewhere message jump"
+                      aria-label={`Open message in ${title}`}
+                      title={`Open message in ${title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        follow(x.place, person.name, x.messageId);
+                      }}
+                    >
+                      <Icon name="external" size={11} />
+                    </button>
                     <span class="ew-msg-place">{shown}:</span>
                     <span class="ew-msg-body">{oneLine(x.excerpt) || <i>no text</i>}</span>
                     <ReplyCue e={x} compact />
                     <span class="ew-msg-t">{stamp(x.ts)}</span>
-                    <span class="ew-jump-ic" aria-hidden="true">
-                      <Icon name="external" size={10} />
-                    </span>
                   </div>
                 );
               })}
@@ -449,174 +666,380 @@ function TimeBucketRow({ person, bucket }: { person: P.PersonView; bucket: TimeB
 }
 
 /**
+ * Collapsible embeds & pictures inside an Elsewhere transcript (default EXPANDED, persisted across back-navigation):
+ * - Clicking the embed/picture or left `⤡` handle smoothly folds it into `[⇕] [↗] <summary>` (pinned with `pinAnchor`).
+ * - Clicking `[↗]` jumps to that message in its group/thread; pictures also carry a subtle corner button to zoom.
+ */
+function ElsewhereMedia({
+  gapKey,
+  person,
+  place,
+  title,
+  m,
+}: {
+  gapKey: string;
+  person: P.PersonView;
+  place: string;
+  title: string;
+  m: P.MessageView;
+}) {
+  const [open, setOpen] = useHeldState(`${gapKey}:m:${m.id}`, true);
+  const pics = m.attachments.filter((a) => isPicture(m, a));
+  const otherAtts = m.attachments.filter((a) => !isPicture(m, a));
+  const viewerPics = pics.map((a) => ({ url: a.url, name: a.name ?? undefined }));
+  const mdCtx = mdContextOf(m.network);
+  const md = (text: string) => ({ __html: renderMarkdown(text, mdCtx) });
+  const label = mediaSummary(m);
+
+  const toggle = (e: MouseEvent, next: boolean) => {
+    pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-media-morph'));
+    setOpen(next);
+  };
+
+  return (
+    <div class="ew-morph ew-media-morph">
+      <div class={`ew-acc ${!open ? 'open' : ''}`} aria-hidden={open}>
+        <div class="ew-acc-in">
+          <div class="ew-earlier-row ew-media-stub">
+            <button
+              class="ew-left-ic-btn"
+              aria-expanded={false}
+              aria-label={`Expand ${label}`}
+              title={`Expand ${label}`}
+              onClick={(e) => toggle(e, true)}
+            >
+              <Icon name="unfold" size={11} />
+            </button>
+            <button
+              class="ew-go-btn"
+              aria-label={`Open in ${title}`}
+              title={`Open in ${title}`}
+              onClick={() => follow(place, person.name, m.id)}
+            >
+              <Icon name="external" size={11} />
+            </button>
+            <button
+              class="ew-earlier-toggle"
+              aria-expanded={false}
+              title={`Expand (${jumpKeyLabel()}+click to open in ${title})`}
+              onMouseDown={preventModSelect}
+              onClick={(e) => {
+                if (jumpModPressed(e)) {
+                  e.preventDefault();
+                  follow(place, person.name, m.id);
+                } else {
+                  toggle(e, true);
+                }
+              }}
+            >
+              {label}
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
+        <div class="ew-acc-in">
+          <div
+            class="ew-media-open"
+            title={`Click to collapse (${jumpKeyLabel()}+click to open in ${title})`}
+            onMouseDown={preventModSelect}
+            onClick={(e) => {
+              if (!clickOnBody(e)) return;
+              if (jumpModPressed(e)) {
+                e.preventDefault();
+                follow(place, person.name, m.id);
+              } else {
+                toggle(e, false);
+              }
+            }}
+          >
+            <button
+              class="ew-older-fold"
+              aria-label={`Collapse ${label}`}
+              title={`Collapse ${label}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggle(e, false);
+              }}
+            >
+              <Icon name="fold" size={11} />
+              <span class="ew-older-stitch" aria-hidden="true" />
+            </button>
+
+            {pics.length > 0 && (
+              <div class="ew-att-pics">
+                {pics.map((a, i) => (
+                  <div class="ew-att-pic" key={a.id}>
+                    <img src={a.url} alt={a.alt ?? a.name ?? ''} width={a.width ?? undefined} height={a.height ?? undefined} loading="lazy" />
+                    <button
+                      class="ew-pic-zoom"
+                      aria-label="View full size"
+                      title="View full size"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openViewer(e, viewerPics, i);
+                      }}
+                    >
+                      <Icon name="expand" size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {otherAtts.length > 0 && (
+              <div class="ew-att-files">
+                {otherAtts.map((a) => (
+                  <span class="ew-att-file" key={a.id}>
+                    <Icon name={a.kind === 'video' ? 'play' : a.kind === 'audio' ? 'volumeLow' : 'paperclip'} size={11} />
+                    <span>{a.name || a.kind}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {m.embeds.map((e, idx) => (
+              <div
+                class="ew-embed"
+                key={idx}
+                style={e.color && /^#[0-9a-f]{6}$/i.test(e.color) ? { borderLeftColor: e.color } : undefined}
+              >
+                {(e.provider || e.author) && <small class="ew-embed-by">{[e.provider, e.author].filter(Boolean).join(' · ')}</small>}
+                {e.title &&
+                  (e.url && /^https?:\/\//i.test(e.url) ? (
+                    <a class="ew-embed-title" href={e.url} target="_blank" rel="noreferrer noopener">
+                      {e.title}
+                    </a>
+                  ) : (
+                    <b class="ew-embed-title">{e.title}</b>
+                  ))}
+                {e.description && <div class="ew-embed-desc ew-md" dangerouslySetInnerHTML={md(e.description)} />}
+                {e.fields && e.fields.length > 0 && (
+                  <div class="ew-embed-fields">
+                    {e.fields.map((f, fi) => (
+                      <div class="ew-embed-field" key={fi}>
+                        <b>{f.name}</b>
+                        <div class="ew-md" dangerouslySetInnerHTML={md(f.value)} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {e.image && (
+                  <div class="ew-att-pic ew-embed-pic">
+                    <img src={e.image} alt={e.title ?? ''} loading="lazy" />
+                    <button
+                      class="ew-pic-zoom"
+                      aria-label="View full size"
+                      title="View full size"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        openViewer(ev, [{ url: e.image!, name: e.title ?? undefined }], 0);
+                      }}
+                    >
+                      <Icon name="expand" size={11} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
  * Flat transcript for one place inside a soft borderless veil:
- * - Clicking any message jumps straight to that exact message in the group/thread (with `Back to <name>`).
- * - Earlier messages morph IN PLACE (the "N earlier messages" stub turns into the messages themselves); clicking the
- *   subtle left gutter or the `⤡` fold icon contracts them back down without conflicting with jumping.
- * - Clicking the header, its `⤡` icon, or the soft veil's left margin collapses the place back to its 1-line whisper.
+ * - Interleaves concise context from other participants (from the preloaded timeline) when available.
+ * - Renders formatted inline markdown and default-expanded collapsible embeds/pictures on any message.
+ * - Earlier messages stub has `[⇕] [↗] N earlier messages`: clicking `[↗]` opens the chat and multi-highlights all
+ *   of those earlier messages; clicking `[⇕]` or the text expands them in place at the exact same indentation.
+ * - Every message row has `[↗]` on the left to jump to that exact message; clicking anywhere else on the message
+ *   collapses its section (or jumps when holding the configured Shift/Ctrl/Alt modifier).
  */
 function PlaceTranscript({
-  view,
+  gapKey,
   person,
   r,
-  rung,
   cueKind,
   hideSub = false,
   onCollapse,
 }: {
-  view: string;
+  gapKey: string;
   person: P.PersonView;
   r: PlaceRun;
-  rung: P.Rung | undefined;
   cueKind: ReplyCueKind;
   hideSub?: boolean;
   onCollapse: () => void;
 }) {
-  const [showEarlier, setShowEarlier] = useState(false);
+  const [showEarlier, setShowEarlier] = useHeldState(`${gapKey}:e:${r.place}`, false);
   const first = person.name.split(' ')[0];
   const target = focusItem(r);
   const title = elsewhereTitle(target);
   const shownTitle = target.placeKind === 'conversation' ? title.replace(/^#/, '') : title;
   const sub = target.placeKind === 'mail-thread' ? (target.others.length ? `with ${target.others.join(', ')}` : '') : (target.space ?? '');
   const hasEarlier = r.items.length > SHOWN;
-  const earlier = hasEarlier ? r.items.slice(0, r.items.length - SHOWN) : [];
-  const latest = hasEarlier ? r.items.slice(-SHOWN) : r.items;
-  const noun = elsewhereNoun(earlier, earlier.length);
-  const pinned = rung === 'open';
+  const earlierItems = hasEarlier ? r.items.slice(0, r.items.length - SHOWN) : [];
+  const latestItems = hasEarlier ? r.items.slice(-SHOWN) : r.items;
+  const noun = elsewhereNoun(earlierItems, earlierItems.length);
   const bodyTint = cueKind === 'direct' ? 'ew-body-direct' : cueKind === 'odds' ? 'ew-body-odds' : '';
+
+  // Subscribe to the preloaded group/thread timeline so embeds, pictures, and context appear automatically.
+  const tkey = target.placeKind === 'feed' ? null : timelineKey('c', r.place);
+  if (tkey) timelineRev(tkey).value;
+  const timelineMsgs = tkey ? timelines.get(tkey)?.messages : undefined;
+  const msgById = new Map<string, P.MessageView>();
+  if (timelineMsgs) for (const m of timelineMsgs) msgById.set(m.id, m);
+
+  const mdCtx = mdContextOf(target.network ?? 'discord');
+  const allOwnIds = new Set(r.items.map((x) => x.messageId));
+  const earlierEntries = hasEarlier ? transcriptWithContext(earlierItems, timelineMsgs, { excludeIds: allOwnIds }) : [];
+  const earlierUsedIds = new Set(earlierEntries.filter((e) => e.kind === 'context').map((e) => e.message.id));
+  const latestEntries = transcriptWithContext(latestItems, timelineMsgs, {
+    afterTs: hasEarlier ? earlierItems[earlierItems.length - 1].ts : undefined,
+    excludeIds: new Set([...allOwnIds, ...earlierUsedIds]),
+  });
+
+  const jumpEarlier = () => {
+    if (!earlierItems.length) return;
+    const anchor = earlierItems[Math.floor(earlierItems.length / 2)];
+    follow(
+      r.place,
+      person.name,
+      anchor.messageId,
+      earlierItems.map((x) => x.messageId),
+    );
+  };
+
+  const renderEntry = (entry: ReturnType<typeof transcriptWithContext>[number], onRowCollapse: (e: MouseEvent) => void) => {
+    const isCtx = entry.kind === 'context';
+    const msgId = isCtx ? entry.message.id : entry.item.messageId;
+    const fullMsg = isCtx ? entry.message : msgById.get(msgId);
+    const who = isCtx ? authorName(entry.message.authorId).split(' ')[0] : first;
+    const rawText = isCtx ? oneLine(entry.message.body) : (entry.item.excerpt ?? fullMsg?.body ?? '');
+    const hasMedia = !!fullMsg && (fullMsg.embeds.length > 0 || fullMsg.attachments.length > 0);
+    const ts = isCtx ? entry.message.ts : entry.item.ts;
+    const rk = isCtx ? null : replyKindOf(entry.item);
+    const hi = !isCtx && (entry.item.awaits || entry.item.why === 'reply' || entry.item.why === 'mention' || entry.item.why === 'continuation');
+
+    return (
+      <div class="ew-entry" key={isCtx ? `ctx:${msgId}` : msgId}>
+        <div
+          class={`ew-msg ew-msg-fold ${isCtx ? 'ew-msg-ctx' : ''} ${hi ? 'hi' : ''}`}
+          title={`Click to collapse (${jumpKeyLabel()}+click to open in ${title})`}
+          onMouseDown={preventModSelect}
+          onClick={(e) => {
+            if (!clickOnBody(e)) return;
+            if (jumpModPressed(e)) {
+              e.preventDefault();
+              follow(r.place, person.name, msgId);
+            } else {
+              onRowCollapse(e);
+            }
+          }}
+        >
+          <button
+            class={`ew-go-btn ${goTint(rk)}`}
+            data-track="elsewhere message jump"
+            aria-label={`Open message in ${title}`}
+            title={`Open message in ${title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              follow(r.place, person.name, msgId);
+            }}
+          >
+            <Icon name="external" size={11} />
+          </button>
+          <span class="ew-msg-who">{who}:</span>
+          {rawText ? (
+            <span class="ew-msg-body ew-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(rawText, mdCtx) }} />
+          ) : (
+            <span class="ew-msg-body">{hasMedia ? <i>{mediaSummary(fullMsg!)}</i> : <i>no text</i>}</span>
+          )}
+          <span class="ew-msg-t">{stamp(ts)}</span>
+        </div>
+        {hasMedia && <ElsewhereMedia gapKey={gapKey} person={person} place={r.place} title={title} m={fullMsg!} />}
+      </div>
+    );
+  };
+
+  const collapsePlace = (e: MouseEvent) => {
+    pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-block'));
+    onCollapse();
+  };
+  const toggleEarlier = (e: MouseEvent, next: boolean) => {
+    pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-morph-earlier'));
+    setShowEarlier(next);
+  };
 
   return (
     <div class={`ew-body ${bodyTint}`}>
-      <button class="ew-rail-hit" aria-label={`Collapse ${shownTitle}`} title={`Collapse ${shownTitle}`} onClick={onCollapse} />
+      <button class="ew-rail-hit" aria-label={`Collapse ${shownTitle}`} title={`Collapse ${shownTitle}`} onClick={collapsePlace} />
       {!hideSub && sub && <div class="ew-sub-note">{sub}</div>}
       {hasEarlier && (
-        <div class="ew-morph">
+        <div class="ew-morph ew-morph-earlier">
           <div class={`ew-acc ${!showEarlier ? 'open' : ''}`} aria-hidden={showEarlier}>
             <div class="ew-acc-in">
-              <button
-                class="ew-line ew-earlier-btn"
-                aria-expanded={false}
-                data-track="elsewhere earlier"
-                onClick={() => setShowEarlier(true)}
-              >
-                <span class="ew-fold-ic" aria-hidden="true">
+              <div class="ew-earlier-row">
+                <button
+                  class="ew-left-ic-btn"
+                  aria-expanded={false}
+                  aria-label={`Expand ${earlierItems.length} earlier ${noun}`}
+                  title={`Expand ${earlierItems.length} earlier ${noun}`}
+                  data-track="elsewhere earlier"
+                  onClick={(e) => toggleEarlier(e, true)}
+                >
                   <Icon name="unfold" size={11} />
-                </span>
-                <span class="ew-line-main">
-                  {earlier.length} earlier {noun}
-                </span>
-              </button>
+                </button>
+                <button
+                  class="ew-go-btn"
+                  data-track="elsewhere earlier jump"
+                  aria-label={`Open ${earlierItems.length} earlier ${noun} in ${title}`}
+                  title={`Open & highlight ${earlierItems.length} earlier ${noun} in ${title}`}
+                  onClick={jumpEarlier}
+                >
+                  <Icon name="external" size={11} />
+                </button>
+                <button
+                  class="ew-earlier-toggle"
+                  aria-expanded={false}
+                  data-track="elsewhere earlier"
+                  title={`Expand (${jumpKeyLabel()}+click to open & highlight in ${title})`}
+                  onMouseDown={preventModSelect}
+                  onClick={(e) => {
+                    if (jumpModPressed(e)) {
+                      e.preventDefault();
+                      jumpEarlier();
+                    } else {
+                      toggleEarlier(e, true);
+                    }
+                  }}
+                >
+                  {earlierItems.length} earlier {noun}
+                </button>
+              </div>
             </div>
           </div>
           <div class={`ew-acc ${showEarlier ? 'open' : ''}`} aria-hidden={!showEarlier}>
             <div class="ew-acc-in">
               <div class="ew-msgs ew-older-list">
                 <button
-                  class="ew-older-rail"
+                  class="ew-older-fold"
                   aria-label="Collapse earlier messages"
                   title="Collapse earlier messages"
-                  onClick={() => setShowEarlier(false)}
-                />
-                {earlier.map((x, idx) => (
-                  <div
-                    class="ew-msg ew-msg-jump"
-                    key={x.messageId}
-                    title={`Open message in ${title}`}
-                    onClick={(e) => {
-                      if (clickJumps(e)) follow(r.place, person.name, x.messageId);
-                    }}
-                  >
-                    <span class="ew-msg-who">{first}:</span>
-                    <span class="ew-msg-body">{x.excerpt ?? <i>no text</i>}</span>
-                    <span class="ew-msg-t">{stamp(x.ts)}</span>
-                    <span class="ew-jump-ic" aria-hidden="true">
-                      <Icon name="external" size={10} />
-                    </span>
-                    {idx === 0 && (
-                      <button
-                        class="ew-fold-btn"
-                        aria-label="Collapse earlier messages"
-                        title="Collapse earlier messages"
-                        onClick={() => setShowEarlier(false)}
-                      >
-                        <Icon name="fold" size={11} />
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  onClick={(e) => toggleEarlier(e, false)}
+                >
+                  <Icon name="fold" size={11} />
+                  <span class="ew-older-stitch" aria-hidden="true" />
+                </button>
+                {earlierEntries.map((entry) => renderEntry(entry, (e) => toggleEarlier(e, false)))}
               </div>
             </div>
           </div>
         </div>
       )}
-      <div class="ew-msgs">
-        {latest.map((x) => (
-          <div
-            class={`ew-msg ew-msg-jump ${x.awaits || x.why === 'reply' || x.why === 'mention' || x.why === 'continuation' ? 'hi' : ''}`}
-            key={x.messageId}
-            title={`Open message in ${title}`}
-            onClick={(e) => {
-              if (clickJumps(e)) follow(r.place, person.name, x.messageId);
-            }}
-          >
-            <span class="ew-msg-who">{first}:</span>
-            <span class="ew-msg-body">{x.excerpt ?? <i>no text</i>}</span>
-            <span class="ew-msg-t">{stamp(x.ts)}</span>
-            <span class="ew-jump-ic" aria-hidden="true">
-              <Icon name="external" size={10} />
-            </span>
-          </div>
-        ))}
-      </div>
-      <div class="ew-actions">
-        <button
-          class={`ew-link ${cueKind === 'direct' ? 'direct-go' : 'go'}`}
-          data-track="elsewhere answer"
-          onClick={() => follow(r.place, person.name, target.messageId)}
-        >
-          {target.awaits ? `Answer in ${shownTitle}` : `Open ${shownTitle}`} <Icon name="chevronRight" size={11} />
-        </button>
-        <span aria-hidden="true">·</span>
-        <button
-          class={`ew-link ${pinned ? 'on' : ''}`}
-          data-track="elsewhere always"
-          aria-pressed={pinned}
-          onClick={() => void choose(view, r.place, pinned ? null : 'open')}
-        >
-          {pinned ? 'Always shown' : 'Always show'}
-        </button>
-        <span aria-hidden="true">·</span>
-        <button class="ew-link" data-track="elsewhere hide row" onClick={() => hideWithUndo(view, r.place, title)}>
-          Hide
-        </button>
-      </div>
+      <div class="ew-msgs">{latestEntries.map((entry) => renderEntry(entry, collapsePlace))}</div>
     </div>
   );
-}
-
-function hideWithUndo(view: string, place: string, title: string) {
-  const was = chosenRung(view, place);
-  void choose(view, place, 'hidden').then(
-    (ok) =>
-      ok &&
-      toast({
-        kind: 'info',
-        title: 'Hidden in this chat',
-        body: title,
-        action: () => void choose(view, place, was?.rung ?? null),
-        actionLabel: 'Undo',
-        chat: openChat(),
-      }),
-  );
-}
-
-function placeMenu(view: string, person: P.PersonView, r: PlaceRun, title: string, msgId: string): MenuSpec {
-  return {
-    track: 'elsewhere menu',
-    head: title,
-    items: [
-      { label: `Open in ${title}`, icon: 'external', track: 'open', run: () => follow(r.place, person.name, msgId) },
-      { label: 'Hide in this chat', icon: 'eyeOff', track: 'hide', run: () => hideWithUndo(view, r.place, title) },
-    ],
-  };
 }

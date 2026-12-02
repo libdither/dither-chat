@@ -44,11 +44,11 @@ test('splitWhisper picks at most one newest awaiting relevant place plus pinned 
   ]);
 
   const s = splitWhisper(runs, () => undefined);
-  // Only the single newest awaiting relevant place ('crew') becomes a whisper hairline quote.
+  // Only the single newest awaiting relevant place ('crew') becomes a whisper row.
   expect(s.whispers.map((r) => r.place)).toEqual(['crew']);
-  // The whispered focus message is excluded from the rollup, while crew's earlier message + other places stay in the rollup.
-  expect(s.rollupItems.length).toBe(4);
-  expect(s.primaryRuns.map((r) => r.place)).toEqual(['old-wait', 'crew', 'cabin']);
+  // The whispered place unfolds into all of its own messages, so it is not duplicated in the rollup.
+  expect(s.rollupItems.length).toBe(3);
+  expect(s.primaryRuns.map((r) => r.place)).toEqual(['old-wait', 'cabin']);
   expect(s.quieterRuns.map((r) => r.place)).toEqual(['big']);
 
   // Pinned ('open') places join whispers too; 'closed' demotes an awaiting place back into the rollup.

@@ -352,28 +352,34 @@ toggle or global widen setting — every control lives inline on the DM timeline
 
 **In the timeline (`ElsewhereRows`, whisper + switchable).** Everything a person wrote elsewhere between two DM
 messages collapses into one gap unit (no empty day-divider headers for days without DMs), drawn in quiet muted
-typography with smooth CSS grid-row accordions:
+typography with smooth downward-expanding CSS grid-row accordions (`pinAnchor` keeps the clicked row pinned under the
+pointer, including on short chats, and `useHeldState` remembers your open/collapsed layout when jumping to a group and
+coming back):
 
-- **Whisper row & reply-need cues:** at most one newest awaiting relevant message (an unanswered reply/mention,
-  high-likelihood continuation `continuationScore ≥ 0.55`, or owed email in a relevant thread, under a week old) — plus
-  any place explicitly pinned with `Always show` — peeks inside a soft borderless veil (`Nix + Rust  kai: …  ↩ @ 48m  ⇕`).
-  Reuses the inbox sidebar's `reply` (`↩`) indicator: warm orange (`--warn`) for a direct `@` mention or direct reply,
-  muted accent (`--accent`) with conversation odds (`%`) otherwise, with matching whisper-soft veil tinting both folded
-  and unfolded. Unfolding smoothly expands the veil around the transcript without duplicating preview text; inner
-  `N earlier messages` stubs morph directly into the messages themselves. Clicking any message jumps straight to it
-  (with `Back to <name>`), while clicking the header, its `⤡` fold icon, or the left margin collapses it back down
-  cleanly without conflicting with jumping.
-- **Switchable quiet rollup:** everything else in the gap — from one quiet message (`• 1 message in Nix Development ⇕`)
-  to dozens of messages across weeks and places (`•••• Nov 12 – Today · 46 messages across 6 places ⇕`) — sits on one
+- **Whisper row & reply-need cues:** at most one newest awaiting relevant place (an unanswered reply/mention,
+  high-likelihood continuation `continuationScore ≥ 0.55`, or owed email in a relevant thread, under a week old) peeks
+  inside a soft borderless veil (`↗  Bouldering crew  Maren: …  ↩ @ 28m  ⇕`). Reuses the inbox sidebar's `reply` (`↩`)
+  indicator: warm orange (`--warn`) for a direct `@` mention or direct reply, muted accent (`--accent`) with
+  conversation odds (`%`) otherwise, with matching whisper-soft veil tinting both folded and unfolded.
+- **One rule for jumping vs. collapsing:** everything is shown at its natural level of collapse (no `Always show` /
+  `Hide` footer). Every jumpable place header, `N earlier messages` stub, individual message, and `By time` row carries
+  a dedicated `↗` button on its left. Clicking `↗` jumps to that chat (`Back to <name>` over the pane) and steadily
+  shades the referenced message(s) — multi-highlighting every message in the place or earlier-messages range, keeping
+  `@mention` orange highlights intact, with an `Unshade` button in `BackBar` and click-to-unshade on each shaded
+  message. Clicking anywhere else expands or collapses in place; holding the configured jump modifier (`elsewhereJumpKey`
+  in Settings → Appearance, default `Shift`, configurable to `Ctrl` or `Alt`) lets a normal click jump directly.
+- **Preloaded context, markdown, embeds & pictures:** visible group/channel/email timelines preload quietly (`glance`)
+  on DM load so jumping is instant and unfolded transcripts interleave concise context from other participants
+  (`transcriptWithContext`), render formatted inline markdown, and display embeds and pictures inline (default expanded,
+  collapsible with the same left `⤡` / `⇕` morph used on embeds and attachments in regular chat messages).
+- **Switchable quiet rollup:** everything else in the gap — from one quiet place (`↗  # pb-showcase · 1 message  ⇕`)
+  to dozens of messages across weeks and places (`•••• Nov 13 – Today · 25 messages across 4 places  ⇕`) — sits on one
   soft-veiled line with tiny colored place-kind dots. Clicking a single-place gap glides straight into its transcript;
   clicking a multi-place or multi-day gap glides open an inline **`By group` · `By time`** switcher:
   - **By group** ranks places by waiting → relevance tier → recency (folding broad/public `all`-tier places behind a
     quiet `+N …` line when mixed with closer places), each unfolding into its flat transcript.
-  - **By time** groups the gap into natural chronological chapters (`Nov 12 – 18`, `Last week`, `Yesterday`, `Today`),
-    each unfolding into chronological messages with a 1-click jump on every place name.
-- Per-place choices (`Always show`, `Hide`) persist via `PUT /api/rungs` (`place_rung`) across devices, with an Undo
-  toast and inline `N hidden places · Show` restore link; jumping to any group, channel, email thread or feed view shows
-  "Back to `<name>`" over it (`BackBar`).
+  - **By time** groups the gap into natural chronological chapters (`Nov 13 – 19`, `Last week`, `Yesterday`, `Today`),
+    each unfolding into chronological messages with a left `↗` jump button on every row.
 
 Not yet: new group/feed messages reach an already-open DM on its next load rather than live.
 

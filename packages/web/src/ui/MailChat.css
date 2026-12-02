@@ -160,23 +160,59 @@
     padding: 4px 10px;
   }
 }
-/* The bar over a place gone to from a person's chat: back to them, quiet beside the header. */
+/* The bar over a place gone to from a person's chat (back to them) and/or carrying shaded referenced messages. */
 .back-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   width: 100%;
-  padding: 5px 14px;
-  border: none;
+  padding: 0 10px 0 0;
   border-bottom: 1px solid var(--border-soft);
   background: color-mix(in oklab, var(--bg-hover) 45%, transparent);
   color: var(--text-dim);
   font-size: 12.5px;
+}
+.back-bar-go {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.back-bar:hover {
+.back-bar-go:hover {
   background: var(--bg-hover);
+  color: var(--text);
+}
+.back-bar-note {
+  padding: 5px 14px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.back-bar-clear {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: none;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.back-bar-clear:hover {
+  background: color-mix(in oklab, var(--accent) 24%, transparent);
   color: var(--text);
 }
 

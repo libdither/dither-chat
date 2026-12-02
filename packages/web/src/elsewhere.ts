@@ -49,6 +49,10 @@ export interface TimeBucket {
   runs: PlaceRun[];
 }
 
+type TranscriptEntry =
+  | { kind: 'theirs'; item: P.ElsewhereView }
+  | { kind: 'context'; message: P.MessageView };
+
 /** Display title for an elsewhere item: strips Re:/Fwd: from email subjects. */
 export function elsewhereTitle(e: Pick<P.ElsewhereView, 'placeKind' | 'title'>): string {
   if (e.placeKind === 'mail-thread') return bareSubject(e.title) || '(no subject)';
@@ -110,11 +114,10 @@ export function splitWhisper(
   const whisperSet = new Set(awaiting ? [...pinned, awaiting] : pinned);
   const whispers = runs.filter((r) => whisperSet.has(r));
 
-  // Exclude only the single whispered focus message from the rollup count; older messages in that place stay in the rollup.
-  const whisperedMsgIds = new Set(whispers.map((r) => focusItem(r).messageId));
+  // A whispered place unfolds into all of its messages in the gap, so exclude the whole place from the rollup.
   const rollupItems = runs
+    .filter((r) => !whisperSet.has(r))
     .flatMap((r) => r.items)
-    .filter((e) => !whisperedMsgIds.has(e.messageId))
     .sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
 
   // Rank rollup runs by waiting -> tier -> relevance -> recency.
@@ -210,4 +213,92 @@ export function timeBuckets(items: P.ElsewhereView[], now = Date.now()): TimeBuc
       else label = sameDay(xs[0].ts, xs[xs.length - 1].ts) ? shortDate(xs[0].ts) : `${shortDate(xs[0].ts)} – ${shortDate(xs[xs.length - 1].ts)}`;
       return { key, label, items: xs, runs: placeRuns(xs) };
     });
+}
+
+const CONTEXT_LEAD_MS = 2 * 3_600_000;
+const CONTEXT_GAP_MS = 4 * 3_600_000;
+
+/**
+ * Interleave concise conversational context from other participants (loaded from the preloaded group/thread timeline)
+ * around a person's own `items` (oldest first):
+ * - At most 1 immediately preceding message from someone else within 2h before `items[0]` (preferring the message
+ *   replied to, else the closest prior message after `afterTs`).
+ * - At most `maxBetween` (default 2) messages from others between any two consecutive items when close in time, so
+ *   noisy channels stay concise while real back-and-forth exchanges read naturally.
+ */
+export function transcriptWithContext(
+  items: P.ElsewhereView[],
+  timeline: P.MessageView[] | undefined,
+  o: { afterTs?: number; beforeWindowMs?: number; maxBetween?: number; excludeIds?: ReadonlySet<string> } = {},
+): TranscriptEntry[] {
+  if (!items.length) return [];
+  if (!timeline?.length) return items.map((item) => ({ kind: 'theirs', item }));
+
+  const ownIds = new Set(items.map((x) => x.messageId));
+  const byId = new Map<string, P.MessageView>();
+  for (const m of timeline) byId.set(m.id, m);
+
+  const others = timeline.filter(
+    (m) =>
+      !ownIds.has(m.id) &&
+      !o.excludeIds?.has(m.id) &&
+      !m.deleted &&
+      m.kind !== 'system' &&
+      !!(m.body || '').trim(),
+  );
+  if (!others.length) return items.map((item) => ({ kind: 'theirs', item }));
+
+  const leadMs = o.beforeWindowMs ?? CONTEXT_LEAD_MS;
+  const maxBetween = o.maxBetween ?? 2;
+  const afterTs = o.afterTs ?? -Infinity;
+  const out: TranscriptEntry[] = [];
+  const used = new Set<string>();
+
+  // 1. Optional lead-in context right before items[0] (e.g. your question they answered).
+  const first = items[0];
+  const firstMsg = byId.get(first.messageId);
+  const replyLead = firstMsg?.replyToId ? others.find((m) => m.id === firstMsg.replyToId && m.ts > afterTs && m.ts < first.ts) : undefined;
+  const nearLead =
+    replyLead ??
+    others
+      .filter((m) => m.ts > afterTs && m.ts >= first.ts - leadMs && m.ts < first.ts)
+      .at(-1);
+  if (nearLead) {
+    out.push({ kind: 'context', message: nearLead });
+    used.add(nearLead.id);
+  }
+
+  // 2. Each of the person's items, plus concise surrounding messages from others in between.
+  for (let i = 0; i < items.length; i++) {
+    const cur = items[i];
+    out.push({ kind: 'theirs', item: cur });
+    const next = items[i + 1];
+    if (!next) continue;
+    const between = others.filter(
+      (m) =>
+        !used.has(m.id) &&
+        m.ts > cur.ts &&
+        m.ts < next.ts &&
+        (m.ts - cur.ts <= CONTEXT_GAP_MS || next.ts - m.ts <= CONTEXT_GAP_MS),
+    );
+    if (!between.length) continue;
+    let picked: P.MessageView[];
+    if (between.length <= maxBetween) {
+      picked = between;
+    } else {
+      const nextReplyId = byId.get(next.messageId)?.replyToId;
+      const replied = nextReplyId ? between.find((m) => m.id === nextReplyId) : undefined;
+      if (replied) {
+        const companion = between[0].id !== replied.id ? between[0] : between.at(-1)!;
+        picked = companion.id === replied.id ? [replied] : [replied, companion].sort((a, b) => a.ts - b.ts);
+      } else {
+        picked = [between[0], between[between.length - 1]];
+      }
+    }
+    for (const m of picked) {
+      out.push({ kind: 'context', message: m });
+      used.add(m.id);
+    }
+  }
+  return out;
 }

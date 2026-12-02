@@ -154,6 +154,8 @@ interface Prefs {
   plainGifs?: boolean;
   /** What a channel with threads shows on this device: its stream, its thread cards, or its own messages (stream.ts). */
   channelViews?: Record<string, import('./stream.ts').ChannelView>;
+  /** Modifier held while clicking a collapsed group or message in a DM to jump straight there instead of folding. */
+  elsewhereJumpKey?: 'shift' | 'ctrl' | 'alt';
 }
 export type { InboxFilter };
 const PREFS_KEY = 'dither-chat:prefs';
@@ -187,7 +189,7 @@ export { href, parseHash, type Route };
 
 export const route = signal<Route>(parseHash());
 /** The chat open now, by the route's `conv`: what a toast about it is tied to (`Toast.chat`). */
-export const openChat = (): string | undefined => {
+const openChat = (): string | undefined => {
   const r = route.value;
   return 'conv' in r ? r.conv : undefined;
 };

@@ -14,7 +14,7 @@ import { api } from '../api.ts';
 import { db } from '../store.ts';
 import { mailChanged, mailDataVersion } from '../versions.ts';
 import { details } from './held.ts';
-import { rungKey, threadName } from './model.ts';
+import { threadName } from './model.ts';
 
 export const isEmailRoute = (id: string | null | undefined): id is string => !!id && id.startsWith('email:');
 export const isMailThread = (id: string | null | undefined): id is string => !!id && id.startsWith('mth_');
@@ -139,27 +139,6 @@ export function holdsMail(key: string): boolean {
 
 /** Where a mail timeline's pages come from. */
 export const mailPageUrl = (id: string) => `/api/mail/chats/${encodeURIComponent(id)}/messages`;
-
-// ------------------------------------------------------------------ rungs
-
-/** How you chose a place shows in a view, and when, if you did (hub rungs.ts; ui/MailChat.tsx has the defaults). */
-export const chosenRung = (view: string, place: string): P.PlaceRungView | null => db.mail.rungs.get(rungKey(view, place)) ?? null;
-
-export async function chooseRung(view: string, place: string, rung: P.Rung | null) {
-  const k = rungKey(view, place);
-  const was = db.mail.rungs.get(k);
-  if (rung) db.mail.rungs.set(k, { view, place, rung, setAt: Date.now() });
-  else db.mail.rungs.delete(k);
-  mailChanged();
-  try {
-    await api('/api/rungs', { method: 'PUT', body: { view, place, rung } });
-  } catch (e) {
-    if (was) db.mail.rungs.set(k, was);
-    else db.mail.rungs.delete(k);
-    mailChanged();
-    throw e;
-  }
-}
 
 // ------------------------------------------------------------------ sends on their way
 

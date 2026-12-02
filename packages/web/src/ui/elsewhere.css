@@ -15,7 +15,7 @@
   min-width: 0;
 }
 
-/* Soft borderless veil — present gently when folded and breathes smoothly open when expanded (no vertical bars). */
+/* Soft borderless veil — gently shaded when folded and smoothly expands when opened (warm orange on direct @/reply). */
 .elsewhere .ew-block {
   border-radius: 8px;
   transition:
@@ -24,26 +24,26 @@
     margin 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .elsewhere .ew-veil {
-  background: color-mix(in oklab, var(--text) 3%, transparent);
+  background: color-mix(in oklab, var(--text) 3.2%, transparent);
   padding: 1px 6px;
   margin: 0 -6px;
 }
 .elsewhere .ew-veil.ew-veil-odds {
-  background: color-mix(in oklab, var(--accent) 5%, transparent);
+  background: color-mix(in oklab, var(--accent) 8.5%, transparent);
 }
 .elsewhere .ew-veil.ew-veil-direct {
-  background: color-mix(in oklab, var(--warn) 5.5%, transparent);
+  background: color-mix(in oklab, var(--warn) 10%, transparent);
 }
 .elsewhere .ew-veil.ew-open {
-  background: color-mix(in oklab, var(--text) 4%, transparent);
+  background: color-mix(in oklab, var(--text) 4.5%, transparent);
   padding: 3px 6px 5px;
   margin: 2px -6px;
 }
 .elsewhere .ew-veil.ew-veil-odds.ew-open {
-  background: color-mix(in oklab, var(--accent) 6.5%, transparent);
+  background: color-mix(in oklab, var(--accent) 11%, transparent);
 }
 .elsewhere .ew-veil.ew-veil-direct.ew-open {
-  background: color-mix(in oklab, var(--warn) 7%, transparent);
+  background: color-mix(in oklab, var(--warn) 13%, transparent);
 }
 /* Nested blocks inside an already-veiled open rollup sit flush until expanded. */
 .elsewhere .ew-body .ew-veil.ew-open {
@@ -74,7 +74,7 @@
   transition: visibility 0s linear 240ms;
 }
 
-/* Signature quiet muted line ("1 message in Nix Development", "46 messages across 6 places"). */
+/* Signature quiet muted line (rollup headers, time-chapter stubs, +N quieter). */
 .elsewhere .ew-line {
   display: flex;
   align-items: center;
@@ -114,6 +114,70 @@
 .elsewhere .ew-line.ew-head-open .ew-line-main b {
   color: var(--text);
 }
+
+/* Uniform place row (whispers, standalone quiet rows, and nested By group rows): left `↗` jumps, rest folds. */
+.elsewhere .ew-place-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 24px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  color: var(--text-dim);
+  transition: background 140ms ease, color 140ms ease;
+}
+.elsewhere .ew-place-row:hover {
+  background: var(--hover);
+}
+.elsewhere .ew-veil-direct > .ew-place-row:hover {
+  background: color-mix(in oklab, var(--warn) 8%, transparent);
+}
+.elsewhere .ew-veil-odds > .ew-place-row:hover {
+  background: color-mix(in oklab, var(--accent) 7%, transparent);
+}
+.elsewhere .ew-place-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 1px 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.elsewhere .ew-place-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  max-width: 38%;
+  min-width: 0;
+  color: var(--text-dim);
+}
+.elsewhere .ew-place-row:hover .ew-place-tag,
+.elsewhere .ew-place-row.ew-head-open .ew-place-tag {
+  color: var(--text);
+}
+.elsewhere .ew-place-tag > svg {
+  flex: none;
+  opacity: 0.78;
+}
+.elsewhere .ew-place {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.elsewhere .ew-line-count {
+  flex: none;
+  white-space: nowrap;
+  color: var(--text-faint);
+}
 .elsewhere .ew-line-excerpt {
   flex: 1 1 auto;
   min-width: 0;
@@ -122,6 +186,23 @@
   text-overflow: ellipsis;
   color: var(--text-faint);
   opacity: 0.8;
+}
+.elsewhere .ew-whisper-text,
+.elsewhere .ew-whisper-sub {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.elsewhere .ew-whisper-sub {
+  font-size: 11px;
+  color: var(--text-faint);
+  opacity: 0.8;
+}
+.elsewhere .ew-whisper-text b {
+  font-weight: 600;
+  color: var(--text-dim);
 }
 .elsewhere .ew-line-meta {
   flex: none;
@@ -143,7 +224,7 @@
   transition: opacity 140ms ease;
 }
 .elsewhere .ew-line:hover .ew-fold-ic,
-.elsewhere .ew-whisper:hover .ew-fold-ic,
+.elsewhere .ew-place-row:hover .ew-fold-ic,
 .elsewhere .ew-bucket-head:hover .ew-fold-ic,
 .elsewhere .ew-head-open .ew-fold-ic {
   opacity: 1;
@@ -167,7 +248,7 @@
   opacity: 0.72;
 }
 
-/* Tiny overlapping muted place-kind dots. */
+/* Tiny overlapping muted place-kind dots (used on multi-place rollup headers). */
 .elsewhere .ew-dots {
   display: inline-flex;
   align-items: center;
@@ -197,86 +278,10 @@
   opacity: 1;
 }
 
-/* Quiet whisper line inside its soft borderless veil. */
-.elsewhere .ew-whisper {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  min-height: 24px;
-  padding: 2px 4px;
-  border-radius: 6px;
-  color: var(--text-dim);
-  transition: background 140ms ease;
-}
-.elsewhere .ew-whisper:hover {
-  background: var(--hover);
-}
-.elsewhere .ew-jump {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
-  max-width: 38%;
-  min-width: 0;
-  padding: 1px 4px;
-  margin-left: -4px;
-  border: none;
-  border-radius: 4px;
-  background: none;
-  color: var(--text-faint);
-  font: inherit;
-  cursor: pointer;
-}
-.elsewhere .ew-jump:hover {
-  color: var(--text);
-  text-decoration: underline;
-}
-.elsewhere .ew-jump > svg {
-  flex: none;
-}
-.elsewhere .ew-place {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-weight: 500;
-}
-.elsewhere .ew-whisper-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 1px 0;
-  border: none;
-  background: none;
-  color: var(--text-dim);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.elsewhere .ew-whisper-text,
-.elsewhere .ew-whisper-sub {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.elsewhere .ew-whisper-sub {
-  font-size: 11px;
-  color: var(--text-faint);
-  opacity: 0.8;
-}
-.elsewhere .ew-whisper-text b {
-  font-weight: 600;
-  color: var(--text-dim);
-}
-
-/* Unfolded transcript / rollup body inside the soft veil (no bar at rest; left margin doubles as a subtle hover-to-fold strip). */
+/* Unfolded transcript / rollup body inside the soft veil (18px left gutter aligns left-side fold/unfold controls). */
 .elsewhere .ew-body {
   position: relative;
-  padding: 2px 4px 2px 16px;
+  padding: 2px 4px 2px 18px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -366,10 +371,58 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.elsewhere .ew-earlier-btn {
-  font-size: 11.5px;
-  padding-left: 0;
+
+/* Earlier messages stub ([⇕] [↗] N earlier messages) aligns column-for-column with expanded earlier & latest rows. */
+.elsewhere .ew-morph-earlier {
+  margin-left: -18px;
+}
+.elsewhere .ew-earlier-row {
+  display: flex;
+  align-items: center;
   gap: 5px;
+  min-height: 24px;
+  padding: 1px 4px 1px 0;
+  border-radius: 6px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  transition: background 140ms ease, color 140ms ease;
+}
+.elsewhere .ew-earlier-row:hover {
+  background: var(--hover);
+  color: var(--text-dim);
+}
+.elsewhere .ew-left-ic-btn {
+  width: 18px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 0;
+  margin-right: -3px;
+  border: none;
+  background: none;
+  color: inherit;
+  opacity: 0.72;
+  cursor: pointer;
+  transition: opacity 140ms ease, color 140ms ease;
+}
+.elsewhere .ew-earlier-row:hover .ew-left-ic-btn {
+  opacity: 1;
+  color: var(--text);
+}
+.elsewhere .ew-earlier-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 1px 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .elsewhere .ew-msgs {
@@ -381,35 +434,54 @@
 }
 .elsewhere .ew-older-list {
   position: relative;
-  padding: 2px 4px 3px 10px;
-  margin-bottom: 3px;
+  /* 18px gutter matches .ew-morph-earlier's -18px shift so earlier messages line up pixel-for-pixel with latest. */
+  padding: 2px 0 3px 18px;
+  margin-bottom: 2px;
   border-radius: 6px;
   transition: background 140ms ease;
 }
-.elsewhere .ew-older-list:has(> .ew-older-rail:hover),
-.elsewhere .ew-older-list:has(.ew-fold-btn:hover) {
+.elsewhere .ew-older-list:has(> .ew-older-fold:hover) {
   background: color-mix(in oklab, var(--text) 3.5%, transparent);
 }
-.elsewhere .ew-older-rail {
+/* Left-side collapser sits directly in the 18px gutter right where `unfold` was, with a whisper-fine stitch below it. */
+.elsewhere .ew-older-fold {
   position: absolute;
   left: 0;
   top: 2px;
   bottom: 2px;
-  width: 10px;
-  padding: 0;
+  z-index: 1;
+  width: 18px;
+  padding: 3px 0 0;
   border: none;
-  border-left: 1.5px dashed color-mix(in oklab, var(--text) 14%, transparent);
+  border-radius: 4px;
   background: none;
+  color: var(--text-faint);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  opacity: 0.72;
   cursor: pointer;
+  transition: opacity 140ms ease, color 140ms ease;
+}
+.elsewhere .ew-older-fold:hover {
+  opacity: 1;
+  color: var(--text);
+}
+.elsewhere .ew-older-stitch {
+  flex: 1;
+  width: 0;
+  border-left: 1.5px dotted color-mix(in oklab, var(--text) 20%, transparent);
   transition: border-color 140ms ease;
 }
-.elsewhere .ew-older-rail:hover {
+.elsewhere .ew-older-fold:hover .ew-older-stitch {
   border-left-color: var(--accent);
 }
+
 .elsewhere .ew-msg {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   padding: 1px 4px;
   margin: 0 -4px;
@@ -418,15 +490,29 @@
   color: var(--text-dim);
   transition: background 120ms ease, color 120ms ease;
 }
-.elsewhere .ew-msg-jump {
+.elsewhere .ew-msg-fold {
   cursor: pointer;
 }
-.elsewhere .ew-msg-jump:hover {
+.elsewhere .ew-msg-fold:hover {
   background: var(--hover);
-  color: var(--text);
 }
 .elsewhere .ew-msg.hi {
   color: var(--text);
+}
+/* Concise conversational context from other participants (preloaded from the group/thread timeline). */
+.elsewhere .ew-msg-ctx {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.elsewhere .ew-msg-ctx .ew-msg-who {
+  font-weight: 500;
+  color: var(--text-faint);
+}
+.elsewhere .ew-msg-ctx .ew-msg-body {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .elsewhere .ew-msg-who,
 .elsewhere .ew-msg-place {
@@ -436,12 +522,11 @@
   color: var(--text-dim);
 }
 .elsewhere .ew-msg.hi .ew-msg-who,
-.elsewhere .ew-msg.hi .ew-msg-place,
-.elsewhere .ew-msg-jump:hover .ew-msg-place {
+.elsewhere .ew-msg.hi .ew-msg-place {
   color: var(--text);
 }
 .elsewhere .ew-msg-place {
-  max-width: 40%;
+  max-width: 38%;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -452,52 +537,221 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.elsewhere .ew-entry {
+  min-width: 0;
+}
+.elsewhere .ew-md code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--text) 7%, transparent);
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+.elsewhere .ew-md a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.elsewhere .ew-md a:hover {
+  text-decoration: underline;
+}
+.elsewhere .ew-md .mention {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+/* Collapsible embeds & pictures inside Elsewhere (default expanded, same left fold/unfold morph). */
+.elsewhere .ew-media-morph {
+  margin-left: -18px;
+}
+.elsewhere .ew-media-stub {
+  padding-left: 18px;
+}
+.elsewhere .ew-media-open {
+  position: relative;
+  padding: 3px 4px 4px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: pointer;
+}
+.elsewhere .ew-media-open > .ew-older-fold {
+  left: 18px;
+}
+.elsewhere .ew-att-pics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.elsewhere .ew-att-pic {
+  position: relative;
+  display: inline-block;
+  max-width: min(320px, 100%);
+  border-radius: 7px;
+  overflow: hidden;
+  background: color-mix(in oklab, var(--text) 4%, transparent);
+}
+.elsewhere .ew-att-pic img {
+  display: block;
+  max-width: 100%;
+  max-height: 200px;
+  width: auto;
+  height: auto;
+  border-radius: 7px;
+}
+.elsewhere .ew-pic-zoom {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+.elsewhere .ew-att-pic:hover .ew-pic-zoom {
+  opacity: 0.92;
+}
+.elsewhere .ew-pic-zoom:hover {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.8);
+}
+.elsewhere .ew-att-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.elsewhere .ew-att-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--text) 5%, transparent);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.elsewhere .ew-embed {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 440px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border-left: 2.5px solid var(--accent);
+  background: color-mix(in oklab, var(--text) 4.5%, transparent);
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.elsewhere .ew-embed-by {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.elsewhere .ew-embed-title {
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+}
+.elsewhere a.ew-embed-title:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.elsewhere .ew-embed-desc {
+  color: var(--text-dim);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.elsewhere .ew-embed-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 2px;
+}
+.elsewhere .ew-embed-field {
+  font-size: 11.5px;
+}
+.elsewhere .ew-embed-field b {
+  display: block;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+.elsewhere .ew-embed-pic {
+  margin-top: 4px;
+}
 .elsewhere .ew-msg-t {
   flex: none;
   font-size: 10.5px;
   color: var(--text-faint);
   white-space: nowrap;
 }
-.elsewhere .ew-jump-ic {
+
+/* Dedicated left-side jump button on every place row, earlier-messages row, and message row. */
+.elsewhere .ew-go-btn {
   flex: none;
+  align-self: center;
   display: inline-flex;
   align-items: center;
-  color: var(--text-faint);
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-.elsewhere .ew-msg-jump:hover .ew-jump-ic {
-  opacity: 0.7;
-}
-.elsewhere .ew-fold-btn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 2px;
+  justify-content: center;
+  padding: 2px 3px;
+  margin-left: -2px;
   border: none;
   border-radius: 4px;
   background: none;
   color: var(--text-faint);
-  opacity: 0.65;
+  opacity: 0.48;
   cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
 }
-.elsewhere .ew-older-list:hover .ew-fold-btn,
-.elsewhere .ew-fold-btn:hover {
+.elsewhere .ew-go-btn.odds {
+  color: var(--accent);
+  opacity: 0.8;
+}
+.elsewhere .ew-go-btn.direct {
+  color: var(--warn);
+  opacity: 0.88;
+}
+.elsewhere .ew-msg:hover .ew-go-btn,
+.elsewhere .ew-place-row:hover .ew-go-btn,
+.elsewhere .ew-earlier-row:hover .ew-go-btn {
+  opacity: 0.92;
+}
+.elsewhere .ew-go-btn:hover {
   opacity: 1;
+  background: var(--hover);
   color: var(--text);
 }
-
-/* Subtle inline text links (no button boxes). */
-.elsewhere .ew-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 2px;
-  padding: 1px 0 2px;
-  font-size: 11px;
-  color: var(--text-faint);
+.elsewhere .ew-go-btn.odds:hover {
+  color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
 }
+.elsewhere .ew-go-btn.direct:hover {
+  color: var(--warn);
+  background: color-mix(in oklab, var(--warn) 16%, transparent);
+}
+
+/* Visual cue while holding the configured jump modifier (Shift / Ctrl / Alt): every row/message becomes a direct jump. */
+.elsewhere.ew-mod-jump .ew-go-btn {
+  opacity: 0.95;
+  color: var(--accent);
+}
+.elsewhere.ew-mod-jump .ew-go-btn.direct {
+  color: var(--warn);
+}
+.elsewhere.ew-mod-jump .ew-msg-fold:hover .ew-msg-body,
+.elsewhere.ew-mod-jump .ew-place-toggle:hover .ew-place,
+.elsewhere.ew-mod-jump .ew-earlier-toggle:hover {
+  text-decoration: underline;
+}
+
+/* Subtle inline text links (By group · By time switcher, Fold quieter). */
 .elsewhere .ew-link {
   display: inline-flex;
   align-items: center;
@@ -515,19 +769,8 @@
   color: var(--text);
   text-decoration: underline;
 }
-.elsewhere .ew-link.go {
-  color: var(--text-dim);
-  font-weight: 500;
-}
-.elsewhere .ew-link.go:hover,
 .elsewhere .ew-link.on {
   color: var(--accent);
-}
-.elsewhere .ew-link.direct-go {
-  color: var(--warn);
-  font-weight: 500;
-}
-.elsewhere .ew-link.on {
   font-weight: 600;
 }
 .elsewhere .ew-fold-quiet {
@@ -535,26 +778,23 @@
   gap: 4px;
 }
 
-.elsewhere-hidden {
-  margin-top: 2px;
-  padding-left: 3px;
-  font-size: 11.5px;
-  color: var(--text-faint);
-}
-
 @container (max-width: 420px) {
   .elsewhere .ew-line-excerpt {
     display: none;
   }
-  .elsewhere .ew-jump {
+  .elsewhere .ew-place-tag {
     max-width: 46%;
   }
 }
 
 @media (max-width: 820px) {
   .elsewhere .ew-line,
-  .elsewhere .ew-whisper {
+  .elsewhere .ew-place-row {
     min-height: 30px;
+  }
+  .elsewhere .ew-go-btn {
+    opacity: 0.78;
+    padding: 3px 4px;
   }
 }
 

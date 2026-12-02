@@ -393,6 +393,30 @@ export function SettingsPane() {
               </select>
             </div>
             <p class="set-help">One person's pictures sent one after another, in one message or several, show as one block, drawn this way. A chat or a server can have its own: Pictures in its menu.</p>
+            <div class="set-rule">
+              <span class="set-rule-label">Open group or message in DMs</span>
+              <div class="level-picker">
+                {(
+                  [
+                    ['shift', 'Shift + click'],
+                    ['ctrl', 'Ctrl + click'],
+                    ['alt', 'Alt + click'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    class={`chip-btn ${(pref('elsewhereJumpKey') ?? 'shift') === k ? 'on' : ''}`}
+                    data-track={`settings: elsewhere jump ${k}`}
+                    onClick={() => setPrefs({ elsewhereJumpKey: k })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p class="set-help">
+              Clicking a group, earlier-messages row, or message inside a DM expands or collapses it; the button on its left opens it there. Hold{' '}
+              {(pref('elsewhereJumpKey') ?? 'shift') === 'ctrl' ? 'Ctrl' : (pref('elsewhereJumpKey') ?? 'shift') === 'alt' ? 'Alt' : 'Shift'} while clicking anywhere on a row or message to open it directly.
+            </p>
           </section>
 
           <TranslateSettings />

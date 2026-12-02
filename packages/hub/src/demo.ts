@@ -26,6 +26,7 @@ import { DEMO_POST_ACCOUNTS, DemoPosts } from './demo-posts.ts';
 import { DEMO_EVENT_ACCOUNTS, DemoEvents } from './demo-events.ts';
 import { DEMO_PATREON_ACCOUNT, DemoPatreon } from './demo-patreon.ts';
 import { DEMO_CLOCKS_ACCOUNT, DemoClocks, demoClocksOn } from './demo-clocks.ts';
+import { DEMO_ELSEWHERE_ACCOUNT, DemoElsewhere, demoElsewhereOn, seedElsewhereMail } from './demo-elsewhere.ts';
 import { DEMO_ZULIP_ACCOUNT, DemoZulip, demoZulipOn } from './demo-zulip.ts';
 import { fillMailbox, GMAIL, type FakeInput, type FakeMailBackend } from './mail/fake.ts';
 import { demoFileBytes, seedHtmlMail } from './mail/demo-html.ts';
@@ -3491,6 +3492,7 @@ export function demoFactory(acc: AccountRow, dir: string): InprocAdapter | null 
   if (acc.id === DEMO_PATREON_ACCOUNT.id) return new DemoPatreon(acc, dir);
   if (acc.id === DEMO_ZULIP_ACCOUNT.id) return new DemoZulip(acc, dir);
   if (acc.id === DEMO_CLOCKS_ACCOUNT.id) return new DemoClocks(acc, dir);
+  if (acc.id === DEMO_ELSEWHERE_ACCOUNT.id) return new DemoElsewhere(acc, dir);
   const key = DEMO_ACCOUNTS.find((d) => d.id === acc.id)?.key;
   return key ? new DemoAdapter(key, acc, dir) : null;
 }
@@ -3507,7 +3509,7 @@ export function createDemoAccounts(store: Store, o: { x?: boolean; posts?: boole
   for (const [c, f] of FIRST_CONVS) c.fact = f;
   for (const [x, f] of FIRST_SPACES) x.fact = f;
   const epoch = Date.now();
-  return [...DEMO_ACCOUNTS, ...(o.x === false ? [] : [DEMO_X_ACCOUNT, DEMO_X2_ACCOUNT]), ...(o.x === false || (o.posts ?? process.env.DITHER_DEMO_POSTS !== '0') === false ? [] : [...DEMO_POST_ACCOUNTS, ...DEMO_EVENT_ACCOUNTS, DEMO_PATREON_ACCOUNT]), ...(demoZulipOn() ? [DEMO_ZULIP_ACCOUNT] : []), ...(demoClocksOn() ? [DEMO_CLOCKS_ACCOUNT] : [])].map((d) => store.createAccount({ id: d.id, network: d.network, label: d.label, color: d.color, adapter: 'demo', demo: true, config: { epoch } }));
+  return [...DEMO_ACCOUNTS, ...(o.x === false ? [] : [DEMO_X_ACCOUNT, DEMO_X2_ACCOUNT]), ...(o.x === false || (o.posts ?? process.env.DITHER_DEMO_POSTS !== '0') === false ? [] : [...DEMO_POST_ACCOUNTS, ...DEMO_EVENT_ACCOUNTS, DEMO_PATREON_ACCOUNT]), ...(demoZulipOn() ? [DEMO_ZULIP_ACCOUNT] : []), ...(demoClocksOn() ? [DEMO_CLOCKS_ACCOUNT] : []), ...(demoElsewhereOn() ? [DEMO_ELSEWHERE_ACCOUNT] : [])].map((d) => store.createAccount({ id: d.id, network: d.network, label: d.label, color: d.color, adapter: 'demo', demo: true, config: { epoch } }));
 }
 
 /** Hub-side organisation for the demo: merged people, folders, rules. Applied once. */
@@ -3647,6 +3649,8 @@ export function seedDemoMail(fake: FakeMailBackend, now = Date.now()) {
 
   // Alice asks you and Jo something today: it waits on you, so her chat shows it open.
   put({ messageId: id('moveout-1'), from: [alice], to: [ME], cc: [jo], subject: 'Move-out checklist', receivedAt: now - 2 * H, flags: { seen: false }, text: 'The landlord sent what needs doing before we hand back the keys. Could you take the kitchen and the hall closet?\n\nAlice' });
+
+  if (demoElsewhereOn()) seedElsewhereMail(fake, DEMO_MAIL_ACCOUNT, now);
 
   // A newsletter and a notification: list headers say so.
   put({

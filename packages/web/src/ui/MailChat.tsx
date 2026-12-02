@@ -8,14 +8,14 @@ import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { createContext } from 'preact';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { chatSends, chooseRung, loadMailThread, mailThread, refill, sendsIn, sendsShown } from '../mail/chats.ts';
+import { chatSends, loadMailThread, mailThread, refill, sendsIn, sendsShown } from '../mail/chats.ts';
 import { bareSubject, linkIsAddress } from '@dither-chat/protocol';
 import { archivedInAll } from '../mail/filing.ts';
 import { dayLabel } from '../format.ts';
 import { type BlockLetter, type BlockLine, inlineText, type Letter, letter, letterBlocks, shortLink } from '../mail/letter.ts';
 import { askLink, linkMismatch } from './mail/linkOut.tsx';
 import { linkify } from '../mail/text.ts';
-import { db, go, mailRev, metaRev, openProfile, timelineKey, timelineRev, toast } from '../state.ts';
+import { db, go, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
 import { bodies, details } from '../mail/held.ts';
 import { Icon } from './icons.tsx';
@@ -787,30 +787,89 @@ function threadAudience(msgs: P.MessageView[]): { people: P.MailAddressView[]; l
 // ------------------------------------------------------------------ what they wrote elsewhere
 
 /** Where "Back to <person>" goes: set when a thread is opened from a person's chat, shown by the thread's pane. */
-const backTo = signal<{ place: string; label: string } | null>(null);
+const backTo = signal<{ place: string; label: string; from: string } | null>(null);
+/** Referenced messages currently shaded in an open chat (kept steady until explicitly unshaded or the chat closes). */
+const shaded = signal<{ place: string; ids: ReadonlySet<string> } | null>(null);
 
-/** Go to a place at a message, with "Back to <label>" over it (BackBar); ui/Elsewhere.tsx goes so. */
-export function follow(place: string, label: string, msg: string) {
-  backTo.value = { place, label };
+/** Mark `id` as steadily shaded in `places` (preserving any multi-message set already prepared by `follow`). */
+export function setJumpHighlights(places: readonly string[], id: string) {
+  const cur = shaded.value;
+  if (cur && places.includes(cur.place) && cur.ids.has(id)) return;
+  const place = places[0];
+  if (place) shaded.value = { place, ids: new Set([id]) };
+}
+
+/** Active shaded message ids for any of `places`, or null when none are shaded here. */
+export function jumpHighlightsFor(places: readonly string[]): ReadonlySet<string> | null {
+  const cur = shaded.value;
+  return cur && places.includes(cur.place) && cur.ids.size > 0 ? cur.ids : null;
+}
+
+/** Remove one message from the active shaded set. */
+export function unshadeMessage(id: string) {
+  const cur = shaded.value;
+  if (!cur || !cur.ids.has(id)) return;
+  const next = new Set(cur.ids);
+  next.delete(id);
+  shaded.value = next.size > 0 ? { place: cur.place, ids: next } : null;
+}
+
+/** Clear all shaded messages (for `places` if given, or everywhere). */
+export function clearJumpHighlights(places?: readonly string[]) {
+  const cur = shaded.value;
+  if (!cur) return;
+  if (!places || places.includes(cur.place)) shaded.value = null;
+}
+
+/** Go to a place at a message, with "Back to <label>" over it (BackBar) and steady shading; ui/Elsewhere.tsx goes so. */
+export function follow(place: string, label: string, msg: string, alsoHighlight?: string[]) {
+  backTo.value = { place, label, from: location.hash };
+  shaded.value = { place, ids: new Set([msg, ...(alsoHighlight ?? [])]) };
   openThread(place, msg);
 }
 
-/** Choose how a place shows in a chat; a failure puts it back and says so. Whether it was saved. */
-export const choose = (view: string, place: string, rung: P.Rung | null): Promise<boolean> =>
-  chooseRung(view, place, rung).then(
-    () => true,
-    (err) => (toast({ kind: 'error', title: 'Could not save that', body: String(err?.message ?? err) }), false),
-  );
-
-/** The bar over a place opened from a person's chat: back to them, by their full name (Esc does the same, as everywhere). */
+/** The bar over a place opened from a person's chat (back to them) and/or carrying shaded referenced messages. */
 export function BackBar({ place }: { place: string }) {
   const b = backTo.value;
-  useEffect(() => () => void (backTo.value?.place === place && (backTo.value = null)), [place]);
-  if (!b || b.place !== place) return null;
+  const hasBack = !!b && b.place === place;
+  const s = shaded.value;
+  const shadedCount = s && s.place === place ? s.ids.size : 0;
+  useEffect(
+    () => () => {
+      if (backTo.value?.place === place) backTo.value = null;
+      if (shaded.value?.place === place) shaded.value = null;
+    },
+    [place],
+  );
+  if (!hasBack && shadedCount === 0) return null;
+  const goBack = () => {
+    if (history.state?.prev === b!.from) history.back();
+    else if (b!.from) go(parseHash(b!.from), true);
+    else history.back();
+  };
   return (
-    <button class="back-bar" data-track="back to person" onClick={() => history.back()}>
-      <Icon name="back" size={14} /> Back to {b.label}
-    </button>
+    <div class="back-bar">
+      {hasBack ? (
+        <button class="back-bar-go" data-track="back to person" onClick={goBack}>
+          <Icon name="back" size={14} /> Back to {b!.label}
+        </button>
+      ) : (
+        <span class="back-bar-note">
+          {shadedCount === 1 ? '1 referenced message' : `${shadedCount} referenced messages`}
+        </span>
+      )}
+      {shadedCount > 0 && (
+        <button
+          class="back-bar-clear"
+          data-track="unshade messages"
+          title="Clear referenced message shading"
+          onClick={() => clearJumpHighlights([place])}
+        >
+          <span>{shadedCount === 1 ? 'Unshade' : `Unshade (${shadedCount})`}</span>
+          <Icon name="x" size={12} />
+        </button>
+      )}
+    </div>
   );
 }
 
