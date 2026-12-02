@@ -92,7 +92,8 @@ function ActivityWindow({ account }: { account: P.AccountView }) {
 /**
  * A part of an account's live view: the whole screen is drawn at the scale that fits `rect` in the room there is, and
  * moved so that only `rect` shows (protocol cropLayout). The viewer scales its picture to the element it is given, so
- * a click lands on the same point of the screen it would in the whole view.
+ * a click lands on the same point of the screen it would in the whole view. `data-fit` on the crop is the room it was
+ * fitted to, so a check can wait for the fit after a resize (the stage's new size is measured a frame later).
  */
 function CroppedScreen({ accountId, rect, screen, onState }: { accountId: string; rect: P.ScreenRect; screen: { width: number; height: number }; onState?: (s: string) => void }) {
   const stage = useRef<HTMLDivElement>(null);
@@ -141,7 +142,7 @@ function CroppedScreen({ accountId, rect, screen, onState }: { accountId: string
   const l = box && box.width > 0 && box.height > 0 ? cropLayout(rect, screen, box) : null;
   return (
     <div class="sv-stage" ref={stage}>
-      <div class="sv-clip" style={l ? { width: `${l.width}px`, height: `${l.height}px` } : { visibility: 'hidden' }} data-scale={l ? l.scale.toFixed(4) : undefined}>
+      <div class="sv-clip" style={l ? { width: `${l.width}px`, height: `${l.height}px` } : { visibility: 'hidden' }} data-scale={l ? l.scale.toFixed(4) : undefined} data-fit={l ? `${box!.width}x${box!.height}` : undefined}>
         <div class="sv-screen" ref={target} style={l ? { left: `${l.left}px`, top: `${l.top}px`, width: `${l.screenWidth}px`, height: `${l.screenHeight}px` } : undefined} />
       </div>
     </div>

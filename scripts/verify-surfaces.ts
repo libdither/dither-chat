@@ -226,9 +226,12 @@ try {
   check(surfaces.length === 1 && surfaces[0].accountId === joined.id && JSON.stringify(surfaces[0].rect) === JSON.stringify(RECT), 'the hub has where the client drew it', surfaces);
   check(surfaces[0].covered === true && joined.l.covered, "and that the client's own dialog is over it: it asks before it opens this app the first time", surfaces[0]);
 
-  /** The crop on the page: the visible box, and how the whole screen under it is placed. */
+  /**
+   * The crop on the page: the visible box, and how the whole screen under it is placed. Once it is fitted to the stage
+   * as it is now (`data-fit`: a resize is measured a frame later) and the picture is drawn at its scale.
+   */
   const crop = async () => {
-    await p.until(`(() => { const c = document.querySelector('.sv-clip'), s = document.querySelector('.sv-screen canvas'); if (!c || !s) return false; const a = c.getBoundingClientRect(), b = s.getBoundingClientRect(); return a.width > 0 && Math.abs(b.width / 1280 - Number(c.dataset.scale)) < 0.002; })()`, 15_000);
+    await p.until(`(() => { const c = document.querySelector('.sv-clip'), s = document.querySelector('.sv-screen canvas'), st = document.querySelector('.sv-stage'); if (!c || !s || !st) return false; const a = c.getBoundingClientRect(), b = s.getBoundingClientRect(); return a.width > 0 && c.dataset.fit === st.clientWidth + 'x' + st.clientHeight && Math.abs(b.width / 1280 - Number(c.dataset.scale)) < 0.002; })()`, 15_000);
     return p.eval<{ clip: Box; canvas: Box; scale: number; stage: Box }>(
       `(() => { const r = (e) => { const b = e.getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; }; const c = document.querySelector('.sv-clip'); return { clip: r(c), canvas: r(document.querySelector('.sv-screen canvas')), scale: Number(c.dataset.scale), stage: r(document.querySelector('.sv-stage')) }; })()`,
     );
