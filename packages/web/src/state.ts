@@ -642,7 +642,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       for (const i of c.identities ?? []) if (!db.identities.has(i.id)) put(db, i);
       for (const m of c.quoted ?? []) if (!quoted.has(m.id)) quoted.set(m.id, m);
     }
-    t = { key, messages: c?.messages ?? [], hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync };
+    t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync };
     timelines.set(key, t);
     // What pushes brought since, while the hub has not answered (arrived.ts).
     arrivedInto(t);
@@ -873,20 +873,11 @@ export function openMessage(conversationId: string, messageId: string) {
 
 /** Load a timeline's newest page again, keeping what it held. */
 /**
- * A timeline whose pages carry more than the chat's own messages, which the hub's sync of timelines does not: mail, and
- * a DM showing activity elsewhere (docs/chats.md "Elsewhere"). It is brought up to date by its pages.
+ * A timeline whose pages carry mail, which the hub's sync of timelines does not. Non-mail DMs keep their `elsewhere`
+ * rows in keptpages.ts so relaunches catch up through syncTimelines without a redundant full-page re-render.
  */
 function byPages(key: string): boolean {
-  if (holdsMail(key)) return true;
-  if (key.startsWith('p:')) return (db.persons.get(key.slice(2))?.widen ?? 'relevant') !== 'off';
-  if (key.startsWith('c:')) {
-    const c = db.conversations.get(key.slice(2));
-    if (c?.shape === 'direct' && c.peerPersonId) {
-      const p = db.persons.get(c.peerPersonId);
-      if (p && !p.isSelf) return (p.widen ?? 'relevant') !== 'off';
-    }
-  }
-  return false;
+  return holdsMail(key);
 }
 
 /** What they wrote elsewhere, by message: newer copies replace older ones. */

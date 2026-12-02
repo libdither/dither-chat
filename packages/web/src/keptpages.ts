@@ -23,6 +23,7 @@ export const INDEX_KEY = '#index';
 export interface KeptPage {
   key: string;
   messages: P.MessageView[];
+  elsewhere?: P.ElsewhereView[];
   conversationIds?: string[];
   /** The journal position these messages are current to: opening it asks only for what changed since (docs/sync.md). */
   sync?: P.SyncPosition;
@@ -51,6 +52,7 @@ export interface PageWrites {
 /** A timeline as the client holds it (state.ts Timeline), with the position its messages are current to. */
 export interface LiveTimeline {
   messages: P.MessageView[];
+  elsewhere?: P.ElsewhereView[];
   conversationIds?: string[];
   detached?: boolean;
   loading?: boolean;
@@ -60,6 +62,8 @@ export interface LiveTimeline {
 /** The text of a page: its newest messages, with the people and quoted messages they name. */
 export function pageText(key: string, t: LiveTimeline, identities: Map<string, P.IdentityView>, quoted: Map<string, P.MessageView>): string {
   const messages = t.messages.slice(-MAX_PAGE_MESSAGES);
+  const since = messages[0]?.ts ?? 0;
+  const elsewhere = t.elsewhere?.length ? t.elsewhere.filter((e) => e.ts >= since).slice(-60) : undefined;
   const have = new Set(messages.map((m) => m.id));
   const people = new Set<string>();
   const q: P.MessageView[] = [];
@@ -78,7 +82,7 @@ export function pageText(key: string, t: LiveTimeline, identities: Map<string, P
     const i = identities.get(id);
     if (i) ids.push(i);
   }
-  const page: KeptPage = { key, messages, ...(t.conversationIds ? { conversationIds: t.conversationIds } : {}), ...(t.sync ? { sync: t.sync } : {}), identities: ids, quoted: q };
+  const page: KeptPage = { key, messages, ...(elsewhere?.length ? { elsewhere } : {}), ...(t.conversationIds ? { conversationIds: t.conversationIds } : {}), ...(t.sync ? { sync: t.sync } : {}), identities: ids, quoted: q };
   return JSON.stringify(page);
 }
 
@@ -92,7 +96,7 @@ export class PageCache {
   /** What the store holds: each record's size in characters. */
   private stored = new Map<string, number>();
   /** What each stored record was written from, to tell a page that changed from one that did not. */
-  private wrote = new Map<string, { msgs: P.MessageView[]; convs: string; epoch: string }>();
+  private wrote = new Map<string, { msgs: P.MessageView[]; ew: P.ElsewhereView[] | undefined; convs: string; epoch: string }>();
   /** Records to write that were not made from a timeline in memory (an older snapshot's pages). */
   private loose = new Map<string, string>();
 
@@ -145,7 +149,7 @@ export class PageCache {
     try {
       const page = JSON.parse(r.text) as KeptPage;
       // The messages shown are these objects: if nothing changes them, the record stays as it is.
-      this.wrote.set(key, { msgs: page.messages.slice(-MAX_PAGE_MESSAGES), convs: (page.conversationIds ?? []).join(','), epoch: epochOf(page.sync) });
+      this.wrote.set(key, { msgs: page.messages.slice(-MAX_PAGE_MESSAGES), ew: page.elsewhere, convs: (page.conversationIds ?? []).join(','), epoch: epochOf(page.sync) });
       return page;
     } catch {
       this.forget(key);
@@ -189,16 +193,16 @@ export class PageCache {
       // A glance only when it was fetched ahead (touched): Catch up's cards never are.
       const usable = t && !t.detached && !t.loading && t.messages.length > 0;
       let text: string | null = null;
-      let made: { msgs: P.MessageView[]; convs: string; epoch: string } | null = null;
+      let made: { msgs: P.MessageView[]; ew: P.ElsewhereView[] | undefined; convs: string; epoch: string } | null = null;
       if (usable) {
         const msgs = t.messages.slice(-MAX_PAGE_MESSAGES);
         const convs = (t.conversationIds ?? []).join(',');
         const epoch = epochOf(t.sync);
         const w = this.wrote.get(key);
-        const same = !!w && this.stored.has(key) && w.convs === convs && (w.epoch === epoch || !epoch) && w.msgs.length === msgs.length && msgs.every((m, i) => m === w.msgs[i]);
+        const same = !!w && this.stored.has(key) && w.convs === convs && w.ew === t.elsewhere && (w.epoch === epoch || !epoch) && w.msgs.length === msgs.length && msgs.every((m, i) => m === w.msgs[i]);
         if (!same) {
           text = pageText(key, t, o.identities, o.quoted);
-          made = { msgs, convs, epoch };
+          made = { msgs, ew: t.elsewhere, convs, epoch };
         }
       } else if (this.loose.has(key)) text = this.loose.get(key)!;
       // Nothing to keep for it: not in memory and never stored (one opened and left before it loaded).

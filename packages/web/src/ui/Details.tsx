@@ -134,7 +134,7 @@ export function ConversationDetails({ convId }: { convId: string }) {
           </dl>
           {link && (
             <a class="btn ghost small" href={link} target="_blank" rel="noreferrer">
-              <Icon name="external" size={13} /> Open in {linkOpensIn(c.network)}
+              <Icon name="external" size={13} /> {`Open in ${linkOpensIn(c.network)}`}
             </a>
           )}
         </Section>
