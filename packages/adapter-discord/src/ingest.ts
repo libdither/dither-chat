@@ -12,7 +12,7 @@
 import type * as P from '@dither-chat/protocol';
 import type { DispatchName, RawChannel, RawCustomStatus, RawGuild, RawGuildSettings, RawMessage, RawSnapshot, RawUser } from './discord-types.ts';
 import { type Changes, newChanges, pinSystemMessage, pinUpdate, pinsChanged, roleChanges, sawMessage, statusChanges } from './changes.ts';
-import { CHANNEL_TYPE, channelMute, customEmoji, isThread, mapCategory, mapGuild, mapGuildChannel, mapMessage, mapMute, mapPrivateChannel, mapReadState, mapThread, mapUser, reactionKey, userDisplayName, snowflakeToMs } from './map.ts';
+import { CHANNEL_TYPE, channelMute, customEmoji, discordAccountUploadLimits, isThread, mapCategory, mapGuild, mapGuildChannel, mapMessage, mapMute, mapPrivateChannel, mapReadState, mapThread, mapUser, reactionKey, userDisplayName, snowflakeToMs } from './map.ts';
 
 export interface AdapterState {
   selfId: string;
@@ -38,7 +38,10 @@ export interface SnapshotResult {
 
 export function translateSnapshot(data: RawSnapshot, st: AdapterState): SnapshotResult {
   const events: P.AdapterEvent[] = [];
-  if (data.self) st.selfId = data.self.id;
+  if (data.self) {
+    st.selfId = data.self.id;
+    if (data.self.premium_type !== undefined) events.push({ t: 'uploadLimits', limits: discordAccountUploadLimits(data.self.premium_type) });
+  }
   const selfId = st.selfId;
 
   for (const r of data.relationships ?? []) if (r.type === 1) st.friends.add(r.id);
@@ -229,6 +232,9 @@ export function translateDispatch(event: DispatchName, a: any, st: AdapterState,
       const name = a.nick || (a.user?.username ? userDisplayName(a.user) : undefined);
       return [{ t: 'typing', conversation: a.channelId, author: a.userId, ...(name ? { name } : {}) }];
     }
+    case 'CURRENT_USER_UPDATE':
+      if (a.user?.premium_type === undefined) return [];
+      return [{ t: 'uploadLimits', limits: discordAccountUploadLimits(a.user.premium_type) }];
     default:
       return [];
   }

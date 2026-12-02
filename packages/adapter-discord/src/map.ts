@@ -22,6 +22,7 @@ import type {
   ReactionFact,
   Shape,
   SpaceFact,
+  UploadLimits,
   Variant,
 } from '@dither-chat/protocol';
 import type {
@@ -118,6 +119,23 @@ export function guildIconUrl(g: RawGuild): string | undefined {
   return `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.${ext}?size=128`;
 }
 
+const MB = 1024 * 1024;
+
+/** Discord's per-file upload limit from the account's Nitro tier (null clears it back to the 10 MB default). */
+export function discordAccountUploadLimits(premiumType: number | undefined): UploadLimits | null {
+  if (premiumType === 2) return { bytes: 500 * MB, source: 'Nitro' };
+  if (premiumType === 3) return { bytes: 50 * MB, source: 'Nitro Basic' };
+  if (premiumType === 1) return { bytes: 50 * MB, source: 'Nitro Classic' };
+  return null;
+}
+
+/** Discord's server-level upload limit from its boost tier (null clears it back to no boost). */
+export function discordGuildUploadLimits(premiumTier: number | undefined): UploadLimits | null {
+  if (premiumTier === 3) return { bytes: 100 * MB, source: 'server boost level 3' };
+  if (premiumTier === 2) return { bytes: 50 * MB, source: 'server boost level 2' };
+  return null;
+}
+
 export function mapGuild(g: RawGuild, mute?: NativeMute): SpaceFact {
   return {
     nativeId: g.id,
@@ -126,6 +144,7 @@ export function mapGuild(g: RawGuild, mute?: NativeMute): SpaceFact {
     topic: g.description ?? undefined,
     iconUrl: guildIconUrl(g),
     ...(mute ? { mute } : {}),
+    ...(g.premium_tier !== undefined ? { uploadLimits: discordGuildUploadLimits(g.premium_tier) } : {}),
   };
 }
 

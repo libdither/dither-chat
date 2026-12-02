@@ -173,6 +173,8 @@ export class MatrixAdapter {
   /** Who each room's last m.typing listed, and a timer saying so again while the list stands (the server only sends changes). */
   private typers = new Map<string, { users: Set<string>; at: number }>();
   private typingTimer: ReturnType<typeof setInterval> | undefined;
+  /** Homeserver upload limit from media/config; undefined until fetched, null when the server reports none. */
+  private uploadLimits: P.UploadLimits | null | undefined = undefined;
 
   // ================================================================ lifecycle
 
@@ -192,6 +194,7 @@ export class MatrixAdapter {
   onConnect() {
     this.emitHello();
     this.emitStatus();
+    if (this.uploadLimits !== undefined) this.hub.emit({ t: 'uploadLimits', limits: this.uploadLimits });
     if (!this.selfId) return;
     this.emitted.clear();
     this.emitStructure();
@@ -335,7 +338,34 @@ export class MatrixAdapter {
     this.status = this.online ? 'online' : 'connecting';
     this.emitStatus();
     this.log('info', `session ready: ${this.selfId} device ${this.deviceId} on ${client.baseUrl}`);
+    await this.fetchMediaConfig(client);
     if (this.hub.secret<Secret>().e2ee?.on) await this.startE2ee();
+  }
+
+  /** Reads m.upload.size from the homeserver (authenticated v1 endpoint first, falling back to legacy v3). */
+  private async fetchMediaConfig(client: MatrixClient) {
+    let res: { 'm.upload.size'?: unknown } | null = null;
+    for (const path of ['/_matrix/client/v1/media/config', '/_matrix/media/v3/config']) {
+      try {
+        res = await client.request<{ 'm.upload.size'?: unknown }>('GET', path, { retries: 1 });
+        break;
+      } catch (e) {
+        if (e instanceof MatrixError && (e.status === 404 || e.errcode === 'M_UNRECOGNIZED')) continue;
+        this.log('debug', `media config lookup failed (${path}): ${describe(e)}`);
+        return;
+      }
+    }
+    if (!res) return;
+    const raw = res['m.upload.size'];
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      // Keep 1 MiB headroom for encryption/multipart overhead, matching the default Matrix limit.
+      const MB = 1024 * 1024;
+      const bytes = raw > 2 * MB ? Math.floor(raw - MB) : Math.floor(raw);
+      this.uploadLimits = { bytes, source: 'homeserver' };
+    } else {
+      this.uploadLimits = null;
+    }
+    this.hub.emit({ t: 'uploadLimits', limits: this.uploadLimits });
   }
 
   private async login(client: MatrixClient, secret: Secret, user: string | undefined) {

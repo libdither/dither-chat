@@ -146,7 +146,7 @@ export async function forwardMessage(deps: ForwardDeps, messageId: string, req: 
         skipped.push(...missing);
         const acc = store.account(plan.accountId)!;
         const canFiles = (JSON.parse(acc.capabilities) as P.Capability[]).includes('sendMedia');
-        const limit = ATTACHMENT_LIMITS[conv.network];
+        const limit = store.effectiveAttachmentLimit(t.conversationId, plan.accountId) ?? ATTACHMENT_LIMITS[conv.network];
         const fit = all.filter((f) => canFiles && f.bytes.length <= limit.bytes).slice(0, limit.files);
         for (const f of all) if (!fit.includes(f)) skipped.push(f.name);
         const body = forwardText({ note: noteHere, text: plain, author, source, network: m.network, dest: conv.network, mode });

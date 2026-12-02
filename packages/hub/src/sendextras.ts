@@ -32,6 +32,7 @@ interface SendExtrasDeps {
   pickAccount: (conversationId: string, requested?: string) => string | null;
   files: (ids: string[]) => string[] | null;
   dropFiles: (ids: string[]) => void;
+  checkAttachments?: (conversationId: string, accountId: string, ids: string[]) => { error: string; status: number } | null;
   broadcast: (events: P.ClientEvent[]) => void;
   flush: () => void;
   /** Message views and the identities they name, for the saved list. */
@@ -74,7 +75,7 @@ export class SendExtras {
 
   constructor(private d: SendExtrasDeps) {
     savedTables(d.store.db);
-    this.later = new SendLater(d.store, { send: d.send, online: d.online, files: d.files, dropFiles: d.dropFiles, broadcast: d.broadcast });
+    this.later = new SendLater(d.store, { send: d.send, online: d.online, files: d.files, dropFiles: d.dropFiles, checkAttachments: d.checkAttachments, broadcast: d.broadcast });
   }
 
   static handles(path: string): boolean {

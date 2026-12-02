@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS account (
   attention     TEXT,                          -- JSON Attention
   capabilities  TEXT NOT NULL DEFAULT '[]',
   live_view     TEXT,                          -- JSON {vncPort,width,height} while a sandbox runs
+  upload_limits TEXT,                          -- JSON UploadLimits, as reported by the adapter (NULL: default)
   enabled       INTEGER NOT NULL DEFAULT 1,
   demo          INTEGER NOT NULL DEFAULT 0,
   position      REAL NOT NULL DEFAULT 0,
@@ -112,6 +113,7 @@ CREATE TABLE IF NOT EXISTS space (
   name       TEXT NOT NULL,
   topic      TEXT,
   icon_url   TEXT,
+  upload_limits TEXT,                          -- JSON UploadLimits for this space (e.g. Discord server boost tier)
   updated_at INTEGER NOT NULL,
   UNIQUE (network, native_id)
 );

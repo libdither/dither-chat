@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { dirname, join } from 'node:path';
 import { hubId, randomId } from '@dither-chat/protocol/ids';
 import type * as P from '@dither-chat/protocol';
-import { calendarAccountUrl, canonicalReactionKey, CUT_SETTINGS_DEFAULT, DEFAULT_RETENTION, isPictureLayout, MENTION_SCOPES, parseSearch, PROTOCOL_VERSION, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
+import { calendarAccountUrl, canonicalReactionKey, CUT_SETTINGS_DEFAULT, DEFAULT_RETENTION, effectiveAttachmentLimit, isPictureLayout, MENTION_SCOPES, normalizeUploadLimits, parseSearch, PROTOCOL_VERSION, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
 import { activityChart, type Zone } from './activitychart.ts';
 import { binsFor, estimateMessages, snowflakeTime, type ChannelInput } from './msgcount.ts';
 import { Journal } from './journal.ts';
@@ -52,6 +52,7 @@ export interface AccountRow {
   attention: string | null;
   capabilities: string;
   live_view: string | null;
+  upload_limits: string | null;
   enabled: number;
   demo: number;
   position: number;
@@ -421,6 +422,8 @@ export class Store {
       this.addColumns('reaction', { at: 'INTEGER', at_exact: 'INTEGER NOT NULL DEFAULT 0' });
       this.addColumns('catchup_hole', { named: 'TEXT' });
       this.addColumns('catchup_task', { unsure: 'INTEGER NOT NULL DEFAULT 0' });
+      this.addColumns('account', { upload_limits: 'TEXT' });
+      this.addColumns('space', { upload_limits: 'TEXT' });
       const oldTriage = this.setAsideTriage();
       const oldLog = this.setAside('change_log', 'actor_id', ['change_log_target']);
       this.db.exec(schema);
@@ -885,7 +888,7 @@ export class Store {
     return this.account(id)!;
   }
 
-  updateAccount(id: string, patch: Partial<Pick<AccountRow, 'label' | 'color' | 'config' | 'enabled' | 'status' | 'attention' | 'live_view' | 'capabilities' | 'self_identity'>>) {
+  updateAccount(id: string, patch: Partial<Pick<AccountRow, 'label' | 'color' | 'config' | 'enabled' | 'status' | 'attention' | 'live_view' | 'capabilities' | 'self_identity' | 'upload_limits'>>) {
     const keys = Object.keys(patch) as (keyof typeof patch)[];
     if (!keys.length) return;
     this.db.query(`UPDATE account SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => patch[k] as any), id);
@@ -1053,6 +1056,13 @@ export class Store {
           // A thread's following and tags, a forum's tags (threads.ts).
           ingestThreadFacts(this, acc, ev.conversation);
           break;
+        case 'uploadLimits': {
+          const clean = ev.limits ? normalizeUploadLimits(ev.limits) : null;
+          const next = clean ? JSON.stringify(clean) : null;
+          const cur = (this.db.query('SELECT upload_limits FROM account WHERE id = ?').get(acc.id) as { upload_limits: string | null } | null)?.upload_limits ?? null;
+          if (cur !== next) this.updateAccount(acc.id, { upload_limits: next });
+          break;
+        }
         case 'leave':
           this.leave(acc, ev.kind, ev.nativeId);
           break;
@@ -1659,7 +1669,7 @@ export class Store {
     const id = hubId('spc', acc.network, f.nativeId);
     const before = this.placeSig('space', id);
     const parentsBefore = this.parentsOf('space', id);
-    const was = this.db.query('SELECT name, topic, icon_url FROM space WHERE id = ?').get(id) as Row | null;
+    const was = this.db.query('SELECT name, topic, icon_url, upload_limits FROM space WHERE id = ?').get(id) as Row | null;
     // A fact without a name (Discord's client sends some servers with theirs only under `properties`) keeps the
     // name the hub has; a new place without one is named '' until a fact names it, rather than failing the event.
     const name: string = typeof f.name === 'string' ? f.name : (was?.name ?? '');
@@ -1669,13 +1679,16 @@ export class Store {
         ['topic', was.topic, f.topic],
         ['avatar', was.icon_url, f.iconUrl],
       ]);
+    const uploadLimits =
+      f.uploadLimits === undefined ? (was?.upload_limits ?? null) : f.uploadLimits === null ? null : ((n) => (n ? JSON.stringify(n) : null))(normalizeUploadLimits(f.uploadLimits));
     this.db
       .query(
-        `INSERT INTO space (id, network, native_id, kind, name, topic, icon_url, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO space (id, network, native_id, kind, name, topic, icon_url, upload_limits, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (network, native_id) DO UPDATE SET kind = excluded.kind, name = excluded.name,
-           topic = COALESCE(excluded.topic, topic), icon_url = COALESCE(excluded.icon_url, icon_url), updated_at = excluded.updated_at`,
+           topic = COALESCE(excluded.topic, topic), icon_url = COALESCE(excluded.icon_url, icon_url),
+           upload_limits = excluded.upload_limits, updated_at = excluded.updated_at`,
       )
-      .run(id, acc.network, f.nativeId, f.kind, name, f.topic ?? null, f.iconUrl ?? null, Date.now());
+      .run(id, acc.network, f.nativeId, f.kind, name, f.topic ?? null, f.iconUrl ?? null, uploadLimits, Date.now());
     this.ensureVantage(acc.id, 'space', id, f.mute);
     if (f.parents) {
       this.db.query(`DELETE FROM space_edge WHERE child_kind = 'space' AND child_id = ?`).run(id);
@@ -3341,7 +3354,30 @@ export class Store {
       ...((m) => (m ? { managedBy: m } : {}))(this.accountManaged(r.id)),
       ...accountSelfView(this, r.id),
       ...(r.network === 'calendar' ? { url: calendarAccountUrl(json(r.config, {})) } : {}),
+      ...((u) => (u ? { uploadLimits: u } : {}))(normalizeUploadLimits(json(r.upload_limits, null))),
     };
+  }
+
+  /** Effective per-file upload limit for a conversation and sending account, walking ancestor spaces (docs/uploads.md "Limits"). */
+  effectiveAttachmentLimit(conversationId: string, accountId: string | null, transportCap?: number): P.ResolvedAttachmentLimit | null {
+    const conv = this.db.query('SELECT network, parent_id FROM conversation WHERE id = ?').get(conversationId) as { network: P.Network; parent_id: string | null } | null;
+    if (!conv) return null;
+    const baseId = conv.parent_id ?? conversationId;
+    const queue = (this.db.query(`SELECT parent_id FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).all(baseId) as { parent_id: string }[]).map((r) => r.parent_id);
+    const seen = new Set<string>();
+    const spaceLimits: P.UploadLimits[] = [];
+    for (let i = 0; i < queue.length; i++) {
+      const sid = queue[i];
+      if (seen.has(sid)) continue;
+      seen.add(sid);
+      const sp = this.db.query('SELECT upload_limits FROM space WHERE id = ?').get(sid) as { upload_limits: string | null } | null;
+      const ul = normalizeUploadLimits(json(sp?.upload_limits, null));
+      if (ul) spaceLimits.push(ul);
+      for (const p of this.db.query(`SELECT parent_id FROM space_edge WHERE child_kind = 'space' AND child_id = ?`).all(sid) as { parent_id: string }[]) queue.push(p.parent_id);
+    }
+    const acc = accountId ? this.account(accountId) : null;
+    const accLimits = normalizeUploadLimits(json(acc?.upload_limits, null));
+    return effectiveAttachmentLimit(conv.network, { account: accLimits, spaces: spaceLimits, ...(transportCap !== undefined ? { transportCap } : {}) });
   }
 
   /** Something outside the row changed how an account looks (who runs it): send its view again. */
@@ -3414,6 +3450,7 @@ export class Store {
       accountIds: acc,
       nativeMute: json(nm, null),
       ...(fr ? { frozen: fr } : {}),
+      ...((u) => (u ? { uploadLimits: u } : {}))(normalizeUploadLimits(json(r.upload_limits, null))),
     };
   }
 

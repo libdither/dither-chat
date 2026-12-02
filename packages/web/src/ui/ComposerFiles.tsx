@@ -38,14 +38,18 @@ export interface Attached {
 let keys = 0;
 
 /** The composer's files for one conversation: cancelled when you leave it, handed to the send when you send. */
-export function useAttached(network: P.Network | undefined, convId: string) {
+export function useAttached(network: P.Network | undefined, convId: string, limit?: P.ResolvedAttachmentLimit | null) {
   const [files, setFiles] = useState<Attached[]>([]);
   const cur = useRef(files);
   cur.current = files;
+  const limBytes = limit?.bytes ?? (network ? ATTACHMENT_LIMITS[network].bytes : 0);
+  const limFiles = limit?.files ?? (network ? ATTACHMENT_LIMITS[network].files : 0);
+  const netRef = useRef({ bytes: limBytes, files: limFiles });
+  netRef.current = { bytes: limBytes, files: limFiles };
   /** Returns what was added, refused ones too (the panel numbers and takes back its picks by key). */
   const add = async (list: File[]): Promise<Attached[]> => {
     if (!network || !list.length) return [];
-    const net = { name: netName(network), ...ATTACHMENT_LIMITS[network] };
+    const net = { name: netName(network), ...netRef.current };
     const checked = await Promise.all(list.map(async (file) => ({ file, readable: file.size === 0 || (await readable(file)) })));
     // Counted against what is attached by now, refused ones aside, where a network's count is a hard one.
     const splits = splitsFiles(network);
@@ -60,6 +64,53 @@ export function useAttached(network: P.Network | undefined, convId: string) {
     cur.current = [...cur.current, ...added];
     return added;
   };
+  // Re-check attached files when the sending account or space upload limit changes (e.g. switching between Nitro and non-Nitro accounts).
+  useEffect(() => {
+    if (!network || !cur.current.length) return;
+    const net = { name: netName(network), bytes: limBytes, files: limFiles };
+    const splits = splitsFiles(network);
+    let cancelled = false;
+    void (async () => {
+      let changed = false;
+      let accepted = 0;
+      const next: Attached[] = [];
+      for (const f of cur.current) {
+        if (f.job) {
+          const refused = refusalOf({ size: f.file.size, readable: true }, splits ? 0 : accepted, net);
+          if (refused) {
+            f.job.cancel();
+            if (f.url) URL.revokeObjectURL(f.url);
+            next.push({ key: f.key, file: f.file, url: null, refused });
+            changed = true;
+          } else {
+            accepted++;
+            next.push(f);
+          }
+        } else {
+          const isReadable = f.file.size === 0 || (await readable(f.file));
+          if (cancelled) return;
+          const refused = refusalOf({ size: f.file.size, readable: isReadable }, splits ? 0 : accepted, net);
+          if (!refused) {
+            accepted++;
+            next.push({ key: f.key, file: f.file, url: isMedia(f.file) ? URL.createObjectURL(f.file) : null, job: startUpload(f.file) });
+            changed = true;
+          } else if (refused !== f.refused) {
+            next.push({ ...f, refused });
+            changed = true;
+          } else {
+            next.push(f);
+          }
+        }
+      }
+      if (changed && !cancelled) {
+        cur.current = next;
+        setFiles(next);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [network, limBytes, limFiles]);
   const remove = (key: number) => {
     const f = cur.current.find((x) => x.key === key);
     f?.job?.cancel();
