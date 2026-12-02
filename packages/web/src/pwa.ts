@@ -5,15 +5,15 @@
  * PWA rarely navigates, so the browser's own update check rarely runs. We ask shortly after every start, on
  * every return to the app, every reconnect to the hub (a restart often brings a new build), and hourly.
  *
- * A page in sight never reloads by itself (update.ts): a new build goes in when the app goes out of sight with
- * nothing in progress, or when you tap the bar. A tab that another tab updated shows the bar too.
+ * A new build goes in by itself once nothing is in progress and the page has gone untouched for a few seconds, or is
+ * out of sight (update.ts); until then the bar offers it. A tab that another tab updated follows the same rule.
  */
 import { signal } from '@preact/signals';
 import { noteOpen } from './activity.ts';
 import { activeCall } from './call.ts';
 import { layerCount } from './phone.ts';
 import { db, go, parseHash, pending, toast } from './state.ts';
-import { busyReasons, nextStep } from './update.ts';
+import { busyReasons, nextStep, QUIET_MS } from './update.ts';
 
 export const updateReady = signal(false);
 
@@ -23,6 +23,8 @@ let stale = false;
 /** The bar was tapped here. */
 let asked = false;
 let reloading = false;
+/** The last touch, click, key or wheel on the page (not scroll: the chat scrolls itself as messages come). */
+let touched = performance.now();
 
 export function serviceWorkerSupported() {
   return 'serviceWorker' in navigator && window.isSecureContext;
@@ -50,6 +52,9 @@ function busy(): string[] {
     layers: layerCount(),
     menus: document.querySelectorAll('.menu-anchor > .menu').length,
     detached: !!document.querySelector('.jump-latest'),
+    // Half a screen or more up from the newest (column-reverse: scrollTop 0 there, negative above): a reload would put
+    // you back at the bottom.
+    scrolledUp: [...document.querySelectorAll<HTMLElement>('.timeline-scroll')].some((el) => el.clientHeight > 0 && Math.abs(el.scrollTop) > el.clientHeight / 2),
     sending: pending.value.filter((p) => !p.failed).length,
   });
 }
@@ -60,15 +65,17 @@ let idleCheck: ReturnType<typeof setInterval> | undefined;
 function step() {
   const waiting = !!registration?.waiting && !!navigator.serviceWorker.controller;
   const hidden = document.visibilityState === 'hidden';
-  const s = nextStep({ waiting, stale, asked, hidden, busy: !asked && busy().length > 0 });
+  const quiet = !hidden && performance.now() - touched >= QUIET_MS;
+  const s = nextStep({ waiting, stale, asked, hidden, quiet, busy: !asked && busy().length > 0 });
   updateReady.value = waiting || stale;
-  // Out of sight but busy (a send on its way, say): look again now and then, while it stays out of sight.
-  if (hidden && s === 'offer') idleCheck ??= setInterval(step, 5000);
+  // Waiting for the page to be idle (a send on its way, a menu open, a hand on it): look again now and then.
+  if (s === 'offer') idleCheck ??= setInterval(step, 2000);
   else if (idleCheck) (clearInterval(idleCheck), (idleCheck = undefined));
   if (s === 'apply') {
-    // From the bar, at once. Out of sight, only if no other window of the app is in sight either (sw.js), so none is
-    // left on the old build; that window lets it in when it goes out of sight itself.
-    registration?.waiting?.postMessage(asked ? 'skipWaiting' : { t: 'skipWaiting', unlessSeen: true });
+    // From the bar or in sight, at once: the other windows of the app take it by the same rule once they are idle.
+    // Out of sight, only if no other window of the app is in sight either (sw.js), so none is left on the old build
+    // while it is in use; that window lets it in once it is idle itself.
+    registration?.waiting?.postMessage(asked || !hidden ? 'skipWaiting' : { t: 'skipWaiting', unlessSeen: true });
   } else if (s === 'reload' && !reloading) {
     reloading = true;
     location.reload();
@@ -81,6 +88,9 @@ function watch(reg: ServiceWorkerRegistration) {
     reg.installing?.addEventListener('statechange', step);
   });
   document.addEventListener('visibilitychange', step);
+  const touch = () => (touched = performance.now());
+  for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'touchmove'])
+    window.addEventListener(type, touch, { capture: true, passive: true });
 }
 
 export function registerServiceWorker() {
@@ -88,7 +98,7 @@ export function registerServiceWorker() {
   let controlled = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     // The first install claims this page, and nothing about the page is stale; every later swap is a new build. This
-    // page reloads only if it asked, or is out of sight and idle; otherwise it offers the bar.
+    // page reloads once it is idle (update.ts), or at once if it asked; meanwhile it offers the bar.
     if (!controlled) return void (controlled = true);
     stale = true;
     step();

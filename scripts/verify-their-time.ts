@@ -174,7 +174,20 @@ try {
   await p.until(`/set by you/.test(document.querySelector('.their-day')?.innerText ?? '')`, 10_000);
   await p.until(`!document.querySelector('[data-probe="mika"] .msg-their-time')?.textContent?.includes('~')`, 10_000);
   check(true, "a zone set by hand shows as hers, without the '~'");
+  // The card stays beside her time once the map closes, not in the window's corner.
+  await p.until(`!document.querySelector('.their-day .zm-map')`, 5_000);
+  await p.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+  const at = await p.eval<{ card: { x: number; y: number }; time: { x: number; top: number; bottom: number } }>(`(() => {
+    const c = document.querySelector('.their-day').getBoundingClientRect();
+    const t = document.querySelector('[data-probe="mika"] .msg-their-time').getBoundingClientRect();
+    return { card: { x: c.left, y: c.top }, time: { x: t.left, top: t.top, bottom: t.bottom } };
+  })()`);
+  // Below the time, or above it where there is no room below; the x of the time, kept on screen.
+  check(Math.abs(at.card.x - Math.max(8, at.time.x - 12)) < 2 && (Math.abs(at.card.y - (at.time.bottom + 6)) < 2 || at.card.y + 6 <= at.time.top), 'after Set the card stays beside her time', at);
+  // Escape closes the card by going back (phone.ts layers), which the browser does a moment later: wait until it has
+  // landed, or it lands after the next address and takes the page back to this chat.
   await key('Escape');
+  await p.until(`!document.querySelector('.their-day') && history.state?.layer === undefined && location.hash.includes(${JSON.stringify(group)})`, 5_000);
 
   // Zulip states zones: asked for in the background, then shown exactly.
   const topic = await find('Color tokens');

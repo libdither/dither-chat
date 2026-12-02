@@ -54,18 +54,26 @@ function chunkCycleGuard(): Plugin {
   };
 }
 
-/** This build's git short sha, for the page's error reports (src/errors.ts); 'dev' when git cannot say. */
-function buildSha() {
+/**
+ * This build's git commit: its short sha, for the page's error reports (src/errors.ts) and Settings' version
+ * (src/buildhistory.ts), with its title and time. 'dev' when git cannot say.
+ */
+function buildCommit(): { sha: string; subject: string; time: number } {
   try {
-    return execFileSync('git', ['rev-parse', '--short=8', 'HEAD'], { cwd: import.meta.dirname, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || 'dev';
+    const [sha, subject, time] = execFileSync('git', ['log', '-1', '--abbrev=8', '--format=%h%x00%s%x00%ct'], { cwd: import.meta.dirname, stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim()
+      .split('\0');
+    return sha ? { sha, subject: subject ?? '', time: Number(time) * 1000 || 0 } : { sha: 'dev', subject: '', time: 0 };
   } catch {
-    return 'dev';
+    return { sha: 'dev', subject: '', time: 0 };
   }
 }
+const commit = buildCommit();
 
 export default defineConfig({
   plugins: [preact(), serviceWorkerBuild(), chunkCycleGuard()],
-  define: { __BUILD_SHA__: JSON.stringify(buildSha()) },
+  define: { __BUILD_SHA__: JSON.stringify(commit.sha), __BUILD_SUBJECT__: JSON.stringify(commit.subject), __BUILD_TIME__: JSON.stringify(commit.time) },
   server: {
     port: 5319,
     proxy: {

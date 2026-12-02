@@ -72,10 +72,14 @@ async function flush() {
   }
 }
 
-/** Their clock changed here (a zone set by hand): forget it, so it is asked for again. */
+/**
+ * Their clock changed here (a zone set by hand): ask for it again now. The old one shows until the answer comes, so
+ * their times are not taken away and drawn again in between (an open card is placed beside one of them, TheirDay.tsx).
+ */
 export function forgetClock(identityId: string) {
-  kept.delete(identityId);
-  bump([identityId]);
+  const k = kept.get(identityId);
+  if (k) k.at = 0;
+  want(identityId);
 }
 
 /** Their offset from UTC at a moment, in minutes east; null for a zone this browser does not know. */

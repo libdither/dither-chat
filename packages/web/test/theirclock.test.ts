@@ -22,7 +22,7 @@ function watch(id: string) {
   return { count: () => n, first, stop };
 }
 
-test('an answer bumps only the authors whose clock came in different, and forgetting one bumps it', async () => {
+test('an answer bumps only the authors whose clock came in different, and forgetting one asks again and bumps it once it comes', async () => {
   // People of this run's own: the module keeps what it was told, across reruns too.
   const L = `idt_lena_${crypto.randomUUID()}`;
   const S = `idt_sam_${crypto.randomUUID()}`;
@@ -41,7 +41,17 @@ test('an answer bumps only the authors whose clock came in different, and forget
   expect(lena.count()).toBe(1);
   // Sam's went from unknown to none, which shows the same: nothing of his is drawn again.
   expect(sam.count()).toBe(0);
+  // A zone set by hand: asked again at once, and what was kept shows until the answer, so his times are not taken off
+  // the page and drawn again in between (an open card is placed beside one, TheirDay.tsx).
+  next = Promise.withResolvers();
   forgetClock(S);
+  expect(sam.count()).toBe(0);
+  expect(clockOf(S)).toBeNull();
+  const again = await next.promise;
+  const samsClock = { source: 'pinned', zone: 'Asia/Seoul' } as P.TheirClock;
+  again({ clocks: { [S]: samsClock } });
+  await sam.first;
+  expect(clockOf(S)).toEqual(samsClock);
   expect(sam.count()).toBe(1);
   expect(lena.count()).toBe(1);
   lena.stop();

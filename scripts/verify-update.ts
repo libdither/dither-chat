@@ -1,12 +1,14 @@
 /**
- * A new build never reloads a page in sight (packages/web/src/update.ts, pwa.ts), in a real browser against a demo hub:
+ * A new build goes in by itself once nothing would be lost (packages/web/src/update.ts, pwa.ts), in a real browser
+ * against a demo hub:
  *
- *   - a tab in sight shows the bar and keeps running, idle or busy;
+ *   - a tab in sight but busy (text typed) or in use (keys pressed) shows the bar and keeps running; once idle and
+ *     untouched for a few seconds, it takes the new build;
  *   - out of sight but busy (text typed, an old message jumped to) it waits; once idle, it takes the new build;
  *   - the bar takes it at once, busy or not;
- *   - a window out of sight lets a new build in only once no other window is in sight, and then each takes it;
- *   - a second window in sight, updated by the first one's bar, keeps its build and shows the bar;
- *   - with --restart, a hub restarted with a new build (a deploy) offers it the same way.
+ *   - a window out of sight lets a new build in only once no other window is in sight and in use, and then each takes it;
+ *   - a second window in sight and busy, updated by the first one's bar, keeps its build and shows the bar until idle;
+ *   - with --restart, a hub restarted with a new build (a deploy) goes in the same way.
  *
  *   bun scripts/verify-update.ts http://127.0.0.1:8731 --dist <the hub's --web dir> [--restart "<command>"]
  *
@@ -104,29 +106,46 @@ try {
   await a.goto(`${base}/#/inbox/c/${conv}`);
   await ready(a);
 
-  // ------------------------------------------------------------------ in sight: the bar, never a reload
+  // ------------------------------------------------------------------ in sight: the bar while in use, then by itself
 
   let t = await mark(a);
+  await type(a, 'half a thought');
   const first = newBuild();
   await ask(a);
   await a.until(`!!document.querySelector('.update-bar')`, 15000).then(
     () => check('a new build shows the bar', true),
     () => check('a new build shows the bar', false),
   );
-  await Bun.sleep(4000);
-  check('a tab in sight and idle does not reload by itself', await kept(a, t));
-  await type(a, 'half a thought');
-  await Bun.sleep(4000);
-  check('…nor one in sight and busy', (await kept(a, t)) && (await waiting(a)));
+  await Bun.sleep(6000);
+  check('a tab in sight with text typed does not reload', (await kept(a, t)) && (await waiting(a)));
+  await clearText(a);
+  // A hand on it: a key every second keeps it from going in.
+  for (let i = 0; i < 7; i++) {
+    await a.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 });
+    await a.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 });
+    await Bun.sleep(1000);
+  }
+  check('…nor one in sight being used', (await kept(a, t)) && (await waiting(a)));
+  await a.until(`window.__verifyMark !== ${t}`, 15000).then(
+    () => check('…left alone with nothing in progress, it takes the new build by itself', true),
+    () => check('…left alone with nothing in progress, it takes the new build by itself', false),
+  );
+  await ready(a);
+  check('…which is the one in control now', (await activeBuild(a)) === `dither-shell-${first}`, await activeBuild(a));
+  check('…and no bar after it', !(await bar(a)));
 
   // ------------------------------------------------------------------ out of sight: only once idle
 
+  t = await mark(a);
+  const outOfSight = newBuild();
+  await type(a, 'half a thought');
+  await ask(a);
+  await a.until(`!!document.querySelector('.update-bar')`, 15000);
   await a.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${conv}?m=${old}`)}`);
   await a.until(`!!document.querySelector('.jump-latest')`, 10000).then(
     () => check('jumping to an old message leaves the latest out of the window', true),
     () => check('jumping to an old message leaves the latest out of the window', false),
   );
-  t = await mark(a);
   await hide(a);
   await Bun.sleep(6000);
   check('out of sight with text typed and an old message open, it waits', (await kept(a, t)) && (await waiting(a)));
@@ -140,16 +159,16 @@ try {
   );
   await show(a);
   await ready(a);
-  check('…which is the one in control now', (await activeBuild(a)) === `dither-shell-${first}`, await activeBuild(a));
+  check('…which is the one in control now', (await activeBuild(a)) === `dither-shell-${outOfSight}`, await activeBuild(a));
   check('…and no bar after it', !(await bar(a)));
 
   // ------------------------------------------------------------------ the bar: at once
 
   t = await mark(a);
+  await type(a, 'still typing');
   const second = newBuild();
   await ask(a);
   await a.until(`!!document.querySelector('.update-bar')`, 15000);
-  await type(a, 'still typing');
   await a.eval(`document.querySelector('.update-bar').click()`);
   await a.until(`window.__verifyMark !== ${t}`, 15000).then(
     () => check('the bar takes the new build at once, even while busy', true),
@@ -167,29 +186,32 @@ try {
   await ready(b);
   let ta = await mark(a);
   let tb = await mark(b);
+  await type(a, 'busy in the first window');
   const third = newBuild();
   await ask(b);
   await b.until(`!!document.querySelector('.update-bar')`, 15000);
-  // The second window out of sight and idle, the first one in sight: the new build waits for the first one.
+  // The second window out of sight and idle, the first one in sight and busy: the new build waits for the first one.
   const blankB = (await b.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' })).targetId;
   await b.send('Target.activateTarget', { targetId: blankB });
   await b.until(`document.visibilityState === 'hidden'`, 3000).catch(() => {});
   check('one window out of sight, the other in sight', (await b.eval(`document.visibilityState`)) === 'hidden' && (await a.eval(`document.visibilityState`)) === 'visible');
   await Bun.sleep(6000);
-  check('a window out of sight does not let a new build in while another window is in sight', (await kept(a, ta)) && (await kept(b, tb)) && (await waiting(b)));
-  // Now neither is in sight: the new build goes in, and both take it.
-  await hide(a);
+  check('a window out of sight does not let a new build in while another window is in sight and busy', (await kept(a, ta)) && (await kept(b, tb)) && (await waiting(b)));
+  // Now the one in sight is idle: the new build goes in, and both take it.
+  await clearText(a);
   const both = await Promise.all([a, b].map((p, i) => p.until(`window.__verifyMark !== ${[ta, tb][i]}`, 20000).then(() => true, () => false)));
-  check('…once no window is in sight, it goes in, and each takes it', both.every(Boolean), both);
+  check('…once the window in sight is idle, it goes in, and each takes it', both.every(Boolean), both);
   await show(a);
   await show(b);
   await ready(a);
   await ready(b);
   check('…both on the new build', (await activeBuild(a)) === `dither-shell-${third}` && (await activeBuild(b)) === `dither-shell-${third}`, [await activeBuild(a), await activeBuild(b)]);
 
-  // The bar in one window, the other in sight.
+  // The bar in one window, the other in sight and busy.
   ta = await mark(a);
   tb = await mark(b);
+  await type(a, 'busy in the first window');
+  await type(b, 'busy in the second window');
   const fourth = newBuild();
   await ask(b);
   await b.until(`!!document.querySelector('.update-bar')`, 15000);
@@ -202,12 +224,12 @@ try {
   );
   await ready(b);
   await Bun.sleep(4000);
-  check('the other window in sight keeps its build, without a reload', await kept(a, ta));
+  check('the other window in sight and busy keeps its build, without a reload', await kept(a, ta));
   check('…and shows the bar', await bar(a));
-  await a.eval(`document.querySelector('.update-bar').click()`);
+  await clearText(a);
   await a.until(`window.__verifyMark !== ${ta}`, 15000).then(
-    () => check('…which reloads it into the new build', true),
-    () => check('…which reloads it into the new build', false),
+    () => check('…until it is idle, and then it reloads into the new build', true),
+    () => check('…until it is idle, and then it reloads into the new build', false),
   );
   await ready(a);
   check('…the same one as the other window', (await activeBuild(a)) === `dither-shell-${fourth}`, await activeBuild(a));
@@ -215,7 +237,9 @@ try {
   // ------------------------------------------------------------------ a deploy: the hub restarts with a new build
 
   if (restart) {
+    await clearText(b);
     t = await mark(a);
+    await type(a, 'mid-sentence');
     newBuild();
     const r = Bun.spawnSync(['sh', '-c', restart], { stdout: 'inherit', stderr: 'inherit' });
     check('the hub restarted', r.exitCode === 0);
@@ -224,7 +248,12 @@ try {
       () => check('a restarted hub with a new build shows the bar', false),
     );
     await Bun.sleep(3000);
-    check('…without reloading the page in sight', await kept(a, t));
+    check('…without reloading the page in sight while busy', await kept(a, t));
+    await clearText(a);
+    await a.until(`window.__verifyMark !== ${t}`, 15000).then(
+      () => check('…and goes in once it is idle', true),
+      () => check('…and goes in once it is idle', false),
+    );
   }
 
   const errors = a.errors.filter((e) => !/ERR_INTERNET_DISCONNECTED|ERR_CONNECTION_REFUSED|WebSocket connection/.test(e));
