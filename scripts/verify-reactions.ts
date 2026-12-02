@@ -100,6 +100,24 @@ try {
   await Bun.sleep(200);
   const plain = await p.eval<string | null>(`[...document.querySelectorAll('.msg-actions button[aria-label="More reactions"]')].at(-1)?.className ?? null`);
   check(plain !== null && !plain.includes('swap'), 'on Discord the add button adds', plain);
+  await move('.msg:not(.system)');
+  await p.until(`[...document.querySelectorAll('.msg-actions .icon-btn.emoji')].some((b) => b.getBoundingClientRect().width > 0)`, 4000);
+  const discordQuick = await p.eval<{ slider: boolean; offsets: number[] }>(`(() => {
+    const bar = [...document.querySelectorAll('.msg-actions')].find((b) => b.getBoundingClientRect().width > 0);
+    const btns = [...(bar?.querySelectorAll('.icon-btn.emoji') ?? [])];
+    return {
+      slider: !!bar?.querySelector('.quick-reacts, .quick-react-thumb'),
+      offsets: btns.map((b) => {
+        const br = b.getBoundingClientRect();
+        const r = document.createRange();
+        r.selectNodeContents(b);
+        const gr = r.getBoundingClientRect();
+        return +((gr.x + gr.width / 2) - (br.x + br.width / 2)).toFixed(2);
+      }),
+    };
+  })()`);
+  check(!discordQuick.slider, 'on Discord (multi-react) quick reactions have no exclusive slider', discordQuick);
+  check(discordQuick.offsets.length === 4 && discordQuick.offsets.every((d) => Math.abs(d) <= 0.75), 'quick-reaction emoji are horizontally centered', discordQuick.offsets);
 
   // Signal keeps one reaction per person.
   await p.goto(`${hub}/#/c/${signal}`);
@@ -133,6 +151,66 @@ try {
   const after = ((await fetch(`${hub}/api/conversations/${signal}/messages?limit=1`).then((r) => r.json())) as any).messages.at(-1).reactions.filter((r: any) => r.identityIds.length && r.key);
   const mine = after.filter((r: any) => r.identityIds.some((i: string) => boot.accounts.some((a: any) => a.selfIdentityId === i)));
   check(mine.length === 1 && mine[0].key === '😂', 'picking 😂 replaced your 👍', mine.map((r: any) => r.key));
+
+  // On Signal (exclusive): emoji centered, clicking another quick reaction slides the thumb, and dragging switches it.
+  await move('.msg:not(.system)');
+  await p.until(`[...document.querySelectorAll('.msg-actions .quick-reacts button')].some((b) => b.getBoundingClientRect().width > 0)`, 4000);
+  const qBtns = await p.eval<{ x: number; y: number; text: string; on: boolean; dx: number }[]>(`(() => {
+    const qr = [...document.querySelectorAll('.msg-actions .quick-reacts')].find((x) => x.getBoundingClientRect().width > 0);
+    return [...(qr?.querySelectorAll('button') ?? [])].map((b) => {
+      const br = b.getBoundingClientRect();
+      const r = document.createRange();
+      r.selectNodeContents(b);
+      const gr = r.getBoundingClientRect();
+      return { x: br.x + br.width / 2, y: br.y + br.height / 2, text: b.textContent ?? '', on: b.classList.contains('on'), dx: +((gr.x + gr.width / 2) - (br.x + br.width / 2)).toFixed(2) };
+    });
+  })()`);
+  check(qBtns.length === 4 && qBtns.every((b) => Math.abs(b.dx) <= 0.75), 'Signal quick-reaction emoji are horizontally centered', qBtns.map((b) => b.dx));
+  const curIdx = qBtns.findIndex((b) => b.on);
+  const clickIdx = curIdx === 2 ? 1 : 2;
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: qBtns[clickIdx].x, y: qBtns[clickIdx].y });
+  for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: qBtns[clickIdx].x, y: qBtns[clickIdx].y, button: 'left', clickCount: 1 });
+  await p.until(`[...document.querySelectorAll('.msg-actions .quick-reacts button.on')].some((b) => b.getBoundingClientRect().width > 0 && b.textContent === ${JSON.stringify(qBtns[clickIdx].text)})`, 4000);
+  const clickSlide = await p.eval<{ slide: boolean; prop: string; active: string }>(`(() => {
+    const qr = [...document.querySelectorAll('.msg-actions .quick-reacts')].find((x) => x.getBoundingClientRect().width > 0);
+    const t = qr?.querySelector('.quick-react-thumb');
+    return { slide: !!t?.classList.contains('slide'), prop: t ? getComputedStyle(t).transitionProperty : '', active: qr?.querySelector('button.on')?.textContent ?? '' };
+  })()`);
+  check(clickSlide.slide && clickSlide.prop.includes('translate') && clickSlide.active === qBtns[clickIdx].text, 'clicking another quick reaction animates the selection thumb', clickSlide);
+
+  // Drag from clickIdx to dragIdx (drifting above the message): bar stays locked open and commits on drop.
+  const dragIdx = 0;
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: qBtns[clickIdx].x, y: qBtns[clickIdx].y });
+  await p.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: qBtns[clickIdx].x, y: qBtns[clickIdx].y, button: 'left', buttons: 1, clickCount: 1 });
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: (qBtns[clickIdx].x + qBtns[dragIdx].x) / 2, y: qBtns[clickIdx].y - 32, buttons: 1 });
+  await p.until(`!!document.querySelector('.msg-actions .quick-reacts.dragging')`, 4000);
+  const midDrag = await p.eval<{ visible: boolean; dragging: boolean }>(`(() => {
+    const qr = document.querySelector('.msg-actions .quick-reacts.dragging');
+    return { visible: !!qr && qr.getBoundingClientRect().width > 0, dragging: !!qr };
+  })()`);
+  check(midDrag.visible && midDrag.dragging, 'dragging keeps the hover bar open even outside the message', midDrag);
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: qBtns[dragIdx].x, y: qBtns[dragIdx].y - 32, buttons: 1 });
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: qBtns[dragIdx].x, y: qBtns[dragIdx].y - 32, button: 'left', buttons: 0, clickCount: 1 });
+  await p.until(`[...document.querySelectorAll('.reaction.mine')].some((r) => r.textContent.includes(${JSON.stringify(qBtns[dragIdx].text)}))`, 8000);
+  // Dragging away and pressing Escape cancels without changing the reaction.
+  await move('.msg:not(.system)');
+  await p.until(`[...document.querySelectorAll('.msg-actions .quick-reacts button')].some((b) => b.getBoundingClientRect().width > 0)`, 4000);
+  const afterBtns = await p.eval<{ x: number; y: number; text: string; on: boolean }[]>(`(() => {
+    const qr = [...document.querySelectorAll('.msg-actions .quick-reacts')].find((x) => x.getBoundingClientRect().width > 0);
+    return [...(qr?.querySelectorAll('button') ?? [])].map((b) => { const br = b.getBoundingClientRect(); return { x: br.x + br.width / 2, y: br.y + br.height / 2, text: b.textContent ?? '', on: b.classList.contains('on') }; });
+  })()`);
+  const onIdx = afterBtns.findIndex((b) => b.on);
+  const otherIdx = (onIdx + 1) % afterBtns.length;
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: afterBtns[onIdx].x, y: afterBtns[onIdx].y });
+  await p.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: afterBtns[onIdx].x, y: afterBtns[onIdx].y, button: 'left', buttons: 1, clickCount: 1 });
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: afterBtns[otherIdx].x, y: afterBtns[otherIdx].y, buttons: 1 });
+  await p.until(`!!document.querySelector('.msg-actions .quick-reacts.dragging')`, 4000);
+  await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await p.until(`!document.querySelector('.msg-actions .quick-reacts.dragging')`, 4000);
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: afterBtns[otherIdx].x, y: afterBtns[otherIdx].y, button: 'left', buttons: 0, clickCount: 1 });
+  const kept = await p.eval<string>(`[...document.querySelectorAll('.msg-actions .quick-reacts button.on')].find((b) => b.getBoundingClientRect().width > 0)?.textContent ?? ''`);
+  check(kept === afterBtns[onIdx].text, 'Escape cancels a quick-reaction drag without changing it', { kept, expected: afterBtns[onIdx].text });
 
   // When each reacted (docs/reactions.md "When"). The pill of a message found by its words, marked for move().
   const pillOf = (words: string, key: string) =>

@@ -2831,6 +2831,7 @@ button.inbox-status:hover {
 .ep-tool,
 .icon-btn.emoji,
 .sheet-quick button,
+.cm-quick button,
 .burst-piece {
   font-family: 'Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji', 'Twemoji Mozilla', var(--font);
 }
@@ -3396,6 +3397,7 @@ button.inbox-status:hover {
   flex: 1;
   height: 48px;
   max-width: 56px;
+  padding: 0;
   display: grid;
   place-items: center;
   border-radius: 12px;
@@ -3465,11 +3467,82 @@ button.inbox-status:hover {
   box-shadow: 0 3px 10px rgb(0 0 0 / 0.25);
 }
 .msg:hover > .msg-actions,
-.msg-actions:focus-within {
+.msg-actions:focus-within,
+.msg-actions:has(.quick-reacts.dragging) {
   display: flex;
 }
 .msg.head > .msg-actions {
   top: -16px;
+}
+/* Exclusive-reaction networks (one per person): a sliding selection box behind the quick reactions
+   that animates when clicking to change and can be dragged across the row. */
+.quick-reacts {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  user-select: none;
+  touch-action: none;
+}
+.quick-react-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  pointer-events: none;
+  opacity: 0;
+  translate: var(--qr-x, 0px) 0;
+  scale: 0.86;
+  transition: opacity 0.14s ease, scale 0.14s ease;
+}
+.quick-react-thumb.shown {
+  opacity: 1;
+  scale: 1;
+}
+.quick-react-thumb.shown.slide {
+  transition:
+    translate 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.14s ease,
+    scale 0.14s ease;
+}
+.quick-reacts.dragging .quick-react-thumb {
+  opacity: 1;
+  scale: 1;
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    0 1px 6px rgb(0 0 0 / 0.3);
+  transition: box-shadow 0.12s ease;
+}
+.quick-reacts .icon-btn.emoji {
+  position: relative;
+  z-index: 1;
+  transition: transform 0.12s ease;
+}
+.quick-reacts .icon-btn.emoji.on {
+  background: none;
+  box-shadow: none;
+  cursor: grab;
+}
+.quick-reacts .icon-btn.emoji.on:hover,
+.quick-reacts.dragging .icon-btn.emoji:hover {
+  background: none;
+}
+.quick-reacts.dragging,
+.quick-reacts.dragging .icon-btn.emoji {
+  cursor: grabbing;
+}
+.quick-reacts.dragging .icon-btn.emoji.drag-over {
+  transform: scale(1.12);
+}
+@media (prefers-reduced-motion: reduce) {
+  .quick-react-thumb,
+  .quick-reacts .icon-btn.emoji {
+    transition: none;
+  }
 }
 .icon-btn.emoji {
   font-size: 16px;
@@ -3489,6 +3562,7 @@ button.inbox-status:hover {
 .icon-btn {
   width: 32px;
   height: 32px;
+  padding: 0;
   border-radius: 8px;
   display: grid;
   place-items: center;
@@ -10931,6 +11005,7 @@ html[data-theme='light'] .acc-dot {
 .cm-quick button {
   width: 38px;
   height: 38px;
+  padding: 0;
   display: grid;
   place-items: center;
   border-radius: 50%;
