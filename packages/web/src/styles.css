@@ -2140,25 +2140,39 @@ button.inbox-status:hover {
 .msg.system .reactions {
   margin-top: 0;
 }
-/* A message gone to (a quote, a link, an elsewhere jump): stays steadily shaded so referenced messages stay visible until unshaded. */
-.msg.flash:not(.mentioned) {
+/* A message gone to (a quote, a pin link): lit up briefly so the eye lands on it. */
+.msg.flash {
+  animation: flash 1.6s ease-out;
+}
+@keyframes flash {
+  0%,
+  25% {
+    background: color-mix(in oklab, var(--accent) 22%, transparent);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: inset 2px 0 0 transparent;
+  }
+}
+/* Messages referenced by an Elsewhere jump: stay steadily shaded until unshaded, without overriding @mention orange. */
+.msg.referenced:not(.mentioned) {
   background: color-mix(in oklab, var(--accent) 13%, transparent);
   box-shadow: inset 2px 0 0 var(--accent);
-  animation: flash-in 320ms ease-out;
+  animation: ref-in 320ms ease-out;
 }
-.msg.flash:not(.mentioned):hover {
+.msg.referenced:not(.mentioned):hover {
   background: color-mix(in oklab, var(--accent) 17%, transparent);
 }
-/* Never override an @mention's orange shading when it is also referenced: keep the orange tint and pair a slim inner accent bar. */
-.msg.mentioned.flash {
+.msg.mentioned.referenced {
   background: color-mix(in oklab, var(--mention-border) 18%, transparent);
   box-shadow: inset 2px 0 0 var(--mention-border), inset 4px 0 0 color-mix(in oklab, var(--accent) 60%, transparent);
-  animation: flash-mention-in 320ms ease-out;
+  animation: ref-mention-in 320ms ease-out;
 }
-.msg.mentioned.flash:hover {
+.msg.mentioned.referenced:hover {
   background: color-mix(in oklab, var(--mention-border) 22%, transparent);
 }
-@keyframes flash-in {
+@keyframes ref-in {
   0% {
     background: color-mix(in oklab, var(--accent) 24%, transparent);
   }
@@ -2166,7 +2180,7 @@ button.inbox-status:hover {
     background: color-mix(in oklab, var(--accent) 13%, transparent);
   }
 }
-@keyframes flash-mention-in {
+@keyframes ref-mention-in {
   0% {
     background: color-mix(in oklab, var(--mention-border) 30%, transparent);
   }

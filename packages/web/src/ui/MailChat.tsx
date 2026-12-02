@@ -791,14 +791,6 @@ const backTo = signal<{ place: string; label: string; from: string } | null>(nul
 /** Referenced messages currently shaded in an open chat (kept steady until explicitly unshaded or the chat closes). */
 const shaded = signal<{ place: string; ids: ReadonlySet<string> } | null>(null);
 
-/** Mark `id` as steadily shaded in `places` (preserving any multi-message set already prepared by `follow`). */
-export function setJumpHighlights(places: readonly string[], id: string) {
-  const cur = shaded.value;
-  if (cur && places.includes(cur.place) && cur.ids.has(id)) return;
-  const place = places[0];
-  if (place) shaded.value = { place, ids: new Set([id]) };
-}
-
 /** Active shaded message ids for any of `places`, or null when none are shaded here. */
 export function jumpHighlightsFor(places: readonly string[]): ReadonlySet<string> | null {
   const cur = shaded.value;

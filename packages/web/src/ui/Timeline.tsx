@@ -77,7 +77,7 @@ import { mailRev } from '../versions.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill, threadsFailed } from '../mail/chats.ts';
 import { openPalette } from './Palette.tsx';
 import { ElsewhereRows, embedSummary, pinAnchor, useHeldState } from './Elsewhere.tsx';
-import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, clearJumpHighlights, jumpHighlightsFor, mailMessageMenu, onlyOf, pickSubject, setJumpHighlights, subjectOf, threadPlaceholder, unshadeMessage } from './MailChat.tsx';
+import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, clearJumpHighlights, jumpHighlightsFor, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder, unshadeMessage } from './MailChat.tsx';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
 import { openAbout } from '../opening.ts';
@@ -884,7 +884,7 @@ function TriageNote({ m }: { m: P.MessageView }) {
  * draws them; `run`, the messages whose pictures this one draws after its own, when it ends a run of them; `absorbed`,
  * a message of a run whose pictures the run's last message draws.
  */
-const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean }) {
+const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean }) {
   if (counting) rendered('MessageItem');
   metaRev.value;
   // On a touch screen the action bar (it shows on hover) and the tooltips are not drawn: a long-press opens the same
@@ -949,7 +949,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   // A Discord GIF: just the GIF, with no link or card (docs/media-kinds.md "GIFs").
   const gif = !m.deleted && !m.forward && !m.poll ? gifLinkOf(m) : null;
   const onMsgClick =
-    highlight && onUnshade
+    referenced && onUnshade
       ? (e: MouseEvent) => {
           if (window.getSelection()?.toString()) return;
           const el = e.target as HTMLElement | null;
@@ -959,7 +959,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
       : undefined;
   return (
     <div
-      class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''}`}
+      class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''}`}
       id={`m-${m.id}`}
       ref={(el) => void (el && swipeReply.set(el, () => onReply(m)))}
       onClick={onMsgClick}
@@ -1113,7 +1113,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             <Icon name="more" size={15} />
           </button>
           <TriageNote m={m} />
-          {highlight && onUnshade && (
+          {referenced && onUnshade && (
             <button
               class="icon-btn small"
               data-track="unshade message"
@@ -1263,11 +1263,20 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const scroller = useRef<HTMLDivElement>(null);
   const t = timelines.get(tkey);
   const placeKeys = convIds.length ? [...convIds, tkey] : [tkey];
-  const flash = jumpHighlightsFor(placeKeys);
+  const refShaded = jumpHighlightsFor(placeKeys);
+  const [flash, setFlash] = useState<string | null>(null);
   const scrolledTo = useRef<string | null>(null);
-  // A message (or multi-message run) gone to stays steadily shaded until explicitly unshaded or the chat closes.
-  const flashIt = (id: string) => setJumpHighlights(placeKeys, id);
+  // A message gone to via quote or link is lit up briefly (1.6s); Elsewhere jumps stay steadily shaded via `refShaded`.
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const flashIt = (id: string) => {
+    if (jumpHighlightsFor(placeKeys)?.has(id)) return;
+    clearTimeout(flashTimer.current);
+    setFlash(null);
+    requestAnimationFrame(() => setFlash(id));
+    flashTimer.current = setTimeout(() => setFlash((f) => (f === id ? null : f)), 1700);
+  };
   const onUnshade = useMemo(() => (id: string) => unshadeMessage(id), []);
+  useEffect(() => () => clearTimeout(flashTimer.current), []);
   useEffect(() => () => clearJumpHighlights(placeKeys), [tkey]);
   /** Whether the view follows the newest message (FOLLOW): it is drawn, and the view is at it. */
   const following = useRef(true);
@@ -1800,8 +1809,9 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         grouped={grouped}
         onReply={onReply}
         onQuote={onQuote}
-        highlight={!!flash?.has(m.id)}
-        onUnshade={flash?.has(m.id) ? onUnshade : undefined}
+        highlight={flash === m.id}
+        referenced={!!refShaded?.has(m.id)}
+        onUnshade={refShaded?.has(m.id) ? onUnshade : undefined}
         target={target}
         thread={thread}
         who={head?.name}
