@@ -208,7 +208,7 @@ export function applyMailEvent(s: MailState, ev: P.ClientEvent): boolean {
   }
 }
 
-export const rungKey = (view: string, place: string) => `${view} ${place}`;
+const rungKey = (view: string, place: string) => `${view} ${place}`;
 
 function removeThreads(s: MailState, ids: string[]) {
   if (!ids.length) return;

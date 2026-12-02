@@ -9,6 +9,7 @@
  * until then: a seam, not a promise. Each says which slice fills it.
  */
 import type { IdentityView, TriageView } from './api.ts';
+import type { Network } from './ontology.ts';
 import type { FileInfo } from './files.ts';
 import type { MailboxRole, MailWriteKind } from './mail-iface.ts';
 
@@ -1002,24 +1003,45 @@ export interface MailChatView {
   unread: number;
 }
 
+/** Why an elsewhere item scored as it did (docs/chats.md "Elsewhere"). */
+export type ElsewhereWhy = 'reply' | 'mention' | 'continuation' | 'intimate' | 'engaged' | 'post' | 'other';
+
+/** Progressive disclosure tier for an elsewhere item (`relevant` promoted; `active` then `all` peel open inline). */
+export type ElsewhereTier = 'relevant' | 'active' | 'all';
+
 /**
- * Something a person wrote somewhere else, shown in their chat (docs/mail.md "Mail as chats", "What they wrote
- * elsewhere"): a message of theirs in a thread with others. The chat draws one row per thread, at its newest message.
+ * Something a person wrote somewhere else, shown in their DM (docs/chats.md "Elsewhere", docs/mail.md "What they
+ * wrote elsewhere"): a message in a multi-person email thread, a group/channel/thread, or a public post/comment on a
+ * feed network. Scored on one unified relevance scale (`relevance`, `tier`) so the DM promotes what matters and
+ * compacts the rest into a progressive inline accordion.
  */
 export interface ElsewhereView {
-  /** Where it is: a thread `mth_…`. */
+  /** Where it is: a mail thread `mth_…`, a conversation, or a feed/posts conversation. */
   place: string;
-  placeKind: 'mail-thread';
-  /** The place's name: the thread's subject. */
+  placeKind: 'mail-thread' | 'conversation' | 'feed';
+  /** The place's name: the thread's subject, conversation name, or feed label. */
   title: string;
+  /** A conversation's server or community, by name, when it has one. */
+  space?: string;
+  /** The network this place lives on (used for feed glyphs and context). */
+  network?: Network;
+  /** Why it scored as it did. */
+  why?: ElsewhereWhy;
   /** The others there besides you and them, by name. */
   others: string[];
   messageId: string;
   ts: number;
   unread: boolean;
-  /** To you (To, or naming you), under a week old, and you have neither answered nor opened the thread since. */
+  /**
+   * Waiting on you: an unanswered reply/mention, a high-likelihood conversation continuation, or an owed email in a
+   * relevant thread, under a week old.
+   */
   awaits: boolean;
-  /** Up to three lines of its words above the quote, what its row shows open. */
+  /** Unified relevance score, 0 to 1 (place size/intimacy, conversation likelihood and engagement). */
+  relevance?: number;
+  /** Progressive disclosure tier (`relevant` promoted; `active` then `all` peel open from the inline accordion). */
+  tier?: ElsewhereTier;
+  /** Short excerpt of the message, shown on hover/preview and when expanded. */
   excerpt?: string;
 }
 

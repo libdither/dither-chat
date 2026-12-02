@@ -154,6 +154,8 @@ interface Prefs {
   plainGifs?: boolean;
   /** What a channel with threads shows on this device: its stream, its thread cards, or its own messages (stream.ts). */
   channelViews?: Record<string, import('./stream.ts').ChannelView>;
+  /** Modifier held while clicking a collapsed group or message in a DM to jump straight there instead of folding. */
+  elsewhereJumpKey?: 'shift' | 'ctrl' | 'alt';
 }
 export type { InboxFilter };
 const PREFS_KEY = 'dither-chat:prefs';
@@ -187,7 +189,7 @@ export { href, parseHash, type Route };
 
 export const route = signal<Route>(parseHash());
 /** The chat open now, by the route's `conv`: what a toast about it is tied to (`Toast.chat`). */
-export const openChat = (): string | undefined => {
+const openChat = (): string | undefined => {
   const r = route.value;
   return 'conv' in r ? r.conv : undefined;
 };
@@ -642,7 +644,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       for (const i of c.identities ?? []) if (!db.identities.has(i.id)) put(db, i);
       for (const m of c.quoted ?? []) if (!quoted.has(m.id)) quoted.set(m.id, m);
     }
-    t = { key, messages: c?.messages ?? [], hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync };
+    t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync };
     timelines.set(key, t);
     // What pushes brought since, while the hub has not answered (arrived.ts).
     arrivedInto(t);
@@ -685,8 +687,8 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     }
     // A kept copy needs only what changed since it was kept: messages after its newest, and edits inside it.
     const from = t.from;
-    // The hub's sync of timelines knows chat only: one with mail is asked for again.
-    const caught = !older && !!from && t.messages.length > 0 && !holdsMail(key) ? await syncTimelines([t], () => from) : 'refused';
+    // The hub's sync of timelines knows chat only: one with mail or their groups is asked for again.
+    const caught = !older && !!from && t.messages.length > 0 && !byPages(key) ? await syncTimelines([t], () => from) : 'refused';
     // No network: what is shown stays, and the sync after the next connection brings it up to date, or a try of its
     // own when the socket outlived the blip.
     if (caught === 'failed') return void retryKept(key);
@@ -872,6 +874,14 @@ export function openMessage(conversationId: string, messageId: string) {
 }
 
 /** Load a timeline's newest page again, keeping what it held. */
+/**
+ * A timeline whose pages carry mail, which the hub's sync of timelines does not. Non-mail DMs keep their `elsewhere`
+ * rows in keptpages.ts so relaunches catch up through syncTimelines without a redundant full-page re-render.
+ */
+function byPages(key: string): boolean {
+  return holdsMail(key);
+}
+
 /** What they wrote elsewhere, by message: newer copies replace older ones. */
 function mergeElsewhere(had: P.ElsewhereView[] | undefined, got: P.ElsewhereView[]): P.ElsewhereView[] {
   const by = new Map((had ?? []).map((e) => [e.messageId, e]));
@@ -880,14 +890,14 @@ function mergeElsewhere(had: P.ElsewhereView[] | undefined, got: P.ElsewhereView
 }
 
 /**
- * A timeline with mail, brought up to date after mail moved (a message, a read, a send): its newest page again, laid
- * over what it holds, so nothing it shows goes away meanwhile.
+ * A timeline with mail or elsewhere rows, brought up to date by its newest page laid over what it holds, so nothing it
+ * shows goes away meanwhile.
  */
 async function refreshMail(key: string) {
   const t = timelines.get(key);
   if (!t || t.loading || t.detached) return;
   const [kind, id] = [key.slice(0, 1), key.slice(2)];
-  const url = kind === 'p' ? `/api/chats/person:${id}/messages` : mailPageUrl(id);
+  const url = kind === 'p' ? `/api/chats/person:${id}/messages` : isMailPlace(id) ? mailPageUrl(id) : `/api/conversations/${id}/messages`;
   const page = await api<P.MessagePage>(`${url}?limit=60`).catch(() => null);
   if (!page || timelines.get(key) !== t) return;
   page.identities.forEach(putIdentity);
@@ -951,7 +961,7 @@ async function catchUp(key: string) {
   if (!t || catching.has(key)) return;
   catching.add(key);
   try {
-    if (holdsMail(key)) await refreshMail(key);
+    if (byPages(key)) await refreshMail(key);
     else if (!pos || (await syncTimelines([t], () => pos)) === 'refused') await reload(key);
   } finally {
     catching.delete(key);

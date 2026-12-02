@@ -76,8 +76,8 @@ import {
 import { mailRev } from '../versions.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill, threadsFailed } from '../mail/chats.ts';
 import { openPalette } from './Palette.tsx';
-import { BackBar, DraftPillButton, ElsewhereRows, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder } from './MailChat.tsx';
-import { threadRows } from '../mail/elsewhere.ts';
+import { ElsewhereRows, embedSummary, pinAnchor, useHeldState } from './Elsewhere.tsx';
+import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, clearJumpHighlights, jumpHighlightsFor, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder, unshadeMessage } from './MailChat.tsx';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
 import { openAbout } from '../opening.ts';
@@ -631,18 +631,90 @@ function Marks({ m }: { m: P.MessageView }) {
 }
 
 /**
+ * Default-expanded collapsible wrapper for embeds and pictures/attachments in chat messages, matching the inline
+ * elsewhere UI's left-side `⤡` / `⇕` morph + soft-veiled 1-line collapsed pill and downward-expanding `pinAnchor`.
+ */
+function MediaFold({
+  stateKey,
+  label,
+  accent,
+  clickToFold = false,
+  children,
+}: {
+  stateKey: string;
+  label: string;
+  accent?: string;
+  clickToFold?: boolean;
+  children: ComponentChildren;
+}) {
+  const [open, setOpen] = useHeldState(stateKey, true);
+  const toggle = (e: MouseEvent, next: boolean) => {
+    pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.media-morph'));
+    setOpen(next);
+  };
+  const onOpenClick = clickToFold
+    ? (e: MouseEvent) => {
+        if (window.getSelection()?.toString()) return;
+        const el = e.target as HTMLElement | null;
+        if (el?.closest('a, button, img, video, audio, .spoiler, .vp, .sound, .voice, .pics-rail')) return;
+        toggle(e, false);
+      }
+    : undefined;
+
+  return (
+    <div class={`media-morph ${open ? 'open' : ''}`}>
+      <div class={`media-acc ${!open ? 'open' : ''}`} aria-hidden={open}>
+        <div class="media-acc-in">
+          <button
+            class="media-stub"
+            aria-expanded={false}
+            title={`Expand ${label}`}
+            style={accent ? { borderLeftColor: accent } : undefined}
+            onClick={(e) => toggle(e, true)}
+          >
+            <span class="media-stub-ic" aria-hidden="true">
+              <Icon name="unfold" size={11} />
+            </span>
+            <span class="media-stub-label">{label}</span>
+          </button>
+        </div>
+      </div>
+      <div class={`media-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
+        <div class="media-acc-in">
+          <div class={`media-open ${clickToFold ? 'media-click-fold' : ''}`} onClick={onOpenClick}>
+            <button
+              class="media-fold"
+              aria-label={`Collapse ${label}`}
+              title={`Collapse ${label}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggle(e, false);
+              }}
+            >
+              <Icon name="fold" size={11} />
+              <span class="media-stitch" aria-hidden="true" />
+            </button>
+            {children}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
  * A message's files. Its pictures are drawn as one block the way the chat says (ui/Pictures.tsx): with the pictures
  * of the run it ends (`run`, docs/pictures.md), or not at all when a later message of its run draws them (`absorbed`).
  */
-function Attachments({ m, run, absorbed, layout, switchable }: { m: P.MessageView; run?: P.MessageView[]; absorbed?: boolean; layout: PictureLayout; switchable?: boolean }) {
+function Attachments({ m, run, absorbed, layout, switchable, collapsible }: { m: P.MessageView; run?: P.MessageView[]; absorbed?: boolean; layout: PictureLayout; switchable?: boolean; collapsible?: boolean }) {
   if (!m.attachments.length) return null;
   // A file the network called just a file whose bytes are a picture, a video or a sound shows as one (files.ts).
   const media = (a: P.AttachmentView) => (a.kind === 'file' && a.info && /^(image|video|audio)$/.test(a.info.kind) ? (a.info.kind as P.AttachmentKind) : a.kind);
   const pics = absorbed ? [] : (run ?? [m]).flatMap(picturesOf);
   const rest = m.attachments.map((a, i) => [a, i] as const).filter(([a]) => !isPicture(m, a));
   if (!pics.length && !rest.length) return null;
-  return (
-    <div class="atts">
+  const content = (
+    <>
       {pics.length > 0 && <Pictures pics={pics} layout={layout} runKey={(run ?? [m])[0].id} anchors={run?.slice(0, -1).filter(onlyPictures).map((x) => x.id)} convId={switchable ? m.conversationId : undefined} rail={!touchOnly.value} />}
       {rest.map(([a, i]) => {
         const kind = media(a);
@@ -678,6 +750,24 @@ function Attachments({ m, run, absorbed, layout, switchable }: { m: P.MessageVie
           </a>,
         );
       })}
+    </>
+  );
+  if (!collapsible) return <div class="atts">{content}</div>;
+  const parts: string[] = [];
+  if (pics.length) parts.push(pics.length === 1 ? '1 photo' : `${pics.length} photos`);
+  for (const [a] of rest) {
+    const kind = media(a);
+    if (isSticker(m, a)) parts.push('sticker');
+    else if (kind === 'video') parts.push(a.gif ? 'GIF' : 'video');
+    else if (a.voice) parts.push('voice note');
+    else if (kind === 'audio') parts.push('audio');
+    else parts.push(a.name ?? 'file');
+  }
+  return (
+    <div class="atts">
+      <MediaFold stateKey={`tl:att:${(run ?? [m])[0].id}`} label={parts.join(' · ') || 'Attachment'} clickToFold>
+        <div class="atts-body">{content}</div>
+      </MediaFold>
     </div>
   );
 }
@@ -705,41 +795,51 @@ function PlainGif({ e }: { e: P.EmbedView }) {
   );
 }
 
-function Embeds({ m }: { m: P.MessageView }) {
+function Embeds({ m, collapsible }: { m: P.MessageView; collapsible?: boolean }) {
   if (!m.embeds.length) return null;
   const ctx = useMdContext(m.network);
   const md = (text: string) => ({ __html: renderMarkdown(text, ctx) });
   return (
     <div class="embeds">
-      {m.embeds.map((e) => (
-        <div class="embed" style={e.color && /^#[0-9a-f]{6}$/i.test(e.color) ? { borderLeftColor: e.color } : undefined}>
-          {(e.provider || e.author) && (
-            <small class="embed-by">
-              {e.authorIcon && <img class="embed-icon" src={e.authorIcon} alt="" loading="lazy" onError={(ev) => ev.currentTarget.remove()} />}
-              {[e.provider, e.author].filter(Boolean).join(' · ')}
-            </small>
-          )}
-          {e.title && (e.url && /^https?:\/\//i.test(e.url) ? <a class="embed-title" href={e.url} target="_blank" rel="noreferrer noopener">{e.title}</a> : <b class="embed-title">{e.title}</b>)}
-          {e.description && <div class="msg-body" dangerouslySetInnerHTML={md(e.description)} />}
-          {e.fields?.map((f) => (
-            <div class="embed-field">
-              <b>{f.name}</b>
-              <div class="msg-body" dangerouslySetInnerHTML={md(f.value)} />
-            </div>
-          ))}
-          {e.video ? (
-            <EmbedVideo e={e} />
-          ) : (
-            e.image && <img class="embed-image" src={e.image} alt="" loading="lazy" onClick={(ev) => openViewer(ev, [{ url: e.image!, name: e.title }], 0)} onError={(ev) => ev.currentTarget.remove()} />
-          )}
-          {(e.footer || e.timestamp) && (
-            <small class="embed-by">
-              {e.footerIcon && <img class="embed-icon" src={e.footerIcon} alt="" loading="lazy" onError={(ev) => ev.currentTarget.remove()} />}
-              {[e.footer, e.timestamp ? fullTime(e.timestamp) : null].filter(Boolean).join(' · ')}
-            </small>
-          )}
-        </div>
-      ))}
+      {m.embeds.map((e, idx) => {
+        const accent = e.color && /^#[0-9a-f]{6}$/i.test(e.color) ? e.color : undefined;
+        const card = (
+          <div class="embed" style={accent ? { borderLeftColor: accent } : undefined}>
+            {(e.provider || e.author) && (
+              <small class="embed-by">
+                {e.authorIcon && <img class="embed-icon" src={e.authorIcon} alt="" loading="lazy" onError={(ev) => ev.currentTarget.remove()} />}
+                {[e.provider, e.author].filter(Boolean).join(' · ')}
+              </small>
+            )}
+            {e.title && (e.url && /^https?:\/\//i.test(e.url) ? <a class="embed-title" href={e.url} target="_blank" rel="noreferrer noopener">{e.title}</a> : <b class="embed-title">{e.title}</b>)}
+            {e.description && <div class="msg-body" dangerouslySetInnerHTML={md(e.description)} />}
+            {e.fields?.map((f) => (
+              <div class="embed-field">
+                <b>{f.name}</b>
+                <div class="msg-body" dangerouslySetInnerHTML={md(f.value)} />
+              </div>
+            ))}
+            {e.video ? (
+              <EmbedVideo e={e} />
+            ) : (
+              e.image && <img class="embed-image" src={e.image} alt="" loading="lazy" onClick={(ev) => openViewer(ev, [{ url: e.image!, name: e.title }], 0)} onError={(ev) => ev.currentTarget.remove()} />
+            )}
+            {(e.footer || e.timestamp) && (
+              <small class="embed-by">
+                {e.footerIcon && <img class="embed-icon" src={e.footerIcon} alt="" loading="lazy" onError={(ev) => ev.currentTarget.remove()} />}
+                {[e.footer, e.timestamp ? fullTime(e.timestamp) : null].filter(Boolean).join(' · ')}
+              </small>
+            )}
+          </div>
+        );
+        return collapsible ? (
+          <MediaFold key={idx} stateKey={`tl:emb:${m.id}:${idx}`} label={embedSummary(e)} accent={accent} clickToFold>
+            {card}
+          </MediaFold>
+        ) : (
+          card
+        );
+      })}
     </div>
   );
 }
@@ -784,7 +884,7 @@ function TriageNote({ m }: { m: P.MessageView }) {
  * draws them; `run`, the messages whose pictures this one draws after its own, when it ends a run of them; `absorbed`,
  * a message of a run whose pictures the run's last message draws.
  */
-const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean }) {
+const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean }) {
   if (counting) rendered('MessageItem');
   metaRev.value;
   // On a touch screen the action bar (it shows on hover) and the tooltips are not drawn: a long-press opens the same
@@ -848,11 +948,21 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   const ticks = m.receipts && isSelfIdentity(m.authorId) ? <Ticks m={m} /> : null;
   // A Discord GIF: just the GIF, with no link or card (docs/media-kinds.md "GIFs").
   const gif = !m.deleted && !m.forward && !m.poll ? gifLinkOf(m) : null;
+  const onMsgClick =
+    referenced && onUnshade
+      ? (e: MouseEvent) => {
+          if (window.getSelection()?.toString()) return;
+          const el = e.target as HTMLElement | null;
+          if (el?.closest('a, button, img, video, audio, input, textarea, .spoiler, .media-morph, .embed, .reaction, .msg-actions, [data-att], .reply-quote, .msg-author, .msg-time-opens, .msg-changed')) return;
+          onUnshade(m.id);
+        }
+      : undefined;
   return (
     <div
-      class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''}`}
+      class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''}`}
       id={`m-${m.id}`}
       ref={(el) => void (el && swipeReply.set(el, () => onReply(m)))}
+      onClick={onMsgClick}
       {...menuProps}
     >
       {target && <ReplyQuote m={m} target={target} onQuote={onQuote} />}
@@ -933,10 +1043,16 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             <RichHead m={m} />
             <StoryReplyLine m={m} />
             {m.poll ? <PollCardLazy m={m} fallback={<Body m={m} />} /> : gif ? null : <Body m={m.contacts ? withoutCardLines(m) : m} tail={ticks} />}
-            <Attachments m={m} run={run} absorbed={absorbed} layout={pictures} switchable />
+            <Attachments m={m} run={run} absorbed={absorbed} layout={pictures} switchable collapsible />
             <MissingFiles m={m} />
             <ContactCards m={m} />
-            {gif ? <PlainGif e={gif} /> : <Embeds m={m} />}
+            {gif ? (
+              <MediaFold stateKey={`tl:gif:${m.id}`} label={gif.title ? `GIF: ${gif.title}` : 'GIF'} clickToFold>
+                <PlainGif e={gif} />
+              </MediaFold>
+            ) : (
+              <Embeds m={m} collapsible />
+            )}
             <SharedPostsLazy m={m} />
             <InviteCards m={m} body={m.body} />
             <RichFoot m={m} />
@@ -997,6 +1113,17 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             <Icon name="more" size={15} />
           </button>
           <TriageNote m={m} />
+          {referenced && onUnshade && (
+            <button
+              class="icon-btn small"
+              data-track="unshade message"
+              title="Unshade"
+              aria-label="Unshade"
+              onClick={() => onUnshade(m.id)}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -1135,17 +1262,22 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const tRev = timelineRev(tkey).value;
   const scroller = useRef<HTMLDivElement>(null);
   const t = timelines.get(tkey);
+  const placeKeys = convIds.length ? [...convIds, tkey] : [tkey];
+  const refShaded = jumpHighlightsFor(placeKeys);
   const [flash, setFlash] = useState<string | null>(null);
   const scrolledTo = useRef<string | null>(null);
-  // A message gone to (a link, a quote) is lit up for a moment; lit again from the start if gone to again.
+  // A message gone to via quote or link is lit up briefly (1.6s); Elsewhere jumps stay steadily shaded via `refShaded`.
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flashIt = (id: string) => {
+    if (jumpHighlightsFor(placeKeys)?.has(id)) return;
     clearTimeout(flashTimer.current);
     setFlash(null);
     requestAnimationFrame(() => setFlash(id));
-    flashTimer.current = setTimeout(() => setFlash((f) => (f === id ? null : f)), 2500);
+    flashTimer.current = setTimeout(() => setFlash((f) => (f === id ? null : f)), 1700);
   };
+  const onUnshade = useMemo(() => (id: string) => unshadeMessage(id), []);
   useEffect(() => () => clearTimeout(flashTimer.current), []);
+  useEffect(() => () => clearJumpHighlights(placeKeys), [tkey]);
   /** Whether the view follows the newest message (FOLLOW): it is drawn, and the view is at it. */
   const following = useRef(true);
   /** A jump to a message under way (goTo): its glide away from the newest end does not follow it back. */
@@ -1535,6 +1667,11 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   useLayoutEffect(() => {
     const el = scroller.current;
     const box = inner.current;
+    if (box?.dataset.ewTopPad) {
+      box.style.paddingTop = '';
+      delete box.dataset.ewTopPad;
+      delete box.dataset.ewBasePad;
+    }
     if (!el || !box || typeof ResizeObserver !== 'function') return;
     const stick = () => {
       heightSeen.current = el.scrollHeight;
@@ -1597,23 +1734,25 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   // Mail (mail/chats.ts): the subject where the thread changes, except in the thread's own chat, which it names.
   const ownThread = tkey.startsWith('c:mth_');
   let lastThread: string | null = null;
-  // What a person wrote in threads with others (MailChat.tsx ElsewhereRows), a row per thread at its own time among the
-  // chat's own messages, under its own day.
-  const elsewherePerson = tkey.startsWith('p:') ? db.persons.get(tkey.slice(2)) : undefined;
-  const elsewhere = elsewherePerson ? threadRows(t?.elsewhere ?? []) : [];
+  // Unified elsewhere rows (docs/chats.md "Elsewhere", ui/Elsewhere.tsx): multi-person mail threads, group chats,
+  // channels and public posts, gathered per day gap between DM messages on both multi-route chats and 1-route DMs.
+  const elsewherePerson = tkey.startsWith('p:')
+    ? db.persons.get(tkey.slice(2))
+    : tkey.startsWith('c:')
+      ? (() => {
+          const dc = db.conversations.get(tkey.slice(2));
+          return dc?.shape === 'direct' && dc.peerPersonId ? db.persons.get(dc.peerPersonId) : undefined;
+        })()
+      : undefined;
+  const elsewhere = elsewherePerson && !elsewherePerson.isSelf ? (t?.elsewhere ?? []) : [];
   let ew = 0;
   const elsewhereUpTo = (ts: number) => {
-    while (ew < elsewhere.length && elsewhere[ew].ts <= ts) {
-      const from = ew;
-      const day = elsewhere[ew].ts;
-      while (ew < elsewhere.length && elsewhere[ew].ts <= ts && sameDay(elsewhere[ew].ts, day)) ew++;
-      if (!inDaySpan(day)) {
-        const span = setDaySpan(day);
-        items.push(<div key={`day-${span.key}`} class="day-sep"><span>{dayLabel(day)}</span></div>);
-      }
-      items.push(<ElsewhereRows key={`ew-${elsewhere[from].place}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} rows={elsewhere.slice(from, ew)} />);
-      above = null;
-    }
+    if (ew >= elsewhere.length || elsewhere[ew].ts > ts) return;
+    const from = ew;
+    while (ew < elsewhere.length && elsewhere[ew].ts <= ts) ew++;
+    const chunk = elsewhere.slice(from, ew);
+    items.push(<ElsewhereRows key={`ew-${chunk[0].messageId}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} items={chunk} />);
+    above = null;
   };
   // Before the first message drawn, nothing older than it: those are above, with older pages. At the start of the
   // history they come first.
@@ -1670,7 +1809,9 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         grouped={grouped}
         onReply={onReply}
         onQuote={onQuote}
-        highlight={m.id === flash}
+        highlight={flash === m.id}
+        referenced={!!refShaded?.has(m.id)}
+        onUnshade={refShaded?.has(m.id) ? onUnshade : undefined}
         target={target}
         thread={thread}
         who={head?.name}
@@ -2647,6 +2788,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
     return (
       <section class="pane feed-pane">
         <ConvHeader c={c} onBack={onBack} />
+        <BackBar place={c.id} />
         <FeedViewLazy c={c} />
       </section>
     );
@@ -2657,6 +2799,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
     ) : (
       <section class="pane feed-pane">
         <ConvHeader c={c} onBack={onBack} />
+        <BackBar place={c.id} />
         <PostsListLazy c={c} />
       </section>
     );
@@ -2689,6 +2832,8 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           {voice && !room && !canCall(c) && <div class="voice-note"><Icon name="voice" size={14} /> No account here can join its voice. This is the channel's text chat.</div>}
           {voice && <VoicePeople conversationId={c.id} size={22} names class="voice-here" />}
           <ActivityStrip conversationId={c.id} />
+          {/* Opened from a row in someone's chat (ui/TheirGroups.tsx): back to them. */}
+          <BackBar place={c.id} />
           <NotStartedNote c={c} />
           <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
         </>

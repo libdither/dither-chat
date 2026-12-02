@@ -190,7 +190,7 @@ once (meta `name_source_set`, MIGRATIONS 2 → 3): a name one of their accounts 
 | call | does |
 | --- | --- |
 | `GET /api/chats/:id` | `ChatView`: name, `nameSource`, `routes` (each with their identity, yours, last message time, unread), `route` (the default route, with `why: 'chosen' \| 'latest'`) |
-| `PATCH /api/chats/:id` | `{ route: { conversationId, accountId } \| null }` chooses a route, or forgets the choice (409 if it is not a route of this chat). `name` is refused (400): a nickname is `{ nickname }` on the person or the account |
+| `PATCH /api/chats/:id` | `{ route: { conversationId, accountId } \| null }` chooses a route, or forgets the choice (409 if it is not a route of this chat). `{ widen: 'off' \| 'relevant' \| 'active' \| 'all' }` sets how much of their activity elsewhere a person's DM promotes ([Elsewhere](#elsewhere); 409 on a conversation's chat). `name` is refused (400): a nickname is `{ nickname }` on the person or the account |
 | `PATCH /api/persons/:id` | `{ nickname: string \| null }` gives the person your nickname, no account's, or takes it away (null or empty); `{ nameFrom }`, `{ face }` and `{ picture }` as in docs/profile.md. `name` is refused (400) |
 | `PATCH /api/identities/:id` | `{ nickname: string \| null }` gives one account your nickname, or takes it away (null or empty); answers `{ identity }`, and other open views hear of it as an `identity` event (and a `person` event when their name follows). 400 for your own accounts, 404 for an unknown one |
 | `GET /api/chats/:id/messages?before=<ts>:<id>&limit=` | every route's messages as one timeline, newest page first |
@@ -327,6 +327,61 @@ not even half a pixel off, whether a message comes in below or a row above grows
 number of pixels tall (`calc-size()` on `.timeline-inner`'s rows), since text makes fractional heights and the browser's
 anchoring scrolls by whole pixels. A message you send goes to the newest end from wherever you were.
 `scripts/verify-timeline-scroll.ts` checks all of this on a computer and a phone, in CI.
+
+## Elsewhere
+
+A person's DM — whether a multi-route person chat or a single-route DM — weaves in what they write outside your direct
+chat with them: group chats, channels, threads, multi-person email threads and public posts/comments on feed networks
+(`hub/src/elsewhere.ts`, `hub/src/mail/chatpage.ts`, `web/src/elsewhere.ts`, `web/src/ui/Elsewhere.tsx`).
+
+**One relevance score.** Every item elsewhere is scored on a single 0-to-1 scale (`scoreElsewhere`) that reuses the
+group-notification signals (`loudness.ts`, `continuation.ts`, `interact.ts`, `place_usage`):
+
+- **Size / intimacy:** `1 / log2(effectiveSize)` for chat groups (blending `members` with 14-day `activeSpeakers`) and
+  for multi-person email threads (by `participants`); low baseline for large channels and public feeds.
+- **Conversation likelihood:** replies and mentions to you score 1; in chats, `continuationScore` measures how likely
+  the message carries on an exchange you were in (messages and people since your turn, whether they are an interlocutor,
+  whether you asked a question, and `replyElsewhere` damping); in email, `To:` scaled by recipient count plus prior
+  participation; in feeds, replies/mentions/quotes to you and followed posts.
+- **Engagement vs. chatter:** `readAffinityOf(place_usage)`, `answerRate` and your message share lift places you
+  actually read or take part in, damped by unengaged chatter velocity; muted places stay compacted unless directly
+  addressing you.
+
+Each item receives a progressive disclosure tier (`relevant` ≥ 0.45, `active` ≥ 0.22, else `all`). There is no top-bar
+toggle or global widen setting — every control lives inline on the DM timeline itself.
+
+**In the timeline (`ElsewhereRows`, whisper + switchable).** Everything a person wrote elsewhere between two DM
+messages collapses into one gap unit (no empty day-divider headers for days without DMs), drawn in quiet muted
+typography with smooth downward-expanding CSS grid-row accordions (`pinAnchor` keeps the clicked row pinned under the
+pointer, including on short chats, and `useHeldState` remembers your open/collapsed layout when jumping to a group and
+coming back):
+
+- **Whisper row & reply-need cues:** at most one newest awaiting relevant place (an unanswered reply/mention,
+  high-likelihood continuation `continuationScore ≥ 0.55`, or owed email in a relevant thread, under a week old) peeks
+  inside a soft borderless veil (`↗  Bouldering crew  Maren: …  ↩ @ 28m  ⇕`). Reuses the inbox sidebar's `reply` (`↩`)
+  indicator: warm orange (`--warn`) for a direct `@` mention or direct reply, muted accent (`--accent`) with
+  conversation odds (`%`) otherwise, with matching whisper-soft veil tinting both folded and unfolded.
+- **One rule for jumping vs. collapsing:** everything is shown at its natural level of collapse (no `Always show` /
+  `Hide` footer). Every jumpable place header, `N earlier messages` stub, individual message, and `By time` row carries
+  a dedicated `↗` button on its left. Clicking `↗` jumps to that chat (`Back to <name>` over the pane) and steadily
+  shades the referenced message(s) — multi-highlighting every message in the place or earlier-messages range, keeping
+  `@mention` orange highlights intact, with an `Unshade` button in `BackBar` and click-to-unshade on each shaded
+  message. Clicking anywhere else expands or collapses in place; holding the configured jump modifier (`elsewhereJumpKey`
+  in Settings → Appearance, default `Shift`, configurable to `Ctrl` or `Alt`) lets a normal click jump directly.
+- **Preloaded context, markdown, embeds & pictures:** visible group/channel/email timelines preload quietly (`glance`)
+  on DM load so jumping is instant and unfolded transcripts interleave concise context from other participants
+  (`transcriptWithContext`), render formatted inline markdown, and display embeds and pictures inline (default expanded,
+  collapsible with the same left `⤡` / `⇕` morph used on embeds and attachments in regular chat messages).
+- **Switchable quiet rollup:** everything else in the gap — from one quiet place (`↗  # pb-showcase · 1 message  ⇕`)
+  to dozens of messages across weeks and places (`•••• Nov 13 – Today · 25 messages across 4 places  ⇕`) — sits on one
+  soft-veiled line with tiny colored place-kind dots. Clicking a single-place gap glides straight into its transcript;
+  clicking a multi-place or multi-day gap glides open an inline **`By group` · `By time`** switcher:
+  - **By group** ranks places by waiting → relevance tier → recency (folding broad/public `all`-tier places behind a
+    quiet `+N …` line when mixed with closer places), each unfolding into its flat transcript.
+  - **By time** groups the gap into natural chronological chapters (`Nov 13 – 19`, `Last week`, `Yesterday`, `Today`),
+    each unfolding into chronological messages with a left `↗` jump button on every row.
+
+Not yet: new group/feed messages reach an already-open DM on its next load rather than live.
 
 ## Not yet
 

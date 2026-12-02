@@ -8,15 +8,14 @@ import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { createContext } from 'preact';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { chatSends, chosenRung, chooseRung, loadMailThread, mailThread, refill, sendsIn, sendsShown } from '../mail/chats.ts';
+import { chatSends, loadMailThread, mailThread, refill, sendsIn, sendsShown } from '../mail/chats.ts';
 import { bareSubject, linkIsAddress } from '@dither-chat/protocol';
 import { archivedInAll } from '../mail/filing.ts';
-import { clock, dayLabel, fullTime } from '../format.ts';
-import { rowOpen, toggled, type ElsewhereRow } from '../mail/elsewhere.ts';
+import { dayLabel } from '../format.ts';
 import { type BlockLetter, type BlockLine, inlineText, type Letter, letter, letterBlocks, shortLink } from '../mail/letter.ts';
 import { askLink, linkMismatch } from './mail/linkOut.tsx';
 import { linkify } from '../mail/text.ts';
-import { db, go, mailRev, metaRev, openChat, openProfile, timelineKey, timelineRev, toast } from '../state.ts';
+import { db, go, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
 import { bodies, details } from '../mail/held.ts';
 import { Icon } from './icons.tsx';
@@ -25,7 +24,7 @@ import { MailTile } from './MailLists.tsx';
 import { ChatMailBodyLazy, MailSenderLazy, MailThreadActionsLazy, loadMailPictures, mailMessageExtras, mailThreadFiling, openCompose, preloadMail } from './mail/lazy.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { identityName } from '../model.ts';
-import { contextMenu, openMenu, useMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
+import { contextMenu, openMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
 
 /** Undo, Send now and Dismiss, from mail's chunk (mail/drafts.ts is in it). */
 const drafts = () => preloadMail();
@@ -788,122 +787,81 @@ function threadAudience(msgs: P.MessageView[]): { people: P.MailAddressView[]; l
 // ------------------------------------------------------------------ what they wrote elsewhere
 
 /** Where "Back to <person>" goes: set when a thread is opened from a person's chat, shown by the thread's pane. */
-const backTo = signal<{ place: string; label: string } | null>(null);
+const backTo = signal<{ place: string; label: string; from: string } | null>(null);
+/** Referenced messages currently shaded in an open chat (kept steady until explicitly unshaded or the chat closes). */
+const shaded = signal<{ place: string; ids: ReadonlySet<string> } | null>(null);
 
-function follow(place: string, label: string, msg: string) {
-  backTo.value = { place, label };
+/** Active shaded message ids for any of `places`, or null when none are shaded here. */
+export function jumpHighlightsFor(places: readonly string[]): ReadonlySet<string> | null {
+  const cur = shaded.value;
+  return cur && places.includes(cur.place) && cur.ids.size > 0 ? cur.ids : null;
+}
+
+/** Remove one message from the active shaded set. */
+export function unshadeMessage(id: string) {
+  const cur = shaded.value;
+  if (!cur || !cur.ids.has(id)) return;
+  const next = new Set(cur.ids);
+  next.delete(id);
+  shaded.value = next.size > 0 ? { place: cur.place, ids: next } : null;
+}
+
+/** Clear all shaded messages (for `places` if given, or everywhere). */
+export function clearJumpHighlights(places?: readonly string[]) {
+  const cur = shaded.value;
+  if (!cur) return;
+  if (!places || places.includes(cur.place)) shaded.value = null;
+}
+
+/** Go to a place at a message, with "Back to <label>" over it (BackBar) and steady shading; ui/Elsewhere.tsx goes so. */
+export function follow(place: string, label: string, msg: string, alsoHighlight?: string[]) {
+  backTo.value = { place, label, from: location.hash };
+  shaded.value = { place, ids: new Set([msg, ...(alsoHighlight ?? [])]) };
   openThread(place, msg);
 }
 
-/** Whether a row shows its text (mail/elsewhere.ts rowOpen). */
-const isOpen = (view: string, r: ElsewhereRow) => rowOpen(chosenRung(view, r.place), r);
-const isHidden = (view: string, r: ElsewhereRow) => chosenRung(view, r.place)?.rung === 'hidden';
-
-/** Choose how a thread shows in a chat; a failure puts it back and says so. Whether it was saved. */
-const choose = (view: string, place: string, rung: P.Rung | null): Promise<boolean> =>
-  chooseRung(view, place, rung).then(
-    () => true,
-    (err) => (toast({ kind: 'error', title: 'Could not save that', body: String(err?.message ?? err) }), false),
-  );
-
-/**
- * What a person wrote in threads with others, between two of their chat's own messages on one day (docs/mail.md "Mail
- * as chats", "What they wrote elsewhere"): a row per thread, its header line the toggle that shows its text and
- * "Answer there". Hidden threads leave a faint line with Show in their place.
- */
-export function ElsewhereRows({ view, person, rows }: { view: string; person: P.PersonView; rows: ElsewhereRow[] }) {
-  mailRev.value;
-  // Hidden rows one after another are one line.
-  const parts: (ElsewhereRow | ElsewhereRow[])[] = [];
-  for (const r of rows) {
-    if (!isHidden(view, r)) parts.push(r);
-    else if (Array.isArray(parts[parts.length - 1])) (parts[parts.length - 1] as ElsewhereRow[]).push(r);
-    else parts.push([r]);
-  }
-  return (
-    <div class="elsewhere" role="group" aria-label={`What ${person.name} wrote elsewhere`}>
-      {parts.map((p) =>
-        Array.isArray(p) ? (
-          <div class="elsewhere-hidden" key={`hidden-${p[0].place}`}>
-            {p.length === 1 ? '1 hidden thread' : `${p.length} hidden threads`} ·{' '}
-            <button class="link-btn" data-track="elsewhere show hidden" onClick={() => p.forEach((r) => void choose(view, r.place, null))}>
-              Show
-            </button>
-          </div>
-        ) : (
-          <PlaceRow key={p.place} view={view} person={person} r={p} />
-        ),
-      )}
-    </div>
-  );
-}
-
-function PlaceRow({ view, person, r }: { view: string; person: P.PersonView; r: ElsewhereRow }) {
-  mailRev.value; // whether it is open is its rung in `db.mail`, which a click on it changes
-  const subject = bareSubject(r.e.title) || '(no subject)';
-  const open = isOpen(view, r);
-  const menu = useMenu(() => placeMenu(view, person, r, subject));
-  const toggle = () => void choose(view, r.place, toggled(open, r));
-  return (
-    <div class={`elsewhere-row ${r.waits ? 'waits' : ''}`} {...menu}>
-      <button class="elsewhere-head" aria-expanded={open} data-track={open ? 'elsewhere close' : 'elsewhere open'} title={`${person.name} in "${subject}"${r.e.others.length ? ` with ${r.e.others.join(', ')}` : ''}, ${fullTime(r.ts)}`} onClick={toggle}>
-        <Icon name="mail" size={12} />
-        <span class={`elsewhere-title ${r.e.unread ? 'unread' : ''}`}>{subject}</span>
-        {r.e.others.length > 0 && <span class="elsewhere-with">· with {r.e.others.join(', ')}</span>}
-        <span class="elsewhere-time">· {clock(r.ts)}</span>
-        <Icon name={open ? 'chevronUp' : 'chevronDown'} size={12} />
-        {!open && r.waits && <span class="elsewhere-waiting">Waiting on you</span>}
-      </button>
-      {open && (
-        <div class="elsewhere-body">
-          {r.e.excerpt && (
-            <p class="elsewhere-text">
-              <b>{person.name.split(' ')[0]}:</b> {r.e.excerpt}
-            </p>
-          )}
-          <button class="link-btn elsewhere-answer" data-track="elsewhere answer" onClick={() => follow(r.place, person.name, r.e.messageId)}>
-            {/* "Answer there" only where something waits on you; an answered thread is only gone to. */}
-            {r.e.awaits ? 'Answer there' : 'Open there'} <Icon name="chevronRight" size={12} />
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Right-click or long-press on a row: open its thread, or hide it in this chat (Undo in the toast, Show in its place). */
-function placeMenu(view: string, person: P.PersonView, r: ElsewhereRow, subject: string): MenuSpec {
-  return {
-    track: 'elsewhere menu',
-    head: subject,
-    items: [
-      { label: `Open in ${subject}`, icon: 'external', track: 'open', run: () => follow(r.place, person.name, r.e.messageId) },
-      {
-        label: 'Hide in this chat',
-        icon: 'eyeOff',
-        track: 'hide',
-        run: () => {
-          const was = chosenRung(view, r.place);
-          void choose(view, r.place, 'hidden').then(
-            (ok) =>
-              ok &&
-              toast({ kind: 'info', title: 'Hidden in this chat', body: subject, action: () => void choose(view, r.place, was?.rung ?? null), actionLabel: 'Undo', chat: openChat() }),
-          );
-        },
-      },
-    ],
-  };
-}
-
-/** The bar over a thread opened from a person's chat: back to them, by their full name (Esc does the same, as everywhere). */
+/** The bar over a place opened from a person's chat (back to them) and/or carrying shaded referenced messages. */
 export function BackBar({ place }: { place: string }) {
   const b = backTo.value;
-  useEffect(() => () => void (backTo.value?.place === place && (backTo.value = null)), [place]);
-  if (!b || b.place !== place) return null;
+  const hasBack = !!b && b.place === place;
+  const s = shaded.value;
+  const shadedCount = s && s.place === place ? s.ids.size : 0;
+  useEffect(
+    () => () => {
+      if (backTo.value?.place === place) backTo.value = null;
+      if (shaded.value?.place === place) shaded.value = null;
+    },
+    [place],
+  );
+  if (!hasBack && shadedCount === 0) return null;
+  const goBack = () => {
+    if (history.state?.prev === b!.from) history.back();
+    else if (b!.from) go(parseHash(b!.from), true);
+    else history.back();
+  };
   return (
-    <button class="back-bar" data-track="back to person" onClick={() => history.back()}>
-      <Icon name="back" size={14} /> Back to {b.label}
-    </button>
+    <div class="back-bar">
+      {hasBack ? (
+        <button class="back-bar-go" data-track="back to person" onClick={goBack}>
+          <Icon name="back" size={14} /> Back to {b!.label}
+        </button>
+      ) : (
+        <span class="back-bar-note">
+          {shadedCount === 1 ? '1 referenced message' : `${shadedCount} referenced messages`}
+        </span>
+      )}
+      {shadedCount > 0 && (
+        <button
+          class="back-bar-clear"
+          data-track="unshade messages"
+          title="Clear referenced message shading"
+          onClick={() => clearJumpHighlights([place])}
+        >
+          <span>{shadedCount === 1 ? 'Unshade' : `Unshade (${shadedCount})`}</span>
+          <Icon name="x" size={12} />
+        </button>
+      )}
+    </div>
   );
 }
 

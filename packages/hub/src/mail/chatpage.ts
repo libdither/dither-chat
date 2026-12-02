@@ -11,6 +11,7 @@ import type * as M from '@dither-chat/protocol/mail-iface';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { Store } from '../store.ts';
 import { parseCursor } from '../chats.ts';
+import { scoreElsewhere } from '../elsewhere.ts';
 import { AWAITS_MS, excerptOf } from '../rungs.ts';
 import type { MailHub } from './index.ts';
 import { PAGE_BYTES } from './blocks.ts';
@@ -244,13 +245,19 @@ export function personPage(hub: MailHub, places: MailPlaces, chat: Store, person
   return { ...chats, messages, identities: [...identities.values()], hasMore, elsewhere: elsewhere.items };
 }
 
+/** Multi-person mail threads this person wrote in over [lo, hi), scored on the unified elsewhere scale. */
+export function mailElsewhere(hub: MailHub, places: MailPlaces, chat: Store, personId: string, lo: number, hi: number, now = Date.now()): P.ElsewhereView[] {
+  return elsewhereIn(hub, places, chat, personId, new Set(places.personThreads(personId)), lo, hi, now).items;
+}
+
 /** At most this many items of `elsewhere` in one page. */
 const ELSEWHERE_MAX = 200;
 
 /**
  * What a person wrote in mail threads with others (threads whose place is the thread) in [lo, hi): theirs, to you (To
- * or Cc), oldest first, each with whether it awaits you and its excerpt. Threads you hid in their chat are sent too:
- * the chat counts them ("1 hidden thread · Show"); how each shows is the chat's to draw (rungs.ts).
+ * or Cc), oldest first, each scored on the unified elsewhere scale (elsewhere.ts) with whether it awaits you and its
+ * excerpt. Threads you hid in their chat are sent too: the chat counts them ("1 hidden place · Show"); how each shows
+ * is the chat's to draw (rungs.ts).
  */
 function elsewhereIn(hub: MailHub, places: MailPlaces, chat: Store, personId: string, personThreads: Set<string>, lo: number, hi: number, now: number): { items: P.ElsewhereView[]; identities: P.IdentityView[] } {
   const db = hub.store.db;
@@ -260,7 +267,7 @@ function elsewhereIn(hub: MailHub, places: MailPlaces, chat: Store, personId: st
   const rows = (
     db
       .query(
-        `SELECT m.*, t.subject AS t_subject, t.participants AS t_participants, t.opened_at AS t_opened
+        `SELECT m.*, t.subject AS t_subject, t.participants AS t_participants, t.opened_at AS t_opened, t.muted AS t_muted
          FROM mail_message m JOIN mail_thread t ON t.id = m.thread_id
          WHERE m.from_addr IN (SELECT value FROM json_each(?)) AND m.received_at >= ? AND m.received_at < ? AND m.draft = 0 AND m.addressed IN ('to', 'cc')
          ORDER BY m.received_at DESC, m.id DESC LIMIT ?`,
@@ -288,31 +295,67 @@ function elsewhereIn(hub: MailHub, places: MailPlaces, chat: Store, personId: st
   const myNames = selfNames(hub);
   const texts = new Map((db.query('SELECT message_id, text FROM mail_body WHERE message_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(kept.map((r) => r.id))) as Row[]).map((b) => [b.message_id as string, b.text as string | null]));
   const answered = db.query(`SELECT 1 FROM mail_message WHERE thread_id = ? AND addressed = 'self' AND draft = 0 AND received_at > ? LIMIT 1`);
+  const tookPartQ = db.query(`SELECT 1 FROM mail_message WHERE thread_id = ? AND addressed = 'self' AND draft = 0 LIMIT 1`);
+  const replyAddrQ = db.query(`SELECT addressed FROM mail_message WHERE thread_id = ? AND message_id_hdr = ? AND draft = 0 LIMIT 1`);
   const owed = db.query('SELECT owed_since FROM mail_feature WHERE thread_id = ? AND state IS NOT NULL');
+  const tookPartCache = new Map<string, boolean>();
   const items: P.ElsewhereView[] = [];
   for (const r of kept.slice(0, ELSEWHERE_MAX)) {
     const words = aboveQuote(texts.get(r.id))?.text || r.preview || '';
-    const toYou = r.addressed === 'to' || namesYou(words, myNames);
-    // Awaits you: to you, under a week old, and you have neither written in nor opened the thread since. Where mail's
-    // attention has folded the thread (attention.ts: reply marks, auto-replies), the turn it says you owe must cover it.
-    let awaits = toYou && now - r.received_at < AWAITS_MS && !(r.t_opened && r.t_opened >= r.received_at) && !answered.get(r.thread_id, r.received_at);
+    const named = namesYou(words, myNames);
+    const toList = json<M.MailAddress[]>(r.to_json, []);
+    const emailTo = r.addressed === 'to';
+    const emailToCount = Math.max(1, toList.filter((a) => a.email && !own.has(lc(a.email))).length + (emailTo ? 1 : 0));
+    const participants = json<{ e: string; n: string | null }[]>(r.t_participants, []);
+    const others = participants
+      .filter((p) => p.e && !own.has(p.e) && !theirs.has(p.e))
+      .map((p) => p.n || p.e);
+    const members = Math.max(participants.length, others.length + 2);
+    let emailTookPart = tookPartCache.get(r.thread_id);
+    if (emailTookPart === undefined) {
+      emailTookPart = !!tookPartQ.get(r.thread_id);
+      tookPartCache.set(r.thread_id, emailTookPart);
+    }
+    const parent = r.in_reply_to ? (replyAddrQ.get(r.thread_id, r.in_reply_to) as Row | null) : null;
+    const replyToMe = parent?.addressed === 'self';
+    const replyElsewhere = !!parent && parent.addressed !== 'self';
+    const openedAgo = r.t_opened ? Math.max(0, now - r.t_opened) : null;
+    const readAffinity = openedAgo !== null && openedAgo < 14 * 86_400_000 ? Math.round(0.45 * 2 ** (-openedAgo / (7 * 86_400_000)) * 1000) / 1000 : 0;
+    const sc = scoreElsewhere({
+      placeKind: 'mail-thread',
+      shape: 'thread',
+      members,
+      emailTo,
+      emailToCount,
+      emailTookPart,
+      replyToMe,
+      mentionsMe: named,
+      replyElsewhere,
+      readAffinity,
+      rule: r.t_muted ? 'mute' : null,
+    });
+    const toYou = emailTo || named || replyToMe;
+    // Awaits you: to you in a relevant thread, under a week old, and you have neither written in nor opened the thread
+    // since. Where mail's attention has folded the thread (attention.ts), the turn it says you owe must cover it.
+    let awaits = toYou && sc.tier === 'relevant' && !r.t_muted && now - r.received_at < AWAITS_MS && !(r.t_opened && r.t_opened >= r.received_at) && !answered.get(r.thread_id, r.received_at);
     if (awaits) {
       const f = owed.get(r.thread_id) as Row | null;
       if (f) awaits = f.owed_since !== null && r.received_at >= f.owed_since;
     }
-    const others = json<{ e: string; n: string | null }[]>(r.t_participants, [])
-      .filter((p) => p.e && !own.has(p.e) && !theirs.has(p.e))
-      .map((p) => p.n || p.e);
     const excerpt = excerptOf(words, r.from_name);
     items.push({
       place: r.thread_id,
       placeKind: 'mail-thread',
       title: r.t_subject ?? r.subject ?? '',
+      network: 'email',
+      why: sc.why,
       others,
       messageId: r.id,
       ts: r.received_at,
       unread: !r.seen && !r.seen_local,
       awaits,
+      relevance: sc.relevance,
+      tier: sc.tier,
       ...(excerpt ? { excerpt } : {}),
     });
   }

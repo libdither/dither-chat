@@ -2140,14 +2140,52 @@ button.inbox-status:hover {
 .msg.system .reactions {
   margin-top: 0;
 }
-/* A message gone to (a quote, a link): lit up once the view gets there, then fading, as Discord does. */
+/* A message gone to (a quote, a pin link): lit up briefly so the eye lands on it. */
 .msg.flash {
-  animation: flash 2s ease-out;
+  animation: flash 1.6s ease-out;
 }
 @keyframes flash {
   0%,
-  45% {
-    background: var(--accent-soft);
+  25% {
+    background: color-mix(in oklab, var(--accent) 22%, transparent);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: inset 2px 0 0 transparent;
+  }
+}
+/* Messages referenced by an Elsewhere jump: stay steadily shaded until unshaded, without overriding @mention orange. */
+.msg.referenced:not(.mentioned) {
+  background: color-mix(in oklab, var(--accent) 13%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+  animation: ref-in 320ms ease-out;
+}
+.msg.referenced:not(.mentioned):hover {
+  background: color-mix(in oklab, var(--accent) 17%, transparent);
+}
+.msg.mentioned.referenced {
+  background: color-mix(in oklab, var(--mention-border) 18%, transparent);
+  box-shadow: inset 2px 0 0 var(--mention-border), inset 4px 0 0 color-mix(in oklab, var(--accent) 60%, transparent);
+  animation: ref-mention-in 320ms ease-out;
+}
+.msg.mentioned.referenced:hover {
+  background: color-mix(in oklab, var(--mention-border) 22%, transparent);
+}
+@keyframes ref-in {
+  0% {
+    background: color-mix(in oklab, var(--accent) 24%, transparent);
+  }
+  100% {
+    background: color-mix(in oklab, var(--accent) 13%, transparent);
+  }
+}
+@keyframes ref-mention-in {
+  0% {
+    background: color-mix(in oklab, var(--mention-border) 30%, transparent);
+  }
+  100% {
+    background: color-mix(in oklab, var(--mention-border) 18%, transparent);
   }
 }
 /* The message a reply's quote line points to, while the pointer is on that line: which one a click goes to. */
@@ -2794,6 +2832,125 @@ button.inbox-status:hover {
   object-fit: contain;
   align-self: flex-start;
   border-radius: 6px;
+}
+/* Default-expanded collapsible embeds & attachments (matching inline elsewhere's left fold/unfold style). */
+.media-morph {
+  display: flex;
+  flex-direction: column;
+  margin-left: -18px;
+}
+.media-acc {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
+}
+.media-acc.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.media-acc-in {
+  overflow: hidden;
+  min-height: 0;
+}
+.media-open {
+  position: relative;
+  padding-left: 18px;
+}
+.media-open.media-click-fold .embed {
+  cursor: pointer;
+}
+.atts-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.media-fold {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 0 2px;
+  border: none;
+  background: none;
+  color: var(--text-faint);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+.msg:hover .media-fold,
+.media-open:hover .media-fold,
+.media-fold:focus-visible {
+  opacity: 0.65;
+}
+.media-fold:hover {
+  opacity: 1;
+  color: var(--text);
+}
+.media-stitch {
+  flex: 1 1 auto;
+  width: 1.5px;
+  min-height: 8px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--text) 18%, transparent);
+  transition: background 120ms ease;
+}
+.media-fold:hover .media-stitch {
+  background: color-mix(in oklab, var(--text) 48%, transparent);
+}
+.media-stub {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 9px 2px 0;
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--text) 3.5%, transparent);
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-faint);
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.media-stub:hover {
+  background: var(--hover);
+  color: var(--text-dim);
+}
+.media-stub-ic {
+  width: 18px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.78;
+}
+.media-stub:hover .media-stub-ic {
+  opacity: 1;
+  color: var(--text);
+}
+.media-stub-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@media (max-width: 820px) {
+  .media-fold {
+    opacity: 0.52;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .media-acc {
+    transition: none;
+  }
 }
 .att-file {
   display: flex;
