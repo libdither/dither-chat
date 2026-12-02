@@ -354,15 +354,19 @@ toggle or global widen setting — every control lives inline on the DM timeline
 messages collapses into one gap unit (no empty day-divider headers for days without DMs), drawn in quiet muted
 typography with smooth CSS grid-row accordions:
 
-- **Whisper hairline quote:** at most one newest awaiting relevant message (an unanswered reply/mention, high-likelihood
-  continuation `continuationScore ≥ 0.55`, or owed email in a relevant thread, under a week old) — plus any place
-  explicitly pinned with `Always show` — peeks as a single muted hairline quote (`│ Nix + Rust · kai: … · 4:50 PM ⌄`)
-  with a 1-click jump on the place name. Clicking smoothly glides open a flat indented transcript (latest 3 messages,
-  optional nested `N earlier` accordion, and subtle `Answer in <place> › · Always show · Hide` text links).
-- **Switchable quiet rollup:** everything else in the gap — from one quiet message (`• 1 message in Nix Development ⌄`)
-  to dozens of messages across weeks and places (`•••• Nov 12 – Today · 46 messages across 6 places ⌄`) — sits on one
-  muted line with tiny colored place-kind dots. Clicking a single-place gap glides straight into its transcript; clicking
-  a multi-place or multi-day gap glides open an inline **`By group` · `By time`** switcher:
+- **Whisper row & reply-need cues:** at most one newest awaiting relevant message (an unanswered reply/mention,
+  high-likelihood continuation `continuationScore ≥ 0.55`, or owed email in a relevant thread, under a week old) — plus
+  any place explicitly pinned with `Always show` — peeks inside a soft borderless veil (`Nix + Rust  kai: …  ↩ @ 48m  ⇕`).
+  Reuses the inbox sidebar's `reply` (`↩`) indicator: warm orange (`--warn`) for a direct `@` mention or direct reply,
+  muted accent (`--accent`) with conversation odds (`%`) otherwise, with matching whisper-soft veil tinting both folded
+  and unfolded. Unfolding smoothly expands the veil around the transcript without duplicating preview text; inner
+  `N earlier messages` stubs morph directly into the messages themselves. Clicking any message jumps straight to it
+  (with `Back to <name>`), while clicking the header, its `⤡` fold icon, or the left margin collapses it back down
+  cleanly without conflicting with jumping.
+- **Switchable quiet rollup:** everything else in the gap — from one quiet message (`• 1 message in Nix Development ⇕`)
+  to dozens of messages across weeks and places (`•••• Nov 12 – Today · 46 messages across 6 places ⇕`) — sits on one
+  soft-veiled line with tiny colored place-kind dots. Clicking a single-place gap glides straight into its transcript;
+  clicking a multi-place or multi-day gap glides open an inline **`By group` · `By time`** switcher:
   - **By group** ranks places by waiting → relevance tier → recency (folding broad/public `all`-tier places behind a
     quiet `+N …` line when mixed with closer places), each unfolding into its flat transcript.
   - **By time** groups the gap into natural chronological chapters (`Nov 12 – 18`, `Last week`, `Yesterday`, `Today`),
