@@ -6,7 +6,7 @@ import { createPortal } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { bytes } from '../format.ts';
 import { useLayer } from '../phone.ts';
-import { statusOf, type Attached } from './ComposerFiles.tsx';
+import { displayMimeOf, displayNameOf, isAttachedVideo, statusOf, TransformBar, type Attached, type TransformActions } from './ComposerFiles.tsx';
 import { Icon } from './icons.tsx';
 import './peek.css';
 
@@ -16,7 +16,19 @@ import './peek.css';
  * others attached; a click on a photo the box shrank shows it at its own pixels to scroll about, and another click
  * fits it again; Remove; ×, Escape or a click beside the box closes it.
  */
-export function Peek({ files, start, remove, onClose }: { files: Attached[]; start: number; remove: (key: number) => void; onClose: () => void }) {
+export function Peek({
+  files,
+  start,
+  remove,
+  actions,
+  onClose,
+}: {
+  files: Attached[];
+  start: number;
+  remove: (key: number) => void;
+  actions?: TransformActions;
+  onClose: () => void;
+}) {
   const media = files.filter((f) => f.url);
   const [key, setKey] = useState(start);
   const [px, setPx] = useState<{ w: number; h: number; shrunk: boolean } | null>(null);
@@ -48,9 +60,11 @@ export function Peek({ files, start, remove, onClose }: { files: Attached[]; sta
   }, [i, media.length]);
   if (!f) return null;
   const { status, why, pct } = statusOf(f);
-  const name = f.file.name || 'file';
-  const video = f.file.type.startsWith('video/');
-  const facts = [f.file.type.split('/')[1]?.toUpperCase(), px && `${px.w}×${px.h}`, bytes(f.file.size), media.length > 1 && `${i + 1} of ${media.length}`].filter(Boolean).join(' · ');
+  const name = displayNameOf(f);
+  const mime = displayMimeOf(f);
+  const video = isAttachedVideo(f);
+  const sizeText = f.transform?.result ? `${bytes(f.file.size)} → ${bytes(f.transform.result.size)}` : bytes(f.file.size);
+  const facts = [mime.split('/')[1]?.toUpperCase(), px && `${px.w}×${px.h}`, sizeText, media.length > 1 && `${i + 1} of ${media.length}`].filter(Boolean).join(' · ');
   const drop = () => {
     // The next one shows, else the one before; the last one gone, the box goes too.
     go(media[i + 1] ?? media[i - 1]);
@@ -74,10 +88,10 @@ export function Peek({ files, start, remove, onClose }: { files: Attached[]; sta
         <div class="peek-view">
           <div class={`peek-stage ${full ? 'full' : ''}`}>
             {video ? (
-              <video key={f.key} class="peek-media" src={f.url!} controls autoplay playsInline onLoadedMetadata={(e) => setPx({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight, shrunk: false })} />
+              <video key={`${f.key}:${f.url}`} class="peek-media" src={f.url!} controls autoplay playsInline onLoadedMetadata={(e) => setPx({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight, shrunk: false })} />
             ) : (
               <img
-                key={f.key}
+                key={`${f.key}:${f.url}`}
                 class={`peek-media ${px?.shrunk ? 'shrunk' : ''}`}
                 src={f.url!}
                 alt={name}
@@ -102,7 +116,9 @@ export function Peek({ files, start, remove, onClose }: { files: Attached[]; sta
             </button>
           )}
         </div>
-        {why ? (
+        {f.transform ? (
+          <TransformBar f={f} actions={actions} />
+        ) : why ? (
           <div class="peek-why" role="alert">
             {why}
             {status === 'failed' && (

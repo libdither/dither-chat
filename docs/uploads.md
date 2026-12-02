@@ -307,6 +307,15 @@ DELETE /api/uploads/transforms/:jobId      cancels and kills the process group
   own upload id with `from: <originalId>`, so previewing, sending, `SendQueue`, `SendLater`, restart survival, and sweep
   all work identically. Deleting the original cascades to unheld derived uploads. Progress broadcasts live as
   `{ t: 'uploadTransform', job }`.
+- **In the composer (`packages/web/src/transforms.ts`, `ComposerFiles.tsx`, `Peek.tsx`, `Attach.tsx`):**
+  - Oversized transformable files ≤50 MiB upload raw bytes (`packer: null`, skipping progressive JPEG packing) and
+    automatically inspect hub options, offering a one-tap recommended `Shrink` button plus a `▾` / `Change` popover
+    (or bottom sheet on phones) with the other options and `Revert to original`.
+  - Oversized transformable files >50 MiB (up to `MAX_RAW_UPLOAD`) probe `<video>`/`<audio>` metadata locally before
+    uploading a single byte and show an explicit `Upload & shrink` confirmation (or an honest quality-floor refusal).
+  - Once shrunk, the tile, `Peek`, and phone `SendScreen` preview `/api/uploads/:id/file` (the hub's actual output)
+    with the verified `before → after` size, and Send stays blocked with a plain reason while any file is oversized,
+    preparing, or shrinking. Switching sending accounts re-checks the limit automatically.
 
 ## Tests
 

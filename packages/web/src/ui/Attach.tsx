@@ -12,7 +12,7 @@ import { baseType, clockOf, HOLD_MS, nextCamera, photoName, recorderType, videoN
 import { bytes } from '../format.ts';
 import { useLayer } from '../phone.ts';
 import { viewer } from '../viewer.ts';
-import { inspect, splitNote, statusOf, Thumb, type Attached } from './ComposerFiles.tsx';
+import { displayNameOf, inspect, isAttachedVideo, splitNote, statusOf, Thumb, TransformBar, type Attached, type TransformActions } from './ComposerFiles.tsx';
 import { useGrow } from './grow.ts';
 import { Icon } from './icons.tsx';
 
@@ -259,6 +259,8 @@ export function SendScreen(props: {
   network?: P.Network;
   /** The key of the one to show first (its tile tapped in the composer's row); else the first. */
   start?: number;
+  /** Hub-side shrink actions for oversized attachments. */
+  actions?: TransformActions;
 }) {
   const { files, remove, text, onText, onSend, onClose } = props;
   const [at, setAt] = useState(() => Math.max(0, files.findIndex((f) => f.key === props.start)));
@@ -279,8 +281,8 @@ export function SendScreen(props: {
   const cur = files[i];
   if (!cur) return null;
   const { status, why, pct } = statusOf(cur);
-  const name = cur.file.name || 'file';
-  const isVideo = cur.file.type.startsWith('video/');
+  const name = displayNameOf(cur);
+  const isVideo = isAttachedVideo(cur);
   // The picture viewer lives in the app, under this portal: while it is open from the photo, this steps aside.
   return createPortal(
     <div class={`send-screen ${viewer.value ? 'under-viewer' : ''}`} role="dialog" aria-modal="true" aria-label="Send photos and videos" data-track-area="send screen">
@@ -291,19 +293,21 @@ export function SendScreen(props: {
         <span class="ss-title">{files.length > 1 ? `${i + 1} of ${files.length}` : name}</span>
       </div>
       <div class="ss-stage">
-        {cur.url ? isVideo ? <video key={cur.key} class="ss-media" src={cur.url} controls playsInline /> : (
+        {cur.url ? isVideo ? <video key={`${cur.key}:${cur.url}`} class="ss-media" src={cur.url} controls playsInline /> : (
           // A tap on the photo opens it in the picture viewer, to pinch and look closer.
           <button class="ss-zoom" data-track="look closer" onClick={() => inspect(files, cur)} aria-label={`Look closer at ${name}`}>
-            <img key={cur.key} class="ss-media" src={cur.url} alt={name} />
+            <img key={`${cur.key}:${cur.url}`} class="ss-media" src={cur.url} alt={name} />
           </button>
         ) : (
           <div class="ss-file">
             <Icon name="file" size={48} />
             <span>{name}</span>
-            <small>{bytes(cur.file.size)}</small>
+            <small>{bytes(cur.transform?.result?.size ?? cur.file.size)}</small>
           </div>
         )}
-        {why && (
+        {cur.transform ? (
+          <TransformBar f={cur} actions={props.actions} />
+        ) : why && (
           <div class="ss-why" role="alert">
             {why}
             {status === 'failed' && (
@@ -361,12 +365,12 @@ export function SendScreen(props: {
 
 function StripThumb({ f, on, pick, remove }: { f: Attached; on: boolean; pick: () => void; remove: () => void }) {
   const { status, pct } = statusOf(f);
-  const name = f.file.name || 'file';
+  const name = displayNameOf(f);
   return (
     <div class={`ss-thumb ${on ? 'on' : ''} ${status}`} data-status={status}>
       <button class="ss-pick" data-track="thumbnail" onClick={pick} aria-label={`Show ${name}`} aria-current={on}>
         <Thumb f={f} size={20} />
-        {f.file.type.startsWith('video/') && <Icon name="play" size={12} class="ss-video-mark" />}
+        {isAttachedVideo(f) && <Icon name="play" size={12} class="ss-video-mark" />}
       </button>
       <button class="ss-remove" data-track="remove" onClick={remove} aria-label={status === 'uploading' ? `Cancel uploading ${name}` : `Remove ${name}`}>
         <Icon name="x" size={11} />

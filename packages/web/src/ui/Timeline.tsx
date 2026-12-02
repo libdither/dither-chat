@@ -106,7 +106,7 @@ import { openViewer, Pictures } from './Pictures.tsx';
 import { heldByPictures, PictureChip } from './PictureSwitch.tsx';
 import { isPicture, onlyPictures, pictureRuns, picturesOf } from '../pictures.ts';
 import { pictureLayout } from '../arrange.ts';
-import { AttachedFiles, PendingFiles, useAttached } from './ComposerFiles.tsx';
+import { AttachedFiles, PendingFiles, sendFileOf, useAttached } from './ComposerFiles.tsx';
 import { PendingNote } from './PendingNote.tsx';
 import { shownSends } from '../sendrows.ts';
 import { TypingBar } from './Typing.tsx';
@@ -1977,7 +1977,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // A stream's box (draft) stays one box whichever thread its chip says: what is attached and open stays with it.
   const place = draft ?? targets.convId;
   const attLimit = attachmentLimitFor(conv, sender);
-  const att = useAttached(conv?.network, place, attLimit);
+  const att = useAttached(conv?.network, place, attLimit, { conversationId: targets.convId, accountId: targets.accountId ?? sender?.id });
   const [dropping, setDropping] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   // A phone's attaching: the + panel in the keyboard's place (ui/panel/), the camera and the send screen
@@ -2088,7 +2088,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     // A slash command picked over the box runs instead of the text being sent (ui/apps, docs/apps.md).
     if (!edit && claimSend(targets.convId)) return;
     const body = text.trim();
-    if ((!body && !files.length) || disabledReason || (att.failed && !edit)) return;
+    if ((!body && !files.length) || disabledReason || (att.blocker && !edit)) return;
     if (edit) {
       const m = edit;
       cancelEdit();
@@ -2111,7 +2111,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       );
       return;
     }
-    send(targets.convId, body, { accountId: targets.accountId, replyTo: reply?.id, files: files.map((f) => f.file), uploads: files.map((f) => f.job!), ...extras.opts, ...(viewOnce && offer.viewOnce && files.length ? { media: { viewOnce: true } } : {}) });
+    send(targets.convId, body, { accountId: targets.accountId, replyTo: reply?.id, files: files.map(sendFileOf), uploads: files.map((f) => f.job!), ...extras.opts, ...(viewOnce && offer.viewOnce && files.length ? { media: { viewOnce: true } } : {}) });
     extras.sent();
     composerDone();
     type('');
@@ -2140,8 +2140,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       toast({ kind: 'error', title: 'The GIF did not go', body: (e as Error).message });
     }
   };
-  const canSend = !((!text.trim() && !files.length) || !!disabledReason || (att.failed && !edit));
-  const sendTitle = att.failed && !edit ? 'A file did not upload: try it again or remove it' : undefined;
+  const canSend = !((!text.trim() && !files.length) || !!disabledReason || (!!att.blocker && !edit));
+  const sendTitle = !edit && att.blocker ? att.blocker : undefined;
   // Reply without a ping, send silently, send later (SendExtras.tsx, docs/sending.md).
   const extras = useSendExtras({
     conv,
@@ -2412,6 +2412,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         files={att.files}
         remove={att.remove}
         network={conv?.network}
+        actions={att.actions}
         open={
           onPhone
             ? (f) => {
@@ -2599,6 +2600,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           extra={viewOnceChip}
           network={conv?.network}
           start={reviewAt}
+          actions={att.actions}
         />
       )}
     </div>
