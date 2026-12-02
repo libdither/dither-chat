@@ -1,17 +1,30 @@
 /**
  * Unified elsewhere logic (docs/chats.md "Elsewhere", ui/Elsewhere.tsx): groups multi-party activity (chat groups,
- * channels, multi-person email threads and public feed posts) by place in each gap of a DM, promotes the most relevant
- * places up to `ROWS_SHOWN`, and folds the rest into progressive peel layers right on the timeline. Pure, so tests can
- * import it.
+ * channels, multi-person email threads and public feed posts) across an inter-DM gap into whisper hairline quotes
+ * (at most one awaiting reply plus any explicitly pinned places) and one quiet, switchable rollup (by group or by
+ * natural time chapter). Pure, so tests can import it.
  */
 import type * as P from '@dither-chat/protocol';
 import { bareSubject } from '@dither-chat/protocol';
+import { sameDay } from './format.ts';
 import type { ElsewhereRow } from './mail/elsewhere.ts';
 
-/** Maximum closed promoted rows in one gap before lower-priority ones join the progressive accordion layers. */
-export const ROWS_SHOWN = 3;
-
+const DAY = 86_400_000;
 const TIER_RANK: Record<P.ElsewhereTier, number> = { relevant: 1, active: 2, all: 3 };
+
+let shortDateFmt: Intl.DateTimeFormat | undefined;
+let weekdayFmt: Intl.DateTimeFormat | undefined;
+
+const shortDate = (ts: number) =>
+  (shortDateFmt ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })).format(ts);
+
+const weekdayName = (ts: number) =>
+  (weekdayFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'long' })).format(ts);
+
+const startOfLocalDay = (ts: number) => {
+  const d = new Date(ts);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+};
 
 /** One place's messages of theirs in one gap of the DM timeline. */
 export interface PlaceRun {
@@ -26,6 +39,14 @@ export interface PlaceRun {
   tier: P.ElsewhereTier;
   /** Any item directly replied to / mentioned you, or continued your exchange. */
   toYou: boolean;
+}
+
+/** One natural time chapter in the switchable "By time" rollup view. */
+export interface TimeBucket {
+  key: string;
+  label: string;
+  items: P.ElsewhereView[];
+  runs: PlaceRun[];
 }
 
 /** Display title for an elsewhere item: strips Re:/Fwd: from email subjects. */
@@ -67,45 +88,126 @@ export function placeRuns(items: P.ElsewhereView[]): PlaceRun[] {
     .sort((a, b) => a.row.ts - b.row.ts || (a.row.e.messageId < b.row.e.messageId ? -1 : 1));
 }
 
-/**
- * Split visible runs in a gap into `shown` (open rows + top `ROWS_SHOWN` relevant rows) and progressive `layers`
- * underneath: when a gap holds both closer/active places and quieter broad/public places, layer 0 peels open the closer
- * places first and layer 1 peels open the rest, so one click never dumps every noisy channel at once.
- */
-export function partitionRuns(runs: PlaceRun[], isOpen: (r: PlaceRun) => boolean): { shown: PlaceRun[]; layers: PlaceRun[][] } {
-  const openSet = new Set<PlaceRun>();
-  const eligible: PlaceRun[] = [];
-  const below: PlaceRun[] = [];
-  for (const r of runs) {
-    if (isOpen(r)) openSet.add(r);
-    else if (r.tier === 'relevant') eligible.push(r);
-    else below.push(r);
-  }
-  // Keep top ROWS_SHOWN relevant closed rows by relevance -> recency; overflow joins the first peel layer.
-  let kept = eligible;
-  let overflow: PlaceRun[] = [];
-  if (eligible.length > ROWS_SHOWN) {
-    const ranked = [...eligible].sort((a, b) => b.relevance - a.relevance || b.row.ts - a.row.ts);
-    const keepSet = new Set(ranked.slice(0, ROWS_SHOWN));
-    kept = eligible.filter((r) => keepSet.has(r));
-    overflow = eligible.filter((r) => !keepSet.has(r));
-  }
-  const shownSet = new Set([...openSet, ...kept]);
-  const shown = runs.filter((r) => shownSet.has(r));
-  const rest = [...overflow, ...below].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier] || b.relevance - a.relevance || b.row.ts - a.row.ts);
-  if (!rest.length) return { shown, layers: [] };
-  const closer = rest.filter((r) => r.tier !== 'all');
-  const quieter = rest.filter((r) => r.tier === 'all');
-  const layers = closer.length && quieter.length ? [closer, quieter] : [rest];
-  return { shown, layers };
+/** The highlighted message for a place run: awaiting message if any, else newest. */
+export function focusItem(r: PlaceRun): P.ElsewhereView {
+  return [...r.items].reverse().find((x) => x.awaits) ?? r.row.e;
 }
 
-/** Compact summary text for folded places in a gap, e.g. "5 messages in #general, Crew, X posts, +2 more". */
-export function compactSummary(compacted: PlaceRun[]): string {
-  const count = compacted.reduce((n, r) => n + r.items.length, 0);
-  const allFeed = compacted.length > 0 && compacted.every((r) => r.placeKind === 'feed');
-  const noun = allFeed ? (count === 1 ? 'post' : 'posts') : count === 1 ? 'message' : 'messages';
-  const names = compacted.slice(0, 3).map((r) => elsewhereTitle(r.row.e));
-  const extra = compacted.length > 3 ? `, +${compacted.length - 3} more` : '';
-  return `${count} ${noun} in ${names.join(', ')}${extra}`;
+/**
+ * Split visible runs in a gap into quiet whisper hairline quotes (pinned `'open'` places plus at most one newest
+ * awaiting relevant place unless manually `'closed'`) and the switchable rollup of everything else in the gap.
+ */
+export function splitWhisper(
+  runs: PlaceRun[],
+  rungOf: (r: PlaceRun) => P.Rung | undefined,
+): { whispers: PlaceRun[]; rollupItems: P.ElsewhereView[]; rollupRuns: PlaceRun[]; primaryRuns: PlaceRun[]; quieterRuns: PlaceRun[] } {
+  const pinned = runs.filter((r) => rungOf(r) === 'open');
+  const pinnedSet = new Set(pinned);
+  // Pick at most one newest awaiting relevant run that wasn't explicitly folded to 'closed'.
+  const awaiting = [...runs]
+    .reverse()
+    .find((r) => !pinnedSet.has(r) && r.row.waits && r.tier === 'relevant' && rungOf(r) !== 'closed');
+  const whisperSet = new Set(awaiting ? [...pinned, awaiting] : pinned);
+  const whispers = runs.filter((r) => whisperSet.has(r));
+
+  // Exclude only the single whispered focus message from the rollup count; older messages in that place stay in the rollup.
+  const whisperedMsgIds = new Set(whispers.map((r) => focusItem(r).messageId));
+  const rollupItems = runs
+    .flatMap((r) => r.items)
+    .filter((e) => !whisperedMsgIds.has(e.messageId))
+    .sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
+
+  // Rank rollup runs by waiting -> tier -> relevance -> recency.
+  const rollupRuns = placeRuns(rollupItems).sort(
+    (a, b) => Number(b.row.waits) - Number(a.row.waits) || TIER_RANK[a.tier] - TIER_RANK[b.tier] || b.relevance - a.relevance || b.row.ts - a.row.ts,
+  );
+  const closer = rollupRuns.filter((r) => r.tier !== 'all');
+  const quieter = rollupRuns.filter((r) => r.tier === 'all');
+  const primaryRuns = closer.length && quieter.length ? closer : rollupRuns;
+  const quieterRuns = closer.length && quieter.length ? quieter : [];
+
+  return { whispers, rollupItems, rollupRuns, primaryRuns, quieterRuns };
+}
+
+/** Natural noun for a set of elsewhere items: "email(s)", "post(s)" or "message(s)". */
+export function elsewhereNoun(items: Pick<P.ElsewhereView, 'placeKind'>[], count = items.length): string {
+  if (items.length > 0 && items.every((e) => e.placeKind === 'mail-thread')) return count === 1 ? 'email' : 'emails';
+  if (items.length > 0 && items.every((e) => e.placeKind === 'feed')) return count === 1 ? 'post' : 'posts';
+  return count === 1 ? 'message' : 'messages';
+}
+
+/** Compact date-span prefix when items cover more than one local calendar day, else empty string. */
+export function spanLabel(items: Pick<P.ElsewhereView, 'ts'>[], now = Date.now()): string {
+  if (items.length < 2) return '';
+  const first = items[0].ts;
+  const last = items[items.length - 1].ts;
+  if (sameDay(first, last)) return '';
+  const dayEdge = (ts: number) => {
+    const diff = Math.round((startOfLocalDay(now) - startOfLocalDay(ts)) / DAY);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    return shortDate(ts);
+  };
+  return `${dayEdge(first)} – ${dayEdge(last)}`;
+}
+
+/** Compact summary for a rollup or bucket line (e.g. "2 messages in my flake.lock…, NixOS" or "Nov 12 – Today · 46 messages across 6 places"). */
+export function rollupSummary(items: P.ElsewhereView[], runs: PlaceRun[], now = Date.now(), withSpan = true): string {
+  const count = items.length;
+  const noun = elsewhereNoun(items, count);
+  const span = withSpan ? spanLabel(items, now) : '';
+  const prefix = span ? `${span} · ` : '';
+  if (runs.length <= 3) {
+    const names = runs.map((r) => elsewhereTitle(r.row.e));
+    return `${prefix}${count} ${noun} in ${names.join(', ')}`;
+  }
+  return `${prefix}${count} ${noun} across ${runs.length} places`;
+}
+
+/**
+ * Group a gap's items into natural chronological time chapters ("Nov 12 – 18", "Last week", "This week", "Yesterday",
+ * "Today"), oldest first, collapsing multi-week gaps into 2–4 clean chapters instead of one header per day.
+ */
+export function timeBuckets(items: P.ElsewhereView[], now = Date.now()): TimeBucket[] {
+  if (!items.length) return [];
+  const todayStart = startOfLocalDay(now);
+  const by = new Map<string, { order: number; items: P.ElsewhereView[] }>();
+  for (const e of items) {
+    const dStart = startOfLocalDay(e.ts);
+    const daysAgo = Math.max(0, Math.round((todayStart - dStart) / DAY));
+    let key: string;
+    let order: number;
+    if (daysAgo === 0) {
+      key = 'today';
+      order = 0;
+    } else if (daysAgo === 1) {
+      key = 'yesterday';
+      order = -1;
+    } else if (daysAgo <= 6) {
+      key = 'this-week';
+      order = -2;
+    } else if (daysAgo <= 13) {
+      key = 'last-week';
+      order = -3;
+    } else {
+      const week = Math.floor(daysAgo / 7);
+      key = `week-${week}`;
+      order = -week - 2;
+    }
+    const had = by.get(key);
+    if (had) had.items.push(e);
+    else by.set(key, { order, items: [e] });
+  }
+  return [...by.entries()]
+    .sort((a, b) => a[1].order - b[1].order)
+    .map(([key, g]) => {
+      const xs = g.items.sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
+      let label: string;
+      if (key === 'today') label = 'Today';
+      else if (key === 'yesterday') label = 'Yesterday';
+      else if (key === 'this-week') label = sameDay(xs[0].ts, xs[xs.length - 1].ts) ? weekdayName(xs[0].ts) : 'This week';
+      else if (key === 'last-week') label = 'Last week';
+      else label = sameDay(xs[0].ts, xs[xs.length - 1].ts) ? shortDate(xs[0].ts) : `${shortDate(xs[0].ts)} – ${shortDate(xs[xs.length - 1].ts)}`;
+      return { key, label, items: xs, runs: placeRuns(xs) };
+    });
 }

@@ -1609,18 +1609,12 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const elsewhere = elsewherePerson && !elsewherePerson.isSelf ? (t?.elsewhere ?? []) : [];
   let ew = 0;
   const elsewhereUpTo = (ts: number) => {
-    while (ew < elsewhere.length && elsewhere[ew].ts <= ts) {
-      const from = ew;
-      const day = elsewhere[ew].ts;
-      while (ew < elsewhere.length && elsewhere[ew].ts <= ts && sameDay(elsewhere[ew].ts, day)) ew++;
-      if (!inDaySpan(day)) {
-        const span = setDaySpan(day);
-        items.push(<div key={`day-${span.key}`} class="day-sep"><span>{dayLabel(day)}</span></div>);
-      }
-      const chunk = elsewhere.slice(from, ew);
-      items.push(<ElsewhereRows key={`ew-${chunk[0].messageId}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} items={chunk} />);
-      above = null;
-    }
+    if (ew >= elsewhere.length || elsewhere[ew].ts > ts) return;
+    const from = ew;
+    while (ew < elsewhere.length && elsewhere[ew].ts <= ts) ew++;
+    const chunk = elsewhere.slice(from, ew);
+    items.push(<ElsewhereRows key={`ew-${chunk[0].messageId}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} items={chunk} />);
+    above = null;
   };
   // Before the first message drawn, nothing older than it: those are above, with older pages. At the start of the
   // history they come first.

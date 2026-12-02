@@ -1,8 +1,11 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { compactSummary, partitionRuns, placeRuns, ROWS_SHOWN } from '../src/elsewhere.ts';
+import { elsewhereNoun, placeRuns, rollupSummary, spanLabel, splitWhisper, timeBuckets } from '../src/elsewhere.ts';
 
-// Unified elsewhere UI helpers (docs/chats.md "Elsewhere").
+// Whisper + switchable elsewhere helpers (docs/chats.md "Elsewhere").
+const DAY = 86_400_000;
+const NOW = new Date(2026, 11, 2, 15, 0).getTime(); // Dec 2, 2026 3:00 PM local
+
 const item = (place: string, ts: number, o: Partial<P.ElsewhereView> = {}): P.ElsewhereView => ({
   place,
   placeKind: 'conversation',
@@ -31,48 +34,63 @@ test('placeRuns gathers groups, mail threads and feed posts by place at newest m
   ]);
 });
 
-test('partitionRuns promotes relevant runs up to ROWS_SHOWN and splits compacted runs into progressive peel layers', () => {
+test('splitWhisper picks at most one newest awaiting relevant place plus pinned places, rolling up everything else', () => {
   const runs = placeRuns([
-    item('awaiting', 1, { tier: 'relevant', relevance: 1, awaits: true }),
-    item('rel1', 2, { tier: 'relevant', relevance: 0.8 }),
-    item('rel2', 3, { tier: 'relevant', relevance: 0.7 }),
-    item('rel3', 4, { tier: 'relevant', relevance: 0.6 }),
-    item('rel4', 5, { tier: 'relevant', relevance: 0.5 }),
-    item('act1', 6, { tier: 'active', relevance: 0.3 }),
-    item('all1', 7, { tier: 'all', relevance: 0.1 }),
+    item('old-wait', NOW - 3 * DAY, { tier: 'relevant', relevance: 0.9, awaits: true }),
+    item('crew', NOW - 2 * DAY, { tier: 'relevant', relevance: 0.7 }),
+    item('crew', NOW - 1_000, { tier: 'relevant', relevance: 1, awaits: true }),
+    item('cabin', NOW - DAY, { placeKind: 'mail-thread', title: 'Re: Cabin', tier: 'active', relevance: 0.35 }),
+    item('big', NOW - 5_000, { tier: 'all', relevance: 0.1 }),
   ]);
-  // Awaiting (open) + top 3 closed relevant show; 4th relevant + active form layer 0, broad 'all' forms layer 1.
-  const part = partitionRuns(runs, (r) => r.row.waits);
-  expect(part.shown.map((r) => r.place)).toEqual(['awaiting', 'rel1', 'rel2', 'rel3']);
-  expect(part.shown.length - 1).toBe(ROWS_SHOWN);
-  expect(part.layers.map((l) => l.map((r) => r.place))).toEqual([['rel4', 'act1'], ['all1']]);
 
-  // When every compacted run is in the same tier, one single peel layer suffices.
-  const sameTier = placeRuns([
-    item('all1', 10, { tier: 'all', relevance: 0.12 }),
-    item('all2', 11, { tier: 'all', relevance: 0.08 }),
-  ]);
-  expect(partitionRuns(sameTier, () => false).shown).toEqual([]);
-  expect(partitionRuns(sameTier, () => false).layers.map((l) => l.map((r) => r.place))).toEqual([['all1', 'all2']]);
+  const s = splitWhisper(runs, () => undefined);
+  // Only the single newest awaiting relevant place ('crew') becomes a whisper hairline quote.
+  expect(s.whispers.map((r) => r.place)).toEqual(['crew']);
+  // The whispered focus message is excluded from the rollup, while crew's earlier message + other places stay in the rollup.
+  expect(s.rollupItems.length).toBe(4);
+  expect(s.primaryRuns.map((r) => r.place)).toEqual(['old-wait', 'crew', 'cabin']);
+  expect(s.quieterRuns.map((r) => r.place)).toEqual(['big']);
 
-  // Manually pinned open ('Always') promotes a lower-tier place directly into shown.
-  expect(partitionRuns(sameTier, (r) => r.place === 'all2').shown.map((r) => r.place)).toEqual(['all2']);
-  expect(partitionRuns(sameTier, (r) => r.place === 'all2').layers.map((l) => l.map((r) => r.place))).toEqual([['all1']]);
+  // Pinned ('open') places join whispers too; 'closed' demotes an awaiting place back into the rollup.
+  const pinned = splitWhisper(runs, (r) => (r.place === 'cabin' ? 'open' : r.place === 'crew' ? 'closed' : undefined));
+  expect(pinned.whispers.map((r) => r.place)).toEqual(['old-wait', 'cabin']);
 });
 
-test('compactSummary formats compact counts and place names', () => {
-  const runs = placeRuns([
-    item('gc1', 1, { title: 'GC 1' }),
-    item('gc1', 2, { title: 'GC 1' }),
-    item('gc2', 3, { title: 'GC 2' }),
-    item('gc3', 4, { title: 'GC 3' }),
-    item('gc4', 5, { title: 'GC 4' }),
-  ]);
-  expect(compactSummary(runs)).toBe('5 messages in GC 1, GC 2, GC 3, +1 more');
+test('rollupSummary, elsewhereNoun, and spanLabel handle single-day, multi-week, mail, and feed sets', () => {
+  const sameDayItems = [
+    item('gc1', NOW - 20_000, { title: 'GC 1' }),
+    item('gc2', NOW - 10_000, { title: 'GC 2' }),
+  ];
+  expect(spanLabel(sameDayItems, NOW)).toBe('');
+  expect(rollupSummary(sameDayItems, placeRuns(sameDayItems), NOW)).toBe('2 messages in GC 1, GC 2');
 
-  const feeds = placeRuns([
-    item('x1', 1, { placeKind: 'feed', title: 'X posts' }),
-    item('x1', 2, { placeKind: 'feed', title: 'X posts' }),
-  ]);
-  expect(compactSummary(feeds)).toBe('2 posts in X posts');
+  const emails = [
+    item('mth_1', NOW - 30_000, { placeKind: 'mail-thread', title: 'Re: Q4 budget' }),
+    item('mth_2', NOW - 10_000, { placeKind: 'mail-thread', title: 'Fwd: Offsite' }),
+  ];
+  expect(elsewhereNoun(emails)).toBe('emails');
+  expect(rollupSummary(emails, placeRuns(emails), NOW)).toBe('2 emails in Q4 budget, Offsite');
+
+  const multiWeek = [
+    item('g1', NOW - 18 * DAY),
+    item('g2', NOW - 10 * DAY),
+    item('g3', NOW - 3 * DAY),
+    item('g4', NOW - 1_000),
+  ];
+  expect(spanLabel(multiWeek, NOW)).toContain('– Today');
+  expect(rollupSummary(multiWeek, placeRuns(multiWeek), NOW)).toContain('4 messages across 4 places');
+});
+
+test('timeBuckets groups multi-week inter-DM gaps into chronological human chapters', () => {
+  const items = [
+    item('g1', NOW - 16 * DAY),
+    item('g2', NOW - 10 * DAY),
+    item('g3', NOW - 3 * DAY),
+    item('g4', NOW - DAY),
+    item('g5', NOW - 1_000),
+  ];
+  const buckets = timeBuckets(items, NOW);
+  expect(buckets.map((b) => b.key)).toEqual(['week-2', 'last-week', 'this-week', 'yesterday', 'today']);
+  expect(buckets.at(-2)!.label).toBe('Yesterday');
+  expect(buckets.at(-1)!.label).toBe('Today');
 });

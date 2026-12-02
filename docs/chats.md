@@ -350,23 +350,26 @@ group-notification signals (`loudness.ts`, `continuation.ts`, `interact.ts`, `pl
 Each item receives a progressive disclosure tier (`relevant` ≥ 0.45, `active` ≥ 0.22, else `all`). There is no top-bar
 toggle or global widen setting — every control lives inline on the DM timeline itself.
 
-**In the timeline (`ElsewhereRows`).** Items in a gap between DM messages are gathered by place on one unified view and
-drawn as smooth CSS grid-row progressive accordions:
+**In the timeline (`ElsewhereRows`, whisper + switchable).** Everything a person wrote elsewhere between two DM
+messages collapses into one gap unit (no empty day-divider headers for days without DMs), drawn in quiet muted
+typography with smooth CSS grid-row accordions:
 
-- **Waiting on you (`awaits`)** — an unanswered reply/mention, high-likelihood continuation (`continuationScore ≥ 0.55`),
-  or owed email in a relevant thread, under a week old — starts unfolded with up to three messages (and a nested
-  `+ Peek N earlier` accordion when there are more) plus "Answer there".
-- **Promoted 1-line rows** (up to three `relevant` places per gap) show a 1-click jump button on the place name
-  (`<icon> <place> · <server/others>`), a muted 1-line preview of their newest message, count, time and progressive
-  depth dots (`•••`), smoothly unfolding in place on click.
-- **Inline per-place controls** sit in the footer of every unfolded row (`Always`, `1-line`, `Hide`), persisted via
-  `PUT /api/rungs` (`place_rung`) across devices: `Always` keeps a place unfolded in this DM, `1-line` folds it back to
-  a preview, and `Hide` silences it with an inline `N hidden places · Show` restore link (and Undo toast).
-- **Progressive tier peeling** folds everything quieter in the gap (and any overflow past three) into one quiet line
-  with colored place-kind dots (`2 messages in my flake.lock…, NixOS`). Clicking smoothly glides open closer/active
-  places first, then broader/public places on the next click, with an inline `Fold` / `Fold quieter` button to glide
-  them back shut.
-- Jumping to any group, channel, email thread or feed view shows "Back to `<name>`" over it (`BackBar`).
+- **Whisper hairline quote:** at most one newest awaiting relevant message (an unanswered reply/mention, high-likelihood
+  continuation `continuationScore ≥ 0.55`, or owed email in a relevant thread, under a week old) — plus any place
+  explicitly pinned with `Always show` — peeks as a single muted hairline quote (`│ Nix + Rust · kai: … · 4:50 PM ⌄`)
+  with a 1-click jump on the place name. Clicking smoothly glides open a flat indented transcript (latest 3 messages,
+  optional nested `N earlier` accordion, and subtle `Answer in <place> › · Always show · Hide` text links).
+- **Switchable quiet rollup:** everything else in the gap — from one quiet message (`• 1 message in Nix Development ⌄`)
+  to dozens of messages across weeks and places (`•••• Nov 12 – Today · 46 messages across 6 places ⌄`) — sits on one
+  muted line with tiny colored place-kind dots. Clicking a single-place gap glides straight into its transcript; clicking
+  a multi-place or multi-day gap glides open an inline **`By group` · `By time`** switcher:
+  - **By group** ranks places by waiting → relevance tier → recency (folding broad/public `all`-tier places behind a
+    quiet `+N …` line when mixed with closer places), each unfolding into its flat transcript.
+  - **By time** groups the gap into natural chronological chapters (`Nov 12 – 18`, `Last week`, `Yesterday`, `Today`),
+    each unfolding into chronological messages with a 1-click jump on every place name.
+- Per-place choices (`Always show`, `Hide`) persist via `PUT /api/rungs` (`place_rung`) across devices, with an Undo
+  toast and inline `N hidden places · Show` restore link; jumping to any group, channel, email thread or feed view shows
+  "Back to `<name>`" over it (`BackBar`).
 
 Not yet: new group/feed messages reach an already-open DM on its next load rather than live.
 

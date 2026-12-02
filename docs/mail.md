@@ -231,10 +231,10 @@ asked for, never copied into the message table.
   unified `ElsewhereRows` component (`ui/Elsewhere.tsx`). Each has its excerpt (three lines, 280 characters of the
   words above the quote) and `awaits`: to you in a relevant thread, under a week old, and you have neither written in
   nor opened the thread since (where mail's attention has folded the thread, the turn it says you owe must cover it).
-  Promoted rows show a 1-click jump button on the subject (`✉ <subject> · with <others>`), a 1-line preview and
-  progressive depth dots that smoothly unfold in place (with inline `Always`, `1-line` and `Hide` controls);
-  lower-relevance threads (such as large `Cc:` blasts) fold into the gap's progressive peel line. A thread that awaits
-  you starts open; right-click or long-press also offers "Open in <subject>" and "Hide in this chat".
+  An awaiting relevant thread peeks as a quiet whisper hairline quote (`│ ✉ <subject> · <name>: <preview>`) that
+  smoothly unfolds into its excerpt and inline `Answer in <subject> › · Always show · Hide` links; other threads in the
+  gap (including large `Cc:` blasts) collapse into one muted rollup line that switches between `By group` and `By time`
+  in place. Right-click or long-press also offers "Open in <subject>" and "Hide in this chat".
 - **Rungs** (`RUNGS`: `hidden`, `closed`, `open`): how a thread shows in a person's chat, when you chose
   (`PUT /api/rungs {view, place, rung}`, `null` takes it back; table `place_rung`; `view` is `person:<id>`, `place` the
   thread). Kept on the hub, so a row you closed on one device is closed on the others. Without a choice the row is
