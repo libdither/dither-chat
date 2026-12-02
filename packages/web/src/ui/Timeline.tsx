@@ -1770,6 +1770,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const chipped = new Set<P.MessageView[]>();
   // The row above, for grouping: a left-out row isn't one.
   let above: P.MessageView | null = null;
+  const dayStyle = pref('dayDivider') ?? 'date';
   for (let i = start; i < end; i++) {
     const m = all[i];
     if (elsewhere.length) elsewhereUpTo(m.ts - 1);
@@ -1777,7 +1778,11 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     const newDay = !prev || !sameAsSpan || !inDaySpan(prev.ts);
     if (!sameAsSpan) {
       const span = setDaySpan(m.ts);
-      items.push(<div key={`day-${span.key}`} class="day-sep"><span>{dayLabel(m.ts)}</span></div>);
+      items.push(
+        <div key={`day-${span.key}`} class="day-sep">
+          <span title={fullTime(m.ts)}>{dayLabel(m.ts, undefined, dayStyle)}</span>
+        </div>,
+      );
     }
     if (i === unreadFrom) items.push(<div key="new-sep" class="new-sep"><span>New</span></div>);
     // A stream: the thread's name where it changes (stream.ts headBefore), and its messages grouped under it.

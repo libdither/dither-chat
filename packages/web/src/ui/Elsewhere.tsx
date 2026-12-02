@@ -672,7 +672,7 @@ function TimeBucketRow({ gapKey, person, bucket }: { gapKey: string; person: P.P
                     <span class="ew-msg-place">{shown}:</span>
                     <span class="ew-msg-body">{oneLine(x.excerpt) || <i>no text</i>}</span>
                     <ReplyCue e={x} compact />
-                    <span class="ew-msg-t">{stamp(x.ts)}</span>
+                    <span class="ew-msg-t">{stamp(x.ts, undefined, pref('dayDivider') ?? 'date')}</span>
                   </div>
                 );
               })}
@@ -978,7 +978,7 @@ function PlaceTranscript({
           ) : (
             <span class="ew-msg-body">{hasMedia ? <i>{mediaSummary(fullMsg!)}</i> : <i>no text</i>}</span>
           )}
-          <span class="ew-msg-t">{stamp(ts)}</span>
+          <span class="ew-msg-t">{stamp(ts, undefined, pref('dayDivider') ?? 'date')}</span>
         </div>
         {hasMedia && <ElsewhereMedia gapKey={gapKey} person={person} place={r.place} title={title} m={fullMsg!} />}
       </div>

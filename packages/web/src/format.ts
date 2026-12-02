@@ -37,6 +37,8 @@ export function gap(ms: number): string {
   const n = Math.floor(d / DAY);
   return `${n} day${n === 1 ? '' : 's'}`;
 }
+export type DayDividerStyle = 'date' | 'relative' | 'full' | 'iso';
+
 // Made once: toLocale*String builds a formatter per call, which a long list or timeline pays thousands of times per render.
 let weekdayFmt: Intl.DateTimeFormat | undefined;
 let dayFmt: Intl.DateTimeFormat | undefined;
@@ -45,19 +47,34 @@ let fullFmt: Intl.DateTimeFormat | undefined;
 let longDayFmt: Intl.DateTimeFormat | undefined;
 let dateFmt: Intl.DateTimeFormat | undefined;
 let yearDateFmt: Intl.DateTimeFormat | undefined;
+let fullDateFmt: Intl.DateTimeFormat | undefined;
+let shortWeekDateFmt: Intl.DateTimeFormat | undefined;
+let shortWeekYearDateFmt: Intl.DateTimeFormat | undefined;
+
+const isoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 export function clock(ts: number): string {
   return (clockFmt ??= new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })).format(ts);
 }
 
 /** A time to the minute that still says which day, as short as it can: "3:41 PM", "Yesterday 3:41 PM", "Tue 3:41 PM", "Nov 2, 3:41 PM", "Nov 2, 2025, 3:41 PM". */
-export function stamp(ts: number, now = Date.now()): string {
+export function stamp(ts: number, now = Date.now(), style: DayDividerStyle = 'relative'): string {
   const d = new Date(ts);
   const n = new Date(now);
   const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const days = Math.round((startOf(n) - startOf(d)) / DAY);
   const t = clock(ts);
   if (days === 0) return t;
+  if (style === 'iso') return `${isoDate(d)} ${t}`;
+  if (style === 'full') {
+    return `${(shortWeekYearDateFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })).format(ts)}, ${t}`;
+  }
+  if (style === 'date') {
+    if (days === 1) return `Yesterday · ${(dayFmt ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })).format(ts)}, ${t}`;
+    if (d.getFullYear() === n.getFullYear())
+      return `${(shortWeekDateFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' })).format(ts)}, ${t}`;
+    return `${(shortWeekYearDateFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })).format(ts)}, ${t}`;
+  }
   if (days === 1) return `Yesterday ${t}`;
   if (days > 1 && days < 6) return `${(weekdayFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'short' })).format(ts)} ${t}`;
   if (d.getFullYear() === n.getFullYear()) return `${(dayFmt ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })).format(ts)}, ${t}`;
@@ -96,16 +113,26 @@ export function fullTime(ts: number): string {
   return (fullFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })).format(ts);
 }
 
-export function dayLabel(ts: number, now = Date.now()): string {
+export function dayLabel(ts: number, now = Date.now(), style: DayDividerStyle = 'relative'): string {
   const d = new Date(ts);
   const n = new Date(now);
+  if (style === 'iso') return `${isoDate(d)} · ${(weekdayFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'short' })).format(d)}`;
+  if (style === 'full') return (fullDateFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })).format(d);
   const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const diff = Math.round((startOf(n) - startOf(d)) / DAY);
+  const cal = () =>
+    d.getFullYear() === n.getFullYear()
+      ? (dateFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'long', day: 'numeric' })).format(d)
+      : (yearDateFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'long', day: 'numeric', year: 'numeric' })).format(d);
+  if (style === 'date') {
+    if (diff === 0) return `Today · ${cal()}`;
+    if (diff === 1) return `Yesterday · ${cal()}`;
+    return cal();
+  }
   if (diff === 0) return 'Today';
   if (diff === 1) return 'Yesterday';
   if (diff < 6) return (longDayFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'long' })).format(d);
-  if (d.getFullYear() === n.getFullYear()) return (dateFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'long', day: 'numeric' })).format(d);
-  return (yearDateFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'long', day: 'numeric', year: 'numeric' })).format(d);
+  return cal();
 }
 
 export function sameDay(a: number, b: number) {

@@ -1,6 +1,7 @@
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { Loading } from './Loader.tsx';
+import { dayLabel, type DayDividerStyle } from '../format.ts';
 import { liveRules, netName, ruleIcon, ruleName } from '../model.ts';
 import { api, db, go, mailRev, pref, rev, setPrefs, setRule, toast } from '../state.ts';
 import { addingAccount, RowName } from './Accounts.tsx';
@@ -393,6 +394,27 @@ export function SettingsPane() {
               </select>
             </div>
             <p class="set-help">One person's pictures sent one after another, in one message or several, show as one block, drawn this way. A chat or a server can have its own: Pictures in its menu.</p>
+            <div class="set-rule">
+              <span class="set-rule-label">Dates in chats</span>
+              <select
+                class="select"
+                data-track="settings: day divider"
+                value={pref('dayDivider') ?? 'date'}
+                onChange={(e) => setPrefs({ dayDivider: (e.target as HTMLSelectElement).value as DayDividerStyle })}
+              >
+                {(
+                  [
+                    ['date', `Weekday + date (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'date')})`],
+                    ['relative', `Relative (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'relative')})`],
+                    ['full', `Full date (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'full')})`],
+                    ['iso', `ISO + weekday (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'iso')})`],
+                  ] as const
+                ).map(([k, label]) => (
+                  <option value={k}>{label}</option>
+                ))}
+              </select>
+            </div>
+            <p class="set-help">Shown on day dividers between messages and on timestamps inside collapsed group activity.</p>
             <div class="set-rule">
               <span class="set-rule-label">Open group or message in DMs</span>
               <div class="level-picker">
