@@ -87,7 +87,7 @@ not advertised when they are not.
 
 ## The flow
 
-- **Hover** (desktop): your three most-used emoji, plus the picker.
+- **Hover** (desktop): your four most-used emoji, plus the picker.
 - **Long-press** (phone): six most-used emoji, the picker as a bottom sheet, and the rest of the message's actions ([phone.md](phone.md)).
 - **A pill**: tap to join or leave; hover for who reacted and when. A right-click (a long press on a phone) opens the message's reactions in its history ([history.md](history.md) "A message's history"). Who reacted, in full, is View Reactions in the message's menu; the hub asks the network only if it has not named everyone yet.
 - **Picker**: laid out like Discord's. Search and skin tones across the top; a rail of categories down the side
@@ -110,11 +110,14 @@ a PNG or APNG from `cdn.discordapp.com/stickers/{id}.png`, a GIF from the media 
 first time one comes on screen, moving only while it is in sight and not at all under reduced motion. Signal and
 WhatsApp stickers, also messages of kind `sticker`, get the same look. Sending stickers is not built yet.
 
-**Replacing, not adding.** On Signal and WhatsApp a person keeps one reaction per message, so once you have one,
-another replaces it. The add button shows it: arrows where the plus was (`smileSwap`), with the title "Change your
-reaction". Your reaction is marked in the hover row and the long-press row, the message menu says "Change Reaction",
-and the picker's bottom line says "replaces 👍" for whatever is under the pointer. On Discord and Matrix the button
-keeps its plus.
+**Replacing, not adding.** On Signal, WhatsApp, Patreon and other networks that keep one reaction per person
+(`REACTION_RULES[network].exclusive`), once you have a reaction on a message, another replaces it. The add button
+shows it: arrows where the plus was (`smileSwap`), with the title "Change your reaction". Your reaction is marked in
+the hover row and the long-press row, the message menu says "Change Reaction", and the picker's bottom line says
+"replaces 👍" for whatever is under the pointer. In the desktop hover row on one-per-person networks only, the
+selection box animates when clicking another quick reaction to change it and can be dragged across the row to switch
+(the hover bar stays open while dragging, and Escape cancels). On Discord, Matrix and other multi-reaction networks
+the quick row stays plain independent buttons and the add button keeps its plus.
 
 **Drawn whole, without flicker.** Colour emoji fonts draw a glyph about 1.17em tall, so nothing that holds an emoji
 clips it vertically (`.emoji-text` clips only sideways, for long Matrix text). The picker lays out every section at
