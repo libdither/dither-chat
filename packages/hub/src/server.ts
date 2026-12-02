@@ -1490,11 +1490,20 @@ export class HubServer {
       return ok();
     }
     if (path === '/api/matches/merge' && method === 'POST') {
-      const b = await body<{ sides?: unknown }>();
+      const b = await body<{ sides?: unknown; batches?: unknown }>();
+      if (b.batches !== undefined) {
+        if (!Array.isArray(b.batches) || b.batches.length > 200 || !b.batches.every((g) => Array.isArray(g) && g.length <= 50 && g.every((x) => typeof x === 'string')))
+          return bad('batches: lists of ids to make one person each');
+        try {
+          const persons = this.matches.mergeMany(b.batches as string[][]);
+          return ok({ persons });
+        } catch (e) {
+          return bad((e as Error).message, (e as { status?: number }).status ?? 400);
+        }
+      }
       if (!Array.isArray(b.sides) || b.sides.length > 50 || !b.sides.every((x) => typeof x === 'string')) return bad('sides: the ids to make one person');
       try {
         const person = this.matches.merge(b.sides as string[]);
-        this.flush();
         return ok({ person });
       } catch (e) {
         return bad((e as Error).message, (e as { status?: number }).status ?? 400);

@@ -99,9 +99,16 @@ other such picture, so a hash with fewer than 12 bits set is left out.
 ## The page
 
 The list is in bands, each with a heading: almost surely one person (90% or more), likely (60%), maybe (35%), and,
-when asked, faint. Each piece of evidence has a three-bar meter for how much it counts (a little, some, a lot; red
-when it counts against). A bridge's stand-in shows as what it stands for ("Discord, through a bridge", its Matrix id on
-hover).
+when asked, faint. Each account side shows its picture, name, pronouns, handles/accounts, a short bio excerpt, profile
+links, groups and servers it appears in (highlighting shared places), direct-chat message count and recency, or a note
+when no profile has been fetched yet. Each piece of evidence shows its signed effective log-odds weight (after learned
+scaling) alongside a three-bar meter (red when it counts against). Clicking **Why XX%?** on a pair opens the step-by-step
+score breakdown (starting prior → each signal's log-odds shift and running chance, what `jev` read when it judged the
+pair, and any missing signals such as unfetched profiles or unhashed pictures). A bridge's stand-in shows as what it
+stands for ("Discord, through a bridge", its Matrix id on hover).
+
+Merging a pair or group removes the card optimistically while the hub saves it (rolling back on error); **Merge all
+over 90%…** sends all ticked groups in one batched request (`{ batches }`).
 
 To see it on a bigger world: `DITHER_DEMO_SCENARIO=crowd bun run hub -- --demo --adversarial --data <temp dir>
 --port <port>`, then `bun scripts/shots-same-person.ts http://127.0.0.1:<port> <dir>`, which hashes the pictures,
@@ -149,6 +156,6 @@ until you forget them under Message history ("Profile versions").
 - `GET /api/matches` (`?side=` for one side's suggestions, including up to 8 `faint` pairs for the profile's Accounts merge box): `MatchesView`.
 - `POST /api/matches/refresh`: work it out again.
 - `POST /api/matches/decide` `{ key, decision: 'no' | 'later' }`, or `{ key, undo: true }`.
-- `POST /api/matches/merge` `{ sides }`: returns `{ person }`.
+- `POST /api/matches/merge` `{ sides }` (returns `{ person }`) or `{ batches }` (returns `{ persons }` in one flush).
 - `GET /api/matches/pictures?limit=`, `POST /api/matches/pictures` `{ hashes: [{ identityId, url, hash | null }] }`.
 - `GET /api/profiles/collect`: `ProfileCollectStatus`.

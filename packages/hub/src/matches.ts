@@ -165,12 +165,15 @@ const LABEL_SITES: Record<string, { site: string; network?: Network }> = {
 };
 
 /**
- * A handle as a name compares it: Zulip's handle is the address people sign in with, whose own part is the name they
- * picked (sam.lee@example.org is sam.lee) and whose domain everyone at that place shares. Mail's is no name at all.
+ * A handle as a name compares it: Zulip's, Mastodon's and Lemmy's handles include a server domain everyone on that
+ * instance shares (`sam.lee@example.org` → `sam.lee`). Mail's is no name at all.
  */
 export function nameHandle(network: Network, handle: string | null | undefined): string | null {
   if (!handle || network === 'email') return null;
-  if (network === 'zulip' && handle.includes('@')) return handle.slice(0, handle.lastIndexOf('@')) || null;
+  if ((network === 'zulip' || network === 'mastodon' || network === 'lemmy') && handle.includes('@')) {
+    const clean = handle.replace(/^@/, '');
+    return clean.slice(0, clean.lastIndexOf('@')) || null;
+  }
   return handle;
 }
 
@@ -258,9 +261,12 @@ function claimsInText(text: string): Claim[] {
       out.push({ key: `${site}:${h}`, text: `links ${site === 'x' ? 'x.com/' : site === 'telegram' ? 't.me/' : `${site} `}${m[1]}`, ...(network ? { network, handle: h } : {}) });
     }
   // A fediverse handle (@name@server) or a profile link (server/@name): Mastodon's, as Mastodon writes them.
+  const fediHosts = new Set<string>();
   for (const m of text.matchAll(FEDI)) {
-    const h = `${m[1] ?? m[4]}@${m[2] ?? m[3]}`.toLowerCase();
+    const host = (m[2] ?? m[3] ?? '').toLowerCase();
+    const h = `${m[1] ?? m[4]}@${host}`.toLowerCase();
     if (NOT_FEDI.test(m[3] ?? '')) continue;
+    fediHosts.add(host.replace(/^www\./, ''));
     out.push({ key: `mastodon:${h}`, text: `links Mastodon @${h}`, network: 'mastodon', handle: h });
   }
   for (const m of text.matchAll(EMAIL)) {
@@ -273,11 +279,11 @@ function claimsInText(text: string): Claim[] {
     const p = phoneKey(m[0]);
     if (p) out.push({ key: `phone:${p}`, text: `gives a phone number ending ${p.slice(-4)}` });
   }
-  // Personal websites in bios or link URLs (generic platforms are filtered out by domainKey).
+  // Personal websites in bios or link URLs (generic platforms and fediverse instance hosts are filtered out).
   for (const re of [URL_DOMAIN, BARE_DOMAIN])
     for (const m of text.matchAll(re)) {
       const d = domainKey(m[1]);
-      if (d) out.push({ key: `domain:${d}`, text: `links ${d}` });
+      if (d && !fediHosts.has(d)) out.push({ key: `domain:${d}`, text: `links ${d}` });
     }
   return out;
 }
@@ -410,6 +416,10 @@ interface Side {
   claims: Claim[];
   bio: Set<string>;
   bioText: string;
+  pronouns?: string;
+  links: { label: string; value: string; verified?: boolean }[];
+  places: Set<string>;
+  hasProfile: boolean;
   hashes: bigint[];
   /** Sides around them: group mates, profile friends; weights by how small the group was. */
   around: Map<string, number>;
@@ -464,6 +474,9 @@ function load(db: Database, now = Date.now()): Loaded {
         claims: [],
         bio: new Set(),
         bioText: '',
+        links: [],
+        places: new Set(),
+        hasProfile: false,
         hashes: [],
         around: new Map(),
         direct: null,
@@ -490,6 +503,12 @@ function load(db: Database, now = Date.now()): Loaded {
   // Bots stay out: a bot is no one's other account here.
   for (const [id, s] of sides) if (s.idents.every((i) => i.is_bot)) sides.delete(id);
 
+  const spaceNames = new Map<string, string>();
+  for (const r of db.query(`SELECT id, network, native_id, name FROM space WHERE name IS NOT NULL AND name != ''`).all() as Row[]) {
+    const nm = String(r.name).trim();
+    spaceNames.set(r.id, nm);
+    spaceNames.set(`${r.network}\0${r.native_id}`, nm);
+  }
   // Profiles: the last answer, and earlier versions' names and handles (what they went by before).
   for (const r of db.query('SELECT target_id, data FROM about').all() as Row[]) {
     const s = sides.get(sideOf.get(r.target_id) ?? '');
@@ -500,7 +519,7 @@ function load(db: Database, now = Date.now()): Loaded {
     } catch {
       continue;
     }
-    addProfile(s, a, r.target_id, sideOf);
+    addProfile(s, a, r.target_id, sideOf, spaceNames);
   }
   for (const r of db.query('SELECT identity_id, data FROM profile_version').all() as Row[]) {
     const s = sides.get(sideOf.get(r.identity_id) ?? '');
@@ -509,7 +528,7 @@ function load(db: Database, now = Date.now()): Loaded {
       const a = JSON.parse(r.data) as P.PersonAbout;
       addName(s, a.displayName);
       const net = s.idents.find((i) => i.id === r.identity_id)?.network;
-      const h = net === 'zulip' ? nameHandle(net, a.handle) : a.handle;
+      const h = net ? nameHandle(net, a.handle) : a.handle;
       if (h) s.handles.add(norm(h));
       for (const c of claimsOf(a)) if (!s.claims.some((x) => x.key === c.key)) s.claims.push(c);
     } catch {}
@@ -527,14 +546,20 @@ function load(db: Database, now = Date.now()): Loaded {
     }
   }
 
-  // Group mates: the smaller the group, the more it says. Server channels say little, and are left out.
+  // Group mates: the smaller the group, the more it says. Server channels say little, and are left out of scoring,
+  // though server and group names are kept on each side so the page can show where you know them from.
   const groups = new Map<string, string[]>();
-  for (const r of db.query(`SELECT p.conversation_id AS c, p.identity_id AS i FROM participant p JOIN conversation c ON c.id = p.conversation_id WHERE c.shape = 'group'`).all() as Row[]) {
+  for (const r of db.query(`SELECT p.conversation_id AS c, p.identity_id AS i, c.name AS cname FROM participant p JOIN conversation c ON c.id = p.conversation_id WHERE c.shape = 'group'`).all() as Row[]) {
     const sid = sideOf.get(r.i);
     if (!sid || !sides.has(sid)) continue;
+    if (r.cname) sides.get(sid)!.places.add(String(r.cname).trim());
     const l = groups.get(r.c);
     if (l) l.push(sid);
     else groups.set(r.c, [sid]);
+  }
+  for (const r of db.query(`SELECT m.identity_id AS i, sp.name AS sname FROM membership m JOIN space sp ON sp.id = m.space_id WHERE sp.name IS NOT NULL AND sp.name != ''`).all() as Row[]) {
+    const sid = sideOf.get(r.i);
+    if (sid && sides.has(sid)) sides.get(sid)!.places.add(String(r.sname).trim());
   }
   for (const members of groups.values()) {
     if (members.length < 2 || members.length > 60) continue;
@@ -576,17 +601,29 @@ function addName(s: Side, n: string | null | undefined) {
   for (const t of tokens(n)) if (t.length >= 3 && !/^\d+$/.test(t)) s.words.add(t);
 }
 
-function addProfile(s: Side, a: P.PersonAbout, identityId: string, sideOf: Map<string, string>) {
+function addProfile(s: Side, a: P.PersonAbout, identityId: string, sideOf: Map<string, string>, spaceNames: Map<string, string>) {
+  s.hasProfile = true;
   const from = s.idents.find((i) => i.id === identityId)?.network;
   addName(s, a.displayName);
-  const h = from === 'zulip' ? nameHandle(from, a.handle) : a.handle;
+  const h = from === 'zulip' || from === 'mastodon' || from === 'lemmy' ? nameHandle(from, a.handle) : a.handle;
   if (h) s.handles.add(norm(h));
   if (a.username?.name) s.handles.add(norm(a.username.name));
+  if (a.pronouns?.trim() && !s.pronouns) s.pronouns = a.pronouns.trim();
+  for (const l of a.links ?? []) {
+    if (!l.value?.trim() || l.label.toLowerCase() === 'phone') continue;
+    const val = l.value.trim();
+    if (s.links.length < 4 && !s.links.some((x) => x.label.toLowerCase() === l.label.toLowerCase() && x.value.toLowerCase() === val.toLowerCase()))
+      s.links.push({ label: l.label, value: val, ...(l.verified ? { verified: true } : {}) });
+  }
   for (const f of a.facts ?? []) if (/originally known as/i.test(f.label)) addName(s, f.value.replace(/#\d{4}$/, ''));
   for (const c of claimsOf(a)) if (!s.claims.some((x) => x.key === c.key)) s.claims.push({ ...c, ...(from ? { from } : {}) });
   if (a.bio) {
-    s.bioText = a.bio;
+    if (!s.bioText || a.bio.length > s.bioText.length) s.bioText = a.bio;
     for (const w of bioWords(a.bio)) s.bio.add(w);
+  }
+  for (const m of a.mutualSpaces ?? []) {
+    const nm = spaceNames.get(m.id) ?? (from ? spaceNames.get(`${from}\0${m.id}`) : undefined);
+    if (nm) s.places.add(nm);
   }
   // A profile's friends are people around them, as much as a small group's members.
   const net = identityId.split('_')[1];
@@ -707,7 +744,7 @@ const on = (s: Side) => [...s.networks].map(netName).join(' and ');
 
 function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>, domainDf: Map<string, number>): Scored {
   const ev: P.MatchEvidence[] = [];
-  const add = (kind: P.MatchEvidenceKind, text: string, weight: number) => ev.push({ kind, text, weight });
+  const add = (kind: P.MatchEvidenceKind, text: string, weight: number, detail?: string) => ev.push({ kind, text, weight, ...(detail ? { detail } : {}) });
 
   // Claims: what one side's profile says another account of theirs is, and the other side is.
   const claimOne = (x: Side, y: Side): string | null => {
@@ -750,8 +787,8 @@ function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>, domainDf:
   // Pictures: the closest pair of hashes, leaving out pictures many share (a network's default picture).
   let best = 65;
   for (const x of a.hashes) for (const y of b.hashes) if ((L.hashCount.get(x) ?? 0) <= 3) best = Math.min(best, popcount(x ^ y));
-  if (best <= 4) add('picture', best === 0 ? 'The same profile picture' : 'Nearly the same profile picture', W.picture);
-  else if (best <= 9) add('picture', 'A similar profile picture', W.pictureNear);
+  if (best <= 4) add('picture', best === 0 ? 'The same profile picture' : `Nearly the same profile picture (${best}/64 bits apart)`, W.picture);
+  else if (best <= 9) add('picture', `A similar profile picture (${best}/64 bits apart)`, W.pictureNear);
 
   // Names: a handle the same on both, then a name, the rarer the stronger, then close spellings, then a shared word.
   // A handle all digits is a phone number: the contact line above says it already.
@@ -809,10 +846,10 @@ function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>, domainDf:
 
   // Bios alike.
   if (a.bio.size >= 3 && b.bio.size >= 3) {
-    let inter = 0;
-    for (const w of a.bio) if (b.bio.has(w)) inter++;
-    const j = inter / (a.bio.size + b.bio.size - inter);
-    if (j >= 0.25) add('bio', `Bios alike (${Math.round(j * 100)}% of words)`, Math.min(W.bio, W.bio * j * 2.5));
+    const shared: string[] = [];
+    for (const w of a.bio) if (b.bio.has(w)) shared.push(w);
+    const j = shared.length / (a.bio.size + b.bio.size - shared.length);
+    if (j >= 0.25) add('bio', `Bios alike (${Math.round(j * 100)}%): ${shared.slice(0, 4).join(', ')}${shared.length > 4 ? '…' : ''}`, Math.min(W.bio, W.bio * j * 2.5));
   }
 
   // Direct chats with you: one went quiet as the other began (within three weeks), or both going on at once.
@@ -830,7 +867,10 @@ function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>, domainDf:
 
   const key = pairKey(a.id, b.id);
   const m = L.model.get(key);
-  if (m) add('model', `jev read both profiles: ${Math.round(m.p * 100)}% one person`, Math.max(-W.model, Math.min(W.model, Math.log(m.p / (1 - m.p + 1e-6)) * 0.6)));
+  if (m) {
+    const cards = `Account 1 - ${card(a)}\nAccount 2 - ${card(b)}`;
+    add('model', `jev read both profiles: ${Math.round(m.p * 100)}% one person`, Math.max(-W.model, Math.min(W.model, Math.log(m.p / (1 - m.p + 1e-6)) * 0.6)), cards);
+  }
 
   const byKind: Record<string, number> = {};
   for (const e of ev) byKind[e.kind] = (byKind[e.kind] ?? 0) + e.weight;
@@ -901,7 +941,7 @@ function mergedExamples(L: Loaded, df: Map<string, number>, domainDf: Map<string
 /** A side's identities on one network, as a side of its own (for learning from merges already made). */
 function partOf(s: Side, n: Network): Side {
   const idents = s.idents.filter((i) => i.network === n);
-  const p: Side = { ...s, id: `${s.id}#${n}`, idents, networks: new Set([n]), names: new Set(), handles: new Set(), words: new Set(), keys: new Map(), claims: [], bio: new Set(), hashes: [] };
+  const p: Side = { ...s, id: `${s.id}#${n}`, idents, networks: new Set([n]), names: new Set(), handles: new Set(), words: new Set(), keys: new Map(), claims: [], bio: new Set(), links: [], places: new Set(), hashes: [] };
   for (const i of idents) {
     const h = nameHandle(i.network, i.handle);
     for (const x of [i.display_name, i.nickname, h]) addName(p, x);
@@ -915,11 +955,13 @@ function partOf(s: Side, n: Network): Side {
 
 // ------------------------------------------------------------------ the run
 
-/** A short text card of a side for jev: names, handles, networks, bio. No message text. */
+/** A short text card of a side for jev: names, handles, networks, bio, links, places. No message text. */
 function card(s: Side): string {
   const ids = s.idents.map((i) => `${netName(i.network)}${i.handle ? ` ${i.handle}` : ''}${i.display_name && i.display_name !== i.handle ? ` (${i.display_name})` : ''}`).slice(0, 4);
   const bio = s.bioText ? ` Bio: ${s.bioText.replace(/\s+/g, ' ').slice(0, 200)}` : '';
-  return `${s.name}: ${ids.join('; ')}.${bio}`;
+  const links = s.links.length ? ` Links: ${s.links.slice(0, 3).map((l) => `${l.label} ${l.value}`).join(', ')}.` : '';
+  const places = s.places.size ? ` Places: ${[...s.places].slice(0, 3).join(', ')}.` : '';
+  return `${s.name}${s.pronouns ? ` (${s.pronouns})` : ''}: ${ids.join('; ')}.${bio}${links}${places}`;
 }
 
 const hash = (s: string) => {
@@ -928,14 +970,21 @@ const hash = (s: string) => {
   return (h >>> 0).toString(36);
 };
 
-function sideView(s: Side): P.MatchSide {
+function sideView(s: Side, sharedPlaces?: Set<string>): P.MatchSide {
   const avatar = s.idents.find((i) => i.avatar_url)?.avatar_url ?? null;
+  const bio = s.bioText ? s.bioText.replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+  const places = [...s.places].sort((x, y) => Number(!!sharedPlaces?.has(y)) - Number(!!sharedPlaces?.has(x)) || x.localeCompare(y)).slice(0, 4);
   return {
     id: s.id,
     name: s.name,
     avatar,
     identities: s.idents.slice(0, 8).map((i) => ({ id: i.id, network: i.network, handle: i.handle, name: i.nickname ?? i.display_name })),
-    ...(s.direct ? { direct: true } : {}),
+    ...(s.direct ? { direct: true, directMessages: s.direct.n, lastDirectAt: s.direct.last } : {}),
+    ...(bio ? { bio } : {}),
+    ...(s.pronouns ? { pronouns: s.pronouns } : {}),
+    ...(s.links.length ? { links: s.links.slice(0, 3) } : {}),
+    ...(places.length ? { places } : {}),
+    hasProfile: s.hasProfile,
   };
 }
 
@@ -977,7 +1026,36 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
   const limit = opts.limit ?? 400;
   const shownPairs = scored.filter((s) => s.p >= MATCH_SHOWN).slice(0, limit);
 
-  const view = (s: Scored & { p: number }): P.MatchSuggestion => ({ key: s.key, a: sideView(s.a), b: sideView(s.b), p: Math.round(s.p * 1000) / 1000, evidence: s.evidence });
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const base = round2(W.base + (fit?.bias ?? 0));
+  const view = (s: Scored & { p: number }): P.MatchSuggestion => {
+    const sharedPlaces = [...s.a.places].filter((p) => s.b.places.has(p)).slice(0, 4);
+    const sharedSet = sharedPlaces.length ? new Set(sharedPlaces) : undefined;
+    const evidence = s.evidence
+      .map((e): P.MatchEvidence => {
+        const sc = fit?.scales[e.kind] ?? 1;
+        const eff = round2(e.weight * sc);
+        const scaled = !!fit && Math.abs(sc - 1) >= 0.05;
+        return { ...e, weight: eff, ...(scaled ? { rawWeight: round2(e.weight), scale: round2(sc) } : {}) };
+      })
+      .sort((x, y) => Math.abs(y.weight) - Math.abs(x.weight));
+    const missing: string[] = [];
+    if (!s.a.hasProfile && !s.b.hasProfile) missing.push('Neither profile has been fetched yet');
+    else if (!s.a.hasProfile) missing.push(`${s.a.name}'s profile has not been fetched yet`);
+    else if (!s.b.hasProfile) missing.push(`${s.b.name}'s profile has not been fetched yet`);
+    if ((s.a.idents.some((i) => i.avatar_url) && !s.a.hashes.length) || (s.b.idents.some((i) => i.avatar_url) && !s.b.hashes.length)) missing.push('Profile pictures have not been compared yet');
+    if (s.p >= 0.25 && s.p <= 0.9 && !L.model.has(s.key)) missing.push('Local model (jev) has not judged this pair yet');
+    return {
+      key: s.key,
+      a: sideView(s.a, sharedSet),
+      b: sideView(s.b, sharedSet),
+      p: Math.round(s.p * 1000) / 1000,
+      evidence,
+      base,
+      ...(sharedPlaces.length ? { sharedPlaces } : {}),
+      ...(missing.length ? { missing } : {}),
+    };
+  };
   const suggestions = shownPairs.map(view);
   const faint = scored.filter((s) => s.p < MATCH_SHOWN).slice(0, limit).map(view);
 

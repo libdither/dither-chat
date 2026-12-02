@@ -2572,7 +2572,7 @@ export class Store {
 
   private touchDirectsOf(personId: string) {
     const rows = this.db
-      .query(`SELECT DISTINCT p.conversation_id AS id FROM participant p JOIN identity i ON i.id = p.identity_id WHERE i.person_id = ?`)
+      .query(`SELECT DISTINCT p.conversation_id AS id FROM participant p JOIN identity i ON i.id = p.identity_id JOIN conversation c ON c.id = p.conversation_id WHERE i.person_id = ? AND c.shape = 'direct'`)
       .all(personId) as Row[];
     for (const r of rows) this.dirty.conversations.add(r.id);
   }
