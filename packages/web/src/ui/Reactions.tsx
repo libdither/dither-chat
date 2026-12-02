@@ -91,69 +91,105 @@ const QUICK_STEP = 29;
 const QUICK_DRAG_PX = 4;
 
 /**
- * Quick reactions on a network that keeps one reaction per person (Signal, WhatsApp, Telegram, Patreon…):
- * a sliding selection thumb behind the row that glides when clicking to change and can be dragged across slots.
+ * The row that appears over a message on hover: four quick reactions, then the picker.
+ * On networks that keep one reaction per person (`REACTION_RULES[network].exclusive`), the four quick
+ * reactions sit over a sliding selection thumb that animates on click-to-change and can be dragged across slots.
  */
-function ExclusiveQuickReactions({ m }: { m: P.MessageView }) {
-  const live = quickReactions(m.network, 4);
+export function HoverReactions({ m }: { m: P.MessageView }) {
   const [pinned, setPinned] = useState<string[] | null>(null);
   const [drag, setDrag] = useState<{ x: number; target: number } | null>(null);
   const trackRef = useRef<HTMLDivElement>(null);
-  const suppressClick = useRef(false);
-  const clearClick = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const unpinTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cleanupDrag = useRef<(() => void) | null>(null);
-  const draggingRef = useRef(false);
+  const st = useRef<{
+    suppressClick: boolean;
+    clearClick: ReturnType<typeof setTimeout> | null;
+    unpinTimer: ReturnType<typeof setTimeout> | null;
+    cleanupDrag: (() => void) | null;
+    dragging: boolean;
+    prevActive: number;
+    prevKey: string | undefined;
+    lastIdx: number;
+    slide: boolean;
+    fromDrag: boolean;
+    init: boolean;
+    net: P.Network;
+  }>({
+    suppressClick: false,
+    clearClick: null,
+    unpinTimer: null,
+    cleanupDrag: null,
+    dragging: false,
+    prevActive: -1,
+    prevKey: undefined,
+    lastIdx: 0,
+    slide: false,
+    fromDrag: false,
+    init: false,
+    net: m.network,
+  });
 
+  const cancelUnpin = () => {
+    if (st.current.unpinTimer) {
+      clearTimeout(st.current.unpinTimer);
+      st.current.unpinTimer = null;
+    }
+  };
+  const scheduleUnpin = () => {
+    cancelUnpin();
+    st.current.unpinTimer = setTimeout(() => {
+      st.current.unpinTimer = null;
+      if (!st.current.dragging && !trackRef.current?.matches(':hover')) setPinned(null);
+    }, 260);
+  };
+
+  useEffect(
+    () => () => {
+      st.current.cleanupDrag?.();
+      if (st.current.clearClick) clearTimeout(st.current.clearClick);
+      cancelUnpin();
+    },
+    [],
+  );
+
+  if (reactionScope(m.conversationId) !== 'all') return null;
+  const live = quickReactions(m.network, 4);
+  if (!REACTION_RULES[m.network].exclusive) {
+    return (
+      <>
+        {live.map((k) => (
+          <button key={k} class="icon-btn small emoji" title={`React ${k}`} onClick={() => toggleReaction(m, { key: k })}>
+            {k}
+          </button>
+        ))}
+        <AddButton m={m} class="icon-btn small" label="More reactions" />
+      </>
+    );
+  }
+
+  const s = st.current;
   const keys = pinned ?? live;
   const swap = replacing(m);
   const active = swap ? keys.indexOf(swap.key) : -1;
 
   // Slide only when the reaction itself changed between two slots (or settling after a drag),
   // never when appearing fresh from no selection or when the list reorders after unpinning.
-  const prevActive = useRef(active);
-  const prevKey = useRef(swap?.key);
-  const lastIdx = useRef(active >= 0 ? active : 0);
-  const slideRef = useRef(false);
-  const fromDragRef = useRef(false);
-
-  if (active !== prevActive.current || swap?.key !== prevKey.current) {
-    if (fromDragRef.current) slideRef.current = active >= 0;
-    else slideRef.current = prevActive.current >= 0 && active >= 0 && swap?.key !== prevKey.current;
-    prevActive.current = active;
-    prevKey.current = swap?.key;
+  if (!s.init) {
+    s.init = true;
+    s.prevActive = active;
+    s.prevKey = swap?.key;
+    s.lastIdx = active >= 0 ? active : 0;
+  } else if (active !== s.prevActive || swap?.key !== s.prevKey) {
+    if (s.fromDrag) s.slide = active >= 0;
+    else s.slide = s.prevActive >= 0 && active >= 0 && swap?.key !== s.prevKey;
+    s.prevActive = active;
+    s.prevKey = swap?.key;
   }
-  fromDragRef.current = false;
-  if (active >= 0) lastIdx.current = active;
+  s.fromDrag = false;
+  if (active >= 0) s.lastIdx = active;
 
-  const netRef = useRef(m.network);
-  if (netRef.current !== m.network) {
-    netRef.current = m.network;
+  if (s.net !== m.network) {
+    s.net = m.network;
     if (pinned) setPinned(null);
   }
-
-  const cancelUnpin = () => {
-    if (unpinTimer.current) {
-      clearTimeout(unpinTimer.current);
-      unpinTimer.current = null;
-    }
-  };
-  const scheduleUnpin = () => {
-    cancelUnpin();
-    unpinTimer.current = setTimeout(() => {
-      unpinTimer.current = null;
-      if (!draggingRef.current && !trackRef.current?.matches(':hover')) setPinned(null);
-    }, 260);
-  };
-
-  useEffect(
-    () => () => {
-      cleanupDrag.current?.();
-      if (clearClick.current) clearTimeout(clearClick.current);
-      cancelUnpin();
-    },
-    [],
-  );
 
   const onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
@@ -204,26 +240,26 @@ function ExclusiveQuickReactions({ m }: { m: P.MessageView }) {
           if (track.hasPointerCapture(e.pointerId)) track.releasePointerCapture(e.pointerId);
         } catch {}
       }
-      draggingRef.current = false;
-      cleanupDrag.current = null;
+      s.dragging = false;
+      s.cleanupDrag = null;
     };
 
     const finish = (commit: boolean, waitUp = false) => {
       const wasDragging = dragging;
       stop();
       if (!wasDragging) return;
-      suppressClick.current = true;
+      s.suppressClick = true;
       const clearLater = () => {
-        if (clearClick.current) clearTimeout(clearClick.current);
-        clearClick.current = setTimeout(() => {
-          suppressClick.current = false;
-          clearClick.current = null;
+        if (s.clearClick) clearTimeout(s.clearClick);
+        s.clearClick = setTimeout(() => {
+          s.suppressClick = false;
+          s.clearClick = null;
         }, 0);
       };
       if (waitUp) window.addEventListener('pointerup', clearLater, { once: true });
       else clearLater();
-      fromDragRef.current = true;
-      slideRef.current = commit ? true : activeAtStart >= 0;
+      s.fromDrag = true;
+      s.slide = commit ? true : activeAtStart >= 0;
       if (commit && lastTarget !== activeAtStart && snapshot[lastTarget]) {
         void toggleReaction(m, { key: snapshot[lastTarget] });
       }
@@ -235,7 +271,7 @@ function ExclusiveQuickReactions({ m }: { m: P.MessageView }) {
       if (!dragging) {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < QUICK_DRAG_PX) return;
         dragging = true;
-        draggingRef.current = true;
+        s.dragging = true;
         try {
           track.setPointerCapture(e.pointerId);
         } catch {}
@@ -253,8 +289,8 @@ function ExclusiveQuickReactions({ m }: { m: P.MessageView }) {
       }
     };
 
-    cleanupDrag.current?.();
-    cleanupDrag.current = stop;
+    s.cleanupDrag?.();
+    s.cleanupDrag = stop;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onCancel);
@@ -262,70 +298,50 @@ function ExclusiveQuickReactions({ m }: { m: P.MessageView }) {
   };
 
   const thumbShown = drag !== null || active >= 0;
-  const thumbX = drag !== null ? drag.x : lastIdx.current * QUICK_STEP;
+  const thumbX = drag !== null ? drag.x : s.lastIdx * QUICK_STEP;
 
-  return (
-    <div
-      ref={trackRef}
-      class={`quick-reacts${drag ? ' dragging' : ''}`}
-      onPointerEnter={() => {
-        cancelUnpin();
-        if (!pinned) setPinned(live);
-      }}
-      onPointerLeave={() => {
-        if (!draggingRef.current && pinned) scheduleUnpin();
-      }}
-      onPointerDown={onPointerDown}
-    >
-      <span
-        class={`quick-react-thumb${thumbShown ? ' shown' : ''}${!drag && slideRef.current ? ' slide' : ''}`}
-        style={{ '--qr-x': `${thumbX}px` } as any}
-        aria-hidden="true"
-      />
-      {keys.map((k, i) => (
-        <button
-          key={k}
-          data-i={i}
-          class={`icon-btn small emoji${swap?.key === k ? ' on' : ''}${drag?.target === i ? ' drag-over' : ''}`}
-          aria-pressed={swap?.key === k}
-          title={!swap ? `React ${k}` : swap.key === k ? `Take back your ${k}` : `Replace your ${keyText(swap)} with ${k}`}
-          onClick={() => {
-            if (suppressClick.current) {
-              suppressClick.current = false;
-              return;
-            }
-            if (!pinned) {
-              setPinned(live);
-              if (!trackRef.current?.matches(':hover')) scheduleUnpin();
-            }
-            void toggleReaction(m, { key: k });
-          }}
-        >
-          {k}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/** The row that appears over a message on hover: four quick reactions, then the picker. */
-export function HoverReactions({ m }: { m: P.MessageView }) {
-  if (reactionScope(m.conversationId) !== 'all') return null;
-  if (REACTION_RULES[m.network].exclusive) {
-    return (
-      <>
-        <ExclusiveQuickReactions m={m} />
-        <AddButton m={m} class="icon-btn small" label="More reactions" />
-      </>
-    );
-  }
   return (
     <>
-      {quickReactions(m.network, 4).map((k) => (
-        <button key={k} class="icon-btn small emoji" title={`React ${k}`} onClick={() => toggleReaction(m, { key: k })}>
-          {k}
-        </button>
-      ))}
+      <div
+        ref={trackRef}
+        class={`quick-reacts${drag ? ' dragging' : ''}`}
+        onPointerEnter={() => {
+          cancelUnpin();
+          if (!pinned) setPinned(live);
+        }}
+        onPointerLeave={() => {
+          if (!s.dragging && pinned) scheduleUnpin();
+        }}
+        onPointerDown={onPointerDown}
+      >
+        <span
+          class={`quick-react-thumb${thumbShown ? ' shown' : ''}${!drag && s.slide ? ' slide' : ''}`}
+          style={{ '--qr-x': `${thumbX}px` } as any}
+          aria-hidden="true"
+        />
+        {keys.map((k, i) => (
+          <button
+            key={k}
+            data-i={i}
+            class={`icon-btn small emoji${swap?.key === k ? ' on' : ''}${drag?.target === i ? ' drag-over' : ''}`}
+            aria-pressed={swap?.key === k}
+            title={!swap ? `React ${k}` : swap.key === k ? `Take back your ${k}` : `Replace your ${keyText(swap)} with ${k}`}
+            onClick={() => {
+              if (s.suppressClick) {
+                s.suppressClick = false;
+                return;
+              }
+              if (!pinned) {
+                setPinned(live);
+                if (!trackRef.current?.matches(':hover')) scheduleUnpin();
+              }
+              void toggleReaction(m, { key: k });
+            }}
+          >
+            {k}
+          </button>
+        ))}
+      </div>
       <AddButton m={m} class="icon-btn small" label="More reactions" />
     </>
   );
