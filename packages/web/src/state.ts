@@ -156,6 +156,8 @@ interface Prefs {
   channelViews?: Record<string, import('./stream.ts').ChannelView>;
   /** Modifier held while clicking a collapsed group or message in a DM to jump straight there instead of folding. */
   elsewhereJumpKey?: 'shift' | 'ctrl' | 'alt';
+  /** How day dividers in chat timelines (and timestamps in collapsed group activity) show dates. */
+  dayDivider?: import('./format.ts').DayDividerStyle;
 }
 export type { InboxFilter };
 const PREFS_KEY = 'dither-chat:prefs';

@@ -291,7 +291,7 @@
     "js/src/ui/SendLists.tsx.gzip": { "measured": 2505, "budget": 2526 },
     "js/src/ui/ServerParts.tsx.bytes": { "measured": 10607, "budget": 10820 },
     "js/src/ui/ServerParts.tsx.gzip": { "measured": 4124, "budget": 4207 },
-    "js/src/ui/Settings.tsx.bytes": { "measured": 70582, "budget": 71994, "reason": "Settings, About: the version line and the versions this device ran (Version.tsx, version.css); the entry notes the build at start (buildhistory.ts)" },
+    "js/src/ui/Settings.tsx.bytes": { "measured": 72051, "budget": 73493, "reason": "Settings → Appearance: Dates in chats selector (Weekday + date, Relative, Full date, ISO + weekday) and Open group or message in DMs modifier picker" },
     "js/src/ui/Settings.tsx.gzip": { "measured": 21898, "budget": 22336, "reason": "Settings, About: the version line and the versions this device ran (Version.tsx, version.css); the entry notes the build at start (buildhistory.ts)" },
     "js/src/ui/SignalPeople.tsx.bytes": { "measured": 6782, "budget": 6869 },
     "js/src/ui/SignalPeople.tsx.gzip": { "measured": 2635, "budget": 2657 },

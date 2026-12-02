@@ -18,6 +18,16 @@ describe('dates and times', () => {
     expect(dayLabel(day(2026, 10, 4), now)).toBe(new Date(day(2026, 10, 4)).toLocaleDateString(undefined, { weekday: 'long' }));
     expect(dayLabel(day(2026, 9, 1), now)).toBe(new Date(day(2026, 9, 1)).toLocaleDateString(undefined, { weekday: 'short', month: 'long', day: 'numeric' }));
     expect(dayLabel(day(2025, 9, 1), now)).toBe(new Date(day(2025, 9, 1)).toLocaleDateString(undefined, { weekday: 'short', month: 'long', day: 'numeric', year: 'numeric' }));
+
+    // Weekday + date style always includes the calendar date alongside Today / Yesterday / recent weekdays.
+    const todayCal = new Date(day(2026, 10, 7)).toLocaleDateString(undefined, { weekday: 'short', month: 'long', day: 'numeric' });
+    const yestCal = new Date(day(2026, 10, 6)).toLocaleDateString(undefined, { weekday: 'short', month: 'long', day: 'numeric' });
+    const wedCal = new Date(day(2026, 10, 4)).toLocaleDateString(undefined, { weekday: 'short', month: 'long', day: 'numeric' });
+    expect(dayLabel(day(2026, 10, 7), now, 'date')).toBe(`Today · ${todayCal}`);
+    expect(dayLabel(day(2026, 10, 6), now, 'date')).toBe(`Yesterday · ${yestCal}`);
+    expect(dayLabel(day(2026, 10, 4), now, 'date')).toBe(wedCal);
+    expect(dayLabel(day(2026, 10, 4), now, 'full')).toBe(new Date(day(2026, 10, 4)).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }));
+    expect(dayLabel(day(2026, 10, 4), now, 'iso')).toBe(`2026-11-04 · ${new Date(day(2026, 10, 4)).toLocaleDateString(undefined, { weekday: 'short' })}`);
   });
   test('a time to the minute that says which day (reaction times, docs/reactions.md "When")', () => {
     const now = new Date(2026, 10, 7, 15, 0).getTime();
@@ -28,6 +38,8 @@ describe('dates and times', () => {
     expect(stamp(at(2026, 10, 4), now)).toBe(`${new Date(at(2026, 10, 4)).toLocaleDateString(undefined, { weekday: 'short' })} ${t}`);
     expect(stamp(at(2026, 9, 1), now)).toBe(`${new Date(at(2026, 9, 1)).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, ${t}`);
     expect(stamp(at(2025, 9, 1), now)).toBe(`${new Date(at(2025, 9, 1)).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}, ${t}`);
+    expect(stamp(at(2026, 10, 4), now, 'date')).toBe(`${new Date(at(2026, 10, 4)).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}, ${t}`);
+    expect(stamp(at(2026, 10, 4), now, 'iso')).toBe(`2026-11-04 ${t}`);
   });
   test("a list's ages: each day's label kept, the same as formatting every time", () => {
     const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
