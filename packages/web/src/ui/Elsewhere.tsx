@@ -172,25 +172,26 @@ export function pinAnchor(anchor: HTMLElement | null) {
 const jumpModHeld = signal(false);
 let modListeners = 0;
 
+const syncJumpMod = (e: KeyboardEvent | MouseEvent) => {
+  const next = jumpModPressed(e);
+  if (jumpModHeld.value !== next) jumpModHeld.value = next;
+};
+const clearJumpMod = () => {
+  if (jumpModHeld.value) jumpModHeld.value = false;
+};
+
 function useJumpMod(): boolean {
   useEffect(() => {
-    const sync = (e: KeyboardEvent | MouseEvent) => {
-      const next = jumpModPressed(e);
-      if (jumpModHeld.value !== next) jumpModHeld.value = next;
-    };
-    const clear = () => {
-      if (jumpModHeld.value) jumpModHeld.value = false;
-    };
     if (modListeners++ === 0) {
-      window.addEventListener('keydown', sync);
-      window.addEventListener('keyup', sync);
-      window.addEventListener('blur', clear);
+      window.addEventListener('keydown', syncJumpMod);
+      window.addEventListener('keyup', syncJumpMod);
+      window.addEventListener('blur', clearJumpMod);
     }
     return () => {
       if (--modListeners === 0) {
-        window.removeEventListener('keydown', sync);
-        window.removeEventListener('keyup', sync);
-        window.removeEventListener('blur', clear);
+        window.removeEventListener('keydown', syncJumpMod);
+        window.removeEventListener('keyup', syncJumpMod);
+        window.removeEventListener('blur', clearJumpMod);
         jumpModHeld.value = false;
       }
     };
@@ -307,6 +308,13 @@ function ReplyCue({ e, compact = false }: { e: Pick<P.ElsewhereView, 'awaits' | 
   );
 }
 
+/** Mount heavy accordion contents lazily on first reveal, then keep mounted so subsequent fold/unfold transitions glide. */
+function useEver(flag: boolean): boolean {
+  const [seen, setSeen] = useState(flag);
+  if (flag && !seen) setSeen(true);
+  return seen || flag;
+}
+
 /**
  * Everything a person wrote elsewhere (groups, channels, multi-person email threads and public posts) across an
  * inter-DM gap, drawn on soft borderless veils as a switchable rollup + whisper row(s).
@@ -316,6 +324,8 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
   const [rollupOpen, setRollupOpen] = useHeldState(`${gapKey}:rollup`, false);
   const [mode, setMode] = useHeldState<'group' | 'time'>(`${gapKey}:mode`, 'group');
   const [quieterOpen, setQuieterOpen] = useHeldState(`${gapKey}:quieter`, false);
+  const rollupMounted = useEver(rollupOpen);
+  const quieterMounted = useEver(quieterOpen);
   const modJump = useJumpMod();
 
   const runs = placeRuns(items);
@@ -373,6 +383,7 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
             </button>
             <div class={`ew-acc ${rollupOpen ? 'open' : ''}`} aria-hidden={!rollupOpen}>
               <div class="ew-acc-in">
+                {rollupMounted && (
                 <div class="ew-body">
                   <button
                     class="ew-rail-hit"
@@ -450,19 +461,23 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
                           </div>
                           <div class={`ew-acc ${quieterOpen ? 'open' : ''}`} aria-hidden={!quieterOpen}>
                             <div class="ew-acc-in">
-                              {quieterRuns.map((r) => (
-                                <PlaceRow key={r.place} gapKey={gapKey} person={person} r={r} variant="rollup" />
-                              ))}
-                              <button
-                                class="ew-link ew-fold-quiet"
-                                data-track="elsewhere quieter fold"
-                                onClick={(e) => {
-                                  pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-morph'));
-                                  setQuieterOpen(false);
-                                }}
-                              >
-                                <Icon name="fold" size={10} /> Fold quieter
-                              </button>
+                              {quieterMounted && (
+                                <>
+                                  {quieterRuns.map((r) => (
+                                    <PlaceRow key={r.place} gapKey={gapKey} person={person} r={r} variant="rollup" />
+                                  ))}
+                                  <button
+                                    class="ew-link ew-fold-quiet"
+                                    data-track="elsewhere quieter fold"
+                                    onClick={(e) => {
+                                      pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-morph'));
+                                      setQuieterOpen(false);
+                                    }}
+                                  >
+                                    <Icon name="fold" size={10} /> Fold quieter
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -472,6 +487,7 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
                     buckets.map((b) => <TimeBucketRow key={b.key} gapKey={gapKey} person={person} bucket={b} />)
                   )}
                 </div>
+                )}
               </div>
             </div>
           </div>
@@ -491,6 +507,7 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
  */
 function PlaceRow({ gapKey, person, r, variant }: { gapKey: string; person: P.PersonView; r: PlaceRun; variant: 'whisper' | 'rollup' | 'quiet' }) {
   const [open, setOpen] = useHeldState(`${gapKey}:p:${r.place}`, false);
+  const mounted = useEver(open);
   const first = person.name.split(' ')[0];
   const target = focusItem(r);
   const title = elsewhereTitle(target);
@@ -570,7 +587,7 @@ function PlaceRow({ gapKey, person, r, variant }: { gapKey: string; person: P.Pe
       </div>
       <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
         <div class="ew-acc-in">
-          <PlaceTranscript gapKey={gapKey} person={person} r={r} cueKind={cueKind} hideSub onCollapse={() => setOpen(false)} />
+          {mounted && <PlaceTranscript gapKey={gapKey} person={person} r={r} cueKind={cueKind} hideSub onCollapse={() => setOpen(false)} />}
         </div>
       </div>
     </div>
@@ -580,6 +597,7 @@ function PlaceRow({ gapKey, person, r, variant }: { gapKey: string; person: P.Pe
 /** One chronological time chapter inside "By time" — left `↗` button opens that message; clicking anything else collapses (Shift/Ctrl/Alt+click jumps). */
 function TimeBucketRow({ gapKey, person, bucket }: { gapKey: string; person: P.PersonView; bucket: TimeBucket }) {
   const [open, setOpen] = useHeldState(`${gapKey}:b:${bucket.key}`, false);
+  const mounted = useEver(open);
 
   const expand = (e: MouseEvent) => {
     pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-block'));
@@ -609,6 +627,7 @@ function TimeBucketRow({ gapKey, person, bucket }: { gapKey: string; person: P.P
       </div>
       <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
         <div class="ew-acc-in">
+          {mounted && (
           <div class="ew-body">
             <button class="ew-rail-hit" aria-label={`Collapse ${bucket.label}`} title={`Collapse ${bucket.label}`} onClick={collapse} />
             <button class="ew-bucket-head" aria-label={`Collapse ${bucket.label}`} title={`Collapse ${bucket.label}`} onClick={collapse}>
@@ -659,6 +678,7 @@ function TimeBucketRow({ gapKey, person, bucket }: { gapKey: string; person: P.P
               })}
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>
@@ -874,6 +894,7 @@ function PlaceTranscript({
   onCollapse: () => void;
 }) {
   const [showEarlier, setShowEarlier] = useHeldState(`${gapKey}:e:${r.place}`, false);
+  const earlierMounted = useEver(showEarlier);
   const first = person.name.split(' ')[0];
   const target = focusItem(r);
   const title = elsewhereTitle(target);
@@ -1023,6 +1044,7 @@ function PlaceTranscript({
           </div>
           <div class={`ew-acc ${showEarlier ? 'open' : ''}`} aria-hidden={!showEarlier}>
             <div class="ew-acc-in">
+              {earlierMounted && (
               <div class="ew-msgs ew-older-list">
                 <button
                   class="ew-older-fold"
@@ -1035,6 +1057,7 @@ function PlaceTranscript({
                 </button>
                 {earlierEntries.map((entry) => renderEntry(entry, (e) => toggleEarlier(e, false)))}
               </div>
+              )}
             </div>
           </div>
         </div>
