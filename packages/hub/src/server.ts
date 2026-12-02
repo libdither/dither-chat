@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import type * as P from '@dither-chat/protocol';
 import type { DownloadAs } from '@dither-chat/protocol';
 import { chatIdOf, chatRef, chatRoutes, chatView, chooseRoute, defaultRoute, isEmailRoute, parseCursor } from './chats.ts';
-import { ATTACHMENT_LIMITS, CALENDAR_URL_DEFAULT, LIVE_RESUME, calendarAccountUrl, CLICK_BODY_MAX, directTarget, discordEmojiUrl, downloadsAs, IMPORT_CHUNK, KEPT_KINDS, MAX_UPLOAD, NETWORK_META, NETWORKS, postIdOf, PICTURE_MAX as P_PICTURE_MAX, PICTURE_TYPES as P_PICTURE_TYPES, RETENTION_GUARDED, RULE_LEVELS, CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, RUNGS, sendBlocker, UPLOAD_CHUNK, WATCH_EVERY } from '@dither-chat/protocol';
+import { ATTACHMENT_LIMITS, CALENDAR_URL_DEFAULT, LIVE_RESUME, calendarAccountUrl, CLICK_BODY_MAX, directTarget, discordEmojiUrl, downloadsAs, formatLimitMb, IMPORT_CHUNK, KEPT_KINDS, MAX_UPLOAD, NETWORK_META, NETWORKS, postIdOf, PICTURE_MAX as P_PICTURE_MAX, PICTURE_TYPES as P_PICTURE_TYPES, RETENTION_GUARDED, RULE_LEVELS, CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, RUNGS, sendBlocker, UPLOAD_CHUNK, WATCH_EVERY } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { ACCOUNT_COLORS, loudViewOf, type Store } from './store.ts';
 import type { AdapterSocketData, Supervisor } from './supervisor.ts';
@@ -22,6 +22,7 @@ import type { LoudLearner } from './loudlearn.ts';
 import { selfIds, type Scorecard } from './scorecard.ts';
 import { attentionReport } from './attnreport.ts';
 import { cleanFileName, Uploads } from './uploads.ts';
+import { TransformManager } from './transform.ts';
 import { ImportRunner } from './imports/engine.ts';
 import { GapFill } from './imports/gapfill.ts';
 import { Jobs } from './jobs.ts';
@@ -420,6 +421,8 @@ export class HubServer {
   readonly moderation: Moderation;
   /** Send later, saved on the network, previews off (sendextras.ts, docs/sending.md). */
   readonly sendExtras: SendExtras;
+  /** Hub-side upload inspection and compression/transcoding (transform.ts, docs/uploads.md). */
+  readonly transforms: TransformManager;
   /** Your marks on whether a message needs a reply (replymarks.ts). */
   private get marks(): ReplyMarks {
     return (this._marks ??= new ReplyMarks(this.store));
@@ -450,6 +453,7 @@ export class HubServer {
     if (!existsSync(opts.dataDir)) mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 });
     this.auth = new Auth(opts.dataDir);
     this.uploads = new Uploads(join(opts.dataDir, 'uploads'));
+    this.transforms = new TransformManager(this.uploads, opts.dataDir, { onUpdate: (job) => this.broadcast([{ t: 'uploadTransform', job }]) });
     // Mail's outbox sends files uploaded the same way (mail/outbox.ts).
     if (opts.mail) opts.mail.outbox.files = this.uploads;
     this.imports = new ImportSources(opts.dataDir, (msg) => console.warn(msg));
@@ -510,8 +514,15 @@ export class HubServer {
       logged: () => ({ presence: store.logsPresence(), statuses: store.logsStatuses() }),
     });
     this.theirAnswers = new Answers({ db: store.db, clocks: this.clocks });
-    this.matches = new SameMatches({ store, file: opts.matches?.file ?? null, jevUrl: opts.matches?.jevUrl ?? null, log: (l) => console.log(l), flush: () => this.flush() });
     this.closeness = new Closeness({ store, file: opts.matches?.file ?? null, log: (l) => console.log(l) });
+    this.matches = new SameMatches({
+      store,
+      file: opts.matches?.file ?? null,
+      jevUrl: opts.matches?.jevUrl ?? null,
+      closeness: () => this.closeness.peek(),
+      log: (l) => console.log(l),
+      flush: () => this.flush(),
+    });
     this.searchThread = opts.searchFile ? new SearchThread({ store, file: opts.searchFile, secret: opts.secret, log: (l) => console.log(l) }) : null;
     // Its timer starts in start() with the others: a hub built and never started (a test's) runs nothing after its
     // store closes.
@@ -549,6 +560,7 @@ export class HubServer {
       pickAccount: (c, a) => this.pickAccount(c, a),
       files: (ids) => this.uploads.names(ids),
       dropFiles: (ids) => this.uploads.remove(ids),
+      checkAttachments: (cid, aid, ids) => this.checkAttachments(cid, aid, ids, false),
       broadcast: (evs) => this.broadcast(evs),
       flush: () => this.flush(),
       messages: (ids) => {
@@ -563,6 +575,7 @@ export class HubServer {
       broadcast: (evs) => this.broadcast(evs),
       files: (ids) => this.uploads.names(ids),
       dropFiles: (ids) => this.uploads.remove(ids),
+      checkAttachments: (cid, aid, ids) => this.checkAttachments(cid, aid, ids, true),
       told: (row) => this.heldTold(row),
       clock: opts.clock,
       upload: (id) => this.uploads.state(id),
@@ -573,7 +586,7 @@ export class HubServer {
     });
     this.uploads.onWhole = (id) => this.queue.uploaded(id);
     this.uploads.sent = (id) => this.queue.sentUpload(id);
-    this.uploads.held = () => new Set([...this.sendExtras.later.heldUploads(), ...this.queue.heldUploads()]);
+    this.uploads.held = () => new Set([...this.sendExtras.later.heldUploads(), ...this.queue.heldUploads(), ...this.transforms.heldUploads()]);
     store.reminderDue = (r) => {
       const w = reminderWords(store.db, r);
       const cid = w.conversationId;
@@ -721,6 +734,7 @@ export class HubServer {
     clearInterval(this.pruneTimer);
     this.sendExtras.later.stop();
     this.queue.stop();
+    this.transforms.stop();
     this.timelines.stop();
     this.follows.stop();
     this.importer.stop();
@@ -1491,12 +1505,31 @@ export class HubServer {
       return ok();
     }
     if (path === '/api/matches/merge' && method === 'POST') {
-      const b = await body<{ sides?: unknown }>();
+      const b = await body<{ sides?: unknown; batches?: unknown }>();
+      if (b.batches !== undefined) {
+        if (!Array.isArray(b.batches) || b.batches.length > 200 || !b.batches.every((g) => Array.isArray(g) && g.length <= 50 && g.every((x) => typeof x === 'string')))
+          return bad('batches: lists of ids to make one person each');
+        try {
+          const { persons, undoId } = this.matches.mergeManyWithUndo(b.batches as string[][]);
+          return ok({ persons, undoId });
+        } catch (e) {
+          return bad((e as Error).message, (e as { status?: number }).status ?? 400);
+        }
+      }
       if (!Array.isArray(b.sides) || b.sides.length > 50 || !b.sides.every((x) => typeof x === 'string')) return bad('sides: the ids to make one person');
       try {
-        const person = this.matches.merge(b.sides as string[]);
-        this.flush();
-        return ok({ person });
+        const { persons, undoId } = this.matches.mergeManyWithUndo([b.sides as string[]]);
+        return ok({ person: persons[0], undoId });
+      } catch (e) {
+        return bad((e as Error).message, (e as { status?: number }).status ?? 400);
+      }
+    }
+    if (path === '/api/matches/unmerge' && method === 'POST') {
+      const b = await body<{ undoId?: unknown }>();
+      if (typeof b.undoId !== 'string' || !/^u_[a-z0-9_]{2,64}$/.test(b.undoId)) return bad('undoId: the id returned by /api/matches/merge');
+      try {
+        const { restoredKeys } = this.matches.unmerge(b.undoId);
+        return ok({ restoredKeys });
       } catch (e) {
         return bad((e as Error).message, (e as { status?: number }).status ?? 400);
       }
@@ -2207,6 +2240,35 @@ export class HubServer {
         if (path === '/api/uploads/start' && method === 'POST') {
           const b = await body<{ name?: string; mime?: string; size?: number }>();
           return ok(this.uploads.start(cleanFileName(typeof b.name === 'string' ? b.name : null, false), String(b.mime ?? ''), Number(b.size)));
+        }
+        if (path === '/api/uploads/tools' && method === 'GET') {
+          return ok(this.transforms.availability());
+        }
+        if ((m = path.match(/^\/api\/uploads\/transforms\/(tx_[0-9a-f]{20})$/))) {
+          if (method === 'GET') {
+            const job = this.transforms.get(m[1]);
+            return job ? ok(job) : bad('no such transform job', 404);
+          }
+          if (method === 'DELETE') {
+            const job = this.transforms.cancel(m[1]);
+            return job ? ok(job) : bad('no such transform job', 404);
+          }
+        }
+        if ((m = path.match(/^\/api\/uploads\/([0-9a-f]{24})\/file$/)) && method === 'GET') {
+          return this.serveUploadFile(req, m[1]);
+        }
+        if ((m = path.match(/^\/api\/uploads\/([0-9a-f]{24})\/options$/)) && method === 'POST') {
+          const b = await body<{ targetBytes?: number; conversationId?: string; accountId?: string }>();
+          const targetBytes = this.resolveTransformTarget(b);
+          if (!targetBytes) return bad('specify targetBytes or a conversationId with a file limit', 400);
+          return ok((await this.transforms.options(m[1], targetBytes)).view);
+        }
+        if ((m = path.match(/^\/api\/uploads\/([0-9a-f]{24})\/transform$/)) && method === 'POST') {
+          const b = await body<{ optionId?: string; targetBytes?: number; conversationId?: string; accountId?: string }>();
+          if (typeof b.optionId !== 'string' || !b.optionId) return bad('optionId is required', 400);
+          const targetBytes = this.resolveTransformTarget(b);
+          if (!targetBytes) return bad('specify targetBytes or a conversationId with a file limit', 400);
+          return ok(await this.transforms.start(m[1], b.optionId, targetBytes));
         }
         if ((m = path.match(/^\/api\/uploads\/([0-9a-f]{24})$/))) {
           if (method === 'GET') {
@@ -3137,10 +3199,10 @@ export class HubServer {
     const accCaps = JSON.parse(acc.capabilities) as P.Capability[];
     const name = NETWORK_META[conv.network].name;
     if (files.length) {
-      const limit = ATTACHMENT_LIMITS[conv.network];
+      const limit = s.effectiveAttachmentLimit(conversationId, accountId) ?? ATTACHMENT_LIMITS[conv.network];
       if (!accCaps.includes('sendMedia')) return bad(`${acc.label} cannot send files on ${name}`, 409);
       if (files.length > limit.files) return bad(`${name} takes ${limit.files} files at a time`, 413);
-      if (files.some((f) => f.size > limit.bytes)) return bad(`${name} takes files up to ${limit.bytes / 1024 / 1024} MB`, 413);
+      if (files.some((f) => f.size > limit.bytes)) return bad(`${name} takes files up to ${formatLimitMb(limit.bytes)}`, 413);
     }
     // Asked for, but not something this account does: refused rather than sent with a ping or a sound after all.
     const can = accCaps;
@@ -3156,11 +3218,14 @@ export class HubServer {
     const text = lowerForSend(s, conversationId, accCaps, b.body ?? '');
     const preview = files.length || sticker ? null : await this.linkPreview(accountId, text);
     let result: unknown;
+    const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+    // Scale file send timeout with payload size (~8 s per MB, floor 180 s, cap 10 min) so larger files don't land in doubt.
+    const sendTimeout = files.length ? Math.min(600_000, Math.max(180_000, 60_000 + Math.ceil(totalBytes / (128 * 1024)) * 1000)) : undefined;
     try {
       result = await this.sup.command(
         accountId,
         { t: 'send', conversation: conv.nativeId, body: text, replyTo, ...(files.length ? { attachments: files } : {}), ...(preview ? { preview } : {}), ...(sticker ? { sticker } : {}), ...(media.viewOnce ? { viewOnce: true } : {}), ...extras },
-        files.length ? 180_000 : undefined,
+        sendTimeout,
       );
     } finally {
       if (preview?.image) rmSync(preview.image, { force: true });
@@ -3250,6 +3315,72 @@ export class HubServer {
     } catch (e) {
       return { error: `The network refused it: ${(e as Error).message}`, status: 502 };
     }
+  }
+
+  /** Resolves the byte limit for /options and /transform from explicit targetBytes or a conversation+account. */
+  private resolveTransformTarget(b: { targetBytes?: number; conversationId?: string; accountId?: string }): number | null {
+    if (typeof b.targetBytes === 'number' && Number.isFinite(b.targetBytes) && b.targetBytes > 0) return Math.floor(b.targetBytes);
+    if (typeof b.conversationId === 'string' && b.conversationId) {
+      const accountId = typeof b.accountId === 'string' && b.accountId ? b.accountId : this.pickAccount(b.conversationId);
+      const lim = this.store.effectiveAttachmentLimit(b.conversationId, accountId);
+      if (lim && lim.bytes > 0) return lim.bytes;
+    }
+    return null;
+  }
+
+  /** Serves a completed upload's bytes for composer preview, with Range support and strict inline/sandbox headers. */
+  private serveUploadFile(req: Request, id: string): Response {
+    const f = this.uploads.file(id);
+    if (!f) return Response.json({ error: 'upload not found or still uploading' }, { status: 404 });
+    const head = new Uint8Array(64);
+    const fd = openSync(f.path, 'r');
+    let n = 0;
+    try {
+      n = readSync(fd, head, 0, head.length, 0);
+    } finally {
+      closeSync(fd);
+    }
+    const mime = sniffMime(head.subarray(0, n)) ?? f.mime;
+    const headers: Record<string, string> = {
+      ...mediaHeaders(f.name, id, mime),
+      'cache-control': 'private, no-store',
+      'accept-ranges': 'bytes',
+    };
+    const file = Bun.file(f.path);
+    const range = req.headers.get('range');
+    if (range) {
+      const rm = range.match(/^bytes=(\d*)-(\d*)$/);
+      if (!rm || (!rm[1] && !rm[2])) {
+        return new Response(null, { status: 416, headers: { ...headers, 'content-range': `bytes */${f.size}` } });
+      }
+      let start = rm[1] ? Number(rm[1]) : Math.max(0, f.size - Number(rm[2]));
+      let end = rm[1] ? (rm[2] ? Math.min(f.size - 1, Number(rm[2])) : f.size - 1) : f.size - 1;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= f.size || end < start) {
+        return new Response(null, { status: 416, headers: { ...headers, 'content-range': `bytes */${f.size}` } });
+      }
+      const len = end - start + 1;
+      return new Response(file.slice(start, end + 1), {
+        status: 206,
+        headers: { ...headers, 'content-range': `bytes ${start}-${end}/${f.size}`, 'content-length': String(len) },
+      });
+    }
+    return new Response(file, { status: 200, headers: { ...headers, 'content-length': String(f.size) } });
+  }
+
+  /** Checks declared upload sizes (and optionally count) against the destination's effective limit before queuing/scheduling. */
+  private checkAttachments(conversationId: string, requested: string | undefined, ids: string[], checkCount: boolean): { error: string; status: number } | null {
+    if (!ids.length) return null;
+    const conv = this.store.nativeOf('conversation', conversationId);
+    if (!conv) return null;
+    const accountId = requested ?? this.pickAccount(conversationId);
+    const limit = this.store.effectiveAttachmentLimit(conversationId, accountId) ?? ATTACHMENT_LIMITS[conv.network];
+    const name = NETWORK_META[conv.network].name;
+    if (checkCount && ids.length > limit.files) return { error: `${name} takes ${limit.files} files at a time`, status: 413 };
+    for (const id of ids) {
+      const st = this.uploads.state(id);
+      if (st && st.size > limit.bytes) return { error: `${name} takes files up to ${formatLimitMb(limit.bytes)}`, status: 413 };
+    }
+    return null;
   }
 
   private sendRefusal(conversationId: string, accountId: string | null): string | null {

@@ -106,7 +106,7 @@ describe('a piece at a time', () => {
     const s = u.start('p', '', 4);
     expect(await status(u.write(s.id, 0, body(['12345'])))).toBe(413);
     expect(u.state(s.id)!.received).toBe(0);
-    expect(() => u.start('p', '', 25 * 1024 * 1024 + 1)).toThrow('the hub takes files up to 25 MB');
+    expect(() => u.start('p', '', 250 * 1024 * 1024 + 1)).toThrow('the hub takes files up to 250 MB');
     expect(() => u.start('p', '', 0)).toThrow('empty file');
     expect(() => u.start('p', '', NaN)).toThrow();
     expect(await status(u.write('0'.repeat(24), 0, body(['x'])))).toBe(404);

@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { dirname, join } from 'node:path';
 import { hubId, randomId } from '@dither-chat/protocol/ids';
 import type * as P from '@dither-chat/protocol';
-import { calendarAccountUrl, canonicalReactionKey, CUT_SETTINGS_DEFAULT, DEFAULT_RETENTION, isPictureLayout, MENTION_SCOPES, parseSearch, PROTOCOL_VERSION, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
+import { calendarAccountUrl, canonicalReactionKey, CUT_SETTINGS_DEFAULT, DEFAULT_RETENTION, effectiveAttachmentLimit, isPictureLayout, MENTION_SCOPES, normalizeUploadLimits, parseSearch, PROTOCOL_VERSION, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
 import { activityChart, type Zone } from './activitychart.ts';
 import { binsFor, estimateMessages, snowflakeTime, type ChannelInput } from './msgcount.ts';
 import { Journal } from './journal.ts';
@@ -52,6 +52,7 @@ export interface AccountRow {
   attention: string | null;
   capabilities: string;
   live_view: string | null;
+  upload_limits: string | null;
   enabled: number;
   demo: number;
   position: number;
@@ -64,6 +65,15 @@ type MediaSigner = (raw: string | null | undefined, accountId: string | null | u
 export interface SearchOptions {
   typing?: boolean;
   people?: boolean;
+}
+
+/** Pre-merge rows captured so Same person? merges can be undone cleanly. */
+export interface MergeSnapshot {
+  persons: Row[];
+  identities: { id: string; person_id: string | null }[];
+  chatRoutes: Row[];
+  folderItems: Row[];
+  notifyRules: Row[];
 }
 
 /** Objects touched since the last flush; the server turns these into ClientEvents. */
@@ -421,6 +431,8 @@ export class Store {
       this.addColumns('reaction', { at: 'INTEGER', at_exact: 'INTEGER NOT NULL DEFAULT 0' });
       this.addColumns('catchup_hole', { named: 'TEXT' });
       this.addColumns('catchup_task', { unsure: 'INTEGER NOT NULL DEFAULT 0' });
+      this.addColumns('account', { upload_limits: 'TEXT' });
+      this.addColumns('space', { upload_limits: 'TEXT' });
       const oldTriage = this.setAsideTriage();
       const oldLog = this.setAside('change_log', 'actor_id', ['change_log_target']);
       this.db.exec(schema);
@@ -885,7 +897,7 @@ export class Store {
     return this.account(id)!;
   }
 
-  updateAccount(id: string, patch: Partial<Pick<AccountRow, 'label' | 'color' | 'config' | 'enabled' | 'status' | 'attention' | 'live_view' | 'capabilities' | 'self_identity'>>) {
+  updateAccount(id: string, patch: Partial<Pick<AccountRow, 'label' | 'color' | 'config' | 'enabled' | 'status' | 'attention' | 'live_view' | 'capabilities' | 'self_identity' | 'upload_limits'>>) {
     const keys = Object.keys(patch) as (keyof typeof patch)[];
     if (!keys.length) return;
     this.db.query(`UPDATE account SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => patch[k] as any), id);
@@ -1053,6 +1065,13 @@ export class Store {
           // A thread's following and tags, a forum's tags (threads.ts).
           ingestThreadFacts(this, acc, ev.conversation);
           break;
+        case 'uploadLimits': {
+          const clean = ev.limits ? normalizeUploadLimits(ev.limits) : null;
+          const next = clean ? JSON.stringify(clean) : null;
+          const cur = (this.db.query('SELECT upload_limits FROM account WHERE id = ?').get(acc.id) as { upload_limits: string | null } | null)?.upload_limits ?? null;
+          if (cur !== next) this.updateAccount(acc.id, { upload_limits: next });
+          break;
+        }
         case 'leave':
           this.leave(acc, ev.kind, ev.nativeId);
           break;
@@ -1659,7 +1678,7 @@ export class Store {
     const id = hubId('spc', acc.network, f.nativeId);
     const before = this.placeSig('space', id);
     const parentsBefore = this.parentsOf('space', id);
-    const was = this.db.query('SELECT name, topic, icon_url FROM space WHERE id = ?').get(id) as Row | null;
+    const was = this.db.query('SELECT name, topic, icon_url, upload_limits FROM space WHERE id = ?').get(id) as Row | null;
     // A fact without a name (Discord's client sends some servers with theirs only under `properties`) keeps the
     // name the hub has; a new place without one is named '' until a fact names it, rather than failing the event.
     const name: string = typeof f.name === 'string' ? f.name : (was?.name ?? '');
@@ -1669,13 +1688,16 @@ export class Store {
         ['topic', was.topic, f.topic],
         ['avatar', was.icon_url, f.iconUrl],
       ]);
+    const uploadLimits =
+      f.uploadLimits === undefined ? (was?.upload_limits ?? null) : f.uploadLimits === null ? null : ((n) => (n ? JSON.stringify(n) : null))(normalizeUploadLimits(f.uploadLimits));
     this.db
       .query(
-        `INSERT INTO space (id, network, native_id, kind, name, topic, icon_url, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO space (id, network, native_id, kind, name, topic, icon_url, upload_limits, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (network, native_id) DO UPDATE SET kind = excluded.kind, name = excluded.name,
-           topic = COALESCE(excluded.topic, topic), icon_url = COALESCE(excluded.icon_url, icon_url), updated_at = excluded.updated_at`,
+           topic = COALESCE(excluded.topic, topic), icon_url = COALESCE(excluded.icon_url, icon_url),
+           upload_limits = excluded.upload_limits, updated_at = excluded.updated_at`,
       )
-      .run(id, acc.network, f.nativeId, f.kind, name, f.topic ?? null, f.iconUrl ?? null, Date.now());
+      .run(id, acc.network, f.nativeId, f.kind, name, f.topic ?? null, f.iconUrl ?? null, uploadLimits, Date.now());
     this.ensureVantage(acc.id, 'space', id, f.mute);
     if (f.parents) {
       this.db.query(`DELETE FROM space_edge WHERE child_kind = 'space' AND child_id = ?`).run(id);
@@ -2513,6 +2535,102 @@ export class Store {
     this.personsChanged?.([intoId]);
   }
 
+  /** Capture person/identity/pref rows for a set of sides before merging, so undo can restore them verbatim. */
+  snapshotPersonsForMerge(sideIds: readonly string[]): MergeSnapshot {
+    const personIds = new Set<string>();
+    const identIds = new Set<string>();
+    for (const id of sideIds) {
+      if (id.startsWith('per_')) personIds.add(id);
+      else identIds.add(id);
+    }
+    if (identIds.size) {
+      const rows = this.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify([...identIds])) as Row[];
+      for (const r of rows) if (r.person_id) personIds.add(r.person_id as string);
+    }
+    const pList = [...personIds];
+    const pJson = JSON.stringify(pList);
+    const iJson = JSON.stringify([...identIds]);
+    const identities = (
+      pList.length && identIds.size
+        ? this.db.query('SELECT id, person_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?)) OR id IN (SELECT value FROM json_each(?))').all(pJson, iJson)
+        : pList.length
+          ? this.db.query('SELECT id, person_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?))').all(pJson)
+          : identIds.size
+            ? this.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(iJson)
+            : []
+    ) as { id: string; person_id: string | null }[];
+    const persons = pList.length ? (this.db.query('SELECT * FROM person WHERE id IN (SELECT value FROM json_each(?))').all(pJson) as Row[]) : [];
+    const chatIds = JSON.stringify(pList.map((id) => `person:${id}`));
+    const chatRoutes = pList.length ? (this.db.query('SELECT * FROM chat_route WHERE chat_id IN (SELECT value FROM json_each(?))').all(chatIds) as Row[]) : [];
+    const folderItems = pList.length ? (this.db.query(`SELECT * FROM folder_item WHERE item_kind = 'person' AND item_id IN (SELECT value FROM json_each(?))`).all(pJson) as Row[]) : [];
+    const notifyRules = pList.length ? (this.db.query(`SELECT * FROM notify_rule WHERE scope = 'person' AND target IN (SELECT value FROM json_each(?))`).all(pJson) as Row[]) : [];
+    return { persons, identities, chatRoutes, folderItems, notifyRules };
+  }
+
+  /** Undo a merge using its pre-merge snapshot. Refuses with 409 if a later merge moved any of these identities elsewhere. */
+  restoreMergeSnapshot(snap: MergeSnapshot, createdPersonIds: readonly string[], mergedIntoIds: readonly string[]) {
+    const existingPersonIds = new Set(snap.persons.map((p) => p.id as string));
+    const snapIdentIds = new Set(snap.identities.map((i) => i.id));
+    const toDelete = [...new Set(createdPersonIds.filter((id) => !existingPersonIds.has(id)))];
+    const allowed = new Set([...existingPersonIds, ...toDelete, ...mergedIntoIds]);
+    if (snap.identities.length) {
+      const cur = this.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify([...snapIdentIds])) as { id: string; person_id: string | null }[];
+      for (const r of cur) {
+        if (r.person_id && !allowed.has(r.person_id)) {
+          throw Object.assign(new Error('Undo the later merge involving this person first'), { status: 409 });
+        }
+      }
+    }
+    if (toDelete.length) {
+      const strangers = this.db.query('SELECT id FROM identity WHERE person_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(toDelete)) as { id: string }[];
+      if (strangers.some((r) => !snapIdentIds.has(r.id))) {
+        throw Object.assign(new Error('Undo the later merge involving this person first'), { status: 409 });
+      }
+    }
+    const allPersonIds = [...new Set([...existingPersonIds, ...toDelete])];
+    const removedNow: string[] = [];
+    this.db.transaction(() => {
+      for (const id of toDelete) {
+        if (this.db.query('SELECT 1 FROM person WHERE id = ?').get(id)) removedNow.push(id);
+      }
+      const detach = this.db.query('UPDATE identity SET person_id = NULL WHERE id = ?');
+      for (const i of snap.identities) detach.run(i.id);
+      if (allPersonIds.length) {
+        const allJson = JSON.stringify(allPersonIds);
+        const chatJson = JSON.stringify(allPersonIds.map((id) => `person:${id}`));
+        this.db.query('DELETE FROM chat_route WHERE chat_id IN (SELECT value FROM json_each(?))').run(chatJson);
+        this.db.query(`DELETE FROM folder_item WHERE item_kind = 'person' AND item_id IN (SELECT value FROM json_each(?))`).run(allJson);
+        this.db.query(`DELETE FROM notify_rule WHERE scope = 'person' AND target IN (SELECT value FROM json_each(?))`).run(allJson);
+      }
+      const delPerson = this.db.query('DELETE FROM person WHERE id = ?');
+      for (const id of toDelete) delPerson.run(id);
+      for (const p of snap.persons) {
+        const cols = Object.keys(p);
+        this.db.query(`INSERT OR REPLACE INTO person (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => p[c]));
+      }
+      const attach = this.db.query('UPDATE identity SET person_id = ? WHERE id = ?');
+      for (const i of snap.identities) attach.run(i.person_id, i.id);
+      for (const r of snap.chatRoutes) {
+        this.db.query('INSERT OR REPLACE INTO chat_route (chat_id, conversation_id, account_id, set_at) VALUES (?, ?, ?, ?)').run(r.chat_id, r.conversation_id, r.account_id, r.set_at);
+      }
+      for (const f of snap.folderItems) {
+        if (this.db.query('SELECT 1 FROM folder WHERE id = ?').get(f.folder_id)) {
+          this.db.query('INSERT OR REPLACE INTO folder_item (folder_id, item_kind, item_id, position) VALUES (?, ?, ?, ?)').run(f.folder_id, f.item_kind, f.item_id, f.position);
+        }
+      }
+      for (const n of snap.notifyRules) {
+        this.db.query('INSERT OR REPLACE INTO notify_rule (id, scope, target, level, created_at) VALUES (?, ?, ?, ?, ?)').run(n.id, n.scope, n.target, n.level, n.created_at);
+      }
+    })();
+    for (const id of removedNow) this.dirty.removed.push({ t: 'person.removed', id });
+    for (const p of snap.persons) {
+      this.dirty.persons.add(p.id as string);
+      this.touchDirectsOf(p.id as string);
+    }
+    for (const i of snap.identities) this.dirty.identities.add(i.id);
+    if (allPersonIds.length) this.personsChanged?.(allPersonIds);
+  }
+
   /** Detach an identity into its own person again. */
   splitIdentity(identityId: string) {
     const r = this.db.query('SELECT person_id FROM identity WHERE id = ?').get(identityId) as Row | null;
@@ -2572,7 +2690,7 @@ export class Store {
 
   private touchDirectsOf(personId: string) {
     const rows = this.db
-      .query(`SELECT DISTINCT p.conversation_id AS id FROM participant p JOIN identity i ON i.id = p.identity_id WHERE i.person_id = ?`)
+      .query(`SELECT DISTINCT p.conversation_id AS id FROM participant p JOIN identity i ON i.id = p.identity_id JOIN conversation c ON c.id = p.conversation_id WHERE i.person_id = ? AND c.shape = 'direct'`)
       .all(personId) as Row[];
     for (const r of rows) this.dirty.conversations.add(r.id);
   }
@@ -3341,7 +3459,30 @@ export class Store {
       ...((m) => (m ? { managedBy: m } : {}))(this.accountManaged(r.id)),
       ...accountSelfView(this, r.id),
       ...(r.network === 'calendar' ? { url: calendarAccountUrl(json(r.config, {})) } : {}),
+      ...((u) => (u ? { uploadLimits: u } : {}))(normalizeUploadLimits(json(r.upload_limits, null))),
     };
+  }
+
+  /** Effective per-file upload limit for a conversation and sending account, walking ancestor spaces (docs/uploads.md "Limits"). */
+  effectiveAttachmentLimit(conversationId: string, accountId: string | null, transportCap?: number): P.ResolvedAttachmentLimit | null {
+    const conv = this.db.query('SELECT network, parent_id FROM conversation WHERE id = ?').get(conversationId) as { network: P.Network; parent_id: string | null } | null;
+    if (!conv) return null;
+    const baseId = conv.parent_id ?? conversationId;
+    const queue = (this.db.query(`SELECT parent_id FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).all(baseId) as { parent_id: string }[]).map((r) => r.parent_id);
+    const seen = new Set<string>();
+    const spaceLimits: P.UploadLimits[] = [];
+    for (let i = 0; i < queue.length; i++) {
+      const sid = queue[i];
+      if (seen.has(sid)) continue;
+      seen.add(sid);
+      const sp = this.db.query('SELECT upload_limits FROM space WHERE id = ?').get(sid) as { upload_limits: string | null } | null;
+      const ul = normalizeUploadLimits(json(sp?.upload_limits, null));
+      if (ul) spaceLimits.push(ul);
+      for (const p of this.db.query(`SELECT parent_id FROM space_edge WHERE child_kind = 'space' AND child_id = ?`).all(sid) as { parent_id: string }[]) queue.push(p.parent_id);
+    }
+    const acc = accountId ? this.account(accountId) : null;
+    const accLimits = normalizeUploadLimits(json(acc?.upload_limits, null));
+    return effectiveAttachmentLimit(conv.network, { account: accLimits, spaces: spaceLimits, ...(transportCap !== undefined ? { transportCap } : {}) });
   }
 
   /** Something outside the row changed how an account looks (who runs it): send its view again. */
@@ -3414,6 +3555,7 @@ export class Store {
       accountIds: acc,
       nativeMute: json(nm, null),
       ...(fr ? { frozen: fr } : {}),
+      ...((u) => (u ? { uploadLimits: u } : {}))(normalizeUploadLimits(json(r.upload_limits, null))),
     };
   }
 

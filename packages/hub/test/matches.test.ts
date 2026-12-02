@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { closeness } from '../src/closeness.ts';
 import { claimsOf, domainKey, fitScales, jaroWinkler, nameHandle, norm, ownKeys, pairKey, phoneKey, puppetOf, run } from '../src/matches.ts';
 import { keepAbout } from '../src/people.ts';
 import { COLLECT_PACE, ProfileCollector, SameMatches } from '../src/samepeople.ts';
@@ -500,5 +501,117 @@ describe('recall improvements: domains, feed networks, close handles and side fa
     expect(hit.identities.some((i) => i.id === sid('uuid-qv2') && !i.personId)).toBe(true);
     const excluded = store.mergeCandidates('quinnvale', did('qv1'));
     expect(excluded.identities.some((i) => i.id === did('qv1'))).toBe(false);
+  });
+
+  test('rich side details, score breakdown, jev cards, Mastodon server isolation and batched merges', async () => {
+    const d2 = mkdtempSync(join(tmpdir(), 'dither-matches-detail-'));
+    const s2 = new Store(join(d2, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const acc = (network: P.Network, self: string) => {
+        const a = s2.createAccount({ network, label: network, color: '#111', adapter: network });
+        s2.ingest(a, { t: 'status', status: 'online', self: { nativeId: self, displayName: 'Me', isSelf: true } });
+        return a;
+      };
+      const dc = acc('discord', 'me-d');
+      const sg = acc('signal', 'me-s');
+      const ms = acc('mastodon', '100');
+
+      // Two Mastodon users on the same server: must not false-match via server domain or handle domain word.
+      s2.ingest(ms, { t: 'identity', identity: { nativeId: '201', displayName: 'Basil', handle: 'basil@mastodon.example' } });
+      s2.ingest(ms, { t: 'identity', identity: { nativeId: '202', displayName: 'Fern', handle: 'fern@mastodon.example' } });
+      keepAbout(s2, hubId('idn', 'mastodon', '201'), ms.id, 'mastodon', { links: [{ label: 'Mastodon', value: 'basil@mastodon.example', url: 'https://mastodon.example/@basil' }] }, Date.now());
+      keepAbout(s2, hubId('idn', 'mastodon', '202'), ms.id, 'mastodon', { links: [{ label: 'Mastodon', value: 'fern@mastodon.example', url: 'https://mastodon.example/@fern' }] }, Date.now());
+
+      // Two accounts of one person with rich profile details, shared group, DM, and a jev judgment.
+      s2.ingest(dc, { t: 'identity', identity: { nativeId: 'tara-d', displayName: 'Tara Solis', handle: 'tarasolis' } });
+      s2.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-tara', displayName: 'Tara Solis', handle: 'tara.solis' } });
+      keepAbout(s2, did('tara-d'), dc.id, 'discord', { bio: 'climbing boulders and baking sourdough bread', pronouns: 'she/her', links: [{ label: 'GitHub', value: 'tarasolis', verified: true }] }, Date.now());
+      keepAbout(s2, sid('uuid-tara'), sg.id, 'signal', { bio: 'baking sourdough and climbing outdoors' }, Date.now());
+      s2.ingest(dc, { t: 'conversation', conversation: { nativeId: 'grp-climb', shape: 'group', name: 'Climbing crew', participants: ['me-d', 'tara-d'] } });
+      s2.ingest(sg, { t: 'conversation', conversation: { nativeId: 'grp-climb-s', shape: 'group', name: 'Climbing crew', participants: ['me-s', 'uuid-tara'] } });
+      s2.ingest(sg, { t: 'conversation', conversation: { nativeId: 'dm-tara', shape: 'direct', participants: ['me-s', 'uuid-tara'] } });
+      s2.ingest(sg, { t: 'message', live: false, message: { nativeId: 'm1', conversation: 'dm-tara', author: 'uuid-tara', ts: Date.now() - 1000, body: 'hi' } });
+
+      const taraSignal = ((s2.db.query('SELECT person_id FROM identity WHERE id = ?').get(sid('uuid-tara')) as { person_id: string | null })?.person_id) ?? sid('uuid-tara');
+      const key = pairKey(did('tara-d'), taraSignal);
+      s2.db.query('INSERT INTO match_model (key, card, p, at) VALUES (?, ?, ?, ?)').run(key, 'h', 0.88, Date.now());
+
+      const r = run(s2.db);
+      // Mastodon same-server pair is not suggested.
+      expect([...r.suggestions, ...r.faint].some((x) => x.key === pairKey(hubId('idn', 'mastodon', '201'), hubId('idn', 'mastodon', '202')))).toBe(false);
+
+      const sug = r.suggestions.find((x) => x.key === key)!;
+      expect(sug).toBeDefined();
+      expect(sug.base).toBe(-3.1);
+      expect(sug.sharedPlaces).toEqual(['Climbing crew']);
+      const sideA = sug.a.id === did('tara-d') ? sug.a : sug.b;
+      const sideB = sug.a.id === did('tara-d') ? sug.b : sug.a;
+      expect(sideA.pronouns).toBe('she/her');
+      expect(sideA.bio).toContain('sourdough');
+      expect(sideA.links?.[0]).toMatchObject({ label: 'GitHub', value: 'tarasolis', verified: true });
+      expect(sideA.places).toContain('Climbing crew');
+      expect(sideA.hasProfile).toBe(true);
+      expect(sideB.direct).toBe(true);
+      expect(sideB.directMessages).toBe(1);
+      expect(sug.evidence.find((e) => e.kind === 'bio')?.text).toContain('sourdough');
+      const jevEv = sug.evidence.find((e) => e.kind === 'model');
+      expect(jevEv?.detail).toContain('Account 1 -');
+      expect(jevEv?.detail).toContain('Account 2 -');
+
+      // Merging only dirties direct conversations, not group chats, and mergeMany batches cleanly.
+      s2.flush();
+      let flushes = 0;
+      const closeRun = closeness(s2.db);
+      const m = new SameMatches({ store: s2, file: null, jevUrl: null, closeness: () => closeRun, flush: () => flushes++ });
+      await m.refresh();
+      const beforeView = m.view();
+      const beforeSug = beforeView.suggestions.find((x) => x.key === key)!;
+      expect((beforeSug.a.closeness ?? 0) + (beforeSug.b.closeness ?? 0)).toBeGreaterThan(0);
+
+      // Merge with undo, then unmerge restores identities, person rows, decisions and cached suggestion immediately.
+      const { persons: merged, undoId } = m.mergeManyWithUndo([[did('tara-d'), taraSignal]]);
+      expect(merged).toHaveLength(1);
+      expect(flushes).toBe(1);
+      const events = s2.flush();
+      const dirtyConvs = events.filter((e) => e.t === 'conversation').map((e) => (e as { conversation: P.ConversationView }).conversation);
+      expect(dirtyConvs.every((c) => c.shape === 'direct')).toBe(true);
+      expect(m.view().suggestions.some((x) => x.key === key)).toBe(false);
+      expect(s2.db.query('SELECT decision FROM match_decision WHERE key = ?').get(key)).toEqual({ decision: 'yes' });
+
+      const undone = m.unmerge(undoId);
+      expect(undone.restoredKeys).toContain(key);
+      // Discord identity was standalone before merge and is back to person_id = NULL.
+      expect((s2.db.query('SELECT person_id FROM identity WHERE id = ?').get(did('tara-d')) as { person_id: string | null }).person_id).toBeNull();
+      expect((s2.db.query('SELECT person_id FROM identity WHERE id = ?').get(sid('uuid-tara')) as { person_id: string | null }).person_id).toBe(taraSignal);
+      expect(s2.db.query('SELECT decision FROM match_decision WHERE key = ?').get(key)).toBeNull();
+      expect(m.view().suggestions.some((x) => x.key === key)).toBe(true);
+      // Double undo returns 404.
+      expect(() => m.unmerge(undoId)).toThrow();
+
+      // Merging two existing persons with nickname/route/notify_rule + a second merge on top enforces LIFO undo.
+      const p1 = s2.ensurePerson(did('tara-d'));
+      s2.db.query('UPDATE person SET nickname = ? WHERE id = ?').run('Tara-DC', p1);
+      s2.db.query('INSERT INTO chat_route (chat_id, conversation_id, account_id, set_at) VALUES (?, ?, ?, ?)').run(`person:${p1}`, 'conv_1', dc.id, 100);
+      s2.db.query(`INSERT INTO notify_rule (id, scope, target, level, created_at) VALUES ('nr_tara', 'person', ?, 'all', 100)`).run(taraSignal);
+      s2.ingest(dc, { t: 'identity', identity: { nativeId: 'tara-alt', displayName: 'Tara Alt', handle: 'tara_alt' } });
+      const p3 = s2.ensurePerson(did('tara-alt'));
+
+      const firstMerge = m.mergeManyWithUndo([[p1, taraSignal]]);
+      const secondMerge = m.mergeManyWithUndo([[p3, firstMerge.persons[0]]]);
+      // Out-of-order undo is refused while p3 holds the identities.
+      expect(() => m.unmerge(firstMerge.undoId)).toThrow(/later merge/);
+      // Undoing in LIFO order restores everything verbatim.
+      m.unmerge(secondMerge.undoId);
+      m.unmerge(firstMerge.undoId);
+      expect((s2.db.query('SELECT nickname FROM person WHERE id = ?').get(p1) as { nickname: string | null }).nickname).toBe('Tara-DC');
+      expect(s2.db.query('SELECT conversation_id FROM chat_route WHERE chat_id = ?').get(`person:${p1}`)).toEqual({ conversation_id: 'conv_1' });
+      expect(s2.db.query(`SELECT target, level FROM notify_rule WHERE id = 'nr_tara'`).get()).toEqual({ target: taraSignal, level: 'all' });
+      expect((s2.db.query('SELECT person_id FROM identity WHERE id = ?').get(sid('uuid-tara')) as { person_id: string | null }).person_id).toBe(taraSignal);
+      expect((s2.db.query('SELECT person_id FROM identity WHERE id = ?').get(did('tara-alt')) as { person_id: string | null }).person_id).toBe(p3);
+      m.stop();
+    } finally {
+      s2.db.close();
+      rmSync(d2, { recursive: true, force: true });
+    }
   });
 });

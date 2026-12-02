@@ -5,9 +5,10 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
+import { type ClosenessRun, sideCloseness } from './closeness.ts';
 import { type MatchRun, run as runMatches } from './matches.ts';
 import type { People } from './people.ts';
-import type { Store } from './store.ts';
+import type { MergeSnapshot, Store } from './store.ts';
 
 type Row = Record<string, any>;
 
@@ -17,6 +18,18 @@ const STALE_MS = 15 * 60_000;
 const SETTLE_MS = 4000;
 const JEV_QUESTION = 'Do these two chat accounts belong to the same person?';
 const JEV_INSTRUCT = 'Given two chat accounts (their names, handles, networks and bios), judge whether one person owns both';
+const UNDO_KEEP = 100;
+
+interface MergeUndo {
+  snapshot: MergeSnapshot;
+  createdPersons: string[];
+  mergedInto: string[];
+  decisionKeys: string[];
+  priorDecisions: Row[];
+  removedSuggestions: P.MatchSuggestion[];
+  removedFaint: P.MatchSuggestion[];
+  removedGroups: P.MatchGroup[];
+}
 
 interface MatchesDeps {
   store: Store;
@@ -24,6 +37,8 @@ interface MatchesDeps {
   file: string | null;
   /** jev, the machine's yes/no model, for unsure pairs; null: not asked. */
   jevUrl: string | null;
+  /** Latest closeness run, for ranking matches by closeness to you without blocking. */
+  closeness?: () => ClosenessRun | null;
   log?: (line: string) => void;
   /** People changed (a merge): send the changes out. */
   flush?: () => void;
@@ -37,6 +52,8 @@ export class SameMatches {
   private settle: Timer | null = null;
   private worker: Worker | null = null;
   private asking = false;
+  private undoLog = new Map<string, MergeUndo>();
+  private undoSeq = 0;
 
   constructor(private d: MatchesDeps) {}
 
@@ -72,10 +89,12 @@ export class SameMatches {
     const ids = new Set(suggestions.flatMap((x) => [x.a.id, x.b.id]));
     const live = (r?.groups ?? []).filter((g) => g.sides.every((id) => ids.has(id)));
     const ret = s.retention();
+    const close = this.d.closeness?.() ?? null;
+    const nowDate = new Date(now);
     return {
-      suggestions: suggestions.map((x) => ({ ...x, a: this.side(x.a), b: this.side(x.b) })),
+      suggestions: suggestions.map((x) => ({ ...x, a: this.side(x.a, close, nowDate), b: this.side(x.b, close, nowDate) })),
       groups: opts.side ? live.filter((g) => g.sides.includes(opts.side!)) : live,
-      faint: faint.map((x) => ({ ...x, a: this.side(x.a), b: this.side(x.b) })),
+      faint: faint.map((x) => ({ ...x, a: this.side(x.a, close, nowDate), b: this.side(x.b, close, nowDate) })),
       at: this.at,
       running: !!this.running,
       picturesWaiting: this.pictures(10_000).length,
@@ -84,12 +103,21 @@ export class SameMatches {
     };
   }
 
-  /** A side as the page shows it: its picture through the hub's media path. */
-  private side(x: P.MatchSide): P.MatchSide {
+  /** A side as the page shows it: its picture through the hub's media path and closeness to you. */
+  private side(x: P.MatchSide, close: ClosenessRun | null, now: Date): P.MatchSide {
     const s = this.d.store;
     const r = s.one<Row>(`SELECT avatar_url, seen_via FROM identity WHERE id IN (${x.identities.map(() => '?').join(',')}) AND avatar_url IS NOT NULL LIMIT 1`, ...x.identities.map((i) => i.id));
     const p = x.id.startsWith('per_') ? s.one<Row>('SELECT name FROM person WHERE id = ?', x.id) : null;
-    return { ...x, name: p?.name ?? x.name, avatar: r ? s.mediaUrl(r.avatar_url, r.seen_via) : null };
+    let c = 0;
+    if (close) {
+      c = sideCloseness(close, x.identities.map((i) => i.id), now);
+    } else if (x.directMessages) {
+      const monthsAgo = x.lastDirectAt ? Math.max(0, (now.getTime() - x.lastDirectAt) / (30.4375 * 86_400_000)) : 0;
+      c = Math.round(x.directMessages * Math.exp(-monthsAgo / 18) * 10) / 10;
+    } else if (x.direct) {
+      c = 1;
+    }
+    return { ...x, name: p?.name ?? x.name, avatar: r ? s.mediaUrl(r.avatar_url, r.seen_via) : null, ...(c > 0 ? { closeness: c } : {}) };
   }
 
   /**
@@ -199,6 +227,7 @@ export class SameMatches {
   /** The demo world was put back as it began (POST /api/demo/reset): what was decided and hashed goes with it. */
   forget(): Promise<void> {
     for (const t of ['match_decision', 'match_model', 'picture_hash']) this.d.store.db.run(`DELETE FROM ${t}`);
+    this.undoLog.clear();
     this.last = null;
     this.at = null;
     return this.refresh();
@@ -215,31 +244,141 @@ export class SameMatches {
    * Each suggested pair among them is kept as a yes, to learn from. Returns the person.
    */
   merge(sides: string[]): string {
+    return this.mergeManyWithUndo([sides]).persons[0];
+  }
+
+  /** Merge one or more independent groups of sides in a single pass, returning the resulting person ids. */
+  mergeMany(batches: string[][]): string[] {
+    return this.mergeManyWithUndo(batches).persons;
+  }
+
+  /**
+   * Merge one or more independent groups of sides in a single pass, with one flush, one scheduled re-run, and a
+   * snapshot-backed `undoId` so the merge can be reversed cleanly via `unmerge(undoId)`.
+   */
+  mergeManyWithUndo(batches: string[][]): { persons: string[]; undoId: string } {
     const s = this.d.store;
-    const ids = [...new Set(sides)].filter((id) => /^(per|idn)_[\w-]+$/.test(id));
-    if (ids.length < 2) throw Object.assign(new Error('pick two or more'), { status: 400 });
+    if (!batches.length || batches.length > 200) throw Object.assign(new Error('pick one or more sets to merge'), { status: 400 });
+    const cleaned = batches.map((sides) => {
+      const ids = [...new Set(sides)].filter((id) => /^(per|idn)_[\w-]+$/.test(id));
+      if (ids.length < 2) throw Object.assign(new Error('pick two or more'), { status: 400 });
+      return ids;
+    });
     // Everything is checked before anything changes: none of them may be you, or one of your own accounts.
-    for (const id of ids) {
-      const row = id.startsWith('per_')
-        ? s.one<Row>('SELECT is_self FROM person WHERE id = ?', id)
-        : s.one<Row>(
-            `SELECT (EXISTS (SELECT 1 FROM account WHERE self_identity = i.id) OR COALESCE(p.is_self, 0)) AS is_self FROM identity i LEFT JOIN person p ON p.id = i.person_id WHERE i.id = ?`,
-            id,
-          );
-      if (!row) throw Object.assign(new Error(`no such person: ${id}`), { status: 404 });
-      if (row.is_self) throw Object.assign(new Error('That is you'), { status: 400 });
+    for (const ids of cleaned) {
+      for (const id of ids) {
+        const row = id.startsWith('per_')
+          ? s.one<Row>('SELECT is_self FROM person WHERE id = ?', id)
+          : s.one<Row>(
+              `SELECT (EXISTS (SELECT 1 FROM account WHERE self_identity = i.id) OR COALESCE(p.is_self, 0)) AS is_self FROM identity i LEFT JOIN person p ON p.id = i.person_id WHERE i.id = ?`,
+              id,
+            );
+        if (!row) throw Object.assign(new Error(`no such person: ${id}`), { status: 404 });
+        if (row.is_self) throw Object.assign(new Error('That is you'), { status: 400 });
+      }
     }
-    const persons = ids.map((id) => (id.startsWith('per_') ? id : s.ensurePerson(id)));
-    const into = persons[0];
-    for (const from of persons.slice(1)) s.mergePersons(into, from);
-    const set = new Set(ids);
+    const allSideIds = [...new Set(cleaned.flat())];
+    const snapshot = s.snapshotPersonsForMerge(allSideIds);
+    const existedBefore = new Set(snapshot.persons.map((p) => p.id as string));
+    const allPairs = [...(this.last?.suggestions ?? []), ...(this.last?.faint ?? [])];
+    const pairsToYes: P.MatchSuggestion[] = [];
+    for (const ids of cleaned) {
+      const set = new Set(ids);
+      for (const x of allPairs) if (set.has(x.a.id) && set.has(x.b.id)) pairsToYes.push(x);
+    }
+    const decisionKeys = [...new Set(pairsToYes.map((x) => x.key))];
+    const priorDecisions = decisionKeys.length
+      ? (s.db.query('SELECT * FROM match_decision WHERE key IN (SELECT value FROM json_each(?))').all(JSON.stringify(decisionKeys)) as Row[])
+      : [];
     const put = s.db.query('INSERT INTO match_decision (key, decision, until, features, at) VALUES (?, ?, NULL, ?, ?) ON CONFLICT (key) DO UPDATE SET decision = excluded.decision, features = excluded.features, at = excluded.at');
-    for (const x of this.last?.suggestions ?? []) if (set.has(x.a.id) && set.has(x.b.id)) put.run(x.key, 'yes', JSON.stringify(byKind(x)), Date.now());
-    // What they were part of is out of date at once; the next run puts the merged person back in.
-    if (this.last) this.last = { ...this.last, suggestions: this.last.suggestions.filter((x) => !set.has(x.a.id) && !set.has(x.b.id)), faint: this.last.faint.filter((x) => !set.has(x.a.id) && !set.has(x.b.id)), groups: this.last.groups.filter((g) => !g.sides.some((id) => set.has(id))) };
+    const touched = new Set<string>();
+    const createdPersons: string[] = [];
+    const results: string[] = [];
+    for (const ids of cleaned) {
+      const persons = ids.map((id) => {
+        if (id.startsWith('per_')) return id;
+        const pid = s.ensurePerson(id);
+        if (!existedBefore.has(pid)) createdPersons.push(pid);
+        return pid;
+      });
+      const into = persons[0];
+      for (const from of persons.slice(1)) s.mergePersons(into, from);
+      for (const id of ids) touched.add(id);
+      results.push(into);
+    }
+    const now = Date.now();
+    for (const x of pairsToYes) put.run(x.key, 'yes', JSON.stringify(byKind(x)), now);
+    // What they were part of is out of date at once; keep a copy for instant undo.
+    const removedSuggestions = this.last ? this.last.suggestions.filter((x) => touched.has(x.a.id) || touched.has(x.b.id)) : [];
+    const removedFaint = this.last ? this.last.faint.filter((x) => touched.has(x.a.id) || touched.has(x.b.id)) : [];
+    const removedGroups = this.last ? this.last.groups.filter((g) => g.sides.some((id) => touched.has(id))) : [];
+    if (this.last) {
+      this.last = {
+        ...this.last,
+        suggestions: this.last.suggestions.filter((x) => !touched.has(x.a.id) && !touched.has(x.b.id)),
+        faint: this.last.faint.filter((x) => !touched.has(x.a.id) && !touched.has(x.b.id)),
+        groups: this.last.groups.filter((g) => !g.sides.some((id) => touched.has(id))),
+      };
+    }
+    const undoId = `u_${now.toString(36)}_${++this.undoSeq}`;
+    this.undoLog.set(undoId, {
+      snapshot,
+      createdPersons: [...new Set(createdPersons)],
+      mergedInto: [...new Set(results)],
+      decisionKeys,
+      priorDecisions,
+      removedSuggestions,
+      removedFaint,
+      removedGroups,
+    });
+    if (this.undoLog.size > UNDO_KEEP) {
+      const oldest = this.undoLog.keys().next().value;
+      if (oldest) this.undoLog.delete(oldest);
+    }
     this.d.flush?.();
     this.soon();
-    return into;
+    return { persons: results, undoId };
+  }
+
+  /** Undo a merge made via `merge`/`mergeManyWithUndo`: restores persons, identities, prefs, decisions, and cached cards. */
+  unmerge(undoId: string): { restoredKeys: string[] } {
+    const entry = this.undoLog.get(undoId);
+    if (!entry) throw Object.assign(new Error('Nothing to undo for that merge'), { status: 404 });
+    const s = this.d.store;
+    s.restoreMergeSnapshot(entry.snapshot, entry.createdPersons, entry.mergedInto);
+    if (entry.decisionKeys.length) {
+      s.db.transaction(() => {
+        const del = s.db.query('DELETE FROM match_decision WHERE key = ?');
+        for (const k of entry.decisionKeys) del.run(k);
+        const ins = s.db.query('INSERT OR REPLACE INTO match_decision (key, decision, until, features, at) VALUES (?, ?, ?, ?, ?)');
+        for (const d of entry.priorDecisions) ins.run(d.key, d.decision, d.until, d.features, d.at);
+      })();
+    }
+    this.undoLog.delete(undoId);
+    if (this.last) {
+      const existedBefore = new Set(entry.snapshot.persons.map((p) => p.id as string));
+      const gone = new Set(entry.createdPersons.filter((id) => !existedBefore.has(id)));
+      const restorePairs = (cur: P.MatchSuggestion[], add: P.MatchSuggestion[]) => {
+        const keep = cur.filter((x) => !gone.has(x.a.id) && !gone.has(x.b.id));
+        const have = new Set(keep.map((x) => x.key));
+        for (const x of add) if (!have.has(x.key)) keep.push(x);
+        keep.sort((a, b) => b.p - a.p);
+        return keep;
+      };
+      const gKeep = this.last.groups.filter((g) => !g.sides.some((id) => gone.has(id)));
+      const gHave = new Set(gKeep.map((g) => g.sides.join('+')));
+      for (const g of entry.removedGroups) if (!gHave.has(g.sides.join('+'))) gKeep.push(g);
+      gKeep.sort((a, b) => b.p - a.p);
+      this.last = {
+        ...this.last,
+        suggestions: restorePairs(this.last.suggestions, entry.removedSuggestions),
+        faint: restorePairs(this.last.faint, entry.removedFaint),
+        groups: gKeep,
+      };
+    }
+    this.d.flush?.();
+    this.soon();
+    return { restoredKeys: [...new Set([...entry.removedSuggestions, ...entry.removedFaint].map((x) => x.key))] };
   }
 
   /** Pictures for the browser to hash, those of pairs first; a picture hashed since the run is left out. */
@@ -279,10 +418,10 @@ export class SameMatches {
   }
 }
 
-/** A suggestion's evidence summed by kind: what a decision is learned from. */
+/** A suggestion's raw (unscaled) evidence summed by kind: what a decision is learned from. */
 function byKind(x: P.MatchSuggestion): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const e of x.evidence) out[e.kind] = (out[e.kind] ?? 0) + e.weight;
+  for (const e of x.evidence) out[e.kind] = (out[e.kind] ?? 0) + (e.rawWeight ?? e.weight);
   return out;
 }
 

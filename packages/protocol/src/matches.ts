@@ -34,8 +34,14 @@ export interface MatchEvidence {
   kind: MatchEvidenceKind;
   /** In words, for the card: "Discord profile links x.com/annlee, their X account". */
   text: string;
-  /** How much it moved the score, as a log-odds weight (negative counts against). */
+  /** How much it moved the score, as an effective log-odds weight after learned scaling (negative counts against). */
   weight: number;
+  /** Hand-set weight before learned scaling, when your decisions scaled this kind. */
+  rawWeight?: number;
+  /** Learned multiplier applied to this kind from your decisions, when != 1. */
+  scale?: number;
+  /** Extra context for the "Why?" breakdown (for instance, the two account cards jev read). */
+  detail?: string;
 }
 
 export interface MatchSide {
@@ -47,6 +53,21 @@ export interface MatchSide {
   identities: { id: string; network: Network; handle?: string | null; name?: string | null }[];
   /** You have a direct chat with them. */
   direct?: boolean;
+  /** Messages in your direct chat(s) with them, and when the latest was. */
+  directMessages?: number;
+  lastDirectAt?: number;
+  /** Short bio excerpt from their kept profile(s). */
+  bio?: string;
+  /** Pronouns from their profile(s). */
+  pronouns?: string;
+  /** Non-phone profile links (GitHub, X, website), up to 3. */
+  links?: { label: string; value: string; verified?: boolean }[];
+  /** Groups and servers they appear in (up to 4, shared ones first). */
+  places?: string[];
+  /** Whether at least one profile (`about`) is stored for this side. */
+  hasProfile?: boolean;
+  /** How close this side is to you (faded talk, replies, visits, voice and mutual friends; higher is closer). */
+  closeness?: number;
 }
 
 export interface MatchSuggestion {
@@ -57,6 +78,12 @@ export interface MatchSuggestion {
   /** 0..1: how likely they are one person. */
   p: number;
   evidence: MatchEvidence[];
+  /** Starting log-odds baseline (prior + learned bias) before evidence is summed. */
+  base?: number;
+  /** Groups or servers both sides appear in. */
+  sharedPlaces?: string[];
+  /** Missing signals that could sharpen this score (unfetched profiles, unhashed avatars, jev pending). */
+  missing?: string[];
   /** Turned down for later ("Later"): kept out of the list until this time. */
   laterUntil?: number;
 }

@@ -18,7 +18,7 @@ import { aboutUsers, configurePlan, mapAbout, withChange } from './about.ts';
 import { mapProfile, profileUsers } from './profile.ts';
 import { changedFacts, messageEvents, newState, openedDirect, translateDispatch, translateSnapshot, userFacts } from './ingest.ts';
 import { duePins, PIN_HOLD_MS } from './changes.ts';
-import { customEmoji, DISCORD_EPOCH, guildIconUrl, mapUser } from './map.ts';
+import { customEmoji, DISCORD_EPOCH, discordAccountUploadLimits, guildIconUrl, mapUser } from './map.ts';
 import { BridgeServer, PaceQueue } from './server.ts';
 import { Sandbox, pickDisplay, vncSocketPath } from './sandbox.ts';
 
@@ -167,6 +167,7 @@ function handleBridge(msg: BridgeUp) {
       for (const u of msg.users) hub.emit({ t: 'identity', identity: mapUser(u, { contact: st.friends.has(u.id) }) });
       break;
     case 'dispatch':
+      if (msg.event === 'CURRENT_USER_UPDATE' && msg.data?.user) selfUser = { ...selfUser, ...msg.data.user };
       for (const ev of translateDispatch(msg.event, msg.data, st)) hub.emit(ev);
       tellHeldPins();
       break;
@@ -402,6 +403,7 @@ function randomNonce(): string {
 function onConnect() {
   hub.emit({ t: 'hello', network: 'discord', version: '0.1.0', capabilities: CAPABILITIES });
   pushStatus();
+  if (selfUser?.premium_type !== undefined) hub.emit({ t: 'uploadLimits', limits: discordAccountUploadLimits(selfUser.premium_type) });
 }
 
 async function onShutdown() {

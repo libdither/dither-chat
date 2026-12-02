@@ -72,6 +72,8 @@ interface SendLaterDeps {
   /** Upload ids to file names, or null when any is gone or not all there (uploads.ts). */
   files: (ids: string[]) => string[] | null;
   dropFiles: (ids: string[]) => void;
+  /** Checks declared attachment sizes against the destination's limit before scheduling. */
+  checkAttachments?: (conversationId: string, accountId: string, ids: string[]) => { error: string; status: number } | null;
   /** To open pages. */
   broadcast: (events: P.ClientEvent[]) => void;
   clock?: Clock;
@@ -149,6 +151,10 @@ export class SendLater {
     if (waiting >= SEND_LATER_MAX) throw refuse(`At most ${SEND_LATER_MAX} messages can wait to be sent`, 409);
     const names = ids.length ? this.d.files(ids) : [];
     if (!names) throw refuse('that upload has expired, attach the file again', 410);
+    if (ids.length && this.d.checkAttachments) {
+      const problem = this.d.checkAttachments(x.conversationId, x.accountId, ids);
+      if (problem) throw refuse(problem.error, problem.status);
+    }
     const id = `sch_${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString('base64url')}`;
     this.store.db
       .query(

@@ -1739,7 +1739,7 @@ async function asSent(card: string, press: (p: Pt) => Promise<void>) {
     if (!(await page.eval<boolean>(chip))) await press(await at(`${card} .mail-quote-dots`));
     await press(await at(`${card} .mail-open-chip`, `el => el.textContent.includes('Show as sent')`));
   }
-  await page.until(`!!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed${FRAME}`)})?.contentDocument?.querySelector('.dc-mail')`, 15000);
+  await page.until(`!!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed .mail-html.ready`)}) && !!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed${FRAME}`)})?.contentDocument?.querySelector('.dc-mail')`, 15000);
   if (await has(`${card} .chat-mail-framed.capped`)) {
     await press(await at(`${card} .chat-mail-all`));
     check(`Show all takes the cap off a framed mail`, await holds(`!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed.capped`)})`));
@@ -1803,7 +1803,8 @@ async function htmlChecks() {
       check(`${tag}: a placeholder where it was`, (await page.eval<number>(`${FD}.querySelectorAll('.dc-img-blocked').length`)) >= 1);
       await shot('mail-html-phone-blocked');
       await tap(await at('.mail-img-banner .link-btn', `el => el.textContent.trim() === 'Load all'`));
-      await page.until(`(() => { const d = ${FD}; const im = [...(d?.querySelectorAll('img') ?? [])].filter((i) => i.getAttribute('src')?.startsWith('/api/mail/img/')); return im.length >= 2 && im.every((i) => i.complete && i.naturalWidth > 0) && !d.querySelector('.dc-img-blocked'); })()`, 15000);
+      // Wait for both the images and HtmlBody's load handler (`.mail-html.ready`), which attaches the frame's click listener and fits its scale.
+      await page.until(`(() => { const d = ${FD}; const im = [...(d?.querySelectorAll('img') ?? [])].filter((i) => i.getAttribute('src')?.startsWith('/api/mail/img/')); return !!document.querySelector('.mail-html.ready') && im.length >= 2 && im.every((i) => i.complete && i.naturalWidth > 0) && !d.querySelector('.dc-img-blocked'); })()`, 15000);
       check(`${tag}: Load all shows them, through the hub`, !/held back/.test(await page.eval<string>(`document.querySelector('.mail-img-banner')?.textContent ?? ''`)));
       await stubOpen();
     }
@@ -1812,14 +1813,14 @@ async function htmlChecks() {
     // A link: through the app's opener; the frame stays where it is.
     const url = await page.eval<string>(`${FD}.URL`);
     await tap(await inFrame('a[href="https://library.example/events"]'));
-    check(`${tag}: a link opens through the app's opener`, JSON.stringify(await opened()) === JSON.stringify([['https://library.example/events', '_blank', 'noopener,noreferrer']]), await opened());
+    check(`${tag}: a link opens through the app's opener`, await holds(`JSON.stringify(window.__opened) === ${JSON.stringify(JSON.stringify([['https://library.example/events', '_blank', 'noopener,noreferrer']]))}`), await opened());
     check(`${tag}: and the frame does not follow it`, (await page.eval<string>(`${FD}.URL`)) === url);
     // One whose text names another site: asked first, showing where it really goes.
     await tap(await inFrame('a[href="https://library-events.example/rsvp"]'));
     await page.until(`!!document.querySelector('.cm-sheet .mail-link-ask')`, 5000);
     check(`${tag}: a link whose text names another site asks first`, (await page.eval<string>(`document.querySelector('.mail-link-ask').textContent`)).includes('library-events.example') && (await opened()).length === 1);
     await tap(await menuItem('Open library-events.example'));
-    check(`${tag}: and opens once you say so`, (await opened())[1]?.[0] === 'https://library-events.example/rsvp', await opened());
+    check(`${tag}: and opens once you say so`, await holds(`window.__opened?.[1]?.[0] === 'https://library-events.example/rsvp'`), await opened());
 
     // Swipe back over the body.
     const fr = await page.eval<{ left: number; top: number; bottom: number }>(`(() => { const f = document.querySelector(${JSON.stringify(FRAME)}); f.scrollIntoView({ block: 'start' }); const r = f.getBoundingClientRect(); return { left: r.left, top: r.top, bottom: Math.min(r.bottom, innerHeight) }; })()`);
@@ -1872,7 +1873,7 @@ async function htmlChecks() {
     const t = await page.eval<string>(`${FD}.querySelector('.dc-mail').style.transform`);
     check(`${tag}: a mail that fits is not scaled`, !t.includes('scale'), t);
     await click(await inFrame('a[href="https://library.example/events"]'));
-    check(`${tag}: a click opens through the app's opener`, (await opened())[0]?.[0] === 'https://library.example/events', await opened());
+    check(`${tag}: a click opens through the app's opener`, await holds(`window.__opened?.[0]?.[0] === 'https://library.example/events'`), await opened());
     await click(await inFrame('a[href="https://library-events.example/rsvp"]'));
     await page.until(`!!document.querySelector('.cm-root .cm-item')`, 5000);
     check(`${tag}: a link whose text names another site asks first`, (await page.eval<string>(`document.querySelector('.cm-root').textContent`)).includes('goes to library-events.example') && (await opened()).length === 1);

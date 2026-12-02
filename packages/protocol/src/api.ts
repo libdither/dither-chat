@@ -21,6 +21,7 @@ import type {
   Shape,
   SpaceKind,
   TriageDecision,
+  UploadLimits,
   Variant,
 } from './ontology.ts';
 import type { ArrangeSettings, UsageKind, UsageView } from './usage.ts';
@@ -40,6 +41,7 @@ import type { EventRsvp, FeedItem, HomeFeed, HomeReason, PostFact, ReplyGate } f
 import type { MixOrder } from './mix.ts';
 import type { PostPollDraft } from './compose.ts';
 import type { NoticesBoot } from './notices.ts';
+import type { UploadTransformJob } from './transform.ts';
 
 export interface AccountView {
   id: string;
@@ -59,6 +61,8 @@ export interface AccountView {
   self?: AccountSelfView;
   /** A calendar account's service address (docs/calendar.md); null when its config has none that works. */
   url?: string | null;
+  /** Dynamic per-file upload limit reported by the adapter (e.g. Discord Nitro, Matrix homeserver config). */
+  uploadLimits?: UploadLimits;
 }
 
 /** How an account that dither-accounts runs came to be there, and where its page is. */
@@ -184,6 +188,8 @@ export interface SpaceView {
   nativeMute: NativeMute | null;
   /** Present when no account is in this space and its stored history is kept frozen (read-only). */
   frozen?: FrozenPlaceView;
+  /** Space-level upload limit reported by the adapter (e.g. Discord server boost tier). */
+  uploadLimits?: UploadLimits;
 }
 
 export interface SpaceEdgeView {
@@ -322,6 +328,8 @@ export interface UploadView {
   name: string;
   mime: string;
   size: number;
+  /** Original upload id when this upload was produced by a hub transform (transform.ts). */
+  from?: string;
 }
 
 /**
@@ -1880,6 +1888,8 @@ export type ClientEvent =
    * pending copy by id before the answer to its POST arrives. Of the moment, like `typing`: not journaled.
    */
   | { t: 'sent'; conversationId: string; clientId: string; messageId: string }
+  /** Progress or completion of a hub-side upload transform job (transform.ts). Ephemeral, not journaled. */
+  | { t: 'uploadTransform'; job: UploadTransformJob }
   /**
    * The hub's send queue (docs/sync.md "The send queue"): every send still open (queued, sending, held, in doubt,
    * failed) and the ones sent in the last two minutes, whole. `now` is the hub's clock, for a countdown's seconds.

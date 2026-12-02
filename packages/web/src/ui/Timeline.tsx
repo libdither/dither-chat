@@ -1,7 +1,7 @@
 import { isArrivedCopy } from '../arrived.ts';
 import { useFrozenParts } from './FrozenPartsLazy.tsx';
 import type * as P from '@dither-chat/protocol';
-import { ATTACHMENT_LIMITS, durationLabel, NETWORK_META, RULE_LABEL, RULE_LEVELS, sendBlocker, showsGone, showsInline, type PictureLayout } from '@dither-chat/protocol';
+import { durationLabel, formatLimitMb, NETWORK_META, RULE_LABEL, RULE_LEVELS, sendBlocker, showsGone, showsInline, type PictureLayout } from '@dither-chat/protocol';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import { clock, dayLabel, fullTime, gap, sameDay, since } from '../format.ts';
@@ -14,6 +14,7 @@ import {
   OLDER_RULE,
   OLDER_RULE_HELP,
   RULE_HELP,
+  attachmentLimitFor,
   authorName,
   chatPersonOf,
   plainBody,
@@ -1956,7 +1957,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // Each uploads as it is attached; one that cannot be sent stays in the row with the reason (ComposerFiles.tsx).
   // A stream's box (draft) stays one box whichever thread its chip says: what is attached and open stays with it.
   const place = draft ?? targets.convId;
-  const att = useAttached(conv?.network, place);
+  const attLimit = attachmentLimitFor(conv, sender);
+  const att = useAttached(conv?.network, place, attLimit);
   const [dropping, setDropping] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   // A phone's attaching: the + panel in the keyboard's place (ui/panel/), the camera and the send screen
@@ -2143,7 +2145,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   };
   // Mentions in the box are chips; the box holds their names, the body their tokens (ChipBox.tsx, docs/mentions.md).
   const chips = useChipBox(ta, text, onText, conv?.network);
-  const limit = conv ? `up to ${ATTACHMENT_LIMITS[conv.network].bytes / 1024 / 1024} MB each` : '';
+  const limit = attLimit && attLimit.bytes > 0 ? `up to ${formatLimitMb(attLimit.bytes)} each${attLimit.source ? ` (${attLimit.source})` : ''}` : '';
   const attaching = canAttach && !edit && !disabledReason;
   // Making a poll (docs/polls.md): where an account here makes them, not in an open message request.
   const [polling, setPolling] = useState(false);

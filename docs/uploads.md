@@ -261,10 +261,52 @@ GET|PUT /api/sending/cut  { afterMs, atLeast }              Settings → Sending
 
 ## Limits
 
-`MAX_UPLOAD` stays 25 MiB. Uploads no longer sit in the hub's memory, but the adapters still read a file whole to
-send it. Discord's base64-encodes it into the command it hands its client. Signal, WhatsApp, Telegram and Google
-Messages also take `MAX_UPLOAD` as their limit in `ATTACHMENT_LIMITS`. Raising it means checking each network's real
-limit, and streaming in the adapters (dither-accounts' extractors).
+`ATTACHMENT_LIMITS` holds each network's default per-file limit (`10 MB` on Discord without Nitro, `24 MB` on Matrix,
+`25 MB` elsewhere). Adapters can override it dynamically with no protocol bump:
+
+- **Account-level (`{ t: 'uploadLimits', limits }`):** emitted once the session knows its tier or server config (and
+  re-emitted on reconnect; `null` clears a lapsed limit). Discord reports Nitro tiers from `currentUser().premiumType`
+  (Nitro Basic/Classic: 50 MB, Nitro: 500 MB); Matrix queries `/_matrix/client/v1/media/config` (falling back to
+  `/_matrix/media/v3/config`) for `m.upload.size`, keeping 1 MB of encryption/overhead headroom.
+- **Space-level (`SpaceFact.uploadLimits`):** emitted on servers/spaces that raise the limit (Discord server boost
+  level 2: 50 MB, level 3: 100 MB; `null` clears it when boosts drop).
+- **Resolution (`effectiveAttachmentLimit`):** takes the account's reported limit (which may be lower or higher than
+  the network default), takes the higher of that and any enclosing community space's limit (walking threads and
+  categories up to their server), and clamps to `MAX_UPLOAD` (25 MiB).
+
+`MAX_UPLOAD` stays 25 MiB as the transport ceiling while adapters still read a file whole to send it (Discord
+base64-encodes it into the command it hands its client). So a Discord Nitro account or boosted server rises from 10 MB
+to 25 MB today; lifting the ceiling past 25 MB requires streaming uploads in the adapters (including dither-accounts'
+extractors). Declared attachment sizes are also checked when a send enters the send queue or Send later, and file send
+timeouts scale with payload size (at least 180 s, up to 10 min). Forward stays capped at 25 MiB because it reads
+attachments into memory.
+
+## Shrinking files on the hub
+
+Chunked uploads (`POST /api/uploads/start`) accept up to `MAX_RAW_UPLOAD` (250 MiB, within a 2 GiB total spool budget
+`MAX_UPLOAD_SPOOL`, refusing past that with HTTP 507) so oversized media can be inspected and compressed on the hub
+(`packages/hub/src/transform.ts`) before sending:
+
+```
+GET    /api/uploads/tools                  → { image, video, audio }
+GET    /api/uploads/:id/file               bytes for composer preview (Range + mediaHeaders)
+POST   /api/uploads/:id/options            { targetBytes? | conversationId, accountId? } → UploadOptionsView
+POST   /api/uploads/:id/transform          { optionId, targetBytes? | conversationId, accountId? } → UploadTransformJob
+GET    /api/uploads/transforms/:jobId      → UploadTransformJob (404 once gone or after restart)
+DELETE /api/uploads/transforms/:jobId      cancels and kills the process group
+```
+
+- **Byte-sniffed & hardened:** file types come from `fileinfo.analyze` + `ffprobe` (never trusting the client's MIME).
+  Images run through ImageMagick (`magick` with explicit coder prefixes, `-limit memory/map/disk`, `-auto-orient`,
+  `-strip`); video, animated GIF→MP4, and audio run through `ffmpeg` (`-nostdin -protocol_whitelist file`, bounded
+  `-threads 2`, `nice -n 15`, 1 video encode at a time).
+- **Verified sizes & honest floors:** video tries fast capped CRF first and falls back to 2-pass average bitrate only if
+  the first pass exceeds `targetBytes`; images do at most two bounded retries and audio at most one. Videos or audio too long to fit
+  at a watchable bitrate (<150 kbps video, <24 kbps audio, or >60 min video) report `canFit: false` with a plain reason.
+- **First-class derived uploads:** a finished transform is adopted into the upload spool (`Uploads.adoptFile`) as its
+  own upload id with `from: <originalId>`, so previewing, sending, `SendQueue`, `SendLater`, restart survival, and sweep
+  all work identically. Deleting the original cascades to unheld derived uploads. Progress broadcasts live as
+  `{ t: 'uploadTransform', job }`.
 
 ## Tests
 
