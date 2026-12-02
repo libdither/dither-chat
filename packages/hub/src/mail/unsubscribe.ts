@@ -1,11 +1,11 @@
 /**
- * One sender of bulk mail, as the bar over a mail thread's box shows it (docs/mail.md "Unsubscribing"): how much of
+ * One sender of bulk mail, as a mail thread's header shows it (docs/mail.md "Unsubscribing"): how much of
  * its mail you open, whether answers to it go anywhere, and unsubscribing from it, only when you press the button.
  *
  * **Rarely opened**: at least minMails bulk messages in the last windowDays, of which you opened under maxOpened (read
  * as sort.ts reads it: seen on the server, starred, or opened here), and not mail you need unread: under `needed` of
  * its sorted mail is a code, asks you to act or is a record (receipts, bills, shipping), and none of it is a sign-in
- * code. The bar says so more plainly then; it offers Unsubscribe either way.
+ * code. Its Unsubscribe is drawn red then; it is offered either way.
  *
  * **No-reply**: the address an answer goes to (the newest mail's Reply-To, else its sender) reads as no-reply.
  *
@@ -212,7 +212,7 @@ export const unsubscribeRoutes: MailRouter = (hub) => {
   UNSUBSCRIBERS.set(hub, u);
   return [
     {
-      // ?address=&thread=: that sender, for the bar over the thread's box (its counts leave the thread out).
+      // ?address=&thread=: that sender, for the thread's header (its counts leave the thread out).
       method: 'GET',
       path: /^\/api\/mail\/unsubscribe$/,
       handle: ({ url }) => {

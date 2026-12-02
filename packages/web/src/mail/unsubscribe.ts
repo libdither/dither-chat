@@ -1,18 +1,16 @@
 /**
- * A bulk sender as the bar over its thread's box shows it (docs/mail.md "Unsubscribing"), from
+ * A bulk sender as its thread's header shows it (docs/mail.md "Unsubscribing"), from
  * GET /api/mail/unsubscribe?address=&thread=: how much of its mail you open, whether answers to it go anywhere, and how to
  * unsubscribe. Nothing is done for a sender until you press Unsubscribe.
  */
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { api } from '../state.ts';
+import { api, toast } from '../state.ts';
 
 /** By `senderKey`: a sender as seen from one thread (its counts leave that thread out). */
 export const senders = signal<ReadonlyMap<string, P.MailSenderView>>(new Map());
 /** Senders an unsubscribe is on its way for. */
 export const unsubscribeBusy = signal<ReadonlySet<string>>(new Set());
-/** What the last unsubscribe from a sender came to, said on its bar. */
-export const unsubscribeNotes = signal<ReadonlyMap<string, { ok: boolean; text: string; url?: string }>>(new Map());
 const loading = new Map<string, Promise<void>>();
 
 export const senderKey = (address: string, threadId: string) => `${address.toLowerCase()} ${threadId}`;
@@ -37,7 +35,6 @@ const busy = (address: string, on: boolean) => {
   else s.delete(address);
   unsubscribeBusy.value = s;
 };
-const note = (address: string, n: { ok: boolean; text: string; url?: string }) => void (unsubscribeNotes.value = new Map(unsubscribeNotes.value).set(address, n));
 
 const DONE: Record<P.MailUnsubscribeMethod, string> = {
   'one-click': 'Unsubscribed',
@@ -45,16 +42,19 @@ const DONE: Record<P.MailUnsubscribeMethod, string> = {
   link: 'Opened their page: finish there',
 };
 
-/** Unsubscribe now, the way its mail gives; a page to finish yourself opens in a new tab. */
+const open = (url: string) => window.open(url, '_blank', 'noopener,noreferrer');
+
+/** Unsubscribe now, the way its mail gives; a page to finish yourself opens in a new tab. A toast says how it went. */
 export async function unsubscribe(address: string, threadId: string): Promise<void> {
   const a = address.toLowerCase();
   busy(a, true);
   try {
     const r = await api<P.MailUnsubscribeResult>('/api/mail/unsubscribe', { body: { address: a } });
-    if (r.state === 'opened' && r.url) window.open(r.url, '_blank', 'noopener,noreferrer');
-    note(a, r.state === 'failed' ? { ok: false, text: r.error ?? 'It did not work', url: r.url } : { ok: true, text: r.method ? DONE[r.method] : 'Done' });
+    if (r.state === 'opened' && r.url) open(r.url);
+    if (r.state === 'failed') toast({ kind: 'error', title: 'Unsubscribing did not work', body: r.error ?? '', ...(r.url ? { action: () => open(r.url!), actionLabel: 'Open their page' } : {}) });
+    else toast({ kind: 'info', title: r.method ? DONE[r.method] : 'Done', body: a });
   } catch (e) {
-    note(a, { ok: false, text: (e as Error).message });
+    toast({ kind: 'error', title: 'Unsubscribing did not work', body: (e as Error).message });
   } finally {
     busy(a, false);
     await loadSender(a, threadId);

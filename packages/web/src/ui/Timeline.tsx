@@ -77,7 +77,7 @@ import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill
 import { openPalette } from './Palette.tsx';
 import { BackBar, DraftPillButton, ElsewhereRows, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder } from './MailChat.tsx';
 import { threadRows } from '../mail/elsewhere.ts';
-import { InPlaceComposerLazy, MailDraftPillLazy, MailSenderBarLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
+import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
 import { openAbout } from '../opening.ts';
 import { Avatar, Empty, FromChips, Menu, variantIcon } from './bits.tsx';
@@ -2625,8 +2625,6 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
         <MailThreadHeader c={c} onBack={onBack} />
         <BackBar place={c.id} />
         <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
-        {/* A no-reply sender, how much of its mail you open, and Unsubscribe (ui/mail/SenderBar.tsx). */}
-        <MailSenderBarLazy threadId={c.id} />
         <TypingBar
           convIds={[c.id]}
           tkey={timelineKey('c', c.id)}

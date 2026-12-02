@@ -802,7 +802,7 @@ Tests: `hub/test/mail-triage.test.ts`; `verify-notifications.ts`'s mail run.
 
 Mail not from a person (newsletters, receipts, notifications, marketing) is sorted into buckets
 (`hub/src/mail/sort.ts`, table `mail_sort` in `schema-sort.sql`). Nothing moves on the server and nothing notifies
-that did not before. The bucket only decides where a thread shows in **Updates**, and which senders the bar over a thread's box
+that did not before. The bucket only decides where a thread shows in **Updates**, and which senders a thread's header
 never calls rarely opened (below).
 
 - **The buckets**, first match wins: a sign-in code (`codes.ts` on the subject, or the model); mail that asks you to
@@ -843,25 +843,27 @@ read), tested on the last 30% in time (about 12 a day):
 
 ## Unsubscribing
 
-A mail thread's chat says, in a bar over its box, what you need about its sender before answering or leaving
-(`hub/src/mail/unsubscribe.ts`, `ui/mail/SenderBar.tsx`). Nothing is done for a sender until you press its button,
-and nothing about senders shows in the lists.
+A mail thread's header says what you need about its sender before answering or leaving (`hub/src/mail/unsubscribe.ts`,
+`ui/mail/Sender.tsx`). Nothing is done for a sender until you press its button, and nothing about senders shows in
+the lists.
 
-- **No-reply**: "No-reply address: answers are not read" when the address an answer goes to (the newest mail's
-  Reply-To once its body is here, else the sender) is `no-reply@`, `noreply@`, `do-not-reply@` or the like
-  (`isNoReply`). The box still sends.
-- **How much you open it**, its other mail only (opening this thread reads it): "You opened 3 of 4 others in 6
-  months", or "You rarely open their mail: none of 5 others in 6 months" when they are 3 or more bulk mails in the
-  last 180 days, under 1 in 10 of them opened, and under 30% of what was sorted of them is a code, asks something of
-  you or is a record (and no sign-in code at all), and not a sender you said is a person. A rarely opened sender's
-  Unsubscribe is drawn red; any other's is plain.
-- **Unsubscribe**, from its newest List-Unsubscribe: with List-Unsubscribe-Post `List-Unsubscribe=One-Click` (RFC
-  8058, from dither-accounts' `bulk.unsubscribePost`), the hub sends one POST of `List-Unsubscribe=One-Click` to its
-  https address, to the public internet only (`images.ts` `pinnedFetch`), and a 2xx or 3xx answer is done. Else a
-  mailto is one short mail from the account that got it, through the outbox like any mail you send (Undo, dry run and
-  all). Else an https address is the sender's page, opened in a new tab for you to finish. A sender with none of them
-  has no button. Afterwards the bar says "Unsubscribed", that their page was opened, or what went wrong (Try again).
-- No bar for a sender that is none of these: not no-reply, no way out, nothing chosen.
+- **No-reply**: "No-reply address" under the subject, beside the people on the thread (its hover: "Answers to this
+  address are not read"), when the address an answer goes to (the newest mail's Reply-To once its body is here, else
+  the sender) is `no-reply@`, `noreply@`, `do-not-reply@` or the like (`isNoReply`). The box still sends.
+- **Unsubscribe**, a button before the thread's Archive, Star and ⋯ (on a phone, a word under the subject, by the
+  sender, so the subject keeps its room), from its newest List-Unsubscribe: with
+  List-Unsubscribe-Post `List-Unsubscribe=One-Click` (RFC 8058, from dither-accounts' `bulk.unsubscribePost`), the hub
+  sends one POST of `List-Unsubscribe=One-Click` to its https address, to the public internet only (`images.ts`
+  `pinnedFetch`), and a 2xx or 3xx answer is done. Else a mailto is one short mail from the account that got it,
+  through the outbox like any mail you send (Undo, dry run and all). Else an https address is the sender's page,
+  opened in a new tab for you to finish. A sender with none of them has no button. A toast says how it went
+  ("Unsubscribed", "Unsubscribe mail sent", that their page was opened, or what went wrong, with Open their page);
+  once done, the button gives way to "Unsubscribed", and after a failure it reads Try again.
+- **How much you open it**, its other mail only (opening this thread reads it), in the button's hover: "You opened 3
+  of 4 others in 6 months", or "You rarely open their mail: none of 5 others in 6 months" when they are 3 or more bulk
+  mails in the last 180 days, under 1 in 10 of them opened, and under 30% of what was sorted of them is a code, asks
+  something of you or is a record (and no sign-in code at all), and not a sender you said is a person. A rarely
+  opened sender's Unsubscribe is drawn red; any other's is plain.
 - `GET /api/mail/unsubscribe?address=&thread=` (`MailSenderView`), `POST /api/mail/unsubscribe {address}`
   (`MailUnsubscribeResult`); table `mail_unsubscribe`.
 

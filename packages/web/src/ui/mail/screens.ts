@@ -3,7 +3,7 @@ export { MailSidebar } from './MailSidebar.tsx';
 export { MailSearchGroup } from './MailSearch.tsx';
 export { ComposerLayer, DraftPill, InPlaceComposer } from './Composer.tsx';
 export { MailKeepSection } from './MailKeep.tsx';
-export { MailSenderBar } from './SenderBar.tsx';
+export { MailSender } from './Sender.tsx';
 export { ChatMailBody, MailThreadActions, loadMailPictures, mailMessageItems, threadFiling } from './ChatMail.tsx';
 export { editFromChat, sendFromChat } from '../../mail/chatsend.ts';
 export { deleteDraft, dismissSend, sendNow, undoSend } from '../../mail/drafts.ts';

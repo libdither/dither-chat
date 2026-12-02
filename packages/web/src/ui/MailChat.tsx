@@ -22,7 +22,7 @@ import { bodies, details } from '../mail/held.ts';
 import { Icon } from './icons.tsx';
 import './MailChat.css';
 import { MailTile } from './MailLists.tsx';
-import { ChatMailBodyLazy, MailThreadActionsLazy, loadMailPictures, mailMessageExtras, mailThreadFiling, openCompose, preloadMail } from './mail/lazy.tsx';
+import { ChatMailBodyLazy, MailSenderLazy, MailThreadActionsLazy, loadMailPictures, mailMessageExtras, mailThreadFiling, openCompose, preloadMail } from './mail/lazy.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { identityName } from '../model.ts';
 import { contextMenu, openMenu, useMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
@@ -1034,8 +1034,8 @@ function ThreadPeople({ c }: { c: P.ConversationView }) {
 
 /**
  * A mail thread's chat header (docs/mail.md "Mail as chats"): the envelope tile and the thread's name (its subject),
- * as its row in the inbox has them, the people on it beneath, and the thread's filing (Archive, Star, ⋯) where a chat
- * has its settings.
+ * as its row in the inbox has them, the people on it beneath (and "No-reply address" when answers are not read), and
+ * the thread's filing (Archive, Star, ⋯) where a chat has its settings, after Unsubscribe for mail from a list.
  */
 export function MailThreadHeader({ c, onBack }: { c: P.ConversationView; onBack?: () => void }) {
   mailRev.value;
@@ -1058,10 +1058,12 @@ export function MailThreadHeader({ c, onBack }: { c: P.ConversationView; onBack?
         <div class="conv-head-sub mail-thread-sub">
           <ThreadPeople c={c} />
           {several && <span class="mail-thread-account">· {account!.address ?? account!.label}</span>}
+          <MailSenderLazy threadId={c.id} part="tag" />
         </div>
       </div>
       <div class="conv-head-actions">
         <HeadOrb />
+        <MailSenderLazy threadId={c.id} part="button" />
         <MailThreadActionsLazy threadId={c.id} />
       </div>
     </header>

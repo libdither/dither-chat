@@ -170,7 +170,7 @@ export interface MailSortView {
 export type MailUnsubscribeMethod = 'one-click' | 'mailto' | 'link';
 
 /**
- * One sender of bulk mail (GET /api/mail/unsubscribe?address=&thread=), for the bar over a mail thread's box: how
+ * One sender of bulk mail (GET /api/mail/unsubscribe?address=&thread=), for a mail thread's header: how
  * much of its mail you open, whether answers to it go anywhere, and unsubscribing from it.
  */
 export interface MailSenderView {
