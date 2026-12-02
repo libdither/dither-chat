@@ -260,11 +260,14 @@ was most of what still held the hub (docs/perf.md, "synchronous = NORMAL (2026-1
 
 To deploy a new version: `git pull && bun install && bun run web:build && systemctl --user restart dither-chat`.
 Installed apps notice the new service worker when reopened, when the hub comes back after the restart, or within an
-hour, and show a reload bar. A page in sight never reloads by itself (`packages/web/src/update.ts`): the new build goes
-in when you tap the bar, or when the app goes out of sight with nothing in progress (text typed, a call, an open sheet,
-menu, dialog or picture, an old message jumped to, a message not yet through to the hub). Another tab of the app that
-is in sight keeps its build and shows the bar too: a tab out of sight lets the new worker in only while no other window
-of the app is in sight (`sw.js`), and a tab updated by another one reloads only when it is out of sight and idle.
+hour. A new build goes in by itself once nothing would be lost (`packages/web/src/update.ts`): no text typed, no
+call, no open sheet, menu, dialog or picture, no old message jumped to or scrolled back to, no message not yet through
+to the hub, and, while the app is in sight, no touch, click, key or wheel for a few seconds. Until then a reload bar
+offers it, and a tap on the bar takes it at once. Every tab follows the same rule. A tab out of sight lets the new
+worker in only while no other window of the app is in sight (`sw.js`); a tab in sight lets it in once it is idle; and
+a tab another one updated keeps running its build, with the bar, until it is idle too, and then reloads.
+Settings, About, shows the commit the app here was built from; a click on it lists the versions this device ran
+before, when it switched to each, and a link to what changed (`packages/web/src/buildhistory.ts`).
 `bun scripts/verify-update.ts <demo hub> --dist <its --web dir>` checks all of this in a browser.
 The new worker keeps every file of the new build, taking those the old build's cache already holds from there, so
 the first start after a deploy works with the hub out of reach too (docs/android.md, "Starting fast";

@@ -102,6 +102,9 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
     const el = box.current;
     if (!el || !card.el.isConnected) return;
     const place = () => {
+      // A time drawn again is a new element: this one has left the page, and measures as the window's corner. The
+      // card stays where it is.
+      if (!card.el.isConnected) return;
       const r = card.el.getBoundingClientRect();
       const b = el.getBoundingClientRect();
       const x = Math.max(8, Math.min(innerWidth - b.width - 8, r.left - 12));

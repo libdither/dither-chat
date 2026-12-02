@@ -32,6 +32,7 @@ import { followsArchive, globalPictures, PICTURE_LABELS, setFollowArchive, setGl
 import { PICTURE_LAYOUTS, type PictureLayout } from '@dither-chat/protocol';
 import { applyCallInput, myInput } from '../call.ts';
 import { TranslateSettings } from './TranslateSettings.tsx';
+import { VersionInfo } from './Version.tsx';
 
 /** Settings → Catching up (CatchUp.tsx): a chunk of its own, loaded when Settings draws it, so the first load does not carry it. */
 function CatchUpLazy() {
@@ -433,6 +434,7 @@ export function SettingsPane() {
               dither-chat runs entirely on your hub and is served to your devices over Tailscale. It aggregates Discord, Signal, Matrix and WhatsApp into one ontology: people, groups, and
               communities with channels and threads, each annotated with the account it came through.
             </p>
+            <VersionInfo />
             <div class="btn-row">
               <a class="btn ghost small" href="https://github.com/libdither/dither-chat" target="_blank" rel="noreferrer">
                 <Icon name="external" size={13} /> Source

@@ -1839,6 +1839,8 @@ function sawHub(boot: string | undefined, build?: string) {
 
 /** The hub's code as last synced (restarts.ts codeBuild): a restart onto other code is an update. */
 let hubBuild: string | null = null;
+/** The hub's git commit, as it last said (Settings' version); null where it cannot tell. */
+export const hubCommit = () => hubBuild;
 
 /** A catch-up finished, with `fresh` new messages from others: what the inbox's status line says for a moment. */
 function caughtUp(fresh: number) {
