@@ -32,7 +32,7 @@ import { together, voiceLogged, voiceStretches } from './voicetime.ts';
 
 type Row = Record<string, any>;
 
-interface ClosenessRun {
+export interface ClosenessRun {
   /** Months as year × 12 + month (0-based), UTC. */
   from: number;
   to: number;
@@ -431,6 +431,26 @@ export function closeTo(store: Store, run: ClosenessRun, key: string, tuning: P.
   const one = store.db.query(`SELECT coalesce(p.face_id, (SELECT i.id FROM identity i WHERE i.person_id = p.id ORDER BY i.id LIMIT 1)) AS id FROM person p WHERE p.id = ?`);
   for (const c of shown) c.identityId = ((one.get(c.key) as Row | null)?.id as string | undefined) ?? c.key;
   return shown.map(({ pk: _pk, ...c }) => ({ ...c, strength: Math.round(c.strength * 1000) / 1000 }));
+}
+
+/** How close a side's identities are to you right now: faded monthly talk/visits/voice plus shared friends. */
+export function sideCloseness(run: ClosenessRun, identityIds: readonly string[], now = new Date()): number {
+  const at = now.getUTCFullYear() * 12 + now.getUTCMonth();
+  let score = 0;
+  let mutual = 0;
+  for (const id of identityIds) {
+    const flat = run.byIdentity[id];
+    if (flat) {
+      for (let i = 0; i < flat.length; i += 2) {
+        const mo = flat[i];
+        if (mo <= at) score += (flat[i + 1] / 10) * Math.exp(-(at - mo) / DEFAULT_FADE);
+      }
+    }
+    const m = run.mutual[id];
+    if (m && m > mutual) mutual = m;
+  }
+  score += Math.min(20, mutual * 1.5);
+  return Math.round(score * 10) / 10;
 }
 
 const KEEP_MS = 30 * 60_000;
