@@ -287,6 +287,78 @@ export const ATTACHMENT_LIMITS: Record<Network, { bytes: number; files: number }
   patreon: { bytes: 0, files: 0 },
 };
 
+/** Dynamic per-file upload limit reported by an adapter for an account or space (docs/uploads.md "Limits"). */
+export interface UploadLimits {
+  /** Maximum bytes per file reported by the platform. */
+  bytes: number;
+  /** Plain-language origin for the UI ("Nitro", "server boost level 2", "homeserver"). */
+  source?: string;
+}
+
+/** Resolved attachment limit for a specific conversation + sending account. */
+export interface ResolvedAttachmentLimit {
+  /** Effective max bytes per file, clamped to the hub/adapter transport ceiling. */
+  bytes: number;
+  /** Platform's own limit when higher than `bytes` (e.g. Discord Nitro 500 MB clamped to the hub's 25 MB transport cap). */
+  platformBytes?: number;
+  /** Max files per message. */
+  files: number;
+  /** Plain-language origin when the limit came from the account or space. */
+  source?: string;
+}
+
+/** Validates an untrusted UploadLimits payload; returns null if absent or invalid. */
+export function normalizeUploadLimits(raw: unknown): UploadLimits | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as { bytes?: unknown; source?: unknown };
+  if (typeof r.bytes !== 'number' || !Number.isFinite(r.bytes) || r.bytes <= 0) return null;
+  const bytes = Math.floor(r.bytes);
+  const source = typeof r.source === 'string' && r.source.trim() ? r.source.trim().slice(0, 80) : undefined;
+  return source ? { bytes, source } : { bytes };
+}
+
+/**
+ * Resolves the effective per-file limit for a conversation and sending account (docs/uploads.md "Limits").
+ * Uses the account's reported limit (which may be higher or lower than the default, e.g. Matrix homeserver config or
+ * Discord Nitro) and takes the higher of that and any enclosing space's limit (e.g. a boosted Discord server), then
+ * clamps to `transportCap` (MAX_UPLOAD while adapters read files whole into memory).
+ */
+export function effectiveAttachmentLimit(
+  network: Network,
+  opts: {
+    account?: UploadLimits | null;
+    spaces?: readonly (UploadLimits | null | undefined)[];
+    transportCap?: number;
+  } = {},
+): ResolvedAttachmentLimit {
+  const base = ATTACHMENT_LIMITS[network];
+  if (base.bytes <= 0) return { bytes: 0, files: base.files };
+  const cap = opts.transportCap ?? MAX_UPLOAD;
+  const account = opts.account && opts.account.bytes > 0 ? opts.account : null;
+  let bestSpace: UploadLimits | null = null;
+  for (const s of opts.spaces ?? []) {
+    if (s && s.bytes > 0 && (!bestSpace || s.bytes > bestSpace.bytes)) bestSpace = s;
+  }
+  let picked: UploadLimits;
+  if (account && bestSpace) picked = bestSpace.bytes > account.bytes ? bestSpace : account;
+  else if (account) picked = account;
+  else if (bestSpace && bestSpace.bytes > base.bytes) picked = bestSpace;
+  else picked = { bytes: base.bytes };
+  const bytes = Math.min(picked.bytes, cap);
+  return {
+    bytes,
+    ...(picked.bytes > bytes ? { platformBytes: picked.bytes } : {}),
+    files: base.files,
+    ...(picked.source ? { source: picked.source } : {}),
+  };
+}
+
+/** Formats a byte limit cleanly in MB ("10 MB", "24.5 MB"). */
+export function formatLimitMb(bytes: number): string {
+  const mb = Math.round((bytes / (1024 * 1024)) * 10) / 10;
+  return `${mb} MB`;
+}
+
 /**
  * More files than a network takes in one message go as several messages, in order, each with as many as it takes; the
  * words and the reply go with the first (docs/uploads.md, "More files than a message takes"). Mail does not split:

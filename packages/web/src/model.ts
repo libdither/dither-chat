@@ -6,7 +6,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { untracked } from '@preact/signals';
-import { categoryThreshold, mutedNow, NETWORK_META, POST_NETWORKS, RULE_LABEL } from '@dither-chat/protocol';
+import { categoryThreshold, effectiveAttachmentLimit, mutedNow, NETWORK_META, POST_NETWORKS, RULE_LABEL } from '@dither-chat/protocol';
 import { dataVersion, db, inbox, isSelfIdentity, mailTriage, pref } from './state.ts';
 import { convsChangedSince, mailDataVersion, metaDataVersion, placesDataVersion } from './versions.ts';
 import { isMailItem, triageBoard, type Board, type BoardItem } from './board.ts';
@@ -464,6 +464,24 @@ export function communitiesOf(c: P.ConversationView): P.SpaceView[] {
     if (com && !out.some((x) => x.id === com.id)) out.push(com);
   }
   return out;
+}
+
+/** Resolved per-file attachment limit for a conversation and sending account (docs/uploads.md "Limits"). */
+export function attachmentLimitFor(c: P.ConversationView | undefined, sender: P.AccountView | undefined): P.ResolvedAttachmentLimit | null {
+  if (!c) return null;
+  const base = placeConv(c);
+  const seen = new Set<string>();
+  const spaces: P.UploadLimits[] = [];
+  const queue = [...base.spaceIds];
+  for (let i = 0; i < queue.length; i++) {
+    const sid = queue[i];
+    if (seen.has(sid)) continue;
+    seen.add(sid);
+    const sp = db.spaces.get(sid);
+    if (sp?.uploadLimits) spaces.push(sp.uploadLimits);
+    for (const p of spaceParents(sid)) queue.push(p.id);
+  }
+  return effectiveAttachmentLimit(c.network, { account: sender?.uploadLimits, spaces });
 }
 
 interface Crumb {

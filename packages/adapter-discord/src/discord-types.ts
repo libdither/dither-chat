@@ -19,6 +19,8 @@ export interface RawUser {
   discriminator?: string;
   avatar?: string | null;
   bot?: boolean;
+  /** 0 none, 1 Nitro Classic, 2 Nitro, 3 Nitro Basic (present on currentUser). */
+  premium_type?: number;
 }
 
 export interface RawGuild {
@@ -27,6 +29,8 @@ export interface RawGuild {
   icon?: string | null;
   description?: string | null;
   rules_channel_id?: string | null;
+  /** Server boost tier: 0..3. */
+  premium_tier?: number;
 }
 
 /** A guild channel, category, thread, DM or group DM. Discord uses one object for all. */
@@ -240,7 +244,8 @@ export type DispatchName =
   | 'GUILD_MEMBER_UPDATE'
   | 'PRESENCE_UPDATE'
   | 'PRESENCE_UPDATES'
-  | 'CONNECTION_OPEN_SUPPLEMENTAL';
+  | 'CONNECTION_OPEN_SUPPLEMENTAL'
+  | 'CURRENT_USER_UPDATE';
 
 /** adapter -> service worker: a command for the hook to run through the client's own code. */
 export type BridgeDown =
