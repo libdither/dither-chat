@@ -215,31 +215,52 @@ export class SameMatches {
    * Each suggested pair among them is kept as a yes, to learn from. Returns the person.
    */
   merge(sides: string[]): string {
+    return this.mergeMany([sides])[0];
+  }
+
+  /**
+   * Merge one or more independent groups of sides in a single pass, with one flush and one scheduled re-run.
+   * Validates every side before changing anything.
+   */
+  mergeMany(batches: string[][]): string[] {
     const s = this.d.store;
-    const ids = [...new Set(sides)].filter((id) => /^(per|idn)_[\w-]+$/.test(id));
-    if (ids.length < 2) throw Object.assign(new Error('pick two or more'), { status: 400 });
+    if (!batches.length || batches.length > 200) throw Object.assign(new Error('pick one or more sets to merge'), { status: 400 });
+    const cleaned = batches.map((sides) => {
+      const ids = [...new Set(sides)].filter((id) => /^(per|idn)_[\w-]+$/.test(id));
+      if (ids.length < 2) throw Object.assign(new Error('pick two or more'), { status: 400 });
+      return ids;
+    });
     // Everything is checked before anything changes: none of them may be you, or one of your own accounts.
-    for (const id of ids) {
-      const row = id.startsWith('per_')
-        ? s.one<Row>('SELECT is_self FROM person WHERE id = ?', id)
-        : s.one<Row>(
-            `SELECT (EXISTS (SELECT 1 FROM account WHERE self_identity = i.id) OR COALESCE(p.is_self, 0)) AS is_self FROM identity i LEFT JOIN person p ON p.id = i.person_id WHERE i.id = ?`,
-            id,
-          );
-      if (!row) throw Object.assign(new Error(`no such person: ${id}`), { status: 404 });
-      if (row.is_self) throw Object.assign(new Error('That is you'), { status: 400 });
+    for (const ids of cleaned) {
+      for (const id of ids) {
+        const row = id.startsWith('per_')
+          ? s.one<Row>('SELECT is_self FROM person WHERE id = ?', id)
+          : s.one<Row>(
+              `SELECT (EXISTS (SELECT 1 FROM account WHERE self_identity = i.id) OR COALESCE(p.is_self, 0)) AS is_self FROM identity i LEFT JOIN person p ON p.id = i.person_id WHERE i.id = ?`,
+              id,
+            );
+        if (!row) throw Object.assign(new Error(`no such person: ${id}`), { status: 404 });
+        if (row.is_self) throw Object.assign(new Error('That is you'), { status: 400 });
+      }
     }
-    const persons = ids.map((id) => (id.startsWith('per_') ? id : s.ensurePerson(id)));
-    const into = persons[0];
-    for (const from of persons.slice(1)) s.mergePersons(into, from);
-    const set = new Set(ids);
     const put = s.db.query('INSERT INTO match_decision (key, decision, until, features, at) VALUES (?, ?, NULL, ?, ?) ON CONFLICT (key) DO UPDATE SET decision = excluded.decision, features = excluded.features, at = excluded.at');
-    for (const x of this.last?.suggestions ?? []) if (set.has(x.a.id) && set.has(x.b.id)) put.run(x.key, 'yes', JSON.stringify(byKind(x)), Date.now());
+    const allPairs = [...(this.last?.suggestions ?? []), ...(this.last?.faint ?? [])];
+    const touched = new Set<string>();
+    const results: string[] = [];
+    for (const ids of cleaned) {
+      const persons = ids.map((id) => (id.startsWith('per_') ? id : s.ensurePerson(id)));
+      const into = persons[0];
+      for (const from of persons.slice(1)) s.mergePersons(into, from);
+      const set = new Set(ids);
+      for (const id of ids) touched.add(id);
+      for (const x of allPairs) if (set.has(x.a.id) && set.has(x.b.id)) put.run(x.key, 'yes', JSON.stringify(byKind(x)), Date.now());
+      results.push(into);
+    }
     // What they were part of is out of date at once; the next run puts the merged person back in.
-    if (this.last) this.last = { ...this.last, suggestions: this.last.suggestions.filter((x) => !set.has(x.a.id) && !set.has(x.b.id)), faint: this.last.faint.filter((x) => !set.has(x.a.id) && !set.has(x.b.id)), groups: this.last.groups.filter((g) => !g.sides.some((id) => set.has(id))) };
+    if (this.last) this.last = { ...this.last, suggestions: this.last.suggestions.filter((x) => !touched.has(x.a.id) && !touched.has(x.b.id)), faint: this.last.faint.filter((x) => !touched.has(x.a.id) && !touched.has(x.b.id)), groups: this.last.groups.filter((g) => !g.sides.some((id) => touched.has(id))) };
     this.d.flush?.();
     this.soon();
-    return into;
+    return results;
   }
 
   /** Pictures for the browser to hash, those of pairs first; a picture hashed since the run is left out. */
@@ -279,10 +300,10 @@ export class SameMatches {
   }
 }
 
-/** A suggestion's evidence summed by kind: what a decision is learned from. */
+/** A suggestion's raw (unscaled) evidence summed by kind: what a decision is learned from. */
 function byKind(x: P.MatchSuggestion): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const e of x.evidence) out[e.kind] = (out[e.kind] ?? 0) + e.weight;
+  for (const e of x.evidence) out[e.kind] = (out[e.kind] ?? 0) + (e.rawWeight ?? e.weight);
   return out;
 }
 

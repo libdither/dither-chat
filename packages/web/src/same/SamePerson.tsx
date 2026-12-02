@@ -6,6 +6,7 @@
 import type * as P from '@dither-chat/protocol';
 import { MATCH_FAINT, MATCH_SHOWN, MATCH_STRONG } from '@dither-chat/protocol';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { ago } from '../format.ts';
 import { netName } from '../model.ts';
 import { api, go, toast } from '../state.ts';
 import { Avatar, Empty, Modal, NetBadge, openAdversarial } from '../ui/bits.tsx';
@@ -13,6 +14,7 @@ import { Icon } from '../ui/icons.tsx';
 import { Loading } from '../ui/Loader.tsx';
 import { components } from './merge.ts';
 import { hashPictures } from './pictures.ts';
+import './SamePerson.css';
 
 type Filter = 'all' | 'strong' | 'groups';
 
@@ -73,16 +75,14 @@ function idLabel(i: P.MatchSide['identities'][number]): string {
   return i.handle && i.network !== 'email' ? i.handle : (i.name ?? netName(i.network));
 }
 
-/** Merge sides into one person; reports and returns whether it worked. */
-async function mergeSides(sides: string[], names: string[]): Promise<boolean> {
-  try {
-    await api('/api/matches/merge', { body: { sides } });
-    toast({ kind: 'info', title: 'Merged', body: `${names.join(' and ')} are one person now. Split them again from their profile.` }, 4000);
-    return true;
-  } catch (e) {
+/** Optimistically merge sides into one person: hides the card at once and rolls back only on error. */
+function mergeOptimistic(sides: string[], names: string[], onDone: () => void, onFail: () => void) {
+  onDone();
+  toast({ kind: 'info', title: 'Merged', body: `${names.join(' and ')} are one person now. Split them again from their profile.` }, 4000);
+  void api('/api/matches/merge', { body: { sides } }).catch((e) => {
+    onFail();
     toast({ kind: 'error', title: 'Could not merge', body: (e as Error).message });
-    return false;
-  }
+  });
 }
 
 /** Not the same, or Later, with Undo on the toast. */
@@ -284,23 +284,66 @@ function Status({ view, hashing }: { view: P.MatchesView; hashing: number | null
   );
 }
 
-function SideView({ side }: { side: P.MatchSide }) {
+function SideView({ side, sharedPlaces }: { side: P.MatchSide; sharedPlaces?: Set<string> }) {
   const open = () => go(side.id.startsWith('per_') ? { view: 'profile', person: side.id } : { view: 'profile', identity: side.id });
+  const dmLine = side.direct
+    ? `DM${side.directMessages ? ` · ${side.directMessages.toLocaleString()} ${side.directMessages === 1 ? 'msg' : 'msgs'}` : ''}${side.lastDirectAt ? ` · ${ago(side.lastDirectAt)}` : ''}`
+    : null;
   return (
-    <button class="sp-side" onClick={open} title="Open their profile">
+    <button class="sp-side sp-side-rich" onClick={open} title="Open their profile">
       <Avatar id={side.id} name={side.name} url={side.avatar} size={40} network={side.identities.length === 1 ? side.identities[0].network : undefined} />
       <span class="sp-side-text">
-        <b>{side.name}</b>
+        <span class="sp-side-head">
+          <b>{side.name}</b>
+          {side.pronouns && <span class="sp-pronouns">{side.pronouns}</span>}
+        </span>
         <span class="sp-ids">
-          {side.identities.slice(0, 3).map((i) => (
-            <span class="sp-id">
-              <NetBadge network={i.network} size={12} />
-              <span title={i.handle ?? undefined}>{idLabel(i)}</span>
-            </span>
-          ))}
+          {side.identities.slice(0, 3).map((i) => {
+            const label = idLabel(i);
+            const altName = i.name && i.network !== 'email' && i.name.toLowerCase() !== side.name.toLowerCase() && i.name.toLowerCase() !== label.toLowerCase() ? i.name : null;
+            return (
+              <span class="sp-id">
+                <NetBadge network={i.network} size={12} />
+                <span title={i.handle ?? undefined}>
+                  {label}
+                  {altName ? ` · ${altName}` : ''}
+                </span>
+              </span>
+            );
+          })}
           {side.identities.length > 3 && <span class="sp-id">+{side.identities.length - 3}</span>}
         </span>
-        {side.direct && <small>You have a direct chat</small>}
+        {side.bio && (
+          <span class="sp-bio" title={side.bio}>
+            {side.bio}
+          </span>
+        )}
+        {!!side.links?.length && (
+          <span class="sp-links">
+            {side.links.slice(0, 3).map((l) => (
+              <span class="sp-link-chip" title={`${l.label}: ${l.value}`}>
+                {l.label}: {l.value}
+                {l.verified && <Icon name="check" size={10} />}
+              </span>
+            ))}
+          </span>
+        )}
+        {!!side.places?.length && (
+          <span class="sp-places">
+            {side.places.slice(0, 4).map((pl) => (
+              <span class={`sp-place ${sharedPlaces?.has(pl) ? 'shared' : ''}`} title={sharedPlaces?.has(pl) ? `${pl} (shared by both accounts)` : pl}>
+                {pl}
+              </span>
+            ))}
+          </span>
+        )}
+        {(dmLine || side.hasProfile === false) && (
+          <small class="sp-meta">
+            {dmLine}
+            {dmLine && side.hasProfile === false ? ' · ' : ''}
+            {side.hasProfile === false ? 'No profile fetched' : ''}
+          </small>
+        )}
       </span>
     </button>
   );
@@ -309,20 +352,74 @@ function SideView({ side }: { side: P.MatchSide }) {
 /** How much a piece of evidence counts, in three steps, for the meter beside it. */
 const STEPS = ['a little', 'some', 'a lot'];
 const stepOf = (w: number) => (Math.abs(w) >= 4.5 ? 2 : Math.abs(w) >= 2.5 ? 1 : 0);
+const signed = (w: number) => `${w >= 0 ? '+' : '−'}${Math.abs(w).toFixed(1)}`;
+const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
 
 function Evidence({ e }: { e: P.MatchEvidence }) {
   const k = KIND[e.kind];
   const n = stepOf(e.weight);
+  const scaleNote = e.scale !== undefined && e.rawWeight !== undefined ? ` (raw ${signed(e.rawWeight)} × ${e.scale}× learned)` : '';
   return (
     <li class={`sp-ev ${e.weight < 0 ? 'against' : e.weight >= 4 ? 'strong' : ''}`}>
       <Icon name={k.icon} size={13} />
       <span>{e.text}</span>
-      <span class="sp-ev-w" title={`${k.label}: counts ${e.weight < 0 ? 'against, ' : 'for '}${STEPS[n]}`} aria-label={`counts ${e.weight < 0 ? 'against' : 'for'} ${STEPS[n]}`}>
-        {[0, 1, 2].map((i) => (
-          <i class={i <= n ? 'on' : ''} />
-        ))}
+      <span class="sp-ev-meta" title={`${k.label}: ${signed(e.weight)} log-odds${scaleNote} — counts ${e.weight < 0 ? 'against, ' : 'for '}${STEPS[n]}`}>
+        <span class="sp-ev-num">{signed(e.weight)}</span>
+        <span class="sp-ev-w" aria-label={`counts ${e.weight < 0 ? 'against' : 'for'} ${STEPS[n]}`}>
+          {[0, 1, 2].map((i) => (
+            <i class={i <= n ? 'on' : ''} />
+          ))}
+        </span>
       </span>
     </li>
+  );
+}
+
+function WhyBreakdown({ s }: { s: P.MatchSuggestion }) {
+  const base = s.base ?? -3.1;
+  let z = base;
+  const rows = s.evidence.map((e) => {
+    z += e.weight;
+    return { e, after: sigmoid(z) };
+  });
+  const jev = s.evidence.find((e) => e.kind === 'model' && e.detail);
+  return (
+    <div class="sp-why">
+      <div class="sp-why-head">How the model reached {pct(s.p)}</div>
+      <div class="sp-why-rows">
+        <div class="sp-why-row base">
+          <span>Starting baseline (prior{Math.abs(base - -3.1) >= 0.05 ? ' + learned bias' : ''})</span>
+          <span class="sp-why-num">{signed(base)}</span>
+          <span class="sp-why-p">{pct(sigmoid(base))}</span>
+        </div>
+        {rows.map(({ e, after }) => (
+          <div class={`sp-why-row ${e.weight < 0 ? 'against' : e.weight >= 4 ? 'strong' : ''}`}>
+            <span>
+              <b>{KIND[e.kind].label}</b>: {e.text}
+              {e.scale !== undefined && <em class="sp-why-scale"> ({e.scale}× learned)</em>}
+            </span>
+            <span class="sp-why-num">{signed(e.weight)}</span>
+            <span class="sp-why-p">→ {pct(after)}</span>
+          </div>
+        ))}
+      </div>
+      {jev?.detail && (
+        <div class="sp-why-jev">
+          <div class="sp-why-sub">What jev (local yes/no reranker) read</div>
+          <pre>{jev.detail}</pre>
+        </div>
+      )}
+      {!!s.missing?.length && (
+        <div class="sp-why-missing">
+          <div class="sp-why-sub">Not yet available</div>
+          <ul>
+            {s.missing.map((m) => (
+              <li>{m}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -336,32 +433,39 @@ function Odds({ p }: { p: number }) {
 
 function PairCard({ s, onDone, onUndo }: { s: P.MatchSuggestion; onDone: () => void; onUndo: () => void }) {
   const [busy, setBusy] = useState(false);
-  const merge = async () => {
+  const [why, setWhy] = useState(false);
+  const shared = s.sharedPlaces?.length ? new Set(s.sharedPlaces) : undefined;
+  const merge = () => mergeOptimistic([s.a.id, s.b.id], [s.a.name, s.b.name], onDone, onUndo);
+  const act = async (decision: P.MatchDecision) => {
     setBusy(true);
-    if (await mergeSides([s.a.id, s.b.id], [s.a.name, s.b.name])) onDone();
+    await decide(s, decision, onDone, onUndo);
     setBusy(false);
   };
   return (
     <article class="sp-card">
       <div class="sp-pair">
-        <SideView side={s.a} />
+        <SideView side={s.a} sharedPlaces={shared} />
         <Odds p={s.p} />
-        <SideView side={s.b} />
+        <SideView side={s.b} sharedPlaces={shared} />
       </div>
       <ul class="sp-evs">
         {s.evidence.map((e) => (
           <Evidence e={e} />
         ))}
       </ul>
+      {why && <WhyBreakdown s={s} />}
       <div class="sp-actions">
         <button class="btn small" disabled={busy} onClick={merge}>
           <Icon name="merge" size={14} /> Merge
         </button>
-        <button class="btn small ghost" disabled={busy} onClick={() => void decide(s, 'no', onDone, onUndo)}>
+        <button class="btn small ghost" disabled={busy} onClick={() => void act('no')}>
           Not the same
         </button>
-        <button class="btn small ghost" disabled={busy} onClick={() => void decide(s, 'later', onDone, onUndo)}>
+        <button class="btn small ghost" disabled={busy} onClick={() => void act('later')}>
           Later
+        </button>
+        <button class="btn small ghost sp-why-btn" onClick={() => setWhy(!why)} aria-expanded={why}>
+          {why ? 'Hide math' : `Why ${pct(s.p)}?`}
         </button>
       </div>
     </article>
@@ -371,13 +475,20 @@ function PairCard({ s, onDone, onUndo }: { s: P.MatchSuggestion; onDone: () => v
 /** Three or more joined by pairs: merge them all, or look at each pair. */
 function GroupCard({ group, pairs, onDone, onUndo }: { group: P.MatchGroup; pairs: P.MatchSuggestion[]; onDone: (keys: string[]) => void; onUndo: (keys: string[]) => void }) {
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
   const sides = group.sides.map((id) => pairs.flatMap((p) => [p.a, p.b]).find((x) => x.id === id)).filter((x): x is P.MatchSide => !!x);
-  const merge = async () => {
-    setBusy(true);
-    if (await mergeSides(sides.map((x) => x.id), sides.map((x) => x.name))) onDone(group.keys);
-    setBusy(false);
-  };
+  const shared = new Set(pairs.flatMap((p) => p.sharedPlaces ?? []));
+  const topEv: P.MatchEvidence[] = [];
+  for (const e of pairs.flatMap((p) => p.evidence).sort((x, y) => Math.abs(y.weight) - Math.abs(x.weight))) {
+    if (topEv.length >= 2) break;
+    if (!topEv.some((x) => x.text === e.text)) topEv.push(e);
+  }
+  const merge = () =>
+    mergeOptimistic(
+      sides.map((x) => x.id),
+      sides.map((x) => x.name),
+      () => onDone(group.keys),
+      () => onUndo(group.keys),
+    );
   return (
     <article class="sp-card sp-group">
       <div class="sp-group-head">
@@ -386,11 +497,18 @@ function GroupCard({ group, pairs, onDone, onUndo }: { group: P.MatchGroup; pair
       </div>
       <div class="sp-group-sides">
         {sides.map((x) => (
-          <SideView side={x} />
+          <SideView side={x} sharedPlaces={shared.size ? shared : undefined} />
         ))}
       </div>
+      {!open && topEv.length > 0 && (
+        <ul class="sp-evs">
+          {topEv.map((e) => (
+            <Evidence e={e} />
+          ))}
+        </ul>
+      )}
       <div class="sp-actions">
-        <button class="btn small" disabled={busy} onClick={merge}>
+        <button class="btn small" onClick={merge}>
           <Icon name="merge" size={14} /> Merge all {sides.length}
         </button>
         <button class="btn small ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -419,19 +537,14 @@ function Review({ pairs, onClose, onMerged }: { pairs: P.MatchSuggestion[]; onCl
   const sets = components(picked);
   const go = async () => {
     setBusy(true);
-    const done: string[] = [];
-    for (const c of sets) {
-      const names = c.sides.map((id) => picked.flatMap((p) => [p.a, p.b]).find((x) => x.id === id)?.name ?? 'someone');
-      try {
-        await api('/api/matches/merge', { body: { sides: c.sides } });
-        done.push(...c.keys);
-      } catch (e) {
-        toast({ kind: 'error', title: `Could not merge ${names.join(', ')}`, body: (e as Error).message });
-      }
+    try {
+      await api('/api/matches/merge', { body: { batches: sets.map((c) => c.sides) } });
+      toast({ kind: 'info', title: `Merged ${sets.length === 1 ? 'one person' : `${sets.length} people`}`, body: 'Split any of them again from their profile.' }, 4000);
+      onMerged(sets.flatMap((c) => c.keys));
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not merge all selected', body: (e as Error).message });
     }
     setBusy(false);
-    if (done.length) toast({ kind: 'info', title: `Merged ${sets.length === 1 ? 'one person' : `${sets.length} people`}`, body: 'Split any of them again from their profile.' }, 4000);
-    onMerged(done);
   };
   return (
     <Modal title={`Merge ${picked.length} of ${pairs.length} over ${pct(MATCH_STRONG)}`} onClose={onClose} wide>
