@@ -12,7 +12,7 @@ import { randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
-import { attachmentKind, jpegCut, MAX_UPLOAD } from '@dither-chat/protocol';
+import { attachmentKind, jpegCut, MAX_RAW_UPLOAD, MAX_UPLOAD, MAX_UPLOAD_SPOOL } from '@dither-chat/protocol';
 import { toCommon, type JxlTools } from './jxl.ts';
 import { isJxl } from './jxlformat.ts';
 
@@ -32,6 +32,8 @@ interface Meta {
   at: number;
   /** Cut after its last whole layer by a send whose phone stopped (sendqueue.ts): `size` is the cut's, this what the phone had begun. */
   cut?: { from: number; quality: P.CutQuality };
+  /** Original upload id when this upload was produced by a hub transform (transform.ts). */
+  from?: string;
 }
 
 /** A name for humans and for the network. Never part of a path here. `decode`: it came URI-encoded (a header). */
@@ -59,7 +61,7 @@ export function cleanRelPath(p: string): string {
 const cleanMime = (mime: string) => (/^[\w.+-]+\/[\w.+-]+$/.test(mime) ? mime : 'application/octet-stream');
 const refuse = (message: string, status: number, extra: object = {}) => Object.assign(new Error(message), { status, ...extra });
 const valid = (m: any): m is Meta =>
-  !!m && typeof m.name === 'string' && typeof m.mime === 'string' && Number.isSafeInteger(m.size) && m.size > 0 && m.size <= MAX_UPLOAD && typeof m.at === 'number';
+  !!m && typeof m.name === 'string' && typeof m.mime === 'string' && Number.isSafeInteger(m.size) && m.size > 0 && m.size <= MAX_RAW_UPLOAD && typeof m.at === 'number';
 
 function writeAll(fd: number, b: Uint8Array) {
   for (let off = 0; off < b.length; ) off += writeSync(fd, b, off, b.length - off);
@@ -73,10 +75,24 @@ export class Uploads {
   constructor(
     private dir: string,
     now = Date.now(),
+    private maxSpoolBytes = MAX_UPLOAD_SPOOL,
   ) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
     this.load(now);
+  }
+
+  /** Total declared bytes across all active uploads in the spool. */
+  spoolBytes(): number {
+    let total = 0;
+    for (const m of this.items.values()) total += m.size;
+    return total;
+  }
+
+  private checkSpool(addBytes: number) {
+    if (this.spoolBytes() + addBytes > this.maxSpoolBytes) {
+      throw refuse('the hub upload spool is full: remove or wait for other uploads', 507);
+    }
   }
 
   /** What the last run left: uploads used within the hour stay, whole or half-made. Everything else goes. */
@@ -115,9 +131,26 @@ export class Uploads {
   put(bytes: Uint8Array, name: string, mime: string, now = Date.now()): P.UploadView {
     if (bytes.length > MAX_UPLOAD) throw refuse('file too large', 413);
     this.sweep(now);
+    this.checkSpool(bytes.length);
     const id = randomBytes(12).toString('hex');
     writeFileSync(this.path(id), bytes, { mode: 0o600 });
     this.save(id, { v: 1, name, mime: cleanMime(mime), size: bytes.length, at: now });
+    return this.view(id)!;
+  }
+
+  /** Adopt a finished file on disk (a hub transform's output) as a first-class upload, moving it into the spool. */
+  adoptFile(srcPath: string, name: string, mime: string, opts: { from?: string; now?: number } = {}): P.UploadView {
+    const now = opts.now ?? Date.now();
+    this.sweep(now);
+    const size = statSync(srcPath).size;
+    if (!size) throw refuse('empty file', 400);
+    if (size > MAX_RAW_UPLOAD) throw refuse(`the hub takes files up to ${MAX_RAW_UPLOAD / 1024 / 1024} MB`, 413);
+    this.checkSpool(size);
+    const id = randomBytes(12).toString('hex');
+    const dest = this.path(id);
+    renameSync(srcPath, dest);
+    chmodSync(dest, 0o600);
+    this.save(id, { v: 1, name: cleanFileName(name, false), mime: cleanMime(mime), size, at: now, ...(opts.from ? { from: opts.from } : {}) });
     return this.view(id)!;
   }
 
@@ -128,6 +161,7 @@ export class Uploads {
   async receive(body: ReadableStream<Uint8Array> | null, name: string, mime: string, o: { cap?: number; length?: number; now?: number } = {}): Promise<P.UploadView> {
     const { cap = MAX_UPLOAD, length, now = Date.now() } = o;
     this.sweep(now);
+    if (length !== undefined) this.checkSpool(length);
     const id = randomBytes(12).toString('hex');
     const path = this.path(id);
     const fd = openSync(path, 'wx', 0o600);
@@ -138,6 +172,7 @@ export class Uploads {
         for await (const chunk of body) {
           size += chunk.length;
           if (size > cap) throw refuse('that file is too large', 413);
+          this.checkSpool(size);
           writeAll(fd, chunk);
         }
       }
@@ -152,12 +187,13 @@ export class Uploads {
     return this.view(id)!;
   }
 
-  /** A new upload of `size` bytes, to come a piece at a time (write). */
+  /** A new upload of `size` bytes, to come a piece at a time (write). Accepts up to MAX_RAW_UPLOAD so large files can be transformed on the hub. */
   start(name: string, mime: string, size: number, now = Date.now()): P.UploadState {
     if (!Number.isSafeInteger(size) || size < 0) throw refuse('how large is it?', 400);
     if (!size) throw refuse('empty file', 400);
-    if (size > MAX_UPLOAD) throw refuse(`the hub takes files up to ${MAX_UPLOAD / 1024 / 1024} MB`, 413);
+    if (size > MAX_RAW_UPLOAD) throw refuse(`the hub takes files up to ${MAX_RAW_UPLOAD / 1024 / 1024} MB`, 413);
     this.sweep(now);
+    this.checkSpool(size);
     const id = randomBytes(12).toString('hex');
     writeFileSync(this.path(id), '', { mode: 0o600 });
     this.save(id, { v: 1, name, mime: cleanMime(mime), size, at: now });
@@ -227,7 +263,7 @@ export class Uploads {
     const kept = this.cuts.get(id);
     if (kept?.received === received) return kept.cut;
     let cut: ReturnType<typeof jpegCut> = null;
-    if (m.mime === 'image/jpeg' && received > 0 && received < m.size) {
+    if (m.mime === 'image/jpeg' && m.size <= MAX_UPLOAD && received > 0 && received < m.size) {
       try {
         cut = jpegCut(new Uint8Array(readFileSync(this.path(id))), m.size);
       } catch {}
@@ -256,7 +292,22 @@ export class Uploads {
 
   state(id: string): P.UploadState | null {
     const m = this.items.get(id);
-    return m ? { id, name: m.name, mime: m.mime, size: m.size, received: this.received(id) } : null;
+    return m ? { id, name: m.name, mime: m.mime, size: m.size, received: this.received(id), ...(m.from ? { from: m.from } : {}) } : null;
+  }
+
+  /** A complete upload's path and metadata (for previewing or transforming); null if missing or still uploading. */
+  file(id: string): { id: string; path: string; name: string; mime: string; size: number; from?: string } | null {
+    const m = this.items.get(id);
+    if (!m || this.writing.has(id) || this.received(id) !== m.size) return null;
+    return { id, path: this.path(id), name: m.name, mime: m.mime, size: m.size, ...(m.from ? { from: m.from } : {}) };
+  }
+
+  /** Marks uploads as in-use now so an in-progress transform is never swept. */
+  touch(ids: string[], now = Date.now()) {
+    for (const id of ids) {
+      const m = this.items.get(id);
+      if (m) this.save(id, { ...m, at: now });
+    }
   }
 
   private view(id: string): P.UploadView | null {
@@ -290,7 +341,13 @@ export class Uploads {
   }
 
   remove(ids: string[]) {
-    for (const id of ids) {
+    const held = this.held?.() ?? null;
+    const all = new Set(ids);
+    // Cascade removal of an original upload to any derived uploads that are not currently held by a send.
+    for (const [cid, m] of this.items) {
+      if (m.from && all.has(m.from) && !held?.has(cid)) all.add(cid);
+    }
+    for (const id of all) {
       this.cuts.delete(id);
       if (!this.items.delete(id)) continue;
       rmSync(this.path(id), { force: true });

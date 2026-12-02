@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ATTACHMENT_LIMITS, MAX_UPLOAD, UPLOAD_CHUNK } from '@dither-chat/protocol';
+import { ATTACHMENT_LIMITS, MAX_RAW_UPLOAD, MAX_UPLOAD, UPLOAD_CHUNK } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { HubServer, isTailnet, mediaSigner, sameOrigin } from '../src/server.ts';
 import { Store, type AccountRow } from '../src/store.ts';
@@ -473,7 +473,7 @@ describe('sending files', () => {
   });
   test('in pieces: refused sizes, an oversized piece, and a cancel', async () => {
     const start = (size: number) => fetch(`${url}/api/uploads/start`, { method: 'POST', body: JSON.stringify({ name: 'x', size }) });
-    expect((await start(MAX_UPLOAD + 1)).status).toBe(413);
+    expect((await start(MAX_RAW_UPLOAD + 1)).status).toBe(413);
     expect(await (await start(0)).json()).toMatchObject({ error: 'empty file' });
     const s = await (await start(UPLOAD_CHUNK * 2)).json();
     expect((await fetch(`${url}/api/uploads/${s.id}?offset=0`, { method: 'PUT', body: new Uint8Array(UPLOAD_CHUNK + 1) })).status).toBe(413);

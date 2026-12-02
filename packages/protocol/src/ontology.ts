@@ -241,10 +241,17 @@ export function showsInline(mime: string | null | undefined): boolean {
 }
 
 /**
- * The most the hub takes in one file, in bytes. Uploads go to disk, but adapters still read a file whole to send it
- * (Discord's as base64), so this stays where every network's limit below is.
+ * The most the hub takes in one file for direct sending, in bytes. Uploads go to disk, but adapters still read a file
+ * whole to send it (Discord's as base64), so this stays where every network's transport ceiling sits.
  */
 export const MAX_UPLOAD = 25 * 1024 * 1024;
+/**
+ * The largest raw file the hub accepts into its upload spool (docs/uploads.md "Shrinking files on the hub"): larger
+ * than MAX_UPLOAD so oversized files can be uploaded and compressed/transcoded on the hub down to the network's limit.
+ */
+export const MAX_RAW_UPLOAD = 250 * 1024 * 1024;
+/** Total bytes allowed across all active uploads in the spool at once before refusing with 507. */
+export const MAX_UPLOAD_SPOOL = 2 * 1024 * 1024 * 1024;
 /** The largest piece of an upload the hub takes in one request (pages from older builds send pieces this big). */
 export const UPLOAD_CHUNK = 2 * 1024 * 1024;
 /**

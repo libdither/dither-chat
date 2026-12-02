@@ -41,3 +41,4 @@ export * from './loudness.ts';
 export * from './matches.ts';
 export * from './catchup.ts';
 export * from './jpegscans.ts';
+export * from './transform.ts';
