@@ -86,6 +86,22 @@ describe('a page says what it watches', () => {
     expect(hub.presence(Date.now() + 2 * WATCH_EVERY + 1000)).toEqual({ desktops: 0, phones: 0 });
   });
 
+  test('hasDevice stays true while a socket is open even when blurred, and clears when it closes', async () => {
+    const desk = await page();
+    expect(hub.hasDevice('dev-stay')).toBe(false);
+    await say(desk, { device: 'dev-stay', label: 'Chrome on Linux', active: true, conversationIds: [] });
+    expect(hub.hasDevice('dev-stay')).toBe(true);
+    await say(desk, { device: 'dev-stay', label: 'Chrome on Linux', active: false, conversationIds: [] });
+    expect(hub.hasDevice('dev-stay')).toBe(true);
+    const closed = new Promise<void>((r) => desk.addEventListener('close', () => r()));
+    desk.close();
+    await closed;
+    // Ping another open socket to ensure the server's close handler has run.
+    const probe = await page();
+    await say(probe, { device: 'dev-probe', label: 'Chrome on Linux', active: false, conversationIds: [] });
+    expect(hub.hasDevice('dev-stay')).toBe(false);
+  });
+
   test('anything else on the socket is ignored', async () => {
     const ws = await page();
     ws.send('{not json');
@@ -200,5 +216,45 @@ describe('the notifier holds a push back', () => {
       { message_id: 'p1', conversation_id: 'c-phone', why: 'watched' },
       { message_id: 'p2', conversation_id: 'c-phone', why: 'watched' },
     ]);
+  });
+
+  test('mail skips watched digest threads, and message passes ts, alert and quietPhones', async () => {
+    store.db.exec('DELETE FROM push_skip');
+    const calls: { extra: Record<string, unknown>; opts?: { desktopAlert?: boolean; quietPhones?: boolean } }[] = [];
+    const live: Extract<P.ClientEvent, { t: 'notify' }>[] = [];
+    let planOut: any = { lines: [{ author: 'Ann', key: 'k', body: 'hi', ts: 4200 }], count: 1, conv: { title: 'Ann', shape: 'direct' }, sender: { name: 'Ann', key: 'k' }, alert: false, tier: 'push' };
+    const n = new Notifier({
+      store,
+      activity,
+      devices: { addressed: () => false, quietOn: () => [] },
+      push: {
+        desktops: () => ['desk-push'],
+        notify: async (_t, _b, _c, extra, _skip, _level, opts) => {
+          calls.push({ extra, opts });
+          return { devices: 1, accepted: 1 };
+        },
+      },
+      delivery: { listDue: () => true, conversationDue: () => true, plan: () => planOut, inUse: () => true },
+      server: { notify: (ev) => live.push(ev), warm: async () => {}, watched: (cid) => cid === 'mth_open', watchedOnPhone: () => false },
+    });
+    n.mail({ threadId: 'mth_open', messageId: 'mml_1', title: 'Sub', body: 'hi', reasons: [], level: 'digest', importance: 0.8, addressed: false, look: {} });
+    await n.last;
+    expect(calls).toHaveLength(0);
+    expect(skips()).toEqual([{ message_id: 'mml_1', conversation_id: 'mth_open', why: 'watched' }]);
+    // Burst follow-up message: live event carries ts and alert: false.
+    n.message('Ann', 'hi', 'c-dm', 'm-burst', ['why'], {}, 'message', 'push', 0.9);
+    await n.last;
+    expect(live.at(-1)).toMatchObject({ conversationId: 'c-dm', ts: 4200, alert: false });
+    // desktopAlert=true: live event alerts on desktop, push forwards desktopAlert without leaking it into payload.
+    planOut = { ...planOut, alert: false, desktopAlert: true };
+    n.message('Ann', 'urgent', 'c-dm', 'm-desk', ['why'], {}, 'message', 'push', 0.9);
+    await n.last;
+    expect(live.at(-1)!.alert).toBeUndefined();
+    expect(calls.at(-1)!.opts).toEqual({ desktopAlert: true });
+    expect(calls.at(-1)!.extra.desktopAlert).toBeUndefined();
+    // Held alert while computer is in use: phones receive quietPhones: true.
+    n.message('Reminder', 'call back', 'c-rem', 'm-rem', ['why'], {}, 'held', 'push');
+    await n.last;
+    expect(calls.at(-1)!.opts).toEqual({ quietPhones: true });
   });
 });

@@ -271,6 +271,43 @@ describe('who gets a clear', () => {
     await push.clearBrowsers([{ id: 'cnv_f', upTo: 10 }]);
     expect(clears('chrome').map((s) => s.body.clear)).toEqual(['cnv_f']);
   });
+
+  test('liveDevice counts as inUse without visit rows (activity log off) and exited visits do not', async () => {
+    const t = Date.now();
+    store.db.query('UPDATE push_subscription SET device = ?, refilled_at = NULL WHERE id = ?').run('dev_ff_live', ids.firefox);
+    store.db.query('UPDATE push_subscription SET device = ? WHERE id = ?').run('dev_ch_exit', ids.chrome);
+    // Chrome has a recent visit with exit='hidden': NOT in use, so it still gets the clear push.
+    store.db
+      .query(`INSERT INTO visit (id, device, device_label, view, start_at, end_at, source, exit, closed, updated_at) VALUES ('v_exit', 'dev_ch_exit', 'Linux', 'inbox', ?, ?, 'rail', 'hidden', 0, ?)`)
+      .run(t - 60_000, t - 5_000, t - 5_000);
+    const live = new Set(['dev_ff_live']);
+    push.browsers.liveDevice = (d) => live.has(d);
+    // Firefox has no visit rows at all, yet liveDevice triggers refilled_at on push and suppresses clear pushes.
+    await push.notify('Ann', 'hi', 'cnv_live', { lines: [{ author: 'Ann', key: 'k', body: 'hi', ts: 10 }] });
+    expect(row('firefox').refilled_at).toBeGreaterThanOrEqual(t);
+    reset();
+    await push.clearBrowsers([{ id: 'cnv_live', upTo: 10 }], t + 1);
+    expect(clears().map((s) => s.to)).toEqual(['chrome']);
+    expect(shownRow('firefox', 'cnv_live')).toBeNull();
+  });
+
+  test('per-target alert routing: desktopAlert keeps desktops alerting while quietPhones silences phones', async () => {
+    await push.notify('Ann', 'urgent', 'cnv_desk', { alert: false, tier: 'push' }, [], 'push', { desktopAlert: true });
+    const byTarget = Object.fromEntries(sent.map((s) => [s.to, s.body.alert]));
+    expect(byTarget.chrome).toBe(true);
+    expect(byTarget.firefox).toBe(true);
+    expect(byTarget.safari).toBe(true);
+    expect(byTarget.edge).toBe(true);
+    expect(byTarget.app).toBe(false);
+    expect(byTarget.phoneChrome).toBe(false);
+    reset();
+    await push.notify('Reminder', 'dentist', 'cnv_rem', { keep: true }, [], 'push', { quietPhones: true });
+    const held = Object.fromEntries(sent.map((s) => [s.to, s.body.alert]));
+    expect(held.app).toBe(false);
+    expect(held.phoneChrome).toBe(false);
+    expect(held.chrome).toBeUndefined();
+    expect(held.firefox).toBeUndefined();
+  });
 });
 
 describe('one clear carries what may still wait at the push server', () => {

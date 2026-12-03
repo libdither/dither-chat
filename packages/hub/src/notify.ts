@@ -119,10 +119,28 @@ export class Notifier {
     const look = store.notifyLook(conversationId, kind === 'message' ? messageId : undefined);
     const keep = kind === 'held' ? { keep: true as const } : {};
     const pageShow = tier === 'push' || !!hold.deskToast;
-    server.notify({ t: 'notify', messageId, conversationId, title, body, reasons, ...look, ...keep, ...(nid ? { nid } : {}), ...(quiet.length ? { quiet } : {}), ...(pageShow ? {} : { level: tier }) });
+    const planned = kind === 'message' ? delivery.plan(conversationId, messageId, tier, addressed) : null;
+    const desktopAlert = planned?.desktopAlert;
+    const grouped = planned ? (({ desktopAlert: _, ...rest }) => rest)(planned) : null;
+    const ts = grouped?.lines.at(-1)?.ts;
+    const pageAlert = grouped ? grouped.alert || !!desktopAlert : undefined;
+    server.notify({
+      t: 'notify',
+      messageId,
+      conversationId,
+      title,
+      body,
+      reasons,
+      ...look,
+      ...keep,
+      ...(nid ? { nid } : {}),
+      ...(quiet.length ? { quiet } : {}),
+      ...(pageShow ? {} : { level: tier }),
+      ...(ts !== undefined ? { ts } : {}),
+      ...(pageAlert === false ? { alert: false } : {}),
+    });
     const skip = tier === 'push' ? quiet : [...quiet, ...push.desktops()];
     const vote = kind === 'message' ? { messageId, level, tier, ...(importance !== null ? { importance } : {}) } : {};
-    const grouped = kind === 'message' ? delivery.plan(conversationId, messageId, tier, addressed) : null;
     // The row keeps the highest tier of what it shows (delivery.ts `Grouped.tier`); only this message's own tier sounds.
     if (grouped?.tier && kind === 'message') Object.assign(vote, { tier: grouped.tier, level: grouped.tier === 'push' ? 'push' : 'quiet' });
     const extra: Record<string, unknown> = { ...pushExtra, ...look, ...vote, ...grouped, ...keep, ...(nid ? { nid } : {}) };
@@ -132,9 +150,11 @@ export class Notifier {
     if (arrived) extra.arrived = arrived;
     const sounds = sounded(level, extra);
     if (nid) this.compose(nid, title, body, lookOf(extra, tier));
+    const quietHeldPhones = kind === 'held' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
+    const pushOpts = desktopAlert ? { desktopAlert: true } : quietHeldPhones ? { quietPhones: true } : undefined;
     this.last = server
       .warm(pictures(look, grouped))
-      .then(() => push.notify(title, body, conversationId, extra, skip, level))
+      .then(() => (pushOpts ? push.notify(title, body, conversationId, extra, skip, level, pushOpts) : push.notify(title, body, conversationId, extra, skip, level)))
       .then((r) => nid && activity.sent(nid, r, sounds))
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
   }
@@ -148,18 +168,38 @@ export class Notifier {
   mail(n: MailNotice) {
     const { activity, devices, push, delivery, server } = this.d;
     if (n.level === 'digest' && !delivery.listDue(n.threadId)) return;
+    const watchedHere = ((this.d.computerFirst?.() ?? true) && server.watched(n.threadId)) || !!server.watchedOnPhone?.(n.threadId);
+    if (n.level !== 'push' && watchedHere) return activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'watched' });
     const nid = activity.notification({ kind: 'message', messageId: n.messageId, conversationId: n.threadId });
     const quiet = devices.quietOn(n.threadId, n.addressed);
     const level = n.level === 'push' ? 'push' : 'quiet';
     const mail = { mailThreadId: n.threadId };
-    server.notify({ t: 'notify', messageId: n.messageId, conversationId: n.threadId, title: n.title, body: n.body, reasons: n.reasons, ...n.look, ...mail, ...(nid ? { nid } : {}), ...(quiet.length ? { quiet } : {}), ...(n.level !== 'push' ? { level: n.level } : {}) });
+    const planned = delivery.plan(n.threadId, n.messageId, n.level, n.addressed);
+    const desktopAlert = planned?.desktopAlert;
+    const grouped = planned ? (({ desktopAlert: _, ...rest }) => rest)(planned) : null;
+    const ts = grouped?.lines.at(-1)?.ts;
+    const pageAlert = grouped ? grouped.alert || !!desktopAlert : undefined;
+    server.notify({
+      t: 'notify',
+      messageId: n.messageId,
+      conversationId: n.threadId,
+      title: n.title,
+      body: n.body,
+      reasons: n.reasons,
+      ...n.look,
+      ...mail,
+      ...(nid ? { nid } : {}),
+      ...(quiet.length ? { quiet } : {}),
+      ...(n.level !== 'push' ? { level: n.level } : {}),
+      ...(ts !== undefined ? { ts } : {}),
+      ...(pageAlert === false ? { alert: false } : {}),
+    });
     const skip = n.level === 'push' ? quiet : [...quiet, ...push.desktops()];
-    const grouped = delivery.plan(n.threadId, n.messageId, n.level, n.addressed);
     const extra = { ...n.look, ...mail, messageId: n.messageId, level, tier: n.level, ...(n.importance !== null ? { importance: n.importance } : {}), ...grouped, ...(nid ? { nid } : {}) };
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, n.level));
     this.last = server
       .warm(pictures(n.look, grouped))
-      .then(() => push.notify(n.title, n.body, n.threadId, extra, skip, level))
+      .then(() => (desktopAlert ? push.notify(n.title, n.body, n.threadId, extra, skip, level, { desktopAlert: true }) : push.notify(n.title, n.body, n.threadId, extra, skip, level)))
       .then((r) => nid && activity.sent(nid, r, sounded(level, extra)))
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
   }
@@ -176,13 +216,29 @@ export class Notifier {
     const nid = activity.notification({ kind: 'message', messageId: n.id, conversationId: n.group });
     const quiet = devices.quietOn(n.group, n.addressed);
     const level = n.level === 'push' ? 'push' : 'quiet';
-    server.notify({ t: 'notify', messageId: n.id, conversationId: n.group, noticeId: n.id, title: n.title, body: n.body, reasons: n.reasons, ...(nid ? { nid } : {}), ...(quiet.length ? { quiet } : {}), ...(n.level !== 'push' ? { level: n.level } : {}) });
+    const planned = delivery.plan(n.group, n.id, n.level, n.addressed);
+    const desktopAlert = planned?.desktopAlert;
+    const grouped = planned ? (({ desktopAlert: _, ...rest }) => rest)(planned) : null;
+    const ts = grouped?.lines.at(-1)?.ts;
+    const pageAlert = grouped ? grouped.alert || !!desktopAlert : undefined;
+    server.notify({
+      t: 'notify',
+      messageId: n.id,
+      conversationId: n.group,
+      noticeId: n.id,
+      title: n.title,
+      body: n.body,
+      reasons: n.reasons,
+      ...(nid ? { nid } : {}),
+      ...(quiet.length ? { quiet } : {}),
+      ...(n.level !== 'push' ? { level: n.level } : {}),
+      ...(ts !== undefined ? { ts } : {}),
+      ...(pageAlert === false ? { alert: false } : {}),
+    });
     const skip = n.level === 'push' ? quiet : [...quiet, ...push.desktops()];
-    const grouped = delivery.plan(n.group, n.id, n.level, n.addressed);
     const extra = { ...n.look, noticeId: n.id, messageId: n.id, level, tier: n.level, ...(n.importance !== null ? { importance: n.importance } : {}), ...grouped, ...(nid ? { nid } : {}) };
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, n.level));
-    this.last = push
-      .notify(n.title, n.body, n.group, extra, skip, level)
+    this.last = (desktopAlert ? push.notify(n.title, n.body, n.group, extra, skip, level, { desktopAlert: true }) : push.notify(n.title, n.body, n.group, extra, skip, level))
       .then((r) => nid && activity.sent(nid, r, sounded(level, extra)))
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
     return true;

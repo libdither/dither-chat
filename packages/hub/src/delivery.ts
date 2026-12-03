@@ -62,6 +62,11 @@ export interface Line {
 export interface Grouped {
   alert: boolean;
   /**
+   * True when the burst itself wanted to sound, and `alert` was forced false solely because a computer is in use:
+   * stripped before serializing to phones, and used to keep desktop push registrations sounding (push.ts).
+   */
+  desktopAlert?: boolean;
+  /**
    * The highest tier among the lines it shows: the row's tier. A list message in a chat whose unread alert or
    * Conversation message is still showing updates that row, it does not turn it into a list row.
    */
@@ -105,6 +110,8 @@ export class Delivery {
   other: OtherThreads | null = null;
   /** Live desktop presence from connected sockets (server.ts `presence`): instant, and works with activity log off. */
   liveDesktop?: (now: number) => boolean;
+  /** The computer comes first (Settings): silence phone buzzes while a computer is in use. Absent: true. */
+  computerFirst?: () => boolean;
 
   constructor(
     private store: Store,
@@ -154,14 +161,16 @@ export class Delivery {
   plan(conversationId: string, messageId: string, level: Level, addressed: boolean, now = Date.now()): Grouped | null {
     const prev = this.showing.get(conversationId);
     const fresh = prev && now - prev.at < BURST_MS ? prev : undefined;
-    const alert = Delivery.alert(fresh, level, addressed, now) && !this.elsewhere(now);
+    const rawAlert = Delivery.alert(fresh, level, addressed, now);
+    const quietPhones = (this.computerFirst?.() ?? true) && this.elsewhere(now);
+    const alert = rawAlert && !quietPhones;
     const g = this.gather(conversationId, messageId);
     if (!g) return null;
     const ts = g.lines.at(-1)?.ts ?? now;
     const kept = prev && now - prev.at < Math.max(BURST_MS, this.keepTop) ? prev : undefined;
     const top = kept && ORDER[kept.top] > ORDER[level] ? kept.top : level;
     this.showing.set(conversationId, { at: now, ts: Math.max(ts, prev?.ts ?? 0), top });
-    return { ...g, ...(this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? { tier: top } : {}), alert };
+    return { ...g, ...(this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? { tier: top } : {}), alert, ...(rawAlert && quietPhones ? { desktopAlert: true } : {}) };
   }
 
   /** A computer is in use (the loudness's moment, loudness.ts). */
@@ -180,7 +189,7 @@ export class Delivery {
   /** Someone is at a computer with the app in use. Phones pass this way only while their app is open, which suppresses anyway. */
   private elsewhere(now: number): boolean {
     if (this.liveDesktop?.(now)) return true;
-    const rows = this.store.raw<Row>('SELECT device_label FROM visit WHERE end_at >= ? AND active > 0 AND closed = 0', now - ACTIVE_MS);
+    const rows = this.store.raw<Row>('SELECT device_label FROM visit WHERE end_at >= ? AND active > 0 AND closed = 0 AND exit IS NULL', now - ACTIVE_MS);
     return rows.some((r) => !PHONE.test(r.device_label ?? ''));
   }
 
