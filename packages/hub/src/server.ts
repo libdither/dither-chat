@@ -110,7 +110,7 @@ import { Auth, bearerOf, clientIp, COOKIE, cookieOf, fileTicket, fromOwnPage, MI
 /** A page's socket, and what it says it is watching (`P.ClientWatching`), with when it said so. */
 /** `resume`: the position it asked to be caught up from, as its first frame (docs/sync.md "On the socket"). */
 type Watching = { device: string | null; label: string; phone: boolean; active: boolean; conversationIds: string[]; at: number };
-type ClientData = { kind: 'client'; watching?: Watching; resume?: P.SyncPosition };
+type ClientData = { kind: 'client'; device?: string; watching?: Watching; resume?: P.SyncPosition };
 /** A catch-up on the socket longer than this goes gzip'd, as the same answer by POST would go compressed. */
 const RESUME_GZIP_OVER = 2048;
 
@@ -3766,9 +3766,16 @@ export class HubServer {
     const active = typeof m.active === 'boolean' ? m.active : ids.length > 0;
     const label = String(m.label ?? '').slice(0, 100);
     const device = typeof m.device === 'string' && m.device ? m.device.slice(0, 64) : null;
+    if (device) ws.data.device = device;
     ws.data.watching = active || ids.length ? { device, label, phone: PHONE.test(label), active, conversationIds: ids, at: now } : undefined;
     // A held send counts down while its chat is shown, and stops where it no longer is (sendqueue.ts).
     this.queue.watchChanged();
+  }
+
+  /** Whether this device currently holds an open live socket (clears.ts: its page receives `cleared` directly). */
+  hasDevice(device: string): boolean {
+    for (const ws of this.clients) if (ws.data.device === device) return true;
+    return false;
   }
 
   /** Connected pages currently in use (within twice `P.WATCH_EVERY`), split by desktop vs phone. */

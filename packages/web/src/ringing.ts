@@ -6,6 +6,7 @@
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { api } from './api.ts';
+import { closeNotifications } from './shade.ts';
 
 /** Calls the hub told this page about, by id. */
 const calls = signal<Map<string, P.CallView>>(new Map());
@@ -18,7 +19,12 @@ let ringtone: Promise<unknown> | null = null;
 export function applyCalls(list: P.CallView[]) {
   if (!ringtone && list.some((c) => c.ringing && c.alerts)) ringtone = import('./ringtone.ts').then((m) => m.startRingtone());
   const next = new Map(calls.value);
-  for (const c of list) next.set(c.id, c);
+  const stopped: string[] = [];
+  for (const c of list) {
+    next.set(c.id, c);
+    if (!c.ringing || c.state === 'ended') stopped.push(`call:${c.id}`);
+  }
+  if (stopped.length) void closeNotifications(stopped);
   // Keep the page's map small: what rings or goes on, and the last few that ended.
   const ended = [...next.values()].filter((c) => c.state === 'ended').sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
   for (const c of ended.slice(20)) next.delete(c.id);

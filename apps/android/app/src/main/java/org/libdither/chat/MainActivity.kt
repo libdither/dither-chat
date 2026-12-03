@@ -249,6 +249,11 @@ class MainActivity : Activity() {
         lightBars(isLight(c))
     }
 
+    /** Tells the system which conversation is on screen (API 30+), including people views without `/c/<id>` in the URL. */
+    fun onLocus(conv: String?) {
+        if (Build.VERSION.SDK_INT >= 30) setLocusContext(conv?.let { LocusId(Notifications.shortcutId(it)) }, null)
+    }
+
     // ---------------------------------------------------------------- the page
 
     private fun showWeb(origin: Uri, hash: String?) {
@@ -321,7 +326,7 @@ class MainActivity : Activity() {
             // A request opened: its row on the list goes the same way.
             Regex("""#/requests/([\w-]+)""").find(url ?: "")?.groupValues?.get(1)?.let { Notifications.clear(this@MainActivity, "request:$it") }
             // And tells the system which conversation is on screen, the one its shortcut and notification name.
-            if (Build.VERSION.SDK_INT >= 30) setLocusContext(conv?.let { LocusId(Notifications.shortcutId(it)) }, null)
+            onLocus(conv)
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {

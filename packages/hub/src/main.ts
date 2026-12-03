@@ -357,6 +357,7 @@ onRing(store, (n) => {
   const c = n.call;
   const tag = `call:${c.id}`;
   if (n.kind === 'stop') {
+    store.dirty.extra.push({ t: 'cleared', reads: [{ id: tag, upTo: Date.now() }] });
     push.clear(tag).catch((e) => console.error('push clear failed', e));
     return;
   }
@@ -623,6 +624,8 @@ const server = new HubServer(store, sup, triage, {
 });
 
 delivery.liveDesktop = (now) => server.presence(now).desktops > 0;
+delivery.computerFirst = () => loud.prefs().computerFirst;
+push.browsers.liveDevice = (device) => server.hasDevice(device);
 notifier = new Notifier({ store, activity, devices, push, delivery, server, computerFirst: () => loud.prefs().computerFirst });
 
 

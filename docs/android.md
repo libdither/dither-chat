@@ -227,7 +227,9 @@ the channels it no longer uses at each start: the old silent one (`messages-quie
   to five Conversations.
 - **Show ones fold together.** A Conversation (Show) is in the shared group `dither-shade` under one silent summary,
   *N chats* with their names, so several quiet ones are one row of the shade. The fold is only how they look: each
-  still comes when its message does, and the summary goes once the last of them is read or swiped away.
+  still comes when its message does, and the summary goes once the last of them is read or swiped away (recent local
+  adds and removals are settled in `shadeChanges` so concurrent clears never leave an orphaned summary, and swiping a
+  quiet row invokes `DismissReceiver` with `shade: true`).
 - **One notification through a change of tier.** The tag is the same for both tiers, so a Conversation that gets an
   alert, or an alert followed by a Conversation, stays one notification: it moves to the other channel, and into or
   out of the fold.
@@ -241,12 +243,14 @@ the channels it no longer uses at each start: the old silent one (`messages-quie
   their times in its extras, likewise), and the notification is re-posted quietly with the rest, or cancelled when
   nothing newer from anyone but you is left. A notice's notification goes when its `ts` (kept in its extras) is not
   newer. A clear without `upTo` cancels it whole, and a reminder or the quiet hours' summary (`keep`) stays whatever
-  was read. Opening the conversation in the app cancels it whole too, and tells the system it is on screen
-  (`setLocusContext`).
+  was read. Opening a conversation cancels it whole too, and the page also forwards reads, `markAllRead`, notice reads,
+  stopped rings, and `cleared` events over the bridge (`notifications.clear`) and keeps `setLocusContext` in sync on
+  people routes (`locus`).
 - **Reply** sends through the hub, then re-posts the notification (recovered from the one showing) with what you wrote
-  as its newest message, quietly, and reports the shortcut as used. On failure it says why, with what you typed. It
-  names the message it answers, and one the hub held because more came into the chat says "Reply waiting", with what
-  you typed ([sync.md](sync.md#the-send-queue)).
+  as its newest message, quietly, and reports the shortcut as used. On failure it says why, with what you typed, and
+  marks the notification `keep` so later reads do not discard the unsent text. It names the message it answers, and one
+  the hub held because more came into the chat says "Reply waiting" (also `keep`), with what you typed
+  ([sync.md](sync.md#the-send-queue)).
 
 **A row of the ranked list** is a plain notification: no shortcut and no `MessagingStyle`, so it stays out of the
 Conversations section.

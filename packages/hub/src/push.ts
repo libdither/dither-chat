@@ -331,8 +331,18 @@ export class PushService {
   /**
    * Each device's payload names the device, so what it reports back about the push (activity.ts) says where it happened.
    * `quiet`: devices whose own rules keep this off them (devices.ts), by device id or, unlinked, by push id.
+   * `opts.desktopAlert`: keep desktop push registrations sounding when `extra.alert` was silenced only for phones.
+   * `opts.quietPhones`: silence phone registrations (e.g. a held reminder while a computer is in use).
    */
-  async notify(title: string, body: string, conversationId: string | undefined, extra: Record<string, unknown>, quiet: string[] = [], level: 'push' | 'quiet' = 'push'): Promise<{ devices: number; accepted: number; to?: SentTo[] }> {
+  async notify(
+    title: string,
+    body: string,
+    conversationId: string | undefined,
+    extra: Record<string, unknown>,
+    quiet: string[] = [],
+    level: 'push' | 'quiet' = 'push',
+    opts?: { desktopAlert?: boolean; quietPhones?: boolean },
+  ): Promise<{ devices: number; accepted: number; to?: SentTo[] }> {
     const skip = new Set(quiet);
     const rows = (this.store.db.query('SELECT * FROM push_subscription').all() as Row[]).filter((r) => !skip.has(r.device || r.id));
     // What a browser now shows under the conversation's tag, so reading it can take that away (clears.ts), noted as
@@ -343,7 +353,9 @@ export class PushService {
     const ts = typeof extra.ts === 'number' ? extra.ts : (lines?.at(-1)?.ts ?? Date.now());
     const tag = conversationId && !extra.calendar && !extra.call ? conversationId : null;
     const one = async (r: Row) => {
-      const res = await this.deliver(r, pushPayload(title, body, conversationId, { ...extra, device: r.id }));
+      const isPhone = r.clears === 1 || PHONE.test(r.label ?? '');
+      const rowExtra = !isPhone && opts?.desktopAlert && extra.alert === false ? { ...extra, alert: true } : isPhone && opts?.quietPhones && extra.alert !== false ? { ...extra, alert: false } : extra;
+      const res = await this.deliver(r, pushPayload(title, body, conversationId, { ...rowExtra, device: r.id }));
       if (res.ok && tag) {
         if (extra.keep) this.browsers.replaced(r, tag);
         else this.browsers.shown(r, tag, ts);

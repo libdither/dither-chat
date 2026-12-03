@@ -11,7 +11,7 @@ import { activeCall, leaveCall, setMuted, startCall } from './call.ts';
 import { noteOpen } from './activity.ts';
 import { reportAppCrashes } from './errors.ts';
 import { addArrived, onArrivedDone } from './arrived.ts';
-import { db, go, parseHash, pref } from './state.ts';
+import { db, go, parseHash, pref, rev, route } from './state.ts';
 import { onceListed } from './versions.ts';
 import { answerable } from './ringing.ts';
 import type { AudioRoute } from './callmarks.ts';
@@ -260,6 +260,27 @@ export function startAndroid() {
   effect(() => {
     void [pref('theme'), pref('themeDark'), pref('themeLight')];
     requestAnimationFrame(() => android.send({ t: 'theme', bg: getComputedStyle(document.body).backgroundColor }));
+  });
+  // Keep Android's LocusId in sync with the open chat, including people views that do not have `/c/<id>` in the URL.
+  let lastLocus: string | null | undefined;
+  effect(() => {
+    const r = route.value;
+    void rev.value;
+    let conv: string | null = null;
+    if (r.view !== 'profile') {
+      if ('conv' in r && r.conv && !r.conv.startsWith('email:')) conv = r.conv;
+      else if ('person' in r && r.person) {
+        let best: P.ConversationView | undefined;
+        for (const c of db.conversations.values()) {
+          if (c.shape === 'direct' && c.peerPersonId === r.person && (!best || (c.lastMessageAt ?? 0) > (best.lastMessageAt ?? 0))) best = c;
+        }
+        conv = best?.id ?? null;
+      }
+    }
+    if (conv !== lastLocus) {
+      lastLocus = conv;
+      android.send({ t: 'locus', conversationId: conv });
+    }
   });
 }
 

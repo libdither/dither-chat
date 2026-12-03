@@ -411,45 +411,71 @@ object Notifications {
             newest(d)?.let { putLong(TS, it) }
             putBoolean(KEEP, d.optBoolean("keep"))
         })
-        actions(c, b, conv, nid, device, marks, canReply, replyTo, list = false, seen = d.optString("messageId").ifEmpty { null })
+        actions(c, b, conv, nid, device, marks, canReply, replyTo, list = false, seen = d.optString("messageId").ifEmpty { null }, shade = tier == "quiet")
         nm(c).notify(conv, ID, b.build())
         foldShade(c, added = conv.takeIf { tier == "quiet" }, removed = conv.takeIf { tier != "quiet" }, title = chat.name)
+    }
+
+    /** This app's own latest changes to SHADE_GROUP, by tag (title or null when cancelled); lock for foldShade. */
+    private val shadeChanges = HashMap<String, Pair<CharSequence?, Long>>()
+
+    /**
+     * Merges active SHADE_GROUP notifications with recent local add/remove notes so concurrent clears cannot leave an
+     * orphaned summary while Android is still applying an earlier cancel asynchronously.
+     */
+    internal fun mergeShade(
+        active: Map<String, CharSequence>,
+        changes: MutableMap<String, Pair<CharSequence?, Long>>,
+        now: Long,
+        added: String? = null,
+        removed: String? = null,
+        title: CharSequence? = null,
+    ): LinkedHashMap<String, CharSequence> {
+        val titles = LinkedHashMap<String, CharSequence>(active)
+        changes.values.removeIf { now - it.second > SETTLE_MS }
+        added?.let { changes[it] = (title ?: titles[it] ?: "") to now }
+        removed?.let { changes[it] = null to now }
+        for ((tag, change) in changes) {
+            if (change.first != null) titles[tag] = change.first!! else titles.remove(tag)
+        }
+        return titles
     }
 
     /**
      * The Show conversations' summary, which folds them into one row of the shade: how many chats, and their names.
      * It never sounds. Cancelling a summary cancels its children, so it goes only once none is left. The system adds
-     * and removes notifications asynchronously, so the one just posted or cancelled is taken from `added` / `removed`.
+     * and removes notifications asynchronously, so recent local adds/removals are tracked in `shadeChanges`.
      */
     private fun foldShade(c: Context, added: String? = null, removed: String? = null, title: CharSequence? = null) {
-        val titles = LinkedHashMap<String, CharSequence>()
-        for (s in nm(c).activeNotifications) {
-            val n = s.notification
-            if (s.id != ID || n.group != SHADE_GROUP || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) continue
-            titles[s.tag ?: continue] = n.extras.getCharSequence(Notification.EXTRA_TITLE) ?: ""
+        synchronized(shadeChanges) {
+            val active = LinkedHashMap<String, CharSequence>()
+            for (s in nm(c).activeNotifications) {
+                val n = s.notification
+                if (s.id != ID || n.group != SHADE_GROUP || n.flags and Notification.FLAG_GROUP_SUMMARY != 0) continue
+                active[s.tag ?: continue] = n.extras.getCharSequence(Notification.EXTRA_TITLE) ?: ""
+            }
+            val titles = mergeShade(active, shadeChanges, SystemClock.elapsedRealtime(), added, removed, title)
+            if (titles.isEmpty()) {
+                if (removed != null) nm(c).cancel(SHADE_GROUP, ID)
+                return
+            }
+            val inbox = Notification.InboxStyle()
+            titles.values.take(6).forEach { inbox.addLine(it) }
+            if (titles.size > 6) inbox.setSummaryText("+${titles.size - 6} more")
+            val b = Notification.Builder(c, QUIET)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setColor(c.getColor(R.color.accent))
+                .setContentTitle(if (titles.size == 1) "1 chat" else "${titles.size} chats")
+                .setContentText(titles.values.joinToString(", "))
+                .setStyle(inbox)
+                .setContentIntent(open(c, "/inbox", SHADE_GROUP.hashCode()))
+                .setAutoCancel(true)
+                .setGroup(SHADE_GROUP)
+                .setGroupSummary(true)
+                .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+                .setOnlyAlertOnce(true)
+            nm(c).notify(SHADE_GROUP, ID, b.build())
         }
-        added?.let { titles[it] = title ?: titles[it] ?: "" }
-        removed?.let { titles.remove(it) }
-        if (titles.isEmpty()) {
-            if (removed != null) nm(c).cancel(SHADE_GROUP, ID)
-            return
-        }
-        val inbox = Notification.InboxStyle()
-        titles.values.take(6).forEach { inbox.addLine(it) }
-        if (titles.size > 6) inbox.setSummaryText("+${titles.size - 6} more")
-        val b = Notification.Builder(c, QUIET)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(c.getColor(R.color.accent))
-            .setContentTitle(if (titles.size == 1) "1 chat" else "${titles.size} chats")
-            .setContentText(titles.values.joinToString(", "))
-            .setStyle(inbox)
-            .setContentIntent(open(c, "/inbox", SHADE_GROUP.hashCode()))
-            .setAutoCancel(true)
-            .setGroup(SHADE_GROUP)
-            .setGroupSummary(true)
-            .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
-            .setOnlyAlertOnce(true)
-        nm(c).notify(SHADE_GROUP, ID, b.build())
     }
 
     /**
@@ -648,10 +674,14 @@ object Notifications {
     }
 
     /** The delete intent, Reply and the marks. */
-    private fun actions(c: Context, b: Notification.Builder, tag: String, nid: String?, device: String?, marks: Marks?, canReply: Boolean, replyTo: String?, list: Boolean, seen: String? = null) {
-        // A swipe is reported, and a list row's also brings the summary up to date.
-        if (nid != null || list) {
-            val gone = Intent(c, DismissReceiver::class.java).putExtra("nid", nid).putExtra("device", device).putExtra("tag", if (list) tag else null)
+    private fun actions(c: Context, b: Notification.Builder, tag: String, nid: String?, device: String?, marks: Marks?, canReply: Boolean, replyTo: String?, list: Boolean, seen: String? = null, shade: Boolean = false) {
+        // A swipe is reported, and a list row's or quiet shade row's also brings its summary up to date.
+        if (nid != null || list || shade) {
+            val gone = Intent(c, DismissReceiver::class.java)
+                .putExtra("nid", nid)
+                .putExtra("device", device)
+                .putExtra("tag", if (list || shade) tag else null)
+                .putExtra("shade", shade)
             b.setDeleteIntent(PendingIntent.getBroadcast(c, tag.hashCode(), gone, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         }
         if (canReply) {
@@ -704,7 +734,7 @@ object Notifications {
         val shown = active.firstOrNull { it.tag == chat && it.id == ID }?.notification
         if (shown == null || (!shown.extras.getBoolean(KEEP) && !trim(c, chat, shown, upTo))) {
             nm(c).cancel(chat, ID)
-            if (shown?.group == SHADE_GROUP) foldShade(c, removed = chat)
+            if (shown?.group == SHADE_GROUP || synchronized(shadeChanges) { shadeChanges[chat]?.first != null }) foldShade(c, removed = chat)
         }
         val row = active.firstOrNull { it.tag == "list:$chat" && it.id == ID }?.notification
         if (row == null || !trimRow(c, "list:$chat", row, upTo)) unlist(c, chat)
@@ -819,12 +849,15 @@ object Notifications {
 
     /** One notification closed by its own button. */
     fun cancel(c: Context, tag: String) {
+        val inShade = nm(c).activeNotifications.any { it.tag == tag && it.id == ID && it.notification.group == SHADE_GROUP } ||
+            synchronized(shadeChanges) { shadeChanges[tag]?.first != null }
         nm(c).cancel(tag, ID)
-        dismissed(c, tag)
+        dismissed(c, tag, shade = inShade)
     }
 
-    /** A notification is gone. When it was a list row, the summary follows. */
-    fun dismissed(c: Context, tag: String) {
+    /** A notification is gone. When it was a list row or a quiet shade row, its summary follows. */
+    fun dismissed(c: Context, tag: String, shade: Boolean = false) {
+        if (shade) return foldShade(c, removed = tag)
         if (!tag.startsWith("list:")) return
         synchronized(changes) {
             note(tag, null)
@@ -1007,13 +1040,13 @@ class ReplyReceiver : BroadcastReceiver() {
                     Notifications.outcome(c, intent.getStringExtra("nid"), intent.getStringExtra("device"), "replied")
                     val n = held?.optJSONObject("hold")?.optInt("count") ?: 0
                     val why = if (held?.optString("state") == "held") "$n new message${if (n == 1) "" else "s"} came in" else "It waits behind an earlier message of yours that is held or may not have gone out"
-                    Notifications.post(c, conv, "Reply waiting", "$why. Open the chat to send it, edit it or cancel it. You wrote: $text".take(1000), "/inbox/c/$conv", sticky = true)
+                    Notifications.post(c, conv, "Reply waiting", "$why. Open the chat to send it, edit it or cancel it. You wrote: $text".take(1000), "/inbox/c/$conv", sticky = true, keep = true)
                 } else if (code in 200..299) {
                     Notifications.outcome(c, intent.getStringExtra("nid"), intent.getStringExtra("device"), "replied")
                     Notifications.replied(c, conv, text)
                 } else {
                     val why = if (code == 0) "Could not reach the hub" else Hub.errorOf(res).ifEmpty { "The hub answered $code" }
-                    Notifications.post(c, conv, "Reply not sent", "$why. You wrote: $text".take(1000), "/inbox/c/$conv", sticky = true)
+                    Notifications.post(c, conv, "Reply not sent", "$why. You wrote: $text".take(1000), "/inbox/c/$conv", sticky = true, keep = true)
                 }
             } finally {
                 done.finish()
@@ -1048,7 +1081,7 @@ class RingReceiver : BroadcastReceiver() {
 class DismissReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         Notifications.outcome(c, intent.getStringExtra("nid"), intent.getStringExtra("device"), "dismissed")
-        intent.getStringExtra("tag")?.let { Notifications.dismissed(c, it) }
+        intent.getStringExtra("tag")?.let { Notifications.dismissed(c, it, shade = intent.getBooleanExtra("shade", false)) }
     }
 }
 

@@ -51,23 +51,48 @@ export const noticeReadIn =
     return n ? !n.unread : false;
   };
 
-async function showing(): Promise<Notification[]> {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return [];
-  try {
-    const reg = await navigator.serviceWorker.getRegistration();
-    return (await reg?.getNotifications()) ?? [];
-  } catch {
-    return [];
-  }
+interface Shown {
+  tag: string;
+  data?: Record<string, unknown>;
+  close(): void;
 }
 
-const tsOf = (n: Notification): number | undefined => (typeof n.data?.ts === 'number' ? n.data.ts : undefined);
-const kept = (n: Notification) => n.data?.keep === true;
+/** Fallback `new Notification(...)` instances shown when no service worker is active, so reads close them too. */
+const fallback = new Map<string, { n: Notification; data: Record<string, unknown> }>();
+
+export function trackNotification(tag: string, n: Notification, data: Record<string, unknown> = {}) {
+  fallback.set(tag, { n, data });
+  n.addEventListener?.('close', () => {
+    if (fallback.get(tag)?.n === n) fallback.delete(tag);
+  });
+}
+
+/** Forward clears to the Android app when running inside its WebView (without importing android.ts). */
+function clearAndroid(items: { tag: string; upTo?: number }[]) {
+  const port = (globalThis as { DitherAndroid?: { postMessage(msg: string): void } }).DitherAndroid;
+  if (port && items.length) port.postMessage(JSON.stringify({ t: 'notifications.clear', items }));
+}
+
+async function showing(): Promise<Shown[]> {
+  const out: Shown[] = [];
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      out.push(...((await reg?.getNotifications()) ?? []));
+    } catch {}
+  }
+  for (const [tag, e] of fallback) out.push({ tag, data: e.data, close: () => (fallback.delete(tag), e.n.close()) });
+  return out;
+}
+
+const tsOf = (n: Shown): number | undefined => (typeof n.data?.ts === 'number' ? n.data.ts : undefined);
+const kept = (n: Shown) => n.data?.keep === true;
 
 /** Close the notifications with these tags; with `read`, only those it does not say are still unread. */
 export async function closeNotifications(tags: Iterable<string>, read?: ReadCheck): Promise<number> {
   const want = new Set(tags);
   if (!want.size) return 0;
+  if (!read) clearAndroid([...want].map((tag) => ({ tag })));
   let n = 0;
   for (const x of await showing()) {
     if (!want.has(x.tag) || kept(x) || read?.(x.tag, tsOf(x), x.data ?? {}) === false) continue;
@@ -83,6 +108,7 @@ export async function closeNotifications(tags: Iterable<string>, read?: ReadChec
  * closes unless the page holds something unread there.
  */
 export function closeCleared(reads: readonly { id: string; upTo: number }[], read: ReadCheck): Promise<number> {
+  clearAndroid(reads.map((r) => ({ tag: r.id, upTo: r.upTo })));
   const upTo = new Map(reads.map((r) => [r.id, r.upTo]));
   return closeNotifications(upTo.keys(), (tag, ts, data) => (ts === undefined ? read(tag, ts, data) : ts <= (upTo.get(tag) ?? -Infinity)));
 }

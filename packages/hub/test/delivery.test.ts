@@ -219,9 +219,42 @@ describe('one notification per conversation', () => {
     active = true;
     expect(d.inUse(t)).toBe(true);
     say('ld1', 'dm', 'ann', t, 'live presence check');
-    expect(d.plan(conv('dm'), msg('ld1'), 'push', true, t)!.alert).toBe(false);
+    const planned = d.plan(conv('dm'), msg('ld1'), 'push', true, t)!;
+    expect(planned.alert).toBe(false);
+    // Desktops still get desktopAlert=true when only computerFirst silenced phones.
+    expect(planned.desktopAlert).toBe(true);
     active = false;
     expect(d.inUse(t + 10_000)).toBe(false);
+  });
+
+  test('hidden or closed visit exits do not keep computer inUse, and computerFirst=false lets phones buzz', () => {
+    const d = new Delivery(store, new Triage(store));
+    const t = Date.now() + 10 * 60 * 60_000;
+    try {
+      store.db
+        .query(`INSERT INTO visit (id, device, device_label, view, start_at, end_at, active, source, exit, closed, updated_at) VALUES ('v_hid', 'dev-h', 'Linux, Chrome', 'inbox', ?, ?, 30, 'rail', 'hidden', 0, ?)`)
+        .run(t - 60_000, t - 5_000, t - 5_000);
+      expect(d.inUse(t)).toBe(false);
+      // Live active visit without exit: inUse is true (past IN_USE_FOR cache), and turning computerFirst off lets phones buzz.
+      const t2 = t + 30_000;
+      store.db
+        .query(`INSERT INTO visit (id, device, device_label, view, start_at, end_at, active, source, exit, closed, updated_at) VALUES ('v_live', 'dev-h', 'Linux, Chrome', 'inbox', ?, ?, 30, 'rail', NULL, 0, ?)`)
+        .run(t2 - 30_000, t2 - 2_000, t2 - 2_000);
+      expect(d.inUse(t2)).toBe(true);
+      d.computerFirst = () => false;
+      say('cf1', 'dm', 'ann', t2, 'ring my phone anyway');
+      const p = d.plan(conv('dm'), msg('cf1'), 'push', false, t2)!;
+      expect(p.alert).toBe(true);
+      expect(p.desktopAlert).toBeUndefined();
+      // Follow-up in same burst: not rawAlert, so desktopAlert stays undefined even when computerFirst is back on.
+      d.computerFirst = () => true;
+      say('cf2', 'dm', 'ann', t2 + 1000, 'follow-up');
+      const p2 = d.plan(conv('dm'), msg('cf2'), 'push', false, t2 + 1000)!;
+      expect(p2.alert).toBe(false);
+      expect(p2.desktopAlert).toBeUndefined();
+    } finally {
+      store.db.query(`DELETE FROM visit WHERE id IN ('v_hid', 'v_live')`).run();
+    }
   });
 
   test("a Discord group with no picture: the sender's until the extractor names Discord's default one, then that, logged as no change", () => {

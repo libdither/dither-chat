@@ -79,6 +79,16 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             "device.filesAccess" -> activity.askFilesAccess()
             "keyboard" -> activity.pageKeyboard = m.optBoolean("page") && android.os.Build.VERSION.SDK_INT >= 30
             "file" -> activity.openFileForPage(m.optString("url"), m.optString("name").ifEmpty { null }, m.optString("mime").ifEmpty { null })
+            "notifications.clear" -> {
+                val items = m.optJSONArray("items") ?: return
+                for (i in 0 until items.length()) {
+                    val item = items.optJSONObject(i) ?: continue
+                    val tag = item.optString("tag").ifEmpty { continue }
+                    val upTo = if (item.opt("upTo") is Number) item.getLong("upTo") else null
+                    Notifications.clear(activity, tag, upTo)
+                }
+            }
+            "locus" -> activity.onLocus(m.optString("conversationId").ifEmpty { null })
         }
     }
 
@@ -103,7 +113,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             .put("distributors", distributors)
             .put("current", UnifiedPush.getAckDistributor(activity) ?: UnifiedPush.getSavedDistributor(activity) ?: JSONObject.NULL)
             .put("notifications", activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
-            .put("opens", JSONArray(listOf("app", "appInfo", "notifications", "file", "upload", "device") + (if (android.os.Build.VERSION.SDK_INT >= 30) listOf("keyboard") else emptyList())))
+            .put("opens", JSONArray(listOf("app", "appInfo", "notifications", "notifications.clear", "file", "upload", "device") + (if (android.os.Build.VERSION.SDK_INT >= 30) listOf("keyboard") else emptyList())))
             .put("device", Device.access(activity))
     }
 

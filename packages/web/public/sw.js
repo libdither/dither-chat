@@ -409,11 +409,13 @@ async function show(d) {
 async function showRing(d, ring) {
   const look = await looks(d);
   const tag = ring.tag || `call:${ring.id}`;
+  const alert = d.alert !== false;
   const actions = [...(ring.canAnswer ? [{ action: 'answer', title: 'Answer' }] : []), ...(ring.canDecline ? [{ action: 'decline', title: 'Decline' }] : [])];
   await self.registration.showNotification(d.title ?? 'Incoming call', {
     body: d.body ?? '',
     tag,
-    renotify: true,
+    renotify: alert,
+    silent: !alert,
     requireInteraction: true,
     icon: look.icon,
     badge: look.badge,
@@ -525,10 +527,11 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     (async () => {
       await arrived;
-      const tag = await show(d);
-      // Always shown first: Safari revokes subscriptions that receive a push and show nothing.
+      // Check for a focused page first: Safari revokes subscriptions that receive a push and show nothing, so show it
+      // silently before closing it rather than buzzing while you are looking at the app.
       const clients = await self.clients.matchAll({ type: 'window' });
       const looking = clients.some((c) => c.focused && c.visibilityState === 'visible');
+      const tag = await show(looking && !d.test ? { ...d, alert: false } : d);
       if (looking && !d.test) (await self.registration.getNotifications({ tag })).forEach((n) => n.close());
       await outcome(d, 'delivered');
       await outcome(d, looking ? 'suppressed' : 'shown', looking ? { pageOpen: true } : seenHere(d, clients));

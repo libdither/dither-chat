@@ -97,6 +97,9 @@ interface ClearPlan {
 
 /** What each desktop browser was sent, and its clears (`push_shown`, `push_clear`). */
 export class BrowserClears {
+  /** Live connected-device check from open sockets (server.ts `hasDevice`): works even when the activity log is off. */
+  liveDevice?: (device: string) => boolean;
+
   constructor(private db: Database) {}
 
   /** A push went to this registration: what it shows now, under this tag (sw.js `show`), up to `ts`. */
@@ -160,15 +163,16 @@ export class BrowserClears {
   }
 
   /** The device's latest stay in the app (activity.ts visits), along the index visit_device. */
-  private lastVisit(r: Row): { start: number; end: number; closed: number } | null {
+  private lastVisit(r: Row): { start: number; end: number; closed: number; exit: string | null } | null {
     if (!r.device) return null;
-    return this.db.query('SELECT start_at AS start, end_at AS end, closed FROM visit WHERE device = ? ORDER BY start_at DESC LIMIT 1').get(r.device) as { start: number; end: number; closed: number } | null;
+    return this.db.query('SELECT start_at AS start, end_at AS end, closed, exit FROM visit WHERE device = ? ORDER BY start_at DESC LIMIT 1').get(r.device) as { start: number; end: number; closed: number; exit: string | null } | null;
   }
 
-  /** Its page is open and was in use in the last two minutes (as delivery.ts `elsewhere` reads a computer in use). */
+  /** Its page is open (live socket, or an unclosed/non-exited visit in the last two minutes). */
   private inUse(r: Row, now: number): boolean {
+    if (r.device && this.liveDevice?.(r.device)) return true;
     const v = this.lastVisit(r);
-    return !!v && !v.closed && v.end >= now - IN_USE_MS;
+    return !!v && !v.closed && !v.exit && v.end >= now - IN_USE_MS;
   }
 
   private forget(sub: string, reads: Read[]) {

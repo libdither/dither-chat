@@ -135,4 +135,22 @@ class NotificationsTest {
         assertNull(Notifications.newest(JSONObject().put("body", "no lines")))
         assertNull(Notifications.newest(JSONObject().put("lines", JSONArray().put(JSONObject().put("body", "no time")))))
     }
+
+    @Test
+    fun concurrentShadeClearsDoNotLeaveAnOrphanedSummary() {
+        val changes = HashMap<String, Pair<CharSequence?, Long>>()
+        // Both chats are still reported in activeNotifications while Android applies cancels asynchronously.
+        val active = linkedMapOf<String, CharSequence>("cnv_a" to "Ada", "cnv_b" to "Bo")
+        val afterFirst = Notifications.mergeShade(active, changes, now = 1_000L, removed = "cnv_a")
+        assertEquals(mapOf<String, CharSequence>("cnv_b" to "Bo"), afterFirst)
+        // Second clear arrives 10ms later while active still has cnv_a: both are gone, so summary cancels.
+        val afterSecond = Notifications.mergeShade(active, changes, now = 1_010L, removed = "cnv_b")
+        assertTrue(afterSecond.isEmpty())
+        // A fresh quiet chat added while active does not list it yet is included.
+        val afterAdd = Notifications.mergeShade(emptyMap(), changes, now = 1_020L, added = "cnv_c", title = "Cy")
+        assertEquals(mapOf<String, CharSequence>("cnv_c" to "Cy"), afterAdd)
+        // Once settle window passes, stale notes expire and activeNotifications is trusted again.
+        val settled = Notifications.mergeShade(emptyMap(), changes, now = 10_000L)
+        assertTrue(settled.isEmpty())
+    }
 }

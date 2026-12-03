@@ -728,11 +728,13 @@ conversation's unread lines, so the notification grows instead of being replaced
   row. Only this message's own tier decides whether it sounds and which devices get it.
 - **When it sounds** (`alert`): only for an alert, when it is the first push about the conversation in five minutes
   (`BURST_MS`), or comes after only silent ones in this burst, or mentions or replies to you. Every other update
-  changes the notification silently. Nothing buzzes the phone while a computer is actively in use — detected instantly
-  over the live socket (`server.ts` `presence`, `delivery.ts` `liveDesktop`, falling back to recent unclosed visits in
-  the last two minutes). When a computer in use softens a Sound-worthy message down to Show (`triage.ts` `deskToast`),
-  the phone still gets only a silent shade row while active desktop pages still show an in-app toast so urgent
-  messages are never silently dropped while you sit at your desk.
+  changes the notification silently. When *the computer comes first* is on, nothing buzzes phones while a computer is
+  actively in use — detected over the live socket (`server.ts` `presence`, `delivery.ts` `liveDesktop`, falling back to
+  recent unclosed visits with `exit IS NULL` in the last two minutes) — while desktop push registrations and open pages
+  still keep `alert: true` (`push.ts` `desktopAlert`). Held alerts (reminders, quiet-hours summaries) keep phones silent
+  the same way while a computer is in use. When a computer in use softens a Sound-worthy message down to Show
+  (`triage.ts` `deskToast`), the phone still gets only a silent shade row while active desktop pages still show an
+  in-app toast so urgent messages are never silently dropped while you sit at your desk.
 - **Read here, not pushed there** (`server.ts` `watched` and `watchedOnPhone`). A message's push is not sent at all
   while its chat is open at its newest message on a computer in use (when *computer comes first* is on) or on a phone
   in use, unless a rule of yours made it an alert (Always alert). Each page reports both its live active state and its
@@ -764,11 +766,15 @@ conversation's unread lines, so the notification grows instead of being replaced
   reads that as seen: the conversation stays unread, but its place at the top, its boost and its importance stop
   counting in the inbox until something new arrives ([inbox.md](inbox.md#unread-alerts-and-importance)).
 - **In a browser** (`sw.js`): the lines become the body (`Author: text` in groups), a group's title counts them, and
-  `renotify`/`silent` follow `alert`. The icon is `conv.icon` for a group or channel (as on Android), else the
-  sender's `icon`; with neither, the first letter of the title on a grey disc. A Discord group without a picture of
+  `renotify`/`silent` follow `alert`. When a push arrives while a window of the app is already focused and visible, the
+  worker still calls `showNotification` (so Safari does not revoke the subscription) but passes `alert: false` before
+  closing it, so it never chimes on an open tab. The icon is `conv.icon` for a group or channel (as on Android), else
+  the sender's `icon`; with neither, the first letter of the title on a grey disc. A Discord group without a picture of
   its own has the default one Discord's client shows for it (the extractor reads it from the client). Its data keeps
   `ts`, the newest message it shows (the push's `ts`, else its last line's), so a clear closes it only up to where the
-  chat was read, and `keep` when no read may close it ([below](#read-elsewhere-gone-here)).
+  chat was read, and `keep` when no read may close it ([below](#read-elsewhere-gone-here)). Non-push desktop
+  notifications from open pages carry `ts` and `alert` as well, and fallback `new Notification()` instances are tracked
+  so reads close them too (`shade.ts` `trackNotification`).
 - **On Android**: see [android.md](android.md).
 - **Pictures arrive first.** Before a push goes, the hub fetches the pictures it names into its media cache, waiting
   3 s at most, since the device fetches them while it draws the notification and a busy hub could take longer than
@@ -786,23 +792,23 @@ there), each once, with `upTo`, the newest message any of its notifications show
 Their notifications go:
 
 - **From open pages.** They get the live event `{ t: 'cleared', reads: [{ id, upTo }] }` (of the moment, like
-  `typing`: not journaled) and close those notifications up to `upTo`, as a clear push does: one showing a newer
-  message stays, even before the page hears of that message. One without a time (a page's own) closes unless the
-  page holds something unread there. A page also closes a notification whenever it sees a read itself
-  (`packages/web/src/shade.ts`): a chat read at the bottom of its timeline, also one it already held as read because
-  another device read it first; a mail thread read; the last unread notice of a group read, when the page holds the
-  notice its notification shows. After every catch-up with the hub (a start, a reconnect) it goes through
-  `getNotifications()` and closes each it can tell is read: a chat's whose `ts` is at or below the chat's read
-  marker, a mail thread's with nothing unread whose `ts` is no newer than the thread's newest message, a group of
-  notices' with nothing unread whose notice the page holds as read. Nothing unread is not enough: a notification
-  with no `ts`, or a newer one (an alert that came between the catch-up and this tidy), stays. So a browser that was
-  closed or offline while you read elsewhere tidies up when the app opens.
+  `typing`: not journaled; also emitted for `call:<id>` when a call stops ringing) and close those notifications up to
+  `upTo`, as a clear push does: one showing a newer message stays, even before the page hears of that message. One
+  without a time (a page's own) closes unless the page holds something unread there. A page also closes a notification
+  whenever it sees a read itself (`packages/web/src/shade.ts`): a chat read at the bottom of its timeline (also one it
+  already held as read because another device read it first), an email route's threads (`mth_*`), a mail thread read,
+  the last unread notice of a group read, or a call that stops ringing (`ringing.ts`). Inside the Android WebView,
+  `shade.ts` forwards clears directly over the `DitherAndroid` bridge (`notifications.clear`). After every catch-up with
+  the hub (a start, a reconnect) it goes through `getNotifications()` and closes each it can tell is read: a chat's
+  whose `ts` is at or below the chat's read marker, a mail thread's with nothing unread whose `ts` is no newer than the
+  thread's newest message, a group of notices' with nothing unread whose notice the page holds as read. Nothing unread
+  is not enough: a notification with no `ts`, or a newer one (an alert that came between the catch-up and this tidy),
+  stays. So a browser that was closed or offline while you read elsewhere tidies up when the app opens.
 - **Never what is kept.** A notification whose data has `keep` is closed by no read, here or elsewhere, by no
   `cleared` and by no clear push: only a tap or a swipe ends it. That is a reminder you set on a network
   (Discord's "Remind me") and the summary when quiet hours end (`Notifier.message` kind `held`, which also says
-  `keep` on the page's `notify`), and "Reply not sent" and "Reply waiting" (`sw.js` `sendReply`), the only copy of
-  what you typed in the notification. They
-  share their chat's tag and show no message's time.
+  `keep` on the page's `notify`), and "Reply not sent" and "Reply waiting" (`sw.js` `sendReply`, Android `ReplyReceiver`),
+  the only copy of what you typed in the notification. They share their chat's tag and show no message's time.
 - **From the Android app.** A push `{ clear: tag, upTo }` for each read, only to registrations that said they take
   it (`clears: true` on `POST /api/push/subscribe`, the Android app from 0.7): an older app would show an empty
   notification. A registration made before an app said so keeps its endpoint and so never registers again: the app's
@@ -830,9 +836,11 @@ decide what one costs, and the hub sends them only where they are cheap or cappe
   for a calendar reminder or a ring, whose tags are their own. A tap, a swipe, a reply or an alert closed at once
   because the app was in sight (`POST /api/activity/notifications`) takes it off `push_shown`, and so does a kept
   notification (a reminder, the quiet hours' summary) that took its place under the same tag.
-- **Not to a page in use.** A browser whose page was in use in the last two minutes (its device's latest stay, as
-  visits report it, not over) gets none: the page closes it itself, and it stops counting as showing there. Most
-  reads at a computer are made in its own page, and would otherwise spend the cap meant for reads on another device.
+- **Not to a page in use.** A browser with a live socket for its device (`server.ts` `hasDevice`), or whose page was
+  in use in the last two minutes (its device's latest stay with `exit IS NULL`, not closed), gets none: the page closes
+  it itself, and it stops counting as showing there. Checking the live socket also works when the activity log is off.
+  Most reads at a computer are made in its own page, and would otherwise spend the cap meant for reads on another
+  device.
 - **Chrome** (an endpoint on `fcm.googleapis.com`, or on `/fcm/send/` at one of the `jmt<N>.google.com` hosts that
   Chrome now gives its subscriptions; nothing else on google.com): a push is free while another of the app's notifications still
   shows there, or the app's tab is in front; otherwise it costs 2 of a budget that earns 12/24 × engagement/100 an
@@ -1007,10 +1015,11 @@ notifies once. (Before calendar accounts it came as POST /api/calendar/notify, w
 
 ## Elsewhere
 
-- **At a computer, the phone stays quiet.** While a page on a computer has been in use in the last two minutes
-  (`delivery.ts` `elsewhere`, `ACTIVE_MS`), no push sounds: the alert still arrives on the phone, silently, and the
-  computer shows its notification. While the chat itself is open there at its newest message, nothing is pushed
-  at all unless a rule made it an alert ([Read here, not pushed there](#one-notification-per-conversation)).
+- **At a computer, the phone stays quiet.** When *the computer comes first* is on and a computer is in use
+  (`delivery.ts` `elsewhere`: live desktop socket or an unclosed visit with `exit IS NULL` in the last two minutes),
+  pushes to phones are silent (`alert: false`) while desktop pushes and open pages still keep `alert: true`. While the
+  chat itself is open there at its newest message, nothing is pushed at all unless a rule made it an alert
+  ([Read here, not pushed there](#one-notification-per-conversation)).
 - **The inbox** ([inbox.md](inbox.md)) puts a conversation with an alert you have not seen first, lifts one with an
   unread Conversation message, and adds the importance of an unread message on the list. Server channels are listed
   while they hold an unread message on the list or above.

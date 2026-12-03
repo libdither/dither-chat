@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeEach, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { closeCleared, closeNotifications, noticeReadIn, readIn, shownTags, tidyNotifications } from '../src/shade.ts';
+import { closeCleared, closeNotifications, noticeReadIn, readIn, shownTags, tidyNotifications, trackNotification } from '../src/shade.ts';
 
 let up: { tag: string; data: any; closed: boolean }[] = [];
 const had = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
@@ -147,5 +147,34 @@ test('without service workers nothing happens, and nothing throws', async () => 
       configurable: true,
       value: { getRegistration: async () => ({ getNotifications: async () => up.filter((n) => !n.closed).map((n) => ({ tag: n.tag, data: n.data, close: () => void (n.closed = true) })) }) },
     });
+  }
+});
+
+test('fallback new Notification() instances are tracked and closed by reads while respecting keep and ts', async () => {
+  const closed: string[] = [];
+  const fake = (name: string) => ({ close: () => closed.push(name), addEventListener: () => {} }) as unknown as Notification;
+  trackNotification('cnv_read', fake('read'), { ts: 400 });
+  trackNotification('cnv_past', fake('future'), { ts: 900 });
+  trackNotification('cnv_keep', fake('keep'), { keep: true });
+  expect(await closeCleared([{ id: 'cnv_read', upTo: 500 }, { id: 'cnv_past', upTo: 300 }, { id: 'cnv_keep', upTo: 999 }], read)).toBe(1);
+  expect(closed).toEqual(['read']);
+  expect(await closeNotifications(['cnv_past', 'cnv_keep'])).toBe(1);
+  expect(closed).toEqual(['read', 'future']);
+});
+
+test('clears forward over the Android bridge when DitherAndroid is present', async () => {
+  const posted: unknown[] = [];
+  (globalThis as any).DitherAndroid = { postMessage: (msg: string) => posted.push(JSON.parse(msg)) };
+  try {
+    await closeNotifications(['cnv_1', 'cnv_2']);
+    await closeCleared([{ id: 'cnv_3', upTo: 700 }], read);
+    // closeNotifications with a ReadCheck does not unconditionally clear Android.
+    await closeNotifications(['ntg_1'], noticeReadIn([]));
+    expect(posted).toEqual([
+      { t: 'notifications.clear', items: [{ tag: 'cnv_1' }, { tag: 'cnv_2' }] },
+      { t: 'notifications.clear', items: [{ tag: 'cnv_3', upTo: 700 }] },
+    ]);
+  } finally {
+    delete (globalThis as any).DitherAndroid;
   }
 });

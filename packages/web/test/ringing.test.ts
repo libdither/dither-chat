@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { answerable, ringsAloud } from '../src/ringing.ts';
+import { answerable, applyCalls, ringsAloud } from '../src/ringing.ts';
 
 function call(id: string, state: P.CallView['state'], startedAt: number): P.CallView {
   return {
@@ -61,4 +61,33 @@ describe('the ring card rings aloud', () => {
     expect(ringsAloud([{ ringing: false, alerts: false }], true, false)).toBe(false);
     expect(ringsAloud([], true, false)).toBe(false);
   });
+});
+
+test('applyCalls closes call:<id> notifications when calls stop ringing or end', async () => {
+  const closed: string[] = [];
+  let finished!: () => void;
+  const done = new Promise<void>((r) => (finished = r));
+  const had = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+  Object.defineProperty(navigator, 'serviceWorker', {
+    configurable: true,
+    value: {
+      getRegistration: async () => ({
+        getNotifications: () => {
+          const list = ['call:c1', 'call:c2', 'call:c3'].map((tag) => ({ tag, data: {}, close: () => void closed.push(tag) }));
+          const p = Promise.resolve(list);
+          // Resolve after showing() and closeNotifications() finish their synchronous close loop.
+          p.then(() => queueMicrotask(() => queueMicrotask(finished)));
+          return p;
+        },
+      }),
+    },
+  });
+  try {
+    applyCalls([call('c1', 'ringing', 1), call('c2', 'ongoing', 2), call('c3', 'ended', 3)]);
+    await done;
+    expect(closed).toEqual(['call:c2', 'call:c3']);
+  } finally {
+    if (had) Object.defineProperty(navigator, 'serviceWorker', had);
+    else delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+  }
 });

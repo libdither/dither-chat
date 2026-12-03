@@ -5,7 +5,7 @@
  */
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { closeNotifications, noticeReadIn, shownTags } from './shade.ts';
+import { closeCleared, closeNotifications, noticeReadIn, shownTags } from './shade.ts';
 import { api, eventHooks, freshHooks, noticesBoot } from './state.ts';
 
 export const noticesPage = signal<P.NoticesPage | null>(null);
@@ -46,7 +46,11 @@ function patch(id: string, f: (n: P.NoticeView) => P.NoticeView) {
 export async function readNotice(id: string): Promise<void> {
   patch(id, (n) => ({ ...n, unread: false }));
   const group = noticesPage.value?.items.find((n) => n.id === id)?.group;
-  if (group && !unreadGroups().has(group)) void closeNotifications([group], noticeReadIn(noticesPage.value?.items ?? []));
+  if (group && !unreadGroups().has(group)) {
+    const items = noticesPage.value?.items ?? [];
+    const latest = Math.max(0, ...items.filter((n) => n.group === group).map((n) => n.at));
+    void closeCleared([{ id: group, upTo: latest }], noticeReadIn(items));
+  }
   await api(`/api/notices/${encodeURIComponent(id)}/read`, { method: 'POST' });
 }
 

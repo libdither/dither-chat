@@ -806,3 +806,14 @@ test("the copy is kept before the hub is asked anything, and an open page hears 
   expect(await heard).toEqual({ t: 'arrived', records: [expect.objectContaining({ key: 'm:msg_1' })] });
   expect(idb.rows.has('m:msg_1')).toBe(true);
 });
+
+test('a push arriving while a window is focused shows silently before closing, including rings', async () => {
+  const focused = [{ focused: true, visibilityState: 'visible' }];
+  const w = worker({ windows: focused, showing: [{ tag: 'cnv_1' }, { tag: 'call:c1' }] });
+  await w.push({ title: 'Ann', body: 'hi', conversationId: 'cnv_1', tier: 'push', alert: true });
+  expect(w.shown[0].o).toMatchObject({ silent: true, renotify: false });
+  expect(w.closed).toContain('other:cnv_1');
+  await w.push({ title: 'Ann is calling', body: 'Audio call', conversationId: 'cnv_1', call: { id: 'c1', canAnswer: true, canDecline: true } });
+  expect(w.shown[1].o).toMatchObject({ silent: true, renotify: false, tag: 'call:c1' });
+  expect(w.closed).toContain('other:call:c1');
+});

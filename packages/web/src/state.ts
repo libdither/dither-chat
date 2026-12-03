@@ -21,7 +21,7 @@ import { isLoginRefusal, login, needLogin } from './login.ts';
 import { db, eventHooks, inbox, loaded, mailTriage, quoted, timelines, type Timeline } from './store.ts';
 import { convById, holdsMail, isMailPlace, isMailThread, mailPageUrl } from './mail/chats.ts';
 import { applyCalls, applyVoice, loadCalls } from './ringing.ts';
-import { closeCleared, closeNotifications, readIn, tidyNotifications } from './shade.ts';
+import { closeCleared, closeNotifications, readIn, tidyNotifications, trackNotification } from './shade.ts';
 import { sized } from './perf.ts';
 
 // ------------------------------------------------------------------ data
@@ -543,11 +543,31 @@ const readHere = readIn(db);
  */
 export const freshHooks = new Set<() => void>([() => void tidyNotifications(readHere).then(() => performance.mark('dither:tidied'))]);
 
+/** Whether `r` already shows the conversation, person, thread, mail route, or notices page `ev` is about. */
+function viewingNotify(r: Route, ev: Pick<Extract<P.ClientEvent, { t: 'notify' }>, 'conversationId' | 'mailThreadId' | 'noticeId'>): boolean {
+  if (ev.noticeId && r.view === 'notices') return true;
+  if (r.view === 'profile') return false;
+  const openConv = 'conv' in r ? r.conv : undefined;
+  if (openConv) {
+    if (ev.conversationId === openConv || ev.mailThreadId === openConv) return true;
+    if (ev.conversationId && db.conversations.get(ev.conversationId)?.parentId === openConv) return true;
+    if (ev.mailThreadId && db.mail.chats.get(openConv)?.threadIds.includes(ev.mailThreadId)) return true;
+  }
+  const openPerson = ('person' in r ? r.person : undefined) ?? (openConv ? convById(openConv)?.peerPersonId ?? undefined : undefined);
+  if (!openPerson) return false;
+  if (ev.conversationId) {
+    const c = convById(ev.conversationId);
+    if (c?.shape === 'direct' && c.peerPersonId === openPerson) return true;
+  }
+  if (ev.mailThreadId) {
+    for (const ch of db.mail.chats.values()) if (ch.personId === openPerson && ch.threadIds.includes(ev.mailThreadId)) return true;
+  }
+  return false;
+}
+
 function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
   if (!showsHere(ev)) return;
-  const r = route.value;
-  const here = (!!ev.conversationId && 'conv' in r && r.conv === ev.conversationId) || (!!ev.mailThreadId && 'conv' in r && r.conv === ev.mailThreadId) || (!!ev.noticeId && r.view === 'notices');
-  const viewing = here && document.visibilityState === 'visible';
+  const viewing = viewingNotify(route.value, ev) && document.visibilityState === 'visible';
   if (viewing) return;
   // A calendar reminder (docs/calendar.md) opens the calendar where it is.
   const cal = ev.calendar;
@@ -560,13 +580,21 @@ function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
     // A group's own picture goes over the sender's, as in a push (delivery.ts conv).
     const c = ev.conversationId ? db.conversations.get(ev.conversationId) : undefined;
     const conv = c && c.shape !== 'direct' && c.avatar ? { shape: c.shape === 'channel' || c.shape === 'thread' ? 'channel' : 'group', icon: c.avatar } : undefined;
+    const ts = ev.ts ?? c?.lastMessageAt ?? undefined;
+    const silent = ev.alert === false;
     const show = (reg?: ServiceWorkerRegistration) => {
       // The worker draws the picture and the network's badge, as it does for a push (sw.js).
       // `keep`: a reminder or a held summary, which no read closes (shade.ts).
-      if (reg?.active) return reg.active.postMessage({ t: 'notify', d: { title: ev.title, body: ev.body, conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, icon: ev.icon, network: ev.network, nid: ev.nid, ...(conv ? { conv } : {}), ...(cal ? { calendar: cal } : {}), ...(notice ? { noticeId: notice } : {}), ...(ev.keep ? { keep: true } : {}) } });
-      const opts = { body: ev.body, tag: cal ? `calendar:${cal.eventKey}` : (ev.conversationId ?? 'dither-inbox'), icon: conv?.icon ?? ev.icon, data: { conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, calendar: cal, notice, ...(ev.keep ? { keep: true } : {}) } };
+      if (reg?.active) return reg.active.postMessage({ t: 'notify', d: { title: ev.title, body: ev.body, conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, icon: ev.icon, network: ev.network, nid: ev.nid, ...(ts !== undefined ? { ts } : {}), ...(silent ? { alert: false } : {}), ...(conv ? { conv } : {}), ...(cal ? { calendar: cal } : {}), ...(notice ? { noticeId: notice } : {}), ...(ev.keep ? { keep: true } : {}) } });
+      const tag = cal ? `calendar:${cal.eventKey}` : (ev.conversationId ?? 'dither-inbox');
+      const data = { conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, calendar: cal, notice, ...(ts !== undefined ? { ts } : {}), ...(ev.keep ? { keep: true } : {}) };
+      const opts = { body: ev.body, tag, icon: conv?.icon ?? ev.icon, silent, data };
       if (reg) reg.showNotification(ev.title, opts);
-      else new Notification(ev.title, opts).onclick = open ?? (() => go({ view: 'inbox', conv: ev.conversationId }));
+      else {
+        const n = new Notification(ev.title, opts);
+        n.onclick = open ?? (() => go({ view: 'inbox', conv: ev.conversationId }));
+        trackNotification(tag, n, data);
+      }
     };
     // Not every browser has service workers, and none has them outside a secure context.
     if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistration().then(show, () => show());
@@ -1479,7 +1507,10 @@ export function markRead(conversationId: string) {
   const now = Date.now();
   if (now - (closedAt.get(conversationId) ?? 0) > 1000) {
     closedAt.set(conversationId, now);
-    void closeNotifications([conversationId]);
+    const closeIds = isMailPlace(conversationId)
+      ? (isMailThread(conversationId) ? [conversationId] : (db.mail.chats.get(conversationId)?.threadIds ?? []))
+      : [conversationId];
+    void closeNotifications(closeIds);
   }
   const c = convById(conversationId);
   if (!c || !c.vantages.some((v) => v.unread || v.mentions)) return;
