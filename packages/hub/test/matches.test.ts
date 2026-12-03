@@ -11,6 +11,7 @@ import type * as P from '@dither-chat/protocol';
 import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { closeness } from '../src/closeness.ts';
+import { CharLM, channelEditCost, editDistance, nullFreq, priorLogOdds, softMatchLLR } from '../src/match-info.ts';
 import { claimsOf, domainKey, fitScales, jaroWinkler, nameHandle, norm, ownKeys, pairKey, phoneKey, puppetOf, run } from '../src/matches.ts';
 import { keepAbout } from '../src/people.ts';
 import { COLLECT_PACE, ProfileCollector, SameMatches } from '../src/samepeople.ts';
@@ -542,7 +543,7 @@ describe('recall improvements: domains, feed networks, close handles and side fa
 
       const sug = r.suggestions.find((x) => x.key === key)!;
       expect(sug).toBeDefined();
-      expect(sug.base).toBe(-3.1);
+      expect(sug.base).toBeCloseTo(priorLogOdds(4), 1);
       expect(sug.sharedPlaces).toEqual(['Climbing crew']);
       const sideA = sug.a.id === did('tara-d') ? sug.a : sug.b;
       const sideB = sug.a.id === did('tara-d') ? sug.b : sug.a;
@@ -612,6 +613,147 @@ describe('recall improvements: domains, feed networks, close handles and side fa
     } finally {
       s2.db.close();
       rmSync(d2, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('information-theoretic scoring (Stage 1)', () => {
+  test('CharLM, hub-size prior, empirical-Bayes null frequency, and noisy-channel edit costs behave monotonically', () => {
+    const lm = new CharLM(['alex', 'john', 'smith', 'sam', 'rivera', 'delphine', 'quarry', 'mothlight', 'kestrel', 'pippa']);
+    expect(lm.tokenSurprisal('mothlight')).toBeGreaterThan(lm.tokenSurprisal('alex'));
+    expect(lm.phraseSurprisal(['delphine', 'quarry'])).toBeGreaterThan(lm.phraseSurprisal(['john']));
+    expect(priorLogOdds(10_000)).toBeLessThan(priorLogOdds(1_000));
+    expect(priorLogOdds(1_000)).toBeLessThan(priorLogOdds(10));
+    // More third-party people sharing a value increases null frequency and lowers LLR.
+    expect(nullFreq(20, 100, 8)).toBeGreaterThan(nullFreq(0, 100, 8));
+    expect(softMatchLLR(0, 100, 8.5, 0.35)).toBeGreaterThan(softMatchLLR(10, 100, 8.5, 0.35));
+    // Edit distance & noisy channel: trailing digits cost less than arbitrary character edits.
+    expect(editDistance('quinnvale', 'quinnvales')).toBe(1);
+    expect(editDistance('kestrel', 'kesrtel')).toBe(1); // adjacent transposition
+    const dig = channelEditCost('pippa22', 'pippa')!;
+    const ed = channelEditCost('quinnvale', 'quinnvales')!;
+    expect(dig.kind).toBe('digits');
+    expect(ed.kind).toBe('edit');
+    expect(dig.cost).toBeLessThan(ed.cost);
+    expect(channelEditCost('alex', 'zork')).toBeNull();
+  });
+
+  test('rare names beat common names, rare bio words beat buzzwords, low-degree friends beat super-connectors, and mismatches subtract', () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-matches-info-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const acc = (network: P.Network, self: string) => {
+        const a = s.createAccount({ network, label: network, color: '#111', adapter: network });
+        s.ingest(a, { t: 'status', status: 'online', self: { nativeId: self, displayName: 'Me', isSelf: true } });
+        return a;
+      };
+      const dc = acc('discord', 'me-d');
+      const sg = acc('signal', 'me-s');
+      const now = Date.now();
+
+      // Many people named Alex on Discord + many bios with "software engineer" -> locally common.
+      for (let i = 0; i < 12; i++) {
+        s.ingest(dc, { t: 'identity', identity: { nativeId: `alex-${i}`, displayName: 'Alex', handle: `alex${i}` } });
+        keepAbout(s, did(`alex-${i}`), dc.id, 'discord', { bio: 'software engineer building web apps' }, now);
+      }
+      // Common first name pair (Alex on Discord vs Alex on Signal) vs rare full name pair (Orin Castellan).
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-alex', displayName: 'Alex', handle: '+1 555 0190' } });
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'orin-d', displayName: 'Orin Castellan', handle: 'oc' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-orin', displayName: 'Orin Castellan', handle: '+1 555 0191' } });
+
+      // Two accounts sharing only common bio buzzwords vs two sharing rare bio words (with matching avatar so both enter candidates).
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'buzz-d', displayName: 'Wren', handle: 'wren_b' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-buzz', displayName: 'Wren', handle: '+1 555 0192' } });
+      keepAbout(s, did('buzz-d'), dc.id, 'discord', { bio: 'software engineer building apps' }, now);
+      keepAbout(s, sid('uuid-buzz'), sg.id, 'signal', { bio: 'software engineer building things' }, now);
+
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'rare-d', displayName: 'Wren', handle: 'wren_r' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-rare', displayName: 'Wren', handle: '+1 555 0193' } });
+      keepAbout(s, did('rare-d'), dc.id, 'discord', { bio: 'mycology foraging and letterpress typesetting' }, now);
+      keepAbout(s, sid('uuid-rare'), sg.id, 'signal', { bio: 'letterpress typesetting and mycology walks' }, now);
+
+      // Conflicting verified X accounts: same picture but verified different X handles -> negative evidence pulls score down.
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'conf-d', displayName: 'Clara Vance', handle: 'clarav' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-conf', displayName: 'Marcus Sterling', handle: '+1 555 0194' } });
+      keepAbout(s, did('conf-d'), dc.id, 'discord', { links: [{ label: 'X', value: 'clara_real', verified: true }] }, now);
+      keepAbout(s, sid('uuid-conf'), sg.id, 'signal', { links: [{ label: 'X', value: 'marcus_real', verified: true }] }, now);
+      const putHash = s.db.query('INSERT OR REPLACE INTO picture_hash (identity_id, url, hash, at) VALUES (?, ?, ?, 0)');
+      putHash.run(did('conf-d'), 'u1', 'f0e1d2c3b4a59687');
+      putHash.run(sid('uuid-conf'), 'u2', 'f0e1d2c3b4a59687');
+
+      // Handle subsumes name: zephyr_labs + display name Zephyr must NOT double-count Zephyr as a second name line.
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'sub-d', displayName: 'Zephyr', handle: 'zephyr_labs' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-sub', displayName: 'Zephyr', handle: 'zephyr_labs' } });
+
+      // Adamic-Adar friends: sharing 2 low-degree friends in small groups beats sharing 2 high-degree super-connectors.
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'low-a', displayName: 'Sable', handle: 'sable_d' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-low-b', displayName: 'Sable', handle: '+1 555 0195' } });
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'hub-a', displayName: 'Sable', handle: 'sable_h' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-hub-b', displayName: 'Sable', handle: '+1 555 0196' } });
+      const mkBridge = (tag: string) => {
+        s.ingest(dc, { t: 'identity', identity: { nativeId: `br-${tag}-d`, displayName: `Bridge ${tag}` } });
+        s.ingest(sg, { t: 'identity', identity: { nativeId: `br-${tag}-s`, displayName: `Bridge ${tag}` } });
+        const pid = s.ensurePerson(did(`br-${tag}-d`));
+        s.mergePersons(pid, s.ensurePerson(sid(`br-${tag}-s`)));
+        return pid;
+      };
+      mkBridge('low1');
+      mkBridge('low2');
+      mkBridge('hi1');
+      mkBridge('hi2');
+      // Small 3-person groups around low1 & low2
+      s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'g-low-d', shape: 'group', name: 'Tiny D', participants: ['me-d', 'low-a', 'br-low1-d', 'br-low2-d'] } });
+      s.ingest(sg, { t: 'conversation', conversation: { nativeId: 'g-low-s', shape: 'group', name: 'Tiny S', participants: ['me-s', 'uuid-low-b', 'br-low1-s', 'br-low2-s'] } });
+      // Same group size for hub-a/hub-b, EXCEPT hi1 & hi2 are also connected to all 12 Alexes (high degree!)
+      s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'g-hi-d', shape: 'group', name: 'Hi D', participants: ['me-d', 'hub-a', 'br-hi1-d', 'br-hi2-d'] } });
+      s.ingest(sg, { t: 'conversation', conversation: { nativeId: 'g-hi-s', shape: 'group', name: 'Hi S', participants: ['me-s', 'uuid-hub-b', 'br-hi1-s', 'br-hi2-s'] } });
+      s.ingest(dc, {
+        t: 'conversation',
+        conversation: {
+          nativeId: 'g-crowd',
+          shape: 'group',
+          name: 'Big Crowd',
+          participants: ['me-d', 'br-hi1-d', 'br-hi2-d', ...Array.from({ length: 12 }, (_, i) => `alex-${i}`)],
+        },
+      });
+
+      const r = run(s.db);
+      const all = [...r.suggestions, ...r.faint];
+      const byPair = (a: string, b: string) => all.find((x) => x.key === pairKey(a, b));
+
+      // Rare full name strongly beats common first name (in fact Alex-0 vs uuid-alex shouldn't even make strong/shown).
+      const orin = byPair(did('orin-d'), sid('uuid-orin'))!;
+      const alex = byPair(did('alex-0'), sid('uuid-alex'));
+      expect(orin).toBeDefined();
+      expect(orin.p).toBeGreaterThan(0.65);
+      expect(alex === undefined || alex.p < orin.p - 0.35).toBe(true);
+
+      // Rare bio words produce a bio evidence line; common software-engineer buzzwords do not (or score much lower).
+      const rareBio = byPair(did('rare-d'), sid('uuid-rare'))!;
+      const buzzBio = byPair(did('buzz-d'), sid('uuid-buzz'));
+      const rareBioW = rareBio.evidence.find((e) => e.kind === 'bio')?.weight ?? 0;
+      const buzzBioW = buzzBio?.evidence.find((e) => e.kind === 'bio')?.weight ?? 0;
+      expect(rareBioW).toBeGreaterThan(1.0);
+      expect(rareBioW).toBeGreaterThan(buzzBioW + 0.8);
+
+      // Conflicting verified X + incompatible full names suppress a same-picture coincidence below shown threshold.
+      const conf = byPair(did('conf-d'), sid('uuid-conf'));
+      expect(conf === undefined || conf.p < 0.35).toBe(true);
+
+      // Handle subsuming display name emits only one name evidence line (no double counting).
+      const sub = byPair(did('sub-d'), sid('uuid-sub'))!;
+      expect(sub).toBeDefined();
+      expect(sub.evidence.filter((e) => e.kind === 'name')).toHaveLength(1);
+
+      // Low-degree shared friends give strictly higher friends LLR than high-degree super-connectors.
+      const lowPair = byPair(did('low-a'), sid('uuid-low-b'))!;
+      const hiPair = byPair(did('hub-a'), sid('uuid-hub-b'))!;
+      const lowFW = lowPair.evidence.find((e) => e.kind === 'friends')?.weight ?? 0;
+      const hiFW = hiPair.evidence.find((e) => e.kind === 'friends')?.weight ?? 0;
+      expect(lowFW).toBeGreaterThan(hiFW);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
     }
   });
 });

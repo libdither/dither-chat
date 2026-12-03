@@ -70,7 +70,7 @@ try {
   await p.until(`!!document.querySelector('.sp-card')`, 15000);
   check((await p.eval('location.hash')) === '#/people/same', 'the People header opens it', await p.eval('location.hash'));
   check((await chunks()).some((n) => n.startsWith('SamePerson')), 'as a chunk of its own');
-  check((await cards()) === first.suggestions.length, 'one card per pair', { cards: await cards(), pairs: first.suggestions.length });
+  check((await cards()) === cardsFor(first), 'one card per group or ungrouped pair', { cards: await cards(), hub: cardsFor(first) });
   const text = await p.eval<string>(`document.querySelector('.sp-list').innerText`);
   check(/profile links X ravi_routes/.test(text), 'why: a profile that links the other account');
   check(/phone number ending 0118/.test(text), 'why: a phone number in a bio, only its last digits shown');
@@ -103,10 +103,11 @@ try {
   await p.until(`!document.querySelector('.sp-review')`, 3000);
 
   // Not the same: the pair goes, Undo brings it back.
-  const weak = first.suggestions.find((s: any) => s.p < 0.9);
+  const groupedKeys = new Set((first.groups ?? []).flatMap((g: any) => g.keys));
+  const weak = first.suggestions.find((s: any) => s.p < 0.9 && !groupedKeys.has(s.key)) ?? first.suggestions.find((s: any) => !groupedKeys.has(s.key));
   if (weak) {
     const before = await cards();
-    await p.eval(`(() => { const c = [...document.querySelectorAll('.sp-card')].find((c) => c.innerText.includes(${JSON.stringify(weak.a.name)}) && !c.innerText.includes('profile links')); c.querySelector('.sp-actions .btn.ghost, .sp-actions button:nth-child(2)').click(); })()`);
+    await p.eval(`(() => { const c = document.querySelector(\`.sp-card[data-sp-card="\${${JSON.stringify(weak.key)}}"]\`) ?? [...document.querySelectorAll('.sp-card:not(.sp-group)')].find((c) => c.innerText.includes(${JSON.stringify(weak.a.name)})); c.querySelector('.sp-actions .btn.ghost, .sp-actions button:nth-child(2)').click(); })()`);
     await p.until(`document.querySelectorAll('.sp-list > .sp-card').length === ${before - 1}`, 3000);
     const turned = (await matches()).suggestions.some((s: any) => s.key === weak.key);
     check(!turned, 'Not the same: the hub leaves the pair out');
@@ -121,7 +122,8 @@ try {
     check(back && (await cards()) === before && cardsFor(undone) === before, 'Undo brings it back, on the hub and on the page', { back, cards: await cards(), before });
   }
 
-  // Groups (A~B and B~C) are one card: the demo has none, so this shows one made up in the page.
+  // Groups (A~B and B~C) are one card: inject one around Ravi to ensure a group card renders cleanly.
+  const groupsBefore = (first.groups ?? []).length;
   await p.eval(`(() => {
     const f = window.__realFetch ??= window.fetch;
     window.fetch = async (u, ...a) => {
@@ -133,14 +135,14 @@ try {
       const c = { id: 'idn_madeup-tg', name: 'Ravi', identities: [{ id: 'idn_madeup-tg', network: 'telegram', handle: 'ravi_routes' }] };
       const ab = { ...s, key: s.b.id + '+idn_madeup-tg', a: s.b, b: c, p: 0.93, evidence: [{ kind: 'name', text: 'The same handle, ravi_routes (X and Telegram)', weight: 3.8 }] };
       v.suggestions.push(ab);
-      v.groups = [{ sides: [s.a.id, s.b.id, c.id], keys: [s.key, ab.key], p: 0.93 }];
+      v.groups = [...(v.groups ?? []), { sides: [s.a.id, s.b.id, c.id], keys: [s.key, ab.key], p: 0.93 }];
       return new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } });
     };
   })()`);
   await p.eval(`document.querySelector('[aria-label="Work it out again"]').click()`);
-  await p.until(`!!document.querySelector('.sp-group')`, 10000);
+  await p.until(`document.querySelectorAll('.sp-group').length === ${groupsBefore + 1}`, 10000);
   await click('.sp-controls .chip-btn', 'Groups');
-  check((await p.eval<number>(`document.querySelectorAll('.sp-group').length`)) === 1, 'a group is one card');
+  check((await p.eval<number>(`document.querySelectorAll('.sp-group').length`)) === groupsBefore + 1, 'a group is one card');
   if (shots) await p.shot(`${shots}/same-person-group.png`);
   await p.eval(`window.fetch = window.__realFetch`);
   await click('.sp-controls .chip-btn', 'All');
