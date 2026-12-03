@@ -118,20 +118,50 @@ export class Delivery {
     private triage: Triage,
   ) {}
 
+  private persist(cid: string, s: Showing) {
+    this.store.db
+      .query(
+        `INSERT INTO active_notification (target_id, tag, ts, at, top) VALUES ('', ?, ?, ?, ?)
+         ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at, top = excluded.top`,
+      )
+      .run(cid, s.ts, s.at, s.top);
+  }
+
+  private forget(cid: string) {
+    this.store.db.query(`DELETE FROM active_notification WHERE target_id = '' AND tag = ?`).run(cid);
+  }
+
   /**
-   * After a restart: what went out lately and may still be showing, from the activity log's notifications, so reading
-   * those chats still takes them off the phones. Without the log (activity off) nothing is known, as before.
+   * After a restart: what went out lately and may still be showing, from `active_notification` (chats, mail threads
+   * and notice groups, whether the activity log is on or off). Falls back to unread legacy `notification` rows from
+   * before `active_notification` existed so upgrading mid-burst keeps working.
    */
   restore(now = Date.now()): number {
+    const cutoff = now - FORGET_MS;
+    this.store.db.query(`DELETE FROM active_notification WHERE target_id = '' AND at <= ?`).run(cutoff);
+    const active = this.store.raw<Row>(`SELECT tag AS cid, at, ts, top FROM active_notification WHERE target_id = '' AND at > ?`, cutoff);
+    let restored = 0;
+    for (const r of active) {
+      if (this.showing.has(r.cid)) continue;
+      const top: Level = r.top === 'push' || r.top === 'quiet' || r.top === 'digest' ? r.top : 'digest';
+      this.showing.set(r.cid, { at: r.at, ts: r.ts, top });
+      restored++;
+    }
     const rows = this.store.raw<Row>(
       `SELECT n.conversation_id AS cid, MAX(n.sent_at) AS at, MAX(m.ts) AS ts, MAX(CASE t.decision WHEN 'push' THEN 2 WHEN 'quiet' THEN 1 ELSE 0 END) AS top
        FROM notification n JOIN message m ON m.id = n.message_id LEFT JOIN triage t ON t.message_id = n.message_id
        WHERE n.kind = 'message' AND n.conversation_id IS NOT NULL AND n.sent_at > ? GROUP BY n.conversation_id`,
-      now - FORGET_MS,
+      cutoff,
     );
     const tops: Level[] = ['digest', 'quiet', 'push'];
-    for (const r of rows) if (!this.showing.has(r.cid)) this.showing.set(r.cid, { at: r.at, ts: r.ts, top: tops[r.top ?? 0] });
-    return rows.length;
+    for (const r of rows) {
+      if (this.showing.has(r.cid) || this.readTs(r.cid) >= r.ts) continue;
+      const s: Showing = { at: r.at, ts: r.ts, top: tops[r.top ?? 0] };
+      this.showing.set(r.cid, s);
+      this.persist(r.cid, s);
+      restored++;
+    }
+    return restored;
   }
 
   /** The rule alone, for one message in one conversation. */
@@ -169,7 +199,9 @@ export class Delivery {
     const ts = g.lines.at(-1)?.ts ?? now;
     const kept = prev && now - prev.at < Math.max(BURST_MS, this.keepTop) ? prev : undefined;
     const top = kept && ORDER[kept.top] > ORDER[level] ? kept.top : level;
-    this.showing.set(conversationId, { at: now, ts: Math.max(ts, prev?.ts ?? 0), top });
+    const next: Showing = { at: now, ts: Math.max(ts, prev?.ts ?? 0), top };
+    this.showing.set(conversationId, next);
+    this.persist(conversationId, next);
     return { ...g, ...(this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? { tier: top } : {}), alert, ...(rawAlert && quietPhones ? { desktopAlert: true } : {}) };
   }
 
@@ -203,9 +235,15 @@ export class Delivery {
     const out: Read[] = [];
     for (const [cid, s] of this.showing) {
       if (this.readTs(cid) >= s.ts) out.push({ id: cid, upTo: s.ts });
-      else if (now - s.at > FORGET_MS) this.showing.delete(cid);
+      else if (now - s.at > FORGET_MS) {
+        this.showing.delete(cid);
+        this.forget(cid);
+      }
     }
-    for (const r of out) this.showing.delete(r.id);
+    for (const r of out) {
+      this.showing.delete(r.id);
+      this.forget(r.id);
+    }
     return out;
   }
 

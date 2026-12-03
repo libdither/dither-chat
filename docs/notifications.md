@@ -780,9 +780,11 @@ conversation's unread lines, so the notification grows instead of being replaced
   3 s at most, since the device fetches them while it draws the notification and a busy hub could take longer than
   that for one it had never seen. The Android app keeps the last 300 on disk, fetches a push's at once, and waits 8 s.
 
-The burst state is kept in memory. At start the hub rebuilds it from the activity log's notifications of the last
-three days (`Delivery.restore`), so a chat notified before a restart still leaves the phones when it is read, and its
-burst goes on where it was. Mail threads are not rebuilt, and with the activity log off nothing is.
+The burst and active-showing state is persisted in `active_notification` (`target_id = ''`), decoupled from the
+activity log. At start `Delivery.restore` loads it for the last three days (chats, mail threads and notice groups
+alike, whether the activity log is on or off), so notifications sent before a restart still leave devices when read
+and bursts continue where they left off. Databases upgrading from before `active_notification` also adopt recent unread
+rows from `notification`.
 
 ### Read elsewhere, gone here
 
@@ -809,14 +811,17 @@ Their notifications go:
   (Discord's "Remind me") and the summary when quiet hours end (`Notifier.message` kind `held`, which also says
   `keep` on the page's `notify`), and "Reply not sent" and "Reply waiting" (`sw.js` `sendReply`, Android `ReplyReceiver`),
   the only copy of what you typed in the notification. They share their chat's tag and show no message's time.
-- **From the Android app.** A push `{ clear: tag, upTo }` for each read, only to registrations that said they take
-  it (`clears: true` on `POST /api/push/subscribe`, the Android app from 0.7): an older app would show an empty
-  notification. A registration made before an app said so keeps its endpoint and so never registers again: the app's
-  page also says it in its device hello (`clears: true` on `POST /api/devices/hello`, sent when the app reports
-  version 0.7 or later), which sets it on that endpoint's registration. From 0.15 the app drops only the messages at
-  or before `upTo` (a list row's lines too), and closes the notification only when none newer than it is left; one
-  that came after the read stays, without sounding again. Without `upTo` (a read in the app itself) the whole
-  notification goes, and a kept one (`keep`) stays either way. Older apps close the whole notification.
+- **From the Android app.** A push `{ clear: tag, upTo }` for each read, only to clear-capable registrations
+  (`clears: true` on `POST /api/push/subscribe`, the Android app from 0.7) that actually have that tag showing up to
+  `upTo` in `active_notification`: devices skipped by device rules, or that already tapped/swiped/replied or replaced
+  the tag with a `keep` notification, are not woken unnecessarily. Unconditional clears without `upTo` (such as a call
+  that stopped ringing) still go to every clear-capable Android registration. A registration made before an app said so
+  keeps its endpoint and so never registers again: the app's page also says it in its device hello (`clears: true` on
+  `POST /api/devices/hello`, sent when the app reports version 0.7 or later), which sets it on that endpoint's
+  registration. From 0.15 the app drops only the messages at or before `upTo` (a list row's lines too), and closes the
+  notification only when none newer than it is left; one that came after the read stays, without sounding again.
+  Without `upTo` (a read in the app itself) the whole notification goes, and a kept one (`keep`) stays either way. Older
+  apps close the whole notification.
 - **From desktop browsers with no page in use.** One push to each for everything it shows that was read:
   `{ clear, upTo, more: [{ clear, upTo }, …] }`. In `sw.js` each closes the notification with its tag only when that
   shows nothing newer than `upTo` (its `ts`), so a clear that comes late never closes an alert that came after the
@@ -831,11 +836,12 @@ works around it. `sw.js` marks `dither:shown` (with the tag) once a notification
 A browser must show something for every push (`userVisibleOnly`), and a clear shows nothing, so each browser's rules
 decide what one costs, and the hub sends them only where they are cheap or capped:
 
-- **Only what it showed there.** A clear goes only to a registration the hub sent an alert for that chat
-  (`push_shown`, kept until it is cleared, tapped, swiped or three days old), and only up to what it showed; never
-  for a calendar reminder or a ring, whose tags are their own. A tap, a swipe, a reply or an alert closed at once
-  because the app was in sight (`POST /api/activity/notifications`) takes it off `push_shown`, and so does a kept
-  notification (a reminder, the quiet hours' summary) that took its place under the same tag.
+- **Only what it showed there.** A clear goes only to a registration the hub sent a notification for that tag
+  (`active_notification`, kept until it is cleared, tapped, swiped, replaced by a `keep` notification, unsubscribed or
+  three days old), and only up to what it showed; never for a calendar reminder or a ring, whose tags are their own. A
+  tap, a swipe, a reply or an alert closed at once because the app was in sight (`POST /api/activity/notifications`)
+  takes it off `active_notification`, and so does a kept notification (a reminder, the quiet hours' summary) that took
+  its place under the same tag.
 - **Not to a page in use.** A browser with a live socket for its device (`server.ts` `hasDevice`), or whose page was
   in use in the last two minutes (its device's latest stay with `exit IS NULL`, not closed), gets none: the page closes
   it itself, and it stops counting as showing there. Checking the live socket also works when the activity log is off.
@@ -1152,5 +1158,5 @@ looked like and where it went in `notification` (`title`, `body`, `look`, `compu
 and `notification_event.seen`; the scale's model in `meta` (`attn_model`) and your settings (`attention_prefs`). `triage` (`decision`, `score`, `reasons`, `decided_by`, `facts` as JSON, `probs` and `shadow` as JSON
 chances, `alert_mark`, `less_mark`, `marked_at`, `was`, and from before the tiers `feedback`, `explore`,
 `propensity`); the models in `meta` (`triage_policy`: `model`, `rejected`, and `candidate` for the shadow);
-`list_level`, `quiet_hours` and `tiers_at` in `meta` too; the phone's list in `phone_episode` and `phone_snooze`; the scorecard in `model_score`; what each desktop browser was alerted about and the clears it was sent in `push_shown` and `push_clear` (ids and times only), and when a push last reached a Firefox while its page was in use in `push_subscription.refilled_at`. Triage rows older than 90 days go when nothing can be
+`list_level`, `quiet_hours` and `tiers_at` in `meta` too; the phone's list in `phone_episode` and `phone_snooze`; the scorecard in `model_score`; active delivery/burst state and what each clear-capable device (Android or desktop browser) currently shows in `active_notification`, browser clears in `push_clear` (ids and times only), and when a push last reached a Firefox while its page was in use in `push_subscription.refilled_at`. Triage rows older than 90 days go when nothing can be
 learned from them ([deploy.md](deploy.md#backups-and-upkeep)).

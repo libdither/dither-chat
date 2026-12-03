@@ -410,16 +410,20 @@ CREATE TABLE IF NOT EXISTS push_subscription (
   refilled_at     INTEGER                    -- a push reached it while its page was in use: Firefox's quota is full (clears.ts)
 );
 
--- Pushes that only close a notification, to desktop browsers (clears.ts, docs/notifications.md "Read elsewhere, gone
--- here"). What each browser registration was sent that a clear may close: one row per registration and notification
--- tag, until it is cleared, tapped, swiped or three days old. Ids and times only.
-CREATE TABLE IF NOT EXISTS push_shown (
-  sub_id TEXT NOT NULL,                      -- push_subscription.id
-  tag    TEXT NOT NULL,                      -- the chat, mail thread or group of notices
-  ts     INTEGER NOT NULL,                   -- the newest message it showed
-  at     INTEGER NOT NULL,                   -- when it was sent
-  PRIMARY KEY (sub_id, tag)
+-- Active operational notification state, decoupled from the activity log (delivery.ts, clears.ts,
+-- docs/notifications.md). Holds both:
+--   target_id = ''     : hub-wide per-tag delivery/burst state (at, ts, top) for chats, mail threads and notice groups
+--   target_id = sub_id : per-subscription showing state for desktop browsers and Android apps (clears.ts, push.ts)
+-- Ids, timestamps and tier only; pruned after three days (FORGET_MS).
+CREATE TABLE IF NOT EXISTS active_notification (
+  target_id TEXT NOT NULL,                   -- '' for hub-wide tag state, else push_subscription.id
+  tag       TEXT NOT NULL,                   -- the chat, mail thread or group of notices
+  ts        INTEGER NOT NULL,                -- the newest message it showed
+  at        INTEGER NOT NULL,                -- when it was sent
+  top       TEXT,                            -- highest tier in burst ('digest' | 'quiet' | 'push'), for target_id = ''
+  PRIMARY KEY (target_id, tag)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS active_notification_tag ON active_notification(tag);
 -- Each clear a browser registration was sent, for its cap, and for the next one within the push's ten minutes to
 -- carry again (it may take this one's place at the push service).
 CREATE TABLE IF NOT EXISTS push_clear (
