@@ -80,6 +80,10 @@ export interface MatchSuggestion {
   evidence: MatchEvidence[];
   /** Starting log-odds baseline (prior + learned bias) before evidence is summed. */
   base?: number;
+  /** Log-odds shift from joint cluster partitioning (explaining away < 0, triadic confirmation > 0). */
+  clusterDelta?: number;
+  /** Plain-English summary when cluster context materially shifted this pair's odds. */
+  clusterReason?: string;
   /** Groups or servers both sides appear in. */
   sharedPlaces?: string[];
   /** Missing signals that could sharpen this score (unfetched profiles, unhashed avatars, jev pending). */

@@ -11,6 +11,7 @@ import type * as P from '@dither-chat/protocol';
 import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { closeness } from '../src/closeness.ts';
+import { solveComponent } from '../src/match-cluster.ts';
 import { CharLM, channelEditCost, editDistance, nullFreq, priorLogOdds, softMatchLLR } from '../src/match-info.ts';
 import { claimsOf, domainKey, fitScales, jaroWinkler, nameHandle, norm, ownKeys, pairKey, phoneKey, puppetOf, run } from '../src/matches.ts';
 import { keepAbout } from '../src/people.ts';
@@ -751,6 +752,140 @@ describe('information-theoretic scoring (Stage 1)', () => {
       const lowFW = lowPair.evidence.find((e) => e.kind === 'friends')?.weight ?? 0;
       const hiFW = hiPair.evidence.find((e) => e.kind === 'friends')?.weight ?? 0;
       expect(lowFW).toBeGreaterThan(hiFW);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('cluster-level MAP partitioning and explaining away (Stage 2)', () => {
+  test('solveComponent handles isolated pairs, explaining away, ties, triangles, chains, vetoes, and large components', () => {
+    const base = -3.8;
+    const sig = (z: number) => 1 / (1 + Math.exp(-z));
+
+    // 1. Isolated pair matches exact pairwise sigmoid.
+    const iso = solveComponent(['a', 'b'], base, [{ a: 'a', b: 'b', pos: 5.0, neg: 0 }]);
+    expect(iso.marginals.get('a+b')).toBeCloseTo(sig(base + 5.0), 6);
+    expect(iso.mapClusters).toEqual([['a', 'b']]);
+
+    // 2. Explaining away: a~b strong (+10), a~c moderate (+4.5), b~c same-network contradiction (+1.8 pos, -2.6 neg).
+    const expAway = solveComponent(['a', 'b', 'c'], base, [
+      { a: 'a', b: 'b', pos: 10.0, neg: 0 },
+      { a: 'a', b: 'c', pos: 4.5, neg: 0 },
+      { a: 'b', b: 'c', pos: 1.8, neg: -2.6 },
+    ]);
+    expect(expAway.mapClusters.map((x) => x.sort()).sort()).toEqual([['a', 'b'], ['c']]);
+    expect(expAway.marginals.get('a+b')!).toBeGreaterThan(0.99);
+    // Standalone pairwise for a~c is sigmoid(-3.8+4.5) = 67%; explaining away drops it sharply below 25%.
+    expect(expAway.marginals.get('a+c')!).toBeLessThan(0.25);
+
+    // 3. Ambiguous tie: a matches b (+5.2 -> 80%) and c (+5.2 -> 80%), while b and c conflict (-2.6).
+    const tie = solveComponent(['a', 'b', 'c'], base, [
+      { a: 'a', b: 'b', pos: 5.2, neg: 0 },
+      { a: 'a', b: 'c', pos: 5.2, neg: 0 },
+      { a: 'b', b: 'c', pos: 0, neg: -2.6 },
+    ]);
+    expect(tie.mapClusters.some((x) => x.length === 3)).toBe(false);
+    expect(tie.marginals.get('a+b')!).toBeLessThan(0.6);
+    expect(tie.marginals.get('a+c')!).toBeLessThan(0.6);
+    expect(tie.marginals.get('a+b')!).toBeCloseTo(tie.marginals.get('a+c')!, 4);
+
+    // 4. True 3-way triangle reinforces each pair above its standalone pairwise probability.
+    const tri = solveComponent(['d', 'm', 't'], base, [
+      { a: 'd', b: 'm', pos: 4.8, neg: 0 },
+      { a: 'd', b: 't', pos: 4.8, neg: 0 },
+      { a: 'm', b: 't', pos: 4.8, neg: 0 },
+    ]);
+    expect(tri.mapClusters.map((x) => x.sort())).toEqual([['d', 'm', 't']]);
+    expect(tri.marginals.get('d+m')!).toBeGreaterThan(sig(base + 4.8) + 0.05);
+
+    // 5. Chain with neutral chord merges cleanly into one 3-side cluster.
+    const chain = solveComponent(['d', 's', 'x'], base, [
+      { a: 'd', b: 'x', pos: 9.2, neg: 0 },
+      { a: 'd', b: 's', pos: 8.2, neg: 0 },
+    ]);
+    expect(chain.mapClusters.map((x) => x.sort())).toEqual([['d', 's', 'x']]);
+    expect(chain.marginals.get('s+x')!).toBeGreaterThan(0.95);
+
+    // 6. User 'no' veto (-20) blocks 3-way merge even when both legs are strong.
+    const veto = solveComponent(['a', 'b', 'c'], base, [
+      { a: 'a', b: 'b', pos: 5.5, neg: 0 },
+      { a: 'b', b: 'c', pos: 5.5, neg: 0 },
+      { a: 'a', b: 'c', pos: 0, neg: -20 },
+    ]);
+    expect(veto.mapClusters.some((x) => x.length === 3)).toBe(false);
+    expect(veto.marginals.get('a+c')!).toBeLessThan(0.001);
+
+    // 7. Large component (n = 9 > exact threshold): deterministic Rao-Blackwellized Gibbs explains away competitors.
+    const nodes = ['sig', ...Array.from({ length: 8 }, (_, i) => `dc${i}`)];
+    const bigEdges = [
+      { a: 'sig', b: 'dc0', pos: 10.5, neg: 0 },
+      ...Array.from({ length: 7 }, (_, i) => ({ a: 'sig', b: `dc${i + 1}`, pos: 4.5, neg: 0 })),
+      ...Array.from({ length: 8 }, (_, i) => Array.from({ length: 7 - i }, (_, j) => ({ a: `dc${i}`, b: `dc${i + j + 1}`, pos: 0, neg: -2.6 }))).flat(),
+    ];
+    const big1 = solveComponent(nodes, base, bigEdges);
+    const big2 = solveComponent(nodes, base, bigEdges);
+    expect(big1.mapClusters.some((c) => c.includes('sig') && c.includes('dc0') && c.length === 2)).toBe(true);
+    expect(big1.marginals.get('dc0+sig')!).toBeGreaterThan(0.98);
+    expect(big1.marginals.get('dc1+sig')!).toBeLessThan(0.25);
+    // Deterministic across runs.
+    expect(big1.marginals.get('dc1+sig')).toBe(big2.marginals.get('dc1+sig'));
+  });
+
+  test('hub run() explains away competing same-network candidates, avoids bogus 3-way groups, and keeps true 3-network groups', () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-matches-cluster-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const acc = (network: P.Network, self: string) => {
+        const a = s.createAccount({ network, label: network, color: '#111', adapter: network });
+        s.ingest(a, { t: 'status', status: 'online', self: { nativeId: self, displayName: 'Me', isSelf: true } });
+        return a;
+      };
+      const dc = acc('discord', 'me-d');
+      const sg = acc('signal', 'me-s');
+      const mx = acc('matrix', '@me:matrix.example');
+      const tg = acc('telegram', 'me-tg');
+      const now = Date.now();
+
+      // Competing Discord accounts for one Signal contact:
+      // Signal "Corin Bell" has phone +1 555 0177; dc1 links that exact phone, dc2 merely shares the name.
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-corin', displayName: 'Corin Bell', handle: '+1 555 0177' } });
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'corin-real', displayName: 'Corin Bell', handle: 'corin_real' } });
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'corin-other', displayName: 'Corin Bell', handle: 'corin_other' } });
+      keepAbout(s, did('corin-real'), dc.id, 'discord', { bio: 'signal +1 555 0177' }, now);
+
+      // True 3-network person (Moth on Discord, Matrix, Telegram) -> forms one coherent 3-side MAP group.
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'moth-d', displayName: 'Moth', handle: 'mothlight' } });
+      s.ingest(mx, { t: 'identity', identity: { nativeId: '@mothlight:matrix.example', displayName: 'moth', handle: '@mothlight:matrix.example' } });
+      s.ingest(tg, { t: 'identity', identity: { nativeId: 'moth-tg', displayName: 'moth', handle: 'mothlight' } });
+
+      const r = run(s.db);
+      const all = [...r.suggestions, ...r.faint];
+      const realPair = r.suggestions.find((x) => x.key === pairKey(sid('uuid-corin'), did('corin-real')));
+      const rivalPair = all.find((x) => x.key === pairKey(sid('uuid-corin'), did('corin-other')));
+
+      // Real match stays ~100%; rival is explained away (either dropped below faint or flagged with negative clusterDelta < 0.35).
+      expect(realPair?.p).toBeGreaterThan(0.98);
+      expect(rivalPair === undefined || rivalPair.p < 0.35).toBe(true);
+      if (rivalPair) {
+        expect(rivalPair.clusterDelta!).toBeLessThan(-0.5);
+        expect(rivalPair.clusterReason).toContain('Explained away');
+      }
+      // No bogus 3-person group glues corin-real and corin-other together.
+      expect(r.groups.some((g) => g.sides.includes(did('corin-real')) && g.sides.includes(did('corin-other')))).toBe(false);
+
+      // True 3-network Moth DOES form one coherent 3-side MAP group with positive triadic reinforcement.
+      const mothGroup = r.groups.find((g) => g.sides.includes(did('moth-d')));
+      expect(mothGroup).toBeDefined();
+      expect(mothGroup!.sides).toHaveLength(3);
+      const mothPair = r.suggestions.find((x) => x.key === pairKey(did('moth-d'), mid('@mothlight:matrix.example')));
+      expect(mothPair?.clusterDelta ?? 0).toBeGreaterThan(0);
+
+      // User 'no' veto between two sides of Moth prevents the 3-way group from forming.
+      s.db.query(`INSERT INTO match_decision (key, decision, until, features, at) VALUES (?, 'no', NULL, NULL, ?)`).run(pairKey(did('moth-d'), hubId('idn', 'telegram', 'moth-tg')), now);
+      const rVeto = run(s.db);
+      expect(rVeto.groups.some((g) => g.sides.includes(did('moth-d')))).toBe(false);
     } finally {
       s.db.close();
       rmSync(d, { recursive: true, force: true });
