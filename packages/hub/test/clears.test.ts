@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
+import { ActivityStore } from '../src/activity.ts';
 import { CHROME_COSTLY_PER_DAY, CHROME_PER_DAY, CLEAR_TTL, clearRead, clearRelay, firefoxAllowance, SHOWING_MS } from '../src/clears.ts';
 import { Delivery, FORGET_MS } from '../src/delivery.ts';
 import { Notifier } from '../src/notify.ts';
@@ -92,7 +93,7 @@ const row = (name: Name) => store.db.query('SELECT * FROM push_subscription WHER
 const alerted = (tag: string, ts: number, names: Name[], at = Date.now()) => names.forEach((n) => push.browsers.shown(row(n), tag, ts, at));
 const clears = (to?: Name) => sent.filter((s) => s.body.clear && (!to || s.to === to));
 const reset = () => void (sent.length = 0);
-const shownRow = (name: Name, tag: string) => store.db.query('SELECT ts FROM push_shown WHERE sub_id = ? AND tag = ?').get(ids[name], tag);
+const shownRow = (name: Name, tag: string) => store.db.query('SELECT ts FROM active_notification WHERE target_id = ? AND tag = ?').get(ids[name], tag);
 /** A stay of the app on this registration's device (activity.ts visits); `closed` 0 and a recent end: in use. */
 const stay = (name: Name, device: string, id: string, start: number, end: number, closed: number) => {
   store.db.query('UPDATE push_subscription SET device = ? WHERE id = ?').run(device, ids[name]);
@@ -308,6 +309,60 @@ describe('who gets a clear', () => {
     expect(held.chrome).toBeUndefined();
     expect(held.firefox).toBeUndefined();
   });
+
+  test('Android clears only go to phones showing that tag up to upTo, and drop on dismiss, keep, or unsubscribe', async () => {
+    // Quiet skips app: no active_notification row, so push.clear with upTo sends nothing to it.
+    await push.notify('Ann', 'hi', 'cnv_skip', { lines: [{ author: 'Ann', key: 'k', body: 'hi', ts: 50 }] }, [ids.app]);
+    expect(shownRow('app', 'cnv_skip')).toBeNull();
+    reset();
+    await push.clear('cnv_skip', 50);
+    expect(clears('app')).toEqual([]);
+    // Delivered to app with ts=100: clear with upTo=90 does not send; upTo=100 sends once and clears row.
+    await push.notify('Ann', 'hi', 'cnv_ok', { lines: [{ author: 'Ann', key: 'k', body: 'hi', ts: 100 }] });
+    expect(shownRow('app', 'cnv_ok')).toEqual({ ts: 100 });
+    reset();
+    await push.clear('cnv_ok', 90);
+    expect(clears('app')).toEqual([]);
+    await push.clear('cnv_ok', 100);
+    expect(clears('app').map((s) => s.body)).toEqual([{ clear: 'cnv_ok', upTo: 100, device: ids.app }]);
+    expect(shownRow('app', 'cnv_ok')).toBeNull();
+    reset();
+    await push.clear('cnv_ok', 100);
+    expect(clears('app')).toEqual([]);
+    // Dismissed on Android (noted): no clear later.
+    await push.notify('Ann', 'hi', 'cnv_gone', { lines: [{ author: 'Ann', key: 'k', body: 'hi', ts: 200 }] });
+    push.browsers.noted({ event: 'dismissed', conversationId: 'cnv_gone', device: ids.app });
+    reset();
+    await push.clear('cnv_gone', 200);
+    expect(clears('app')).toEqual([]);
+    // Replaced by a keep notification: no clear later.
+    await push.notify('Ann', 'hi', 'cnv_keep', { lines: [{ author: 'Ann', key: 'k', body: 'hi', ts: 300 }] });
+    await push.notify('Reminder', 'dentist', 'cnv_keep', { keep: true });
+    expect(shownRow('app', 'cnv_keep')).toBeNull();
+    reset();
+    await push.clear('cnv_keep', 300);
+    expect(clears('app')).toEqual([]);
+    // Removing a subscription drops its active_notification rows.
+    await push.notify('Ann', 'hi', 'cnv_rm', { lines: [{ author: 'Ann', key: 'k', body: 'hi', ts: 400 }] });
+    expect(shownRow('chrome', 'cnv_rm')).toEqual({ ts: 400 });
+    push.remove({ id: ids.chrome });
+    expect(shownRow('chrome', 'cnv_rm')).toBeNull();
+  });
+
+  test('per-device sounds are recorded accurately in notification_device', async () => {
+    const activity = new ActivityStore(store);
+    const nid = activity.notification({ kind: 'message', messageId: 'm1', conversationId: 'cnv_s' })!;
+    const res = await push.notify('Ann', 'urgent', 'cnv_s', { alert: false, tier: 'push' }, [], 'push', { desktopAlert: true });
+    activity.sent(nid, res, false);
+    const devs = store.db.query('SELECT device, sounds FROM notification_device WHERE notification_id = ?').all(nid) as { device: string; sounds: number }[];
+    const byId = Object.fromEntries(devs.map((d) => [d.device, d.sounds]));
+    expect(byId[ids.chrome]).toBe(1);
+    expect(byId[ids.firefox]).toBe(1);
+    expect(byId[ids.app]).toBe(0);
+    expect(byId[ids.phoneChrome]).toBe(0);
+    const nRow = store.db.query('SELECT alert FROM notification WHERE id = ?').get(nid) as { alert: number };
+    expect(nRow.alert).toBe(1);
+  });
 });
 
 describe('one clear carries what may still wait at the push server', () => {
@@ -459,7 +514,31 @@ describe('the caps', () => {
     await push.clearBrowsers([], t + FORGET_MS + 1);
     await push.clearBrowsers([{ id: 'cnv_1', upTo: 1 }], t + FORGET_MS + 2);
     expect(clears('chrome')).toEqual([]);
-    expect((store.db.query('SELECT COUNT(*) AS n FROM push_shown').get() as { n: number }).n).toBe(0);
+    expect((store.db.query(`SELECT COUNT(*) AS n FROM active_notification WHERE target_id != ''`).get() as { n: number }).n).toBe(0);
+  });
+
+  test('an older database migrates push_shown and recent Android deliveries into active_notification', () => {
+    const t = Date.now();
+    // Simulate a pre-migration database with push_shown and a recent Android notification_device row.
+    const sg = store.createAccount({ network: 'signal', label: 'phone', color: '#000', adapter: 'signal' });
+    store.ingest(sg, { t: 'identity', identity: { nativeId: 'ann', displayName: 'Ann', contact: true } });
+    store.ingest(sg, { t: 'conversation', conversation: { nativeId: 'mig_dm', shape: 'direct', participants: ['ann'] } });
+    store.ingest(sg, { t: 'message', message: { nativeId: 'mig_m1', conversation: 'mig_dm', author: 'ann', ts: t - 5000, body: 'hey' }, live: true });
+    const cid = store.one<{ id: string }>(`SELECT id FROM conversation WHERE native_id = 'mig_dm'`)!.id;
+    const mid = store.one<{ id: string }>(`SELECT id FROM message WHERE native_id = 'mig_m1'`)!.id;
+    store.db.query(`INSERT INTO notification (id, kind, message_id, conversation_id, sent_at) VALUES ('nid_mig', 'message', ?, ?, ?)`).run(mid, cid, t - 4000);
+    store.db.query(`INSERT INTO notification_device (notification_id, device, label, android, sounds, ok) VALUES ('nid_mig', ?, 'Android app', 1, 1, 1)`).run(ids.app);
+    store.db.exec(`
+      DROP TABLE active_notification;
+      CREATE TABLE push_shown (sub_id TEXT NOT NULL, tag TEXT NOT NULL, ts INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (sub_id, tag)) WITHOUT ROWID;
+    `);
+    store.db.query('INSERT INTO push_shown (sub_id, tag, ts, at) VALUES (?, ?, ?, ?)').run(ids.chrome, 'cnv_old_desk', 777, t - 3000);
+    store.db.close();
+    store = new Store(join(dir, 'hub.sqlite'), () => null);
+    push = new PushService(store, generateVapidKeys(), 's');
+    expect(store.db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_shown'`).get()).toBeNull();
+    expect(shownRow('chrome', 'cnv_old_desk')).toEqual({ ts: 777 });
+    expect(shownRow('app', cid)).toEqual({ ts: t - 5000 });
   });
 });
 

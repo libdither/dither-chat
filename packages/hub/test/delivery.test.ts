@@ -106,6 +106,41 @@ describe('one notification per conversation', () => {
     expect(again.plan(conv('pod'), msg('k3'), 'push', false, t + 60_000)!.alert).toBe(true);
   });
 
+  test('active_notification persists burst and clear state across restarts without the activity log, including mail and notices', () => {
+    const t = Date.now() + 12 * 60 * 60_000;
+    store.ingest(sg, { t: 'conversation', conversation: { nativeId: 'pers', shape: 'group', name: 'Pers', participants: ['ann', 'bo'] } });
+    // Clear any rows from earlier tests so counts are exact.
+    store.db.exec(`DELETE FROM active_notification; DELETE FROM notification;`);
+    let mailRead = 0;
+    const other = {
+      gather: (id: string) => (id === 'mth_1' ? { count: 1, conv: { title: 'Subject', shape: 'group' as const }, sender: { name: 'Ann', key: 'k' }, lines: [{ author: 'Ann', key: 'k', body: 'mail', ts: t }], icons: {} } : null),
+      readTs: (id: string) => (id === 'mth_1' ? mailRead : null),
+    };
+    const first = new Delivery(store, new Triage(store));
+    first.other = other;
+    say('p_a', 'pers', 'ann', t, 'ping', 'push');
+    expect(first.plan(conv('pers'), msg('p_a'), 'push', false, t)!.alert).toBe(true);
+    expect(first.plan('mth_1', 'mml_1', 'digest', false, t)).not.toBeNull();
+    // Restart with an empty activity log (`notification` has 0 rows): both chat and mail thread restore cleanly.
+    const second = new Delivery(store, new Triage(store));
+    second.other = other;
+    expect(second.restore(t + 1000)).toBe(2);
+    // Burst and rate-limit state survived the restart.
+    say('p_b', 'pers', 'bo', t + 30_000, 'follow-up', 'push');
+    expect(second.plan(conv('pers'), msg('p_b'), 'push', false, t + 30_000)!.alert).toBe(false);
+    expect(second.listDue('mth_1', t + 60_000)).toBe(false);
+    // Reading both clears them and removes their persisted rows so another restart does not resurrect them.
+    store.markRead(conv('pers'), t + 30_000);
+    mailRead = t;
+    expect(second.read(t + 60_000).sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: conv('pers'), upTo: t + 30_000 },
+      { id: 'mth_1', upTo: t },
+    ].sort((a, b) => a.id.localeCompare(b.id)));
+    const third = new Delivery(store, new Triage(store));
+    third.other = other;
+    expect(third.restore(t + 61_000)).toBe(0);
+  });
+
   test('a burst keeps its highest tier: after an alert, a silent row in between does not make the next alert sound again', () => {
     const d = new Delivery(store, new Triage(store));
     const t = Date.now() + 60 * 60_000;

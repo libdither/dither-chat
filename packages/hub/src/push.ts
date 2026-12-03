@@ -2,7 +2,7 @@
 import type { SentTo } from './activity.ts';
 import type * as P from '@dither-chat/protocol';
 import { BrowserClears, CLEAR_TOPIC, CLEAR_TTL } from './clears.ts';
-import type { Read } from './delivery.ts';
+import { FORGET_MS, type Read } from './delivery.ts';
 import type { Store } from './store.ts';
 import { DEFAULT_SERVERS, extraRelays, fingerprint, isBrowserRelay, pushPayload, resolvesPrivate, sendPush, serverOrigin, type PushTarget, type VapidKeys } from './webpush.ts';
 
@@ -191,6 +191,7 @@ export class PushService {
     for (const r of this.store.db.query('SELECT id, endpoint FROM push_subscription').all() as Row[]) {
       if (originOf(r.endpoint) === origin) {
         this.store.db.query('DELETE FROM push_subscription WHERE id = ?').run(r.id);
+        this.browsers.forgetSub(r.id);
         removed++;
       }
     }
@@ -264,6 +265,7 @@ export class PushService {
 
   remove(ref: { id?: string; endpoint?: string }) {
     this.store.db.query('DELETE FROM push_subscription WHERE id = ? OR endpoint = ?').run(ref.id ?? '', ref.endpoint ?? '');
+    this.store.db.query(`DELETE FROM active_notification WHERE target_id != '' AND target_id NOT IN (SELECT id FROM push_subscription)`).run();
   }
 
   devices(): P.PushDeviceView[] {
@@ -299,6 +301,7 @@ export class PushService {
       }
       if (outcome === 'gone') {
         db.query('DELETE FROM push_subscription WHERE id = ?').run(r.id);
+        this.browsers.forgetSub(r.id);
         return { ok: false, error: 'The push server says this device unsubscribed, so it was removed. Turn push on again on that device.' };
       }
       const failure = this.failed(r, explain(status, detail ?? ''));
@@ -324,7 +327,7 @@ export class PushService {
 
   private failed(r: Row, error: string) {
     this.store.db.query('UPDATE push_subscription SET last_error = ?, last_error_at = ?, failures = failures + 1 WHERE id = ?').run(error, Date.now(), r.id);
-    this.store.db.query('DELETE FROM push_subscription WHERE id = ? AND failures >= ? AND COALESCE(last_ok_at, created_at) < ?').run(r.id, MAX_FAILURES, Date.now() - STALE_MS);
+    if (this.store.db.query('DELETE FROM push_subscription WHERE id = ? AND failures >= ? AND COALESCE(last_ok_at, created_at) < ?').run(r.id, MAX_FAILURES, Date.now() - STALE_MS).changes) this.browsers.forgetSub(r.id);
     return { ok: false, error };
   }
 
@@ -360,22 +363,42 @@ export class PushService {
         if (extra.keep) this.browsers.replaced(r, tag);
         else this.browsers.shown(r, tag, ts);
       }
-      return res;
+      const sounds = level === 'push' && (rowExtra.tier ?? 'push') === 'push' && rowExtra.alert !== false;
+      return { ...res, sounds };
     };
     const [results] = await Promise.all([Promise.all(rows.map(one)), this.toTopic(title, body, conversationId, level, clickHash(extra))]);
     // Each registration it went to, for where you saw it (activity.ts notification_device).
-    const to = rows.map((r, i) => ({ id: r.id as string, label: (r.label as string) ?? '', android: r.clears === 1, ok: !!results[i]?.ok }));
+    const to = rows.map((r, i) => ({ id: r.id as string, label: (r.label as string) ?? '', android: r.clears === 1, sounds: !!results[i]?.sounds, ok: !!results[i]?.ok }));
     return { devices: rows.length, accepted: results.filter((r) => r.ok).length, to };
   }
 
   /**
    * A conversation was read, or a list row or a ring is over: its notification goes from the devices that said they
    * can take a push that shows nothing (docs/notifications.md): the Android app. Not older apps, which would show it.
-   * `upTo`: the newest message it may close (clears.ts), which the app does not read yet.
+   * With `upTo` (a read): only registrations whose `active_notification` row for `tag` is at or before `upTo`.
+   * Without `upTo` (a ring stopping, or an explicit clear): every clear-capable Android registration.
    */
-  async clear(tag: string, upTo?: number): Promise<void> {
-    const rows = this.store.db.query('SELECT * FROM push_subscription WHERE clears = 1').all() as Row[];
-    await Promise.all(rows.map((r) => this.deliver(r, { clear: tag, ...(upTo !== undefined ? { upTo } : {}), device: r.id })));
+  async clear(tag: string, upTo?: number, now = Date.now()): Promise<void> {
+    const rows = (
+      upTo === undefined
+        ? this.store.db.query('SELECT * FROM push_subscription WHERE clears = 1').all()
+        : this.store.db
+            .query(
+              `SELECT p.* FROM push_subscription p
+               JOIN active_notification a ON a.target_id = p.id
+               WHERE p.clears = 1 AND a.tag = ? AND a.ts <= ? AND a.at > ?`,
+            )
+            .all(tag, upTo, now - FORGET_MS)
+    ) as Row[];
+    await Promise.all(
+      rows.map(async (r) => {
+        const res = await this.deliver(r, { clear: tag, ...(upTo !== undefined ? { upTo } : {}), device: r.id });
+        if (res.ok) {
+          if (upTo !== undefined) this.browsers.forget(r.id, [{ id: tag, upTo }]);
+          else this.browsers.replaced(r, tag);
+        }
+      }),
+    );
   }
 
   /**

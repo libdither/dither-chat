@@ -196,7 +196,7 @@ function outcome(data, event, seen) {
  * saw it"): a browser notification, with sound or not as the hub asked (a browser cannot say what the system did with
  * it), and whether a page of the app was open behind. Codes only. Not what else was showing: getNotifications() while
  * another push's notification is written but not yet on screen drops that one from Chromium's list for good, and with
- * it from close-on-read (scripts/verify-clear.ts), so the hub works that out from what it sent (push_shown).
+ * it from close-on-read (scripts/verify-clear.ts), so the hub works that out from what it sent (active_notification).
  */
 function seenHere(d, clients) {
   const alert = (d.tier ?? (d.level === 'quiet' ? 'quiet' : 'push')) === 'push' && (d.alert ?? true);

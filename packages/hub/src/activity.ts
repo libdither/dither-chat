@@ -79,6 +79,7 @@ export interface SentTo {
   id: string;
   label: string;
   android: boolean;
+  sounds?: boolean;
   ok: boolean;
 }
 
@@ -360,11 +361,12 @@ export class ActivityStore {
    * kept for where you saw it (notification_device).
    */
   sent(id: string, r: { devices: number; accepted: number; to?: SentTo[] }, alert?: boolean) {
-    this.db.query('UPDATE notification SET devices = ?, accepted = ?, alert = ? WHERE id = ?').run(r.devices, r.accepted, alert === undefined ? null : +alert, id);
+    const anySound = r.to?.some((t) => t.sounds !== undefined) ? r.to.some((t) => t.sounds) : alert;
+    this.db.query('UPDATE notification SET devices = ?, accepted = ?, alert = ? WHERE id = ?').run(r.devices, r.accepted, anySound === undefined ? null : +anySound, id);
     if (!r.to?.length) return;
     const put = this.db.query('INSERT OR REPLACE INTO notification_device (notification_id, device, label, android, sounds, ok) VALUES (?, ?, ?, ?, ?, ?)');
     this.db.transaction(() => {
-      for (const t of r.to!.slice(0, 50)) put.run(id, t.id, t.label.slice(0, 80), +t.android, +!!alert, +t.ok);
+      for (const t of r.to!.slice(0, 50)) put.run(id, t.id, t.label.slice(0, 80), +t.android, +(t.sounds ?? !!alert), +t.ok);
     })();
   }
 

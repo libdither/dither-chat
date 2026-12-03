@@ -273,7 +273,7 @@ const PRESENCE_DEVICES = new Set<string>(['desktop', 'mobile', 'web']);
  * Bump when a migration step changes without schema.sql changing, so the database is copied before it runs. Mail's
  * migration steps (mail/store.ts) count here too, when no mail schema file changes with them.
  */
-const MIGRATIONS = 9;
+const MIGRATIONS = 10;
 
 /** How long a write waits for another connection's lock before it fails (PRAGMA busy_timeout). */
 export const BUSY_MS = 2000;
@@ -452,6 +452,7 @@ export class Store {
       this.releaseGoneSelfOnce();
       this.bandsWithoutNextLook();
       this.emptySpansOnce();
+      this.migrateActiveNotifications();
       this.db.query(`INSERT INTO meta (key, value) VALUES ('schema_sig', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(sig);
     })();
     timer.step('migrations');
@@ -477,6 +478,31 @@ export class Store {
    */
   private notifiedTimes() {
     this.db.exec(`UPDATE triage SET message_ts = (SELECT ts FROM message WHERE id = triage.message_id) WHERE decision IN ('push', 'quiet') AND message_ts IS NULL`);
+  }
+
+  /**
+   * Moves desktop browser `push_shown` rows and recent Android `notification_device` deliveries into
+   * `active_notification`, then drops `push_shown`. Runs once on databases from before `active_notification`.
+   */
+  private migrateActiveNotifications() {
+    if (!this.db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'push_shown'`).get()) return;
+    this.db.exec(
+      `INSERT OR IGNORE INTO active_notification (target_id, tag, ts, at)
+       SELECT sub_id, tag, ts, at FROM push_shown`,
+    );
+    const cutoff = Date.now() - 3 * 24 * 3_600_000;
+    this.db
+      .query(
+        `INSERT OR IGNORE INTO active_notification (target_id, tag, ts, at)
+         SELECT d.device, n.conversation_id, MAX(m.ts), MAX(n.sent_at)
+         FROM notification_device d
+         JOIN notification n ON n.id = d.notification_id
+         JOIN message m ON m.id = n.message_id
+         WHERE d.android = 1 AND d.ok = 1 AND n.kind = 'message' AND n.conversation_id IS NOT NULL AND n.sent_at > ?
+         GROUP BY d.device, n.conversation_id`,
+      )
+      .run(cutoff);
+    this.db.exec('DROP TABLE push_shown');
   }
 
   /** The schema this database was last opened with: '' for one from before it was recorded, null for a new one. */

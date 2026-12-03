@@ -9,7 +9,7 @@
  * - Chrome (an FCM endpoint) spends 2 points of a budget that earns 12/24 × engagement/100 an hour, at most 12 a day
  *   on a site used all the time. Spent, it shows its own "updated in the background" notification. So at most
  *   CHROME_COSTLY_PER_DAY of those in 24 hours (4 points: a site of engagement 33 earns that), and CHROME_PER_DAY
- *   clears in all, since "another is still showing" is the hub's guess (`push_shown` rows younger than SHOWING_MS).
+ *   clears in all, since "another is still showing" is the hub's guess (`active_notification` rows younger than SHOWING_MS).
  * - Firefox (Mozilla's push service) takes 1 from the subscription's quota; at 0 it drops the subscription without
  *   telling the site. A push that arrives while a tab of the site is open sets the quota to 16; the first push after a
  *   visit in its history sets it to min(16, round(8 * days since that visit ^ -0.8)). The hub cannot see a
@@ -21,8 +21,9 @@
  * - Safari drops every subscription of a site after 3 pushes that show nothing, so it never gets one. Nor does any
  *   other push service, nor a phone's browser: only the Android app (`clears = 1`) clears a phone.
  *
- * Only what the hub sent there is cleared: what each browser registration was sent is kept (`push_shown`) until it is
- * cleared, tapped, swiped or three days old, and each clear (`push_clear`) for the caps.
+ * Only what the hub sent there is cleared: what each clear-capable registration (Android or desktop browser) was sent
+ * is kept in `active_notification` until it is cleared, tapped, swiped or three days old, and each browser clear in
+ * `push_clear` for the caps.
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
@@ -95,22 +96,22 @@ interface ClearPlan {
   free: boolean;
 }
 
-/** What each desktop browser was sent, and its clears (`push_shown`, `push_clear`). */
+/** What each clear-capable registration (desktop browser or Android app) was sent, and browser clear caps (`active_notification`, `push_clear`). */
 export class BrowserClears {
   /** Live connected-device check from open sockets (server.ts `hasDevice`): works even when the activity log is off. */
   liveDevice?: (device: string) => boolean;
 
   constructor(private db: Database) {}
 
-  /** A push went to this registration: what it shows now, under this tag (sw.js `show`), up to `ts`. */
+  /** A push went to this registration (desktop browser or Android app): what it shows now, under this tag, up to `ts`. */
   shown(r: Row, tag: string, ts: number, now = Date.now()) {
-    if (r.clears === 1 || !clearRelay(r.endpoint, r.label)) return;
-    this.db.query('INSERT INTO push_shown (sub_id, tag, ts, at) VALUES (?, ?, ?, ?) ON CONFLICT (sub_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at').run(r.id, tag, ts, now);
+    if (r.clears !== 1 && !clearRelay(r.endpoint, r.label)) return;
+    this.db.query('INSERT INTO active_notification (target_id, tag, ts, at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at').run(r.id, tag, ts, now);
   }
 
   /** A kept notification (a reminder) took the place of what showed under this tag there: no read closes it. */
   replaced(r: Row, tag: string) {
-    this.db.query('DELETE FROM push_shown WHERE sub_id = ? AND tag = ?').run(r.id, tag);
+    this.db.query('DELETE FROM active_notification WHERE target_id = ? AND tag = ?').run(r.id, tag);
   }
 
   /**
@@ -119,7 +120,9 @@ export class BrowserClears {
    */
   noted(w: { event: string; conversationId: string | null; device: string }) {
     if (!GONE.has(w.event) || !w.conversationId || !w.device) return;
-    this.db.query('DELETE FROM push_shown WHERE tag = ? AND (sub_id = ? OR sub_id IN (SELECT id FROM push_subscription WHERE device = ?))').run(w.conversationId, w.device, w.device);
+    this.db
+      .query(`DELETE FROM active_notification WHERE tag = ? AND target_id != '' AND (target_id = ? OR target_id IN (SELECT id FROM push_subscription WHERE device = ?))`)
+      .run(w.conversationId, w.device, w.device);
   }
 
   /**
@@ -132,7 +135,7 @@ export class BrowserClears {
     if (r.clears === 1) return null;
     const relay = clearRelay(r.endpoint, r.label);
     if (!relay) return null;
-    const shown = this.db.query('SELECT tag, ts, at FROM push_shown WHERE sub_id = ? AND at > ?').all(r.id, now - FORGET_MS) as { tag: string; ts: number; at: number }[];
+    const shown = this.db.query('SELECT tag, ts, at FROM active_notification WHERE target_id = ? AND at > ?').all(r.id, now - FORGET_MS) as { tag: string; ts: number; at: number }[];
     const own = reads.filter((x) => shown.some((s) => s.tag === x.id && s.ts <= x.upTo));
     if (!own.length) return null;
     if (this.inUse(r, now)) {
@@ -175,8 +178,12 @@ export class BrowserClears {
     return !!v && !v.closed && !v.exit && v.end >= now - IN_USE_MS;
   }
 
-  private forget(sub: string, reads: Read[]) {
-    for (const t of reads) this.db.query('DELETE FROM push_shown WHERE sub_id = ? AND tag = ? AND ts <= ?').run(sub, t.id, t.upTo);
+  forget(sub: string, reads: Read[]) {
+    for (const t of reads) this.db.query('DELETE FROM active_notification WHERE target_id = ? AND tag = ? AND ts <= ?').run(sub, t.id, t.upTo);
+  }
+
+  forgetSub(sub: string) {
+    this.db.query('DELETE FROM active_notification WHERE target_id = ?').run(sub);
   }
 
   /**
@@ -203,7 +210,7 @@ export class BrowserClears {
   }
 
   prune(now = Date.now()) {
-    this.db.query('DELETE FROM push_shown WHERE at <= ?').run(now - FORGET_MS);
+    this.db.query(`DELETE FROM active_notification WHERE at <= ? OR (target_id != '' AND target_id NOT IN (SELECT id FROM push_subscription))`).run(now - FORGET_MS);
     this.db.query('DELETE FROM push_clear WHERE at <= ?').run(now - KEEP_MS);
   }
 }
@@ -227,5 +234,5 @@ export function clearRead(
   // Of the moment, like typing: a page that was away tidies up when it comes back (web state.ts). `upTo`, as in a
   // clear push: an alert that reached the device after the read stays.
   d.live({ t: 'cleared', reads: reads.map((r) => ({ id: r.id, upTo: r.upTo })) });
-  return Promise.all([...reads.map((r) => d.push.clear(r.id, r.upTo).catch(d.failed)), d.push.clearBrowsers(reads, now).catch(d.failed)]);
+  return Promise.all([...reads.map((r) => d.push.clear(r.id, r.upTo, now).catch(d.failed)), d.push.clearBrowsers(reads, now).catch(d.failed)]);
 }
