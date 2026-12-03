@@ -84,6 +84,10 @@ export interface MatchSuggestion {
   clusterDelta?: number;
   /** Plain-English summary when cluster context materially shifted this pair's odds. */
   clusterReason?: string;
+  /** Log-odds moderation from epistemic uncertainty (single-signal / missing data moderation <= 0). */
+  uncertaintyDelta?: number;
+  /** Plain-English explanation when uncertainty moderation tempered an overconfident single-signal score. */
+  uncertaintyReason?: string;
   /** Groups or servers both sides appear in. */
   sharedPlaces?: string[];
   /** Missing signals that could sharpen this score (unfetched profiles, unhashed avatars, jev pending). */

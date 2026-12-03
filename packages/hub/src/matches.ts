@@ -21,6 +21,7 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { isEventNetwork, MATCH_FAINT, MATCH_SHOWN, NETWORK_META } from '@dither-chat/protocol';
 import { type ClusterEdge, solveComponent } from './match-cluster.ts';
+import { type BridgeSeed, crowdStrangerPenalty, type GraphSide, moderateLogOdds, normPlace, placeOverlapLLR, type PropagatedFriends, propagateBridges } from './match-graph.ts';
 import { CharLM, channelEditCost, nullFreq, priorLogOdds, SOFT_TAU, softMatchLLR } from './match-info.ts';
 
 type Row = Record<string, any>;
@@ -372,6 +373,7 @@ const W = {
   overlap: -1.6,
   diffVerified: -3.0,
   diffFullName: -1.6,
+  diffHandle: -0.75,
 } as const;
 
 const KINDS: P.MatchEvidenceKind[] = ['claims', 'contact', 'bridge', 'picture', 'name', 'friends', 'bio', 'handoff', 'model', 'against'];
@@ -413,6 +415,8 @@ interface Side {
   hashes: bigint[];
   /** Sides around them: group mates, profile friends; weights by how small the group was. */
   around: Map<string, number>;
+  /** Smallest group/server size this side shares with you (2 if direct DM or profile friend, Infinity if none). */
+  minGroupSize: number;
   direct: { first: number; last: number; n: number } | null;
   directNets: Set<Network>;
 }
@@ -431,6 +435,8 @@ interface Loaded {
   model: Map<string, { card: string; p: number }>;
   /** How many sides have each picture hash. */
   hashCount: Map<bigint, number>;
+  /** Non-flat picture hash per identity id (preserves hashes when splitting merged sides for learning). */
+  hashByIdent: Map<string, bigint>;
 }
 
 /** Everything the run needs, read in a few queries. */
@@ -469,6 +475,7 @@ function load(db: Database, now = Date.now()): Loaded {
         hasProfile: false,
         hashes: [],
         around: new Map(),
+        minGroupSize: Infinity,
         direct: null,
         directNets: new Set(),
       };
@@ -525,11 +532,13 @@ function load(db: Database, now = Date.now()): Loaded {
   }
 
   const hashCount = new Map<bigint, number>();
+  const hashByIdent = new Map<string, bigint>();
   for (const r of db.query('SELECT identity_id, url, hash FROM picture_hash WHERE hash IS NOT NULL').all() as Row[]) {
     const s = sides.get(sideOf.get(r.identity_id) ?? '');
     if (!s || !/^[0-9a-f]{16}$/.test(r.hash)) continue;
     const h = BigInt('0x' + r.hash);
     if (flat(h)) continue;
+    hashByIdent.set(r.identity_id, h);
     if (!s.hashes.includes(h)) {
       s.hashes.push(h);
       hashCount.set(h, (hashCount.get(h) ?? 0) + 1);
@@ -537,7 +546,7 @@ function load(db: Database, now = Date.now()): Loaded {
   }
 
   // Group mates: the smaller the group, the more it says. Server channels say little, and are left out of scoring,
-  // though server and group names are kept on each side so the page can show where you know them from.
+  // though server and group names (and their sizes) are kept on each side for place overlap and crowd-pool estimation.
   const groups = new Map<string, string[]>();
   for (const r of db.query(`SELECT p.conversation_id AS c, p.identity_id AS i, c.name AS cname FROM participant p JOIN conversation c ON c.id = p.conversation_id WHERE c.shape = 'group'`).all() as Row[]) {
     const sid = sideOf.get(r.i);
@@ -547,13 +556,30 @@ function load(db: Database, now = Date.now()): Loaded {
     if (l) l.push(sid);
     else groups.set(r.c, [sid]);
   }
-  for (const r of db.query(`SELECT m.identity_id AS i, sp.name AS sname FROM membership m JOIN space sp ON sp.id = m.space_id WHERE sp.name IS NOT NULL AND sp.name != ''`).all() as Row[]) {
+  const spaceMembers = new Map<string, Set<string>>();
+  for (const r of db.query(`SELECT m.space_id AS spid, m.identity_id AS i, sp.name AS sname FROM membership m JOIN space sp ON sp.id = m.space_id WHERE sp.name IS NOT NULL AND sp.name != ''`).all() as Row[]) {
     const sid = sideOf.get(r.i);
-    if (sid && sides.has(sid)) sides.get(sid)!.places.add(String(r.sname).trim());
+    if (!sid || !sides.has(sid)) continue;
+    sides.get(sid)!.places.add(String(r.sname).trim());
+    let set = spaceMembers.get(r.spid);
+    if (!set) spaceMembers.set(r.spid, (set = new Set()));
+    set.add(sid);
+  }
+  for (const members of spaceMembers.values()) {
+    const sz = members.size;
+    for (const a of members) {
+      const s = sides.get(a)!;
+      if (sz < s.minGroupSize) s.minGroupSize = sz;
+    }
   }
   for (const members of groups.values()) {
-    if (members.length < 2 || members.length > 60) continue;
-    const w = 1 / Math.log2(1 + members.length);
+    const sz = members.length;
+    for (const a of members) {
+      const s = sides.get(a)!;
+      if (sz < s.minGroupSize) s.minGroupSize = sz;
+    }
+    if (sz < 2 || sz > 60) continue;
+    const w = 1 / Math.log2(1 + sz);
     for (const a of members) {
       const s = sides.get(a)!;
       for (const b of members) if (a !== b) s.around.set(b, Math.max(s.around.get(b) ?? 0, w));
@@ -572,6 +598,7 @@ function load(db: Database, now = Date.now()): Loaded {
     if (!s || !r.first) continue;
     s.direct = s.direct ? { first: Math.min(s.direct.first, r.first), last: Math.max(s.direct.last, r.last), n: s.direct.n + r.n } : { first: r.first, last: r.last, n: r.n };
     s.directNets.add(r.network);
+    s.minGroupSize = 2;
   }
 
   const decisions = new Map<string, { decision: 'no' | 'later' | 'yes'; until: number | null; features: Record<string, number> | null }>();
@@ -580,7 +607,7 @@ function load(db: Database, now = Date.now()): Loaded {
     decisions.set(r.key, { decision: r.decision, until: r.until ?? null, features: r.features ? JSON.parse(r.features) : null });
   }
   const model = new Map<string, { card: string; p: number }>((db.query('SELECT key, card, p FROM match_model').all() as Row[]).map((r) => [r.key, { card: r.card, p: r.p }]));
-  return { sides, sideOf, self, decisions, model, hashCount };
+  return { sides, sideOf, self, decisions, model, hashCount, hashByIdent };
 }
 
 function addName(s: Side, n: string | null | undefined) {
@@ -619,7 +646,10 @@ function addProfile(s: Side, a: P.PersonAbout, identityId: string, sideOf: Map<s
   const net = identityId.split('_')[1];
   for (const f of [...(a.mutualFriends ?? []), ...(a.friends ?? [])]) {
     const other = sideOf.get(`idn_${net}_${f}`) ?? sideOf.get(f);
-    if (other && other !== s.id) s.around.set(other, Math.max(s.around.get(other) ?? 0, 0.5));
+    if (other && other !== s.id) {
+      s.around.set(other, Math.max(s.around.get(other) ?? 0, 0.5));
+      if (2 < s.minGroupSize) s.minGroupSize = 2;
+    }
   }
 }
 
@@ -731,6 +761,7 @@ interface CorpusStats {
   nameDf: Map<string, KeyFreq>;
   wordDf: Map<string, KeyFreq>;
   domainDf: Map<string, number>;
+  placeDf: Map<string, number>;
   bioDf: Map<string, KeyFreq>;
   bioSides: number;
   fullNameTokens: Map<string, string[][]>;
@@ -745,6 +776,7 @@ function buildStats(L: Loaded): CorpusStats {
   const wordTot = new Map<string, number>();
   const bioTot = new Map<string, number>();
   const domainDf = new Map<string, number>();
+  const placeDf = new Map<string, number>();
   const lmTokens: string[] = [];
   const fullNameTokens = new Map<string, string[][]>();
   let bioSides = 0;
@@ -787,6 +819,13 @@ function buildStats(L: Loaded): CorpusStats {
     for (const k of s.keys.keys()) if (k.startsWith('domain:')) seenDomains.add(k);
     for (const d of seenDomains) domainDf.set(d, (domainDf.get(d) ?? 0) + 1);
 
+    const seenPlaces = new Set<string>();
+    for (const p of s.places) {
+      const np = normPlace(p);
+      if (np.length >= 4) seenPlaces.add(np);
+    }
+    for (const p of seenPlaces) placeDf.set(p, (placeDf.get(p) ?? 0) + 1);
+
     if (s.bio.size > 0) {
       bioSides++;
       for (const w of s.bio) {
@@ -815,6 +854,7 @@ function buildStats(L: Loaded): CorpusStats {
     nameDf: freeze(nameTot, nameNet),
     wordDf: freeze(wordTot, wordNet),
     domainDf,
+    placeDf,
     bioDf: freeze(bioTot, bioNet),
     bioSides,
     fullNameTokens,
@@ -863,10 +903,10 @@ function verifiedByService(s: Side): Map<string, Set<string>> {
   return out;
 }
 
-function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats): Scored {
+function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats, propFriends?: PropagatedFriends): Scored {
   const ev: P.MatchEvidence[] = [];
   const add = (kind: P.MatchEvidenceKind, text: string, weight: number, detail?: string) => ev.push({ kind, text, weight, ...(detail ? { detail } : {}) });
-  const { n, lm, nameDf, wordDf, domainDf, bioDf, bioSides } = stats;
+  const { n, lm, nameDf, wordDf, domainDf, placeDf, bioDf, bioSides } = stats;
 
   // Claims: what one side's profile says another account of theirs is, and the other side is.
   const claimOne = (x: Side, y: Side): { text: string; verified: boolean } | null => {
@@ -937,22 +977,22 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats): Scored {
     if (w >= 0.4) add('picture', `A similar profile picture (${best}/64 bits apart)`, w);
   }
 
-  // Names & handles: scored by empirical-Bayes surprisal + noisy-channel edit cost (no double-counting when a matched
-  // handle already contains the display name).
+  // Names & handles: scored by empirical-Bayes surprisal + noisy-channel edit cost (strictly deduplicated across
+  // handle, bare handle, handle-less-number, and display name so the same token is never credited twice).
   const matchedNameCore = new Set<string>();
   const handle = [...a.handles]
     .filter((h) => h.length >= 4 && !/^\d+$/.test(h) && (b.handles.has(h) || b.names.has(h)))
     .sort((x, y) => distinctOthers(nameDf, x) - distinctOthers(nameDf, y) || y.length - x.length)[0];
   const bareA = new Set([...a.handles].map((h) => h.replace(/\d+$/, '')).filter((h) => h.length >= 4 && !/^\d+$/.test(h)));
+  const name = [...a.names]
+    .filter((nm) => b.names.has(nm))
+    .sort((x, y) => distinctOthers(nameDf, x) - distinctOthers(nameDf, y) || y.length - x.length)[0];
   const bare = handle
     ? undefined
     : [...b.handles]
         .map((h) => h.replace(/\d+$/, ''))
-        .filter((h) => bareA.has(h))
+        .filter((h) => bareA.has(h) && h !== name)
         .sort((x, y) => distinctOthers(nameDf, x) - distinctOthers(nameDf, y) || y.length - x.length)[0];
-  const name = [...a.names]
-    .filter((nm) => b.names.has(nm))
-    .sort((x, y) => distinctOthers(nameDf, x) - distinctOthers(nameDf, y) || y.length - x.length)[0];
   let named: string | undefined;
 
   if (handle) {
@@ -980,12 +1020,13 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats): Scored {
       matchedNameCore.add(bare);
     }
   } else {
-    // A handle with a number on the end, the name on the other: pippa22 and Pippa.
+    // A handle with a number on the end, the name on the other: pippa22 and Pippa (skip when both already share that
+    // exact display name, so `alex` + `alex42` vs `alex` is never double-counted).
     named =
-      [...bareA].find((h) => !a.handles.has(h) && b.names.has(h)) ??
+      [...bareA].find((h) => h !== name && !a.handles.has(h) && b.names.has(h)) ??
       [...b.handles]
         .map((h) => h.replace(/\d+$/, ''))
-        .find((h) => h.length >= 4 && !/^\d+$/.test(h) && !b.handles.has(h) && a.names.has(h));
+        .find((h) => h.length >= 4 && !/^\d+$/.test(h) && h !== name && !b.handles.has(h) && a.names.has(h));
     if (named) {
       const kOther = distinctOthers(nameDf, named);
       const s0 = lm.tokenSurprisal(named, 8.8);
@@ -997,12 +1038,17 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats): Scored {
     }
   }
 
+  const subsumedByMatch = (tok: string) =>
+    matchedNameCore.has(tok) ||
+    (!!handle && (handle === tok || handle.includes(tok))) ||
+    (!!bare && (bare === tok || bare.includes(tok))) ||
+    (!!named && (named === tok || named.includes(tok)));
+
   if (name && name !== handle) {
-    // Avoid double-counting when the matched handle already contains this name (`ravi_routes` + `Ravi`).
-    const alreadySubsumed = handle && (handle.includes(name) || matchedNameCore.has(name));
-    if (!alreadySubsumed) {
+    // Avoid double-counting when any matched handle / bare handle / handle-less-number already covered this name.
+    if (!subsumedByMatch(name)) {
       const toks = rawTokensFor(a, name);
-      const novelToks = handle ? toks.filter((t) => !handle.includes(t) && !matchedNameCore.has(t)) : toks;
+      const novelToks = toks.filter((t) => !subsumedByMatch(t));
       if (novelToks.length) {
         const kOther = distinctOthers(nameDf, name);
         const s0 = lm.phraseSurprisal(novelToks, 9.0);
@@ -1076,7 +1122,8 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats): Scored {
   }
 
   // Friends: Adamic-Adar / inverse-degree surprisal over shared people around both (rare low-degree friends in small
-  // groups count much more than high-degree connectors in big groups, with correlation damping across multiple people).
+  // groups count much more than high-degree connectors in big groups, with correlation damping across multiple people),
+  // plus Stage 3 provisional cross-network bridge contacts when Pass-2 propagation ran.
   const sharedFriends: { name: string; contrib: number }[] = [];
   for (const [id, wa] of a.around) {
     const wb = b.around.get(id);
@@ -1086,15 +1133,34 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats): Scored {
     const contrib = Math.min(wa, wb) * Math.log((n + 20) / Math.max(2, deg + 1));
     if (contrib > 0) sharedFriends.push({ name: friend?.name ?? 'someone', contrib });
   }
+  let directFriendW = 0;
   if (sharedFriends.length) {
     sharedFriends.sort((x, y) => y.contrib - x.contrib);
     let friendLLR = 0;
     for (let i = 0; i < sharedFriends.length; i++) friendLLR += (SOFT_TAU * sharedFriends[i].contrib) / (1 + 0.22 * i);
-    const w = Math.min(4.2, friendLLR);
-    if (w >= 0.45) {
+    directFriendW = Math.min(4.2, friendLLR);
+    if (directFriendW >= 0.45) {
       const names = sharedFriends.slice(0, 3).map((x) => x.name);
-      add('friends', `${sharedFriends.length} ${sharedFriends.length === 1 ? 'person' : 'people'} around both: ${names.join(', ')}${sharedFriends.length > 3 ? '…' : ''}`, w);
+      add('friends', `${sharedFriends.length} ${sharedFriends.length === 1 ? 'person' : 'people'} around both: ${names.join(', ')}${sharedFriends.length > 3 ? '…' : ''}`, directFriendW);
+    } else {
+      directFriendW = 0;
     }
+  }
+  if (propFriends && propFriends.weight >= 0.45) {
+    const room = Math.max(0, 4.2 - directFriendW);
+    const pw = Math.min(room, propFriends.weight);
+    if (pw >= 0.45) {
+      add(
+        'friends',
+        `${propFriends.count} likely-shared ${propFriends.count === 1 ? 'contact' : 'contacts'}: ${propFriends.names.join(', ')}${propFriends.count > 3 ? '…' : ''}`,
+        pw,
+      );
+    }
+  }
+  const hasFriends = ev.some((e) => e.kind === 'friends');
+  const placeOverlap = placeOverlapLLR(a, b, placeDf, n, hasFriends);
+  if (placeOverlap) {
+    add('friends', `Both in ${placeOverlap.names.join(' and ')}`, placeOverlap.weight);
   }
 
   // Bios: IDF + character-LM surprisal over shared rare words (skipping words already matched in names/handles).
@@ -1165,6 +1231,38 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats): Scored {
     }
   }
 
+  // When a match rests purely on a shared name (no hard link, picture, friends, bio, or handoff), two completely
+  // unrelated explicit handles (`alex42` vs `bramble`) are mild evidence against being the same person.
+  const hasNonNamePositive = ev.some((e) => e.weight > 0 && e.kind !== 'name');
+  if (!hasHardLink && !hasNonNamePositive && ev.some((e) => e.kind === 'name')) {
+    const expA = [...a.handles].filter((h) => h.length >= 4 && !/^\d+$/.test(h));
+    const expB = [...b.handles].filter((h) => h.length >= 4 && !/^\d+$/.test(h));
+    if (expA.length && expB.length) {
+      const anyRelated = expA.some((ha) =>
+        expB.some((hb) => {
+          const ba = ha.replace(/\d+$/, '');
+          const bb = hb.replace(/\d+$/, '');
+          return (
+            ha === hb ||
+            ha.includes(hb) ||
+            hb.includes(ha) ||
+            (ba.length >= 3 && bb.length >= 3 && (ba.includes(bb) || bb.includes(ba))) ||
+            jaroWinkler(ha, hb) >= 0.72
+          );
+        }),
+      );
+      if (!anyRelated) {
+        add('against', `Different handles (${shown(a, expA[0])} vs ${shown(b, expB[0])})`, W.diffHandle);
+      }
+    }
+  }
+
+  // Passive large-server isolation: a side only ever seen in large public servers (>= 40 members) with no DMs, no
+  // small groups, no hard links, no picture, and no shared social context comes from a much wider stranger pool.
+  const hasCorroboration = hasHardLink || ev.some((e) => e.weight > 0 && (e.kind === 'picture' || e.kind === 'friends'));
+  const stranger = crowdStrangerPenalty({ direct: !!a.direct, around: a.around, minGroupSize: a.minGroupSize }, { direct: !!b.direct, around: b.around, minGroupSize: b.minGroupSize }, hasCorroboration);
+  if (stranger) add('against', stranger.text, stranger.weight);
+
   const key = pairKey(a.id, b.id);
   const m = L.model.get(key);
   if (m) {
@@ -1195,30 +1293,41 @@ function shown(s: Side, n: string): string {
 // ------------------------------------------------------------------ learning from decisions
 
 /**
- * Scales per evidence kind fitted to your decisions: logistic regression on the kinds' summed weights, each scale
- * pulled toward 1 (the prior LLRs) so a few decisions move it a little. Yes: pairs you merged here, and the networks of
- * people you merged before; no: pairs you said are not the same.
+ * Scales per evidence kind fitted to your decisions: class-balanced, prior-preserving logistic regression on the kinds'
+ * summed weights. Balancing positives and negatives prevents automatic merges from drowning out "Not the same" clicks,
+ * and capping `name <= 1.05` and `bias <= 0.5` preserves the exact `ln(N)` cancellation with the hub-size prior so
+ * common first names never get amplified on large hubs.
  */
 export function fitScales(rows: { x: Record<string, number>; y: 0 | 1 }[], base: number = W.base): { scales: Record<string, number>; bias: number } | null {
   const yes = rows.filter((r) => r.y === 1).length;
-  if (yes < 4 || rows.length - yes < 4) return null;
+  const no = rows.length - yes;
+  if (yes < 4 || no < 4) return null;
   const scales: Record<string, number> = Object.fromEntries(KINDS.map((k) => [k, 1]));
   let bias = 0;
   const lr = 0.05;
-  const pull = 0.5;
+  const nEff = 2 * Math.min(yes, no);
+  const pull = Math.max(0.35, 4 / nEff);
+  const pullBias = pull * 2.0;
+  const wPos = 0.5 / yes;
+  const wNeg = 0.5 / no;
   for (let step = 0; step < 400; step++) {
     const g: Record<string, number> = Object.fromEntries(KINDS.map((k) => [k, 0]));
     let gb = 0;
     for (const r of rows) {
       let z = base + bias;
       for (const k of KINDS) z += (r.x[k] ?? 0) * scales[k];
-      const d = sigmoid(z) - r.y;
+      const w = r.y === 1 ? wPos : wNeg;
+      const d = (sigmoid(z) - r.y) * w;
       gb += d;
       for (const k of KINDS) g[k] += d * (r.x[k] ?? 0);
     }
-    for (const k of KINDS) scales[k] -= lr * (g[k] / rows.length + pull * (scales[k] - 1));
-    bias -= lr * (gb / rows.length + pull * bias);
-    for (const k of KINDS) scales[k] = Math.max(0.2, Math.min(3, scales[k]));
+    for (const k of KINDS) scales[k] -= lr * (g[k] + pull * (scales[k] - 1));
+    bias -= lr * (gb + pullBias * bias);
+    for (const k of KINDS) {
+      const hi = k === 'name' ? 1.05 : 1.15;
+      scales[k] = Math.max(0.35, Math.min(hi, scales[k]));
+    }
+    bias = Math.max(-1.5, Math.min(0.5, bias));
   }
   return { scales, bias };
 }
@@ -1228,17 +1337,26 @@ function mergedExamples(L: Loaded, stats: CorpusStats): Record<string, number>[]
   const out: Record<string, number>[] = [];
   for (const s of L.sides.values()) {
     if (s.networks.size < 2) continue;
-    const parts = [...s.networks].map((net) => partOf(s, net));
-    for (let i = 1; i < parts.length; i++) out.push(compare(L, parts[0], parts[i], stats).byKind);
+    const parts = [...s.networks].map((net) => partOf(L, s, net));
+    for (let i = 1; i < parts.length; i++) {
+      const byKind = compare(L, parts[0], parts[i], stats).byKind;
+      // Skip merges with zero observable cross-network signal so manual merges never push bias upward.
+      if (Object.values(byKind).some((v) => v > 0)) out.push(byKind);
+    }
     if (out.length > 200) break;
   }
   return out;
 }
 
 /** A side's identities on one network, as a side of its own (for learning from merges already made). */
-function partOf(s: Side, n: Network): Side {
+function partOf(L: Loaded, s: Side, n: Network): Side {
   const idents = s.idents.filter((i) => i.network === n);
-  const p: Side = { ...s, id: `${s.id}#${n}`, idents, networks: new Set([n]), names: new Set(), handles: new Set(), words: new Set(), keys: new Map(), claims: [], bio: new Set(), links: [], places: new Set(), hashes: [] };
+  const hashes: bigint[] = [];
+  for (const i of idents) {
+    const h = L.hashByIdent.get(i.id);
+    if (h !== undefined && !hashes.includes(h)) hashes.push(h);
+  }
+  const p: Side = { ...s, id: `${s.id}#${n}`, idents, networks: new Set([n]), names: new Set(), handles: new Set(), words: new Set(), keys: new Map(), claims: [], bio: new Set(), links: [], places: new Set(), hashes };
   for (const i of idents) {
     const h = nameHandle(i.network, i.handle);
     for (const x of [i.display_name, i.nickname, h]) addName(p, x);
@@ -1295,17 +1413,33 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
   const stats = buildStats(L);
   const pairs = candidates(L);
 
-  // Learn from decisions: each decided pair as it was when decided, merges made before as yes.
+  // Learn from decisions: recompute 'no' pairs fresh against the current Stage 1-3 scoring whenever both sides still
+  // exist (eliminating stale pre-Stage-1 weight drift), and keep fresh per-network merged examples for 'yes'.
   const rows: { x: Record<string, number>; y: 0 | 1 }[] = [];
-  for (const d of L.decisions.values()) if (d.features && d.decision !== 'later') rows.push({ x: d.features, y: d.decision === 'yes' ? 1 : 0 });
+  for (const [k, d] of L.decisions) {
+    if (d.decision === 'later') continue;
+    if (d.decision === 'no') {
+      const [x, y] = k.split('+');
+      const a = L.sides.get(x);
+      const b = L.sides.get(y);
+      if (a && b) {
+        const fresh = compare(L, a, b, stats).byKind;
+        if (Object.values(fresh).some((v) => v > 0)) rows.push({ x: fresh, y: 0 });
+      } else if (d.features && d.features._v === 3) {
+        rows.push({ x: d.features, y: 0 });
+      }
+    } else if (d.decision === 'yes' && d.features && d.features._v === 3) {
+      rows.push({ x: d.features, y: 1 });
+    }
+  }
   const yesBefore = mergedExamples(L, stats);
   for (const x of yesBefore) rows.push({ x, y: 1 });
   const fit = fitScales(rows, stats.base);
 
   const effBase = stats.base + (fit?.bias ?? 0);
   const round2 = (n: number) => Math.round(n * 100) / 100;
-  const evalPair = (a: Side, b: Side, decision?: 'no' | 'later' | 'yes') => {
-    const s = compare(L, a, b, stats);
+  const evalPair = (a: Side, b: Side, decision?: 'no' | 'later' | 'yes', propFriends?: PropagatedFriends) => {
+    const s = compare(L, a, b, stats, propFriends);
     let pos = 0;
     let neg = 0;
     for (const e of s.evidence) {
@@ -1315,7 +1449,17 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
     }
     if (decision === 'no') neg = Math.min(neg, -20);
     const z = effBase + pos + neg;
-    return { s, pos, neg, z, p: sigmoid(z), clusterDelta: undefined as number | undefined, clusterReason: undefined as string | undefined };
+    return {
+      s,
+      pos,
+      neg,
+      z,
+      p: sigmoid(z),
+      clusterDelta: undefined as number | undefined,
+      clusterReason: undefined as string | undefined,
+      uncertaintyDelta: undefined as number | undefined,
+      uncertaintyReason: undefined as string | undefined,
+    };
   };
 
   type PairEntry = ReturnType<typeof evalPair>;
@@ -1368,93 +1512,187 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
     return comps;
   };
 
-  const activeByKey = new Map<string, PairEntry>(active.map((e) => [e.s.key, e]));
-  const mapClusters: string[][] = [];
-  const solveSet = (comp: string[], depth = 0) => {
-    if (comp.length < 3) return;
-    // Split abnormally huge weak components by raising the edge floor so inference stays sub-millisecond.
-    if (comp.length > 28 && depth < 2) {
-      const floor = depth === 0 ? MATCH_SHOWN : 0.5;
-      const inComp = new Set(comp);
-      const subEdges = active.filter((e) => e.p >= floor && inComp.has(e.s.a.id) && inComp.has(e.s.b.id));
-      for (const sub of buildComponents(subEdges)) solveSet(sub, depth + 1);
-      return;
+  const solvePass = (edges: PairEntry[], propScores?: Map<string, PropagatedFriends>) => {
+    const activeByKey = new Map<string, PairEntry>(edges.map((e) => [e.s.key, e]));
+    const clusters: string[][] = [];
+    const clusterIdOf = new Map<string, number>();
+    let nextCid = 0;
+
+    // Reset previous pass's cluster deltas before solving.
+    for (const e of edges) {
+      e.p = sigmoid(e.z);
+      e.clusterDelta = undefined;
+      e.clusterReason = undefined;
     }
-    const compEdges: ClusterEdge[] = [];
-    for (let i = 0; i < comp.length; i++) {
-      const u = L.sides.get(comp[i])!;
-      for (let j = i + 1; j < comp.length; j++) {
-        const v = L.sides.get(comp[j])!;
-        const k = pairKey(u.id, v.id);
-        const d = L.decisions.get(k);
-        let entry = evaluated.get(k);
-        if (!entry) {
-          entry = evalPair(u, v, d?.decision);
-          evaluated.set(k, entry);
-        } else if (d?.decision === 'no') {
-          entry = { ...entry, neg: Math.min(entry.neg, -20) };
+
+    const solveSet = (comp: string[], depth = 0) => {
+      if (comp.length < 3) {
+        if (comp.length === 2) {
+          const entry = activeByKey.get(pairKey(comp[0], comp[1]));
+          if (entry && entry.p >= 0.5) {
+            const cid = nextCid++;
+            clusterIdOf.set(comp[0], cid);
+            clusterIdOf.set(comp[1], cid);
+          }
         }
-        if (entry.pos !== 0 || entry.neg !== 0) {
-          compEdges.push({ a: u.id, b: v.id, pos: entry.pos, neg: entry.neg });
-        }
+        return;
       }
-    }
-    const sol = solveComponent(comp, effBase, compEdges);
-    for (const c of sol.mapClusters) if (c.length >= 3 && c.length <= 8) mapClusters.push(c);
-
-    // Map each node to its MAP cluster for clear reinforcement explanations.
-    const clusterOf = new Map<string, string[]>();
-    for (const c of sol.mapClusters) for (const id of c) clusterOf.set(id, c);
-
-    // Update active pairs in this component with their marginal co-clustering probabilities and explanations.
-    for (let i = 0; i < comp.length; i++) {
-      for (let j = i + 1; j < comp.length; j++) {
-        const aId = comp[i];
-        const bId = comp[j];
-        const k = pairKey(aId, bId);
-        const entry = activeByKey.get(k);
-        if (!entry) continue;
-        const marg = sol.marginals.get(k);
-        if (marg === undefined) continue;
-        const clamped = Math.min(0.9999, Math.max(0.0001, marg));
-        const zMarg = Math.log(clamped / (1 - clamped));
-        const delta = round2(zMarg - entry.z);
-        entry.p = marg;
-        if (Math.abs(delta) >= 0.25) {
-          entry.clusterDelta = delta;
-          if (delta < 0) {
-            // Find the strongest rival claiming either side.
-            let bestRivalP = 0;
-            let bestOwner = '';
-            let bestRival = '';
-            for (const other of comp) {
-              if (other === aId || other === bId) continue;
-              const pa = sol.marginals.get(pairKey(aId, other)) ?? 0;
-              const pb = sol.marginals.get(pairKey(bId, other)) ?? 0;
-              if (pa > bestRivalP) {
-                bestRivalP = pa;
-                bestOwner = L.sides.get(aId)?.name ?? 'One account';
-                bestRival = L.sides.get(other)?.name ?? 'another account';
-              }
-              if (pb > bestRivalP) {
-                bestRivalP = pb;
-                bestOwner = L.sides.get(bId)?.name ?? 'One account';
-                bestRival = L.sides.get(other)?.name ?? 'another account';
-              }
-            }
-            if (bestRival && bestRivalP >= marg + 0.12) entry.clusterReason = `Explained away: ${bestOwner} matches ${bestRival} more strongly`;
-            else if (bestRival && bestRivalP >= 0.25) entry.clusterReason = `Split between competing matches (including ${bestRival})`;
-            else entry.clusterReason = 'Held back by a conflict elsewhere in this group';
-          } else {
-            const mates = (clusterOf.get(aId) ?? []).filter((id) => id !== aId && id !== bId);
-            const via = mates.length ? L.sides.get(mates[0])?.name : undefined;
-            entry.clusterReason = via ? `Reinforced by a shared cluster with ${via}` : 'Reinforced by other links in this cluster';
+      // Split abnormally huge weak components by raising the edge floor so inference stays sub-millisecond.
+      if (comp.length > 28 && depth < 2) {
+        const floor = depth === 0 ? MATCH_SHOWN : 0.5;
+        const inComp = new Set(comp);
+        const subEdges = edges.filter((e) => e.p >= floor && inComp.has(e.s.a.id) && inComp.has(e.s.b.id));
+        for (const sub of buildComponents(subEdges)) solveSet(sub, depth + 1);
+        return;
+      }
+      const compEdges: ClusterEdge[] = [];
+      for (let i = 0; i < comp.length; i++) {
+        const u = L.sides.get(comp[i])!;
+        for (let j = i + 1; j < comp.length; j++) {
+          const v = L.sides.get(comp[j])!;
+          const k = pairKey(u.id, v.id);
+          const d = L.decisions.get(k);
+          let entry = evaluated.get(k);
+          if (!entry) {
+            entry = evalPair(u, v, d?.decision, propScores?.get(k));
+            evaluated.set(k, entry);
+          } else if (d?.decision === 'no') {
+            entry = { ...entry, neg: Math.min(entry.neg, -20) };
+          }
+          if (entry.pos !== 0 || entry.neg !== 0) {
+            compEdges.push({ a: u.id, b: v.id, pos: entry.pos, neg: entry.neg });
           }
         }
       }
-    }
+      const sol = solveComponent(comp, effBase, compEdges);
+      for (const c of sol.mapClusters) {
+        const cid = nextCid++;
+        for (const id of c) clusterIdOf.set(id, cid);
+        if (c.length >= 3 && c.length <= 8) clusters.push(c);
+      }
+
+      // Map each node to its MAP cluster for clear reinforcement explanations.
+      const clusterOf = new Map<string, string[]>();
+      for (const c of sol.mapClusters) for (const id of c) clusterOf.set(id, c);
+
+      // Update active pairs in this component with their marginal co-clustering probabilities and explanations.
+      for (let i = 0; i < comp.length; i++) {
+        for (let j = i + 1; j < comp.length; j++) {
+          const aId = comp[i];
+          const bId = comp[j];
+          const k = pairKey(aId, bId);
+          const entry = activeByKey.get(k);
+          if (!entry) continue;
+          const marg = sol.marginals.get(k);
+          if (marg === undefined) continue;
+          const clamped = Math.min(0.9999, Math.max(0.0001, marg));
+          const zMarg = Math.log(clamped / (1 - clamped));
+          const delta = round2(zMarg - entry.z);
+          entry.p = marg;
+          if (Math.abs(delta) >= 0.25) {
+            entry.clusterDelta = delta;
+            if (delta < 0) {
+              // Find the strongest rival claiming either side.
+              let bestRivalP = 0;
+              let bestOwner = '';
+              let bestRival = '';
+              for (const other of comp) {
+                if (other === aId || other === bId) continue;
+                const pa = sol.marginals.get(pairKey(aId, other)) ?? 0;
+                const pb = sol.marginals.get(pairKey(bId, other)) ?? 0;
+                if (pa > bestRivalP) {
+                  bestRivalP = pa;
+                  bestOwner = L.sides.get(aId)?.name ?? 'One account';
+                  bestRival = L.sides.get(other)?.name ?? 'another account';
+                }
+                if (pb > bestRivalP) {
+                  bestRivalP = pb;
+                  bestOwner = L.sides.get(bId)?.name ?? 'One account';
+                  bestRival = L.sides.get(other)?.name ?? 'another account';
+                }
+              }
+              if (bestRival && bestRivalP >= marg + 0.12) entry.clusterReason = `Explained away: ${bestOwner} matches ${bestRival} more strongly`;
+              else if (bestRival && bestRivalP >= 0.25) entry.clusterReason = `Split between competing matches (including ${bestRival})`;
+              else entry.clusterReason = 'Held back by a conflict elsewhere in this group';
+            } else {
+              const mates = (clusterOf.get(aId) ?? []).filter((id) => id !== aId && id !== bId);
+              const via = mates.length ? L.sides.get(mates[0])?.name : undefined;
+              entry.clusterReason = via ? `Reinforced by a shared cluster with ${via}` : 'Reinforced by other links in this cluster';
+            }
+          }
+        }
+      }
+    };
+    for (const comp of buildComponents(edges)) solveSet(comp);
+    return { clusters, clusterIdOf };
   };
-  for (const comp of buildComponents(active)) solveSet(comp);
+
+  // Pass 1: direct evidence + Stage 2 MAP partitioning.
+  let { clusters: mapClusters, clusterIdOf } = solvePass(active);
+
+  // Pass 2 (Stage 3): promote Pass-1 high-confidence MAP-consistent matches into provisional cross-network bridges,
+  // discovering 2-hop mutual contacts (and new candidate pairs) before re-solving affected components.
+  const graphSides = new Map<string, GraphSide>();
+  for (const [id, s] of L.sides) {
+    graphSides.set(id, { id, name: s.name, networks: s.networks, around: s.around, direct: !!s.direct, minGroupSize: s.minGroupSize, places: s.places });
+  }
+  const seeds: BridgeSeed[] = active.filter((e) => e.p >= 0.75).map((e) => ({ a: e.s.a.id, b: e.s.b.id, p: e.p }));
+  const prop = propagateBridges(graphSides, seeds, clusterIdOf, stats.n);
+  if (prop.scores.size > 0) {
+    let changed = false;
+    const activeSet = new Set(active.map((e) => e.s.key));
+    for (let i = 0; i < active.length; i++) {
+      const k = active[i].s.key;
+      const pf = prop.scores.get(k);
+      if (!pf) continue;
+      const d = L.decisions.get(k);
+      const updated = evalPair(active[i].s.a, active[i].s.b, d?.decision, pf);
+      active[i] = updated;
+      evaluated.set(k, updated);
+      changed = true;
+    }
+    for (const k of prop.discovered) {
+      if (activeSet.has(k)) continue;
+      const [x, y] = k.split('+');
+      const a = L.sides.get(x);
+      const b = L.sides.get(y);
+      if (!a || !b || (eventStranger(a) && eventStranger(b))) continue;
+      const d = L.decisions.get(k);
+      if (d && d.decision !== 'yes') continue;
+      const entry = evalPair(a, b, d?.decision, prop.scores.get(k));
+      evaluated.set(k, entry);
+      if (entry.p >= MATCH_FAINT) {
+        active.push(entry);
+        activeSet.add(k);
+        changed = true;
+      }
+    }
+    if (changed) {
+      ({ clusters: mapClusters, clusterIdOf } = solvePass(active, prop.scores));
+    }
+  }
+
+  // Stage 3 epistemic uncertainty moderation: apply MacKay's logistic-normal factor to single-modality positive scores
+  // so an uncorroborated name match with unfetched profiles stays humble instead of claiming 99%.
+  for (const entry of active) {
+    const clamped = Math.min(0.9999, Math.max(0.0001, entry.p));
+    const zCur = Math.log(clamped / (1 - clamped));
+    const ev = entry.s.evidence;
+    const hasHardLink = ev.some((e) => e.kind === 'claims' || e.kind === 'contact' || e.kind === 'bridge');
+    const positiveKinds = ev.filter((e) => e.weight * (fit?.scales[e.kind] ?? 1) >= 0.45).map((e) => e.kind);
+    const hasStrongPicture = ev.some((e) => e.kind === 'picture' && e.weight >= 2.2);
+    const hasStrongFriends = ev.some((e) => e.kind === 'friends' && e.weight >= 2.5);
+    const missingProfiles = Number(!entry.s.a.hasProfile) + Number(!entry.s.b.hasProfile);
+    const missingPictures =
+      (entry.s.a.idents.some((i) => i.avatar_url) && !entry.s.a.hashes.length) ||
+      (entry.s.b.idents.some((i) => i.avatar_url) && !entry.s.b.hashes.length);
+    const mod = moderateLogOdds(zCur, { hasHardLink, positiveKinds, hasStrongPicture, hasStrongFriends, missingProfiles, missingPictures });
+    if (mod.delta !== 0) {
+      entry.p = sigmoid(mod.zMod);
+      entry.uncertaintyDelta = round2(mod.delta);
+      entry.uncertaintyReason = mod.reason;
+    }
+  }
 
   const scored = active.filter((e) => e.p >= MATCH_FAINT);
   scored.sort((x, y) => y.p - x.p);
@@ -1488,6 +1726,7 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
       evidence,
       base,
       ...(entry.clusterDelta !== undefined ? { clusterDelta: entry.clusterDelta, clusterReason: entry.clusterReason } : {}),
+      ...(entry.uncertaintyDelta !== undefined ? { uncertaintyDelta: entry.uncertaintyDelta, uncertaintyReason: entry.uncertaintyReason } : {}),
       ...(sharedPlaces.length ? { sharedPlaces } : {}),
       ...(missing.length ? { missing } : {}),
     };

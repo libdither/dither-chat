@@ -631,6 +631,7 @@ function WhyBreakdown({ s }: { s: P.MatchSuggestion }) {
     z += e.weight;
     return { e, after: sigmoid(z) };
   });
+  const afterCluster = s.clusterDelta !== undefined ? sigmoid(z + s.clusterDelta) : sigmoid(z);
   const jev = s.evidence.find((e) => e.kind === 'model' && e.detail);
   return (
     <div class="sp-why">
@@ -657,6 +658,15 @@ function WhyBreakdown({ s }: { s: P.MatchSuggestion }) {
               <b>Cluster</b>: {s.clusterReason ?? 'Adjusted by competing or supporting matches'}
             </span>
             <span class="sp-why-num">{signed(s.clusterDelta)}</span>
+            <span class="sp-why-p">→ {pct(s.uncertaintyDelta !== undefined ? afterCluster : s.p)}</span>
+          </div>
+        )}
+        {s.uncertaintyDelta !== undefined && Math.abs(s.uncertaintyDelta) >= 0.15 && (
+          <div class="sp-why-row against" title={`Epistemic uncertainty moderation: ${signed(s.uncertaintyDelta)} log-odds (${signed(s.uncertaintyDelta / Math.LN2)} bits)`}>
+            <span>
+              <b>Uncertainty</b>: {s.uncertaintyReason ?? 'Single-signal match tempered until corroborated'}
+            </span>
+            <span class="sp-why-num">{signed(s.uncertaintyDelta)}</span>
             <span class="sp-why-p">→ {pct(s.p)}</span>
           </div>
         )}
