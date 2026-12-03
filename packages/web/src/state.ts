@@ -544,7 +544,7 @@ const readHere = readIn(db);
 export const freshHooks = new Set<() => void>([() => void tidyNotifications(readHere).then(() => performance.mark('dither:tidied'))]);
 
 /** Whether `r` already shows the conversation, person, thread, mail route, or notices page `ev` is about. */
-export function viewingNotify(r: Route, ev: Pick<Extract<P.ClientEvent, { t: 'notify' }>, 'conversationId' | 'mailThreadId' | 'noticeId'>): boolean {
+function viewingNotify(r: Route, ev: Pick<Extract<P.ClientEvent, { t: 'notify' }>, 'conversationId' | 'mailThreadId' | 'noticeId'>): boolean {
   if (ev.noticeId && r.view === 'notices') return true;
   if (r.view === 'profile') return false;
   const openConv = 'conv' in r ? r.conv : undefined;
