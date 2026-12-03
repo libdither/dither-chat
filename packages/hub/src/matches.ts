@@ -20,6 +20,7 @@
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { isEventNetwork, MATCH_FAINT, MATCH_SHOWN, NETWORK_META } from '@dither-chat/protocol';
+import { type ClusterEdge, solveComponent } from './match-cluster.ts';
 import { CharLM, channelEditCost, nullFreq, priorLogOdds, SOFT_TAU, softMatchLLR } from './match-info.ts';
 
 type Row = Record<string, any>;
@@ -1301,7 +1302,25 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
   for (const x of yesBefore) rows.push({ x, y: 1 });
   const fit = fitScales(rows, stats.base);
 
-  const scored: (Scored & { p: number })[] = [];
+  const effBase = stats.base + (fit?.bias ?? 0);
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const evalPair = (a: Side, b: Side, decision?: 'no' | 'later' | 'yes') => {
+    const s = compare(L, a, b, stats);
+    let pos = 0;
+    let neg = 0;
+    for (const e of s.evidence) {
+      const w = e.weight * (fit?.scales[e.kind] ?? 1);
+      if (w > 0) pos += w;
+      else if (w < 0) neg += w;
+    }
+    if (decision === 'no') neg = Math.min(neg, -20);
+    const z = effBase + pos + neg;
+    return { s, pos, neg, z, p: sigmoid(z), clusterDelta: undefined as number | undefined, clusterReason: undefined as string | undefined };
+  };
+
+  type PairEntry = ReturnType<typeof evalPair>;
+  const evaluated = new Map<string, PairEntry>();
+  const active: PairEntry[] = [];
   for (const k of pairs) {
     const [x, y] = k.split('+');
     const a = L.sides.get(x);
@@ -1311,19 +1330,140 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
     if (eventStranger(a) && eventStranger(b)) continue;
     const d = L.decisions.get(k);
     if (d && d.decision !== 'yes') continue;
-    const s = compare(L, a, b, stats);
-    let z = stats.base + (fit?.bias ?? 0);
-    for (const [kind, w] of Object.entries(s.byKind)) z += w * (fit?.scales[kind] ?? 1);
-    const p = sigmoid(z);
-    if (p >= MATCH_FAINT) scored.push({ ...s, p });
+    const entry = evalPair(a, b, d?.decision);
+    evaluated.set(k, entry);
+    if (entry.p >= MATCH_FAINT) active.push(entry);
   }
+
+  // Stage 2: solve each connected component of active pairs jointly as a Bayesian partition over entities so competing
+  // matches explain each other away, triangles reinforce cleanly, and contradictions split bogus multi-way groups.
+  const buildComponents = (edges: PairEntry[]): string[][] => {
+    const adj = new Map<string, string[]>();
+    for (const e of edges) {
+      const la = adj.get(e.s.a.id);
+      if (la) la.push(e.s.b.id);
+      else adj.set(e.s.a.id, [e.s.b.id]);
+      const lb = adj.get(e.s.b.id);
+      if (lb) lb.push(e.s.a.id);
+      else adj.set(e.s.b.id, [e.s.a.id]);
+    }
+    const seen = new Set<string>();
+    const comps: string[][] = [];
+    for (const id of adj.keys()) {
+      if (seen.has(id)) continue;
+      const comp: string[] = [];
+      const stack = [id];
+      seen.add(id);
+      while (stack.length) {
+        const cur = stack.pop()!;
+        comp.push(cur);
+        for (const nxt of adj.get(cur) ?? []) {
+          if (seen.has(nxt)) continue;
+          seen.add(nxt);
+          stack.push(nxt);
+        }
+      }
+      comps.push(comp);
+    }
+    return comps;
+  };
+
+  const activeByKey = new Map<string, PairEntry>(active.map((e) => [e.s.key, e]));
+  const mapClusters: string[][] = [];
+  const solveSet = (comp: string[], depth = 0) => {
+    if (comp.length < 3) return;
+    // Split abnormally huge weak components by raising the edge floor so inference stays sub-millisecond.
+    if (comp.length > 28 && depth < 2) {
+      const floor = depth === 0 ? MATCH_SHOWN : 0.5;
+      const inComp = new Set(comp);
+      const subEdges = active.filter((e) => e.p >= floor && inComp.has(e.s.a.id) && inComp.has(e.s.b.id));
+      for (const sub of buildComponents(subEdges)) solveSet(sub, depth + 1);
+      return;
+    }
+    const compEdges: ClusterEdge[] = [];
+    for (let i = 0; i < comp.length; i++) {
+      const u = L.sides.get(comp[i])!;
+      for (let j = i + 1; j < comp.length; j++) {
+        const v = L.sides.get(comp[j])!;
+        const k = pairKey(u.id, v.id);
+        const d = L.decisions.get(k);
+        let entry = evaluated.get(k);
+        if (!entry) {
+          entry = evalPair(u, v, d?.decision);
+          evaluated.set(k, entry);
+        } else if (d?.decision === 'no') {
+          entry = { ...entry, neg: Math.min(entry.neg, -20) };
+        }
+        if (entry.pos !== 0 || entry.neg !== 0) {
+          compEdges.push({ a: u.id, b: v.id, pos: entry.pos, neg: entry.neg });
+        }
+      }
+    }
+    const sol = solveComponent(comp, effBase, compEdges);
+    for (const c of sol.mapClusters) if (c.length >= 3 && c.length <= 8) mapClusters.push(c);
+
+    // Map each node to its MAP cluster for clear reinforcement explanations.
+    const clusterOf = new Map<string, string[]>();
+    for (const c of sol.mapClusters) for (const id of c) clusterOf.set(id, c);
+
+    // Update active pairs in this component with their marginal co-clustering probabilities and explanations.
+    for (let i = 0; i < comp.length; i++) {
+      for (let j = i + 1; j < comp.length; j++) {
+        const aId = comp[i];
+        const bId = comp[j];
+        const k = pairKey(aId, bId);
+        const entry = activeByKey.get(k);
+        if (!entry) continue;
+        const marg = sol.marginals.get(k);
+        if (marg === undefined) continue;
+        const clamped = Math.min(0.9999, Math.max(0.0001, marg));
+        const zMarg = Math.log(clamped / (1 - clamped));
+        const delta = round2(zMarg - entry.z);
+        entry.p = marg;
+        if (Math.abs(delta) >= 0.25) {
+          entry.clusterDelta = delta;
+          if (delta < 0) {
+            // Find the strongest rival claiming either side.
+            let bestRivalP = 0;
+            let bestOwner = '';
+            let bestRival = '';
+            for (const other of comp) {
+              if (other === aId || other === bId) continue;
+              const pa = sol.marginals.get(pairKey(aId, other)) ?? 0;
+              const pb = sol.marginals.get(pairKey(bId, other)) ?? 0;
+              if (pa > bestRivalP) {
+                bestRivalP = pa;
+                bestOwner = L.sides.get(aId)?.name ?? 'One account';
+                bestRival = L.sides.get(other)?.name ?? 'another account';
+              }
+              if (pb > bestRivalP) {
+                bestRivalP = pb;
+                bestOwner = L.sides.get(bId)?.name ?? 'One account';
+                bestRival = L.sides.get(other)?.name ?? 'another account';
+              }
+            }
+            if (bestRival && bestRivalP >= marg + 0.12) entry.clusterReason = `Explained away: ${bestOwner} matches ${bestRival} more strongly`;
+            else if (bestRival && bestRivalP >= 0.25) entry.clusterReason = `Split between competing matches (including ${bestRival})`;
+            else entry.clusterReason = 'Held back by a conflict elsewhere in this group';
+          } else {
+            const mates = (clusterOf.get(aId) ?? []).filter((id) => id !== aId && id !== bId);
+            const via = mates.length ? L.sides.get(mates[0])?.name : undefined;
+            entry.clusterReason = via ? `Reinforced by a shared cluster with ${via}` : 'Reinforced by other links in this cluster';
+          }
+        }
+      }
+    }
+  };
+  for (const comp of buildComponents(active)) solveSet(comp);
+
+  const scored = active.filter((e) => e.p >= MATCH_FAINT);
   scored.sort((x, y) => y.p - x.p);
   const limit = opts.limit ?? 400;
   const shownPairs = scored.filter((s) => s.p >= MATCH_SHOWN).slice(0, limit);
 
-  const round2 = (n: number) => Math.round(n * 100) / 100;
-  const base = round2(stats.base + (fit?.bias ?? 0));
-  const view = (s: Scored & { p: number }): P.MatchSuggestion => {
+  const base = round2(effBase);
+  const view = (entry: PairEntry): P.MatchSuggestion => {
+    const s = entry.s;
     const sharedPlaces = [...s.a.places].filter((p) => s.b.places.has(p)).slice(0, 4);
     const sharedSet = sharedPlaces.length ? new Set(sharedPlaces) : undefined;
     const evidence = s.evidence
@@ -1339,14 +1479,15 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
     else if (!s.a.hasProfile) missing.push(`${s.a.name}'s profile has not been fetched yet`);
     else if (!s.b.hasProfile) missing.push(`${s.b.name}'s profile has not been fetched yet`);
     if ((s.a.idents.some((i) => i.avatar_url) && !s.a.hashes.length) || (s.b.idents.some((i) => i.avatar_url) && !s.b.hashes.length)) missing.push('Profile pictures have not been compared yet');
-    if (s.p >= 0.25 && s.p <= 0.9 && !L.model.has(s.key)) missing.push('Local model (jev) has not judged this pair yet');
+    if (entry.p >= 0.25 && entry.p <= 0.9 && !L.model.has(s.key)) missing.push('Local model (jev) has not judged this pair yet');
     return {
       key: s.key,
       a: sideView(s.a, sharedSet),
       b: sideView(s.b, sharedSet),
-      p: Math.round(s.p * 1000) / 1000,
+      p: Math.round(entry.p * 1000) / 1000,
       evidence,
       base,
+      ...(entry.clusterDelta !== undefined ? { clusterDelta: entry.clusterDelta, clusterReason: entry.clusterReason } : {}),
       ...(sharedPlaces.length ? { sharedPlaces } : {}),
       ...(missing.length ? { missing } : {}),
     };
@@ -1354,39 +1495,39 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
   const suggestions = shownPairs.map(view);
   const faint = scored.filter((s) => s.p < MATCH_SHOWN).slice(0, limit).map(view);
 
-  // Groups: suggestions joined by a side they share, held by links of at least even odds.
-  const parent = new Map<string, string>();
-  const find = (x: string): string => {
-    let r = x;
-    while (parent.get(r) && parent.get(r) !== r) r = parent.get(r)!;
-    parent.set(x, r);
-    return r;
-  };
-  for (const s of suggestions) if (s.p >= 0.5) {
-    for (const id of [s.a.id, s.b.id]) if (!parent.has(id)) parent.set(id, id);
-    parent.set(find(s.a.id), find(s.b.id));
+  // Groups: inferred directly from the MAP partition (3 to 8 sides), keeping only coherent multi-account entities
+  // rather than blind connected components that could glue conflicting pairs together.
+  const sugByKey = new Map<string, P.MatchSuggestion>(suggestions.map((s) => [s.key, s]));
+  const groups: P.MatchGroup[] = [];
+  for (const cluster of mapClusters) {
+    const inC = new Set(cluster);
+    const keys: string[] = [];
+    const covered = new Set<string>();
+    let minP = 1;
+    for (const s of suggestions) {
+      if (inC.has(s.a.id) && inC.has(s.b.id) && s.p >= 0.5) {
+        keys.push(s.key);
+        covered.add(s.a.id);
+        covered.add(s.b.id);
+        minP = Math.min(minP, s.p);
+      }
+    }
+    const sides = cluster.filter((id) => covered.has(id));
+    if (sides.length >= 3 && keys.length >= 2 && keys.every((k) => sugByKey.has(k))) {
+      groups.push({ sides, keys, p: minP });
+    }
   }
-  const byRoot = new Map<string, P.MatchGroup>();
-  for (const s of suggestions) {
-    if (s.p < 0.5) continue;
-    const r = find(s.a.id);
-    const g = byRoot.get(r) ?? { sides: [], keys: [], p: 1 };
-    for (const id of [s.a.id, s.b.id]) if (!g.sides.includes(id)) g.sides.push(id);
-    g.keys.push(s.key);
-    g.p = Math.min(g.p, s.p);
-    byRoot.set(r, g);
-  }
-  const groups = [...byRoot.values()].filter((g) => g.sides.length >= 3 && g.sides.length <= 8);
+  groups.sort((a, b) => b.p - a.p);
 
   // jev: pairs in the uncertain middle whose cards it has not read as they are now.
   const ask: MatchRun['ask'] = [];
-  for (const s of scored) {
+  for (const entry of scored) {
     if (ask.length >= 40) break;
-    if (s.p < 0.25 || s.p > 0.9) continue;
-    const c = `Account 1 - ${card(s.a)}\nAccount 2 - ${card(s.b)}`;
+    if (entry.p < 0.25 || entry.p > 0.9) continue;
+    const c = `Account 1 - ${card(entry.s.a)}\nAccount 2 - ${card(entry.s.b)}`;
     const h = hash(c);
-    if (L.model.get(s.key)?.card === h) continue;
-    ask.push({ key: s.key, card: c, hash: h });
+    if (L.model.get(entry.s.key)?.card === h) continue;
+    ask.push({ key: entry.s.key, card: c, hash: h });
   }
 
   // Pictures to hash: the sides of pairs first, then people you have direct chats or groups with, then event hosts and
@@ -1402,9 +1543,9 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
       pictures.push({ identityId: i.id, url: i.avatar_url, via: i.seen_via });
     }
   };
-  for (const s of scored) {
-    want(s.a);
-    want(s.b);
+  for (const entry of scored) {
+    want(entry.s.a);
+    want(entry.s.b);
   }
   for (const s of L.sides.values()) if (s.direct || s.around.size) want(s);
   let guests = 0;

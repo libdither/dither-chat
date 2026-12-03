@@ -79,6 +79,16 @@ most 60), shown by the button at the end of the list. "Merge all over…" offers
 Weak leads add up. A common first name alone fades out as your hub grows; a genuinely rare full name or handle lands in
 Likely; a rare handle plus a shared picture or friends crosses 90%.
 
+**Cluster partitioning & explaining away.** Connected components of candidate sides (`match-cluster.ts`) are solved
+jointly as a Bayesian partition over entities rather than isolated pairs. Each cluster pays the prior once per merge
+(via its maximum spanning tree); extra edges inside a cluster contribute damped positive triadic confirmation (`0.3×`)
+and full negative contradiction penalties (same network, conflicting verified accounts, incompatible full names, or a
+user "Not the same" veto). For components up to 7 sides, the exact Boltzmann partition function yields every pair's
+marginal co-clustering probability; larger components use greedy/local-search MAP with deterministic Rao–Blackwellized
+Gibbs sweeps. As a result, a strong match explains away competing accounts on the same network, tied candidates split
+probability mass instead of inflating, and **Groups** come directly from the MAP partition rather than blind connected
+components. When cluster context shifts a pair's score, the card and `Why XX%?` breakdown show the `Cluster` delta.
+
 **Learning.** Once you have decided at least four pairs each way, a scale per kind is fitted to your decisions by
 logistic regression (merges are yes, including people you had already merged across networks; Not the same is no),
 pulled toward 1 so a few decisions move it a little. The page's status line says how many it has learned from and

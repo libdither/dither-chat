@@ -651,6 +651,15 @@ function WhyBreakdown({ s }: { s: P.MatchSuggestion }) {
             <span class="sp-why-p">→ {pct(after)}</span>
           </div>
         ))}
+        {s.clusterDelta !== undefined && Math.abs(s.clusterDelta) >= 0.15 && (
+          <div class={`sp-why-row ${s.clusterDelta < 0 ? 'against' : 'strong'}`} title={`Cluster inference: ${signed(s.clusterDelta)} log-odds (${signed(s.clusterDelta / Math.LN2)} bits)`}>
+            <span>
+              <b>Cluster</b>: {s.clusterReason ?? 'Adjusted by competing or supporting matches'}
+            </span>
+            <span class="sp-why-num">{signed(s.clusterDelta)}</span>
+            <span class="sp-why-p">→ {pct(s.p)}</span>
+          </div>
+        )}
       </div>
       {jev?.detail && (
         <div class="sp-why-jev">
@@ -718,6 +727,9 @@ function PairCard({ s, cardKey, onMerge, onDecide }: { s: P.MatchSuggestion; car
         {s.evidence.map((e) => (
           <Evidence e={e} />
         ))}
+        {s.clusterReason && s.clusterDelta !== undefined && Math.abs(s.clusterDelta) >= 0.35 && (
+          <Evidence e={{ kind: s.clusterDelta < 0 ? 'against' : 'friends', text: s.clusterReason, weight: s.clusterDelta }} />
+        )}
       </ul>
       {why && <WhyBreakdown s={s} />}
     </article>
