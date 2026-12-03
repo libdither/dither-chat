@@ -20,6 +20,7 @@
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { isEventNetwork, MATCH_FAINT, MATCH_SHOWN, NETWORK_META } from '@dither-chat/protocol';
+import { CharLM, channelEditCost, nullFreq, priorLogOdds, SOFT_TAU, softMatchLLR } from './match-info.ts';
 
 type Row = Record<string, any>;
 type Network = P.Network;
@@ -357,31 +358,19 @@ export function puppetOf(matrixId: string): { network: Network; native: string }
 
 // ------------------------------------------------------------------ the weights
 
-/** Hand-set log-odds weights; a fit to your decisions scales each kind (fitScales). */
+/**
+ * Calibration constants for fixed-channel signals (temporal handoff, jev reranker cap, negative penalties) and the
+ * default baseline for standalone `fitScales` calls; soft signals (names, handles, bios, friends, domains, pictures)
+ * derive their log-likelihood ratios directly from empirical-Bayes surprisal in `match-info.ts`.
+ */
 const W = {
   base: -3.1,
-  claimOne: 5.5,
-  claimBoth: 7,
-  /** Two profiles linking the same third account (both link one GitHub). */
-  claimShared: 5,
-  /** Two profiles linking the same personal website (only when rare: at most three sides). */
-  claimDomain: 4.2,
-  contact: 7,
-  bridge: 9,
-  picture: 3.2,
-  pictureNear: 1.6,
-  handle: 3.8,
-  handleDigits: 1.4,
-  handleName: 2.4,
-  nameRare: 3.7,
-  nameJW: 1.6,
-  token: 0.7,
-  friendsMax: 3.5,
-  bio: 1.4,
-  handoff: 0.9,
+  handoff: 1.2,
   model: 2.2,
   sameNetwork: -2.6,
   overlap: -1.6,
+  diffVerified: -3.0,
+  diffFullName: -1.6,
 } as const;
 
 const KINDS: P.MatchEvidenceKind[] = ['claims', 'contact', 'bridge', 'picture', 'name', 'friends', 'bio', 'handoff', 'model', 'against'];
@@ -720,136 +709,414 @@ interface Scored {
   byKind: Record<string, number>;
 }
 
-/** How many sides share each name, for how rare a name is. */
-function nameCounts(L: Loaded): Map<string, number> {
-  const df = new Map<string, number>();
-  for (const s of L.sides.values()) for (const n of new Set([...s.names, ...s.handles])) df.set(n, (df.get(n) ?? 0) + 1);
-  return df;
+/** Per-key side count plus worst-case same-network count (one person rarely has two accounts on one network). */
+interface KeyFreq {
+  total: number;
+  maxPerNet: number;
 }
 
-/** How many sides claim each personal domain, so a company site many coworkers link counts for nothing. */
-function domainCounts(L: Loaded): Map<string, number> {
-  const df = new Map<string, number>();
+/** Estimated distinct third-party people sharing a key (a 3-network unmerged person has maxPerNet=1, total=3 -> 0). */
+function distinctOthers(freq: Map<string, KeyFreq>, key: string): number {
+  const f = freq.get(key);
+  if (!f) return 0;
+  return Math.max(0, f.maxPerNet - 1, f.total - 3);
+}
+
+/** Corpus-wide frequency tables and character LM built once per run for empirical-Bayes surprisal scoring. */
+interface CorpusStats {
+  n: number;
+  base: number;
+  lm: CharLM;
+  nameDf: Map<string, KeyFreq>;
+  wordDf: Map<string, KeyFreq>;
+  domainDf: Map<string, number>;
+  bioDf: Map<string, KeyFreq>;
+  bioSides: number;
+  fullNameTokens: Map<string, string[][]>;
+}
+
+function buildStats(L: Loaded): CorpusStats {
+  const n = L.sides.size;
+  const nameNet = new Map<string, Map<Network, number>>();
+  const wordNet = new Map<string, Map<Network, number>>();
+  const bioNet = new Map<string, Map<Network, number>>();
+  const nameTot = new Map<string, number>();
+  const wordTot = new Map<string, number>();
+  const bioTot = new Map<string, number>();
+  const domainDf = new Map<string, number>();
+  const lmTokens: string[] = [];
+  const fullNameTokens = new Map<string, string[][]>();
+  let bioSides = 0;
+
+  const bump = (tot: Map<string, number>, byNet: Map<string, Map<Network, number>>, key: string, nets: Set<Network>) => {
+    tot.set(key, (tot.get(key) ?? 0) + 1);
+    let m = byNet.get(key);
+    if (!m) byNet.set(key, (m = new Map()));
+    for (const net of nets) if (net !== 'email') m.set(net, (m.get(net) ?? 0) + 1);
+  };
+  const freeze = (tot: Map<string, number>, byNet: Map<string, Map<Network, number>>): Map<string, KeyFreq> => {
+    const out = new Map<string, KeyFreq>();
+    for (const [k, total] of tot) {
+      let maxPerNet = 1;
+      const m = byNet.get(k);
+      if (m) for (const c of m.values()) if (c > maxPerNet) maxPerNet = c;
+      out.set(k, { total, maxPerNet });
+    }
+    return out;
+  };
+
   for (const s of L.sides.values()) {
-    const seen = new Set<string>();
-    for (const c of s.claims) if (c.key.startsWith('domain:')) seen.add(c.key);
-    for (const k of s.keys.keys()) if (k.startsWith('domain:')) seen.add(k);
-    for (const k of seen) df.set(k, (df.get(k) ?? 0) + 1);
+    const seenNames = new Set<string>();
+    for (const x of s.names) seenNames.add(x);
+    for (const h of s.handles) {
+      seenNames.add(h);
+      const bare = h.replace(/\d+$/, '');
+      if (bare.length >= 4) seenNames.add(bare);
+      if (h.length >= 3 && !/^\d+$/.test(h)) lmTokens.push(h);
+    }
+    for (const x of seenNames) bump(nameTot, nameNet, x, s.networks);
+
+    for (const w of s.words) {
+      bump(wordTot, wordNet, w, s.networks);
+      lmTokens.push(w);
+    }
+
+    const seenDomains = new Set<string>();
+    for (const c of s.claims) if (c.key.startsWith('domain:')) seenDomains.add(c.key);
+    for (const k of s.keys.keys()) if (k.startsWith('domain:')) seenDomains.add(k);
+    for (const d of seenDomains) domainDf.set(d, (domainDf.get(d) ?? 0) + 1);
+
+    if (s.bio.size > 0) {
+      bioSides++;
+      for (const w of s.bio) {
+        bump(bioTot, bioNet, w, s.networks);
+        lmTokens.push(w);
+      }
+    }
+
+    // Collect multi-word real names (2+ alpha tokens of >= 3 chars, ignoring bridge "(Discord)" suffixes).
+    const fulls: string[][] = [];
+    for (const i of s.idents) {
+      for (const raw of [i.display_name, i.nickname]) {
+        if (!raw) continue;
+        const cleaned = raw.replace(/\s*\([^)]+\)\s*$/, '').trim();
+        const toks = tokens(cleaned).filter((t) => t.length >= 3 && /^[a-z]+$/.test(t));
+        if (toks.length >= 2) fulls.push(toks);
+      }
+    }
+    if (fulls.length) fullNameTokens.set(s.id, fulls);
   }
-  return df;
+
+  return {
+    n,
+    base: priorLogOdds(n),
+    lm: new CharLM(lmTokens),
+    nameDf: freeze(nameTot, nameNet),
+    wordDf: freeze(wordTot, wordNet),
+    domainDf,
+    bioDf: freeze(bioTot, bioNet),
+    bioSides,
+    fullNameTokens,
+  };
+}
+
+/** Tokenize a raw handle/name into meaningful pieces so compound handles (`ravi_routes`) score their parts cleanly. */
+function rawTokensFor(s: Side, normalized: string): string[] {
+  for (const i of s.idents) {
+    for (const raw of [i.display_name, i.nickname, nameHandle(i.network, i.handle)]) {
+      if (raw && norm(raw) === normalized) {
+        const toks = tokens(raw).filter((t) => !/^\d+$/.test(t));
+        if (toks.length) return toks;
+      }
+    }
+  }
+  return [normalized];
 }
 
 const netName = (n: Network) => NETWORK_META[n]?.name ?? n;
 const on = (s: Side) => [...s.networks].map(netName).join(' and ');
 
-function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>, domainDf: Map<string, number>): Scored {
+/** Verified external accounts a side holds (verified profile links + verified-equivalent own network accounts). */
+function verifiedByService(s: Side): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  const put = (svc: string, val: string) => {
+    let set = out.get(svc);
+    if (!set) out.set(svc, (set = new Set()));
+    set.add(val);
+  };
+  for (const c of s.claims) {
+    if (!c.verified) continue;
+    const idx = c.key.indexOf(':');
+    if (idx > 0) {
+      const svc = c.key.slice(0, idx);
+      if (svc !== 'phone' && svc !== 'email' && svc !== 'domain') put(svc, c.key.slice(idx + 1));
+    }
+  }
+  for (const k of s.keys.keys()) {
+    const idx = k.indexOf(':');
+    if (idx > 0) {
+      const svc = k.slice(0, idx);
+      if (svc !== 'native' && svc !== 'phone' && svc !== 'email' && svc !== 'domain') put(svc, k.slice(idx + 1));
+    }
+  }
+  return out;
+}
+
+function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats): Scored {
   const ev: P.MatchEvidence[] = [];
   const add = (kind: P.MatchEvidenceKind, text: string, weight: number, detail?: string) => ev.push({ kind, text, weight, ...(detail ? { detail } : {}) });
+  const { n, lm, nameDf, wordDf, domainDf, bioDf, bioSides } = stats;
 
   // Claims: what one side's profile says another account of theirs is, and the other side is.
-  const claimOne = (x: Side, y: Side): string | null => {
+  const claimOne = (x: Side, y: Side): { text: string; verified: boolean } | null => {
     for (const c of x.claims) {
       if (!y.keys.has(c.key)) continue;
       const to = y.idents.find((i) => ownKeys(i).some((k) => k.key === c.key))?.network;
       const what = c.key.startsWith('phone:') ? 'number' : c.key.startsWith('email:') ? 'address' : c.key.startsWith('domain:') ? 'domain' : 'account';
-      return `${x.name}'s ${c.from ? netName(c.from) : on(x)} profile ${c.text}${c.verified ? ' (verified)' : ''}: ${y.name}'s ${to ? `${netName(to)} ` : ''}${what}`;
+      return {
+        text: `${x.name}'s ${c.from ? netName(c.from) : on(x)} profile ${c.text}${c.verified ? ' (verified)' : ''}: ${y.name}'s ${to ? `${netName(to)} ` : ''}${what}`,
+        verified: !!c.verified,
+      };
     }
     return null;
   };
   const ab = claimOne(a, b);
   const ba = claimOne(b, a);
   const claimed = ab || ba;
-  if (ab && ba) add('claims', `${ab}; and the other way round`, W.claimBoth);
-  else if (claimed) add('claims', claimed, W.claimOne);
+  if (ab && ba) add('claims', `${ab.text}; and the other way round`, softMatchLLR(0, n, 16.5, 0.7));
+  else if (claimed) add('claims', claimed.text, softMatchLLR(0, n, claimed.verified ? 15.0 : 13.5, claimed.verified ? 0.6 : 0.55));
   if (!claimed) {
     const shared = a.claims.find((c) => !c.key.startsWith('domain:') && b.claims.some((d) => d.key === c.key));
-    if (shared) add('claims', `Both profiles ${shared.text}`, W.claimShared);
+    if (shared) add('claims', `Both profiles ${shared.text}`, softMatchLLR(0, n, 13.0, 0.5));
     else {
       const dom = a.claims.find((c) => c.key.startsWith('domain:') && (domainDf.get(c.key) ?? 2) <= 3 && b.claims.some((d) => d.key === c.key));
-      if (dom) add('claims', `Both profiles ${dom.text}`, W.claimDomain * ((domainDf.get(dom.key) ?? 2) <= 2 ? 1 : 0.7));
+      if (dom) {
+        const kOther = Math.max(0, (domainDf.get(dom.key) ?? 2) - 2);
+        const w = softMatchLLR(kOther, n, 11.0, 0.5);
+        if (w >= 0.5) add('claims', `Both profiles ${dom.text}`, w);
+      }
     }
   }
   // Contacts and bridges: the same phone number or address, a bridge's stand-in for the other.
   for (const [k, t] of a.keys) {
     if (!b.keys.has(k)) continue;
-    if (k.startsWith('native:')) add('bridge', `${t}: the same account through a bridge`, W.bridge);
-    else if (k.startsWith('phone:') || k.startsWith('email:')) add('contact', `The same ${k.startsWith('phone:') ? 'phone number' : 'email address'} on both (${t})`, W.contact);
+    if (k.startsWith('native:')) add('bridge', `${t}: the same account through a bridge`, softMatchLLR(0, n, 18.0, 0.9));
+    else if (k.startsWith('phone:') || k.startsWith('email:'))
+      add('contact', `The same ${k.startsWith('phone:') ? 'phone number' : 'email address'} on both (${t})`, softMatchLLR(0, n, 16.0, 0.7));
     else continue;
     break;
   }
   if (!ev.some((e) => e.kind === 'contact'))
     for (const c of a.claims)
       if ((c.key.startsWith('phone:') || c.key.startsWith('email:')) && b.claims.some((d) => d.key === c.key)) {
-        add('contact', `Both profiles ${c.text}`, W.contact - 1);
+        add('contact', `Both profiles ${c.text}`, softMatchLLR(0, n, 14.5, 0.6));
         break;
       }
 
-  // Pictures: the closest pair of hashes, leaving out pictures many share (a network's default picture).
+  // Pictures: closest pair of hashes, weighted by hash distance and rarity (leaving out default pictures).
   let best = 65;
-  for (const x of a.hashes) for (const y of b.hashes) if ((L.hashCount.get(x) ?? 0) <= 3) best = Math.min(best, popcount(x ^ y));
-  if (best <= 4) add('picture', best === 0 ? 'The same profile picture' : `Nearly the same profile picture (${best}/64 bits apart)`, W.picture);
-  else if (best <= 9) add('picture', `A similar profile picture (${best}/64 bits apart)`, W.pictureNear);
+  let bestCount = 2;
+  for (const x of a.hashes)
+    for (const y of b.hashes) {
+      const c = Math.max(L.hashCount.get(x) ?? 0, L.hashCount.get(y) ?? 0);
+      if (c > 3) continue;
+      const d = popcount(x ^ y);
+      if (d < best) {
+        best = d;
+        bestCount = Math.max(2, c);
+      }
+    }
+  if (best <= 4) {
+    const s0 = best === 0 ? 9.5 : 8.8 - 0.25 * best;
+    const w = softMatchLLR(Math.max(0, bestCount - 2), n, s0, 0.16);
+    if (w >= 0.5) add('picture', best === 0 ? 'The same profile picture' : `Nearly the same profile picture (${best}/64 bits apart)`, w);
+  } else if (best <= 9) {
+    const s0 = 7.2 - 0.25 * (best - 5);
+    const w = softMatchLLR(Math.max(0, bestCount - 2), n, s0, 0.12);
+    if (w >= 0.4) add('picture', `A similar profile picture (${best}/64 bits apart)`, w);
+  }
 
-  // Names: a handle the same on both, then a name, the rarer the stronger, then close spellings, then a shared word.
-  // A handle all digits is a phone number: the contact line above says it already.
-  const handle = [...a.handles].find((h) => h.length >= 4 && !/^\d+$/.test(h) && (b.handles.has(h) || b.names.has(h)));
-  const bareA = new Set([...a.handles].map((h) => h.replace(/\d+$/, '')).filter((h) => h.length >= 4));
-  const bare = handle ? undefined : [...b.handles].map((h) => h.replace(/\d+$/, '')).find((h) => bareA.has(h));
-  const name = [...a.names].filter((n) => b.names.has(n)).sort((x, y) => (df.get(x) ?? 1) - (df.get(y) ?? 1))[0];
+  // Names & handles: scored by empirical-Bayes surprisal + noisy-channel edit cost (no double-counting when a matched
+  // handle already contains the display name).
+  const matchedNameCore = new Set<string>();
+  const handle = [...a.handles]
+    .filter((h) => h.length >= 4 && !/^\d+$/.test(h) && (b.handles.has(h) || b.names.has(h)))
+    .sort((x, y) => distinctOthers(nameDf, x) - distinctOthers(nameDf, y) || y.length - x.length)[0];
+  const bareA = new Set([...a.handles].map((h) => h.replace(/\d+$/, '')).filter((h) => h.length >= 4 && !/^\d+$/.test(h)));
+  const bare = handle
+    ? undefined
+    : [...b.handles]
+        .map((h) => h.replace(/\d+$/, ''))
+        .filter((h) => bareA.has(h))
+        .sort((x, y) => distinctOthers(nameDf, x) - distinctOthers(nameDf, y) || y.length - x.length)[0];
+  const name = [...a.names]
+    .filter((nm) => b.names.has(nm))
+    .sort((x, y) => distinctOthers(nameDf, x) - distinctOthers(nameDf, y) || y.length - x.length)[0];
+  let named: string | undefined;
+
   if (handle) {
     const both = b.handles.has(handle);
     const where = `${netName(whereNamed(a, handle, true))} and ${netName(whereNamed(b, handle, both))}`;
-    add('name', both ? `The same handle, ${handle}, on ${where}` : `A handle on one is the name on the other: ${handle} (${where})`, W.handle * rarity(df.get(handle) ?? 2) * (both ? 1 : 0.85));
-  }
-  else if (bare) add('name', `Handles alike: ${bare}…`, W.handleDigits);
-  else {
+    const kOther = distinctOthers(nameDf, handle);
+    const s0 = lm.phraseSurprisal(rawTokensFor(a, handle), 9.0);
+    const w = softMatchLLR(kOther, n, s0, both ? 0.35 : 0.25);
+    if (w >= 0.3) {
+      const dfN = nameDf.get(handle)?.total ?? 2;
+      add(
+        'name',
+        `${both ? `The same handle, ${handle}, on ${where}` : `A handle on one is the name on the other: ${handle} (${where})`}${dfN > 2 ? ` (${dfN} people share it)` : ''}`,
+        w,
+      );
+      matchedNameCore.add(handle);
+      for (const t of rawTokensFor(a, handle)) matchedNameCore.add(t);
+    }
+  } else if (bare) {
+    const kOther = distinctOthers(nameDf, bare);
+    const s0 = lm.tokenSurprisal(bare, 8.8);
+    const w = softMatchLLR(kOther, n, s0, 0.28, 1.8);
+    if (w >= 0.3) {
+      add('name', `Handles alike: ${bare}…`, w);
+      matchedNameCore.add(bare);
+    }
+  } else {
     // A handle with a number on the end, the name on the other: pippa22 and Pippa.
-    const named = [...bareA].find((h) => !a.handles.has(h) && b.names.has(h)) ?? [...b.handles].map((h) => h.replace(/\d+$/, '')).find((h) => h.length >= 4 && !b.handles.has(h) && a.names.has(h));
-    if (named) add('name', `A handle on one, less its number, is the name on the other: ${named}`, W.handleName * rarity(df.get(named) ?? 2));
+    named =
+      [...bareA].find((h) => !a.handles.has(h) && b.names.has(h)) ??
+      [...b.handles]
+        .map((h) => h.replace(/\d+$/, ''))
+        .find((h) => h.length >= 4 && !/^\d+$/.test(h) && !b.handles.has(h) && a.names.has(h));
+    if (named) {
+      const kOther = distinctOthers(nameDf, named);
+      const s0 = lm.tokenSurprisal(named, 8.8);
+      const w = softMatchLLR(kOther, n, s0, 0.3, 0.6);
+      if (w >= 0.3) {
+        add('name', `A handle on one, less its number, is the name on the other: ${named}`, w);
+        matchedNameCore.add(named);
+      }
+    }
   }
+
   if (name && name !== handle) {
-    const r = rarity(df.get(name) ?? 2);
-    // A short single word (a first name) says less than a full name.
-    const short = name.length < 7 && ![...a.words].some((w) => w !== name && name.includes(w) && w.length >= 3);
-    add('name', `The same name, ${shown(a, name)}${(df.get(name) ?? 0) > 2 ? `, which ${df.get(name)} people share` : ''}`, W.nameRare * r * (short ? 0.45 : 1));
-  } else if (!handle && !bare) {
-    let jw = 0;
-    let pair: [string, string] | null = null;
+    // Avoid double-counting when the matched handle already contains this name (`ravi_routes` + `Ravi`).
+    const alreadySubsumed = handle && (handle.includes(name) || matchedNameCore.has(name));
+    if (!alreadySubsumed) {
+      const toks = rawTokensFor(a, name);
+      const novelToks = handle ? toks.filter((t) => !handle.includes(t) && !matchedNameCore.has(t)) : toks;
+      if (novelToks.length) {
+        const kOther = distinctOthers(nameDf, name);
+        const s0 = lm.phraseSurprisal(novelToks, 9.0);
+        const w = softMatchLLR(kOther, n, s0, 0.35);
+        if (w >= 0.3) {
+          const dfN = nameDf.get(name)?.total ?? 2;
+          add('name', `The same name, ${shown(a, name)}${dfN > 2 ? `, which ${dfN} people share` : ''}`, w);
+          for (const t of novelToks) matchedNameCore.add(t);
+        }
+      }
+    }
+  } else if (!handle && !bare && !named) {
+    // Noisy-channel approximate matching: pick the pair with the highest (core surprisal - edit cost) LLR.
+    let bestW = 0;
+    let bestPair: [string, string] | null = null;
     const aAll = new Set([...a.names, ...a.handles]);
     const bAll = new Set([...b.names, ...b.handles]);
     for (const x of aAll) {
-      if (x.length < 6 || /^\d+$/.test(x)) continue;
+      if (x.length < 5 || /^\d+$/.test(x)) continue;
       for (const y of bAll) {
-        if (y.length < 6 || /^\d+$/.test(y)) continue;
-        const s = jaroWinkler(x, y);
-        if (s > jw) [jw, pair] = [s, [x, y]];
+        if (y.length < 5 || /^\d+$/.test(y) || x === y) continue;
+        const ch = channelEditCost(x, y);
+        let core: string;
+        let editCost: number;
+        if (ch) {
+          core = ch.core;
+          editCost = ch.cost;
+        } else {
+          if (x.length < 6 || y.length < 6) continue;
+          const jw = jaroWinkler(x, y);
+          if (jw < 0.92) continue;
+          core = x.length <= y.length ? x : y;
+          editCost = Math.max(2.8, (1 - jw) * 42);
+        }
+        const kOther = distinctOthers(nameDf, core);
+        const s0 = lm.tokenSurprisal(core, 8.8);
+        const w = softMatchLLR(kOther, n, s0, 0.3, editCost);
+        if (w > bestW) {
+          bestW = w;
+          bestPair = [x, y];
+        }
       }
     }
-    if (jw >= 0.92 && pair) add('name', `Names alike: ${pair[0]} and ${pair[1]}`, W.nameJW);
-    else {
-      const w = [...a.words].filter((x) => x.length >= 4 && b.words.has(x));
-      if (w.length) add('name', `A word of their names in common: ${w[0]}`, W.token * Math.min(2, w.length));
+    if (bestW >= 0.45 && bestPair) {
+      add('name', `Names alike: ${bestPair[0]} and ${bestPair[1]}`, bestW);
+      matchedNameCore.add(bestPair[0]);
+      matchedNameCore.add(bestPair[1]);
+    } else {
+      // Shared individual name words, weighted by each word's rarity (rare surnames beat common first names).
+      const sharedWords = [...a.words]
+        .filter((x) => x.length >= 4 && b.words.has(x))
+        .map((w) => {
+          const kOther = distinctOthers(wordDf, w);
+          const s0 = lm.tokenSurprisal(w, 8.2);
+          return { w, llr: softMatchLLR(kOther, n, s0, 0.2, 1.5) };
+        })
+        .filter((x) => x.llr > 0)
+        .sort((x, y) => y.llr - x.llr);
+      if (sharedWords.length) {
+        let sum = 0;
+        for (let i = 0; i < Math.min(3, sharedWords.length); i++) sum += sharedWords[i].llr / (1 + 0.5 * i);
+        const w = Math.min(3.2, sum);
+        if (w >= 0.4) {
+          const top = sharedWords[0].w;
+          const dfW = wordDf.get(top)?.total ?? 2;
+          add('name', `A word of their names in common: ${top}${dfW > 2 ? ` (${dfW} people share it)` : ''}`, w);
+          for (const sw of sharedWords) matchedNameCore.add(sw.w);
+        }
+      }
     }
   }
 
-  // Friends: people around both, the same people (a merged person on both networks), smaller groups counting more.
-  let around = 0;
-  const common: string[] = [];
+  // Friends: Adamic-Adar / inverse-degree surprisal over shared people around both (rare low-degree friends in small
+  // groups count much more than high-degree connectors in big groups, with correlation damping across multiple people).
+  const sharedFriends: { name: string; contrib: number }[] = [];
   for (const [id, wa] of a.around) {
     const wb = b.around.get(id);
     if (wb === undefined) continue;
-    around += Math.min(wa, wb);
-    common.push(L.sides.get(id)?.name ?? 'someone');
+    const friend = L.sides.get(id);
+    const deg = friend?.around.size ?? 1;
+    const contrib = Math.min(wa, wb) * Math.log((n + 20) / Math.max(2, deg + 1));
+    if (contrib > 0) sharedFriends.push({ name: friend?.name ?? 'someone', contrib });
   }
-  if (around >= 0.5)
-    add('friends', `${common.length} ${common.length === 1 ? 'person' : 'people'} around both: ${common.slice(0, 3).join(', ')}${common.length > 3 ? '…' : ''}`, Math.min(W.friendsMax, 1.3 * around));
+  if (sharedFriends.length) {
+    sharedFriends.sort((x, y) => y.contrib - x.contrib);
+    let friendLLR = 0;
+    for (let i = 0; i < sharedFriends.length; i++) friendLLR += (SOFT_TAU * sharedFriends[i].contrib) / (1 + 0.22 * i);
+    const w = Math.min(4.2, friendLLR);
+    if (w >= 0.45) {
+      const names = sharedFriends.slice(0, 3).map((x) => x.name);
+      add('friends', `${sharedFriends.length} ${sharedFriends.length === 1 ? 'person' : 'people'} around both: ${names.join(', ')}${sharedFriends.length > 3 ? '…' : ''}`, w);
+    }
+  }
 
-  // Bios alike.
-  if (a.bio.size >= 3 && b.bio.size >= 3) {
-    const shared: string[] = [];
-    for (const w of a.bio) if (b.bio.has(w)) shared.push(w);
-    const j = shared.length / (a.bio.size + b.bio.size - shared.length);
-    if (j >= 0.25) add('bio', `Bios alike (${Math.round(j * 100)}%): ${shared.slice(0, 4).join(', ')}${shared.length > 4 ? '…' : ''}`, Math.min(W.bio, W.bio * j * 2.5));
+  // Bios: IDF + character-LM surprisal over shared rare words (skipping words already matched in names/handles).
+  if (a.bio.size >= 2 && b.bio.size >= 2) {
+    const sharedBio: { w: string; llr: number }[] = [];
+    for (const w of a.bio) {
+      if (!b.bio.has(w) || matchedNameCore.has(w)) continue;
+      const kOther = distinctOthers(bioDf, w);
+      const s0 = lm.tokenSurprisal(w, 7.5);
+      const q = nullFreq(kOther, bioSides, s0);
+      const llr = Math.max(0, 0.35 * -Math.log(q) - 0.95);
+      if (llr > 0) sharedBio.push({ w, llr });
+    }
+    if (sharedBio.length >= 2) {
+      sharedBio.sort((x, y) => y.llr - x.llr);
+      let bioSum = 0;
+      for (let i = 0; i < Math.min(6, sharedBio.length); i++) bioSum += sharedBio[i].llr / (1 + 0.55 * i);
+      const w = Math.min(2.6, bioSum);
+      if (w >= 0.45) {
+        const shownWords = sharedBio.slice(0, 4).map((x) => x.w);
+        add('bio', `Bios share rare words: ${shownWords.join(', ')}${sharedBio.length > 4 ? '…' : ''}`, w);
+      }
+    }
   }
 
   // Direct chats with you: one went quiet as the other began (within three weeks), or both going on at once.
@@ -858,12 +1125,44 @@ function compare(L: Loaded, a: Side, b: Side, df: Map<string, number>, domainDf:
     const gap = y.first - x.last;
     const DAY = 86_400_000;
     if (gap >= -3 * DAY && gap <= 21 * DAY && x.n >= 3) add('handoff', `Your chat on ${x === a.direct ? on(a) : on(b)} went quiet as the one on ${x === a.direct ? on(b) : on(a)} began`, W.handoff);
-    else if (gap < -30 * DAY && [...a.directNets].some((n) => b.directNets.has(n))) add('against', `You talk to both at once on ${[...a.directNets].filter((n) => b.directNets.has(n)).map(netName).join(', ')}`, W.overlap);
+    else if (gap < -30 * DAY && [...a.directNets].some((net) => b.directNets.has(net)))
+      add('against', `You talk to both at once on ${[...a.directNets].filter((net) => b.directNets.has(net)).map(netName).join(', ')}`, W.overlap);
   }
 
-  // Both on one network: one person seldom has two accounts you see there.
-  const same = [...a.networks].filter((n) => b.networks.has(n) && n !== 'email');
+  // Negative evidence: same network, conflicting verified external accounts, or incompatible full real names.
+  const same = [...a.networks].filter((net) => b.networks.has(net) && net !== 'email');
   if (same.length) add('against', `Both are on ${same.map(netName).join(' and ')}`, W.sameNetwork);
+
+  const hasHardLink = ev.some((e) => e.kind === 'claims' || e.kind === 'contact' || e.kind === 'bridge');
+  if (!hasHardLink) {
+    const verA = verifiedByService(a);
+    const verB = verifiedByService(b);
+    for (const [svc, valsA] of verA) {
+      const valsB = verB.get(svc);
+      if (!valsB || [...valsA].some((v) => valsB.has(v))) continue;
+      add('against', `Different verified ${svc} accounts (${[...valsA][0]} vs ${[...valsB][0]})`, W.diffVerified);
+      break;
+    }
+  }
+
+  if (!hasHardLink && !ev.some((e) => e.kind === 'name')) {
+    const fullA = stats.fullNameTokens.get(a.id);
+    const fullB = stats.fullNameTokens.get(b.id);
+    if (fullA && fullB) {
+      const anyWordOverlap = [...a.words].some((w) => b.words.has(w)) || [...a.handles].some((h) => [...b.words].some((w) => w.length >= 4 && h.includes(w))) || [...b.handles].some((h) => [...a.words].some((w) => w.length >= 4 && h.includes(w)));
+      let bestJW = 0;
+      if (!anyWordOverlap) {
+        for (const x of a.names)
+          for (const y of b.names) {
+            const jw = jaroWinkler(x, y);
+            if (jw > bestJW) bestJW = jw;
+          }
+      }
+      if (!anyWordOverlap && bestJW < 0.8) {
+        add('against', `Different full names (${a.name} vs ${b.name})`, W.diffFullName);
+      }
+    }
+  }
 
   const key = pairKey(a.id, b.id);
   const m = L.model.get(key);
@@ -886,9 +1185,6 @@ function whereNamed(s: Side, n: string, handle: boolean): Network {
   return s.idents[0].network;
 }
 
-/** How much a name says by how many share it: 1 for one other, down to 0.3 for a crowd. */
-const rarity = (n: number) => Math.max(0.3, Math.min(1, 1.4 - 0.4 * Math.log2(Math.max(2, n))));
-
 /** The name as they wrote it, for the card, rather than squashed. */
 function shown(s: Side, n: string): string {
   for (const i of s.idents) for (const x of [i.display_name, i.nickname, nameHandle(i.network, i.handle)]) if (x && norm(x) === n) return x;
@@ -899,10 +1195,10 @@ function shown(s: Side, n: string): string {
 
 /**
  * Scales per evidence kind fitted to your decisions: logistic regression on the kinds' summed weights, each scale
- * pulled toward 1 (the hand-set weights) so a few decisions move it a little. Yes: pairs you merged here, and the
- * networks of people you merged before; no: pairs you said are not the same.
+ * pulled toward 1 (the prior LLRs) so a few decisions move it a little. Yes: pairs you merged here, and the networks of
+ * people you merged before; no: pairs you said are not the same.
  */
-export function fitScales(rows: { x: Record<string, number>; y: 0 | 1 }[]): { scales: Record<string, number>; bias: number } | null {
+export function fitScales(rows: { x: Record<string, number>; y: 0 | 1 }[], base: number = W.base): { scales: Record<string, number>; bias: number } | null {
   const yes = rows.filter((r) => r.y === 1).length;
   if (yes < 4 || rows.length - yes < 4) return null;
   const scales: Record<string, number> = Object.fromEntries(KINDS.map((k) => [k, 1]));
@@ -913,7 +1209,7 @@ export function fitScales(rows: { x: Record<string, number>; y: 0 | 1 }[]): { sc
     const g: Record<string, number> = Object.fromEntries(KINDS.map((k) => [k, 0]));
     let gb = 0;
     for (const r of rows) {
-      let z = W.base + bias;
+      let z = base + bias;
       for (const k of KINDS) z += (r.x[k] ?? 0) * scales[k];
       const d = sigmoid(z) - r.y;
       gb += d;
@@ -927,12 +1223,12 @@ export function fitScales(rows: { x: Record<string, number>; y: 0 | 1 }[]): { sc
 }
 
 /** Each person you merged on several networks, compared as its networks' parts: what a yes looks like. */
-function mergedExamples(L: Loaded, df: Map<string, number>, domainDf: Map<string, number>): Record<string, number>[] {
+function mergedExamples(L: Loaded, stats: CorpusStats): Record<string, number>[] {
   const out: Record<string, number>[] = [];
   for (const s of L.sides.values()) {
     if (s.networks.size < 2) continue;
-    const parts = [...s.networks].map((n) => partOf(s, n));
-    for (let i = 1; i < parts.length; i++) out.push(compare(L, parts[0], parts[i], df, domainDf).byKind);
+    const parts = [...s.networks].map((net) => partOf(s, net));
+    for (let i = 1; i < parts.length; i++) out.push(compare(L, parts[0], parts[i], stats).byKind);
     if (out.length > 200) break;
   }
   return out;
@@ -995,16 +1291,15 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
   const t0 = performance.now();
   const now = opts.now ?? Date.now();
   const L = load(db, now);
-  const df = nameCounts(L);
-  const domainDf = domainCounts(L);
+  const stats = buildStats(L);
   const pairs = candidates(L);
 
   // Learn from decisions: each decided pair as it was when decided, merges made before as yes.
   const rows: { x: Record<string, number>; y: 0 | 1 }[] = [];
   for (const d of L.decisions.values()) if (d.features && d.decision !== 'later') rows.push({ x: d.features, y: d.decision === 'yes' ? 1 : 0 });
-  const yesBefore = mergedExamples(L, df, domainDf);
+  const yesBefore = mergedExamples(L, stats);
   for (const x of yesBefore) rows.push({ x, y: 1 });
-  const fit = fitScales(rows);
+  const fit = fitScales(rows, stats.base);
 
   const scored: (Scored & { p: number })[] = [];
   for (const k of pairs) {
@@ -1016,8 +1311,8 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
     if (eventStranger(a) && eventStranger(b)) continue;
     const d = L.decisions.get(k);
     if (d && d.decision !== 'yes') continue;
-    const s = compare(L, a, b, df, domainDf);
-    let z = W.base + (fit?.bias ?? 0);
+    const s = compare(L, a, b, stats);
+    let z = stats.base + (fit?.bias ?? 0);
     for (const [kind, w] of Object.entries(s.byKind)) z += w * (fit?.scales[kind] ?? 1);
     const p = sigmoid(z);
     if (p >= MATCH_FAINT) scored.push({ ...s, p });
@@ -1027,7 +1322,7 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
   const shownPairs = scored.filter((s) => s.p >= MATCH_SHOWN).slice(0, limit);
 
   const round2 = (n: number) => Math.round(n * 100) / 100;
-  const base = round2(W.base + (fit?.bias ?? 0));
+  const base = round2(stats.base + (fit?.bias ?? 0));
   const view = (s: Scored & { p: number }): P.MatchSuggestion => {
     const sharedPlaces = [...s.a.places].filter((p) => s.b.places.has(p)).slice(0, 4);
     const sharedSet = sharedPlaces.length ? new Set(sharedPlaces) : undefined;

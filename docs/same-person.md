@@ -45,29 +45,39 @@ party's guest list would fill the page with strangers (docs/events.md, "People")
 
 ## Scoring
 
-Each pair's evidence is a log-odds weight by kind; their sum, through a logistic, is the chance shown (the ring on each
-card). In rough order of strength:
+Each pair's evidence is a tempered log-likelihood ratio (log-odds in nats; hover in the UI for bits) computed in
+`packages/hub/src/match-info.ts` and `matches.ts`. Their sum from a hub-size prior (`−0.65 · ln((N + 40) / 0.42)`,
+scaling smoothly from ~−3.1 on a small hub to ~−6.5 on a 10,000-side hub), through a logistic, is the chance shown (the
+ring on each card).
 
-| Kind | What | Weight |
+For every soft signal (names, handles, close spellings, name tokens, bio words, domains, pictures), rarity comes from
+an empirical-Bayes null frequency `q(x) = max(k / (N + 2), 1 / (N + exp(s0(x))))`, blending third-party occurrences `k`
+in your hub with an intrinsic surprisal `s0(x)` from a smoothed character-bigram language model trained on the hub's
+vocabulary. Close spellings subtract a noisy-channel edit cost (Damerau–Levenshtein distance; trailing-digit suffixes
+like `pippa22` ↔ `Pippa` cost less than arbitrary edits), so a 1-character typo in a rare handle still counts while a
+typo in a short common name does not. Matching a handle already containing the display name (`ravi_routes` + `Ravi`)
+does not double-count the name.
+
+In rough order of strength:
+
+| Kind | What | Weight (nats) |
 | --- | --- | --- |
-| `bridge` | a bridge's stand-in for the other | 9 |
-| `claims` | one side's profile names an account the other has; both ways or verified count more | 5.5 to 7 |
-| `contact` | the same phone number or email on both | 7 |
-| `name` | the same handle (3.8; a Matrix id's own part is its handle), a handle less its number that is the name on the other (`pippa22` and Pippa, 2.4), a rare full name (up to 3.7), close names (Jaro-Winkler), shared words; a phone number shown as a name is not one | to ~5 |
-| `picture` | the same picture (3.2), a similar one (1.6); a picture more than three sides have (a default) counts for nothing, nor does a mostly flat one (a letter picture: fewer than 12 of the hash's 64 bits set) | 1.6 to 3.2 |
-| `friends` | people known to be one person around both, weighted down by how big the group is | up to 3.5 |
-| `bio` | bios alike | up to 1.4 |
-| `handoff` | direct chats that hand over: one went quiet as the other began | 0.9 |
+| `bridge` | a bridge's stand-in for the other | ~11.6 |
+| `contact` | the same phone number or email on both | ~9 to 10 |
+| `claims` | one side's profile names an account the other has (verified / both ways count more), or a rare shared personal domain | ~6 to 10.4 |
+| `name` | exact handle, handle-less-digits, full name, noisy-channel close spelling, or rare shared name words — all scaled by empirical + character-LM surprisal (phone numbers shown as names are ignored) | ~0.4 to 5.5 |
+| `picture` | the same picture or a similar one (weighted by bit distance and rarity); a picture more than three sides have (a default) or a mostly flat letter picture (fewer than 12 of 64 bits set) counts for nothing | ~2 to 4.4 |
+| `friends` | people known to be one person around both, weighted by Adamic–Adar inverse-degree surprisal and group size (low-degree friends in small groups count far more than super-connectors) with correlation damping | up to 4.2 |
+| `bio` | rare shared bio words weighted by IDF + character-LM surprisal (excluding words already matched in names/handles), with correlation damping | up to 2.6 |
+| `handoff` | direct chats that hand over: one went quiet as the other began | 1.2 |
 | `model` | jev's reading (below) | ±2.2 |
-| `against` | both on the same network (one person seldom has two accounts you see there), or direct chats with both going on at once for over a month on one network | −2.6, −1.6 |
+| `against` | both on the same network (−2.6), simultaneous direct chats on one network (−1.6), different verified external accounts on the same platform (−3.0), or incompatible multi-word full names (−1.6) | −1.6 to −3.0 |
 
-The base is −3.1, so a shared name alone is not enough, and a claim alone nearly is. A pair under 35% is not shown
-unless asked for: from 15% up to that the page keeps them as fainter pairs (`faint`, at most 60), shown by the button
-at the end of the list. "Merge all over…" offers pairs at 90% or more.
+A pair under 35% is not shown unless asked for: from 15% up to that the page keeps them as fainter pairs (`faint`, at
+most 60), shown by the button at the end of the list. "Merge all over…" offers pairs at 90% or more.
 
-Weak leads add up. The same picture alone is about even odds; a similar one (a few bits of the hash apart) needs
-another lead, such as names alike or friends in common; four friends in common in small groups, and nothing else, come
-to a little over a third.
+Weak leads add up. A common first name alone fades out as your hub grows; a genuinely rare full name or handle lands in
+Likely; a rare handle plus a shared picture or friends crosses 90%.
 
 **Learning.** Once you have decided at least four pairs each way, a scale per kind is fitted to your decisions by
 logistic regression (merges are yes, including people you had already merged across networks; Not the same is no),

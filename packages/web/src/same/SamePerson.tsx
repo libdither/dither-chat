@@ -607,11 +607,12 @@ function Evidence({ e }: { e: P.MatchEvidence }) {
   const k = KIND[e.kind];
   const n = stepOf(e.weight);
   const scaleNote = e.scale !== undefined && e.rawWeight !== undefined ? ` (raw ${signed(e.rawWeight)} × ${e.scale}× learned)` : '';
+  const bits = signed(e.weight / Math.LN2);
   return (
     <li class={`sp-ev ${e.weight < 0 ? 'against' : e.weight >= 4 ? 'strong' : ''}`}>
       <Icon name={k.icon} size={13} />
       <span>{e.text}</span>
-      <span class="sp-ev-meta" title={`${k.label}: ${signed(e.weight)} log-odds${scaleNote} — counts ${e.weight < 0 ? 'against, ' : 'for '}${STEPS[n]}`}>
+      <span class="sp-ev-meta" title={`${k.label}: ${signed(e.weight)} log-odds (${bits} bits)${scaleNote} — counts ${e.weight < 0 ? 'against, ' : 'for '}${STEPS[n]}`}>
         <span class="sp-ev-num">{signed(e.weight)}</span>
         <span class="sp-ev-w" aria-label={`counts ${e.weight < 0 ? 'against' : 'for'} ${STEPS[n]}`}>
           {[0, 1, 2].map((i) => (
@@ -635,8 +636,8 @@ function WhyBreakdown({ s }: { s: P.MatchSuggestion }) {
     <div class="sp-why">
       <div class="sp-why-head">How the model reached {pct(s.p)}</div>
       <div class="sp-why-rows">
-        <div class="sp-why-row base">
-          <span>Starting baseline (prior{Math.abs(base - -3.1) >= 0.05 ? ' + learned bias' : ''})</span>
+        <div class="sp-why-row base" title={`${signed(base)} log-odds (${signed(base / Math.LN2)} bits)`}>
+          <span>Starting baseline (hub-size prior)</span>
           <span class="sp-why-num">{signed(base)}</span>
           <span class="sp-why-p">{pct(sigmoid(base))}</span>
         </div>
