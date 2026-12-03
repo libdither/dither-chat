@@ -420,7 +420,7 @@ export class SameMatches {
 
 /** A suggestion's raw (unscaled) evidence summed by kind: what a decision is learned from. */
 function byKind(x: P.MatchSuggestion): Record<string, number> {
-  const out: Record<string, number> = {};
+  const out: Record<string, number> = { _v: 3 };
   for (const e of x.evidence) out[e.kind] = (out[e.kind] ?? 0) + (e.rawWeight ?? e.weight);
   return out;
 }

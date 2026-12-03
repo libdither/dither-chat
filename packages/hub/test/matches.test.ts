@@ -12,6 +12,7 @@ import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { closeness } from '../src/closeness.ts';
 import { solveComponent } from '../src/match-cluster.ts';
+import { crowdStrangerPenalty, moderateLogOdds, placeOverlapLLR, propagateBridges } from '../src/match-graph.ts';
 import { CharLM, channelEditCost, editDistance, nullFreq, priorLogOdds, softMatchLLR } from '../src/match-info.ts';
 import { claimsOf, domainKey, fitScales, jaroWinkler, nameHandle, norm, ownKeys, pairKey, phoneKey, puppetOf, run } from '../src/matches.ts';
 import { keepAbout } from '../src/people.ts';
@@ -890,5 +891,190 @@ describe('cluster-level MAP partitioning and explaining away (Stage 2)', () => {
       s.db.close();
       rmSync(d, { recursive: true, force: true });
     }
+  });
+});
+
+describe('graph-structural propagation, calibrated uncertainty, and debiased learning (Stage 3)', () => {
+  test('fitScales stays class-balanced and never inflates name scale or bias on imbalanced hubs', () => {
+    const rows: { x: Record<string, number>; y: 0 | 1 }[] = [];
+    for (let i = 0; i < 40; i++) rows.push({ x: { name: 3.5 }, y: 1 });
+    for (let i = 0; i < 10; i++) rows.push({ x: { claims: 8, name: 3.5 }, y: 1 });
+    for (let i = 0; i < 6; i++) rows.push({ x: { name: 4.0 }, y: 0 });
+    const fit = fitScales(rows, -6.5)!;
+    expect(fit.scales.name).toBeLessThanOrEqual(1.05);
+    expect(fit.bias).toBeLessThanOrEqual(0.5);
+  });
+
+  test('placeOverlapLLR, crowdStrangerPenalty, and moderateLogOdds behave cleanly', () => {
+    const df = new Map<string, number>([
+      ['alpineclub', 4],
+      ['general', 200],
+      ['megaserver', 120],
+    ]);
+    const hit = placeOverlapLLR({ networks: new Set(['discord']), places: new Set(['Alpine Club']) }, { networks: new Set(['signal']), places: new Set(['Alpine Club']) }, df, 200, false);
+    expect(hit).not.toBeNull();
+    expect(hit!.weight).toBeGreaterThan(0.5);
+    expect(hit!.names).toEqual(['Alpine Club']);
+    // Same network is ignored; generic and oversized places are ignored.
+    expect(placeOverlapLLR({ networks: new Set(['discord']), places: new Set(['Alpine Club']) }, { networks: new Set(['discord']), places: new Set(['Alpine Club']) }, df, 200, false)).toBeNull();
+    expect(placeOverlapLLR({ networks: new Set(['discord']), places: new Set(['General']) }, { networks: new Set(['signal']), places: new Set(['General']) }, df, 200, false)).toBeNull();
+    expect(placeOverlapLLR({ networks: new Set(['discord']), places: new Set(['Mega Server']) }, { networks: new Set(['signal']), places: new Set(['Mega Server']) }, df, 200, false)).toBeNull();
+    // Damped when friends already fired.
+    const damped = placeOverlapLLR({ networks: new Set(['discord']), places: new Set(['Alpine Club']) }, { networks: new Set(['signal']), places: new Set(['Alpine Club']) }, df, 200, true)!;
+    expect(damped.weight).toBeLessThan(hit!.weight);
+
+    // Passive crowd stranger penalty fires only without corroboration and >= 40 members.
+    expect(crowdStrangerPenalty({ direct: false, around: new Map(), minGroupSize: 120 }, { direct: true, around: new Map(), minGroupSize: 2 }, false)?.weight).toBeLessThan(-0.8);
+    expect(crowdStrangerPenalty({ direct: false, around: new Map(), minGroupSize: 120 }, { direct: true, around: new Map(), minGroupSize: 2 }, true)).toBeNull();
+    expect(crowdStrangerPenalty({ direct: false, around: new Map(), minGroupSize: 12 }, { direct: true, around: new Map(), minGroupSize: 2 }, false)).toBeNull();
+
+    // Epistemic uncertainty moderation: hard links & negative log-odds untouched; single-signal name-only moderated.
+    expect(moderateLogOdds(3.2, { hasHardLink: true, positiveKinds: ['claims'], hasStrongPicture: false, hasStrongFriends: false, missingProfiles: 2, missingPictures: true }).delta).toBe(0);
+    expect(moderateLogOdds(-1.5, { hasHardLink: false, positiveKinds: ['name'], hasStrongPicture: false, hasStrongFriends: false, missingProfiles: 2, missingPictures: true }).delta).toBe(0);
+    const singleMod = moderateLogOdds(2.6, { hasHardLink: false, positiveKinds: ['name'], hasStrongPicture: false, hasStrongFriends: false, missingProfiles: 2, missingPictures: true });
+    expect(singleMod.delta).toBeLessThan(-0.3);
+    expect(singleMod.zMod).toBeGreaterThan(0);
+    const multiMod = moderateLogOdds(2.6, { hasHardLink: false, positiveKinds: ['name', 'picture'], hasStrongPicture: true, hasStrongFriends: false, missingProfiles: 0, missingPictures: false });
+    expect(Math.abs(multiMod.delta)).toBeLessThan(Math.abs(singleMod.delta));
+  });
+
+  test('common first name with digit-handle + unrelated handle + large server never double-counts or hits 99%', () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-matches-nondbl-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const acc = (network: P.Network, self: string) => {
+        const a = s.createAccount({ network, label: network, color: '#111', adapter: network });
+        s.ingest(a, { t: 'status', status: 'online', self: { nativeId: self, displayName: 'Me', isSelf: true } });
+        return a;
+      };
+      const dc = acc('discord', 'me-d');
+      const sg = acc('signal', 'me-s');
+      const mx = acc('matrix', '@me:matrix.example');
+
+      // Seed a 55-member Discord server containing 10 distinct people named "Alex" plus filler members.
+      const now = Date.now();
+      const spId = hubId('spc', 'discord', 'big-srv');
+      s.db.query(`INSERT INTO space (id, network, native_id, kind, name, updated_at) VALUES (?, 'discord', 'big-srv', 'community', 'Big Public Server', ?)`).run(spId, now);
+      const addMem = s.db.query(`INSERT INTO membership (space_id, identity_id, source, first_seen, last_seen) VALUES (?, ?, 'walk', ?, ?)`);
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'alex-dc', displayName: 'alex', handle: 'alex42' } });
+      addMem.run(spId, did('alex-dc'), now, now);
+      for (let i = 0; i < 9; i++) {
+        s.ingest(dc, { t: 'identity', identity: { nativeId: `alex-extra-${i}`, displayName: 'Alex', handle: `alex_extra_${i}` } });
+        addMem.run(spId, did(`alex-extra-${i}`), now, now);
+      }
+      for (let i = 0; i < 45; i++) {
+        s.ingest(dc, { t: 'identity', identity: { nativeId: `member-${i}`, displayName: `Member ${i}`, handle: `mem${i}x` } });
+        addMem.run(spId, did(`member-${i}`), now, now);
+      }
+
+      // Unrelated Matrix user named "Alex" with unrelated handle, and Signal DM named "Alex".
+      s.ingest(mx, { t: 'identity', identity: { nativeId: '@bramble:matrix.example', displayName: 'Alex', handle: '@bramble:matrix.example' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'uuid-alex-sg', displayName: 'Alex', handle: '+1 555 0188' } });
+      s.ingest(sg, { t: 'conversation', conversation: { nativeId: 'dm-alex', shape: 'direct', participants: ['me-s', 'uuid-alex-sg'] } });
+      s.ingest(sg, { t: 'message', live: false, message: { nativeId: 'm1', conversation: 'dm-alex', author: 'uuid-alex-sg', ts: now - 1000, body: 'hey' } });
+
+      const r = run(s.db);
+      const all = [...r.suggestions, ...r.faint];
+      const dcMx = all.find((x) => x.key === pairKey(did('alex-dc'), mid('@bramble:matrix.example')));
+      const dcSg = all.find((x) => x.key === pairKey(did('alex-dc'), sid('uuid-alex-sg')));
+
+      // Neither pair should reach shown suggestions (>= 35%), no bogus 3-way group should form, and no pair should ever
+      // have 2 'name' evidence entries for the same 4-letter first name.
+      expect(dcMx === undefined || dcMx.p < 0.35).toBe(true);
+      expect(dcSg === undefined || dcSg.p < 0.35).toBe(true);
+      for (const p of [dcMx, dcSg].filter((x): x is P.MatchSuggestion => !!x)) {
+        expect(p.evidence.filter((e) => e.kind === 'name').length).toBeLessThanOrEqual(1);
+      }
+      expect(r.groups.some((g) => g.sides.includes(did('alex-dc')))).toBe(false);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  test('Pass-2 soft-bridge propagation discovers cross-network alias pairs through unmerged high-confidence friends', () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-matches-prop-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const acc = (network: P.Network, self: string) => {
+        const a = s.createAccount({ network, label: network, color: '#111', adapter: network });
+        s.ingest(a, { t: 'status', status: 'online', self: { nativeId: self, displayName: 'Me', isSelf: true } });
+        return a;
+      };
+      const dc = acc('discord', 'me-d');
+      const sg = acc('signal', 'me-s');
+      const now = Date.now();
+
+      // Add background population so inverse-degree Adamic-Adar surprisal is meaningful.
+      for (let i = 0; i < 40; i++) {
+        s.ingest(dc, { t: 'identity', identity: { nativeId: `bg-${i}`, displayName: `Person ${i}`, handle: `person_${i}` } });
+      }
+
+      // Three unmerged bridge friends (B1, B2, B3) who match cleanly in Pass 1 via phone numbers in Discord bios.
+      for (const [id, name, phone] of [
+        ['b1', 'Bram', '+1 555 0141'],
+        ['b2', 'Cleo', '+1 555 0142'],
+        ['b3', 'Daria', '+1 555 0144'],
+      ] as const) {
+        s.ingest(dc, { t: 'identity', identity: { nativeId: `${id}-d`, displayName: name, handle: `${id}_dc` } });
+        s.ingest(sg, { t: 'identity', identity: { nativeId: `${id}-s`, displayName: name, handle: phone } });
+        keepAbout(s, did(`${id}-d`), dc.id, 'discord', { bio: `signal ${phone}` }, now);
+      }
+
+      // Target alias pair ("Kestrel" on Discord, "Sol" on Signal) share ZERO names/handles/avatars, ONLY small groups
+      // with the three unmerged bridge friends (and a matching cross-network small group name).
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'target-d', displayName: 'Kestrel', handle: 'kestrel_x' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'target-s', displayName: 'Sol', handle: '+1 555 0143' } });
+
+      s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'grp-dc-1', shape: 'group', name: 'Canyon Crew', participants: ['me-d', 'b1-d', 'b2-d', 'target-d'] } });
+      s.ingest(sg, { t: 'conversation', conversation: { nativeId: 'grp-sg-1', shape: 'group', name: 'Canyon Crew', participants: ['me-s', 'b1-s', 'b2-s', 'target-s'] } });
+      s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'grp-dc-2', shape: 'group', name: 'Route Planning', participants: ['me-d', 'b3-d', 'target-d'] } });
+      s.ingest(sg, { t: 'conversation', conversation: { nativeId: 'grp-sg-2', shape: 'group', name: 'Route Planning', participants: ['me-s', 'b3-s', 'target-s'] } });
+
+      const r = run(s.db);
+      const all = [...r.suggestions, ...r.faint];
+      const target = all.find((x) => x.key === pairKey(did('target-d'), sid('target-s')));
+      expect(target).toBeDefined();
+      expect(target!.p).toBeGreaterThanOrEqual(0.15);
+      expect(target!.evidence.some((e) => e.kind === 'friends' && e.text.includes('likely-shared'))).toBe(true);
+      expect(target!.sharedPlaces).toContain('Canyon Crew');
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  test('propagateBridges unit check ignores low-confidence and cross-cluster inconsistent seeds', () => {
+    const sides = new Map([
+      ['u', { id: 'u', name: 'U', networks: new Set<P.Network>(['discord']), around: new Map([['a', 0.5]]), direct: false, minGroupSize: 4, places: new Set<string>() }],
+      ['v', { id: 'v', name: 'V', networks: new Set<P.Network>(['signal']), around: new Map([['b', 0.5]]), direct: false, minGroupSize: 4, places: new Set<string>() }],
+      ['a', { id: 'a', name: 'A', networks: new Set<P.Network>(['discord']), around: new Map([['u', 0.5]]), direct: false, minGroupSize: 4, places: new Set<string>() }],
+      ['b', { id: 'b', name: 'B', networks: new Set<P.Network>(['signal']), around: new Map([['v', 0.5]]), direct: false, minGroupSize: 4, places: new Set<string>() }],
+    ]);
+    // Low-confidence seed ignored.
+    expect(propagateBridges(sides, [{ a: 'u', b: 'v', p: 0.5 }], new Map(), 100).scores.size).toBe(0);
+    // Cross-cluster conflicting seed ignored.
+    expect(
+      propagateBridges(
+        sides,
+        [{ a: 'u', b: 'v', p: 0.9 }],
+        new Map([
+          ['u', 1],
+          ['v', 2],
+        ]),
+        100,
+      ).scores.size,
+    ).toBe(0);
+    // Consistent high-confidence seed propagates to (a, b).
+    const ok = propagateBridges(
+      sides,
+      [{ a: 'u', b: 'v', p: 0.95 }],
+      new Map([
+        ['u', 1],
+        ['v', 1],
+      ]),
+      100,
+    );
+    expect(ok.scores.get('a+b')?.weight).toBeGreaterThan(0.5);
   });
 });

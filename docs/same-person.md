@@ -67,11 +67,11 @@ In rough order of strength:
 | `claims` | one side's profile names an account the other has (verified / both ways count more), or a rare shared personal domain | ~6 to 10.4 |
 | `name` | exact handle, handle-less-digits, full name, noisy-channel close spelling, or rare shared name words — all scaled by empirical + character-LM surprisal (phone numbers shown as names are ignored) | ~0.4 to 5.5 |
 | `picture` | the same picture or a similar one (weighted by bit distance and rarity); a picture more than three sides have (a default) or a mostly flat letter picture (fewer than 12 of 64 bits set) counts for nothing | ~2 to 4.4 |
-| `friends` | people known to be one person around both, weighted by Adamic–Adar inverse-degree surprisal and group size (low-degree friends in small groups count far more than super-connectors) with correlation damping | up to 4.2 |
+| `friends` | people known to be one person around both (plus likely-shared contacts discovered via Pass-2 provisional bridges and rare cross-network shared group/place names), weighted by Adamic–Adar inverse-degree surprisal and group size with correlation damping | up to 4.2 |
 | `bio` | rare shared bio words weighted by IDF + character-LM surprisal (excluding words already matched in names/handles), with correlation damping | up to 2.6 |
 | `handoff` | direct chats that hand over: one went quiet as the other began | 1.2 |
 | `model` | jev's reading (below) | ±2.2 |
-| `against` | both on the same network (−2.6), simultaneous direct chats on one network (−1.6), different verified external accounts on the same platform (−3.0), or incompatible multi-word full names (−1.6) | −1.6 to −3.0 |
+| `against` | both on the same network (−2.6), simultaneous direct chats on one network (−1.6), different verified external accounts on the same platform (−3.0), incompatible multi-word full names (−1.6), unrelated explicit handles on a name-only match (−0.75), or a side only seen in a large server (40+ members) with no shared contacts (up to −1.6) | −0.75 to −3.0 |
 
 A pair under 35% is not shown unless asked for: from 15% up to that the page keeps them as fainter pairs (`faint`, at
 most 60), shown by the button at the end of the list. "Merge all over…" offers pairs at 90% or more.
@@ -89,10 +89,19 @@ Gibbs sweeps. As a result, a strong match explains away competing accounts on th
 probability mass instead of inflating, and **Groups** come directly from the MAP partition rather than blind connected
 components. When cluster context shifts a pair's score, the card and `Why XX%?` breakdown show the `Cluster` delta.
 
+**Graph propagation & calibrated uncertainty.** After Pass 1's MAP partition (`match-graph.ts`), high-confidence
+provisional matches (`>= 75%`, consistent within the MAP partition) act as soft cross-network bridges in Pass 2,
+discovering 2-hop likely-shared contacts (and brand-new cross-network candidates sharing 2+ strong bridges) even before
+those friends are manually merged. Finally, positive log-odds are moderated with MacKay's logistic-normal uncertainty
+factor `1 / sqrt(1 + (pi / 8) * sigma^2)` so a single-signal name match with unfetched profiles stays humble instead of
+claiming 99%, while hard proofs and multi-signal matches stay sharp (`Uncertainty` row in `Why XX%?`).
+
 **Learning.** Once you have decided at least four pairs each way, a scale per kind is fitted to your decisions by
-logistic regression (merges are yes, including people you had already merged across networks; Not the same is no),
-pulled toward 1 so a few decisions move it a little. The page's status line says how many it has learned from and
-whether it uses them yet. Each decision keeps the evidence as it was then (`match_decision.features`).
+class-balanced, prior-preserving logistic regression (fresh per-network features from people you merged are yes;
+recomputed features for Not the same pairs are no). Balancing classes prevents automatic merges from drowning out
+Not-the-same corrections, and bounding `name <= 1.05` and `bias <= 0.5` preserves the `ln(N)` cancellation with the
+hub-size prior so common names never get amplified on large hubs. The page's status line says how many it has learned
+from and whether it uses them yet.
 
 **jev**, the machine's local yes/no model (docs/deploy.md, "Categories and local models"), reads both profiles of up to
 40 pairs in the uncertain middle (25% to 90%) after a run; its answer is kept in `match_model` with a hash of what it
