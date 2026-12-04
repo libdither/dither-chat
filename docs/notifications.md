@@ -871,13 +871,22 @@ decide what one costs, and the hub sends them only where they are cheap or cappe
 - **Never** Safari (its push service drops all of a site's subscriptions after three pushes that show nothing), any
   other push service (Edge's, ntfy), a phone's browser (its label says Android, iPhone or iPad), or a registration
   whose label says Safari.
-- **Ten minutes, one topic.** A clear lives 600 s at the push service (`TTL`): a browser away longer tidies up when
-  the app opens. It has the header `Topic: clear` (RFC 8030: at most 32 URL-safe base64 characters, per
-  subscription), so a clear still waiting at the push service is replaced by the next one rather than queued behind
-  it, and a browser that comes back gets one push, which costs at most once. Because a replaced clear never arrives,
-  each clear carries again everything the clears of the last ten minutes carried (`more`, 40 tags at most); `upTo`
-  keeps that harmless. Alerts have no topic, so a clear never takes an alert's place. A push service that ignores
-  the topic delivers each clear, and the hub has counted each one against the cap.
+- **Ten minutes, per-conversation and clear topics.** A clear lives 600 s at the push service (`TTL`): a browser away
+  longer tidies up when the app opens. Desktop browser alerts use the same 600 s `TTL` (`DESKTOP_ALERT_TTL`) so a laptop
+  asleep for hours does not wake up to a flood of stale alerts whose clears have already expired (phones and `keep`/test
+  pushes keep the default 24-hour TTL). Regular message pushes carry a per-conversation `Topic` (`c_<16-char hash>`), so
+  bursts for one chat collapse to the latest update at the relay; clears use the separate header `Topic: clear` (RFC
+  8030: at most 32 URL-safe base64 characters, per subscription), so a clear waiting at the push service is replaced by
+  the next one without displacing any chat's alert, and carries everything cleared in the last ten minutes (`more`, 40
+  tags at most). A push service that ignores the topic delivers each clear, and the hub has counted each one against the
+  cap.
+- **Stale wake-up check.** When a regular push arrives in `sw.js` with a newest message at least 30 s old (for instance,
+  after a laptop wakes from sleep), the service worker briefly asks `GET /api/push/still-unread?tag=…&ts=…` (1.5 s
+  timeout, failing open if offline) before making noise. If the conversation was already read past `ts`, it shows
+  silently and closes immediately just like a push arriving while a window is focused.
+- **Live incoming-call log lines.** Incoming call-offer log messages (`kind: 'call'`, e.g. *Incoming voice/video call*)
+  triage as `silent` because live calls already trigger a dedicated ring notification (`callstate.ts`); missed calls
+  still triage normally.
 - **Counted before it goes,** so a slow push service cannot let two clears past one cap; one the push service did not
   take is not counted and its notification is still known to show. What an alert shows is noted as each browser's
   push is taken, not once every push server has answered, so a tap or a swipe reported meanwhile is not lost.

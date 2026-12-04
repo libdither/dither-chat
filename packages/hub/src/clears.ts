@@ -35,6 +35,11 @@ type Row = Record<string, any>;
 /** A clear waits this long (seconds) at the push server for a browser that is away; after that a page start tidies up. */
 export const CLEAR_TTL = 600;
 /**
+ * Desktop browser alerts expire at the push server after the same window as their clears: a laptop asleep for hours
+ * does not wake up to a flood of stale alerts whose clears already expired. Phones keep the default 24-hour TTL.
+ */
+export const DESKTOP_ALERT_TTL = 600;
+/**
  * One topic for every clear to a registration (topics are per subscription): a clear waiting at the push server is
  * replaced by the next, which carries everything the replaced one did (`carried`), so a browser that comes back gets
  * one push, not one per chat, and at most one of them costs anything.

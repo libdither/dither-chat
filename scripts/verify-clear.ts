@@ -7,7 +7,12 @@
  *   3. a notification left from while the app was closed goes when it starts again; one of a chat still unread stays,
  *      and so do one newer than its chat's read and a reminder (`keep`);
  *   4. with no window of the app open, a `{ clear }` push closes its notifications, but not one newer than `upTo` nor
- *      a reminder, and shows nothing.
+ *      a reminder, and shows nothing;
+ *   5. with a focused window open, an incoming alert push is suppressed silently and closed at once;
+ *   6. with no window open, a stale delayed push (>30 s old) checks `/api/push/still-unread` and suppresses an already-
+ *      read chat while showing an unread one;
+ *   7. with the activity log disabled, an alert's `active_notification` survives a hub restart so reading that chat
+ *      afterwards still emits `cleared`.
  * Pushes go to the worker over DevTools (ServiceWorker.deliverPushMessage): headless Chromium cannot reach a relay.
  * Every line says when it was printed; a wait that runs out says what the worker held then (its windows and its
  * notifications). The worker's notifications are read only once each push has shown its own (sw.js marks
@@ -59,15 +64,19 @@ async function until<T>(what: string, f: () => Promise<T | null | undefined | fa
   }
 }
 
-const hub = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-  cwd: REPO,
-  // No background chatter in the demo world (as verify-perf.ts): only the messages this sends get answers.
-  env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0' },
-  stdout: 'ignore',
-  stderr: 'inherit',
-});
-await until('the hub to answer', () => fetch(`${url}/api/health`).then((r) => r.ok), 60_000);
-note('the hub answers');
+const startHub = async () => {
+  const proc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
+    cwd: REPO,
+    // No background chatter in the demo world (as verify-perf.ts): only the messages this sends get answers.
+    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0' },
+    stdout: 'ignore',
+    stderr: 'inherit',
+  });
+  await until('the hub to answer', () => fetch(`${url}/api/health`).then((r) => r.ok), 60_000);
+  note('the hub answers');
+  return proc;
+};
+let hub = await startHub();
 
 const { page: p, close, port: devtools } = await launch();
 try {
@@ -215,6 +224,68 @@ try {
   );
   check(!left.some((n) => n.tag === a), 'a clear push closes the notification read up to its upTo');
   check(left.some((n) => n.tag === b) && left.some((n) => n.tag === reminded.id) && left.length === before - 1, 'and leaves the one with a newer message and the reminder, showing nothing of its own', left.map((n) => `${n.title}:${n.tag}`));
+
+  // 5. With a focused window open, an alert push is shown silently and closed immediately.
+  await fresh('dither:tidied');
+  await p.send('Page.bringToFront');
+  await p.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await until('the worker to see a focused visible window', async () => (await windows()).some((w) => w.focused && w.visibilityState === 'visible'));
+  await p.evalWorker('/sw.js', `performance.clearMarks('dither:suppressed')`);
+  const focusedTag = unread!.id;
+  await deliver({ ...alert, conversationId: focusedTag, lines: [{ ...alert.lines[0], ts: Date.now() }] });
+  const suppressedMarks = () => p.evalWorker<string[]>('/sw.js', `performance.getEntriesByName('dither:suppressed').map((m) => m.detail)`);
+  await until('the focused push to be suppressed', async () => (await suppressedMarks()).includes(focusedTag), 20_000, suppressedMarks);
+  check(!(await inPage()).some((n) => n.tag === focusedTag), 'a push while a window is focused is suppressed and leaves no notification up', await inPage());
+
+  // 6. Stale delayed push (>30 s old) with no window open: already-read chat is suppressed via /api/push/still-unread,
+  // while an unread chat still shows.
+  await p.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  const staleReadAt = Date.now();
+  check((await call('POST', `/api/conversations/${conv}/read`, { upToTs: staleReadAt })).ok, 'the read chat is marked read before the stale push');
+  const staleTs = staleReadAt - 60_000;
+  const checkRead = (await (await call('GET', `/api/push/still-unread?tag=${encodeURIComponent(conv)}&ts=${staleTs}`)).json()) as { unread: boolean };
+  check(checkRead.unread === false, '/api/push/still-unread reports false for the read chat', checkRead);
+  let staleUnread = '';
+  for (const c of boot.conversations) {
+    if (c.id === conv || c.id === newer.id || c.id === reminded.id) continue;
+    const r = (await (await call('GET', `/api/push/still-unread?tag=${encodeURIComponent(c.id)}&ts=${staleTs}`)).json()) as { unread: boolean };
+    if (r.unread) {
+      staleUnread = c.id;
+      break;
+    }
+  }
+  check(!!staleUnread, 'found a chat still unread past staleTs', staleUnread);
+  await away();
+  await p.evalWorker('/sw.js', `performance.clearMarks('dither:shown'); performance.clearMarks('dither:suppressed')`);
+  // Deliver one at a time: the suppressed push calls getNotifications(), which in Chromium can drop another push's
+  // notification that is still on its way to the screen (DoReadAllNotificationDataForServiceWorkerRegistration).
+  await deliver({ ...alert, conversationId: conv, lines: [{ ...alert.lines[0], ts: staleTs }] });
+  await until('the stale read push to be suppressed', async () => (await suppressedMarks()).includes(conv), 20_000, suppressedMarks);
+  await deliver({ ...alert, conversationId: staleUnread, lines: [{ ...alert.lines[0], ts: staleTs }] });
+  await until('the stale unread push to show', async () => (await p.evalWorker<string[]>('/sw.js', `performance.getEntriesByName('dither:shown').map((m) => m.detail)`)).includes(staleUnread), 20_000);
+  const afterStale = await inWorker();
+  check(!afterStale.some((n) => n.tag === conv), 'a stale delayed push for an already-read chat is suppressed via /api/push/still-unread', afterStale.map((n) => n.tag));
+  check(afterStale.some((n) => n.tag === staleUnread), 'a stale delayed push for an unread chat still shows', afterStale.map((n) => n.tag));
+
+  // 7. With the activity log disabled, active_notification persists across a hub restart so reading still clears.
+  events.length = 0;
+  await fresh('dither:tidied');
+  check((await call('PUT', '/api/activity/settings', { enabled: false })).ok, 'activity log disabled');
+  check((await call('POST', `/api/conversations/${conv}/send`, { body: 'still around?' })).ok, 'sent a second message to the Always-alert DM');
+  const notify2 = await event((e) => e.t === 'notify' && e.conversationId === conv && e.messageId !== notify.messageId);
+  check(!!notify2.messageId, 'the second answer triggered a live alert while activity log is off', notify2.messageId);
+  // Leave the page before stopping the hub so background page requests do not race the shutdown.
+  await away();
+  // Restart the hub on the same data directory and port: in-memory state is wiped, only SQLite remains.
+  hub.kill();
+  await hub.exited;
+  hub = await startHub();
+  events.length = 0;
+  await fresh('dither:tidied');
+  check((await call('POST', `/api/conversations/${conv}/read`, {})).ok, 'the DM is read after hub restart');
+  const clearedAfterRestart = await event((e) => e.t === 'cleared' && !!e.reads?.some((r) => r.id === conv));
+  check(!!clearedAfterRestart.reads?.some((r) => r.id === conv), 'the hub still emits cleared after restart with activity log off', clearedAfterRestart);
+
   if (p.errors.length) check(false, 'no page errors', p.errors);
 } catch (e) {
   check(false, 'ran to the end', String(e));

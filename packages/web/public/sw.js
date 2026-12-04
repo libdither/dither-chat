@@ -509,6 +509,25 @@ async function tellPages(records) {
   for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage({ t: 'arrived', records });
 }
 
+/** A push whose newest message is at least this old when delivered (e.g. laptop waking from sleep) checks with the hub before buzzing. */
+const STALE_CHECK_MS = 30_000;
+const EPOCH_MS_FLOOR = 1_000_000_000_000;
+
+/** For delayed pushes, ask the hub briefly whether the tag is still unread past `ts`; offline/timeout defaults to true. */
+async function stillUnread(d) {
+  if (d.test || d.keep || d.call || !d.conversationId) return true;
+  const ts = newest(d);
+  if (typeof ts !== 'number' || ts < EPOCH_MS_FLOOR || Date.now() - ts < STALE_CHECK_MS) return true;
+  try {
+    const res = await fetch(`/api/push/still-unread?tag=${encodeURIComponent(d.conversationId)}&ts=${ts}`, { signal: AbortSignal.timeout(1500) });
+    if (!res.ok) return true;
+    const body = await res.json().catch(() => null);
+    return body?.unread !== false;
+  } catch {
+    return true;
+  }
+}
+
 self.addEventListener('push', (e) => {
   let d = {};
   try {
@@ -527,14 +546,19 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     (async () => {
       await arrived;
-      // Check for a focused page first: Safari revokes subscriptions that receive a push and show nothing, so show it
-      // silently before closing it rather than buzzing while you are looking at the app.
+      // Check for a focused page (or a stale delayed push already read elsewhere) first: Safari revokes subscriptions
+      // that receive a push and show nothing, so show silently before closing rather than buzzing.
       const clients = await self.clients.matchAll({ type: 'window' });
       const looking = clients.some((c) => c.focused && c.visibilityState === 'visible');
-      const tag = await show(looking && !d.test ? { ...d, alert: false } : d);
-      if (looking && !d.test) (await self.registration.getNotifications({ tag })).forEach((n) => n.close());
+      const staleRead = !looking && !(await stillUnread(d));
+      const suppress = (looking || staleRead) && !d.test;
+      const tag = await show(suppress ? { ...d, alert: false } : d);
+      if (suppress) {
+        (await self.registration.getNotifications({ tag })).forEach((n) => n.close());
+        performance.mark('dither:suppressed', { detail: tag });
+      }
       await outcome(d, 'delivered');
-      await outcome(d, looking ? 'suppressed' : 'shown', looking ? { pageOpen: true } : seenHere(d, clients));
+      await outcome(d, suppress ? 'suppressed' : 'shown', suppress ? { pageOpen: looking } : seenHere(d, clients));
       await keeping;
     })(),
   );
