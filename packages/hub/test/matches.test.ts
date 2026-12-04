@@ -882,6 +882,8 @@ describe('cluster-level MAP partitioning and explaining away (Stage 2)', () => {
       expect(mothGroup!.sides).toHaveLength(3);
       const mothPair = r.suggestions.find((x) => x.key === pairKey(did('moth-d'), mid('@mothlight:matrix.example')));
       expect(mothPair?.clusterDelta ?? 0).toBeGreaterThan(0);
+      expect(mothPair?.clusterReason).toContain('Both also match');
+      expect(mothPair?.clusterReason).toContain('Telegram');
 
       // User 'no' veto between two sides of Moth prevents the 3-way group from forming.
       s.db.query(`INSERT INTO match_decision (key, decision, until, features, at) VALUES (?, 'no', NULL, NULL, ?)`).run(pairKey(did('moth-d'), hubId('idn', 'telegram', 'moth-tg')), now);

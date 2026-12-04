@@ -169,3 +169,82 @@
   margin: 4px 0 0;
   padding-left: 16px;
 }
+.sp-card.focused {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.sp-keys-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+@media (max-width: 720px) {
+  .sp-keys-hint {
+    display: none;
+  }
+}
+.sp-name-match {
+  color: color-mix(in srgb, var(--good) 85%, var(--text));
+}
+.sp-id.matched {
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--good) 16%, transparent);
+  color: var(--text);
+}
+.sp-id.conflict {
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
+}
+.sp-group-pick {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+.sp-group-pick.off {
+  opacity: 0.45;
+}
+.sp-group-pick .sp-side {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sp-pick-box {
+  margin-top: 16px;
+  flex: none;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.sp-zoom {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.sp-zoom-side {
+  margin: 0;
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  text-align: center;
+}
+.sp-zoom-side img {
+  width: 180px;
+  height: 180px;
+  max-width: 100%;
+  object-fit: cover;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-soft);
+}
+.sp-zoom-side figcaption {
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.sp-zoom-side figcaption b {
+  font-size: 14px;
+  color: var(--text);
+}

@@ -876,6 +876,12 @@ function rawTokensFor(s: Side, normalized: string): string[] {
 
 const netName = (n: Network) => NETWORK_META[n]?.name ?? n;
 const on = (s: Side) => [...s.networks].map(netName).join(' and ');
+/** Concise, unambiguous label for a side inside cluster explanations (`Sam Rivera (Signal)`, `Moth (Telegram · mothlight)`). */
+function sideTag(s: Side): string {
+  const net = on(s);
+  const h = s.idents.map((i) => nameHandle(i.network, i.handle)).find((x): x is string => !!x && x.toLowerCase() !== s.name.toLowerCase());
+  return h ? `${s.name} (${net} · ${h})` : `${s.name} (${net})`;
+}
 
 /** Verified external accounts a side holds (verified profile links + verified-equivalent own network accounts). */
 function verifiedByService(s: Side): Map<string, Set<string>> {
@@ -1595,7 +1601,7 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
               // Find the strongest rival claiming either side.
               let bestRivalP = 0;
               let bestOwner = '';
-              let bestRival = '';
+              let bestRival: Side | undefined;
               for (const other of comp) {
                 if (other === aId || other === bId) continue;
                 const pa = sol.marginals.get(pairKey(aId, other)) ?? 0;
@@ -1603,21 +1609,59 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
                 if (pa > bestRivalP) {
                   bestRivalP = pa;
                   bestOwner = L.sides.get(aId)?.name ?? 'One account';
-                  bestRival = L.sides.get(other)?.name ?? 'another account';
+                  bestRival = L.sides.get(other);
                 }
                 if (pb > bestRivalP) {
                   bestRivalP = pb;
                   bestOwner = L.sides.get(bId)?.name ?? 'One account';
-                  bestRival = L.sides.get(other)?.name ?? 'another account';
+                  bestRival = L.sides.get(other);
                 }
               }
-              if (bestRival && bestRivalP >= marg + 0.12) entry.clusterReason = `Explained away: ${bestOwner} matches ${bestRival} more strongly`;
-              else if (bestRival && bestRivalP >= 0.25) entry.clusterReason = `Split between competing matches (including ${bestRival})`;
-              else entry.clusterReason = 'Held back by a conflict elsewhere in this group';
+              const rivalLabel = bestRival ? sideTag(bestRival) : '';
+              if (rivalLabel && bestRivalP >= marg + 0.12) entry.clusterReason = `Explained away: ${bestOwner} matches ${rivalLabel} (${Math.round(bestRivalP * 100)}%) more strongly`;
+              else if (rivalLabel && bestRivalP >= 0.25) entry.clusterReason = `Split between competing matches (including ${rivalLabel}, ${Math.round(bestRivalP * 100)}%)`;
+              else entry.clusterReason = `Held back by a conflict elsewhere in this ${comp.length}-account group`;
             } else {
-              const mates = (clusterOf.get(aId) ?? []).filter((id) => id !== aId && id !== bId);
-              const via = mates.length ? L.sides.get(mates[0])?.name : undefined;
-              entry.clusterReason = via ? `Reinforced by a shared cluster with ${via}` : 'Reinforced by other links in this cluster';
+              // Prefer a 3rd bridging account that connects strongly to BOTH a and b (naming its network so identical
+              // display names stay distinguishable); otherwise explain which rival was pulled away.
+              const inSameCluster = new Set((clusterOf.get(aId) ?? []).filter((id) => id !== aId && id !== bId));
+              let bestBridge: Side | undefined;
+              let bestBridgeP = 0;
+              let bestInMap = false;
+              for (const other of comp) {
+                if (other === aId || other === bId) continue;
+                const pa = sol.marginals.get(pairKey(aId, other)) ?? 0;
+                const pb = sol.marginals.get(pairKey(bId, other)) ?? 0;
+                const mp = Math.min(pa, pb);
+                const inMap = inSameCluster.has(other);
+                if (mp >= 0.2 && (inMap && !bestInMap ? true : inMap === bestInMap && mp > bestBridgeP)) {
+                  bestBridgeP = mp;
+                  bestBridge = L.sides.get(other);
+                  bestInMap = inMap;
+                }
+              }
+              if (bestBridge) {
+                entry.clusterReason = `Both also match ${sideTag(bestBridge)} (${Math.round(bestBridgeP * 100)}%)`;
+              } else {
+                // Boosted via explaining-away of a rival elsewhere in the component.
+                let rivalWinner: Side | undefined;
+                let rivalWinP = 0;
+                for (const other of comp) {
+                  if (other === aId || other === bId) continue;
+                  for (const partner of comp) {
+                    if (partner === other || partner === aId || partner === bId) continue;
+                    const pp = sol.marginals.get(pairKey(other, partner)) ?? 0;
+                    if (pp > rivalWinP) {
+                      rivalWinP = pp;
+                      rivalWinner = L.sides.get(partner);
+                    }
+                  }
+                }
+                entry.clusterReason =
+                  rivalWinner && rivalWinP >= 0.5
+                    ? `Stronger because a competing account paired with ${sideTag(rivalWinner)} (${Math.round(rivalWinP * 100)}%) instead`
+                    : `Boosted by joint scoring across this ${comp.length}-account group`;
+              }
             }
           }
         }
