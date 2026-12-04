@@ -197,14 +197,18 @@ try {
   await p.until(`!document.querySelector('.link-banner')`, 8000);
   check(!(await bootstrap()).requests.some((r: any) => r.id === wrenReq.id), 'Decline from the banner answers it, and the banner goes');
 
-  // 5. A request you sent: no bar over its DM; a mark by the line under the name, a note over the message box, Cancel.
+  // 5. A request you sent: no bar over its DM; a mark by the line under the name, a note above the route line, Cancel.
   const opened = await fetch(`${hub}/api/directs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ accountId: DALT, peer: mara.nativeId }) }).then((r) => r.json());
   const maraConv = opened.conversation?.id;
   check(opened.conversation?.pending?.incoming === false, 'the DM with someone you asked carries the request', opened.conversation?.pending);
   await open(`#/inbox/c/${maraConv}`, '.conv-head .req-sent');
   const mark = await p.eval<string>(`document.querySelector('.conv-head .req-sent')?.getAttribute('title') ?? ''`);
   check(mark === 'Friend request sent on Discord from alt' && !(await has('.link-banner')), 'the header marks "Friend request sent" from alt, and no bar', mark);
-  check((await text('.req-sent-note')).includes("Discord: they haven't accepted your friend request from alt yet") && (await has('.req-sent-note [data-remove="requested"]')), 'the message box notes it, with Cancel request', await text('.req-sent-note'));
+  check((await text('.req-sent-note')).includes("Discord: they haven't accepted your friend request from alt yet") && (await has('.req-sent-note [data-remove="requested"]')), 'the note above the route line says so, with Cancel request', await text('.req-sent-note'));
+  const notePos = await p.eval<{ aboveBar: boolean; inComposer: boolean }>(
+    `(() => { const n = document.querySelector('.req-sent-note'); const b = document.querySelector('.typing-bar'); return { aboveBar: !!n && !!b && n.getBoundingClientRect().bottom <= b.getBoundingClientRect().top + 1, inComposer: !!n?.closest('.composer') }; })()`,
+  );
+  check(notePos.aboveBar && !notePos.inComposer, 'the note sits above the route line, not inside the composer', notePos);
   await shot('links-05-sent-desktop');
   await phone();
   await open(`#/inbox/c/${maraConv}`, '.conv-head .req-sent');

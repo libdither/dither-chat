@@ -2390,7 +2390,6 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       }}
     >
       <ScheduledStrip conversationId={targets.convId} />
-      {!edit && <RequestSentNote c={conv} />}
       {edit && (
         <div class="composer-reply">
           <Icon name="pencil" size={13} /> Editing your message
@@ -2847,6 +2846,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
         </>
       )}
+      {!held && !frozenPlace && shows !== 'cards' && <RequestSentNote c={c} />}
       <TypingBar
         convIds={[c.id]}
         tkey={timelineKey('c', c.id)}
@@ -3007,6 +3007,8 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
         focus={msg}
         chat={{ badge: view === 'all' && badgeShows(directs), onFocus, onMissing }}
       />
+      {/* Above the route line so switching to a pending route never moves the switcher. */}
+      {!held && !frozenPlace && <RequestSentNote c={focus} />}
       {/* The route line shares the typing line's row, over the box (docs/chats.md "The message box"). */}
       <TypingBar
         convIds={shown.map((d) => d.id)}

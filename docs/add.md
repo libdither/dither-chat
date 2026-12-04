@@ -373,8 +373,9 @@ How each of your accounts stands with someone, and ending it (2026-11-09). An in
   says `requested`). Theirs waits on you, so the page shows it as a bar under the header, as Discord does: "Wren wants
   to be friends" with Accept, Decline and Block (and the warning). Yours waits on them, so it is no bar: a dashed
   "Request sent" mark at the end of the line under the name (with the network's icon where it is another route's of
-  that person), whose menu says from which account and has Cancel request, and a note over the message box while you
-  write through that account ("Discord: they haven't accepted your friend request from alt yet", with Cancel request).
+  that person), whose menu says from which account and has Cancel request, and a note above the route line while you
+  write through that account ("Discord: they haven't accepted your friend request from alt yet", with Cancel request),
+  so switching routes never moves the switcher.
   Until 2026-11-20 it was a bar too, "Friend request sent" with Cancel.
 - **Removing.** POST /api/people/:identityId/remove asks the adapter (`remove`) to end what the owner saw: friend →
   unfriend, requested → cancel, blocked → unblock, contact → remove the contact, following → unfollow. The adapter
