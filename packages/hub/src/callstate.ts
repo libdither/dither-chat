@@ -23,7 +23,6 @@ import { callSeconds, RING } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { AccountRow, Store } from './store.ts';
 import { requestHeld } from './add.ts';
-import { inQuietHours } from './quiethours.ts';
 
 type Row = Record<string, any>;
 
@@ -155,7 +154,7 @@ function callView(store: Store, r: Row): P.CallView {
     startedAt: r.started_at,
     state: r.state,
     ringing,
-    alerts: ringing && ringGate(store, { conversationId: r.conversation_id, accountId: r.account_id, network, callerId: r.caller_id ?? null }, Date.now()) === 'ring',
+    alerts: ringing && ringGate(store, { conversationId: r.conversation_id, accountId: r.account_id, network, callerId: r.caller_id ?? null }) === 'ring',
     outgoing: !!r.outgoing,
     video: !!r.video,
     participants,
@@ -471,16 +470,9 @@ function ringRule(store: Store, c: RingTarget): string | null {
   return null;
 }
 
-/**
- * Whether a ring goes to your devices: `muted` (ringMuted), `quiet` (held by quiet hours), or `ring`. Quiet hours let
- * through a call from a chat or person set to always alert when they let starred messages through (allowStarred), as
- * triage.ts does for messages.
- */
-export function ringGate(store: Store, c: RingTarget, now: number): 'muted' | 'quiet' | 'ring' {
-  if (ringMuted(store, c)) return 'muted';
-  const q = store.quietHours();
-  if (!inQuietHours(q, now)) return 'ring';
-  return q!.allowStarred && ringRule(store, c) === 'all' ? 'ring' : 'quiet';
+/** Whether a ring goes to your devices: `muted` (ringMuted) or `ring`. */
+export function ringGate(store: Store, c: RingTarget): 'muted' | 'ring' {
+  return ringMuted(store, c) ? 'muted' : 'ring';
 }
 
 /** What a ring says: "Alice is calling", "Discord call in Climbing crew". */

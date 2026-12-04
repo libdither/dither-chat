@@ -224,34 +224,6 @@ describe('what notifies', () => {
     expect(w.sent.map((n) => n.messageId)).toEqual([w.mid('<meanwhile@x>')]);
   });
 
-  test('quiet hours hold an alert as a silent row on the list, and their summary points at the thread; list rows are not held', async () => {
-    const w = await world();
-    const h = new Date().getUTCHours();
-    const at = (x: number) => `${String((x + 24) % 24).padStart(2, '0')}:00`;
-    w.chat.setQuietHours({ enabled: true, start: at(h - 1), end: at(h + 2), timezone: 'UTC', allowStarred: false });
-    // Not an alert: nothing to hold. It goes out as the silent row it always is.
-    const plain = await w.arrive({ messageId: '<jo-q@x>', from: [JO], subject: 'Tomorrow' });
-    expect(plain).toMatchObject({ decision: 'digest', level: 'digest', delivered: 1 });
-    expect(JSON.parse(plain!.reasons)).toEqual(['Jo Park wrote to you']);
-    expect(w.chat.quietHeld()).toBeNull();
-    // An alert: held. It still shows, silently, as a row on the list.
-    w.alwaysAlert(SAM);
-    const r = await w.arrive({ messageId: '<sam-q@x>', subject: 'Late night' });
-    expect(r).toMatchObject({ decision: 'digest', level: 'push', delivered: 1 });
-    expect(JSON.parse(r!.reasons).slice(0, 2)).toEqual([`Held by quiet hours until ${at(h + 2)}`, 'From Sam Rivera, who is set to always alert']);
-    expect(w.sent.map((n) => n.level)).toEqual(['digest', 'digest']);
-    expect(w.chat.quietHeld()).toMatchObject({ count: 1, conversationId: w.tid('<sam-q@x>'), messageId: w.mid('<sam-q@x>') });
-    expect(w.triage.takeHeldSummary(Date.now() + 3 * 60 * MIN)).toMatchObject({ body: '1 message held for you', conversationId: w.tid('<sam-q@x>'), messageId: w.mid('<sam-q@x>') });
-    // Held, it still counts for the inbox: it is rated so.
-    expect(w.mt.rated(w.tid('<sam-q@x>'))).toBe(true);
-    // Allowed through: someone set to always alert sounds during quiet hours too.
-    w.chat.setQuietHours({ enabled: true, start: at(h - 1), end: at(h + 2), timezone: 'UTC', allowStarred: true });
-    const through = await w.arrive({ messageId: '<sam-q2@x>', subject: 'Later still' });
-    expect(through).toMatchObject({ decision: 'push', level: 'push', delivered: 1 });
-    expect(w.sent.at(-1)!.level).toBe('push');
-    expect(w.chat.quietHeld()).toBeNull();
-  });
-
   test('late, already read, outside Inbox, muted: rated, but nobody is notified', async () => {
     const w = await world();
     const late = await w.arrive({ messageId: '<late@x>', receivedAt: Date.now() - 3 * 60 * MIN });
@@ -303,17 +275,13 @@ describe('sign-in codes', () => {
       expect([s, signInCode(s)]).toEqual([s, false]);
   });
 
-  test('a code alerts though its mail is bulk: at once, through quiet hours; not late, not spoofed', async () => {
+  test('a code alerts though its mail is bulk: at once; not late, not spoofed', async () => {
     const w = await world();
-    const h = new Date().getUTCHours();
-    const at = (x: number) => `${String((x + 24) % 24).padStart(2, '0')}:00`;
-    w.chat.setQuietHours({ enabled: true, start: at(h - 1), end: at(h + 2), timezone: 'UTC', allowStarred: false });
     const r = await w.arrive({ messageId: '<code-1@x>', from: [ACME], subject: 'Your Acme login code', text: 'Use 482913 to sign in.' });
     expect(w.chat.one<{ class: string }>('SELECT class FROM mail_message WHERE id = ?', w.mid('<code-1@x>'))!.class).toBe('bulk');
     expect(r).toMatchObject({ decision: 'push', level: 'push', delivered: 1, decided_by: 'rules' });
     expect(JSON.parse(r!.reasons)).toEqual(['A sign-in code: you are waiting for it']);
     expect(w.sent.at(-1)).toMatchObject({ messageId: w.mid('<code-1@x>'), level: 'push', title: 'Acme' });
-    expect(w.chat.quietHeld()).toBeNull();
     // Other bulk mail from the same sender is still never triaged.
     await w.arrive({ messageId: '<acme-news@x>', from: [ACME], subject: 'What is new at Acme' }, false);
     expect(w.row('<acme-news@x>')).toBeNull();
@@ -502,7 +470,6 @@ describe('marks', () => {
     expect(w.row('<sam-old1@x>')).toBeNull();
     expect(w.row('<theo-gone@x>')).toBeNull();
     expect(w.sent).toHaveLength(0);
-    expect(w.chat.quietHeld()).toBeNull();
     // The board shows it with why; a second pass rates nothing again.
     expect(w.mt.items(0).find((i) => i.id === w.mid('<theo-old1@x>'))!.triage.reasons).toContain(QUIET_REASON);
     expect(w.mt.sweep()).toBe(0);

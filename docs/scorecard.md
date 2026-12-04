@@ -79,7 +79,7 @@ no budget: the counts are kept and shown as they are.
 
 - **A sound** is a notification that played a sound where it went: an alert that starts a burst (delivery.ts `alert`:
   the first push about its chat in five minutes, one after only silent ones, or one to you, and none while a computer
-  was in use in the last two minutes), a call ringing, quiet hours' summary. The hub keeps it with the notification
+  was in use in the last two minutes), a call ringing, a reminder. The hub keeps it with the notification
   (`notification.alert`, written when the push servers answer: notify.ts `sounded`), and counts it when a push server
   took the push. Before that was kept, the scorecard plays the hub's rule back over the log: the chat's triage
   decision, the burst, a mention of you, and the computer stays then; mail's and notices' alerts have no triage row

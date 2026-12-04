@@ -95,7 +95,7 @@ by its label then. `notification_event` keeps each device's word, once per devic
 
 Delivery is only confirmed where the device runs code for the push. A push server that took the push
 (`accepted`) does not mean it arrived: a phone that is off or a distributor that is not running drops it. Whether it
-sounded there (`alert`: an alert starting a burst, a ring, quiet hours' summary) is kept with it for the scorecard's
+sounded there (`alert`: an alert starting a burst, a ring, a reminder) is kept with it for the scorecard's
 sounds a day ([scorecard.md](scorecard.md#the-cost-side)).
 
 A dismissal is also how the inbox knows you saw a notification without opening its conversation: the conversation

@@ -4,7 +4,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, OWN_PRESENCE_STATES, PRESENCE_LABEL, SELF_LIMITS } from '@dither-chat/protocol';
-import { useEffect, useState } from 'preact/hooks';
+import { useState } from 'preact/hooks';
 import './self.css';
 import { api, toast } from '../state.ts';
 import { CLEAR_AFTER, clearsAt } from '../selfparts.ts';
@@ -55,9 +55,6 @@ function PresenceSection({ a }: { a: P.AccountView }) {
   const [error, setError] = useState<string | null>(null);
   const limit = SELF_LIMITS[a.network]?.statusText;
   const over = limit !== undefined && bioLength(text.trim()) > limit;
-  // Quiet hours as set (Settings, Push and quiet hours), for the opt-in below.
-  const [quiet, setQuiet] = useState<P.QuietHours | null>(null);
-  useEffect(() => void api<{ quietHours: P.QuietHours | null }>('/api/quiet-hours').then((r) => setQuiet(r.quietHours), () => {}), []);
   const send = async (body: Record<string, unknown>) => {
     setBusy(true);
     setError(null);
@@ -110,26 +107,6 @@ function PresenceSection({ a }: { a: P.AccountView }) {
           {error}
         </p>
       )}
-      <label class="toggle-row">
-        <input
-          type="checkbox"
-          checked={!!a.self?.dndQuietHours}
-          onChange={async (e) => {
-            const on = (e.target as HTMLInputElement).checked;
-            try {
-              await api(`/api/self/${a.id}/dnd-quiet`, { method: 'PUT', body: { on } });
-            } catch (err) {
-              toast({ kind: 'error', title: 'Could not change that', body: (err as Error).message });
-            }
-          }}
-        />
-        <span>
-          <b>Do not disturb on {net} during quiet hours</b>
-          <small>
-            {quiet?.enabled ? `From ${quiet.start} to ${quiet.end}, then back to what it was. A status you set in between is left as it is.` : 'Quiet hours are off (Settings, Push and quiet hours): this does nothing until they are on.'}
-          </small>
-        </span>
-      </label>
     </section>
   );
 }

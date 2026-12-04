@@ -155,8 +155,6 @@ export interface AccountSelfView {
   /** When the owner last brought the network's folders into dither's sidebar (POST /api/self/:account/folders/import). */
   foldersImportedAt?: number;
   privacy?: SelfFact[];
-  /** The owner's opt-in: Do not disturb on this network during quiet hours. Off unless set. */
-  dndQuietHours?: boolean;
 }
 
 /** POST /api/self/:account/folders/import */

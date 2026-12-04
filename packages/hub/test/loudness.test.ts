@@ -22,13 +22,13 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
 const facts = (f: Partial<Facts> = {}): Facts => ({ network: 'signal', shape: 'direct', conversation: 'c1', spaces: [], author: 'p1', bot: false, mention: false, reply: false, question: false, urgent: false, active: false, media: false, base: 'drop', known: true, ...f });
-const free: Moment = { desk: false, hour: 14, sinceSound: null, quiet: false };
+const free: Moment = { desk: false, hour: 14, sinceSound: null };
 const input = (x: Partial<LoudInput> = {}): LoudInput => ({ facts: facts(), words: ['coming', 'leave'], alert: 0.9, part: participationOf('direct', 2, null, 0), moment: free, ...x });
 
 describe('the scale', () => {
   const m = emptyAttnModel();
 
-  test('a DM that cannot wait sounds; at a desk it shows silently; in quiet hours it shows silently', () => {
+  test('a DM that cannot wait sounds; at a desk it shows silently', () => {
     const now = loudness(input(), m);
     expect(now.band).toBe('sound');
     expect(now.loudness).toBeGreaterThanOrEqual(80);
@@ -39,10 +39,6 @@ describe('the scale', () => {
     expect(desk.loudness).toBeLessThan(maybe.loudness);
     expect(desk.band).not.toBe('sound');
     expect(desk.reasons.some((r) => r.text === 'A computer is in use' && r.by < 0)).toBe(true);
-    const quiet = loudness(input({ moment: { ...free, quiet: true } }), m);
-    expect(quiet.band).not.toBe('sound');
-    expect(quiet.parts.quiet).toBe(true);
-    expect(quiet.reasons.some((r) => r.text.startsWith('Quiet hours') && r.by < 0)).toBe(true);
   });
 
   test('a busy channel or idle group stays out of the way; a friend DM still shows silently', () => {

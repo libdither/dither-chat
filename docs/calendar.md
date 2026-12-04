@@ -43,8 +43,7 @@ behind its login, so it sends the hub's service token, `<hub data>/api.token` ([
   show its answer at once, and the next `plans` event settles it.
 - **Reminders.** The calendar decides when; the hub notifies. A reminder is a message from the calendar in its chat
   (`**Standup** in 10 min · 10:00–10:15 · Room 2`, and a Join link for a call), and triage makes it an alert: it
-  sounds, on every device. In quiet hours it is held quiet instead (phones only, silent, "Held by quiet hours until
-  …"), and it is not part of quiet hours' summary. Its notification is the Calendar chat's, so it opens that chat and
+  sounds, on every device. Its notification is the Calendar chat's, so it opens that chat and
   leaves the phones when the chat is read. Device rules on **Calendar** (`network:calendar`, under Settings →
   Notifications → Each device) keep it off a device; Mentions only does too, since a reminder mentions no one. Muting
   the Calendar chat silences them, and List only keeps them to the list.
@@ -84,8 +83,7 @@ What a calendar service answers at its address, so another one can replace dithe
 | everything else under `/` | its web app, framed at `/calendar/` |
 
 A reminder is a message with `extra.reminder` (`CalendarReminderRef`: `id`, `eventKey`, `open`, `meetingUrl`, `late`).
-Triage (triage.ts) makes any message so marked an alert unless its place is muted or List only; in quiet hours it is
-held quiet and not counted for the summary. Its hello may declare `personRefs`: the hub then leaves
+Triage (triage.ts) makes any message so marked an alert unless its place is muted or List only. Its hello may declare `personRefs`: the hub then leaves
 `<@person:per_…>` and `<@identity:idn_…>` in what you send as written (docs/mentions.md), and the service names them.
 The @ list in such a chat offers everyone you know by default and puts in those references, a person or one of their
 accounts, and none of its rows pings.

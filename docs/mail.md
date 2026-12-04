@@ -730,7 +730,7 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
 - **Sign-in codes are the exception** (`hub/src/mail/codes.ts`). Mail whose subject says it carries a one-time code
   or a sign-in link ("Your verification code", "Login code for …", "123456 is your code", "Sign-in link", "Verify
   your email") is triaged whatever its class and is an **Alert**: you asked
-  for it a moment ago and it expires in minutes. Quiet hours do not hold it. A spoofed one is no alert, as below;
+  for it a moment ago and it expires in minutes. A spoofed one is no alert, as below;
   one that reached the server more than 15 minutes before it came here notifies nobody. Before this, a code from a
   no-reply address or under Gmail's Updates was bulk and never notified. On a year of a real hub's mail the
   subject rule matched about one message every three days, nearly all of them codes or sign-in links.
@@ -754,7 +754,7 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
   you did counts.
 - **What keeps it quiet**: from a sender set to Always alert, a body that warns of spoofing (a name that is another
   address, Reply-To elsewhere, a link that says one site and goes to another) is no alert ("No alert: …"), only a
-  row on the list or below it. Quiet hours hold an alert as a list row, into chat's summary. Mail that reached the
+  row on the list or below it. Mail that reached the
   server over an hour before it came here (a catch-up), mail already read, mail outside Inbox and muted threads
   (silent) are rated but notify nobody.
 - **The body first.** A new personal message's body is fetched on arrival (slice 2) and moved up to keep-up priority
@@ -783,7 +783,7 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
   nobody knows, whose newest message has no decision, are rated with the same facts and model, once their body is
   here (asked for, waited for at most a minute), 30 an account a pass, after a sync brings mail and every 5
   minutes. Such a decision has `quiet = 1` and says "Rated after a sync found it: no notification": it never
-  notifies, is never held by quiet hours, is never a line of a later notification, and never counts as a
+  notifies, is never a line of a later notification, and never counts as a
   notification you let stand; it only decides the listing, and shows on How it sorts and in the reader so you can mark
   it. On an account whose summaries carry no headers it waits until the steps below are done.
 

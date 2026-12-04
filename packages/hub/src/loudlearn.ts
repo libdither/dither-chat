@@ -406,7 +406,7 @@ export class LoudLearner {
       ...(base.alert !== undefined ? { alert: base.alert } : {}),
       ...(base.part ? { part: base.part } : {}),
       owed: null,
-      moment: { desk: keys.includes('desk'), hour, sinceSound: keys.includes('burst5') ? MIN : keys.includes('burst30') ? 10 * MIN : null, quiet: !!lv.parts?.quiet },
+      moment: { desk: keys.includes('desk'), hour, sinceSound: keys.includes('burst5') ? MIN : keys.includes('burst30') ? 10 * MIN : null },
       ...(lv.rule === 'Always alert' ? { rule: 'always' as const } : lv.rule === 'List only' ? { rule: 'list' as const } : {}),
     };
   }

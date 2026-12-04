@@ -235,7 +235,7 @@ function Report({ r }: { r: AttentionReport }) {
         <h3>
           <Icon name="bell" size={15} /> Sounds each day
         </h3>
-        <p class="muted">Notifications that sounded on a device: an alert that starts a burst, a call ringing, the summary after quiet hours. Updates to a row already showing are silent.</p>
+        <p class="muted">Notifications that sounded on a device: an alert that starts a burst, a call ringing, a reminder. Updates to a row already showing are silent.</p>
         {r.days.length === 0 ? <p class="muted">Nothing counted yet: a day is counted a day after it ends.</p> : <SoundBars r={r} />}
         <p class="at-line" data-line="stale">
           Sent while you were reading that chat on a computer: <Was p={w.stale} fmt={pct} />

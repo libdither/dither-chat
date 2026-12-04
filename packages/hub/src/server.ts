@@ -16,7 +16,7 @@ import type { PushService } from './push.ts';
 import type { ReadQueue } from './readqueue.ts';
 import { setNativeMute } from './nativemute.ts';
 import { markUnreadFrom } from './unread.ts';
-import { validQuietHours, type Triage } from './triage.ts';
+import type { Triage } from './triage.ts';
 import type { TriageVotes } from './votes.ts';
 import type { LoudLearner } from './loudlearn.ts';
 import { selfIds, type Scorecard } from './scorecard.ts';
@@ -505,7 +505,7 @@ export class HubServer {
     this.timelines = new Timelines({ store, posts: this.posts, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), files: (ids) => this.postFiles(ids), changed: () => this.flush() });
     this.translator = new Translator({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t) });
     this.people = new People({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t) });
-    this.self = new AccountSelf({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), note: (a, line) => sup.note(a, line), flush: () => this.flush(), quietHours: () => store.quietHours() });
+    this.self = new AccountSelf({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), note: (a, line) => sup.note(a, line), flush: () => this.flush() });
     this.people = new People({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), note: (a, line) => sup.note(a, line), posts: (a, ps) => this.posts.log(a, ps) });
     // A note joined from yours and the network's goes back to the network (store.ts networkNotes).
     store.contactNotesOut = (id, change) => this.people.pushContactNotes(id, change);
@@ -604,7 +604,6 @@ export class HubServer {
   }
 
   start() {
-    this.self.start();
     this.searchThread?.start();
     const self = this;
     const guarded = (handler: (req: Request, server: Server<WsData>) => Promise<Response | undefined> | Response | undefined) =>
@@ -2879,14 +2878,6 @@ export class HubServer {
       const r = await this.resetSession(m[1], b.accountId);
       this.flush();
       return 'error' in r ? bad(r.error, r.status) : ok(r);
-    }
-    if (path === '/api/quiet-hours') {
-      if (method === 'PUT') {
-        const b = await body<Partial<P.QuietHours>>();
-        if (!validQuietHours(b)) return bad('quiet hours need a start, an end and a time zone');
-        s.setQuietHours({ enabled: !!b.enabled, start: b.start, end: b.end, timezone: b.timezone, days: b.days ?? [], allowStarred: !!b.allowStarred });
-      }
-      return ok({ quietHours: s.quietHours() });
     }
     // Per-device notification rules (docs/devices.md).
     if (path.startsWith('/api/devices')) {

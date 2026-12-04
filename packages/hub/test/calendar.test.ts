@@ -569,7 +569,6 @@ describe('the bridge', () => {
 // ------------------------------------------------------------------ reminders: the calendar's messages
 
 describe('reminders', () => {
-  const night: P.QuietHours = { enabled: true, start: '22:00', end: '07:00', timezone: 'UTC', allowStarred: true };
   const at = (h: number) => Date.UTC(2026, 10, 12, h);
   const world = () => {
     const store = new Store(':memory:', mediaSigner('s'));
@@ -593,21 +592,11 @@ describe('reminders', () => {
   test('a reminder is an alert, the calendar’s other words are not', async () => {
     const w = world();
     const d = await w.triage.decide(w.say('**Standup** in 10 min · 10:00–10:15', reminder()), at(12));
-    expect(d).toMatchObject({ decision: 'push', forced: true, reminder: true });
+    expect(d).toMatchObject({ decision: 'push', forced: true });
     expect(d!.reasons[0]).toBe('A reminder from Calendar');
     const late = await w.triage.decide(w.say('**Standup** now', reminder({ id: 'x', late: true })), at(12));
     expect(late!.reasons[0]).toBe('A reminder from Calendar, sent late');
     expect((await w.triage.decide(w.say('Added Dentist · Fri 14 Nov 15:00'), at(12)))?.decision).not.toBe('push');
-  });
-
-  test('in quiet hours it is held quiet, and left out of their summary', async () => {
-    const w = world();
-    w.store.setQuietHours(night);
-    w.store.setQuietHeld(null);
-    const d = await w.triage.decide(w.say('**Standup** in 10 min', reminder()), at(23));
-    expect(d!.decision).toBe('quiet');
-    expect(d!.reasons[0]).toBe('Held by quiet hours until 07:00');
-    expect(w.store.quietHeld()).toBeNull();
   });
 
   test('a muted Calendar chat, or one kept to the list, does not alert', async () => {

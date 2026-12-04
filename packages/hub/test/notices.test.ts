@@ -59,7 +59,6 @@ describe('triage of a notice', () => {
     ['a keyword lifts a low one onto the list, never to an alert', { urgency: 'low' }, { keyword: 'deploy' }, 'digest'],
     ['a keyword in one read as urgent: an alert, by the local model', {}, { keyword: 'deploy', judge: 0.6 }, 'push'],
     ['a keyword in one that is not urgent: on the list', {}, { keyword: 'deploy', judge: 0.01 }, 'digest'],
-    ['quiet hours hold an alert as a list row', { urgency: 'high' }, { quietHours: { enabled: true, start: '00:00', end: '23:59', timezone: 'UTC' } }, 'digest'],
   ];
   for (const [what, n, c, want] of table) test(what, () => expect(decideNotice(input(n), ctx(c)).decision).toBe(want));
 
@@ -68,7 +67,6 @@ describe('triage of a notice', () => {
     expect(d.reasons).toEqual(['GitHub says it is urgent', 'GitHub says: security alert (high)']);
     expect(decideNotice(input(), ctx({ judge: 0.6 })).reasons[0]).toBe("Reads as urgent: the local model's answer is 0.6 against a bar of 0.2");
     expect(decideNotice(input({ urgency: 'low' }), ctx()).reasons[0]).toBe('Below the list: importance 15%, under your level of 60%');
-    expect(decideNotice(input({ urgency: 'high' }), ctx({ quietHours: { enabled: true, start: '00:00', end: '23:59', timezone: 'UTC' } })).reasons[0]).toBe('Held by quiet hours until 23:59');
   });
 
   test('what came by a catch-up, was read or came late is rated but notifies nobody', () => {
@@ -389,18 +387,6 @@ describe('notices on the fake source', () => {
     expect(JSON.parse(w.row('n')!.reasons)).toContain('The local model did not answer in time: not read for urgency');
   });
 
-  test('quiet hours hold a high one as a list row, counted for their summary', async () => {
-    const w = world();
-    w.store.setQuietHours({ enabled: true, start: '00:00', end: '23:59', timezone: 'UTC', allowStarred: false });
-    w.fake.attach(w.notices);
-    w.fake.emit(GH, note({ id: 'h', urgency: 'high' }));
-    await w.notices.idle();
-    expect(w.row('h')?.decision).toBe('digest');
-    expect(w.store.quietHeld()).toMatchObject({ count: 1, conversationId: groupId(GH, 'o/r'), messageId: noticeId(GH, 'h') });
-    w.store.setQuietHours({ enabled: false, start: '00:00', end: '23:59', timezone: 'UTC', allowStarred: false });
-    expect(w.triage.takeHeldSummary(T0)).toMatchObject({ title: 'Quiet hours are over', body: '1 message held for you' });
-  });
-
   test('a catch-up that came first does not swallow the live notification, while it is unread and fresh', async () => {
     const w = world();
     // GitHub's list reads the API at once; its notify.new waits for the poll.
@@ -524,30 +510,6 @@ describe('notices on the fake source', () => {
     expect(w.notices.readTs(group)).toBe(T0 - 1);
     w.notices.markRead(noticeId(GH, 'x'));
     expect(w.notices.readTs(group)).toBe(Number.MAX_SAFE_INTEGER);
-  });
-
-  test('quiet hours count a held notice once, and only one that would have notified', async () => {
-    const w = world();
-    w.store.setQuietHours({ enabled: true, start: '00:00', end: '23:59', timezone: 'UTC', allowStarred: false });
-    w.fake.attach(w.notices);
-    w.fake.emit(GH, note({ id: 'h', urgency: 'high' }));
-    // Read already, and raised two hours ago: held, but they would have notified nobody anyway.
-    w.fake.emit(GH, note({ id: 'r', urgency: 'high', unread: false, context: 'o/b' }));
-    w.fake.emit(GH, note({ id: 'late', urgency: 'high', at: T0 - 2 * 60 * MIN, context: 'o/c' }));
-    await w.notices.idle();
-    expect(w.store.quietHeld()?.count).toBe(1);
-    // Raised again: decided again, not counted again.
-    await w.clock.advance(MIN);
-    w.fake.emit(GH, note({ id: 'h', urgency: 'high', at: T0 + MIN }));
-    await w.notices.idle();
-    expect(w.store.quietHeld()).toMatchObject({ count: 1, messageId: noticeId(GH, 'h') });
-    // The next night: the summary was taken (as takeHeldSummary does once quiet hours end), and the same notice is
-    // raised again. It is held, and counted again.
-    w.store.setQuietHeld(null);
-    await w.clock.advance(24 * 60 * MIN);
-    w.fake.emit(GH, note({ id: 'h', urgency: 'high', at: T0 + 24 * 60 * MIN }));
-    await w.notices.idle();
-    expect(w.store.quietHeld()).toMatchObject({ count: 1, messageId: noticeId(GH, 'h') });
   });
 
   test('a notice read and raised again under a hold does not keep a later notice of its group on the phones', async () => {

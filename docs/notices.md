@@ -96,16 +96,12 @@ Notices have no Conversation tier: an **Alert**, a row on the **List**, **Below 
 An alert at 0.5 or more; else on the list at your level of importance (0.6 until you set it) or more; else below
 it. A normal notice starts at 0.72, a margin over the default level, so what chat learned about features a notice
 shares (anything, a link) cannot sink every review request below the list before you mark one. List only on the
-group or the account keeps it from alerting. Quiet hours hold an alert as a row on the list, and count it for their
-summary when they end ("2 messages held for you"), as chat's held alerts are: only one that would have notified,
-and once a night (`held_at`), however often it is decided again; once the summary was taken, the same notice
-raised on a later night counts again. A summary whose last held one is a notice carries its
-`noticeId`, so its tap opens it under Notices; a group's id opened as a conversation shows Notices too. Already read, or raised over an hour
+group or the account keeps it from alerting. Already read, or raised over an hour
 before it came here, it is rated and notifies nobody. A slow local model is not asked again later.
 
 **Reasons**, the deciding one first: "GitHub says it is urgent", "Reads as urgent: the local model's answer is 0.6
 against a bar of 0.2", "On the list: importance 60%, at or over your level of 60%", "List, learned from your marks
-(was Alert)", "Held by quiet hours until 07:00"; then what the source said: "GitHub says: review requested
+(was Alert)"; then what the source said: "GitHub says: review requested
 (normal)".
 
 **The facts** are learn.ts's: network `notice:<source>` (`notice:github`), shape `notice`, the group as the

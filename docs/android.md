@@ -242,7 +242,7 @@ the channels it no longer uses at each start: the old silent one (`messages-quie
   `upTo` is where it was read, in the hub's time: the messages at or before it go (a list row's lines, kept with
   their times in its extras, likewise), and the notification is re-posted quietly with the rest, or cancelled when
   nothing newer from anyone but you is left. A notice's notification goes when its `ts` (kept in its extras) is not
-  newer. A clear without `upTo` cancels it whole, and a reminder or the quiet hours' summary (`keep`) stays whatever
+  newer. A clear without `upTo` cancels it whole, and a reminder or held send (`keep`) stays whatever
   was read. Opening a conversation cancels it whole too, and the page also forwards reads, `markAllRead`, notice reads,
   stopped rings, and `cleared` events over the bridge (`notifications.clear`) and keeps `setLocusContext` in sync on
   people routes (`locus`).

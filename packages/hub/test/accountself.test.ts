@@ -74,7 +74,6 @@ beforeAll(() => {
     command,
     note: (_a, line) => notes.push(line),
     flush: () => store.flush(),
-    quietHours: () => store.quietHours(),
   });
 });
 
@@ -199,41 +198,5 @@ describe('folders', () => {
     expect(again.json.made).toEqual([]);
     expect(again.json.skipped).toEqual([{ name: 'Projects', why: 'its servers are in your folders already' }]);
     expect((await call('POST', `/api/self/${SIG}/folders/import`)).status).toBe(409);
-  });
-});
-
-describe('Do not disturb during quiet hours', () => {
-  const night: P.QuietHours = { enabled: true, start: '22:00', end: '07:00', timezone: 'UTC', allowStarred: true };
-  const at = (h: number) => Date.UTC(2026, 0, 5, h);
-
-  test('off unless the owner opts in; then on at the start and back to what it was at the end', async () => {
-    store.setQuietHours(night);
-    await self.tick(at(23));
-    expect(view()!.presence?.state).toBe('online');
-    expect((await call('PUT', `/api/self/${SIG}/dnd-quiet`, { on: true })).status).toBe(409);
-    expect((await call('PUT', `/api/self/${MAIN}/dnd-quiet`, { on: true })).json).toEqual({ on: true });
-    expect(view()!.dndQuietHours).toBe(true);
-    await call('POST', `/api/self/${MAIN}/presence`, { state: 'idle' });
-    await self.tick(at(23));
-    expect(view()!.presence?.state).toBe('dnd');
-    await self.tick(at(23));
-    expect(view()!.presence?.state).toBe('dnd');
-    await self.tick(at(8));
-    expect(view()!.presence?.state).toBe('idle');
-  });
-
-  test('a state the owner set during quiet hours is theirs: the end leaves it', async () => {
-    await self.tick(at(23));
-    expect(view()!.presence?.state).toBe('dnd');
-    await call('POST', `/api/self/${MAIN}/presence`, { state: 'invisible' });
-    await self.tick(at(8));
-    expect(view()!.presence?.state).toBe('invisible');
-    // Already Do not disturb by the owner's choice when it starts: left as it is after.
-    await call('POST', `/api/self/${MAIN}/presence`, { state: 'dnd' });
-    await self.tick(at(23));
-    await self.tick(at(8));
-    expect(view()!.presence?.state).toBe('dnd');
-    await call('PUT', `/api/self/${MAIN}/dnd-quiet`, { on: false });
-    expect(view()!.dndQuietHours).toBeUndefined();
   });
 });
