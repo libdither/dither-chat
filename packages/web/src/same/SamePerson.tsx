@@ -32,6 +32,24 @@ const readSort = (): SortBy => {
   return 'relevance';
 };
 const groupCardKey = (g: P.MatchGroup) => `grp:${g.sides.join('+')}`;
+const inCircle = (s: P.MatchSide) => !!s.direct || (s.closeness ?? 0) > 0;
+const normTok = (v: string | null | undefined) => (v ?? '').replace(/^@/, '').replace(/:.*$/, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const sideTokens = (s: P.MatchSide): Set<string> => {
+  const out = new Set<string>();
+  const n = normTok(s.name);
+  if (n.length >= 3) out.add(n);
+  for (const i of s.identities) {
+    const h = normTok(i.handle);
+    if (h.length >= 3 && !/^\d+$/.test(h)) {
+      out.add(h);
+      const bare = h.replace(/\d+$/, '');
+      if (bare.length >= 4) out.add(bare);
+    }
+    const nm = normTok(i.name);
+    if (nm.length >= 3) out.add(nm);
+  }
+  return out;
+};
 
 const KIND: Record<P.MatchEvidenceKind, { icon: string; label: string }> = {
   claims: { icon: 'link', label: 'Profile link' },
@@ -94,11 +112,14 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
   const [view, setView] = useState<P.MatchesView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
+  const [circleOnly, setCircleOnly] = useState(false);
   const [sort, setSort] = useState<SortBy>(readSort);
   const [q, setQ] = useState('');
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [hashing, setHashing] = useState<number | null>(null);
   const [review, setReview] = useState(false);
+  const [zoomPair, setZoomPair] = useState<P.MatchSuggestion | null>(null);
+  const [focusKey, setFocusKey] = useState<string | null>(null);
   const [faintOpen, setFaintOpen] = useState(false);
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const [undoing, setUndoing] = useState(false);
@@ -106,6 +127,9 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const pinRef = useRef<{ nextKey: string; targetTop: number } | null>(null);
+  const orderedRef = useRef<string[]>([]);
+  const focusRef = useRef<string | null>(null);
+  focusRef.current = focusKey;
   const undoStackRef = useRef<UndoEntry[]>([]);
   undoStackRef.current = undoStack;
   const undoSeq = useRef(0);
@@ -162,9 +186,12 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
   const all = rawAll.filter((s) => !hidden.has(s.key));
   const needle = q.trim().toLowerCase();
   const hit = (s: P.MatchSuggestion) => !needle || [s.a, s.b].some((x) => x.name.toLowerCase().includes(needle) || x.identities.some((i) => (i.handle ?? '').toLowerCase().includes(needle)));
-  const matching = all.filter(hit);
+  const pairInCircle = (s: P.MatchSuggestion) => inCircle(s.a) || inCircle(s.b);
+  const circleCount = all.filter(pairInCircle).length;
+  const keep = (s: P.MatchSuggestion) => hit(s) && (!circleOnly || pairInCircle(s));
+  const matching = all.filter(keep);
   const strong = all.filter((s) => s.p >= MATCH_STRONG);
-  const faint = rawFaint.filter((s) => !hidden.has(s.key) && hit(s));
+  const faint = rawFaint.filter((s) => !hidden.has(s.key) && keep(s));
   const groups = (view?.groups ?? []).filter((g) => g.keys.every((k) => !hidden.has(k)));
   const inGroup = new Set(groups.flatMap((g) => g.keys));
   const byKey = useMemo(() => new Map(all.map((s) => [s.key, s])), [view, hidden]);
@@ -183,7 +210,7 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
     }
     return total;
   };
-  const visibleGroups = (filter === 'groups' || filter === 'all' ? groups.filter((g) => !needle || g.keys.some((k) => matching.some((m) => m.key === k))) : []).sort((x, y) =>
+  const visibleGroups = (filter === 'groups' || filter === 'all' ? groups.filter((g) => (!needle && !circleOnly) || g.keys.some((k) => matching.some((m) => m.key === k))) : []).sort((x, y) =>
     compareRanked(sort, { p: x.p, closeness: groupCloseness(x) }, { p: y.p, closeness: groupCloseness(y) }),
   );
   const mainPairs = (filter === 'strong' ? matching.filter((s) => s.p >= MATCH_STRONG) : filter === 'groups' ? [] : matching.filter((s) => !inGroup.has(s.key))).sort((x, y) =>
@@ -208,6 +235,7 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
     ...(sort === 'odds' ? [...visibleGroups.map(groupCardKey), ...mainPairs.map((s) => s.key)] : rankedItems.map((x) => x.cardKey)),
     ...(filter === 'all' && faintOpen ? sortedFaint.map((s) => s.key) : []),
   ];
+  orderedRef.current = orderedCardKeys;
 
   // After a card is removed, shift scrollTop by the tiny delta (if any) so the next card's Merge button lands at the exact viewport Y clicked.
   useLayoutEffect(() => {
@@ -223,11 +251,12 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
   }, [hidden, view]);
 
   const pinBeforeHide = (cardKey: string | null, removingKeys: Set<string>, triggerBtn?: HTMLElement | null) => {
-    if (!cardKey || !triggerBtn) return;
+    if (!cardKey) return;
     const removingCards = new Set<string>([cardKey, ...removingKeys]);
     for (const g of visibleGroups) if (g.keys.some((k) => removingKeys.has(k))) removingCards.add(groupCardKey(g));
     const nextKey = nextCardAfterRemoval(orderedCardKeys, cardKey, removingCards);
-    if (!nextKey) return;
+    if (focusRef.current && removingCards.has(focusRef.current)) setFocusKey(nextKey);
+    if (!nextKey || !triggerBtn) return;
     pinRef.current = { nextKey, targetTop: triggerBtn.getBoundingClientRect().top };
   };
 
@@ -273,16 +302,58 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
-      if (review || !undoStackRef.current.length) return;
+      if (review || zoomPair) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-      e.preventDefault();
-      undoLast();
+      const k = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && k === 'z') {
+        if (!undoStackRef.current.length) return;
+        e.preventDefault();
+        undoLast();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const list = orderedRef.current;
+      if (!list.length) return;
+      const move = (dir: 1 | -1) => {
+        e.preventDefault();
+        const cur = focusRef.current;
+        const idx = cur ? list.indexOf(cur) : -1;
+        const next = idx < 0 ? (dir > 0 ? list[0] : list[list.length - 1]) : list[Math.max(0, Math.min(list.length - 1, idx + dir))];
+        setFocusKey(next);
+        bodyRef.current?.querySelector<HTMLElement>(`[data-sp-card="${CSS.escape(next)}"]`)?.scrollIntoView({ block: 'nearest' });
+      };
+      if (k === 'j' || e.key === 'ArrowDown') return move(1);
+      if (k === 'k' || e.key === 'ArrowUp') return move(-1);
+      if (k === 'z' && undoStackRef.current.length) {
+        e.preventDefault();
+        undoLast();
+        return;
+      }
+      const activeKey = focusRef.current && list.includes(focusRef.current) ? focusRef.current : list[0];
+      const card = activeKey ? bodyRef.current?.querySelector<HTMLElement>(`[data-sp-card="${CSS.escape(activeKey)}"]`) : null;
+      if (!card) return;
+      if (k === 'm') {
+        e.preventDefault();
+        setFocusKey(activeKey);
+        card.querySelector<HTMLButtonElement>('.sp-actions > .btn:not(.ghost)')?.click();
+      } else if (k === 'n') {
+        e.preventDefault();
+        setFocusKey(activeKey);
+        card.querySelector<HTMLButtonElement>('[data-sp-act="no"]')?.click();
+      } else if (k === 'l') {
+        e.preventDefault();
+        setFocusKey(activeKey);
+        card.querySelector<HTMLButtonElement>('[data-sp-act="later"]')?.click();
+      } else if (k === 'w') {
+        e.preventDefault();
+        setFocusKey(activeKey);
+        card.querySelector<HTMLButtonElement>('.sp-why-btn, [data-sp-act="pairs"]')?.click();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [review]);
+  }, [review, zoomPair]);
 
   /** Optimistically merge sides into one person: hides affected cards at once, pins next button, supports Undo. */
   const handleMerge = (sides: string[], names: string[], extraKeys: string[], cardKey: string | null, triggerBtn?: HTMLElement | null) => {
@@ -400,6 +471,16 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
                 </button>
               ))}
             </div>
+            {circleCount > 0 && circleCount < all.length && (
+              <button
+                class={`chip-btn ${circleOnly ? 'on' : ''}`}
+                aria-pressed={circleOnly}
+                title="Only show pairs where at least one account is in your DMs or active chats"
+                onClick={() => setCircleOnly(!circleOnly)}
+              >
+                In your circle {circleCount}
+              </button>
+            )}
             <div class="level-picker" role="group" aria-label="Sort by">
               {(
                 [
@@ -433,6 +514,9 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
                       cardKey={groupCardKey(g)}
                       group={g}
                       pairs={g.keys.map((k) => byKey.get(k)).filter((x): x is P.MatchSuggestion => !!x)}
+                      focused={focusKey === groupCardKey(g)}
+                      onFocus={setFocusKey}
+                      onZoom={setZoomPair}
                       onMerge={handleMerge}
                       onDecide={handleDecide}
                     />
@@ -440,7 +524,7 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
                   <Banded
                     pairs={mainPairs}
                     banded
-                    card={(s) => <PairCard key={s.key} cardKey={s.key} s={s} onMerge={handleMerge} onDecide={handleDecide} />}
+                    card={(s) => <PairCard key={s.key} cardKey={s.key} s={s} focused={focusKey === s.key} onFocus={setFocusKey} onZoom={setZoomPair} onMerge={handleMerge} onDecide={handleDecide} />}
                   />
                 </>
               ) : (
@@ -451,11 +535,14 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
                       cardKey={item.cardKey}
                       group={item.group}
                       pairs={item.group.keys.map((k) => byKey.get(k)).filter((x): x is P.MatchSuggestion => !!x)}
+                      focused={focusKey === item.cardKey}
+                      onFocus={setFocusKey}
+                      onZoom={setZoomPair}
                       onMerge={handleMerge}
                       onDecide={handleDecide}
                     />
                   ) : (
-                    <PairCard key={item.cardKey} cardKey={item.cardKey} s={item.pair} onMerge={handleMerge} onDecide={handleDecide} />
+                    <PairCard key={item.cardKey} cardKey={item.cardKey} s={item.pair} focused={focusKey === item.cardKey} onFocus={setFocusKey} onZoom={setZoomPair} onMerge={handleMerge} onDecide={handleDecide} />
                   ),
                 )
               )}
@@ -465,7 +552,7 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
                     <Banded
                       pairs={sortedFaint}
                       banded={sort === 'odds'}
-                      card={(s) => <PairCard key={s.key} cardKey={s.key} s={s} onMerge={handleMerge} onDecide={handleDecide} />}
+                      card={(s) => <PairCard key={s.key} cardKey={s.key} s={s} focused={focusKey === s.key} onFocus={setFocusKey} onZoom={setZoomPair} onMerge={handleMerge} onDecide={handleDecide} />}
                     />
                   )}
                   <button class="btn small ghost sp-faint" onClick={() => setFaintOpen(!faintOpen)} aria-expanded={faintOpen}>
@@ -505,6 +592,26 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
           }}
         />
       )}
+      {zoomPair && (
+        <Modal title="Compare profile pictures" onClose={() => setZoomPair(null)}>
+          <div class="sp-zoom">
+            {[zoomPair.a, zoomPair.b].map((side) => (
+              <figure key={side.id} class="sp-zoom-side">
+                {side.avatar && <img src={side.avatar} alt={side.name} />}
+                <figcaption>
+                  <b>{side.name}</b>
+                  <span>{side.identities.slice(0, 2).map(idLabel).join(' · ')}</span>
+                </figcaption>
+              </figure>
+            ))}
+          </div>
+          <div class="btn-row">
+            <button class="btn ghost" onClick={() => setZoomPair(null)}>
+              Close
+            </button>
+          </div>
+        </Modal>
+      )}
     </section>
   );
 }
@@ -521,6 +628,7 @@ function Status({ view, hashing }: { view: P.MatchesView; hashing: number | null
         {view.learned.fitted ? `weighted by your ${view.learned.yes + view.learned.no} decisions` : `learns once you have merged and turned down a few (${view.learned.yes} merged, ${view.learned.no} turned down)`}
       </span>
       {hashing !== null && <span> · comparing pictures, {hashing.toLocaleString()} done</span>}
+      <span class="sp-keys-hint">Keys: j/k move · m merge · n not same · l later · w why · z undo</span>
       {!view.profiles.collecting && (
         <span class="sp-note">
           Only profiles someone opened are compared. <button class="link-btn" onClick={openAdversarial}>Collect profiles</button> to find more.
@@ -530,27 +638,43 @@ function Status({ view, hashing }: { view: P.MatchesView; hashing: number | null
   );
 }
 
-function SideView({ side, sharedPlaces }: { side: P.MatchSide; sharedPlaces?: Set<string> }) {
+function SideView({
+  side,
+  sharedPlaces,
+  otherTokens,
+  conflictNets,
+  conflictHandles,
+}: {
+  side: P.MatchSide;
+  sharedPlaces?: Set<string>;
+  otherTokens?: Set<string>;
+  conflictNets?: Set<P.Network>;
+  conflictHandles?: boolean;
+}) {
   const open = () => go(side.id.startsWith('per_') ? { view: 'profile', person: side.id } : { view: 'profile', identity: side.id });
   const dmLine = side.direct
     ? `DM${side.directMessages ? ` · ${side.directMessages.toLocaleString()} ${side.directMessages === 1 ? 'msg' : 'msgs'}` : ''}${side.lastDirectAt ? ` · ${ago(side.lastDirectAt)}` : ''}`
     : (side.closeness ?? 0) >= 2
       ? 'Active in your chats'
       : null;
+  const nameMatches = !!otherTokens && normTok(side.name).length >= 3 && otherTokens.has(normTok(side.name));
   return (
     <button class="sp-side sp-side-rich" onClick={open} title="Open their profile">
       <Avatar id={side.id} name={side.name} url={side.avatar} size={40} network={side.identities.length === 1 ? side.identities[0].network : undefined} />
       <span class="sp-side-text">
         <span class="sp-side-head">
-          <b>{side.name}</b>
+          <b class={nameMatches ? 'sp-name-match' : undefined}>{side.name}</b>
           {side.pronouns && <span class="sp-pronouns">{side.pronouns}</span>}
         </span>
         <span class="sp-ids">
           {side.identities.slice(0, 3).map((i) => {
             const label = idLabel(i);
             const altName = i.name && i.network !== 'email' && i.name.toLowerCase() !== side.name.toLowerCase() && i.name.toLowerCase() !== label.toLowerCase() ? i.name : null;
+            const nh = normTok(i.handle);
+            const isMatched = !!otherTokens && nh.length >= 4 && !/^\d+$/.test(nh) && (otherTokens.has(nh) || (nh.replace(/\d+$/, '').length >= 4 && otherTokens.has(nh.replace(/\d+$/, ''))));
+            const isConflict = !isMatched && (!!conflictNets?.has(i.network) || (!!conflictHandles && nh.length >= 4 && !/^\d+$/.test(nh)));
             return (
-              <span class="sp-id">
+              <span class={`sp-id ${isMatched ? 'matched' : isConflict ? 'conflict' : ''}`}>
                 <NetBadge network={i.network} size={12} />
                 <span title={i.handle ?? undefined}>
                   {label}
@@ -702,10 +826,32 @@ function Odds({ p }: { p: number }) {
 type OnMerge = (sides: string[], names: string[], extraKeys: string[], cardKey: string | null, triggerBtn?: HTMLElement | null) => void;
 type OnDecide = (s: P.MatchSuggestion, decision: P.MatchDecision, cardKey: string | null, triggerBtn?: HTMLElement | null) => Promise<void>;
 
-function PairCard({ s, cardKey, onMerge, onDecide }: { s: P.MatchSuggestion; cardKey: string | null; onMerge: OnMerge; onDecide: OnDecide }) {
+function PairCard({
+  s,
+  cardKey,
+  focused,
+  onFocus,
+  onZoom,
+  onMerge,
+  onDecide,
+}: {
+  s: P.MatchSuggestion;
+  cardKey: string | null;
+  focused?: boolean;
+  onFocus?: (key: string) => void;
+  onZoom?: (s: P.MatchSuggestion) => void;
+  onMerge: OnMerge;
+  onDecide: OnDecide;
+}) {
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState(false);
   const shared = s.sharedPlaces?.length ? new Set(s.sharedPlaces) : undefined;
+  const tokA = sideTokens(s.a);
+  const tokB = sideTokens(s.b);
+  const netsA = new Set(s.a.identities.map((i) => i.network));
+  const conflictNets = new Set(s.b.identities.map((i) => i.network).filter((n) => n !== 'email' && netsA.has(n)));
+  const conflictHandles = s.evidence.some((e) => e.kind === 'against' && e.text.startsWith('Different handles'));
+  const canZoom = !!onZoom && !!s.a.avatar && !!s.b.avatar && s.evidence.some((e) => e.kind === 'picture');
   const merge = (btn: HTMLElement) => onMerge([s.a.id, s.b.id], [s.a.name, s.b.name], [s.key], cardKey, btn);
   const act = async (decision: P.MatchDecision, btn: HTMLElement) => {
     setBusy(true);
@@ -713,25 +859,30 @@ function PairCard({ s, cardKey, onMerge, onDecide }: { s: P.MatchSuggestion; car
     setBusy(false);
   };
   return (
-    <article class="sp-card" data-sp-card={cardKey ?? undefined}>
+    <article class={`sp-card ${focused ? 'focused' : ''}`} data-sp-card={cardKey ?? undefined} onMouseDown={() => cardKey && onFocus?.(cardKey)}>
       <div class="sp-actions sp-actions-top">
         <button class="btn small" disabled={busy} onClick={(e) => merge(e.currentTarget)}>
           <Icon name="merge" size={14} /> Merge
         </button>
-        <button class="btn small ghost" disabled={busy} onClick={(e) => void act('no', e.currentTarget)}>
+        <button class="btn small ghost" data-sp-act="no" disabled={busy} onClick={(e) => void act('no', e.currentTarget)}>
           Not the same
         </button>
-        <button class="btn small ghost" disabled={busy} onClick={(e) => void act('later', e.currentTarget)}>
+        <button class="btn small ghost" data-sp-act="later" disabled={busy} onClick={(e) => void act('later', e.currentTarget)}>
           Later
         </button>
+        {canZoom && (
+          <button class="btn small ghost" onClick={() => onZoom?.(s)} title="Compare both profile pictures side by side">
+            <Icon name="image" size={14} /> Compare photos
+          </button>
+        )}
         <button class="btn small ghost sp-why-btn" onClick={() => setWhy(!why)} aria-expanded={why}>
           {why ? 'Hide math' : `Why ${pct(s.p)}?`}
         </button>
       </div>
       <div class="sp-pair">
-        <SideView side={s.a} sharedPlaces={shared} />
+        <SideView side={s.a} sharedPlaces={shared} otherTokens={tokB} conflictNets={conflictNets.size ? conflictNets : undefined} conflictHandles={conflictHandles} />
         <Odds p={s.p} />
-        <SideView side={s.b} sharedPlaces={shared} />
+        <SideView side={s.b} sharedPlaces={shared} otherTokens={tokA} conflictNets={conflictNets.size ? conflictNets : undefined} conflictHandles={conflictHandles} />
       </div>
       <ul class="sp-evs">
         {s.evidence.map((e) => (
@@ -746,43 +897,66 @@ function PairCard({ s, cardKey, onMerge, onDecide }: { s: P.MatchSuggestion; car
   );
 }
 
-/** Three or more joined by pairs: merge them all, or look at each pair. */
+/** Three or more joined by pairs: pick which accounts belong together and merge, or inspect each pair. */
 function GroupCard({
   group,
   cardKey,
   pairs,
+  focused,
+  onFocus,
+  onZoom,
   onMerge,
   onDecide,
 }: {
   group: P.MatchGroup;
   cardKey: string;
   pairs: P.MatchSuggestion[];
+  focused?: boolean;
+  onFocus?: (key: string) => void;
+  onZoom?: (s: P.MatchSuggestion) => void;
   onMerge: OnMerge;
   onDecide: OnDecide;
 }) {
   const [open, setOpen] = useState(false);
   const sides = group.sides.map((id) => pairs.flatMap((p) => [p.a, p.b]).find((x) => x.id === id)).filter((x): x is P.MatchSide => !!x);
+  const [excluded, setExcluded] = useState<Set<string>>(new Set());
+  const picked = sides.filter((x) => !excluded.has(x.id));
+  const togglePick = (id: string) =>
+    setExcluded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const shared = new Set(pairs.flatMap((p) => p.sharedPlaces ?? []));
   const topEv: P.MatchEvidence[] = [];
   for (const e of pairs.flatMap((p) => p.evidence).sort((x, y) => Math.abs(y.weight) - Math.abs(x.weight))) {
     if (topEv.length >= 2) break;
     if (!topEv.some((x) => x.text === e.text)) topEv.push(e);
   }
-  const merge = (btn: HTMLElement) =>
+  const merge = (btn: HTMLElement) => {
+    if (picked.length < 2) return;
+    const pickedIds = new Set(picked.map((x) => x.id));
+    const keys = group.keys.filter((k) => {
+      const p = pairs.find((x) => x.key === k);
+      return !p || pickedIds.has(p.a.id) || pickedIds.has(p.b.id);
+    });
     onMerge(
-      sides.map((x) => x.id),
-      sides.map((x) => x.name),
-      group.keys,
+      picked.map((x) => x.id),
+      picked.map((x) => x.name),
+      keys,
       cardKey,
       btn,
     );
+  };
+  const mergeLabel = picked.length < 2 ? 'Pick 2+ to merge' : picked.length === sides.length ? `Merge all ${sides.length}` : `Merge ${picked.length} of ${sides.length}`;
   return (
-    <article class="sp-card sp-group" data-sp-card={cardKey}>
+    <article class={`sp-card sp-group ${focused ? 'focused' : ''}`} data-sp-card={cardKey} onMouseDown={() => onFocus?.(cardKey)}>
       <div class="sp-actions sp-actions-top">
-        <button class="btn small" onClick={(e) => merge(e.currentTarget)}>
-          <Icon name="merge" size={14} /> Merge all {sides.length}
+        <button class="btn small" disabled={picked.length < 2} onClick={(e) => merge(e.currentTarget)}>
+          <Icon name="merge" size={14} /> {mergeLabel}
         </button>
-        <button class="btn small ghost" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <button class="btn small ghost" data-sp-act="pairs" onClick={() => setOpen(!open)} aria-expanded={open}>
           {open ? 'Hide pairs' : `Each pair (${pairs.length})`}
         </button>
       </div>
@@ -791,9 +965,15 @@ function GroupCard({
         <Odds p={group.p} />
       </div>
       <div class="sp-group-sides">
-        {sides.map((x) => (
-          <SideView side={x} sharedPlaces={shared.size ? shared : undefined} />
-        ))}
+        {sides.map((x) => {
+          const on = !excluded.has(x.id);
+          return (
+            <div key={x.id} class={`sp-group-pick ${on ? '' : 'off'}`}>
+              <input type="checkbox" class="sp-pick-box" checked={on} aria-label={`Include ${x.name} in merge`} onChange={() => togglePick(x.id)} />
+              <SideView side={x} sharedPlaces={shared.size ? shared : undefined} />
+            </div>
+          );
+        })}
       </div>
       {!open && topEv.length > 0 && (
         <ul class="sp-evs">
@@ -805,7 +985,7 @@ function GroupCard({
       {open && (
         <div class="sp-group-pairs">
           {pairs.map((p) => (
-            <PairCard key={p.key} cardKey={null} s={p} onMerge={onMerge} onDecide={onDecide} />
+            <PairCard key={p.key} cardKey={null} s={p} onZoom={onZoom} onMerge={onMerge} onDecide={onDecide} />
           ))}
         </div>
       )}
