@@ -1,8 +1,7 @@
 /**
  * An account's own self (docs/account-self.md, protocol self.ts): what its network wants done (notices), its presence
  * and status, its folders and privacy as the network keeps them, where it is signed in, and ignoring someone (blocking
- * and network notes are people.ts's, shared with Signal). Every write starts with the owner's click; the one thing that runs by itself is the opt-in
- * "Do not disturb during quiet hours", which only an owner's tick turns on.
+ * and network notes are people.ts's, shared with Signal). Every write starts with the owner's click.
  *
  * Its own tables (account_self, person_ignore). The store hands it the events, the server its routes under /api/self/.
  */
@@ -10,7 +9,6 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { bioLength, NETWORK_META, OWN_PRESENCE_STATES, SELF_LIMITS } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
-import { inQuietHours } from './quiethours.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -139,7 +137,6 @@ export function accountSelfView(store: Store, accountId: string): { self?: P.Acc
       ...(folders ? { folders: folders.map((f) => ({ name: f.name ?? null, ...(f.color ? { color: f.color } : {}), spaces: f.spaces.map(known).filter((x): x is string => !!x) })) } : {}),
       ...(r.folders_imported_at ? { foldersImportedAt: r.folders_imported_at } : {}),
       ...(privacy?.length ? { privacy } : {}),
-      ...(r.dnd_quiet ? { dndQuietHours: true } : {}),
     },
   };
 }
@@ -169,8 +166,6 @@ interface SelfDeps {
   command: <T>(accountId: string, cmd: any, timeoutMs?: number) => Promise<T>;
   note: (accountId: string, line: string) => void;
   flush: () => void;
-  /** Quiet hours as set (triage.ts), for the opt-in Do not disturb. */
-  quietHours: () => P.QuietHours | null;
 }
 
 class SelfError extends Error {
@@ -190,27 +185,9 @@ const caps = (acc: AccountRow): P.Capability[] => {
   }
 };
 
-/** How often the quiet-hours opt-in looks. A failed change waits this long times ten before it is tried again. */
-const DND_TICK_MS = 60_000;
-
 export class AccountSelf {
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private dndFailedAt = new Map<string, number>();
-
   constructor(private d: SelfDeps) {
     selfTables(d.store.db);
-  }
-
-  /** The quiet-hours opt-in's clock. Does nothing for an account that did not opt in. */
-  start() {
-    if (this.timer) return;
-    this.timer = setInterval(() => void this.tick().catch(() => {}), DND_TICK_MS);
-    (this.timer as { unref?: () => void }).unref?.();
-  }
-
-  stop() {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
   }
 
   private label(acc: AccountRow) {
@@ -287,8 +264,6 @@ export class AccountSelf {
     if (change.state === undefined && change.status === undefined) throw new SelfError('Nothing to change: say state, status or both');
     const r = cleanPresence(await this.ask<P.OwnPresence>(acc, { t: 'setPresence', change }));
     if (r) ingestSelf(this.d.store, acc, { t: 'selfState', state: { presence: r } });
-    // The owner chose a state themselves: the quiet-hours opt-in does not put back what it had before.
-    if (change.state) this.d.store.db.query('UPDATE account_self SET dnd_restore = NULL WHERE account_id = ?').run(acc.id);
     this.d.flush();
     return r ?? { state: change.state ?? 'online' };
   }
@@ -334,63 +309,6 @@ export class AccountSelf {
     return { made: after.map((f) => ({ id: f.id, name: f.name, spaces: f.items.length })), skipped };
   }
 
-  /** The owner's opt-in to Do not disturb on this network during quiet hours. */
-  setDndQuiet(accountId: string, on: unknown) {
-    const s = this.d.store;
-    const acc = s.account(accountId);
-    if (!acc) throw new SelfError('No such account', 404);
-    if (typeof on !== 'boolean') throw new SelfError('Say on: true or false');
-    if (on && !caps(acc).includes('setPresence')) throw new SelfError(`${this.label(acc)} cannot set its status from here`, 409);
-    s.db.query('INSERT OR IGNORE INTO account_self (account_id) VALUES (?)').run(accountId);
-    s.db.query('UPDATE account_self SET dnd_quiet = ?, dnd_restore = CASE WHEN ? THEN dnd_restore ELSE NULL END WHERE account_id = ?').run(on ? 1 : 0, on ? 1 : 0, accountId);
-    s.accountChanged(accountId);
-    this.d.flush();
-    return { on };
-  }
-
-  /**
-   * Quiet hours began or ended: each opted-in account goes to Do not disturb, and back to what it was after, unless
-   * the owner changed it in between (then it is theirs and left alone).
-   */
-  async tick(now = Date.now()) {
-    const s = this.d.store;
-    const quiet = inQuietHours(this.d.quietHours(), now);
-    const rows = s.db.query('SELECT account_id, presence, dnd_restore FROM account_self WHERE dnd_quiet = 1').all() as Row[];
-    for (const r of rows) {
-      const acc = s.account(r.account_id);
-      if (!acc || !caps(acc).includes('setPresence') || !this.d.online(acc.id)) continue;
-      if (now - (this.dndFailedAt.get(acc.id) ?? 0) < DND_TICK_MS * 10) continue;
-      const state = (parse<P.OwnPresence | null>(r.presence) ?? null)?.state ?? 'online';
-      const restore = r.dnd_restore as string | null;
-      let next: P.OwnPresenceState | null = null;
-      let keep: string | null = restore;
-      if (quiet && !restore) {
-        // Already Do not disturb or invisible by the owner's choice: nothing to do, nothing to put back.
-        if (state === 'dnd' || state === 'invisible') keep = 'owner';
-        else {
-          next = 'dnd';
-          keep = state;
-        }
-      } else if (!quiet && restore) {
-        if (restore !== 'owner' && state === 'dnd') next = restore as P.OwnPresenceState;
-        keep = null;
-      }
-      if (next) {
-        try {
-          const p = cleanPresence(await this.d.command<P.OwnPresence>(acc.id, { t: 'setPresence', change: { state: next } }, 30_000));
-          if (p) ingestSelf(s, acc, { t: 'selfState', state: { presence: p } });
-          this.d.note(acc.id, `[self] quiet hours ${quiet ? 'began: Do not disturb' : `ended: back to ${next}`}`);
-        } catch (e) {
-          this.dndFailedAt.set(acc.id, now);
-          this.d.note(acc.id, `[self] quiet hours: could not set ${next}: ${(e as Error).message}`);
-          continue;
-        }
-      }
-      if (keep !== restore) s.db.query('UPDATE account_self SET dnd_restore = ? WHERE account_id = ?').run(keep, acc.id);
-    }
-    this.d.flush();
-  }
-
   async route(req: Request, _url: URL, path: string): Promise<Response | null> {
     if (!path.startsWith('/api/self/')) return null;
     const method = req.method;
@@ -403,7 +321,6 @@ export class AccountSelf {
       if ((m = path.match(/^\/api\/self\/([\w-]+)\/sessions$/)) && method === 'GET') return Response.json(await this.sessions(m[1]));
       if ((m = path.match(/^\/api\/self\/([\w-]+)\/presence$/)) && method === 'POST') return Response.json(await this.setPresence(m[1], await body()));
       if ((m = path.match(/^\/api\/self\/([\w-]+)\/folders\/import$/)) && method === 'POST') return Response.json(this.importFolders(m[1]));
-      if ((m = path.match(/^\/api\/self\/([\w-]+)\/dnd-quiet$/)) && method === 'PUT') return Response.json(this.setDndQuiet(m[1], (await body<{ on?: unknown }>()).on));
     } catch (e) {
       if (e instanceof SelfError) return Response.json({ error: e.message }, { status: e.status });
       throw e;

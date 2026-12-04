@@ -327,8 +327,7 @@ The way out is a module of its own for what both sides need, that imports neithe
 - 34 components through menus.tsx and bits.tsx: one account's menu is in ui/accountMenu.tsx, opening a conversation
   (openConv, homeRoute, openAbout) in opening.ts, the long-press in ui/longpress.ts, the picture viewer's signal in
   viewer.ts, and openPlaceMenu in menus.tsx;
-- the hub's attention.ts and owed.ts: the reply tallies are in tally.ts;
-- the hub's store.ts, accountself.ts and triage.ts: quiet hours are in quiethours.ts.
+- the hub's attention.ts and owed.ts: the reply tallies are in tally.ts.
 
 The web build fails on a cycle between its output chunks too (vite.config.ts `chunkCycleGuard`): rolldown can make one
 from modules that have none, and a chunk that runs before one it imports from blanks the app at load, in a production

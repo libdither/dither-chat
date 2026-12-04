@@ -3,7 +3,7 @@ import { android } from '../android.ts';
 /** Settings' sections: listed beside them on a desktop, and in a sheet from their header on a phone. */
 export const SECTIONS: [title: string, icon: string, id: string][] = [
   ['Notifications', 'bell', 'set-notifications'],
-  ['Push and quiet hours', 'bellOff', 'push'],
+  ['Push', 'bell', 'push'],
   ['Each device', 'phone', 'set-devices'],
   ['Keywords', 'at', 'set-keywords'],
   ['Your rules', 'layers', 'set-overrides'],

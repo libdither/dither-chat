@@ -421,7 +421,6 @@ export class Notices implements NoticeSink {
       namer: tr.namer,
       rule: this.ruleFor(r.grp, r.account),
       keyword: this.keywordIn(textOf(n)),
-      quietHours: this.st.quietHours(),
       judge: o.judge,
       unjudged: o.unjudged,
       catchUp: o.catchUp,
@@ -432,13 +431,6 @@ export class Notices implements NoticeSink {
     this.st.db
       .query(`UPDATE notice SET decision = ?, importance = ?, alert = ?, reasons = ?, decided_by = ?, facts = ?, words = ?, delivered = 0, caught = ?, decided_at = ? WHERE id = ?`)
       .run(d.decision, d.importance, d.alert, JSON.stringify(d.reasons), d.decidedBy, d.facts ? JSON.stringify(d.facts) : null, JSON.stringify(d.words), o.catchUp ? 1 : 0, now, id);
-    // An alert quiet hours held is counted for their summary, as chat's are: one that would have notified, once a
-    // night (counted again only once the last summary was taken: a stable id raised again on a later night is new).
-    const held = this.st.quietHeld();
-    if (d.held && d.hold === null && (r.held_at == null || !held)) {
-      this.st.setQuietHeld({ count: (held?.count ?? 0) + 1, conversationId: r.grp, messageId: r.id });
-      this.st.db.query('UPDATE notice SET held_at = ? WHERE id = ?').run(now, id);
-    }
     // Delivered only when a notification really went out, and shown as of its time then: what is read of it takes the
     // notification off the phones (readTs), and a later update the notifier held does not.
     if (ok && this.o.deliver?.(this.delivery(r, n, d))) this.st.db.query('UPDATE notice SET delivered = 1, shown_ts = at WHERE id = ?').run(id);

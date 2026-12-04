@@ -12,9 +12,8 @@
  *      for brand-new small groups (<= 10 members).
  *   4. Where it may need you soon (DM, about you, keyword, followed post, brand-new small group, active back-and-forth,
  *      small regular group, or a place/person marked "should have alerted" lately), the local model (`judge`) reads it.
- *   5. Loudness weighs want, can-wait, owed, and the moment's interruption cost (desk, burst, hour, quiet hours).
- *   6. List-only and natively muted places cap at Inbox; @silent messages never sound; quiet hours hold sounds to Show
- *      and tally a summary for when they end.
+ *   5. Loudness weighs want, can-wait, owed, and the moment's interruption cost (desk, burst, hour).
+ *   6. List-only and natively muted places cap at Inbox; @silent messages never sound.
  *
  * A place's rule, most specific first:
  *   conversation > thread parent > containing spaces (nearest first) > account > network > global
@@ -34,7 +33,6 @@ import type { LoudLearner } from './loudlearn.ts';
 import type { StoredLoud } from './store.ts';
 import { blockedByYou, requestHeld } from './add.ts';
 import { quietAuthor } from './accountself.ts';
-import { inQuietHours } from './quiethours.ts';
 import { FEED_REASON, feedItemOf, QUIET_FEED, sharedLine } from './feed.ts';
 
 type Row = Record<string, any>;
@@ -51,7 +49,7 @@ export interface Decision {
   /** The calibrated alert chance and want probability, kept for telemetry and older views. */
   probs?: P.TriageProbs;
   body: string;
-  /** From a person set to always alert: may get through quiet hours. */
+  /** From a person set to always alert. */
   alwaysNotify?: boolean;
   /** What the activity log said about this place when deciding (DITHER_ACTIVITY_FEATURES), kept for training. */
   features?: Features;
@@ -59,8 +57,6 @@ export interface Decision {
   keyword?: string;
   /** A rule of yours made it sound: the model does not decide. */
   forced?: boolean;
-  /** A reminder from a calendar account (`extra.reminder`, docs/calendar.md): sounds, held quiet in quiet hours and left out of their summary. */
-  reminder?: boolean;
   /** The local model was asked and did not answer in time: the caller may decide again later (`late`). */
   unjudged?: boolean;
   /** Softened from Sound to Show only because a computer is in use: keep phone silent, still toast an active desktop. */
@@ -88,8 +84,6 @@ const MACHINE_WRITTEN: ReadonlySet<string> = new Set<P.Network>(['t3', 'calendar
 
 /** What the networks do where nothing is set: DMs and group chats notify on every message, channels on mentions. */
 const NATIVE_DEFAULT: Record<P.Shape, 'all' | 'mentions' | 'none'> = { direct: 'all', group: 'all', channel: 'mentions', thread: 'mentions', self: 'none' };
-
-export { inQuietHours, validQuietHours } from './quiethours.ts';
 
 export const URGENT = /\b(urgent|asap|emergency|right now|call me|help!|deadline|today|tonight|are you (around|there|free))\b/i;
 
@@ -418,12 +412,10 @@ export class Triage {
     const content = this.content?.(messageId);
     if (content && Object.keys(content).length && d.features) d.features.x = { ...d.features.x, ...content };
 
-    const q = this.store.quietHours();
-    const quiet = inQuietHours(q, now) && !(q!.allowStarred && d.alwaysNotify);
     const prefs = this.loud?.prefs() ?? DEFAULT_ATTENTION_PREFS;
     const model = this.loud?.model ?? emptyAttnModel();
     const mo = this.momentOf?.(now) ?? { desk: false, sinceSound: null };
-    const moment = { desk: prefs.computerFirst && mo.desk, hour: new Date(now).getHours(), sinceSound: mo.sinceSound, quiet };
+    const moment = { desk: prefs.computerFirst && mo.desk, hour: new Date(now).getHours(), sinceSound: mo.sinceSound };
     const ws = words(m.body ?? '');
     const loudInput = {
       facts: f,
@@ -443,23 +435,7 @@ export class Triage {
       out.reasons.unshift({ text: 'Sent silently: it never alerts', by: 0 });
       wasSilenced = true;
     }
-    let heldByQuiet = false;
-    if (quiet && !silently) {
-      if (d.forced && out.band === 'sound') {
-        out.band = 'show';
-        out.loudness = 79;
-        out.reasons.unshift({ text: `Held by quiet hours until ${q!.end}`, by: 0 });
-        heldByQuiet = true;
-      } else if (!d.forced && loudness({ ...loudInput, moment: { ...moment, quiet: false } }, model, prefs.readily).band === 'sound') {
-        out.reasons.unshift({ text: `Held by quiet hours until ${q!.end}`, by: 0 });
-        heldByQuiet = true;
-      }
-      if (heldByQuiet && !d.reminder) {
-        const held = this.store.quietHeld();
-        this.store.setQuietHeld({ count: (held?.count ?? 0) + 1, conversationId: m.conversation_id, messageId });
-      }
-    }
-    if (!d.forced && !quiet && !silently && moment.desk && out.band === 'show' && loudness({ ...loudInput, moment: { ...moment, desk: false } }, model, prefs.readily).band === 'sound') {
+    if (!d.forced && !silently && moment.desk && out.band === 'show' && loudness({ ...loudInput, moment: { ...moment, desk: false } }, model, prefs.readily).band === 'sound') {
       d.deskToast = true;
     }
 
@@ -481,11 +457,10 @@ export class Triage {
       if (d.unjudged) d.reasons.push('The local model was too slow: checking again');
       if (d.keyword && !f.cap) d.reasons.unshift(`Says “${d.keyword}”, one of your keywords`);
       else if (d.keyword && f.cap) d.reasons.push(`Says “${d.keyword}”, one of your keywords: kept in the inbox here`);
-      const loudLines = out.reasons.filter((r) => (r.by !== 0 || r === out.reasons[0]) && !r.text.startsWith('Sent silently:') && !r.text.startsWith('Held by quiet hours')).slice(0, 3).map((r) => (r.by ? `${r.text} (${r.by > 0 ? '+' : ''}${r.by})` : r.text));
+      const loudLines = out.reasons.filter((r) => (r.by !== 0 || r === out.reasons[0]) && !r.text.startsWith('Sent silently:')).slice(0, 3).map((r) => (r.by ? `${r.text} (${r.by > 0 ? '+' : ''}${r.by})` : r.text));
       d.reasons.unshift(...loudLines);
     }
     if (wasSilenced) d.reasons.unshift('Sent silently: it never alerts');
-    if (heldByQuiet) d.reasons.unshift(`Held by quiet hours until ${q!.end}`);
   }
 
   /** Ask the local model, for at most `judgeTimeoutMs`. null: it has no answer; undefined: it did not answer in time. */
@@ -604,14 +579,6 @@ export class Triage {
     if (said) d.reasons.push(said);
   }
 
-  /** Quiet hours are over and something was held: what to say about it, once. */
-  takeHeldSummary(now = Date.now()): { title: string; body: string; conversationId: string; messageId: string } | null {
-    const held = this.store.quietHeld();
-    if (!held || inQuietHours(this.store.quietHours(), now)) return null;
-    this.store.setQuietHeld(null);
-    return { title: 'Quiet hours are over', body: `${held.count} message${held.count === 1 ? '' : 's'} held for you`, conversationId: held.conversationId, messageId: held.messageId };
-  }
-
   private decideByRules(messageId: string): Decision | null {
     const s = this.store;
     const m = s.one<Row>('SELECT * FROM message WHERE id = ?', messageId);
@@ -695,7 +662,7 @@ export class Triage {
     const reminder = !feedType && !cap ? reminderOf(m.extra) : null;
     if (reminder) {
       reasons.push(reminder.late ? `A reminder from ${net}, sent late` : `A reminder from ${net}`);
-      return done('push', { forced: true, reminder: true });
+      return done('push', { forced: true });
     }
     if (always) {
       reasons.push(`Always alert: ${eff.source}`);

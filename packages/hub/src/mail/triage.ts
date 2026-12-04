@@ -44,7 +44,7 @@ import { hubId } from '@dither-chat/protocol/ids';
 import { fit, type Grouped, type Line } from '../delivery.ts';
 import { describeWeight, importance, learnedFrom, isTier, OLD_VOTE, predict, prior, TIER_NAME, voteWeight, words as wordsOf, type Example, type Facts, type Level } from '../learn.ts';
 import type { Store } from '../store.ts';
-import { inQuietHours, URGENT, type Triage } from '../triage.ts';
+import { URGENT, type Triage } from '../triage.ts';
 import type { OtherVotes, TriageVotes } from '../votes.ts';
 import { mailAttention, type MailTriageFacts } from './attention.ts';
 import { bigOf } from './backfill.ts';
@@ -515,22 +515,13 @@ class MailTriage {
       decidedBy = 'learned';
     } else if (level === 'drop') reasons.unshift(`Below the list: importance ${Math.round(p.probs.important * 100)}%`);
     if ((starred || code) && body.spoof) reasons.unshift(`No alert: ${body.spoof}`);
-    let decision: P.TriageDecision = level;
+    const decision: P.TriageDecision = level;
     let hold: string | null = null;
     if (quiet) {
-      // Found by a sync: it decides the listing only, so quiet hours have nothing to hold.
+      // Found by a sync: it decides the listing only.
       hold = QUIET_REASON;
       reasons.push(hold);
     } else if (level === 'push' || level === 'digest') {
-      const q = d.store.quietHours();
-      // A code is never held: you asked for it a moment ago, so you are up.
-      if (level === 'push' && !code && inQuietHours(q, now) && !(q!.allowStarred && starred)) {
-        // Held: a silent row on the list, counted for the summary when quiet hours end.
-        decision = 'digest';
-        reasons.unshift(`Held by quiet hours until ${q!.end}`);
-        const held = d.store.quietHeld();
-        d.store.setQuietHeld({ count: (held?.count ?? 0) + 1, conversationId: m.thread_id, messageId: m.id });
-      }
       if (m.seen || m.seen_local) hold = 'Already read: no notification';
       else if (now - m.received_at > MAIL_TRIAGE.freshMs) hold = 'Came in late: no notification';
       else if (code && now - m.received_at > MAIL_TRIAGE.codeFreshMs) hold = 'A sign-in code that came in late: no notification';

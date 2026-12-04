@@ -137,24 +137,14 @@ describe('ringing', () => {
     expect(ringMuted(store, view)).toBe(true);
   });
 
-  test('quiet hours hold a ring, unless the chat is set to always alert and starred ones may through', () => {
+  test('ringGate returns ring unless muted by a rule', () => {
     hear(fact({ nativeId: 'c7q', ringsSelf: true }));
     const view = rings[0].call;
     store.setRule('conversation', cid, null);
-    // 03:00 UTC, inside 22:00-07:00 UTC; noon is outside.
-    const night = Date.UTC(2026, 0, 6, 3, 0);
-    const noon = Date.UTC(2026, 0, 6, 12, 0);
-    store.setQuietHours({ enabled: true, start: '22:00', end: '07:00', timezone: 'UTC', days: [], allowStarred: true });
-    expect(ringGate(store, view, noon)).toBe('ring');
-    expect(ringGate(store, view, night)).toBe('quiet');
-    store.setRule('conversation', cid, 'all');
-    expect(ringGate(store, view, night)).toBe('ring');
-    store.setQuietHours({ enabled: true, start: '22:00', end: '07:00', timezone: 'UTC', days: [], allowStarred: false });
-    expect(ringGate(store, view, night)).toBe('quiet');
+    expect(ringGate(store, view)).toBe('ring');
     store.setRule('conversation', cid, 'none');
-    expect(ringGate(store, view, noon)).toBe('muted');
+    expect(ringGate(store, view)).toBe('muted');
     store.setRule('conversation', cid, null);
-    store.setQuietHours({ enabled: false, start: '22:00', end: '07:00', timezone: 'UTC', days: [], allowStarred: true });
   });
 
   test('a call in an open message request stays off devices', () => {

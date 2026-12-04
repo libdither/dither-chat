@@ -250,7 +250,7 @@ with a bar at their side, and it has:
 **The countdown.** While any device shows the chat (a computer or a phone: the `watching` the app says on its socket
 every 30 s), a held send counts down and goes by itself at the end, by the hub's clock (`holdUntil`). When no device
 shows it any more, the countdown stops, nothing goes, and you are told once: a notification "Your message to … is
-waiting" (the hub's push, under quiet hours' rules), and the row in the chat says "It waits for you". It survives a
+waiting" (the hub's push), and the row in the chat says "It waits for you". It survives a
 restart, starting again from the start: a device that comes back by its end sees it go, and nobody is told that it
 waits before then. Settings → Sending sets its length
 (`GET`/`PUT /api/send-settings`, kept on the hub): 0 to 120 seconds, default 10; 0 means no countdown, it always waits

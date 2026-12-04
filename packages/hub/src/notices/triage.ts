@@ -14,14 +14,12 @@
  *      on the list, never an alert by itself.
  *      An alert at even odds or more; else on the list at your level of importance or more; else below it. List only
  *      on the group or the account keeps it from alerting.
- *   4. Quiet hours hold an alert as a row on the list. What came by a catch-up, was read already or came in late is
- *      rated but notifies nobody.
+ *   4. What came by a catch-up, was read already or came in late is rated but notifies nobody.
  *
  * The start is kept in the facts (`Facts.start`), so learning from a mark starts where the decision did.
  */
 import type * as P from '@dither-chat/protocol';
 import { ALERT_BAR, describeWeight, importance, judgedAlert, learnedFrom, NOTIFIED, predict, TIER_NAME, UNJUDGED, words as wordsOf, type Facts, type Level, type Model, type Namer } from '../learn.ts';
-import { inQuietHours } from '../triage.ts';
 
 const MIN = 60_000;
 
@@ -76,7 +74,6 @@ export interface NoticeContext {
   rule?: NoticeRule | null;
   /** One of your keywords it says. */
   keyword?: string | null;
-  quietHours?: P.QuietHours | null;
   /** The local model's answer; absent when it was not asked or had none. */
   judge?: number;
   /** It was asked and did not answer in time. */
@@ -96,8 +93,6 @@ export interface NoticeDecision {
   words: string[];
   /** Why it notifies nobody though rated to; null when it may. */
   hold: string | null;
-  /** Quiet hours held its alert. */
-  held: boolean;
 }
 
 /** Whether the local model is asked: a normal notice that no rule of yours decides. */
@@ -138,7 +133,7 @@ const round = (x: number) => Math.round(x * 1000) / 1000;
 export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
   const src = sourceName(n.source);
   const said = `${src} says: ${n.reason ? n.reason.replace(/_/g, ' ') : 'a notice'} (${n.urgency})`;
-  if (c.rule?.level === 'none') return { decision: 'silent', importance: null, alert: null, reasons: [`Silenced: ${c.rule.source}`, said], decidedBy: 'rules', facts: null, words: [], hold: null, held: false };
+  if (c.rule?.level === 'none') return { decision: 'silent', importance: null, alert: null, reasons: [`Silenced: ${c.rule.source}`, said], decidedBy: 'rules', facts: null, words: [], hold: null };
   const facts = factsOf(n, c.judge, !!c.keyword);
   const words = wordsOf(textOf(n));
   const p = predict(c.model, facts, words);
@@ -182,13 +177,7 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
       decidedBy = 'learned';
     }
   }
-  let held = false;
-  let out: P.TriageDecision = decision;
-  if (decision === 'push' && !c.catchUp && inQuietHours(c.quietHours ?? null, c.now)) {
-    out = 'digest';
-    held = true;
-    reasons.unshift(`Held by quiet hours until ${c.quietHours!.end}`);
-  }
+  const out: P.TriageDecision = decision;
   let hold: string | null = null;
   if (out === 'push' || out === 'digest') {
     if (c.catchUp) hold = 'Came by a catch-up: no notification';
@@ -196,5 +185,5 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     else if (c.now - n.at > NOTICE_TRIAGE.freshMs) hold = 'Came in late: no notification';
     if (hold) reasons.push(hold);
   }
-  return { decision: out, importance: importance(p.probs), alert: round(p.probs.alert), reasons, decidedBy, facts, words, hold, held };
+  return { decision: out, importance: importance(p.probs), alert: round(p.probs.alert), reasons, decidedBy, facts, words, hold };
 }

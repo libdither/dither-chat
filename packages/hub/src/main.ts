@@ -45,7 +45,6 @@ import { startCheckpointer } from './checkpoint.ts';
 import { sliced } from './slices.ts';
 import { StallWatch, timedWrite } from './stalls.ts';
 import { NdjsonFile, setSpanThrowHook, setTraceSink, span, spansBetween, type Span } from './trace.ts';
-import { inQuietHours } from './triage.ts';
 import { onRing, ringGate, ringWords, sweepCalls } from './callstate.ts';
 import { CalendarAccounts, seedCalendarAccount } from './calendar-account.ts';
 import { ErrorLog, jobFailed, reportError, setErrorLog } from './errors.ts';
@@ -351,7 +350,7 @@ const pushClearFailed = (e: unknown) => {
 /**
  * A call ringing you (callstate.ts, docs/calls.md "Ringing"): once, as an alert that sounds on every device, with
  * Answer and Decline; taken back from the devices that can take it back (the Android app) when it stops ringing.
- * Quiet hours, a mute that covers it and device rules keep it off; the ring card in open pages shows either way.
+ * A mute that covers it and device rules keep it off; the ring card in open pages shows either way.
  */
 onRing(store, (n) => {
   const c = n.call;
@@ -361,9 +360,9 @@ onRing(store, (n) => {
     push.clear(tag).catch((e) => console.error('push clear failed', e));
     return;
   }
-  const gate = ringGate(store, c, Date.now());
+  const gate = ringGate(store, c);
   if (gate !== 'ring') {
-    console.log(`ring: ${c.id} not sent to devices (${gate === 'muted' ? 'muted' : 'quiet hours'})`);
+    console.log(`ring: ${c.id} not sent to devices (muted)`);
     return;
   }
   const { title, body } = ringWords(store, c);
@@ -432,14 +431,11 @@ setInterval(() => void scorecard.run(), 3_600_000);
 
 setInterval(
   () =>
-    span('votes and held alerts', {}, () => {
+    span('votes and calibration', {}, () => {
       votes.daily();
       loud.daily();
       // The calibration feed: what came, once what you did with it is known (at most once an hour).
       loud.feed.fill(loud.prefs());
-      const held = triage.takeHeldSummary();
-      // The last held one may be a notice: its tap opens Notices, not a chat.
-      if (held) deliver(held.title, held.body, held.conversationId, held.messageId, ['Quiet hours ended'], held.messageId.startsWith('ntc_') ? { noticeId: held.messageId } : {});
     }),
   60_000,
 );
@@ -603,10 +599,10 @@ const server = new HubServer(store, sup, triage, {
   notices: notices ?? undefined,
   approvals,
   calendar: calendars,
-  // A reminder you set on a network (Discord's "Remind me") notifies like an alert; quiet hours hold it quiet (saved.ts).
+  // A reminder you set on a network (Discord's "Remind me") notifies like an alert (saved.ts).
   // A send that waits for you with no device on its chat (sendqueue.ts): told like a reminder, held, no read closes it.
-  onSendHeld: (n) => deliver(n.title, n.body, n.conversationId, n.messageId, ['A message you sent is waiting for you'], {}, 'held', inQuietHours(store.quietHours(), Date.now()) ? 'quiet' : 'push'),
-  onSavedReminder: (n) => deliver(n.title, n.body, n.conversationId, n.messageId, ['A reminder you set on Discord'], server.replyFields(n.conversationId, n.messageId), 'held', inQuietHours(store.quietHours(), Date.now()) ? 'quiet' : 'push'),
+  onSendHeld: (n) => deliver(n.title, n.body, n.conversationId, n.messageId, ['A message you sent is waiting for you'], {}, 'held', 'push'),
+  onSavedReminder: (n) => deliver(n.title, n.body, n.conversationId, n.messageId, ['A reminder you set on Discord'], server.replyFields(n.conversationId, n.messageId), 'held', 'push'),
   turn: process.env.DITHER_TURN_URLS && process.env.DITHER_TURN_SECRET ? { urls: process.env.DITHER_TURN_URLS.split(',').map((u) => u.trim()), secret: process.env.DITHER_TURN_SECRET } : undefined,
   onDemoReset: !demo ? undefined : async () => {
     for (const a of store.accounts().filter((a) => a.demo)) {

@@ -188,7 +188,7 @@ export const SCORE_CHARTS: ScoreChart[] = [
   {
     id: 'attn-sounds',
     title: 'Sounds a day',
-    about: 'Notifications that sounded on a device that day: an alert starting a burst, a ring, quiet hours’ summary.',
+    about: 'Notifications that sounded on a device that day: an alert starting a burst, a ring, a reminder.',
     metrics: [{ key: 'attn.sounds', label: 'Sounds', kind: 'count', better: false }],
   },
   {

@@ -4982,7 +4982,6 @@ export class Store {
   /** A setting kept as JSON in meta (translate.ts's), or null. */
   metaValue = <T>(key: string) => this.metaJson<T>(key);
   setMetaValue = (key: string, value: unknown) => this.setMetaJson(key, value);
-  quietHours = () => this.metaJson<P.QuietHours>('quiet_hours');
   /** Zones set by hand for people (theirclock.ts, docs/profile.md "Their time"): by person id, else identity id. */
   zonePins = () => this.metaJson<Record<string, string>>('zone_pins') ?? {};
   setZonePins = (m: Record<string, string>) => this.setMetaJson('zone_pins', m);
@@ -4991,9 +4990,6 @@ export class Store {
   /** Settings → Sending → "When a picture is cut off" (sendqueue.ts, files still coming). */
   cutSettings = (): P.CutSettings => ({ ...CUT_SETTINGS_DEFAULT, ...this.metaJson<P.CutSettings>('cutUploads') });
   setCutSettings = (c: P.CutSettings) => this.setMetaJson('cutUploads', c);
-  setQuietHours = (q: P.QuietHours) => this.setMetaJson('quiet_hours', q);
-  quietHeld = () => this.metaJson<{ count: number; conversationId: string; messageId: string }>('quiet_held');
-  setQuietHeld = (held: { count: number; conversationId: string; messageId: string } | null) => this.setMetaJson('quiet_held', held);
   /** What triage learned from your marks (learn.ts). */
   triagePolicy = <T>() => this.metaJson<T>('triage_policy');
   setTriagePolicy = (p: unknown) => this.setMetaJson('triage_policy', p);

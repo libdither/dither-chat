@@ -213,8 +213,6 @@ export interface Moment {
   hour: number;
   /** Since the last sound, or null. */
   sinceSound: number | null;
-  /** Quiet hours are on: nothing sounds. */
-  quiet: boolean;
 }
 
 const hourKey = (h: number) => (h < 7 || h >= 23 ? 'hour:night' : h < 12 ? 'hour:morning' : h < 18 ? 'hour:day' : 'hour:evening');
@@ -329,7 +327,6 @@ interface Resolved {
   /** log-multiplier of a sound's cost, and of a silent row's (a computer in use only). */
   soundLog: number;
   showLog: number;
-  quiet: boolean;
   rule?: 'always' | 'list';
 }
 
@@ -346,7 +343,7 @@ function score(r: Resolved): Scored {
   const cum = CUTS.map((c) => sigmoid(r.urgZ + c));
   const wait: [number, number, number, number] = [cum[0], Math.max(0, cum[1] - cum[0]), Math.max(0, cum[2] - cum[1]), Math.max(0, 1 - cum[2])];
   const lost = (d: number) => want * wait.reduce((s, p, k) => s + p * (1 - 2 ** (-d / HALF_LIFE[k])), 0) + (r.owed * Math.min(d, DAY)) / DAY;
-  const cost = (b: Step) => (b === 'sound' ? (r.quiet ? Infinity : INTERRUPT.sound * Math.exp(r.soundLog)) : b === 'show' ? INTERRUPT.show * Math.exp(r.showLog) : INTERRUPT[b]);
+  const cost = (b: Step) => (b === 'sound' ? INTERRUPT.sound * Math.exp(r.soundLog) : b === 'show' ? INTERRUPT.show * Math.exp(r.showLog) : INTERRUPT[b]);
   const base = lost(DELAY.unread);
   const gain = STEPS.map((b) => base - lost(DELAY[b]));
   const c = STEPS.map(cost);
@@ -454,7 +451,6 @@ function resolve(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs['readily'
     soundLog: keys.reduce((s, k) => s + mom(k), 0) + nudge,
     // A silent row costs the same at a desk: the computer coming first is about sounds.
     showLog: nudge / 2,
-    quiet: i.moment.quiet,
     ...(i.rule ? { rule: i.rule } : {}),
   };
   return { r, fs, part, alert, author, keys, mom, nudge };
@@ -470,7 +466,6 @@ export function loudness(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs['
     wait: s.wait.map(round3) as P.LoudParts['wait'],
     owed: round3(r.owed),
     moment: round3(Math.exp(r.soundLog)),
-    ...(r.quiet ? { quiet: true } : {}),
   };
   if (r.rule === 'always') return { loudness: 100, band: 'sound', parts, reasons: [{ text: 'A rule of yours: always alert', by: 100 }] };
 
@@ -522,7 +517,6 @@ export function loudness(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs['
   if (Math.abs(mom(hk)) >= 0.1) add(hk === 'hour:night' ? 'Late at night' : 'At this time of day', by({ soundLog: r.soundLog - mom(hk) }));
   if (Math.abs(mom('all')) >= 0.1) add(mom('all') > 0 ? 'Your answers: sounds have often been more than needed' : 'Your answers: you wanted to know sooner', by({ soundLog: r.soundLog - mom('all') }));
   if (nudge) add(readily === 'less' ? 'You asked it to sound less readily' : 'You asked it to sound more readily', by({ soundLog: r.soundLog - nudge, showLog: r.showLog - nudge / 2 }));
-  if (r.quiet) add('Quiet hours: anything that would sound shows silently', by({ quiet: false }));
   if (r.rule === 'list') reasons.push({ text: 'List only or muted on the network: stays in the inbox', by: 0 });
   reasons.sort((a, b) => Math.abs(b.by) - Math.abs(a.by));
   reasons.unshift({ text: `${BAND_NAME[s.band]}: wanted ${pct(s.want)}, ${staleWords(s.wait)}`, by: 0 });

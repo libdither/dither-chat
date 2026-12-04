@@ -318,11 +318,9 @@ no answer) and how long it lasted where the network says.
   and round Decline and Answer buttons, at the top in the middle under the title bar, clear of the header's buttons): a computer's service worker closes the notification while a page
   is in front, and the Android app skips it while it is on screen, so the page in sight rings aloud itself
   (`ringtone.ts`, loaded with the first such call) while this device is in no call. A mute on the chat, the caller,
-  the account, the network or everything, quiet hours, and a device's own rules keep it off devices and keep the page
+  the account, the network or everything, and a device's own rules keep it off devices and keep the page
   quiet (the call's `alerts`); the card shows either way. A page nobody has clicked yet may not be let make sound by
-  the browser: its card still shows. Quiet hours let
-  a call through from a chat or person set to always alert when they let starred messages through, as for messages
-  (`ringGate`). Each ring sent is logged as a notification of kind `ring` (docs/activity.md), so the phones' delivered
+  the browser: its card still shows (`ringGate`). Each ring sent is logged as a notification of kind `ring` (docs/activity.md), so the phones' delivered
   and shown reports say whether it rang there; one that is held says so in the hub's log (`ring: <id> not sent`).
 - **It stops everywhere.** As soon as the network says it no longer rings you (answered or declined on any device, or
   given up), or you decline here, the ring card goes and the Android app's notification is taken back (`push.clear`).

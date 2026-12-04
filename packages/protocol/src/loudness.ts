@@ -286,7 +286,7 @@ export interface CalItem {
   score: number;
   /** The chance it had of being picked as a card: answers are weighted back by it (1 since cards are picked outright). */
   chance: number;
-  /** A sound held back (quiet hours, a computer in use, a burst): never hidden as sure. */
+  /** A sound held back (a computer in use, a burst): never hidden as sure. */
   held?: boolean;
   /** Your answer, where there is one (a past card). */
   answer?: CalAnswer;

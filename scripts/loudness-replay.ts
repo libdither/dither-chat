@@ -8,8 +8,8 @@
  *
  * It never opens the live database for writing: it copies it with VACUUM INTO (read-only) and works on the copy. Each
  * message's start is what triage stored with it then (its facts and the local model's answer), so nothing is asked of
- * the local model again. The moment is read from the visit log (a computer in use within two minutes), quiet hours as
- * set now, and "minutes since the last sound" from the replay's own sounds.
+ * the local model again. The moment is read from the visit log (a computer in use within two minutes), and
+ * "minutes since the last sound" from the replay's own sounds.
  *
  * Reports: sounds and silent shows a day (each message, and as the devices would sound them: once a chat's burst of
  * five minutes), breakdown by chat shape and group size, every band against historical decisions, and of the messages
@@ -25,7 +25,6 @@ import { bondAt, bondScale, groupBondAt, mergeBonds } from '../packages/hub/src/
 import { closeness } from '../packages/hub/src/closeness.ts';
 import { Interactions, SELF_SQL } from '../packages/hub/src/interact.ts';
 import { ContinuationLog } from '../packages/hub/src/continuation.ts';
-import { inQuietHours } from '../packages/hub/src/quiethours.ts';
 import { Store } from '../packages/hub/src/store.ts';
 import { Triage } from '../packages/hub/src/triage.ts';
 import { PHONE } from '../packages/hub/src/delivery.ts';
@@ -171,7 +170,6 @@ function main() {
   // A computer in use: a visit from a device that is not a phone, active, spanning the moment (two minutes' slack).
   const desks = (db.query(`SELECT start_at, end_at, device_label FROM visit WHERE end_at >= ? AND active > 0 ORDER BY start_at`).all(from - HOUR) as Row[]).filter((v) => !PHONE.test(v.device_label ?? ''));
   const deskAt = (ts: number) => desks.some((v) => v.start_at - 2 * MIN <= ts && ts <= v.end_at + 2 * MIN);
-  const quiet = store.quietHours();
 
   const model = emptyAttnModel();
   let lastSound: number | null = null;
@@ -201,7 +199,7 @@ function main() {
         words: words(r.body ?? ''),
         ...(alert !== undefined ? { alert } : {}),
         part: parts.get(r.id) ?? participationOf(f.shape, f.members, null, 0),
-        moment: { desk: deskAt(r.ts), hour: new Date(r.ts).getHours(), sinceSound: lastSound !== null ? r.ts - lastSound : null, quiet: inQuietHours(quiet, r.ts) },
+        moment: { desk: deskAt(r.ts), hour: new Date(r.ts).getHours(), sinceSound: lastSound !== null ? r.ts - lastSound : null },
         ...(forced ? { rule: 'always' as const } : f.cap ? { rule: 'list' as const } : {}),
       },
       model,

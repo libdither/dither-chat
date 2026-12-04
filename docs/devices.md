@@ -25,7 +25,7 @@ account, then Email, so "Email off" on a phone leaves mail to the phone's mail a
 you in To or answering you. A calendar reminder ([calendar.md](calendar.md)) is a message in the Calendar chat, so its
 chain ends at `network:calendar`, and Calendar off on a device keeps reminders off it. A notice ([notices.md](notices.md)) has its group, its account,
 then `network:notice` (Notices in the list). Device rules only ever take notifications away. They do not
-change the tier triage chose, quiet hours or the inbox's ranking, and they never make a device show what the
+change the tier triage chose or the inbox's ranking, and they never make a device show what the
 shared rules hold back. Notify on a conversation is kept only to override a wider rule on the same device.
 
 They hold every tier alike: an alert, a Conversation's silent row, a row on the list, and a request's row (by its

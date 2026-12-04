@@ -35,8 +35,8 @@ export function calendarAccountUrl(config: unknown): string | null {
 }
 
 /**
- * `extra.reminder` on a message: this message is a reminder of an event, for you. Triage makes it an alert (held quiet
- * in quiet hours, and left out of their summary), and device rules on its network keep it off a device. Title, time and
+ * `extra.reminder` on a message: this message is a reminder of an event, for you. Triage makes it an alert,
+ * and device rules on its network keep it off a device. Title, time and
  * place are in the body; never a description or anything from a chat.
  */
 export interface CalendarReminderRef {

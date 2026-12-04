@@ -31,11 +31,6 @@ With `setPresence`: online, idle, do not disturb or invisible, and a status line
 30 minutes, an hour, 4 hours, today, or never), on the account's page. The account says what it is now in its
 `selfState` events, set here or elsewhere.
 
-**Do not disturb during quiet hours** is a toggle on that page, off unless you turn it on, per account. With quiet
-hours on (Settings, Push and quiet hours), the hub sets the account to Do not disturb when they begin and back to what
-it was when they end. A status you choose in between is yours: the end leaves it. Already Do not disturb or invisible
-when they begin: nothing changes either way. A change the network refuses is tried again ten minutes later.
-
 ## Where you are signed in
 
 With `sessions`: "Where is Discord signed in?" on the account's page asks once (never in the background) and lists

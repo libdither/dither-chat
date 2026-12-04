@@ -52,8 +52,7 @@ nothing caps the sounds a day. Settings shows how many sounded today, for your i
 was learned: **Less readily / As it learned / More readily**.
 
 Your rules stay absolute: Always alert is 100, Mute 0, List only (and natively muted places) cap strictly at Inbox
-(below 30, never pushing to devices), quiet hours take the sound band away (it shows silently instead, and counts
-toward the quiet-hours summary), and a message its sender sent silently goes no higher than show. Nothing explores on
+(below 30, never pushing to devices), and a message its sender sent silently goes no higher than show. Nothing explores on
 sounds: no message is made louder to learn from it. A notification's row keeps its loudest band for an hour, so a
 quieter message after a sound does not take its place silently.
 
@@ -309,7 +308,7 @@ was wrong, Sound on one that did not as Should have alerted.
 
 Settings → Notifications: how readily it sounds, **the computer comes first** (while a computer is in use, a chat
 open and read there sends nothing to the phone), how many cards a day open on the calibration feed, a note on people
-you're drifting from, and what it learned. Quiet hours stay where they were.
+you're drifting from, and what it learned.
 
 ### The replay
 
@@ -335,7 +334,7 @@ the loudness scale replaced them. Chat sends only `sound` (`push`) and `show` (`
 and `unread` (`drop`) stay in the app. Mail and notices still use `learn.ts` and `votes.ts` for their own decisions and
 marks.
 
-Code: `packages/hub/src/triage.ts` (chat decision, rules, quiet hours), `loudness.ts` (the loudness scale, pure),
+Code: `packages/hub/src/triage.ts` (chat decision, rules), `loudness.ts` (the loudness scale, pure),
 `loudlearn.ts` (answers, implicit outcomes, training), `calfeed.ts` (the calibration feed), `learn.ts` and `votes.ts`
 (shared feature extraction and mail/notices marks), `labels.ts` (outcomes), `interact.ts` (who wrote when),
 `delivery.ts` (one notification per conversation), `notify.ts` (sending), `main.ts` (`judgeLate`, `alertJudge`),
@@ -363,7 +362,6 @@ For every new live message from someone else, in this order (`triage.ts`, `Triag
 A place kept to the list (you set it to List only, or it is muted on its own network) is never a Conversation and
 never read for an alert: its messages are on the list or below it. A message its sender sent silently (Discord's
 @silent) never alerts, whatever decided it: it stays a Conversation or a list row ([rich-messages.md](rich-messages.md)).
-Quiet hours come last and hold alerts only.
 
 Every decision is stored with its reasons in words, the deciding one first ("A direct message", "Reads as urgent: the
 local model's answer is 0.31 against a bar of 0.05", "On the list: importance 72%, at or over your level of 60%"), so
@@ -657,8 +655,7 @@ on a chat and on a server; there is no picker for a whole network or for everyth
 - **List only is a cap, not a boost.** A person set to Always alert still alerts there; a keyword there only puts
   the message on the list.
 - **On a person**, Always alert is the one rule there is: triage reads no other (`decideByRules`), and
-  `PUT /api/rules` refuses any other level on a person or a keyword. People set so can also pass quiet hours, where
-  you allow it.
+  `PUT /api/rules` refuses any other level on a person or a keyword.
 - **Keywords** (`scope: 'keyword'`, level `all`, stored so for older apps): a message that has the word, whole and
   in any case, in what was typed (mention tokens aside) counts as **about you**, like a mention. It never alerts by
   itself. It is a Conversation, its importance starts at 0.8 as if the network had notified you, and the local model
@@ -692,15 +689,6 @@ at a time, and stands for an hour (`refreshPreview`); only the first request for
 In the replay, with what the model learns from the two weeks before: 0.6 was about 17 chats a day, 0.5 about 38,
 0.4 about 56, and 0.9 about 9.
 
-## Quiet hours
-
-Quiet hours hold alerts, and nothing else: Conversations and list rows are silent already and keep coming. An alert
-decided during them stays where it would be without the alert, a Conversation or a list row, with "Held by quiet
-hours until 07:00" as its first reason, and is counted. When they end, one notification says "Quiet hours are over"
-and how many were held. People set to Always alert get through when you allow it (`QuietHours.allowStarred`). The
-window is a daily one in the time zone of the device that set it, on the weekdays you choose
-(`GET`/`PUT /api/quiet-hours`).
-
 ## One notification per conversation
 
 Triage decides per message; delivery is per conversation (`packages/hub/src/delivery.ts`). A device keeps one
@@ -731,7 +719,7 @@ conversation's unread lines, so the notification grows instead of being replaced
   changes the notification silently. When *the computer comes first* is on, nothing buzzes phones while a computer is
   actively in use — detected over the live socket (`server.ts` `presence`, `delivery.ts` `liveDesktop`, falling back to
   recent unclosed visits with `exit IS NULL` in the last two minutes) — while desktop push registrations and open pages
-  still keep `alert: true` (`push.ts` `desktopAlert`). Held alerts (reminders, quiet-hours summaries) keep phones silent
+  still keep `alert: true` (`push.ts` `desktopAlert`). Held alerts (reminders, held sends) keep phones silent
   the same way while a computer is in use. When a computer in use softens a Sound-worthy message down to Show
   (`triage.ts` `deskToast`), the phone still gets only a silent shade row while active desktop pages still show an
   in-app toast so urgent messages are never silently dropped while you sit at your desk.
@@ -808,7 +796,7 @@ Their notifications go:
   stays. So a browser that was closed or offline while you read elsewhere tidies up when the app opens.
 - **Never what is kept.** A notification whose data has `keep` is closed by no read, here or elsewhere, by no
   `cleared` and by no clear push: only a tap or a swipe ends it. That is a reminder you set on a network
-  (Discord's "Remind me") and the summary when quiet hours end (`Notifier.message` kind `held`, which also says
+  (Discord's "Remind me") and held sends (`Notifier.message` kind `held`, which also says
   `keep` on the page's `notify`), and "Reply not sent" and "Reply waiting" (`sw.js` `sendReply`, Android `ReplyReceiver`),
   the only copy of what you typed in the notification. They share their chat's tag and show no message's time.
 - **From the Android app.** A push `{ clear: tag, upTo }` for each read, only to clear-capable registrations
@@ -840,7 +828,7 @@ decide what one costs, and the hub sends them only where they are cheap or cappe
   (`active_notification`, kept until it is cleared, tapped, swiped, replaced by a `keep` notification, unsubscribed or
   three days old), and only up to what it showed; never for a calendar reminder or a ring, whose tags are their own. A
   tap, a swipe, a reply or an alert closed at once because the app was in sight (`POST /api/activity/notifications`)
-  takes it off `active_notification`, and so does a kept notification (a reminder, the quiet hours' summary) that took
+  takes it off `active_notification`, and so does a kept notification (a reminder, a held send) that took
   its place under the same tag.
 - **Not to a page in use.** A browser with a live socket for its device (`server.ts` `hasDevice`), or whose page was
   in use in the last two minutes (its device's latest stay with `exit IS NULL`, not closed), gets none: the page closes
@@ -946,7 +934,7 @@ and "Less like this" on someone's mail moves their chats once they are one perso
 nothing reads it for urgency: it is an alert only when its sender is set to Always alert, and otherwise a row on the
 list or below it, by importance. Importance starts at 0.8 for someone you correspond with who wrote to you or copied
 you in. Bulk mail is never triaged. Mail is on How it sorts with an envelope and notifies with one notification per
-thread; quiet hours hold its alerts and device rules hold it as they hold chat.
+thread; device rules hold it as they hold chat.
 
 ## Notices
 
@@ -964,7 +952,7 @@ has no tier of its own and nothing to mark. Its push carries `tier: 'digest'`, a
 something the network would have notified you about), `requestId` and no `conversationId`: its own notification (tag
 `request:<id>`) that opens `#/requests/<id>`. Strangers' requests only count on the inbox's Requests row. It goes
 through `deliverRequest` in main.ts, judged by `packages/hub/src/requestnotify.ts` 20 seconds after it arrives and
-only when under two days old. Quiet hours do not hold it, since it is silent; an account, a network or everything set to
+only when under two days old. An account, a network or everything set to
 Mute, and device rules for its account or network, keep it off. Its activity log kind is `request`.
 
 A request the network filed as spam (Discord's spam folder, `RequestFact.spam`) never notifies, whoever it is from: it
@@ -1022,8 +1010,7 @@ silences it. [feed.md](feed.md#notifications) says why.
 
 A calendar reminder from dither-calendar ([calendar.md](calendar.md)) is a message from the calendar in its chat,
 marked `extra.reminder`: the calendar says when, and triage makes it an **alert** ("A reminder from Calendar"),
-sounding on every device, unless the Calendar chat is muted or List only. Quiet hours hold it quiet instead (phones
-only, silent, "Held by quiet hours until …"), and it is not in quiet hours' summary. Its notification is the Calendar
+sounding on every device, unless the Calendar chat is muted or List only. Its notification is the Calendar
 chat's, like any message's, so reading the chat clears it. Device rules on Calendar (`network:calendar`) keep it off
 a device, and Mentions only does too, since a reminder mentions no one. A retried reminder is the same message, and
 notifies once. (Before calendar accounts it came as POST /api/calendar/notify, with activity log kind `reminder`.)
@@ -1076,6 +1063,10 @@ for seven more opened chats ([above](#importance)).
 
 With the loudness scale (2026-11):
 
+- **Quiet hours (2026-12)**: retired in favour of the phone/OS's own Do Not Disturb schedule. Removed `quiethours.ts`,
+  `GET`/`PUT /api/quiet-hours`, the Settings card, the per-account Discord "Do not disturb during quiet hours" toggle
+  (`PUT /api/self/:account/dnd-quiet`), and holding alerts for a morning summary. Old `meta.quiet_hours` /
+  `meta.quiet_held` rows and historical `loud_view.parts.quiet` entries are left harmlessly ignored.
 - **The marks' buttons**: *Should have alerted*, *Alert was wrong*, *Less like this* on a chat message, and *Not
   urgent* on a notification. Louder and Quieter (and Worth it / Could have waited on a notification) took their place;
   `POST /api/messages/:id/feedback` still takes the marks, and mail keeps Less like this.
@@ -1142,7 +1133,7 @@ dry run.
 
 `POST /api/messages/:id/feedback` (marks), `GET /api/triage/policy`, `PUT /api/triage/level`,
 `POST /api/triage/policy/relearn`, `POST /api/triage/factors/:key { rejected }`, `GET /api/triage/shadow`,
-`PUT /api/rules`, `GET`/`PUT /api/quiet-hours`, `GET /api/inbox`, `GET /api/model/scores` ([scorecard.md](scorecard.md)).
+`PUT /api/rules`, `GET /api/inbox`, `GET /api/model/scores` ([scorecard.md](scorecard.md)).
 
 The scale: `GET /api/loudness/state` (the mode, your settings, sounds today, cards asked and answered today, what
 waits and what it learned), `PUT /api/loudness/prefs`, `GET /api/loudness/feed/count` (`{ pending }`, the row's
@@ -1167,5 +1158,5 @@ looked like and where it went in `notification` (`title`, `body`, `look`, `compu
 and `notification_event.seen`; the scale's model in `meta` (`attn_model`) and your settings (`attention_prefs`). `triage` (`decision`, `score`, `reasons`, `decided_by`, `facts` as JSON, `probs` and `shadow` as JSON
 chances, `alert_mark`, `less_mark`, `marked_at`, `was`, and from before the tiers `feedback`, `explore`,
 `propensity`); the models in `meta` (`triage_policy`: `model`, `rejected`, and `candidate` for the shadow);
-`list_level`, `quiet_hours` and `tiers_at` in `meta` too; the phone's list in `phone_episode` and `phone_snooze`; the scorecard in `model_score`; active delivery/burst state and what each clear-capable device (Android or desktop browser) currently shows in `active_notification`, browser clears in `push_clear` (ids and times only), and when a push last reached a Firefox while its page was in use in `push_subscription.refilled_at`. Triage rows older than 90 days go when nothing can be
+`list_level` and `tiers_at` in `meta` too; the phone's list in `phone_episode` and `phone_snooze`; the scorecard in `model_score`; active delivery/burst state and what each clear-capable device (Android or desktop browser) currently shows in `active_notification`, browser clears in `push_clear` (ids and times only), and when a push last reached a Firefox while its page was in use in `push_subscription.refilled_at`. Triage rows older than 90 days go when nothing can be
 learned from them ([deploy.md](deploy.md#backups-and-upkeep)).
