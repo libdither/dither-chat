@@ -255,6 +255,8 @@ export function fit(ix: Index, act: P.GraphActivity, from: P.GraphTuning = DEFAU
   const splits = [now - months, now - 2 * months].filter((s) => s >= act.from);
   const futures = splits.map(futureOf);
   const future = futures[0];
+  // No month to look back from: all the talk the hub has is newer than the window.
+  if (!future) return null;
   const of = Math.min(50, future.filter((v) => v >= 3).length);
   if (of < 5) return null;
   const cache = new Map<string, Signals>();
