@@ -1525,7 +1525,7 @@ button.inbox-status:hover {
   box-shadow: 0 0 0 2px var(--bg);
 }
 
-/* A friend request you sent, waiting: by the line under the name, and over the message box. */
+/* A friend request you sent, waiting: by the line under the name, and above the route line. */
 .req-sent {
   display: inline-flex;
   align-items: center;
@@ -1560,9 +1560,35 @@ button.inbox-status:hover {
 .req-sent-menu .menu-item b {
   color: var(--danger);
 }
+.req-sent-note {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 16px 4px;
+  padding: 6px 12px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--text-faint);
+}
+.req-sent-note > svg {
+  flex: none;
+}
+.req-sent-note > span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .req-sent-note .chip-btn {
   margin-left: auto;
   flex: none;
+}
+.req-sent-note + .typing-bar {
+  margin-top: 0;
 }
 
 .crumbs {
@@ -7482,6 +7508,9 @@ textarea.chip-box {
   }
   .req-sent {
     padding: 2px 6px;
+  }
+  .req-sent-note {
+    margin: 0 10px 4px;
   }
   .conv-head-actions {
     gap: 0;

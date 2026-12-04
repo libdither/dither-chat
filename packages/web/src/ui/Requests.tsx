@@ -14,7 +14,7 @@ import { ago } from '../format.ts';
 import { directsOf, identityName, netName } from '../model.ts';
 import { CONNECTION_KINDS, CONNECTION_TITLE, connectionLine, linkKind, linksLine, type Connection } from '../connections.ts';
 import { accountLine, ANSWER_LABEL, canRemove, FOLLOW_NETWORKS, groupRequests, linkRows, linkSinceLine, messageRequestNote, nameMatches, relation, removeNote, removeQuestion, requestLine, requestsRow, sentence, waitingOnYou, sortLinkRows, talkedLine, targetMembers, type LinkSort } from '../requests.ts';
-import { api, applyEvents, db, go, metaRev, openDirect, openProfile, rev, toast } from '../state.ts';
+import { api, applyEvents, db, editing, go, metaRev, openDirect, openProfile, rev, toast } from '../state.ts';
 import { LiveView } from './Accounts.tsx';
 import { Avatar, Empty, Menu, Modal, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -566,8 +566,8 @@ function RemoveDialog({ identityId, accountId, relationship, onClose, onDone }: 
 
 /**
  * A DM shows a friend request they sent you as a bar over the chat, with Accept, Decline and Block: it waits on you.
- * One you sent waits on them, so it is a mark by the line under the name (`RequestSentMark`) and a note over the
- * message box while you write through that account (`RequestSentNote`), not a bar.
+ * One you sent waits on them, so it is a mark by the line under the name (`RequestSentMark`) and a note above the
+ * route line while you write through that account (`RequestSentNote`), not a bar.
  */
 export function LinkBanner({ c }: { c: P.ConversationView }) {
   const p = c.pending;
@@ -674,19 +674,23 @@ export function RequestSentMark({ convs }: { convs: P.ConversationView[] }) {
   );
 }
 
-/** Over the message box, while you write through an account whose friend request they haven't accepted yet. */
+/**
+ * Above the route line (not inside the composer), while you write through an account whose friend request they
+ * haven't accepted yet — placed above `TypingBar` so switching routes never moves the switcher.
+ */
 export function RequestSentNote({ c }: { c: P.ConversationView | undefined }) {
   metaRev.value; // the account's label
   // The conversation as it was when Cancel was pressed: its request goes once the dialog has done it.
   const [cancel, setCancel] = useState<P.ConversationView | null>(null);
   const p = c?.pending;
-  const shown = !!c && !!p && !p.incoming;
+  const shown = !!c && !!p && !p.incoming && editing.value?.conversationId !== c.id;
   if (!shown && !cancel) return null;
   const account = p ? db.accounts.get(p.accountId) : undefined;
   return (
     <>
+      {cancel && <CancelSent c={cancel} onClose={() => setCancel(null)} />}
       {shown && (
-        <div class="composer-reply req-sent-note" data-network={c.network}>
+        <div class="req-sent-note" data-network={c.network}>
           <Icon name="clock" size={13} />
           <span>
             {netName(c.network)}: they haven't accepted your friend request{account ? ` from ${account.label}` : ''} yet
@@ -698,7 +702,6 @@ export function RequestSentNote({ c }: { c: P.ConversationView | undefined }) {
           )}
         </div>
       )}
-      {cancel && <CancelSent c={cancel} onClose={() => setCancel(null)} />}
     </>
   );
 }
