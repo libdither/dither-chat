@@ -46,8 +46,10 @@ export interface ClosenessRun {
   ties: Record<string, number[]>;
   /** Time in voice together, keyed and laid out as `ties` (adversarial voice log only). */
   voiceTies: Record<string, number[]>;
-  /** Per pair as `ties`, in all: [replies, reactions, turns, minutes in voice together]. */
+  /** Per pair as `ties`, in all: [replies, reactions, turns, minutes in voice together, mentions, small events]. */
   tieCounts: Record<string, number[]>;
+  /** Directional interaction counts per pair ("a b", a < b): [a->b, b->a] across replies, reactions, and mentions. */
+  tieDir?: Record<string, [number, number]>;
   /** Pairs of identities a profile says are friends: flat [a, b]. */
   friendPairs: string[];
   ms: number;
@@ -57,7 +59,10 @@ const MONTH = `(CAST(strftime('%Y', m.ts / 1000, 'unixepoch') AS INTEGER) * 12 +
 const ME = `(SELECT self_identity FROM account WHERE self_identity IS NOT NULL UNION SELECT i.id FROM identity i JOIN person p ON p.id = i.person_id WHERE p.is_self = 1)`;
 const GROUP_MAX = 50;
 /** Ties: what each counts for, and how close in time and how small a group turns must be. */
-const TIE = { reply: 1, reaction: 0.3, turn: 0.5 };
+const TIE = { reply: 1, reaction: 0.3, turn: 0.5, mention: 0.8, event: 1.5 };
+/** Small events up to this many attendees count as real-world co-attendance ties (skips huge public events). */
+const EVENT_TIE_MAX = 35;
+const MENTION_RE = /<@(?:identity:(idn_[\w-]+)|([^>\s:][^>\s]*))>/g;
 /** Time in a voice channel together, a minute: between two others, and with you (split over the others in it). */
 const VOICE_TIE = 0.1;
 const VOICE_YOU = 0.5;
@@ -167,16 +172,23 @@ export function closeness(db: Database): ClosenessRun {
   const tieAcc = new Map<string, Map<number, number>>();
   const voiceAcc = new Map<string, Map<number, number>>();
   const counts = new Map<string, number[]>();
-  /** `kind`: 0 reply, 1 reaction, 2 turn (n of them), 3 voice (n minutes). */
-  const tie = (a: string | null, b: string | null, mo: number, w: number, kind: number, n = 1, into = tieAcc) => {
+  const dir = new Map<string, [number, number]>();
+  /** `kind`: 0 reply, 1 reaction, 2 turn (n of them), 3 voice (n minutes), 4 mention, 5 small event. */
+  const tie = (a: string | null, b: string | null, mo: number, w: number, kind: number, n = 1, into = tieAcc, directed = false) => {
     if (!a || !b || a === b || self.has(a) || self.has(b) || bots.has(a) || bots.has(b)) return;
-    const key = a < b ? `${a} ${b}` : `${b} ${a}`;
+    const ordered = a < b;
+    const key = ordered ? `${a} ${b}` : `${b} ${a}`;
     let m = into.get(key);
     if (!m) into.set(key, (m = new Map()));
     m.set(mo, (m.get(mo) ?? 0) + w);
     let c = counts.get(key);
-    if (!c) counts.set(key, (c = [0, 0, 0, 0]));
+    if (!c) counts.set(key, (c = [0, 0, 0, 0, 0, 0]));
     c[kind] += n;
+    if (directed) {
+      let d = dir.get(key);
+      if (!d) dir.set(key, (d = [0, 0]));
+      d[ordered ? 0 : 1] += n;
+    }
   };
   // Row by row, the month worked out here: three times quicker than grouping by month in SQL on a big history.
   const monthOf = (ts: number) => {
@@ -186,11 +198,48 @@ export function closeness(db: Database): ClosenessRun {
   for (const [a, b, ts] of db
     .query(`SELECT m.author_id, r.author_id, m.ts FROM message m JOIN message r ON r.id = m.reply_to_id WHERE m.author_id IS NOT NULL AND r.author_id IS NOT NULL AND m.author_id <> r.author_id`)
     .values() as [string, string, number][])
-    tie(a, b, monthOf(ts), TIE.reply, 0);
+    tie(a, b, monthOf(ts), TIE.reply, 0, 1, tieAcc, true);
   for (const [a, b, ts] of db
     .query(`SELECT x.identity_id, m.author_id, m.ts FROM reaction x JOIN message m ON m.id = x.message_id WHERE m.author_id IS NOT NULL AND x.identity_id <> m.author_id`)
     .values() as [string, string, number][])
-    tie(a, b, monthOf(ts), TIE.reaction, 1);
+    tie(a, b, monthOf(ts), TIE.reaction, 1, 1, tieAcc, true);
+  // Third-party @mentions (<@nativeId> or <@identity:idn_…>) in non-deleted messages.
+  const identByNative = new Map<string, string>();
+  for (const [id, net, nat] of db.query('SELECT id, network, native_id FROM identity').values() as [string, string, string][]) {
+    identByNative.set(`${net}\0${nat}`, id);
+  }
+  for (const [author, net, ts, body] of db
+    .query(`SELECT author_id, network, ts, body FROM message WHERE author_id IS NOT NULL AND deleted = 0 AND body LIKE '%<@%'`)
+    .values() as [string, string, number, string][]) {
+    if (self.has(author) || bots.has(author)) continue;
+    const seen = new Set<string>();
+    const mo = monthOf(ts);
+    MENTION_RE.lastIndex = 0;
+    for (let m = MENTION_RE.exec(body); m; m = MENTION_RE.exec(body)) {
+      const target = m[1] ?? identByNative.get(`${net}\0${m[2]}`);
+      if (!target || target === author || seen.has(target)) continue;
+      seen.add(target);
+      tie(author, target, mo, TIE.mention, 4, 1, tieAcc, true);
+    }
+  }
+  // Small-event co-attendance (<= EVENT_TIE_MAX attendees on Luma/Partiful): weighted inversely by event size.
+  const events = new Map<string, { id: string; at: number }[]>();
+  for (const [iid, net, eid, at] of db.query('SELECT identity_id, network, event_id, seen_at FROM event_seen').values() as [string, string, string, number][]) {
+    if (self.has(iid) || bots.has(iid)) continue;
+    const ek = `${net}\0${eid}`;
+    let l = events.get(ek);
+    if (!l) events.set(ek, (l = []));
+    l.push({ id: iid, at });
+  }
+  for (const attendees of events.values()) {
+    if (attendees.length < 2 || attendees.length > EVENT_TIE_MAX) continue;
+    const w = TIE.event / Math.log2(1 + attendees.length);
+    for (let i = 0; i < attendees.length; i++) {
+      for (let j = i + 1; j < attendees.length; j++) {
+        tie(attendees[i].id, attendees[j].id, monthOf(Math.max(attendees[i].at, attendees[j].at)), w, 5);
+      }
+    }
+  }
   // Turns: a message right after someone else's, within five minutes, in a group chat small enough to be a conversation,
   // or a thread few people wrote in.
   const small = [...size].filter(([, n]) => n <= TURN_GROUP_MAX).map(([id]) => id);
@@ -249,13 +298,15 @@ export function closeness(db: Database): ClosenessRun {
   const voiceTies = flatten(voiceAcc);
   const tieCounts: Record<string, number[]> = {};
   for (const [k, c] of counts) tieCounts[k] = c;
+  const tieDir: Record<string, [number, number]> = {};
+  for (const [k, d] of dir) tieDir[k] = d;
   // Friends in common, as profiles said.
   const mutual: Record<string, number> = {};
   for (const r of db.query(`SELECT target_id, json_array_length(data, '$.mutualFriends') AS n FROM about WHERE json_valid(data) AND json_type(data, '$.mutualFriends') = 'array'`).all() as Row[])
     if (r.n > 0) mutual[r.target_id] = r.n;
   const now = new Date();
   const thisMonth = now.getUTCFullYear() * 12 + now.getUTCMonth();
-  return { from: Number.isFinite(from) ? from : thisMonth, to: Math.max(Number.isFinite(to) ? to : thisMonth, thisMonth), byIdentity, byPlace, mutual, ties, voiceTies, tieCounts, friendPairs, ms: Math.round(performance.now() - t0) };
+  return { from: Number.isFinite(from) ? from : thisMonth, to: Math.max(Number.isFinite(to) ? to : thisMonth, thisMonth), byIdentity, byPlace, mutual, ties, voiceTies, tieCounts, tieDir, friendPairs, ms: Math.round(performance.now() - t0) };
 }
 
 /** Each person's months, summed over their identities: what GET /api/graph/activity answers, keyed as the graph is. */
@@ -349,6 +400,8 @@ interface PairSum {
   /** Faded talk and voice (voice times its weight), the friendship, and what was counted. */
   w: number;
   counts: number[];
+  /** Directed counts [a->b, b->a] across replies, reactions, and mentions. */
+  dir: [number, number];
   friends: boolean;
 }
 
@@ -365,7 +418,7 @@ function sums(store: Store, run: ClosenessRun, fade: number, voiceW: number, at:
     let p = pairs.get(pk);
     if (!p) {
       const [a, b] = pk.split(' ');
-      pairs.set(pk, (p = { a, b, w: 0, counts: [0, 0, 0, 0], friends: false }));
+      pairs.set(pk, (p = { a, b, w: 0, counts: [0, 0, 0, 0, 0, 0], dir: [0, 0], friends: false }));
     }
     return p;
   };
@@ -382,7 +435,17 @@ function sums(store: Store, run: ClosenessRun, fade: number, voiceW: number, at:
     const b = keyOf.get(y) ?? y;
     if (a === b) continue;
     const p = get(a < b ? `${a} ${b}` : `${b} ${a}`);
-    for (let i = 0; i < 4; i++) p.counts[i] += c[i] ?? 0;
+    for (let i = 0; i < 6; i++) p.counts[i] += c[i] ?? 0;
+  }
+  for (const [k, d] of Object.entries(run.tieDir ?? {})) {
+    const [x, y] = k.split(' ');
+    const a = keyOf.get(x) ?? x;
+    const b = keyOf.get(y) ?? y;
+    if (a === b) continue;
+    const sameOrder = a < b;
+    const p = get(sameOrder ? `${a} ${b}` : `${b} ${a}`);
+    p.dir[0] += sameOrder ? d[0] : d[1];
+    p.dir[1] += sameOrder ? d[1] : d[0];
   }
   for (let i = 0; i < run.friendPairs.length; i += 2) {
     const a = keyOf.get(run.friendPairs[i]) ?? run.friendPairs[i];
@@ -391,6 +454,13 @@ function sums(store: Store, run: ClosenessRun, fade: number, voiceW: number, at:
     const p = get(a < b ? `${a} ${b}` : `${b} ${a}`);
     if (!p.friends) p.w += FRIEND;
     p.friends = true;
+  }
+  // Damp heavily one-way directed ties (fan replying to a creator) relative to reciprocal two-way friendships.
+  for (const p of pairs.values()) {
+    const dirSum = p.dir[0] + p.dir[1];
+    if (dirSum >= 4 && (p.dir[0] === 0 || p.dir[1] === 0) && !p.friends && p.counts[3] < 5) {
+      p.w *= 0.65;
+    }
   }
   const total = new Map<string, number>();
   const of = new Map<string, string[]>();
@@ -423,7 +493,21 @@ export function closeTo(store: Store, run: ClosenessRun, key: string, tuning: P.
     if (!(p.w > 0)) continue;
     const other = p.a === key ? p.b : p.a;
     const strength = p.w / Math.sqrt((mine + SHRINK) * ((s.total.get(other) ?? 0) + SHRINK));
-    out.push({ pk, key: other, identityId: other, strength, replies: p.counts[0], reactions: p.counts[1], turns: p.counts[2], voiceMinutes: p.counts[3], friends: p.friends });
+    const mutual = (p.dir[0] > 0 && p.dir[1] > 0) || p.counts[3] >= 5 || p.friends;
+    out.push({
+      pk,
+      key: other,
+      identityId: other,
+      strength,
+      replies: p.counts[0],
+      reactions: p.counts[1],
+      turns: p.counts[2],
+      voiceMinutes: p.counts[3],
+      ...(p.counts[4] ? { mentions: p.counts[4] } : {}),
+      ...(p.counts[5] ? { events: p.counts[5] } : {}),
+      ...(mutual ? { mutual: true } : {}),
+      friends: p.friends,
+    });
   }
   out.sort((x, y) => y.strength - x.strength || x.key.localeCompare(y.key));
   // A person's key names no identity: the one they are shown by, else any of theirs.
@@ -431,6 +515,107 @@ export function closeTo(store: Store, run: ClosenessRun, key: string, tuning: P.
   const one = store.db.query(`SELECT coalesce(p.face_id, (SELECT i.id FROM identity i WHERE i.person_id = p.id ORDER BY i.id LIMIT 1)) AS id FROM person p WHERE p.id = ?`);
   for (const c of shown) c.identityId = ((one.get(c.key) as Row | null)?.id as string | undefined) ?? c.key;
   return shown.map(({ pk: _pk, ...c }) => ({ ...c, strength: Math.round(c.strength * 1000) / 1000 }));
+}
+
+/**
+ * Reciprocal-weighted interaction ties between candidate sides (`person_id ?? identity_id`) for Same person? matching.
+ * Discovers real friendships inside large servers (replies, reactions, third-party @mentions, voice time, and small
+ * event co-attendance) that static group-size caps miss.
+ */
+export function personInteractionTies(
+  db: Database,
+  sideOf: ReadonlyMap<string, string>,
+  self: ReadonlySet<string>,
+  bots: ReadonlySet<string>,
+): Map<string, Map<string, number>> {
+  const acc = new Map<string, { w: number; ab: number; ba: number; voice: boolean }>();
+  const bump = (idA: string | null, idB: string | null, w: number, directed: boolean, voice = false) => {
+    if (!idA || !idB || idA === idB || self.has(idA) || self.has(idB) || bots.has(idA) || bots.has(idB)) return;
+    const sa = sideOf.get(idA);
+    const sb = sideOf.get(idB);
+    if (!sa || !sb || sa === sb) return;
+    const ordered = sa < sb;
+    const pk = ordered ? `${sa}\0${sb}` : `${sb}\0${sa}`;
+    let cur = acc.get(pk);
+    if (!cur) acc.set(pk, (cur = { w: 0, ab: 0, ba: 0, voice: false }));
+    cur.w += w;
+    if (directed) {
+      if (ordered) cur.ab += 1;
+      else cur.ba += 1;
+    }
+    if (voice) cur.voice = true;
+  };
+
+  for (const [a, b] of db
+    .query(`SELECT m.author_id, r.author_id FROM message m JOIN message r ON r.id = m.reply_to_id WHERE m.author_id IS NOT NULL AND r.author_id IS NOT NULL AND m.author_id <> r.author_id`)
+    .values() as [string, string][])
+    bump(a, b, TIE.reply, true);
+
+  for (const [a, b] of db
+    .query(`SELECT x.identity_id, m.author_id FROM reaction x JOIN message m ON m.id = x.message_id WHERE m.author_id IS NOT NULL AND x.identity_id <> m.author_id`)
+    .values() as [string, string][])
+    bump(a, b, TIE.reaction, true);
+
+  const identByNative = new Map<string, string>();
+  for (const [id, net, nat] of db.query('SELECT id, network, native_id FROM identity').values() as [string, string, string][]) {
+    identByNative.set(`${net}\0${nat}`, id);
+  }
+  for (const [author, net, body] of db
+    .query(`SELECT author_id, network, body FROM message WHERE author_id IS NOT NULL AND deleted = 0 AND body LIKE '%<@%'`)
+    .values() as [string, string, string][]) {
+    if (self.has(author) || bots.has(author)) continue;
+    const seen = new Set<string>();
+    MENTION_RE.lastIndex = 0;
+    for (let m = MENTION_RE.exec(body); m; m = MENTION_RE.exec(body)) {
+      const target = m[1] ?? identByNative.get(`${net}\0${m[2]}`);
+      if (!target || target === author || seen.has(target)) continue;
+      seen.add(target);
+      bump(author, target, TIE.mention, true);
+    }
+  }
+
+  const events = new Map<string, string[]>();
+  for (const [iid, net, eid] of db.query('SELECT identity_id, network, event_id FROM event_seen').values() as [string, string, string][]) {
+    if (self.has(iid) || bots.has(iid)) continue;
+    const ek = `${net}\0${eid}`;
+    let l = events.get(ek);
+    if (!l) events.set(ek, (l = []));
+    l.push(iid);
+  }
+  for (const attendees of events.values()) {
+    if (attendees.length < 2 || attendees.length > EVENT_TIE_MAX) continue;
+    const w = TIE.event / Math.log2(1 + attendees.length);
+    for (let i = 0; i < attendees.length; i++) {
+      for (let j = i + 1; j < attendees.length; j++) bump(attendees[i], attendees[j], w, false);
+    }
+  }
+
+  if (voiceLogged(db)) {
+    together(voiceStretches(db), (a, b, _from, _ms, all) => {
+      if (self.has(a) || self.has(b)) return;
+      const shared = Math.min(all, VOICE_STRETCH_MAX_MS);
+      bump(a, b, (shared / 60_000) * TIE.reply * 0.1, false, true);
+    });
+  }
+
+  const out = new Map<string, Map<string, number>>();
+  const put = (u: string, v: string, w: number) => {
+    let m = out.get(u);
+    if (!m) out.set(u, (m = new Map()));
+    m.set(v, Math.max(m.get(v) ?? 0, w));
+  };
+  for (const [pk, cur] of acc) {
+    const dirSum = cur.ab + cur.ba;
+    const reciprocal = (cur.ab > 0 && cur.ba > 0) || cur.voice;
+    const oneWay = dirSum >= 4 && (cur.ab === 0 || cur.ba === 0) && !cur.voice;
+    const eff = cur.w * (reciprocal ? 1.25 : oneWay ? 0.65 : 1);
+    if (eff < 2.0) continue;
+    const w = Math.min(0.65, 0.22 + 0.12 * Math.log1p(eff));
+    const [sa, sb] = pk.split('\0');
+    put(sa, sb, w);
+    put(sb, sa, w);
+  }
+  return out;
 }
 
 /** How close a side's identities are to you right now: faded monthly talk/visits/voice plus shared friends. */

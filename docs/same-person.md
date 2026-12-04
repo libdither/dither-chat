@@ -67,7 +67,7 @@ In rough order of strength:
 | `claims` | one side's profile names an account the other has (verified / both ways count more), or a rare shared personal domain | ~6 to 10.4 |
 | `name` | exact handle, handle-less-digits, full name, noisy-channel close spelling, or rare shared name words — all scaled by empirical + character-LM surprisal (phone numbers shown as names are ignored) | ~0.4 to 5.5 |
 | `picture` | the same picture or a similar one (weighted by bit distance and rarity); a picture more than three sides have (a default) or a mostly flat letter picture (fewer than 12 of 64 bits set) counts for nothing | ~2 to 4.4 |
-| `friends` | people known to be one person around both (plus likely-shared contacts discovered via Pass-2 provisional bridges and rare cross-network shared group/place names), weighted by Adamic–Adar inverse-degree surprisal and group size with correlation damping | up to 4.2 |
+| `friends` | people known to be one person around both — from small groups, reciprocal interaction ties (replies, reactions, third-party `@mentions`, voice time, and small-event co-attendance even inside large servers), Pass-2 provisional bridges, and rare cross-network shared group names — weighted by Adamic–Adar inverse-degree surprisal with correlation damping | up to 4.2 |
 | `bio` | rare shared bio words weighted by IDF + character-LM surprisal (excluding words already matched in names/handles), with correlation damping | up to 2.6 |
 | `handoff` | direct chats that hand over: one went quiet as the other began | 1.2 |
 | `model` | jev's reading (below) | ±2.2 |

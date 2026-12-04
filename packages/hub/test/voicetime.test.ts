@@ -154,7 +154,7 @@ describe('with it on', () => {
     expect(run.voiceTies[pair('ann', 'cat')]).toEqual([mo, 15]);
     expect(run.voiceTies[pair('ann', 'dan')]).toBeUndefined();
     expect(run.ties[pair('ann', 'bob')]).toBeUndefined();
-    expect(run.tieCounts[pair('ann', 'bob')]).toEqual([0, 0, 0, 60]);
+    expect(run.tieCounts[pair('ann', 'bob')]).toEqual([0, 0, 0, 60, 0, 0]);
     // You and Ann: 40 minutes × 0.5 = 20.
     expect(run.byIdentity[did('ann')]).toEqual([mo, 200]);
     // The graph gets them as its own runs; Ann–Cat is under the least a tie needs.

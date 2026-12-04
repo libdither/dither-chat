@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hubId } from '@dither-chat/protocol/ids';
-import { activityView, closeness } from '../src/closeness.ts';
+import { activityView, closeTo, closeness } from '../src/closeness.ts';
 import { graphTuning, peopleGraph, setGraphTuning } from '../src/graph.ts';
 import { Store } from '../src/store.ts';
 
@@ -161,4 +161,50 @@ test('your tuning of importance is kept, checked, and can be forgotten', () => {
   expect(graphTuning(store.db)).toEqual(tuning);
   setGraphTuning(store.db, null);
   expect(graphTuning(store.db)).toBeNull();
+});
+
+test('third-party @mentions, small-event co-attendance, and two-way reciprocity rank real friendships above one-way replies', () => {
+  const d2 = mkdtempSync(join(tmpdir(), 'dither-closeness-ties-'));
+  const s = new Store(join(d2, 'hub.sqlite'), (raw) => raw ?? null);
+  try {
+    const dc = s.createAccount({ network: 'discord', label: 'dc', color: '#111', adapter: 'discord' });
+    s.ingest(dc, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me', isSelf: true } });
+    for (const id of ['cora', 'milo', 'fan', 'celeb']) s.ingest(dc, { t: 'identity', identity: { nativeId: id, displayName: id } });
+    s.ingest(dc, { t: 'space', space: { nativeId: 'srv', kind: 'community', name: 'Big Server' } });
+    s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'chan', shape: 'channel', name: 'general', spaces: [{ nativeId: 'srv' }], participants: ['me', 'cora', 'milo', 'fan', 'celeb'] } });
+    let seq = 0;
+    const msg = (author: string, body: string, replyTo?: string) => {
+      const nativeId = `m${++seq}`;
+      s.ingest(dc, { t: 'message', message: { nativeId, conversation: 'chan', author, ts: MAR24 + seq * 1000, body, ...(replyTo ? { replyTo } : {}) } });
+      return nativeId;
+    };
+    // Cora and Milo: 2-way mutual replies + third-party @mentions + a shared small event (2 attendees).
+    const m1 = msg('cora', 'hey <@milo> <@milo> check this');
+    const m2 = msg('milo', 'thanks <@cora>!', m1);
+    const m3 = msg('cora', 'anytime', m2);
+    msg('milo', 'see you there', m3);
+    const insEv = s.db.query(`INSERT INTO event_seen (identity_id, network, event_id, role, first_at, seen_at) VALUES (?, 'luma', ?, 'guest', ?, ?)`);
+    for (const id of ['cora', 'milo']) insEv.run(did(id), 'evt-small', MAR24, MAR24);
+    // Fan replying 5 times one-way to Celeb (no replies back).
+    const c1 = msg('celeb', 'announcement');
+    for (let i = 0; i < 5; i++) msg('fan', `reply ${i}`, c1);
+
+    const r = closeness(s.db);
+    const coraClose = closeTo(s, r, did('cora'), null, 10, new Date(MAR24));
+    const miloTie = coraClose.find((x) => x.key === did('milo'));
+    expect(miloTie).toBeDefined();
+    expect(miloTie!.replies).toBe(3);
+    expect(miloTie!.mentions).toBe(2);
+    expect(miloTie!.events).toBe(1);
+    expect(miloTie!.mutual).toBe(true);
+
+    const celebClose = closeTo(s, r, did('celeb'), null, 10, new Date(MAR24));
+    const fanTie = celebClose.find((x) => x.key === did('fan'));
+    expect(fanTie).toBeDefined();
+    expect(fanTie!.mutual).toBeUndefined();
+    expect(miloTie!.strength).toBeGreaterThan(fanTie!.strength);
+  } finally {
+    s.db.close();
+    rmSync(d2, { recursive: true, force: true });
+  }
 });
