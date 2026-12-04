@@ -33,7 +33,7 @@ const bits = (g: any) => {
 const pairsUnique = (g: any) => new Set(Array.from({ length: g.links.length / 3 }, (_, k) => `${g.links[3 * k]}:${g.links[3 * k + 1]}`)).size === g.links.length / 3;
 
 // The endpoint: members off, then on.
-await retention({ adversarial: false, members: false });
+await retention({ adversarial: false, members: false, confirm: true });
 const off = await graph();
 check(off.members === false && !(bits(off) & 1), 'members off: no link from members seen', { members: off.members, sources: bits(off) });
 check(off.places.some((p: any) => p.kind === 'group') && off.links.length > 0, 'group chats already link people', { people: off.people.length, places: off.places.length });
@@ -285,10 +285,25 @@ try {
   check(stage > 250, 'and the graph has room', Math.round(stage));
   if (shots) await p.shot(`${shots}/graph-phone.png`);
 
+  // A swipe right moves the graph and stays on it (the pager would go back to People); the back button leaves.
+  const touch = (type: string, pts: [number, number][]) => p.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y]) => ({ x, y })) });
+  for (const y of [420, 30]) {
+    await touch('touchStart', [[30, y]]);
+    for (let i = 1; i <= 14; i++) await touch('touchMove', [[30 + i * 20, y + i]]);
+    await touch('touchEnd', []);
+    // Had the pager taken it, the route would change a frame after the finger lifts: wait two.
+    await p.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))`);
+    const at = await p.eval<{ hash: string; left: number }>(`({ hash: location.hash, left: Math.round(document.querySelector('.pg-pane')?.getBoundingClientRect().left ?? -1) })`);
+    check(at.hash === '#/people/graph' && at.left === 0, `on a phone, a swipe right ${y > 100 ? 'on the graph' : 'on its header'} does not go back`, at);
+  }
+  await click('.pg-pane .dir-back');
+  await p.until(`location.hash === '#/people'`, 5000).catch(() => {});
+  check((await p.eval<string>('location.hash')) === '#/people', 'and its back button does');
+
   check(!p.errors.length, 'no page errors', p.errors.slice(0, 5));
 } finally {
   await close();
-  await retention({ adversarial: false, members: false });
+  await retention({ adversarial: false, members: false, confirm: true });
 }
 console.log(failures ? `\n${failures} failed` : '\nall passed');
 process.exit(failures ? 1 : 0);

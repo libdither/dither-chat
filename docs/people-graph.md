@@ -5,7 +5,8 @@ can see who is in a server with whom — including someone you talk to on one ac
 you talk to on another.
 
 **Getting there.** The graph button in the People header (between New message and Order), or `#/people/graph`. On a
-phone it is a page of its own over the People list.
+phone it is a page of its own over the People list; a swipe right moves the graph and does not go back, the back
+button does.
 
 Code: `packages/hub/src/graph.ts` (`GET /api/graph`), `packages/hub/src/closeness.ts` (`GET /api/graph/activity`,
 worked out on `closeness-worker.ts`), `packages/web/src/graph/` (the view: `GraphView.tsx`, the filters in

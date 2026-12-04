@@ -90,6 +90,8 @@ export function forwardTouches(frame: HTMLIFrameElement): () => void {
 
 const OVERLAYS = '.ep-layer, .modal-backdrop, .place-menu-back, .viewer, .lv-full, .qr-full, .sheet-layer, .switcher-back, .toasts';
 const PULLABLE = '.side-scroll, .board-scroll';
+/** Pages a finger drags about (the people graph pans and zooms): no swipe goes back from them, only their back button. */
+const DRAGGED = '.pg-pane';
 const REPLY_AT = 56;
 const PULL_AT = 64;
 
@@ -247,7 +249,7 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
     const begin = (x: number, y: number, count: number, target: HTMLElement, sideways?: (dx: number) => boolean) => {
       g = null;
       if (!phone.value || count !== 1 || drag.value || document.body.classList.contains('dragging')) return;
-      if (target.closest(OVERLAYS)) return;
+      if (target.closest(OVERLAYS) || target.closest(DRAGGED)) return;
       if (target === document.activeElement && target.matches('input, textarea')) return;
       g = { x0: x, y0: y, target, sideways, mode: null, layers: layerCount(), samples: [{ x, t: performance.now() }] };
     };

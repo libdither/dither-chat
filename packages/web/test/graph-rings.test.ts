@@ -135,6 +135,8 @@ group('importance', () => {
     expect(f.tuning.fitted?.after).toBeCloseTo(f.after / f.of, 5);
     // Too little talk since to fit to.
     expect(fit(ix, { ...a2, people: { per_0: [now - 10, 400] } })).toBeNull();
+    // All the talk the hub has is newer than the six months it would look back from.
+    expect(fit(ix, { ...a2, from: now - 2 })).toBeNull();
   });
 });
 
