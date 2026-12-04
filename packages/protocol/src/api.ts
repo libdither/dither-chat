@@ -720,6 +720,12 @@ export interface CloseView {
   turns: number;
   /** Minutes in a voice channel together. */
   voiceMinutes: number;
+  /** Direct @mentions between them in channels or groups. */
+  mentions?: number;
+  /** Small events (<= 35 guests) both hosted or RSVP'd to. */
+  events?: number;
+  /** True when both sides interact back and forth (reciprocal replies/reactions/mentions, or shared voice/friends). */
+  mutual?: boolean;
   /** A fetched profile says they are friends. */
   friends: boolean;
 }

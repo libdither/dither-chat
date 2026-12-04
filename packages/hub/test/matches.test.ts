@@ -1079,4 +1079,68 @@ describe('graph-structural propagation, calibrated uncertainty, and debiased lea
     );
     expect(ok.scores.get('a+b')?.weight).toBeGreaterThan(0.5);
   });
+
+  test('reciprocal interaction ties in a large server channel flow into Same person? friends matching', () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-matches-ties-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const acc = (network: P.Network, self: string) => {
+        const a = s.createAccount({ network, label: network, color: '#111', adapter: network });
+        s.ingest(a, { t: 'status', status: 'online', self: { nativeId: self, displayName: 'Me', isSelf: true } });
+        return a;
+      };
+      const dc = acc('discord', 'me-d');
+      const sg = acc('signal', 'me-s');
+      const now = Date.now();
+
+      for (let i = 0; i < 45; i++) {
+        s.ingest(dc, { t: 'identity', identity: { nativeId: `bg-${i}`, displayName: `Member ${i}`, handle: `member_${i}` } });
+      }
+      // Three merged friends (F1, F2, F3) present on both Discord and Signal.
+      for (const [id, name, digits] of [
+        ['f1', 'Nadia', '51'],
+        ['f2', 'Toby', '52'],
+        ['f3', 'Oren', '54'],
+      ] as const) {
+        s.ingest(dc, { t: 'identity', identity: { nativeId: `${id}-d`, displayName: name, handle: `${id}_dc` } });
+        s.ingest(sg, { t: 'identity', identity: { nativeId: `${id}-s`, displayName: name, handle: `+1 555 01${digits}` } });
+        s.mergePersons(s.ensurePerson(did(`${id}-d`)), s.ensurePerson(sid(`${id}-s`)));
+      }
+      // Target alias pair (Discord "Rowan", Signal "Puck") with NO shared name/handle/group on Discord — ONLY a big server channel!
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'rowan-d', displayName: 'Rowan', handle: 'rowan_dc' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'puck-s', displayName: 'Puck', handle: '+1 555 0153' } });
+
+      s.ingest(dc, { t: 'space', space: { nativeId: 'big', kind: 'community', name: 'Huge Community' } });
+      s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'ch-big', shape: 'channel', name: 'chat', spaces: [{ nativeId: 'big' }], participants: ['me-d', 'f1-d', 'f2-d', 'f3-d', 'rowan-d'] } });
+      // On Signal, Puck is in a small group with F1, F2, and F3.
+      s.ingest(sg, { t: 'conversation', conversation: { nativeId: 'sg-grp', shape: 'group', name: 'Crew', participants: ['me-s', 'f1-s', 'f2-s', 'f3-s', 'puck-s'] } });
+
+      // Before any server interactions, Rowan and Puck are not connected at all.
+      const before = run(s.db);
+      expect([...before.suggestions, ...before.faint].some((x) => x.key === pairKey(did('rowan-d'), sid('puck-s')))).toBe(false);
+
+      // Reciprocal replies & @mentions between Rowan and all three merged friends inside the server channel.
+      let seq = 0;
+      const dcMsg = (author: string, body: string, replyTo?: string) => {
+        const nativeId = `dm${++seq}`;
+        s.ingest(dc, { t: 'message', message: { nativeId, conversation: 'ch-big', author, ts: now - (80 - seq) * 1000, body, ...(replyTo ? { replyTo } : {}) } });
+        return nativeId;
+      };
+      for (const fid of ['f1-d', 'f2-d', 'f3-d']) {
+        const a = dcMsg(fid, 'hey <@rowan-d>');
+        const b = dcMsg('rowan-d', `yo <@${fid}>`, a);
+        const c = dcMsg(fid, 'nice', b);
+        dcMsg('rowan-d', 'totally', c);
+      }
+
+      const r = run(s.db);
+      const all = [...r.suggestions, ...r.faint];
+      const hit = all.find((x) => x.key === pairKey(did('rowan-d'), sid('puck-s')));
+      expect(hit).toBeDefined();
+      expect(hit!.evidence.some((e) => e.kind === 'friends' && /Nadia|Toby|Oren/.test(e.text))).toBe(true);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
 });

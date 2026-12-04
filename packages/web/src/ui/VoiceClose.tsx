@@ -161,9 +161,12 @@ function why(t: Tie, short = false): string {
     [
       t.friendOn.length ? `friends${short ? '' : ` on ${t.friendOn.map(netName).join(' and ')}`}` : null,
       n(c?.replies, 'reply', 'replies'),
+      n(c?.mentions, 'mention', 'mentions'),
       n(c?.reactions, 'reaction', 'reactions'),
       short ? null : n(c?.turns, 'turn in a small chat', 'turns in small chats'),
       c?.voiceMinutes ? `${minutesText(c.voiceMinutes)} in voice` : null,
+      n(c?.events, 'shared event', 'shared events'),
+      !short && c?.mutual && !t.friendOn.length ? 'two-way' : null,
     ]
       .filter(Boolean)
       .join(' · ') || 'seen together'

@@ -20,6 +20,7 @@
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { isEventNetwork, MATCH_FAINT, MATCH_SHOWN, NETWORK_META } from '@dither-chat/protocol';
+import { personInteractionTies } from './closeness.ts';
 import { type ClusterEdge, solveComponent } from './match-cluster.ts';
 import { type BridgeSeed, crowdStrangerPenalty, type GraphSide, moderateLogOdds, normPlace, placeOverlapLLR, type PropagatedFriends, propagateBridges } from './match-graph.ts';
 import { CharLM, channelEditCost, nullFreq, priorLogOdds, SOFT_TAU, softMatchLLR } from './match-info.ts';
@@ -498,6 +499,8 @@ function load(db: Database, now = Date.now()): Loaded {
     s.keys.set(`native:${i.network}:${i.native_id}`, `${NETWORK_META[i.network]?.name ?? i.network} ${i.handle ?? ''}`.trim());
   }
   // Bots stay out: a bot is no one's other account here.
+  const bots = new Set<string>();
+  for (const i of idents) if (i.is_bot) bots.add(i.id);
   for (const [id, s] of sides) if (s.idents.every((i) => i.is_bot)) sides.delete(id);
 
   const spaceNames = new Map<string, string>();
@@ -583,6 +586,17 @@ function load(db: Database, now = Date.now()): Loaded {
     for (const a of members) {
       const s = sides.get(a)!;
       for (const b of members) if (a !== b) s.around.set(b, Math.max(s.around.get(b) ?? 0, w));
+    }
+  }
+
+  // Real interaction ties between other people (replies, reactions, third-party @mentions, voice time, small events):
+  // uncovers actual friendships even inside large servers that static group-size caps skip.
+  for (const [sa, neighbors] of personInteractionTies(db, sideOf, self, bots)) {
+    const s = sides.get(sa);
+    if (!s) continue;
+    for (const [sb, w] of neighbors) {
+      if (!sides.has(sb)) continue;
+      s.around.set(sb, Math.max(s.around.get(sb) ?? 0, w));
     }
   }
 
