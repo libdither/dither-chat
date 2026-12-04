@@ -63,15 +63,15 @@ In rough order of strength:
 | Kind | What | Weight (nats) |
 | --- | --- | --- |
 | `bridge` | a bridge's stand-in for the other | ~11.6 |
-| `contact` | the same phone number or email on both | ~9 to 10 |
-| `claims` | one side's profile names an account the other has (verified / both ways count more), or a rare shared personal domain | ~6 to 10.4 |
+| `contact` | the same phone number or email on both (in keys, profiles, or self-attributed chat messages) | ~6.5 to 10 |
+| `claims` | one side's profile names an account the other has (verified / both ways count more), a rare shared personal domain (including non-provider email domains), or an explicit first-person self-claim in chat (`"my github is …"`, `match-history.ts`) | ~5 to 10.4 |
 | `name` | exact handle, handle-less-digits, full name, noisy-channel close spelling, or rare shared name words — all scaled by empirical + character-LM surprisal (phone numbers shown as names are ignored) | ~0.4 to 5.5 |
 | `picture` | the same picture or a similar one (weighted by bit distance and rarity); a picture more than three sides have (a default) or a mostly flat letter picture (fewer than 12 of 64 bits set) counts for nothing | ~2 to 4.4 |
 | `friends` | people known to be one person around both — from small groups, reciprocal interaction ties (replies, reactions, third-party `@mentions`, voice time, and small-event co-attendance even inside large servers), Pass-2 provisional bridges, and rare cross-network shared group names — weighted by Adamic–Adar inverse-degree surprisal with correlation damping | up to 4.2 |
 | `bio` | rare shared bio words weighted by IDF + character-LM surprisal (excluding words already matched in names/handles), with correlation damping | up to 2.6 |
-| `handoff` | direct chats that hand over: one went quiet as the other began | 1.2 |
+| `handoff` | direct chats that hand over (one went quiet as the other began), rare URLs cross-posted by 2–3 sides across different networks within 7 days, or matching 24-hour UTC active schedules (≥ 60 messages each) | +0.55 to +2.6 |
 | `model` | jev's reading (below) | ±2.2 |
-| `against` | both on the same network (−2.6), simultaneous direct chats on one network (−1.6), different verified external accounts on the same platform (−3.0), incompatible multi-word full names (−1.6), unrelated explicit handles on a name-only match (−0.75), or a side only seen in a large server (40+ members) with no shared contacts (up to −1.6) | −0.75 to −3.0 |
+| `against` | both on the same network (−2.6), simultaneous direct chats on one network (−1.6), different verified external accounts on the same platform (−3.0), incompatible multi-word full names (−1.6), unrelated explicit handles on a name-only match (−0.75), inverted 24-hour active schedules (−0.85, ≥ 40 messages each), or a side only seen in a large server (40+ members) with no shared contacts (up to −1.6) | −0.75 to −3.0 |
 
 A pair under 35% is not shown unless asked for: from 15% up to that the page keeps them as fainter pairs (`faint`, at
 most 60), shown by the button at the end of the list. "Merge all over…" offers pairs at 90% or more.
