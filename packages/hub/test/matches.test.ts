@@ -13,6 +13,7 @@ import { hubId } from '@dither-chat/protocol/ids';
 import { closeness } from '../src/closeness.ts';
 import { solveComponent } from '../src/match-cluster.ts';
 import { crowdStrangerPenalty, moderateLogOdds, placeOverlapLLR, propagateBridges } from '../src/match-graph.ts';
+import { buildDiurnalProfile, diurnalLLR, extractSelfClaims, normalizeSharedUrl } from '../src/match-history.ts';
 import { CharLM, channelEditCost, editDistance, nullFreq, priorLogOdds, softMatchLLR } from '../src/match-info.ts';
 import { claimsOf, domainKey, fitScales, jaroWinkler, nameHandle, norm, ownKeys, pairKey, phoneKey, puppetOf, run } from '../src/matches.ts';
 import { keepAbout } from '../src/people.ts';
@@ -1138,6 +1139,122 @@ describe('graph-structural propagation, calibrated uncertainty, and debiased lea
       const hit = all.find((x) => x.key === pairKey(did('rowan-d'), sid('puck-s')));
       expect(hit).toBeDefined();
       expect(hit!.evidence.some((e) => e.kind === 'friends' && /Nadia|Toby|Oren/.test(e.text))).toBe(true);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('chat-history mining and uncertainty-driven profile collection (PR 3)', () => {
+  test('extractSelfClaims, normalizeSharedUrl, and diurnalLLR extract clean signals without third-party false positives', () => {
+    // First-person self-claims are extracted.
+    const selfFound = extractSelfClaims('hey add me on signal +1 555 0192 or my github is orion_dev, my site is orion.example', phoneKey, domainKey);
+    expect(selfFound.map((c) => c.key).sort()).toEqual(['domain:orion.example', 'github:orion_dev', 'phone:15550192']);
+    // Third-party mentions without first-person cue are ignored.
+    expect(extractSelfClaims('check out github.com/someone_else or email bob@other.example', phoneKey, domainKey)).toEqual([]);
+
+    // URL normalization strips tracking params and drops generic root homepages / media CDNs.
+    expect(normalizeSharedUrl('https://www.orion.example/notes/p2p-sync?utm_source=x&id=42.')?.key).toBe('orion.example/notes/p2p-sync?id=42');
+    expect(normalizeSharedUrl('https://example.org/')).toBeNull();
+    expect(normalizeSharedUrl('https://cdn.discordapp.com/attachments/123/456/img.png')).toBeNull();
+
+    // Diurnal profiles: matching schedules give mild corroboration; inverted 12h schedules subtract; sparse (< 40) ignored.
+    const sparse = Array(24).fill(1);
+    expect(buildDiurnalProfile(sparse)).toBeNull();
+    const dayCounts = Array.from({ length: 24 }, (_, h) => (h >= 14 && h <= 21 ? 10 : 0));
+    const nightCounts = Array.from({ length: 24 }, (_, h) => (h >= 2 && h <= 9 ? 10 : 0));
+    const pDay = buildDiurnalProfile(dayCounts)!;
+    const pNight = buildDiurnalProfile(nightCounts)!;
+    expect(diurnalLLR(pDay, pDay, false, true)?.weight).toBeGreaterThan(0);
+    expect(diurnalLLR(pDay, pNight, false, true)?.weight).toBeLessThan(0);
+    expect(diurnalLLR(pDay, pNight, true, true)).toBeNull();
+  });
+
+  test('hub run() matches chat self-claims, rare personal email domains, cross-posted URLs, and diurnal mismatch', () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-matches-history-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const acc = (network: P.Network, self: string) => {
+        const a = s.createAccount({ network, label: network, color: '#111', adapter: network });
+        s.ingest(a, { t: 'status', status: 'online', self: { nativeId: self, displayName: 'Me', isSelf: true } });
+        return a;
+      };
+      const dc = acc('discord', 'me-d');
+      const sg = acc('signal', 'me-s');
+      const xa = acc('x', 'me-x');
+      const now = Date.now();
+
+      // 1. Self-claim in chat: Discord "Lyra" says "my x is lyra_sky" in a DM -> matches X @lyra_sky even with no profile fetched.
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'lyra-d', displayName: 'Lyra', handle: 'lyra_dc' } });
+      s.ingest(xa, { t: 'identity', identity: { nativeId: 'lyra-x', displayName: 'Starlight', handle: '@lyra_sky' } });
+      s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'dm-lyra', shape: 'direct', participants: ['me-d', 'lyra-d'] } });
+      s.ingest(dc, { t: 'message', message: { nativeId: 'm-lyra-1', conversation: 'dm-lyra', author: 'lyra-d', ts: now - 5000, body: 'btw my x is lyra_sky' } });
+
+      // 2. Rare custom email domain: email "v@vesper.example" matches Discord bio linking vesper.example.
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'vesp-d', displayName: 'Vesper', handle: 'vesp_dc' } });
+      keepAbout(s, did('vesp-d'), dc.id, 'discord', { bio: 'writing at https://vesper.example' }, now);
+      const emailId = hubId('idn', 'email', 'v@vesper.example');
+      s.db.query('INSERT INTO identity (id, network, native_id, display_name, updated_at) VALUES (?, ?, ?, ?, ?)').run(emailId, 'email', 'v@vesper.example', 'V. Park', now);
+
+      // 3. Cross-posted rare URL across Discord and Signal within 2 days (completely different names).
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'url-d', displayName: 'Cedar', handle: 'cedar_d' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'url-s', displayName: 'Maple', handle: '+1 555 0195' } });
+      s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'dm-url-d', shape: 'direct', participants: ['me-d', 'url-d'] } });
+      s.ingest(sg, { t: 'conversation', conversation: { nativeId: 'dm-url-s', shape: 'direct', participants: ['me-s', 'url-s'] } });
+      s.ingest(dc, { t: 'message', message: { nativeId: 'm-u1', conversation: 'dm-url-d', author: 'url-d', ts: now - 86_400_000, body: 'draft: https://cedar.example/posts/trail-log-7?utm_source=dc' } });
+      s.ingest(sg, { t: 'message', message: { nativeId: 'm-u2', conversation: 'dm-url-s', author: 'url-s', ts: now - 43_200_000, body: 'here it is https://cedar.example/posts/trail-log-7' } });
+
+      const r = run(s.db);
+      const all = [...r.suggestions, ...r.faint];
+      const sideOf = (id: string) => ((s.db.query('SELECT person_id FROM identity WHERE id = ?').get(id) as { person_id: string | null })?.person_id) ?? id;
+
+      const lyra = r.suggestions.find((x) => x.key === pairKey(sideOf(did('lyra-d')), sideOf(xid('lyra-x'))));
+      expect(lyra).toBeDefined();
+      expect(lyra!.p).toBeGreaterThan(0.85);
+      expect(lyra!.evidence.some((e) => e.kind === 'claims' && e.text.includes('mentioned their x handle'))).toBe(true);
+
+      const vesp = r.suggestions.find((x) => x.key === pairKey(sideOf(did('vesp-d')), sideOf(emailId)));
+      expect(vesp).toBeDefined();
+      expect(vesp!.p).toBeGreaterThan(0.85);
+
+      const urlPair = all.find((x) => x.key === pairKey(sideOf(did('url-d')), sideOf(sid('url-s'))));
+      expect(urlPair).toBeDefined();
+      expect(urlPair!.evidence.some((e) => e.kind === 'handoff' && e.text.includes('cedar.example/posts/trail-log-7'))).toBe(true);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  test('ProfileCollector fetches prioritized uncertain-match identities ahead of normal direct/group backlog', async () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-collector-prio-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const dc = s.createAccount({ network: 'discord', label: 'dc', color: '#111', adapter: 'discord' });
+      s.ingest(dc, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me', isSelf: true } });
+      s.db.query('UPDATE account SET capabilities = ? WHERE id = ?').run(JSON.stringify(['profile']), dc.id);
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'dm-person', displayName: 'Direct Friend' } });
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'uncertain-person', displayName: 'Uncertain Match' } });
+      s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'dm-1', shape: 'direct', participants: ['me', 'dm-person'] } });
+      s.setRetention({ ...DEFAULT_RETENTION, adversarial: true, profiles: true });
+
+      const fetched: string[] = [];
+      const collector = new ProfileCollector({
+        store: s,
+        people: {
+          async get(id) {
+            fetched.push(id);
+            return { identityId: id } as P.PersonAboutView;
+          },
+        },
+        online: () => true,
+        prioritize: () => [did('uncertain-person')],
+        now: () => 1_700_000_000_000,
+      });
+      const first = await collector.tick();
+      expect(first).toEqual([did('uncertain-person')]);
+      expect(fetched).toEqual([did('uncertain-person')]);
     } finally {
       s.db.close();
       rmSync(d, { recursive: true, force: true });

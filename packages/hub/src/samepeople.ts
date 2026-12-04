@@ -121,6 +121,34 @@ export class SameMatches {
   }
 
   /**
+   * Unfetched identity ids belonging to uncertain match pairs (25%–88% or moderated by epistemic uncertainty),
+   * ranked by highest information gain (closest to 50% and closest to you) so ProfileCollector resolves them first.
+   */
+  uncertainIdentities(): string[] {
+    if (!this.last) return [];
+    const pairs = [...this.last.suggestions, ...this.last.faint]
+      .filter((s) => (s.p >= 0.25 && s.p <= 0.88) || s.uncertaintyDelta !== undefined)
+      .sort((x, y) => {
+        const ux = (x.uncertaintyDelta !== undefined ? 1 : 0) + (1 - Math.abs(x.p - 0.55));
+        const uy = (y.uncertaintyDelta !== undefined ? 1 : 0) + (1 - Math.abs(y.p - 0.55));
+        return uy - ux;
+      });
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const pair of pairs) {
+      for (const side of [pair.a, pair.b]) {
+        if (side.hasProfile !== false) continue;
+        for (const id of side.identities) {
+          if (seen.has(id.id)) continue;
+          seen.add(id.id);
+          out.push(id.id);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * Work the list out again (on the worker). One run at a time: asked during one, it resolves once a run that began
    * after the ask is done (several asks during one share that next run), so what changed before the ask is in it.
    */
@@ -464,6 +492,8 @@ interface CollectorDeps {
   store: Store;
   people: Pick<People, 'get'>;
   online: (accountId: string) => boolean;
+  /** High-value unfetched identities (e.g. from uncertain Same person? pairs) placed ahead of bulk scans. */
+  prioritize?: () => string[];
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -554,11 +584,12 @@ export class ProfileCollector {
     return null;
   }
 
-  /** Who to ask, in order: direct chats, groups, servers' channels, then recorded members. */
+  /** Who to ask, in order: uncertain match pairs, direct chats, groups, servers' channels, then recorded members. */
   private build() {
     const s = this.d.store;
     const self = new Set((s.db.query('SELECT self_identity AS id FROM account WHERE self_identity IS NOT NULL').all() as Row[]).map((r) => r.id));
     const order = new Map<string, number>();
+    for (const id of this.d.prioritize?.() ?? []) if (!order.has(id) && !self.has(id)) order.set(id, -1);
     const rank = (sql: string, n: number) => {
       for (const r of s.db.query(sql).all() as Row[]) if (!order.has(r.id) && !self.has(r.id)) order.set(r.id, n);
     };

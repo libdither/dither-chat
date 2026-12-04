@@ -23,6 +23,7 @@ import { isEventNetwork, MATCH_FAINT, MATCH_SHOWN, NETWORK_META } from '@dither-
 import { personInteractionTies } from './closeness.ts';
 import { type ClusterEdge, solveComponent } from './match-cluster.ts';
 import { type BridgeSeed, crowdStrangerPenalty, type GraphSide, moderateLogOdds, normPlace, placeOverlapLLR, type PropagatedFriends, propagateBridges } from './match-graph.ts';
+import { type ChatClaim, type DiurnalProfile, diurnalLLR, mineHistory, type SharedUrlHit } from './match-history.ts';
 import { CharLM, channelEditCost, nullFreq, priorLogOdds, SOFT_TAU, softMatchLLR } from './match-info.ts';
 
 type Row = Record<string, any>;
@@ -321,7 +322,15 @@ export function ownKeys(i: { network: Network; native_id: string; handle?: strin
     if (d) out.push({ key: `domain:${d}`, text: `Bluesky ${i.handle}` });
   }
   if (i.network === 'matrix') out.push({ key: `matrix:${i.native_id.toLowerCase()}`, text: `Matrix ${i.native_id}` });
-  if (i.network === 'email') out.push({ key: `email:${i.native_id.toLowerCase()}`, text: i.native_id.toLowerCase() });
+  if (i.network === 'email') {
+    const addr = i.native_id.toLowerCase();
+    out.push({ key: `email:${addr}`, text: addr });
+    const at = addr.indexOf('@');
+    if (at > 0) {
+      const d = domainKey(addr.slice(at + 1));
+      if (d) out.push({ key: `domain:${d}`, text: d });
+    }
+  }
   // Event sites (docs/events.md): Luma's profile link is its username, Partiful's the user id itself.
   if (i.network === 'luma' && h) out.push({ key: `luma:${h}`, text: `Luma ${i.handle}` });
   if (i.network === 'partiful') out.push({ key: `partiful:${i.native_id.toLowerCase()}`, text: `Partiful ${i.handle ?? i.native_id}` });
@@ -407,6 +416,8 @@ interface Side {
   words: Set<string>;
   keys: Map<string, string>;
   claims: Claim[];
+  /** Explicit first-person identity claims mined from messages authored by this side. */
+  chatClaims: ChatClaim[];
   bio: Set<string>;
   bioText: string;
   pronouns?: string;
@@ -438,6 +449,10 @@ interface Loaded {
   hashCount: Map<bigint, number>;
   /** Non-flat picture hash per identity id (preserves hashes when splitting merged sides for learning). */
   hashByIdent: Map<string, bigint>;
+  /** Rare URLs cross-posted by 2–3 sides across different networks within 7 days. */
+  sharedUrls: Map<string, SharedUrlHit>;
+  /** 24-hour UTC activity fingerprints per side (sides with >= 40 messages). */
+  diurnal: Map<string, DiurnalProfile>;
 }
 
 /** Everything the run needs, read in a few queries. */
@@ -469,6 +484,7 @@ function load(db: Database, now = Date.now()): Loaded {
         words: new Set(),
         keys: new Map(),
         claims: [],
+        chatClaims: [],
         bio: new Set(),
         bioText: '',
         links: [],
@@ -615,13 +631,22 @@ function load(db: Database, now = Date.now()): Loaded {
     s.minGroupSize = 2;
   }
 
+  // Chat-history mining: explicit first-person self-claims in messages, cross-posted rare URLs, and 24h UTC profiles.
+  const sideNets = new Map<string, ReadonlySet<Network>>();
+  for (const [id, s] of sides) sideNets.set(id, s.networks);
+  const history = mineHistory(db, sideOf, sideNets, self, bots, phoneKey, domainKey);
+  for (const [sid, list] of history.claimsBySide) {
+    const s = sides.get(sid);
+    if (s) s.chatClaims = list;
+  }
+
   const decisions = new Map<string, { decision: 'no' | 'later' | 'yes'; until: number | null; features: Record<string, number> | null }>();
   for (const r of db.query('SELECT key, decision, until, features FROM match_decision').all() as Row[]) {
     if (r.decision === 'later' && r.until && r.until < now) continue;
     decisions.set(r.key, { decision: r.decision, until: r.until ?? null, features: r.features ? JSON.parse(r.features) : null });
   }
   const model = new Map<string, { card: string; p: number }>((db.query('SELECT key, card, p FROM match_model').all() as Row[]).map((r) => [r.key, { card: r.card, p: r.p }]));
-  return { sides, sideOf, self, decisions, model, hashCount, hashByIdent };
+  return { sides, sideOf, self, decisions, model, hashCount, hashByIdent, sharedUrls: history.sharedUrls, diurnal: history.diurnal };
 }
 
 function addName(s: Side, n: string | null | undefined) {
@@ -700,6 +725,7 @@ function candidates(L: Loaded): Set<string> {
   for (const s of L.sides.values()) {
     for (const k of s.keys.keys()) put(`${k.startsWith('domain:') ? 'd' : 'k'}:${k}`, s.id);
     for (const c of s.claims) put(`${c.key.startsWith('domain:') ? 'd' : 'k'}:${c.key}`, s.id);
+    for (const c of s.chatClaims) put(`${c.key.startsWith('domain:') ? 'd' : 'k'}:${c.key}`, s.id);
     for (const n of s.names) {
       if (n.length >= 4) put(`n:${n}`, s.id);
       if (n.length >= 6 && !/^\d+$/.test(n)) put(`q:${n.slice(0, 5)}`, s.id);
@@ -740,6 +766,7 @@ function candidates(L: Loaded): Set<string> {
       }
   }
   for (const [k, n] of co) if (n >= 2) pairs.add(k);
+  for (const k of L.sharedUrls.keys()) pairs.add(k);
   return pairs;
 }
 
@@ -830,6 +857,7 @@ function buildStats(L: Loaded): CorpusStats {
 
     const seenDomains = new Set<string>();
     for (const c of s.claims) if (c.key.startsWith('domain:')) seenDomains.add(c.key);
+    for (const c of s.chatClaims) if (c.key.startsWith('domain:')) seenDomains.add(c.key);
     for (const k of s.keys.keys()) if (k.startsWith('domain:')) seenDomains.add(k);
     for (const d of seenDomains) domainDf.set(d, (domainDf.get(d) ?? 0) + 1);
 
@@ -932,6 +960,7 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats, propFriends?: 
   const claimOne = (x: Side, y: Side): { text: string; verified: boolean } | null => {
     for (const c of x.claims) {
       if (!y.keys.has(c.key)) continue;
+      if (c.key.startsWith('domain:') && (domainDf.get(c.key) ?? 2) > 3) continue;
       const to = y.idents.find((i) => ownKeys(i).some((k) => k.key === c.key))?.network;
       const what = c.key.startsWith('phone:') ? 'number' : c.key.startsWith('email:') ? 'address' : c.key.startsWith('domain:') ? 'domain' : 'account';
       return {
@@ -958,13 +987,38 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats, propFriends?: 
       }
     }
   }
-  // Contacts and bridges: the same phone number or address, a bridge's stand-in for the other.
+  // Self-claims mined from messages authored by a side ("my github is …", "add me on signal …").
+  if (!ev.some((e) => e.kind === 'claims')) {
+    const chatClaimOne = (x: Side, y: Side) => {
+      for (const c of x.chatClaims) {
+        if (!y.keys.has(c.key)) continue;
+        if (c.key.startsWith('domain:') && (domainDf.get(c.key) ?? 2) > 3) continue;
+        const kind: P.MatchEvidenceKind = c.key.startsWith('phone:') || c.key.startsWith('email:') ? 'contact' : 'claims';
+        return { kind, text: `${x.name} ${c.text}: matches ${y.name}` };
+      }
+      return null;
+    };
+    const cc = chatClaimOne(a, b) ?? chatClaimOne(b, a);
+    if (cc) {
+      add(cc.kind, cc.text, softMatchLLR(0, n, 12.0, 0.48));
+    } else {
+      const sharedChat = a.chatClaims.find(
+        (c) => (!c.key.startsWith('domain:') || (domainDf.get(c.key) ?? 2) <= 3) && (b.chatClaims.some((d) => d.key === c.key) || b.claims.some((d) => d.key === c.key)),
+      );
+      if (sharedChat) add('claims', `Both linked the same account (${sharedChat.text})`, softMatchLLR(0, n, 11.5, 0.45));
+    }
+  }
+  // Contacts, bridges, and rare cross-network personal domains (e.g. Bluesky custom domain <-> custom email domain).
   for (const [k, t] of a.keys) {
     if (!b.keys.has(k)) continue;
     if (k.startsWith('native:')) add('bridge', `${t}: the same account through a bridge`, softMatchLLR(0, n, 18.0, 0.9));
     else if (k.startsWith('phone:') || k.startsWith('email:'))
       add('contact', `The same ${k.startsWith('phone:') ? 'phone number' : 'email address'} on both (${t})`, softMatchLLR(0, n, 16.0, 0.7));
-    else continue;
+    else if (k.startsWith('domain:') && (domainDf.get(k) ?? 2) <= 3 && !(a.networks.has('email') && b.networks.has('email'))) {
+      const kOther = Math.max(0, (domainDf.get(k) ?? 2) - 2);
+      const w = softMatchLLR(kOther, n, 11.0, 0.5);
+      if (w >= 0.5) add('claims', `Both use the personal domain ${k.slice('domain:'.length)}`, w);
+    } else continue;
     break;
   }
   if (!ev.some((e) => e.kind === 'contact'))
@@ -1216,11 +1270,23 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats, propFriends?: 
       add('against', `You talk to both at once on ${[...a.directNets].filter((net) => b.directNets.has(net)).map(netName).join(', ')}`, W.overlap);
   }
 
+  // Cross-posted rare URLs shared by 2–3 sides across different networks within 7 days.
+  const key = pairKey(a.id, b.id);
+  const urlHit = L.sharedUrls.get(key);
+  if (urlHit) {
+    const w = Math.min(2.6, 1.8 + 0.6 * (urlHit.count - 1));
+    add('handoff', urlHit.count > 1 ? `Both shared ${urlHit.count} of the same links in chat (including ${urlHit.display})` : `Both shared the same link in chat (${urlHit.display})`, w);
+  }
+
   // Negative evidence: same network, conflicting verified external accounts, or incompatible full real names.
   const same = [...a.networks].filter((net) => b.networks.has(net) && net !== 'email');
   if (same.length) add('against', `Both are on ${same.map(netName).join(' and ')}`, W.sameNetwork);
 
   const hasHardLink = ev.some((e) => e.kind === 'claims' || e.kind === 'contact' || e.kind === 'bridge');
+
+  // Diurnal / timezone activity fingerprint (only for active sides with >= 40 messages).
+  const diurnalHit = diurnalLLR(L.diurnal.get(a.id), L.diurnal.get(b.id), hasHardLink, ev.some((e) => e.weight > 0));
+  if (diurnalHit) add(diurnalHit.kind, diurnalHit.text, diurnalHit.weight);
   if (!hasHardLink) {
     const verA = verifiedByService(a);
     const verB = verifiedByService(b);
@@ -1283,7 +1349,6 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats, propFriends?: 
   const stranger = crowdStrangerPenalty({ direct: !!a.direct, around: a.around, minGroupSize: a.minGroupSize }, { direct: !!b.direct, around: b.around, minGroupSize: b.minGroupSize }, hasCorroboration);
   if (stranger) add('against', stranger.text, stranger.weight);
 
-  const key = pairKey(a.id, b.id);
   const m = L.model.get(key);
   if (m) {
     const cards = `Account 1 - ${card(a)}\nAccount 2 - ${card(b)}`;
@@ -1376,7 +1441,7 @@ function partOf(L: Loaded, s: Side, n: Network): Side {
     const h = L.hashByIdent.get(i.id);
     if (h !== undefined && !hashes.includes(h)) hashes.push(h);
   }
-  const p: Side = { ...s, id: `${s.id}#${n}`, idents, networks: new Set([n]), names: new Set(), handles: new Set(), words: new Set(), keys: new Map(), claims: [], bio: new Set(), links: [], places: new Set(), hashes };
+  const p: Side = { ...s, id: `${s.id}#${n}`, idents, networks: new Set([n]), names: new Set(), handles: new Set(), words: new Set(), keys: new Map(), claims: [], chatClaims: [], bio: new Set(), links: [], places: new Set(), hashes };
   for (const i of idents) {
     const h = nameHandle(i.network, i.handle);
     for (const x of [i.display_name, i.nickname, h]) addName(p, x);
