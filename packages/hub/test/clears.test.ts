@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { ActivityStore } from '../src/activity.ts';
-import { CHROME_COSTLY_PER_DAY, CHROME_PER_DAY, CLEAR_TTL, clearRead, clearRelay, firefoxAllowance, SHOWING_MS } from '../src/clears.ts';
+import { CHROME_COSTLY_PER_DAY, CHROME_PER_DAY, CLEAR_TTL, clearRead, clearRelay, DESKTOP_ALERT_TTL, firefoxAllowance, SHOWING_MS } from '../src/clears.ts';
 import { Delivery, FORGET_MS } from '../src/delivery.ts';
 import { Notifier } from '../src/notify.ts';
 import { PushService } from '../src/push.ts';
@@ -362,6 +362,34 @@ describe('who gets a clear', () => {
     expect(byId[ids.phoneChrome]).toBe(0);
     const nRow = store.db.query('SELECT alert FROM notification WHERE id = ?').get(nid) as { alert: number };
     expect(nRow.alert).toBe(1);
+  });
+
+  test('desktop alert pushes use short TTL and per-conversation Topic; phones keep 24h TTL; keep/test omit them', async () => {
+    await push.notify('Ann', 'are you around', 'cnv_topic', { lines: [{ author: 'Ann', key: 'k', body: 'are you around', ts: 100 }], tier: 'push' });
+    const byTo = Object.fromEntries(sent.map((s) => [s.to, s]));
+    for (const desk of ['chrome', 'firefox', 'safari', 'edge'] as const) {
+      expect(byTo[desk].headers.TTL).toBe(String(DESKTOP_ALERT_TTL));
+      expect(byTo[desk].headers.Topic).toMatch(/^c_[A-Za-z0-9_-]{16}$/);
+    }
+    for (const phone of ['app', 'phoneChrome'] as const) {
+      expect(byTo[phone].headers.TTL).toBe('86400');
+      expect(byTo[phone].headers.Topic).toBe(byTo.chrome.headers.Topic);
+    }
+    expect(byTo.chrome.headers.Topic).not.toBe('clear');
+
+    // Keep (reminder) and test pushes keep the default 24h TTL and no collapsing topic.
+    reset();
+    await push.notify('Reminder', 'dentist', 'cnv_topic', { keep: true });
+    for (const s of sent) {
+      expect(s.headers.TTL).toBe('86400');
+      expect(s.headers.Topic).toBeUndefined();
+    }
+    reset();
+    await push.notify('Test', 'ping', 'cnv_topic', { test: true });
+    for (const s of sent) {
+      expect(s.headers.TTL).toBe('86400');
+      expect(s.headers.Topic).toBeUndefined();
+    }
   });
 });
 

@@ -649,6 +649,12 @@ export class Triage {
       reasons.push(`${NETWORK_META[c.network as P.Network].name} notifications: ${feedType === 'other' ? FEED_REASON.other : `${authorName} ${FEED_REASON[feedType]}`}. Likes, reposts and follows wait in the feed and never notify`);
       return { decision: 'silent', score: null, reasons, decidedBy: 'rules', title, body };
     }
+    // Live incoming-call offers already trigger a dedicated ring notification (callstate.ts), so do not also send a
+    // lingering chat-message alert for the call-log line. Missed calls still go through normal triage.
+    if (m.kind === 'call' && /incoming\s+(voice|video)\s+call/i.test(m.body)) {
+      reasons.push('A live call: handled by the ring notification');
+      return { decision: 'silent', score: null, reasons, decidedBy: 'rules', title, body };
+    }
 
     const f = this.facts(m, c, author);
     const how = this.addressed(f, c);

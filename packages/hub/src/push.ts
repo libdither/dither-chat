@@ -1,7 +1,8 @@
 /** Which devices get Web Push, which push servers the hub may send to, and keeping both honest. */
+import { createHash } from 'node:crypto';
 import type { SentTo } from './activity.ts';
 import type * as P from '@dither-chat/protocol';
-import { BrowserClears, CLEAR_TOPIC, CLEAR_TTL } from './clears.ts';
+import { BrowserClears, CLEAR_TOPIC, CLEAR_TTL, DESKTOP_ALERT_TTL } from './clears.ts';
 import { FORGET_MS, type Read } from './delivery.ts';
 import type { Store } from './store.ts';
 import { DEFAULT_SERVERS, extraRelays, fingerprint, isBrowserRelay, pushPayload, resolvesPrivate, sendPush, serverOrigin, type PushTarget, type VapidKeys } from './webpush.ts';
@@ -65,6 +66,9 @@ const originOf = (endpoint: string) => {
  * after registering, before the ntfy app has connected, and whenever the app cannot run: never opened since install,
  * or stopped by battery optimisation.
  */
+/** Per-conversation RFC 8030 Topic so queued pushes for one chat collapse at the relay (distinct from `CLEAR_TOPIC`). */
+const convTopic = (tag: string) => `c_${createHash('sha256').update(tag).digest('base64url').slice(0, 16)}`;
+
 /** A phone, going by a registration's label ("Android app, Pixel", "Chrome on Android", "Safari on iOS"). */
 const PHONE = /android|iphone|ipad|\bios\b/i;
 
@@ -358,7 +362,9 @@ export class PushService {
     const one = async (r: Row) => {
       const isPhone = r.clears === 1 || PHONE.test(r.label ?? '');
       const rowExtra = !isPhone && opts?.desktopAlert && extra.alert === false ? { ...extra, alert: true } : isPhone && opts?.quietPhones && extra.alert !== false ? { ...extra, alert: false } : extra;
-      const res = await this.deliver(r, pushPayload(title, body, conversationId, { ...rowExtra, device: r.id }));
+      const ttl = !isPhone && !extra.keep && !extra.test ? DESKTOP_ALERT_TTL : undefined;
+      const topic = tag && !extra.keep && !extra.test ? convTopic(tag) : undefined;
+      const res = await this.deliver(r, pushPayload(title, body, conversationId, { ...rowExtra, device: r.id }), { ...(ttl !== undefined ? { ttl } : {}), ...(topic ? { topic } : {}) });
       if (res.ok && tag) {
         if (extra.keep) this.browsers.replaced(r, tag);
         else this.browsers.shown(r, tag, ts);

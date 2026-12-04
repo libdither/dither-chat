@@ -817,3 +817,41 @@ test('a push arriving while a window is focused shows silently before closing, i
   expect(w.shown[1].o).toMatchObject({ silent: true, renotify: false, tag: 'call:c1' });
   expect(w.closed).toContain('other:call:c1');
 });
+
+test('a stale delayed push checks /api/push/still-unread and suppresses chats already read elsewhere', async () => {
+  const staleTs = Date.now() - 60_000;
+  const freshTs = Date.now() - 5_000;
+  const line = (ts: number) => [{ author: 'Ann', key: 'k', body: 'hi', ts }];
+
+  // Stale & already read: shows silently and closes immediately.
+  const read = worker({
+    showing: [{ tag: 'cnv_1' }],
+    fetch: async (url) => (url.startsWith('/api/push/still-unread?') ? Response.json({ unread: false }) : Response.json({ ok: true })),
+  });
+  await read.push({ title: 'Ann', body: 'hi', conversationId: 'cnv_1', tier: 'push', alert: true, lines: line(staleTs), nid: 'n1', device: 'd1' });
+  expect(read.fetched.some((f) => f.url === `/api/push/still-unread?tag=cnv_1&ts=${staleTs}`)).toBe(true);
+  expect(read.shown[0].o).toMatchObject({ silent: true, renotify: false });
+  expect(read.closed).toContain('other:cnv_1');
+  expect(read.fetched.find((f) => f.url === '/api/activity/notifications' && f.body.events[0].event === 'suppressed')?.body.events[0]).toMatchObject({ event: 'suppressed', seen: { pageOpen: false } });
+
+  // Stale & still unread: shows normally with sound and stays up.
+  const unread = worker({
+    fetch: async (url) => (url.startsWith('/api/push/still-unread?') ? Response.json({ unread: true }) : Response.json({ ok: true })),
+  });
+  await unread.push({ title: 'Ann', body: 'hi', conversationId: 'cnv_2', tier: 'push', alert: true, lines: line(staleTs) });
+  expect(unread.shown[0].o).toMatchObject({ silent: false, renotify: true });
+  expect(unread.closed).toEqual([]);
+
+  // Offline / hub unreachable: fails open so the alert still shows.
+  const offline = worker({ fetch: async () => Promise.reject(new TypeError('offline')) });
+  await offline.push({ title: 'Ann', body: 'hi', conversationId: 'cnv_3', tier: 'push', alert: true, lines: line(staleTs) });
+  expect(offline.shown[0].o).toMatchObject({ silent: false, renotify: true });
+  expect(offline.closed).toEqual([]);
+
+  // Fresh push (< 30s), keep reminder, and synthetic small ts skip the hub check completely.
+  const fresh = worker();
+  await fresh.push({ title: 'Ann', body: 'hi', conversationId: 'cnv_4', tier: 'push', alert: true, lines: line(freshTs) });
+  await fresh.push({ title: 'Reminder', body: 'dentist', conversationId: 'cnv_5', tier: 'push', alert: true, keep: true, lines: line(staleTs) });
+  await fresh.push({ title: 'Synthetic', body: 'hi', conversationId: 'cnv_6', tier: 'push', alert: true, lines: line(5) });
+  expect(fresh.fetched.some((f) => f.url.startsWith('/api/push/still-unread'))).toBe(false);
+});

@@ -35,6 +35,7 @@ const conv = (nativeId: string) => store.one<{ id: string }>('SELECT id FROM con
 const person = (nativeId: string) => store.one<{ person_id: string }>('SELECT person_id FROM identity WHERE native_id = ?', nativeId)!.person_id;
 
 interface Extra {
+  kind?: 'text' | 'call';
   mentionsSelf?: boolean;
   mentionsAll?: boolean;
   replyTo?: string;
@@ -590,4 +591,14 @@ test('the inbox page holds every band but the silenced: sound, show, inbox, and 
   expect([...tiers.values()]).not.toContain('silent');
   expect(page.items.every((x, i) => i === 0 || page.items[i - 1].message.ts >= x.message.ts)).toBe(true);
   expect(page.items.find((i) => i.message.id === made.push)!.message.triage).toMatchObject({ decision: 'push', judge: 0.3, probs: { alert: 0.891, important: 0.88 } });
+});
+
+test('live incoming-call offer log messages stay silent while missed calls still triage normally', async () => {
+  const voice = await say(d, 'dm', 'ann', '📞 Incoming voice call', { kind: 'call' });
+  expect(voice.decision).toBe('silent');
+  expect(voice.reasons).toContain('A live call: handled by the ring notification');
+  const video = await say(d, 'dm', 'ann', '📹 Incoming video call', { kind: 'call' });
+  expect(video.decision).toBe('silent');
+  const missed = await say(d, 'dm', 'ann', '📞 Missed voice call', { kind: 'call' });
+  expect(missed.decision).not.toBe('silent');
 });

@@ -180,6 +180,8 @@ interface ServerOpts {
   tls?: { cert: string; key: string; ca?: string };
   plainPort?: number;
   push?: PushService;
+  /** Read watermark for a notification tag (chats, mail threads, notice groups), for stale-push checks (`delivery.readTs`). */
+  readTs?: (tag: string) => number;
   readQueue?: ReadQueue;
   /** Rescore categories after they change. */
   onCategoriesChanged?: (force?: boolean) => void;
@@ -2801,6 +2803,13 @@ export class HubServer {
         const b = await body<{ id?: string }>();
         if (typeof b.id === 'string') push.arrived(b.id);
         return ok();
+      }
+      if (path === '/api/push/still-unread' && method === 'GET') {
+        const tag = url.searchParams.get('tag') ?? '';
+        const ts = Number(url.searchParams.get('ts'));
+        if (!tag || !Number.isFinite(ts)) return bad('tag and ts are required');
+        const readAt = this.opts.readTs ? this.opts.readTs(tag) : (s.one<{ ts: number | null }>(`SELECT MAX(last_read_ts) AS ts FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`, tag)?.ts ?? 0);
+        return ok({ unread: readAt < ts });
       }
       if (path === '/api/push/unsubscribe' && method === 'POST') {
         const b = await body<{ id?: string; endpoint?: string }>();

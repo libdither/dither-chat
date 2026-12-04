@@ -575,6 +575,7 @@ const server = new HubServer(store, sup, triage, {
   tls,
   plainPort,
   push,
+  readTs: (tag) => delivery.readTs(tag),
   readQueue,
   onCategoriesChanged: (force) => void categorizer.refresh(force),
   probeCategory: (question) => categorizer.probe(question),
