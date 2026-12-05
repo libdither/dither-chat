@@ -1295,9 +1295,12 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       flashIt(id);
     });
   };
-  /** Cached scrollHeight and clientHeight (updated by ResizeObserver and layout effects) so onScroll avoids forced layouts. */
+  /** Cached scrollHeight, clientHeight and scrollTop (updated by ResizeObserver and layout effects) so onScroll avoids forced layouts. */
   const heightSeen = useRef(0);
   const clientHeightSeen = useRef(0);
+  const topSeen = useRef(0);
+  const isAnchored = (prevTop: number, scrollTop: number, prevH: number, liveH: number, prevC: number, liveC: number) =>
+    prevTop !== 0 && Math.abs(scrollTop - prevTop) <= Math.abs(liveH - prevH) + (prevC > 0 ? Math.abs(liveC - prevC) : 0) + 2;
   /** A quoted message on its way to the screen (onQuote below). */
   const revealing = useRef<string | null>(null);
   useEffect(() => {
@@ -1464,22 +1467,38 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     noteNewest(watchKey, el && drawn.current.to === null && !t?.detached && Math.abs(el.scrollTop) < 40 ? convIds : null);
     if (!el) return;
     const scrollTop = el.scrollTop;
+    const prevTop = topSeen.current;
     // Only read live scrollHeight when following the bottom (or before ResizeObserver's first measure): reading
     // scrollHeight while scrolled up on a phone forces a synchronous layout on every scroll frame.
     let scrollHeight = heightSeen.current;
     let clientHeight = clientHeightSeen.current;
     if (following.current || !scrollHeight || !clientHeight) {
+      const prevH = scrollHeight;
+      const prevC = clientHeight;
       const liveH = el.scrollHeight;
-      const grew = liveH !== scrollHeight;
+      const liveC = el.clientHeight;
+      const grew = prevH > 0 && liveH !== prevH;
       scrollHeight = heightSeen.current = liveH;
-      clientHeight = clientHeightSeen.current = el.clientHeight;
-      if (heldByPictures(el)) following.current = false;
-      else if (following.current && grew && scrollTop !== 0) el.scrollTop = 0;
-      else following.current = !jumping.current && Math.abs(scrollTop) < FOLLOW && drawn.current.to === null && !t?.detached;
+      clientHeight = clientHeightSeen.current = liveC;
+      // Scroll anchoring only shifts scrollTop when the view was already off 0 (never from 0 in column-reverse), and
+      // by at most the size change; a scroll away from 0 or further than the growth is the user's (or scrollIntoView).
+      const anchored = grew && isAnchored(prevTop, scrollTop, prevH, liveH, prevC, liveC);
+      if (heldByPictures(el)) {
+        following.current = false;
+        topSeen.current = scrollTop;
+      } else if (following.current && anchored && scrollTop !== 0) {
+        el.scrollTop = 0;
+        topSeen.current = 0;
+      } else {
+        following.current = !jumping.current && Math.abs(scrollTop) < FOLLOW && drawn.current.to === null && !t?.detached;
+        topSeen.current = scrollTop;
+      }
     } else if (heldByPictures(el)) {
       following.current = false;
+      topSeen.current = scrollTop;
     } else {
       following.current = !jumping.current && Math.abs(scrollTop) < FOLLOW && drawn.current.to === null && !t?.detached;
+      topSeen.current = scrollTop;
     }
 
     // Stream buffered older messages smoothly and proactively prefetch the next page before hitting the top wall.
@@ -1600,7 +1619,10 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     const node = document.getElementById(a.id);
     if (!el || !node) return;
     const moved = node.getBoundingClientRect().bottom - a.bottom;
-    if (Math.abs(moved) >= 1) el.scrollTop += moved;
+    if (Math.abs(moved) >= 1) {
+      el.scrollTop += moved;
+      topSeen.current = el.scrollTop;
+    }
     heightSeen.current = el.scrollHeight;
   });
 
@@ -1611,6 +1633,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     if (!s || !el || !node) return;
     spot.current = null;
     el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - s.y;
+    topSeen.current = el.scrollTop;
   });
   /** A thread header's click: where the stream is goes into streamSpots, then the thread opens alone. */
   const openThread = useRef((_: string) => {});
@@ -1678,11 +1701,21 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       delete box.dataset.ewBasePad;
     }
     if (!el || !box || typeof ResizeObserver !== 'function') return;
+    heightSeen.current = 0;
+    clientHeightSeen.current = 0;
+    topSeen.current = el.scrollTop;
     const stick = () => {
-      heightSeen.current = el.scrollHeight;
-      clientHeightSeen.current = el.clientHeight;
+      const prevH = heightSeen.current;
+      const prevC = clientHeightSeen.current;
+      const liveH = el.scrollHeight;
+      const liveC = el.clientHeight;
+      heightSeen.current = liveH;
+      clientHeightSeen.current = liveC;
       // A run of pictures changing its way holds itself under the finger (PictureSwitch.tsx keepStill).
-      if (following.current && el.scrollTop !== 0 && !heldByPictures(el)) el.scrollTop = 0;
+      if (following.current && el.scrollTop !== 0 && prevH > 0 && isAnchored(topSeen.current, el.scrollTop, prevH, liveH, prevC, liveC) && !heldByPictures(el)) {
+        el.scrollTop = 0;
+        topSeen.current = 0;
+      }
     };
     const ro = new ResizeObserver(stick);
     ro.observe(box);
@@ -1700,6 +1733,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     if (!grew || !el || end !== all.length) return;
     following.current = true;
     el.scrollTop = 0;
+    topSeen.current = 0;
   });
 
   // A switch is done once the newest message is on screen, or the hub has answered (docs/perf.md).
