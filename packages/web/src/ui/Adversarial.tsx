@@ -85,13 +85,16 @@ export function AdversarialSettings() {
       showSection('set-adversarial');
     }
   }, [r.adversarial]);
-  const hide = () => {
-    if (confirmOff('adversarial')) void saveRetention({ adversarial: false }, { confirm: true });
+  const hide = async () => {
+    if (await confirmOff('adversarial')) void saveRetention({ adversarial: false }, { confirm: true });
   };
-  const set = (key: (typeof SWITCHES)[number]['key'], on: boolean) => {
-    if (on) void saveRetention({ [key]: true });
-    else if (confirmOff(key)) void saveRetention({ [key]: false }, { confirm: true });
-    else retention.value = { ...retention.value };
+  const set = async (key: (typeof SWITCHES)[number]['key'], on: boolean) => {
+    if (on) {
+      void saveRetention({ [key]: true });
+      return;
+    }
+    retention.value = { ...retention.value };
+    if (await confirmOff(key)) void saveRetention({ [key]: false }, { confirm: true });
   };
   const stillKept = [r.deleted && 'deleted', r.disappearing && 'disappearing'].filter(Boolean) as string[];
   return (

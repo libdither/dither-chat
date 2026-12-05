@@ -86,9 +86,34 @@ export function useSideMatches(side: string | null): SideMatches {
   };
   const no = async (s: P.MatchSuggestion) => {
     setBusy(s.key);
-    await api('/api/matches/decide', { body: { key: s.key, decision: 'no' } }).catch(() => {});
-    setBusy(null);
-    drop(s.key);
+    const inSugs = suggestions.some((x) => x.key === s.key);
+    const inFaint = faint.some((x) => x.key === s.key);
+    try {
+      await api('/api/matches/decide', { body: { key: s.key, decision: 'no' } });
+      drop(s.key);
+      toast(
+        {
+          kind: 'info',
+          title: 'Not the same',
+          body: `${s.a.name} and ${s.b.name} won't be suggested together again.`,
+          actionLabel: 'Undo',
+          action: () =>
+            void api('/api/matches/decide', { body: { key: s.key, undo: true } }).then(
+              () => {
+                if (inSugs) setSuggestions((xs) => (xs.some((x) => x.key === s.key) ? xs : [s, ...xs]));
+                if (inFaint) setFaint((xs) => (xs.some((x) => x.key === s.key) ? xs : [s, ...xs]));
+                toast({ kind: 'info', title: 'Undone', body: 'Suggestion restored.' }, 4000);
+              },
+              (e) => toast({ kind: 'error', title: 'Could not undo that', body: (e as Error).message }),
+            ),
+        },
+        6000,
+      );
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not save that', body: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
   };
   return { suggestions, faint, busy, merge, no };
 }

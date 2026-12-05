@@ -9,6 +9,7 @@ import { ABOUT_RULES } from '@dither-chat/protocol';
 import { useEffect } from 'preact/hooks';
 import { ADVERSARIAL_KINDS, eraseKept, keeping, kept, keeps, loadKept, loadRetention, retention, saveRetention, setSource } from '../history.ts';
 import { netName } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { db, metaRev } from '../state.ts';
 import { NetGlyph, showSection } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -89,7 +90,13 @@ export function SourceTable({ kinds }: { kinds: Kind[] }) {
   );
 }
 
-const forget = (what: P.KeptKind, label: string) => () => confirm(`Forget all ${label}? This cannot be undone.`) && void eraseKept(what);
+const forget = (what: P.KeptKind, label: string) => () =>
+  void askConfirm({
+    title: `Forget ${label}?`,
+    body: `Forget all ${label}? This cannot be undone.`,
+    confirmLabel: 'Forget',
+    danger: true,
+  }).then((ok) => ok && void eraseKept(what));
 
 /** Each kind Forget erases: its button, and what the confirmation calls it. */
 const FORGET: [P.KeptKind, string, string][] = [

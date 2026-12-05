@@ -446,6 +446,7 @@ function Stage({ graph, reload }: { graph: P.PeopleGraph; reload: () => void }) 
                 return { s: x, side, at: byId.get(side.id) };
               })}
             onSameDone={(key, merged) => (merged ? reload() : setSame(same.filter((x) => x.key !== key)))}
+            onSameUndone={(merged) => (merged ? reload() : void api<P.MatchesView>('/api/matches').then((v) => setSame(v.suggestions), () => {}))}
             act={act}
             imp={imp}
             tuning={tuning}
@@ -659,6 +660,7 @@ function Card({
   bots,
   same,
   onSameDone,
+  onSameUndone,
   act,
   imp,
   tuning,
@@ -680,6 +682,7 @@ function Card({
   /** Suggestions with this person in them: the other side, and its node when it is on the graph. */
   same: { s: P.MatchSuggestion; side: P.MatchSide; at: number | undefined }[];
   onSameDone: (key: string, merged: boolean) => void;
+  onSameUndone: (merged: boolean) => void;
   act: P.GraphActivity | null;
   imp: Importance;
   tuning: P.GraphTuning;
@@ -795,14 +798,60 @@ function Card({
                     <button
                       class="btn small"
                       onClick={() =>
-                        void api('/api/matches/merge', { body: { sides: [s.a.id, s.b.id] } })
-                          .then(() => onSameDone(s.key, true))
+                        void api<{ person: string; undoId?: string }>('/api/matches/merge', { body: { sides: [s.a.id, s.b.id] } })
+                          .then((r) => {
+                            onSameDone(s.key, true);
+                            toast(
+                              {
+                                kind: 'info',
+                                title: 'Merged',
+                                body: `${s.a.name} and ${s.b.name} are one person now.`,
+                                ...(r.undoId
+                                  ? {
+                                      actionLabel: 'Undo',
+                                      action: () =>
+                                        void api('/api/matches/unmerge', { body: { undoId: r.undoId } }).then(
+                                          () => {
+                                            onSameUndone(true);
+                                            toast({ kind: 'info', title: 'Undone', body: `${s.a.name} and ${s.b.name} are separate again.` }, 4000);
+                                          },
+                                          (e) => toast({ kind: 'error', title: 'Could not undo merge', body: (e as Error).message }),
+                                        ),
+                                    }
+                                  : {}),
+                              },
+                              6000,
+                            );
+                          })
                           .catch((e) => toast({ kind: 'error', title: 'Could not merge', body: (e as Error).message }))
                       }
                     >
                       Merge
                     </button>
-                    <button class="btn small ghost" onClick={() => void api('/api/matches/decide', { body: { key: s.key, decision: 'no' } }).then(() => onSameDone(s.key, false))}>
+                    <button
+                      class="btn small ghost"
+                      onClick={() =>
+                        void api('/api/matches/decide', { body: { key: s.key, decision: 'no' } })
+                          .then(() => {
+                            onSameDone(s.key, false);
+                            toast(
+                              {
+                                kind: 'info',
+                                title: 'Not the same',
+                                body: `${s.a.name} and ${s.b.name} won't be suggested together again.`,
+                                actionLabel: 'Undo',
+                                action: () =>
+                                  void api('/api/matches/decide', { body: { key: s.key, undo: true } }).then(
+                                    () => onSameUndone(false),
+                                    (e) => toast({ kind: 'error', title: 'Could not undo that', body: (e as Error).message }),
+                                  ),
+                              },
+                              6000,
+                            );
+                          })
+                          .catch((e) => toast({ kind: 'error', title: 'Could not save that', body: (e as Error).message }))
+                      }
+                    >
                       Not the same
                     </button>
                   </span>

@@ -14,7 +14,7 @@ import { countKey } from '../clicklog.ts';
 import { ago, fullTime } from '../format.ts';
 import { authorName, convLabel, crumbs, plainBody } from '../model.ts';
 import { phone } from '../phone.ts';
-import { adoptIdentities, api, db, go, metaRev, rev, route } from '../state.ts';
+import { adoptIdentities, api, db, go, metaRev, rev, route, toast } from '../state.ts';
 import { inUse } from '../usage.ts';
 import { viewer, type ViewerImage } from '../viewer.ts';
 import { Avatar } from './bits.tsx';
@@ -101,7 +101,20 @@ async function checkFresh() {
 let seen: Impressions | null = null;
 let outbox: P.ForYouEvent[] = [];
 let flushing = false;
+const HIDE_UNDO_MS = 6000;
+const pendingHides = new Map<string, ReturnType<typeof setTimeout>>();
+
+function commitPendingHides() {
+  const now = Date.now();
+  for (const [id, timer] of pendingHides) {
+    clearTimeout(timer);
+    outbox.push({ itemId: id, device: deviceId(), kind: 'hidden', at: now });
+  }
+  pendingHides.clear();
+}
+
 async function flush(keepalive = false) {
+  if (keepalive) commitPendingHides();
   if (seen) outbox.push(...seen.due(deviceId(), keepalive));
   if (!outbox.length || flushing) return;
   const events = outbox;
@@ -134,16 +147,56 @@ function open(it: P.ForYouItem) {
   // Its chat, scrolled to it, in context. Opening the chat reads it, as any open does; the item itself never did.
   go({ view: 'inbox', conv: it.message.conversationId, msg: it.message.id });
 }
+function unhide(id: string) {
+  const timer = pendingHides.get(id);
+  if (timer) {
+    clearTimeout(timer);
+    pendingHides.delete(id);
+  }
+  update((s) => {
+    const hidden = new Set(s.hidden);
+    hidden.delete(id);
+    return { hidden };
+  });
+}
 function hide(it: P.ForYouItem) {
-  note(it.id, 'hidden');
+  const prev = pendingHides.get(it.id);
+  if (prev) clearTimeout(prev);
+  // Delay sending the hidden event until the Undo window closes so Undo leaves no mark on the hub.
+  const timer = setTimeout(() => {
+    pendingHides.delete(it.id);
+    note(it.id, 'hidden');
+  }, HIDE_UNDO_MS);
+  pendingHides.set(it.id, timer);
   update((s) => ({ hidden: new Set(s.hidden).add(it.id) }));
+  const c = db.conversations.get(it.message.conversationId);
+  toast(
+    {
+      kind: 'info',
+      title: 'Hidden from For you',
+      body: `${authorName(it.message.authorId)}${c ? ` in ${convLabel(c)}` : ''}`,
+      actionLabel: 'Undo',
+      action: () => unhide(it.id),
+    },
+    HIDE_UNDO_MS,
+  );
 }
 function mark(it: P.ForYouItem, kind: 'more' | 'less') {
-  if (feed.value.marks.get(it.id) === kind) return;
+  const prev = feed.value.marks.get(it.id);
+  if (prev === kind) {
+    update((s) => {
+      const marks = new Map(s.marks);
+      marks.delete(it.id);
+      return { marks };
+    });
+    if (kind === 'less' && it.message.triage) void api(`/api/messages/${encodeURIComponent(it.message.id)}/feedback`, { body: { less: false } }).catch(() => {});
+    return;
+  }
   note(it.id, kind);
   update((s) => ({ marks: new Map(s.marks).set(it.id, kind) }));
   // "Less like this" is triage's own mark too, as on How it sorts (docs/notifications.md).
   if (kind === 'less' && it.message.triage) void api(`/api/messages/${encodeURIComponent(it.message.id)}/feedback`, { body: { less: true } }).catch(() => {});
+  else if (prev === 'less' && it.message.triage) void api(`/api/messages/${encodeURIComponent(it.message.id)}/feedback`, { body: { less: false } }).catch(() => {});
 }
 
 // ------------------------------------------------------------------ the pane
@@ -444,7 +497,7 @@ function Item({ it, quoted, focused, mark: marked }: { it: P.ForYouItem; quoted?
         {also.length > 0 && <span class="fy-also">also in {also.map(convLabel).join(', ')}</span>}
         <span class="fy-actions">
           <button class={`icon-btn small ${marked === 'more' ? 'on' : ''}`} data-track="more like this" title="More like this" aria-label="More like this" aria-pressed={marked === 'more'} onClick={() => mark(it, 'more')}>
-            <Icon name="plus" size={14} />
+            <Icon name="chevronUp" size={14} />
           </button>
           <button class={`icon-btn small ${marked === 'less' ? 'on' : ''}`} data-track="less like this" title="Less like this" aria-label="Less like this" aria-pressed={marked === 'less'} onClick={() => mark(it, 'less')}>
             <Icon name="chevronDown" size={14} />

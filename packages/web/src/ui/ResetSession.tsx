@@ -5,6 +5,7 @@
 import type * as P from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import { netName } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, metaRev, toast } from '../state.ts';
 import { Card } from './ProfileShell.tsx';
 
@@ -15,7 +16,12 @@ export function ResetSessionCard({ conv }: { conv: P.ConversationView }) {
   const account = conv.vantages.map((v) => db.accounts.get(v.accountId)).find((a) => a?.capabilities.includes('resetSession'));
   if (!account) return null;
   const reset = async () => {
-    if (!confirm(`Reset the secure session with them on ${netName(conv.network)}? They see that you did. It helps when their messages say they could not be decrypted.`)) return;
+    const ok = await askConfirm({
+      title: 'Reset secure session?',
+      body: `Reset the secure session with them on ${netName(conv.network)}? They see that you did. It helps when their messages say they could not be decrypted.`,
+      confirmLabel: 'Reset session',
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await api(`/api/conversations/${conv.id}/reset-session`, { body: { accountId: account.id } });

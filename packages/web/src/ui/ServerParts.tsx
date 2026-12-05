@@ -10,6 +10,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { fullTime } from '../format.ts';
 import { convsUnder, convTitle, identityName } from '../model.ts';
 import { calledOff, gateReady, repeatText, routeShowsPlace } from '../servers.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, go, metaRev, route, toast } from '../state.ts';
 import { EditableText, Locked } from './About.tsx';
 import { Icon } from './icons.tsx';
@@ -311,7 +312,18 @@ export function InviteLinks({ inv, busy, onChange }: { inv: P.AboutInvite; busy:
               <Icon name="qr" size={13} />
             </button>
             {l.canRevoke && (
-              <button class="btn ghost small danger" disabled={busy} onClick={() => confirm('Turn this link off? Nobody can join with it any more.') && onChange({ key: 'invite', op: 'revoke', code: l.code }, 'Invite link turned off')}>
+              <button
+                class="btn ghost small danger"
+                disabled={busy}
+                onClick={() =>
+                  void askConfirm({
+                    title: 'Turn off invite link?',
+                    body: 'Turn this link off? Nobody can join with it any more.',
+                    confirmLabel: 'Turn off link',
+                    danger: true,
+                  }).then((ok) => ok && onChange({ key: 'invite', op: 'revoke', code: l.code }, 'Invite link turned off'))
+                }
+              >
                 <Icon name="unlink" size={13} /> Turn off
               </button>
             )}
@@ -371,9 +383,24 @@ export async function leavePlace(kind: 'space' | 'conversation', id: string, nam
   const multi = spaceAccs.length > 1;
   const acc = view.accountId ? db.accounts.get(view.accountId) : null;
   const as = multi && acc ? ` as ${acc.label}` : '';
-  if (!confirm(`Leave ${name}${as}?${l.warning ? `\n\n${l.warning}` : ''}\n\nYou stop getting its messages${as ? ' on that account' : ''}, and need an invite to come back.`)) return;
+  if (
+    !(await askConfirm({
+      title: `Leave ${name}${as}?`,
+      body: `${l.warning ? `${l.warning}\n\n` : ''}You stop getting its messages${as ? ' on that account' : ''}, and need an invite to come back.`,
+      confirmLabel: 'Leave',
+      danger: true,
+    }))
+  )
+    return;
   // Where the network can leave quietly (a Discord group DM): asked, never assumed.
-  const silent = l.silent === true && confirm(`Leave ${name} without telling the others?\n\nOK: quietly. Cancel: the group sees that you left.`);
+  const silent =
+    l.silent === true &&
+    (await askConfirm({
+      title: 'Leave quietly?',
+      body: `Leave ${name} without telling the others?`,
+      confirmLabel: 'Leave quietly',
+      cancelLabel: 'Let group see',
+    }));
   const spaceConvs = kind === 'space' ? new Set(convsUnder(id).map((c) => c.id)) : undefined;
   const stillIn = kind === 'space' && spaceAccs.some((a) => a !== view.accountId);
   try {

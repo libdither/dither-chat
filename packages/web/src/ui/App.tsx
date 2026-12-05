@@ -37,6 +37,7 @@ import { showSection } from './bits.tsx';
 import { FolderSidebar, InboxSidebar, PeopleSidebar, SpaceSidebar, SpacesSidebar } from './Sidebar.tsx';
 import { homeRoute } from '../opening.ts';
 import { Toasts } from './Toasts.tsx';
+import { ConfirmLayer } from './Confirm.tsx';
 import { OfflineLayer } from './Offline.tsx';
 import { PaneEdge, usePaneWidths } from './PaneEdge.tsx';
 import { CallDock } from './Call.tsx';
@@ -522,6 +523,7 @@ export function App() {
       <WhyFollowUpLazy />
       <ViewerLayer />
       <SurfaceHost />
+      <ConfirmLayer />
     </div>
   );
 }

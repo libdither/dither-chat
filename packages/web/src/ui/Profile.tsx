@@ -168,8 +168,10 @@ function AccountRow({ i, same, since, main, chosen, picture, go: open, goLabel, 
   const ctx = useMenu(menu);
   const name = identityName(i.id);
   const net = netName(i.network);
-  // The menu's entries as buttons; the way to it is the button beside the name already.
-  const entries = editing ? menu().items.filter((e): e is Extract<MenuEntry, { run?: () => void }> => 'run' in e && !!e.run && e.label !== goLabel) : [];
+  // The menu's editing entries as buttons; the way to it is the button beside the name, and read-only Copy/Open stay in the context menu and header.
+  const entries = editing
+    ? menu().items.filter((e): e is Extract<MenuEntry, { run?: () => void }> => 'run' in e && !!e.run && e.label !== goLabel && e.icon !== 'copy' && e.icon !== 'external')
+    : [];
   return (
     <div class={`pf-acct ${editing ? 'editing' : ''}`} data-identity={i.id} data-main={main || undefined} data-chosen={chosen || undefined} {...ctx}>
       <Avatar id={i.id} name={name} url={i.avatar} size={36} network={i.network} />
@@ -226,7 +228,7 @@ function AccountRow({ i, same, since, main, chosen, picture, go: open, goLabel, 
         {editing && (
           <div class="pf-acct-edit" role="group" aria-label={`${name} on ${net}`}>
             {entries.map((e) => (
-              <button class={`btn small ${e.checked ? 'on' : ''}`} data-track={e.track} aria-pressed={e.checked} onClick={() => e.run!()}>
+              <button class={`btn small ${e.checked ? 'on' : ''} ${e.danger ? 'danger' : ''}`} data-track={e.track} aria-pressed={e.checked} onClick={() => e.run!()}>
                 {e.icon && <Icon name={e.icon} size={13} />}
                 {e.label}
               </button>
@@ -541,6 +543,95 @@ function EventsCard({ events }: { events: P.PersonEventView[] }) {
   );
 }
 
+/** Your private note on a person: local draft state + debounced auto-save so incoming rev ticks never overwrite typing. */
+function ProfileNote({ targetKey, saved, onSave }: { targetKey: string; saved: string; onSave: (note: string) => Promise<boolean> }) {
+  const [draft, setDraft] = useState(saved);
+  const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const lastSaved = useRef(saved);
+  const latest = useRef(draft);
+  const saveRef = useRef(onSave);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  saveRef.current = onSave;
+  latest.current = draft;
+
+  const commit = async (text: string) => {
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    if (text === lastSaved.current) return;
+    setStatus('saving');
+    const ok = await saveRef.current(text);
+    if (ok) {
+      lastSaved.current = text;
+      if (latest.current === text) {
+        setStatus('saved');
+        if (hideTimer.current) clearTimeout(hideTimer.current);
+        hideTimer.current = setTimeout(() => setStatus((s) => (s === 'saved' ? 'idle' : s)), 2000);
+      }
+    } else {
+      setStatus('error');
+    }
+  };
+
+  useEffect(() => {
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    if (hideTimer.current) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+    lastSaved.current = saved;
+    setDraft(saved);
+    setStatus('idle');
+  }, [targetKey]);
+
+  useEffect(() => {
+    if (latest.current === lastSaved.current && saved !== lastSaved.current) {
+      lastSaved.current = saved;
+      setDraft(saved);
+    }
+  }, [saved]);
+
+  useEffect(
+    () => () => {
+      if (timer.current) {
+        clearTimeout(timer.current);
+        if (latest.current !== lastSaved.current) void saveRef.current(latest.current);
+      }
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+    },
+    [],
+  );
+
+  return (
+    <div class="pf-note-box">
+      <textarea
+        class="input pf-note"
+        rows={2}
+        placeholder="A note only you see"
+        value={draft}
+        onInput={(e) => {
+          const v = (e.target as HTMLTextAreaElement).value;
+          setDraft(v);
+          setStatus('idle');
+          if (timer.current) clearTimeout(timer.current);
+          timer.current = setTimeout(() => void commit(v), 600);
+        }}
+        onBlur={() => void commit(latest.current)}
+      />
+      {status !== 'idle' && (
+        <span class={`pf-note-status ${status}`} role="status" aria-live="polite">
+          {status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : 'Could not save'}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function ProfilePane({ personId, identityId, onBack }: { personId?: string; identityId?: string; onBack: () => void }) {
   rev.value;
   const { profile, abouts, counts, learn, update, asking, refresh } = useProfile(personId, identityId);
@@ -633,9 +724,16 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
     go({ view: 'profile', person: pid }, true);
     return pid;
   };
-  const patch = async (body: Record<string, unknown>) => {
-    const pid = await ensure();
-    await api(`/api/persons/${pid}`, { method: 'PATCH', body }).catch((e) => toast({ kind: 'error', title: 'Could not save that', body: e.message }));
+  const saveNote = async (note: string) => {
+    try {
+      const pid = await ensure();
+      await api(`/api/persons/${pid}`, { method: 'PATCH', body: { note } });
+      update({ note });
+      return true;
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not save note', body: (e as Error).message });
+      return false;
+    }
   };
 
   // ---- what you share
@@ -729,6 +827,8 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
     : [];
   const shownAs = new Map((fromHub?.identities ?? []).map((i) => [i.id, i]));
   const nameOf = (id: string) => db.identities.get(id) ?? shownAs.get(id);
+  // Deduplicate against SameBox ("Maybe the same person" in the main column) so the same matches don't render twice side-by-side.
+  const shownInSameBox = new Set(sideMatches.suggestions.slice(0, 4).map((s) => s.key));
   const mergeSugs =
     !isSelf && !needle
       ? rankMergeSuggestions({
@@ -744,22 +844,42 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
             identities: p.identityIds.map((id) => db.identities.get(id)).filter((i): i is P.IdentityView => !!i),
           })),
           emailOf: (id) => db.identities.get(id)?.nativeId,
-        })
+        }).filter((s) => !shownInSameBox.has(s.key))
       : [];
   const focusMerge = () => {
     document.querySelector('.pf-accounts')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     mergeInput.current?.focus();
   };
-  const mergeIdentity = async (identity: string) => {
-    const { personId: from } = await api<{ personId: string }>(`/api/identities/${identity}/person`, { body: {} });
-    await merge(from);
+  const mergeSide = async (fromSide: string, label?: string) => {
+    try {
+      const into = await ensure();
+      const r = await api<{ person: string; undoId?: string }>('/api/matches/merge', { body: { sides: [into, fromSide] } });
+      setFilter('');
+      toast(
+        {
+          kind: 'info',
+          title: 'Merged',
+          body: label ? `${label} is now part of ${name}, on this hub only.` : 'They now count as one person, on this hub only.',
+          ...(r.undoId
+            ? {
+                actionLabel: 'Undo',
+                action: () =>
+                  void api('/api/matches/unmerge', { body: { undoId: r.undoId } }).then(
+                    () => toast({ kind: 'info', title: 'Undone', body: 'They are separate people again.' }, 4000),
+                    (e) => toast({ kind: 'error', title: 'Could not undo merge', body: (e as Error).message }),
+                  ),
+              }
+            : {}),
+        },
+        8000,
+      );
+      if (r.person && r.person !== person?.id) go({ view: 'profile', person: r.person }, true);
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not merge', body: (e as Error).message });
+    }
   };
-  const merge = async (from: string) => {
-    const into = await ensure();
-    await api('/api/persons/merge', { body: { into, from } });
-    setFilter('');
-    toast({ kind: 'info', title: 'Merged', body: 'They now count as one person, on this hub only.' });
-  };
+  const mergeIdentity = (identity: string, label?: string) => mergeSide(identity, label);
+  const merge = (from: string, label?: string) => mergeSide(from, label);
 
   // ---- actions
   // Their addresses, while the composer can start a mail (slice 5).
@@ -833,7 +953,33 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
     if (openers(accounts, i.network).length) return { run: () => messageSomeone(i.id), label: `Start a chat with ${who}` };
     return null;
   };
-  const split = (i: P.IdentityView) => api(`/api/identities/${i.id}/split`, { body: {} }).then(() => toast({ kind: 'info', title: 'Split', body: `${i.displayName ?? i.handle ?? 'That identity'} is its own person again.` }));
+  const split = async (i: P.IdentityView) => {
+    const fromPersonId = person?.id ?? i.personId;
+    const label = identityName(i.id);
+    try {
+      const r = await api<{ personId: string }>(`/api/identities/${i.id}/split`, { body: {} });
+      toast(
+        {
+          kind: 'info',
+          title: 'Split',
+          body: `${label} is its own person again.`,
+          ...(fromPersonId && r.personId && r.personId !== fromPersonId
+            ? {
+                actionLabel: 'Undo',
+                action: () =>
+                  void api('/api/persons/merge', { body: { into: fromPersonId, from: r.personId } }).then(
+                    () => toast({ kind: 'info', title: 'Undone', body: `${label} is back with ${name}.` }, 4000),
+                    (e) => toast({ kind: 'error', title: 'Could not undo split', body: (e as Error).message }),
+                  ),
+              }
+            : {}),
+        },
+        8000,
+      );
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not split', body: (e as Error).message });
+    }
+  };
   const accountMenu = (i: P.IdentityView, editNickname?: () => void): MenuSpec => {
     const r = reach(i);
     const link = externalProfile(i);
@@ -857,7 +1003,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
               (pictureChosen?.id === i.id || (!!i.avatar && speaker?.id !== i.id)) && { label: pictureChosen?.id === i.id ? 'Their Picture' : 'Use Its Picture', icon: 'image', checked: pictureChosen?.id === i.id, track: 'use picture', run: () => void sources({ picture: pictureChosen?.id === i.id ? null : i.id }) },
             ]
           : [],
-        [several && !isSelf && { label: 'Split Into Its Own Person', icon: 'unlink', run: () => void split(i) }],
+        [several && !isSelf && { label: 'Split Into Its Own Person', icon: 'unlink', danger: true, run: () => void split(i) }],
         [!!ownPicture?.dests.some((d) => d.key === i.id) && { label: 'Change Picture…', icon: 'image', track: 'change picture', run: () => setPicturing({ came: i.id }) }],
       ),
     };
@@ -982,7 +1128,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
             <ConnectActions identities={ids} abouts={abouts} onChanged={connected} />
           )}
           {ids.length > 0 && <Action icon="copy" label="Copy" menu={() => ({ label: 'Copy', items: copyEntries(ids) })} />}
-          {blocks.length > 0 && <Action icon="x" label="Block" menu={() => ({ label: 'Block', items: blocks })} />}
+          {blocks.length > 0 && <Action icon="x" label="Block" danger={blocks.some((b) => 'danger' in b && b.danger)} menu={() => ({ label: 'Block', items: blocks })} />}
           <Action icon="more" label="More" menu={moreMenu} />
         </>
       }
@@ -1010,7 +1156,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
       </div>
       {needle &&
         matches.map((o) => (
-          <button class="link-row" key={o.id} onClick={() => merge(o.id)}>
+          <button class="link-row" key={o.id} onClick={() => void merge(o.id, o.name)}>
             <Avatar id={o.id} name={o.name} url={o.avatar} size={22} /> {o.name}
             <span class="row-nets">
               {[...new Set(o.identityIds.map((x) => nameOf(x)?.network).filter(Boolean))].map((n) => (
@@ -1024,7 +1170,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
           const label = i.network === 'email' ? (i.displayName ? `${i.displayName} <${i.nativeId}>` : i.nativeId) : i.nickname || i.displayName || i.handle || i.nativeId;
           const handle = i.network !== 'email' && i.handle && i.handle !== label ? i.handle : null;
           return (
-            <button class="link-row" key={i.id} onClick={() => mergeIdentity(i.id)}>
+            <button class="link-row" key={i.id} onClick={() => void mergeIdentity(i.id, label)}>
               <Avatar id={i.id} name={label} url={i.avatar} size={22} />
               <span class="pf-merge-name">
                 <span>{label}</span>
@@ -1042,7 +1188,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
           <span class="pf-merge-label">Suggested</span>
           {visibleSugs.map((s) => (
             <div class="pf-merge-item" key={s.key}>
-              <button class="link-row pf-merge-row" disabled={sideMatches.busy === s.key} onClick={() => void (s.match ? sideMatches.merge(s.match) : merge(s.targetId))}>
+              <button class="link-row pf-merge-row" disabled={sideMatches.busy === s.key} onClick={() => void (s.match ? sideMatches.merge(s.match) : merge(s.targetId, s.name))}>
                 <Avatar id={s.targetId} name={s.name} url={s.avatar} size={22} />
                 <span class="pf-merge-text">
                   <span class="pf-merge-name">
@@ -1422,7 +1568,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
           </span>
         </label>
       )}
-      <textarea class="input pf-note" rows={2} placeholder="A note only you see" value={profile.note ?? ''} onChange={(e) => patch({ note: (e.target as HTMLTextAreaElement).value })} />
+      <ProfileNote targetKey={person?.id ?? first?.id ?? ''} saved={profile.note ?? ''} onSave={saveNote} />
     </Card>
   );
   const rest = (
