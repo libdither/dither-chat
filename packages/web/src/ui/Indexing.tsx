@@ -10,6 +10,7 @@ import { JOB_PRIORITIES, JOB_REPEATS, NETWORK_META } from '@dither-chat/protocol
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, go, metaRev, rev, toast } from '../state.ts';
 import { Modal, NetGlyph, showSection } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -242,7 +243,12 @@ function JobRow({ j, reload }: { j: P.JobView; reload: () => void }) {
             disabled={busy}
             aria-label={`Delete the job for ${j.target.name}`}
             onClick={() => {
-              if (confirm(`Delete the index job for ${j.target.name}? What it fetched stays.`)) void act(() => api(`/api/jobs/${j.id}`, { method: 'DELETE' }), 'delete it');
+              void askConfirm({
+                title: 'Delete index job?',
+                body: `Delete the index job for ${j.target.name}? What it fetched stays.`,
+                confirmLabel: 'Delete job',
+                danger: true,
+              }).then((ok) => ok && void act(() => api(`/api/jobs/${j.id}`, { method: 'DELETE' }), 'delete it'));
             }}
           >
             <Icon name="trash" size={13} /> Delete

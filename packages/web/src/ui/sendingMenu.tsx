@@ -8,6 +8,7 @@ import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, previewsRemovable } from '@dither-chat/protocol';
 import { deepLink } from '../model.ts';
 import { canRemovePreviews, canSaveOnNetwork, knowSaved, remindChoices, removePreviews, saved, saveOnNetwork, unsaveOnNetwork } from '../sending.ts';
+import { askConfirm } from '../confirm.ts';
 import { db, isSelfIdentity, toast } from '../state.ts';
 import { openLink } from '../desk.ts';
 import type { MenuEntry } from './ContextMenu.tsx';
@@ -75,7 +76,11 @@ function previewsEntry(m: P.MessageView, author: P.AccountView | null): MenuEntr
     icon: 'eyeOff',
     track: 'remove previews',
     run: () => {
-      if (confirm(`Take the link preview${many ? 's' : ''} off? ${NETWORK_META[m.network].name} sends your message again as an edit, so it shows as edited.`)) void removePreviews(m);
+      void askConfirm({
+        title: many ? 'Remove link previews?' : 'Remove link preview?',
+        body: `Take the link preview${many ? 's' : ''} off? ${NETWORK_META[m.network].name} sends your message again as an edit, so it shows as edited.`,
+        confirmLabel: many ? 'Remove previews' : 'Remove preview',
+      }).then((ok) => ok && void removePreviews(m));
     },
   };
 }

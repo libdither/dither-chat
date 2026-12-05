@@ -23,6 +23,7 @@ import { convById, holdsMail, isMailPlace, isMailThread, mailPageUrl } from './m
 import { applyCalls, applyVoice, loadCalls } from './ringing.ts';
 import { closeCleared, closeNotifications, readIn, tidyNotifications, trackNotification } from './shade.ts';
 import { sized } from './perf.ts';
+import { askConfirm, deleteMessageOptions } from './confirm.ts';
 
 // ------------------------------------------------------------------ data
 
@@ -1476,8 +1477,8 @@ export async function editMessage(m: P.MessageView, body: string) {
     if (!editing.value) editing.value = m;
   }
 }
-export function deleteMessage(m: P.MessageView) {
-  if (!confirm('Delete this message for everyone? This goes to the network and cannot be undone.')) return;
+export async function deleteMessage(m: P.MessageView) {
+  if (!(await askConfirm(deleteMessageOptions(m)))) return;
   api(`/api/messages/${m.id}/delete`, { body: {} }).catch((e) => toast({ kind: 'error', title: 'Could not delete', body: e.message }));
 }
 
@@ -1487,10 +1488,18 @@ export const readProgress = signal<{ pending: number; failed: number }>({ pendin
  * Clears here at once; the hub tells the networks at a pace they accept (readqueue.ts). `ask`: a confirm first, for a
  * server, a folder or everything; a channel and its threads go without one.
  */
-export function markAllRead(convs: P.ConversationView[], where: string, ask = true) {
+export async function markAllRead(convs: P.ConversationView[], where: string, ask = true) {
   const ids = convs.filter((c) => c.vantages.some((v) => v.unread || v.mentions)).map((c) => c.id);
   if (!ids.length) return toast({ kind: 'info', title: 'Nothing unread', body: where });
-  if (ask && !confirm(`Mark ${ids.length} conversation${ids.length === 1 ? '' : 's'} read in ${where}? This also goes to the networks, and read state cannot be taken back.`)) return;
+  if (
+    ask &&
+    !(await askConfirm({
+      title: `Mark ${ids.length} conversation${ids.length === 1 ? '' : 's'} read?`,
+      body: `Mark ${ids.length} conversation${ids.length === 1 ? '' : 's'} read in ${where}? This also goes to the networks, and read state cannot be taken back.`,
+      confirmLabel: 'Mark read',
+    }))
+  )
+    return;
   // Their notifications on this device have done their job, as markRead's.
   void closeNotifications(ids);
   api<{ marked: number; pending: number }>('/api/read-all', { body: { conversations: ids } })

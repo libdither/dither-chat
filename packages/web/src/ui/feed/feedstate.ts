@@ -217,6 +217,56 @@ export async function dropMix(id: string) {
   else lines.delete(id);
 }
 
+const UNDO_MS = 6000;
+const pendingDeletes = new Map<string, { timer: ReturnType<typeof setTimeout>; url: string }>();
+let pagehideHooked = false;
+function hookPagehide() {
+  if (pagehideHooked || typeof addEventListener !== 'function') return;
+  pagehideHooked = true;
+  addEventListener('pagehide', () => {
+    for (const [key, entry] of pendingDeletes) {
+      clearTimeout(entry.timer);
+      pendingDeletes.delete(key);
+      void fetch(entry.url, { method: 'DELETE', keepalive: true }).catch(() => {});
+    }
+  });
+}
+
+/** Optimistically hides a custom feed and delays DELETE until the Undo window ends; returns an undo callback. */
+export function scheduleDropMix(mix: P.FeedMixView, onError: (e: unknown) => void, onRestore: () => void): () => void {
+  hookPagehide();
+  const key = `mix:${mix.id}`;
+  const prev = pendingDeletes.get(key);
+  if (prev) clearTimeout(prev.timer);
+  const v = sources.value;
+  const idx = v ? v.mixes.findIndex((m) => m.id === mix.id) : -1;
+  if (v && idx >= 0) sources.value = { ...v, mixes: v.mixes.filter((m) => m.id !== mix.id) };
+  const restore = () => {
+    const cur = sources.value;
+    if (cur && !cur.mixes.some((m) => m.id === mix.id)) {
+      const next = [...cur.mixes];
+      next.splice(idx >= 0 ? Math.min(idx, next.length) : next.length, 0, mix);
+      sources.value = { ...cur, mixes: next };
+    }
+  };
+  const timer = setTimeout(() => {
+    pendingDeletes.delete(key);
+    void dropMix(mix.id).catch((e) => {
+      restore();
+      onError(e);
+    });
+  }, UNDO_MS);
+  pendingDeletes.set(key, { timer, url: `/api/feed/mixes/${mix.id}` });
+  return () => {
+    const cur = pendingDeletes.get(key);
+    if (!cur) return;
+    clearTimeout(cur.timer);
+    pendingDeletes.delete(key);
+    restore();
+    onRestore();
+  };
+}
+
 // ------------------------------------------------------------------ drafts
 
 export const drafts = signal<P.DraftView[] | null>(null);
@@ -233,6 +283,42 @@ export async function dropDraft(id: string) {
   await api(`/api/feed/drafts/${id}`, { method: 'DELETE' });
   drafts.value = (drafts.value ?? []).filter((x) => x.id !== id);
   void loadSources(true);
+}
+
+/** Optimistically removes a draft and delays DELETE until the Undo window ends; returns an undo callback. */
+export function scheduleDropDraft(d: P.DraftView, onError: (e: unknown) => void): () => void {
+  hookPagehide();
+  const key = `draft:${d.id}`;
+  const prev = pendingDeletes.get(key);
+  if (prev) clearTimeout(prev.timer);
+  const list = drafts.value ?? [];
+  const idx = list.findIndex((x) => x.id === d.id);
+  drafts.value = list.filter((x) => x.id !== d.id);
+  if (sources.value && sources.value.drafts > 0) sources.value = { ...sources.value, drafts: sources.value.drafts - 1 };
+  const restore = () => {
+    const cur = drafts.value ?? [];
+    if (!cur.some((x) => x.id === d.id)) {
+      const next = [...cur];
+      next.splice(idx >= 0 ? Math.min(idx, next.length) : next.length, 0, d);
+      drafts.value = next;
+    }
+    if (sources.value) sources.value = { ...sources.value, drafts: sources.value.drafts + 1 };
+  };
+  const timer = setTimeout(() => {
+    pendingDeletes.delete(key);
+    void dropDraft(d.id).catch((e) => {
+      restore();
+      onError(e);
+    });
+  }, UNDO_MS);
+  pendingDeletes.set(key, { timer, url: `/api/feed/drafts/${d.id}` });
+  return () => {
+    const cur = pendingDeletes.get(key);
+    if (!cur) return;
+    clearTimeout(cur.timer);
+    pendingDeletes.delete(key);
+    restore();
+  };
 }
 
 /** A draft opened in the composer (Edit on a draft): the composer takes it. */

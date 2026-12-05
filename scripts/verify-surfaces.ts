@@ -395,20 +395,23 @@ try {
 
   // ---------------------------------------------------------------- showing does more: asked first
   await open(`/c/${signalChat.id}`, signalChat.id);
-  await p.eval(`window.__asked = []; window.__answer = false; window.confirm = (q) => (window.__asked.push(q), window.__answer)`);
   await clickOn('.conv-head .conv-head-text', 'right');
   await p.until(`!!document.querySelector('.cm .cm-item')`, 15_000);
   check((await items()).includes('Show in Signal'), 'a Signal chat has Show in Signal');
   await menuItem('Show in Signal');
-  await p.until(`window.__asked.length === 1`, 15_000);
-  const asked = await p.eval<string>(`window.__asked[0]`);
+  await p.until(`!!document.querySelector('.confirm-dialog')`, 15_000);
+  const asked = await p.eval<string>(`document.querySelector('.confirm-dialog').innerText`);
   check(asked.includes('Signal tells them you have read their messages') && asked.includes('Show it anyway?'), 'it asks first, saying what showing does', asked);
+  await clickOn('.confirm-dialog .modal-actions .btn.ghost');
+  await p.until(`!document.querySelector('.confirm-dialog') && !history.state?.layer`, 15_000);
   await p.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
   check(!(await p.eval<boolean>(`!!document.querySelector('.lv-full')`)) && (await log(signal)).shown === null && (await log(signal)).reveals === 0, 'a no shows nothing, in the page and in the client');
-  await p.eval(`window.__answer = true`);
   await clickOn('.conv-head .conv-head-text', 'right');
   await p.until(`!!document.querySelector('.cm .cm-item')`, 15_000);
   await menuItem('Show in Signal');
+  await p.until(`!!document.querySelector('.confirm-dialog')`, 15_000);
+  await clickOn('.confirm-dialog .modal-actions .btn.primary');
+  await p.until(`!document.querySelector('.confirm-dialog')`, 15_000);
   check(await holds(liveViewOpen), 'a yes opens the live view');
   const sig = await until('the Signal client to show the chat', async () => {
     const x = await log(signal);

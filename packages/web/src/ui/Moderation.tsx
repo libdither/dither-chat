@@ -10,6 +10,7 @@ import { modVerb, spanLabel } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import { fullTime } from '../format.ts';
 import { identityName, netName } from '../model.ts';
+import { askConfirm, askPrompt } from '../confirm.ts';
 import { api, db, go, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
 import type { MenuEntry } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
@@ -24,7 +25,9 @@ const who = (id: string) => db.persons.get(db.identities.get(id)?.personId ?? ''
 
 /** One action, after the owner's confirm: the About as it now stands, or the network's sentence. */
 async function act(view: P.AboutView, action: P.ModAction, question: string, done: (v: P.AboutView) => void, what: string) {
-  if (!confirm(question)) return;
+  const verb = modVerb(view.network, action);
+  const danger = action.op === 'remove' || action.op === 'ban' || action.op === 'end' || (action.op === 'timeout' && action.seconds > 0);
+  if (!(await askConfirm({ title: `${verb}?`, body: question, confirmLabel: verb, danger }))) return;
   try {
     done(await api<P.AboutView>(`${base(view)}/moderate`, { body: { action, ...(view.accountId ? { accountId: view.accountId } : {}) } satisfies P.ModerateRequest }));
     toast({ kind: 'info', title: what, body: '' }, 2500);
@@ -127,8 +130,15 @@ export function ModerationCard({ view, onDone }: { view: P.AboutView; onDone: (v
   };
   const unban = (id: string) =>
     void act(view, { op: 'unban', who: id }, `Unban ${who(id)}? They can come back ${view.network === 'discord' ? 'with an invite' : 'by the link, or be added'}.`, (v) => (onDone(v), bans && setBans({ ...bans, banned: bans.banned.filter((b) => b.identityId !== id) })), `${who(id)} was unbanned`);
-  const end = () => {
-    const typed = prompt(`End ${place} for everyone? Nobody can send in it or change it again, and this cannot be undone.\n\nType the group's name to end it:`);
+  const end = async () => {
+    const typed = await askPrompt({
+      title: `End ${place}?`,
+      body: `End ${place} for everyone? Nobody can send in it or change it again, and this cannot be undone.\n\nType the group's name to end it:`,
+      placeholder: place,
+      confirmLabel: 'End group',
+      danger: true,
+      requireMatch: place,
+    });
     if (typed === null) return;
     if (typed.trim() !== place.trim()) return toast({ kind: 'error', title: 'Not ended', body: 'The name did not match.' });
     void act(view, { op: 'end' }, `Last check: end ${place} now?`, onDone, `${place} was ended`);
@@ -231,8 +241,25 @@ export function LeaveCard({ kind, id, name, view, onCancel }: { kind: Kind; id: 
   const [busy, setBusy] = useState(false);
   const leave = async () => {
     if (l.needsAdmin && !next) return;
-    if (!confirm(`Leave ${name}?${next ? `\n\n${who(next)} becomes an admin as you go.` : ''}\n\nYou stop getting its messages; what you have here stays, read-only.`)) return;
-    if (forget && !confirm(`Also forget ${name} on this device? signal-cli deletes its copy of the group; the hub keeps what it has.`)) return;
+    if (
+      !(await askConfirm({
+        title: `Leave ${name}?`,
+        body: `${next ? `${who(next)} becomes an admin as you go.\n\n` : ''}You stop getting its messages; what you have here stays, read-only.`,
+        confirmLabel: 'Leave group',
+        danger: true,
+      }))
+    )
+      return;
+    if (
+      forget &&
+      !(await askConfirm({
+        title: `Forget ${name} on this device?`,
+        body: 'signal-cli deletes its copy of the group; the hub keeps what it has.',
+        confirmLabel: 'Forget on device',
+        danger: true,
+      }))
+    )
+      return;
     setBusy(true);
     try {
       await api<P.LeaveResult>(`/api/${kind === 'space' ? 'spaces' : 'conversations'}/${id}/leave`, { body: { ...(view.accountId ? { accountId: view.accountId } : {}), ...(next ? { admins: [next] } : {}), ...(forget ? { forget: true } : {}) } satisfies P.LeaveRequest });

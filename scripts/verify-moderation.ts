@@ -36,8 +36,6 @@ const memberMenu = async (name: string) => {
 
 try {
   await p.size(1280, 900);
-  // Confirms answer yes; the name typed to end a group is never asked here.
-  await p.eval(`window.confirm = () => true`);
 
   await p.goto(`${hub}/#/about/c/${climb}`);
   await opened();
@@ -47,7 +45,10 @@ try {
   check(await p.eval(`!!document.querySelector('.pf-action[data-action="picture"]')`), 'and a button to change its picture');
   const items = await memberMenu('Theo');
   check(['Make Admin', 'Remove From Group', 'Ban'].every((x) => items.some((i) => i.startsWith(x))), "a member's menu offers admin, remove and ban", items);
-  await p.eval(`window.confirm = () => true; [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.trim().startsWith('Remove From Group')).click()`);
+  await p.eval(`[...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.trim().startsWith('Remove From Group')).click()`);
+  await p.until(`!!document.querySelector('.confirm-dialog')`, 5000);
+  await p.eval(`document.querySelector('.confirm-dialog .modal-actions .btn:not(.ghost)').click()`);
+  await p.until(`!document.querySelector('.confirm-dialog')`, 5000);
   await p.until(`![...document.querySelectorAll('.about-members .member b')].some((b) => b.textContent.startsWith('Theo'))`, 6000).catch(() => {});
   check(await p.eval(`![...document.querySelectorAll('.about-members .member b')].some((b) => b.textContent.startsWith('Theo'))`), 'removed, they leave the list');
   // Your label.
