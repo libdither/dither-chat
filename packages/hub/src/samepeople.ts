@@ -8,6 +8,7 @@ import { NETWORK_META } from '@dither-chat/protocol';
 import { type ClosenessRun, sideCloseness } from './closeness.ts';
 import { type MatchRun, run as runMatches } from './matches.ts';
 import type { People } from './people.ts';
+import type { ReadingPace } from './readingpace.ts';
 import type { MergeSnapshot, Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -482,34 +483,50 @@ export const COLLECT_PACE: Partial<Record<P.Network, { gapMs: number; perDay: nu
   // Patreon: one GET /api/user/<id> a profile, inside its signed-in tab, slow enough not to meet a captcha.
   patreon: { gapMs: 600_000, perDay: 60 },
 };
-/** A profile asked this recently is not asked again. */
-const COLLECT_FRESH_MS = 14 * 86_400_000;
-/** A profile the network would not give is tried again after this. */
-const RETRY_MS = 86_400_000;
+const DAY_MS = 86_400_000;
+/** Tiered freshness TTLs by queue rank: active DMs/mutuals/uncertain matches refreshed sooner than cold members. */
+const freshMsFor = (rank: number) => (rank <= 0 ? 14 * DAY_MS : rank === 1 ? 30 * DAY_MS : rank === 2 ? 60 * DAY_MS : 90 * DAY_MS);
+/** Durable failure backoff steps (ms): 24 h → 72 h → 7 d. */
+const BACKOFF_STEPS = [DAY_MS, 3 * DAY_MS, 7 * DAY_MS] as const;
+const BACKOFF_KEEP = 2000;
+const RATE_LIMIT_DEFER_MS = 30 * 60_000;
 const TICK_MS = 15_000;
 
 interface CollectorDeps {
   store: Store;
   people: Pick<People, 'get'>;
   online: (accountId: string) => boolean;
+  /** Shared circadian reading pace (awake hours, sessions, breaks, circuit breaker); optional in unit tests. */
+  pace?: ReadingPace;
   /** High-value unfetched identities (e.g. from uncertain Same person? pairs) placed ahead of bulk scans. */
   prioritize?: () => string[];
   now?: () => number;
   log?: (line: string) => void;
 }
 
+interface QueueItem {
+  id: string;
+  rank: number;
+}
+
+interface BackoffEntry {
+  until: number;
+  tries: number;
+}
+
 /**
- * Profiles collected in the background (adversarial `profiles`, docs/same-person.md): the people you have direct chats
- * with first, then your groups, then servers' channels, then server members your accounts recorded. One profile at a
- * time per account, at COLLECT_PACE, through the same command as opening a profile. Nothing happens with the switch
- * off.
+ * Profiles collected in the background (adversarial `profiles`, docs/same-person.md): uncertain match pairs first,
+ * then direct chats and friends/contacts, then groups and follows, then channels, then recorded members — never-fetched
+ * and oldest first inside each rank. One profile at a time per account, obeying COLLECT_PACE and (when wired) the
+ * shared circadian ReadingPace, with lightweight metadata-only reads (`light: true`) and selective `mutuals`.
  */
 export class ProfileCollector {
   private timer: Timer | null = null;
   private lastAt = new Map<string, number>();
   private today = new Map<string, { day: string; n: number }>();
-  private failed = new Map<string, number>();
-  private queue: Map<P.Network, string[]> | null = null;
+  private deferUntil = new Map<string, number>();
+  private failed: Map<string, BackoffEntry> | null = null;
+  private queue: Map<P.Network, QueueItem[]> | null = null;
   private queueAt = 0;
   private busy = false;
   collected = 0;
@@ -533,7 +550,53 @@ export class ProfileCollector {
     return !!(r.adversarial && r.profiles);
   }
 
-  /** One step: for each network with an account free to ask, the next profile due. Returns the identities asked. */
+  private loadBackoff(now: number): Map<string, BackoffEntry> {
+    if (this.failed) return this.failed;
+    const m = new Map<string, BackoffEntry>();
+    try {
+      const row = this.d.store.db.query(`SELECT value FROM meta WHERE key = 'collector:backoff'`).get() as { value: string } | null;
+      const parsed = row ? (JSON.parse(row.value) as Record<string, BackoffEntry>) : {};
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v && typeof v.until === 'number' && v.until > now && typeof v.tries === 'number') m.set(k, v);
+      }
+    } catch {}
+    this.failed = m;
+    return m;
+  }
+
+  private saveBackoff(now: number) {
+    if (!this.failed) return;
+    const entries = [...this.failed.entries()].filter(([, v]) => v.until > now).slice(-BACKOFF_KEEP);
+    this.failed = new Map(entries);
+    try {
+      this.d.store.db
+        .query(`INSERT INTO meta (key, value) VALUES ('collector:backoff', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`)
+        .run(JSON.stringify(Object.fromEntries(entries)));
+    } catch {}
+  }
+
+  private noteFailure(id: string, now: number) {
+    const m = this.loadBackoff(now);
+    const prev = m.get(id)?.tries ?? 0;
+    const tries = Math.min(prev + 1, BACKOFF_STEPS.length);
+    const wait = BACKOFF_STEPS[tries - 1] ?? BACKOFF_STEPS.at(-1)!;
+    m.set(id, { until: now + wait, tries });
+    this.saveBackoff(now);
+  }
+
+  private clearFailure(id: string, now: number) {
+    const m = this.loadBackoff(now);
+    if (!m.delete(id)) return;
+    this.saveBackoff(now);
+  }
+
+  private deferAccount(accountId: string, ms: number, now: number) {
+    const clamped = Math.min(Math.max(Math.round(ms), 5_000), 24 * 3_600_000);
+    this.deferUntil.set(accountId, Math.max(this.deferUntil.get(accountId) ?? 0, now + clamped));
+    this.d.pace?.defer(accountId, clamped);
+  }
+
+  /** One step: for each online profile-capable account free to ask, the next profile due. Returns the identities asked. */
   async tick(): Promise<string[]> {
     if (!this.on() || this.busy) return [];
     this.busy = true;
@@ -543,23 +606,55 @@ export class ProfileCollector {
       if (!this.queue || now - this.queueAt > 3600_000) this.build();
       const day = new Date(now).toISOString().slice(0, 10);
       const accounts = this.d.store.db.query('SELECT id, network, capabilities FROM account').all() as Row[];
-      for (const [network, pace] of Object.entries(COLLECT_PACE) as [P.Network, { gapMs: number; perDay: number }][]) {
-        const acc = accounts.find((a) => a.network === network && this.d.online(a.id) && (JSON.parse(a.capabilities ?? '[]') as string[]).includes('profile'));
-        if (!acc) continue;
-        if (now - (this.lastAt.get(network) ?? 0) < pace.gapMs) continue;
-        const t = this.today.get(network);
-        if (t && t.day === day && t.n >= pace.perDay) continue;
-        const id = this.next(network, now);
-        if (!id) continue;
-        this.lastAt.set(network, now);
-        this.today.set(network, { day, n: (t?.day === day ? t.n : 0) + 1 });
-        asked.push(id);
+      for (const acc of accounts) {
+        const network = acc.network as P.Network;
+        const pace = COLLECT_PACE[network];
+        if (!pace || !this.d.online(acc.id)) continue;
+        let caps: string[] = [];
         try {
-          const v = await this.d.people.get(id);
-          if (v.stale) this.failed.set(id, now);
-          else this.collected++;
-        } catch {
-          this.failed.set(id, now);
+          caps = JSON.parse(acc.capabilities ?? '[]');
+        } catch {}
+        if (!caps.includes('profile')) continue;
+        if (now < (this.deferUntil.get(acc.id) ?? 0)) continue;
+        if (now - (this.lastAt.get(acc.id) ?? 0) < pace.gapMs) continue;
+        const t = this.today.get(acc.id);
+        if (t && t.day === day && t.n >= pace.perDay) continue;
+        if (this.d.pace && this.d.pace.wait(acc.id, 'profiles') > 0) continue;
+        const item = this.next(network, now);
+        if (!item) {
+          this.d.pace?.release(acc.id, 'profiles');
+          continue;
+        }
+        this.lastAt.set(acc.id, now);
+        this.today.set(acc.id, { day, n: (t?.day === day ? t.n : 0) + 1 });
+        asked.push(item.id);
+        try {
+          const v = await this.d.people.get(item.id, { light: true, mutuals: item.rank <= 0, accountId: acc.id });
+          if (v.deferMs && v.deferMs > 0) {
+            this.deferAccount(acc.id, v.deferMs, now);
+            this.queue?.get(network)?.unshift(item);
+          } else if (v.stale) {
+            if (/429|rate.?limit|too many/i.test(v.stale)) {
+              this.deferAccount(acc.id, RATE_LIMIT_DEFER_MS, now);
+              this.queue?.get(network)?.unshift(item);
+            } else {
+              this.noteFailure(item.id, now);
+            }
+          } else {
+            this.clearFailure(item.id, now);
+            this.collected++;
+            this.d.pace?.read(acc.id, 'profiles', 1);
+          }
+        } catch (e) {
+          const msg = String((e as Error)?.message ?? e);
+          if (/429|rate.?limit|too many/i.test(msg)) {
+            this.deferAccount(acc.id, RATE_LIMIT_DEFER_MS, now);
+            this.queue?.get(network)?.unshift(item);
+          } else {
+            this.noteFailure(item.id, now);
+          }
+        } finally {
+          this.d.pace?.release(acc.id, 'profiles');
         }
       }
     } finally {
@@ -568,41 +663,54 @@ export class ProfileCollector {
     return asked;
   }
 
-  /** The next identity on a network whose kept profile is missing or old. */
-  private next(network: P.Network, now: number): string | null {
+  /** The next identity on a network whose active profile is missing or older than its rank's TTL (skipping gone ones). */
+  private next(network: P.Network, now: number): QueueItem | null {
     const q = this.queue?.get(network);
     if (!q) return null;
-    const fresh = this.d.store.db.query('SELECT MAX(fetched_at) AS at FROM about WHERE target_id = ?');
+    const backoff = this.loadBackoff(now);
+    const active = this.d.store.db.query(
+      `SELECT MAX(fetched_at) AS at, MAX(CASE WHEN json_extract(data, '$.gone') IS NOT NULL THEN 1 ELSE 0 END) AS gone
+         FROM about WHERE target_id = ? AND COALESCE(json_extract(data, '$.unasked'), 0) != 1`,
+    );
     while (q.length) {
-      const id = q.shift()!;
-      const f = this.failed.get(id);
-      if (f && now - f < RETRY_MS) continue;
-      const at = (fresh.get(id) as Row | null)?.at;
-      if (at && now - at < COLLECT_FRESH_MS) continue;
-      return id;
+      const item = q.shift()!;
+      const f = backoff.get(item.id);
+      if (f && now < f.until) continue;
+      const row = active.get(item.id) as Row | null;
+      if (row?.gone) continue;
+      if (row?.at && now - row.at < freshMsFor(item.rank)) continue;
+      return item;
     }
     return null;
   }
 
-  /** Who to ask, in order: uncertain match pairs, direct chats, groups, servers' channels, then recorded members. */
+  /** Who to ask, in order: uncertain match pairs, direct chats + friends/contacts, groups + follows, channels, members. */
   private build() {
     const s = this.d.store;
     const self = new Set((s.db.query('SELECT self_identity AS id FROM account WHERE self_identity IS NOT NULL').all() as Row[]).map((r) => r.id));
     const order = new Map<string, number>();
     for (const id of this.d.prioritize?.() ?? []) if (!order.has(id) && !self.has(id)) order.set(id, -1);
     const rank = (sql: string, n: number) => {
-      for (const r of s.db.query(sql).all() as Row[]) if (!order.has(r.id) && !self.has(r.id)) order.set(r.id, n);
+      try {
+        for (const r of s.db.query(sql).all() as Row[]) if (!order.has(r.id) && !self.has(r.id)) order.set(r.id, n);
+      } catch {}
     };
     rank(`SELECT DISTINCT p.identity_id AS id FROM participant p JOIN conversation c ON c.id = p.conversation_id WHERE c.shape = 'direct'`, 0);
+    rank(`SELECT DISTINCT identity_id AS id FROM person_link WHERE relationship IN ('friend', 'contact')`, 0);
     rank(`SELECT DISTINCT p.identity_id AS id FROM participant p JOIN conversation c ON c.id = p.conversation_id WHERE c.shape = 'group'`, 1);
+    rank(`SELECT DISTINCT identity_id AS id FROM person_link WHERE relationship = 'following'`, 1);
     rank(`SELECT DISTINCT p.identity_id AS id FROM participant p JOIN conversation c ON c.id = p.conversation_id WHERE c.shape = 'channel'`, 2);
     if (s.recordsMembers()) rank('SELECT DISTINCT identity_id AS id FROM membership', 3);
+    const lastActive = new Map<string, number>(
+      (s.db.query(`SELECT target_id AS id, MAX(fetched_at) AS at FROM about WHERE COALESCE(json_extract(data, '$.unasked'), 0) != 1 GROUP BY target_id`).all() as Row[]).map((r) => [r.id as string, r.at as number]),
+    );
     const nets = new Map<string, P.Network>((s.db.query('SELECT id, network FROM identity WHERE is_bot = 0').all() as Row[]).map((r) => [r.id, r.network]));
-    const queue = new Map<P.Network, string[]>();
-    for (const [id] of [...order].sort((a, b) => a[1] - b[1])) {
+    const queue = new Map<P.Network, QueueItem[]>();
+    const sorted = [...order].sort((a, b) => a[1] - b[1] || (lastActive.get(a[0]) ?? 0) - (lastActive.get(b[0]) ?? 0));
+    for (const [id, r] of sorted) {
       const net = nets.get(id);
       if (!net || !COLLECT_PACE[net]) continue;
-      (queue.get(net) ?? queue.set(net, []).get(net)!).push(id);
+      (queue.get(net) ?? queue.set(net, []).get(net)!).push({ id, rank: r });
     }
     this.queue = queue;
     this.queueAt = this.now();
@@ -616,6 +724,13 @@ export class ProfileCollector {
     const kept = (s.db.query(`SELECT COUNT(DISTINCT target_id) AS n FROM about WHERE target_id LIKE 'idn_%'`).get() as Row).n;
     const versions = (s.db.query('SELECT COUNT(*) AS n FROM profile_version').get() as Row).n;
     const day = new Date(now).toISOString().slice(0, 10);
+    const accNet = new Map<string, P.Network>((s.db.query('SELECT id, network FROM account').all() as Row[]).map((r) => [r.id as string, r.network as P.Network]));
+    const todayByNet = new Map<P.Network, number>();
+    for (const [accId, t] of this.today) {
+      if (t.day !== day) continue;
+      const net = accNet.get(accId);
+      if (net) todayByNet.set(net, (todayByNet.get(net) ?? 0) + t.n);
+    }
     return {
       on: this.on(),
       kept,
@@ -625,7 +740,7 @@ export class ProfileCollector {
         network: network as P.Network,
         name: NETWORK_META[network as P.Network]?.name ?? network,
         waiting: this.queue?.get(network as P.Network)?.length ?? 0,
-        today: this.today.get(network)?.day === day ? this.today.get(network)!.n : 0,
+        today: todayByNet.get(network as P.Network) ?? 0,
         perDay: pace!.perDay,
         everySeconds: Math.round(pace!.gapMs / 1000),
       })),

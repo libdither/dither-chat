@@ -182,9 +182,14 @@ person clicking through them, through the same command as opening a profile:
 | Messenger | 5 min | 100 |
 | WhatsApp | 6 min | 100 |
 
-In order: people you have direct chats with, then your groups, then servers' channels, then server members your
-accounts recorded. A profile asked in the last 14 days is not asked again; one the network would not give is tried
-again after a day. Settings shows how far each network has got.
+In order: uncertain Same person? matches first, then direct chats and friends/contacts, then groups and follows, then
+servers' channels, then server members your accounts recorded — never-fetched and oldest first inside each tier.
+Freshness scales by tier (14 days for active/close ties, 30 days for groups and follows, 60 days for channels, 90 days
+for recorded members). Passive notification profiles (`unasked: true`) do not count as actively collected; deleted or
+suspended accounts (`gone`) are skipped for good; failures back off durably (24 h → 72 h → 7 d). Background reads pass
+`light: true` (metadata only, skipping recent posts) and request mutuals only for close/uncertain ties, obey each
+account's circadian reading pace (awake hours, sessions, breaks, and `deferMs` / 429 circuit breakers shared with index
+jobs), and pace multiple accounts on the same network independently. Settings shows how far each network has got.
 
 While the switch is on, each profile's distinct versions are kept (`profile_version`): old names, handles and links
 still count as evidence after they change. Turning it off is asked first and stops collecting; the versions are kept
