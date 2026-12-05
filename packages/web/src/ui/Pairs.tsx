@@ -23,6 +23,7 @@ import { Avatar, Count, FromChips, Menu, NetBadge, NetGlyph } from './bits.tsx';
 import { TimerLabel } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
 import { cameFrom, live, picked } from '../pairpick.ts';
+import { migrateDraftFiles } from '../composerDrafts.ts';
 
 // ------------------------------------------------------------------ pairs
 
@@ -190,6 +191,7 @@ export function focusPair(personId: string, from: string | null, to: string, at?
         localStorage.removeItem(k(from));
       }
     } catch {}
+    migrateDraftFiles(from, to);
   }
   picked.value = { ...picked.value, [personId]: { to, at: at ?? '', ts: Date.now() } };
   const conv = db.conversations.get(to);
