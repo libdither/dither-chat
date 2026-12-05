@@ -6,6 +6,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inflateRawSync } from 'node:zlib';
 import type * as P from '@dither-chat/protocol';
 import { HubServer, mediaSigner } from '../src/server.ts';
 import { Store } from '../src/store.ts';
@@ -131,13 +132,34 @@ describe('Lossless ZIP transforms (built-in deflate)', () => {
       expect(done.result?.mime).toBe('application/zip');
       expect(done.result!.size).toBeLessThanOrEqual(target);
 
-      // Verify the ZIP extracts byte-for-byte identically via standard Python zipfile.
+      // Verify PKWARE ZIP structure (EOCD, Central Directory, Local Header, Data Descriptor) and inflate byte-for-byte.
       const zipPath = uploads.file(done.result!.id)!.path;
-      const verify = Bun.spawnSync(['python', '-c', 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print(z.namelist()); sys.stdout.buffer.write(z.read("telemetry.csv"))', zipPath]);
-      expect(verify.exitCode).toBe(0);
-      const outStr = verify.stdout.toString();
-      expect(outStr.startsWith("['telemetry.csv']\n")).toBe(true);
-      expect(outStr.slice("['telemetry.csv']\n".length)).toBe(csvText);
+      const zb = readFileSync(zipPath);
+      const eocdOff = zb.length - 22;
+      expect(zb.readUInt32LE(eocdOff)).toBe(0x06054b50);
+      expect(zb.readUInt16LE(eocdOff + 10)).toBe(1);
+      const cdOff = zb.readUInt32LE(eocdOff + 16);
+      expect(zb.readUInt32LE(cdOff)).toBe(0x02014b50);
+      expect(zb.readUInt16LE(cdOff + 10)).toBe(8); // deflate
+      const crc = zb.readUInt32LE(cdOff + 16);
+      const compSize = zb.readUInt32LE(cdOff + 20);
+      const uncompSize = zb.readUInt32LE(cdOff + 24);
+      const cdNameLen = zb.readUInt16LE(cdOff + 28);
+      expect(zb.subarray(cdOff + 46, cdOff + 46 + cdNameLen).toString('utf8')).toBe('telemetry.csv');
+      expect(uncompSize).toBe(csvBytes.length);
+
+      expect(zb.readUInt32LE(0)).toBe(0x04034b50);
+      const lhNameLen = zb.readUInt16LE(26);
+      expect(zb.subarray(30, 30 + lhNameLen).toString('utf8')).toBe('telemetry.csv');
+      const dataStart = 30 + lhNameLen;
+      const inflated = inflateRawSync(zb.subarray(dataStart, dataStart + compSize));
+      expect(inflated.toString('utf8')).toBe(csvText);
+      expect(Bun.hash.crc32(inflated) >>> 0).toBe(crc);
+      const ddOff = dataStart + compSize;
+      expect(zb.readUInt32LE(ddOff)).toBe(0x08074b50);
+      expect(zb.readUInt32LE(ddOff + 4)).toBe(crc);
+      expect(zb.readUInt32LE(ddOff + 8)).toBe(compSize);
+      expect(zb.readUInt32LE(ddOff + 12)).toBe(uncompSize);
 
       // Incompressible random data: zip runs honestly and reports fitsLimit: false.
       const rand = new Uint8Array(120 * KB);
