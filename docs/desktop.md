@@ -144,7 +144,8 @@ Escape is the back button of a keyboard (packages/web/src/escape.ts). One Escape
 A list (the inbox, People, a server, a folder, the calendar, the Feed) has nowhere to go and stays; a mail list goes to
 the Inbox chip (docs/inbox.md "Mail lists"). Neither does a
 page while the cursor is in text being written (a message, a bio): a half-written message stays on screen. A one-line
-box is no such place, so Escape in search's box leaves search once its suggestions are closed.
+box is no such place, so Escape in search's box closes its suggestions, clears the box if non-empty, and leaves search
+once the box is empty.
 
 The browser's back and a phone's back do the same as 2 and 3. `bun scripts/verify-back.ts` checks every kind of page and
 layer both ways, on a computer and a phone, and `bun run check:escape` keeps it covering every route view and every

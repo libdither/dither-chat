@@ -166,24 +166,25 @@ Case and accents fold on both sides: `zoe` finds Zoë. (`from:` is still `LIKE`,
   (`sort:newest&limit=3&typing=1`, asked 150 ms after the last key, a newer key giving up the older ask), with **Full
   results**, which opens the search page with the words (so does Enter, and More messages). Up and Down walk the box,
   the rows and what was found; Escape or the ✕ empties the box and gives the whole inbox back. The box keeps its words
-  while you move between pages, until emptied. It shows a Ctrl K chip at its end while it is empty and has room for
-  it; a narrower box ends its placeholder in "…". On a phone the search page opened from Full results starts without
+  while you move between pages, until emptied. A narrower box ends its placeholder in "…" (Ctrl+K belongs to the title
+  bar's jump button, not the inbox box). On a phone the search page opened from Full results starts without
   the keyboard, to read; on a computer it takes the cursor.
 - **Loading**: the search page is a chunk of its own (`ui/Search.tsx`, its styles in `ui/search.css`), loaded the
   first time it opens or the first time the inbox's box takes the cursor, which also draws what the inbox finds beyond
   its rows. Ctrl+F stays in the startup bundle (`ui/SearchLazy.tsx`).
 - **The box** (the search page and the inbox's) lists the operators when empty, under recent searches. Typing a word
   lists operators it starts; after `from:`, `in:` and the rest it lists values. Up and Down choose, Enter or Tab take
-  (with a value half typed, the first is chosen already), Escape closes; with the list closed, Escape leaves search
-  for where you were (docs/desktop.md "Escape and back"). A chat picked after `in:` goes in as its id
+  (with a value half typed, the first is chosen already), Escape closes; with the list closed, Escape (or the ✕) clears
+  a non-empty box, and Escape on an empty box leaves search for where you were (docs/desktop.md "Escape and back"). A chat picked after `in:` goes in as its id
   (names repeat, and a direct chat has none), shown as the In chip under the box rather than in the text; the box keeps
   the words. An `in:` typed with a name replaces the chip.
 - **Tabs** under the box: All, Messages, People, Chats, Pictures (`has:image`, as a grid), Links (`has:link`), Files
   (`has:file`). A tab adds its `has:` to what is sent, not to the box.
 - **Filter chips**, one row: From, In (both pick from what Ctrl+K would jump to, or take a name as typed), Date (today,
   the last 7 or 30 days, this year, or two dates), Network (only with accounts on more than one), Mentions me, More
-  (pinned, edited, deleted when kept messages are shown, has a file, link, embed or reactions), and the sort. A set chip
-  shows its value and an × that clears it.
+  (pinned, edited, deleted when kept messages are shown, has a file, link, embed or reactions), and the sort. Each
+  chip's popover anchors to that chip (clamped inside the bar, right-aligned for Sort), and a set chip — including a
+  non-default sort — shows its value and an × that clears it.
 - **Jump to** first: Ctrl+K's matches for the words (`jump.ts`), people, chats, communities and folders, ranked as
   Ctrl+K ranks them, from what the app holds, so they show at the first letter, before the hub answers. Only names that
   hold the words as typed: Ctrl+K's scattered letters are left out. Five in All, every one in People and Chats.
