@@ -5,7 +5,9 @@ import type * as P from '@dither-chat/protocol';
 
 /** The next request for clocks, and its answer to give. */
 let next = Promise.withResolvers<(v: P.TheirClocksView) => void>();
+const realApi = await import('../src/api.ts');
 mock.module('../src/api.ts', () => ({
+  ...realApi,
   api: () => new Promise<P.TheirClocksView>((res) => next.resolve(res)),
 }));
 const { clockOf, clockRev, forgetClock } = await import('../src/theirclock.ts');

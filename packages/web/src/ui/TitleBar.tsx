@@ -65,8 +65,9 @@ export function TitleBar() {
           <span>{title}</span>
         </span>
         <div class="tb-actions">
-          <button class="tb-btn" title="Jump to a conversation (Ctrl+K)" aria-label="Jump to a conversation" onClick={() => openPalette()}>
-            <Icon name="search" size={15} />
+          <button class="tb-btn tb-jump" title="Jump to a conversation (Ctrl+K)" aria-label="Jump to a conversation" aria-keyshortcuts="Control+K" onClick={() => openPalette()}>
+            <Icon name="search" size={14} />
+            <kbd class="tb-kbd" aria-hidden="true">Ctrl K</kbd>
           </button>
           <ThemeButton />
         </div>
