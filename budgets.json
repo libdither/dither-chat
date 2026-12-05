@@ -36,8 +36,8 @@
     "sync.missed.events": { "measured": 3, "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "measured": 1023558, "budget": 1042741, "reason": "A post sent in a chat (docs/rich-messages.md \"Shared posts\"): the timeline asks the feed chunk for the post's card (lazy.tsx SharedPostsLazy), the bookmark icon, and X's poll rules in compose.ts; +1.2 KB, the cards themselves stay in the feed chunk" },
-    "startup.gzip": { "measured": 306983, "budget": 312698, "reason": "A post sent in a chat (docs/rich-messages.md \"Shared posts\"): the timeline asks the feed chunk for the post's card (lazy.tsx SharedPostsLazy), the bookmark icon, and X's poll rules in compose.ts; +1.2 KB, the cards themselves stay in the feed chunk" },
+    "startup.bytes": { "measured": 1045338, "budget": 1066245, "reason": "Hover shortcuts and the ` menu trigger (docs/menus.md \"Hover shortcuts\"): hoverkeys.ts, ui/HoverKeys.tsx, peekMenu/openHoverMenu and quick-reaction/submenu digit keys in ContextMenu.tsx, and quick-jump/hint entries in menus.tsx and Organize.tsx" },
+    "startup.gzip": { "measured": 313353, "budget": 319620, "reason": "Hover shortcuts and the ` menu trigger (docs/menus.md \"Hover shortcuts\"): hoverkeys.ts, ui/HoverKeys.tsx, peekMenu/openHoverMenu and quick-reaction/submenu digit keys in ContextMenu.tsx, and quick-jump/hint entries in menus.tsx and Organize.tsx" },
     "startup.files": { "measured": 4, "budget": 4 },
     "html/index.html.bytes": { "measured": 8033, "budget": 8181, "reason": "index.html's socket asks from the snapshot's journal position (read from localStorage), so the hub's catch-up comes as the socket's first frame (docs/sync.md, On the socket)" },
     "html/index.html.gzip": { "measured": 3157, "budget": 3208 },
@@ -169,8 +169,8 @@
     "js/shared/scorecard.gzip": { "measured": 2981, "budget": 3041, "reason": "The loudness scale (docs/notifications.md): six scorecard charts for its check-ins and its comparison with the tiers; and its own chunk (ui/Loudness.tsx) for the Why sheet, the follow-up, the check-in card and its settings" },
     "js/shared/selfparts.bytes": { "measured": 602, "budget": 615 },
     "js/shared/selfparts.gzip": { "measured": 416, "budget": 425 },
-    "js/shared/startup.bytes": { "measured": 730106, "budget": 742519, "reason": "Frozen server archives on the startup shell (docs/servers.md, docs/organize.md): snowflake icon, frozen shelf in quiet.ts/Rail.tsx/Sidebar.tsx, frozen context menus in menus.tsx, FrozenPartsLazy loader, and toast lift above FrozenBar" },
-    "js/shared/startup.gzip": { "measured": 250556, "budget": 254606, "reason": "Frozen server archives on the startup shell (docs/servers.md, docs/organize.md): snowflake icon, frozen shelf in quiet.ts/Rail.tsx/Sidebar.tsx, frozen context menus in menus.tsx, FrozenPartsLazy loader, and toast lift above FrozenBar" },
+    "js/shared/startup.bytes": { "measured": 745657, "budget": 760570, "reason": "Hover shortcuts and the ` menu trigger (docs/menus.md \"Hover shortcuts\"): hoverkeys.ts, ui/HoverKeys.tsx, peekMenu/openHoverMenu and quick-reaction/submenu digit keys in ContextMenu.tsx, and quick-jump/hint entries in menus.tsx and Organize.tsx" },
+    "js/shared/startup.gzip": { "measured": 255795, "budget": 260911, "reason": "Hover shortcuts and the ` menu trigger (docs/menus.md \"Hover shortcuts\"): hoverkeys.ts, ui/HoverKeys.tsx, peekMenu/openHoverMenu and quick-reaction/submenu digit keys in ContextMenu.tsx, and quick-jump/hint entries in menus.tsx and Organize.tsx" },
     "js/shared/text.bytes": { "measured": 3146, "budget": 3209, "reason": "A link out of a mail (ui/mail/linkOut.tsx: open as chat's links do, ask first when its words name another site) shared by the framed mail and a mail's formatted words in a chat" },
     "js/shared/text.gzip": { "measured": 1470, "budget": 1496 },
     "js/shared/TextView.bytes": { "measured": 8500, "budget": 8670 },

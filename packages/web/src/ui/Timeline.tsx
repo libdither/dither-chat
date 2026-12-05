@@ -1087,26 +1087,27 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         <div class="msg-actions" data-track-area="message">
           {!mail && <HoverReactions m={m} />}
           {canEdit(m) && (
-            <button class="icon-btn small" data-track="edit" title="Edit" onClick={() => startEditing(m)}>
+            <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" onClick={() => startEditing(m)}>
               <Icon name="pencil" size={14} />
             </button>
           )}
           {canDelete(m) && (
-            <button class="icon-btn small" data-track="delete" title="Delete" onClick={() => deleteMessage(m)}>
+            <button class="icon-btn small" data-track="delete" data-key="Del" title="Delete" onClick={() => deleteMessage(m)}>
               <Icon name="trash" size={14} />
             </button>
           )}
-          <button class="icon-btn small" data-track="reply" title="Reply" onClick={() => onReply(m)}>
+          <button class="icon-btn small" data-track="reply" data-key="R" title="Reply" onClick={() => onReply(m)}>
             <Icon name="reply" size={15} />
           </button>
           {!m.deleted && m.kind !== 'encrypted' && (
-            <button class="icon-btn small" data-track="forward" title="Forward" aria-label="Forward" onClick={() => (mail ? openCompose({ kind: 'forward', messageId: m.id, threadId: mail.threadId, accountId: mail.accountId }) : (forwarding.value = m))}>
+            <button class="icon-btn small" data-track="forward" data-key="F" title="Forward" aria-label="Forward" onClick={() => (mail ? openCompose({ kind: 'forward', messageId: m.id, threadId: mail.threadId, accountId: mail.accountId }) : (forwarding.value = m))}>
               <Icon name="forward" size={15} />
             </button>
           )}
           <button
             class="icon-btn small"
             data-track="more"
+            data-key="`"
             title="More"
             aria-label="More"
             onClick={(e) => {
@@ -2287,6 +2288,10 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           countKey(`composer: cancel ${edit ? 'edit' : 'reply'} (Esc)`);
           if (edit) cancelEdit();
           else clearReply();
+        } else if (e.key === 'Escape' && !chips.shown && !files.length) {
+          e.preventDefault();
+          countKey('composer: leave box (Esc)');
+          (e.currentTarget as HTMLTextAreaElement).blur();
         }
       }}
     />

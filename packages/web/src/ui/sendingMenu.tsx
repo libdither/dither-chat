@@ -27,7 +27,7 @@ export function sendingEntries(m: P.MessageView): (MenuEntry | false)[] {
   const isSaved = !!saved.value?.has(m.id);
   const c = db.conversations.get(m.conversationId);
   return [
-    !!saver && (isSaved ? { label: 'Remove From Saved', icon: 'star', track: 'unsave', run: () => void unsaveOnNetwork(m) } : { label: 'Save Message', icon: 'star', track: 'save', run: () => void saveOnNetwork(m) }),
+    !!saver && (isSaved ? { label: 'Remove From Saved', icon: 'star', hint: 'S', track: 'unsave', run: () => void unsaveOnNetwork(m) } : { label: 'Save Message', icon: 'star', hint: 'S', track: 'save', run: () => void saveOnNetwork(m) }),
     !!saver && {
       label: 'Remind Me',
       icon: 'clock',

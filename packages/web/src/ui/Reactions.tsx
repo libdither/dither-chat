@@ -155,12 +155,12 @@ export function HoverReactions({ m }: { m: P.MessageView }) {
   if (!REACTION_RULES[m.network].exclusive) {
     return (
       <>
-        {live.map((k) => (
-          <button key={k} class="icon-btn small emoji" title={`React ${k}`} onClick={() => toggleReaction(m, { key: k })}>
+        {live.map((k, i) => (
+          <button key={k} class="icon-btn small emoji" data-key={String(i + 1)} title={`React ${k} (${i + 1})`} onClick={() => toggleReaction(m, { key: k })}>
             {k}
           </button>
         ))}
-        <AddButton m={m} class="icon-btn small" label="More reactions" />
+        <AddButton m={m} class="icon-btn small" label="More reactions" dataKey="A" />
       </>
     );
   }
@@ -323,9 +323,10 @@ export function HoverReactions({ m }: { m: P.MessageView }) {
           <button
             key={k}
             data-i={i}
+            data-key={String(i + 1)}
             class={`icon-btn small emoji${swap?.key === k ? ' on' : ''}${drag?.target === i ? ' drag-over' : ''}`}
             aria-pressed={swap?.key === k}
-            title={!swap ? `React ${k}` : swap.key === k ? `Take back your ${k}` : `Replace your ${keyText(swap)} with ${k}`}
+            title={!swap ? `React ${k} (${i + 1})` : swap.key === k ? `Take back your ${k} (${i + 1})` : `Replace your ${keyText(swap)} with ${k} (${i + 1})`}
             onClick={() => {
               if (s.suppressClick) {
                 s.suppressClick = false;
@@ -342,16 +343,17 @@ export function HoverReactions({ m }: { m: P.MessageView }) {
           </button>
         ))}
       </div>
-      <AddButton m={m} class="icon-btn small" label="More reactions" />
+      <AddButton m={m} class="icon-btn small" label="More reactions" dataKey="A" />
     </>
   );
 }
 
-function AddButton({ m, class: cls, label }: { m: P.MessageView; class: string; label?: string }) {
+function AddButton({ m, class: cls, label, dataKey }: { m: P.MessageView; class: string; label?: string; dataKey?: string }) {
   const look = addLook(m);
   return (
     <button
       class={`${cls} ${look.icon === 'smileSwap' ? 'swap' : ''}`}
+      data-key={dataKey}
       title={look.title}
       aria-label={label ?? look.title}
       // The catalog loads while the pointer is on its way, so the picker opens whole.
