@@ -9058,6 +9058,11 @@ pre.fv-md-html {
   background: var(--bg-hover);
   color: var(--text);
 }
+.settings-side .settings-nav-item.active {
+  background: var(--bg-active);
+  color: var(--text);
+  font-weight: 500;
+}
 .acc-link .status-pill {
   margin-left: auto;
 }

@@ -10,6 +10,7 @@
  */
 import { useEffect } from 'preact/hooks';
 import { convTitle } from '../model.ts';
+import { routeTitle } from '../routes.ts';
 import { db, mailRev, rev, route, type Route } from '../state.ts';
 import { variantIcon } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -17,37 +18,16 @@ import { openPalette } from './Palette.tsx';
 import { ThemeButton } from './Themes.tsx';
 
 function placeTitle(r: Route): { title: string; icon: string } {
-  const conv = 'conv' in r && r.conv ? db.conversations.get(r.conv) : undefined;
-  if (conv) return { title: convTitle(conv), icon: conv.shape === 'direct' ? 'user' : conv.shape === 'group' ? 'groups' : variantIcon(conv.variant, conv.shape) };
-  const person = 'person' in r && r.person ? db.persons.get(r.person) : undefined;
-  if (person) return { title: person.name, icon: 'user' };
-  switch (r.view) {
-    case 'space':
-      return { title: db.spaces.get(r.space)?.name ?? 'Server', icon: 'layers' };
-    case 'folder':
-      return { title: db.folders.find((f) => f.id === r.folder)?.name ?? 'Folder', icon: 'folder' };
-    case 'profile':
-      if (r.conv) return { title: convTitle(db.conversations.get(r.conv)), icon: 'info' };
-      if (r.space) return { title: db.spaces.get(r.space)?.name ?? 'Server', icon: 'info' };
-      return { title: 'People', icon: 'users' };
-    case 'people':
-      return { title: 'People', icon: 'users' };
-    case 'spaces':
-    case 'directory':
-      return { title: 'All communities', icon: 'grid' };
-    case 'accounts':
-      return { title: 'Accounts', icon: 'power' };
-    case 'settings':
-      return { title: 'Settings', icon: 'settings' };
-    case 'search':
-      return { title: 'Search', icon: 'search' };
-    case 'calendar':
-      return { title: 'Calendar', icon: 'calendar' };
-    case 'feed':
-      return { title: 'Feed', icon: 'rss' };
-    default:
-      return { title: 'Inbox', icon: 'inbox' };
-  }
+  return routeTitle(r, {
+    conv: (id) => {
+      const c = db.conversations.get(id);
+      return c ? { title: convTitle(c), icon: c.shape === 'direct' ? 'user' : c.shape === 'group' ? 'groups' : variantIcon(c.variant, c.shape) } : undefined;
+    },
+    convTitle: (id) => convTitle(db.conversations.get(id)),
+    person: (id) => db.persons.get(id)?.name,
+    space: (id) => db.spaces.get(id)?.name,
+    folder: (id) => db.folders.find((f) => f.id === id)?.name,
+  });
 }
 
 export function TitleBar() {
