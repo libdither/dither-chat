@@ -28,14 +28,16 @@ function isCovered(): boolean {
 type ActionItem = Extract<MenuEntry, { label: string; kind?: 'item' }>;
 const isAction = (e: MenuEntry): e is ActionItem => (!e.kind || e.kind === 'item') && !e.disabled;
 
-function runMenuHint(el: Element, x: number, y: number, hint: string): boolean {
+function runMenuHint(el: Element, x: number, y: number, hint: string, force = false): boolean {
   const spec = peekMenu(el, x, y);
   if (!spec) return false;
-  const item = spec.items.find((it): it is ActionItem => isAction(it) && it.hint?.toLowerCase() === hint);
+  const item = spec.items.find((it): it is ActionItem => isAction(it) && (it.hint?.toLowerCase() === hint || !!it.altHints?.includes(hint)));
   if (!item) return false;
-  if (item.track) countKey(`${fullKey(item.track, spec.track ?? null, pageOf(route.value))} (hover ${item.hint})`);
-  else countKey(`keys: hover (${item.hint})`);
-  if (item.sub) openMenu({ x, y }, { label: item.label, track: spec.track, items: item.sub });
+  if (force && !item.forceRun) return false;
+  if (item.track) countKey(`${fullKey(item.track, spec.track ?? null, pageOf(route.value))} (hover ${force ? `Shift+${item.hint}` : item.hint})`);
+  else countKey(`keys: hover (${force ? `Shift+${item.hint}` : item.hint})`);
+  if (force && item.forceRun) item.forceRun();
+  else if (item.sub) openMenu({ x, y }, { label: item.label, track: spec.track, items: item.sub });
   else item.run?.();
   return true;
 }
@@ -109,6 +111,11 @@ export function HoverKeys() {
         return;
       }
 
+      if (out.force) {
+        if (runMenuHint(under, ptr.x, ptr.y, out.hint, true)) e.preventDefault();
+        return;
+      }
+
       if (out.hint === 'd') {
         const mark = under.closest('.inbox-row')?.querySelector<HTMLButtonElement>('.row-mark:not(:disabled)');
         if (mark) {
@@ -121,7 +128,8 @@ export function HoverKeys() {
 
       const msg = under.closest('.msg:not(.system)');
       if (msg && !under.closest('[data-att], .msg-body a, .msg-author, .avatar-btn')) {
-        const barBtn = [...msg.querySelectorAll<HTMLButtonElement>('.msg-actions button[data-key]:not(:disabled)')].find((b) => b.dataset.key?.toLowerCase() === out.hint);
+        const want = out.hint === 'del' ? 'd' : out.hint;
+        const barBtn = [...msg.querySelectorAll<HTMLButtonElement>('.msg-actions button[data-key]:not(:disabled)')].find((b) => b.dataset.key?.toLowerCase() === want);
         if (barBtn) {
           e.preventDefault();
           countKey(`keys: hover action (${barBtn.dataset.key})`);

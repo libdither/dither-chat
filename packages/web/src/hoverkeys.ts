@@ -29,8 +29,8 @@ type HoverKeyOut =
   | { kind: 'compose' }
   /** Quick reaction (1-4 on a message) or numbered quick-jump (1-9 on a server/folder). */
   | { kind: 'digit'; digit: number }
-  /** Direct 1-key action on the hovered target (matches a hover button or menu hint). */
-  | { kind: 'action'; hint: string }
+  /** Direct 1-key action on the hovered target (matches a hover button or menu hint). `force`: Shift+D force-delete. */
+  | { kind: 'action'; hint: string; force?: boolean }
   | null;
 
 /**
@@ -59,7 +59,11 @@ export function readHoverKey(k: HoverKeyIn): HoverKeyOut {
     if (!k.typing) return { kind: 'menu', how: 'bare' };
     return null;
   }
-  if (k.typing || k.ctrl || k.shift) return null;
+  if (k.typing || k.ctrl) return null;
+  if (k.shift) {
+    if (k.key === 'D' || k.key === 'd') return { kind: 'action', hint: 'd', force: true };
+    return null;
+  }
   if (k.key === 'i' || k.key === 'I') return { kind: 'compose' };
   if (/^[1-9]$/.test(k.key)) return { kind: 'digit', digit: Number(k.key) };
   if (k.key === 'Delete') return { kind: 'action', hint: 'del' };

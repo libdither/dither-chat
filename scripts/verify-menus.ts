@@ -46,10 +46,10 @@ async function click(x: number, y: number) {
   await mouse('mousePressed', x, y, 'left');
   await mouse('mouseReleased', x, y, 'left');
 }
-async function key(k: string, code = k) {
-  const text = k.length === 1 ? k : undefined;
-  await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, text, windowsVirtualKeyCode: { ArrowDown: 40, ArrowUp: 38, ArrowRight: 39, ArrowLeft: 37, Escape: 27, Enter: 13 }[k] ?? k.toUpperCase().charCodeAt(0) });
-  await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code });
+async function key(k: string, code = k, modifiers = 0) {
+  const text = k.length === 1 && !(modifiers & 2) ? k : undefined;
+  await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, text, modifiers, windowsVirtualKeyCode: { ArrowDown: 40, ArrowUp: 38, ArrowRight: 39, ArrowLeft: 37, Escape: 27, Enter: 13, '`': 192 }[k] ?? k.toUpperCase().charCodeAt(0) });
+  await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, modifiers });
 }
 // Each check waits for the page or the hub to show what it checks, never a fixed time: on a busy machine a click can
 // take seconds to be drawn (docs/testing.md, "No sleeps"). The bound only ends a run whose page never gets there.
@@ -128,26 +128,62 @@ await openConv(`/s/${dither.id}/c/${general.id}`, general.id);
 await holds(`document.activeElement?.matches('.composer textarea') === true`);
 const msgSel = `.msg:not(.system):not(.pending) .msg-body`;
 await still(msgSel);
-let at = (await center(msgSel))!;
+// Wait for any initial scroll into place on the newest visible message (avoid scrolling to the top slice mid-open).
+await p.eval(`(() => { const ms = [...document.querySelectorAll('.msg:not(.system):not(.pending)')]; ms[Math.max(0, ms.length - 3)].dataset.menutest = '1'; })()`);
+await still('[data-menutest] .msg-body');
+let at = (await center('[data-menutest] .msg-body'))!;
+await drawn();
 await rightClick(at.x, at.y);
-check((await holds(`document.querySelectorAll('.cm').length === 1 && !!document.querySelector('.cm .cm-row')`)) && (await menuOpen()) === 1, 'right-click on a message opens one menu');
+check((await holds(`document.querySelectorAll('.cm.cm-palette').length === 1 && !!document.querySelector('.cm .cm-row')`)) && (await menuOpen()) === 1, 'right-click on a message opens one palette menu');
 const msgItems = await labels();
 console.log('     message menu:', msgItems.join(' | '));
+const quickCount = await p.eval<number>(`document.querySelectorAll('.cm-emoji-strip .cm-ebtn:not(.cm-emoji-more)').length`);
+check(quickCount === 10, `the message palette shows 10 quick emojis (${quickCount})`);
 check(msgItems.includes('Forward [F]') && msgItems.includes('Copy Message ID') && msgItems.includes('[quick reactions]'), 'the message menu has reactions, Forward and the ID');
 await p.shot(join(shots, 'desktop-message-menu.png'));
 
-// keyboard: down to Add Reaction, right opens its submenu, left closes it, escape closes the menu
+// keyboard: down to Reply, up wraps to last item, escape closes the menu
 await key('ArrowDown');
 const activeIs = (t: string) => holds(`document.querySelector('.cm-item.active .cm-text')?.textContent === ${JSON.stringify(t)}`);
-check(await activeIs('Add Reaction'), 'ArrowDown reaches the first item');
-await key('ArrowRight');
-check(await holds(`document.querySelectorAll('.cm').length === 2`), 'ArrowRight opens the submenu');
-await key('ArrowLeft');
-check(await holds(`document.querySelectorAll('.cm').length === 1`), 'ArrowLeft closes only the submenu');
+check(await activeIs('Reply'), 'ArrowDown reaches the first tile');
 await key('ArrowUp');
 check(await activeIs('Copy dither-chat ID'), 'ArrowUp wraps to the last item');
 await key('Escape');
 check(await holds(`document.querySelectorAll('.cm').length === 0`), 'Escape closes the menu');
+
+// Browse mode + `s emoji search: no keycap numbers on hover bar, ` opens palette, s focuses search, fire + Enter reacts
+await key('Escape');
+await holds(`document.activeElement?.matches('.composer textarea') !== true`);
+await mouse('mouseMoved', at.x, at.y);
+const hoverCap = await p.eval<string>(`getComputedStyle(document.querySelector('.msg:hover .msg-actions button[data-key]') || document.querySelector('.msg-actions button[data-key]'), '::after').content`);
+check(hoverCap === 'none' || hoverCap === 'normal' || hoverCap === '', `hover bar shows no keycap badges (${hoverCap})`);
+await key('`', 'Backquote');
+check(await holds(`!!document.querySelector('.cm-palette .cm-esearch-input')`), '` opens the message palette under the pointer');
+await key('s', 'KeyS');
+check(await holds(`document.activeElement?.matches('.cm-esearch-input') === true`), 's focuses the emoji search input');
+for (const ch of 'fire') await key(ch, `Key${ch.toUpperCase()}`);
+check(await holds(`document.querySelectorAll('.cm-emoji-results .cm-ebtn').length > 0`), 'typing in emoji search shows matching emojis');
+await p.shot(join(shots, 'desktop-message-emoji-search.png'));
+await key('Enter');
+check(await holds(`document.querySelectorAll('.cm').length === 0 && [...document.querySelectorAll('.msg .reaction')].some((r) => r.textContent.includes('🔥'))`), 'Enter adds the searched emoji reaction and closes the palette');
+
+// Own message delete confirmation (D -> inline confirm, Escape cancels) and Shift+D force delete
+const delTag = `palette-del-${Date.now()}`;
+await p.eval(`(() => { const ta = document.querySelector('.composer textarea'); ta.focus(); ta.value = ${JSON.stringify(delTag)}; ta.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+await key('Enter');
+await p.until(`[...document.querySelectorAll('.msg:not(.pending) .msg-body')].some((b) => b.textContent.includes(${JSON.stringify(delTag)}))`, 10000);
+await p.eval(`(() => { const m = [...document.querySelectorAll('.msg')].find((x) => x.textContent.includes(${JSON.stringify(delTag)})); m.dataset.deltest = '1'; m.scrollIntoView({ block: 'center' }); })()`);
+await still('[data-deltest]');
+const delAt = (await center('[data-deltest] .msg-body'))!;
+await rightClick(delAt.x, delAt.y);
+await holds(`!!document.querySelector('.cm-palette .cm-item.danger')`);
+await key('d', 'KeyD');
+check(await holds(`!!document.querySelector('.cm-palette .cm-confirm')`), 'D arms inline delete confirmation instead of deleting at once');
+await p.shot(join(shots, 'desktop-message-delete-confirm.png'));
+await key('Escape');
+check(await holds(`!!document.querySelector('.cm-palette') && !document.querySelector('.cm-palette .cm-confirm')`), 'Escape cancels delete confirmation and keeps the palette open');
+await key('D', 'KeyD', 8);
+check(await holds(`document.querySelectorAll('.cm').length === 0 && ![...document.querySelectorAll('.msg:not(.deleted) .msg-body')].some((b) => b.textContent.includes(${JSON.stringify(delTag)}))`), 'Shift+D force-deletes immediately without confirmation');
 
 // Shift+right-click is the browser's: once the page has had the event and drawn what it set off, no menu of ours.
 await p.eval(`window.__menus = 0; document.addEventListener('contextmenu', () => window.__menus++, { capture: true })`);

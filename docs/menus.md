@@ -13,36 +13,42 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
 - **Desktop**: opens at the pointer, flips or shifts to stay inside the window, and scrolls if it is still too
   tall. Submenus open on hover (after 120 ms, so crossing an item does not open it) or with →, and open to the
   left when there is no room on the right.
-- **Keyboard**: ↑ ↓ move (wrapping), Home and End, → or Enter opens a submenu, ← or Escape closes only the
-  submenu, Escape, Tab, `` ` `` or `` Ctrl+` `` closes the menu. Items that show a letter (Reply **R**, Edit **E**,
-  Forward **F**, Copy Text **C**, Pin **P**, Thread **T**, Mark As Read **R**, Mute **M**, Notification Settings **N**,
-  Delete **Del**, and the rest) are picked by that key while the menu is open. In a message menu, **1**–**4** pick the
-  quick-reaction row; in a server or folder menu, **1**–**5** jump straight to its top unread or recent channels/items;
-  in any open submenu, **1**–**9** pick its first nine selectable entries. Discord uses the same letters for actions on
-  a focused message.
+- **Message palette**: on desktop, a message's menu opens as a compact command palette instead of a vertical dropdown:
+  - **Emoji search (`S`) + 10 quick emojis**: a search input sits at the top (press **S** — so `` `s `` from a hovered
+    message — or click to search Unicode and custom emoji, then **Enter** to react) above a ribbon of your 10 most-used
+    quick reactions and a **+** button (**A**) for the full picker.
+  - **Icon action grid**: Reply **R**, Forward **F**, Open/Create Thread **T**, Copy Text **C**, Pin **P**, Edit **E**,
+    History **H**, View Reactions **V**, Copy Link **L**, Mark Unread **U**, Save **B**, Delete **D** and the rest sit
+    as compact icon tiles with their shortcut key in the corner.
+  - **Delete confirmation & force**: clicking Delete or pressing **D** (or **Del**) asks for confirmation inline in the
+    palette footer (**Enter** confirms, **Escape** cancels). Pressing **Shift+D** (or **Shift+click**) force-deletes
+    immediately without asking.
+- **Keyboard**: ↑ ↓ ← → move (wrapping), Home and End, → or Enter opens a submenu, ← or Escape closes only the
+  submenu, Escape, Tab, `` ` `` or `` Ctrl+` `` closes the menu. Items that show a letter are picked by that key while
+  the menu is open. In a server or folder menu, **1**–**5** jump straight to its top unread or recent channels/items;
+  in any open submenu, **1**–**9** pick its first nine selectable entries.
 - **Hover shortcuts** (`packages/web/src/hoverkeys.ts`, `ui/HoverKeys.tsx`):
   - **`` ` `` / `` Ctrl+` ``**: hover any message, attachment, link, inbox row, channel, server or folder on the rail
     and press `` Ctrl+` `` (works even while the message box is focused) or bare `` ` `` (when not typing) to open its
-    menu right under the pointer, ready for a second keypress.
+    menu right under the pointer, ready for a second keypress (e.g. `` `s `` for emoji search).
   - **1-key Browse mode**: pressing **Escape** in an empty message box (no draft, no attached files, no reply/edit
-    open) leaves the box without leaving the conversation, putting the page into Browse mode (`html.browse-keys`,
-    pressing **I** jumps back to the box). In Browse mode, hovering a message shows keycaps on its action bar
-    (**1**–**4** quick react, **A** emoji picker, **E** edit, **Del** delete, **R** reply, **F** forward, **`` ` ``**
-    more), and bare single keys fire directly on whatever you hover — messages, attachments/links (**O** open, **S**
-    save, **C** copy), inbox rows (**D** toggle Reply needed / No reply needed, **R** mark read, **M** mute, **O**
-    routes), and rail servers/folders (**1**–**5** quick jump, **R** mark read, **M** mute). Global keys (**G**, **N**,
-    **J**/**K**/**X** in For you, and mail keys when a mail thread is open or selected) stay theirs.
+    open) leaves the box without leaving the conversation, putting the page into Browse mode (pressing **I** jumps back
+    to the box). Single keys act silently on whatever you hover without cluttering the hover bar with keycap badges —
+    messages (**1**–**4** quick react, **A** emoji picker, **E** edit, **D** / **Del** delete with confirm,
+    **Shift+D** force-delete, **R** reply, **F** forward), attachments/links (**O** open, **S** save, **C** copy),
+    inbox rows (**D** toggle Reply needed / No reply needed, **R** mark read, **M** mute, **O** routes), and rail
+    servers/folders (**1**–**5** quick jump, **R** mark read, **M** mute). Global keys (**G**, **N**, **J**/**K**/**X**
+    in For you, and mail keys when a mail thread is open or selected) stay theirs.
 - **Closes on**: a click or a wheel turn outside it, scrolling, resizing, the window losing focus, Escape, or
   back on Android.
-- **Shift+right-click** gives the browser's own menu, as in Discord (for spelling suggestions, "Inspect", and
-  so on).
+- **Shift+right-click** gives the browser's own menu (for spelling suggestions, "Inspect", and so on).
 - **The innermost thing wins**: a right-click on an image in a message opens the image's menu, followed by the
-  message's items, as in Discord. The same goes for links, mentions and the author's name or avatar.
+  message's items. The same goes for links, mentions and the author's name or avatar.
 - **Phone**: the same items in a bottom sheet (`Sheet.tsx`), opened by a long press (`useLongPress` in
   `longpress.ts`, the press that already opened the message sheet). Sidebar rows keep `dnd.tsx`'s rule: hold
   and lift without moving for the menu, hold and drag to move. A submenu replaces the sheet's list and adds a
-  back row. The message sheet keeps what the old one had: the author and exact time at the top, six quick
-  reactions, and at the bottom which tier the message landed in, why, and the two marks.
+  back row. The message sheet keeps the author and exact time at the top, up to ten quick reactions, and at the bottom
+  which tier the message landed in, why, and the two marks.
 
 ## Per surface
 
@@ -50,14 +56,13 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
 
 | Group | Items |
 |---|---|
-| Reactions | quick-reaction row (your 4 most used here), Add Reaction › (6 + Other Reactions…), View Reactions › (who reacted, per emoji) |
-| Actions | Edit Message **E** (own, where the network allows), Reply **R**, Forward **F**, Apps (apps' message commands, where the account has them: [apps.md](apps.md)), Pin Message › / Unpin Message (where the account can pin; Signal asks how long), End Poll (your own poll), Open Thread, Create Thread (in a text or announcement channel, [threads.md](threads.md)), Publish (your own, in an announcement channel), Copy Text **C**, Copy Message Link |
-| Going places | Go to Replied Message, Go to Original Message (forwards), Profile |
-| Marks | Should have alerted (on a message that alerted it reads Alert was wrong), Less like this |
-| Red | Delete Message **Del** (own, where the network allows) |
+| Reactions | emoji search (**S**), up to 10 quick reactions + full picker (**+** / **A**); phone sheet & attachment menus show the 10-emoji row and Add Reaction › |
+| Actions | Reply **R**, Forward **F**, Open/Create Thread **T** ([threads.md](threads.md)), Publish, Copy Text **C**, Pin Message › / Unpin Message **P** (Signal asks how long), Edit Message **E**, View Reactions › **V**, Message History **H**, Apps ([apps.md](apps.md)), End Poll, Copy Message Link **L**, Mark Unread **U**, Go to Replied/Original Message, Profile |
+| Marks | Louder, Quieter (ticked; on a phone under the triage reasons) |
+| Red | Delete Message **D** / **Del** (inline confirm; **Shift+D** force-deletes without asking) |
 | Previews | Remove Link Preview (own, with a preview, on Signal and Telegram while the message can still be edited; asks first, as it goes as an edit) ([sending.md](sending.md#remove-embeds-report)) |
-| On Discord | Save Message or Remove From Saved, Remind Me (times, or Pick a Time…), Saved Messages; Remove Embeds (own, with previews); Report on Discord (others': opens it in Discord). Each where the account can ([sending.md](sending.md)) |
-| Moderator | Delete Message (Moderator), Remove Embeds (Moderator), Remove Reactions ›, on others' messages where the account moderates ([moderation.md](moderation.md)) |
+| On Discord | Save Message / Remove From Saved **B**, Remind Me (times, or Pick a Time…), Saved Messages; Remove Embeds (own, with previews); Report on Discord (others': opens it in Discord). Each where the account can ([sending.md](sending.md)) |
+| Moderator | Delete Message (Moderator) (confirm; **Shift+D** force), Remove Embeds (Moderator), Remove Reactions ›, on others' messages where the account moderates ([moderation.md](moderation.md)) |
 | Developer | Show in Discord (or the network's own app, where an account runs it: [surfaces.md](surfaces.md)), Copy Message ID (the network's), Copy dither-chat ID |
 
 Copy Message Link gives the network's own link where there is one (`discord.com/channels/…/…/…`,
