@@ -5,6 +5,7 @@
  * identities a test calls yours (none unless it says).
  */
 import { signal } from '@preact/signals';
+import type * as P from '@dither-chat/protocol';
 import { emptyDb } from '../../src/syncmodel.ts';
 import { dataVersion } from '../../src/versions.ts';
 
@@ -17,21 +18,30 @@ export const selfIds = new Set<string>();
 /** Whether the live socket is open, as state.ts says it. */
 export const connected = signal(false);
 /** What api() answers, by path; a path with no answer fails as an unreachable hub does (a TypeError). */
-export const answers = new Map<string, () => unknown>();
+export const answers = new Map<string, (opts?: unknown) => unknown>();
 /** Each path api() was called with, in order. */
 export const asked: string[] = [];
 /** What `api` answers for any path, for a test that asks the hub (threadcache.test.ts); `answers` comes first. */
-export const hub: { answer: ((path: string) => Promise<unknown>) | null } = { answer: null };
+export const hub: { answer: ((path: string, opts?: unknown) => Promise<unknown>) | null } = { answer: null };
+export const timelines = new Map<string, { key: string; messages: P.MessageView[] }>();
+export const quoted = new Map<string, P.MessageView>();
+export const toasts: unknown[] = [];
 
 /** This device's settings, as state.ts's pref() reads them and setPrefs() sets them. */
-const settings: Record<string, unknown> = {};
+const settings: Record<string, unknown> = { sendAs: {} };
+
+export const phoneMock = () => ({
+  phone: signal(false),
+  useLayer: () => {},
+  slideAway: (_el: unknown, done: () => void) => done(),
+  useSheetDrag: () => {},
+  haptic: () => {},
+  layerCount: () => 0,
+  reducedMotion: () => false,
+});
 
 export const stateMock = () => ({
   db,
-  // No hub in a test: what asks one fails, as it does offline.
-  api: async () => {
-    throw new Error('no hub in tests');
-  },
   dataVersion,
   eventHooks: new Set(),
   inbox: { value: [] },
@@ -39,22 +49,27 @@ export const stateMock = () => ({
   pref: (k: string) => settings[k],
   setPrefs: (p: Record<string, unknown>) => void Object.assign(settings, p),
   isSelfIdentity: (id: string | null | undefined) => !!id && selfIds.has(id),
-  api: async () => ({}),
-  toast: () => {},
+  toast: (t: unknown) => void toasts.push(t),
   changed: () => {},
-  patchMessage: () => {},
+  patchMessage: (id: string, patch: (m: P.MessageView) => P.MessageView) => {
+    for (const t of timelines.values()) {
+      const i = t.messages.findIndex((x) => x.id === id);
+      if (i >= 0) t.messages[i] = patch(t.messages[i]);
+    }
+    const q = quoted.get(id);
+    if (q) quoted.set(id, patch(q));
+  },
   loaded: { value: false },
-  quoted: new Map(),
+  quoted,
   rev: { value: 0 },
   route: { value: { view: 'inbox' } },
-  timelines: new Map(),
+  timelines,
   connected,
-  api: async (path: string) => {
+  api: async (path: string, opts?: unknown) => {
     asked.push(path);
     const answer = answers.get(path);
-    if (answer) return answer();
-    if (hub.answer) return hub.answer(path);
+    if (answer) return answer(opts);
+    if (hub.answer) return hub.answer(path, opts);
     throw new TypeError('Failed to fetch');
   },
-  toast: () => {},
 });

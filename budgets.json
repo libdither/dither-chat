@@ -206,7 +206,7 @@
     "js/src/ui/CalibrationPane.tsx.bytes": { "measured": 13049, "budget": 13310 },
     "js/src/ui/CalibrationPane.tsx.gzip": { "measured": 4967, "budget": 5055, "reason": "Notification calibration: a chunk of its own, loaded the first time the page opens" },
     "js/src/ui/CallPanel.tsx.bytes": { "measured": 7484, "budget": 7634, "reason": "Calls: a direct call shows Camera and Share and moves to the account's connection for video (call.ts switchCall, docs/calls.md 'Switching mid-call')" },
-    "js/src/ui/CallPanel.tsx.gzip": { "measured": 2986, "budget": 3041, "reason": "Calls: a direct call shows Camera and Share and moves to the account's connection for video (call.ts switchCall, docs/calls.md 'Switching mid-call')" },
+    "js/src/ui/CallPanel.tsx.gzip": { "measured": 3046, "budget": 3107, "reason": "CallPanel VolumeRow: stateful participant volume label and range slider using onInput inside personMenu so dragging updates live without snapping back" },
     "js/src/ui/CallRoom.tsx.bytes": { "measured": 6788, "budget": 6883 },
     "js/src/ui/CallRoom.tsx.gzip": { "measured": 2518, "budget": 2550 },
     "js/src/ui/CallWindow.tsx.bytes": { "measured": 15294, "budget": 15433, "reason": "The call window (docs/calls.md \"The video window\"): a tile for each person (their camera or their face, with its ring and badge), Fill and the room's speakers, a click to show one big, full screen with the call's buttons, Auto, keys for every pointer move; a chunk of its own, loaded once a call has video or a room" },

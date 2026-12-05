@@ -122,6 +122,27 @@ function applyLocally(m: P.MessageView, picked: Picked, style: P.ReactionStyle, 
   return next;
 }
 
+function rollbackLocally(
+  m: P.MessageView,
+  picked: Picked,
+  style: P.ReactionStyle,
+  wasRemove: boolean,
+  self: string | null,
+  replaced?: P.ReactionView,
+  replacedSelf?: string | null,
+): P.ReactionView[] {
+  const exclusive = REACTION_RULES[m.network].exclusive;
+  if (wasRemove) {
+    if (exclusive && m.reactions.some(hasMine)) return m.reactions;
+    return applyLocally(m, picked, style, false, self);
+  }
+  const next = applyLocally(m, picked, style, true, self);
+  if (exclusive && replaced && !next.some(hasMine)) {
+    return applyLocally({ ...m, reactions: next }, { key: replaced.key, emoji: replaced.emoji }, replaced.style, false, replacedSelf ?? self);
+  }
+  return next;
+}
+
 function bumpUsage(network: P.Network, picked: Picked) {
   const key = canonicalReactionKey(picked.key);
   const u = db.reactionUsage.find((x) => x.key === key && x.network === network);
@@ -137,7 +158,9 @@ function bumpUsage(network: P.Network, picked: Picked) {
 /** Add the reaction, or take it back if it is already yours. */
 export async function toggleReaction(m: P.MessageView, picked: Picked, style: P.ReactionStyle = 'normal') {
   const key = canonicalReactionKey(picked.key);
-  const mine = m.reactions.find((r) => r.key === key && r.style === style)?.identityIds.some(isSelfIdentity) ?? false;
+  const existing = m.reactions.find((r) => r.key === key && r.style === style);
+  const mineId = existing?.identityIds.find(isSelfIdentity) ?? null;
+  const mine = mineId !== null;
   // A super reaction you cannot make yourself still counts as agreeing: add a normal one, if you have not already.
   if (style === 'super' && !mine) {
     const ctx = await reactionContext(m.conversationId);
@@ -148,13 +171,15 @@ export async function toggleReaction(m: P.MessageView, picked: Picked, style: P.
   }
   const account = actingAccount(m.conversationId);
   const self = account?.selfIdentityId ?? null;
-  const previous = m.reactions;
+  const replaced = !mine ? replacing(m) : undefined;
+  const replacedSelf = replaced?.identityIds.find(isSelfIdentity) ?? self;
+  const rollbackPicked = existing?.emoji && !picked.emoji ? { ...picked, emoji: existing.emoji } : picked;
   patchMessage(m.id, (x) => ({ ...x, reactions: applyLocally(x, picked, style, mine, self) }));
-  if (!mine) bumpUsage(m.network, picked);
   try {
     await api(`/api/messages/${m.id}/react`, { body: { key, style, remove: mine, accountId: account?.id } });
+    if (!mine) bumpUsage(m.network, picked);
   } catch (e: any) {
-    patchMessage(m.id, (x) => ({ ...x, reactions: previous }));
+    patchMessage(m.id, (x) => ({ ...x, reactions: rollbackLocally(x, rollbackPicked, style, mine, mineId ?? self, replaced, replacedSelf) }));
     toast({ kind: 'error', title: mine ? 'Could not remove the reaction' : 'Could not react', body: e.message });
   }
 }
