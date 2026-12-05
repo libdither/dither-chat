@@ -72,6 +72,7 @@ import { AccountSelf, ignoredOf } from './accountself.ts';
 import { mentionables } from './mentions.ts';
 import { lowerForSend } from './mentionrefs.ts';
 import { graphTuning, peopleGraph, setGraphTuning } from './graph.ts';
+import { attentionTimeView } from './attention-time.ts';
 import { activityView, Closeness, closeTo } from './closeness.ts';
 import { personVoice } from './voicetime.ts';
 import { ProfileCollector, SameMatches } from './samepeople.ts';
@@ -1467,9 +1468,10 @@ export class HubServer {
         return ok({ applied: f.events(Array.isArray(b.events) ? b.events : []) });
       }
     }
-    // People and the places they share (graph.ts, docs/people-graph.md).
+    // People and the places they share (graph.ts, attention-time.ts, docs/people-graph.md).
     if (path === '/api/graph' && method === 'GET') return ok(peopleGraph(s));
     if (path === '/api/graph/activity' && method === 'GET') return ok(activityView(s, await this.closeness.get()));
+    if (path === '/api/graph/time' && method === 'GET') return ok(attentionTimeView(s, await this.closeness.getTime()));
     // A person's time in voice and who they are closest to (docs/profile.md "Voice", "Close to"), keyed as the graph is.
     if ((m = path.match(/^\/api\/(persons|identities)\/([\w-]+)\/(voice|close)$/)) && method === 'GET') {
       const ids = m[1] === 'persons' ? (s.db.query('SELECT id FROM identity WHERE person_id = ?').all(m[2]) as { id: string }[]).map((r) => r.id) : [m[2]];
