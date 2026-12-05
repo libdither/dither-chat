@@ -81,7 +81,7 @@ const check = (ok: unknown, what: string, detail?: unknown) => {
 
 const b = await launch();
 const p: Page = b.page;
-const CODES: Record<string, number> = { Escape: 27, k: 75 };
+const CODES: Record<string, number> = { Escape: 27, k: 75, ArrowDown: 40, ArrowUp: 38, Home: 36, End: 35 };
 async function key(k: string, modifiers = 0) {
   const code = k.length === 1 ? `Key${k.toUpperCase()}` : k;
   const ev = { key: k, code, modifiers, windowsVirtualKeyCode: CODES[k] ?? 0 };
@@ -194,20 +194,21 @@ interface LayerCase {
 }
 const onMessage = (button: string) => async () => {
   await hover('.msg .msg-body');
-  await p.until(`!!document.querySelector('.msg-actions')`);
-  await click(`.msg-actions ${button}`);
+  await p.until(`!!document.querySelector('.msg:hover > .msg-actions')`);
+  await click(`.msg:hover > .msg-actions :is(${button})`);
 };
 const LAYERS: LayerCase[] = [
   { name: 'Ctrl+K', file: 'ui/Palette.tsx', at: `#/inbox/c/${dm.id}`, open: () => key('k', 2) },
   { name: "a message's menu", file: 'ui/ContextMenu.tsx', at: `#/inbox/c/${dm.id}`, open: () => click('.msg .msg-body', 'right', true) },
-  { name: 'the reaction picker', file: 'ui/Reactions.tsx', at: `#/inbox/c/${dm.id}`, open: onMessage('[data-track="react"], .msg-actions [title="Add reaction"], .msg-actions [aria-label="Add reaction"]') },
+  { name: 'the reaction picker', file: 'ui/Reactions.tsx', at: `#/inbox/c/${dm.id}`, open: onMessage('[data-track="react"], [title="Add reaction"], [aria-label="Add reaction"]') },
   { name: 'Forward to (a dialog)', file: 'ui/bits.tsx', at: `#/inbox/c/${dm.id}`, open: onMessage('[data-track="forward"]') },
+  { name: "a chat's notification menu", file: 'ui/bits.tsx', at: `#/inbox/c/${dm.id}`, open: () => click('.conv-head .hdr-btn.level') },
   { name: "a message's history", file: 'ui/MessageHistory.tsx', at: `#/inbox/c/${climb.id}`, open: async () => {
       await p.until(`!!document.querySelector('button.msg-edited.link')`, 10000);
       await click('button.msg-edited.link');
     } },
   { name: "search's filter chips", file: 'ui/Search.tsx', at: '#/search?q=pizza', open: () => click('.search-chip-main'), noLayer: true },
-  { name: 'the theme picker', file: 'ui/Themes.tsx', at: '#/people', open: () => click('button[aria-label="Theme"]'), noLayer: true },
+  { name: 'the theme picker', file: 'ui/Themes.tsx', at: '#/people', open: () => click('button[aria-label="Theme"]') },
 ];
 
 /**
@@ -338,6 +339,45 @@ try {
       check(await wait(`decodeURIComponent(location.hash) !== ${JSON.stringify(before)}`), `then back leaves the page: no entry of ${c.name}'s left over`, await hash());
     }
   }
+
+  // Desktop Menu keyboard navigation, trigger ARIA & focus restore; and keyboard-focusable .msg-actions.
+  await start('#/inbox');
+  await nav(`#/inbox/c/${dm.id}`);
+  await cursorIn(COMPOSER);
+  await click('.conv-head .hdr-btn.level');
+  await wait(`!!document.querySelector('.menu[role="menu"]')`);
+  const menuMeta = await p.eval<{ haspopup: string | null; expanded: string | null; count: number }>(`(() => {
+    const t = document.querySelector('.conv-head .hdr-btn.level');
+    const items = [...document.querySelectorAll('.menu[role="menu"] button:not(:disabled)')];
+    return { haspopup: t?.getAttribute('aria-haspopup') ?? null, expanded: t?.getAttribute('aria-expanded') ?? null, count: items.length };
+  })()`);
+  check(menuMeta.haspopup === 'menu' && menuMeta.expanded === 'true' && menuMeta.count >= 2, 'desktop Menu exposes role="menu" and trigger ARIA', menuMeta);
+  const idx = () => p.eval<number>(`[...document.querySelectorAll('.menu[role="menu"] button:not(:disabled)')].indexOf(document.activeElement)`);
+  await key('ArrowDown');
+  const i0 = await idx();
+  await key('End');
+  const iEnd = await idx();
+  await key('Home');
+  const iHome = await idx();
+  await key('ArrowUp');
+  const iWrap = await idx();
+  check(i0 === 0 && iEnd === menuMeta.count - 1 && iHome === 0 && iWrap === menuMeta.count - 1, 'desktop Menu supports ArrowDown/ArrowUp/Home/End', { i0, iEnd, iHome, iWrap, count: menuMeta.count });
+  await key('Escape');
+  check(await wait(`!document.querySelector('.menu[role="menu"]') && document.activeElement?.matches('.conv-head .hdr-btn.level') === true`), 'Escape closes desktop Menu and restores focus to trigger');
+  await quiet();
+  check(norm(await hash()) === norm(`#/inbox/c/${dm.id}`), 'Escape on desktop Menu stays in the chat', await hash());
+
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
+  const msgFocus = await p.eval<{ focused: boolean; opacity: string; pe: string; label: string | null }>(`(() => {
+    const btns = [...document.querySelectorAll('.msg-actions [data-track="reply"]')];
+    const btn = btns.at(-1);
+    if (!btn) return { focused: false, opacity: '', pe: '', label: null };
+    btn.focus();
+    const bar = btn.closest('.msg-actions');
+    const cs = bar ? getComputedStyle(bar) : null;
+    return { focused: document.activeElement === btn, opacity: cs?.opacity ?? '', pe: cs?.pointerEvents ?? '', label: btn.getAttribute('aria-label') };
+  })()`);
+  check(msgFocus.focused && msgFocus.opacity === '1' && msgFocus.pe === 'auto' && msgFocus.label === 'Reply', 'message actions are keyboard-focusable and revealed on :focus-within', msgFocus);
 
   // ------------------------------------------------------------------ a phone
   // A page goes over its list on a phone (pages.ts), and an address typed in puts the list under it: back lands there.

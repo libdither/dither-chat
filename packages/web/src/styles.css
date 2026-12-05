@@ -3640,7 +3640,7 @@ button.inbox-status:hover {
   top: -32px;
   right: 16px;
   z-index: 2;
-  display: none;
+  display: flex;
   align-items: center;
   gap: 1px;
   padding: 2px;
@@ -3648,11 +3648,14 @@ button.inbox-status:hover {
   border: 1px solid var(--border);
   border-radius: 9px;
   box-shadow: 0 3px 10px rgb(0 0 0 / 0.25);
+  opacity: 0;
+  pointer-events: none;
 }
 .msg:hover > .msg-actions,
-.msg-actions:focus-within,
+.msg:focus-within > .msg-actions,
 .msg-actions:has(.quick-reacts.dragging) {
-  display: flex;
+  opacity: 1;
+  pointer-events: auto;
 }
 .msg.head > .msg-actions {
   top: -16px;
@@ -5104,7 +5107,8 @@ textarea.chip-box {
   flex: none;
   height: 1lh;
 }
-.menu-item:hover {
+.menu-item:hover,
+.menu-item:focus-visible {
   background: var(--bg-hover);
   color: var(--text);
 }
