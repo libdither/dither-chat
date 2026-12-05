@@ -65,6 +65,7 @@ export interface FeedBundle {
 export interface GraphBundle {
   graph: unknown;
   activity: unknown;
+  time?: unknown;
   tuning: unknown;
 }
 

@@ -1175,6 +1175,7 @@ import type { DemoManifest, ExtrasBundle, FeedBundle, GraphBundle, MailBundle, P
       const g = await getGraph();
       if (path === '/api/graph' && method === 'GET') return jsonRes(g?.graph ?? { nodes: [], edges: [], identities: [] });
       if (path === '/api/graph/activity' && method === 'GET') return jsonRes(g?.activity ?? { from: 0, to: 0, people: {} });
+      if (path === '/api/graph/time' && method === 'GET') return jsonRes(g?.time ?? { people: ['me'], places: [], pairs: [] });
       if (path === '/api/graph/tuning') {
         if (method === 'PUT' && g) {
           const b = await readBody();

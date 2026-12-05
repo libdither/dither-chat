@@ -369,12 +369,13 @@ export async function harvestDemo(hubUrl: string, outDir: string, opts: HarvestO
   const feedBundle: FeedBundle = { sources: feedSources, entries: feedEntries, drafts: feedDrafts };
 
   // 6. Graph bundle
-  const [graph, graphActivity, graphTuning] = await Promise.all([
+  const [graph, graphActivity, graphTime, graphTuning] = await Promise.all([
     fetchJson<any>(base, '/api/graph'),
     fetchJson<any>(base, '/api/graph/activity'),
+    fetchJson<any>(base, '/api/graph/time'),
     fetchJson<any>(base, '/api/graph/tuning'),
   ]);
-  const graphBundle: GraphBundle = { graph, activity: graphActivity, tuning: graphTuning };
+  const graphBundle: GraphBundle = { graph, activity: graphActivity, time: graphTime, tuning: graphTuning };
 
   // 7. Profiles bundle
   const profiles: ProfilesBundle = {
