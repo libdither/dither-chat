@@ -1,10 +1,11 @@
 /**
- * A wheel of choices on one line (docs/mail.md, "Whose mail"): the one in use shows, and the others are a turn away. A
- * click turns it to the next (Shift+click back), as does the mouse wheel, a drag up or down, or the arrow keys; the
- * words slide as it turns. A right-click or a long press opens the whole list. Dots beside it say how many there are and
- * which this is. A choice whose account is not working carries a small muted warning sign, its problem in the tooltip.
+ * A scope picker on one line (docs/mail.md, "Whose mail"): the choice in use shows with a dropdown chevron and any
+ * broken-account warning badge directly on the trigger. Clicking or tapping opens the full picker menu (all accounts,
+ * unread counts, and any account problems); right-click also opens it. Mouse wheel, vertical drag, and arrow keys
+ * remain quick shortcuts to step through choices, sliding the words as it turns.
  */
 import { useRef } from 'preact/hooks';
+import { contextMenu } from '../ContextMenu.tsx';
 import { Icon } from '../icons.tsx';
 
 export interface WheelItem {
@@ -12,7 +13,7 @@ export interface WheelItem {
   label: string;
   /** Any CSS background: an account's colour, or every colour at once. */
   dot?: string;
-  /** What is wrong, when something is: a muted warning sign. */
+  /** What is wrong, when something is: surfaced as a warning badge on the trigger. */
   warn?: string | null;
 }
 
@@ -21,8 +22,23 @@ const ROW = 18;
 const DRAG_STEP = 24;
 const WHEEL_STEP = 60;
 
+/** What a click/tap on ScopeWheel should do: open the picker menu when available, unless a vertical drag just turned it. */
+export function scopeWheelClickAction(o: { hasMenu: boolean; turned: boolean; shiftKey: boolean }): 'none' | 'menu' | 'next' | 'prev' {
+  if (o.turned) return 'none';
+  if (o.hasMenu) return 'menu';
+  return o.shiftKey ? 'prev' : 'next';
+}
+
+/** Accessible label and tooltip for the ScopeWheel trigger, surfacing any broken-account warning directly. */
+export function scopeWheelTip(label: string, cur: WheelItem | undefined, hasMenu: boolean): string {
+  const name = cur?.label ?? '';
+  if (cur?.warn) return `${label}: ${name} — ${cur.warn}`;
+  return hasMenu ? `${label}: ${name}. Click to choose, scroll or drag to switch` : `${label}: ${name}. Click, scroll or drag to switch`;
+}
+
 export function ScopeWheel({ items, at, pick, label, onMenu, track }: { items: WheelItem[]; at: number; pick: (key: string) => void; label: string; onMenu?: (from: HTMLElement) => void; track: string }) {
   const n = items.length;
+  const btn = useRef<HTMLButtonElement>(null);
   const drag = useRef<{ y: number; moved: number; id: number } | null>(null);
   const wheelSum = useRef(0);
   const turned = useRef(false);
@@ -33,12 +49,17 @@ export function ScopeWheel({ items, at, pick, label, onMenu, track }: { items: W
   };
 
   const cur = items[at] ?? items[0];
+  const expanded = !!(onMenu && btn.current && contextMenu.value?.from === btn.current);
+  const tip = scopeWheelTip(label, cur, !!onMenu);
   return (
     <button
-      class="scope-wheel"
+      ref={btn}
+      class={`scope-wheel${cur?.warn ? ' has-warn' : ''}`}
       type="button"
-      aria-label={`${label}: ${cur?.label}. Click for the next, right-click for the list`}
+      title={tip}
+      aria-label={tip}
       aria-haspopup={onMenu ? 'menu' : undefined}
+      aria-expanded={onMenu ? expanded : undefined}
       data-track={track}
       onPointerDown={(e) => {
         (e as PointerEvent & { longPressTaken?: boolean }).longPressTaken = true;
@@ -74,8 +95,11 @@ export function ScopeWheel({ items, at, pick, label, onMenu, track }: { items: W
         else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') (e.preventDefault(), step(-1));
       }}
       onClick={(e) => {
-        if (turned.current) return void (turned.current = false);
-        step(e.shiftKey ? -1 : 1);
+        const action = scopeWheelClickAction({ hasMenu: !!onMenu, turned: turned.current, shiftKey: e.shiftKey });
+        turned.current = false;
+        if (action === 'menu') onMenu!(e.currentTarget as HTMLElement);
+        else if (action === 'next') step(1);
+        else if (action === 'prev') step(-1);
       }}
       onContextMenu={(e) => {
         if (!onMenu) return;
@@ -96,12 +120,23 @@ export function ScopeWheel({ items, at, pick, label, onMenu, track }: { items: W
           </span>
         </span>
       </span>
-      {n > 1 && (
-        <span class="scope-dots" aria-hidden="true">
-          {items.map((_, i) => (
-            <span class={i === at ? 'on' : ''} />
-          ))}
+      {cur?.warn && (
+        <span class="scope-warn" title={cur.warn} aria-hidden="true">
+          <Icon name="alert" size={12} />
         </span>
+      )}
+      {onMenu ? (
+        <span class="scope-chevron" aria-hidden="true">
+          <Icon name="chevronDown" size={12} />
+        </span>
+      ) : (
+        n > 1 && (
+          <span class="scope-dots" aria-hidden="true">
+            {items.map((_, i) => (
+              <span class={i === at ? 'on' : ''} />
+            ))}
+          </span>
+        )
       )}
     </button>
   );
@@ -110,13 +145,8 @@ export function ScopeWheel({ items, at, pick, label, onMenu, track }: { items: W
 function Row({ it, dim }: { it: WheelItem; dim?: boolean }) {
   return (
     <span class={`scope-row${dim ? ' dim' : ''}`}>
-      {it.dot && <span class="mail-acc-dot" style={{ background: it.dot }} />}
+      {it.dot && <span class={`mail-acc-dot${it.warn ? ' warn' : ''}`} style={{ background: it.dot }} />}
       <span class="scope-label">{it.label}</span>
-      {it.warn && (
-        <span class="scope-warn" title={it.warn}>
-          <Icon name="alert" size={11} />
-        </span>
-      )}
     </span>
   );
 }

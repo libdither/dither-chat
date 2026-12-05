@@ -14662,7 +14662,7 @@ button.msg-edited.link:hover {
 .mail-acc-dot.warn {
   box-shadow: 0 0 0 2px var(--bg-sidebar), 0 0 0 3.5px var(--warn);
 }
-/* Under "Mail": whose mail the views show, as wheels (ScopeWheel): the choice in use, the rest a click or a turn away. */
+/* Under "Mail": whose mail the views show, as scope pickers (ScopeWheel): click opens the menu, wheel/drag steps. */
 .scope-wheels {
   display: flex;
   align-items: center;
@@ -14679,9 +14679,9 @@ button.msg-edited.link:hover {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
-  padding: 1px 6px 1px 4px;
+  padding: 2px 6px 2px 5px;
   border: none;
   border-radius: 6px;
   background: none;
@@ -14690,14 +14690,18 @@ button.msg-edited.link:hover {
   font-size: 12px;
   font-weight: 500;
   text-align: left;
-  cursor: ns-resize;
+  cursor: pointer;
   touch-action: none;
   user-select: none;
 }
 .scope-wheel:hover,
-.scope-wheel:focus-visible {
+.scope-wheel:focus-visible,
+.scope-wheel[aria-expanded='true'] {
   background: var(--bg-hover);
   color: var(--text);
+}
+.scope-wheel.has-warn {
+  color: var(--text-dim);
 }
 /* The choice in use sizes the wheel; the reel slides over it in a window one row high. */
 .scope-cell {
@@ -14741,9 +14745,20 @@ button.msg-edited.link:hover {
 }
 .scope-warn {
   display: inline-flex;
+  align-items: center;
   flex: none;
-  color: var(--text-faint);
-  opacity: 0.8;
+  color: var(--warn);
+}
+.scope-chevron {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  opacity: 0.72;
+  transition: transform 0.16s;
+}
+.scope-wheel[aria-expanded='true'] .scope-chevron {
+  transform: rotate(180deg);
+  opacity: 1;
 }
 .scope-dots {
   flex: none;
@@ -14763,7 +14778,8 @@ button.msg-edited.link:hover {
 }
 @media (prefers-reduced-motion: reduce) {
   .scope-reel,
-  .scope-row {
+  .scope-row,
+  .scope-chevron {
     transition: none;
   }
 }
