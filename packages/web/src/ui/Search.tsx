@@ -603,6 +603,8 @@ const TYPE_PAUSE_MS = 150;
 /** How many messages the inbox shows while you type; the rest are on the search page. */
 const INBOX_HITS = 3;
 
+const EMPTY_HITS: P.SearchHit[] = [];
+
 /**
  * What the inbox finds beyond its own rows while you type in its box (docs/search.md "In the inbox"): places it does
  * not list (a server's channels, a hidden chat, a community), from what the app holds, and the newest few messages,
@@ -720,7 +722,7 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
 export default function SearchPane({ q, onBack }: { q: string; onBack?: () => void }) {
   rev.value;
   const [page, setPage] = useState<P.SearchPage | null>(null);
-  const [hits, setHits] = useState<P.SearchHit[]>([]);
+  const [hits, setHits] = useState<P.SearchHit[]>(EMPTY_HITS);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [moreError, setMoreError] = useState<string | null>(null);
@@ -787,7 +789,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   useEffect(() => {
     if (!q.trim()) {
       setPage(null);
-      setHits([]);
+      setHits((h) => (h.length ? EMPTY_HITS : h));
       setError(null);
       setMoreError(null);
       setLoading(false);
@@ -809,7 +811,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
       .catch((e) => {
         if (!live || ctl.signal.aborted) return;
         setPage(null);
-        setHits([]);
+        setHits(EMPTY_HITS);
         setError((e as Error)?.message || 'Search failed');
       })
       .finally(() => live && !ctl.signal.aborted && setLoading(false));
@@ -843,26 +845,32 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
       setMoreBusy(false);
     }
   };
+  const hasQ = !!q.trim();
+  const curPage = hasQ ? page : null;
+  const curHits = hasQ ? hits : EMPTY_HITS;
+  const curLoading = hasQ && loading;
+  const curError = hasQ ? error : null;
+  const curMoreError = hasQ ? moreError : null;
   const parsed = parseSearch(q);
   const text = [...parsed.phrases, ...parsed.terms].join(' ');
   const shown = (h: P.SearchHit) => {
     const c = db.conversations.get(h.message.conversationId);
     return !!c && visibleConv(c);
   };
-  const visible = hits.filter(shown);
-  const top = tab === 'all' && !searchOp(q, 'sort') ? (page?.top ?? []).filter(shown) : [];
+  const visible = curHits.filter(shown);
+  const top = tab === 'all' && !searchOp(q, 'sort') ? (curPage?.top ?? []).filter(shown) : [];
   const topIds = new Set(top.map((h) => h.message.id));
   const rest = top.length ? visible.filter((h) => !topIds.has(h.message.id)) : visible;
   const targets = useMemo(jumpTargets, []);
   const jumpAll = scope ? [] : jumpMatches(targets, text, 40);
   const jumps = tab === 'all' ? jumpAll.slice(0, 5) : tab === 'people' ? jumpAll.filter((j) => j.kind === 'person') : tab === 'chats' ? jumpAll.filter((j) => j.kind !== 'person') : [];
   const jumped = new Set(jumps.map((j) => j.key));
-  const recent = !q.trim() ? recentSearches() : [];
+  const recent = !hasQ ? recentSearches() : [];
   const first = () => list.current?.querySelector<HTMLElement>('.search-jump-row, .search-hit')?.focus();
   const remember = () => rememberSearch(q);
   const messagesShown = tab === 'all' || tab === 'messages' || tab === 'links' || tab === 'files';
   return (
-    <section class={`pane search-pane ${loading ? 'searching' : ''}`}>
+    <section class={`pane search-pane ${curLoading ? 'searching' : ''}`}>
       <header class="conv-head search-head">
         <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => back({ view: 'inbox' }))} aria-label="Back" title="Back">
           <Icon name="back" />
@@ -875,11 +883,19 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           onClear={() => {
             clearTimeout(pending.current);
             typedQ.current = null;
+            const next = full('');
             setDraft('');
-            set(full(''));
+            if (!next.trim()) {
+              setPage(null);
+              setHits(EMPTY_HITS);
+              setError(null);
+              setMoreError(null);
+              setLoading(false);
+            }
+            set(next);
           }}
           onDown={first}
-          busy={loading}
+          busy={curLoading}
           placeholder={scope ? `Search in ${scope.label}` : 'Search messages, people and places'}
           submit={(t) => {
             const next = full(t);
@@ -900,7 +916,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           </button>
         </div>
       )}
-      {q.trim() && (
+      {hasQ && (
         <nav class="search-tabs" role="tablist">
           {TABS.filter(([t]) => !scope || (t !== 'people' && t !== 'chats')).map(([t, label]) => (
             <button role="tab" aria-selected={tab === t} class={tab === t ? 'on' : ''} data-track={`search: tab (${t})`} onClick={() => setTab(t)}>
@@ -909,9 +925,9 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           ))}
         </nav>
       )}
-      {q.trim() && <FilterBar q={q} set={set} />}
+      {hasQ && <FilterBar q={q} set={set} />}
       <div class="search-results" ref={list} onKeyDown={(e) => walk(e, box.current)} onClickCapture={(e) => (e.target as HTMLElement).closest('.search-hit, .search-ctx, .search-place, .search-picture') && remember()}>
-        {!q.trim() && (
+        {!hasQ && (
           <Empty icon="search" title="Search everything on this hub">
             Results come as you type. Use "quotes" for a phrase, -word to exclude, or from:, mentions:, in:, has:, is:pinned, network:, account:, before:, during: and after:. Ctrl+F in a chat searches that chat.
           </Empty>
@@ -927,18 +943,18 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
         )}
         {jumps.length > 0 && <h3 class="search-sec">Jump to</h3>}
         <JumpTo found={jumps} text={text} onGo={remember} />
-        {(tab === 'all' || tab === 'people') && (page?.people.length ?? 0) > 0 && (
+        {(tab === 'all' || tab === 'people') && (curPage?.people.length ?? 0) > 0 && (
           <>
             {tab === 'all' && <h3 class="search-sec">People</h3>}
-            <Places found={page?.people ?? []} skip={jumped} max={tab === 'people' ? 12 : 6} />
+            <Places found={curPage?.people ?? []} skip={jumped} max={tab === 'people' ? 12 : 6} />
           </>
         )}
         {tab === 'all' && <MailGroup q={q} />}
-        {loading && !page && <Loading label="Searching…" />}
-        {error && !loading && (
+        {curLoading && !curPage && <Loading label="Searching…" />}
+        {curError && !curLoading && (
           <div class="search-error" role="alert">
             <Icon name="alert" size={16} />
-            <span>Could not search: {error}</span>
+            <span>Could not search: {curError}</span>
             <button
               type="button"
               class="btn ghost small"
@@ -951,13 +967,13 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
             </button>
           </div>
         )}
-        {page && messagesShown && !visible.length && !loading && !jumps.length && <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>}
-        {page?.corrected && visible.length > 0 && (
+        {curPage && messagesShown && !visible.length && !curLoading && !jumps.length && <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>}
+        {curPage?.corrected && visible.length > 0 && (
           <p class="set-help search-note">
-            Nothing matched “{readableSearch(typed)}”, so these are for <b>{readableSearch(scope ? setSearchOp(page.corrected, 'in', null) : page.corrected)}</b>.
+            Nothing matched “{readableSearch(typed)}”, so these are for <b>{readableSearch(scope ? setSearchOp(curPage.corrected, 'in', null) : curPage.corrected)}</b>.
           </p>
         )}
-        {page?.mode === 'substring' && visible.length > 0 && <p class="set-help search-note">These match inside words, not whole words.</p>}
+        {curPage?.mode === 'substring' && visible.length > 0 && <p class="set-help search-note">These match inside words, not whole words.</p>}
         {top.length > 0 && (
           <>
             <h3 class="search-sec">Top matches</h3>
@@ -966,21 +982,21 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           </>
         )}
         {tab === 'pictures' && <PictureGrid hits={visible} />}
-        {messagesShown && <Results hits={rest} why={searchOp(q, 'sort')?.toLowerCase() === 'relevance'} />}
+        {hasQ && messagesShown && <Results hits={rest} why={searchOp(q, 'sort')?.toLowerCase() === 'relevance'} />}
         {(messagesShown || tab === 'pictures') &&
-          page?.next &&
-          (moreError ? (
+          curPage?.next &&
+          (curMoreError ? (
             <div class="search-error" role="alert">
               <Icon name="alert" size={16} />
-              <span>Could not load more results: {moreError}</span>
+              <span>Could not load more results: {curMoreError}</span>
               <button type="button" class="btn ghost small" onClick={() => void more()}>
                 Retry
               </button>
             </div>
           ) : (
-            <MoreResults key={page.next} class="btn ghost small search-more" root=".search-results" busy={moreBusy} onMore={() => void more()} />
+            <MoreResults key={curPage.next} class="btn ghost small search-more" root=".search-results" busy={moreBusy} onMore={() => void more()} />
           ))}
-        {messagesShown && page && !loading && <NetworkSearch q={q} local={hits} few={!page.next && visible.length < OFFER_UNDER} />}
+        {messagesShown && curPage && !curLoading && <NetworkSearch q={q} local={curHits} few={!curPage.next && visible.length < OFFER_UNDER} />}
       </div>
     </section>
   );
