@@ -183,6 +183,7 @@ code {
 }
 .rail-scroll {
   flex: 1;
+  min-height: 0;
   width: 100%;
   overflow-y: auto;
   overflow-x: hidden;
@@ -192,6 +193,19 @@ code {
   gap: 4px;
   scrollbar-width: none;
 }
+.rail-scroll[data-fade-start],
+.rail-scroll[data-fade-end] {
+  --fade-top: 0px;
+  --fade-bottom: 0px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+}
+.rail-scroll[data-fade-start] {
+  --fade-top: 24px;
+}
+.rail-scroll[data-fade-end] {
+  --fade-bottom: 24px;
+}
 .rail-scroll > * {
   flex-shrink: 0;
 }
@@ -199,6 +213,7 @@ code {
   display: none;
 }
 .rail-item {
+  flex: none;
   position: relative;
   width: 100%;
   display: flex;
@@ -240,7 +255,11 @@ code {
   color: var(--rail-active-ink);
 }
 .rail-logo {
-  color: var(--accent);
+  color: var(--rail-logo, var(--accent));
+}
+.rail-item.active .rail-logo,
+.rail-btn:hover .rail-logo {
+  color: var(--rail-active-ink);
 }
 .rail-count {
   position: absolute;
