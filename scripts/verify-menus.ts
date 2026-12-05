@@ -268,7 +268,7 @@ await rightClick(at.x, at.y);
 await holds(`!!document.querySelector('.cm .cm-item')`);
 const spaceItems = await labels();
 console.log('     server menu:', spaceItems.join(' | '));
-check(spaceItems.some((l) => /^Mute (Server|Space)$/.test(l)) && spaceItems.some((l) => /^Copy (Server|Space) ID$/.test(l)), 'the server menu');
+check(spaceItems.some((l) => /^Mute (Server|Space)( \[M\])?$/.test(l)) && spaceItems.some((l) => /^Copy (Server|Space) ID$/.test(l)), 'the server menu');
 await key('Escape');
 await holds(`document.querySelectorAll('.cm').length === 0`);
 at = (await center(`.rail-foot .rail-btn[aria-label="Accounts and connections"]`))!;

@@ -14,9 +14,24 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
   tall. Submenus open on hover (after 120 ms, so crossing an item does not open it) or with →, and open to the
   left when there is no room on the right.
 - **Keyboard**: ↑ ↓ move (wrapping), Home and End, → or Enter opens a submenu, ← or Escape closes only the
-  submenu, Escape closes the menu, Tab closes it. Items that show a letter (Reply **R**, Edit **E**, Forward
-  **F**, Copy Text **C**, Delete **Del**) are picked by that key while the menu is open. Discord uses the same
-  letters for actions on a focused message.
+  submenu, Escape, Tab, `` ` `` or `` Ctrl+` `` closes the menu. Items that show a letter (Reply **R**, Edit **E**,
+  Forward **F**, Copy Text **C**, Pin **P**, Thread **T**, Mark As Read **R**, Mute **M**, Notification Settings **N**,
+  Delete **Del**, and the rest) are picked by that key while the menu is open. In a message menu, **1**–**4** pick the
+  quick-reaction row; in a server or folder menu, **1**–**5** jump straight to its top unread or recent channels/items;
+  in any open submenu, **1**–**9** pick its first nine selectable entries. Discord uses the same letters for actions on
+  a focused message.
+- **Hover shortcuts** (`packages/web/src/hoverkeys.ts`, `ui/HoverKeys.tsx`):
+  - **`` ` `` / `` Ctrl+` ``**: hover any message, attachment, link, inbox row, channel, server or folder on the rail
+    and press `` Ctrl+` `` (works even while the message box is focused) or bare `` ` `` (when not typing) to open its
+    menu right under the pointer, ready for a second keypress.
+  - **1-key Browse mode**: pressing **Escape** in an empty message box (no draft, no attached files, no reply/edit
+    open) leaves the box without leaving the conversation, putting the page into Browse mode (`html.browse-keys`,
+    pressing **I** jumps back to the box). In Browse mode, hovering a message shows keycaps on its action bar
+    (**1**–**4** quick react, **A** emoji picker, **E** edit, **Del** delete, **R** reply, **F** forward, **`` ` ``**
+    more), and bare single keys fire directly on whatever you hover — messages, attachments/links (**O** open, **S**
+    save, **C** copy), inbox rows (**D** toggle Reply needed / No reply needed, **R** mark read, **M** mute, **O**
+    routes), and rail servers/folders (**1**–**5** quick jump, **R** mark read, **M** mute). Global keys (**G**, **N**,
+    **J**/**K**/**X** in For you, and mail keys when a mail thread is open or selected) stay theirs.
 - **Closes on**: a click or a wheel turn outside it, scrolling, resizing, the window losing focus, Escape, or
   back on Android.
 - **Shift+right-click** gives the browser's own menu, as in Discord (for spelling suggestions, "Inspect", and

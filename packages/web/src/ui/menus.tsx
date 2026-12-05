@@ -74,8 +74,8 @@ function QuickReactions({ m, close, sheet }: { m: P.MessageView; close: () => vo
   const swap = replacing(m);
   return (
     <div class={sheet ? 'sheet-quick' : 'cm-quick'}>
-      {quickReactions(m.network, sheet ? 6 : 4).map((k) => (
-        <button class={swap?.key === k ? 'on' : ''} data-track="quick reaction" aria-label={`React ${k}`} title={swap ? (swap.key === k ? `Take back your ${k}` : `Replace your reaction with ${k}`) : `React ${k}`} onClick={pick(k)}>
+      {quickReactions(m.network, sheet ? 6 : 4).map((k, i) => (
+        <button class={swap?.key === k ? 'on' : ''} data-key={sheet ? undefined : String(i + 1)} data-track="quick reaction" aria-label={`React ${k}`} title={swap ? (swap.key === k ? `Take back your ${k}` : `Replace your reaction with ${k}`) : `React ${k}${sheet ? '' : ` (${i + 1})`}`} onClick={pick(k)}>
           {k}
         </button>
       ))}
@@ -179,11 +179,12 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): M
         scope === 'all' && {
           label: replacing(m) ? 'Change Reaction' : 'Add Reaction',
           icon: addLook(m).icon,
+          hint: 'A',
           track: 'add reaction',
           sub: [
             ...quickReactions(m.network, 6).map((k): MenuEntry => ({ label: k, track: 'add reaction (quick)', run: () => void toggleReaction(m, { key: k }) })),
             { kind: 'sep' },
-            { label: 'Other Reactions…', icon: 'smilePlus', track: 'add reaction (other)', run: () => (pickerFor.value = { message: m, anchor: menuPoint() }) },
+            { label: 'Other Reactions…', icon: 'smilePlus', hint: 'O', track: 'add reaction (other)', run: () => (pickerFor.value = { message: m, anchor: menuPoint() }) },
           ],
         },
       m.reactions.length > 0 && {
@@ -193,7 +194,7 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): M
         sub: m.reactions.map((r): MenuEntry => ({ track: 'view reactions (one)', label: `${r.emoji ? `:${r.emoji.name}:` : r.key.match(/^(.+):\d+$/) ? `:${r.key.split(':')[0]}:` : r.key}  ${r.count}${r.style === 'super' ? ' ⚡' : ''}`, run: () => (reactorsFor.value = { message: m, key: r.key, style: r.style, anchor: menuPoint() }) })),
       },
       // By the reactions, as on the phone's sheet: everything that happened to it, edits, reactions and receipts.
-      hasHistory(m) && { label: 'Message History', icon: 'clock', track: 'history', run: () => openHistory(m, 'all', menuPoint()) },
+      hasHistory(m) && { label: 'Message History', icon: 'clock', hint: 'H', track: 'history', run: () => openHistory(m, 'all', menuPoint()) },
     ],
     [
       canEdit(m) && { label: 'Edit Message', icon: 'pencil', hint: 'E', track: 'edit', run: () => startEditing(m) },
@@ -203,18 +204,18 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): M
       live && can(m.conversationId, 'interactContext') && { label: 'Apps', icon: 'gamepad', track: 'message apps', run: () => (appsFor.value = m) },
       pinnable(m) && pinEntry(m),
       canEndPoll(m) && { label: 'End Poll', icon: 'list', track: 'end poll', run: () => confirm('End this poll now? Nobody can vote after.') && void endPoll(m) },
-      thread && { label: 'Open Thread', icon: 'thread', track: 'open thread', run: () => openConv(thread) },
+      thread && { label: 'Open Thread', icon: 'thread', hint: 'T', track: 'open thread', run: () => openConv(thread) },
       // Create Thread, Publish (threads.ts).
       ...threadMessageEntries(m),
       !!text.trim() && !m.deleted && m.kind !== 'encrypted' && { label: 'Copy Text', icon: 'copy', hint: 'C', track: 'copy text', run: () => copy(plainBody(text, m.network), 'Text copied') },
-      { label: 'Copy Message Link', icon: 'link', track: 'copy link', run: () => copy(messageLink(m), 'Link copied') },
+      { label: 'Copy Message Link', icon: 'link', hint: 'L', track: 'copy link', run: () => copy(messageLink(m), 'Link copied') },
     ],
     [
       m.replyToId && { label: 'Go to Replied Message', icon: 'chevronUp', track: 'go to replied', run: () => document.getElementById(`m-${m.replyToId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) },
       original && { label: 'Go to Original Message', icon: 'external', track: 'go to original', run: () => go({ view: 'inbox', conv: original.conversationId!, msg: original.messageId! }) },
       m.authorId && { label: self ? 'Your Profile' : 'Profile', icon: 'user', track: 'profile', run: () => openProfile(m.authorId) },
     ],
-    [canMarkUnread(m, self) && { label: 'Mark Unread', icon: 'mail', track: 'mark unread', run: () => void markUnreadFrom(m) }],
+    [canMarkUnread(m, self) && { label: 'Mark Unread', icon: 'mail', hint: 'U', track: 'mark unread', run: () => void markUnreadFrom(m) }],
     // Saved on Discord, Remind Me, Remove Embeds, Report (sendingMenu.tsx, docs/sending.md).
     sendingEntries(m),
     marks ? markEntries(m) : [],
@@ -232,10 +233,10 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): M
 
 /** Pin or Unpin (docs/polls.md "Pins"), with how long where the network's pins run out (Signal). */
 function pinEntry(m: P.MessageView): MenuEntry {
-  if (m.pinned) return { label: 'Unpin Message', icon: 'pin', track: 'unpin', run: () => void pin(m, true) };
+  if (m.pinned) return { label: 'Unpin Message', icon: 'pin', hint: 'P', track: 'unpin', run: () => void pin(m, true) };
   const choices = pinChoices(m.network);
-  if (!choices.length) return { label: 'Pin Message', icon: 'pin', track: 'pin', run: () => void pin(m, false) };
-  return { label: 'Pin Message', icon: 'pin', track: 'pin', sub: choices.map((c): MenuEntry => ({ label: c.label, track: 'pin (duration)', run: () => void pin(m, false, c.seconds) })) };
+  if (!choices.length) return { label: 'Pin Message', icon: 'pin', hint: 'P', track: 'pin', run: () => void pin(m, false) };
+  return { label: 'Pin Message', icon: 'pin', hint: 'P', track: 'pin', sub: choices.map((c): MenuEntry => ({ label: c.label, track: 'pin (duration)', run: () => void pin(m, false, c.seconds) })) };
 }
 
 /** Someone else's message where this account moderates (docs/moderation.md): delete it, take its embeds or reactions off. */
@@ -296,18 +297,18 @@ export function attachmentMenu(a: P.AttachmentView, m: P.MessageView | null, ima
   const noun = image ? 'Image' : a.kind === 'video' ? 'Video' : a.kind === 'audio' ? 'Audio' : 'File';
   const items = groups(
     [
-      image && { label: 'Open Image', icon: 'image', run: () => (viewer.value = { images: images.length ? images : [{ url: a.url, name: a.name }], index: Math.max(0, images.findIndex((x) => x.url === a.url)) }) },
+      image && { label: 'Open Image', icon: 'image', hint: 'O', run: () => (viewer.value = { images: images.length ? images : [{ url: a.url, name: a.name }], index: Math.max(0, images.findIndex((x) => x.url === a.url)) }) },
       // Text, code, Markdown, tables, PDFs and archives have a viewer in the app (files.ts).
-      a.kind === 'file' && VIEWABLE.has(fileKind(a)) && { label: 'View File', icon: 'eye', run: () => openFileViewer(a, m) },
+      a.kind === 'file' && VIEWABLE.has(fileKind(a)) && { label: 'View File', icon: 'eye', hint: 'V', run: () => openFileViewer(a, m) },
       // A type the hub serves only as a download has nothing to open here: Save does the same. The desktop helper
       // can open any of them in the desktop's own apps.
-      (image || showsInline(a.mime) || (!image && (!!desk.value?.files || !!android?.opensFiles()))) && { label: image ? 'Open Original' : `Open ${noun}`, icon: 'external', run: () => (image ? window.open(a.url, '_blank', 'noopener') : openAttachment(a)) },
-      !!desk.value && !!fileMime(a) && { label: 'Open With…', icon: 'external', run: () => void openWith(a) },
-      image && { label: 'Copy Image', icon: 'copy', run: () => void copyImage(a.url) },
-      { label: `Save ${noun}`, icon: 'download', run: () => save(a.url, a.name) },
+      (image || showsInline(a.mime) || (!image && (!!desk.value?.files || !!android?.opensFiles()))) && { label: image ? 'Open Original' : `Open ${noun}`, icon: 'external', hint: image ? undefined : 'O', run: () => (image ? window.open(a.url, '_blank', 'noopener') : openAttachment(a)) },
+      !!desk.value && !!fileMime(a) && { label: 'Open With…', icon: 'external', hint: 'W', run: () => void openWith(a) },
+      image && { label: 'Copy Image', icon: 'copy', hint: 'C', run: () => void copyImage(a.url) },
+      { label: `Save ${noun}`, icon: 'download', hint: 'S', run: () => save(a.url, a.name) },
       // A picture in another form: a JPEG as JPEG XL, a JPEG XL as a JPEG (download.ts).
       forms.length > 1 && { label: 'Save Image As', icon: 'download', sub: forms.map((as) => ({ label: asLabel(as, fileMime(a)), track: `save as ${as}`, run: () => save(a.url, a.name, as) })) },
-      { label: 'Copy Link', icon: 'link', run: () => copy(absolute(a.url), 'Link copied') },
+      { label: 'Copy Link', icon: 'link', hint: image ? 'L' : 'C', run: () => copy(absolute(a.url), 'Link copied') },
     ],
     // A run of pictures: how this chat shows them (the rail beside it does the same; ui/PictureSwitch.tsx).
     image && m && images.length > 1 ? [{ label: 'Show Pictures As', icon: 'image', sub: pictureEntries('conversation', m.conversationId) }] : [],
@@ -331,10 +332,10 @@ export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => v
     track: 'link menu',
     items: groups(
       [
-        ...(invite ? [{ label: 'Preview Invite', icon: 'eye', run: () => openPalette({ kind: 'new', mode: 'join' }, url) } as MenuEntry] : []),
+        ...(invite ? [{ label: 'Preview Invite', icon: 'eye', hint: 'P', run: () => openPalette({ kind: 'new', mode: 'join' }, url) } as MenuEntry] : []),
         ...(installer ? [{ label: 'Install Sticker Pack', icon: 'sticker', run: () => void installStickerLink(url, installer) } as MenuEntry] : []),
-        { label: invite ? 'Open in Browser' : 'Open Link', icon: 'external', run: open },
-        { label: 'Copy Link', icon: 'link', run: () => copy(url, 'Link copied') },
+        { label: invite ? 'Open in Browser' : 'Open Link', icon: 'external', hint: 'O', run: open },
+        { label: 'Copy Link', icon: 'link', hint: 'C', run: () => copy(url, 'Link copied') },
       ],
       m ? messageEntries(m, onReply) : [],
     ),
@@ -433,11 +434,12 @@ function markReadEntry(c: P.ConversationView): MenuEntry {
     return {
       label: 'Mark As Read',
       icon: 'check',
+      hint: 'R',
       disabled: !scope.some((t) => unreadOf(t).unread),
       // The row read without an answer (inbox.md), as a chat's own Mark As Read says it.
       run: () => (noteRowRead('conversation', [c.id]), markAllRead(scope, convTitle(c), false)),
     };
-  return { label: 'Mark As Read', icon: 'check', disabled: !unreadOf(c).unread, run: () => (noteRowRead('conversation', [c.id]), markRead(c.id)) };
+  return { label: 'Mark As Read', icon: 'check', hint: 'R', disabled: !unreadOf(c).unread, run: () => (noteRowRead('conversation', [c.id]), markRead(c.id)) };
 }
 
 /**
@@ -450,6 +452,7 @@ function readChannelEntry(c: P.ConversationView): MenuEntry {
   return {
     label: 'Mark As Read',
     icon: 'check',
+    hint: 'R',
     disabled: !unread.length,
     run: () => {
       noteRowRead('conversation', unread.map((t) => t.id));
@@ -481,12 +484,12 @@ export function conversationMenu(c: P.ConversationView, why?: string[], channelR
       why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [],
       !frozen ? [channelRow ? readChannelEntry(c) : markReadEntry(c)] : [],
       [
-        person && { label: 'Profile', icon: 'user', run: () => go({ view: 'profile', person: person.id }) },
-        { label: `About This ${c.shape === 'direct' ? 'Chat' : noun}`, icon: 'info', run: () => openAbout('conversation', c.id) },
-        { label: `Search in ${noun}`, icon: 'search', run: () => go({ view: 'search', q: `in:${c.id}` }) },
+        person && { label: 'Profile', icon: 'user', hint: 'P', run: () => go({ view: 'profile', person: person.id }) },
+        { label: `About This ${c.shape === 'direct' ? 'Chat' : noun}`, icon: 'info', hint: 'A', run: () => openAbout('conversation', c.id) },
+        { label: `Search in ${noun}`, icon: 'search', hint: 'S', run: () => go({ view: 'search', q: `in:${c.id}` }) },
         !frozen && c.shape !== 'self' && canIndex('conversation', c.id) && { label: `Index This ${channel ? 'Channel' : 'Chat'}…`, icon: 'archive', run: () => startIndexing('conversation', c.id) },
         !frozen && c.shape !== 'self' && canCheck(c.id) && { label: 'Check for Missing Messages', icon: 'refresh', run: () => void checkChat(c.id) },
-        { label: 'Copy Link', icon: 'link', run: () => copy(link ?? appLink({ view: 'inbox', conv: c.id }), 'Link copied') },
+        { label: 'Copy Link', icon: 'link', hint: 'L', run: () => copy(link ?? appLink({ view: 'inbox', conv: c.id }), 'Link copied') },
       ],
       ownFrozen
         ? [
@@ -513,8 +516,8 @@ export function conversationMenu(c: P.ConversationView, why?: string[], channelR
         : [],
       !frozen
         ? [
-            { label: muted ? `Unmute ${noun}` : `Mute ${noun}`, icon: muted ? 'bell' : 'bellOff', run: () => setRule('conversation', c.id, muted ? null : 'none') },
-            { label: 'Notification Settings', icon: 'bell', sub: notifyEntries('conversation', c.id, own, heldHere(eff)) },
+            { label: muted ? `Unmute ${noun}` : `Mute ${noun}`, icon: muted ? 'bell' : 'bellOff', hint: 'M', run: () => setRule('conversation', c.id, muted ? null : 'none') },
+            { label: 'Notification Settings', icon: 'bell', hint: 'N', sub: notifyEntries('conversation', c.id, own, heldHere(eff)) },
             deviceEntries('conversation', c.id),
             { label: 'Pictures', icon: 'image', sub: pictureEntries('conversation', c.id) },
           ]
@@ -547,16 +550,26 @@ export function chatMenu(p: P.PersonView, routes: P.ConversationView[], why?: st
     head: <div class="cm-sheet-title">{p.name}</div>,
     items: groups(
       why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [],
-      [{ label: 'Mark As Read', icon: 'check', disabled: !routes.some((c) => unreadOf(c).unread), run: () => (noteRowRead('conversation', ids), routes.forEach((c) => markRead(c.id))) }],
+      [{ label: 'Mark As Read', icon: 'check', hint: 'R', disabled: !routes.some((c) => unreadOf(c).unread), run: () => (noteRowRead('conversation', ids), routes.forEach((c) => markRead(c.id))) }],
+      routes.length > 1
+        ? [
+            {
+              label: 'Open Route',
+              icon: 'external',
+              hint: 'O',
+              sub: routes.map((c): MenuEntry => ({ label: netName(c.network), count: unreadOf(c).unread || undefined, run: () => openConv(c) })),
+            },
+          ]
+        : [],
       [
-        { label: 'Profile', icon: 'user', run: () => go({ view: 'profile', person: p.id }) },
-        { label: 'Search in Chat', icon: 'search', run: () => go({ view: 'search', q: `in:${p.id}` }) },
+        { label: 'Profile', icon: 'user', hint: 'P', run: () => go({ view: 'profile', person: p.id }) },
+        { label: 'Search in Chat', icon: 'search', hint: 'S', run: () => go({ view: 'search', q: `in:${p.id}` }) },
         routes.some((c) => canCheck(c.id)) && { label: 'Check for Missing Messages', icon: 'refresh', run: () => void checkChat(ids) },
-        { label: 'Copy Link', icon: 'link', run: () => copy(appLink({ view: 'people', person: p.id }), 'Link copied') },
+        { label: 'Copy Link', icon: 'link', hint: 'L', run: () => copy(appLink({ view: 'people', person: p.id }), 'Link copied') },
       ],
       [
-        { label: muted ? 'Unmute Chat' : 'Mute Chat', icon: muted ? 'bell' : 'bellOff', run: () => ids.forEach((id) => setRule('conversation', id, muted ? null : 'none')) },
-        { label: 'Notification Settings', icon: 'bell', sub: notifyEntries('conversation', ids, own) },
+        { label: muted ? 'Unmute Chat' : 'Mute Chat', icon: muted ? 'bell' : 'bellOff', hint: 'M', run: () => ids.forEach((id) => setRule('conversation', id, muted ? null : 'none')) },
+        { label: 'Notification Settings', icon: 'bell', hint: 'N', sub: notifyEntries('conversation', ids, own) },
         { label: 'Pictures', icon: 'image', sub: pictureEntries('conversation', ids) },
       ],
       identityCopies(p.identityIds.map((id) => db.identities.get(id)).filter((x): x is P.IdentityView => !!x)),
@@ -617,18 +630,37 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
   }
   const leavers = leaveAccounts(s, db.accounts);
   const leaveAs = (a: P.AccountView) => () => openLeaveSpace(s.id, a.id);
+  const quickChans: MenuEntry[] = section
+    ? []
+    : convs
+        .filter((c) => c.shape === 'channel' && c.variant !== 'voice' && c.variant !== 'stage')
+        .sort((a, b) => {
+          const ua = unreadOf(a);
+          const ub = unreadOf(b);
+          return ub.badge - ua.badge || (ub.unread > 0 ? 1 : 0) - (ua.unread > 0 ? 1 : 0) || (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0);
+        })
+        .slice(0, 5)
+        .map((c, i): MenuEntry => ({
+          label: convTitle(c),
+          icon: 'hash',
+          hint: String(i + 1),
+          count: unreadOf(c).unread || undefined,
+          track: 'space quick jump',
+          run: () => go({ view: 'space', space: s.id, conv: c.id }),
+        }));
   return {
     label: `${s.name} actions`,
     head: <div class="cm-sheet-title">{s.name}</div>,
     items: groups(
-      [{ label: 'Mark As Read', icon: 'check', disabled: !sumUnread(convs).unread, run: () => markAllRead(convs, s.name) }],
+      quickChans,
+      [{ label: 'Mark As Read', icon: 'check', hint: 'R', disabled: !sumUnread(convs).unread, run: () => markAllRead(convs, s.name) }],
       [
-        { label: `About This ${noun}`, icon: 'info', run: () => openAbout('space', s.id) },
+        { label: `About This ${noun}`, icon: 'info', hint: 'A', run: () => openAbout('space', s.id) },
         !section && canIndex('space', s.id) && { label: `Index This ${noun}…`, icon: 'archive', run: () => startIndexing('space', s.id) },
       ],
       [
-        { label: muted ? `Unmute ${noun}` : `Mute ${noun}`, icon: muted ? 'bell' : 'bellOff', run: () => setRule('space', s.id, muted ? null : 'none') },
-        { label: 'Notification Settings', icon: 'bell', sub: notifyEntries('space', s.id, own) },
+        { label: muted ? `Unmute ${noun}` : `Mute ${noun}`, icon: muted ? 'bell' : 'bellOff', hint: 'M', run: () => setRule('space', s.id, muted ? null : 'none') },
+        { label: 'Notification Settings', icon: 'bell', hint: 'N', sub: notifyEntries('space', s.id, own) },
         deviceEntries('space', s.id),
         { label: 'Pictures', icon: 'image', sub: pictureEntries('space', s.id) },
       ],
@@ -647,7 +679,7 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
             ]
           : [],
       [
-        link && !section && { label: 'Copy Link', icon: 'link', run: () => copy(link, 'Link copied') },
+        link && !section && { label: 'Copy Link', icon: 'link', hint: 'L', run: () => copy(link, 'Link copied') },
         { label: `Copy ${noun} ID`, icon: 'idBadge', run: () => copy(s.nativeId, 'ID copied') },
         { label: 'Copy dither-chat ID', icon: 'idBadge', run: () => copy(s.id, 'ID copied') },
       ],
@@ -773,8 +805,8 @@ export function accountsMenu(): MenuSpec {
     label: 'Accounts',
     head: <div class="cm-sheet-title">Accounts</div>,
     items: groups(
-      accs.map((a): MenuEntry => ({ label: `${netName(a.network)} · ${a.label}${a.status === 'online' ? '' : ` (${a.status})`}`, icon: 'user', sub: accountEntries(a) })),
-      [{ label: 'Accounts and Connections', icon: 'power', run: () => go({ view: 'accounts' }) }],
+      accs.map((a, i): MenuEntry => ({ label: `${netName(a.network)} · ${a.label}${a.status === 'online' ? '' : ` (${a.status})`}`, icon: 'user', hint: i < 9 ? String(i + 1) : undefined, sub: accountEntries(a) })),
+      [{ label: 'Accounts and Connections', icon: 'power', hint: 'A', run: () => go({ view: 'accounts' }) }],
     ),
   };
 }
