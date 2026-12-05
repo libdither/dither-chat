@@ -5,7 +5,7 @@
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { netName } from '../model.ts';
-import { api, db, go, type Route } from '../state.ts';
+import { api, db, go, rev as storeRev, type Route } from '../state.ts';
 import { Empty, openAdversarial } from '../ui/bits.tsx';
 import { Icon } from '../ui/icons.tsx';
 import { Loading } from '../ui/Loader.tsx';
@@ -147,6 +147,7 @@ function Sparse({ graph }: { graph: P.PeopleGraph }) {
 }
 
 function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
+  void storeRev.value;
   const state = useMemo(() => {
     const st = buildTimeGraph(graph, time);
     weighTimeGraph(st, { ...DEFAULT_SETTINGS, when: 0 }, new Set());
