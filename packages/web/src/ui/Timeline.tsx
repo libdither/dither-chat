@@ -1092,7 +1092,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             </button>
           )}
           {canDelete(m) && (
-            <button class="icon-btn small" data-track="delete" data-key="Del" title="Delete" onClick={() => deleteMessage(m)}>
+            <button class="icon-btn small" data-track="delete" data-key="D" title="Delete (Shift+click to force)" onClick={(e) => deleteMessage(m, e.shiftKey)}>
               <Icon name="trash" size={14} />
             </button>
           )}

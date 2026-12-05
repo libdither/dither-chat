@@ -2,9 +2,11 @@
  * What each thing's right-click menu (or long-press sheet) holds, in Discord's names and order where Discord has
  * the same action. The reasoning per surface is in docs/menus.md.
  */
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { isLottie } from './Sticker.tsx';
 import type * as P from '@dither-chat/protocol';
-import { followedPostOf, NETWORK_META, PICTURE_LAYOUTS, RULE_LABEL, RULE_LEVELS, showsInline } from '@dither-chat/protocol';
+import { followedPostOf, NETWORK_META, PICTURE_LAYOUTS, REACTION_RULES, RULE_LABEL, RULE_LEVELS, showsInline } from '@dither-chat/protocol';
+import { emojiNow, loadEmoji, searchEmoji, skinOf } from '../emoji.ts';
 import { fullTime } from '../format.ts';
 import { noteRowRead } from '../activity.ts';
 import { AUTOMATIC, OLDER_RULE, authorName, convTitle, deepLink, directsOf, effectiveLevel, externalProfile, frozenPlaceOf, heldHere, netName, placePref, plainBody, ruleOn, spaceLink, sumUnread, unreadOf, zulipMessageLink, type Level } from '../model.ts';
@@ -16,18 +18,17 @@ import { answer, saidOf } from '../loudness.ts';
 import { phone } from '../phone.ts';
 import { desk, openLink } from '../desk.ts';
 import { asLabel, downloadsAs, hubMedia } from '../download.ts';
-import { pickerFor, quickReactions, reactionScope, reactorsFor, replacing, toggleReaction } from '../reactions.ts';
+import { addLook, hasMine, knownReactionContext, pickerFor, quickReactions, reactionContext, reactionScope, reactorsFor, replacing, toggleReaction, type Picked } from '../reactions.ts';
 import { clearReactions, moderatorDelete, moderatorRemoveEmbeds, modOf } from '../moderate.ts';
-import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openProfile, rev, setRule, startEditing, toast } from '../state.ts';
+import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openProfile, pref, rev, setRule, startEditing, toast } from '../state.ts';
 import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
 import { MarkToggles, tierHeading, tierIcon } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
-import { closeMenu, copy, groups, menuPoint, openMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
+import { closeMenu, copy, groups, menuPoint, openMenu, type MenuEntry, type MenuSpec, type PaletteHeadCtx } from './ContextMenu.tsx';
 import { DEVICE_LEVELS } from './DeviceRules.tsx';
 import { forwarding } from './Forward.tsx';
 import { appsFor, can } from '../apps.ts';
-import { addLook } from '../reactions.ts';
 import { Icon } from './icons.tsx';
 import { nicknameEntries } from './Nickname.tsx';
 import { openAbout } from '../opening.ts';
@@ -74,8 +75,8 @@ function QuickReactions({ m, close, sheet }: { m: P.MessageView; close: () => vo
   const swap = replacing(m);
   return (
     <div class={sheet ? 'sheet-quick' : 'cm-quick'}>
-      {quickReactions(m.network, sheet ? 6 : 4).map((k, i) => (
-        <button class={swap?.key === k ? 'on' : ''} data-key={sheet ? undefined : String(i + 1)} data-track="quick reaction" aria-label={`React ${k}`} title={swap ? (swap.key === k ? `Take back your ${k}` : `Replace your reaction with ${k}`) : `React ${k}${sheet ? '' : ` (${i + 1})`}`} onClick={pick(k)}>
+      {quickReactions(m.network, 10).map((k) => (
+        <button class={swap?.key === k ? 'on' : ''} data-track="quick reaction" aria-label={`React ${k}`} title={swap ? (swap.key === k ? `Take back your ${k}` : `Replace your reaction with ${k}`) : `React ${k}`} onClick={pick(k)}>
           {k}
         </button>
       ))}
@@ -91,6 +92,208 @@ function QuickReactions({ m, close, sheet }: { m: P.MessageView; close: () => vo
         >
           <Icon name={addLook(m).icon} size={22} />
         </button>
+      )}
+    </div>
+  );
+}
+
+interface SearchHit extends Picked {
+  label: string;
+}
+
+/** Top of the desktop message palette: emoji search (activated with S) and up to 10 quick emojis. */
+function MessageEmojiPalette({ m, ctx }: { m: P.MessageView; ctx: PaletteHeadCtx }) {
+  const [q, setQ] = useState('');
+  const [focused, setFocused] = useState(false);
+  const [catalog, setCatalog] = useState(emojiNow);
+  const [rctx, setRctx] = useState(() => knownReactionContext(m.conversationId));
+  const [sel, setSel] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    if (!catalog) void loadEmoji().then((c) => live && setCatalog(c));
+    if (!rctx) void reactionContext(m.conversationId).then((c) => live && setRctx(c));
+    return () => {
+      live = false;
+    };
+  }, [m.conversationId]);
+
+  const query = q.trim().toLowerCase().replace(/^:/, '').replace(/:$/, '');
+  const tone = pref('skinTone') ?? 0;
+  const rules = REACTION_RULES[m.network];
+  const mine = useMemo(() => new Set(m.reactions.filter(hasMine).map((r) => r.key)), [m.reactions]);
+  const swap = replacing(m);
+  const quick = quickReactions(m.network, 10);
+
+  const hits = useMemo<SearchHit[]>(() => {
+    if (!query) return [];
+    const scored: { hit: SearchHit; rank: number }[] = [];
+    for (const pack of rctx?.custom ?? []) {
+      for (const e of pack.emoji) {
+        const n = e.name.toLowerCase();
+        if (!n.includes(query)) continue;
+        scored.push({ hit: { key: e.key, emoji: e, label: `:${e.name}:` }, rank: n === query ? 5 : n.startsWith(query) ? 3 : 1 });
+      }
+    }
+    if (catalog) {
+      for (const e of searchEmoji(catalog, query, 20)) {
+        const exact = e.codes.some((c) => c.toLowerCase() === query);
+        const prefix = !exact && e.codes.some((c) => c.toLowerCase().startsWith(query));
+        scored.push({ hit: { key: skinOf(e, tone), label: `:${e.id}:` }, rank: exact ? 4 : prefix ? 2 : 0 });
+      }
+    }
+    return scored.sort((a, b) => b.rank - a.rank).slice(0, 20).map((x) => x.hit);
+  }, [query, rctx, catalog, tone]);
+
+  useEffect(() => setSel(0), [query]);
+
+  const pick = (p: Picked) => {
+    ctx.close();
+    void toggleReaction(m, p);
+  };
+
+  const onSearchKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (q) {
+        setQ('');
+        ctx.returnFocus();
+      } else {
+        ctx.close();
+      }
+      return;
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.returnFocus();
+      return;
+    }
+    if (!query) return;
+    if (e.key === 'ArrowRight' && hits.length) {
+      e.preventDefault();
+      setSel((i) => (i + 1) % hits.length);
+    } else if (e.key === 'ArrowLeft' && hits.length) {
+      e.preventDefault();
+      setSel((i) => (i - 1 + hits.length) % hits.length);
+    } else if (e.key === 'ArrowDown' && hits.length) {
+      e.preventDefault();
+      setSel((i) => Math.min(hits.length - 1, i + (hits.length > 10 ? 10 : 1)));
+    } else if (e.key === 'ArrowUp' && hits.length) {
+      e.preventDefault();
+      setSel((i) => Math.max(0, i - (hits.length > 10 ? 10 : 1)));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = hits[sel] ?? (rules.freeText && q.trim() ? { key: q.trim() } : null);
+      if (target) pick(target);
+    }
+  };
+
+  const openFull = () => {
+    ctx.close();
+    pickerFor.value = { message: m, anchor: menuPoint() };
+  };
+
+  return (
+    <div class="cm-emoji-box">
+      <label class={`cm-esearch ${focused ? 'focused' : ''}`}>
+        <Icon name="search" size={14} class="cm-esearch-ic" />
+        <input
+          ref={ctx.searchRef}
+          type="text"
+          class="cm-esearch-input"
+          value={q}
+          placeholder={rules.freeText ? 'Search emoji or type text…' : 'Search emoji…'}
+          aria-label="Search emoji"
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          onInput={(e) => setQ((e.currentTarget as HTMLInputElement).value)}
+          onKeyDown={onSearchKey}
+        />
+        {q ? (
+          <button
+            type="button"
+            class="cm-esearch-clear"
+            aria-label="Clear search"
+            onClick={(e) => {
+              e.preventDefault();
+              setQ('');
+              ctx.searchRef.current?.focus();
+            }}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        ) : (
+          !focused && <kbd class="cm-esearch-key">S</kbd>
+        )}
+      </label>
+
+      {query ? (
+        <div class="cm-emoji-results">
+          {hits.length > 0 ? (
+            hits.map((h, i) => (
+              <button
+                key={h.key}
+                type="button"
+                class={`cm-ebtn ${mine.has(h.key) ? 'on' : ''} ${i === sel ? 'sel' : ''}`}
+                data-track="emoji search reaction"
+                aria-label={`React ${h.label}`}
+                title={h.label}
+                onMouseEnter={() => {
+                  setSel(i);
+                  ctx.setFoot(`React ${h.label}`);
+                }}
+                onMouseLeave={() => ctx.setFoot('')}
+                onClick={() => pick(h)}
+              >
+                {h.emoji?.url ? <img class="emoji-img" src={h.emoji.url} alt={h.label} /> : h.key}
+              </button>
+            ))
+          ) : !catalog ? (
+            <div class="cm-emoji-empty">Loading emoji…</div>
+          ) : rules.freeText ? (
+            <button type="button" class="cm-emoji-free" onClick={() => pick({ key: q.trim() })}>
+              React with <b>{q.trim()}</b>
+            </button>
+          ) : (
+            <div class="cm-emoji-empty">No matching emoji</div>
+          )}
+        </div>
+      ) : (
+        <div class="cm-emoji-strip">
+          {quick.map((k) => {
+            const on = swap ? swap.key === k : mine.has(k);
+            const tip = swap ? (swap.key === k ? `Take back ${k}` : `Replace with ${k}`) : `React ${k}`;
+            return (
+              <button
+                key={k}
+                type="button"
+                class={`cm-ebtn ${on ? 'on' : ''}`}
+                data-track="quick reaction"
+                aria-label={`React ${k}`}
+                title={tip}
+                onMouseEnter={() => ctx.setFoot(tip)}
+                onMouseLeave={() => ctx.setFoot('')}
+                onClick={() => pick({ key: k })}
+              >
+                {k}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            class="cm-ebtn cm-emoji-more"
+            data-track="add reaction (other)"
+            aria-label="More reactions"
+            title="All emoji (A)"
+            onMouseEnter={() => ctx.setFoot('All emoji · A')}
+            onMouseLeave={() => ctx.setFoot('')}
+            onClick={openFull}
+          >
+            <Icon name="plus" size={14} />
+          </button>
+        </div>
       )}
     </div>
   );
@@ -165,7 +368,7 @@ function markEntries(m: P.MessageView): MenuEntry[] {
 }
 
 /** `marks` false leaves the two triage marks out: the phone's sheet has them under the reasons (`TriageFoot`). */
-function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): MenuEntry[] {
+function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, palette = false): MenuEntry[] {
   const scope = reactionScope(m.conversationId);
   const self = isSelfIdentity(m.authorId);
   const thread = m.threadId ? db.conversations.get(m.threadId) : null;
@@ -173,56 +376,67 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): M
   const text = m.forward?.text ?? m.body;
   const live = !m.deleted && m.kind !== 'system';
   return groups(
+    palette
+      ? []
+      : [
+          live && scope === 'all' && { kind: 'row', render: (close, sheet) => <QuickReactions m={m} close={close} sheet={sheet} /> },
+          live &&
+            scope === 'all' && {
+              label: replacing(m) ? 'Change Reaction' : 'Add Reaction',
+              icon: addLook(m).icon,
+              hint: 'A',
+              track: 'add reaction',
+              sub: [
+                ...quickReactions(m.network, 10).map((k): MenuEntry => ({ label: k, track: 'add reaction (quick)', run: () => void toggleReaction(m, { key: k }) })),
+                { kind: 'sep' },
+                { label: 'Other Reactions…', icon: 'smilePlus', hint: 'O', track: 'add reaction (other)', run: () => (pickerFor.value = { message: m, anchor: menuPoint() }) },
+              ],
+            },
+        ],
     [
-      live && scope === 'all' && { kind: 'row', render: (close, sheet) => <QuickReactions m={m} close={close} sheet={sheet} /> },
-      live &&
-        scope === 'all' && {
-          label: replacing(m) ? 'Change Reaction' : 'Add Reaction',
-          icon: addLook(m).icon,
-          hint: 'A',
-          track: 'add reaction',
-          sub: [
-            ...quickReactions(m.network, 6).map((k): MenuEntry => ({ label: k, track: 'add reaction (quick)', run: () => void toggleReaction(m, { key: k }) })),
-            { kind: 'sep' },
-            { label: 'Other Reactions…', icon: 'smilePlus', hint: 'O', track: 'add reaction (other)', run: () => (pickerFor.value = { message: m, anchor: menuPoint() }) },
-          ],
-        },
-      m.reactions.length > 0 && {
-        label: 'View Reactions',
-        icon: 'smile',
-        track: 'view reactions',
-        sub: m.reactions.map((r): MenuEntry => ({ track: 'view reactions (one)', label: `${r.emoji ? `:${r.emoji.name}:` : r.key.match(/^(.+):\d+$/) ? `:${r.key.split(':')[0]}:` : r.key}  ${r.count}${r.style === 'super' ? ' ⚡' : ''}`, run: () => (reactorsFor.value = { message: m, key: r.key, style: r.style, anchor: menuPoint() }) })),
-      },
-      // By the reactions, as on the phone's sheet: everything that happened to it, edits, reactions and receipts.
-      hasHistory(m) && { label: 'Message History', icon: 'clock', hint: 'H', track: 'history', run: () => openHistory(m, 'all', menuPoint()) },
-    ],
-    [
-      canEdit(m) && { label: 'Edit Message', icon: 'pencil', hint: 'E', track: 'edit', run: () => startEditing(m) },
       live && onReply && { label: 'Reply', icon: 'reply', hint: 'R', track: 'reply', run: onReply },
       forwardable(m) && { label: 'Forward', icon: 'forward', hint: 'F', track: 'forward', run: () => (forwarding.value = m) },
-      // Apps' message commands (docs/apps.md): listed and run from a dialog of their own.
-      live && can(m.conversationId, 'interactContext') && { label: 'Apps', icon: 'gamepad', track: 'message apps', run: () => (appsFor.value = m) },
-      pinnable(m) && pinEntry(m),
-      canEndPoll(m) && { label: 'End Poll', icon: 'list', track: 'end poll', run: () => confirm('End this poll now? Nobody can vote after.') && void endPoll(m) },
       thread && { label: 'Open Thread', icon: 'thread', hint: 'T', track: 'open thread', run: () => openConv(thread) },
       // Create Thread, Publish (threads.ts).
       ...threadMessageEntries(m),
       !!text.trim() && !m.deleted && m.kind !== 'encrypted' && { label: 'Copy Text', icon: 'copy', hint: 'C', track: 'copy text', run: () => copy(plainBody(text, m.network), 'Text copied') },
+      pinnable(m) && pinEntry(m),
+      canEdit(m) && { label: 'Edit Message', icon: 'pencil', hint: 'E', track: 'edit', run: () => startEditing(m) },
+      m.reactions.length > 0 && {
+        label: 'View Reactions',
+        icon: 'smile',
+        hint: 'V',
+        track: 'view reactions',
+        sub: m.reactions.map((r): MenuEntry => ({ track: 'view reactions (one)', label: `${r.emoji ? `:${r.emoji.name}:` : r.key.match(/^(.+):\d+$/) ? `:${r.key.split(':')[0]}:` : r.key}  ${r.count}${r.style === 'super' ? ' ⚡' : ''}`, run: () => (reactorsFor.value = { message: m, key: r.key, style: r.style, anchor: menuPoint() }) })),
+      },
+      // Everything that happened to the message: edits, reactions and receipts.
+      hasHistory(m) && { label: 'Message History', icon: 'clock', hint: 'H', track: 'history', run: () => openHistory(m, 'all', menuPoint()) },
+      // Apps' message commands (docs/apps.md): listed and run from a dialog of their own.
+      live && can(m.conversationId, 'interactContext') && { label: 'Apps', icon: 'gamepad', track: 'message apps', run: () => (appsFor.value = m) },
+      canEndPoll(m) && { label: 'End Poll', icon: 'list', track: 'end poll', run: () => confirm('End this poll now? Nobody can vote after.') && void endPoll(m) },
       { label: 'Copy Message Link', icon: 'link', hint: 'L', track: 'copy link', run: () => copy(messageLink(m), 'Link copied') },
-    ],
-    [
+      canMarkUnread(m, self) && { label: 'Mark Unread', icon: 'mail', hint: 'U', track: 'mark unread', run: () => void markUnreadFrom(m) },
       m.replyToId && { label: 'Go to Replied Message', icon: 'chevronUp', track: 'go to replied', run: () => document.getElementById(`m-${m.replyToId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) },
       original && { label: 'Go to Original Message', icon: 'external', track: 'go to original', run: () => go({ view: 'inbox', conv: original.conversationId!, msg: original.messageId! }) },
       m.authorId && { label: self ? 'Your Profile' : 'Profile', icon: 'user', track: 'profile', run: () => openProfile(m.authorId) },
+      // Saved on Discord, Remind Me, Remove Embeds, Report (sendingMenu.tsx, docs/sending.md).
+      ...sendingEntries(m),
     ],
-    [canMarkUnread(m, self) && { label: 'Mark Unread', icon: 'mail', hint: 'U', track: 'mark unread', run: () => void markUnreadFrom(m) }],
-    // Saved on Discord, Remind Me, Remove Embeds, Report (sendingMenu.tsx, docs/sending.md).
-    sendingEntries(m),
     marks ? markEntries(m) : [],
     // Google Messages has no unsend: a delete only takes it off your phone.
-    [canDelete(m) && { label: m.network === 'gmessages' ? 'Delete From Your Phone' : 'Delete Message', icon: 'trash', hint: 'Del', danger: true, track: 'delete', run: () => deleteMessage(m) }],
-    moderatorEntries(m),
     [
+      canDelete(m) && {
+        label: m.network === 'gmessages' ? 'Delete From Your Phone' : 'Delete Message',
+        icon: 'trash',
+        hint: 'D',
+        altHints: ['del'],
+        danger: true,
+        track: 'delete',
+        confirm: m.network === 'gmessages' ? 'Delete from your phone?' : 'Delete for everyone?',
+        run: () => deleteMessage(m),
+        forceRun: () => deleteMessage(m, true),
+      },
+      ...moderatorEntries(m),
       // The message in the network's own app, in the account's live view: to check what the hub holds against it (docs/surfaces.md).
       !m.deleted && canReveal(m.conversationId) && { label: revealLabel(m.conversationId), icon: 'monitor', track: 'show in client', run: () => void revealInClient(m.conversationId, m.id) },
       { label: 'Copy Message ID', icon: 'idBadge', track: 'copy message id', run: () => copy(m.nativeId, 'Message ID copied') },
@@ -245,7 +459,18 @@ function moderatorEntries(m: P.MessageView): MenuEntry[] {
   if (!mod) return [];
   const label = (r: P.ReactionView) => (r.emoji ? `:${r.emoji.name}:` : r.key.match(/^(.+):\d+$/) ? `:${r.key.split(':')[0]}:` : r.key);
   return [
-    mod.delete && m.kind !== 'system' && { label: 'Delete Message (Moderator)', icon: 'trash', danger: true, track: 'mod delete', run: () => moderatorDelete(m) },
+    mod.delete &&
+      m.kind !== 'system' && {
+        label: 'Delete Message (Moderator)',
+        icon: 'trash',
+        hint: canDelete(m) ? undefined : 'D',
+        altHints: canDelete(m) ? undefined : ['del'],
+        danger: true,
+        track: 'mod delete',
+        confirm: 'Delete as moderator for everyone?',
+        run: () => moderatorDelete(m),
+        forceRun: () => moderatorDelete(m, true),
+      },
     mod.embeds && m.embeds.length > 0 && { label: 'Remove Embeds (Moderator)', icon: 'eyeOff', danger: true, track: 'mod embeds', run: () => moderatorRemoveEmbeds(m) },
     mod.reactions &&
       m.reactions.length > 0 && {
@@ -263,7 +488,17 @@ function moderatorEntries(m: P.MessageView): MenuEntry[] {
 }
 
 export function messageMenu(m: P.MessageView, onReply?: () => void): MenuSpec {
-  return { label: 'Message actions', track: 'message menu', items: messageEntries(m, onReply, !phone.value), head: <MessageHead m={m} />, foot: <TriageFoot m={m} /> };
+  const desktop = !phone.value;
+  const canReact = !m.deleted && m.kind !== 'system' && reactionScope(m.conversationId) === 'all';
+  return {
+    label: 'Message actions',
+    track: 'message menu',
+    layout: desktop ? 'palette' : 'list',
+    paletteHead: desktop && canReact ? (ctx) => <MessageEmojiPalette m={m} ctx={ctx} /> : undefined,
+    items: messageEntries(m, onReply, desktop, desktop),
+    head: <MessageHead m={m} />,
+    foot: <TriageFoot m={m} />,
+  };
 }
 
 // ------------------------------------------------------------------ attachments and links

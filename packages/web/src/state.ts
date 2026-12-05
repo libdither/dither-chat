@@ -1477,8 +1477,8 @@ export async function editMessage(m: P.MessageView, body: string) {
     if (!editing.value) editing.value = m;
   }
 }
-export function deleteMessage(m: P.MessageView) {
-  if (!confirm('Delete this message for everyone? This goes to the network and cannot be undone.')) return;
+export function deleteMessage(m: P.MessageView, force = false) {
+  if (!force && !confirm('Delete this message for everyone? This goes to the network and cannot be undone.')) return;
   api(`/api/messages/${m.id}/delete`, { body: {} }).catch((e) => toast({ kind: 'error', title: 'Could not delete', body: e.message }));
 }
 

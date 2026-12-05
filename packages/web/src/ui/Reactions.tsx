@@ -156,7 +156,7 @@ export function HoverReactions({ m }: { m: P.MessageView }) {
     return (
       <>
         {live.map((k, i) => (
-          <button key={k} class="icon-btn small emoji" data-key={String(i + 1)} title={`React ${k} (${i + 1})`} onClick={() => toggleReaction(m, { key: k })}>
+          <button key={k} class="icon-btn small emoji" data-key={String(i + 1)} title={`React ${k}`} onClick={() => toggleReaction(m, { key: k })}>
             {k}
           </button>
         ))}
@@ -326,7 +326,7 @@ export function HoverReactions({ m }: { m: P.MessageView }) {
             data-key={String(i + 1)}
             class={`icon-btn small emoji${swap?.key === k ? ' on' : ''}${drag?.target === i ? ' drag-over' : ''}`}
             aria-pressed={swap?.key === k}
-            title={!swap ? `React ${k} (${i + 1})` : swap.key === k ? `Take back your ${k} (${i + 1})` : `Replace your ${keyText(swap)} with ${k} (${i + 1})`}
+            title={!swap ? `React ${k}` : swap.key === k ? `Take back your ${k}` : `Replace your ${keyText(swap)} with ${k}`}
             onClick={() => {
               if (s.suppressClick) {
                 s.suppressClick = false;

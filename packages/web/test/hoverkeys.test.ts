@@ -47,13 +47,16 @@ describe('1-key hover shortcuts in Browse mode', () => {
     expect(readHoverKey(k('1', { ctrl: true }))).toBeNull();
   });
 
-  test('action letters and Delete map to hover hints', () => {
+  test('action letters, Delete and Shift+D map to hover hints', () => {
     expect(readHoverKey(k('r'))).toEqual({ kind: 'action', hint: 'r' });
     expect(readHoverKey(k('e'))).toEqual({ kind: 'action', hint: 'e' });
     expect(readHoverKey(k('f'))).toEqual({ kind: 'action', hint: 'f' });
     expect(readHoverKey(k('d'))).toEqual({ kind: 'action', hint: 'd' });
     expect(readHoverKey(k('m'))).toEqual({ kind: 'action', hint: 'm' });
     expect(readHoverKey(k('Delete'))).toEqual({ kind: 'action', hint: 'del' });
+    expect(readHoverKey(k('D', { shift: true }))).toEqual({ kind: 'action', hint: 'd', force: true });
+    expect(readHoverKey(k('D', { shift: true, typing: true }))).toBeNull();
+    expect(readHoverKey(k('D', { shift: true, ctrl: true }))).toBeNull();
   });
 
   test('I returns focus to the composer', () => {
