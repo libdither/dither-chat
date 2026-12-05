@@ -240,15 +240,15 @@ test("a group's or channel's own picture over the sender's; a DM, or a group wit
 const titles = (w: ReturnType<typeof worker>) => w.shown.at(-1)!.o.actions.map((a: any) => a.title);
 const base = { title: 't', conversationId: 'cnv_1', messageId: 'msg_1' };
 
-test('the actions go by how it reached you: a sound "Worth it" and "Could have waited", a silent one Reply and "Louder", a list row "Quieter" and "Louder"', async () => {
+test('the actions go by how it reached you: a sound "Worth it" and "Could have waited", a silent Show or list row "Quieter" and "Louder"', async () => {
   const w = worker();
   await w.push({ ...base, canReply: true, tier: 'push', level: 'push' });
   // A browser shows two: both answers.
   expect(titles(w)).toEqual(['Worth it', 'Could have waited']);
   expect(actions(w)).toEqual(['worth', 'could_wait']);
   await w.push({ ...base, canReply: true, tier: 'quiet', level: 'quiet' });
-  expect(titles(w)).toEqual(['Reply', 'Louder']);
-  expect(actions(w)).toEqual(['reply', 'louder']);
+  expect(titles(w)).toEqual(['Quieter', 'Louder']);
+  expect(actions(w)).toEqual(['quieter', 'louder']);
   await w.push({ ...base, canReply: true, tier: 'digest', level: 'quiet' });
   expect(titles(w)).toEqual(['Quieter', 'Louder']);
   expect(actions(w)).toEqual(['quieter', 'louder']);
@@ -257,7 +257,7 @@ test('the actions go by how it reached you: a sound "Worth it" and "Could have w
   await firefox.push({ ...base, canReply: true, tier: 'push' });
   expect(titles(firefox)).toEqual(['Worth it', 'Could have waited']);
   await firefox.push({ ...base, tier: 'quiet' });
-  expect(titles(firefox)).toEqual(['Louder']);
+  expect(titles(firefox)).toEqual(['Quieter', 'Louder']);
   await firefox.push({ ...base, tier: 'digest' });
   expect(titles(firefox)).toEqual(['Quieter', 'Louder']);
   // Without the message's id there is nothing to answer: it opens, as before.
@@ -276,12 +276,14 @@ test('an answer from a notification goes to the loudness answers; mail\'s "Less 
   expect(w.fetched.at(-1)).toMatchObject({ url: '/api/loudness/answers', method: 'POST', body: { messageId: 'msg_1', answer: 'could_wait', source: 'notification' } });
   await w.click({ ...base }, 'louder');
   expect(w.fetched.at(-1)).toMatchObject({ url: '/api/loudness/answers', body: { answer: 'louder' } });
+  await w.click({ ...base }, 'quieter');
+  expect(w.fetched.at(-1)).toMatchObject({ url: '/api/loudness/answers', body: { messageId: 'msg_1', answer: 'quieter', source: 'notification' } });
   await w.click({ ...base, messageId: 'mml_1' }, 'less');
   expect(w.fetched.at(-1)).toMatchObject({ url: '/api/messages/mml_1/feedback', body: { less: true } });
   // A notification shown before the scale still carries the old marks.
   await w.click({ ...base }, 'wrong');
   expect(w.fetched.at(-1)).toMatchObject({ url: '/api/messages/msg_1/feedback', body: { alert: false } });
-  expect(w.closed).toHaveLength(4);
+  expect(w.closed).toHaveLength(5);
 });
 
 test('only an alert may sound: a Conversation and a list row are silent, whatever else the push says', async () => {
@@ -313,7 +315,7 @@ test('a hub from before the tiers says only the level: quiet is a silent Convers
   const w = worker();
   await w.push({ ...base, canReply: true, level: 'quiet' });
   expect(w.shown.at(-1)!.o).toMatchObject({ silent: true, renotify: false });
-  expect(titles(w)).toEqual(['Reply', 'Louder']);
+  expect(titles(w)).toEqual(['Quieter', 'Louder']);
   await w.push({ ...base, canReply: true, level: 'push' });
   expect(w.shown.at(-1)!.o).toMatchObject({ silent: false, renotify: true });
   expect(titles(w)).toEqual(['Worth it', 'Could have waited']);
