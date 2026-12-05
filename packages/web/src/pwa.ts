@@ -51,7 +51,7 @@ function busy(): string[] {
     verifying: !!document.querySelector('.verify-device'),
     layers: layerCount(),
     menus: document.querySelectorAll('.menu-anchor > .menu').length,
-    detached: !!document.querySelector('.jump-latest'),
+    detached: !!document.querySelector('.jump-latest[data-detached]'),
     // Half a screen or more up from the newest (column-reverse: scrollTop 0 there, negative above): a reload would put
     // you back at the bottom.
     scrolledUp: [...document.querySelectorAll<HTMLElement>('.timeline-scroll')].some((el) => el.clientHeight > 0 && Math.abs(el.scrollTop) > el.clientHeight / 2),

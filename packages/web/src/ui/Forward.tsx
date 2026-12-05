@@ -16,10 +16,12 @@ import { Avatar, Modal, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { openConv } from '../opening.ts';
 import { isQuietConv } from '../feed.ts';
+import { forwardSummary, nextForwardIndex } from '../forward.ts';
 
 export const forwarding = signal<P.MessageView | null>(null);
 
 const MAX = 5;
+const LIMIT = 80;
 
 function sender(c: P.ConversationView): P.AccountView | null {
   const accs = c.vantages.map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a);
@@ -46,7 +48,10 @@ function ForwardDialog({ m, onClose }: { m: P.MessageView; onClose: () => void }
   const [picked, setPicked] = useState<string[]>([]);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [active, setActive] = useState(0);
   const search = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const byKeys = useRef(false);
   // Preact leaves autofocus to the browser, which honours it only while a page loads. On a phone, no keyboard unasked.
   useEffect(() => void (!phone.value && search.current?.focus()), []);
   const all = useMemo(
@@ -57,7 +62,20 @@ function ForwardDialog({ m, onClose }: { m: P.MessageView; onClose: () => void }
     [rev.value],
   );
   const needle = q.trim().toLowerCase();
-  const shown = (needle ? all.filter((c) => `${convTitle(c)} ${convLabel(c)} ${where(c)}`.toLowerCase().includes(needle)) : all).slice(0, 80);
+  const matched = needle ? all.filter((c) => `${convTitle(c)} ${convLabel(c)} ${where(c)}`.toLowerCase().includes(needle)) : all;
+  const shown = matched.slice(0, LIMIT);
+  const rows = shown.map((c) => {
+    const on = picked.includes(c.id);
+    const blocked = sendBlocker(c, sender(c));
+    const atCap = !on && picked.length >= MAX;
+    return { c, on, blocked, atCap, disabled: !!blocked || atCap };
+  });
+  const activeIdx = rows.length ? Math.max(0, Math.min(active, rows.length - 1)) : -1;
+  useEffect(() => {
+    if (!byKeys.current) return;
+    byKeys.current = false;
+    listRef.current?.querySelector('.fwd-row.active')?.scrollIntoView({ block: 'nearest' });
+  }, [activeIdx, q]);
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : p.length >= MAX ? p : [...p, id]));
   const send = async () => {
     if (!picked.length || busy) return;
@@ -66,28 +84,59 @@ function ForwardDialog({ m, onClose }: { m: P.MessageView; onClose: () => void }
       const r = await api<{ results: P.ForwardResult[] }>(`/api/messages/${m.id}/forward`, {
         body: { targets: picked.map((id) => ({ conversationId: id, ...(pref('sendAs')[id] ? { accountId: pref('sendAs')[id] } : {}) })), ...(note.trim() ? { note: note.trim() } : {}) },
       });
-      const failed = r.results.filter((x) => !x.ok);
-      const skipped = [...new Set(r.results.flatMap((x) => x.skipped ?? []))];
-      if (!failed.length) {
-        toast({ kind: 'info', title: r.results.length === 1 ? `Forwarded to ${convTitle(db.conversations.get(r.results[0].conversationId))}` : `Forwarded to ${r.results.length} conversations`, body: skipped.length ? `Left out: ${skipped.join(', ')}` : '' }, 3000);
-        onClose();
-      } else {
-        toast({ kind: 'error', title: `Could not forward to ${failed.map((x) => convTitle(db.conversations.get(x.conversationId))).join(', ')}`, body: failed.map((x) => x.error).filter(Boolean).join('; ') });
-        setPicked(failed.map((x) => x.conversationId));
-      }
+      const summary = forwardSummary(r.results, (id) => convTitle(db.conversations.get(id)));
+      toast({ kind: summary.kind, title: summary.title, body: summary.body }, summary.kind === 'info' ? 3000 : undefined);
+      if (!summary.failedIds.length) onClose();
+      else setPicked(summary.failedIds);
     } catch (e: any) {
       toast({ kind: 'error', title: 'Could not forward', body: e.message });
     } finally {
       setBusy(false);
     }
   };
+  const onSearchKeyDown = (e: KeyboardEvent) => {
+    if (e.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!rows.length) return;
+      e.preventDefault();
+      byKeys.current = true;
+      setActive(nextForwardIndex(rows, activeIdx, e.key === 'ArrowDown' ? 1 : -1));
+    } else if (e.key === 'Enter') {
+      if ((e.ctrlKey || e.metaKey) && picked.length) {
+        e.preventDefault();
+        void send();
+        return;
+      }
+      const row = activeIdx >= 0 ? rows[activeIdx] : undefined;
+      if (row && !row.disabled) {
+        e.preventDefault();
+        toggle(row.c.id);
+      }
+    }
+  };
+  const full = picked.length >= MAX;
   return (
     <Modal title="Forward To" onClose={onClose}>
       <div class="fwd">
-        <p class="fwd-sub">Pick up to {MAX} places, on any account and any network.</p>
+        <div class="fwd-head">
+          <p class="fwd-sub">{full ? `Up to ${MAX} places at once — remove one to pick another.` : `Pick up to ${MAX} places, on any account and any network.`}</p>
+          <span class={`fwd-cap${full ? ' full' : ''}`} aria-live="polite">
+            {picked.length}/{MAX}
+          </span>
+        </div>
         <label class="search fwd-search">
           <Icon name="search" size={15} />
-          <input ref={search} placeholder="Search conversations" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
+          <input
+            ref={search}
+            placeholder="Search conversations"
+            value={q}
+            aria-activedescendant={activeIdx >= 0 ? `fwd-opt-${rows[activeIdx].c.id}` : undefined}
+            onInput={(e) => {
+              setQ((e.target as HTMLInputElement).value);
+              setActive(0);
+            }}
+            onKeyDown={onSearchKeyDown}
+          />
         </label>
         {picked.length > 0 && (
           <div class="fwd-chips">
@@ -103,14 +152,22 @@ function ForwardDialog({ m, onClose }: { m: P.MessageView; onClose: () => void }
             })}
           </div>
         )}
-        <div class="fwd-list" role="listbox" aria-multiselectable="true">
-          {shown.map((c) => {
-            const on = picked.includes(c.id);
-            const blocked = sendBlocker(c, sender(c));
+        <div class="fwd-list" ref={listRef} role="listbox" aria-multiselectable="true">
+          {rows.map(({ c, on, blocked, atCap, disabled }, idx) => {
             const person = c.peerPersonId ? db.persons.get(c.peerPersonId) : null;
             const com = communitiesOf(c)[0];
+            const isActive = idx === activeIdx;
             return (
-              <button class={`fwd-row ${on ? 'on' : ''}`} role="option" aria-selected={on} disabled={!!blocked || (!on && picked.length >= MAX)} title={blocked ?? undefined} onClick={() => toggle(c.id)}>
+              <button
+                id={`fwd-opt-${c.id}`}
+                class={`fwd-row${on ? ' on' : ''}${isActive ? ' active' : ''}`}
+                role="option"
+                aria-selected={on}
+                disabled={disabled}
+                title={blocked ?? (atCap ? `Up to ${MAX} places at once` : undefined)}
+                onMouseMove={() => !disabled && active !== idx && setActive(idx)}
+                onClick={() => toggle(c.id)}
+              >
                 <Avatar id={person?.id ?? com?.id ?? c.id} name={convTitle(c)} url={person?.avatar ?? (c.shape === 'channel' || c.shape === 'thread' ? com?.icon : c.avatar) ?? c.avatar} size={32} square={c.shape !== 'direct'} network={c.network} />
                 <span class="fwd-row-text">
                   <b>{c.shape === 'channel' || c.shape === 'thread' ? `#${convTitle(c)}` : convTitle(c)}</b>
@@ -123,7 +180,12 @@ function ForwardDialog({ m, onClose }: { m: P.MessageView; onClose: () => void }
               </button>
             );
           })}
-          {!shown.length && <div class="fwd-empty">Nothing matches “{q}”.</div>}
+          {matched.length > LIMIT && (
+            <div class="fwd-more">
+              Showing {LIMIT} of {matched.length} — search to narrow
+            </div>
+          )}
+          {!rows.length && <div class="fwd-empty">Nothing matches “{q}”.</div>}
         </div>
         <ForwardPreview m={m} />
         <div class="fwd-send">
