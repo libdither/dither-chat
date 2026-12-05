@@ -116,14 +116,14 @@ It runs when the list is first asked for, when it is older than 15 minutes, a fe
 refresh button. On a copy of a large hub it takes about a second. Until the next run, the list it hands out leaves out
 any pair that has become one person since, or whose side was merged away.
 
-**Pictures.** The hub decodes no images, so the page hashes them: `GET /api/matches/pictures` hands it pictures to
-hash (the sides of pairs first, then people you have direct chats or groups with, then up to 300 people seen at
-events, the latest first: docs/events.md "People"), the page draws each to a 9×8 canvas
-and makes a 64-bit difference hash, and `POST /api/matches/pictures` stores them in `picture_hash` with the URL they
-came from, so a changed picture is hashed again. The status line says "Comparing pictures" while it works, and once
-the page has sent its hashes it asks for a new run, so the list it shows has what the pictures said. A mostly flat
-picture (one colour with initials, as many networks make for people without one) hashes within a few bits of every
-other such picture, so a hash with fewer than 12 bits set is left out.
+**Pictures.** The browser hashes profile pictures into 64-bit difference hashes (`picture_hash` via
+`GET/POST /api/matches/pictures`, skipping mostly flat letter pictures with fewer than 12 bits set). In addition,
+on real hubs (off on demo worlds or with `DITHER_VISION_EMBED=off`), an on-demand local worker (`vision-worker.ts`)
+embeds prioritized avatars already cached in `media-cache/` using quantized CLIP-ViT-B/32 (`onnxruntime-web` WASM,
+85 MB model downloaded once into `models/` with SHA-256 verification, zero GPU VRAM, worker terminated after 2 min
+idle). Embeddings are stored as 512-byte int8 vectors in `picture_embed`, mean-centered across the hub with
+generic/default avatars filtered out, indexed with 6×16-bit SimHash LSH bands for blocking, and scored via
+`max(dHash, CLIP)` so cropped, filtered, or re-uploaded avatars match without ever double-counting.
 
 ## The page
 

@@ -15,6 +15,7 @@ import { solveComponent } from '../src/match-cluster.ts';
 import { crowdStrangerPenalty, moderateLogOdds, placeOverlapLLR, propagateBridges } from '../src/match-graph.ts';
 import { buildDiurnalProfile, diurnalLLR, extractSelfClaims, normalizeSharedUrl } from '../src/match-history.ts';
 import { CharLM, channelEditCost, editDistance, nullFreq, priorLogOdds, softMatchLLR } from '../src/match-info.ts';
+import { centerVisionEmbeddings, dequantizeVision, l2Normalize, quantizeVision, VISION_MODEL, visionCosine, visionLLR, visionSimHashBands } from '../src/match-vision.ts';
 import { claimsOf, domainKey, fitScales, jaroWinkler, nameHandle, norm, ownKeys, pairKey, phoneKey, puppetOf, run } from '../src/matches.ts';
 import { keepAbout } from '../src/people.ts';
 import { READING, ReadingPace } from '../src/readingpace.ts';
@@ -1369,6 +1370,131 @@ describe('chat-history mining and uncertainty-driven profile collection (PR 3)',
       // 25 hours later, backoff expired and flaky-u is retried.
       clock.now = () => at(13, 2);
       expect(await c3.tick()).toEqual([xid('flaky-u')]);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('local CLIP vision avatar embeddings', () => {
+  const makeVec = (seed: number, dims = 512): Float32Array => {
+    const out = new Float32Array(dims);
+    let x = seed >>> 0 || 1;
+    for (let i = 0; i < dims; i++) {
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      out[i] = ((x >>> 0) / 0x7fffffff) - 1;
+    }
+    return l2Normalize(out);
+  };
+
+  test('quantization round-trip, SimHash bands, generic filtering, and visionLLR thresholds behave cleanly', () => {
+    const v = makeVec(42);
+    const { blob, scale } = quantizeVision(v);
+    expect(blob.byteLength).toBe(512);
+    const back = dequantizeVision(blob, scale)!;
+    expect(back).not.toBeNull();
+    expect(visionCosine(v, back)).toBeGreaterThan(0.999);
+    expect(visionSimHashBands(v)).toHaveLength(6);
+
+    // 5 identical avatars among 24 distinct ones get flagged as generic/default.
+    const raw = new Map<string, Float32Array>();
+    const def = makeVec(999);
+    for (let i = 0; i < 6; i++) raw.set(`def-${i}`, def);
+    for (let i = 0; i < 20; i++) raw.set(`uniq-${i}`, makeVec(1000 + i));
+    const { centered, generic } = centerVisionEmbeddings(raw);
+    expect(generic.has('def-0')).toBe(true);
+    expect(generic.has('uniq-0')).toBe(false);
+    expect(centered.has('uniq-0')).toBe(true);
+
+    expect(visionLLR(0.45, true)).toBeNull();
+    expect(visionLLR(0.56, false)).toBeNull();
+    expect(visionLLR(0.56, true)!.weight).toBeGreaterThan(1.0);
+    expect(visionLLR(0.70, false)!.weight).toBeGreaterThan(2.5);
+    expect(visionLLR(0.85, false)!.weight).toBeGreaterThan(3.8);
+  });
+
+  test('hub run() blocks and scores cropped avatars via CLIP without double-counting dHash or matching generic defaults', () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-match-vision-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const dc = s.createAccount({ network: 'discord', label: 'dc', color: '#111', adapter: 'discord' });
+      const sg = s.createAccount({ network: 'signal', label: 'sg', color: '#222', adapter: 'signal' });
+      s.ingest(dc, { t: 'status', status: 'online', self: { nativeId: 'me-d', displayName: 'Me', isSelf: true } });
+      s.ingest(sg, { t: 'status', status: 'online', self: { nativeId: 'me-s', displayName: 'Me', isSelf: true } });
+
+      // Pair 1: completely different names/handles and unrelated dHashes, but nearly identical CLIP embeddings (cropped avatar).
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'crop-d', handle: 'pinecone88', displayName: 'Pinecone', avatarUrl: 'https://img.example/crop-d.png' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'crop-s', handle: 'marigold77', displayName: 'Marigold', avatarUrl: 'https://img.example/crop-s.png' } });
+      // Pair 2: BOTH exact dHash AND identical CLIP embedding -> must emit only ONE picture evidence row (max, not sum).
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'both-d', handle: 'solstice4', displayName: 'Solstice', avatarUrl: 'https://img.example/both-d.png' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'both-s', handle: 'solstice4', displayName: 'Solstice', avatarUrl: 'https://img.example/both-s.png' } });
+      // Generic default avatar shared by 6 accounts -> must NOT match.
+      for (let i = 0; i < 6; i++) {
+        const net = i % 2 === 0 ? dc : sg;
+        s.ingest(net, { t: 'identity', identity: { nativeId: `gen-${i}`, displayName: `User${i}X`, avatarUrl: `https://img.example/gen-${i}.png` } });
+      }
+      // Filler distinct avatars so mean-centering runs cleanly.
+      for (let i = 0; i < 16; i++) {
+        s.ingest(dc, { t: 'identity', identity: { nativeId: `fill-${i}`, displayName: `Fill${i}`, avatarUrl: `https://img.example/fill-${i}.png` } });
+      }
+
+      const now = Date.now();
+      const putEmb = s.db.query('INSERT INTO picture_embed (identity_id, url, model, vec, scale, at) VALUES (?, ?, ?, ?, ?, ?)');
+      const saveV = (id: string, url: string, v: Float32Array) => {
+        const { blob, scale } = quantizeVision(v);
+        putEmb.run(id, url, VISION_MODEL, blob, scale, now);
+      };
+
+      const vCropA = makeVec(101);
+      const vCropNoise = makeVec(102);
+      const vCropB = l2Normalize(Float32Array.from(vCropA, (x, i) => 0.94 * x + 0.1 * vCropNoise[i]));
+      saveV(did('crop-d'), 'https://img.example/crop-d.png', vCropA);
+      saveV(sid('crop-s'), 'https://img.example/crop-s.png', vCropB);
+      // Unrelated dHashes for crop-d / crop-s (32 bits apart)
+      s.db.query('INSERT INTO picture_hash (identity_id, url, hash, at) VALUES (?, ?, ?, ?)').run(did('crop-d'), 'https://img.example/crop-d.png', 'a5a5a5a5a5a5a5a5', now);
+      s.db.query('INSERT INTO picture_hash (identity_id, url, hash, at) VALUES (?, ?, ?, ?)').run(sid('crop-s'), 'https://img.example/crop-s.png', '5a5a5a5a5a5a5a5a', now);
+
+      const vBoth = makeVec(202);
+      saveV(did('both-d'), 'https://img.example/both-d.png', vBoth);
+      saveV(sid('both-s'), 'https://img.example/both-s.png', vBoth);
+      s.db.query('INSERT INTO picture_hash (identity_id, url, hash, at) VALUES (?, ?, ?, ?)').run(did('both-d'), 'https://img.example/both-d.png', 'f0e1d2c3b4a59687', now);
+      s.db.query('INSERT INTO picture_hash (identity_id, url, hash, at) VALUES (?, ?, ?, ?)').run(sid('both-s'), 'https://img.example/both-s.png', 'f0e1d2c3b4a59687', now);
+
+      const vGen = makeVec(303);
+      for (let i = 0; i < 6; i++) {
+        saveV(i % 2 === 0 ? did(`gen-${i}`) : sid(`gen-${i}`), `https://img.example/gen-${i}.png`, vGen);
+      }
+      for (let i = 0; i < 16; i++) {
+        saveV(did(`fill-${i}`), `https://img.example/fill-${i}.png`, makeVec(500 + i));
+      }
+
+      // Add an unembedded identity with an avatar and a DM message to verify embedPictures queues it.
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'todo-emb', displayName: 'TodoEmb', avatarUrl: 'https://img.example/todo.png' } });
+      s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'dm-todo', shape: 'direct', participants: ['me-d', 'todo-emb'] } });
+      s.ingest(dc, { t: 'message', message: { nativeId: 'm-todo', conversation: 'dm-todo', author: 'todo-emb', ts: now, body: 'hi there' } });
+
+      const r = run(s.db);
+      const all = [...r.suggestions, ...r.faint];
+
+      // 1. Cropped avatar pair discovered by SimHash blocking and scored via CLIP.
+      const cropHit = all.find((x) => x.key === pairKey(did('crop-d'), sid('crop-s')));
+      expect(cropHit).toBeDefined();
+      expect(cropHit!.evidence.some((e) => e.kind === 'picture' && e.text.includes('profile picture'))).toBe(true);
+
+      // 2. Both dHash + CLIP pair has exactly ONE picture evidence entry (no double counting).
+      const bothHit = all.find((x) => x.key === pairKey(did('both-d'), sid('both-s')));
+      expect(bothHit).toBeDefined();
+      expect(bothHit!.evidence.filter((e) => e.kind === 'picture')).toHaveLength(1);
+
+      // 3. Generic default avatar accounts do NOT match each other.
+      expect(all.some((x) => x.key === pairKey(did('gen-0'), sid('gen-1')))).toBe(false);
+
+      // 4. embedPictures includes unembedded direct contact and omits already-embedded crop-d.
+      expect(r.embedPictures.some((x) => x.identityId === did('todo-emb'))).toBe(true);
+      expect(r.embedPictures.some((x) => x.identityId === did('crop-d'))).toBe(false);
     } finally {
       s.db.close();
       rmSync(d, { recursive: true, force: true });

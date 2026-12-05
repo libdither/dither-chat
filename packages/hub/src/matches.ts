@@ -25,6 +25,7 @@ import { type ClusterEdge, solveComponent } from './match-cluster.ts';
 import { type BridgeSeed, crowdStrangerPenalty, type GraphSide, moderateLogOdds, normPlace, placeOverlapLLR, type PropagatedFriends, propagateBridges } from './match-graph.ts';
 import { type ChatClaim, type DiurnalProfile, diurnalLLR, mineHistory, type SharedUrlHit } from './match-history.ts';
 import { CharLM, channelEditCost, nullFreq, priorLogOdds, SOFT_TAU, softMatchLLR } from './match-info.ts';
+import { centerVisionEmbeddings, dequantizeVision, VISION_MODEL, visionCosine, visionLLR, visionSimHashBands } from './match-vision.ts';
 
 type Row = Record<string, any>;
 type Network = P.Network;
@@ -39,6 +40,8 @@ export interface MatchRun {
   ask: { key: string; card: string; hash: string }[];
   /** Identities whose picture to hash next (sides of pairs, people you talk to). */
   pictures: { identityId: string; url: string; via: string | null }[];
+  /** Prioritized identities whose cached avatar should be embedded with CLIP next. */
+  embedPictures: { identityId: string; url: string }[];
   ms: number;
 }
 
@@ -425,6 +428,8 @@ interface Side {
   places: Set<string>;
   hasProfile: boolean;
   hashes: bigint[];
+  /** Mean-centered CLIP avatar embeddings for this side's identities (generic/default avatars omitted). */
+  embeds: Float32Array[];
   /** Sides around them: group mates, profile friends; weights by how small the group was. */
   around: Map<string, number>;
   /** Smallest group/server size this side shares with you (2 if direct DM or profile friend, Infinity if none). */
@@ -449,6 +454,8 @@ interface Loaded {
   hashCount: Map<bigint, number>;
   /** Non-flat picture hash per identity id (preserves hashes when splitting merged sides for learning). */
   hashByIdent: Map<string, bigint>;
+  /** Mean-centered CLIP avatar embedding per identity id (preserves embeddings when splitting merged sides). */
+  embedByIdent: Map<string, Float32Array>;
   /** Rare URLs cross-posted by 2–3 sides across different networks within 7 days. */
   sharedUrls: Map<string, SharedUrlHit>;
   /** 24-hour UTC activity fingerprints per side (sides with >= 40 messages). */
@@ -491,6 +498,7 @@ function load(db: Database, now = Date.now()): Loaded {
         places: new Set(),
         hasProfile: false,
         hashes: [],
+        embeds: [],
         around: new Map(),
         minGroupSize: Infinity,
         direct: null,
@@ -561,6 +569,30 @@ function load(db: Database, now = Date.now()): Loaded {
     if (!s.hashes.includes(h)) {
       s.hashes.push(h);
       hashCount.set(h, (hashCount.get(h) ?? 0) + 1);
+    }
+  }
+
+  // Local CLIP avatar embeddings (picture_embed): mean-centered, default/generic avatars filtered out.
+  const rawEmbeds = new Map<string, Float32Array>();
+  try {
+    for (const r of db.query('SELECT identity_id, vec, scale FROM picture_embed WHERE model = ? AND vec IS NOT NULL').all(VISION_MODEL) as Row[]) {
+      if (!sides.has(sideOf.get(r.identity_id) ?? '')) continue;
+      const bytes = r.vec instanceof Uint8Array ? r.vec : new Uint8Array(r.vec);
+      const v = dequantizeVision(bytes, Number(r.scale));
+      if (v) rawEmbeds.set(r.identity_id, v);
+    }
+  } catch {
+    // Table may not exist on older read-only database backups.
+  }
+  const embedByIdent = new Map<string, Float32Array>();
+  if (rawEmbeds.size > 0) {
+    const { centered, generic } = centerVisionEmbeddings(rawEmbeds);
+    for (const [iid, v] of centered) {
+      if (generic.has(iid)) continue;
+      const s = sides.get(sideOf.get(iid) ?? '');
+      if (!s) continue;
+      embedByIdent.set(iid, v);
+      s.embeds.push(v);
     }
   }
 
@@ -646,7 +678,7 @@ function load(db: Database, now = Date.now()): Loaded {
     decisions.set(r.key, { decision: r.decision, until: r.until ?? null, features: r.features ? JSON.parse(r.features) : null });
   }
   const model = new Map<string, { card: string; p: number }>((db.query('SELECT key, card, p FROM match_model').all() as Row[]).map((r) => [r.key, { card: r.card, p: r.p }]));
-  return { sides, sideOf, self, decisions, model, hashCount, hashByIdent, sharedUrls: history.sharedUrls, diurnal: history.diurnal };
+  return { sides, sideOf, self, decisions, model, hashCount, hashByIdent, embedByIdent, sharedUrls: history.sharedUrls, diurnal: history.diurnal };
 }
 
 function addName(s: Side, n: string | null | undefined) {
@@ -744,9 +776,10 @@ function candidates(L: Loaded): Set<string> {
     }
     for (const w of s.words) if (w.length >= 4) put(`w:${w}`, s.id);
     for (const h of s.hashes) for (let b = 0; b < 4; b++) put(`p${b}:${(h >> BigInt(b * 16)) & 0xffffn}`, s.id);
+    for (const v of s.embeds) for (const band of visionSimHashBands(v)) put(band, s.id);
   }
   // Common keys say nothing and cost much: a name forty people share is no lead, a word a dozen share no lead.
-  const LIMIT: Record<string, number> = { k: 8, d: 3, n: 40, w: 12, p: 6, q: 15 };
+  const LIMIT: Record<string, number> = { k: 8, d: 3, n: 40, w: 12, p: 6, v: 8, q: 15 };
   for (const [k, l] of index) {
     if (l.length < 2 || l.length > (LIMIT[k[0]] ?? 6)) continue;
     for (let i = 0; i < l.length; i++) for (let j = i + 1; j < l.length; j++) if (l[i] !== l[j]) pairs.add(pairKey(l[i], l[j]));
@@ -1287,6 +1320,28 @@ function compare(L: Loaded, a: Side, b: Side, stats: CorpusStats, propFriends?: 
   // Diurnal / timezone activity fingerprint (only for active sides with >= 40 messages).
   const diurnalHit = diurnalLLR(L.diurnal.get(a.id), L.diurnal.get(b.id), hasHardLink, ev.some((e) => e.weight > 0));
   if (diurnalHit) add(diurnalHit.kind, diurnalHit.text, diurnalHit.weight);
+
+  // Vision embeddings (CLIP-ViT-B/32): catches cropped, filtered, re-uploaded, or visually matching avatars that
+  // 64-bit grayscale dHash misses. Takes max(dHash, CLIP) so the same picture is never double-counted.
+  if (a.embeds.length && b.embeds.length) {
+    let bestCos = -1;
+    for (const va of a.embeds) {
+      for (const vb of b.embeds) {
+        const c = visionCosine(va, vb);
+        if (c > bestCos) bestCos = c;
+      }
+    }
+    const hasOtherNonPic = ev.some((e) => e.weight > 0 && e.kind !== 'picture');
+    const vis = visionLLR(bestCos, hasOtherNonPic);
+    if (vis) {
+      const picIdx = ev.findIndex((e) => e.kind === 'picture');
+      if (picIdx < 0) {
+        add('picture', vis.text, vis.weight);
+      } else if (vis.weight > ev[picIdx].weight) {
+        ev[picIdx] = { kind: 'picture', text: vis.text, weight: vis.weight };
+      }
+    }
+  }
   if (!hasHardLink) {
     const verA = verifiedByService(a);
     const verB = verifiedByService(b);
@@ -1437,11 +1492,14 @@ function mergedExamples(L: Loaded, stats: CorpusStats): Record<string, number>[]
 function partOf(L: Loaded, s: Side, n: Network): Side {
   const idents = s.idents.filter((i) => i.network === n);
   const hashes: bigint[] = [];
+  const embeds: Float32Array[] = [];
   for (const i of idents) {
     const h = L.hashByIdent.get(i.id);
     if (h !== undefined && !hashes.includes(h)) hashes.push(h);
+    const emb = L.embedByIdent.get(i.id);
+    if (emb) embeds.push(emb);
   }
-  const p: Side = { ...s, id: `${s.id}#${n}`, idents, networks: new Set([n]), names: new Set(), handles: new Set(), words: new Set(), keys: new Map(), claims: [], chatClaims: [], bio: new Set(), links: [], places: new Set(), hashes };
+  const p: Side = { ...s, id: `${s.id}#${n}`, idents, networks: new Set([n]), names: new Set(), handles: new Set(), words: new Set(), keys: new Map(), claims: [], chatClaims: [], bio: new Set(), links: [], places: new Set(), hashes, embeds };
   for (const i of idents) {
     const h = nameHandle(i.network, i.handle);
     for (const x of [i.display_name, i.nickname, h]) addName(p, x);
@@ -1807,8 +1865,8 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
     const hasStrongFriends = ev.some((e) => e.kind === 'friends' && e.weight >= 2.5);
     const missingProfiles = Number(!entry.s.a.hasProfile) + Number(!entry.s.b.hasProfile);
     const missingPictures =
-      (entry.s.a.idents.some((i) => i.avatar_url) && !entry.s.a.hashes.length) ||
-      (entry.s.b.idents.some((i) => i.avatar_url) && !entry.s.b.hashes.length);
+      (entry.s.a.idents.some((i) => i.avatar_url) && !entry.s.a.hashes.length && !entry.s.a.embeds.length) ||
+      (entry.s.b.idents.some((i) => i.avatar_url) && !entry.s.b.hashes.length && !entry.s.b.embeds.length);
     const mod = moderateLogOdds(zCur, { hasHardLink, positiveKinds, hasStrongPicture, hasStrongFriends, missingProfiles, missingPictures });
     if (mod.delta !== 0) {
       entry.p = sigmoid(mod.zMod);
@@ -1839,7 +1897,7 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
     if (!s.a.hasProfile && !s.b.hasProfile) missing.push('Neither profile has been fetched yet');
     else if (!s.a.hasProfile) missing.push(`${s.a.name}'s profile has not been fetched yet`);
     else if (!s.b.hasProfile) missing.push(`${s.b.name}'s profile has not been fetched yet`);
-    if ((s.a.idents.some((i) => i.avatar_url) && !s.a.hashes.length) || (s.b.idents.some((i) => i.avatar_url) && !s.b.hashes.length)) missing.push('Profile pictures have not been compared yet');
+    if ((s.a.idents.some((i) => i.avatar_url) && !s.a.hashes.length && !s.a.embeds.length) || (s.b.idents.some((i) => i.avatar_url) && !s.b.hashes.length && !s.b.embeds.length)) missing.push('Profile pictures have not been compared yet');
     if (entry.p >= 0.25 && entry.p <= 0.9 && !L.model.has(s.key)) missing.push('Local model (jev) has not judged this pair yet');
     return {
       key: s.key,
@@ -1921,6 +1979,37 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
     guests++;
   }
 
+  // Prioritized avatars for local CLIP embedding: shown/faint pairs first, then borderline candidates (>= 5%),
+  // then direct/group contacts. Keeps the active working set tiny (~600-2000 avatars) while covering missed pairs.
+  const embedPictures: MatchRun['embedPictures'] = [];
+  const embedded = new Map<string, string>();
+  try {
+    for (const r of db.query('SELECT identity_id, url FROM picture_embed WHERE model = ?').all(VISION_MODEL) as Row[]) {
+      embedded.set(r.identity_id, r.url);
+    }
+  } catch {
+    // Older DBs without picture_embed.
+  }
+  const seenEmb = new Set<string>();
+  const wantEmb = (s: Side) => {
+    for (const i of s.idents) {
+      if (embedPictures.length >= 2000 || seenEmb.has(i.id) || !i.avatar_url || embedded.get(i.id) === i.avatar_url) continue;
+      seenEmb.add(i.id);
+      embedPictures.push({ identityId: i.id, url: i.avatar_url });
+    }
+  };
+  for (const entry of scored) {
+    wantEmb(entry.s.a);
+    wantEmb(entry.s.b);
+  }
+  for (const entry of evaluated.values()) {
+    if (entry.p >= 0.05 && entry.p < MATCH_FAINT) {
+      wantEmb(entry.s.a);
+      wantEmb(entry.s.b);
+    }
+  }
+  for (const s of L.sides.values()) if (s.direct || s.around.size) wantEmb(s);
+
   const decided = [...L.decisions.values()];
   return {
     suggestions,
@@ -1929,6 +2018,7 @@ export function run(db: Database, opts: { now?: number; limit?: number } = {}): 
     learned: { yes: decided.filter((d) => d.decision === 'yes').length + yesBefore.length, no: decided.filter((d) => d.decision === 'no').length, fitted: !!fit },
     ask,
     pictures,
+    embedPictures,
     ms: Math.round(performance.now() - t0),
   };
 }

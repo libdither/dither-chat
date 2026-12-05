@@ -588,8 +588,12 @@ const server = new HubServer(store, sup, triage, {
   packMedia: !demo && process.env.DITHER_JXL_PACK !== '0',
   // Message search on a thread of its own, reading the same database (search-thread.ts, docs/search.md).
   searchFile: join(dataDir, 'hub.sqlite'),
-  // Same person? on a thread of its own; jev reads unsure pairs' profiles, never on a demo world (docs/same-person.md).
-  matches: { file: join(dataDir, 'hub.sqlite'), jevUrl: demo || process.env.DITHER_MATCH_MODEL === 'off' ? null : (process.env.DITHER_JEV_URL ?? 'http://127.0.0.1:7862') },
+  // Same person? on a thread of its own; jev and local CLIP avatar embeddings stay off on a demo world (docs/same-person.md).
+  matches: {
+    file: join(dataDir, 'hub.sqlite'),
+    jevUrl: demo || process.env.DITHER_MATCH_MODEL === 'off' ? null : (process.env.DITHER_JEV_URL ?? 'http://127.0.0.1:7862'),
+    visionDir: demo || process.env.DITHER_VISION_EMBED === 'off' ? null : dataDir,
+  },
   // Index jobs and the gap fill read like a person (readingpace.ts); a demo's networks are fake, so no need there.
   pace: demo ? BRISK : paceFromEnv(),
   // A followed post's replies found by the hub's own checks are decided like any new message (follows.ts).
