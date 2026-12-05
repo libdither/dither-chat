@@ -149,6 +149,10 @@ To see it on a bigger world: `DITHER_DEMO_SCENARIO=crowd bun run hub -- --demo -
 prints every pair with its evidence and takes screenshots of the page and the graph (docs/deploy.md, "Demo and test
 hubs").
 
+To benchmark changes offline against already-merged multi-network people (held-out cross-validation, ablations, and
+missed-pair headroom — printing aggregate counts and scores only): `bun scripts/match-eval.ts --db <copy of hub.sqlite>
+[--folds 5 | --all-split] [--ablations] [--diagnose]`.
+
 ## Deciding
 
 - **Merge** makes the sides one person (the first person among them keeps its name; an identity no person holds gets
