@@ -79,6 +79,7 @@ const IndexDialog = lazyPane(() => import('./Indexing.tsx').then((m) => m.IndexL
 const Reactions = lazyPane(() => import('./Reactions.tsx').then((m) => m.ReactionLayer), 'reactions', { layer: true });
 const ViewerLayer = () => (viewer.value || fileViewer.value ? <Viewer /> : null);
 const IndexLayer = () => (indexing.value ? <IndexDialog /> : null);
+const AddAccountLayer = () => (addingAccount.value ? <AddAccount onClose={() => (addingAccount.value = false)} /> : null);
 // An account's own client over the page: its screen, or the app it is in (Surface.tsx, docs/surfaces.md).
 const Surface = lazyPane(() => import('./Surface.tsx').then((m) => m.SurfaceLayer), 'the live view', { layer: true });
 const SurfaceHost = () => (surfaceShown.value ? <Surface /> : null);
@@ -509,7 +510,7 @@ export function App() {
           <Icon name="refresh" size={18} />
         </div>
       )}
-      {addingAccount.value && <AddAccount onClose={() => (addingAccount.value = false)} />}
+      <AddAccountLayer />
       <CallDock bar={bar} />
       {playingBar && <PlayingBar />}
       <RingCards />
