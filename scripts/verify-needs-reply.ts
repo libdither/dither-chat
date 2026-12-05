@@ -1,8 +1,8 @@
 /**
  * "Needs a reply" on the page (docs/inbox.md, "Needs a reply"), in headless Chromium against a demo hub:
  *
- * - Each inbox row with ↩ shows the hub's chance faintly after the age, and says it as the ↩'s tooltip ("Likely needs
- *   a reply: 60%"); hovering the ↩ button says it before "No reply needed".
+ * - Each inbox row with ↩ shows the clean age inline and carries the hub's chance in `data-p`, `aria-label`, and the ↩'s
+ *   tooltip ("Likely needs a reply: 60%"); hovering the ↩ button says it before "No reply needed".
  * - The row's menu ("Why it's here") ends the owed reason with the same words.
  * - How it sorts has a "Needs a reply" block: nothing to check on a fresh hub, or, with `--seed`, invented predictions
  *   and outcomes written to the demo hub's own database, a Brier score and a table of shown against answered.
@@ -67,10 +67,10 @@ try {
     const v = views.get(x.key).needsReply as number;
     check(x.p === pct(v) && x.title === label(v) && x.aria?.endsWith(label(v)) && x.button === `${label(v)}. Click: No reply needed`, `a row shows ${pct(v)}, its tooltip and its ↩ button say "${label(v)}"`, x);
   }
-  const faint = await p.eval<{ content: string; opacity: string }>(
-    `(() => { const s = getComputedStyle(document.querySelector('.sidebar .row-owed[data-p]'), '::after'); return { content: s.content, opacity: s.opacity }; })()`,
+  const inlineAfter = await p.eval<{ content: string }>(
+    `(() => { const s = getComputedStyle(document.querySelector('.sidebar .row-owed[data-p]'), '::after'); return { content: s.content }; })()`,
   );
-  check(/^"\d+%"$/.test(faint.content) && Number(faint.opacity) < 1, 'the percentage is drawn faint after the age, with no element of its own', faint);
+  check(inlineAfter.content === 'none', 'no raw percentage is drawn inline after the age', inlineAfter);
   if (shots) await p.shot(`${shots}/inbox.png`);
 
   // The row's menu: "Why it's here" ends the owed reason with the chance.
