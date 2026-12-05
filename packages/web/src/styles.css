@@ -2219,6 +2219,14 @@ button.inbox-status:hover {
   background: var(--accent-soft);
   box-shadow: inset 2px 0 0 var(--accent);
 }
+/* The message open in the composer for editing: lit up steadily so you can see which one you are changing. */
+.msg.editing {
+  background: color-mix(in oklab, var(--accent) 14%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.msg.editing:hover {
+  background: color-mix(in oklab, var(--accent) 18%, transparent);
+}
 
 .reply-quote {
   grid-column: 2;
@@ -3872,6 +3880,38 @@ button.inbox-status:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.composer-reply.composer-edit {
+  border-color: color-mix(in oklab, var(--accent) 45%, var(--border));
+  background: color-mix(in oklab, var(--accent) 8%, var(--bg-raised));
+}
+.composer-edit-jump {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.composer-edit-jump > .icon {
+  flex: none;
+  color: var(--accent);
+}
+.composer-edit-jump b {
+  flex: none;
+}
+.composer-edit-jump:hover,
+.composer-edit-jump:focus-visible {
+  color: var(--text);
+}
+.composer-edit-jump:hover span {
+  text-decoration: underline;
 }
 .pending-file {
   color: var(--text-dim);

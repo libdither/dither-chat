@@ -12,8 +12,9 @@ import { ATTACHMENT_LIMITS, splitsFiles } from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { bytes } from '../format.ts';
 import { netName } from '../model.ts';
-import { connected, filesOf, startUpload, uploadsOf } from '../state.ts';
-import { readable, refusalOf, type UploadJob } from '../upload.ts';
+import { connected, filesOf, startUpload, toast, uploadsOf } from '../state.ts';
+import { readable, refusalOf } from '../upload.ts';
+import { allDraftFiles, draftFilesRev, getDraftFiles, refusedNotice, revalidateDraftFiles, setDraftFiles, type Attached } from '../composerDrafts.ts';
 import { cutSettings, loadCutSettings } from '../cutsettings.ts';
 import { sendLine } from '../sendline.ts';
 import { release, urlOf } from '../sentcopies.ts';
@@ -23,25 +24,20 @@ import { Icon } from './icons.tsx';
 import { fileState, UploadSize, UploadTile } from './UploadTile.tsx';
 import './uploads.css';
 
+export type { Attached };
+
 type PeekBox = typeof import('./Peek.tsx').Peek;
 let peekBox: PeekBox | null = null;
 
-export interface Attached {
-  key: number;
-  file: File;
-  url: string | null;
-  /** Its upload; none for a file refused before it began. */
-  job?: UploadJob;
-  refused?: string;
-}
-
 let keys = 0;
 
-/** The composer's files for one conversation: cancelled when you leave it, handed to the send when you send. */
-export function useAttached(network: P.Network | undefined, convId: string, limit?: P.ResolvedAttachmentLimit | null) {
-  const [files, setFiles] = useState<Attached[]>([]);
-  const cur = useRef(files);
-  cur.current = files;
+/**
+ * The composer's files for one place: kept across navigation and route switches in composerDrafts.ts, cancelled only
+ * when removed or discarded, and handed to the send when sent.
+ */
+export function useAttached(network: P.Network | undefined, convId: string, limit?: P.ResolvedAttachmentLimit | null, unsupported?: string | null) {
+  draftFilesRev.value;
+  const files = getDraftFiles(convId);
   const limBytes = limit?.bytes ?? (network ? ATTACHMENT_LIMITS[network].bytes : 0);
   const limFiles = limit?.files ?? (network ? ATTACHMENT_LIMITS[network].files : 0);
   const netRef = useRef({ bytes: limBytes, files: limFiles });
@@ -49,87 +45,73 @@ export function useAttached(network: P.Network | undefined, convId: string, limi
   /** Returns what was added, refused ones too (the panel numbers and takes back its picks by key). */
   const add = async (list: File[]): Promise<Attached[]> => {
     if (!network || !list.length) return [];
+    const place = convId;
     const net = { name: netName(network), ...netRef.current };
     const checked = await Promise.all(list.map(async (file) => ({ file, readable: file.size === 0 || (await readable(file)) })));
     // Counted against what is attached by now, refused ones aside, where a network's count is a hard one.
     const splits = splitsFiles(network);
-    let n = cur.current.filter((f) => !f.refused).length;
+    const cur = getDraftFiles(place);
+    let n = cur.filter((f) => !f.refused).length;
     const added = checked.map(({ file, readable }): Attached => {
       const refused = refusalOf({ size: file.size, readable }, splits ? 0 : n, net);
       if (refused) return { key: keys++, file, url: null, refused };
       n++;
       return { key: keys++, file, url: isMedia(file) ? URL.createObjectURL(file) : null, job: startUpload(file) };
     });
-    setFiles((c) => [...c, ...added]);
-    cur.current = [...cur.current, ...added];
+    setDraftFiles(place, [...cur, ...added]);
     return added;
   };
-  // Re-check attached files when the sending account or space upload limit changes (e.g. switching between Nitro and non-Nitro accounts).
+  // Re-check attached files when switching places/routes or when the sending account or space upload limit changes.
   useEffect(() => {
-    if (!network || !cur.current.length) return;
-    const net = { name: netName(network), bytes: limBytes, files: limFiles };
-    const splits = splitsFiles(network);
+    const current = getDraftFiles(convId);
+    if (!network || !current.length) return;
     let cancelled = false;
-    void (async () => {
-      let changed = false;
-      let accepted = 0;
-      const next: Attached[] = [];
-      for (const f of cur.current) {
-        if (f.job) {
-          const refused = refusalOf({ size: f.file.size, readable: true }, splits ? 0 : accepted, net);
-          if (refused) {
-            f.job.cancel();
-            if (f.url) URL.revokeObjectURL(f.url);
-            next.push({ key: f.key, file: f.file, url: null, refused });
-            changed = true;
-          } else {
-            accepted++;
-            next.push(f);
-          }
-        } else {
-          const isReadable = f.file.size === 0 || (await readable(f.file));
-          if (cancelled) return;
-          const refused = refusalOf({ size: f.file.size, readable: isReadable }, splits ? 0 : accepted, net);
-          if (!refused) {
-            accepted++;
-            next.push({ key: f.key, file: f.file, url: isMedia(f.file) ? URL.createObjectURL(f.file) : null, job: startUpload(f.file) });
-            changed = true;
-          } else if (refused !== f.refused) {
-            next.push({ ...f, refused });
-            changed = true;
-          } else {
-            next.push(f);
-          }
-        }
-      }
-      if (changed && !cancelled) {
-        cur.current = next;
-        setFiles(next);
-      }
-    })();
+    void revalidateDraftFiles(current, {
+      network,
+      netName: netName(network),
+      bytes: limBytes,
+      files: limFiles,
+      unsupported,
+      readable,
+      startUpload,
+      makeUrl: (file) => (isMedia(file) ? URL.createObjectURL(file) : null),
+      revokeUrl: (url) => URL.revokeObjectURL(url),
+      isCancelled: () => cancelled,
+    }).then((res) => {
+      if (!res || !res.changed || cancelled) return;
+      const latest = getDraftFiles(convId);
+      const stillThere = new Set(latest.map((f) => f.key));
+      const seen = new Set(current.map((f) => f.key));
+      setDraftFiles(convId, [...res.next.filter((f) => stillThere.has(f.key)), ...latest.filter((f) => !seen.has(f.key))]);
+      const notice = refusedNotice(res.newlyRefused, netName(network));
+      if (notice) toast({ kind: 'info', ...notice });
+    });
     return () => {
       cancelled = true;
     };
-  }, [network, limBytes, limFiles]);
+  }, [convId, network, limBytes, limFiles, unsupported]);
   const remove = (key: number) => {
-    const f = cur.current.find((x) => x.key === key);
+    const cur = getDraftFiles(convId);
+    const f = cur.find((x) => x.key === key);
     f?.job?.cancel();
     if (f?.url) URL.revokeObjectURL(f.url);
-    setFiles((c) => c.filter((x) => x.key !== key));
+    setDraftFiles(
+      convId,
+      cur.filter((x) => x.key !== key),
+    );
   };
   /** `sent`: they went with a send, which has their uploads now. Otherwise the uploads are cancelled. */
   const clear = (sent: boolean) => {
-    for (const f of cur.current) {
+    for (const f of getDraftFiles(convId)) {
       if (!sent) f.job?.cancel();
       if (f.url) URL.revokeObjectURL(f.url);
     }
-    setFiles([]);
+    setDraftFiles(convId, []);
   };
-  useEffect(() => () => clear(false), [convId]);
   // One that failed for want of the hub tries again once the hub is back.
   const online = connected.value;
   useEffect(() => {
-    if (online) for (const f of cur.current) if (f.job?.progress.value.offline) f.job.retry();
+    if (online) for (const f of allDraftFiles()) if (f.job?.progress.value.offline) f.job.retry();
   }, [online]);
   const sendable = files.filter((f) => f.job);
   // Only the status: no redraw of the whole composer at every percent. A file waiting for the hub does not hold up a

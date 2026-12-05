@@ -18,7 +18,7 @@ import { desk, openLink } from '../desk.ts';
 import { asLabel, downloadsAs, hubMedia } from '../download.ts';
 import { pickerFor, quickReactions, reactionScope, reactorsFor, replacing, toggleReaction } from '../reactions.ts';
 import { clearReactions, moderatorDelete, moderatorRemoveEmbeds, modOf } from '../moderate.ts';
-import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openProfile, rev, setRule, startEditing, toast } from '../state.ts';
+import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openMessage, openProfile, quoted, rev, setRule, startEditing, toast } from '../state.ts';
 import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
 import { MarkToggles, tierHeading, tierIcon } from './Marks.tsx';
@@ -165,7 +165,7 @@ function markEntries(m: P.MessageView): MenuEntry[] {
 }
 
 /** `marks` false leaves the two triage marks out: the phone's sheet has them under the reasons (`TriageFoot`). */
-function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): MenuEntry[] {
+function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, onQuote?: (id: string) => void): MenuEntry[] {
   const scope = reactionScope(m.conversationId);
   const self = isSelfIdentity(m.authorId);
   const thread = m.threadId ? db.conversations.get(m.threadId) : null;
@@ -210,7 +210,12 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): M
       { label: 'Copy Message Link', icon: 'link', track: 'copy link', run: () => copy(messageLink(m), 'Link copied') },
     ],
     [
-      m.replyToId && { label: 'Go to Replied Message', icon: 'chevronUp', track: 'go to replied', run: () => document.getElementById(`m-${m.replyToId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) },
+      m.replyToId && {
+        label: 'Go to Replied Message',
+        icon: 'chevronUp',
+        track: 'go to replied',
+        run: () => (onQuote ? onQuote(m.replyToId!) : openMessage(quoted.get(m.replyToId!)?.conversationId ?? m.conversationId, m.replyToId!)),
+      },
       original && { label: 'Go to Original Message', icon: 'external', track: 'go to original', run: () => go({ view: 'inbox', conv: original.conversationId!, msg: original.messageId! }) },
       m.authorId && { label: self ? 'Your Profile' : 'Profile', icon: 'user', track: 'profile', run: () => openProfile(m.authorId) },
     ],
@@ -261,8 +266,8 @@ function moderatorEntries(m: P.MessageView): MenuEntry[] {
   ].filter(Boolean) as MenuEntry[];
 }
 
-export function messageMenu(m: P.MessageView, onReply?: () => void): MenuSpec {
-  return { label: 'Message actions', track: 'message menu', items: messageEntries(m, onReply, !phone.value), head: <MessageHead m={m} />, foot: <TriageFoot m={m} /> };
+export function messageMenu(m: P.MessageView, onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
+  return { label: 'Message actions', track: 'message menu', items: messageEntries(m, onReply, !phone.value, onQuote), head: <MessageHead m={m} />, foot: <TriageFoot m={m} /> };
 }
 
 // ------------------------------------------------------------------ attachments and links
@@ -289,7 +294,7 @@ async function copyImage(url: string) {
 
 const absolute = (url: string) => new URL(url, location.href).href;
 
-export function attachmentMenu(a: P.AttachmentView, m: P.MessageView | null, images: ViewerImage[] = [], onReply?: () => void): MenuSpec {
+export function attachmentMenu(a: P.AttachmentView, m: P.MessageView | null, images: ViewerImage[] = [], onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
   // A Lottie sticker is an animation's JSON, not a picture to open or copy.
   const image = a.kind === 'image' && !isLottie(a);
   const forms = image && hubMedia(a.url) ? downloadsAs(fileMime(a)) : [];
@@ -311,16 +316,16 @@ export function attachmentMenu(a: P.AttachmentView, m: P.MessageView | null, ima
     ],
     // A run of pictures: how this chat shows them (the rail beside it does the same; ui/PictureSwitch.tsx).
     image && m && images.length > 1 ? [{ label: 'Show Pictures As', icon: 'image', sub: pictureEntries('conversation', m.conversationId) }] : [],
-    m ? messageEntries(m, onReply) : [],
+    m ? messageEntries(m, onReply, true, onQuote) : [],
   );
   return { label: `${noun} actions`, track: 'attachment menu', items, head: m ? <MessageHead m={m} /> : undefined };
 }
 
-export function imageMenu(url: string, name: string | null | undefined, m: P.MessageView | null, onReply?: () => void): MenuSpec {
-  return attachmentMenu({ id: url, kind: 'image', url, name: name ?? null, mime: null, size: null, width: null, height: null }, m, [{ url, name }], onReply);
+export function imageMenu(url: string, name: string | null | undefined, m: P.MessageView | null, onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
+  return attachmentMenu({ id: url, kind: 'image', url, name: name ?? null, mime: null, size: null, width: null, height: null }, m, [{ url, name }], onReply, onQuote);
 }
 
-export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => void): MenuSpec {
+export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
   const open = () => void openLink(url).then((ok) => ok || window.open(url, '_blank', 'noopener,noreferrer'));
   // An invite: a click opens the New box on it (InviteCard.tsx), so the browser is one entry down.
   const invite = !!inviteRef(url);
@@ -336,7 +341,7 @@ export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => v
         { label: invite ? 'Open in Browser' : 'Open Link', icon: 'external', run: open },
         { label: 'Copy Link', icon: 'link', run: () => copy(url, 'Link copied') },
       ],
-      m ? messageEntries(m, onReply) : [],
+      m ? messageEntries(m, onReply, true, onQuote) : [],
     ),
     head: <div class="cm-sheet-title">{url}</div>,
   };
