@@ -2,7 +2,7 @@
  * How it sorts (docs/notifications.md): which tier triage put each conversation's messages in this week, one line per
  * conversation under Alerts, Conversations, List and Below the list, with why, its importance, and the two marks that
  * teach the models. Under them, what was learned, and how well it is doing day by day (Scorecard.tsx). Reached from
- * Catch up, the inbox's menu and Settings → Notifications.
+ * For you, the inbox's menu and Settings → Notifications.
  */
 import type * as P from '@dither-chat/protocol';
 import { EXPLORE_REASON } from '@dither-chat/protocol';
@@ -81,8 +81,11 @@ function Line({ l, below }: { l: BoardLine; below: boolean }) {
             </span>
           </span>
         </button>
-        <button class={`btn ghost small model-why-btn ${open ? 'on' : ''}`} aria-expanded={open} data-track={open ? 'why (close)' : 'why'} onClick={() => setOpen(!open)}>
-          Why <Icon name={open ? 'chevronUp' : 'chevronDown'} size={13} />
+        <button type="button" class={`btn ghost small model-why-btn ${open ? 'on' : ''}`} aria-expanded={open} data-track={open ? 'why (close)' : 'why'} onClick={() => setOpen(!open)}>
+          <span class="model-why-caret" aria-hidden="true">
+            {open ? '▾' : '▸'}
+          </span>
+          Why
         </button>
         <Importance score={topImportance(l.items)} title="Importance: the highest among its messages here" />
         <span class="model-marks" title="Marks on its newest message here">
@@ -219,9 +222,9 @@ export function HowItSorts({ onBack }: { onBack?: () => void }) {
       </header>
       <div class="board-scroll">
         <p class="model-intro">
-          Every message from every account lands in one of three tiers, or below them. A conversation is listed under each tier its messages landed in, with the importance of the most important one there. The two
-          buttons on a line mark its newest message there: the bell says it should have alerted (on an alert, that the alert was wrong), the arrow says less like this. Open Why for the reasons and every message,
-          each with its own marks. A mark teaches the next decision; it does not move the message.
+          Every message from every account lands in one of three tiers, or below them. A conversation is listed under each tier its messages landed in, with the importance of the most important one there. The up and
+          down buttons on a line mark its newest message there: up says Louder (should reach you sooner) and down says Quieter (could wait; on mail, down says Less like this). Open Why for the reasons and every
+          message, each with its own marks. A mark teaches the next decision; it does not move the message.
         </p>
         <p class="model-stats">
           This week:{' '}
@@ -245,7 +248,7 @@ export function HowItSorts({ onBack }: { onBack?: () => void }) {
             <Icon name={TIER_ICON.push} size={15} /> Alerts
           </h3>
           <p class="muted">
-            Sounded on your phone and notified your desktop{alerts.length ? `: ${plural(alerts.length, 'message')} in ${plural(convs(alerts), 'conversation')}` : ''}. Urgent only. The unread ones count on Catch up,
+            Sounded on your phone and notified your desktop{alerts.length ? `: ${plural(alerts.length, 'message')} in ${plural(convs(alerts), 'conversation')}` : ''}. Urgent only. The unread ones count on the inbox,
             with the unread in Conversations.
           </p>
           {alerts.length === 0 && <p class="muted">Nothing this week.</p>}
@@ -275,7 +278,7 @@ export function HowItSorts({ onBack }: { onBack?: () => void }) {
                 · the {below.length} most important from the last {BELOW_DAYS === 2 ? 'two days' : `${BELOW_DAYS} days`}
               </span>
             </summary>
-            <p class="muted">Not important enough for the list: these stay unread in their chats. If one belonged on it, lower the list's level in Settings.</p>
+            <p class="muted">Not important enough for the list: these stay unread in their chats. Mark one Louder, or adjust How readily it sounds in Settings → Notifications.</p>
             <Lines ms={below} below />
           </details>
         )}
