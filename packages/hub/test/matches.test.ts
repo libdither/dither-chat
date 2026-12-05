@@ -12,6 +12,7 @@ import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { closeness } from '../src/closeness.ts';
 import { solveComponent } from '../src/match-cluster.ts';
+import { averagePrecision, diagnoseMissed, evaluateHoldout, expectedCalibrationError, recallAtPrecision } from '../src/match-eval.ts';
 import { crowdStrangerPenalty, moderateLogOdds, placeOverlapLLR, propagateBridges } from '../src/match-graph.ts';
 import { buildDiurnalProfile, diurnalLLR, extractSelfClaims, normalizeSharedUrl } from '../src/match-history.ts';
 import { CharLM, channelEditCost, editDistance, nullFreq, priorLogOdds, softMatchLLR } from '../src/match-info.ts';
@@ -1255,6 +1256,69 @@ describe('chat-history mining and uncertainty-driven profile collection (PR 3)',
       const first = await collector.tick();
       expect(first).toEqual([did('uncertain-person')]);
       expect(fetched).toEqual([did('uncertain-person')]);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('held-out evaluation harness', () => {
+  test('averagePrecision, recallAtPrecision, and ECE match exact values with conservative tie breaking', () => {
+    const preds = [
+      { p: 0.95, y: true },
+      { p: 0.85, y: true },
+      { p: 0.5, y: false },
+      { p: 0.5, y: true },
+      { p: 0.1, y: false },
+    ];
+    // Sorted with negatives before positives on ties: (0.95,T), (0.85,T), (0.5,F), (0.5,T), (0.1,F)
+    // Precisions at positives: 1/1, 2/2, 3/4 -> AP = (1 + 1 + 0.75) / 3 = 11/12
+    expect(averagePrecision(preds)).toBeCloseTo(11 / 12, 6);
+    // At threshold 0.85: 2/2 = 100% precision -> recall = 2/3. At 0.5: 3/4 = 75% < 95%.
+    expect(recallAtPrecision(preds, 0.95)).toBeCloseTo(2 / 3, 6);
+    expect(recallAtPrecision(preds, 0.75)).toBeCloseTo(1, 6);
+    expect(expectedCalibrationError([{ p: 0.9, y: true }, { p: 0.1, y: false }])).toBeCloseTo(0.1, 6);
+  });
+
+  test('evaluateHoldout splits merged people without leaking merged person names and respects disableKinds', () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-match-eval-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const dc = s.createAccount({ network: 'discord', label: 'dc', color: '#111', adapter: 'discord' });
+      const sg = s.createAccount({ network: 'signal', label: 'sg', color: '#222', adapter: 'signal' });
+      s.ingest(dc, { t: 'status', status: 'online', self: { nativeId: 'me-d', displayName: 'Me', isSelf: true } });
+      s.ingest(sg, { t: 'status', status: 'online', self: { nativeId: 'me-s', displayName: 'Me', isSelf: true } });
+
+      // Person 1: strong matching rare handle across Discord and Signal.
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'p1-d', handle: 'zephyrkite', displayName: 'Zephyr Kite', avatarUrl: 'https://img.example/p1d.png' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'p1-s', handle: 'zephyrkite', displayName: 'Zephyr Kite', avatarUrl: 'https://img.example/p1s.png' } });
+      // Person 2: completely unrelated names/handles across networks, merged manually under one person name.
+      // Splitting must NOT leak the merged person's name onto the separate sides!
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'p2-d', handle: 'northstar77', displayName: 'NorthStar', avatarUrl: 'https://img.example/p2d.png' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'p2-s', handle: 'cinderbox99', displayName: 'CinderBox', avatarUrl: 'https://img.example/p2s.png' } });
+
+      const p1 = s.ensurePerson(did('p1-d'));
+      s.mergePersons(p1, s.ensurePerson(sid('p1-s')));
+      const p2 = s.ensurePerson(did('p2-d'));
+      s.mergePersons(p2, s.ensurePerson(sid('p2-s')));
+      s.db.query('UPDATE person SET name = ? WHERE id = ?').run('LeakedMergedName', p2);
+
+      const full = evaluateHoldout(s.db, { folds: 1 });
+      expect(full.summary.peopleCount).toBe(2);
+      expect(full.summary.truePairs).toBe(2);
+      // Person 1 should be found; Person 2 must NOT match on the leaked merged name.
+      expect(full.summary.recallAt35).toBeCloseTo(0.5, 6);
+      expect(full.summary.blockingRecall).toBeCloseTo(0.5, 6);
+
+      const diag = diagnoseMissed(s.db, full.pairOutcomes);
+      expect(diag.missedAt35).toBe(1);
+      expect(diag.missedBlocking).toBe(1);
+      expect(diag.missedWithBothAvatars).toBe(1);
+
+      // Disabling 'name' removes Person 1's only signal as well.
+      const noName = evaluateHoldout(s.db, { folds: 1, disableKinds: new Set(['name']) });
+      expect(noName.summary.recallAt35).toBe(0);
     } finally {
       s.db.close();
       rmSync(d, { recursive: true, force: true });
