@@ -290,6 +290,7 @@ message's go to `/api/loudness/answers` as `{ messageId, answer, source: "notifi
 |---|---|---|---|
 | Sounded | Worth it | `worth` | goes |
 | Sounded | Could have waited | `could_wait` | goes |
+| Shown now | Quieter | `quieter` | goes |
 | Shown now | Louder | `louder` | stays |
 | List | Quieter | `quieter` | goes |
 | List | Louder | `louder` | stays |
