@@ -56,7 +56,7 @@ function openAccountMenu(from: HTMLElement, accounts: P.MailAccountView[], scope
   const total = accounts.reduce((n, a) => n + (inboxUnread(s, a.id) ?? 0), 0);
   const broken = accounts.filter((a) => trouble.has(a.id) && managerLink(s, a));
   const items: MenuEntry[] = [
-    { label: 'All accounts', dot: allDot(accounts), count: total, checked: !current, radio: true, run: () => pick('*') },
+    { label: 'All accounts', dot: allDot(accounts), count: total, checked: scoped === '*', radio: true, run: () => pick('*') },
     ...accounts.map(
       (a): MenuEntry => ({
         label: a.address ?? a.label,
@@ -79,10 +79,11 @@ function openAccountMenu(from: HTMLElement, accounts: P.MailAccountView[], scope
 }
 
 /**
- * Under "Mail": whose mail the views show, as two wheels (ScopeWheel): the platform (All mail, Gmail, Proton…) when
- * there is more than one, then the account (All of that platform's, or one) when it has more than one. An account that
- * has not worked for PROBLEM_GRACE_MS gets a muted warning sign, as do the platform and All that hold it. A right-click
- * or long press on the account wheel opens the account menu, with each account's unread count and its problem.
+ * Under "Mail": whose mail the views show, as two scope pickers (ScopeWheel): the platform (All mail, Gmail, Proton…)
+ * when there is more than one, then the account (All of that platform's, or one) when it has more than one. An account
+ * that has not worked for PROBLEM_GRACE_MS surfaces a warning badge directly on the trigger, as do the platform and All
+ * that hold it. Clicking or tapping opens the account menu (with each account's unread count and its problem); mouse
+ * wheel, vertical drag and arrow keys still step through choices in place.
  */
 function ScopeWheels({ accounts, scope, trouble, pickScope, openMenu }: { accounts: P.MailAccountView[]; scope: string; trouble: Map<string, string>; pickScope: (scope: string) => void; openMenu: (from: HTMLElement) => void }) {
   const platformOf = (a: P.MailAccountView) => mailPlatform(a);

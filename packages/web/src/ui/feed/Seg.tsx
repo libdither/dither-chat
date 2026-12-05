@@ -41,6 +41,7 @@ export function Seg<T extends string>({ value, options, pick, label, cls }: { va
           data-seg={o.id}
           aria-checked={o.id === value}
           aria-label={o.label}
+          title={`${o.label} — ${o.line}`}
           tabIndex={o.id === value ? 0 : -1}
           onClick={(e) => (e.stopPropagation(), o.id !== value && pick(o.id))}
         >

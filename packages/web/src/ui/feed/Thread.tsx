@@ -116,7 +116,7 @@ function Focal({ p, kit, network, joined, answer, children }: { p: P.PostView; k
   return (
     <article class={`thread-focal ${joined ? 'joined' : ''}`} data-post={shown.id} data-focal>
       <div class="thread-focal-head">
-        <button class="thread-face" onClick={() => openProfile(who)} aria-label={`${kit.name(who)}'s profile`}>
+        <button class="thread-face" onClick={() => openProfile(who)} title={`${kit.name(who)}'s profile`} aria-label={`${kit.name(who)}'s profile`}>
           <kit.Avatar id={who ?? shown.id} name={kit.name(who)} url={kit.avatarUrl(who)} size={44} />
         </button>
         <Who id={who} kit={kit} />
@@ -508,7 +508,7 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
     <section class="pane feed-pane thread-pane" aria-label="Post" onClickCapture={onLink}>
       <header class="conv-head">
         {back && (
-          <button class={`icon-btn back ${parent ? 'to-thread' : ''}`} data-track="pager: back button" onClick={back} aria-label={parent ? `Back to ${parent.label}` : 'Back'}>
+          <button class={`icon-btn back ${parent ? 'to-thread' : ''}`} data-track="pager: back button" onClick={back} title={parent ? `Back to ${parent.label}` : 'Back'} aria-label={parent ? `Back to ${parent.label}` : 'Back'}>
             <kit.Icon name="back" />
           </button>
         )}

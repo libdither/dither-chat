@@ -1265,31 +1265,20 @@ async function headerless(themeName: string, onPhone: boolean, first: boolean) {
   const press = onPhone ? tap : click;
   const bar = await chipRows();
   check(`${tag}: the mail lists are one row of chips`, bar.rows === 1, bar);
-  // Two platforms (plain email and Proton): the wheel turns through All mail and each, a click at a time.
+  // Two platforms (plain email and Proton): clicking/tapping opens the account picker; wheel/arrows step in place.
   const wheel = () => page.eval<string>(`[...document.querySelectorAll('.sidebar .scope-wheels .scope-wheel .scope-win .scope-row:not(.dim)')].map((r) => r.textContent).join(' › ')`);
   // All mail spans both accounts, so its account wheel shows too; a platform with one account needs none.
   check(`${tag}: the wheels say All mail, All accounts`, (await wheel()) === 'All mail › All accounts', await wheel());
-  await press(await at('.sidebar .scope-wheel'));
-  await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:k.email'))})`);
-  check(`${tag}: a click turns it to the next platform`, (await wheel()) === 'Email', await wheel());
-  await press(await at('.sidebar .scope-wheel'));
-  await page.until(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:k.proton'))})`, 5000);
-  await page.until(`[...document.querySelectorAll('.sidebar .mail-row[data-thread]')].some((r) => r.textContent.includes('Found your scarf'))`, 10000);
-  check(`${tag}: and the next, whose mail only shows`, (await wheel()) === 'Proton' && !(await rows()).some((r) => r.includes('Dinner')), await wheel());
-  await shot(`mail-${onPhone ? 'phone' : 'desktop'}-${themeName}-one-account`);
-  await press(await at('.sidebar .scope-wheel'));
-  await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:*'))})`);
-  check(`${tag}: and round to All mail`, (await wheel()) === 'All mail › All accounts', await wheel());
 
-  // A right-click (a long press on a phone) opens the account menu, which says what the rows' dots are.
-  await openMenuOn('.sidebar .scope-wheel');
+  // A normal click/tap opens the account menu, which says what the rows' dots are.
+  await press(await at('.sidebar .scope-wheel'));
   await page.until(`!!document.querySelector('.cm, .cm-sheet')`, 5000);
   const menu = await page.eval<{ text: string; dots: string[] }>(
     `(() => { const m = document.querySelector('.cm-sheet') ?? document.querySelector('.cm'); return { text: m.textContent, dots: [...m.querySelectorAll('.cm-dot')].map((d) => getComputedStyle(d).backgroundColor) }; })()`,
   );
   const rowDot = await page.eval<string>(`(() => { const d = [...document.querySelectorAll('.sidebar .mail-row .mail-acc-dot')].find((x) => x.title === 'zyan@proton.example'); return d ? getComputedStyle(d).backgroundColor : 'none'; })()`);
   check(
-    `${tag}: its menu: All accounts, each account with its rows' dot, and what the dot is`,
+    `${tag}: clicking opens its menu: All accounts, each account with its rows' dot, and what the dot is`,
     ['All accounts', 'zyan@dither.example', 'zyan@proton.example', 'a dot in the account'].every((x) => menu.text.includes(x)) && menu.dots.length === 3 && menu.dots.includes(rowDot),
     { ...menu, rowDot },
   );
@@ -1297,11 +1286,22 @@ async function headerless(themeName: string, onPhone: boolean, first: boolean) {
   await shot(`mail-${onPhone ? 'phone' : 'desktop'}-${themeName}-account-menu`);
   await press(await menuItem('zyan@proton.example'));
   await page.until(`location.hash.includes(${JSON.stringify(encodeURIComponent(`v:all:${PROTON}`))})`, 5000);
-  check(`${tag}: picking an account there shows its platform on the wheel`, (await wheel()) === 'Proton', await wheel());
-  await openMenuOn('.sidebar .scope-wheel');
+  await page.until(`[...document.querySelectorAll('.sidebar .mail-row[data-thread]')].some((r) => r.textContent.includes('Found your scarf'))`, 10000);
+  check(`${tag}: picking an account there shows its platform and its mail only`, (await wheel()) === 'Proton' && !(await rows()).some((r) => r.includes('Dinner')), await wheel());
+  await shot(`mail-${onPhone ? 'phone' : 'desktop'}-${themeName}-one-account`);
+  await press(await at('.sidebar .scope-wheel'));
+  await page.until(`!!document.querySelector('.cm, .cm-sheet')`, 5000);
   await press(await menuItem('All accounts'));
   await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:*'))})`);
   check(`${tag}: and All accounts again`, (await wheel()) === 'All mail › All accounts', await wheel());
+
+  // Power-user shortcut: keyboard ArrowDown still steps through platforms without opening the menu.
+  await page.eval(`(() => { const b = document.querySelector('.sidebar .scope-wheel'); b.focus(); b.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })); })()`);
+  await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:k.email'))})`);
+  check(`${tag}: ArrowDown steps to the next platform`, (await wheel()) === 'Email', await wheel());
+  await page.eval(`(() => { const b = document.querySelector('.sidebar .scope-wheel'); b.focus(); b.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })); })()`);
+  await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:*'))})`);
+  check(`${tag}: and ArrowUp back to All mail`, (await wheel()) === 'All mail › All accounts', await wheel());
 }
 
 // ------------------------------------------------------------------ a Gmail account (--gmail)
@@ -1381,7 +1381,7 @@ async function gmail(themeName: string, onPhone: boolean, step: 'archive' | 'tra
   const undo = async () => press(await at('.mail-undo .link-btn, .toast', `el => el.textContent.includes('Undo')`));
 
   // The account menu, on the wheel over a mail list.
-  await openMenuOn('.sidebar .scope-wheel');
+  await press(await at('.sidebar .scope-wheel'));
   await page.until(`!!document.querySelector('.cm, .cm-sheet')`, 5000);
   const accMenu = await page.eval<string>(`(document.querySelector('.cm-sheet') ?? document.querySelector('.cm')).textContent`);
   check(`${tag}: the account menu has the Gmail account`, accMenu.includes(GMAIL_ME) && accMenu.includes('All accounts'), accMenu);
