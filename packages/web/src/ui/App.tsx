@@ -6,6 +6,7 @@ import { adoptOpened, api, back, connected, db, firstLoad, go, loaded, pref, pre
 import { installEscape } from '../escape.ts';
 import { isPage, isTabRoot, listKey, listToWrite, ownList, restAfter, wayBack, type Places } from '../pages.ts';
 import { dropLayer, layerCount, phone, pushLayer } from '../phone.ts';
+import { canAddAccount } from '../accountrows.ts';
 import { AccountPane, AccountsSidebar, AddAccount, addingAccount } from './Accounts.tsx';
 import { ConversationDetails, PersonDetails } from './Details.tsx';
 import { DragLayer } from './dnd.tsx';
@@ -222,13 +223,15 @@ function WelcomePane({ view, id }: { view: string; id?: string }) {
   rev.value;
   const space = view === 'space' && id ? db.spaces.get(id) : undefined;
   const folder = view === 'folder' && id ? db.folders.find((f) => f.id === id) : undefined;
+  const canAdd = canAddAccount(db.accountsManager);
+  const managerUrl = db.accountsManager?.url ?? null;
   const titles: Record<string, { h: string; p: string; icon: string }> = {
     people: db.persons.size > 1
       ? { h: 'People', p: 'Pick a person to see every DM you have with them, on every network, in one thread.', icon: 'users' }
       : { h: 'No one here yet', p: 'People show up once an account has a direct message with them.', icon: 'users' },
     space: { h: space?.name ?? 'Communities', p: space ? 'Pick a channel on the left.' : 'Pick a server or space, then a channel.', icon: 'hash' },
     folder: { h: folder?.name ?? 'Folder', p: 'A custom grouping that spans networks. Pick anything on the left.', icon: 'folder' },
-    accounts: { h: 'Accounts', p: 'Pick an account to check its status, or add a new one.', icon: 'power' },
+    accounts: { h: 'Accounts', p: canAdd ? 'Pick an account to check its status, or add a new one.' : 'Pick an account to check its status.', icon: 'power' },
   };
   const t = titles[view] ?? titles.space;
   return (
@@ -237,6 +240,16 @@ function WelcomePane({ view, id }: { view: string; id?: string }) {
         <Icon name={t.icon} size={40} />
         <h2>{t.h}</h2>
         <p>{t.p}</p>
+        {view === 'accounts' &&
+          (canAdd ? (
+            <button class="btn primary" onClick={() => (addingAccount.value = true)}>
+              <Icon name="plus" size={15} /> Add account
+            </button>
+          ) : managerUrl ? (
+            <a class="btn ghost" href={managerUrl} target="_blank" rel="noopener">
+              Open dither-accounts
+            </a>
+          ) : null)}
       </div>
     </section>
   );

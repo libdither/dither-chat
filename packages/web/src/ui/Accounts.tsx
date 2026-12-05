@@ -1,7 +1,7 @@
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { accountRows, kindName, type AccountRow } from '../accountrows.ts';
+import { accountRows, canAddAccount, kindName, type AccountRow } from '../accountrows.ts';
 import { netName } from '../model.ts';
 import { db, go, mailRev, rev } from '../state.ts';
 import { useLayer } from '../phone.ts';
@@ -29,11 +29,19 @@ export function AccountsSidebar({ active, onAdd }: { active?: string; onAdd: () 
   mailRev.value;
   const rows = accountRows();
   const mgr = db.accountsManager;
+  const canAdd = canAddAccount(mgr);
   const mailWaits = db.mail.access.state !== 'off' && db.mail.access.state !== 'granted';
   return (
     <div class="sidebar-inner">
       <header class="side-head">
-        <h1>Accounts</h1>
+        <h1>
+          Accounts
+          {canAdd && (
+            <button class="icon-btn small side-new" aria-label="Add account" title="Add account" onClick={onAdd}>
+              <Icon name="plus" size={16} />
+            </button>
+          )}
+        </h1>
         <span class="side-sub">
           {mgr ? (
             <>
@@ -80,9 +88,11 @@ export function AccountsSidebar({ active, onAdd }: { active?: string; onAdd: () 
             </span>
           </button>
         ))}
-        <button class="add-btn" onClick={onAdd}>
-          <Icon name="plus" size={16} /> Add account
-        </button>
+        {canAdd && (
+          <button class="add-btn" onClick={onAdd}>
+            <Icon name="plus" size={16} /> Add account
+          </button>
+        )}
       </div>
     </div>
   );
