@@ -88,7 +88,7 @@ export function forwardTouches(frame: HTMLIFrameElement): () => void {
   };
 }
 
-const OVERLAYS = '.ep-layer, .modal-backdrop, .place-menu-back, .viewer, .lv-full, .qr-full, .sheet-layer, .switcher-back, .toasts';
+export const OVERLAYS = '.ep-layer, .modal-backdrop, .place-menu-back, .viewer, .fviewer, .lv-full, .qr-full, .sheet-layer, .call-sheet-back, .call-sheet, .switcher-back, .toasts';
 const PULLABLE = '.side-scroll, .board-scroll';
 /** Pages a finger drags about (the people graph pans and zooms): no swipe goes back from them, only their back button. */
 const DRAGGED = '.pg-pane';
