@@ -1071,7 +1071,7 @@ export const uploadsOf = (tempId: string): UploadJob[] => sendUploads.get(tempId
 export const filesOf = (tempId: string): OutboxFile[] => outgoing.get(tempId)?.files ?? keptFiles(tempId);
 
 /** `uploads`: the composer's uploads of `files`, one each, already under way. */
-type SendOpts = { accountId?: string; replyTo?: string; files?: File[]; uploads?: UploadJob[]; media?: SendMedia; /** docs/sending.md */ silent?: boolean; mentionReplied?: boolean };
+type SendOpts = { accountId?: string; replyTo?: string; files?: File[]; uploads?: UploadJob[]; media?: SendMedia; /** docs/sending.md */ silent?: boolean; mentionReplied?: boolean; /** Optional per-message file cap chosen by user ("Bunches & quality"). */ filesPerMessage?: number };
 /** Sends kept on this device until the hub has them (outbox.ts): a reload or the app being closed does not lose them. */
 const outbox = openOutbox(typeof indexedDB === 'undefined' ? undefined : indexedDB);
 /** Sends not yet with the hub, by tempId: what they need to go out again. The outbox keeps the same. */
@@ -1132,7 +1132,8 @@ function putHubSend(row: P.SendRow) {
  */
 export async function send(conversationId: string, body: string, opts: SendOpts = {}) {
   const network = db.conversations.get(conversationId)?.network;
-  const per = network && splitsFiles(network) ? ATTACHMENT_LIMITS[network].files : 0;
+  const maxPer = network && splitsFiles(network) ? ATTACHMENT_LIMITS[network].files : 0;
+  const per = maxPer ? (opts.filesPerMessage ? Math.min(maxPer, Math.max(1, opts.filesPerMessage)) : maxPer) : 0;
   const files = opts.files ?? [];
   // What you could see as you pressed Send: the hub holds the send if more came into the chat by the time it goes.
   const seen = seenUpTo(conversationId, timelines.values()) ?? undefined;

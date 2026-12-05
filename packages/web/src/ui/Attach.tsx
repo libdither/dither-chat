@@ -16,6 +16,9 @@ import { displayNameOf, inspect, isAttachedVideo, splitNote, statusOf, Thumb, Tr
 import { useGrow } from './grow.ts';
 import { Icon } from './icons.tsx';
 
+type LoupeMod = typeof import('./LoupeCompare.tsx').LoupeCompare;
+let loupeMod: LoupeMod | null = null;
+
 // ------------------------------------------------------------------ the camera
 
 /**
@@ -264,6 +267,13 @@ export function SendScreen(props: {
 }) {
   const { files, remove, text, onText, onSend, onClose } = props;
   const [at, setAt] = useState(() => Math.max(0, files.findIndex((f) => f.key === props.start)));
+  const [compare, setCompare] = useState(false);
+  const [Loupe, setLoupe] = useState(() => loupeMod);
+  const toggleCompare = () => {
+    const next = !compare;
+    setCompare(next);
+    if (next && !Loupe) import('./LoupeCompare.tsx').then((m) => setLoupe(() => (loupeMod = m.LoupeCompare)), () => setCompare(false));
+  };
   const caption = useRef<HTMLTextAreaElement>(null);
   useLayer(onClose);
   useGrow(caption, text);
@@ -283,6 +293,7 @@ export function SendScreen(props: {
   const { status, why, pct } = statusOf(cur);
   const name = displayNameOf(cur);
   const isVideo = isAttachedVideo(cur);
+  const canCompare = !isVideo && !!cur.localUrl && !!props.actions && (!!cur.transform || cur.file.size > 250 * 1024);
   // The picture viewer lives in the app, under this portal: while it is open from the photo, this steps aside.
   return createPortal(
     <div class={`send-screen ${viewer.value ? 'under-viewer' : ''}`} role="dialog" aria-modal="true" aria-label="Send photos and videos" data-track-area="send screen">
@@ -291,9 +302,33 @@ export function SendScreen(props: {
           <Icon name="x" size={22} />
         </button>
         <span class="ss-title">{files.length > 1 ? `${i + 1} of ${files.length}` : name}</span>
+        {canCompare && (
+          <button class={`btn ${compare ? '' : 'ghost'} small`} data-track="compare quality" onClick={toggleCompare}>
+            <Icon name="search" size={14} /> {compare ? 'Preview' : 'Loupe'}
+          </button>
+        )}
       </div>
       <div class="ss-stage">
-        {cur.url ? isVideo ? <video key={`${cur.key}:${cur.url}`} class="ss-media" src={cur.url} controls playsInline /> : (
+        {compare && canCompare && Loupe ? (
+          <Loupe
+            compact
+            origUrl={cur.localUrl!}
+            hubUrl={cur.url}
+            origSize={cur.file.size}
+            maxBudget={Math.min(cur.file.size, props.actions!.limitBytes || cur.file.size)}
+            currentBudget={cur.transform?.customBudget ?? cur.transform?.targetBytes ?? Math.min(cur.file.size, props.actions!.limitBytes || cur.file.size)}
+            isCustom={cur.transform?.customBudget != null}
+            verifiedSize={cur.transform?.result?.size}
+            onApply={(b) => {
+              props.actions!.setCustomBudget(cur.key, b);
+              setCompare(false);
+            }}
+            onAuto={() => {
+              props.actions!.setCustomBudget(cur.key, null);
+              setCompare(false);
+            }}
+          />
+        ) : cur.url ? isVideo ? <video key={`${cur.key}:${cur.url}`} class="ss-media" src={cur.url} controls playsInline /> : (
           // A tap on the photo opens it in the picture viewer, to pinch and look closer.
           <button class="ss-zoom" data-track="look closer" onClick={() => inspect(files, cur)} aria-label={`Look closer at ${name}`}>
             <img key={`${cur.key}:${cur.url}`} class="ss-media" src={cur.url} alt={name} />
@@ -305,7 +340,7 @@ export function SendScreen(props: {
             <small>{bytes(cur.transform?.result?.size ?? cur.file.size)}</small>
           </div>
         )}
-        {cur.transform ? (
+        {!compare && (cur.transform ? (
           <TransformBar f={cur} actions={props.actions} />
         ) : why && (
           <div class="ss-why" role="alert">
@@ -316,12 +351,23 @@ export function SendScreen(props: {
               </button>
             )}
           </div>
-        )}
+        ))}
       </div>
       <div class="ss-foot">
         <div class="ss-strip">
           {files.length > 1 &&
-            files.map((f, k) => <StripThumb key={f.key} f={f} on={k === i} pick={() => setAt(k)} remove={() => remove(f.key)} />)}
+            files.map((f, k) => (
+              <StripThumb
+                key={f.key}
+                f={f}
+                on={k === i}
+                pick={() => {
+                  setAt(k);
+                  setCompare(false);
+                }}
+                remove={() => remove(f.key)}
+              />
+            ))}
           <button class="ss-add" data-track="add more" onClick={props.onAddMore} aria-label="Add photos or videos">
             <Icon name="plus" size={20} />
           </button>

@@ -4,15 +4,26 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { MAX_RAW_UPLOAD } from '@dither-chat/protocol';
-import { applyUploadTransform, estimateLocalFit, isPreviewableMime, transformJobs, transformKindOf, uploadFileUrl } from '../src/transforms.ts';
+import {
+  applyUploadTransform,
+  bunchChoicesFor,
+  estimateLocalFit,
+  hasMessagePayloadCap,
+  isPreviewableMime,
+  predictImageBudget,
+  targetBytesForBunch,
+  transformJobs,
+  transformKindOf,
+  uploadFileUrl,
+} from '../src/transforms.ts';
 import { canShrinkSize, UploadJob } from '../src/upload.ts';
 
 const MB = 1024 * 1024;
 
 describe('transformKindOf', () => {
-  const all = { image: true, video: true, audio: true };
+  const all = { image: true, video: true, audio: true, zip: true };
 
-  test('classifies images, videos, animated GIFs, and audio accurately', () => {
+  test('classifies images, videos, animated GIFs, audio, and zippable files accurately', () => {
     expect(transformKindOf({ type: 'image/png', name: 'shot.png' }, all)).toBe('image');
     expect(transformKindOf({ type: 'image/heic', name: 'IMG_001.HEIC' }, all)).toBe('image');
     expect(transformKindOf({ type: 'image/gif', name: 'loop.gif' }, all)).toBe('video');
@@ -20,14 +31,53 @@ describe('transformKindOf', () => {
     expect(transformKindOf({ type: 'audio/wav', name: 'memo.wav' }, all)).toBe('audio');
     expect(transformKindOf({ type: '', name: 'clip.mkv' }, all)).toBe('video');
     expect(transformKindOf({ type: 'application/octet-stream', name: 'photo.heic' }, all)).toBe('image');
+    expect(transformKindOf({ type: 'text/csv', name: 'telemetry.csv' }, all)).toBe('zip');
+    expect(transformKindOf({ type: 'application/pdf', name: 'report.pdf' }, all)).toBe('zip');
+    expect(transformKindOf({ type: '', name: 'dump.json' }, all)).toBe('zip');
   });
 
-  test('returns null for untransformable files or when the required hub tool is unavailable', () => {
-    expect(transformKindOf({ type: 'application/pdf', name: 'doc.pdf' }, all)).toBeNull();
+  test('returns null for already-compressed, opaque binary, or tool-disabled files', () => {
     expect(transformKindOf({ type: 'application/zip', name: 'archive.zip' }, all)).toBeNull();
-    expect(transformKindOf({ type: 'image/png', name: 'shot.png' }, { image: false, video: true, audio: true })).toBeNull();
-    expect(transformKindOf({ type: 'image/gif', name: 'loop.gif' }, { image: true, video: false, audio: true })).toBeNull();
-    expect(transformKindOf({ type: 'audio/wav', name: 'memo.wav' }, { image: true, video: true, audio: false })).toBeNull();
+    expect(transformKindOf({ type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', name: 'doc.docx' }, all)).toBeNull();
+    expect(transformKindOf({ type: 'application/octet-stream', name: 'too-big.bin' }, all)).toBeNull();
+    expect(transformKindOf({ type: 'text/csv', name: 'telemetry.csv' }, { image: true, video: true, audio: true, zip: false })).toBeNull();
+    expect(transformKindOf({ type: 'image/png', name: 'shot.png' }, { image: false, video: true, audio: true, zip: true })).toBeNull();
+    expect(transformKindOf({ type: 'image/gif', name: 'loop.gif' }, { image: true, video: false, audio: true, zip: true })).toBeNull();
+    expect(transformKindOf({ type: 'audio/wav', name: 'memo.wav' }, { image: true, video: true, audio: false, zip: true })).toBeNull();
+  });
+});
+
+describe('bunchChoicesFor, targetBytesForBunch, and predictImageBudget', () => {
+  test('offers message-bunching choices on splitting networks and distinguishes per-message payload caps', () => {
+    expect(hasMessagePayloadCap('discord')).toBe(true);
+    expect(hasMessagePayloadCap('signal')).toBe(false);
+    expect(bunchChoicesFor('discord', 4)).toEqual([1, 2, 4]);
+    expect(bunchChoicesFor('discord', 1)).toEqual([1]);
+    expect(bunchChoicesFor('signal', 4)).toEqual([1, 2, 4]);
+    expect(bunchChoicesFor('email', 4)).toEqual([1]);
+    expect(bunchChoicesFor('x', 4)).toEqual([4]);
+  });
+
+  test('scales per-file target bytes cleanly with bunches and batch scale', () => {
+    const oneMsg = targetBytesForBunch('discord', 10 * MB, 4, 1, 1);
+    const twoMsgs = targetBytesForBunch('discord', 10 * MB, 4, 2, 1);
+    const fourMsgs = targetBytesForBunch('discord', 10 * MB, 4, 4, 1);
+    expect(oneMsg).toBeLessThan(twoMsgs);
+    expect(twoMsgs).toBeLessThan(fourMsgs);
+    expect(fourMsgs).toBeLessThanOrEqual(10 * MB);
+
+    const medium = targetBytesForBunch('discord', 10 * MB, 1, 1, 0.5);
+    expect(medium).toBeLessThan(6 * MB);
+    expect(medium).toBeGreaterThan(4 * MB);
+  });
+
+  test('predictImageBudget maps tighter budgets to lower scale and JPEG quality monotonically', () => {
+    const large = predictImageBudget(4000, 3000, 8 * MB);
+    const med = predictImageBudget(4000, 3000, 1.5 * MB);
+    const small = predictImageBudget(4000, 3000, 250 * 1024);
+    expect(large.quality).toBeGreaterThanOrEqual(med.quality);
+    expect(med.quality).toBeGreaterThan(small.quality);
+    expect(large.width).toBeGreaterThanOrEqual(small.width);
   });
 });
 

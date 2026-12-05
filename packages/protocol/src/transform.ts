@@ -5,11 +5,13 @@
  */
 import type { AttachmentKind } from './ontology.ts';
 
-/** Which media transformation backends are available on this hub. */
+/** Which media/file transformation backends are available on this hub. */
 export interface UploadTransformTools {
   image: boolean;
   video: boolean;
   audio: boolean;
+  /** Built-in lossless ZIP fallback for non-media files (always true on hubs supporting zip). */
+  zip?: boolean;
 }
 
 /** One concrete transformation option the hub can run on an upload. */

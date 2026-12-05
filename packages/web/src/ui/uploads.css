@@ -403,3 +403,149 @@
 .tx-revert:hover {
   color: var(--text);
 }
+/* Progressive Level 1 controls: visual bunch framing, calm status line, and opt-in Bunches & quality panel. */
+.tx-bunch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: none;
+  padding: 4px 6px 6px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: rgb(255 255 255 / 0.025);
+}
+.tx-bunch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.tx-bunch-head > b {
+  color: var(--accent);
+}
+.tx-bunch-tiles {
+  display: flex;
+  gap: 6px;
+}
+.tx-status-line {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.tx-status-text {
+  min-width: 0;
+}
+.tx-queued-bar {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklab, var(--accent) 38%, transparent);
+  background: color-mix(in oklab, var(--accent) 12%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+}
+.tx-adjust-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.tx-adjust-btn.on,
+.tx-adjust-btn:hover {
+  border-color: var(--accent);
+}
+.tx-adjust {
+  flex-basis: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+.tx-adjust-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tx-adjust-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.tx-bunch-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tx-bunch-btn {
+  flex: 1 1 110px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.tx-bunch-btn > span {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.tx-bunch-btn.on {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+}
+.tx-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-soft);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.tx-chip {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--text-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+.tx-chip:hover {
+  color: var(--text);
+}
+.tx-chip.on {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 18%, transparent);
+  color: var(--text);
+}

@@ -288,7 +288,7 @@ Chunked uploads (`POST /api/uploads/start`) accept up to `MAX_RAW_UPLOAD` (250 M
 (`packages/hub/src/transform.ts`) before sending:
 
 ```
-GET    /api/uploads/tools                  → { image, video, audio }
+GET    /api/uploads/tools                  → { image, video, audio, zip }
 GET    /api/uploads/:id/file               bytes for composer preview (Range + mediaHeaders)
 POST   /api/uploads/:id/options            { targetBytes? | conversationId, accountId? } → UploadOptionsView
 POST   /api/uploads/:id/transform          { optionId, targetBytes? | conversationId, accountId? } → UploadTransformJob
@@ -299,23 +299,34 @@ DELETE /api/uploads/transforms/:jobId      cancels and kills the process group
 - **Byte-sniffed & hardened:** file types come from `fileinfo.analyze` + `ffprobe` (never trusting the client's MIME).
   Images run through ImageMagick (`magick` with explicit coder prefixes, `-limit memory/map/disk`, `-auto-orient`,
   `-strip`); video, animated GIF→MP4, and audio run through `ffmpeg` (`-nostdin -protocol_whitelist file`, bounded
-  `-threads 2`, `nice -n 15`, 1 video encode at a time).
+  `-threads 2`, `nice -n 15`, 1 video encode at a time). Compressible non-media files (CSV, JSON, logs, text, SVG, PDF,
+  tar, etc. — skipping already-compressed archives and opaque binary blobs) get a lossless streaming `.zip` option built
+  with `node:zlib` (no external binary).
 - **Verified sizes & honest floors:** video tries fast capped CRF first and falls back to 2-pass average bitrate only if
-  the first pass exceeds `targetBytes`; images do at most two bounded retries and audio at most one. Videos or audio too long to fit
-  at a watchable bitrate (<150 kbps video, <24 kbps audio, or >60 min video) report `canFit: false` with a plain reason.
+  the first pass exceeds `targetBytes`; images do at most two bounded retries (tailoring to custom tight budgets too)
+  and audio at most one. Videos or audio too long to fit at a watchable bitrate (<150 kbps video, <24 kbps audio, or >60
+  min video) report `canFit: false` with a plain reason; incompressible files that stay over the limit after zipping
+  report the real zipped size honestly.
 - **First-class derived uploads:** a finished transform is adopted into the upload spool (`Uploads.adoptFile`) as its
   own upload id with `from: <originalId>`, so previewing, sending, `SendQueue`, `SendLater`, restart survival, and sweep
   all work identically. Deleting the original cascades to unheld derived uploads. Progress broadcasts live as
   `{ t: 'uploadTransform', job }`.
-- **In the composer (`packages/web/src/transforms.ts`, `ComposerFiles.tsx`, `Peek.tsx`, `Attach.tsx`):**
-  - Oversized transformable files ≤50 MiB upload raw bytes (`packer: null`, skipping progressive JPEG packing) and
-    automatically inspect hub options, offering a one-tap recommended `Shrink` button plus a `▾` / `Change` popover
-    (or bottom sheet on phones) with the other options and `Revert to original`.
-  - Oversized transformable files >50 MiB (up to `MAX_RAW_UPLOAD`) probe `<video>`/`<audio>` metadata locally before
-    uploading a single byte and show an explicit `Upload & shrink` confirmation (or an honest quality-floor refusal).
-  - Once shrunk, the tile, `Peek`, and phone `SendScreen` preview `/api/uploads/:id/file` (the hub's actual output)
-    with the verified `before → after` size, and Send stays blocked with a plain reason while any file is oversized,
-    preparing, or shrinking. Switching sending accounts re-checks the limit automatically.
+- **In the composer (`packages/web/src/transforms.ts`, `ComposerFiles.tsx`, `Peek.tsx`, `Attach.tsx`, `LoupeCompare.tsx`):**
+  - **Calm auto-fit + `Send when ready`:** oversized transformable files ≤50 MiB upload raw bytes (`packer: null`,
+    skipping progressive JPEG packing) and automatically convert on the hub to the highest quality under the limit (or
+    lossless `.zip` for compressible files). Send stays enabled while files are auto-fitting: pressing Send queues the
+    message and sends automatically the moment every file finishes (or disarms if anything fails).
+  - **Pre-probe for huge files (>50 MiB):** files over 50 MiB (up to `MAX_RAW_UPLOAD`) probe `<video>`/`<audio>`
+    metadata locally before uploading a single byte and show an explicit `Upload & fit` confirmation (or an honest
+    quality-floor refusal).
+  - **Opt-in `Bunches & quality`:** hidden by default; reveals message-bunching choices on networks with per-message
+    payload caps (such as Discord, spreading files across 1 / 2 / N messages for a larger per-file budget, passed through
+    as `filesPerMessage` on send) and quick batch targets (`Max (auto)` / `Medium (~50%)` / `Small (fast)`), inline on
+    desktop and in a bottom `<Sheet>` on phone.
+  - **Opt-in Loupe & budget slider inside `Peek` / `SendScreen`:** clicking any photo opens the normal preview showing
+    the compressed copy; toggling **Compare / Tune** (or **Loupe** on phone) lazy-loads `LoupeCompare` with a split
+    divider, click-to-aim `2× / 4× / 6×` magnifying loupe driven by real canvas JPEG prediction, and a continuous byte
+    budget slider (`Apply` / `Auto`). Switching sending accounts re-checks the limit automatically.
 
 ## Tests
 

@@ -1997,6 +1997,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // Stickers, recording and view-once, where the sending account has them (ComposerMedia.tsx).
   const offer = mediaOffer(sender, canAttach);
   const [viewOnce, setViewOnce] = useState(false);
+  const [queuedSend, setQueuedSend] = useState(false);
   const addFiles = async (list: File[]) => {
     if (!list.length || !conv) return [];
     if (!canAttach) return (toast({ kind: 'error', title: 'Cannot send files here', body: conv.encrypted ? 'Set up encryption on the account\'s page to send files in encrypted Matrix rooms.' : `${netName(conv.network)} is not set up to send files.` }), []);
@@ -2013,6 +2014,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     setReview(false);
     setEmojiAt(null);
     setViewOnce(false);
+    setQueuedSend(false);
   }, [place]);
   const files = att.sendable;
   const draftKey = `dither-chat:draft:${draft ?? targets.convId}`;
@@ -2088,13 +2090,19 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     // A slash command picked over the box runs instead of the text being sent (ui/apps, docs/apps.md).
     if (!edit && claimSend(targets.convId)) return;
     const body = text.trim();
-    if ((!body && !files.length) || disabledReason || (att.blocker && !edit)) return;
+    if ((!body && !files.length && !att.preparing) || disabledReason || (att.blocker && !edit)) return;
     if (edit) {
       const m = edit;
       cancelEdit();
       if (body !== m.body) void editMessage(m, body);
       return;
     }
+    if (att.preparing && !att.blocker) {
+      setQueuedSend(true);
+      setReview(false);
+      return;
+    }
+    setQueuedSend(false);
     if (post) {
       // A new topic: its files' uploads first, then the topic. Text and files stay in the box until it is started.
       const sent = files;
@@ -2111,7 +2119,15 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       );
       return;
     }
-    send(targets.convId, body, { accountId: targets.accountId, replyTo: reply?.id, files: files.map(sendFileOf), uploads: files.map((f) => f.job!), ...extras.opts, ...(viewOnce && offer.viewOnce && files.length ? { media: { viewOnce: true } } : {}) });
+    send(targets.convId, body, {
+      accountId: targets.accountId,
+      replyTo: reply?.id,
+      files: files.map(sendFileOf),
+      uploads: files.map((f) => f.job!),
+      filesPerMessage: att.filesPerMessage,
+      ...extras.opts,
+      ...(viewOnce && offer.viewOnce && files.length ? { media: { viewOnce: true } } : {}),
+    });
     extras.sent();
     composerDone();
     type('');
@@ -2122,6 +2138,14 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     // What the panel picked went: it goes too, as Telegram's does.
     if (files.length) closePanel();
   };
+  useEffect(() => {
+    if (!queuedSend) return;
+    if (att.blocker || disabledReason || !att.files.length) {
+      setQueuedSend(false);
+      return;
+    }
+    if (!att.preparing) submit();
+  }, [queuedSend, att.preparing, att.blocker, att.files.length, disabledReason]);
   /** A sticker or a recording goes at once, on its own, as a reply when one is open. */
   const sendMedia = (opts: { files?: File[]; media?: { sticker?: string; voice?: P.VoiceOut; gif?: boolean } }) => {
     send(targets.convId, '', { accountId: targets.accountId, replyTo: reply?.id, ...opts });
@@ -2140,8 +2164,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       toast({ kind: 'error', title: 'The GIF did not go', body: (e as Error).message });
     }
   };
-  const canSend = !((!text.trim() && !files.length) || !!disabledReason || (!!att.blocker && !edit));
-  const sendTitle = !edit && att.blocker ? att.blocker : undefined;
+  const canSend = !((!text.trim() && !files.length && !att.preparing) || !!disabledReason || (!!att.blocker && !edit));
+  const sendTitle = !edit && att.blocker ? att.blocker : !edit && att.preparing ? 'Send when ready — sends automatically once files finish fitting' : undefined;
   // Reply without a ping, send silently, send later (SendExtras.tsx, docs/sending.md).
   const extras = useSendExtras({
     conv,
@@ -2413,6 +2437,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         remove={att.remove}
         network={conv?.network}
         actions={att.actions}
+        queuedSend={queuedSend}
+        onCancelQueuedSend={() => setQueuedSend(false)}
         open={
           onPhone
             ? (f) => {
