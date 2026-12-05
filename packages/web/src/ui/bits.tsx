@@ -1,7 +1,7 @@
-import { createPortal, type ComponentChildren } from 'preact';
+import { cloneElement, createPortal, isValidElement, type ComponentChildren } from 'preact';
 import { computed } from '@preact/signals';
 import { memo } from './memo.ts';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { GLYPH } from '../brand.ts';
 import { linkParts } from '../links.ts';
@@ -9,6 +9,7 @@ import { hueOf, initials } from '../format.ts';
 import { annotateAccounts, netColor, netName, usualAccount } from '../model.ts';
 import { db, go, metaRev } from '../state.ts';
 import { phone, slideAway, useLayer, useSheetDrag } from '../phone.ts';
+import { nextMenuIndex } from '../menuKeys.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
 import { onMenu } from './ContextMenu.tsx';
@@ -240,28 +241,81 @@ export function openAdversarial() {
   setTimeout(() => showSection('set-adversarial', 'auto'), 120);
 }
 
-/** Small anchored menu that closes on outside click. */
+function DesktopMenu({
+  anchor,
+  align,
+  up,
+  onClose,
+  children,
+}: {
+  anchor: { current: HTMLDivElement | null };
+  align: 'left' | 'right';
+  up?: boolean;
+  onClose: () => void;
+  children: (close: () => void) => ComponentChildren;
+}) {
+  const pop = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useLayer(() => close.current());
+  useLayoutEffect(() => {
+    const down = (e: MouseEvent) => anchor.current && !anchor.current.contains(e.target as Node) && close.current();
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        const trigger =
+          [...(anchor.current?.querySelectorAll<HTMLElement>('button, [role="button"]') ?? [])].find((el) => !pop.current?.contains(el)) ?? null;
+        close.current();
+        trigger?.focus();
+        return;
+      }
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      const items = [...(pop.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])].filter((b) => !b.hidden);
+      const next = nextMenuIndex(e.key, items.indexOf(document.activeElement as HTMLButtonElement), items.length);
+      if (next === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      items[next].focus();
+    };
+    document.addEventListener('mousedown', down);
+    window.addEventListener('keydown', key, true);
+    return () => {
+      document.removeEventListener('mousedown', down);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, []);
+  return (
+    <div ref={pop} class={`menu ${align} ${up ? 'up' : ''}`} role="menu">
+      {children(() => close.current())}
+    </div>
+  );
+}
+
+/** Small anchored menu that closes on outside click, Escape or back. */
 export function Menu({ trigger, children, align = 'left', up }: { trigger: (open: () => void) => ComponentChildren; children: (close: () => void) => ComponentChildren; align?: 'left' | 'right'; up?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    // A phone's menu is a sheet on the body, outside this anchor, and closes itself on a tap past it (Sheet.tsx); a
-    // press inside it, or the one a finger lifting from a long-press makes, must not close it here.
-    if (!open || phone.value) return;
-    const h = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, [open]);
+  const el = trigger(() => setOpen((o) => !o));
+  const btn = isValidElement(el)
+    ? cloneElement(el, {
+        'aria-haspopup': (el.props as Record<string, unknown>)['aria-haspopup'] ?? 'menu',
+        'aria-expanded': open,
+      })
+    : el;
   return (
     <div class="menu-anchor" ref={ref}>
-      {trigger(() => setOpen(!open))}
+      {btn}
       {open &&
         (phone.value ? (
           <Sheet onClose={() => setOpen(false)} label="Menu">
             <div class="sheet-menu">{children(() => setOpen(false))}</div>
           </Sheet>
         ) : (
-          <div class={`menu ${align} ${up ? 'up' : ''}`}>{children(() => setOpen(false))}</div>
+          <DesktopMenu anchor={ref} align={align} up={up} onClose={() => setOpen(false)}>
+            {children}
+          </DesktopMenu>
         ))}
     </div>
   );

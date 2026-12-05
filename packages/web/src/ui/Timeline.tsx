@@ -1087,16 +1087,16 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         <div class="msg-actions" data-track-area="message">
           {!mail && <HoverReactions m={m} />}
           {canEdit(m) && (
-            <button class="icon-btn small" data-track="edit" title="Edit" onClick={() => startEditing(m)}>
+            <button class="icon-btn small" data-track="edit" title="Edit" aria-label="Edit" onClick={() => startEditing(m)}>
               <Icon name="pencil" size={14} />
             </button>
           )}
           {canDelete(m) && (
-            <button class="icon-btn small" data-track="delete" title="Delete" onClick={() => deleteMessage(m)}>
+            <button class="icon-btn small" data-track="delete" title="Delete" aria-label="Delete" onClick={() => deleteMessage(m)}>
               <Icon name="trash" size={14} />
             </button>
           )}
-          <button class="icon-btn small" data-track="reply" title="Reply" onClick={() => onReply(m)}>
+          <button class="icon-btn small" data-track="reply" title="Reply" aria-label="Reply" onClick={() => onReply(m)}>
             <Icon name="reply" size={15} />
           </button>
           {!m.deleted && m.kind !== 'encrypted' && (

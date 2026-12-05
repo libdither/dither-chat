@@ -101,9 +101,9 @@ try {
   const plain = await p.eval<string | null>(`[...document.querySelectorAll('.msg-actions button[aria-label="More reactions"]')].at(-1)?.className ?? null`);
   check(plain !== null && !plain.includes('swap'), 'on Discord the add button adds', plain);
   await move('.msg:not(.system)');
-  await p.until(`[...document.querySelectorAll('.msg-actions .icon-btn.emoji')].some((b) => b.getBoundingClientRect().width > 0)`, 4000);
+  await p.until(`[...document.querySelectorAll('.msg-actions .icon-btn.emoji')].some((b) => getComputedStyle(b).pointerEvents !== 'none')`, 4000);
   const discordQuick = await p.eval<{ slider: boolean; offsets: number[] }>(`(() => {
-    const bar = [...document.querySelectorAll('.msg-actions')].find((b) => b.getBoundingClientRect().width > 0);
+    const bar = [...document.querySelectorAll('.msg-actions')].find((b) => getComputedStyle(b).pointerEvents !== 'none');
     const btns = [...(bar?.querySelectorAll('.icon-btn.emoji') ?? [])];
     return {
       slider: !!bar?.querySelector('.quick-reacts, .quick-react-thumb'),
@@ -130,7 +130,7 @@ try {
   await p.until(`[...document.querySelectorAll('.reaction.mine')].some((r) => r.textContent.includes('👍'))`, 8000);
   await move('.msg:not(.system)');
   await Bun.sleep(300);
-  const row = await p.eval<{ cls: string; title: string }[]>(`[...document.querySelectorAll('.msg-actions button')].filter((b) => b.getBoundingClientRect().width).slice(0, 5).map((b) => ({ cls: b.className, title: b.title }))`);
+  const row = await p.eval<{ cls: string; title: string }[]>(`[...document.querySelectorAll('.msg-actions button')].filter((b) => getComputedStyle(b).pointerEvents !== 'none').slice(0, 5).map((b) => ({ cls: b.className, title: b.title }))`);
   const add = row.find((b) => b.cls.includes('swap'));
   check(add && /keeps one per person/.test(add.title), 'on Signal, with a reaction of yours, the add button shows the swap icon', add);
   check(row.some((b) => b.cls.includes('on') && b.title.includes('Take back your 👍')), 'your reaction is marked in the quick row', row.map((b) => b.title));
@@ -154,9 +154,9 @@ try {
 
   // On Signal (exclusive): emoji centered, clicking another quick reaction slides the thumb, and dragging switches it.
   await move('.msg:not(.system)');
-  await p.until(`[...document.querySelectorAll('.msg-actions .quick-reacts button')].some((b) => b.getBoundingClientRect().width > 0)`, 4000);
+  await p.until(`[...document.querySelectorAll('.msg-actions .quick-reacts button')].some((b) => getComputedStyle(b).pointerEvents !== 'none')`, 4000);
   const qBtns = await p.eval<{ x: number; y: number; text: string; on: boolean; dx: number }[]>(`(() => {
-    const qr = [...document.querySelectorAll('.msg-actions .quick-reacts')].find((x) => x.getBoundingClientRect().width > 0);
+    const qr = [...document.querySelectorAll('.msg-actions .quick-reacts')].find((x) => getComputedStyle(x).pointerEvents !== 'none');
     return [...(qr?.querySelectorAll('button') ?? [])].map((b) => {
       const br = b.getBoundingClientRect();
       const r = document.createRange();
@@ -170,9 +170,9 @@ try {
   const clickIdx = curIdx === 2 ? 1 : 2;
   await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: qBtns[clickIdx].x, y: qBtns[clickIdx].y });
   for (const type of ['mousePressed', 'mouseReleased']) await p.send('Input.dispatchMouseEvent', { type, x: qBtns[clickIdx].x, y: qBtns[clickIdx].y, button: 'left', clickCount: 1 });
-  await p.until(`[...document.querySelectorAll('.msg-actions .quick-reacts button.on')].some((b) => b.getBoundingClientRect().width > 0 && b.textContent === ${JSON.stringify(qBtns[clickIdx].text)})`, 4000);
+  await p.until(`[...document.querySelectorAll('.msg-actions .quick-reacts button.on')].some((b) => getComputedStyle(b).pointerEvents !== 'none' && b.textContent === ${JSON.stringify(qBtns[clickIdx].text)})`, 4000);
   const clickSlide = await p.eval<{ slide: boolean; prop: string; active: string }>(`(() => {
-    const qr = [...document.querySelectorAll('.msg-actions .quick-reacts')].find((x) => x.getBoundingClientRect().width > 0);
+    const qr = [...document.querySelectorAll('.msg-actions .quick-reacts')].find((x) => getComputedStyle(x).pointerEvents !== 'none');
     const t = qr?.querySelector('.quick-react-thumb');
     return { slide: !!t?.classList.contains('slide'), prop: t ? getComputedStyle(t).transitionProperty : '', active: qr?.querySelector('button.on')?.textContent ?? '' };
   })()`);
@@ -186,7 +186,7 @@ try {
   await p.until(`!!document.querySelector('.msg-actions .quick-reacts.dragging')`, 4000);
   const midDrag = await p.eval<{ visible: boolean; dragging: boolean }>(`(() => {
     const qr = document.querySelector('.msg-actions .quick-reacts.dragging');
-    return { visible: !!qr && qr.getBoundingClientRect().width > 0, dragging: !!qr };
+    return { visible: !!qr && getComputedStyle(qr).pointerEvents !== 'none', dragging: !!qr };
   })()`);
   check(midDrag.visible && midDrag.dragging, 'dragging keeps the hover bar open even outside the message', midDrag);
   await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: qBtns[dragIdx].x, y: qBtns[dragIdx].y - 32, buttons: 1 });
@@ -194,9 +194,9 @@ try {
   await p.until(`[...document.querySelectorAll('.reaction.mine')].some((r) => r.textContent.includes(${JSON.stringify(qBtns[dragIdx].text)}))`, 8000);
   // Dragging away and pressing Escape cancels without changing the reaction.
   await move('.msg:not(.system)');
-  await p.until(`[...document.querySelectorAll('.msg-actions .quick-reacts button')].some((b) => b.getBoundingClientRect().width > 0)`, 4000);
+  await p.until(`[...document.querySelectorAll('.msg-actions .quick-reacts button')].some((b) => getComputedStyle(b).pointerEvents !== 'none')`, 4000);
   const afterBtns = await p.eval<{ x: number; y: number; text: string; on: boolean }[]>(`(() => {
-    const qr = [...document.querySelectorAll('.msg-actions .quick-reacts')].find((x) => x.getBoundingClientRect().width > 0);
+    const qr = [...document.querySelectorAll('.msg-actions .quick-reacts')].find((x) => getComputedStyle(x).pointerEvents !== 'none');
     return [...(qr?.querySelectorAll('button') ?? [])].map((b) => { const br = b.getBoundingClientRect(); return { x: br.x + br.width / 2, y: br.y + br.height / 2, text: b.textContent ?? '', on: b.classList.contains('on') }; });
   })()`);
   const onIdx = afterBtns.findIndex((b) => b.on);
@@ -209,7 +209,7 @@ try {
   await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await p.until(`!document.querySelector('.msg-actions .quick-reacts.dragging')`, 4000);
   await p.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: afterBtns[otherIdx].x, y: afterBtns[otherIdx].y, button: 'left', buttons: 0, clickCount: 1 });
-  const kept = await p.eval<string>(`[...document.querySelectorAll('.msg-actions .quick-reacts button.on')].find((b) => b.getBoundingClientRect().width > 0)?.textContent ?? ''`);
+  const kept = await p.eval<string>(`[...document.querySelectorAll('.msg-actions .quick-reacts button.on')].find((b) => getComputedStyle(b).pointerEvents !== 'none')?.textContent ?? ''`);
   check(kept === afterBtns[onIdx].text, 'Escape cancels a quick-reaction drag without changing it', { kept, expected: afterBtns[onIdx].text });
 
   // When each reacted (docs/reactions.md "When"). The pill of a message found by its words, marked for move().
