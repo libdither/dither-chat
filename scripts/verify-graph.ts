@@ -74,6 +74,13 @@ const status = () => p.eval<string>(`document.querySelector('.pg-showing')?.text
 const shownPeople = async () => Number((await status()).match(/Showing ([\d,]+) of/)?.[1].replace(/,/g, '') ?? -1);
 const select = (label: string, value: string | number) =>
   p.eval(`(() => { const s = document.querySelector('select[aria-label=${JSON.stringify(label)}]'); s.value = ${JSON.stringify(String(value))}; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+const setFiltersOpen = async (want: boolean) => {
+  const isOpen = await p.eval<boolean>(`!!document.querySelector('.pg-filters-pop')`);
+  if (isOpen !== want) {
+    await click('.pg-filters-btn');
+    await p.until(want ? `!!document.querySelector('.pg-filters-pop')` : `!document.querySelector('.pg-filters-pop')`, 3000);
+  }
+};
 const chunks = () => p.eval<string[]>(`performance.getEntriesByType('resource').map((e) => e.name.split('/').pop()).filter((n) => /\\.js$/.test(n))`);
 /** A graph the hub did not send: the page asks /api/graph and gets this. */
 const fake = (g: unknown) =>
@@ -96,18 +103,25 @@ try {
   // Something is drawn: read the canvas back in the frame it is drawn (a nudge of the zoom asks for one).
   const drawn = await p.eval<number>(`new Promise((res) => { const h = document.querySelector('.pg-canvas'); const b = h.getBoundingClientRect(); h.dispatchEvent(new WheelEvent('wheel', { deltaY: 0.01, clientX: b.x + 10, clientY: b.y + 10, bubbles: true, cancelable: true })); requestAnimationFrame(() => { const c = document.querySelector('.pg-gl'); const x = document.createElement('canvas'); x.width = c.width; x.height = c.height; const g = x.getContext('2d'); g.drawImage(c, 0, 0); const d = g.getImageData(0, 0, x.width, x.height).data; let n = 0; for (let i = 3; i < d.length; i += 4 * 7) if (d[i] > 0) n++; res(n); }); })`);
   check(drawn > 200, 'nodes and links on the canvas', drawn);
+  check(await p.eval<boolean>(`!!document.querySelector('.pg-key-closed')`), 'Key starts collapsed by default');
 
-  // Filters.
+  // Filters (network chips on toolbar, secondary filters in popover, active badge & Reset filters).
   await click('.pg-controls [aria-label="Network"] .chip-btn');
   const netName = await p.eval<string>(`document.querySelector('.pg-controls [aria-label="Network"] .chip-btn.on')?.textContent.trim()`);
   const byNet = await shownPeople();
   check(byNet > 0 && byNet <= all, `by network (${netName})`, await status());
-  await click('.pg-controls [aria-label="Network"] .chip-btn.on');
+  check(await p.eval<boolean>(`!!document.querySelector('.pg-reset-btn')`), 'Reset filters appears when a filter is active');
+  await click('.pg-reset-btn');
+  await p.until(`!document.querySelector('.pg-reset-btn')`, 3000);
+  check((await shownPeople()) === all, 'Reset filters restores everyone');
+
+  await setFiltersOpen(true);
   const signal = on.accounts.findIndex((id: string) => boot.accounts.find((a: any) => a.id === id)?.network === 'signal');
   await select('Account', signal);
   await Bun.sleep(100);
   const bySignal = await shownPeople();
   check(bySignal > 0 && bySignal < all, 'by account', await status());
+  check((await p.eval<string>(`document.querySelector('.pg-filter-badge')?.textContent ?? ''`)) === '1', 'Filters badge shows active secondary count');
   await select('Account', '');
   await select('Server or group', dither);
   await Bun.sleep(100);
@@ -119,21 +133,30 @@ try {
   // Group chats go; the people in them stay when you talk with them (linked to you).
   const places = (t: string) => Number(/([\d,]+) of [\d,]+ places/.exec(t)?.[1].replace(/,/g, '') ?? NaN);
   const before = places(await status());
-  await click('.pg-controls [aria-label="Show"] .chip-btn');
+  await click('.pg-filters-pop [aria-label="Show"] .chip-btn');
   check(places(await status()) < before, 'groups off', await status());
-  await click('.pg-controls [aria-label="Show"] .chip-btn');
+  await click('.pg-filters-pop [aria-label="Show"] .chip-btn');
+  // Rings on at first inside Display group.
+  check((await p.eval<string>(`[...document.querySelectorAll('.pg-filters-pop .chip-btn')].find((b) => b.textContent.trim() === 'Rings')?.getAttribute('aria-pressed')`)) === 'true', 'rings on at first');
+  await setFiltersOpen(false);
+
+  // Finder: "No matches" empty row, Escape dismissal, and keyboard navigation (ArrowDown + Enter).
+  await p.eval(`(() => { const i = document.querySelector('.pg-find input'); i.focus(); i.value = 'zzznomatchzzz'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await p.until(`!!document.querySelector('.pg-hits-empty')`, 3000);
+  check((await p.eval<string>(`document.querySelector('.pg-hits-empty')?.textContent?.trim() ?? ''`)) === 'No matches', 'Finder shows No matches when nothing matches');
+  await p.eval(`document.querySelector('.pg-find input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+  await p.until(`!document.querySelector('.pg-hits')`, 3000);
+  check(await p.eval<boolean>(`!document.querySelector('.pg-hits')`), 'Escape dismisses Finder results');
 
   // Find someone; they are picked and brought to the middle; a click there picks them on the canvas; a double-click opens.
   const alice = on.people.find((x: any) => x.name === 'Alice Chen');
-  await p.eval(`(() => { const i = document.querySelector('.pg-find input'); i.value = 'Alice'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await p.eval(`(() => { const i = document.querySelector('.pg-find input'); i.focus(); i.value = 'Alice'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await p.until(`!!document.querySelector('.pg-hits .pg-row')`, 3000);
-  await click('.pg-hits .pg-row');
+  await p.eval(`document.querySelector('.pg-find input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
   await p.until(`!!document.querySelector('.pg-card')`, 3000);
   check((await p.eval<string>(`document.querySelector('.pg-card-name').textContent`)) === 'Alice Chen', 'find picks them');
   const card = await p.eval<string>(`document.querySelector('.pg-card').innerText`);
   check(/shares places with/i.test(card) && /in (\d+ places|one place)/i.test(card), 'the card: where they are and who they share it with', card.split('\n').slice(0, 8));
-  // Rings, and why someone is the size they are.
-  check((await p.eval<string>(`[...document.querySelectorAll('.pg-controls .chip-btn')].find((b) => b.textContent.trim() === 'Rings')?.getAttribute('aria-pressed')`)) === 'true', 'rings on at first');
   const circlesShown = Number(await p.eval<string>(`document.querySelector('.pg-canvas').dataset.circles`));
   check(circlesShown > 0, 'circles of people tied to each other, each in a slice', circlesShown);
   const why = await p.eval<string[]>(`[...document.querySelectorAll('.pg-why-row .pg-why-label')].map((e) => e.textContent)`);
@@ -153,7 +176,9 @@ try {
   await p.eval('history.back()');
   await p.until(`!!document.querySelector('.pg-card') || !!document.querySelector('.pg-canvas')`, 5000);
   // A place's card opens its About.
+  await setFiltersOpen(true);
   await select('Server or group', dither);
+  await setFiltersOpen(false);
   await p.eval(`(() => { const i = document.querySelector('.pg-find input'); i.value = ${JSON.stringify(on.places[dither].name)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await p.until(`!!document.querySelector('.pg-hits .pg-row')`, 3000);
   await click('.pg-hits .pg-row');
@@ -162,9 +187,13 @@ try {
   await p.until(`location.hash.startsWith('#/about/s/')`, 3000).catch(() => {});
   check((await p.eval('location.hash')) === `#/about/s/${on.places[dither].id}`, 'a server’s name opens its About', await p.eval('location.hash'));
 
-  // How importance works: tune a weight, save it on the hub, back to the defaults; fit to what came next.
+  // How importance works: open the Key, tune a weight, save it on the hub, back to the defaults; fit to what came next.
   await p.goto(`${hub}/#/people/graph`);
-  await p.until(`!!document.querySelector('.pg-key .link-btn')`, 15000);
+  await p.until(`!!document.querySelector('.pg-key-closed') || !!document.querySelector('.pg-key .link-btn')`, 15000);
+  if (await p.eval<boolean>(`!!document.querySelector('.pg-key-closed')`)) {
+    await click('.pg-key-closed');
+    await p.until(`!!document.querySelector('.pg-key .link-btn')`, 3000);
+  }
   await click('.pg-key .link-btn');
   await p.until(`!!document.querySelector('.pg-tune')`, 3000);
   const sliders = await p.eval<number>(`document.querySelectorAll('.pg-tune input[type=range]').length`);
@@ -201,7 +230,9 @@ try {
     if (!m.running && m.at) break;
     await Bun.sleep(250);
   }
-  await p.eval(`[...document.querySelectorAll('.pg-controls .chip-btn')].find((b) => b.textContent.includes('Same person?')).click()`);
+  await setFiltersOpen(true);
+  await p.eval(`[...document.querySelectorAll('.pg-filters-pop .chip-btn')].find((b) => b.textContent.includes('Same person?')).click()`);
+  await setFiltersOpen(false);
   await p.until(`!!document.querySelector('.pg-canvas').dataset.badge`, 15000).catch(() => {});
   const badge = await p.eval<string>(`document.querySelector('.pg-canvas').dataset.badge || ''`);
   check(!!badge, 'Same person? groups drawn, with a badge', badge);
@@ -247,7 +278,6 @@ try {
     links,
   };
   await fake(big);
-  await select('At most', 6000).catch(() => {});
   await click('.pg-head-tools .icon-btn');
   const t0 = Date.now();
   await p.until(`/of 10,500 people/.test(document.querySelector('.pg-showing')?.textContent ?? '')`, 15000);
@@ -259,7 +289,9 @@ try {
   const sorted = [...frames].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
   check(median < 50, 'frames during layout (median ms)', { median: Math.round(median), p90: Math.round(sorted[Math.floor(sorted.length * 0.9)]), firstPaintMs: firstPaint });
+  await setFiltersOpen(true);
   await select('At most', 20000);
+  await setFiltersOpen(false);
   await p.until(`/Showing 10,500 of 10,500/.test(document.querySelector('.pg-showing')?.textContent ?? '')`, 15000).catch(() => {});
   check(/Showing 10,500 of 10,500 people/.test(await status()), 'all of it, when asked', await status());
   const t1 = performance.now();
@@ -268,7 +300,9 @@ try {
   check(hoverMs < 50, 'hovering 11k nodes (ms per move, round trip)', Math.round(hoverMs));
   await Bun.sleep(4000);
   if (shots) await p.shot(`${shots}/graph-11k.png`);
+  await setFiltersOpen(true);
   await select('At most', 6000);
+  await setFiltersOpen(false);
 
   // On a phone: a page of its own over the People list, nothing wider than the screen.
   await p.size(390, 844, true);

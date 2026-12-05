@@ -21,6 +21,79 @@ export interface Filters {
 
 export const DEFAULT_FILTERS: Filters = { networks: [], account: null, place: null, groups: true, bots: false, shared: false, cap: 6000 };
 
+/** How many secondary filters (inside the Filters popover) differ from the defaults. */
+export function activePopoverFilterCount(f: Filters): number {
+  let n = 0;
+  if (f.account !== null) n++;
+  if (f.place !== null) n++;
+  if (!f.groups) n++;
+  if (f.shared) n++;
+  if (f.bots) n++;
+  if (f.cap !== DEFAULT_FILTERS.cap) n++;
+  return n;
+}
+
+/** Whether any filter (network or popover) differs from the defaults. */
+export function hasActiveFilters(f: Filters): boolean {
+  return f.networks.length > 0 || activePopoverFilterCount(f) > 0;
+}
+
+/**
+ * Compute widened filters so a hidden node `g` becomes visible, plus a plain summary of what changed.
+ */
+export function widenFiltersForReveal(
+  ix: Index,
+  f: Filters,
+  g: number,
+  placeLabel: (q: number) => string,
+): { next: Filters; reason: string } {
+  const np = ix.graph.people.length;
+  const isBot = g < np && !!ix.graph.people[g].bot;
+  const home = g >= np ? g : neighbours(ix, g)[0];
+  const place = home === undefined ? null : home - np;
+  const next: Filters = {
+    ...f,
+    networks: [],
+    account: null,
+    bots: f.bots || isBot,
+    shared: false,
+    groups: true,
+    place,
+  };
+  const changes: string[] = [];
+  if (f.networks.length || f.account !== null || f.shared || !f.groups) changes.push('cleared restrictive filters');
+  if (isBot && !f.bots) changes.push('enabled bots');
+  if (place !== null && place !== f.place) changes.push(`focused on ${placeLabel(place)}`);
+  const reason = changes.length ? `Adjusted filters (${changes.join(', ')}) to show this node.` : 'Adjusted filters to show this node.';
+  return { next, reason };
+}
+
+type FinderAction =
+  | { type: 'move'; index: number }
+  | { type: 'pick'; index: number }
+  | { type: 'close' }
+  | { type: 'open' }
+  | null;
+
+/** Combobox keyboard reducer for the People Graph Finder. */
+export function finderKeyAction(key: string, open: boolean, active: number, count: number, hasQuery: boolean): FinderAction {
+  // escape: pure reducer returning an action; Finder's onKeyDown in GraphView.tsx calls e.preventDefault().
+  if (key === 'Escape') return open ? { type: 'close' } : null;
+  if (!hasQuery) return null;
+  if (key === 'ArrowDown') {
+    if (!open) return { type: 'open' };
+    return count > 0 ? { type: 'move', index: (active + 1) % count } : null;
+  }
+  if (key === 'ArrowUp') {
+    if (!open) return { type: 'open' };
+    return count > 0 ? { type: 'move', index: (active - 1 + count) % count } : null;
+  }
+  if (key === 'Enter' && open && count > 0) {
+    return { type: 'pick', index: Math.min(Math.max(active, 0), count - 1) };
+  }
+  return null;
+}
+
 /** Who is in what, both ways, as compressed rows. */
 export interface Index {
   graph: P.PeopleGraph;

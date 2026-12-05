@@ -27,7 +27,7 @@ worked out on `closeness-worker.ts`), `packages/web/src/graph/` (the view: `Grap
 - **Pictures**: once a node is drawn big enough, it shows its picture (a person's, a server's icon, a group's), a ring
   in its network's colour (split between the colours of each network a person is on) and, bigger still, a badge with
   each network's glyph. Places get room as people do, by how much they matter (below), so the overview shows the ones
-  you are in most with their icons; the picked node and what it is in are drawn bigger. The key (bottom left, folded on a phone) says
+  you are in most with their icons; the picked node and what it is in are drawn bigger. The key (bottom left, folded by default) says
   what the colours, sizes and shapes mean, with how many of each are shown.
 - **Places**: servers and spaces (rounded squares; a channel or category counts toward its server) and group chats
   (diamonds), in their network's colour, sized mostly by how much they matter to you and a little by how many people
@@ -183,10 +183,10 @@ absent), else 400) or forgets it with
   when one of your other accounts on that network sees a place they are in that none of those does (a friend on one
   Discord account, in a server only your other one is in), "Also in N places only that account sees". The key counts
   them. One network's user is one identity whichever of your accounts saw them, so this needs no merging.
-- **Find** a person, server or group by name; if the filters hide it, they widen to show it.
-- **Filters**: networks (none picked is all), one account (the places it sees and who is in them), one server or
-  group (its people and the other places they are in), group chats on or off, only people in two places or more, and
-  bots (off by default). Filters other than the account and place are remembered on this device.
+- **Find** a person, server or group by name (with arrow keys, Enter and Escape); if the filters hide it, they widen to show it and notify you with a way to restore them.
+- **Filters**: networks on the toolbar (none picked is all), and in the **Filters** popover: one account (the places it sees and who is in them), one server or
+  group (its people and the other places they are in), group chats on or off, only people in two places or more,
+  bots (off by default), and display toggles (**Rings**, **Same person?**). **Reset filters** clears any active filter. Filters other than the account and place are remembered on this device.
 - **Cap**: at most 2,000, 6,000 (the default) or 20,000 nodes. Over it, the busiest places are kept (up to a quarter
   of the cap) and then the people most connected to them; the line at the bottom says "Showing N of M people · … ,
   the busiest".
