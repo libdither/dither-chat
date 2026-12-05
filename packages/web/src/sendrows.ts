@@ -29,6 +29,15 @@ export interface DeviceCopy {
 }
 
 export type SendMark = 'device' | 'hub' | 'network' | 'held' | 'unsure' | 'failed';
+export type PendingAction = 'send' | 'edit' | 'cancel' | 'discard';
+
+/** Which action buttons a pending row offers (PendingNote.tsx). */
+export function pendingActions(s: ShownSend): PendingAction[] {
+  if (s.mark === 'held') return ['send', 'edit', 'cancel'];
+  if (s.mark === 'unsure' || s.mark === 'failed') return ['send', 'edit', 'discard'];
+  if ((s.mark === 'device' && (s.queued || s.uploading)) || (s.mark === 'hub' && (s.filesComing || !!s.behind))) return ['edit', 'cancel'];
+  return [];
+}
 
 export interface ShownSend {
   /** The device copy's tempId, or the hub row's clientId: the same string once the hub has it. */

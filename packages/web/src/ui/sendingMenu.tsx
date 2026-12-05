@@ -38,7 +38,7 @@ export function sendingEntries(m: P.MessageView): (MenuEntry | false)[] {
         {
           label: 'Pick a Time…',
           track: 'remind me (pick)',
-          run: () => (sendPanel.value = { kind: 'later', title: 'Remind me', onPick: (at) => void saveOnNetwork(m, at) }),
+          run: () => (sendPanel.value = { kind: 'later', title: 'Remind me', onPick: (at) => saveOnNetwork(m, at) }),
         },
       ],
     },

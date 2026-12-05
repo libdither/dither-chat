@@ -1995,6 +1995,12 @@ button.inbox-status:hover {
   font-size: 10px;
   color: var(--text-faint);
 }
+.msg-inflight {
+  font-style: italic;
+}
+.msg.deleting {
+  opacity: 0.5;
+}
 /* Each paragraph takes its direction from its own first letter, so Hebrew or Arabic reads right to left, as in Discord. */
 .msg-body,
 .row-preview,
@@ -3800,7 +3806,9 @@ button.inbox-status:hover {
 /* What waits for you is not faded: it asks for something (docs/sync.md "The send queue"). */
 .pending.failed,
 .pending.unsure,
-.pending.held {
+.pending.held,
+.pending.queued,
+.pending.behind {
   opacity: 1;
 }
 .pending-line {

@@ -6,7 +6,7 @@ import { cachedTimeline, copyAt, freshFromHub, persistSoon, touchTimeline } from
 import { waitDone, waitOn } from './waits.ts';
 import { LoadsUnderWay } from './underway.ts';
 import { arrivedInto, carryArrived, doneArrived, dropArrived, heldEnds, isArrivedCopy, stripArrived } from './arrived.ts';
-import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, identityShown, identityVersion, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, NOT_DB, streamChannelOf, prefKey, putIdentity as put, upsertInto } from './syncmodel.ts';
+import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, identityShown, identityVersion, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, NOT_DB, restoreRule, streamChannelOf, prefKey, putIdentity as put, upsertInto, withRule } from './syncmodel.ts';
 import { changed, mailChanged, presenceRev, timelineChanged, timelineRev } from './versions.ts';
 import { applyTyping, type TypingState } from './typers.ts';
 import { afterFailure, openOutbox, restoredState, type OutboxEntry, type OutboxFile, type SendMedia } from './outbox.ts';
@@ -1167,10 +1167,11 @@ async function queueSend(conversationId: string, body: string, opts: SendOpts, t
     sendUploads.set(tempId, opts.uploads);
     // Their ids go with the send as soon as the hub gives them, so a reload carries on rather than starting again.
     const ids = (e.uploads = opts.uploads.map((j) => j.id));
-    opts.uploads.forEach((j, i) => (j.onId = (id) => ((ids[i] = id), void outbox.put(e))));
+    opts.uploads.forEach((j, i) => (j.onId = (id) => ((ids[i] = id), outgoing.has(tempId) && void outbox.put(e))));
   }
   // Kept before it goes, so that closing the app meanwhile cannot lose it; a slow IndexedDB does not hold it up long.
   await Promise.race([outbox.put(e), new Promise((r) => setTimeout(r, 500))]);
+  if (!outgoing.has(tempId)) return null;
   if (!connected.value || behind) {
     setPending(tempId, { queued: true });
     if (!connected.value) probe();
@@ -1210,9 +1211,9 @@ async function deliver(tempId: string) {
       const j = !again && prev && prev.status.value !== 'cancelled' ? prev : new UploadJob(f.blob, f.name, f.type || 'application/octet-stream', { id: again ? undefined : ids[i] });
       if (prev && j !== prev) prev.cancel();
       ids[i] = j.id;
-      j.onId = (id) => ((ids[i] = id), void outbox.put(o));
+      j.onId = (id) => ((ids[i] = id), outgoing.has(tempId) && void outbox.put(o));
       // The progressive photo is what the hub has the bytes of: kept in its place, so a reload carries on the same file.
-      j.onPacked = (b) => ((o.files![i] = { ...o.files![i], blob: b }), void outbox.put(o));
+      j.onPacked = (b) => ((o.files![i] = { ...o.files![i], blob: b }), outgoing.has(tempId) && void outbox.put(o));
       return j;
     });
     sendUploads.set(tempId, jobs);
@@ -1227,7 +1228,7 @@ async function deliver(tempId: string) {
     } finally {
       setPending(tempId, { uploading: false });
     }
-    void outbox.put(o);
+    if (outgoing.has(tempId)) void outbox.put(o);
   };
   const post = (attachments = o.attachments, waitForFiles = false) => {
     // `ack: 'hub'`: answered as soon as the hub has it in its queue (one tick). The clientId is kept by the hub for
@@ -1260,16 +1261,28 @@ async function deliver(tempId: string) {
       if (o.files?.length && !o.attachments) {
         jobs = jobsFor();
         const ids = await idsOf(jobs);
+        if (!outgoing.has(tempId)) return;
         if (ids) r = await post(ids, true);
       }
+      if (!outgoing.has(tempId)) return;
       if (!r && o.files?.length && !o.attachments) await uploadAll();
+      if (!outgoing.has(tempId)) return;
       r ??= await post();
     } catch (e: any) {
+      if (!outgoing.has(tempId)) return;
       // The hub let the uploads expire while this waited: make them again from the files, once.
       if (e?.status !== 410 || !o.files?.length) throw e;
       jobs = null;
       await uploadAll(true);
+      if (!outgoing.has(tempId)) return;
       r = await post();
+    }
+    // Discarded on this device while the POST was in flight: ask the hub to cancel it if it is still open.
+    if (!outgoing.has(tempId)) {
+      if (r?.row && r.row.state !== 'cancelled' && r.row.state !== 'sent') {
+        void api(`/api/sends/${encodeURIComponent(tempId)}`, { body: { action: 'cancel' } satisfies P.SendAction }).catch(() => {});
+      }
+      return;
     }
     // The hub has it: from now on its row is shown, here and on every device.
     if (r?.row) putHubSend(r.row);
@@ -1279,6 +1292,7 @@ async function deliver(tempId: string) {
       pending.value = pending.value.filter((x) => x.tempId !== tempId);
     }
   } catch (e: any) {
+    if (!outgoing.has(tempId)) return;
     // The hub said it has it after all (its list came on the socket meanwhile): nothing to keep.
     if (hubSends.value.rows.some((r) => r.clientId === tempId)) {
       forget(tempId);
@@ -1413,6 +1427,9 @@ export async function sendAction(clientId: string, action: P.SendAction['action'
   try {
     const row = await api<P.SendRow>(`/api/sends/${encodeURIComponent(clientId)}`, { body: { action } satisfies P.SendAction });
     putHubSend(row);
+    if ((action === 'cancel' || action === 'edit') && (outgoing.has(clientId) || pending.value.some((x) => x.tempId === clientId))) {
+      discardSend(clientId);
+    }
     if (action === 'edit') refillBox?.(row);
   } catch (e) {
     toast({ kind: 'error', title: action === 'send' ? 'Not sent' : 'Could not do that', body: (e as Error).message });
@@ -1463,22 +1480,84 @@ export function startEditing(m: P.MessageView) {
   if (!('conv' in r) || r.conv !== m.conversationId) go({ view: 'inbox', conv: m.conversationId });
   editing.value = m;
 }
+/** Message ids whose edit or delete request is currently in flight (Timeline.tsx inline status marks). */
+export const savingIds = signal<ReadonlySet<string>>(new Set());
+export const deletingIds = signal<ReadonlySet<string>>(new Set());
+const savingCount = new Map<string, number>();
+const deletingCount = new Map<string, number>();
+function bumpInFlight(sig: typeof savingIds, counts: Map<string, number>, id: string, delta: 1 | -1) {
+  const next = (counts.get(id) ?? 0) + delta;
+  if (next > 0) {
+    counts.set(id, next);
+    if (!sig.peek().has(id)) sig.value = new Set([...sig.peek(), id]);
+  } else {
+    counts.delete(id);
+    if (sig.peek().has(id)) {
+      const s = new Set(sig.peek());
+      s.delete(id);
+      sig.value = s;
+    }
+  }
+}
+
+function hasDraftFor(conversationId: string): boolean {
+  try {
+    if (localStorage.getItem(`dither-chat:draft:${conversationId}`)?.trim()) return true;
+    const ch = streamChannelOf(db, conversationId);
+    if (ch && localStorage.getItem(`dither-chat:draft:stream:${ch}`)?.trim()) return true;
+  } catch {}
+  return false;
+}
+
+function viewingConv(conversationId: string): boolean {
+  const r = route.value;
+  if ('conv' in r && r.conv) {
+    if (r.conv === conversationId) return true;
+    if (db.conversations.get(conversationId)?.parentId === r.conv) return true;
+    const open = db.conversations.get(r.conv);
+    const target = db.conversations.get(conversationId);
+    if (open?.shape === 'direct' && target?.shape === 'direct' && open.peerPersonId && open.peerPersonId === target.peerPersonId) return true;
+  }
+  if ('person' in r && r.person) {
+    const target = db.conversations.get(conversationId);
+    if (target?.shape === 'direct' && target.peerPersonId === r.person) return true;
+  }
+  return false;
+}
+
 /** What you wrote in an edit the hub refused, by message: editing it again starts from there, not from the old text. */
 export const editDrafts = new Map<string, string>();
 export async function editMessage(m: P.MessageView, body: string) {
+  bumpInFlight(savingIds, savingCount, m.id, 1);
   try {
     await api(`/api/messages/${m.id}/edit`, { body: { body } });
     editDrafts.delete(m.id);
   } catch (e: any) {
     editDrafts.set(m.id, body);
-    toast({ kind: 'error', title: 'Could not edit', body: `${e.message}. What you wrote is kept: edit the message again to retry.` });
-    // Back to the edit, with your text, unless you are editing something else by now.
-    if (!editing.value) editing.value = m;
+    const reopen = !editing.value && !hasDraftFor(m.conversationId) && viewingConv(m.conversationId);
+    toast({
+      kind: 'error',
+      title: 'Could not edit',
+      body: `${e.message}. What you wrote is kept: edit the message again to retry.`,
+      ...(!reopen ? { action: () => startEditing(m), actionLabel: 'Edit again' } : {}),
+    });
+    // Back to the edit, with your text, unless you are editing something else, started a new draft, or left the chat.
+    if (reopen) editing.value = m;
+  } finally {
+    bumpInFlight(savingIds, savingCount, m.id, -1);
   }
 }
-export function deleteMessage(m: P.MessageView) {
+export async function deleteMessage(m: P.MessageView) {
+  if (deletingIds.peek().has(m.id)) return;
   if (!confirm('Delete this message for everyone? This goes to the network and cannot be undone.')) return;
-  api(`/api/messages/${m.id}/delete`, { body: {} }).catch((e) => toast({ kind: 'error', title: 'Could not delete', body: e.message }));
+  bumpInFlight(deletingIds, deletingCount, m.id, 1);
+  try {
+    await api(`/api/messages/${m.id}/delete`, { body: {} });
+  } catch (e: any) {
+    toast({ kind: 'error', title: 'Could not delete', body: e.message });
+  } finally {
+    bumpInFlight(deletingIds, deletingCount, m.id, -1);
+  }
 }
 
 export const readProgress = signal<{ pending: number; failed: number }>({ pending: 0, failed: 0 });
@@ -1529,8 +1608,31 @@ export function markRead(conversationId: string) {
   );
 }
 
-/** A rule on a place, a person or a keyword: Always alert, List only or Mute; null takes it away (Automatic). */
-export const setRule = (scope: P.NotifyScope, target: string | null, level: P.RuleLevel | null) => api('/api/rules', { method: 'PUT', body: { scope, target, level } });
+/** Latest in-flight setRule call per (scope, target), so an older failure cannot roll back a newer change. */
+const ruleSeq = new Map<string, number>();
+/** A rule on a place, a person or a keyword: Always alert, List only or Mute; null takes it away (Automatic). Shown at once; rolls back with a toast on failure. */
+export async function setRule(scope: P.NotifyScope, target: string | null, level: P.RuleLevel | null): Promise<boolean> {
+  const norm = target ?? null;
+  const key = `${scope}:${norm ?? ''}`;
+  const seq = (ruleSeq.get(key) ?? 0) + 1;
+  ruleSeq.set(key, seq);
+  const { next, prev } = withRule(db.rules, scope, norm, level);
+  db.rules = next;
+  changed('meta');
+  try {
+    await api('/api/rules', { method: 'PUT', body: { scope, target, level } });
+    return true;
+  } catch (e: any) {
+    if (ruleSeq.get(key) === seq) {
+      db.rules = restoreRule(db.rules, scope, norm, prev);
+      changed('meta');
+    }
+    toast({ kind: 'error', title: 'Could not update notification setting', body: e?.message ?? String(e) });
+    return false;
+  } finally {
+    if (ruleSeq.get(key) === seq) ruleSeq.delete(key);
+  }
+}
 /** Shown at once; the hub's event confirms it, and a failure resyncs. */
 export function saveFolders(folders: P.FolderView[]) {
   db.folders = folders;
