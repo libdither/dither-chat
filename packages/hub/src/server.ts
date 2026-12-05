@@ -234,8 +234,8 @@ interface ServerOpts {
   clock?: Clock;
   /** A reminder set on a network came due (saved.ts): main.ts notifies it like an alert. */
   onSavedReminder?: (n: { title: string; body: string; conversationId: string; messageId: string }) => void;
-  /** Same person? (samepeople.ts): the database file for its worker (none: worked out on this thread), and jev's address. */
-  matches?: { file: string | null; jevUrl: string | null };
+  /** Same person? (samepeople.ts): the database file for its worker (none: worked out on this thread), jev's address, and optional dataDir for local CLIP avatar embeddings. */
+  matches?: { file: string | null; jevUrl: string | null; visionDir?: string | null };
   /** The database file: /api/search runs on a thread of its own with a read-only connection to it (search-thread.ts). None: on this thread. */
   searchFile?: string | null;
   /** New live messages the hub made itself (a followed post's replies, follows.ts): triage decides them (main.ts). */
@@ -521,6 +521,7 @@ export class HubServer {
       store,
       file: opts.matches?.file ?? null,
       jevUrl: opts.matches?.jevUrl ?? null,
+      visionDir: opts.matches?.visionDir ?? null,
       closeness: () => this.closeness.peek(),
       log: (l) => console.log(l),
       flush: () => this.flush(),
@@ -528,7 +529,7 @@ export class HubServer {
     this.searchThread = opts.searchFile ? new SearchThread({ store, file: opts.searchFile, secret: opts.secret, log: (l) => console.log(l) }) : null;
     // Its timer starts in start() with the others: a hub built and never started (a test's) runs nothing after its
     // store closes.
-    this.collector = new ProfileCollector({ store, people: this.people, online: (a) => sup.online(a), prioritize: () => this.matches.uncertainIdentities(), log: (l) => console.log(l) });
+    this.collector = new ProfileCollector({ store, people: this.people, online: (a) => sup.online(a), pace, prioritize: () => this.matches.uncertainIdentities(), log: (l) => console.log(l) });
     this.adding = new Adding({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), note: (a, line) => sup.note(a, line), flush: () => this.flush(), liveView: (a) => !!sup.liveViewUrl?.(a) || !!store.account(a)?.live_view });
     this.threads = new Threads({
       store,

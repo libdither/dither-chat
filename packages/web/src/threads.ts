@@ -104,7 +104,7 @@ export function threadMessageEntries(m: P.MessageView): MenuEntry[] {
   const out: MenuEntry[] = [];
   if (textChannel(c) && !m.threadId && ableAccount(c, 'createThreads')) {
     const name = m.body.replace(/\s+/g, ' ').trim().slice(0, 40);
-    out.push({ label: 'Create Thread', icon: 'thread', track: 'create thread', run: () => (threadDialog.value = { kind: 'start', convId: c.id, messageId: m.id, name }) });
+    out.push({ label: 'Create Thread', icon: 'thread', hint: 'T', track: 'create thread', run: () => (threadDialog.value = { kind: 'start', convId: c.id, messageId: m.id, name }) });
   }
   if (c.variant === 'announcement' && c.shape === 'channel' && isSelfIdentity(m.authorId) && !m.rich?.marks?.published && ableAccount(c, 'crosspost'))
     out.push({ label: 'Publish', icon: 'send', track: 'publish', run: () => void publish(m) });

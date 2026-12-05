@@ -10,6 +10,7 @@ import { phone, useLayer } from '../phone.ts';
 import { rev, route, toast } from '../state.ts';
 import { countKey } from '../clicklog.ts';
 import { fullKey, pageOf } from '../clicks.ts';
+import { isBackquote, menuKeyName } from '../hoverkeys.ts';
 import { Icon } from './icons.tsx';
 import { useLongPress } from './longpress.ts';
 import { Sheet } from './Sheet.tsx';
@@ -91,11 +92,21 @@ let lastAt = { x: 0, y: 0 };
 /** Where the last menu opened, for what an item opens in its place (who reacted). */
 export const menuPoint = () => new DOMRect(lastAt.x, lastAt.y, 0, 0);
 
+let peeking = false;
+let peeked: MenuSpec | null = null;
+
 /**
  * `from` is the button that opens it, when a button does: a press on that button doesn't count as outside the menu,
  * and opening it again from there closes it, so the button opens and closes its menu like a dropdown.
  */
 export function openMenu(at: { x: number; y: number }, spec: MenuSpec | null, from?: EventTarget | null) {
+  if (peeking) {
+    if (spec?.items.length) {
+      lastAt = { x: at.x, y: at.y };
+      peeked = spec;
+    }
+    return;
+  }
   const el = (from ?? undefined) as Element | undefined;
   if (el && contextMenu.value?.from === el) return void closeMenu();
   if (!spec || !spec.items.length) return;
@@ -103,6 +114,35 @@ export function openMenu(at: { x: number; y: number }, spec: MenuSpec | null, fr
   contextMenu.value = { ...spec, x: at.x, y: at.y, from: el };
 }
 export const closeMenu = () => (contextMenu.value = null);
+
+function dispatchMenu(el: Element | null, x: number, y: number) {
+  if (!el) return;
+  const fire = (target: Element) =>
+    !target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+  if (fire(el)) return;
+  const alt = el.closest('.inbox-row, .rail-item')?.querySelector('.conv-row, .inbox-subrow, .rail-btn');
+  if (alt && alt !== el) fire(alt);
+}
+
+/** Opens the context menu for whatever sits under `(x, y)`, as if right-clicked. */
+export function openHoverMenu(el: Element | null, x: number, y: number): boolean {
+  const before = contextMenu.value;
+  dispatchMenu(el, x, y);
+  return contextMenu.value !== null && contextMenu.value !== before;
+}
+
+/** Reads the context menu spec for `el` without opening the menu, for direct 1-key hover actions. */
+export function peekMenu(el: Element | null, x: number, y: number): MenuSpec | null {
+  peeking = true;
+  peeked = null;
+  try {
+    dispatchMenu(el, x, y);
+    return peeked;
+  } finally {
+    peeking = false;
+    peeked = null;
+  }
+}
 
 /** onContextMenu for anything with a menu. The innermost one wins; Shift+right-click gets the browser's own. */
 export function onMenu(build: () => MenuSpec | null) {
@@ -219,7 +259,8 @@ function Panel({ items, x, y, flipX, flipY, depth, onClose, onBack, autoFocus, t
     if (e.key === 'ArrowLeft' && onBack) return stop(), onBack();
     if (e.key === 'Escape') return stop(), (onBack ?? onClose)();
     if (e.key === 'Tab') return stop(), onClose();
-    const name = e.key === 'Delete' || e.key === 'Backspace' ? 'del' : e.key.length === 1 ? e.key.toLowerCase() : null;
+    if (isBackquote(e.key, e.code) && !e.shiftKey && !e.altKey && !e.metaKey) return stop(), onClose();
+    const name = menuKeyName(e.key);
     if (name && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const i = items.findIndex((x) => selectable(x) && (x as Item).hint?.toLowerCase() === name);
       if (i >= 0) {
@@ -227,9 +268,26 @@ function Panel({ items, x, y, flipX, flipY, depth, onClose, onBack, autoFocus, t
         if (it.track) countKey(`${fullKey(it.track, track ?? null, pageOf(route.value))} (key ${it.hint})`);
         return stop(), activate(i);
       }
+      if (/^[1-9]$/.test(name)) {
+        const quick = box.current?.querySelector<HTMLButtonElement>(`.cm-quick button[data-key="${name}"]`);
+        if (quick) {
+          countKey(`${fullKey('quick reaction', track ?? null, pageOf(route.value))} (key ${name})`);
+          return stop(), quick.click();
+        }
+        if (depth > 0) {
+          let seen = 0;
+          const idx = items.findIndex((x) => selectable(x) && ++seen === Number(name));
+          if (idx >= 0) {
+            const it = items[idx] as Item;
+            if (it.track) countKey(`${fullKey(it.track, track ?? null, pageOf(route.value))} (key ${name})`);
+            return stop(), activate(idx);
+          }
+        }
+      }
     }
   };
   const sub = open ? items[open.index] : null;
+  let subSeq = 0;
   return (
     <>
       <div class={`cm ${depth ? 'cm-sub' : ''}`} ref={box} role="menu" tabIndex={-1} onKeyDown={key} style={{ visibility: 'hidden' }} onContextMenu={(e) => e.preventDefault()}>
@@ -237,10 +295,12 @@ function Panel({ items, x, y, flipX, flipY, depth, onClose, onBack, autoFocus, t
           if (e.kind === 'sep') return <div class="cm-sep" role="separator" />;
           if (e.kind === 'label') return <div class={`cm-label ${e.note ? 'note' : ''}`}>{e.label}</div>;
           if (e.kind === 'row') return <div class="cm-row">{e.render(onClose, false)}</div>;
+          const subKey = depth > 0 && !e.disabled && ++subSeq <= 9 && !e.hint ? String(subSeq) : undefined;
           return (
             <button
               data-i={i}
               data-track={e.track}
+              data-sub-key={subKey}
               class={`cm-item ${e.danger ? 'danger' : ''} ${i === active ? 'active' : ''}`}
               role={e.checked !== undefined ? (e.radio ? 'menuitemradio' : 'menuitemcheckbox') : 'menuitem'}
               aria-checked={e.checked}
@@ -290,8 +350,9 @@ function Panel({ items, x, y, flipX, flipY, depth, onClose, onBack, autoFocus, t
 function DesktopMenu({ spec, onClose }: { spec: MenuSpec & { x: number; y: number; from?: Element }; onClose: () => void }) {
   useLayer(onClose);
   const root = useRef<HTMLDivElement>(null);
+  // Capture before Panel's useLayoutEffect moves focus onto the menu itself.
+  const before = useRef<HTMLElement | null>(document.activeElement as HTMLElement | null);
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
     // A press on the button that opened it is left to that button's click, which closes it (openMenu).
     const outside = (e: Event) =>
       root.current && !root.current.contains(e.target as Node) && !(e.type === 'pointerdown' && spec.from?.contains(e.target as Node)) && onClose();
@@ -307,7 +368,9 @@ function DesktopMenu({ spec, onClose }: { spec: MenuSpec & { x: number; y: numbe
       document.removeEventListener('scroll', outside, true);
       window.removeEventListener('resize', gone);
       window.removeEventListener('blur', gone);
-      if (before?.isConnected && document.activeElement?.closest('.cm-root') !== null) before.focus({ preventScroll: true });
+      const now = document.activeElement;
+      const prev = before.current;
+      if (prev?.isConnected && (!now || now === document.body || now.closest('.cm-root') !== null)) prev.focus({ preventScroll: true });
     };
   }, []);
   return (
