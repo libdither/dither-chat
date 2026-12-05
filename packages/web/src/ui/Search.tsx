@@ -19,6 +19,7 @@ import { MoreResults } from './more.tsx';
 import { jumpMatches, jumpTargets, type JumpTarget } from '../jump.ts';
 import { phone } from '../phone.ts';
 import { hasOperators, namesMatch, typedWords } from '../inboxfilter.ts';
+import { useScrollFade } from './scrollFade.ts';
 import './search.css';
 
 /** Split a snippet into text and matches. It is plain text, so it stays out of innerHTML. */
@@ -141,6 +142,7 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
   metaRev.value; // the names on its chips, and your accounts' networks
   const [open, setOpen] = useState<Chip | null>(null);
   const bar = useRef<HTMLDivElement>(null);
+  const rowFade = useScrollFade<HTMLDivElement>('x');
   useLayoutEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => !bar.current?.contains(e.target as Node) && setOpen(null);
@@ -175,7 +177,7 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
   const name = (v: string | null) => (v && db.conversations.get(v) ? convTitle(db.conversations.get(v)!) : v);
   return (
     <div class="search-chips" ref={bar}>
-      <div class="search-chip-row">
+      <div class="search-chip-row" ref={rowFade}>
         {chip('from', 'From', from && `From: ${from}`, () => setSearchOp(q, 'from', null))}
         {!scoped && chip('in', 'In', place && `In: ${name(place)}`, () => setSearchOp(q, 'in', null))}
         {chip('date', 'Date', date, () => setOps(q, { during: null, after: null, before: null }))}
@@ -665,6 +667,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   const [draft, setDraft] = useState(typed);
   const box = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const tabsFade = useScrollFade<HTMLElement>('x');
   const set = (next: string) => {
     sent.current = next;
     go({ view: 'search', q: next }, true);
@@ -814,7 +817,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
         </div>
       )}
       {q.trim() && (
-        <nav class="search-tabs" role="tablist">
+        <nav class="search-tabs" role="tablist" ref={tabsFade}>
           {TABS.filter(([t]) => !scope || (t !== 'people' && t !== 'chats')).map(([t, label]) => (
             <button role="tab" aria-selected={tab === t} class={tab === t ? 'on' : ''} data-track={`search: tab (${t})`} onClick={() => setTab(t)}>
               {label}
