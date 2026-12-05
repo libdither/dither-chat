@@ -5,9 +5,8 @@
 import type * as P from '@dither-chat/protocol';
 import { GRAPH_WEIGHT_KEYS, NETWORK_META } from '@dither-chat/protocol';
 import { signal, type Signal } from '@preact/signals';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { convTitle, netName } from '../model.ts';
-import { phone } from '../phone.ts';
 import { api, db, go, metaRev, toast, type Route } from '../state.ts';
 import { Avatar, Empty, NetBadge, openAdversarial } from '../ui/bits.tsx';
 import { Icon } from '../ui/icons.tsx';
@@ -16,7 +15,7 @@ import { components } from '../same/merge.ts';
 import { Engine } from './engine.ts';
 import { DEFAULT_TUNING, fit, importance, monthName, SIGNALS, talkedWith, thisMonth, tiesAt, totals, type Fit, type Importance } from './importance.ts';
 import { circles, describe as circlesOf, slices, type Circle, type Ties } from './ties.ts';
-import { DEFAULT_FILTERS, index, neighbours, otherAccounts, sharesWith, visible, type Filters, type Index, type Visible } from './model.ts';
+import { activePopoverFilterCount, DEFAULT_FILTERS, finderKeyAction, hasActiveFilters, index, neighbours, otherAccounts, sharesWith, visible, widenFiltersForReveal, type Filters, type Index, type Visible } from './model.ts';
 import { Loading } from '../ui/Loader.tsx';
 import './graph.css';
 
@@ -289,12 +288,44 @@ function Stage({ graph, reload }: { graph: P.PeopleGraph; reload: () => void }) 
   useEffect(() => engine.current?.selectGroup(pickedGroup), [pickedGroup]);
   const netOf = (a: number) => db.accounts.get(graph.accounts[a])?.network;
 
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filtersRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!filtersOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!filtersRef.current?.contains(e.target as Node)) setFiltersOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setFiltersOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [filtersOpen]);
+
   /** Show a node, widening the filters if it is not shown. */
   const reveal = (g: number) => {
     if (!vis.nodes.includes(g)) {
-      // A place shows with its people; a person with the first place they are in.
-      const home = g >= np ? g : neighbours(ix, g)[0];
-      set({ networks: [], account: null, bots: f.bots || (g < np && !!graph.people[g].bot), shared: false, groups: true, place: home === undefined ? null : home - np });
+      const prev = f;
+      const { next, reason } = widenFiltersForReveal(ix, f, g, (q) => placeName(graph.places[q]));
+      set(next);
+      toast(
+        {
+          kind: 'info',
+          title: `Showing ${name(g)}`,
+          body: reason,
+          actionLabel: 'Restore filters',
+          action: () => set(prev),
+        },
+        6000,
+      );
     }
     setPickedGroup(null);
     setPicked(g);
@@ -307,6 +338,8 @@ function Stage({ graph, reload }: { graph: P.PeopleGraph; reload: () => void }) 
     () => graph.places.map((p, q) => ({ q, p, label: placeName(p) })).filter((x) => f.groups || x.p.kind !== 'group').sort((a, b) => a.label.localeCompare(b.label)),
     [graph, f.groups],
   );
+  const popoverCount = activePopoverFilterCount(f);
+  const filtersActive = hasActiveFilters(f);
   const capped = vis.shown.people < vis.matching.people || vis.shown.places < vis.matching.places;
   const showing = `${vis.shown.people.toLocaleString()} of ${graph.people.length.toLocaleString()} people · ${vis.shown.places.toLocaleString()} of ${graph.places.length.toLocaleString()} places · ${(vis.edges.length / 2).toLocaleString()} links`;
 
@@ -314,60 +347,112 @@ function Stage({ graph, reload }: { graph: P.PeopleGraph; reload: () => void }) 
     <>
       <div class="dir-controls pg-controls">
         <Finder graph={graph} name={name} onPick={reveal} />
-        <div class="level-picker" role="group" aria-label="Network">
-          {networks.map((n) => {
-            const on = f.networks.includes(n);
-            return (
-              <button class={`chip-btn ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => set({ networks: on ? f.networks.filter((x) => x !== n) : [...f.networks, n] })}>
-                <NetBadge network={n} size={14} /> {netName(n)}
-              </button>
-            );
-          })}
-        </div>
-        <select class="input pg-select" aria-label="Account" value={f.account ?? ''} onChange={(e) => set({ account: (e.target as HTMLSelectElement).value === '' ? null : Number((e.target as HTMLSelectElement).value) })}>
-          <option value="">Every account</option>
-          {accounts.map(({ i, a }) => (
-            <option value={i}>
-              {NETWORK_META[a!.network].name} · {a!.label}
-            </option>
-          ))}
-        </select>
-        <select class="input pg-select" aria-label="Server or group" value={f.place ?? ''} onChange={(e) => set({ place: (e.target as HTMLSelectElement).value === '' ? null : Number((e.target as HTMLSelectElement).value) })}>
-          <option value="">Every server and group</option>
-          {places.map(({ q, p, label }) => (
-            <option value={q}>
-              {label} ({NETWORK_META[p.network].name}
-              {p.kind === 'group' ? ' group' : ''})
-            </option>
-          ))}
-        </select>
-        <div class="level-picker" role="group" aria-label="Show">
-          <button class={`chip-btn ${f.groups ? 'on' : ''}`} aria-pressed={f.groups} onClick={() => set({ groups: !f.groups })}>
-            Groups
-          </button>
-          <button class={`chip-btn ${f.shared ? 'on' : ''}`} aria-pressed={f.shared} title="Only people in two places or more" onClick={() => set({ shared: !f.shared })}>
-            In 2+ places
-          </button>
-          <button class={`chip-btn ${f.bots ? 'on' : ''}`} aria-pressed={f.bots} onClick={() => set({ bots: !f.bots })}>
-            Bots
-          </button>
+        {networks.length > 0 && (
+          <div class="level-picker" role="group" aria-label="Network">
+            {networks.map((n) => {
+              const on = f.networks.includes(n);
+              return (
+                <button type="button" class={`chip-btn ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => set({ networks: on ? f.networks.filter((x) => x !== n) : [...f.networks, n] })}>
+                  <NetBadge network={n} size={14} /> {netName(n)}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <div class="pg-filters-wrap" ref={filtersRef}>
           <button
-            class={`chip-btn ${ringsOn ? 'on' : ''}`}
-            aria-pressed={ringsOn}
-            title="You in the middle, everyone nearer the more they matter to you; circles of people tied to each other, each in a slice"
-            onClick={() => setRingsOn(!ringsOn)}
+            type="button"
+            class={`chip-btn pg-filters-btn ${filtersOpen || popoverCount > 0 ? 'on' : ''}`}
+            aria-expanded={filtersOpen}
+            aria-haspopup="dialog"
+            onClick={() => setFiltersOpen((v) => !v)}
           >
-            Rings
+            <Icon name="filter" size={13} /> Filters
+            {popoverCount > 0 && <span class="pg-filter-badge">{popoverCount}</span>}
           </button>
-          <button class={`chip-btn ${sameOn ? 'on' : ''}`} aria-pressed={sameOn} title="People who may be one person on several accounts, as dashed links" onClick={() => setSameOn(!sameOn)}>
-            <Icon name="merge" size={13} /> Same person?
-          </button>
-          <select class="input pg-select pg-cap" aria-label="At most" value={f.cap} onChange={(e) => set({ cap: Number((e.target as HTMLSelectElement).value) })}>
-            {CAPS.map((c) => (
-              <option value={c}>Up to {c.toLocaleString()}</option>
-            ))}
-          </select>
+          {filtersOpen && (
+            <div class="pg-filters-pop" role="dialog" aria-label="Graph filters">
+              <div class="pg-filters-head">
+                <b>Filters & display</b>
+                {filtersActive && (
+                  <button type="button" class="link-btn" onClick={() => set(DEFAULT_FILTERS)}>
+                    Reset
+                  </button>
+                )}
+                <button type="button" class="icon-btn small" aria-label="Close filters" onClick={() => setFiltersOpen(false)}>
+                  <Icon name="x" size={13} />
+                </button>
+              </div>
+              <label class="pg-filters-field">
+                <span class="pg-filters-label">Account</span>
+                <select class="input pg-select" aria-label="Account" value={f.account ?? ''} onChange={(e) => set({ account: (e.target as HTMLSelectElement).value === '' ? null : Number((e.target as HTMLSelectElement).value) })}>
+                  <option value="">Every account</option>
+                  {accounts.map(({ i, a }) => (
+                    <option value={i}>
+                      {NETWORK_META[a!.network].name} · {a!.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label class="pg-filters-field">
+                <span class="pg-filters-label">Server or group</span>
+                <select class="input pg-select" aria-label="Server or group" value={f.place ?? ''} onChange={(e) => set({ place: (e.target as HTMLSelectElement).value === '' ? null : Number((e.target as HTMLSelectElement).value) })}>
+                  <option value="">Every server and group</option>
+                  {places.map(({ q, p, label }) => (
+                    <option value={q}>
+                      {label} ({NETWORK_META[p.network].name}
+                      {p.kind === 'group' ? ' group' : ''})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div class="pg-filters-field">
+                <span class="pg-filters-label">Show</span>
+                <div class="level-picker" role="group" aria-label="Show">
+                  <button type="button" class={`chip-btn ${f.groups ? 'on' : ''}`} aria-pressed={f.groups} onClick={() => set({ groups: !f.groups })}>
+                    Groups
+                  </button>
+                  <button type="button" class={`chip-btn ${f.shared ? 'on' : ''}`} aria-pressed={f.shared} title="Only people in two places or more" onClick={() => set({ shared: !f.shared })}>
+                    In 2+ places
+                  </button>
+                  <button type="button" class={`chip-btn ${f.bots ? 'on' : ''}`} aria-pressed={f.bots} onClick={() => set({ bots: !f.bots })}>
+                    Bots
+                  </button>
+                </div>
+              </div>
+              <label class="pg-filters-field">
+                <span class="pg-filters-label">Limit</span>
+                <select class="input pg-select pg-cap" aria-label="At most" value={f.cap} onChange={(e) => set({ cap: Number((e.target as HTMLSelectElement).value) })}>
+                  {CAPS.map((c) => (
+                    <option value={c}>Up to {c.toLocaleString()}</option>
+                  ))}
+                </select>
+              </label>
+              <div class="pg-filters-field">
+                <span class="pg-filters-label">Display</span>
+                <div class="level-picker" role="group" aria-label="Display">
+                  <button
+                    type="button"
+                    class={`chip-btn ${ringsOn ? 'on' : ''}`}
+                    aria-pressed={ringsOn}
+                    title="You in the middle, everyone nearer the more they matter to you; circles of people tied to each other, each in a slice"
+                    onClick={() => setRingsOn(!ringsOn)}
+                  >
+                    Rings
+                  </button>
+                  <button type="button" class={`chip-btn ${sameOn ? 'on' : ''}`} aria-pressed={sameOn} title="People who may be one person on several accounts, as dashed links" onClick={() => setSameOn(!sameOn)}>
+                    <Icon name="merge" size={13} /> Same person?
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
+        {filtersActive && (
+          <button type="button" class="btn ghost small pg-reset-btn" onClick={() => set(DEFAULT_FILTERS)}>
+            <Icon name="x" size={13} /> Reset filters
+          </button>
+        )}
       </div>
       <div class="pg-stage">
         <div class="pg-canvas" ref={host} tabIndex={0} aria-label="Graph: drag to move, scroll or pinch to zoom, click a node for who or what it is, double-click to open it">
@@ -502,16 +587,16 @@ function Key({
 }) {
   const [open, setOpen] = useState(() => {
     try {
-      const v = localStorage.getItem(KEY_OPEN);
-      return v === null ? !phone.value : v === '1';
+      return localStorage.getItem(KEY_OPEN) === '1';
     } catch {
-      return !phone.value;
+      return false;
     }
   });
   const toggle = () => {
-    setOpen(!open);
+    const next = !open;
+    setOpen(next);
     try {
-      localStorage.setItem(KEY_OPEN, open ? '0' : '1');
+      localStorage.setItem(KEY_OPEN, next ? '1' : '0');
     } catch {}
   };
   const np = graph.people.length;
@@ -532,15 +617,15 @@ function Key({
   }, [graph, vis]);
   if (!open)
     return (
-      <button class="pg-key pg-key-closed" onClick={toggle} title="What the colours and shapes mean">
-        Key
+      <button type="button" class="pg-key pg-key-closed" aria-expanded={false} onClick={toggle} title="What the colours and shapes mean">
+        <span class="pg-key-q" aria-hidden="true">?</span> Key
       </button>
     );
   return (
     <div class="pg-key" role="group" aria-label="Key">
       <div class="pg-key-head">
         <b>Key</b>
-        <button class="icon-btn small" aria-label="Fold the key" onClick={toggle}>
+        <button type="button" class="icon-btn small" aria-label="Fold the key" onClick={toggle}>
           <Icon name="x" size={12} />
         </button>
       </div>
@@ -556,43 +641,61 @@ function Key({
         <i class="pg-key-dot big" />
         <span>
           Bigger{rings !== null ? ' and nearer you' : ''} the more they matter to you: talk, places and friends you share, and ties to your people.{' '}
-          <button class="link-btn" onClick={onHow}>
+          <button type="button" class="link-btn" onClick={onHow}>
             How, and tune it
           </button>
         </span>
       </div>
       {rings !== null && (
         <div class="pg-key-row">
-          <i class="pg-key-ring" /> Rings: the 10, 50, 250 nearest. Slices: circles of people tied to each other (replies, reactions, time in voice, friends, small places), named by the place they share <em>{rings.toLocaleString()}</em>
+          <i class="pg-key-ring" />
+          <span>
+            Rings: the 10, 50, 250 nearest. Slices: circles of people tied to each other (replies, reactions, time in voice, friends, small places), named by the place they share <em>{rings.toLocaleString()}</em>
+          </span>
         </div>
       )}
       <div class="pg-key-row">
-        <i class="pg-key-dot" /> Only seen in a server or group <em>{(vis.shown.people - known).toLocaleString()}</em>
+        <i class="pg-key-dot" />
+        <span>
+          Only seen in a server or group <em>{(vis.shown.people - known).toLocaleString()}</em>
+        </span>
       </div>
       {me && (
         <div class="pg-key-row">
-          <i class="pg-key-line" /> You, in the middle, linked to who you talk with; brighter the more you do
+          <i class="pg-key-line" />
+          <span>You, in the middle, linked to who you talk with; brighter the more you do</span>
         </div>
       )}
       <div class="pg-key-row">
-        <i class="pg-key-line net" /> Links in the colour of the place's network
+        <i class="pg-key-line net" />
+        <span>Links in the colour of the place's network</span>
       </div>
       {multi > 0 && (
         <div class="pg-key-row">
-          <i class="pg-key-dot two" /> On two networks or more <em>{multi.toLocaleString()}</em>
+          <i class="pg-key-dot two" />
+          <span>
+            On two networks or more <em>{multi.toLocaleString()}</em>
+          </span>
         </div>
       )}
       <div class="pg-key-row">
-        <i class="pg-key-shape square" /> Server <i class="pg-key-shape diamond" /> Group, bigger the more you are there and the more who matter to you are
+        <i class="pg-key-shape square" />
+        <span>
+          Server, <i class="pg-key-shape diamond" /> Group — bigger the more you are there and the more who matter to you are
+        </span>
       </div>
       {crossed > 0 && (
         <div class="pg-key-row">
-          <i class="pg-key-dot" /> Friends on one account seen in a server of another <em>{crossed.toLocaleString()}</em>
+          <i class="pg-key-dot" />
+          <span>
+            Friends on one account seen in a server of another <em>{crossed.toLocaleString()}</em>
+          </span>
         </div>
       )}
       {same && (
         <div class="pg-key-row">
-          <i class="pg-key-blob" /> Shaded together: may be one person. Click the shading to merge
+          <i class="pg-key-blob" />
+          <span>Shaded together: may be one person. Click the shading to merge</span>
         </div>
       )}
     </div>
@@ -1156,6 +1259,9 @@ function SameCard({ group, at, onPick, onClose, onDone, onUndone }: { group: Gro
 /** Find someone or somewhere by name. */
 function Finder({ graph, name, onPick }: { graph: P.PeopleGraph; name: (g: number) => string; onPick: (g: number) => void }) {
   const [q, setQ] = useState('');
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const np = graph.people.length;
   const total = np + graph.places.length;
   const needle = q.trim().toLowerCase();
@@ -1165,23 +1271,85 @@ function Finder({ graph, name, onPick }: { graph: P.PeopleGraph; name: (g: numbe
     for (let g = 0; g < total && out.length < 8; g++) if (name(g).toLowerCase().includes(needle)) out.push(g);
     return out;
   }, [needle, graph]);
+  const showHits = open && needle.length > 0;
+  const activeIndex = hits.length > 0 ? Math.min(active, hits.length - 1) : 0;
+  useEffect(() => {
+    if (!showHits) return;
+    const onDown = (e: PointerEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [showHits]);
   const pick = (g: number) => {
     setQ('');
+    setOpen(false);
+    setActive(0);
     onPick(g);
   };
+  const onKeyDown = (e: KeyboardEvent) => {
+    const act = finderKeyAction(e.key, showHits, activeIndex, hits.length, needle.length > 0);
+    if (!act) return;
+    e.preventDefault();
+    if (act.type === 'close') {
+      e.stopPropagation();
+      setOpen(false);
+    } else if (act.type === 'open') {
+      setOpen(true);
+      setActive(0);
+    } else if (act.type === 'move') {
+      setActive(act.index);
+    } else if (act.type === 'pick') {
+      pick(hits[act.index]);
+    }
+  };
+  const listId = 'pg-find-hits';
   return (
-    <div class="search dir-search pg-find">
+    <div class="search dir-search pg-find" ref={wrapRef}>
       <Icon name="search" size={15} />
-      <input placeholder="Find a person, server or group" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} onKeyDown={(e) => e.key === 'Enter' && hits.length && pick(hits[0])} aria-label="Find in the graph" />
-      {hits.length > 0 && (
-        <div class="pg-hits" role="listbox">
-          {hits.map((g) => (
-            <button role="option" class="pg-row" onClick={() => pick(g)}>
-              <NetBadge network={g < np ? graph.people[g].networks[0] : graph.places[g - np].network} size={13} />
-              <span class="pg-row-name">{name(g)}</span>
-              <span class="pg-n">{g < np ? 'person' : graph.places[g - np].kind === 'group' ? 'group' : 'server'}</span>
-            </button>
-          ))}
+      <input
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={showHits}
+        aria-controls={showHits ? listId : undefined}
+        aria-activedescendant={showHits && hits.length > 0 ? `${listId}-${activeIndex}` : undefined}
+        aria-label="Find in the graph"
+        placeholder="Find a person, server or group"
+        value={q}
+        onFocus={() => {
+          if (needle) setOpen(true);
+        }}
+        onInput={(e) => {
+          const v = (e.target as HTMLInputElement).value;
+          setQ(v);
+          setActive(0);
+          setOpen(v.trim().length > 0);
+        }}
+        onKeyDown={onKeyDown}
+      />
+      {showHits && (
+        <div id={listId} class="pg-hits" role="listbox">
+          {hits.length > 0 ? (
+            hits.map((g, i) => (
+              <button
+                type="button"
+                id={`${listId}-${i}`}
+                role="option"
+                aria-selected={i === activeIndex}
+                class={`pg-row ${i === activeIndex ? 'active' : ''}`}
+                onMouseEnter={() => setActive(i)}
+                onClick={() => pick(g)}
+              >
+                <NetBadge network={g < np ? graph.people[g].networks[0] : graph.places[g - np].network} size={13} />
+                <span class="pg-row-name">{name(g)}</span>
+                <span class="pg-n">{g < np ? 'person' : graph.places[g - np].kind === 'group' ? 'group' : 'server'}</span>
+              </button>
+            ))
+          ) : (
+            <div class="pg-hits-empty" role="status">
+              No matches
+            </div>
+          )}
         </div>
       )}
     </div>

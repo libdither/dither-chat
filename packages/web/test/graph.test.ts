@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { Layout, seed } from '../src/graph/layout.ts';
 import { importance } from '../src/graph/importance.ts';
-import { DEFAULT_FILTERS, index, meNode, neighbours, otherAccounts, sharesWith, visible } from '../src/graph/model.ts';
+import { activePopoverFilterCount, DEFAULT_FILTERS, finderKeyAction, hasActiveFilters, index, meNode, neighbours, otherAccounts, sharesWith, visible, widenFiltersForReveal } from '../src/graph/model.ts';
 
 // Accounts: 0 Discord main, 1 Discord alt, 2 Signal. Places: 0 server A (main and alt), 1 server B (alt), 2 a
 // Signal group. Ann is in A and the group; Bob in A and B; Cy in B; Dee in the group; a bot in A.
@@ -200,5 +200,63 @@ describe('you and who matters', () => {
     const tied = Math.hypot(l.pos[0] - l.pos[2], l.pos[1] - l.pos[3]);
     expect(tied).toBeLessThan(Math.hypot(l.pos[0] - l.pos[4], l.pos[1] - l.pos[5]));
     expect(tied).toBeLessThan(60);
+  });
+});
+
+describe('filter counts, reveal widening, and Finder keys', () => {
+  test('activePopoverFilterCount and hasActiveFilters track defaults accurately', () => {
+    expect(activePopoverFilterCount(DEFAULT_FILTERS)).toBe(0);
+    expect(hasActiveFilters(DEFAULT_FILTERS)).toBe(false);
+
+    // Network chips live on the primary toolbar, not in the Filters popover badge.
+    const netOnly = { ...DEFAULT_FILTERS, networks: ['discord' as const] };
+    expect(activePopoverFilterCount(netOnly)).toBe(0);
+    expect(hasActiveFilters(netOnly)).toBe(true);
+
+    // Every secondary filter increments the popover badge count.
+    const allSecondary = { ...DEFAULT_FILTERS, account: 0, place: 1, groups: false, shared: true, bots: true, cap: 20000 };
+    expect(activePopoverFilterCount(allSecondary)).toBe(6);
+    expect(hasActiveFilters(allSecondary)).toBe(true);
+  });
+
+  test('widenFiltersForReveal enables bots and focuses on home place with a clear reason', () => {
+    const placeLabel = (q: number) => graph.places[q].name ?? 'Group';
+    // Bot (node 4) is in place 0 ("A").
+    const botReveal = widenFiltersForReveal(ix, { ...DEFAULT_FILTERS, networks: ['signal'] }, 4, placeLabel);
+    expect(botReveal.next.bots).toBe(true);
+    expect(botReveal.next.networks).toEqual([]);
+    expect(botReveal.next.place).toBe(0);
+    expect(botReveal.reason).toContain('cleared restrictive filters');
+    expect(botReveal.reason).toContain('enabled bots');
+    expect(botReveal.reason).toContain('focused on A');
+
+    // A place node (NP + 1 -> "B") focuses on itself without enabling bots.
+    const placeReveal = widenFiltersForReveal(ix, { ...DEFAULT_FILTERS, shared: true }, NP + 1, placeLabel);
+    expect(placeReveal.next.bots).toBe(false);
+    expect(placeReveal.next.shared).toBe(false);
+    expect(placeReveal.next.place).toBe(1);
+    expect(placeReveal.reason).toContain('focused on B');
+  });
+
+  test('finderKeyAction handles ArrowDown, ArrowUp, Enter, and Escape', () => {
+    // Empty query ignores navigation keys; Escape still closes if open.
+    expect(finderKeyAction('ArrowDown', false, 0, 0, false)).toBeNull();
+    expect(finderKeyAction('Enter', true, 0, 0, false)).toBeNull();
+    expect(finderKeyAction('Escape', true, 0, 0, false)).toEqual({ type: 'close' });
+    expect(finderKeyAction('Escape', false, 0, 0, true)).toBeNull();
+
+    // Closed with a query: ArrowDown/ArrowUp re-open the listbox.
+    expect(finderKeyAction('ArrowDown', false, 0, 3, true)).toEqual({ type: 'open' });
+    expect(finderKeyAction('ArrowUp', false, 0, 3, true)).toEqual({ type: 'open' });
+
+    // Open with 3 hits: ArrowDown and ArrowUp wrap around.
+    expect(finderKeyAction('ArrowDown', true, 0, 3, true)).toEqual({ type: 'move', index: 1 });
+    expect(finderKeyAction('ArrowDown', true, 2, 3, true)).toEqual({ type: 'move', index: 0 });
+    expect(finderKeyAction('ArrowUp', true, 0, 3, true)).toEqual({ type: 'move', index: 2 });
+
+    // Enter picks the active hit (clamped to valid range), or does nothing when there are no hits.
+    expect(finderKeyAction('Enter', true, 1, 3, true)).toEqual({ type: 'pick', index: 1 });
+    expect(finderKeyAction('Enter', true, 9, 3, true)).toEqual({ type: 'pick', index: 2 });
+    expect(finderKeyAction('Enter', true, 0, 0, true)).toBeNull();
   });
 });
