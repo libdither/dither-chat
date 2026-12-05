@@ -222,6 +222,24 @@ export class ReadingPace {
     this.save(accountId, s);
   }
 
+  /**
+   * Transient circuit-breaker cooldown (429, challenge, or user active in live view): holds every background reader on
+   * this account for at least `ms` (clamped 5 s to 24 h) and persists across restarts.
+   */
+  defer(accountId: string, ms: number) {
+    if (!Number.isFinite(ms) || ms <= 0) return;
+    const now = this.clock.now();
+    const clamped = Math.min(Math.max(Math.round(ms), 5_000), 24 * 3_600_000);
+    const s = this.load(accountId);
+    const until = now + clamped;
+    if (until <= s.until) return;
+    s.sessionEnd = 0;
+    s.until = until;
+    s.why = 'break';
+    s.reader = null;
+    this.save(accountId, s);
+  }
+
   /** Why the account is not reading, and until when; null while it may. */
   resting(accountId: string): { until: number; why: RestReason } | null {
     const s = this.load(accountId);

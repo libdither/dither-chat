@@ -846,10 +846,11 @@ export type AdapterCommand =
   | { t: 'configure'; id: string; target: AboutTarget; change: AboutChange }
   /**
    * What the network says about one person (capability 'profile'): `who` is their native identity id (not `id`, the
-   * request's). Asked only when someone opens their profile. Identity facts for anyone it names first, then
-   * reply.result: PersonAbout
+   * request's). `light`: metadata-only validation read (skip recent posts/events where supported). `mutuals`: whether
+   * to also fetch mutual-follower lists (e.g. X `FollowersYouKnow`); omitted defaults to the adapter's normal behavior.
+   * Identity facts for anyone it names first, then reply.result: PersonAbout
    */
-  | { t: 'profile'; id: string; who: string }
+  | { t: 'profile'; id: string; who: string; light?: boolean; mutuals?: boolean }
   /**
    * One post's thread (capability 'posts', docs/feed.md "Threads"): `post` is the network's id for the post. `cursor`,
    * from an earlier answer's `more`, asks for more replies. Asked only when someone opens the post; the network is
