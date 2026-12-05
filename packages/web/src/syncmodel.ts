@@ -474,3 +474,26 @@ export function applyUsageEvent(s: P.UsageState, ev: P.ClientEvent): P.UsageStat
   if (ev.t === 'arrange') return { ...s, arrange: ev.arrange };
   return s;
 }
+
+/** Optimistically apply a rule change for `(scope, target)`, returning the new list and the removed rules for rollback. */
+export function withRule(
+  rules: readonly P.RuleView[],
+  scope: P.NotifyScope,
+  target: string | null,
+  level: P.RuleLevel | null,
+  id = 'opt-' + Math.random().toString(36).slice(2),
+  now = Date.now(),
+): { next: P.RuleView[]; prev: P.RuleView[] } {
+  const norm = target ?? null;
+  const matches = (r: P.RuleView) => r.scope === scope && (r.target ?? null) === norm;
+  const prev = rules.filter(matches);
+  const kept = rules.filter((r) => !matches(r));
+  const next = level !== null ? [...kept, { id, scope, target: norm, level, createdAt: now }] : kept;
+  return { next, prev };
+}
+
+/** Roll back an optimistic rule change for `(scope, target)` without disturbing rules changed for other targets. */
+export function restoreRule(rules: readonly P.RuleView[], scope: P.NotifyScope, target: string | null, prev: readonly P.RuleView[]): P.RuleView[] {
+  const norm = target ?? null;
+  return [...rules.filter((r) => !(r.scope === scope && (r.target ?? null) === norm)), ...prev];
+}
