@@ -18,6 +18,8 @@ export interface HoverKeyIn {
   covered: boolean;
   /** Text is currently selected in the page (keeps bare C from fighting a copy). */
   hasSelection: boolean;
+  /** Whether the open page is a mail list or a mail thread, which owns its own bare keys (mail/Composer.tsx, Filing.tsx). */
+  mail?: 'none' | 'list' | 'thread';
 }
 
 type HoverKeyOut =
@@ -36,6 +38,10 @@ type HoverKeyOut =
  * g (PlaceKeys), n (NextUnread), j/k/x (ForYou), i (focus composer).
  */
 const RESERVED_BARE = new Set(['g', 'n', 'j', 'k', 'x', 'i']);
+/** Bare keys owned by mail lists (mail/Composer.tsx, mail/Filing.tsx). */
+const MAIL_LIST_KEYS = new Set(['c', 'e', 's', 'u']);
+/** Additional bare keys owned by an open mail thread (mail/Composer.tsx: reply, reply all, forward). */
+const MAIL_THREAD_KEYS = new Set(['r', 'a', 'f']);
 
 export const isBackquote = (key: string, code: string) => code === 'Backquote' || key === '`';
 
@@ -60,6 +66,8 @@ export function readHoverKey(k: HoverKeyIn): HoverKeyOut {
   if (k.key.length === 1 && /^[a-z]$/i.test(k.key)) {
     const lower = k.key.toLowerCase();
     if (RESERVED_BARE.has(lower)) return null;
+    if (k.mail && k.mail !== 'none' && MAIL_LIST_KEYS.has(lower)) return null;
+    if (k.mail === 'thread' && MAIL_THREAD_KEYS.has(lower)) return null;
     if (lower === 'c' && k.hasSelection) return null;
     return { kind: 'action', hint: lower };
   }

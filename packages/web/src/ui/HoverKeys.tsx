@@ -10,6 +10,7 @@ import { effect } from '@preact/signals';
 import { countKey } from '../clicklog.ts';
 import { fullKey, pageOf } from '../clicks.ts';
 import { readHoverKey } from '../hoverkeys.ts';
+import { isMailThread } from '../mail/chats.ts';
 import { layerCount, phone, touchOnly } from '../phone.ts';
 import { route } from '../state.ts';
 import { contextMenu, openHoverMenu, openMenu, peekMenu, type MenuEntry } from './ContextMenu.tsx';
@@ -55,6 +56,8 @@ export function HoverKeys() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || phone.value || touchOnly.value) return;
       const target = e.target instanceof Element ? e.target : null;
+      const r = route.value;
+      const mail = r.view === 'inbox' ? (isMailThread(r.conv) ? 'thread' : r.mail ? 'list' : 'none') : 'none';
       const out = readHoverKey({
         key: e.key,
         code: e.code,
@@ -67,6 +70,7 @@ export function HoverKeys() {
         typing: isTyping(target),
         covered: isCovered(),
         hasSelection: !!window.getSelection()?.toString(),
+        mail,
       });
       if (!out) return;
 

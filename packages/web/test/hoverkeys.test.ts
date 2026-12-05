@@ -61,8 +61,13 @@ describe('1-key hover shortcuts in Browse mode', () => {
     expect(readHoverKey(k('i', { typing: true }))).toBeNull();
   });
 
-  test('reserved global and pane bare keys are left alone', () => {
+  test('reserved global, pane and mail bare keys are left alone', () => {
     for (const key of ['g', 'n', 'j', 'k', 'x']) expect(readHoverKey(k(key))).toBeNull();
+    for (const key of ['c', 'e', 's', 'u']) expect(readHoverKey(k(key, { mail: 'list' }))).toBeNull();
+    expect(readHoverKey(k('r', { mail: 'list' }))).toEqual({ kind: 'action', hint: 'r' });
+    for (const key of ['c', 'e', 's', 'u', 'r', 'a', 'f']) expect(readHoverKey(k(key, { mail: 'thread' }))).toBeNull();
+    expect(readHoverKey(k('`', { mail: 'thread' }))).toEqual({ kind: 'menu', how: 'bare' });
+    expect(readHoverKey(k('`', { ctrl: true, typing: true, mail: 'thread' }))).toEqual({ kind: 'menu', how: 'ctrl' });
   });
 
   test('bare C does not fire when text is selected', () => {
