@@ -6,10 +6,12 @@
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { type ClosenessRun, sideCloseness } from './closeness.ts';
+import { cachedAvatarPath } from './match-vision.ts';
 import { type MatchRun, run as runMatches } from './matches.ts';
 import type { People } from './people.ts';
 import type { ReadingPace } from './readingpace.ts';
 import type { MergeSnapshot, Store } from './store.ts';
+import type { VisionWorkerReq, VisionWorkerRes } from './vision-worker.ts';
 
 type Row = Record<string, any>;
 
@@ -20,6 +22,10 @@ const SETTLE_MS = 4000;
 const JEV_QUESTION = 'Do these two chat accounts belong to the same person?';
 const JEV_INSTRUCT = 'Given two chat accounts (their names, handles, networks and bios), judge whether one person owns both';
 const UNDO_KEEP = 100;
+const VISION_BATCH = 24;
+const VISION_MAX_PER_WAKE = 96;
+const VISION_IDLE_MS = 2 * 60_000;
+const VISION_BACKOFF_MS = 10 * 60_000;
 
 interface MergeUndo {
   snapshot: MergeSnapshot;
@@ -38,6 +44,8 @@ interface MatchesDeps {
   file: string | null;
   /** jev, the machine's yes/no model, for unsure pairs; null: not asked. */
   jevUrl: string | null;
+  /** Hub data directory for on-demand local CLIP avatar embeddings (`media-cache/` + `models/`); null disables vision embedding. */
+  visionDir?: string | null;
   /** Latest closeness run, for ranking matches by closeness to you without blocking. */
   closeness?: () => ClosenessRun | null;
   log?: (line: string) => void;
@@ -52,6 +60,11 @@ export class SameMatches {
   private next: Promise<void> | null = null;
   private settle: Timer | null = null;
   private worker: Worker | null = null;
+  private visionWorker: Worker | null = null;
+  private visionIdle: Timer | null = null;
+  private embedding = false;
+  private visionBackoffUntil = 0;
+  private stopped = false;
   private asking = false;
   private undoLog = new Map<string, MergeUndo>();
   private undoSeq = 0;
@@ -174,6 +187,7 @@ export class SameMatches {
     this.at = Date.now();
     this.d.log?.(`same person: ${r.suggestions.length} pairs, ${r.groups.length} groups in ${r.ms} ms; ${r.ask.length} for jev, ${r.pictures.length} pictures to hash`);
     if (r.ask.length) void this.askJev(r.ask);
+    if (r.embedPictures.length) void this.embedAvatars(r.embedPictures);
   }
 
   private compute(): Promise<MatchRun> {
@@ -229,6 +243,85 @@ export class SameMatches {
     }
   }
 
+  /** Embed locally cached prioritized avatars in small background batches via vision-worker.ts (terminates when idle). */
+  private async embedAvatars(list: MatchRun['embedPictures']) {
+    const dataDir = this.d.visionDir;
+    if (!dataDir || this.embedding || this.stopped || Date.now() < this.visionBackoffUntil) return;
+    const ready: { identityId: string; url: string; filePath: string }[] = [];
+    for (const item of list) {
+      if (ready.length >= VISION_MAX_PER_WAKE) break;
+      const filePath = cachedAvatarPath(dataDir, item.url);
+      if (filePath) ready.push({ identityId: item.identityId, url: item.url, filePath });
+    }
+    if (!ready.length) return;
+    this.embedding = true;
+    if (this.visionIdle) {
+      clearTimeout(this.visionIdle);
+      this.visionIdle = null;
+    }
+    let saved = 0;
+    try {
+      const put = this.d.store.db.query(
+        'INSERT INTO picture_embed (identity_id, url, model, vec, scale, at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (identity_id) DO UPDATE SET url = excluded.url, model = excluded.model, vec = excluded.vec, scale = excluded.scale, at = excluded.at',
+      );
+      for (let i = 0; i < ready.length && !this.stopped; i += VISION_BATCH) {
+        const chunk = ready.slice(i, i + VISION_BATCH);
+        const rows = await this.runVisionBatch({ dataDir, items: chunk });
+        if (this.stopped) break;
+        const now = Date.now();
+        this.d.store.db.transaction(() => {
+          for (const r of rows) {
+            put.run(r.identityId, r.url, r.model, r.vec, r.scale, now);
+            if (r.vec) saved++;
+          }
+        })();
+        if (i + VISION_BATCH < ready.length) {
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+      if (saved) {
+        this.d.log?.(`same person: embedded ${saved} cached avatars (CLIP)`);
+        this.soon();
+      }
+    } catch (e) {
+      this.visionBackoffUntil = Date.now() + VISION_BACKOFF_MS;
+      this.d.log?.(`same person: vision embed: ${(e as Error).message}`);
+      this.visionWorker?.terminate();
+      this.visionWorker = null;
+    } finally {
+      this.embedding = false;
+      if (this.visionWorker && !this.stopped) {
+        this.visionIdle = setTimeout(() => {
+          this.visionIdle = null;
+          if (!this.embedding) {
+            this.visionWorker?.terminate();
+            this.visionWorker = null;
+          }
+        }, VISION_IDLE_MS);
+        (this.visionIdle as { unref?: () => void }).unref?.();
+      }
+    }
+  }
+
+  private runVisionBatch(req: VisionWorkerReq): Promise<NonNullable<VisionWorkerRes['results']>> {
+    this.visionWorker ??= this.startVisionWorker();
+    const w = this.visionWorker;
+    return new Promise((resolve, reject) => {
+      w.onmessage = (e: MessageEvent<VisionWorkerRes>) => (e.data.t === 'done' ? resolve(e.data.results ?? []) : reject(new Error(e.data.error ?? 'vision worker failed')));
+      w.onerror = (e) => {
+        this.visionWorker = null;
+        reject(new Error(e.message));
+      };
+      w.postMessage(req);
+    });
+  }
+
+  private startVisionWorker(): Worker {
+    const w = new Worker(new URL('./vision-worker.ts', import.meta.url).href);
+    (w as { unref?: () => void }).unref?.();
+    return w;
+  }
+
   /** People were merged or split somewhere else (a profile, the details panel): the list is worked out again soon. */
   changed() {
     this.soon();
@@ -255,7 +348,7 @@ export class SameMatches {
 
   /** The demo world was put back as it began (POST /api/demo/reset): what was decided and hashed goes with it. */
   forget(): Promise<void> {
-    for (const t of ['match_decision', 'match_model', 'picture_hash']) this.d.store.db.run(`DELETE FROM ${t}`);
+    for (const t of ['match_decision', 'match_model', 'picture_hash', 'picture_embed']) this.d.store.db.run(`DELETE FROM ${t}`);
     this.undoLog.clear();
     this.last = null;
     this.at = null;
@@ -441,9 +534,13 @@ export class SameMatches {
   }
 
   stop() {
+    this.stopped = true;
     if (this.settle) clearTimeout(this.settle);
+    if (this.visionIdle) clearTimeout(this.visionIdle);
     this.worker?.terminate();
     this.worker = null;
+    this.visionWorker?.terminate();
+    this.visionWorker = null;
   }
 }
 
