@@ -380,7 +380,6 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
               ))}
             </div>
           )}
-          {networks.length > 0 && <span class="dir-sep" aria-hidden="true" />}
           <div class="level-picker" role="group" aria-label="View">
             <button type="button" class={`chip-btn ${showHidden ? 'on' : ''}`} aria-pressed={showHidden} onClick={() => setShowHidden(!showHidden)}>
               <Icon name="eye" size={13} /> Hidden

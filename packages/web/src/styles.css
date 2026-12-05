@@ -9192,13 +9192,7 @@ body.dragging * {
   flex: 1 0 100%;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-}
-.dir-sep {
-  width: 1px;
-  height: 18px;
-  background: var(--border);
-  flex-shrink: 0;
+  gap: 8px 14px;
 }
 .dir-manage {
   margin-left: auto;
@@ -9366,9 +9360,6 @@ body.dragging * {
     flex-wrap: nowrap;
     overflow-x: auto;
     max-width: 100%;
-  }
-  .dir-sep {
-    display: none;
   }
   .dir-manage {
     margin-left: 0;
