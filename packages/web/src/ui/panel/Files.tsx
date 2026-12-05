@@ -121,10 +121,11 @@ function AskFiles({ pickFiles }: { pickFiles: () => void }) {
   );
 }
 
-function usePhone(o: { path?: string; q?: string; recent?: boolean }, key: string) {
+function usePhone(o: { path?: string; q?: string; recent?: boolean }, key: string, enabled = true) {
   const [entries, setEntries] = useState<DeviceFile[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     setEntries(null);
     listFiles(o).then(
@@ -132,7 +133,7 @@ function usePhone(o: { path?: string; q?: string; recent?: boolean }, key: strin
       (e) => live && setFailed(String(e?.message ?? e)),
     );
     return () => void (live = false);
-  }, [key]);
+  }, [key, enabled]);
   return { entries, failed };
 }
 
@@ -206,7 +207,7 @@ function Search({ q, setQ, picks, open, back, phone }: { q: string; setQ: (q: st
     const t = setTimeout(() => setQ(typed.trim()), 250);
     return () => clearTimeout(t);
   }, [typed]);
-  const r = usePhone({ q }, `q:${q}`);
+  const r = usePhone({ q }, `q:${q}`, phone && !!q);
   return (
     <>
       <div class="kp-head">
