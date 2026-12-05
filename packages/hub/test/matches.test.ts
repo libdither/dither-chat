@@ -17,8 +17,10 @@ import { buildDiurnalProfile, diurnalLLR, extractSelfClaims, normalizeSharedUrl 
 import { CharLM, channelEditCost, editDistance, nullFreq, priorLogOdds, softMatchLLR } from '../src/match-info.ts';
 import { claimsOf, domainKey, fitScales, jaroWinkler, nameHandle, norm, ownKeys, pairKey, phoneKey, puppetOf, run } from '../src/matches.ts';
 import { keepAbout } from '../src/people.ts';
+import { READING, ReadingPace } from '../src/readingpace.ts';
 import { COLLECT_PACE, ProfileCollector, SameMatches } from '../src/samepeople.ts';
 import { Store, type AccountRow } from '../src/store.ts';
+import { FakeClock } from './fixtures/clock.ts';
 
 const did = (n: string) => hubId('idn', 'discord', n);
 const sid = (n: string) => hubId('idn', 'signal', n);
@@ -1255,6 +1257,118 @@ describe('chat-history mining and uncertainty-driven profile collection (PR 3)',
       const first = await collector.tick();
       expect(first).toEqual([did('uncertain-person')]);
       expect(fetched).toEqual([did('uncertain-person')]);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  test('ProfileCollector obeys ReadingPace, deferMs circuit breaker, tiered TTLs, unasked/gone handling, person_link queuing, durable backoff, and multi-account pacing', async () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-collector-policy-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const x1 = s.createAccount({ network: 'x', label: 'main', color: '#111', adapter: 'x' });
+      const x2 = s.createAccount({ network: 'x', label: 'alt', color: '#222', adapter: 'x' });
+      for (const [acc, self] of [[x1, 'me-1'], [x2, 'me-2']] as const) {
+        s.ingest(acc, { t: 'status', status: 'online', self: { nativeId: self, displayName: 'Me', isSelf: true } });
+        s.db.query('UPDATE account SET capabilities = ? WHERE id = ?').run(JSON.stringify(['profile', 'relationships']), acc.id);
+      }
+      // Identities:
+      // - friend-1 (person_link 'friend' -> rank 0, mutuals: true, 14d TTL) with ONLY an unasked passive profile
+      // - follow-1 (person_link 'following' -> rank 1, mutuals: false, 30d TTL), never fetched
+      // - gone-1 (direct chat -> rank 0, already marked gone: 'suspended' -> skipped permanently)
+      // - fresh-member (membership -> rank 3, 90d TTL, fetched 40d ago -> still fresh, skipped)
+      // - stale-dm (direct chat -> rank 0, 14d TTL, fetched 20d ago -> due after never-fetched rank 0)
+      for (const n of ['friend-1', 'follow-1', 'gone-1', 'fresh-member', 'stale-dm']) {
+        s.ingest(x1, { t: 'identity', identity: { nativeId: n, displayName: n } });
+      }
+      s.ingest(x1, { t: 'conversation', conversation: { nativeId: 'dm-gone', shape: 'direct', participants: ['me-1', 'gone-1'] } });
+      s.ingest(x1, { t: 'conversation', conversation: { nativeId: 'dm-stale', shape: 'direct', participants: ['me-1', 'stale-dm'] } });
+      s.ingest(x1, { t: 'relationships', list: [{ identity: 'friend-1', relationship: 'friend' }, { identity: 'follow-1', relationship: 'following' }] });
+      const sp = hubId('spc', 'x', 'sp1');
+      s.db.query(`INSERT INTO space (id, network, native_id, kind, name, updated_at) VALUES (?, 'x', 'sp1', 'community', 'Club', 0)`).run(sp);
+      s.db.query(`INSERT INTO membership (space_id, identity_id, source, first_seen, last_seen) VALUES (?, ?, 'walk', 0, 0)`).run(sp, xid('fresh-member'));
+      s.setRetention({ ...DEFAULT_RETENTION, adversarial: true, profiles: true, members: true });
+
+      const DAY = 86_400_000;
+      const at = (h: number, day = 1) => new Date(2026, 4, day, h, 0).getTime();
+      const clock = new FakeClock(at(3)); // 3:00 AM (outside default 9:00-1:00 awake hours)
+      const pace = new ReadingPace(s, READING, clock, () => 0.5);
+
+      // Seed passive unasked profile on friend-1 (must NOT count as fresh), gone on gone-1, 20d-old on stale-dm, 40d-old on fresh-member.
+      keepAbout(s, xid('friend-1'), x1.id, 'x', { bio: 'seen in notifs' }, at(10) - 1000, true);
+      keepAbout(s, xid('gone-1'), x1.id, 'x', { gone: 'suspended' }, at(10) - 100 * DAY);
+      keepAbout(s, xid('stale-dm'), x1.id, 'x', { bio: 'old' }, at(10) - 20 * DAY);
+      keepAbout(s, xid('fresh-member'), x1.id, 'x', { bio: 'ok' }, at(10) - 40 * DAY);
+
+      const calls: { id: string; opts: unknown }[] = [];
+      let nextMode: 'ok' | 'defer' | 'fail' = 'ok';
+      const mkCollector = () =>
+        new ProfileCollector({
+          store: s,
+          pace,
+          online: () => true,
+          now: () => clock.now(),
+          people: {
+            async get(id, opts) {
+              calls.push({ id, opts });
+              if (nextMode === 'defer') {
+                nextMode = 'ok';
+                return { identityId: id, stale: 'X asked to try again later', deferMs: 30 * 60_000 } as P.PersonAboutView;
+              }
+              if (nextMode === 'fail') {
+                nextMode = 'ok';
+                return { identityId: id, stale: 'Could not ask X: network error' } as P.PersonAboutView;
+              }
+              keepAbout(s, id, x1.id, 'x', { bio: 'fetched' }, clock.now(), false, { light: true });
+              return { identityId: id } as P.PersonAboutView;
+            },
+          },
+        });
+
+      const collector = mkCollector();
+      // 1. Out of awake hours (3 AM): nothing is fetched.
+      expect(await collector.tick()).toEqual([]);
+      expect(calls).toHaveLength(0);
+
+      // 2. Inside awake hours (10 AM): both X accounts fire independently in one tick!
+      //    friend-1 (rank 0, unasked ignored, oldest/never-actively-fetched) goes first with mutuals: true;
+      //    stale-dm (rank 0, 20d > 14d TTL) goes second with mutuals: true. gone-1 is skipped!
+      clock.now = () => at(10);
+      const batch1 = await collector.tick();
+      expect(batch1).toEqual([xid('friend-1'), xid('stale-dm')]);
+      expect(calls[0]).toEqual({ id: xid('friend-1'), opts: { light: true, mutuals: true, accountId: x1.id } });
+      expect(calls[1]).toEqual({ id: xid('stale-dm'), opts: { light: true, mutuals: true, accountId: x2.id } });
+      // ReadingPace turn was released after fetching so other readers aren't starved.
+      expect(pace.wait(x1.id, 'jobs')).toBe(0);
+      pace.release(x1.id, 'jobs');
+
+      // 3. After gapMs, follow-1 (rank 1, mutuals: false) hits a deferMs circuit breaker:
+      //    it re-queues follow-1 instead of backing it off, and holds x1 in ReadingPace for 30 min.
+      clock.now = () => at(10) + COLLECT_PACE.x!.gapMs + 1000;
+      nextMode = 'defer';
+      const batch2 = await collector.tick();
+      // x1 picks follow-1 and defers; x2 then picks the re-queued follow-1 cleanly in the same tick!
+      expect(batch2).toEqual([xid('follow-1'), xid('follow-1')]);
+      expect(calls[2]).toEqual({ id: xid('follow-1'), opts: { light: true, mutuals: false, accountId: x1.id } });
+      expect(pace.resting(x1.id)?.why).toBe('break');
+      // fresh-member (40d < 90d rank-3 TTL) is NOT fetched.
+      expect(calls.some((c) => c.id === xid('fresh-member'))).toBe(false);
+
+      // 4. Durable failure backoff survives a collector restart (24 h on 1st failure).
+      s.ingest(x2, { t: 'identity', identity: { nativeId: 'flaky-u', displayName: 'Flaky' } });
+      s.ingest(x2, { t: 'conversation', conversation: { nativeId: 'dm-flaky', shape: 'direct', participants: ['me-2', 'flaky-u'] } });
+      clock.now = () => at(12);
+      nextMode = 'fail';
+      const c2 = mkCollector();
+      expect(await c2.tick()).toEqual([xid('flaky-u')]);
+      // Restarted collector 1 hour later still skips flaky-u due to persisted 24 h backoff.
+      clock.now = () => at(13);
+      const c3 = mkCollector();
+      expect(await c3.tick()).toEqual([]);
+      // 25 hours later, backoff expired and flaky-u is retried.
+      clock.now = () => at(13, 2);
+      expect(await c3.tick()).toEqual([xid('flaky-u')]);
     } finally {
       s.db.close();
       rmSync(d, { recursive: true, force: true });
