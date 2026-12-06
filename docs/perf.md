@@ -1830,6 +1830,18 @@ Interleaved A/B medians (2 runs each, 0.1 scale, 8 gestures):
 | `phone` | 4 (120 px) → **0** | 0 → **0** | 4 → **0** | 421 → **0** | 237 → **14** | 59 → **33 ms** | 45 → **15** |
 | `lowend` | 3 (427 px) → **0** | 550 → **0** | 3 → **0** | 181 → **0** | 203 → **20** | 75 → **33 ms** | 77 → **19** |
 
+## Hub load gate (`packages/hub/test/hub-load.test.ts`)
+
+Runs in CI on every push (`test-hub`) and 15× nightly (`stress.yml`). Replicates the live-hub database shapes that
+caused multi-second stalls and high CPU — a bot message edited 10,000 times (`message_event`), 1,500 mail threads
+flushed through `MailPlaces.touched()`, 20,000 `sync_change` journal rows pruned by age, 10,000 mostly-bulk
+`mail_thread` rows scanned by `MailAttention.candidates()`, SQLite `PRAGMA cache_size` on main/reader handles, and
+`ActivityStore` feature cache TTL, LRU eviction, person-visit invalidation, and concurrent `featuresSliced()` bursts.
+
+Rather than fragile wall-clock thresholds, it captures the real SQL executed by production code and gates on
+`EXPLAIN QUERY PLAN` (zero full scans on `message_event`, `sync_change`, `mail_thread`, and `mail_feature`) and exact
+work counts (`JSON.parse` calls, post-prime `allChats()` calls, and coalesced `gatherSteps` scans).
+
 ## Next
 
 What these numbers point at, not done yet:
