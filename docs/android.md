@@ -556,11 +556,15 @@ echo "sdk.dir=$HOME/Android/Sdk" > local.properties
 ./gradlew assembleRelease          # app/build/outputs/apk/release/app-release.apk, ~250 KB
 ```
 
-**Releases.** Pushing a tag `android-v<version>` makes `.github/workflows/android.yml` build a signed APK and publish
-it as a GitHub release, so Obtainium (or any updater that follows GitHub releases) can install and update it. The
-release key is kept outside the repo; CI reads it from the repository secrets `ANDROID_KEYSTORE_B64`,
-`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Losing it means the next APK will not
-install over the last one.
+**Releases.** Whenever a push to `main` changes any file that feeds the release APK (`apps/android/app/src/main/`,
+Gradle build files or wrapper, decided by `scripts/android-release.ts` against the latest `android-v*` tag),
+`.github/workflows/android.yml` automatically bumps the patch version (`android-v<major>.<minor>.<patch+1>`), runs the
+unit tests, builds a signed APK, and publishes it as a GitHub release with a changelog so Obtainium (or any updater
+that follows GitHub releases) picks it up without manual tagging. Test-only or debug-only changes build an unsigned dev
+APK without cutting a release. Pushing an explicit tag `android-v<version>` (or running the workflow manually with
+`bump: minor` / `force: true`) still publishes a signed release on demand. The release key is kept outside the repo; CI
+reads it from the repository secrets `ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+`ANDROID_KEY_PASSWORD`. Losing it means the next APK will not install over the last one.
 
 A local build signs with that key too when `DITHER_KEYSTORE`, `DITHER_KEYSTORE_PASSWORD`, `DITHER_KEY_ALIAS` and
 `DITHER_KEY_PASSWORD` are set. Without them it uses the machine's debug key, and Android will refuse to install it over
