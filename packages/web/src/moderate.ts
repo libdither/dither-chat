@@ -15,8 +15,8 @@ export function modOf(m: P.MessageView): P.MessageModeration | null {
   return knownReactionContext(m.conversationId)?.moderation ?? null;
 }
 
-export function moderatorDelete(m: P.MessageView) {
-  if (!confirm(`Delete ${authorName(m.authorId)}'s message for everyone? You may as a moderator here; it goes to the network and cannot be undone.`)) return;
+export function moderatorDelete(m: P.MessageView, force = false) {
+  if (!force && !confirm(`Delete ${authorName(m.authorId)}'s message for everyone? You may as a moderator here; it goes to the network and cannot be undone.`)) return;
   api(`/api/messages/${m.id}/moderate-delete`, { body: {} }).catch((e) => toast({ kind: 'error', title: 'Could not delete', body: e.message }));
 }
 

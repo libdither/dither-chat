@@ -26,7 +26,7 @@ class NotificationsTest {
     fun theAnswersEachTierOffers() {
         val m = JSONObject().put("messageId", "msg_1")
         assertEquals(listOf(Notifications.Mark.WORTH, Notifications.Mark.COULD_WAIT), Notifications.marksOf(m, "push")!!.offered)
-        assertEquals(listOf(Notifications.Mark.LOUDER), Notifications.marksOf(m, "quiet")!!.offered)
+        assertEquals(listOf(Notifications.Mark.QUIETER, Notifications.Mark.LOUDER), Notifications.marksOf(m, "quiet")!!.offered)
         assertEquals(listOf(Notifications.Mark.QUIETER, Notifications.Mark.LOUDER), Notifications.marksOf(m, "digest")!!.offered)
         // A notice keeps the marks from before the scale.
         val notice = JSONObject(m.toString()).put("noticeId", "ntc_1")
@@ -58,6 +58,7 @@ class NotificationsTest {
         assertNull(Notifications.Mark.of("nope"))
         assertFalse(Notifications.Mark.ALERT.closes)
         assertFalse(Notifications.Mark.LOUDER.closes)
+        assertTrue(Notifications.Mark.QUIETER.closes)
     }
 
     private fun line(author: String, key: String, body: String, ts: Long) = JSONObject().put("author", author).put("key", key).put("body", body).put("ts", ts)

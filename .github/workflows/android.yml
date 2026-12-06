@@ -1,24 +1,37 @@
-# The Android app (apps/android). Every push that touches it is unit tested and built as a check; a tag
-# `android-v<version>` publishes a signed APK as a GitHub release, which is what Obtainium and similar updaters follow.
+# The Android app (apps/android). Every push or pull request that touches it is unit tested and built as a check.
+# Pushes to main that change files feeding the release APK automatically build a signed APK, bump the android-v* tag,
+# and publish a GitHub release so Obtainium and similar updaters pick it up without manual tagging. Pushing an explicit
+# `android-v<version>` tag (or running workflow_dispatch) also publishes a signed release.
 # The app on an emulator is android-device.yml.
 name: Android
 
 on:
   push:
     branches: [main]
-    paths: ['apps/android/**', '.github/workflows/android.yml']
+    paths: ['apps/android/**', '.github/workflows/android.yml', 'scripts/android-release.ts']
     tags: ['android-v*']
   pull_request:
-    paths: ['apps/android/**', '.github/workflows/android.yml']
+    paths: ['apps/android/**', '.github/workflows/android.yml', 'scripts/android-release.ts']
   workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump for auto-release (patch or minor)'
+        type: choice
+        options: ['patch', 'minor']
+        default: 'patch'
+      force:
+        description: 'Publish a release even if no release APK files changed since the last tag'
+        type: boolean
+        default: false
 
-# Read-only by default: only the release job, on a tag, may write (create the GitHub release).
+# Read-only by default: only the release job may write (create the tag and GitHub release).
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older build; pushes to main and tags never cancel each other.
+# A new push to a pull request cancels its older build; main/tag release runs serialize so concurrent merges never race
+# on the same version tag.
 concurrency:
-  group: android-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.event_name == 'pull_request' && format('android-pr-{0}', github.event.pull_request.number) || 'android-release' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -26,12 +39,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
-      version: ${{ steps.version.outputs.name }}
-    defaults:
-      run:
-        working-directory: apps/android
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
+      tag: ${{ steps.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: oven-sh/setup-bun@v2
       - uses: gradle/actions/wrapper-validation@v4
       - uses: actions/setup-java@v4
         with:
@@ -42,21 +58,20 @@ jobs:
           packages: 'platforms;android-36.1 build-tools;36.0.0'
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Version
-        id: version
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then v="${GITHUB_REF#refs/tags/android-v}"; else v="0.0.0-dev.${GITHUB_RUN_NUMBER}"; fi
-          echo "DITHER_VERSION_NAME=$v" >> "$GITHUB_ENV"
-          echo "name=$v" >> "$GITHUB_OUTPUT"
-          # Above any local build's code, and rising with every run.
-          echo "DITHER_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - name: Plan release
+        id: plan
+        env:
+          INPUT_BUMP: ${{ inputs.bump }}
+          INPUT_FORCE: ${{ inputs.force }}
+        run: bun scripts/android-release.ts --github --notes-out "$RUNNER_TEMP/release-notes.md"
 
       # The app's logic that needs no device, on the JVM (src/test; docs/testing.md, "Android on an emulator").
       - name: Unit tests
+        working-directory: apps/android
         run: ./gradlew --no-daemon :app:testDebugUnitTest
 
       - name: Release key
-        if: startsWith(github.ref, 'refs/tags/android-v')
+        if: steps.plan.outputs.release == 'true'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
@@ -65,6 +80,7 @@ jobs:
           echo "DITHER_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
 
       - name: Build
+        working-directory: apps/android
         env:
           DITHER_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           DITHER_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -76,11 +92,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dither-chat-${{ env.DITHER_VERSION_NAME }}
-          path: ${{ runner.temp }}/dither-chat-${{ env.DITHER_VERSION_NAME }}.apk
+          path: |
+            ${{ runner.temp }}/dither-chat-${{ env.DITHER_VERSION_NAME }}.apk
+            ${{ runner.temp }}/release-notes.md
 
   release:
     needs: apk
-    if: startsWith(github.ref, 'refs/tags/android-v')
+    if: needs.apk.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -94,7 +112,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.apk.outputs.version }}
+          TAG: ${{ needs.apk.outputs.tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "dist/dither-chat-$VERSION.apk" --repo "$GITHUB_REPOSITORY" \
+          gh release create "$TAG" "dist/dither-chat-$VERSION.apk" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
             --title "Android $VERSION" \
-            --notes "The dither-chat Android app. Install the APK, open it and enter your hub's https address. See docs/android.md."
+            --notes-file dist/release-notes.md

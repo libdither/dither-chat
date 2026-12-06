@@ -74,6 +74,8 @@ Two ways to go to the app's places with the keyboard
   (which has no way to write a G then a letter).
 - Ctrl+K (docs/palette.md) still jumps to anything else.
 - N, with a chat open, goes to the next unread topic or thread, as Zulip's N does ([threads.md](threads.md#next-unread-and-reading-a-channel-at-once)).
+- `` Ctrl+` `` (or bare `` ` `` when not typing) opens the menu on whatever you hover, and single keys act directly on
+  the hovered item once not typing ([menus.md](menus.md#how-the-menu-behaves)); **I** returns focus to the message box.
 
 `bun scripts/verify-place-keys.ts <demo hub>` presses them in headless Chromium with real key input: G then P, G
 then I and G then S, a stray key after G, G typed in a chat's box, Ctrl+Shift+2 from the box, Alt+2 doing nothing,
@@ -143,7 +145,9 @@ Escape is the back button of a keyboard (packages/web/src/escape.ts). One Escape
 
 A list (the inbox, People, a server, a folder, the calendar, the Feed) has nowhere to go and stays; a mail list goes to
 the Inbox chip (docs/inbox.md "Mail lists"). Neither does a
-page while the cursor is in text being written (a message, a bio): a half-written message stays on screen. A one-line
+page while the cursor is in text being written (a message, a bio): a half-written message stays on screen. In an empty
+message box with no reply, edit or files open, the first Escape leaves the box (entering Browse mode for hover keys, G
+and N), and the next Escape goes back. A one-line
 box is no such place, so Escape in search's box closes its suggestions, clears the box if non-empty, and leaves search
 once the box is empty.
 

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { createDemoAccounts, demoFactory } from '../src/demo.ts';
-import { People } from '../src/people.ts';
+import { keepAbout, People } from '../src/people.ts';
 import { mediaSigner } from '../src/server.ts';
 import { Store } from '../src/store.ts';
 
@@ -147,5 +147,68 @@ test('someone Signal knows only by SMS (an imported tel: or mailto: id): said pl
     const v = await people.get(id, true);
     expect(v.stale).toBe('Known only from SMS in an imported backup: there is no Signal profile to ask for.');
     expect(asked.length).toBe(0);
+  }
+});
+
+test('keepAbout preserves mutualFriends/friends/posts on unasked and light reads, marks gone without erasing metadata, and handles deferMs', async () => {
+  const s = new Store(':memory:', mediaSigner('s'));
+  try {
+    const acc = s.createAccount({ id: 'acc_x', network: 'x', label: 'main', color: '#000', adapter: 'x' });
+    s.ingest(acc, { t: 'hello', network: 'x', version: '1', capabilities: ['profile'] });
+    s.ingest(acc, { t: 'status', status: 'online', self: { nativeId: 'self-x', isSelf: true } });
+    s.ingest(acc, { t: 'identity', identity: { nativeId: 'u1', displayName: 'Cara', handle: 'cara_c' } });
+    s.ingest(acc, { t: 'identity', identity: { nativeId: 'u2', displayName: 'Dan', handle: 'dan_d' } });
+    const id = s.one<{ id: string }>(`SELECT id FROM identity WHERE network = 'x' AND native_id = 'u1'`)!.id;
+
+    // Full active fetch populates bio, mutualFriends, and posts.
+    const t0 = 1_700_000_000_000;
+    keepAbout(s, id, acc.id, 'x', {
+      bio: 'original bio',
+      mutualFriends: ['u2'],
+      posts: [{ id: 'p1', ts: t0, author: 'u1', text: 'hello' }],
+    }, t0);
+
+    // Passive unasked event without mutualFriends/posts keeps them intact.
+    keepAbout(s, id, acc.id, 'x', { bio: 'updated bio' }, t0 + 1000, true);
+    const afterUnasked = JSON.parse(s.one<{ data: string }>('SELECT data FROM about WHERE target_id = ?', id)!.data) as P.PersonAbout & { unasked?: true };
+    expect(afterUnasked.bio).toBe('updated bio');
+    expect(afterUnasked.unasked).toBe(true);
+    expect(afterUnasked.mutualFriends).toEqual(['u2']);
+    expect(afterUnasked.posts?.map((p) => p.id)).toEqual(['p1']);
+
+    // Light read preserves posts and omitted mutualFriends while clearing unasked.
+    keepAbout(s, id, acc.id, 'x', { bio: 'light bio' }, t0 + 2000, false, { light: true });
+    const afterLight = JSON.parse(s.one<{ data: string }>('SELECT data FROM about WHERE target_id = ?', id)!.data) as P.PersonAbout & { unasked?: true };
+    expect(afterLight.bio).toBe('light bio');
+    expect(afterLight.unasked).toBeUndefined();
+    expect(afterLight.mutualFriends).toEqual(['u2']);
+    expect(afterLight.posts?.map((p) => p.id)).toEqual(['p1']);
+
+    // deferMs from adapter returns deferMs + stale without overwriting the kept profile.
+    const cmds: unknown[] = [];
+    let reply: P.PersonAbout = { deferMs: 900_000 };
+    const p = new People({
+      store: s,
+      online: () => true,
+      command: async (_a, cmd) => {
+        cmds.push(cmd);
+        return reply as never;
+      },
+    });
+    const deferred = await p.get(id, { force: true, light: true, mutuals: false });
+    expect(cmds[0]).toEqual({ t: 'profile', who: 'u1', light: true, mutuals: false });
+    expect(deferred.deferMs).toBe(900_000);
+    expect(deferred.stale).toContain('try again later');
+    expect(deferred.bio).toBe('light bio');
+    expect((JSON.parse(s.one<{ data: string }>('SELECT data FROM about WHERE target_id = ?', id)!.data) as P.PersonAbout).deferMs).toBeUndefined();
+
+    // Permanent gone preserves prior metadata while recording the gone tombstone.
+    reply = { gone: 'suspended' };
+    const gone = await p.get(id, { force: true });
+    expect(gone.gone).toBe('suspended');
+    expect(gone.bio).toBe('light bio');
+    expect(gone.stale).toBeUndefined();
+  } finally {
+    s.db.close();
   }
 });

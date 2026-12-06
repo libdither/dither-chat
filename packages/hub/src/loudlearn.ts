@@ -24,7 +24,7 @@
 import type * as P from '@dither-chat/protocol';
 import { bandOf, DEFAULT_ATTENTION_PREFS, CAL_ANSWERS, LOUDER_WHY, QUIETER_WHY } from '@dither-chat/protocol';
 import { alertBar, judgedAlert, OLD_VOTE, words, type Example, type Facts, type Namer } from './learn.ts';
-import { answerWeight, ATTN_WEIGHTS, emptyAttnModel, intimacyOf, learnedList, loudness, partPoints, trainAttn, validAttnModel, type AttnExample, type AttnModel, type LoudInput, type Participation } from './loudness.ts';
+import { answerWeight, ATTN_WEIGHTS, emptyAttnModel, intimacyOf, learnedList, loudness, negativeAnswerWeight, partPoints, trainAttn, validAttnModel, type AttnExample, type AttnModel, type LoudInput, type Participation } from './loudness.ts';
 import { CalibrationFeed, IN_PLACE, ipsWeight, lateWeight, newId } from './calfeed.ts';
 import { gatherOutcomes, LATE, OPEN_DWELL, type Outcome } from './labels.ts';
 import { previewText, type Store } from './store.ts';
@@ -421,14 +421,41 @@ export class LoudLearner {
       `SELECT a.*, t.facts, t.loud_view, m.body, m.ts AS message_ts FROM attn_answer a JOIN triage t ON t.message_id = a.message_id JOIN message m ON m.id = a.message_id
        WHERE t.facts IS NOT NULL ORDER BY a.at DESC LIMIT 5000`,
     );
-    for (const r of rows) {
-      if (r.until != null && r.until <= now) continue;
+    const active = rows.filter((r) => r.until == null || r.until > now);
+    const trackedConvs = new Set<string>();
+    let minNegAt = Infinity;
+    for (const r of active) {
+      if (!tracksConvReengagement(r)) continue;
+      trackedConvs.add(r.conversation_id);
+      if (typeof r.at === 'number' && r.at < minNegAt) minNegAt = r.at;
+    }
+    const selfWrites = new Map<string, number[]>();
+    if (trackedConvs.size && Number.isFinite(minNegAt) && minNegAt + HOUR <= now) {
+      for (const m of s.raw<{ conversation_id: string; ts: number }>(
+        `SELECT conversation_id, ts FROM message
+         WHERE author_id IN (SELECT self_identity FROM account WHERE self_identity IS NOT NULL)
+           AND ts >= ? AND ts <= ? AND deleted = 0
+         ORDER BY ts ASC`,
+        minNegAt + HOUR,
+        now,
+      )) {
+        if (!trackedConvs.has(m.conversation_id)) continue;
+        let list = selfWrites.get(m.conversation_id);
+        if (!list) selfWrites.set(m.conversation_id, (list = []));
+        list.push(m.ts);
+      }
+    }
+    for (const r of active) {
       const base = baseOf(r);
       if (!base) continue;
+      const neg = isNegativeAnswer(r);
+      const turns = neg && tracksConvReengagement(r) ? reengagementTurns(selfWrites.get(r.conversation_id) ?? [], r.at) : 0;
+      const decay = neg ? negativeAnswerWeight(r.at, now, turns) : answerWeight(r.at, now);
+      if (decay <= 0) continue;
       const late = (r.source === 'checkin' || r.source === 'feed') && typeof r.message_ts === 'number' ? lateWeight(r.at - r.message_ts) : 1;
       const drawn = r.source === 'feed' ? ipsWeight(r.chance) : 1;
       const kind = r.source !== 'mark' ? ATTN_WEIGHTS.answer : String(r.id).startsWith('mk_v_') ? ATTN_WEIGHTS.mark * OLD_VOTE : ATTN_WEIGHTS.mark;
-      out.push(...routed(r, base, answerWeight(r.at, now) * kind * late * drawn));
+      out.push(...routed(r, base, decay * kind * late * drawn));
     }
     out.push(...this.otherExamples(now));
     for (const r of s.raw<Row>(
@@ -436,7 +463,9 @@ export class LoudLearner {
        WHERE c.side = 'foryou' AND c.answer IS NOT NULL AND t.facts IS NOT NULL ORDER BY c.answered_at DESC LIMIT 2000`,
     )) {
       const base = baseOf(r);
-      if (base) out.push({ ...base, want: r.answer === 'glad' ? 1 : 0, weight: answerWeight(r.answered_at, now) * lateWeight(r.answered_at - r.message_ts) });
+      if (!base) continue;
+      const decay = r.answer === 'glad' ? answerWeight(r.answered_at, now) : negativeAnswerWeight(r.answered_at, now);
+      if (decay > 0) out.push({ ...base, want: r.answer === 'glad' ? 1 : 0, weight: decay * lateWeight(r.answered_at - r.message_ts) });
     }
     return out;
   }
@@ -490,7 +519,7 @@ export class LoudLearner {
 
   /** For you's factor from what you said was worth seeing: the chat's and the author's want, 0 to 2, 1 knowing nothing. */
   worth(c: { conv: string; author: string | null }): number {
-    const z = (this.model.want[`conv:${c.conv}`] ?? 0) + (c.author ? (this.model.want[`author:${c.author}`] ?? 0) : 0);
+    const z = (this.model.want[`conv:${c.conv}`] ?? 0) + (this.model.want[`conv:${c.conv}&!you`] ?? 0) + (c.author ? (this.model.want[`author:${c.author}`] ?? 0) : 0);
     return 2 / (1 + Math.exp(-z));
   }
 
@@ -499,7 +528,7 @@ export class LoudLearner {
    * -1 (quieter / less like this) to +1 (louder / this chat matters), 0 when neutral or unlearned.
    */
   affinity(c: { conv: string; author?: string | null }): number {
-    const z = (this.model.want[`conv:${c.conv}`] ?? 0) + (c.author ? (this.model.want[`author:${c.author}`] ?? 0) : 0);
+    const z = (this.model.want[`conv:${c.conv}`] ?? 0) + (this.model.want[`conv:${c.conv}&!you`] ?? 0) + (c.author ? (this.model.want[`author:${c.author}`] ?? 0) : 0);
     if (Math.abs(z) < 0.05) return 0;
     return Math.round(Math.tanh(z / 2) * 1000) / 1000;
   }
@@ -586,8 +615,16 @@ export function routed(a: Row, base: AttnExample, weight: number): AttnExample[]
       return [e({ want: 1, wait: [undefined, 1, 1], moment: { keys, by: -MOMENT_NUDGE } })];
     case 'louder':
       return [e({ want: 1, wait: [undefined, 1, 1], ...(scope ? { only: scope } : {}), ...(scope === 'author' ? { owed: 1 } : {}) })];
-    case 'quieter':
+    case 'quieter': {
+      // Unaddressed group/channel chatter scopes to conv:<id>&!you so mentions, replies, and sender DMs stay untouched,
+      // and on silent Show pushes lowers the 6-hour wait cut rather than crushing urgent breakthroughs.
+      const ambientGroup = base.facts.shape !== 'direct' && !base.facts.mention && !base.facts.reply;
+      if (ambientGroup && scope !== 'author') {
+        const sounded = !!a.sounded || a.band === 'sound';
+        return [e({ want: 0, wait: sounded ? [undefined, 0, undefined] : [undefined, undefined, 0], only: 'conv_ambient' })];
+      }
       return [e({ want: 0, wait: [undefined, 0, undefined], ...(scope ? { only: scope } : {}), ...(scope === 'author' ? { owed: 0 } : {}) })];
+    }
     default:
       return [];
   }
@@ -596,6 +633,49 @@ export function routed(a: Row, base: AttnExample, weight: number): AttnExample[]
 /** The answers' order, quietest first: which way a feed answer said it should have gone. */
 const RANK: Record<P.CalAnswer, number> = { inbox: 0, show: 1, sound: 2 };
 const asAnswer = (band: unknown): P.CalAnswer => (band === 'sound' ? 'sound' : band === 'show' || band === 'next' ? 'show' : 'inbox');
+
+const NEGATIVE_ANSWERS = new Set(['quieter', 'shouldnt', 'could_wait', 'less', 'alert_wrong']);
+const NEGATIVE_REASONS = new Set(['could_wait', 'not_chat', 'not_person', 'not_topic', 'bad_moment']);
+const POSITIVE_REASONS = new Set(['time_sensitive', 'person_matters', 'chat_matters', 'topic_matters', 'was_free']);
+
+/** Whether an answer pushes notifications quieter (decays smoothly to 0 with no permanent floor). */
+export function isNegativeAnswer(r: Row): boolean {
+  if (r.reason === 'seen') return false;
+  if (r.reason && POSITIVE_REASONS.has(r.reason)) return false;
+  if (r.reason && NEGATIVE_REASONS.has(r.reason)) return true;
+  if (r.source === 'feed' && (CAL_ANSWERS as readonly string[]).includes(r.answer)) {
+    const ans = r.answer as P.CalAnswer;
+    return ans === 'inbox' || RANK[ans] < RANK[asAnswer(r.band)];
+  }
+  if (r.source === 'mark' && r.answer === 'inbox') return true;
+  return NEGATIVE_ANSWERS.has(r.answer);
+}
+
+/** Whether writing in the conversation later should damp this negative answer (not person-, topic-, or moment-only). */
+function tracksConvReengagement(r: Row): boolean {
+  if (!r.conversation_id || !isNegativeAnswer(r)) return false;
+  if (r.scope === 'person') return false;
+  if (r.reason === 'not_person' || r.reason === 'not_topic' || r.reason === 'bad_moment') return false;
+  if (r.source === 'feed' && r.parts) {
+    try {
+      const parts = JSON.parse(r.parts) as P.CalPart[];
+      if (parts.length && !parts.includes('chat') && !parts.includes('wait')) return false;
+    } catch {}
+  }
+  return true;
+}
+
+/** Distinct sessions (at least an hour apart, starting at least an hour after `since`) where you wrote in a chat. */
+export function reengagementTurns(times: readonly number[], since: number): number {
+  let turns = 0;
+  let last = since;
+  for (const ts of times) {
+    if (ts < last + HOUR) continue;
+    turns++;
+    last = ts;
+  }
+  return turns;
+}
 
 /** A feed answer as the mark it stands for: it should have sounded, or the sound was wrong. */
 function feedMark(did: P.CalAnswer, answer: P.CalAnswer): P.TriageMarks | null {
