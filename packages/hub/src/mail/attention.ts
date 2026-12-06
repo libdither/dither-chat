@@ -461,11 +461,23 @@ class MailAttention implements AttentionSource {
   /** Threads that may be listed now: the SQL side of isListed, so a year of mail is not read every few minutes. */
   candidates(now: number): string[] {
     const W = MAIL_INBOX;
+    const minLast = Math.min(now - W.unread, now - W.recent);
     return this.hub.store
       .all<{ id: string }>(
-        `SELECT t.id FROM mail_thread t LEFT JOIN mail_feature f ON f.thread_id = t.id
-         WHERE t.class = 'personal' AND t.muted = 0 AND ((t.unread > 0 AND t.last_at >= ?) OR t.last_at >= ? OR t.opened_at >= ? OR f.owed_since >= ?)
+        `SELECT t.id FROM mail_thread t
+         WHERE t.class = 'personal' AND t.muted = 0 AND t.last_at >= ?1
+           AND ((t.unread > 0 AND t.last_at >= ?2) OR t.last_at >= ?3)
+           AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')
+         UNION
+         SELECT t.id FROM mail_thread t
+         WHERE t.class = 'personal' AND t.muted = 0 AND t.opened_at >= ?4
+           AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')
+         UNION
+         SELECT f.thread_id AS id FROM mail_feature f
+         JOIN mail_thread t ON t.id = f.thread_id
+         WHERE f.owed_since >= ?5 AND t.class = 'personal' AND t.muted = 0
            AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')`,
+        minLast,
         now - W.unread,
         now - W.recent,
         now - W.opened,

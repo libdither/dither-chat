@@ -375,7 +375,7 @@ export class Store {
     this.reader = !!opts.reader;
     if (this.reader) {
       this.db = new Database(path, { readonly: true, strict: true });
-      this.db.exec(`PRAGMA busy_timeout = ${BUSY_MS}`);
+      this.db.exec(`PRAGMA busy_timeout = ${BUSY_MS}; PRAGMA cache_size = -16384;`);
       // Never used on a reader: both write as they start.
       this.journal = null!;
       this.presenceNow = null!;
@@ -396,6 +396,9 @@ export class Store {
     // hub's one thread, four or so for each message. A power cut or a crash of the machine (not of the hub) can lose
     // the commits since the last checkpoint; it cannot corrupt the database (docs/deploy.md, "Durability").
     this.db.exec('PRAGMA synchronous = NORMAL');
+    // Keep hot B-tree interior and index pages in SQLite's page cache (64 MiB instead of the 2 MiB default) to avoid
+    // millions of repeated 4 KiB pread syscalls on multi-GB hubs.
+    this.db.exec('PRAGMA cache_size = -65536');
     timer.step('db open');
     const schema = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
     // A schema (or migration code) this database has not met yet: copy it first (backups/pre-migrate-*), then take
@@ -3984,13 +3987,18 @@ export class Store {
       }
     }
     // The version before the last edit, for marking what that edit put in: each edit event keeps the body it replaced.
+    // Read only the newest edit per message using message_event_msg(message_id, kind, at) in reverse order so a
+    // repeatedly edited message (e.g. a bot status message with tens of thousands of edits) stays O(1).
     const PREV = new Map<string, string>();
     const edited = [...E.keys()];
-    if (edited.length)
-      for (const e of this.db.query(`SELECT message_id, data FROM message_event WHERE kind = 'edit' AND message_id IN (${edited.map(() => '?').join(',')}) ORDER BY at, id`).all(...edited) as Row[]) {
-        const body = json<{ body?: string }>(e.data, {}).body;
-        if (typeof body === 'string') PREV.set(e.message_id, body);
+    if (edited.length) {
+      const latestEdit = this.db.query(`SELECT data FROM message_event WHERE message_id = ? AND kind = 'edit' ORDER BY at DESC, id DESC LIMIT 1`);
+      for (const mid of edited) {
+        const e = latestEdit.get(mid) as Row | null;
+        const body = e ? json<{ body?: string }>(e.data, {}).body : undefined;
+        if (typeof body === 'string') PREV.set(mid, body);
       }
+    }
     const RC = new Map<string, NonNullable<P.MessageView['receipts']>>();
     for (const r of this.db.query(`SELECT message_id, identity_id, state, at FROM receipt WHERE message_id IN (${ph}) ORDER BY at`).all(...ids) as Row[]) {
       const cur = RC.get(r.message_id) ?? { delivered: 0, read: 0, played: 0, latest: { identityId: r.identity_id, state: r.state, at: r.at } };

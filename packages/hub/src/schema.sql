@@ -635,6 +635,7 @@ CREATE TABLE IF NOT EXISTS sync_change (
 CREATE INDEX IF NOT EXISTS sync_change_seq ON sync_change(seq);
 CREATE INDEX IF NOT EXISTS sync_change_kind ON sync_change(kind, seq);
 CREATE INDEX IF NOT EXISTS sync_change_conv ON sync_change(conv, seq) WHERE conv IS NOT NULL;
+CREATE INDEX IF NOT EXISTS sync_change_at ON sync_change(at);
 
 -- ------------------------------------------------------------------ the activity log (activity.ts, docs/activity.md)
 -- Labelled data for triage: where you stayed, how you got there, and what each notification led to. Ids, times and

@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS mail_thread (
 CREATE INDEX IF NOT EXISTS mail_thread_last ON mail_thread(account_id, last_at DESC);
 CREATE INDEX IF NOT EXISTS mail_thread_subject ON mail_thread(account_id, subject_key, last_at);
 CREATE INDEX IF NOT EXISTS mail_thread_native ON mail_thread(account_id, native_thread);
+CREATE INDEX IF NOT EXISTS mail_thread_personal_last ON mail_thread(last_at) WHERE class = 'personal' AND muted = 0;
+CREATE INDEX IF NOT EXISTS mail_thread_personal_opened ON mail_thread(opened_at) WHERE class = 'personal' AND muted = 0 AND opened_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS mail_message (
   id              TEXT PRIMARY KEY,             -- mml_: key 'm:'+Message-ID, else 'e:'+emailId, else 'x:'+mailbox native id+'/'+native id (store.ts identify)
