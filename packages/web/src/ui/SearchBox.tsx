@@ -132,7 +132,6 @@ export function SearchBox({
   busy,
   onFocusBox,
   onClear,
-  hint,
   ...rest
 }: {
   value: string;
@@ -146,10 +145,8 @@ export function SearchBox({
   busy?: boolean;
   /** The box was focused (the inbox's box starts loading search's chunk). */
   onFocusBox?: () => void;
-  /** Empties the box: a ✕ at its end while it holds words, and Escape (the inbox's box, which narrows the list). */
+  /** Empties the box: a ✕ at its end while it holds words, and Escape. */
   onClear?: () => void;
-  /** A key that opens this box, shown at its end while it is empty: a computer's inbox box shows Ctrl K. */
-  hint?: string;
   class?: string;
   enterkeyhint?: string;
 }) {
@@ -210,7 +207,7 @@ export function SearchBox({
         onKeyDown={(e) => {
           const input = e.target as HTMLInputElement;
           if (e.key === 'Escape' && open && items.length) return (e.preventDefault(), e.stopPropagation(), setOpen(false));
-          if (e.key === 'Escape' && onClear && value) return (e.preventDefault(), e.stopPropagation(), onClear());
+          if (e.key === 'Escape' && onClear && value) return (e.preventDefault(), e.stopPropagation(), setOpen(false), onClear());
           if (e.key === 'ArrowDown' && (!open || !items.length)) return onDown && (e.preventDefault(), onDown());
           if (!open || !items.length) return;
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -223,7 +220,6 @@ export function SearchBox({
           }
         }}
       />
-      {hint && !value && <kbd class="search-hint" aria-hidden="true">{hint}</kbd>}
       {busy && <span class="search-spin" aria-hidden="true" />}
       {onClear && value && (
         <button type="button" class="icon-btn small search-clear" aria-label="Clear" title="Clear (Esc)" data-track="search (clear)" onMouseDown={(e) => e.preventDefault()} onClick={onClear}>

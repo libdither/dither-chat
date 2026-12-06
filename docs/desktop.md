@@ -148,7 +148,8 @@ the Inbox chip (docs/inbox.md "Mail lists"). Neither does a
 page while the cursor is in text being written (a message, a bio): a half-written message stays on screen. In an empty
 message box with no reply, edit or files open, the first Escape leaves the box (entering Browse mode for hover keys, G
 and N), and the next Escape goes back. A one-line
-box is no such place, so Escape in search's box leaves search once its suggestions are closed.
+box is no such place, so Escape in search's box closes its suggestions, clears the box if non-empty, and leaves search
+once the box is empty.
 
 The browser's back and a phone's back do the same as 2 and 3. `bun scripts/verify-back.ts` checks every kind of page and
 layer both ways, on a computer and a phone, and `bun run check:escape` keeps it covering every route view and every
