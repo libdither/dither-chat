@@ -121,7 +121,14 @@ const player = () =>
   p.eval<{ paused: boolean; t: number; length: number } | null>(`(() => { const a = document.getElementById('app-player'); return a ? { paused: a.paused, t: a.currentTime, length: Math.round(a.duration) } : null })()`);
 const label = (row: string) => p.eval<string | null>(`${row}?.querySelector('.voice-play')?.getAttribute('aria-label') ?? null`);
 async function mid(sel: string): Promise<Pt> {
-  const r = await p.eval(`(() => { const el = ${sel}; if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  const r = await p.eval(`(async () => {
+    const el = ${sel};
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    const r = el.getBoundingClientRect();
+    return [r.x + r.width / 2, r.y + r.height / 2];
+  })()`);
   if (!r) throw new Error(`nothing to press: ${sel}`);
   return [r[0], r[1]];
 }
