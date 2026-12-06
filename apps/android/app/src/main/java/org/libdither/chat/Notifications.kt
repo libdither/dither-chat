@@ -237,7 +237,7 @@ object Notifications {
 
     /**
      * What you can say of a message from its notification (docs/notifications.md, "Answers"): of one that sounded, worth
-     * it or could have waited; of a silent one, louder; of a list row, quieter or louder. Those are answers to the
+     * it or could have waited; of a silent one (Show) or a list row, quieter or louder. Those are answers to the
      * loudness scale. A notice keeps the marks from before (should have alerted, not urgent, less like this), and mail
      * "Less like this". `closes`: the row goes at once.
      */
@@ -277,8 +277,8 @@ object Notifications {
     class Marks(val messageId: String, val mail: Boolean, val offered: List<Mark>)
 
     /**
-     * What each tier offers: one that sounded "Worth it" and "Could have waited", a silent one "Louder", a list row
-     * "Quieter" and "Louder". A notice keeps the old marks; mail only "Less like this".
+     * What each tier offers: one that sounded "Worth it" and "Could have waited", a silent Show or list row "Quieter"
+     * and "Louder". A notice keeps the old marks; mail only "Less like this".
      */
     internal fun marksOf(d: JSONObject, tier: String): Marks? {
         val id = d.optString("messageId").ifEmpty { return null }
@@ -290,7 +290,7 @@ object Notifications {
             notice && tier == "quiet" -> listOf(Mark.ALERT)
             notice -> listOf(Mark.LESS, Mark.ALERT)
             tier == "push" -> listOf(Mark.WORTH, Mark.COULD_WAIT)
-            tier == "quiet" -> listOf(Mark.LOUDER)
+            tier == "quiet" -> listOf(Mark.QUIETER, Mark.LOUDER)
             else -> listOf(Mark.QUIETER, Mark.LOUDER)
         }
         return Marks(id, mail, offered)

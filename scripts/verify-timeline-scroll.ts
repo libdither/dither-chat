@@ -100,6 +100,30 @@ try {
     check(r.below <= 1 && r.after === 0, `with a layout forced as it comes in, ${-off}px above the newest end, a new message is shown`, r);
   }
   await p.eval(`window.__forcer.disconnect()`);
+  // Growing content (a lazy chunk or picture) in the same turn as scrolling up from the newest end does not snap back
+  // to 0: scroll anchoring never moves a scroller away from 0, nor further than the growth from just above 0.
+  for (const start of [0, -10]) {
+    const kept = await p.eval<{ after: number; inView: boolean }>(`new Promise((r) => {
+      const s = document.querySelector('.timeline-scroll');
+      s.scrollTop = ${start};
+      s.dispatchEvent(new Event('scroll'));
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const ms = [...s.querySelectorAll('.msg[id]')];
+        const older = ms[Math.max(0, ms.length - 25)];
+        const grow = Object.assign(document.createElement('div'), { className: 'scroll-check-growth' });
+        grow.style.height = '12px';
+        ms[ms.length - 2].querySelector('.msg-main').append(grow);
+        older.scrollIntoView({ block: 'center' });
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const sb = s.getBoundingClientRect();
+          const mb = older.getBoundingClientRect();
+          r({ after: Math.round(s.scrollTop), inView: mb.bottom > sb.top && mb.top < sb.bottom });
+          grow.remove();
+        }));
+      }));
+    })`);
+    check(kept.inView && kept.after < -100, `scrolling up from ${-start}px while content grows stays up`, kept);
+  }
   // Not by a part of a pixel either. Text makes fractional heights (a grouped row was 24.5 px) and the browser's
   // anchoring scrolls by whole pixels, so each row is rounded up to whole pixels (.timeline-inner's rows in styles.css).
   // Without that the half pixel went one way or the other with the rows above (a day line just after midnight UTC).

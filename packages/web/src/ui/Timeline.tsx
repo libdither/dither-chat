@@ -108,7 +108,7 @@ import { openViewer, Pictures } from './Pictures.tsx';
 import { heldByPictures, PictureChip } from './PictureSwitch.tsx';
 import { isPicture, onlyPictures, pictureRuns, picturesOf } from '../pictures.ts';
 import { pictureLayout } from '../arrange.ts';
-import { AttachedFiles, PendingFiles, useAttached } from './ComposerFiles.tsx';
+import { AttachedFiles, PendingFiles, sendFileOf, useAttached } from './ComposerFiles.tsx';
 import { PendingNote } from './PendingNote.tsx';
 import { shownSends } from '../sendrows.ts';
 import { TypingBar } from './Typing.tsx';
@@ -1089,26 +1089,27 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         <div class="msg-actions" data-track-area="message">
           {!mail && <HoverReactions m={m} />}
           {canEdit(m) && (
-            <button class="icon-btn small" data-track="edit" title="Edit" onClick={() => startEditing(m)}>
+            <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" onClick={() => startEditing(m)}>
               <Icon name="pencil" size={14} />
             </button>
           )}
           {canDelete(m) && (
-            <button class="icon-btn small" data-track="delete" title="Delete" onClick={() => deleteMessage(m)}>
+            <button class="icon-btn small" data-track="delete" data-key="D" title="Delete (Shift+click to force)" onClick={(e) => deleteMessage(m, e.shiftKey)}>
               <Icon name="trash" size={14} />
             </button>
           )}
-          <button class="icon-btn small" data-track="reply" title="Reply" onClick={() => onReply(m)}>
+          <button class="icon-btn small" data-track="reply" data-key="R" title="Reply" onClick={() => onReply(m)}>
             <Icon name="reply" size={15} />
           </button>
           {!m.deleted && m.kind !== 'encrypted' && (
-            <button class="icon-btn small" data-track="forward" title="Forward" aria-label="Forward" onClick={() => (mail ? openCompose({ kind: 'forward', messageId: m.id, threadId: mail.threadId, accountId: mail.accountId }) : (forwarding.value = m))}>
+            <button class="icon-btn small" data-track="forward" data-key="F" title="Forward" aria-label="Forward" onClick={() => (mail ? openCompose({ kind: 'forward', messageId: m.id, threadId: mail.threadId, accountId: mail.accountId }) : (forwarding.value = m))}>
               <Icon name="forward" size={15} />
             </button>
           )}
           <button
             class="icon-btn small"
             data-track="more"
+            data-key="`"
             title="More"
             aria-label="More"
             onClick={(e) => {
@@ -1334,9 +1335,12 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       flashIt(id);
     });
   };
-  /** Cached scrollHeight and clientHeight (updated by ResizeObserver and layout effects) so onScroll avoids forced layouts. */
+  /** Cached scrollHeight, clientHeight and scrollTop (updated by ResizeObserver and layout effects) so onScroll avoids forced layouts. */
   const heightSeen = useRef(0);
   const clientHeightSeen = useRef(0);
+  const topSeen = useRef(0);
+  const isAnchored = (prevTop: number, scrollTop: number, prevH: number, liveH: number, prevC: number, liveC: number) =>
+    prevTop !== 0 && Math.abs(scrollTop - prevTop) <= Math.abs(liveH - prevH) + (prevC > 0 ? Math.abs(liveC - prevC) : 0) + 2;
   /** A quoted message on its way to the screen (onQuote below). */
   const revealing = useRef<string | null>(null);
   useEffect(() => {
@@ -1508,24 +1512,40 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     noteNewest(watchKey, el && drawn.current.to === null && !t?.detached && Math.abs(el.scrollTop) < 40 ? convIds : null);
     if (!el) return;
     const scrollTop = el.scrollTop;
+    const prevTop = topSeen.current;
     // Only read live scrollHeight when following the bottom (or before ResizeObserver's first measure): reading
     // scrollHeight while scrolled up on a phone forces a synchronous layout on every scroll frame.
     let scrollHeight = heightSeen.current;
     let clientHeight = clientHeightSeen.current;
     if (following.current || !scrollHeight || !clientHeight) {
+      const prevH = scrollHeight;
+      const prevC = clientHeight;
       const liveH = el.scrollHeight;
-      const grew = liveH !== scrollHeight;
+      const liveC = el.clientHeight;
+      const grew = prevH > 0 && liveH !== prevH;
       scrollHeight = heightSeen.current = liveH;
-      clientHeight = clientHeightSeen.current = el.clientHeight;
-      if (heldByPictures(el)) following.current = false;
-      else if (following.current && grew && scrollTop !== 0) el.scrollTop = 0;
-      else following.current = !jumping.current && Math.abs(scrollTop) < FOLLOW && drawn.current.to === null && !t?.detached;
+      clientHeight = clientHeightSeen.current = liveC;
+      // Scroll anchoring only shifts scrollTop when the view was already off 0 (never from 0 in column-reverse), and
+      // by at most the size change; a scroll away from 0 or further than the growth is the user's (or scrollIntoView).
+      const anchored = grew && isAnchored(prevTop, scrollTop, prevH, liveH, prevC, liveC);
+      if (heldByPictures(el)) {
+        following.current = false;
+        topSeen.current = scrollTop;
+      } else if (following.current && anchored && scrollTop !== 0) {
+        el.scrollTop = 0;
+        topSeen.current = 0;
+      } else {
+        following.current = !jumping.current && Math.abs(scrollTop) < FOLLOW && drawn.current.to === null && !t?.detached;
+        topSeen.current = scrollTop;
+      }
     } else if (heldByPictures(el)) {
       following.current = false;
+      topSeen.current = scrollTop;
     } else {
       following.current = !jumping.current && Math.abs(scrollTop) < FOLLOW && drawn.current.to === null && !t?.detached;
+      topSeen.current = scrollTop;
     }
-    syncAway(scrollTop);
+    syncAway(topSeen.current);
 
     // Stream buffered older messages smoothly and proactively prefetch the next page before hitting the top wall.
     // Skip while a programmatic jump (bringToCenter) is gliding so prepends never interrupt scrollIntoView smooth scroll.
@@ -1645,7 +1665,10 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     const node = document.getElementById(a.id);
     if (!el || !node) return;
     const moved = node.getBoundingClientRect().bottom - a.bottom;
-    if (Math.abs(moved) >= 1) el.scrollTop += moved;
+    if (Math.abs(moved) >= 1) {
+      el.scrollTop += moved;
+      topSeen.current = el.scrollTop;
+    }
     heightSeen.current = el.scrollHeight;
   });
 
@@ -1656,6 +1679,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     if (!s || !el || !node) return;
     spot.current = null;
     el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - s.y;
+    topSeen.current = el.scrollTop;
   });
   /** A thread header's click: where the stream is goes into streamSpots, then the thread opens alone. */
   const openThread = useRef((_: string) => {});
@@ -1723,11 +1747,21 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       delete box.dataset.ewBasePad;
     }
     if (!el || !box || typeof ResizeObserver !== 'function') return;
+    heightSeen.current = 0;
+    clientHeightSeen.current = 0;
+    topSeen.current = el.scrollTop;
     const stick = () => {
-      heightSeen.current = el.scrollHeight;
-      clientHeightSeen.current = el.clientHeight;
+      const prevH = heightSeen.current;
+      const prevC = clientHeightSeen.current;
+      const liveH = el.scrollHeight;
+      const liveC = el.clientHeight;
+      heightSeen.current = liveH;
+      clientHeightSeen.current = liveC;
       // A run of pictures changing its way holds itself under the finger (PictureSwitch.tsx keepStill).
-      if (following.current && el.scrollTop !== 0 && !heldByPictures(el)) el.scrollTop = 0;
+      if (following.current && el.scrollTop !== 0 && prevH > 0 && isAnchored(topSeen.current, el.scrollTop, prevH, liveH, prevC, liveC) && !heldByPictures(el)) {
+        el.scrollTop = 0;
+        topSeen.current = 0;
+      }
     };
     const ro = new ResizeObserver(stick);
     ro.observe(box);
@@ -1747,6 +1781,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     away.value = false;
     newCount.value = 0;
     el.scrollTop = 0;
+    topSeen.current = 0;
   });
 
   // Count newly arrived messages below the view while scrolled up (ignores prepends, edits, and initial load).
@@ -1782,7 +1817,10 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       following.current = true;
       jumping.current = false;
       draw(null, null);
-      if (el) el.scrollTop = 0;
+      if (el) {
+        el.scrollTop = 0;
+        topSeen.current = 0;
+      }
       return;
     }
     if (!el) return;
@@ -2153,7 +2191,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // A stream's box (draft) stays one box whichever thread its chip says: what is attached and open stays with it.
   const place = draft ?? targets.convId;
   const attLimit = attachmentLimitFor(conv, sender);
-  const att = useAttached(conv?.network, place, attLimit);
+  const att = useAttached(conv?.network, place, attLimit, { conversationId: targets.convId, accountId: targets.accountId ?? sender?.id });
   const picker = useRef<HTMLInputElement>(null);
   // A phone's attaching: the + panel in the keyboard's place (ui/panel/), the camera and the send screen
   // (ui/Attach.tsx), and the system pickers' inputs.
@@ -2172,6 +2210,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // Stickers, recording and view-once, where the sending account has them (ComposerMedia.tsx).
   const offer = mediaOffer(sender, canAttach);
   const [viewOnce, setViewOnce] = useState(false);
+  const [queuedSend, setQueuedSend] = useState(false);
   const addFiles = async (list: File[]) => {
     if (!list.length || !conv) return [];
     if (!canAttach) return (toast({ kind: 'error', title: 'Cannot send files here', body: conv.encrypted ? 'Set up encryption on the account\'s page to send files in encrypted Matrix rooms.' : `${netName(conv.network)} is not set up to send files.` }), []);
@@ -2188,6 +2227,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     setReview(false);
     setEmojiAt(null);
     setViewOnce(false);
+    setQueuedSend(false);
   }, [place]);
   const files = att.sendable;
   const draftKey = `dither-chat:draft:${draft ?? targets.convId}`;
@@ -2263,13 +2303,19 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     // A slash command picked over the box runs instead of the text being sent (ui/apps, docs/apps.md).
     if (!edit && claimSend(targets.convId)) return;
     const body = text.trim();
-    if ((!body && !files.length) || disabledReason || (att.failed && !edit)) return;
+    if ((!body && !files.length && !att.preparing) || disabledReason || (att.blocker && !edit)) return;
     if (edit) {
       const m = edit;
       cancelEdit();
       if (body !== m.body) void editMessage(m, body);
       return;
     }
+    if (att.preparing && !att.blocker) {
+      setQueuedSend(true);
+      setReview(false);
+      return;
+    }
+    setQueuedSend(false);
     if (post) {
       // A new topic: its files' uploads first, then the topic. Text and files stay in the box until it is started.
       const sent = files;
@@ -2286,7 +2332,15 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       );
       return;
     }
-    send(targets.convId, body, { accountId: targets.accountId, replyTo: reply?.id, files: files.map((f) => f.file), uploads: files.map((f) => f.job!), ...extras.opts, ...(viewOnce && offer.viewOnce && files.length ? { media: { viewOnce: true } } : {}) });
+    send(targets.convId, body, {
+      accountId: targets.accountId,
+      replyTo: reply?.id,
+      files: files.map(sendFileOf),
+      uploads: files.map((f) => f.job!),
+      filesPerMessage: att.filesPerMessage,
+      ...extras.opts,
+      ...(viewOnce && offer.viewOnce && files.length ? { media: { viewOnce: true } } : {}),
+    });
     extras.sent();
     composerDone();
     type('');
@@ -2297,6 +2351,14 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     // What the panel picked went: it goes too, as Telegram's does.
     if (files.length) closePanel();
   };
+  useEffect(() => {
+    if (!queuedSend) return;
+    if (att.blocker || disabledReason || !att.files.length) {
+      setQueuedSend(false);
+      return;
+    }
+    if (!att.preparing) submit();
+  }, [queuedSend, att.preparing, att.blocker, att.files.length, disabledReason]);
   /** A sticker or a recording goes at once, on its own, as a reply when one is open. */
   const sendMedia = (opts: { files?: File[]; media?: { sticker?: string; voice?: P.VoiceOut; gif?: boolean } }) => {
     send(targets.convId, '', { accountId: targets.accountId, replyTo: reply?.id, ...opts });
@@ -2315,8 +2377,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       toast({ kind: 'error', title: 'The GIF did not go', body: (e as Error).message });
     }
   };
-  const canSend = !((!text.trim() && !files.length) || !!disabledReason || (att.failed && !edit));
-  const sendTitle = att.failed && !edit ? 'A file did not upload: try it again or remove it' : undefined;
+  const canSend = !((!text.trim() && !files.length && !att.preparing) || !!disabledReason || (!!att.blocker && !edit));
+  const sendTitle = !edit && att.blocker ? att.blocker : !edit && att.preparing ? 'Send when ready — sends automatically once files finish fitting' : undefined;
   // Reply without a ping, send silently, send later (SendExtras.tsx, docs/sending.md).
   const extras = useSendExtras({
     conv,
@@ -2472,6 +2534,10 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           countKey(`composer: cancel ${edit ? 'edit' : 'reply'} (Esc)`);
           if (edit) cancelEdit();
           else clearReply();
+        } else if (e.key === 'Escape' && !chips.shown && !files.length) {
+          e.preventDefault();
+          countKey('composer: leave box (Esc)');
+          (e.currentTarget as HTMLTextAreaElement).blur();
         }
       }}
     />
@@ -2582,6 +2648,9 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         files={att.files}
         remove={att.remove}
         network={conv?.network}
+        actions={att.actions}
+        queuedSend={queuedSend}
+        onCancelQueuedSend={() => setQueuedSend(false)}
         open={
           onPhone
             ? (f) => {
@@ -2769,6 +2838,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           extra={viewOnceChip}
           network={conv?.network}
           start={reviewAt}
+          actions={att.actions}
         />
       )}
     </div>
