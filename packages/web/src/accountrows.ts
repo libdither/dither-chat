@@ -99,3 +99,8 @@ export function accountRows(): AccountRow[] {
 export function accountRow(id: string): AccountRow | null {
   return rowOf(id, seen());
 }
+
+/** Whether new accounts can be added from this app right now (false while a configured dither-accounts manager is unreachable). */
+export function canAddAccount(mgr: P.AccountsManagerView | null | undefined): boolean {
+  return mgr?.reachable !== false;
+}
