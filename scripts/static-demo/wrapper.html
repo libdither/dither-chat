@@ -1,0 +1,646 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230b0d12'/%3E%3Ccircle cx='8' cy='8' r='5' fill='%23b79bff'/%3E%3C/svg%3E" />
+    <title>dither-chat · PR Demo</title>
+    <style>
+      :root {
+        --bg: #0b0d12;
+        --bar: #12151d;
+        --surface: #181c27;
+        --border: #262c3d;
+        --text: #e6e9f2;
+        --dim: #929bb0;
+        --accent: #b79bff;
+        --accent-soft: rgba(183, 155, 255, 0.16);
+        --before: #e6a265;
+        --after: #6fd3a0;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Inter, sans-serif;
+        overflow: hidden;
+      }
+      .shell {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+      .topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px 12px;
+        padding: 8px 12px;
+        background: var(--bar);
+        border-bottom: 1px solid var(--border);
+        flex-shrink: 0;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        margin-right: auto;
+      }
+      .title {
+        font-weight: 600;
+        font-size: 13.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 340px;
+      }
+      .meta-pill {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        color: var(--dim);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        padding: 2px 8px;
+        white-space: nowrap;
+      }
+      .badge {
+        font-size: 11px;
+        color: var(--accent);
+        background: var(--accent-soft);
+        border: 1px solid rgba(183, 155, 255, 0.3);
+        border-radius: 999px;
+        padding: 2px 8px;
+        white-space: nowrap;
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .seg {
+        display: inline-flex;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        padding: 2px;
+        gap: 2px;
+      }
+      button,
+      a.btn {
+        appearance: none;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--dim);
+        font: inherit;
+        font-size: 12px;
+        padding: 4px 9px;
+        border-radius: 5px;
+        cursor: pointer;
+        text-decoration: none;
+        white-space: nowrap;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      button:hover:not(:disabled),
+      a.btn:hover {
+        color: var(--text);
+        background: rgba(255, 255, 255, 0.05);
+      }
+      button:disabled {
+        opacity: 0.35;
+        cursor: not-allowed;
+      }
+      button.active {
+        color: var(--text);
+        background: var(--accent-soft);
+        border-color: rgba(183, 155, 255, 0.35);
+      }
+      button.plain,
+      a.btn.plain {
+        background: var(--surface);
+        border-color: var(--border);
+        color: var(--text);
+      }
+      button.plain:hover,
+      a.btn.plain:hover {
+        border-color: #3c4660;
+      }
+      .toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        color: var(--dim);
+        font-size: 12px;
+        padding: 4px 8px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        cursor: pointer;
+        user-select: none;
+      }
+      .toggle input {
+        margin: 0;
+        accent-color: var(--accent);
+      }
+      .routesbar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        background: #0e1118;
+        border-bottom: 1px solid var(--border);
+        overflow-x: auto;
+        flex-shrink: 0;
+      }
+      .routes-label {
+        font-size: 11px;
+        color: var(--dim);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        margin-right: 4px;
+      }
+      .route-btn {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--dim);
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 12px;
+      }
+      .route-btn.active {
+        color: var(--text);
+        background: var(--accent-soft);
+        border-color: rgba(183, 155, 255, 0.4);
+      }
+      .flip-hint {
+        margin-left: auto;
+        display: none;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .flip-hint.show {
+        display: inline-flex;
+      }
+      kbd {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--text);
+      }
+      .stage {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        gap: 8px;
+        padding: 8px;
+        background: var(--bg);
+        overflow: auto;
+      }
+      .stage.mode-split {
+        grid-template-columns: 1fr 1fr;
+      }
+      .stage.mode-before,
+      .stage.mode-after {
+        grid-template-columns: 1fr;
+      }
+      .stage.mode-flip {
+        grid-template-columns: 1fr;
+        grid-template-rows: 1fr;
+      }
+      .pane {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        background: #090b0f;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .pane.hidden {
+        display: none;
+      }
+      .stage.mode-flip .pane {
+        grid-area: 1 / 1;
+      }
+      .stage.mode-flip .pane.flip-back {
+        opacity: 0;
+        pointer-events: none;
+        z-index: 0;
+      }
+      .stage.mode-flip .pane.flip-front {
+        opacity: 1;
+        pointer-events: auto;
+        z-index: 1;
+      }
+      .pane-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 10px;
+        background: var(--bar);
+        border-bottom: 1px solid var(--border);
+        flex-shrink: 0;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+      }
+      .dot.before {
+        background: var(--before);
+      }
+      .dot.after {
+        background: var(--after);
+      }
+      .pane-name {
+        font-weight: 600;
+        font-size: 12px;
+      }
+      .pane-sha {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        color: var(--dim);
+      }
+      .pane-hash {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        color: var(--dim);
+        margin-left: auto;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 240px;
+      }
+      .frame-wrap {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        justify-content: center;
+        align-items: stretch;
+        background: #07080c;
+        overflow: auto;
+      }
+      iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: #0a0b0f;
+      }
+      .stage.viewport-phone .frame-wrap {
+        align-items: center;
+        padding: 16px;
+      }
+      .stage.viewport-phone iframe {
+        width: 390px;
+        height: 844px;
+        max-height: 100%;
+        flex: 0 0 auto;
+        border-radius: 26px;
+        border: 6px solid #232838;
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+      }
+      @media (max-width: 900px) {
+        .stage.mode-split {
+          grid-template-columns: 1fr;
+          grid-template-rows: 1fr 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="title" id="demo-title">dither-chat PR Demo</span>
+          <span class="meta-pill" id="demo-meta" hidden></span>
+          <span class="badge">Static client-side demo · invented data</span>
+        </div>
+        <div class="controls">
+          <div class="seg" role="group" aria-label="Layout mode">
+            <button type="button" data-mode="split">Side-by-Side</button>
+            <button type="button" data-mode="flip">Flip</button>
+            <button type="button" data-mode="before">Before</button>
+            <button type="button" data-mode="after">After</button>
+          </div>
+          <div class="seg" role="group" aria-label="Viewport size">
+            <button type="button" data-viewport="desktop">Desktop</button>
+            <button type="button" data-viewport="phone">Phone</button>
+          </div>
+          <div class="seg" role="group" aria-label="Theme">
+            <button type="button" data-theme="dither-dark">Dark</button>
+            <button type="button" data-theme="dither-light">Light</button>
+          </div>
+          <label class="toggle" title="Keep both panes on the same screen when navigating">
+            <input type="checkbox" id="sync-nav" checked />
+            Sync nav
+          </label>
+          <button type="button" class="plain" id="btn-reset" title="Reload both demos fresh">Reset</button>
+          <a class="btn plain" id="open-before" href="./before/" target="_blank" rel="noopener">Open Before ↗</a>
+          <a class="btn plain" id="open-after" href="./after/" target="_blank" rel="noopener">Open After ↗</a>
+        </div>
+      </header>
+
+      <nav class="routesbar" aria-label="Preset screens">
+        <span class="routes-label">Screens</span>
+        <div id="route-buttons" style="display: inline-flex; gap: 6px; align-items: center"></div>
+        <span class="flip-hint" id="flip-hint">
+          Showing <strong id="flip-side-label">After</strong> ·
+          <button type="button" class="plain" id="btn-flip-now">Flip (<kbd>Space</kbd>)</button>
+          <span><kbd>1</kbd> Before · <kbd>2</kbd> After</span>
+        </span>
+      </nav>
+
+      <main class="stage mode-split viewport-desktop" id="stage">
+        <section class="pane" id="pane-before">
+          <div class="pane-head">
+            <span class="dot before"></span>
+            <span class="pane-name">Before</span>
+            <span class="pane-sha" id="sha-before"></span>
+            <span class="pane-hash" id="hash-before"></span>
+          </div>
+          <div class="frame-wrap">
+            <iframe id="frame-before" title="Before demo"></iframe>
+          </div>
+        </section>
+        <section class="pane" id="pane-after">
+          <div class="pane-head">
+            <span class="dot after"></span>
+            <span class="pane-name">After</span>
+            <span class="pane-sha" id="sha-after"></span>
+            <span class="pane-hash" id="hash-after"></span>
+          </div>
+          <div class="frame-wrap">
+            <iframe id="frame-after" title="After demo"></iframe>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script>
+      (() => {
+        const params = new URLSearchParams(location.search);
+        const stage = document.getElementById('stage');
+        const paneBefore = document.getElementById('pane-before');
+        const paneAfter = document.getElementById('pane-after');
+        const frameBefore = document.getElementById('frame-before');
+        const frameAfter = document.getElementById('frame-after');
+        const syncCheckbox = document.getElementById('sync-nav');
+        const routeContainer = document.getElementById('route-buttons');
+        const flipHint = document.getElementById('flip-hint');
+        const flipSideLabel = document.getElementById('flip-side-label');
+        const openBefore = document.getElementById('open-before');
+        const openAfter = document.getElementById('open-after');
+
+        const state = {
+          sides: ['before', 'after'],
+          mode: params.get('mode') || 'split',
+          viewport: params.get('viewport') === 'phone' ? 'phone' : 'desktop',
+          theme: params.get('theme') === 'dither-light' ? 'dither-light' : 'dither-dark',
+          route: params.get('route') || '#/inbox',
+          flipShowing: 'after',
+          syncNav: true,
+        };
+
+        function normalizeHash(h) {
+          if (!h) return '#/inbox';
+          return h.startsWith('#') ? h : '#' + h;
+        }
+        state.route = normalizeHash(state.route);
+
+        function frameUrl(side, hash) {
+          const u = new URL(`./${side}/`, location.href);
+          u.searchParams.set('side', side);
+          u.searchParams.set('theme', state.theme);
+          u.hash = normalizeHash(hash);
+          return u.href;
+        }
+
+        function updateQueryUrl() {
+          const u = new URL(location.href);
+          u.searchParams.set('mode', state.mode);
+          u.searchParams.set('viewport', state.viewport);
+          u.searchParams.set('theme', state.theme);
+          u.searchParams.set('route', state.route);
+          history.replaceState(null, '', u.pathname + u.search);
+        }
+
+        function updateOpenLinks() {
+          openBefore.href = frameUrl('before', state.route);
+          openAfter.href = frameUrl('after', state.route);
+        }
+
+        function renderControls() {
+          const hasBefore = state.sides.includes('before');
+          const hasAfter = state.sides.includes('after');
+          if (!hasBefore && state.mode !== 'after') state.mode = 'after';
+          if (!hasAfter && state.mode !== 'before') state.mode = 'before';
+
+          document.querySelectorAll('[data-mode]').forEach((btn) => {
+            const m = btn.dataset.mode;
+            const disabled =
+              (m === 'split' && !(hasBefore && hasAfter)) ||
+              (m === 'flip' && !(hasBefore && hasAfter)) ||
+              (m === 'before' && !hasBefore) ||
+              (m === 'after' && !hasAfter);
+            btn.disabled = disabled;
+            btn.classList.toggle('active', m === state.mode);
+          });
+          document.querySelectorAll('[data-viewport]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.viewport === state.viewport);
+          });
+          document.querySelectorAll('[data-theme]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.theme === state.theme);
+          });
+          document.querySelectorAll('.route-btn').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.hash === state.route);
+          });
+
+          openBefore.style.display = hasBefore ? '' : 'none';
+          openAfter.style.display = hasAfter ? '' : 'none';
+
+          stage.className = `stage mode-${state.mode} viewport-${state.viewport}`;
+          paneBefore.classList.toggle('hidden', !hasBefore || state.mode === 'after');
+          paneAfter.classList.toggle('hidden', !hasAfter || state.mode === 'before');
+
+          const isFlip = state.mode === 'flip' && hasBefore && hasAfter;
+          flipHint.classList.toggle('show', isFlip);
+          flipSideLabel.textContent = state.flipShowing === 'before' ? 'Before' : 'After';
+          paneBefore.classList.toggle('flip-front', isFlip && state.flipShowing === 'before');
+          paneBefore.classList.toggle('flip-back', isFlip && state.flipShowing !== 'before');
+          paneAfter.classList.toggle('flip-front', isFlip && state.flipShowing === 'after');
+          paneAfter.classList.toggle('flip-back', isFlip && state.flipShowing !== 'after');
+
+          updateOpenLinks();
+          updateQueryUrl();
+        }
+
+        function loadFrames() {
+          if (state.sides.includes('before')) {
+            frameBefore.src = frameUrl('before', state.route);
+            document.getElementById('hash-before').textContent = state.route;
+          }
+          if (state.sides.includes('after')) {
+            frameAfter.src = frameUrl('after', state.route);
+            document.getElementById('hash-after').textContent = state.route;
+          }
+        }
+
+        function postTo(side, msg) {
+          const frame = side === 'before' ? frameBefore : frameAfter;
+          if (!state.sides.includes(side)) return;
+          try {
+            frame.contentWindow?.postMessage(msg, '*');
+          } catch {}
+        }
+
+        function setRoute(hash) {
+          state.route = normalizeHash(hash);
+          postTo('before', { type: 'dither-demo:set-hash', hash: state.route });
+          postTo('after', { type: 'dither-demo:set-hash', hash: state.route });
+          document.getElementById('hash-before').textContent = state.route;
+          document.getElementById('hash-after').textContent = state.route;
+          renderControls();
+        }
+
+        function setTheme(theme) {
+          state.theme = theme;
+          postTo('before', { type: 'dither-demo:set-theme', theme });
+          postTo('after', { type: 'dither-demo:set-theme', theme });
+          renderControls();
+        }
+
+        document.querySelectorAll('[data-mode]').forEach((btn) =>
+          btn.addEventListener('click', () => {
+            if (btn.disabled) return;
+            state.mode = btn.dataset.mode;
+            renderControls();
+          }),
+        );
+        document.querySelectorAll('[data-viewport]').forEach((btn) =>
+          btn.addEventListener('click', () => {
+            state.viewport = btn.dataset.viewport;
+            renderControls();
+          }),
+        );
+        document.querySelectorAll('[data-theme]').forEach((btn) =>
+          btn.addEventListener('click', () => setTheme(btn.dataset.theme)),
+        );
+        syncCheckbox.addEventListener('change', () => {
+          state.syncNav = syncCheckbox.checked;
+        });
+        document.getElementById('btn-reset').addEventListener('click', () => loadFrames());
+        document.getElementById('btn-flip-now').addEventListener('click', () => {
+          state.flipShowing = state.flipShowing === 'before' ? 'after' : 'before';
+          renderControls();
+        });
+
+        window.addEventListener('keydown', (e) => {
+          if (state.mode !== 'flip') return;
+          const tag = (e.target && e.target.tagName) || '';
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+          if (e.key === ' ') {
+            e.preventDefault();
+            state.flipShowing = state.flipShowing === 'before' ? 'after' : 'before';
+            renderControls();
+          } else if (e.key === '1') {
+            state.flipShowing = 'before';
+            renderControls();
+          } else if (e.key === '2') {
+            state.flipShowing = 'after';
+            renderControls();
+          }
+        });
+
+        window.addEventListener('message', (ev) => {
+          const msg = ev.data;
+          if (!msg || typeof msg !== 'object' || msg.type !== 'dither-demo:hash') return;
+          const hash = normalizeHash(msg.hash);
+          const from = msg.side === 'before' ? 'before' : msg.side === 'after' ? 'after' : '';
+          if (!from) return;
+          const hashEl = document.getElementById(`hash-${from}`);
+          if (hashEl) hashEl.textContent = hash;
+          state.route = hash;
+          if (state.syncNav) {
+            const other = from === 'before' ? 'after' : 'before';
+            postTo(other, { type: 'dither-demo:set-hash', hash });
+            const otherHashEl = document.getElementById(`hash-${other}`);
+            if (otherHashEl) otherHashEl.textContent = hash;
+          }
+          renderControls();
+        });
+
+        async function init() {
+          let meta = null;
+          try {
+            const r = await fetch('./meta.json');
+            if (r.ok) meta = await r.json();
+          } catch {}
+
+          if (meta) {
+            if (meta.title) {
+              document.getElementById('demo-title').textContent = meta.title;
+              document.title = `${meta.title} · dither-chat Demo`;
+            }
+            const parts = [];
+            if (meta.pr) parts.push(`PR #${meta.pr}`);
+            if (meta.baseSha && meta.headSha) parts.push(`${meta.baseSha.slice(0, 7)} → ${meta.headSha.slice(0, 7)}`);
+            else if (meta.headSha) parts.push(meta.headSha.slice(0, 7));
+            if (meta.scenario) parts.push(`scenario: ${meta.scenario}`);
+            if (parts.length) {
+              const metaEl = document.getElementById('demo-meta');
+              metaEl.textContent = parts.join(' · ');
+              metaEl.hidden = false;
+            }
+            if (meta.baseSha) document.getElementById('sha-before').textContent = meta.baseSha.slice(0, 8);
+            if (meta.headSha) document.getElementById('sha-after').textContent = meta.headSha.slice(0, 8);
+            if (Array.isArray(meta.sides) && meta.sides.length) state.sides = meta.sides;
+          }
+
+          const routes =
+            (meta && Array.isArray(meta.routes) && meta.routes.length
+              ? meta.routes
+              : [
+                  { label: 'Inbox', hash: '#/inbox' },
+                  { label: 'Mail', hash: '#/inbox?mail=v:all:*' },
+                  { label: 'Feed', hash: '#/feed' },
+                  { label: 'People Graph', hash: '#/people/graph' },
+                  { label: 'Settings', hash: '#/settings' },
+                ]);
+
+          if (!params.get('route') && routes[0]?.hash) state.route = normalizeHash(routes[0].hash);
+
+          routeContainer.innerHTML = '';
+          for (const r of routes) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'route-btn';
+            btn.dataset.hash = normalizeHash(r.hash);
+            btn.textContent = r.label;
+            btn.addEventListener('click', () => setRoute(r.hash));
+            routeContainer.appendChild(btn);
+          }
+
+          renderControls();
+          loadFrames();
+        }
+
+        void init();
+      })();
+    </script>
+  </body>
+</html>
