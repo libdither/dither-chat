@@ -453,3 +453,34 @@ bun scripts/pr-shots.ts push /tmp/shots --pr 123           # onto the pr-screens
   `pr-<number>/`, pushes it, and prints the Markdown for the description: a before | after row for each name with
   both sides, the rest alone. `--dry-run` stops before the push. Taken again after a later commit, the same names
   replace the old pictures and the description's links stay as they are.
+
+## Interactive demo for a pull request
+
+When a pull request changes interaction, layout or flow that static pictures do not show well, `scripts/pr-demo.ts`
+builds an in-browser-only static before/after comparison bundle with no hub behind it.
+
+```sh
+bun scripts/pr-demo.ts build --out /tmp/demo --pr 123           # builds before + after, harvests demo data, verifies in Chromium
+bun scripts/pr-demo.ts publish /tmp/demo --slug pr-123          # uploads with demo-pub and prints PR Markdown
+bun scripts/pr-demo.ts build --out /tmp/demo --publish --slug pr-123  # build, verify and publish in one step
+```
+
+- **How it works.** For each side (`before` at the merge base with `--base`, in a temporary worktree, and `after` from
+  this checkout, built with `--base ./` into its own output directory without touching `packages/web/dist`), it starts an
+  ephemeral `--demo` hub, harvests its API answers and media files into `demo-data/` (`scripts/static-demo/harvest.ts`),
+  and injects a standalone browser shim (`scripts/static-demo/shim.ts`, bundled as `demo-shim.js`) before `index.html`'s
+  inline scripts. The shim isolates storage in memory, stubs IndexedDB and service workers, serves `demo-data/` over
+  `fetch`/`WebSocket`/`XMLHttpRequest`, and supports local in-memory sending, reading, reactions, edits/deletes, mail
+  actions and search. Production `packages/web/src/` code and byte budgets stay untouched.
+- **Comparison wrapper.** The bundle's root `index.html` (`scripts/static-demo/wrapper.html`) hosts `./before/` and
+  `./after/` in iframes with Side-by-Side, Flip (`Space` / `1` / `2`), Before-only and After-only layouts, Desktop and
+  Phone (`390×844`) viewports, synced hash navigation, Dark/Light theme switching, preset route buttons (`--routes`),
+  and Reset. Initial state can be linked via `?mode=split|flip|before|after&viewport=desktop|phone&route=...&theme=...`.
+- **Verification.** Unless `--no-verify` is passed, `build` serves the bundle from a plain static HTTP server (no hub)
+  and opens `before/`, `after/` and the wrapper in headless Chromium (`scripts/browser.ts`), failing on any page error,
+  `console.error` or failed HTTP request.
+- **Options.** `--only before|after` builds one side; `--scenario <list>` sets `DITHER_DEMO_SCENARIO`; `--env KEY=VALUE`
+  passes extra hub settings; `--routes <hash1,hash2>` (or `Label=#/hash,...`) sets the wrapper's preset buttons.
+- **publish** runs `demo-pub put <slug> <dir>` (override the binary with `DEMO_PUB_CMD`, or fallback URL base with
+  `DEMO_PUB_BASE_URL`; `--dry-run` skips the upload) and writes ready-to-paste PR Markdown to `<dir>/demo.md`. Only the
+  demo world's invented data is ever harvested.

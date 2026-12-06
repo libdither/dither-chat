@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@dither-chat/approvals": "workspace:*",
-    "@dither-chat/protocol": "workspace:*"
+    "@dither-chat/protocol": "workspace:*",
+    "onnxruntime-web": "^1.31.1"
   }
 }
