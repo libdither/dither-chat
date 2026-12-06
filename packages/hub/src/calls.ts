@@ -24,12 +24,24 @@ type CommandIn = P.AdapterCommand extends infer C ? (C extends { id: string } ? 
 export type CallSocketData = { kind: 'call'; call?: string };
 export type VoiceSocketData = { kind: 'voice'; call: string; upstreamUrl: string; ua?: string; upstream?: WebSocket; queue: (string | Uint8Array)[] };
 
+export interface CloudflareTurnConfig {
+  keyId: string;
+  apiToken: string;
+  ttlSeconds?: number;
+  /** Override base URL (tests). */
+  endpoint?: string;
+  /** Override fetch implementation (tests). */
+  fetch?: typeof fetch;
+}
+
 export interface TurnConfig {
   /** e.g. ['turn:100.64.0.10:3478?transport=udp', 'turn:100.64.0.10:3478?transport=tcp'] */
-  urls: string[];
+  urls?: string[];
   /** coturn's static-auth-secret. */
-  secret: string;
+  secret?: string;
   ttlSeconds?: number;
+  /** Cloudflare Realtime TURN (public anycast relay for devices off the tailnet). */
+  cloudflare?: CloudflareTurnConfig;
 }
 
 /** Only the network's own voice hosts. */
@@ -259,7 +271,8 @@ export class Calls {
       if (failed !== null) return this.rejoin(call, 'bridge', o, `Couldn't connect from this device (${failed}), so the account's connection carries the call.`);
       call.direct = s;
     }
-    const iceServers = this.iceServers(id);
+    const iceServers = await this.iceServers(id);
+    if (this.live.get(id) !== call) return; // ended while fetching TURN credentials
     // In again: the device's messages from here on are about this call.
     call.switching = false;
     send(call.ws, {
@@ -315,13 +328,44 @@ export class Calls {
     await this.connect(call, o, note);
   }
 
-  /** coturn's REST-API credentials: username "<expiry>:<call>", password base64(HMAC-SHA1(secret, username)). */
-  private iceServers(callId: string): P.IceServer[] {
+  /** Short-lived TURN credentials: Cloudflare Realtime TURN when configured, plus coturn static-auth-secret if set. */
+  private async iceServers(callId: string): Promise<P.IceServer[]> {
     const t = this.opts.turn;
-    if (!t?.urls.length || !t.secret) return [];
-    const username = `${Math.floor(Date.now() / 1000) + (t.ttlSeconds ?? 12 * 3600)}:${callId}`;
-    const credential = createHmac('sha1', t.secret).update(username).digest('base64');
-    return [{ urls: t.urls, username, credential }];
+    const out: P.IceServer[] = [];
+    if (t?.cloudflare?.keyId && t.cloudflare.apiToken) {
+      const cf = t.cloudflare;
+      const base = (cf.endpoint ?? 'https://rtc.live.cloudflare.com').replace(/\/+$/, '');
+      const ttl = cf.ttlSeconds ?? t.ttlSeconds ?? 12 * 3600;
+      const doFetch = cf.fetch ?? fetch;
+      try {
+        const res = await doFetch(`${base}/v1/turn/keys/${encodeURIComponent(cf.keyId)}/credentials/generate-ice-servers`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${cf.apiToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ ttl }),
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as { iceServers?: P.IceServer | P.IceServer[] };
+        const list = Array.isArray(data.iceServers) ? data.iceServers : data.iceServers ? [data.iceServers] : [];
+        for (const s of list) {
+          const urls = Array.isArray(s.urls) ? s.urls.filter((u): u is string => typeof u === 'string' && u.length > 0) : typeof s.urls === 'string' && s.urls ? [s.urls] : [];
+          if (!urls.length) continue;
+          out.push({
+            urls,
+            ...(typeof s.username === 'string' ? { username: s.username } : {}),
+            ...(typeof s.credential === 'string' ? { credential: s.credential } : {}),
+          });
+        }
+      } catch (e) {
+        console.warn(`calls: Cloudflare TURN credential fetch failed; falling back to local TURN if configured: ${(e as Error)?.message ?? e}`);
+      }
+    }
+    if (t?.urls?.length && t.secret) {
+      const username = `${Math.floor(Date.now() / 1000) + (t.ttlSeconds ?? 12 * 3600)}:${callId}`;
+      const credential = createHmac('sha1', t.secret).update(username).digest('base64');
+      out.push({ urls: t.urls, username, credential });
+    }
+    return out;
   }
 
   private end(call: Live, reason: string, tellAdapter: boolean) {

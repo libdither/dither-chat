@@ -607,7 +607,16 @@ const server = new HubServer(store, sup, triage, {
   // A send that waits for you with no device on its chat (sendqueue.ts): told like a reminder, held, no read closes it.
   onSendHeld: (n) => deliver(n.title, n.body, n.conversationId, n.messageId, ['A message you sent is waiting for you'], {}, 'held', 'push'),
   onSavedReminder: (n) => deliver(n.title, n.body, n.conversationId, n.messageId, ['A reminder you set on Discord'], server.replyFields(n.conversationId, n.messageId), 'held', 'push'),
-  turn: process.env.DITHER_TURN_URLS && process.env.DITHER_TURN_SECRET ? { urls: process.env.DITHER_TURN_URLS.split(',').map((u) => u.trim()), secret: process.env.DITHER_TURN_SECRET } : undefined,
+  turn: (() => {
+    const urls = process.env.DITHER_TURN_URLS?.split(',').map((u) => u.trim()).filter(Boolean);
+    const secret = process.env.DITHER_TURN_SECRET;
+    const cfKey = process.env.DITHER_CF_TURN_KEY_ID?.trim();
+    const cfToken = process.env.DITHER_CF_TURN_API_TOKEN?.trim();
+    const cfTtl = Number(process.env.DITHER_CF_TURN_TTL);
+    const cloudflare = cfKey && cfToken ? { keyId: cfKey, apiToken: cfToken, ...(Number.isFinite(cfTtl) && cfTtl > 0 ? { ttlSeconds: cfTtl } : {}) } : undefined;
+    if (!(urls?.length && secret) && !cloudflare) return undefined;
+    return { ...(urls?.length && secret ? { urls, secret } : {}), ...(cloudflare ? { cloudflare } : {}) };
+  })(),
   onDemoReset: !demo ? undefined : async () => {
     for (const a of store.accounts().filter((a) => a.demo)) {
       await sup.stop(a.id);

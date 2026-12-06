@@ -161,6 +161,9 @@ nix profile add nixpkgs#coturn
 
 Hub environment: `DITHER_TURN_URLS=turn:<tailnet ip>:3478?transport=udp,turn:<tailnet ip>:3478?transport=tcp` and
 `DITHER_TURN_SECRET=<static-auth-secret>`. Without them direct mode connects to Discord from the device's own address.
+For devices connecting off the tailnet (e.g. through a public tunnel), set `DITHER_CF_TURN_KEY_ID` and
+`DITHER_CF_TURN_API_TOKEN` (optional `DITHER_CF_TURN_TTL`) to fetch short-lived Cloudflare Realtime TURN credentials
+per call ahead of any local `coturn` fallback.
 
 ## Testing
 
