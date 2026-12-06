@@ -1,106 +1,113 @@
 /**
- * The people graph (docs/people-graph.md): everyone and the servers and groups they are in, so you can see who shares
- * a place with whom, across networks and accounts. Opened from the People header; loaded only then (its own chunk).
+ * The people graph (docs/people-graph.md): shared attention time across every person and place you can see.
+ * Opened from the People header (`#/people/graph`) as a lazy chunk of its own.
  */
 import type * as P from '@dither-chat/protocol';
-import { GRAPH_WEIGHT_KEYS, NETWORK_META } from '@dither-chat/protocol';
-import { signal, type Signal } from '@preact/signals';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { convTitle, netName } from '../model.ts';
-import { phone } from '../phone.ts';
-import { api, db, go, metaRev, toast, type Route } from '../state.ts';
-import { Avatar, Empty, NetBadge, openAdversarial } from '../ui/bits.tsx';
+import { netName } from '../model.ts';
+import { api, db, go, rev as storeRev, type Route } from '../state.ts';
+import { Empty, openAdversarial } from '../ui/bits.tsx';
 import { Icon } from '../ui/icons.tsx';
-import { HeadOrb } from '../ui/Offline.tsx';
-import { components } from '../same/merge.ts';
-import { Engine } from './engine.ts';
-import { DEFAULT_TUNING, fit, importance, monthName, SIGNALS, talkedWith, thisMonth, tiesAt, totals, type Fit, type Importance } from './importance.ts';
-import { circles, describe as circlesOf, slices, type Circle, type Ties } from './ties.ts';
-import { DEFAULT_FILTERS, index, neighbours, otherAccounts, sharesWith, visible, type Filters, type Index, type Visible } from './model.ts';
 import { Loading } from '../ui/Loader.tsx';
+import { HeadOrb } from '../ui/Offline.tsx';
+import { TimeGraphCanvas } from './TimeGraphCanvas.ts';
+import {
+  applyPOV,
+  assignPlaceColors,
+  buildTimeGraph,
+  byRank,
+  channelBreakdown,
+  computeMultiWeb,
+  computeSingleWeb,
+  DEFAULT_SETTINGS,
+  fmtMin,
+  fmtPct,
+  recipText,
+  SEL_COLORS,
+  SHARE_PRIOR,
+  shortText,
+  TIME_CHANNELS,
+  weighTimeGraph,
+  type SelItem,
+  type TimeGraphState,
+  type TimeSettings,
+  type TNode,
+  type TPlace,
+  type TPair,
+} from './timeModel.ts';
 import './graph.css';
 
-const KEY = 'dither-chat:graph';
-const CAPS = [2000, 6000, 20000];
-
-function loadFilters(): Filters {
-  try {
-    const f = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-    return { ...DEFAULT_FILTERS, ...f, account: null, place: null };
-  } catch {
-    return DEFAULT_FILTERS;
+function routeForPerson(n: TNode): { profile: Route; chat?: Route } {
+  const profile: Route = n.identity ? { view: 'profile', identity: n.id } : { view: 'profile', person: n.id };
+  let chat: Route | undefined;
+  for (const c of db.conversations.values()) {
+    if (c.shape !== 'direct') continue;
+    const other = c.participantIds.find((pid) => {
+      const id = db.identities.get(pid);
+      return id && (n.identity ? id.id === n.id : id.personId === n.id);
+    });
+    if (other) {
+      chat = { view: 'inbox', conv: c.id };
+      break;
+    }
   }
+  return { profile, chat };
 }
-function saveFilters(f: Filters) {
-  try {
-    localStorage.setItem(KEY, JSON.stringify({ networks: f.networks, groups: f.groups, bots: f.bots, shared: f.shared, cap: f.cap }));
-  } catch {}
+
+function routeForPlace(pl: TPlace): Route | null {
+  if (pl.isDM) return null;
+  if (pl.kind === 'group') return { view: 'inbox', conv: pl.id };
+  return { view: 'space', space: pl.id };
 }
 
-const SAME_KEY = 'dither-chat:graph-same';
-const loadSameOn = () => {
-  try {
-    return localStorage.getItem(SAME_KEY) === '1';
-  } catch {
-    return false;
-  }
-};
-const saveSameOn = (on: boolean) => {
-  try {
-    localStorage.setItem(SAME_KEY, on ? '1' : '0');
-  } catch {}
+const placeColor = (pl: TPlace, a = 1) => `hsl(${pl.hue} 54% 62% / ${a})`;
+const nodeBg = (state: TimeGraphState, n: TNode) => {
+  if (n.isFocal) return 'var(--accent-fill, var(--accent))';
+  const pl = n.mem.length ? state.places[n.mem[0].q] : null;
+  return pl ? `hsl(${pl.hue} 34% 38%)` : 'hsl(240 8% 36%)';
 };
 
-const RINGS_KEY = 'dither-chat:graph-rings';
-const loadRingsOn = () => {
-  try {
-    return localStorage.getItem(RINGS_KEY) !== '0';
-  } catch {
-    return true;
-  }
-};
-const saveRingsOn = (on: boolean) => {
-  try {
-    localStorage.setItem(RINGS_KEY, on ? '1' : '0');
-  } catch {}
-};
-
-const isId = (name: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(name);
-/** A group's own name, else who is in it; a name that is only an id (a Signal group with none) counts as none. */
-const placeName = (p: P.GraphPlace) => (p.name && !isId(p.name) ? p.name : null) ?? (p.kind === 'group' ? convTitle(db.conversations.get(p.id)) || 'Group' : 'Server');
-/** A person's name; one that is only an id (someone on Signal with no profile name) as who they are. */
-const personName = (p: P.GraphPerson) => (p.name && !isId(p.name) ? p.name : `${p.bot ? 'Bot' : 'Someone'} on ${netName(p.networks[0] ?? 'signal')}`);
-
-const KEY_OPEN = 'dither-chat:graph-key';
+function AvatarDot({ state, n, sm }: { state: TimeGraphState; n: TNode; sm?: boolean }) {
+  if (n.pic) return <img class={`pgt-av${sm ? ' sm' : ''}`} src={n.pic} alt="" />;
+  return (
+    <span class={`pgt-av${sm ? ' sm' : ''}`} style={{ background: nodeBg(state, n) }}>
+      {n.you ? 'Y' : n.ini}
+    </span>
+  );
+}
 
 export default function GraphView({ onBack }: { onBack: () => void }) {
-  const [graph, setGraph] = useState<P.PeopleGraph | null>(null);
+  const [data, setData] = useState<{ graph: P.PeopleGraph; time: P.GraphTime } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gen, setGen] = useState(0);
-  /** `fresh`: start the drawing over; else keep it, and where everything is (after a merge). */
-  const load = (fresh = true) => {
+
+  const load = () => {
     setError(null);
-    api<P.PeopleGraph>('/api/graph')
-      .then((g) => {
-        setGraph(g);
-        if (fresh) setGen((n) => n + 1);
+    Promise.all([api<P.PeopleGraph>('/api/graph'), api<P.GraphTime>('/api/graph/time')])
+      .then(([graph, time]) => {
+        setData({ graph, time });
+        setGen((n) => n + 1);
       })
       .catch((e) => setError((e as Error).message));
   };
   useEffect(() => load(), []);
+
   return (
-    <section class="pane pg-pane" aria-label="People graph">
-      <header class="board-head dir-head pg-head">
+    <section class="pane pg-pane pgt-pane" aria-label="People graph">
+      <header class="board-head dir-head pg-head pgt-head">
         <button class="icon-btn dir-back" onClick={onBack} aria-label="Back">
           <Icon name="back" />
         </button>
         <div>
-          <h2>Who shares what</h2>
-          <p>People and the servers and groups they are in, across your accounts</p>
+          <h2>People graph</h2>
+          <p>Shared attention time across your chats, groups, servers, and calls</p>
         </div>
         <span class="pg-head-tools">
+          <button class="btn small pgt-same-btn" onClick={() => go({ view: 'people', same: true })} title="Review people who may be the same person">
+            Same person?
+          </button>
           <HeadOrb />
-          <button class="icon-btn small" title="Load again" aria-label="Load again" onClick={() => load()}>
+          <button class="icon-btn small" title="Reload graph" aria-label="Reload graph" onClick={load}>
             <Icon name="refresh" size={16} />
           </button>
           <button class="icon-btn small pg-close" title="Close" aria-label="Close" onClick={() => go({ view: 'people' })}>
@@ -112,24 +119,23 @@ export default function GraphView({ onBack }: { onBack: () => void }) {
         <Empty icon="alert" title="Could not load the graph">
           {error}
         </Empty>
-      ) : !graph ? (
-        <Loading fill label="Loading…" />
-      ) : !graph.links.length ? (
-        <Sparse graph={graph} />
+      ) : !data ? (
+        <Loading fill label="Computing shared attention time…" />
+      ) : data.time.pairs.length === 0 ? (
+        <Sparse graph={data.graph} />
       ) : (
-        <Stage key={gen} graph={graph} reload={() => load(false)} />
+        <Stage key={gen} graph={data.graph} time={data.time} />
       )}
     </section>
   );
 }
 
-/** Nothing to draw yet: what fills it in. */
 function Sparse({ graph }: { graph: P.PeopleGraph }) {
   return (
-    <div class="pg-empty">
-      <Empty icon="users" title="No shared places yet">
-        Group chats show who is in them as soon as an account syncs them. Servers fill in from the profiles you open
-        {graph.members ? ', and from the members your accounts see.' : ', and from server members once “Record server members” is on.'}
+    <div class="pgt-empty">
+      <Empty icon="users" title="No shared attention time yet">
+        Direct chats, group chats, replies, reactions, and voice calls fill this map as your accounts sync.
+        {!graph.members && ' Turn on “Record server members” under Adversarial features to also enrich server sizes.'}
       </Empty>
       {!graph.members && (
         <button class="btn small" onClick={openAdversarial}>
@@ -140,1222 +146,1009 @@ function Sparse({ graph }: { graph: P.PeopleGraph }) {
   );
 }
 
-function Stage({ graph, reload }: { graph: P.PeopleGraph; reload: () => void }) {
-  metaRev.value; // your accounts and groups' names; the graph itself comes with `graph`
-  const ix = useMemo(() => index(graph), [graph]);
-  const [f, setF] = useState<Filters>(loadFilters);
-  // How much you have talked with each person, by month: asked for after the graph, as it takes the hub a while.
-  const [act, setAct] = useState<P.GraphActivity | null>(null);
-  useEffect(() => {
-    api<P.GraphActivity>('/api/graph/activity')
-      .then((a) => setAct(a && typeof a.from === 'number' && a.people && a.mutual ? a : null))
-      .catch(() => setAct(null));
-  }, [graph]);
-  const talked = useMemo(() => talkedWith(graph, act), [graph, act]);
-  const vis = useMemo(() => visible(ix, f, talked), [ix, f, talked]);
-  /** The month the graph is replayed at (the time bar); null for now. */
-  const [asOf, setAsOf] = useState<number | null>(null);
-  // Your tuning of importance (kept by the hub), and what it is while being tried in the panel.
-  const [tuning, setTuning] = useState<P.GraphTuning>(DEFAULT_TUNING);
-  const [saved, setSaved] = useState<P.GraphTuning | null>(null);
-  useEffect(() => {
-    api<P.GraphTuning | null>('/api/graph/tuning')
-      .then((t) => {
-        setSaved(t);
-        if (t) setTuning(t);
-      })
-      .catch(() => {});
-  }, []);
+function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
+  void storeRev.value;
+  const state = useMemo(() => {
+    const st = buildTimeGraph(graph, time);
+    weighTimeGraph(st, { ...DEFAULT_SETTINGS, when: 0 }, new Set());
+    assignPlaceColors(st);
+    weighTimeGraph(st, DEFAULT_SETTINGS, new Set());
+    return st;
+  }, [graph, time]);
+
+  const [tw, setTw] = useState<TimeSettings>(DEFAULT_SETTINGS);
+  const [filterNets, setFilterNets] = useState<Set<string>>(() => new Set());
+  const [sel, setSel] = useState<SelItem[]>([]);
+  const [selMode, setSelMode] = useState<'shared' | 'union'>('shared');
+  const [multiAdd, setMultiAdd] = useState(false);
+  const [hover, setHover] = useState<{ n: TNode | null; g: number }>({ n: null, g: -1 });
   const [tuneOpen, setTuneOpen] = useState(false);
-  // Ties between people now (circles keep to them as the time bar moves), and at the month replayed.
-  const tiesNow = useMemo(() => tiesAt(ix, act, null, tuning), [ix, act, tuning.fade, tuning.voice]);
-  const tiesThen = useMemo(() => (asOf === null ? tiesNow : tiesAt(ix, act, asOf, tuning)), [tiesNow, asOf]);
-  const impNow = useMemo(() => importance(ix, act, null, tuning, tiesNow), [ix, act, tuning, tiesNow]);
-  const imp = useMemo(() => (asOf === null ? impNow : importance(ix, act, asOf, tuning, tiesThen)), [impNow, asOf, tiesThen]);
-  // Circles among the people shown, and each one's slice of the rings.
-  const [ringsOn, setRingsOn] = useState(loadRingsOn);
-  // Worked out after the graph is first drawn (a tenth of a second on thousands of people), then the rings follow.
-  const [circ, setCirc] = useState<{ of: Int32Array; list: Circle[]; at: Float32Array; half: Float32Array } | null>(null);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(
-      () =>
-        (timer = setTimeout(() => {
-          const people = [...vis.nodes].filter((g) => g < graph.people.length);
-          const of = circles(tiesNow, people);
-          const list = circlesOf(ix, of, impNow.score, (p) => personName(graph.people[p]), (q) => placeName(graph.places[q]));
-          const loose = people.filter((p) => of[p] < 0).length;
-          setCirc({ of, list, ...slices(tiesNow, of, list, loose) });
-        })),
-    );
-    return () => (cancelAnimationFrame(frame), clearTimeout(timer));
-  }, [tiesNow, vis, impNow]);
-  const [picked, setPicked] = useState<number | null>(null);
-  /** A Same person? group picked (an index into groups), for its merge card. */
-  const [pickedGroup, setPickedGroup] = useState<number | null>(null);
-  // Hovering changes often: only the tip redraws for it.
-  const hover = useMemo(() => signal<Hover | null>(null), []);
-  const [kind, setKind] = useState<'webgl' | '2d' | null>(null);
-  const host = useRef<HTMLDivElement>(null);
-  const glc = useRef<HTMLCanvasElement>(null);
-  const txt = useRef<HTMLCanvasElement>(null);
-  const engine = useRef<Engine | null>(null);
-  const np = graph.people.length;
-  const set = (p: Partial<Filters>) => {
-    const next = { ...f, ...p };
-    saveFilters(next);
-    setF(next);
+  const [sheetCollapsed, setSheetCollapsed] = useState(() => innerWidth <= 620);
+  const [rev, setRev] = useState(0);
+  const [findText, setFindText] = useState('');
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const cvRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<TimeGraphCanvas | null>(null);
+  const selRef = useRef(sel);
+  const selModeRef = useRef(selMode);
+  const multiAddRef = useRef(multiAdd);
+  const sheetCollapsedRef = useRef(sheetCollapsed);
+  selRef.current = sel;
+  selModeRef.current = selMode;
+  multiAddRef.current = multiAdd;
+  sheetCollapsedRef.current = sheetCollapsed;
+
+  const applySelection = (next: SelItem[], opts?: { fly?: boolean }) => {
+    const trimmed = next.slice(0, 6);
+    setSel(trimmed);
+    if (innerWidth <= 620 && trimmed.length) setSheetCollapsed(false);
+    canvasRef.current?.setSelection(trimmed, selModeRef.current, opts);
   };
-  const nq = graph.places.length;
-  const name = (g: number) => (g < np ? personName(graph.people[g]) : g < np + nq ? placeName(graph.places[g - np]) : 'You');
+
+  const toggleItem = (item: SelItem | null, additive: boolean, fly = false) => {
+    const add = additive || multiAddRef.current;
+    if (!item) {
+      if (!add) applySelection([]);
+      return;
+    }
+    const cur = selRef.current;
+    const idx = cur.findIndex((s) =>
+      item.kind === 'person' ? s.kind === 'person' && s.n === item.n : s.kind === 'place' && s.g === item.g,
+    );
+    if (add) {
+      const next = [...cur];
+      if (idx >= 0) next.splice(idx, 1);
+      else if (next.length < 6) next.push(item);
+      applySelection(next);
+    } else {
+      if (cur.length === 1 && idx === 0) applySelection([]);
+      else applySelection([item], { fly });
+    }
+  };
+
+  const switchPOV = (targets: TNode[], clearSel = false) => {
+    state.povNodes = targets.length ? targets : [state.nodes[0]];
+    applyPOV(state, tw, selModeRef.current);
+    if (clearSel) setSel([]);
+    canvasRef.current?.onPOVChanged();
+    if (clearSel) canvasRef.current?.setSelection([], selModeRef.current);
+    setRev((r) => r + 1);
+  };
+
+  const reweigh = (nextTw = tw, nextNets = filterNets, nextMode = selMode) => {
+    weighTimeGraph(state, nextTw, nextNets, nextMode);
+    canvasRef.current?.setSettings(nextTw, { reweigh: true });
+    setRev((r) => r + 1);
+  };
 
   useEffect(() => {
-    const e = new Engine(host.current!, glc.current!, txt.current!, {
-      hover: (node, x, y) => (hover.value = node === null ? null : { node, x, y }),
-      pick: (node) => {
-        setPickedGroup(null);
-        setPicked(node);
+    const c = new TimeGraphCanvas(
+      stageRef.current!,
+      cvRef.current!,
+      state,
+      tw,
+      {
+        onHover: (n, g) => setHover({ n, g }),
+        onClickItem: (item, add) => toggleItem(item, add, false),
+        onDoubleClickPerson: (n) => switchPOV([n], false),
       },
-      open: (node) => open(graph, node),
-      label: name,
-      group: (gi) => {
-        setPicked(null);
-        setPickedGroup(gi);
-      },
-    });
-    engine.current = e;
-    setKind(e.kind);
-    // Colours follow the theme.
-    const mo = new MutationObserver(() => e.theme());
+      () => (innerWidth <= 620 && !sheetCollapsedRef.current ? (stageRef.current?.clientHeight ?? 0) * 0.44 : 0),
+    );
+    canvasRef.current = c;
+    const mo = new MutationObserver(() => c.refreshTheme());
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-theme', 'class'] });
     return () => {
       mo.disconnect();
-      e.destroy();
-      engine.current = null;
+      c.destroy();
+      canvasRef.current = null;
     };
-  }, []);
-  useEffect(() => engine.current?.setData(ix, vis), [ix, vis]);
-  useEffect(() => engine.current?.setScores(imp.score, imp.place), [imp, vis]);
-  useEffect(() => {
-    saveRingsOn(ringsOn);
-    engine.current?.setRings(ringsOn && circ ? { of: circ.of, at: circ.at, half: circ.half, names: circ.list.map((c) => c.name), ties: tiesNow } : null);
-  }, [ringsOn, circ, vis]);
-  // A new graph (after a merge) numbers everyone afresh.
-  const first = useRef(true);
-  useEffect(() => {
-    if (first.current) return void (first.current = false);
-    setPicked(null);
-    setPickedGroup(null);
-  }, [graph]);
-  // Same person? suggestions as dashed links (docs/same-person.md), when asked for.
-  const [sameOn, setSameOn] = useState(loadSameOn);
-  const [same, setSame] = useState<P.MatchSuggestion[]>([]);
-  useEffect(() => {
-    saveSameOn(sameOn);
-    if (!sameOn) return setSame([]);
-    // While the hub is still working them out, ask again a few times.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let tries = 0;
-    const ask = () =>
-      api<P.MatchesView>('/api/matches')
-        .then((v) => {
-          setSame(v.suggestions);
-          if (v.running && tries++ < 12) timer = setTimeout(ask, 5000);
-        })
-        .catch(() => setSame([]));
-    void ask();
-    return () => clearTimeout(timer);
-  }, [sameOn, graph]);
-  const byId = useMemo(() => new Map(graph.people.map((p, i) => [p.id, i])), [graph]);
-  const sameLinks = useMemo(
-    () => same.map((s) => ({ s, a: byId.get(s.a.id), b: byId.get(s.b.id) })).filter((x): x is { s: P.MatchSuggestion; a: number; b: number } => x.a !== undefined && x.b !== undefined),
-    [same, byId],
-  );
-  // Suggestions joined by the people they share: one group each, to merge in full or in part.
-  const groups = useMemo(() => {
-    const byKey = new Map(same.map((s) => [s.key, s]));
-    return components(same)
-      .map((c) => {
-        const pairs = c.keys.map((k) => byKey.get(k)!);
-        const sides = c.sides.map((id) => pairs.flatMap((p) => [p.a, p.b]).find((x) => x.id === id)!);
-        return { sides, pairs, p: Math.min(...pairs.map((x) => x.p)), members: c.sides.map((id) => byId.get(id)).filter((g): g is number => g !== undefined) };
-      })
-      .filter((g) => g.members.length > 0);
-  }, [same, byId]);
-  useEffect(() => engine.current?.setSame(sameLinks.map((x) => ({ a: x.a, b: x.b, p: x.s.p })), groups.map((g) => ({ members: g.members, n: g.sides.length, p: g.p }))), [sameLinks, groups, vis]);
-  useEffect(() => setPickedGroup(null), [groups]);
-  const shownSame = groups.filter((g) => g.members.some((m) => vis.nodes.includes(m))).length;
-  useEffect(() => engine.current?.select(picked), [picked]);
-  useEffect(() => engine.current?.selectGroup(pickedGroup), [pickedGroup]);
-  const netOf = (a: number) => db.accounts.get(graph.accounts[a])?.network;
+  }, [state]);
 
-  /** Show a node, widening the filters if it is not shown. */
-  const reveal = (g: number) => {
-    if (!vis.nodes.includes(g)) {
-      // A place shows with its people; a person with the first place they are in.
-      const home = g >= np ? g : neighbours(ix, g)[0];
-      set({ networks: [], account: null, bots: f.bots || (g < np && !!graph.people[g].bot), shared: false, groups: true, place: home === undefined ? null : home - np });
-    }
-    setPickedGroup(null);
-    setPicked(g);
-    requestAnimationFrame(() => requestAnimationFrame(() => engine.current?.center(g)));
+  const updateTw = (patch: Partial<TimeSettings>, opts?: { reweigh?: boolean; heat?: boolean }) => {
+    const next = { ...tw, ...patch };
+    setTw(next);
+    if (opts?.reweigh) reweigh(next, filterNets, selMode);
+    else canvasRef.current?.setSettings(next, { heat: opts?.heat ? 0.5 : 0 });
   };
 
-  const networks = [...new Set([...graph.places.map((p) => p.network), ...graph.people.flatMap((p) => p.networks)])];
-  const accounts = graph.accounts.map((id, i) => ({ i, a: db.accounts.get(id) })).filter((x) => x.a && graph.places.some((p) => p.accounts.includes(x.i)));
-  const places = useMemo(
-    () => graph.places.map((p, q) => ({ q, p, label: placeName(p) })).filter((x) => f.groups || x.p.kind !== 'group').sort((a, b) => a.label.localeCompare(b.label)),
-    [graph, f.groups],
-  );
-  const capped = vis.shown.people < vis.matching.people || vis.shown.places < vis.matching.places;
-  const showing = `${vis.shown.people.toLocaleString()} of ${graph.people.length.toLocaleString()} people · ${vis.shown.places.toLocaleString()} of ${graph.places.length.toLocaleString()} places · ${(vis.edges.length / 2).toLocaleString()} links`;
-
-  return (
-    <>
-      <div class="dir-controls pg-controls">
-        <Finder graph={graph} name={name} onPick={reveal} />
-        <div class="level-picker" role="group" aria-label="Network">
-          {networks.map((n) => {
-            const on = f.networks.includes(n);
-            return (
-              <button class={`chip-btn ${on ? 'on' : ''}`} aria-pressed={on} onClick={() => set({ networks: on ? f.networks.filter((x) => x !== n) : [...f.networks, n] })}>
-                <NetBadge network={n} size={14} /> {netName(n)}
-              </button>
-            );
-          })}
-        </div>
-        <select class="input pg-select" aria-label="Account" value={f.account ?? ''} onChange={(e) => set({ account: (e.target as HTMLSelectElement).value === '' ? null : Number((e.target as HTMLSelectElement).value) })}>
-          <option value="">Every account</option>
-          {accounts.map(({ i, a }) => (
-            <option value={i}>
-              {NETWORK_META[a!.network].name} · {a!.label}
-            </option>
-          ))}
-        </select>
-        <select class="input pg-select" aria-label="Server or group" value={f.place ?? ''} onChange={(e) => set({ place: (e.target as HTMLSelectElement).value === '' ? null : Number((e.target as HTMLSelectElement).value) })}>
-          <option value="">Every server and group</option>
-          {places.map(({ q, p, label }) => (
-            <option value={q}>
-              {label} ({NETWORK_META[p.network].name}
-              {p.kind === 'group' ? ' group' : ''})
-            </option>
-          ))}
-        </select>
-        <div class="level-picker" role="group" aria-label="Show">
-          <button class={`chip-btn ${f.groups ? 'on' : ''}`} aria-pressed={f.groups} onClick={() => set({ groups: !f.groups })}>
-            Groups
-          </button>
-          <button class={`chip-btn ${f.shared ? 'on' : ''}`} aria-pressed={f.shared} title="Only people in two places or more" onClick={() => set({ shared: !f.shared })}>
-            In 2+ places
-          </button>
-          <button class={`chip-btn ${f.bots ? 'on' : ''}`} aria-pressed={f.bots} onClick={() => set({ bots: !f.bots })}>
-            Bots
-          </button>
-          <button
-            class={`chip-btn ${ringsOn ? 'on' : ''}`}
-            aria-pressed={ringsOn}
-            title="You in the middle, everyone nearer the more they matter to you; circles of people tied to each other, each in a slice"
-            onClick={() => setRingsOn(!ringsOn)}
-          >
-            Rings
-          </button>
-          <button class={`chip-btn ${sameOn ? 'on' : ''}`} aria-pressed={sameOn} title="People who may be one person on several accounts, as dashed links" onClick={() => setSameOn(!sameOn)}>
-            <Icon name="merge" size={13} /> Same person?
-          </button>
-          <select class="input pg-select pg-cap" aria-label="At most" value={f.cap} onChange={(e) => set({ cap: Number((e.target as HTMLSelectElement).value) })}>
-            {CAPS.map((c) => (
-              <option value={c}>Up to {c.toLocaleString()}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-      <div class="pg-stage">
-        <div class="pg-canvas" ref={host} tabIndex={0} aria-label="Graph: drag to move, scroll or pinch to zoom, click a node for who or what it is, double-click to open it">
-          <canvas ref={glc} class="pg-gl" />
-          <canvas ref={txt} class="pg-text" />
-        </div>
-        <div class="pg-status" aria-live="polite">
-          <span class="pg-showing">{capped ? `Showing ${showing}, the busiest` : `Showing ${showing}`}</span>
-          {kind === '2d' && <span> · simple drawing (no WebGL)</span>}
-          {sameOn && (
-            <span>
-              {' '}
-              · {shownSame.toLocaleString()} {shownSame === 1 ? 'group' : 'groups'} that may be one person, shaded: click one to merge
-              {groups.length < components(same).length && (
-                <>
-                  {` (${(components(same).length - groups.length).toLocaleString()} more off the graph: `}
-                  <button class="link-btn" onClick={() => go({ view: 'people', same: true })}>
-                    see all
-                  </button>
-                  )
-                </>
-              )}
-            </span>
-          )}
-        </div>
-        {!graph.members && (
-          <div class="pg-note">
-            Servers show only who profiles and channels named. <button class="link-btn" onClick={openAdversarial}>Record server members</button> to see more.
-          </div>
-        )}
-        <div class="pg-zoom">
-          <button class="icon-btn small" aria-label="Zoom in" title="Zoom in" onClick={() => engine.current?.zoom(1.4)}>
-            <Icon name="plus" size={16} />
-          </button>
-          <button class="icon-btn small" aria-label="Zoom out" title="Zoom out" onClick={() => engine.current?.zoom(1 / 1.4)}>
-            <span class="pg-minus">−</span>
-          </button>
-          <button class="icon-btn small" aria-label="Fit" title="Fit everything" onClick={() => engine.current?.refit()}>
-            <Icon name="grid" size={15} />
-          </button>
-        </div>
-        <Key graph={graph} ix={ix} vis={vis} me={vis.me >= 0} same={sameOn && shownSame > 0} netOf={netOf} rings={ringsOn && vis.me >= 0 ? (circ?.list.length ?? 0) : null} onHow={() => (setPicked(null), setPickedGroup(null), setTuneOpen(true))} />
-        <Tip hover={hover} picked={picked} graph={graph} ix={ix} name={name} />
-        {tuneOpen && picked === null && pickedGroup === null && (
-          <Tuning
-            voice={!!act?.ties?.voice}
-            tuning={tuning}
-            saved={saved}
-            onTry={setTuning}
-            onSaved={(t) => {
-              setSaved(t);
-              setTuning(t ?? DEFAULT_TUNING);
-            }}
-            onClose={() => {
-              setTuning(saved ?? DEFAULT_TUNING);
-              setTuneOpen(false);
-            }}
-            fitNow={() => (act ? fit(ix, act, tuning) : null)}
-          />
-        )}
-        {picked !== null && (
-          <Card
-            graph={graph}
-            ix={ix}
-            node={picked}
-            name={name}
-            onPick={reveal}
-            onClose={() => setPicked(null)}
-            onFocus={(q) => set({ place: q })}
-            focused={f.place}
-            bots={f.bots}
-            same={same
-              .filter((x) => x.a.id === graph.people[picked]?.id || x.b.id === graph.people[picked]?.id)
-              .map((x) => {
-                const side = x.a.id === graph.people[picked]?.id ? x.b : x.a;
-                return { s: x, side, at: byId.get(side.id) };
-              })}
-            onSameDone={(key, merged) => (merged ? reload() : setSame(same.filter((x) => x.key !== key)))}
-            onSameUndone={(merged) => (merged ? reload() : void api<P.MatchesView>('/api/matches').then((v) => setSame(v.suggestions), () => {}))}
-            act={act}
-            imp={imp}
-            tuning={tuning}
-            circle={circ && picked < graph.people.length && circ.of[picked] >= 0 ? circ.list[circ.of[picked]] : null}
-            ties={tiesThen}
-            onHow={() => (setPicked(null), setTuneOpen(true))}
-            netOf={netOf}
-            group={(() => {
-              const gi = groups.findIndex((g) => g.members.includes(picked));
-              return gi >= 0 && groups[gi].sides.length > 2 ? { n: groups[gi].sides.length, open: () => (setPicked(null), setPickedGroup(gi)) } : null;
-            })()}
-          />
-        )}
-        {pickedGroup !== null && groups[pickedGroup] && (
-          <SameCard
-            group={groups[pickedGroup]}
-            at={(id) => byId.get(id)}
-            onPick={reveal}
-            onClose={() => setPickedGroup(null)}
-            onDone={(merged, keys) => {
-              setPickedGroup(null);
-              if (merged) reload();
-              else setSame(same.filter((x) => !keys.includes(x.key)));
-            }}
-            onUndone={() => void api<P.MatchesView>('/api/matches').then((v) => setSame(v.suggestions), () => {})}
-          />
-        )}
-      </div>
-      {act && act.to > act.from && <TimeBar act={act} asOf={asOf} setAsOf={setAsOf} />}
-    </>
-  );
-}
-
-/** What the colours, sizes and shapes mean, with how many of each are shown. Folds away. */
-function Key({
-  graph,
-  ix,
-  vis,
-  me,
-  same,
-  netOf,
-  rings,
-  onHow,
-}: {
-  graph: P.PeopleGraph;
-  ix: Index;
-  vis: Visible;
-  me: boolean;
-  same: boolean;
-  netOf: (a: number) => P.Network | undefined;
-  /** With rings on: how many circles; null with rings off. */
-  rings: number | null;
-  onHow: () => void;
-}) {
-  const [open, setOpen] = useState(() => {
-    try {
-      const v = localStorage.getItem(KEY_OPEN);
-      return v === null ? !phone.value : v === '1';
-    } catch {
-      return !phone.value;
-    }
-  });
-  const toggle = () => {
-    setOpen(!open);
-    try {
-      localStorage.setItem(KEY_OPEN, open ? '0' : '1');
-    } catch {}
+  const toggleNet = (net: string) => {
+    const next = new Set(filterNets);
+    if (!net) next.clear();
+    else if (next.has(net)) next.delete(net);
+    else next.add(net);
+    setFilterNets(next);
+    reweigh(tw, next, selMode);
   };
-  const np = graph.people.length;
-  const { nets, known, multi, crossed } = useMemo(() => {
-    const nets = new Map<P.Network, number>();
-    let known = 0;
-    let multi = 0;
-    let crossed = 0;
-    for (const g of vis.nodes) {
-      if (g >= np) continue;
-      const p = graph.people[g];
-      for (const n of p.networks) nets.set(n, (nets.get(n) ?? 0) + 1);
-      if (p.dm.length) known++;
-      if (p.networks.length > 1) multi++;
-      if (p.friend?.length && otherAccounts(ix, g, netOf).length) crossed++;
-    }
-    return { nets: [...nets].sort((a, b) => b[1] - a[1]), known, multi, crossed };
-  }, [graph, vis]);
-  if (!open)
-    return (
-      <button class="pg-key pg-key-closed" onClick={toggle} title="What the colours and shapes mean">
-        Key
-      </button>
-    );
-  return (
-    <div class="pg-key" role="group" aria-label="Key">
-      <div class="pg-key-head">
-        <b>Key</b>
-        <button class="icon-btn small" aria-label="Fold the key" onClick={toggle}>
-          <Icon name="x" size={12} />
-        </button>
-      </div>
-      <div class="pg-key-nets">
-        {nets.map(([n, c]) => (
-          <span class="pg-key-net" style={{ '--net': NETWORK_META[n].color } as Record<string, string>}>
-            <i />
-            {netName(n)} <em>{c.toLocaleString()}</em>
-          </span>
-        ))}
-      </div>
-      <div class="pg-key-row">
-        <i class="pg-key-dot big" />
-        <span>
-          Bigger{rings !== null ? ' and nearer you' : ''} the more they matter to you: talk, places and friends you share, and ties to your people.{' '}
-          <button class="link-btn" onClick={onHow}>
-            How, and tune it
-          </button>
-        </span>
-      </div>
-      {rings !== null && (
-        <div class="pg-key-row">
-          <i class="pg-key-ring" /> Rings: the 10, 50, 250 nearest. Slices: circles of people tied to each other (replies, reactions, time in voice, friends, small places), named by the place they share <em>{rings.toLocaleString()}</em>
-        </div>
-      )}
-      <div class="pg-key-row">
-        <i class="pg-key-dot" /> Only seen in a server or group <em>{(vis.shown.people - known).toLocaleString()}</em>
-      </div>
-      {me && (
-        <div class="pg-key-row">
-          <i class="pg-key-line" /> You, in the middle, linked to who you talk with; brighter the more you do
-        </div>
-      )}
-      <div class="pg-key-row">
-        <i class="pg-key-line net" /> Links in the colour of the place's network
-      </div>
-      {multi > 0 && (
-        <div class="pg-key-row">
-          <i class="pg-key-dot two" /> On two networks or more <em>{multi.toLocaleString()}</em>
-        </div>
-      )}
-      <div class="pg-key-row">
-        <i class="pg-key-shape square" /> Server <i class="pg-key-shape diamond" /> Group, bigger the more you are there and the more who matter to you are
-      </div>
-      {crossed > 0 && (
-        <div class="pg-key-row">
-          <i class="pg-key-dot" /> Friends on one account seen in a server of another <em>{crossed.toLocaleString()}</em>
-        </div>
-      )}
-      {same && (
-        <div class="pg-key-row">
-          <i class="pg-key-blob" /> Shaded together: may be one person. Click the shading to merge
-        </div>
-      )}
-    </div>
-  );
-}
 
-type Hover = { node: number; x: number; y: number };
-
-function Tip({ hover, picked, graph, ix, name }: { hover: Signal<Hover | null>; picked: number | null; graph: P.PeopleGraph; ix: Index; name: (g: number) => string }) {
-  const h = hover.value;
-  if (!h || h.node === picked) return null;
-  return (
-    <div class="pg-tip" style={{ left: `${h.x + 14}px`, top: `${h.y + 10}px` }}>
-      <Avatar id={h.node < graph.people.length ? graph.people[h.node].id : graph.places[h.node - graph.people.length].id} name={name(h.node)} url={pic(graph, h.node)} size={32} square={h.node >= graph.people.length} />
-      <span class="pg-tip-text">
-        <b>{name(h.node)}</b>
-        <span>{describe(graph, ix, h.node)}</span>
-      </span>
-    </div>
-  );
-}
-
-/** A node's picture: a person's, a server's icon, a group's. */
-const pic = (graph: P.PeopleGraph, g: number) => (g < graph.people.length ? graph.people[g].pic : graph.places[g - graph.people.length].pic);
-
-/** One line on what a node is. */
-function describe(graph: P.PeopleGraph, ix: Index, g: number): string {
-  const np = graph.people.length;
-  const n = neighbours(ix, g).length;
-  if (g < np) {
-    const p = graph.people[g];
-    return `${p.bot ? 'Bot' : 'Person'} · ${p.networks.map(netName).join(', ')} · in ${n} ${n === 1 ? 'place' : 'places'}`;
-  }
-  const pl = graph.places[g - np];
-  const noun = pl.kind === 'group' ? 'Group' : NETWORK_META[pl.network].spaceNoun[0].toUpperCase() + NETWORK_META[pl.network].spaceNoun.slice(1);
-  return `${noun} · ${netName(pl.network)} · ${n.toLocaleString()} ${n === 1 ? 'person' : 'people'} known${pl.total ? ` of ${pl.total.toLocaleString()}` : ''}`;
-}
-
-function routeOf(graph: P.PeopleGraph, g: number): { profile: Route; chats?: Route } {
-  const np = graph.people.length;
-  if (g < np) {
-    const p = graph.people[g];
-    return p.identity ? { profile: { view: 'profile', identity: p.id } } : { profile: { view: 'profile', person: p.id }, ...(p.dm.length ? { chats: { view: 'people', person: p.id } } : {}) };
-  }
-  const pl = graph.places[g - np];
-  return pl.kind === 'group'
-    ? { profile: { view: 'profile', conv: pl.id }, ...(db.conversations.has(pl.id) ? { chats: { view: 'inbox', conv: pl.id } } : {}) }
-    : { profile: { view: 'profile', space: pl.id }, ...(db.spaces.has(pl.id) ? { chats: { view: 'space', space: pl.id } } : {}) };
-}
-
-function open(graph: P.PeopleGraph, g: number) {
-  go(routeOf(graph, g).profile);
-}
-
-function Card({
-  graph,
-  ix,
-  node,
-  name,
-  onPick,
-  onClose,
-  onFocus,
-  focused,
-  bots,
-  same,
-  onSameDone,
-  onSameUndone,
-  act,
-  imp,
-  tuning,
-  circle,
-  ties,
-  onHow,
-  netOf,
-  group,
-}: {
-  graph: P.PeopleGraph;
-  ix: Index;
-  node: number;
-  name: (g: number) => string;
-  onPick: (g: number) => void;
-  onClose: () => void;
-  onFocus: (q: number | null) => void;
-  focused: number | null;
-  bots: boolean;
-  /** Suggestions with this person in them: the other side, and its node when it is on the graph. */
-  same: { s: P.MatchSuggestion; side: P.MatchSide; at: number | undefined }[];
-  onSameDone: (key: string, merged: boolean) => void;
-  onSameUndone: (merged: boolean) => void;
-  act: P.GraphActivity | null;
-  imp: Importance;
-  tuning: P.GraphTuning;
-  /** The circle they are in, if any. */
-  circle: Circle | null;
-  ties: Ties;
-  onHow: () => void;
-  netOf: (a: number) => P.Network | undefined;
-  /** The Same person? group they are in, when it joins more than two: its card. */
-  group: { n: number; open: () => void } | null;
-}) {
-  const np = graph.people.length;
-  const isPerson = node < np;
-  const r = routeOf(graph, node);
-  const near = neighbours(ix, node);
-  const accountName = (i: number) => {
-    const a = db.accounts.get(graph.accounts[i]);
-    return a ? `${NETWORK_META[a.network].name} · ${a.label}` : 'an account';
+  const onFindSubmit = (val: string) => {
+    const q = val.trim().toLowerCase();
+    if (!q) return;
+    const gr = state.byMass.find((c) => c.name.toLowerCase() === q);
+    const n = state.nodes.find((x) => x.name.toLowerCase() === q) ?? state.nodes.find((x) => x.name.toLowerCase().includes(q));
+    if (gr) toggleItem({ kind: 'place', g: gr.q }, false, !multiAdd);
+    else if (n) toggleItem({ kind: 'person', n }, false, !multiAdd);
+    setFindText('');
   };
-  const accts = isPerson ? graph.people[node].dm : graph.places[node - np].accounts;
-  // The others most alike: people sharing places with this person, or places sharing people with this one.
-  const alike = useMemo(() => {
-    if (isPerson)
-      return sharesWith(ix, node, 40)
-        .filter((s) => bots || !graph.people[s.person].bot)
-        .slice(0, 12)
-        .map((s) => ({ g: s.person, n: s.shared, other: s.otherAccount }));
-    const count = new Map<number, number>();
-    for (const p of near) for (const q of neighbours(ix, p)) if (q !== node) count.set(q, (count.get(q) ?? 0) + 1);
-    return [...count]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 12)
-      .map(([g, n]) => ({ g, n, other: false }));
-  }, [ix, node, bots]);
-  const placeIx = node - np;
+
+  // Suppress unused warning on rev: rev triggers inspector refresh when state mutates in place.
+  void rev;
+
+  const isYouPOV = state.povNodes.length === 1 && !!state.povNodes[0].you;
+  const povNetSet = new Set<string>();
+  for (const fn of state.povNodes) for (const k of fn.netW.keys()) povNetSet.add(k);
+
+  const mDesc = tw.metric === 'share' ? "mutual fraction of each other's time" : 'shared attention time (hours & minutes)';
+
   return (
-    <aside class="pg-card" aria-label={name(node)}>
-      <div class="pg-card-head">
-        <span class="pg-card-pic">
-          <Avatar id={isPerson ? graph.people[node].id : graph.places[placeIx].id} name={name(node)} url={pic(graph, node)} size={44} square={!isPerson} />
-        </span>
-        <span class="pg-card-title">
-          <button class="pg-card-name" onClick={() => go(r.profile)} title="Open their page">
-            {name(node)}
-          </button>
-          <span class="pg-card-nets">
-            {(isPerson ? graph.people[node].networks : [graph.places[placeIx].network]).map((n) => (
-              <NetBadge network={n} size={15} />
-            ))}
-          </span>
-        </span>
-        <button class="icon-btn small" aria-label="Close" onClick={onClose}>
-          <Icon name="x" size={14} />
-        </button>
-      </div>
-      <div class="pg-card-sub">{describe(graph, ix, node)}</div>
-      {accts.length > 0 && (
-        <div class="pg-card-sub">
-          {isPerson ? 'Direct chats on ' : 'Seen by '}
-          {accts.map(accountName).join(', ')}
-        </div>
-      )}
-      {isPerson && graph.people[node].friend?.length ? <div class="pg-card-sub">Friend on {graph.people[node].friend!.map(accountName).join(', ')}</div> : null}
-      {isPerson &&
-        otherAccounts(ix, node, netOf).map(([a, n]) => (
-          <div class="pg-card-sub">
-            Also in {n === 1 ? 'a place' : `${n} places`} only {accountName(a)} sees
-          </div>
-        ))}
-      {isPerson ? (
-        <Talk act={act} flat={act?.people[graph.people[node].id]} friends={imp.friends[node]} what="between you" />
-      ) : (
-        <Talk act={act} flat={act?.places?.[graph.places[placeIx].id]} friends={0} what="of yours here (messages and minutes)" />
-      )}
-      {isPerson && <Why imp={imp} node={node} tuning={tuning} circle={circle} ties={ties} name={name} onPick={onPick} onHow={onHow} />}
-      <div class="pg-card-actions">
-        <button class="btn small" onClick={() => go(r.profile)}>
-          {isPerson ? 'Profile' : 'About'}
-        </button>
-        {r.chats && (
-          <button class="btn small ghost" onClick={() => go(r.chats!)}>
-            {isPerson ? 'Chats' : 'Open'}
-          </button>
-        )}
-        {!isPerson && (
-          <button class="btn small ghost" onClick={() => onFocus(focused === placeIx ? null : placeIx)}>
-            {focused === placeIx ? 'Show all' : 'Only this'}
-          </button>
-        )}
-      </div>
-      {isPerson && same.length > 0 && (
-        <>
-          <h4>Maybe the same person as</h4>
-          {group && (
-            <button class="btn small" onClick={group.open}>
-              <Icon name="merge" size={14} /> All {group.n} together…
+    <div class="pgt-body">
+      <div class="pgt-bar">
+        <div
+          class={`pgt-pov${isYouPOV ? '' : ' custom'}`}
+          title="Current perspective center (double-click any person to view from their perspective)"
+          onClick={() => {
+            if (state.povNodes.length === 1) applySelection([{ kind: 'person', n: state.povNodes[0] }], { fly: true });
+            else applySelection(state.povNodes.map((n) => ({ kind: 'person', n })), { fly: true });
+          }}
+        >
+          {state.povNodes.length === 1 && <AvatarDot state={state} n={state.povNodes[0]} sm />}
+          <span class="pgt-pov-tag">From</span>
+          <span class="pgt-pov-lbl">{isYouPOV ? 'You' : state.povNodes.map((n) => shortText(n.label, state.povNodes.length > 1 ? 10 : 15)).join(' + ')}</span>
+          {!isYouPOV && (
+            <button
+              class="pgt-pov-x"
+              title="Back to You (Y)"
+              aria-label="Reset perspective to You"
+              onClick={(e) => {
+                e.stopPropagation();
+                switchPOV([state.nodes[0]], false);
+              }}
+            >
+              ×
             </button>
           )}
-          <div class="pg-card-list">
-            {same.map(({ s, side, at }) => {
-              return (
-                <div class="pg-same">
-                  <button
-                    class="pg-row"
-                    onClick={() => (at !== undefined ? onPick(at) : go(side.id.startsWith('per_') ? { view: 'profile', person: side.id } : { view: 'profile', identity: side.id }))}
-                    title={s.evidence.map((e) => e.text).join('\n')}
-                  >
-                    {side.identities[0] && <NetBadge network={side.identities[0].network} size={13} />}
-                    <span class="pg-row-name">{side.name}</span>
-                    <span class="pg-n">{Math.round(s.p * 100)}%</span>
-                  </button>
-                  <span class="pg-same-actions">
+        </div>
+
+        <input
+          class="pgt-find"
+          type="search"
+          placeholder="Find person or place…"
+          list="pgt-names"
+          autocomplete="off"
+          value={findText}
+          onInput={(e) => setFindText((e.target as HTMLInputElement).value)}
+          onChange={(e) => onFindSubmit((e.target as HTMLInputElement).value)}
+        />
+        <datalist id="pgt-names">
+          {state.nodes.map((n) => (
+            <option key={`n-${n.i}`} value={n.name} />
+          ))}
+          {state.byMass.map((pl) => (
+            <option key={`g-${pl.q}`} value={pl.name} />
+          ))}
+        </datalist>
+
+        <div class="pgt-seg" role="group" aria-label="Closeness basis">
+          <button aria-pressed={tw.metric === 'time'} title="Shared mutual time spent together (hours & minutes)" onClick={() => updateTw({ metric: 'time' }, { reweigh: true })}>
+            Time
+          </button>
+          <button aria-pressed={tw.metric === 'share'} title="Mutual fraction of each other's social time (%)" onClick={() => updateTw({ metric: 'share' }, { reweigh: true })}>
+            % Share
+          </button>
+        </div>
+
+        <div class="pgt-seg" role="group" aria-label="Time decay half-life">
+          {([
+            [0, 'All', 'All time, no decay'],
+            [1, '1 yr', '1-year half-life'],
+            [2, '2 mo', '2-month half-life'],
+          ] as const).map(([v, lbl, title]) => (
+            <button key={v} aria-pressed={tw.when === v} title={title} onClick={() => updateTw({ when: v }, { reweigh: true })}>
+              {lbl}
+            </button>
+          ))}
+        </div>
+
+        <button class="pgt-btn" aria-pressed={multiAdd || sel.length >= 2} title="Toggle multi-select mode (or Shift+click)" onClick={() => setMultiAdd((m) => !m)}>
+          {sel.length >= 2 ? (
+            <>
+              Selected <span class="pgt-badge">{sel.length}</span>
+            </>
+          ) : multiAdd ? (
+            'Adding…'
+          ) : (
+            'Select +'
+          )}
+        </button>
+
+        <button
+          class="pgt-btn"
+          aria-pressed={tuneOpen}
+          onClick={() => {
+            setTuneOpen((o) => !o);
+            if (!tuneOpen && innerWidth <= 620) setSheetCollapsed(false);
+          }}
+        >
+          Tune
+        </button>
+      </div>
+
+      <div class="pgt-subbar">
+        <div class="pgt-blurb">
+          {isYouPOV ? (
+            <>
+              <b>Nearer = more {mDesc}.</b> Hover anyone to see their groups, ties &amp; strengths live.
+              <span class="pgt-more"> Click to pin · double-click to switch perspective · Shift+click to compare.</span>
+            </>
+          ) : state.povNodes.length === 1 ? (
+            <>
+              <b>Viewing from {state.povNodes[0].name}</b> ({mDesc}, visible places only).
+              <span class="pgt-more">
+                {' '}
+                <b>You</b> have a dashed gold ring.
+              </span>
+            </>
+          ) : (
+            <>
+              <b>Viewing from {state.povNodes.map((n) => shortText(n.label, 12)).join(' + ')}.</b> Shared bridges sit between them.
+            </>
+          )}
+        </div>
+        {state.allNets.length > 1 && (
+          <div class="pgt-nets" aria-label="Filter by platform">
+            <button aria-pressed={filterNets.size === 0} onClick={() => toggleNet('')}>
+              All
+            </button>
+            {state.allNets.map((net) => (
+              <button key={net} aria-pressed={filterNets.has(net)} class={povNetSet.has(net) ? '' : 'empty'} onClick={() => toggleNet(net)}>
+                {netName(net as P.Network)}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div class="pgt-main">
+        <div class="pgt-stage" ref={stageRef}>
+          <canvas class="pgt-cv" ref={cvRef} tabIndex={0} aria-label="People graph canvas" />
+          {sel.length >= 2 && (
+            <div class="pgt-selfloat">
+              {sel.map((s, idx) => {
+                const c = SEL_COLORS[idx % SEL_COLORS.length];
+                const lbl = s.kind === 'person' ? shortText(s.n.name, 18) : shortText(state.places[s.g].name, 18);
+                return (
+                  <span key={idx} class="pgt-selchip" style={{ borderColor: c }}>
+                    <span class="pgt-dot" style={{ background: c }} />
+                    {lbl}
                     <button
-                      class="btn small"
-                      onClick={() =>
-                        void api<{ person: string; undoId?: string }>('/api/matches/merge', { body: { sides: [s.a.id, s.b.id] } })
-                          .then((r) => {
-                            onSameDone(s.key, true);
-                            toast(
-                              {
-                                kind: 'info',
-                                title: 'Merged',
-                                body: `${s.a.name} and ${s.b.name} are one person now.`,
-                                ...(r.undoId
-                                  ? {
-                                      actionLabel: 'Undo',
-                                      action: () =>
-                                        void api('/api/matches/unmerge', { body: { undoId: r.undoId } }).then(
-                                          () => {
-                                            onSameUndone(true);
-                                            toast({ kind: 'info', title: 'Undone', body: `${s.a.name} and ${s.b.name} are separate again.` }, 4000);
-                                          },
-                                          (e) => toast({ kind: 'error', title: 'Could not undo merge', body: (e as Error).message }),
-                                        ),
-                                    }
-                                  : {}),
-                              },
-                              6000,
-                            );
-                          })
-                          .catch((e) => toast({ kind: 'error', title: 'Could not merge', body: (e as Error).message }))
-                      }
+                      aria-label={`Remove ${lbl}`}
+                      onClick={() => {
+                        const next = sel.filter((_, i) => i !== idx);
+                        applySelection(next);
+                      }}
                     >
-                      Merge
-                    </button>
-                    <button
-                      class="btn small ghost"
-                      onClick={() =>
-                        void api('/api/matches/decide', { body: { key: s.key, decision: 'no' } })
-                          .then(() => {
-                            onSameDone(s.key, false);
-                            toast(
-                              {
-                                kind: 'info',
-                                title: 'Not the same',
-                                body: `${s.a.name} and ${s.b.name} won't be suggested together again.`,
-                                actionLabel: 'Undo',
-                                action: () =>
-                                  void api('/api/matches/decide', { body: { key: s.key, undo: true } }).then(
-                                    () => onSameUndone(false),
-                                    (e) => toast({ kind: 'error', title: 'Could not undo that', body: (e as Error).message }),
-                                  ),
-                              },
-                              6000,
-                            );
-                          })
-                          .catch((e) => toast({ kind: 'error', title: 'Could not save that', body: (e as Error).message }))
-                      }
-                    >
-                      Not the same
+                      ×
                     </button>
                   </span>
-                </div>
+                );
+              })}
+            </div>
+          )}
+          <div class="pgt-zoom">
+            <button title="Zoom in (+)" aria-label="Zoom in" onClick={() => canvasRef.current?.zoom(1.4)}>
+              +
+            </button>
+            <button title="Zoom out (-)" aria-label="Zoom out" onClick={() => canvasRef.current?.zoom(1 / 1.4)}>
+              −
+            </button>
+            <button title="Fit close circle, then everyone (0)" aria-label="Fit view" onClick={() => canvasRef.current?.fitToggle()}>
+              ⤢
+            </button>
+            <button title="Fit pinned connections (F)" aria-label="Fit selection" onClick={() => canvasRef.current?.fitTies()}>
+              ◎
+            </button>
+          </div>
+        </div>
+
+        <div class={`pgt-aside${sheetCollapsed ? ' collapsed' : ''}`}>
+          <Inspector
+            state={state}
+            tw={tw}
+            sel={sel}
+            selMode={selMode}
+            multiAdd={multiAdd}
+            hover={hover}
+            sheetCollapsed={sheetCollapsed}
+            onToggleSheet={() => setSheetCollapsed((c) => !c)}
+            onHoverPlace={(g) => canvasRef.current?.setExternalHoverPlace(g)}
+            onPick={(item, add, fly) => toggleItem(item, add, fly)}
+            onSetSelection={applySelection}
+            onSetSelMode={(m) => {
+              setSelMode(m);
+              if (state.povNodes.length > 1) applyPOV(state, tw, m);
+              canvasRef.current?.setSelection(sel, m);
+            }}
+            onToggleMultiAdd={() => setMultiAdd((m) => !m)}
+            onSwitchPOV={(ns) => switchPOV(ns, false)}
+            onFitSel={() => canvasRef.current?.fitTies()}
+            onTogglePlace={(g, on) => {
+              state.places[g].on = on;
+              reweigh();
+            }}
+            onToggleNet={toggleNet}
+          />
+
+          {tuneOpen && (
+            <aside class="pgt-tweaks" aria-label="Graph settings">
+              <div class="pgt-panel-mode">
+                <span class="pgt-tag">Settings</span>
+                <button class="pgt-x" aria-label="Close settings" onClick={() => setTuneOpen(false)}>
+                  ×
+                </button>
+              </div>
+              <h3>Shared attention time</h3>
+              <p class="pgt-note">
+                Every interaction is measured in <b>minutes</b> of shared attention (split across active speakers <code>1/(k−1)</code> in group chats and voice calls).
+              </p>
+              <label class="pgt-trow">
+                Reciprocity (geometric mean)
+                <input type="checkbox" checked={tw.mutual} onChange={(e) => updateTw({ mutual: (e.target as HTMLInputElement).checked }, { reweigh: true })} />
+              </label>
+              <label class="pgt-trow" title="0 = direct time only; higher lifts 2-hop friends via time-allocation Markov walk">
+                Multi-hop reach
+                <input
+                  type="range"
+                  min="0"
+                  max="0.6"
+                  step="0.05"
+                  value={tw.hops}
+                  onInput={(e) => updateTw({ hops: +(e.target as HTMLInputElement).value }, { reweigh: true })}
+                />
+                <span class="pgt-val">{tw.hops.toFixed(2).replace(/\.?0+$/, '')}</span>
+              </label>
+              <h4>Time channels (1.0 = real minutes)</h4>
+              {TIME_CHANNELS.map((ch, idx) => (
+                <label key={ch.short} class="pgt-trow">
+                  {ch.label}
+                  <input
+                    type="range"
+                    min="0"
+                    max="3"
+                    step="0.1"
+                    value={tw.w[idx]}
+                    onInput={(e) => {
+                      const nextW = [...tw.w] as [number, number, number, number];
+                      nextW[idx] = +(e.target as HTMLInputElement).value;
+                      updateTw({ w: nextW }, { reweigh: true });
+                    }}
+                  />
+                  <span class="pgt-val">{tw.w[idx].toFixed(1).replace(/\.0$/, '')}</span>
+                </label>
+              ))}
+              <button
+                class="pgt-btn sm"
+                style={{ marginTop: '8px' }}
+                onClick={() => {
+                  state.places.forEach((pl) => (pl.on = true));
+                  setFilterNets(new Set());
+                  setTw(DEFAULT_SETTINGS);
+                  reweigh(DEFAULT_SETTINGS, new Set(), selMode);
+                }}
+              >
+                Reset to real minutes
+              </button>
+
+              <h4>Places left out</h4>
+              <div class="pgt-chips">
+                {state.places.filter((pl) => !pl.on && !pl.isDM).length ? (
+                  state.places
+                    .filter((pl) => !pl.on && !pl.isDM)
+                    .map((pl) => (
+                      <button
+                        key={pl.q}
+                        title="Count this place again"
+                        onClick={() => {
+                          pl.on = true;
+                          reweigh();
+                        }}
+                      >
+                        {shortText(pl.name, 22)} ×
+                      </button>
+                    ))
+                ) : (
+                  <span class="pgt-note">None.</span>
+                )}
+              </div>
+
+              <details class="pgt-details">
+                <summary>Blobs &amp; layout</summary>
+                <label class="pgt-trow">
+                  Blob smoothness
+                  <input type="range" min="10" max="54" step="2" value={tw.sminK} onInput={(e) => updateTw({ sminK: +(e.target as HTMLInputElement).value })} />
+                  <span class="pgt-val">{tw.sminK}</span>
+                </label>
+                <label class="pgt-trow">
+                  Places drawn
+                  <input type="range" min="0" max="24" step="1" value={tw.many} onInput={(e) => updateTw({ many: +(e.target as HTMLInputElement).value })} />
+                  <span class="pgt-val">{tw.many}</span>
+                </label>
+                <label class="pgt-trow">
+                  Smoothly carve non-members
+                  <input type="checkbox" checked={tw.carve} onChange={(e) => updateTw({ carve: (e.target as HTMLInputElement).checked })} />
+                </label>
+                <label class="pgt-trow">
+                  Peer pull
+                  <input type="range" min="0" max="4" step="0.05" value={tw.pull} onInput={(e) => updateTw({ pull: +(e.target as HTMLInputElement).value }, { heat: true })} />
+                </label>
+                <label class="pgt-trow">
+                  Center pull
+                  <input type="range" min="0" max="5" step="0.05" value={tw.you} onInput={(e) => updateTw({ you: +(e.target as HTMLInputElement).value }, { heat: true })} />
+                </label>
+                <label class="pgt-trow">
+                  Background lines
+                  <select value={tw.lines} onChange={(e) => updateTw({ lines: (e.target as HTMLSelectElement).value as TimeSettings['lines'] })}>
+                    <option value="strong">Each person&apos;s closest</option>
+                    <option value="picked">Only active&apos;s</option>
+                    <option value="all">All, faint</option>
+                  </select>
+                </label>
+                <label class="pgt-trow">
+                  Offscreen edge markers
+                  <input type="checkbox" checked={tw.edge} onChange={(e) => updateTw({ edge: (e.target as HTMLInputElement).checked })} />
+                </label>
+                <label class="pgt-trow">
+                  Small map
+                  <input type="checkbox" checked={tw.mini} onChange={(e) => updateTw({ mini: (e.target as HTMLInputElement).checked })} />
+                </label>
+                <label class="pgt-trow">
+                  Wheel
+                  <select value={tw.wheel} onChange={(e) => updateTw({ wheel: (e.target as HTMLSelectElement).value as TimeSettings['wheel'] })}>
+                    <option value="auto">Mouse zooms, touchpad pans</option>
+                    <option value="zoom">Always zooms</option>
+                    <option value="pan">Always pans</option>
+                  </select>
+                </label>
+              </details>
+            </aside>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface InspectorProps {
+  state: TimeGraphState;
+  tw: TimeSettings;
+  sel: SelItem[];
+  selMode: 'shared' | 'union';
+  multiAdd: boolean;
+  hover: { n: TNode | null; g: number };
+  sheetCollapsed: boolean;
+  onToggleSheet: () => void;
+  onHoverPlace: (g: number) => void;
+  onPick: (item: SelItem, add: boolean, fly: boolean) => void;
+  onSetSelection: (sel: SelItem[], opts?: { fly?: boolean }) => void;
+  onSetSelMode: (m: 'shared' | 'union') => void;
+  onToggleMultiAdd: () => void;
+  onSwitchPOV: (ns: TNode[]) => void;
+  onFitSel: () => void;
+  onTogglePlace: (g: number, on: boolean) => void;
+  onToggleNet: (net: string) => void;
+}
+
+function Inspector(props: InspectorProps) {
+  const { state, tw, sel, selMode, multiAdd, hover, sheetCollapsed } = props;
+
+  // Decide what the always-on side panel outlines right now:
+  // 1) Whatever is currently hovered on the canvas
+  // 2) Otherwise pinned selection (single or multi-select comparison)
+  // 3) Otherwise current perspective overview
+  let mode: 'hover' | 'pin' | 'multi' | 'overview' = 'overview';
+  let item: SelItem | null = null;
+  if (hover.n) {
+    mode = 'hover';
+    item = { kind: 'person', n: hover.n };
+  } else if (hover.g >= 0) {
+    mode = 'hover';
+    item = { kind: 'place', g: hover.g };
+  } else if (sel.length === 1) {
+    mode = 'pin';
+    item = sel[0];
+  } else if (sel.length >= 2) {
+    mode = 'multi';
+  } else {
+    mode = 'overview';
+    item = state.povNodes.length === 1 ? { kind: 'person', n: state.povNodes[0] } : null;
+  }
+
+  const placeChip = (q: number, extra?: string) => {
+    if (q < 0) {
+      return (
+        <span key={`neg-${q}`} class="pgt-pill">
+          <span class="pgt-dot hollow" />
+          {q === -1 ? 'Direct chat' : 'Elsewhere'}
+          {extra && <small>{extra}</small>}
+        </span>
+      );
+    }
+    const pl = state.places[q];
+    if (!pl) return null;
+    if (pl.isDM) {
+      return (
+        <span key={q} class="pgt-pill">
+          <span class="pgt-dot hollow" />
+          {pl.name}
+          {extra && <small>{extra}</small>}
+        </span>
+      );
+    }
+    return (
+      <button
+        key={q}
+        onMouseEnter={() => props.onHoverPlace(q)}
+        onMouseLeave={() => props.onHoverPlace(-1)}
+        onClick={(e) => props.onPick({ kind: 'place', g: q }, e.shiftKey || e.ctrlKey || e.metaKey, !(e.shiftKey || e.ctrlKey || e.metaKey || multiAdd))}
+      >
+        <span class="pgt-dot" style={{ background: placeColor(pl) }} />
+        {shortText(pl.name, 24)}
+        {extra && <small>{extra}</small>}
+      </button>
+    );
+  };
+
+  const whereText = (e: TPair) => {
+    if (!e.pw.length) return '';
+    const p0 = e.pw[0][0];
+    const pl = p0 >= 0 ? state.places[p0] : null;
+    const nm = pl ? (pl.isDM ? pl.name : shortText(pl.name, 19)) : 'Direct';
+    return nm + (e.pw.length > 1 ? ` +${e.pw.length - 1}` : '');
+  };
+
+  const PersonRow = ({ n, w, sub, top, bot, showAdd }: { n: TNode; w: number; sub?: string; top: string; bot?: string; showAdd: boolean }) => (
+    <button
+      class="pgt-tie"
+      onClick={(e) => props.onPick({ kind: 'person', n }, e.shiftKey || e.ctrlKey || e.metaKey, !(e.shiftKey || e.ctrlKey || e.metaKey || multiAdd))}
+    >
+      <AvatarDot state={state} n={n} />
+      <span class="pgt-nm">
+        {n.name}
+        {sub && <small>{sub}</small>}
+      </span>
+      <span class="pgt-stat">
+        <b>{top}</b>
+        {bot && <small>{bot}</small>}
+      </span>
+      <span class="pgt-w">
+        <i style={{ width: `${Math.round(Math.min(1, w) * 100)}%` }} />
+      </span>
+      {showAdd && (
+        <span
+          class="pgt-add"
+          title="Add to selection"
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onPick({ kind: 'person', n }, true, false);
+          }}
+        >
+          +
+        </span>
+      )}
+    </button>
+  );
+
+  const mobileToggle = (
+    <button class="pgt-sheet-btn" onClick={props.onToggleSheet}>
+      {sheetCollapsed ? 'Expand ▲' : 'Hide ▼'}
+    </button>
+  );
+
+  if ((mode === 'hover' || mode === 'pin' || mode === 'overview') && item?.kind === 'person') {
+    const n = item.n;
+    const isCenter = state.povNodes.length === 1 && state.povNodes[0] === n;
+    const singlePin = sel.length === 1 && sel[0].kind === 'person' ? sel[0].n : null;
+    const refNode = mode === 'hover' && singlePin && singlePin !== n ? singlePin : state.povNodes.length === 1 ? state.povNodes[0] : state.nodes[0];
+    const tieRef = n !== refNode ? n.adj.find((x) => x.n === refNode) : undefined;
+    const pNets = (n.nets.length ? n.nets : [...n.netW.keys()])
+      .filter((net) => !n.you || (n.netW.get(net) ?? 0) > 0)
+      .sort((a, b) => (n.netW.get(b) ?? 0) - (n.netW.get(a) ?? 0))
+      .slice(0, 6);
+    const totN = [...n.netW.values()].reduce((t, x) => t + x, 0) || 1;
+    const routes = !n.you ? routeForPerson(n) : null;
+
+    return (
+      <aside class="pgt-panel" aria-live="polite">
+        <div class="pgt-panel-mode">
+          <span class={`pgt-tag${mode === 'hover' ? ' live' : mode === 'pin' ? ' pin' : ''}`}>{mode === 'hover' ? 'Hovering' : mode === 'pin' ? 'Pinned' : 'Overview'}</span>
+          <span>
+            {mode === 'pin' ? (
+              <button class="pgt-x" title="Unpin (Esc)" onClick={() => props.onSetSelection([])}>
+                × Unpin
+              </button>
+            ) : (
+              mobileToggle
+            )}
+          </span>
+        </div>
+
+        <h3 class="pgt-title">
+          <AvatarDot state={state} n={n} />
+          <span>{n.name}</span>
+        </h3>
+
+        {pNets.length > 0 && (
+          <div class="pgt-chips">
+            {pNets.map((net) => {
+              const share = Math.round(((n.netW.get(net) ?? 0) / totN) * 100);
+              return (
+                <button key={net} title={`Filter graph to ${netName(net as P.Network)}`} onClick={() => props.onToggleNet(net)}>
+                  {netName(net as P.Network)}
+                  {share > 0 && <small>{share}%</small>}
+                </button>
               );
             })}
           </div>
-        </>
-      )}
-      {isPerson && near.length > 0 && (
-        <>
-          <h4>In {near.length === 1 ? 'one place' : `${near.length} places`}</h4>
-          <div class="pg-card-list">
-            {near.slice(0, 12).map((g) => (
-              <button class="pg-row" onClick={() => onPick(g)}>
-                <Avatar id={graph.places[g - np].id} name={name(g)} url={pic(graph, g)} size={20} square network={graph.places[g - np].network} />
-                <span class="pg-row-name">{name(g)}</span>
+        )}
+
+        {mode !== 'hover' && (
+          <div class="pgt-actions">
+            {!isCenter ? (
+              <button class="pgt-btn primary sm" onClick={() => props.onSwitchPOV([n])}>
+                View from {n.you ? 'You' : shortText(n.label, 14)}
               </button>
-            ))}
-            {near.length > 12 && <span class="pg-more">and {near.length - 12} more</span>}
+            ) : !n.you ? (
+              <button class="pgt-btn sm" onClick={() => props.onSwitchPOV([state.nodes[0]])}>
+                Back to You
+              </button>
+            ) : null}
+            {mode === 'pin' && (
+              <button class="pgt-btn sm" aria-pressed={multiAdd} onClick={props.onToggleMultiAdd}>
+                + Compare
+              </button>
+            )}
+            {mode === 'pin' && routes && (
+              <button class="pgt-btn sm" onClick={() => go(routes.profile)}>
+                Profile
+              </button>
+            )}
+            {mode === 'pin' && routes?.chat && (
+              <button class="pgt-btn sm" onClick={() => go(routes.chat!)}>
+                Chat
+              </button>
+            )}
           </div>
-        </>
-      )}
-      {alike.length > 0 && (
-        <>
-          <h4>{isPerson ? 'Shares places with' : 'Shares people with'}</h4>
-          <div class="pg-card-list">
-            {alike.map((s) => (
-              <button class="pg-row" onClick={() => onPick(s.g)}>
-                <Avatar id={s.g < np ? graph.people[s.g].id : graph.places[s.g - np].id} name={name(s.g)} url={pic(graph, s.g)} size={20} square={s.g >= np} />
-                <span class="pg-row-name">{name(s.g)}</span>
-                {s.other && (
-                  <span class="pg-tag" title="You have direct chats with each of them, on different accounts">
-                    other account
+        )}
+
+        {tieRef && mode === 'hover' && singlePin === refNode ? (
+          <div class="pgt-pair hi">
+            <div class="pgt-pair-hd">
+              <AvatarDot state={state} n={refNode} sm /> {shortText(refNode.label, 11)} ↔ <AvatarDot state={state} n={n} sm /> {shortText(n.label, 11)}
+            </div>
+            <p class="pgt-note">
+              <b>{fmtMin(tieRef.e.mins)}</b> mutual ({fmtPct(tieRef.e.mins / (refNode.totMin + SHARE_PRIOR))} of {refNode.you ? 'your' : `${shortText(refNode.label, 10)}'s`} time) ·{' '}
+              {recipText(tieRef.e, refNode)}
+            </p>
+            <div class="pgt-chips">{tieRef.e.pw.slice(0, 4).map(([q, m]) => placeChip(q, ` ${fmtMin(m)}`))}</div>
+          </div>
+        ) : !isCenter ? (
+          <>
+            <h4>With {refNode.you ? 'you' : shortText(refNode.label, 16)}</h4>
+            {tieRef ? (
+              <>
+                <p class="pgt-big">
+                  {fmtMin(tieRef.e.mins)} · {fmtPct(tieRef.e.mins / (refNode.totMin + SHARE_PRIOR))} of {refNode.you ? 'your' : `${shortText(refNode.label, 12)}'s`} time
+                </p>
+                <div class="pgt-meta">
+                  <span>
+                    Rank <b>#{n.rank + 1}</b>/{state.nFocal}
                   </span>
-                )}
-                <span class="pg-n">{s.n}</span>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-    </aside>
-  );
-}
+                  <span>
+                    Their share <b>{fmtPct(tieRef.e.mins / (n.totMin + SHARE_PRIOR))}</b>
+                  </span>
+                  <span>{recipText(tieRef.e, refNode)}</span>
+                </div>
+                <ul class="pgt-why">
+                  {channelBreakdown(tieRef.e, tw).map((x) => (
+                    <li key={x.k}>
+                      <b>{fmtMin(x.m)}</b> {TIME_CHANNELS[x.k].short}
+                    </li>
+                  ))}
+                </ul>
+                <div class="pgt-chips">{tieRef.e.pw.slice(0, 5).map(([q, m]) => placeChip(q, ` ${fmtMin(m)}`))}</div>
+              </>
+            ) : n.indirectRank >= 0 ? (
+              <p class="pgt-note">
+                No direct time seen with {refNode.you ? 'you' : shortText(refNode.label, 14)}, but <b>#{n.indirectRank + 1} in their 2-hop circle</b>.
+              </p>
+            ) : (
+              <p class="pgt-note">No direct time seen with {refNode.you ? 'you' : shortText(refNode.label, 14)}.</p>
+            )}
+          </>
+        ) : (
+          <>
+            <div class="pgt-meta">
+              <span>
+                Visible time <b>{fmtMin(n.totMin)}</b>
+              </span>
+              <span>
+                People <b>{state.ranked.length}</b>
+              </span>
+              <span>
+                Places <b>{state.byMass.filter((g) => g.on && g.all.length >= 3).length}</b>
+              </span>
+            </div>
+            {!n.you && (
+              <p class="pgt-note">
+                Viewing from <b>{n.name}</b> across places you can see (their private DMs aren&apos;t visible).
+              </p>
+            )}
+          </>
+        )}
 
-/**
- * Why someone is the size they are: each signal's part of their importance, as a bar against the most anyone has, with
- * what it counted; their circle, and who they are most tied to.
- */
-function Why({ imp, node, tuning, circle, ties, name, onPick, onHow }: { imp: Importance; node: number; tuning: P.GraphTuning; circle: Circle | null; ties: Ties; name: (g: number) => string; onPick: (g: number) => void; onHow: () => void }) {
-  const K = GRAPH_WEIGHT_KEYS.length;
-  const parts = GRAPH_WEIGHT_KEYS.map((k, i) => ({ k, v: imp.parts[node * K + i] })).filter((x) => x.v > 0.005);
-  const top = imp.top || 1;
-  const tied = useMemo(() => {
-    const out: [number, number, number][] = [];
-    for (let k = ties.start[node]; k < ties.start[node + 1]; k++) out.push([ties.to[k], ties.w[k], ties.voice[k]]);
-    return out.sort((a, b) => b[1] - a[1]).slice(0, 4);
-  }, [ties, node]);
-  const what: Record<P.GraphWeightKey, string> = {
-    talk: `${Math.round(imp.talk[node]).toLocaleString()} counted`,
-    places: '',
-    friends: `${imp.friends[node]}`,
-    listed: '',
-    networks: '',
-    circle: '',
-  };
-  return (
-    <div class="pg-why">
-      <h4>
-        Why this size <span class="pg-n">{Math.round(imp.score[node] * 100)}% of the most</span>
-      </h4>
-      {parts.length === 0 ? (
-        <div class="pg-card-sub">Nothing counted for them yet: no talk with you, and nothing shared but this place.</div>
-      ) : (
-        parts.map(({ k, v }) => (
-          <div class="pg-why-row" title={SIGNALS[k].about}>
-            <span class="pg-why-label">{SIGNALS[k].label}</span>
-            <span class="pg-why-bar">
-              <i style={{ width: `${Math.min(100, (v / top) * 100).toFixed(1)}%` }} />
-            </span>
-            <span class="pg-n">{what[k] || `+${Math.round((v / top) * 100)}`}</span>
-          </div>
-        ))
-      )}
-      {circle && <div class="pg-card-sub">In the circle {circle.name} ({circle.members.length.toLocaleString()} people)</div>}
-      {tied.length > 0 && (
-        <div class="pg-card-sub">
-          Most tied to{' '}
-          {tied.map(([g, , voice], i) => (
-            <>
-              {i > 0 && ', '}
-              <button class="link-btn" onClick={() => onPick(g)}>
-                {name(g)}
-              </button>
-              {voice >= 0.5 && <span class="pg-n" title="Mostly time in a voice channel together"> (voice)</span>}
-            </>
-          ))}
-        </div>
-      )}
-      <button class="link-btn pg-why-how" onClick={onHow}>
-        How importance works{tuning.fitted ? ' (fitted to you)' : ''}
-      </button>
-    </div>
-  );
-}
+        <h4>Groups &amp; servers ({n.mem.length})</h4>
+        {n.mem.length ? <div class="pgt-chips">{n.mem.slice(0, 8).map((m) => placeChip(m.q, ` ${fmtMin(m.x)}`))}</div> : <p class="pgt-note">Direct chats only.</p>}
 
-/**
- * How importance is worked out, and your weights for it: a slider per signal and for how fast talk fades, tried on the
- * graph as they move; Fit to me finds the weights that best picked out, six months ago, who you went on to talk with.
- * Save keeps them on the hub; Defaults forgets them. With the voice log on, how much time in voice together ties two people.
- */
-function Tuning({ voice, tuning, saved, onTry, onSaved, onClose, fitNow }: { voice: boolean; tuning: P.GraphTuning; saved: P.GraphTuning | null; onTry: (t: P.GraphTuning) => void; onSaved: (t: P.GraphTuning | null) => void; onClose: () => void; fitNow: () => Fit | null }) {
-  const [fitting, setFitting] = useState(false);
-  const [result, setResult] = useState<Fit | null | 'none'>(null);
-  const changed = JSON.stringify(tuning) !== JSON.stringify(saved ?? DEFAULT_TUNING);
-  const save = (t: P.GraphTuning | null) =>
-    void api<P.GraphTuning | null>('/api/graph/tuning', { method: 'PUT', body: { tuning: t } })
-      .then((v) => {
-        onSaved(v);
-        toast({ kind: 'info', title: t ? 'Importance tuned' : 'Importance back to the defaults', body: t ? 'Your weights are kept on the hub, for every device.' : 'The weights everyone starts with.' });
-      })
-      .catch((e) => toast({ kind: 'error', title: 'Could not save', body: (e as Error).message }));
-  const runFit = () => {
-    setFitting(true);
-    // Let the button show it is working before the fit holds the page for a moment.
-    setTimeout(() => {
-      const f = fitNow();
-      setFitting(false);
-      setResult(f ?? 'none');
-      if (f) onTry(f.tuning);
-    }, 30);
-  };
-  return (
-    <aside class="pg-card pg-tune" aria-label="How importance works">
-      <div class="pg-card-head">
-        <span class="pg-card-title">
-          <b class="pg-card-name">How importance works</b>
-        </span>
-        <button class="icon-btn small" aria-label="Close" onClick={onClose}>
-          <Icon name="x" size={14} />
-        </button>
-      </div>
-      <div class="pg-card-sub">
-        Each person's importance adds up these signals, each times its weight, and is shown against the most anyone has. It sizes them, and on rings puts them nearer you. Move a weight to try it on the
-        graph.
-      </div>
-      {result === 'none' && <div class="pg-card-sub">Too little talk in the last six months to fit to.</div>}
-      {result && result !== 'none' && (
-        <div class="pg-card-sub pg-tune-fit">
-          Of the {result.of} people you talked with most in the last six months, the weights you had put {result.before} of them in the top {result.of} six months before; these put {result.after}. Save to keep
-          them.
-        </div>
-      )}
-      {!result && tuning.fitted && (
-        <div class="pg-card-sub pg-tune-fit">
-          Fitted {new Date(tuning.fitted.at).toLocaleDateString()}: they found {Math.round(tuning.fitted.after * 100)}% of who you went on to talk with most, against {Math.round(tuning.fitted.before * 100)}% before.
-        </div>
-      )}
-      <div class="pg-card-actions">
-        <button class="btn small" disabled={fitting} onClick={runFit} title="Find the weights that best picked out, six months ago, who you went on to talk with most">
-          {fitting ? 'Fitting…' : 'Fit to me'}
-        </button>
-        <button class="btn small" disabled={!changed} onClick={() => save(tuning)}>
-          Save
-        </button>
-        <button class="btn small ghost" disabled={!saved} onClick={() => save(null)}>
-          Defaults
-        </button>
-      </div>
-      {GRAPH_WEIGHT_KEYS.map((k) => (
-        <label class="pg-tune-row">
-          <span class="pg-tune-head">
-            <b>{SIGNALS[k].label}</b>
-            <span class="pg-n">{tuning.weights[k].toFixed(2)}</span>
-          </span>
-          <input type="range" min={0} max={3} step={0.05} value={tuning.weights[k]} aria-label={`${SIGNALS[k].label} weight`} onInput={(e) => onTry({ ...tuning, weights: { ...tuning.weights, [k]: Number((e.target as HTMLInputElement).value) }, fitted: undefined })} />
-          <span class="pg-tune-about">{SIGNALS[k].about}</span>
-        </label>
-      ))}
-      {voice && (
-        <label class="pg-tune-row">
-          <span class="pg-tune-head">
-            <b>Voice together</b>
-            <span class="pg-n">{(tuning.voice ?? 1).toFixed(2)}</span>
-          </span>
-          <input type="range" min={0} max={3} step={0.05} value={tuning.voice ?? 1} aria-label="Voice together weight" onInput={(e) => onTry({ ...tuning, voice: Number((e.target as HTMLInputElement).value), fitted: undefined })} />
-          <span class="pg-tune-about">How much time two people spend in a voice channel together ties them, against their replies and reactions (from the voice log).</span>
-        </label>
-      )}
-      <label class="pg-tune-row">
-        <span class="pg-tune-head">
-          <b>Talk fades</b>
-          <span class="pg-n">by two thirds every {tuning.fade} months</span>
-        </span>
-        <input type="range" min={3} max={60} step={1} value={tuning.fade} aria-label="Months for talk to fade" onInput={(e) => onTry({ ...tuning, fade: Number((e.target as HTMLInputElement).value), fitted: undefined })} />
-      </label>
-    </aside>
-  );
-}
-
-/** A Same person? group: the people it joins, their accounts, why. */
-interface Group {
-  sides: P.MatchSide[];
-  pairs: P.MatchSuggestion[];
-  p: number;
-}
-
-/** One of a side's accounts, short: its handle, else its name, else its network. */
-const accountLabel = (i: P.MatchSide['identities'][number]) => (i.handle && i.network !== 'email' ? i.handle : (i.name ?? netName(i.network)));
-const pct = (p: number) => `${Math.round(p * 100)}%`;
-
-/**
- * The merge card for a Same person? group: everyone in it, ticked. Merge them all, or untick some and merge the rest
- * (the unticked stay suggested); "Not them" turns down every pair with one person in it, and "Not the same" all of
- * them, each with Undo.
- */
-function SameCard({ group, at, onPick, onClose, onDone, onUndone }: { group: Group; at: (id: string) => number | undefined; onPick: (g: number) => void; onClose: () => void; onDone: (merged: boolean, keys: string[]) => void; onUndone: () => void }) {
-  const [ticked, setTicked] = useState(() => new Set(group.sides.map((x) => x.id)));
-  const [busy, setBusy] = useState(false);
-  useEffect(() => setTicked(new Set(group.sides.map((x) => x.id))), [group]);
-  const chosen = group.sides.filter((x) => ticked.has(x.id));
-  const all = chosen.length === group.sides.length;
-  const n = group.sides.length;
-  const merge = async () => {
-    setBusy(true);
-    try {
-      await api('/api/matches/merge', { body: { sides: chosen.map((x) => x.id) } });
-      toast({ kind: 'info', title: 'Merged', body: `${chosen.map((x) => x.name).join(' and ')} are one person now. Split them again from their profile.` }, 4000);
-      onDone(true, []);
-    } catch (e) {
-      toast({ kind: 'error', title: 'Could not merge', body: (e as Error).message });
-    }
-    setBusy(false);
-  };
-  const turnDown = async (keys: string[], body: string) => {
-    setBusy(true);
-    try {
-      for (const key of keys) await api('/api/matches/decide', { body: { key, decision: 'no' } });
-    } catch (e) {
-      toast({ kind: 'error', title: 'Could not save that', body: (e as Error).message });
-      setBusy(false);
-      return;
-    }
-    setBusy(false);
-    onDone(false, keys);
-    toast(
-      {
-        kind: 'info',
-        title: 'Not the same',
-        body,
-        actionLabel: 'Undo',
-        action: () =>
-          void Promise.all(keys.map((key) => api('/api/matches/decide', { body: { key, undo: true } }))).then(onUndone, (e) => toast({ kind: 'error', title: 'Could not undo that', body: (e as Error).message })),
-      },
-      6000,
+        <h4>Closest people ({isCenter ? n.adj.length : Math.max(0, n.adj.length - (tieRef ? 1 : 0))})</h4>
+        {(isCenter ? n.adj : n.adj.filter((x) => x.n !== refNode)).slice(0, 35).map((x, k) => {
+          const myP = x.e.mins / (n.totMin + SHARE_PRIOR);
+          const top = tw.metric === 'share' ? fmtPct(myP) : fmtMin(x.e.mins);
+          const bot = tw.metric === 'share' ? fmtMin(x.e.mins) : fmtPct(myP);
+          return <PersonRow key={x.n.i} n={x.n} w={byRank(k)} sub={whereText(x.e)} top={top} bot={bot} showAdd={mode !== 'hover'} />;
+        })}
+      </aside>
     );
-  };
-  const notThem = (side: P.MatchSide) =>
-    turnDown(
-      group.pairs.filter((p) => p.a.id === side.id || p.b.id === side.id).map((p) => p.key),
-      `${side.name} won't be suggested with ${n === 2 ? group.sides.find((x) => x.id !== side.id)!.name : 'the others'} again.`,
-    );
-  return (
-    <aside class="pg-card pg-same-card" aria-label="May be one person">
-      <div class="pg-card-head">
-        <span class="pg-same-icon">
-          <Icon name="merge" size={20} />
-        </span>
-        <span class="pg-card-title">
-          <b class="pg-card-name">May be one person</b>
-          <span class="pg-card-sub">
-            {n === 2 ? `2 accounts · ${pct(group.p)} likely` : `${n} accounts · each pair ${pct(group.p)} likely or more`}
-          </span>
-        </span>
-        <button class="icon-btn small" aria-label="Close" onClick={onClose}>
-          <Icon name="x" size={14} />
-        </button>
-      </div>
-      <div class="pg-same-sides">
-        {group.sides.map((side) => {
-          const g = at(side.id);
-          return (
-            <div class="pg-same-side">
-              <input
-                type="checkbox"
-                checked={ticked.has(side.id)}
-                aria-label={`Merge ${side.name}`}
-                onChange={(e) => {
-                  const next = new Set(ticked);
-                  if ((e.target as HTMLInputElement).checked) next.add(side.id);
-                  else next.delete(side.id);
-                  setTicked(next);
-                }}
-              />
-              <button class="pg-row" title={g !== undefined ? 'Show them on the graph' : 'Open their profile'} onClick={() => (g !== undefined ? onPick(g) : go(side.id.startsWith('per_') ? { view: 'profile', person: side.id } : { view: 'profile', identity: side.id }))}>
-                <Avatar id={side.id} name={side.name} url={side.avatar} size={28} network={side.identities.length === 1 ? side.identities[0].network : undefined} />
-                <span class="pg-same-name">
-                  <span class="pg-row-name">{side.name}</span>
-                  <small>
-                    {side.identities.slice(0, 3).map((i) => (
-                      <span>
-                        <NetBadge network={i.network} size={11} /> {accountLabel(i)}
-                      </span>
-                    ))}
-                    {side.identities.length > 3 && <span>+{side.identities.length - 3}</span>}
-                    {g === undefined && <span>not on the graph</span>}
-                  </small>
-                </span>
+  }
+
+  if ((mode === 'hover' || mode === 'pin') && item?.kind === 'place') {
+    const gr = state.places[item.g];
+    const share = new Map<number, number>();
+    gr.all.forEach((m) => m.n.mem.forEach((o) => { if (o.q !== gr.q) share.set(o.q, (share.get(o.q) ?? 0) + 1); }));
+    const kindLbl = (gr.kind === 'space' ? 'Server' : 'Group chat') + (gr.net ? ' on ' + netName(gr.net as P.Network) : '');
+    const web = computeSingleWeb(state, item);
+    const placeRoute = routeForPlace(gr);
+
+    return (
+      <aside class="pgt-panel" aria-live="polite">
+        <div class="pgt-panel-mode">
+          <span class={`pgt-tag${mode === 'hover' ? ' live' : ' pin'}`}>{mode === 'hover' ? 'Hovering' : 'Pinned'}</span>
+          <span>
+            {mode === 'pin' ? (
+              <button class="pgt-x" title="Unpin (Esc)" onClick={() => props.onSetSelection([])}>
+                × Unpin
               </button>
-              {n > 2 && (
-                <button class="btn small ghost" disabled={busy} title={`${side.name} is not the same person as the others`} onClick={() => void notThem(side)}>
-                  Not them
+            ) : (
+              mobileToggle
+            )}
+          </span>
+        </div>
+
+        <h3 class="pgt-title">
+          <span class="pgt-dot" style={{ background: placeColor(gr) }} />
+          <span>{gr.name}</span>
+        </h3>
+        <div class="pgt-meta">
+          <span>{kindLbl}</span>
+          <span>
+            <b>{gr.all.length}</b> active
+          </span>
+          <span>
+            <b>{fmtMin(gr.totMin)}</b> total
+          </span>
+        </div>
+
+        {mode === 'pin' && (
+          <>
+            <div class="pgt-actions">
+              <button class="pgt-btn sm" aria-pressed={multiAdd} onClick={props.onToggleMultiAdd}>
+                + Compare place
+              </button>
+              {placeRoute && (
+                <button class="pgt-btn sm" onClick={() => go(placeRoute)}>
+                  Open
                 </button>
               )}
             </div>
+            <label class="pgt-check">
+              <input type="checkbox" checked={gr.on} onChange={(e) => props.onTogglePlace(gr.q, (e.target as HTMLInputElement).checked)} />
+              Count this place&apos;s time
+            </label>
+          </>
+        )}
+
+        {gr.twinOf && (
+          <p class="pgt-note">
+            Nearly identical crowd to{' '}
+            <button class="pgt-link" onClick={() => props.onPick({ kind: 'place', g: gr.twinOf!.q }, false, true)}>
+              {gr.twinOf.name}
+            </button>
+            .
+          </p>
+        )}
+
+        {gr.on && (
+          <>
+            <h4>Strongest pairs here</h4>
+            {web.cross.length ? (
+              web.cross.slice(0, 6).map((c) => (
+                <button key={`${c.e.a.i}-${c.e.b.i}`} class="pgt-tie" onClick={() => props.onPick({ kind: 'person', n: c.e.a }, false, true)}>
+                  <AvatarDot state={state} n={c.e.a} sm />
+                  <AvatarDot state={state} n={c.e.b} sm />
+                  <span class="pgt-nm">
+                    {shortText(c.e.a.name, 11)} + {shortText(c.e.b.name, 11)}
+                  </span>
+                  <span class="pgt-stat">
+                    <b>{fmtMin(c.x)}</b>
+                  </span>
+                </button>
+              ))
+            ) : (
+              <p class="pgt-note">Only direct ties with focal person.</p>
+            )}
+
+            <h4>Shares people with</h4>
+            {share.size ? (
+              [...share]
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 7)
+                .map(([o, cnt]) => (
+                  <button
+                    key={o}
+                    class="pgt-tie"
+                    onMouseEnter={() => props.onHoverPlace(o)}
+                    onMouseLeave={() => props.onHoverPlace(-1)}
+                    onClick={() => props.onPick({ kind: 'place', g: o }, false, true)}
+                  >
+                    <span class="pgt-dot" style={{ background: placeColor(state.places[o]) }} />
+                    <span class="pgt-nm">{state.places[o].name}</span>
+                    <span class="pgt-stat">
+                      <b>{cnt}</b>
+                    </span>
+                    {mode === 'pin' && (
+                      <span
+                        class="pgt-add"
+                        title="Compare with this place"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onPick({ kind: 'place', g: o }, true, false);
+                        }}
+                      >
+                        +
+                      </span>
+                    )}
+                  </button>
+                ))
+            ) : (
+              <p class="pgt-note">Stands alone.</p>
+            )}
+
+            <h4>Active people ({gr.all.length})</h4>
+            {gr.all.slice(0, 35).map((m, k) => (
+              <PersonRow
+                key={m.n.i}
+                n={m.n}
+                w={byRank(k)}
+                sub={m.n.mem.length > 1 ? 'also ' + m.n.mem.filter((o) => o.q !== gr.q).slice(0, 2).map((o) => shortText(state.places[o.q].name, 16)).join(', ') : undefined}
+                top={fmtMin(m.x)}
+                showAdd={mode !== 'hover'}
+              />
+            ))}
+          </>
+        )}
+      </aside>
+    );
+  }
+
+  // Multi-selection comparison or Multi-POV overview
+  const items: SelItem[] = sel.length >= 2 ? sel : state.povNodes.map((n) => ({ kind: 'person', n }));
+  const selPeople = items.filter((s): s is { kind: 'person'; n: TNode } => s.kind === 'person').map((s) => s.n);
+  const selPlaces = items.filter((s): s is { kind: 'place'; g: number } => s.kind === 'place');
+  const multi = computeMultiWeb(state, items, selMode, tw.hops);
+  const relList = [...multi.rel.entries()];
+  const directAllCnt = relList.filter(([n]) => multi.relOwner.get(n)?.directAll).length;
+
+  return (
+    <aside class="pgt-panel" aria-live="polite">
+      <div class="pgt-panel-mode">
+        <span class="pgt-tag pin">Comparing {items.length}</span>
+        <button class="pgt-x" onClick={() => props.onSetSelection([])}>
+          × Clear
+        </button>
+      </div>
+      <h3 class="pgt-title">{selPlaces.length === items.length ? 'Comparing places' : selPeople.length === items.length ? 'Comparing people' : 'Comparing items'}</h3>
+      <div class="pgt-chips">
+        {items.map((s, idx) => {
+          const c = SEL_COLORS[idx % SEL_COLORS.length];
+          const lbl = s.kind === 'person' ? shortText(s.n.name, 18) : shortText(state.places[s.g].name, 18);
+          return (
+            <button key={idx} style={{ borderColor: c }} onClick={() => props.onSetSelection(items.filter((_, i) => i !== idx))}>
+              <span class="pgt-dot" style={{ background: c }} />
+              {lbl} ×
+            </button>
           );
         })}
       </div>
-      <div class="pg-card-actions">
-        <button class="btn small" disabled={busy || chosen.length < 2} onClick={() => void merge()}>
-          <Icon name="merge" size={14} /> {all ? (n === 2 ? 'Merge' : `Merge all ${n}`) : `Merge the ${chosen.length} ticked`}
-        </button>
-        <button class="btn small ghost" disabled={busy} onClick={() => void turnDown(group.pairs.map((p) => p.key), n === 2 ? `${group.sides[0].name} and ${group.sides[1].name} won't be suggested again.` : `None of these ${n} will be suggested together again.`)}>
-          {n === 2 ? 'Not the same' : 'None are the same'}
+      <div class="pgt-actions">
+        <div class="pgt-seg">
+          <button aria-pressed={selMode === 'shared'} onClick={() => props.onSetSelMode('shared')}>
+            Shared / Bridges
+          </button>
+          <button aria-pressed={selMode === 'union'} onClick={() => props.onSetSelMode('union')}>
+            Combined
+          </button>
+        </div>
+        {selPeople.length >= 2 && (
+          <button class="pgt-btn primary sm" onClick={() => props.onSwitchPOV(selPeople)}>
+            View from these
+          </button>
+        )}
+        <button class="pgt-btn sm" onClick={props.onFitSel}>
+          Fit
         </button>
       </div>
-      {!all && chosen.length >= 2 && <div class="pg-card-sub">The unticked stay suggested; turn them down with Not them.</div>}
-      <h4>Why</h4>
-      <div class="pg-same-why">
-        {group.pairs.map((p) => (
-          <div class="pg-same-pair">
-            <div class="pg-same-pair-head">
-              <span>
-                {p.a.name} and {p.b.name}
-              </span>
-              <span class="pg-n">{pct(p.p)}</span>
-            </div>
-            <ul>
-              {p.evidence.slice(0, 4).map((e) => (
-                <li class={e.weight < 0 ? 'against' : ''}>{e.text}</li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </div>
+
+      {selPeople.length >= 2 && (
+        <>
+          <h4>Direct time</h4>
+          {selPeople.flatMap((a, i) =>
+            selPeople.slice(i + 1).map((b) => {
+              const tie = a.adj.find((x) => x.n === b);
+              return tie ? (
+                <div key={`${a.i}-${b.i}`} class="pgt-pair hi">
+                  <div class="pgt-pair-hd">
+                    <AvatarDot state={state} n={a} sm /> {shortText(a.label, 11)} ↔ <AvatarDot state={state} n={b} sm /> {shortText(b.label, 11)}
+                  </div>
+                  <p class="pgt-note">
+                    <b>{fmtMin(tie.e.mins)}</b> mutual · {recipText(tie.e, a)}
+                  </p>
+                  <div class="pgt-chips">{tie.e.pw.slice(0, 4).map(([q, m]) => placeChip(q, ` ${fmtMin(m)}`))}</div>
+                </div>
+              ) : (
+                <div key={`${a.i}-${b.i}`} class="pgt-pair">
+                  <div class="pgt-pair-hd">
+                    <AvatarDot state={state} n={a} sm /> {shortText(a.label, 11)} · <AvatarDot state={state} n={b} sm /> {shortText(b.label, 11)}
+                  </div>
+                  <p class="pgt-note">No direct time seen — check shared bridges below.</p>
+                </div>
+              );
+            }),
+          )}
+          {(() => {
+            const sharedQ = state.byMass.filter((pl) => pl.on && selPeople.every((n) => n.mem.some((m) => m.q === pl.q)));
+            return sharedQ.length > 0 ? (
+              <>
+                <h4>Shared places ({sharedQ.length})</h4>
+                <div class="pgt-chips">{sharedQ.slice(0, 8).map((pl) => placeChip(pl.q))}</div>
+              </>
+            ) : null;
+          })()}
+        </>
+      )}
+
+      <h4>{selMode === 'shared' ? (directAllCnt ? `Mutual (${directAllCnt}) & bridges` : `2-hop bridges (${relList.length})`) : `Combined (${relList.length})`}</h4>
+      {relList.length ? (
+        relList.slice(0, 32).map(([n, w]) => {
+          const parts: string[] = [];
+          let sumM = 0;
+          items.forEach((s) => {
+            if (s.kind === 'person') {
+              const t = s.n.adj.find((x) => x.n === n);
+              if (t) {
+                sumM += t.e.mins;
+                parts.push(`${fmtMin(t.e.mins)} w/ ${s.n.you ? 'You' : shortText(s.n.label, 9)}`);
+              }
+            } else {
+              const m = state.places[s.g]?.all.find((x) => x.n === n);
+              if (m) {
+                sumM += m.x;
+                parts.push(`${fmtMin(m.x)} in ${shortText(state.places[s.g].name, 12)}`);
+              }
+            }
+          });
+          return <PersonRow key={n.i} n={n} w={w} sub={parts.join(' · ') || '2-hop bridge'} top={sumM > 0 ? fmtMin(sumM) : 'bridge'} showAdd={false} />;
+        })
+      ) : (
+        <p class="pgt-note">No overlap under current filters.</p>
+      )}
     </aside>
-  );
-}
-
-/** Find someone or somewhere by name. */
-function Finder({ graph, name, onPick }: { graph: P.PeopleGraph; name: (g: number) => string; onPick: (g: number) => void }) {
-  const [q, setQ] = useState('');
-  const np = graph.people.length;
-  const total = np + graph.places.length;
-  const needle = q.trim().toLowerCase();
-  const hits = useMemo(() => {
-    if (!needle) return [];
-    const out: number[] = [];
-    for (let g = 0; g < total && out.length < 8; g++) if (name(g).toLowerCase().includes(needle)) out.push(g);
-    return out;
-  }, [needle, graph]);
-  const pick = (g: number) => {
-    setQ('');
-    onPick(g);
-  };
-  return (
-    <div class="search dir-search pg-find">
-      <Icon name="search" size={15} />
-      <input placeholder="Find a person, server or group" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} onKeyDown={(e) => e.key === 'Enter' && hits.length && pick(hits[0])} aria-label="Find in the graph" />
-      {hits.length > 0 && (
-        <div class="pg-hits" role="listbox">
-          {hits.map((g) => (
-            <button role="option" class="pg-row" onClick={() => pick(g)}>
-              <NetBadge network={g < np ? graph.people[g].networks[0] : graph.places[g - np].network} size={13} />
-              <span class="pg-row-name">{name(g)}</span>
-              <span class="pg-n">{g < np ? 'person' : graph.places[g - np].kind === 'group' ? 'group' : 'server'}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/**
- * How much you have talked with someone, or been in a place, and when: a bar a year, the past year's count, and
- * friends you share.
- */
-function Talk({ act, flat, friends, what }: { act: P.GraphActivity | null; flat: number[] | undefined; friends: number; what: string }) {
-  const years = useMemo(() => {
-    if (!act || !flat) return null;
-    const y0 = Math.floor(act.from / 12);
-    const out = new Float32Array(Math.floor(act.to / 12) - y0 + 1);
-    for (let k = 0; k < flat.length; k += 2) out[Math.floor(flat[k] / 12) - y0] += flat[k + 1] / 10;
-    return { y0, out };
-  }, [act, flat]);
-  if (!flat && !friends) return null;
-  const now = thisMonth();
-  let total = 0;
-  let year = 0;
-  for (let k = 0; flat && k < flat.length; k += 2) {
-    total += flat[k + 1] / 10;
-    if (flat[k] > now - 12) year += flat[k + 1] / 10;
-  }
-  const n = (v: number) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : Math.round(v).toLocaleString());
-  const max = years ? Math.max(...years.out, 1) : 1;
-  return (
-    <div class="pg-talk">
-      {flat && (
-        <div class="pg-card-sub">
-          About {n(total)} {what}
-          {year >= 1 ? `, ${n(year)} in the past year` : ', none in the past year'}
-        </div>
-      )}
-      {years && years.out.length > 1 && (
-        <div class="pg-talk-years" aria-hidden="true">
-          {[...years.out].map((v, i) => (
-            <span title={`${years.y0 + i}: about ${n(v)}`}>
-              <i style={{ height: `${v > 0 ? Math.max(8, (100 * Math.sqrt(v)) / Math.sqrt(max)) : 0}%` }} />
-            </span>
-          ))}
-          <em>{years.y0}</em>
-          <em>{years.y0 + years.out.length - 1}</em>
-        </div>
-      )}
-      {friends > 0 && (
-        <div class="pg-card-sub">
-          {friends.toLocaleString()} {friends === 1 ? 'friend' : 'friends'} in common
-        </div>
-      )}
-    </div>
-  );
-}
-
-/**
- * Replay the graph at a month in the past: who you talked with then is big and near, fading from then. Over all the
- * talk there is, month by month, with a play button that runs through it.
- */
-function TimeBar({ act, asOf, setAsOf }: { act: P.GraphActivity; asOf: number | null; setAsOf: (m: number | null) => void }) {
-  const sums = useMemo(() => totals(act), [act]);
-  const [playing, setPlaying] = useState(false);
-  const at = asOf ?? act.to;
-  useEffect(() => {
-    if (!playing) return;
-    let m = asOf === null || asOf >= act.to ? act.from : asOf;
-    const t = setInterval(() => {
-      m += 1;
-      if (m >= act.to) {
-        setAsOf(null);
-        setPlaying(false);
-      } else setAsOf(m);
-    }, 90);
-    return () => clearInterval(t);
-  }, [playing]);
-  // The sparkline: square roots, so a quiet year still shows beside a busy one.
-  const w = 1000;
-  const h = 100;
-  const max = Math.sqrt(Math.max(...sums, 1));
-  const step = w / Math.max(sums.length - 1, 1);
-  const path = `M0,${h} ` + [...sums].map((v, i) => `L${(i * step).toFixed(1)},${(h - (h * Math.sqrt(v)) / max).toFixed(1)}`).join(' ') + ` L${w},${h} Z`;
-  const x = ((at - act.from) / Math.max(act.to - act.from, 1)) * w;
-  const y0 = Math.ceil(act.from / 12);
-  const ticks: number[] = [];
-  for (let y = y0; y * 12 <= act.to; y++) ticks.push(y);
-  const every = Math.ceil(ticks.length / 8);
-  return (
-    <div class="pg-time" role="group" aria-label="Over time">
-      <button class="icon-btn small" aria-label={playing ? 'Pause' : 'Play through the years'} title={playing ? 'Pause' : 'Play through the years'} onClick={() => setPlaying(!playing)}>
-        {playing ? <span class="pg-pause" /> : <span class="pg-play" />}
-      </button>
-      <div class="pg-time-track">
-        <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden="true">
-          <path d={path} class="pg-time-area" />
-          <path d={`M0,${h} ` + [...sums].slice(0, at - act.from + 1).map((v, i) => `L${(i * step).toFixed(1)},${(h - (h * Math.sqrt(v)) / max).toFixed(1)}`).join(' ') + ` L${x.toFixed(1)},${h} Z`} class="pg-time-past" />
-        </svg>
-        <div class="pg-time-ticks" aria-hidden="true">
-          {ticks
-            .filter((_, i) => i % every === 0)
-            .map((y) => (
-              <span style={{ left: `${(((y * 12 - act.from) / Math.max(act.to - act.from, 1)) * 100).toFixed(2)}%` }}>{y}</span>
-            ))}
-        </div>
-        <input
-          type="range"
-          min={act.from}
-          max={act.to}
-          step={1}
-          value={at}
-          aria-label="Month"
-          aria-valuetext={asOf === null ? 'Now' : monthName(at)}
-          onInput={(e) => {
-            const v = Number((e.target as HTMLInputElement).value);
-            setPlaying(false);
-            setAsOf(v >= act.to ? null : v);
-          }}
-        />
-      </div>
-      <span class="pg-time-at">{asOf === null ? 'Now' : monthName(at)}</span>
-      {asOf !== null && (
-        <button class="btn small ghost" onClick={() => (setPlaying(false), setAsOf(null))}>
-          Now
-        </button>
-      )}
-    </div>
   );
 }

@@ -2,9 +2,11 @@
  * What each thing's right-click menu (or long-press sheet) holds, in Discord's names and order where Discord has
  * the same action. The reasoning per surface is in docs/menus.md.
  */
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { isLottie } from './Sticker.tsx';
 import type * as P from '@dither-chat/protocol';
-import { followedPostOf, NETWORK_META, PICTURE_LAYOUTS, RULE_LABEL, RULE_LEVELS, showsInline } from '@dither-chat/protocol';
+import { followedPostOf, NETWORK_META, PICTURE_LAYOUTS, REACTION_RULES, RULE_LABEL, RULE_LEVELS, showsInline } from '@dither-chat/protocol';
+import { emojiNow, loadEmoji, searchEmoji, skinOf } from '../emoji.ts';
 import { fullTime } from '../format.ts';
 import { noteRowRead } from '../activity.ts';
 import { AUTOMATIC, OLDER_RULE, authorName, convTitle, deepLink, directsOf, effectiveLevel, externalProfile, frozenPlaceOf, heldHere, netName, placePref, plainBody, ruleOn, spaceLink, sumUnread, unreadOf, zulipMessageLink, type Level } from '../model.ts';
@@ -16,19 +18,18 @@ import { answer, saidOf } from '../loudness.ts';
 import { phone } from '../phone.ts';
 import { desk, openLink } from '../desk.ts';
 import { asLabel, downloadsAs, hubMedia } from '../download.ts';
-import { pickerFor, quickReactions, reactionScope, reactorsFor, replacing, toggleReaction } from '../reactions.ts';
+import { addLook, hasMine, knownReactionContext, pickerFor, quickReactions, reactionContext, reactionScope, reactorsFor, replacing, toggleReaction, type Picked } from '../reactions.ts';
 import { clearReactions, moderatorDelete, moderatorRemoveEmbeds, modOf } from '../moderate.ts';
 import { askConfirm } from '../confirm.ts';
-import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openProfile, rev, setRule, startEditing, toast } from '../state.ts';
+import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openProfile, pref, rev, setRule, startEditing, toast } from '../state.ts';
 import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
 import { MarkToggles, tierHeading, tierIcon } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
-import { closeMenu, copy, groups, menuPoint, openMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
+import { closeMenu, copy, groups, menuPoint, openMenu, type MenuEntry, type MenuSpec, type PaletteHeadCtx } from './ContextMenu.tsx';
 import { DEVICE_LEVELS } from './DeviceRules.tsx';
 import { forwarding } from './Forward.tsx';
 import { appsFor, can } from '../apps.ts';
-import { addLook } from '../reactions.ts';
 import { Icon } from './icons.tsx';
 import { nicknameEntries } from './Nickname.tsx';
 import { openAbout } from '../opening.ts';
@@ -75,7 +76,7 @@ function QuickReactions({ m, close, sheet }: { m: P.MessageView; close: () => vo
   const swap = replacing(m);
   return (
     <div class={sheet ? 'sheet-quick' : 'cm-quick'}>
-      {quickReactions(m.network, sheet ? 6 : 4).map((k) => (
+      {quickReactions(m.network, 10).map((k) => (
         <button class={swap?.key === k ? 'on' : ''} data-track="quick reaction" aria-label={`React ${k}`} title={swap ? (swap.key === k ? `Take back your ${k}` : `Replace your reaction with ${k}`) : `React ${k}`} onClick={pick(k)}>
           {k}
         </button>
@@ -92,6 +93,208 @@ function QuickReactions({ m, close, sheet }: { m: P.MessageView; close: () => vo
         >
           <Icon name={addLook(m).icon} size={22} />
         </button>
+      )}
+    </div>
+  );
+}
+
+interface SearchHit extends Picked {
+  label: string;
+}
+
+/** Top of the desktop message palette: emoji search (activated with S) and up to 10 quick emojis. */
+function MessageEmojiPalette({ m, ctx }: { m: P.MessageView; ctx: PaletteHeadCtx }) {
+  const [q, setQ] = useState('');
+  const [focused, setFocused] = useState(false);
+  const [catalog, setCatalog] = useState(emojiNow);
+  const [rctx, setRctx] = useState(() => knownReactionContext(m.conversationId));
+  const [sel, setSel] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    if (!catalog) void loadEmoji().then((c) => live && setCatalog(c));
+    if (!rctx) void reactionContext(m.conversationId).then((c) => live && setRctx(c));
+    return () => {
+      live = false;
+    };
+  }, [m.conversationId]);
+
+  const query = q.trim().toLowerCase().replace(/^:/, '').replace(/:$/, '');
+  const tone = pref('skinTone') ?? 0;
+  const rules = REACTION_RULES[m.network];
+  const mine = useMemo(() => new Set(m.reactions.filter(hasMine).map((r) => r.key)), [m.reactions]);
+  const swap = replacing(m);
+  const quick = quickReactions(m.network, 10);
+
+  const hits = useMemo<SearchHit[]>(() => {
+    if (!query) return [];
+    const scored: { hit: SearchHit; rank: number }[] = [];
+    for (const pack of rctx?.custom ?? []) {
+      for (const e of pack.emoji) {
+        const n = e.name.toLowerCase();
+        if (!n.includes(query)) continue;
+        scored.push({ hit: { key: e.key, emoji: e, label: `:${e.name}:` }, rank: n === query ? 5 : n.startsWith(query) ? 3 : 1 });
+      }
+    }
+    if (catalog) {
+      for (const e of searchEmoji(catalog, query, 20)) {
+        const exact = e.codes.some((c) => c.toLowerCase() === query);
+        const prefix = !exact && e.codes.some((c) => c.toLowerCase().startsWith(query));
+        scored.push({ hit: { key: skinOf(e, tone), label: `:${e.id}:` }, rank: exact ? 4 : prefix ? 2 : 0 });
+      }
+    }
+    return scored.sort((a, b) => b.rank - a.rank).slice(0, 20).map((x) => x.hit);
+  }, [query, rctx, catalog, tone]);
+
+  useEffect(() => setSel(0), [query]);
+
+  const pick = (p: Picked) => {
+    ctx.close();
+    void toggleReaction(m, p);
+  };
+
+  const onSearchKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (q) {
+        setQ('');
+        ctx.returnFocus();
+      } else {
+        ctx.close();
+      }
+      return;
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.returnFocus();
+      return;
+    }
+    if (!query) return;
+    if (e.key === 'ArrowRight' && hits.length) {
+      e.preventDefault();
+      setSel((i) => (i + 1) % hits.length);
+    } else if (e.key === 'ArrowLeft' && hits.length) {
+      e.preventDefault();
+      setSel((i) => (i - 1 + hits.length) % hits.length);
+    } else if (e.key === 'ArrowDown' && hits.length) {
+      e.preventDefault();
+      setSel((i) => Math.min(hits.length - 1, i + (hits.length > 10 ? 10 : 1)));
+    } else if (e.key === 'ArrowUp' && hits.length) {
+      e.preventDefault();
+      setSel((i) => Math.max(0, i - (hits.length > 10 ? 10 : 1)));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = hits[sel] ?? (rules.freeText && q.trim() ? { key: q.trim() } : null);
+      if (target) pick(target);
+    }
+  };
+
+  const openFull = () => {
+    ctx.close();
+    pickerFor.value = { message: m, anchor: menuPoint() };
+  };
+
+  return (
+    <div class="cm-emoji-box">
+      <label class={`cm-esearch ${focused ? 'focused' : ''}`}>
+        <Icon name="search" size={14} class="cm-esearch-ic" />
+        <input
+          ref={ctx.searchRef}
+          type="text"
+          class="cm-esearch-input"
+          value={q}
+          placeholder={rules.freeText ? 'Search emoji or type text…' : 'Search emoji…'}
+          aria-label="Search emoji"
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          onInput={(e) => setQ((e.currentTarget as HTMLInputElement).value)}
+          onKeyDown={onSearchKey}
+        />
+        {q ? (
+          <button
+            type="button"
+            class="cm-esearch-clear"
+            aria-label="Clear search"
+            onClick={(e) => {
+              e.preventDefault();
+              setQ('');
+              ctx.searchRef.current?.focus();
+            }}
+          >
+            <Icon name="x" size={13} />
+          </button>
+        ) : (
+          !focused && <kbd class="cm-esearch-key">S</kbd>
+        )}
+      </label>
+
+      {query ? (
+        <div class="cm-emoji-results">
+          {hits.length > 0 ? (
+            hits.map((h, i) => (
+              <button
+                key={h.key}
+                type="button"
+                class={`cm-ebtn ${mine.has(h.key) ? 'on' : ''} ${i === sel ? 'sel' : ''}`}
+                data-track="emoji search reaction"
+                aria-label={`React ${h.label}`}
+                title={h.label}
+                onMouseEnter={() => {
+                  setSel(i);
+                  ctx.setFoot(`React ${h.label}`);
+                }}
+                onMouseLeave={() => ctx.setFoot('')}
+                onClick={() => pick(h)}
+              >
+                {h.emoji?.url ? <img class="emoji-img" src={h.emoji.url} alt={h.label} /> : h.key}
+              </button>
+            ))
+          ) : !catalog ? (
+            <div class="cm-emoji-empty">Loading emoji…</div>
+          ) : rules.freeText ? (
+            <button type="button" class="cm-emoji-free" onClick={() => pick({ key: q.trim() })}>
+              React with <b>{q.trim()}</b>
+            </button>
+          ) : (
+            <div class="cm-emoji-empty">No matching emoji</div>
+          )}
+        </div>
+      ) : (
+        <div class="cm-emoji-strip">
+          {quick.map((k) => {
+            const on = swap ? swap.key === k : mine.has(k);
+            const tip = swap ? (swap.key === k ? `Take back ${k}` : `Replace with ${k}`) : `React ${k}`;
+            return (
+              <button
+                key={k}
+                type="button"
+                class={`cm-ebtn ${on ? 'on' : ''}`}
+                data-track="quick reaction"
+                aria-label={`React ${k}`}
+                title={tip}
+                onMouseEnter={() => ctx.setFoot(tip)}
+                onMouseLeave={() => ctx.setFoot('')}
+                onClick={() => pick({ key: k })}
+              >
+                {k}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            class="cm-ebtn cm-emoji-more"
+            data-track="add reaction (other)"
+            aria-label="More reactions"
+            title="All emoji (A)"
+            onMouseEnter={() => ctx.setFoot('All emoji · A')}
+            onMouseLeave={() => ctx.setFoot('')}
+            onClick={openFull}
+          >
+            <Icon name="plus" size={14} />
+          </button>
+        </div>
       )}
     </div>
   );
@@ -166,7 +369,7 @@ function markEntries(m: P.MessageView): MenuEntry[] {
 }
 
 /** `marks` false leaves the two triage marks out: the phone's sheet has them under the reasons (`TriageFoot`). */
-function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): MenuEntry[] {
+function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, palette = false): MenuEntry[] {
   const scope = reactionScope(m.conversationId);
   const self = isSelfIdentity(m.authorId);
   const thread = m.threadId ? db.conversations.get(m.threadId) : null;
@@ -174,35 +377,43 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): M
   const text = m.forward?.text ?? m.body;
   const live = !m.deleted && m.kind !== 'system';
   return groups(
+    palette
+      ? []
+      : [
+          live && scope === 'all' && { kind: 'row', render: (close, sheet) => <QuickReactions m={m} close={close} sheet={sheet} /> },
+          live &&
+            scope === 'all' && {
+              label: replacing(m) ? 'Change Reaction' : 'Add Reaction',
+              icon: addLook(m).icon,
+              hint: 'A',
+              track: 'add reaction',
+              sub: [
+                ...quickReactions(m.network, 10).map((k): MenuEntry => ({ label: k, track: 'add reaction (quick)', run: () => void toggleReaction(m, { key: k }) })),
+                { kind: 'sep' },
+                { label: 'Other Reactions…', icon: 'smilePlus', hint: 'O', track: 'add reaction (other)', run: () => (pickerFor.value = { message: m, anchor: menuPoint() }) },
+              ],
+            },
+        ],
     [
-      live && scope === 'all' && { kind: 'row', render: (close, sheet) => <QuickReactions m={m} close={close} sheet={sheet} /> },
-      live &&
-        scope === 'all' && {
-          label: replacing(m) ? 'Change Reaction' : 'Add Reaction',
-          icon: addLook(m).icon,
-          track: 'add reaction',
-          sub: [
-            ...quickReactions(m.network, 6).map((k): MenuEntry => ({ label: k, track: 'add reaction (quick)', run: () => void toggleReaction(m, { key: k }) })),
-            { kind: 'sep' },
-            { label: 'Other Reactions…', icon: 'smilePlus', track: 'add reaction (other)', run: () => (pickerFor.value = { message: m, anchor: menuPoint() }) },
-          ],
-        },
+      live && onReply && { label: 'Reply', icon: 'reply', hint: 'R', track: 'reply', run: onReply },
+      forwardable(m) && { label: 'Forward', icon: 'forward', hint: 'F', track: 'forward', run: () => (forwarding.value = m) },
+      thread && { label: 'Open Thread', icon: 'thread', hint: 'T', track: 'open thread', run: () => openConv(thread) },
+      // Create Thread, Publish (threads.ts).
+      ...threadMessageEntries(m),
+      !!text.trim() && !m.deleted && m.kind !== 'encrypted' && { label: 'Copy Text', icon: 'copy', hint: 'C', track: 'copy text', run: () => copy(plainBody(text, m.network), 'Text copied') },
+      pinnable(m) && pinEntry(m),
+      canEdit(m) && { label: 'Edit Message', icon: 'pencil', hint: 'E', track: 'edit', run: () => startEditing(m) },
       m.reactions.length > 0 && {
         label: 'View Reactions',
         icon: 'smile',
+        hint: 'V',
         track: 'view reactions',
         sub: m.reactions.map((r): MenuEntry => ({ track: 'view reactions (one)', label: `${r.emoji ? `:${r.emoji.name}:` : r.key.match(/^(.+):\d+$/) ? `:${r.key.split(':')[0]}:` : r.key}  ${r.count}${r.style === 'super' ? ' ⚡' : ''}`, run: () => (reactorsFor.value = { message: m, key: r.key, style: r.style, anchor: menuPoint() }) })),
       },
-      // By the reactions, as on the phone's sheet: everything that happened to it, edits, reactions and receipts.
-      hasHistory(m) && { label: 'Message History', icon: 'clock', track: 'history', run: () => openHistory(m, 'all', menuPoint()) },
-    ],
-    [
-      canEdit(m) && { label: 'Edit Message', icon: 'pencil', hint: 'E', track: 'edit', run: () => startEditing(m) },
-      live && onReply && { label: 'Reply', icon: 'reply', hint: 'R', track: 'reply', run: onReply },
-      forwardable(m) && { label: 'Forward', icon: 'forward', hint: 'F', track: 'forward', run: () => (forwarding.value = m) },
+      // Everything that happened to the message: edits, reactions and receipts.
+      hasHistory(m) && { label: 'Message History', icon: 'clock', hint: 'H', track: 'history', run: () => openHistory(m, 'all', menuPoint()) },
       // Apps' message commands (docs/apps.md): listed and run from a dialog of their own.
       live && can(m.conversationId, 'interactContext') && { label: 'Apps', icon: 'gamepad', track: 'message apps', run: () => (appsFor.value = m) },
-      pinnable(m) && pinEntry(m),
       canEndPoll(m) && {
         label: 'End Poll',
         icon: 'list',
@@ -215,25 +426,29 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): M
             danger: true,
           }).then((ok) => ok && void endPoll(m)),
       },
-      thread && { label: 'Open Thread', icon: 'thread', track: 'open thread', run: () => openConv(thread) },
-      // Create Thread, Publish (threads.ts).
-      ...threadMessageEntries(m),
-      !!text.trim() && !m.deleted && m.kind !== 'encrypted' && { label: 'Copy Text', icon: 'copy', hint: 'C', track: 'copy text', run: () => copy(plainBody(text, m.network), 'Text copied') },
-      { label: 'Copy Message Link', icon: 'link', track: 'copy link', run: () => copy(messageLink(m), 'Link copied') },
-    ],
-    [
+      { label: 'Copy Message Link', icon: 'link', hint: 'L', track: 'copy link', run: () => copy(messageLink(m), 'Link copied') },
+      canMarkUnread(m, self) && { label: 'Mark Unread', icon: 'mail', hint: 'U', track: 'mark unread', run: () => void markUnreadFrom(m) },
       m.replyToId && { label: 'Go to Replied Message', icon: 'chevronUp', track: 'go to replied', run: () => document.getElementById(`m-${m.replyToId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) },
       original && { label: 'Go to Original Message', icon: 'external', track: 'go to original', run: () => go({ view: 'inbox', conv: original.conversationId!, msg: original.messageId! }) },
       m.authorId && { label: self ? 'Your Profile' : 'Profile', icon: 'user', track: 'profile', run: () => openProfile(m.authorId) },
+      // Saved on Discord, Remind Me, Remove Embeds, Report (sendingMenu.tsx, docs/sending.md).
+      ...sendingEntries(m),
     ],
-    [canMarkUnread(m, self) && { label: 'Mark Unread', icon: 'mail', track: 'mark unread', run: () => void markUnreadFrom(m) }],
-    // Saved on Discord, Remind Me, Remove Embeds, Report (sendingMenu.tsx, docs/sending.md).
-    sendingEntries(m),
     marks ? markEntries(m) : [],
     // Google Messages has no unsend: a delete only takes it off your phone.
-    [canDelete(m) && { label: m.network === 'gmessages' ? 'Delete From Your Phone' : 'Delete Message', icon: 'trash', hint: 'Del', danger: true, track: 'delete', run: () => deleteMessage(m) }],
-    moderatorEntries(m),
     [
+      canDelete(m) && {
+        label: m.network === 'gmessages' ? 'Delete From Your Phone' : 'Delete Message',
+        icon: 'trash',
+        hint: 'D',
+        altHints: ['del'],
+        danger: true,
+        track: 'delete',
+        confirm: m.network === 'gmessages' ? 'Delete from your phone?' : 'Delete for everyone?',
+        run: () => deleteMessage(m),
+        forceRun: () => deleteMessage(m, true),
+      },
+      ...moderatorEntries(m),
       // The message in the network's own app, in the account's live view: to check what the hub holds against it (docs/surfaces.md).
       !m.deleted && canReveal(m.conversationId) && { label: revealLabel(m.conversationId), icon: 'monitor', track: 'show in client', run: () => void revealInClient(m.conversationId, m.id) },
       { label: 'Copy Message ID', icon: 'idBadge', track: 'copy message id', run: () => copy(m.nativeId, 'Message ID copied') },
@@ -244,10 +459,10 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true): M
 
 /** Pin or Unpin (docs/polls.md "Pins"), with how long where the network's pins run out (Signal). */
 function pinEntry(m: P.MessageView): MenuEntry {
-  if (m.pinned) return { label: 'Unpin Message', icon: 'pin', track: 'unpin', run: () => void pin(m, true) };
+  if (m.pinned) return { label: 'Unpin Message', icon: 'pin', hint: 'P', track: 'unpin', run: () => void pin(m, true) };
   const choices = pinChoices(m.network);
-  if (!choices.length) return { label: 'Pin Message', icon: 'pin', track: 'pin', run: () => void pin(m, false) };
-  return { label: 'Pin Message', icon: 'pin', track: 'pin', sub: choices.map((c): MenuEntry => ({ label: c.label, track: 'pin (duration)', run: () => void pin(m, false, c.seconds) })) };
+  if (!choices.length) return { label: 'Pin Message', icon: 'pin', hint: 'P', track: 'pin', run: () => void pin(m, false) };
+  return { label: 'Pin Message', icon: 'pin', hint: 'P', track: 'pin', sub: choices.map((c): MenuEntry => ({ label: c.label, track: 'pin (duration)', run: () => void pin(m, false, c.seconds) })) };
 }
 
 /** Someone else's message where this account moderates (docs/moderation.md): delete it, take its embeds or reactions off. */
@@ -256,7 +471,18 @@ function moderatorEntries(m: P.MessageView): MenuEntry[] {
   if (!mod) return [];
   const label = (r: P.ReactionView) => (r.emoji ? `:${r.emoji.name}:` : r.key.match(/^(.+):\d+$/) ? `:${r.key.split(':')[0]}:` : r.key);
   return [
-    mod.delete && m.kind !== 'system' && { label: 'Delete Message (Moderator)', icon: 'trash', danger: true, track: 'mod delete', run: () => moderatorDelete(m) },
+    mod.delete &&
+      m.kind !== 'system' && {
+        label: 'Delete Message (Moderator)',
+        icon: 'trash',
+        hint: canDelete(m) ? undefined : 'D',
+        altHints: canDelete(m) ? undefined : ['del'],
+        danger: true,
+        track: 'mod delete',
+        confirm: 'Delete as moderator for everyone?',
+        run: () => moderatorDelete(m),
+        forceRun: () => moderatorDelete(m, true),
+      },
     mod.embeds && m.embeds.length > 0 && { label: 'Remove Embeds (Moderator)', icon: 'eyeOff', danger: true, track: 'mod embeds', run: () => moderatorRemoveEmbeds(m) },
     mod.reactions &&
       m.reactions.length > 0 && {
@@ -274,7 +500,17 @@ function moderatorEntries(m: P.MessageView): MenuEntry[] {
 }
 
 export function messageMenu(m: P.MessageView, onReply?: () => void): MenuSpec {
-  return { label: 'Message actions', track: 'message menu', items: messageEntries(m, onReply, !phone.value), head: <MessageHead m={m} />, foot: <TriageFoot m={m} /> };
+  const desktop = !phone.value;
+  const canReact = !m.deleted && m.kind !== 'system' && reactionScope(m.conversationId) === 'all';
+  return {
+    label: 'Message actions',
+    track: 'message menu',
+    layout: desktop ? 'palette' : 'list',
+    paletteHead: desktop && canReact ? (ctx) => <MessageEmojiPalette m={m} ctx={ctx} /> : undefined,
+    items: messageEntries(m, onReply, desktop, desktop),
+    head: <MessageHead m={m} />,
+    foot: <TriageFoot m={m} />,
+  };
 }
 
 // ------------------------------------------------------------------ attachments and links
@@ -308,18 +544,18 @@ export function attachmentMenu(a: P.AttachmentView, m: P.MessageView | null, ima
   const noun = image ? 'Image' : a.kind === 'video' ? 'Video' : a.kind === 'audio' ? 'Audio' : 'File';
   const items = groups(
     [
-      image && { label: 'Open Image', icon: 'image', run: () => (viewer.value = { images: images.length ? images : [{ url: a.url, name: a.name }], index: Math.max(0, images.findIndex((x) => x.url === a.url)) }) },
+      image && { label: 'Open Image', icon: 'image', hint: 'O', run: () => (viewer.value = { images: images.length ? images : [{ url: a.url, name: a.name }], index: Math.max(0, images.findIndex((x) => x.url === a.url)) }) },
       // Text, code, Markdown, tables, PDFs and archives have a viewer in the app (files.ts).
-      a.kind === 'file' && VIEWABLE.has(fileKind(a)) && { label: 'View File', icon: 'eye', run: () => openFileViewer(a, m) },
+      a.kind === 'file' && VIEWABLE.has(fileKind(a)) && { label: 'View File', icon: 'eye', hint: 'V', run: () => openFileViewer(a, m) },
       // A type the hub serves only as a download has nothing to open here: Save does the same. The desktop helper
       // can open any of them in the desktop's own apps.
-      (image || showsInline(a.mime) || (!image && (!!desk.value?.files || !!android?.opensFiles()))) && { label: image ? 'Open Original' : `Open ${noun}`, icon: 'external', run: () => (image ? window.open(a.url, '_blank', 'noopener') : openAttachment(a)) },
-      !!desk.value && !!fileMime(a) && { label: 'Open With…', icon: 'external', run: () => void openWith(a) },
-      image && { label: 'Copy Image', icon: 'copy', run: () => void copyImage(a.url) },
-      { label: `Save ${noun}`, icon: 'download', run: () => save(a.url, a.name) },
+      (image || showsInline(a.mime) || (!image && (!!desk.value?.files || !!android?.opensFiles()))) && { label: image ? 'Open Original' : `Open ${noun}`, icon: 'external', hint: image ? undefined : 'O', run: () => (image ? window.open(a.url, '_blank', 'noopener') : openAttachment(a)) },
+      !!desk.value && !!fileMime(a) && { label: 'Open With…', icon: 'external', hint: 'W', run: () => void openWith(a) },
+      image && { label: 'Copy Image', icon: 'copy', hint: 'C', run: () => void copyImage(a.url) },
+      { label: `Save ${noun}`, icon: 'download', hint: 'S', run: () => save(a.url, a.name) },
       // A picture in another form: a JPEG as JPEG XL, a JPEG XL as a JPEG (download.ts).
       forms.length > 1 && { label: 'Save Image As', icon: 'download', sub: forms.map((as) => ({ label: asLabel(as, fileMime(a)), track: `save as ${as}`, run: () => save(a.url, a.name, as) })) },
-      { label: 'Copy Link', icon: 'link', run: () => copy(absolute(a.url), 'Link copied') },
+      { label: 'Copy Link', icon: 'link', hint: image ? 'L' : 'C', run: () => copy(absolute(a.url), 'Link copied') },
     ],
     // A run of pictures: how this chat shows them (the rail beside it does the same; ui/PictureSwitch.tsx).
     image && m && images.length > 1 ? [{ label: 'Show Pictures As', icon: 'image', sub: pictureEntries('conversation', m.conversationId) }] : [],
@@ -343,10 +579,10 @@ export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => v
     track: 'link menu',
     items: groups(
       [
-        ...(invite ? [{ label: 'Preview Invite', icon: 'eye', run: () => openPalette({ kind: 'new', mode: 'join' }, url) } as MenuEntry] : []),
+        ...(invite ? [{ label: 'Preview Invite', icon: 'eye', hint: 'P', run: () => openPalette({ kind: 'new', mode: 'join' }, url) } as MenuEntry] : []),
         ...(installer ? [{ label: 'Install Sticker Pack', icon: 'sticker', run: () => void installStickerLink(url, installer) } as MenuEntry] : []),
-        { label: invite ? 'Open in Browser' : 'Open Link', icon: 'external', run: open },
-        { label: 'Copy Link', icon: 'link', run: () => copy(url, 'Link copied') },
+        { label: invite ? 'Open in Browser' : 'Open Link', icon: 'external', hint: 'O', run: open },
+        { label: 'Copy Link', icon: 'link', hint: 'C', run: () => copy(url, 'Link copied') },
       ],
       m ? messageEntries(m, onReply) : [],
     ),
@@ -445,11 +681,12 @@ function markReadEntry(c: P.ConversationView): MenuEntry {
     return {
       label: 'Mark As Read',
       icon: 'check',
+      hint: 'R',
       disabled: !scope.some((t) => unreadOf(t).unread),
       // The row read without an answer (inbox.md), as a chat's own Mark As Read says it.
       run: () => (noteRowRead('conversation', [c.id]), markAllRead(scope, convTitle(c), false)),
     };
-  return { label: 'Mark As Read', icon: 'check', disabled: !unreadOf(c).unread, run: () => (noteRowRead('conversation', [c.id]), markRead(c.id)) };
+  return { label: 'Mark As Read', icon: 'check', hint: 'R', disabled: !unreadOf(c).unread, run: () => (noteRowRead('conversation', [c.id]), markRead(c.id)) };
 }
 
 /**
@@ -462,6 +699,7 @@ function readChannelEntry(c: P.ConversationView): MenuEntry {
   return {
     label: 'Mark As Read',
     icon: 'check',
+    hint: 'R',
     disabled: !unread.length,
     run: () => {
       noteRowRead('conversation', unread.map((t) => t.id));
@@ -493,12 +731,12 @@ export function conversationMenu(c: P.ConversationView, why?: string[], channelR
       why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [],
       !frozen ? [channelRow ? readChannelEntry(c) : markReadEntry(c)] : [],
       [
-        person && { label: 'Profile', icon: 'user', run: () => go({ view: 'profile', person: person.id }) },
-        { label: `About This ${c.shape === 'direct' ? 'Chat' : noun}`, icon: 'info', run: () => openAbout('conversation', c.id) },
-        { label: `Search in ${noun}`, icon: 'search', run: () => go({ view: 'search', q: `in:${c.id}` }) },
+        person && { label: 'Profile', icon: 'user', hint: 'P', run: () => go({ view: 'profile', person: person.id }) },
+        { label: `About This ${c.shape === 'direct' ? 'Chat' : noun}`, icon: 'info', hint: 'A', run: () => openAbout('conversation', c.id) },
+        { label: `Search in ${noun}`, icon: 'search', hint: 'S', run: () => go({ view: 'search', q: `in:${c.id}` }) },
         !frozen && c.shape !== 'self' && canIndex('conversation', c.id) && { label: `Index This ${channel ? 'Channel' : 'Chat'}…`, icon: 'archive', run: () => startIndexing('conversation', c.id) },
         !frozen && c.shape !== 'self' && canCheck(c.id) && { label: 'Check for Missing Messages', icon: 'refresh', run: () => void checkChat(c.id) },
-        { label: 'Copy Link', icon: 'link', run: () => copy(link ?? appLink({ view: 'inbox', conv: c.id }), 'Link copied') },
+        { label: 'Copy Link', icon: 'link', hint: 'L', run: () => copy(link ?? appLink({ view: 'inbox', conv: c.id }), 'Link copied') },
       ],
       ownFrozen
         ? [
@@ -525,8 +763,8 @@ export function conversationMenu(c: P.ConversationView, why?: string[], channelR
         : [],
       !frozen
         ? [
-            { label: muted ? `Unmute ${noun}` : `Mute ${noun}`, icon: muted ? 'bell' : 'bellOff', run: () => setRule('conversation', c.id, muted ? null : 'none') },
-            { label: 'Notification Settings', icon: 'bell', sub: notifyEntries('conversation', c.id, own, heldHere(eff)) },
+            { label: muted ? `Unmute ${noun}` : `Mute ${noun}`, icon: muted ? 'bell' : 'bellOff', hint: 'M', run: () => setRule('conversation', c.id, muted ? null : 'none') },
+            { label: 'Notification Settings', icon: 'bell', hint: 'N', sub: notifyEntries('conversation', c.id, own, heldHere(eff)) },
             deviceEntries('conversation', c.id),
             { label: 'Pictures', icon: 'image', sub: pictureEntries('conversation', c.id) },
           ]
@@ -559,16 +797,26 @@ export function chatMenu(p: P.PersonView, routes: P.ConversationView[], why?: st
     head: <div class="cm-sheet-title">{p.name}</div>,
     items: groups(
       why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [],
-      [{ label: 'Mark As Read', icon: 'check', disabled: !routes.some((c) => unreadOf(c).unread), run: () => (noteRowRead('conversation', ids), routes.forEach((c) => markRead(c.id))) }],
+      [{ label: 'Mark As Read', icon: 'check', hint: 'R', disabled: !routes.some((c) => unreadOf(c).unread), run: () => (noteRowRead('conversation', ids), routes.forEach((c) => markRead(c.id))) }],
+      routes.length > 1
+        ? [
+            {
+              label: 'Open Route',
+              icon: 'external',
+              hint: 'O',
+              sub: routes.map((c): MenuEntry => ({ label: netName(c.network), count: unreadOf(c).unread || undefined, run: () => openConv(c) })),
+            },
+          ]
+        : [],
       [
-        { label: 'Profile', icon: 'user', run: () => go({ view: 'profile', person: p.id }) },
-        { label: 'Search in Chat', icon: 'search', run: () => go({ view: 'search', q: `in:${p.id}` }) },
+        { label: 'Profile', icon: 'user', hint: 'P', run: () => go({ view: 'profile', person: p.id }) },
+        { label: 'Search in Chat', icon: 'search', hint: 'S', run: () => go({ view: 'search', q: `in:${p.id}` }) },
         routes.some((c) => canCheck(c.id)) && { label: 'Check for Missing Messages', icon: 'refresh', run: () => void checkChat(ids) },
-        { label: 'Copy Link', icon: 'link', run: () => copy(appLink({ view: 'people', person: p.id }), 'Link copied') },
+        { label: 'Copy Link', icon: 'link', hint: 'L', run: () => copy(appLink({ view: 'people', person: p.id }), 'Link copied') },
       ],
       [
-        { label: muted ? 'Unmute Chat' : 'Mute Chat', icon: muted ? 'bell' : 'bellOff', run: () => ids.forEach((id) => setRule('conversation', id, muted ? null : 'none')) },
-        { label: 'Notification Settings', icon: 'bell', sub: notifyEntries('conversation', ids, own) },
+        { label: muted ? 'Unmute Chat' : 'Mute Chat', icon: muted ? 'bell' : 'bellOff', hint: 'M', run: () => ids.forEach((id) => setRule('conversation', id, muted ? null : 'none')) },
+        { label: 'Notification Settings', icon: 'bell', hint: 'N', sub: notifyEntries('conversation', ids, own) },
         { label: 'Pictures', icon: 'image', sub: pictureEntries('conversation', ids) },
       ],
       identityCopies(p.identityIds.map((id) => db.identities.get(id)).filter((x): x is P.IdentityView => !!x)),
@@ -629,18 +877,37 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
   }
   const leavers = leaveAccounts(s, db.accounts);
   const leaveAs = (a: P.AccountView) => () => openLeaveSpace(s.id, a.id);
+  const quickChans: MenuEntry[] = section
+    ? []
+    : convs
+        .filter((c) => c.shape === 'channel' && c.variant !== 'voice' && c.variant !== 'stage')
+        .sort((a, b) => {
+          const ua = unreadOf(a);
+          const ub = unreadOf(b);
+          return ub.badge - ua.badge || (ub.unread > 0 ? 1 : 0) - (ua.unread > 0 ? 1 : 0) || (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0);
+        })
+        .slice(0, 5)
+        .map((c, i): MenuEntry => ({
+          label: convTitle(c),
+          icon: 'hash',
+          hint: String(i + 1),
+          count: unreadOf(c).unread || undefined,
+          track: 'space quick jump',
+          run: () => go({ view: 'space', space: s.id, conv: c.id }),
+        }));
   return {
     label: `${s.name} actions`,
     head: <div class="cm-sheet-title">{s.name}</div>,
     items: groups(
-      [{ label: 'Mark As Read', icon: 'check', disabled: !sumUnread(convs).unread, run: () => markAllRead(convs, s.name) }],
+      quickChans,
+      [{ label: 'Mark As Read', icon: 'check', hint: 'R', disabled: !sumUnread(convs).unread, run: () => markAllRead(convs, s.name) }],
       [
-        { label: `About This ${noun}`, icon: 'info', run: () => openAbout('space', s.id) },
+        { label: `About This ${noun}`, icon: 'info', hint: 'A', run: () => openAbout('space', s.id) },
         !section && canIndex('space', s.id) && { label: `Index This ${noun}…`, icon: 'archive', run: () => startIndexing('space', s.id) },
       ],
       [
-        { label: muted ? `Unmute ${noun}` : `Mute ${noun}`, icon: muted ? 'bell' : 'bellOff', run: () => setRule('space', s.id, muted ? null : 'none') },
-        { label: 'Notification Settings', icon: 'bell', sub: notifyEntries('space', s.id, own) },
+        { label: muted ? `Unmute ${noun}` : `Mute ${noun}`, icon: muted ? 'bell' : 'bellOff', hint: 'M', run: () => setRule('space', s.id, muted ? null : 'none') },
+        { label: 'Notification Settings', icon: 'bell', hint: 'N', sub: notifyEntries('space', s.id, own) },
         deviceEntries('space', s.id),
         { label: 'Pictures', icon: 'image', sub: pictureEntries('space', s.id) },
       ],
@@ -659,7 +926,7 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
             ]
           : [],
       [
-        link && !section && { label: 'Copy Link', icon: 'link', run: () => copy(link, 'Link copied') },
+        link && !section && { label: 'Copy Link', icon: 'link', hint: 'L', run: () => copy(link, 'Link copied') },
         { label: `Copy ${noun} ID`, icon: 'idBadge', run: () => copy(s.nativeId, 'ID copied') },
         { label: 'Copy dither-chat ID', icon: 'idBadge', run: () => copy(s.id, 'ID copied') },
       ],
@@ -785,8 +1052,8 @@ export function accountsMenu(): MenuSpec {
     label: 'Accounts',
     head: <div class="cm-sheet-title">Accounts</div>,
     items: groups(
-      accs.map((a): MenuEntry => ({ label: `${netName(a.network)} · ${a.label}${a.status === 'online' ? '' : ` (${a.status})`}`, icon: 'user', sub: accountEntries(a) })),
-      [{ label: 'Accounts and Connections', icon: 'power', run: () => go({ view: 'accounts' }) }],
+      accs.map((a, i): MenuEntry => ({ label: `${netName(a.network)} · ${a.label}${a.status === 'online' ? '' : ` (${a.status})`}`, icon: 'user', hint: i < 9 ? String(i + 1) : undefined, sub: accountEntries(a) })),
+      [{ label: 'Accounts and Connections', icon: 'power', hint: 'A', run: () => go({ view: 'accounts' }) }],
     ),
   };
 }

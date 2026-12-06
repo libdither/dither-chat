@@ -95,6 +95,7 @@ export function arrangeEntries(key: string): MenuEntry[] {
     (kind !== 'folder' || others.length > 0) && {
       label: 'Move to Folder',
       icon: 'folder',
+      hint: 'F',
       sub: [
         ...others.map((f): MenuEntry => ({ label: f.name, icon: 'folder', run: () => moveToFolder(key, f.id) })),
         ...(others.length ? [{ kind: 'sep' } as MenuEntry] : []),
@@ -107,16 +108,37 @@ export function arrangeEntries(key: string): MenuEntry[] {
   ].filter(Boolean) as MenuEntry[];
 }
 
-/** A folder's own menu: read, open, rename, delete. */
+/** A folder's own menu: quick-jump to its items, read, open, rename, delete. */
 export function folderEntries(id: string): MenuEntry[][] {
   const folder = db.folders.find((f) => f.id === id);
   if (!folder) return [];
   const open = placePref('folder', id).open;
+  const quick: MenuEntry[] = folder.items
+    .map((it): { label: string; icon: string; unread: number; run: () => void } | null => {
+      if (it.kind === 'space') {
+        const s = db.spaces.get(it.id);
+        return s ? { label: s.name, icon: 'hash', unread: sumUnread(convsUnder(s.id)).unread, run: () => go({ view: 'space', space: s.id }) } : null;
+      }
+      if (it.kind === 'conversation') {
+        const c = db.conversations.get(it.id);
+        return c ? { label: convTitle(c), icon: 'groups', unread: sumUnread([c]).unread, run: () => go({ view: 'folder', folder: id, conv: c.id }) } : null;
+      }
+      if (it.kind === 'person') {
+        const p = db.persons.get(it.id);
+        return p ? { label: p.name, icon: 'user', unread: sumUnread(directsOf(p.id)).unread, run: () => go({ view: 'folder', folder: id, person: p.id }) } : null;
+      }
+      const sub = db.folders.find((f) => f.id === it.id);
+      return sub ? { label: sub.name, icon: 'folder', unread: sumUnread(folderConvs(sub)).unread, run: () => go({ view: 'folder', folder: sub.id }) } : null;
+    })
+    .filter((x): x is NonNullable<typeof x> => !!x)
+    .slice(0, 5)
+    .map((x, i): MenuEntry => ({ label: x.label, icon: x.icon, hint: String(i + 1), count: x.unread || undefined, track: 'folder quick jump', run: x.run }));
   return [
-    [{ label: 'Mark Folder As Read', icon: 'check', disabled: !sumUnread(folderConvs(folder)).unread, run: () => markAllRead(folderConvs(folder), folder.name) }],
+    quick,
+    [{ label: 'Mark Folder As Read', icon: 'check', hint: 'R', disabled: !sumUnread(folderConvs(folder)).unread, run: () => markAllRead(folderConvs(folder), folder.name) }],
     [
-      { label: open ? 'Close in Sidebar' : 'Open in Sidebar', icon: 'folder', run: () => patchPlaces([{ kind: 'folder', id, open: !open }]) },
-      { label: 'Open as List', icon: 'groups', run: () => go({ view: 'folder', folder: id }) },
+      { label: open ? 'Close in Sidebar' : 'Open in Sidebar', icon: 'folder', hint: 'O', run: () => patchPlaces([{ kind: 'folder', id, open: !open }]) },
+      { label: 'Open as List', icon: 'groups', hint: 'L', run: () => go({ view: 'folder', folder: id }) },
       // Whom the @ list offers in the folder's chats that do not say (docs/mentions.md).
       {
         label: '@ Finds',

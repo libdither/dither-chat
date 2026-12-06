@@ -23,11 +23,21 @@ interface PeopleDeps {
 }
 
 type PeopleCommand =
-  | { t: 'profile'; who: string }
+  | { t: 'profile'; who: string; light?: boolean; mutuals?: boolean }
   | { t: 'setProfile'; change: P.ProfileChange }
   | { t: 'verify'; who: string; safetyNumber?: string; clear?: true }
   | { t: 'block'; target: { kind: 'identity' | 'conversation'; nativeId: string }; unblock?: true }
   | { t: 'setContact'; who: string; nickname?: string; note?: string };
+
+interface ProfileAskOpts {
+  force?: boolean;
+  /** Metadata-only validation read: skip fetching recent posts/events where the adapter supports it. */
+  light?: boolean;
+  /** Explicit control over mutual-follower lookup (e.g. X FollowersYouKnow). */
+  mutuals?: boolean;
+  /** Specific account to ask through (used by ProfileCollector when multiple accounts share a network). */
+  accountId?: string;
+}
 
 /** An error with the HTTP status the route answers with. */
 const fail = (message: string, status: number) => Object.assign(new Error(message), { status });
@@ -92,22 +102,23 @@ export class People {
   }
 
   /** Fresh from the network, unless a fresh one is kept; else the last kept, saying why. */
-  async get(identityId: string, force = false): Promise<P.PersonAboutView> {
+  async get(identityId: string, opts: boolean | ProfileAskOpts = false): Promise<P.PersonAboutView> {
+    const o: ProfileAskOpts = typeof opts === 'boolean' ? { force: opts } : opts;
     const live = this.asking.get(identityId);
     if (live) return live;
-    const p = this.ask(identityId, force).finally(() => this.asking.delete(identityId));
+    const p = this.ask(identityId, o).finally(() => this.asking.delete(identityId));
     this.asking.set(identityId, p);
     return p;
   }
 
-  private async ask(identityId: string, force: boolean): Promise<P.PersonAboutView> {
+  private async ask(identityId: string, opts: ProfileAskOpts): Promise<P.PersonAboutView> {
     const s = this.d.store;
     const n = s.nativeOf('identity', identityId);
     if (!n) throw new Error('no such identity');
-    const accountId = this.accountFor(identityId);
+    const accountId = opts.accountId ?? this.accountFor(identityId);
     const k = this.keptOne(identityId);
     // What the network showed unasked (a `personAbout` event) is no answer: it has no posts, so the network is asked.
-    if (!force && k && !k.about.unasked && Date.now() - k.at < FRESH_MS) return this.view(identityId, k.accountId, k.about, k.at, undefined);
+    if (!opts.force && k && !k.about.unasked && Date.now() - k.at < FRESH_MS) return this.view(identityId, k.accountId, k.about, k.at, undefined);
     const net = NETWORK_META[n.network].name;
     const why = notOnNetwork(n.network, n.nativeId) ?? (!accountId
       ? `None of your accounts is on ${net}.`
@@ -118,10 +129,16 @@ export class People {
           : null);
     if (accountId && !why) {
       try {
-        const about = await this.d.command<P.PersonAbout>(accountId, { t: 'profile', who: n.nativeId }, 20_000);
-        this.keep(identityId, accountId, n.network, about);
+        const cmd: PeopleCommand = { t: 'profile', who: n.nativeId, ...(opts.light ? { light: true } : {}), ...(opts.mutuals !== undefined ? { mutuals: opts.mutuals } : {}) };
+        const about = await this.d.command<P.PersonAbout>(accountId, cmd, 20_000);
+        if (about?.deferMs && about.deferMs > 0) {
+          const stale = `${net} asked to try again later`;
+          return { ...(k ? this.view(identityId, k.accountId, k.about, k.at, stale) : this.view(identityId, accountId, {}, Date.now(), stale)), deferMs: about.deferMs };
+        }
+        this.keep(identityId, accountId, n.network, about ?? {}, { light: !!opts.light });
         if (about?.posts?.length) this.d.posts?.(accountId, about.posts);
-        return this.view(identityId, accountId, about ?? {}, Date.now(), undefined);
+        const kept = this.keptOne(identityId);
+        return this.view(identityId, accountId, kept?.about ?? about ?? {}, kept?.at ?? Date.now(), undefined);
       } catch (e) {
         const stale = `Could not ask ${net}: ${(e as Error).message}`;
         return k ? this.view(identityId, k.accountId, k.about, k.at, stale) : this.view(identityId, accountId, {}, Date.now(), stale);
@@ -281,8 +298,8 @@ export class People {
   }
 
   /** An answer from the network: what changed since the last one, the status it carries, and the answer kept. */
-  private keep(identityId: string, accountId: string, network: P.Network, about: P.PersonAbout | null | undefined) {
-    if (about) keepAbout(this.d.store, identityId, accountId, network, about, Date.now());
+  private keep(identityId: string, accountId: string, network: P.Network, about: P.PersonAbout | null | undefined, opts: { light?: boolean } = {}) {
+    if (about) keepAbout(this.d.store, identityId, accountId, network, about, Date.now(), false, opts);
     else
       this.d.store.db
         .query('INSERT INTO about (target_id, account_id, data, fetched_at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, account_id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at')
@@ -359,21 +376,44 @@ export function keptAbout(store: Store, identityId: string): { about: Kept; at: 
  * `at`: kept unless an answer newer than that is held, with the posts of the last asked answer kept, and marked so
  * that opening the profile still asks the network. Returns whether it was kept.
  */
-export function keepAbout(store: Store, identityId: string, accountId: string, network: P.Network, about: P.PersonAbout, at: number, unasked = false): boolean {
+export function keepAbout(store: Store, identityId: string, accountId: string, network: P.Network, about: P.PersonAbout, at: number, unasked = false, opts: { light?: boolean } = {}): boolean {
   const s = store;
   const k = keptAbout(s, identityId);
+  const { deferMs: _d, ...clean } = about;
+  const mine = s.one<Row>('SELECT data FROM about WHERE target_id = ? AND account_id = ?', identityId, accountId);
+  let last: Kept | null = null;
+  if (mine) {
+    try {
+      last = JSON.parse(mine.data) as Kept;
+    } catch {}
+  }
   if (unasked) {
     if (k && k.at >= at) return false;
-    const { posts: _, ...seen } = about;
+    const { posts: _, ...seen } = clean;
     // How this account and they follow each other (docs/profile.md "Connections"): a profile seen in passing that
-    // does not say keeps what this account's last one said, until a profile asked for says otherwise.
-    const mine = s.one<Row>('SELECT data FROM about WHERE target_id = ? AND account_id = ?', identityId, accountId);
-    const last = mine ? (JSON.parse(mine.data) as Kept) : null;
-    const follows = {
+    // does not say keeps what this account's last one said, until a profile asked for says otherwise. Same for
+    // mutualFriends / friends, which passive events never carry.
+    const carried = {
       ...(seen.relationship === undefined && last?.relationship !== undefined ? { relationship: last.relationship } : {}),
       ...(seen.followsYou === undefined && last?.followsYou !== undefined ? { followsYou: last.followsYou } : {}),
+      ...(seen.mutualFriends === undefined && last?.mutualFriends?.length ? { mutualFriends: last.mutualFriends } : {}),
+      ...(seen.friends === undefined && last?.friends?.length ? { friends: last.friends } : {}),
     };
-    about = { ...seen, ...follows, ...(k?.about.posts ? { posts: k.about.posts } : {}), unasked: true } as Kept;
+    about = { ...seen, ...carried, ...(k?.about.posts ? { posts: k.about.posts } : {}), unasked: true } as Kept;
+  } else if (clean.gone) {
+    // Permanent gone (deleted/suspended/not_found): keep prior profile metadata visible while marking it gone.
+    const { unasked: _u, ...prior } = k?.about ?? {};
+    about = { ...prior, ...clean, gone: clean.gone };
+  } else if (opts.light) {
+    // Metadata-only validation read: preserve previously fetched posts and (when omitted) mutualFriends/friends.
+    const carried = {
+      ...(clean.posts === undefined && k?.about.posts ? { posts: k.about.posts } : {}),
+      ...(clean.mutualFriends === undefined && last?.mutualFriends?.length ? { mutualFriends: last.mutualFriends } : {}),
+      ...(clean.friends === undefined && last?.friends?.length ? { friends: last.friends } : {}),
+    };
+    about = { ...clean, ...carried };
+  } else {
+    about = clean;
   }
   // What their profile said before, if it says something else now (docs/history.md).
   if (k)
@@ -395,7 +435,7 @@ export function keepAbout(store: Store, identityId: string, accountId: string, n
 
 /** A profile as a version: without its posts or how it was seen. Adapters build answers in one order, so equal ones compare equal. */
 function versionOf(a: P.PersonAbout | Kept): string {
-  const { posts: _p, unasked: _u, ...rest } = a as Kept;
+  const { posts: _p, unasked: _u, deferMs: _d, ...rest } = a as Kept;
   return JSON.stringify(rest);
 }
 

@@ -552,7 +552,8 @@ export interface AttnExample {
   wait?: [(0 | 1)?, (0 | 1)?, (0 | 1)?];
   /** The person matters (1) or not (0), on the owed part. */
   owed?: 0 | 1;
-  only?: 'conv' | 'author' | 'words';
+  /** `conv_ambient` scopes to `conv:<id>&!you` so quieting group chatter never penalizes mentions, replies, or DMs. */
+  only?: 'conv' | 'conv_ambient' | 'author' | 'words';
   /** Target offset on a sound's cost at the moment it came (+ dearer, − cheaper, in log), L2-shrunk toward 0. */
   moment?: { keys: string[]; by: number };
   weight: number;
@@ -576,7 +577,15 @@ export const ATTN_WEIGHTS = {
 export function trainAttn(examples: readonly AttnExample[], rejected: ReadonlySet<string> = new Set(), now = Date.now()): AttnModel {
   const m = emptyAttnModel();
   // `rejected` holds "head|feature" (learnedList's keys): what you told it to forget, for that part only.
-  const scoped = (e: AttnExample) => (k: string) => !e.only || (e.only === 'conv' ? k === `conv:${e.facts.conversation}` : e.only === 'author' ? k === `author:${e.facts.author}` : k.startsWith('w:'));
+  const scoped = (e: AttnExample) => (k: string) =>
+    !e.only ||
+    (e.only === 'conv'
+      ? k === `conv:${e.facts.conversation}`
+      : e.only === 'conv_ambient'
+        ? k === `conv:${e.facts.conversation}&!you`
+        : e.only === 'author'
+          ? k === `author:${e.facts.author}`
+          : k.startsWith('w:'));
   const rowsWant: Row[] = [];
   const rowsWait: Row[] = [];
   const rowsOwed: Row[] = [];
@@ -659,8 +668,16 @@ function fit(rows: Row[], lam: (k: string) => number, sweeps = 12): Record<strin
 }
 const round4 = (x: number) => Math.round(x * 1e4) / 1e4;
 
-/** Older answers count less, as marks do (learn.ts voteWeight). */
+/** Older positive answers count less, as marks do (learn.ts voteWeight). */
 export const answerWeight = voteWeight;
+
+/** Negative answers halve every 30 days with no permanent floor, and each later self-writing session halves them again. */
+export const NEGATIVE_HALF_LIFE = 30 * DAY;
+const NEGATIVE_CUTOFF = 0.01;
+export function negativeAnswerWeight(at: number, now: number, reengagements = 0): number {
+  const w = 2 ** (-Math.max(0, now - at) / NEGATIVE_HALF_LIFE) * 0.5 ** Math.max(0, reengagements);
+  return w < NEGATIVE_CUTOFF ? 0 : w;
+}
 
 function featureLabel(k: string, n: Namer | null | undefined): string {
   switch (k) {

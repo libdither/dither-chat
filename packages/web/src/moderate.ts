@@ -16,16 +16,18 @@ export function modOf(m: P.MessageView): P.MessageModeration | null {
   return knownReactionContext(m.conversationId)?.moderation ?? null;
 }
 
-export async function moderatorDelete(m: P.MessageView) {
-  const who = authorName(m.authorId);
-  const ok = await askConfirm({
-    title: `Delete ${who}'s message?`,
-    body: 'Delete this message for everyone? You may as a moderator here; it goes to the network and cannot be undone.',
-    quote: messagePreview(m, who, plainBody),
-    confirmLabel: 'Delete message',
-    danger: true,
-  });
-  if (!ok) return;
+export async function moderatorDelete(m: P.MessageView, force = false) {
+  if (!force) {
+    const who = authorName(m.authorId);
+    const ok = await askConfirm({
+      title: `Delete ${who}'s message?`,
+      body: 'Delete this message for everyone? You may as a moderator here; it goes to the network and cannot be undone.',
+      quote: messagePreview(m, who, plainBody),
+      confirmLabel: 'Delete message',
+      danger: true,
+    });
+    if (!ok) return;
+  }
   api(`/api/messages/${m.id}/moderate-delete`, { body: {} }).catch((e) => toast({ kind: 'error', title: 'Could not delete', body: e.message }));
 }
 
