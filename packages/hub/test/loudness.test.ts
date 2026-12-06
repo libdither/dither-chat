@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { asBand, bandOf, LOUD_BANDS } from '@dither-chat/protocol';
 import { judgedAlert, type Example, type Facts } from '../src/learn.ts';
-import { BAND_DECISION, emptyAttnModel, intimacyOf, loudness, momentKeys, participationOf, readAffinityOf, trainAttn, wantPrior, type AttnExample, type LoudInput, type Moment } from '../src/loudness.ts';
-import { behaviourLabel, LoudLearner, markRouted, routed } from '../src/loudlearn.ts';
+import { BAND_DECISION, emptyAttnModel, intimacyOf, loudness, momentKeys, NEGATIVE_HALF_LIFE, negativeAnswerWeight, participationOf, readAffinityOf, trainAttn, wantPrior, type AttnExample, type LoudInput, type Moment } from '../src/loudness.ts';
+import { behaviourLabel, isNegativeAnswer, LoudLearner, markRouted, reengagementTurns, routed } from '../src/loudlearn.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { dayBounds, dayOf, loudnessScores } from '../src/scorecard.ts';
 import { Triage } from '../src/triage.ts';
@@ -182,6 +182,55 @@ describe('each answer moves only the part it names', () => {
     expect(Object.keys(mm.wait)).toEqual(['conv:g1']);
   });
 
+  test('Quieter on unaddressed group chatter scopes to conv&!you, sparing mentions, sender DMs, and urgent breakthroughs', () => {
+    const groupF = facts({ shape: 'group', members: 4, conversation: 'g2', author: 'ann', native: 'all', notify: true, authorBond: 0.5, chatBond: 0.5 });
+    const groupPart = participationOf('group', 4, null, 0.4, { msgsPerDay: 5, activeSpeakers: 4, share: 0.2, total: 80 }, 0.5);
+    const groupBase: AttnExample = { facts: groupF, words: ['memes'], part: groupPart, weight: 0, at: 0 };
+    const one = routed(ans({ answer: 'quieter', source: 'notification', band: 'show', sounded: 0 }), groupBase, 1);
+    expect(one[0]).toMatchObject({ only: 'conv_ambient', want: 0, wait: [undefined, undefined, 0] });
+    const m1 = fit(one);
+    expect(Object.keys(m1.want)).toEqual(['conv:g2&!you']);
+    expect(Object.keys(m1.wait)).toEqual(['conv:g2&!you']);
+
+    // Sounded Quieter on an unaddressed group message still trains the 1-hour cut.
+    const soundedOne = routed(ans({ answer: 'quieter', source: 'notification', band: 'sound', sounded: 1 }), groupBase, 1);
+    expect(soundedOne[0]).toMatchObject({ only: 'conv_ambient', want: 0, wait: [undefined, 0, undefined] });
+
+    // After repeated Quieter taps: calm group chatter drops to Inbox, while mentions, sender DMs, and urgent messages still come through.
+    const dmIn: LoudInput = { facts: facts({ shape: 'direct', conversation: 'dm_ann', author: 'ann' }), words: ['hi'], alert: 0.01, part: participationOf('direct', 2, null, 0), moment: free };
+    const dmBefore = loudness(dmIn, emptyAttnModel()).loudness;
+    const mentionBefore = loudness({ facts: { ...groupF, mention: true }, words: ['ping'], part: groupPart, moment: free }, emptyAttnModel()).loudness;
+    const m4 = fit(Array.from({ length: 4 }, (_, i) => routed(ans({ answer: 'quieter', source: 'notification', band: 'show', sounded: 0, at: i }), groupBase, 1)).flat());
+    expect(loudness({ facts: groupF, words: ['memes'], part: groupPart, moment: free }, m4).band).toBe('inbox');
+    expect(loudness({ facts: { ...groupF, mention: true }, words: ['ping'], part: groupPart, moment: free }, m4).loudness).toBe(mentionBefore);
+    expect(loudness(dmIn, m4).loudness).toBe(dmBefore);
+    expect(loudness({ facts: groupF, words: ['fire'], part: groupPart, alert: 0.85, moment: free }, m4).band).toMatch(/^(show|sound)$/);
+  });
+
+  test('negative answers decay to zero with no floor and damp on later self-writing sessions', () => {
+    const T = Date.UTC(2026, 11, 1, 12, 0);
+    expect(negativeAnswerWeight(T, T)).toBe(1);
+    expect(negativeAnswerWeight(T - NEGATIVE_HALF_LIFE, T)).toBeCloseTo(0.5, 6);
+    expect(negativeAnswerWeight(T - 2 * NEGATIVE_HALF_LIFE, T)).toBeCloseTo(0.25, 6);
+    // Unlike positive voteWeight (0.25 floor), old negative answers fade all the way to 0.
+    expect(negativeAnswerWeight(T - 8 * NEGATIVE_HALF_LIFE, T)).toBe(0);
+    // Each re-engagement session halves the weight again.
+    expect(negativeAnswerWeight(T, T, 1)).toBeCloseTo(0.5, 6);
+    expect(negativeAnswerWeight(T, T, 2)).toBeCloseTo(0.25, 6);
+    expect(negativeAnswerWeight(T, T, 7)).toBe(0);
+
+    // Messages right after clicking Quieter (< 1h) do not undo it; bursts within 1h count as one session.
+    expect(reengagementTurns([T + 5 * MIN, T + 30 * MIN], T)).toBe(0);
+    expect(reengagementTurns([T + 2 * HOUR, T + 2 * HOUR + 5 * MIN, T + 2 * HOUR + 20 * MIN], T)).toBe(1);
+    expect(reengagementTurns([T + 2 * HOUR, T + 2 * HOUR + 10 * MIN, T + 5 * HOUR, T + DAY], T)).toBe(3);
+
+    expect(isNegativeAnswer({ answer: 'quieter', source: 'notification', band: 'show', reason: null })).toBe(true);
+    expect(isNegativeAnswer({ answer: 'louder', source: 'notification', band: 'show', reason: null })).toBe(false);
+    expect(isNegativeAnswer({ answer: 'inbox', source: 'feed', band: 'show', reason: null })).toBe(true);
+    expect(isNegativeAnswer({ answer: 'show', source: 'feed', band: 'show', reason: null })).toBe(false);
+    expect(isNegativeAnswer({ answer: 'quieter', source: 'sheet', band: 'show', reason: 'seen' })).toBe(false);
+  });
+
   test('single-mark calibration: one should_alert in a 101-member group does not explode calm messages, and moment updates shrink toward prior', () => {
     const megaF = facts({ shape: 'group', members: 101, conversation: 'mega', author: 'ann', known: false, notify: true, native: 'all' });
     const megaPart = participationOf('group', 101, null, 0);
@@ -303,7 +352,8 @@ describe('through the hub', () => {
 
   test('your words become a reason through the local model, and are not kept', async () => {
     const T = Date.now();
-    const id = post('g', 'ann', T - 44 * MIN, 'standup notes');
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'g-why', shape: 'group', name: 'Standup', participants: ['ann', 'bo', 'cy', 'me'] } });
+    const id = post('g-why', 'ann', T - 44 * MIN, 'standup notes');
     await decide(id, T - 44 * MIN);
     const r = loud.answer({ messageId: id, answer: 'shouldnt', source: 'checkin' });
     loud.ask = async (q) => (q.includes('chat or channel') && q.includes('not care') ? 0.9 : 0.1);
@@ -312,10 +362,10 @@ describe('through the hub', () => {
     const row = store.one<Record<string, unknown>>('SELECT * FROM attn_answer WHERE id = ?', r.answerId)!;
     expect(row).toMatchObject({ reason: 'not_chat', texted: 1, until: T + 30 * DAY });
     expect(JSON.stringify(row)).not.toContain('noise');
-    expect(loud.model.want[`conv:${conv('g')}`]).toBeLessThan(0);
+    expect(loud.model.want[`conv:${conv('g-why')}`]).toBeLessThan(0);
     // Forget it: gone from what was learned, and never learned again.
-    loud.forget(`want|conv:${conv('g')}`, true);
-    expect(loud.model.want[`conv:${conv('g')}`]).toBeUndefined();
+    loud.forget(`want|conv:${conv('g-why')}`, true);
+    expect(loud.model.want[`conv:${conv('g-why')}`]).toBeUndefined();
     loud.ask = null;
   });
 
@@ -573,5 +623,35 @@ describe('what you said in place teaches the scale', () => {
     expect(atDesk.deskToast).toBe(true);
     triage.momentOf = prevMoment;
     triage.judge = prevJudge;
+  });
+
+  test('group Quieter fades over time and yields when you start writing in the group again', async () => {
+    const T = Date.UTC(2026, 10, 15, 12, 0);
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'reeng', shape: 'group', name: 'ReengageGroup', participants: ['ann', 'bo', 'cy', 'me'] } });
+    const convId = store.one<{ id: string }>(`SELECT id FROM conversation WHERE name = 'ReengageGroup'`)!.id;
+    const l = fresh(new LoudLearner(store));
+    const msgId = post('reeng', 'ann', T - 5 * MIN, 'random chat');
+    await decide(msgId, T - 5 * MIN);
+    l.answer({ messageId: msgId, answer: 'quieter', source: 'notification' }, T);
+    const wInitial = l.model.want[`conv:${convId}&!you`] ?? 0;
+    expect(wInitial).toBeLessThan(0);
+    expect(l.affinity({ conv: convId })).toBeLessThan(0);
+
+    // A parting reply 10 minutes later does not erase the Quieter mark.
+    post('reeng', 'me', T + 10 * MIN, 'heading out');
+    l.learn(T + 30 * MIN);
+    expect(l.model.want[`conv:${convId}&!you`] ?? 0).toBeCloseTo(wInitial, 3);
+
+    // Returning in later sessions (>= 1h apart) damps the old negative answer so the group recovers.
+    post('reeng', 'me', T + 2 * HOUR, 'actually back now');
+    post('reeng', 'me', T + 2 * HOUR + 5 * MIN, 'good point');
+    post('reeng', 'me', T + 5 * HOUR, 'count me in');
+    l.learn(T + 6 * HOUR);
+    const wAfter = l.model.want[`conv:${convId}&!you`] ?? 0;
+    expect(wAfter).toBeGreaterThan(wInitial);
+
+    // Long after with no fresh negative marks, the old negative answer decays completely to zero.
+    l.learn(T + 250 * DAY);
+    expect(l.model.want[`conv:${convId}&!you`]).toBeUndefined();
   });
 });

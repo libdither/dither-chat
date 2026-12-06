@@ -12,7 +12,7 @@ import { applyTyping, type TypingState } from './typers.ts';
 import { afterFailure, openOutbox, restoredState, type OutboxEntry, type OutboxFile, type SendMedia } from './outbox.ts';
 import { seenUpTo } from './sendrows.ts';
 import { keepSent, keptFiles, noteSends } from './sentcopies.ts';
-import { hubTransport, UploadJob } from './upload.ts';
+import { hubTransport, UploadJob, type Packer } from './upload.ts';
 import { href, parseHash, type Route } from './routes.ts';
 import { inboxFilterOf, type InboxFilter } from './ordering.ts';
 import { applyPlanEvent, calendarAt, calendarFromBootstrap, loadPlans } from './plans.ts';
@@ -1040,7 +1040,7 @@ async function loadInbox() {
 // ------------------------------------------------------------------ actions
 
 /** A file attached in the composer starts uploading at once, a piece at a time (upload.ts, docs/uploads.md). */
-export const startUpload = (f: File) => new UploadJob(f, f.name, f.type || 'application/octet-stream');
+export const startUpload = (f: File, opts?: { packer?: Packer | null }) => new UploadJob(f, f.name, f.type || 'application/octet-stream', opts);
 /** The uploads of sends not yet through, by tempId, for their progress on the pending copy. */
 const sendUploads = new Map<string, UploadJob[]>();
 export const uploadsOf = (tempId: string): UploadJob[] => sendUploads.get(tempId) ?? [];
@@ -1048,7 +1048,7 @@ export const uploadsOf = (tempId: string): UploadJob[] => sendUploads.get(tempId
 export const filesOf = (tempId: string): OutboxFile[] => outgoing.get(tempId)?.files ?? keptFiles(tempId);
 
 /** `uploads`: the composer's uploads of `files`, one each, already under way. */
-type SendOpts = { accountId?: string; replyTo?: string; files?: File[]; uploads?: UploadJob[]; media?: SendMedia; /** docs/sending.md */ silent?: boolean; mentionReplied?: boolean };
+type SendOpts = { accountId?: string; replyTo?: string; files?: File[]; uploads?: UploadJob[]; media?: SendMedia; /** docs/sending.md */ silent?: boolean; mentionReplied?: boolean; /** Optional per-message file cap chosen by user ("Bunches & quality"). */ filesPerMessage?: number };
 /** Sends kept on this device until the hub has them (outbox.ts): a reload or the app being closed does not lose them. */
 const outbox = openOutbox(typeof indexedDB === 'undefined' ? undefined : indexedDB);
 /** Sends not yet with the hub, by tempId: what they need to go out again. The outbox keeps the same. */
@@ -1109,7 +1109,8 @@ function putHubSend(row: P.SendRow) {
  */
 export async function send(conversationId: string, body: string, opts: SendOpts = {}) {
   const network = db.conversations.get(conversationId)?.network;
-  const per = network && splitsFiles(network) ? ATTACHMENT_LIMITS[network].files : 0;
+  const maxPer = network && splitsFiles(network) ? ATTACHMENT_LIMITS[network].files : 0;
+  const per = maxPer ? (opts.filesPerMessage ? Math.min(maxPer, Math.max(1, opts.filesPerMessage)) : maxPer) : 0;
   const files = opts.files ?? [];
   // What you could see as you pressed Send: the hub holds the send if more came into the chat by the time it goes.
   const seen = seenUpTo(conversationId, timelines.values()) ?? undefined;
@@ -1242,8 +1243,8 @@ async function deliver(tempId: string) {
       if (!r && o.files?.length && !o.attachments) await uploadAll();
       r ??= await post();
     } catch (e: any) {
-      // The hub let the uploads expire while this waited: make them again from the files, once.
-      if (e?.status !== 410 || !o.files?.length) throw e;
+      // The hub let the uploads expire while this waited: make them again from the files, once (never re-uploading a raw original for a derived transform).
+      if (e?.status !== 410 || !o.files?.length || jobs?.some((j) => j.derived)) throw e;
       jobs = null;
       await uploadAll(true);
       r = await post();
@@ -1453,8 +1454,8 @@ export async function editMessage(m: P.MessageView, body: string) {
     if (!editing.value) editing.value = m;
   }
 }
-export function deleteMessage(m: P.MessageView) {
-  if (!confirm('Delete this message for everyone? This goes to the network and cannot be undone.')) return;
+export function deleteMessage(m: P.MessageView, force = false) {
+  if (!force && !confirm('Delete this message for everyone? This goes to the network and cannot be undone.')) return;
   api(`/api/messages/${m.id}/delete`, { body: {} }).catch((e) => toast({ kind: 'error', title: 'Could not delete', body: e.message }));
 }
 
