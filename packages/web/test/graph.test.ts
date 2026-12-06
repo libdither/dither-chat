@@ -1,204 +1,237 @@
-/** The people graph's model and layout (src/graph): filters, the cap, who shares what, and a layout that settles. */
-import { describe, expect, test } from 'bun:test';
+/**
+ * Shared-attention-time people graph (src/graph/timeModel.ts, blobs.ts, force.ts):
+ * reciprocal mutual minutes, Time vs % Share metric, switchable perspective (single & multi-POV),
+ * multi-selection shared mutuals & bridges, platform filtering, smooth-min SDF blobs + non-member carving,
+ * and spatial-hash force settling.
+ */
+import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { Layout, seed } from '../src/graph/layout.ts';
-import { importance } from '../src/graph/importance.ts';
-import { DEFAULT_FILTERS, index, meNode, neighbours, otherAccounts, sharesWith, visible } from '../src/graph/model.ts';
+import { buildPlaceBlob, inPlaceBlob, smax, smin } from '../src/graph/blobs.ts';
+import { ForceEngine } from '../src/graph/force.ts';
+import {
+  applyPOV,
+  buildTimeGraph,
+  computeMultiWeb,
+  computeSingleWeb,
+  DEFAULT_SETTINGS,
+  weighTimeGraph,
+  type TimeSettings,
+} from '../src/graph/timeModel.ts';
 
-// Accounts: 0 Discord main, 1 Discord alt, 2 Signal. Places: 0 server A (main and alt), 1 server B (alt), 2 a
-// Signal group. Ann is in A and the group; Bob in A and B; Cy in B; Dee in the group; a bot in A.
-const graph: P.PeopleGraph = {
-  members: true,
-  accounts: ['acc_a', 'acc_b', 'acc_c'],
-  people: [
-    { id: 'per_ann', name: 'Ann', networks: ['discord', 'signal'], dm: [0] },
-    { id: 'per_bob', name: 'Bob', networks: ['discord'], dm: [1] },
-    { id: 'idn_cy', identity: true, name: 'Cy', networks: ['discord'], dm: [] },
-    { id: 'per_dee', name: 'Dee', networks: ['signal'], dm: [2] },
-    { id: 'idn_bot', identity: true, name: 'Bot', networks: ['discord'], dm: [], bot: true },
-  ],
-  places: [
-    { id: 'spc_a', kind: 'space', name: 'A', network: 'discord', accounts: [0, 1] },
-    { id: 'spc_b', kind: 'space', name: 'B', network: 'discord', accounts: [1] },
-    { id: 'cnv_g', kind: 'group', name: null, network: 'signal', accounts: [2] },
-  ],
-  links: [0, 0, 1, 0, 2, 4, 1, 0, 1, 1, 1, 1, 2, 1, 2, 3, 2, 4, 4, 0, 1],
-};
-const ix = index(graph);
-const NP = graph.people.length;
-const names = (v: ReturnType<typeof visible>) => [...v.nodes].map((g) => (g < NP ? graph.people[g].name : graph.places[g - NP].id)).sort();
+function fixture(): { graph: P.PeopleGraph; time: P.GraphTime } {
+  const graph: P.PeopleGraph = {
+    accounts: [
+      { id: 'acc-d', network: 'discord', label: 'd', color: '#5865F2' },
+      { id: 'acc-s', network: 'signal', label: 's', color: '#3A76F0' },
+    ],
+    me: { name: 'You' },
+    people: [
+      { id: 'p-alice', name: 'Alice', networks: ['discord', 'signal'], dm: [0, 1], friend: [0], places: 2 },
+      { id: 'p-bob', name: 'Bob', networks: ['discord'], dm: [0], friend: [], places: 1 },
+      { id: 'p-cara', name: 'Cara', networks: ['discord'], dm: [], friend: [], places: 1 },
+      { id: 'p-dan', name: 'Dan', networks: ['signal'], dm: [1], friend: [1], places: 1 },
+      { id: 'p-erin', name: 'Erin', networks: ['discord'], dm: [], friend: [], places: 1 },
+      { id: 'p-oneway', name: 'OneWay', networks: ['discord'], dm: [0], friend: [], places: 0 },
+    ],
+    places: [
+      { id: 'pl-guild', kind: 'space', name: 'Guild', network: 'discord', accounts: [0], members: 4 },
+      { id: 'pl-crew', kind: 'group', name: 'Crew', network: 'signal', accounts: [1], members: 3 },
+    ],
+    edges: [0, 0, 1, 0, 2, 0, 4, 0, 0, 1, 3, 1],
+  };
 
-describe('visible', () => {
-  test('everyone with a link, bots left out by default', () => {
-    const v = visible(ix, DEFAULT_FILTERS);
-    expect(names(v)).toEqual(['Ann', 'Bob', 'Cy', 'Dee', 'cnv_g', 'spc_a', 'spc_b']);
-    expect(v.edges.length / 2).toBe(6);
-    expect(visible(ix, { ...DEFAULT_FILTERS, bots: true }).nodes).toContain(4);
-  });
+  // Helper to pack 12 tenths-of-minutes: [direct, group, resp, voice] x 3 windows (all, 1yr, 2mo)
+  const mins = (d: number, g: number, r: number, v: number, scale1y = 1, scale2m = 0.5) => [
+    d * 10, g * 10, r * 10, v * 10,
+    d * 10 * scale1y, g * 10 * scale1y, r * 10 * scale1y, v * 10 * scale1y,
+    d * 10 * scale2m, g * 10 * scale2m, r * 10 * scale2m, v * 10 * scale2m,
+  ];
 
-  test('edges join shown nodes, each once', () => {
-    const v = visible(ix, { ...DEFAULT_FILTERS, bots: true });
-    const seen = new Set<string>();
-    for (let k = 0; k < v.edges.length; k += 2) {
-      expect(v.edges[k]).toBeLessThan(v.nodes.length);
-      expect(v.edges[k + 1]).toBeLessThan(v.nodes.length);
-      seen.add(`${v.edges[k]}:${v.edges[k + 1]}`);
-    }
-    expect(seen.size).toBe(v.edges.length / 2);
-    expect(v.edges.length / 2).toBe(graph.links.length / 3);
-  });
+  // people indices: 0=me, 1=p-alice, 2=p-bob, 3=p-cara, 4=p-dan, 5=p-erin, 6=p-oneway
+  // places indices: 0=dm:discord, 1=dm:signal, 2=pl-guild, 3=pl-crew
+  const time: P.GraphTime = {
+    people: ['me', 'p-alice', 'p-bob', 'p-cara', 'p-dan', 'p-erin', 'p-oneway'],
+    places: [
+      { id: 'dm:discord', kind: 'dm', name: 'Discord direct', network: 'discord', total: 2 },
+      { id: 'dm:signal', kind: 'dm', name: 'Signal direct', network: 'signal', total: 2 },
+      { id: 'pl-guild', kind: 'space', name: 'Guild', network: 'discord', total: 12 },
+      { id: 'pl-crew', kind: 'group', name: 'Crew', network: 'signal', total: 3 },
+    ],
+    pairs: [
+      // me <-> alice: 120m DM on Discord (balanced 50/50) + 40m in Guild + 30m in Crew
+      0, 1, 10, 50, 3,
+      0, ...mins(120, 0, 0, 0),
+      2, ...mins(0, 30, 10, 0),
+      3, ...mins(0, 30, 0, 0),
+      // me <-> bob: 40m DM + 20m voice in Guild (balanced 50/50)
+      0, 2, 6, 50, 2,
+      0, ...mins(40, 0, 0, 0),
+      2, ...mins(0, 0, 0, 20),
+      // me <-> dan: 60m Signal DM + 30m Crew
+      0, 4, 8, 50, 2,
+      1, ...mins(60, 0, 0, 0),
+      3, ...mins(0, 30, 0, 0),
+      // me <-> oneway: 120m raw, but 99% one-way (abPct=1) -> heavily discounted when mutual=true
+      0, 6, 4, 1, 1,
+      0, ...mins(120, 0, 0, 0),
+      // alice <-> bob: 80m in Guild (strong mutual peer tie)
+      1, 2, 6, 50, 1,
+      2, ...mins(0, 50, 10, 20),
+      // alice <-> cara: 70m in Guild (cara has NO direct tie to me -> 2-hop via Alice!)
+      1, 3, 5, 50, 1,
+      2, ...mins(0, 60, 10, 0),
+      // bob <-> cara: 50m in Guild (cara is a shared bridge between Alice & Bob!)
+      2, 3, 5, 50, 1,
+      2, ...mins(0, 40, 10, 0),
+      // alice <-> dan: 45m in Crew
+      1, 4, 5, 50, 1,
+      3, ...mins(0, 45, 0, 0),
+      // bob <-> erin: 30m in Guild (erin only knows Bob)
+      2, 5, 3, 50, 1,
+      2, ...mins(0, 30, 0, 0),
+    ],
+  };
 
-  test('by network', () => {
-    expect(names(visible(ix, { ...DEFAULT_FILTERS, networks: ['signal'] }))).toEqual(['Ann', 'Dee', 'cnv_g']);
-  });
+  return { graph, time };
+}
 
-  test('by account: the places it sees, and who is in them', () => {
-    expect(names(visible(ix, { ...DEFAULT_FILTERS, account: 0 }))).toEqual(['Ann', 'Bob', 'spc_a']);
-    expect(names(visible(ix, { ...DEFAULT_FILTERS, account: 1 }))).toEqual(['Ann', 'Bob', 'Cy', 'spc_a', 'spc_b']);
-  });
+const ALL_NETS = new Set<string>();
 
-  test('by server: its people, and the other places they are in', () => {
-    expect(names(visible(ix, { ...DEFAULT_FILTERS, place: 1 }))).toEqual(['Bob', 'Cy', 'spc_a', 'spc_b']);
-  });
+test('weighTimeGraph ranks by reciprocal mutual minutes and discounts one-way ties', () => {
+  const { graph, time } = fixture();
+  const state = buildTimeGraph(graph, time);
+  const tw: TimeSettings = { ...DEFAULT_SETTINGS, mutual: true, metric: 'time' };
+  weighTimeGraph(state, tw, ALL_NETS, 'shared');
 
-  test('without groups, and only people in two places or more', () => {
-    expect(names(visible(ix, { ...DEFAULT_FILTERS, groups: false }))).toEqual(['Ann', 'Bob', 'Cy', 'spc_a', 'spc_b']);
-    expect(names(visible(ix, { ...DEFAULT_FILTERS, shared: true }))).toEqual(['Ann', 'Bob', 'cnv_g', 'spc_a', 'spc_b']);
-  });
+  const alice = state.nodes.find((n) => n.id === 'p-alice')!;
+  const oneway = state.nodes.find((n) => n.id === 'p-oneway')!;
+  const dan = state.nodes.find((n) => n.id === 'p-dan')!;
+  const cara = state.nodes.find((n) => n.id === 'p-cara')!;
 
-  test('the cap keeps the busiest, and says how many matched', () => {
-    const v = visible(ix, { ...DEFAULT_FILTERS, cap: 4 });
-    expect(v.nodes.length).toBeLessThanOrEqual(4);
-    expect(v.matching).toEqual({ people: 4, places: 3 });
-    expect(names(v)).toContain('spc_a');
-  });
+  // Alice has highest balanced attention with You -> rank 0
+  expect(alice.rank).toBe(0);
+  // OneWay has 120m raw but 1/99 split -> mutual minutes << Dan's balanced 90m
+  expect(dan.rank).toBeLessThan(oneway.rank);
+
+  // Turning mutual reciprocity off puts OneWay ahead of Dan (120m > 90m)
+  const rawTw: TimeSettings = { ...tw, mutual: false };
+  weighTimeGraph(state, rawTw, ALL_NETS, 'shared');
+  expect(oneway.rank).toBeLessThan(dan.rank);
+
+  // Cara has no direct link to You, so she appears in indirectRanked (2-hop via Alice & Bob)
+  expect(cara.rank).toBe(-1);
+  expect(cara.indirectRank).toBeGreaterThanOrEqual(0);
 });
 
-describe('who shares what', () => {
-  test('people sharing places, most first, marking someone on another account', () => {
-    expect(sharesWith(ix, 0)).toEqual([
-      { person: 1, shared: 1, otherAccount: true },
-      { person: 3, shared: 1, otherAccount: true },
-      { person: 4, shared: 1, otherAccount: false },
-    ]);
-    expect(sharesWith(ix, 1).map((s) => s.person)).toEqual([0, 2, 4]);
-  });
+test('Time vs % Share metric and platform filter update pair weights cleanly', () => {
+  const { graph, time } = fixture();
+  const state = buildTimeGraph(graph, time);
+  const tw: TimeSettings = { ...DEFAULT_SETTINGS, metric: 'share' };
+  weighTimeGraph(state, tw, ALL_NETS, 'shared');
 
-  test('neighbours both ways', () => {
-    expect(neighbours(ix, 1).sort()).toEqual([NP, NP + 1]);
-    expect(neighbours(ix, NP + 2).sort()).toEqual([0, 3]);
-  });
+  // Every active pair has a bounded symmetric share in (0, 1]
+  for (const e of state.pairs) {
+    if (e.mins > 0) {
+      expect(e.share).toBeGreaterThan(0);
+      expect(e.share).toBeLessThanOrEqual(1);
+    }
+  }
+
+  // Filtering to Signal only drops Discord-only Bob & Cara from active direct ties with You
+  weighTimeGraph(state, DEFAULT_SETTINGS, new Set(['signal']), 'shared');
+  const bob = state.nodes.find((n) => n.id === 'p-bob')!;
+  const dan = state.nodes.find((n) => n.id === 'p-dan')!;
+  expect(bob.rank).toBe(-1);
+  expect(dan.rank).toBeGreaterThanOrEqual(0);
 });
 
-describe('layout', () => {
-  test('settles, with every position a number, linked nodes nearer than the rest', () => {
-    const P = 600;
-    const Q = 40;
-    const e: number[] = [];
-    for (let i = 0; i < P; i++) e.push(i, P + (i % Q), i, P + ((i * 7) % Q));
-    const edges = new Uint32Array(e);
-    const deg = new Uint32Array(P + Q);
-    for (const x of edges) deg[x]++;
-    const L = new Layout({ n: P + Q, edges, pos: seed(P + Q, (i) => i >= P, deg, edges) });
-    let ticks = 0;
-    while (!L.done && ticks < 2000) {
-      L.tick();
-      ticks++;
-    }
-    expect(L.done).toBe(true);
-    expect([...L.pos].every(Number.isFinite)).toBe(true);
-    const d = (a: number, b: number) => Math.hypot(L.pos[2 * a] - L.pos[2 * b], L.pos[2 * a + 1] - L.pos[2 * b + 1]);
-    let linked = 0;
-    let other = 0;
-    for (let i = 0; i < P; i++) {
-      linked += d(i, P + (i % Q));
-      other += d(i, P + ((i % Q) + Q / 2) % Q);
-    }
-    expect(linked).toBeLessThan(other);
-  });
+test('switchable POV and multi-selection bridges work from any person perspective', () => {
+  const { graph, time } = fixture();
+  const state = buildTimeGraph(graph, time);
+  weighTimeGraph(state, DEFAULT_SETTINGS, ALL_NETS, 'shared');
 
-  test('keeps where nodes were', () => {
-    const pos = seed(2, () => false, new Uint32Array(2), new Uint32Array(0), new Map([['a', [5, 6] as [number, number]]]), (i) => (i ? 'b' : 'a'));
-    expect([pos[0], pos[1]]).toEqual([5, 6]);
-    expect(Number.isFinite(pos[2])).toBe(true);
-  });
+  const alice = state.nodes.find((n) => n.id === 'p-alice')!;
+  const bob = state.nodes.find((n) => n.id === 'p-bob')!;
+  const cara = state.nodes.find((n) => n.id === 'p-cara')!;
+  const erin = state.nodes.find((n) => n.id === 'p-erin')!;
+
+  // Switch POV to Bob: Erin (who has zero time with You) becomes a direct rank for Bob
+  state.povNodes = [bob];
+  applyPOV(state, DEFAULT_SETTINGS, 'shared');
+  expect(bob.isFocal).toBe(true);
+  expect(state.nodes[0].isFocal).toBe(false); // You is now a regular ranked node!
+  expect(state.nodes[0].rank).toBeGreaterThanOrEqual(0);
+  expect(erin.rank).toBeGreaterThanOrEqual(0);
+
+  // Single web for Bob includes Alice, Cara, Erin, You
+  const web = computeSingleWeb(state, { kind: 'person', n: bob });
+  expect(web.rel.has(alice)).toBe(true);
+  expect(web.rel.has(cara)).toBe(true);
+  expect(web.rel.has(erin)).toBe(true);
+
+  // Multi-selection shared mutuals between Alice and Bob: Cara & You are direct mutuals, Erin is NOT
+  const shared = computeMultiWeb(state, [{ kind: 'person', n: alice }, { kind: 'person', n: bob }], 'shared', 0.25);
+  expect(shared.relOwner.get(cara)?.directAll).toBe(true);
+  expect(shared.relOwner.get(state.nodes[0])?.directAll).toBe(true);
+  expect(shared.relOwner.get(erin)?.directAll ?? false).toBe(false);
+  expect(shared.bridgeEdges.some((b) => b.betweenSel)).toBe(true);
+
+  // Union mode includes Erin too
+  const union = computeMultiWeb(state, [{ kind: 'person', n: alice }, { kind: 'person', n: bob }], 'union', 0.25);
+  expect(union.rel.has(erin)).toBe(true);
 });
 
-describe('you and who matters', () => {
-  // Eli: a direct chat, no place shared. Cy: talked with in a server, no direct chat.
-  const g2: P.PeopleGraph = { ...graph, me: { name: 'Me' }, people: [...graph.people, { id: 'per_eli', name: 'Eli', networks: ['signal'], dm: [2] }] };
-  const ix2 = index(g2);
-  const talked = new Uint8Array(g2.people.length);
-  talked[2] = 1;
+test('smooth-min SDF blobs wrap members smoothly and carve around non-members', () => {
+  expect(smin(10, 10, 20)).toBeLessThan(10);
+  expect(smax(10, 10, 20)).toBeGreaterThan(10);
 
-  test('you, last, linked to everyone shown you talk with; someone you only talk with still shows', () => {
-    const v = visible(ix2, DEFAULT_FILTERS, talked);
-    expect(v.me).toBe(v.nodes.length - 1);
-    expect(v.nodes[v.me]).toBe(meNode(g2));
-    const mine: string[] = [];
-    for (let k = 0; k < v.edges.length; k += 2)
-      if (v.edges[k] === v.me || v.edges[k + 1] === v.me) mine.push(g2.people[v.nodes[v.edges[k] === v.me ? v.edges[k + 1] : v.edges[k]]].name);
-    expect(mine.sort()).toEqual(['Ann', 'Bob', 'Cy', 'Dee', 'Eli']);
-    expect(v.shown.places).toBe(3);
-  });
+  const { graph, time } = fixture();
+  const state = buildTimeGraph(graph, time);
+  weighTimeGraph(state, DEFAULT_SETTINGS, ALL_NETS, 'shared');
 
-  test('filters that ask for places leave you out, and who shares none', () => {
-    for (const f of [{ account: 0 }, { shared: true }, { place: 0 }]) {
-      const v = visible(ix2, { ...DEFAULT_FILTERS, ...f }, talked);
-      expect(v.me).toBe(-1);
-      expect([...v.nodes]).not.toContain(5);
-    }
-  });
+  // Place Guild members (Alice, Bob, Cara, Erin) in a tight cluster and put non-member Dan right between them
+  const guild = state.places.find((p) => p.id === 'pl-guild')!;
+  const alice = state.nodes.find((n) => n.id === 'p-alice')!;
+  const bob = state.nodes.find((n) => n.id === 'p-bob')!;
+  const cara = state.nodes.find((n) => n.id === 'p-cara')!;
+  const erin = state.nodes.find((n) => n.id === 'p-erin')!;
+  const dan = state.nodes.find((n) => n.id === 'p-dan')!;
 
-  test('importance: talk most, fading with time; replayed at a month', () => {
-    const M = 2024 * 12;
-    const act: P.GraphActivity = { from: M - 48, to: M, people: { per_bob: [M - 48, 1000], per_dee: [M, 200] }, mutual: { idn_cy: 3 } };
-    const now = importance(ix, act, M);
-    expect(now.score[3]).toBe(1);
-    expect(now.score[1]).toBeLessThan(1);
-    expect(now.friends[2]).toBe(3);
-    const then = importance(ix, act, M - 48);
-    expect(then.score[1]).toBe(1);
-    expect(then.talk[3]).toBe(0);
-    for (const s of now.score) expect(s >= 0 && s <= 1).toBe(true);
-  });
+  alice.x = -50; alice.y = 0;
+  bob.x = 50; bob.y = 0;
+  cara.x = 0; cara.y = 55;
+  erin.x = 0; erin.y = -55;
+  dan.x = 0; dan.y = 0; // non-member sitting in the middle!
 
-  test('a fixed node stays in the middle while the rest settle round it, nearer the shorter its link', () => {
-    const l = new Layout({ n: 3, edges: Uint32Array.from([0, 1, 0, 2]), pos: Float32Array.from([5, 5, 10, 0, 0, 10]), fixed: 0, len: Float32Array.from([1, 4]) });
-    for (let i = 0; i < 400 && !l.done; i++) l.tick();
-    expect([l.pos[0], l.pos[1]]).toEqual([0, 0]);
-    expect(Math.hypot(l.pos[2], l.pos[3])).toBeLessThan(Math.hypot(l.pos[4], l.pos[5]));
-  });
+  buildPlaceBlob(guild, state.nodes, DEFAULT_SETTINGS, 1);
+  expect(guild.field).not.toBeNull();
+  expect(guild.loops.length).toBeGreaterThan(0);
+  // Members are strictly inside the SDF contour
+  expect(inPlaceBlob(guild, alice.x, alice.y)).toBe(true);
+  expect(inPlaceBlob(guild, bob.x, bob.y)).toBe(true);
+  // Non-member Dan is carved out when carve=true
+  expect(inPlaceBlob(guild, dan.x, dan.y)).toBe(false);
+});
 
-  test('places: your time and messages there most, then the people in it who matter to you', () => {
-    const M = 2024 * 12;
-    const act: P.GraphActivity = { from: M - 12, to: M, people: { per_dee: [M, 500] }, mutual: {}, places: { spc_b: [M, 3000] } };
-    const now = importance(ix, act, M);
-    expect(now.place[1]).toBe(1);
-    // The group holds Dee, who matters most; server A no one you talk with.
-    expect(now.place[2]).toBeGreaterThan(now.place[0]);
-    // A year before you were in B, it is down to its people.
-    expect(importance(ix, act, M - 12).spent[1]).toBe(0);
-    for (const s of now.place) expect(s >= 0 && s <= 1).toBe(true);
-  });
+test('ForceEngine settles with finite positions and keeps closer people nearer the focal center', () => {
+  const { graph, time } = fixture();
+  const state = buildTimeGraph(graph, time);
+  weighTimeGraph(state, DEFAULT_SETTINGS, ALL_NETS, 'shared');
 
-  test('a friend on one account seen in a server only another account of that network sees', () => {
-    const g3: P.PeopleGraph = { ...graph, people: graph.people.map((p, i) => (i === 0 || i === 1 ? { ...p, friend: [0] } : p)) };
-    const ix3 = index(g3);
-    const netOf = (a: number) => (['discord', 'discord', 'signal'] as const)[a];
-    // Bob: a friend on Discord main, in B, which only Discord alt sees.
-    expect(otherAccounts(ix3, 1, netOf)).toEqual([[1, 1]]);
-    // Ann: A is seen by main; the Signal group is on another network.
-    expect(otherAccounts(ix3, 0, netOf)).toEqual([]);
-    expect(otherAccounts(ix3, 2, netOf)).toEqual([]);
-  });
+  const force = new ForceEngine(state);
+  force.seed(DEFAULT_SETTINGS.hops);
+  force.heat(1);
+  for (let i = 0; i < 120; i++) force.tick(DEFAULT_SETTINGS);
 
-  test('tied nodes (who may be one person) end up side by side', () => {
-    const pos = Float32Array.from([-200, 0, 200, 0, 0, 200]);
-    const l = new Layout({ n: 3, edges: new Uint32Array(0), pos, ties: Uint32Array.from([0, 1]) });
-    for (let i = 0; i < 400 && !l.done; i++) l.tick();
-    const tied = Math.hypot(l.pos[0] - l.pos[2], l.pos[1] - l.pos[3]);
-    expect(tied).toBeLessThan(Math.hypot(l.pos[0] - l.pos[4], l.pos[1] - l.pos[5]));
-    expect(tied).toBeLessThan(60);
-  });
+  const me = state.nodes[0];
+  expect(me.x).toBe(0);
+  expect(me.y).toBe(0);
+  for (const n of state.nodes) {
+    expect(Number.isFinite(n.x)).toBe(true);
+    expect(Number.isFinite(n.y)).toBe(true);
+  }
+  const alice = state.nodes.find((n) => n.id === 'p-alice')!;
+  const cara = state.nodes.find((n) => n.id === 'p-cara')!;
+  // Direct closest person Alice settles nearer to You than indirect 2-hop Cara
+  expect(Math.hypot(alice.x, alice.y)).toBeLessThan(Math.hypot(cara.x, cara.y));
 });

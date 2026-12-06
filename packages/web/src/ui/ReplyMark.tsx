@@ -67,7 +67,7 @@ export function MarkableRow({
       {children}
       {/* Its ↩ and ✕ are drawn by styles.css: one element per row, as the perf budget counts them. */}
       {mark && (
-        <button type="button" class="row-mark" aria-label={label!} title={needsP != null ? `${needsReplyLabel(needsP)}. Click: ${label}` : label!} data-track={mark === 'none' ? 'mark no reply needed' : 'mark reply needed'} onClick={run}>
+        <button type="button" class="row-mark" data-key="D" aria-label={label!} title={needsP != null ? `${needsReplyLabel(needsP)}. Click: ${label} (D)` : `${label!} (D)`} data-track={mark === 'none' ? 'mark no reply needed' : 'mark reply needed'} onClick={run}>
           {owes ? <Age at={owedSince!} /> : null}
         </button>
       )}

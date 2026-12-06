@@ -386,6 +386,11 @@ export function MailEditor(p: MailEditorProps) {
     const put = pending.current;
     pending.current = null;
     put?.();
+    // Flush any pending ProseMirror MutationObserver DOM edit in rich mode before the composer saves/closes.
+    if (shownRef.current === 'rich' && editor.current) {
+      (editor.current.view as { domObserver?: { flush?: () => void } }).domObserver?.flush?.();
+      emit();
+    }
   };
   const [shown, setShown] = useState<EditorMode>('rich');
   const shownRef = useRef(shown);
