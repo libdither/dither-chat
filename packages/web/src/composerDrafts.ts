@@ -8,15 +8,50 @@
 import type * as P from '@dither-chat/protocol';
 import { splitsFiles } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
+import type { TransformKind } from './transforms.ts';
 import { refusalOf, type UploadJob } from './upload.ts';
+
+interface AttachedTransform {
+  /** Effective target limit in bytes this item is being fitted to (bunch/batch/custom aware). */
+  targetBytes: number;
+  /** Network/account per-file ceiling in bytes (for slider max & honest error messages). */
+  limitBytes: number;
+  /** Local family ('image' | 'video' | 'audio' | 'zip'). */
+  kind: TransformKind;
+  phase: 'probe' | 'confirm' | 'uploading' | 'inspecting' | 'options' | 'running' | 'ready' | 'unfit' | 'error';
+  /** Short local pre-probe summary shown for >50 MB files before uploading bytes. */
+  localSummary?: string;
+  /** Auto-start the recommended option right after hub inspection finishes. */
+  autoStart?: boolean;
+  /** Explicit per-file byte budget chosen via Peek/SendScreen loupe slider (null/undefined = automatic). */
+  customBudget?: number | null;
+  /** Hub inspection result once raw upload completed. */
+  options?: P.UploadOptionsView;
+  /** Active or last hub transform job id. */
+  jobId?: string;
+  /** Selected option id. */
+  optionId?: string;
+  /** Verified derived upload produced by the hub transform. */
+  result?: P.UploadTransformResult;
+  /** Error text when inspection or transform failed, or hub restarted mid-job. */
+  error?: string;
+  /** Original raw upload kept so the user can change preset, re-budget, or revert without re-uploading. */
+  origJob?: UploadJob;
+}
 
 export interface Attached {
   key: number;
   file: File;
+  /** Display URL: derived hub preview URL once shrunk, else local object URL for media. */
   url: string | null;
-  /** Its upload; none for a file refused before it began. */
+  /** Owned local object URL (revoked on remove/clear); kept so Peek's loupe can compare Original vs Compressed. */
+  localUrl?: string | null;
+  /** Active upload job that will be sent: original when it fits, or ready derived job once shrunk. */
   job?: UploadJob;
+  /** Hard refusal when the file cannot be sent or shrunk. */
   refused?: string;
+  /** Present when the file exceeds the target budget and is handled by hub-side shrinking/zipping. */
+  transform?: AttachedTransform;
 }
 
 // ------------------------------------------------------------------ draft attachments
@@ -24,6 +59,7 @@ export interface Attached {
 /** Bumps whenever any place's draft attachment list changes. */
 export const draftFilesRev = signal(0);
 const draftFiles = new Map<string, Attached[]>();
+const draftBatch = new Map<string, { bunches: number; batchScale: number }>();
 
 export function getDraftFiles(place: string): Attached[] {
   return draftFiles.get(place) ?? [];
@@ -31,8 +67,43 @@ export function getDraftFiles(place: string): Attached[] {
 
 export function setDraftFiles(place: string, next: Attached[]) {
   if (next.length) draftFiles.set(place, next);
-  else draftFiles.delete(place);
+  else {
+    draftFiles.delete(place);
+    draftBatch.delete(place);
+  }
   draftFilesRev.value++;
+}
+
+export function getDraftBatch(place: string): { bunches: number; batchScale: number } {
+  return draftBatch.get(place) ?? { bunches: 1, batchScale: 1 };
+}
+
+export function setDraftBatch(place: string, bunches: number, batchScale: number) {
+  if (bunches === 1 && batchScale === 1) draftBatch.delete(place);
+  else draftBatch.set(place, { bunches, batchScale });
+  draftFilesRev.value++;
+}
+
+export function findDraftFile(key: number): Attached | undefined {
+  for (const list of draftFiles.values()) {
+    const hit = list.find((f) => f.key === key);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** Updates one draft attachment by key wherever it currently lives (even after navigation or route migration). */
+export function updateDraftFile(key: number, fn: (f: Attached) => Attached): boolean {
+  for (const [place, list] of draftFiles) {
+    if (!list.some((f) => f.key === key)) continue;
+    draftFiles.set(
+      place,
+      list.map((f) => (f.key === key ? fn(f) : f)),
+    );
+    draftFilesRev.value++;
+    return true;
+  }
+  return false;
 }
 
 /** Moves draft attachments from `from` to `to` on a route switch unless `to` already holds its own. */
@@ -42,6 +113,11 @@ export function migrateDraftFiles(from: string, to: string): boolean {
   if (!src?.length || draftFiles.get(to)?.length) return false;
   draftFiles.set(to, src);
   draftFiles.delete(from);
+  const batch = draftBatch.get(from);
+  if (batch) {
+    draftBatch.set(to, batch);
+    draftBatch.delete(from);
+  }
   draftFilesRev.value++;
   return true;
 }
@@ -62,6 +138,10 @@ interface RevalidateOpts {
   makeUrl: (f: File) => string | null;
   revokeUrl: (url: string) => void;
   isCancelled?: () => boolean;
+  /** Optional hub-transform hooks so oversized transformable files auto-fit instead of refusing. */
+  onTransform?: (f: Attached, accepted: number) => { item: Attached; changed: boolean; accepted: boolean; newlyRefused?: boolean };
+  tryTransformJob?: (f: Attached, accepted: number) => Attached | null;
+  tryTransformRefused?: (f: Attached, accepted: number) => Attached | null;
 }
 
 /**
@@ -79,11 +159,43 @@ export async function revalidateDraftFiles(
   const next: Attached[] = [];
   const newlyRefused: Attached[] = [];
   for (const f of files) {
+    if (f.transform) {
+      if (opts.onTransform) {
+        const res = opts.onTransform(f, accepted);
+        if (res.accepted) accepted++;
+        next.push(res.item);
+        if (res.newlyRefused) newlyRefused.push(res.item);
+        if (res.changed) changed = true;
+        continue;
+      }
+      if (opts.unsupported) {
+        f.job?.cancel();
+        f.transform.origJob?.cancel();
+        const local = f.localUrl ?? f.url;
+        if (local) opts.revokeUrl(local);
+        const item: Attached = { key: f.key, file: f.file, url: null, refused: opts.unsupported };
+        next.push(item);
+        newlyRefused.push(item);
+        changed = true;
+        continue;
+      }
+      accepted++;
+      next.push(f);
+      continue;
+    }
     if (f.job) {
       const refused = opts.unsupported ?? refusalOf({ size: f.file.size, readable: true }, splits ? 0 : accepted, net);
       if (refused) {
+        const txItem = !opts.unsupported && opts.tryTransformJob ? opts.tryTransformJob(f, accepted) : null;
+        if (txItem) {
+          accepted++;
+          next.push(txItem);
+          changed = true;
+          continue;
+        }
         f.job.cancel();
-        if (f.url) opts.revokeUrl(f.url);
+        const local = f.localUrl ?? f.url;
+        if (local) opts.revokeUrl(local);
         const item: Attached = { key: f.key, file: f.file, url: null, refused };
         next.push(item);
         newlyRefused.push(item);
@@ -98,13 +210,21 @@ export async function revalidateDraftFiles(
       const refused = opts.unsupported ?? refusalOf({ size: f.file.size, readable: isReadable }, splits ? 0 : accepted, net);
       if (!refused) {
         accepted++;
-        next.push({ key: f.key, file: f.file, url: opts.makeUrl(f.file), job: opts.startUpload(f.file) });
-        changed = true;
-      } else if (refused !== f.refused) {
-        next.push({ ...f, refused });
+        const localUrl = opts.makeUrl(f.file);
+        next.push({ key: f.key, file: f.file, url: localUrl, localUrl, job: opts.startUpload(f.file) });
         changed = true;
       } else {
-        next.push(f);
+        const txItem = !opts.unsupported && isReadable && opts.tryTransformRefused ? opts.tryTransformRefused(f, accepted) : null;
+        if (txItem) {
+          accepted++;
+          next.push(txItem);
+          changed = true;
+        } else if (refused !== f.refused) {
+          next.push({ ...f, refused });
+          changed = true;
+        } else {
+          next.push(f);
+        }
       }
     }
   }
@@ -184,6 +304,7 @@ export function latestEditableMessage(
 /** Clears all draft attachments and replies (for tests). */
 export function clearAllDrafts() {
   draftFiles.clear();
+  draftBatch.clear();
   draftReplyIds.clear();
   draftReplySnapshots.clear();
   draftFilesRev.value++;
