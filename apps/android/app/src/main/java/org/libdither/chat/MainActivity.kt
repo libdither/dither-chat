@@ -94,6 +94,9 @@ class MainActivity : Activity() {
     var bridge: Bridge? = null
         private set
     private var hub: Uri? = null
+    private var fallbackHub: Uri? = null
+    private var usingFallback = false
+    private var pendingHash: String? = null
     private var bg = 0
     private var files: ValueCallback<Array<Uri>>? = null
     /** Where the camera app is writing the photo a page's `capture` input asked for. */
@@ -127,8 +130,10 @@ class MainActivity : Activity() {
         registerBack()
         holdSplash()
         hub = Hub.origin(this)
+        fallbackHub = Hub.fallback(this)?.takeUnless { Hub.sameOrigin(it, hub) }
+        usingFallback = false
         val h = hub
-        if (h == null) showSetup(null, null) else showWeb(h, hashFrom(intent))
+        if (h == null) showSetup(null, null, null) else showWeb(h, hashFrom(intent))
         // Only a fresh tap answers: an activity brought back after Android stopped the app comes with the intent it
         // first started from, Answer and all, and answering that again called the other side anew.
         if (savedInstanceState == null) answerFrom(intent)
@@ -258,6 +263,8 @@ class MainActivity : Activity() {
 
     private fun showWeb(origin: Uri, hash: String?) {
         dropWeb()
+        hub = origin
+        pendingHash = hash
         val w = WebView(this)
         w.setBackgroundColor(bg)
         w.settings.apply {
@@ -315,8 +322,17 @@ class MainActivity : Activity() {
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (!request.isForMainFrame) return
+            // Primary hub unreachable (e.g. tunnel outage): switch automatically to the configured fallback origin.
+            val fb = fallbackHub
+            if (!usingFallback && fb != null) {
+                Log.w(TAG, "primary hub unreachable (${error.description}); falling back to $fb")
+                usingFallback = true
+                showWeb(fb, pendingHash)
+                return
+            }
             // Once the service worker holds the shell this does not happen offline; before that it can.
-            if (request.isForMainFrame) showSetup(hub?.toString(), "Could not open the hub: ${error.description}")
+            showSetup(Hub.origin(this@MainActivity)?.toString(), Hub.fallback(this@MainActivity)?.toString(), "Could not open the hub: ${error.description}")
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -644,7 +660,7 @@ class MainActivity : Activity() {
         web?.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, !(callActive || mediaPlaying))
     }
 
-    fun changeHub() = showSetup(hub?.toString(), null)
+    fun changeHub() = showSetup(Hub.origin(this)?.toString(), Hub.fallback(this)?.toString(), null)
 
     // ---------------------------------------------------------------- history uploads (Uploads.kt)
 
@@ -748,7 +764,7 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- first run
 
-    private fun showSetup(prefill: String?, error: String?) {
+    private fun showSetup(prefill: String?, prefillFallback: String?, error: String?) {
         splashHeld = false
         dropWeb()
         root.removeAllViews()
@@ -766,7 +782,7 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, dp(12))
         }
         col.addView(text("dither-chat", 26f, fg))
-        col.addView(text("The address of your hub, as you open it in a browser on your tailnet. https is needed for calls and the offline start.", 15f, Color.rgb(160, 162, 180)))
+        col.addView(text("The address of your hub, as you open it in a browser. https is needed for calls and the offline start.", 15f, Color.rgb(160, 162, 180)))
         val input = EditText(this).apply {
             hint = "https://chat.example.net"
             setText(prefill ?: "")
@@ -774,9 +790,20 @@ class MainActivity : Activity() {
             setHintTextColor(Color.rgb(110, 112, 130))
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_ACTION_GO
+            imeOptions = EditorInfo.IME_ACTION_NEXT
         }
         col.addView(input)
+        col.addView(text("Fallback address (optional, e.g. your tailnet address when the primary is unreachable).", 13f, Color.rgb(140, 142, 160)).apply { setPadding(0, dp(12), 0, dp(4)) })
+        val fallbackInput = EditText(this).apply {
+            hint = "https://chat-backup.example.net"
+            setText(prefillFallback ?: "")
+            setTextColor(fg)
+            setHintTextColor(Color.rgb(110, 112, 130))
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_GO
+        }
+        col.addView(fallbackInput)
         val status = text(error ?: "", 14f, Color.rgb(255, 120, 120)).apply { visibility = if (error == null) View.GONE else View.VISIBLE }
         col.addView(status)
         val go = Button(this).apply { text = if (error == null) "Connect" else "Try again" }
@@ -785,11 +812,16 @@ class MainActivity : Activity() {
         col.addView(anyway)
         root.addView(col, FrameLayout.LayoutParams(-1, -1))
 
-        fun use(u: Uri) {
+        fun use(u: Uri, fb: Uri?, startOnFallback: Boolean = false) {
+            val cleanFb = fb?.takeUnless { Hub.sameOrigin(it, u) }
             Hub.setOrigin(this, u)
-            hub = u
+            Hub.setFallback(this, cleanFb)
+            fallbackHub = cleanFb
+            usingFallback = startOnFallback && cleanFb != null
+            val target = if (usingFallback) cleanFb!! else u
+            hub = target
             root.removeAllViews()
-            showWeb(u, null)
+            showWeb(target, null)
         }
         fun connect() {
             val u = Hub.normalize(input.text.toString())
@@ -798,22 +830,31 @@ class MainActivity : Activity() {
                 status.visibility = View.VISIBLE
                 return
             }
+            val rawFb = fallbackInput.text.toString().trim()
+            val fb = if (rawFb.isEmpty()) null else Hub.normalize(rawFb)
+            if (rawFb.isNotEmpty() && fb == null) {
+                status.text = "The fallback address is not valid."
+                status.visibility = View.VISIBLE
+                return
+            }
             go.isEnabled = false
             status.text = "Checking $u …"
             status.visibility = View.VISIBLE
             Thread {
                 val result = runCatching { probe(u) }.getOrElse { it.message ?: it.toString() }
+                val fbResult = if (result != null && fb != null) runCatching { probe(fb) }.getOrElse { it.message ?: it.toString() } else null
                 runOnUiThread {
                     go.isEnabled = true
-                    if (result == null) return@runOnUiThread use(u)
+                    if (result == null) return@runOnUiThread use(u, fb, false)
+                    if (fb != null && fbResult == null) return@runOnUiThread use(u, fb, true)
                     status.text = "Could not reach $u: $result"
                     anyway.visibility = View.VISIBLE
-                    anyway.setOnClickListener { use(u) }
+                    anyway.setOnClickListener { use(u, fb, false) }
                 }
             }.start()
         }
         go.setOnClickListener { connect() }
-        input.setOnEditorActionListener { _, id, _ -> (id == EditorInfo.IME_ACTION_GO).also { if (it) connect() } }
+        fallbackInput.setOnEditorActionListener { _, id, _ -> (id == EditorInfo.IME_ACTION_GO).also { if (it) connect() } }
     }
 
     /** null when the hub answers its health check. */
