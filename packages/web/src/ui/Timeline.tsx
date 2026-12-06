@@ -2,8 +2,10 @@ import { isArrivedCopy } from '../arrived.ts';
 import { useFrozenParts } from './FrozenPartsLazy.tsx';
 import type * as P from '@dither-chat/protocol';
 import { durationLabel, formatLimitMb, NETWORK_META, RULE_LABEL, RULE_LEVELS, sendBlocker, showsGone, showsInline, type PictureLayout } from '@dither-chat/protocol';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { ComponentChildren } from 'preact';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { createContext, type ComponentChildren } from 'preact';
+import { useSignal, type Signal } from '@preact/signals';
+import { startableIdentities } from '../direct.ts';
 import { clock, dayLabel, fullTime, gap, sameDay, since } from '../format.ts';
 import { retention } from '../history.ts';
 import { isJumbo, renderMarkdown } from '../markdown.ts';
@@ -75,7 +77,7 @@ import {
 } from '../state.ts';
 import { mailRev } from '../versions.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill, threadsFailed } from '../mail/chats.ts';
-import { openPalette } from './Palette.tsx';
+import { messageSomeone, openPalette } from './Palette.tsx';
 import { ElsewhereRows, embedSummary, pinAnchor, useHeldState } from './Elsewhere.tsx';
 import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, clearJumpHighlights, jumpHighlightsFor, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder, unshadeMessage } from './MailChat.tsx';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
@@ -141,7 +143,7 @@ import { countKey } from '../clicklog.ts';
 import { badgeShows, focusedPair, focusPair, headNames, loadChat, PairDropdown, PairLead, RouteTag, SendAsLead, SendLine, setView, viewOf } from './Pairs.tsx';
 import { nicknamable, NicknamedName, ownName } from './Nickname.tsx';
 import { Loading } from './Loader.tsx';
-import { ANCHOR_EDGE_PX, ScrollStream, STREAM_SLICE } from '../scrollStream.ts';
+import { ANCHOR_EDGE_PX, countArrivedAfter, DropDepth, JUMP_SHOW_PX, jumpPillLabel, ScrollStream, STREAM_SLICE } from '../scrollStream.ts';
 import { Slices, whenIdle } from '../slices.ts';
 import { calendarOn } from '../plans.ts';
 import { PlanChipLazy } from './calendar/lazy.tsx';
@@ -1256,6 +1258,33 @@ function localDaySpan(ts: number): { start: number; end: number; key: string } {
   return { start, end, key: `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` };
 }
 
+/** Floating "Jump to latest" / "N new messages" pill, reading only its own signals so scroll toggles never redraw Timeline. */
+function JumpLatestPill({
+  detached,
+  away,
+  newCount,
+  onJump,
+}: {
+  detached: boolean;
+  away: Signal<boolean>;
+  newCount: Signal<number>;
+  onJump: () => void;
+}) {
+  const n = newCount.value;
+  if (!detached && !away.value && n === 0) return null;
+  return (
+    <button
+      class={`jump-latest${!detached && n > 0 ? ' has-new' : ''}`}
+      data-track="jump to latest"
+      data-detached={detached ? '1' : undefined}
+      onClick={onJump}
+    >
+      <Icon name="chevronDown" size={14} />
+      <span>{jumpPillLabel(detached, n)}</span>
+    </button>
+  );
+}
+
 /**
  * `chat`: a person's chat over several routes (PersonChat): messages name each account by its own name and picture
  * (Pairs.tsx headNames, over the routes shown); `badge`, whether pictures
@@ -1271,6 +1300,9 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const refShaded = jumpHighlightsFor(placeKeys);
   const [flash, setFlash] = useState<string | null>(null);
   const scrolledTo = useRef<string | null>(null);
+  const away = useSignal(false);
+  const newCount = useSignal(0);
+  const jumpTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // A message gone to via quote or link is lit up briefly (1.6s); Elsewhere jumps stay steadily shaded via `refShaded`.
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flashIt = (id: string) => {
@@ -1281,17 +1313,25 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     flashTimer.current = setTimeout(() => setFlash((f) => (f === id ? null : f)), 1700);
   };
   const onUnshade = useMemo(() => (id: string) => unshadeMessage(id), []);
-  useEffect(() => () => clearTimeout(flashTimer.current), []);
+  useEffect(() => () => (clearTimeout(flashTimer.current), clearTimeout(jumpTimer.current)), []);
   useEffect(() => () => clearJumpHighlights(placeKeys), [tkey]);
   /** Whether the view follows the newest message (FOLLOW): it is drawn, and the view is at it. */
   const following = useRef(true);
   /** A jump to a message under way (goTo): its glide away from the newest end does not follow it back. */
   const jumping = useRef(false);
+  const syncAway = (scrollTop: number) => {
+    if (jumping.current) return;
+    const dist = Math.abs(scrollTop);
+    const far = dist > JUMP_SHOW_PX || drawn.current.to !== null;
+    if (away.value !== far) away.value = far;
+    if (!t?.detached && drawn.current.to === null && dist < 40 && newCount.value !== 0) newCount.value = 0;
+  };
   const goTo = (el: HTMLElement, id: string) => {
     following.current = false;
     jumping.current = true;
     bringToCenter(scroller.current, el, () => {
       jumping.current = false;
+      if (scroller.current) syncAway(scroller.current.scrollTop);
       flashIt(id);
     });
   };
@@ -1304,6 +1344,10 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   /** A quoted message on its way to the screen (onQuote below). */
   const revealing = useRef<string | null>(null);
   useEffect(() => {
+    clearTimeout(jumpTimer.current);
+    jumping.current = false;
+    away.value = false;
+    newCount.value = 0;
     revealing.current = null;
     // Back to a stream at its spot (streamSpots): not at the newest end.
     following.current = !focus && !spotHeld.current;
@@ -1323,6 +1367,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     scrolledTo.current = focus;
     following.current = false;
     el.scrollIntoView({ block: 'center' });
+    if (scroller.current) syncAway(scroller.current.scrollTop);
     flashIt(focus);
   });
 
@@ -1500,6 +1545,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       following.current = !jumping.current && Math.abs(scrollTop) < FOLLOW && drawn.current.to === null && !t?.detached;
       topSeen.current = scrollTop;
     }
+    syncAway(topSeen.current);
 
     // Stream buffered older messages smoothly and proactively prefetch the next page before hitting the top wall.
     // Skip while a programmatic jump (bringToCenter) is gliding so prepends never interrupt scrollIntoView smooth scroll.
@@ -1732,9 +1778,78 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     const el = scroller.current;
     if (!grew || !el || end !== all.length) return;
     following.current = true;
+    away.value = false;
+    newCount.value = 0;
     el.scrollTop = 0;
     topSeen.current = 0;
   });
+
+  // Count newly arrived messages below the view while scrolled up (ignores prepends, edits, and initial load).
+  const lastTail = useRef<{ key: string; id: string | null }>({ key: tkey, id: null });
+  const tailId = all.length ? all[all.length - 1].id : null;
+  useEffect(() => {
+    const prev = lastTail.current;
+    lastTail.current = { key: tkey, id: tailId };
+    if (prev.key !== tkey || !prev.id || !tailId || t?.detached) return;
+    const el = scroller.current;
+    if (following.current || !el) return;
+    if (drawn.current.to === null && Math.abs(el.scrollTop) < 40) return;
+    const added = countArrivedAfter(all, prev.id);
+    if (added > 0) newCount.value += added;
+  }, [tkey, tailId, !!t?.detached]);
+
+  const jumpLatest = () => {
+    clearTimeout(jumpTimer.current);
+    away.value = false;
+    newCount.value = 0;
+    if (t?.detached) {
+      following.current = true;
+      jumping.current = false;
+      draw(null, null);
+      void toLatest(tkey);
+      // Off the old message in the address too, so a reload (a new build) does not jump back to it.
+      const r = route.value;
+      if ('msg' in r && r.msg) go({ ...r, msg: undefined }, true);
+      return;
+    }
+    const el = scroller.current;
+    if (drawn.current.to !== null) {
+      following.current = true;
+      jumping.current = false;
+      draw(null, null);
+      if (el) {
+        el.scrollTop = 0;
+        topSeen.current = 0;
+      }
+      return;
+    }
+    if (!el) return;
+    if (reducedMotion() || Math.abs(el.scrollTop) < 2) {
+      jumping.current = false;
+      following.current = true;
+      el.scrollTop = 0;
+      onScrollRef.current();
+      return;
+    }
+    const boxH = clientHeightSeen.current || el.clientHeight || 600;
+    if (Math.abs(el.scrollTop) > boxH * 2) el.scrollTop = -Math.round(boxH * 1.25);
+    jumping.current = true;
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(jumpTimer.current);
+      el.removeEventListener('scrollend', onEnd);
+      jumping.current = false;
+      following.current = true;
+      if (el.scrollTop !== 0) el.scrollTop = 0;
+      onScrollRef.current();
+    };
+    const onEnd = () => Math.abs(el.scrollTop) < 2 && finish();
+    el.addEventListener('scrollend', onEnd);
+    jumpTimer.current = setTimeout(finish, 900);
+    el.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   // A switch is done once the newest message is on screen, or the hub has answered (docs/perf.md).
   const painted = useRef('');
@@ -1880,52 +1995,41 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   if (mailPlaces.length) items.push(<MailSends key="sends" places={mailPlaces} held={msgs} />);
 
   return (
-    <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
-      <div class="timeline-inner" ref={inner} onClick={stream ? (e) => pickFrom(e, msgById, stream) : undefined}>
-        {t && !t.hasMore && msgs.length > 0 && start === 0 && <div class="timeline-start">This is the start of what dither-chat has stored here.</div>}
-        {t?.detached && (
-          <button
-            class="jump-latest"
-            onClick={() => {
-              draw(null, null);
-              void toLatest(tkey);
-              // Off the old message in the address too, so a reload (a new build) does not jump back to it.
-              const r = route.value;
-              if ('msg' in r && r.msg) go({ ...r, msg: undefined }, true);
-            }}
-          >
-            <Icon name="chevronDown" size={14} /> Older messages. Jump to the latest
-          </button>
-        )}
-        {/* Out of reach, what is not on the device waits for the hub, said rather than spun (Offline.tsx); its
-            coming back draws this again, and the scroll check after it loads them. */}
-        {off && msgs.length > 0 && (t?.loading || (t?.hasMore && start === 0)) ? (
-          <div class="older-wait">Older messages load when the hub is back</div>
-        ) : off && t?.loading ? (
-          <div class="older-wait">Messages load when the hub is back</div>
-        ) : (
-          // Older messages spin where they will come; an open says so in the line over the message box (OpenBar.tsx),
-          // over what this device kept or an empty pane, nothing spinning in the middle.
-          showOlderLoading && <Loading inline label="Loading older messages" />
-        )}
-        {t && !t.loading && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
-        {items}
-        {/* Not yet sent: after the newest, so only while the newest is drawn. */}
-        {end === all.length &&
-          mine.map((p) => (
-            <div key={p.key} class={`msg pending ${p.mark}${p.queued ? ' queued' : ''}${p.behind ? ' behind' : ''}${p.files.length ? ' with-files' : ''}`} data-temp-id={p.key}>
-              <div class="msg-gutter" />
-              <div class="msg-main">
-                <div class="msg-body">{p.body}</div>
-                {p.files.length ? <PendingFiles tempId={p.key} names={p.files} held={p.filesComing} /> : null}
-                <PendingNote s={p} />
+    <div class="timeline-wrap">
+      <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
+        <div class="timeline-inner" ref={inner} onClick={stream ? (e) => pickFrom(e, msgById, stream) : undefined}>
+          {t && !t.hasMore && msgs.length > 0 && start === 0 && <div class="timeline-start">This is the start of what dither-chat has stored here.</div>}
+          {/* Out of reach, what is not on the device waits for the hub, said rather than spun (Offline.tsx); its
+              coming back draws this again, and the scroll check after it loads them. */}
+          {off && msgs.length > 0 && (t?.loading || (t?.hasMore && start === 0)) ? (
+            <div class="older-wait">Older messages load when the hub is back</div>
+          ) : off && t?.loading ? (
+            <div class="older-wait">Messages load when the hub is back</div>
+          ) : (
+            // Older messages spin where they will come; an open says so in the line over the message box (OpenBar.tsx),
+            // over what this device kept or an empty pane, nothing spinning in the middle.
+            showOlderLoading && <Loading inline label="Loading older messages" />
+          )}
+          {t && !t.loading && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
+          {items}
+          {/* Not yet sent: after the newest, so only while the newest is drawn. */}
+          {end === all.length &&
+            mine.map((p) => (
+              <div key={p.key} class={`msg pending ${p.mark}${p.queued ? ' queued' : ''}${p.behind ? ' behind' : ''}${p.files.length ? ' with-files' : ''}`} data-temp-id={p.key}>
+                <div class="msg-gutter" />
+                <div class="msg-main">
+                  <div class="msg-body">{p.body}</div>
+                  {p.files.length ? <PendingFiles tempId={p.key} names={p.files} held={p.filesComing} /> : null}
+                  <PendingNote s={p} />
+                </div>
               </div>
-            </div>
-          ))}
-        {/* Next unread topic (docs/threads.md "Next unread"): one mount for a thread's page and a channel's stream. */}
-        {!tkey.startsWith('p:') && convIds[0] && <NextUnreadBar at={convIds[0]} stream={!tkey.startsWith('c:')} bottom={end === all.length && !t?.detached && msgs.length > 0} />}
-        <TheirDayHost />
+            ))}
+          {/* Next unread topic (docs/threads.md "Next unread"): one mount for a thread's page and a channel's stream. */}
+          {!tkey.startsWith('p:') && convIds[0] && <NextUnreadBar at={convIds[0]} stream={!tkey.startsWith('c:')} bottom={end === all.length && !t?.detached && msgs.length > 0} />}
+          <TheirDayHost />
+        </div>
       </div>
+      <JumpLatestPill detached={!!t?.detached} away={away} newCount={newCount} onJump={jumpLatest} />
     </div>
   );
 }
@@ -1971,6 +2075,81 @@ const ThreadHead = memo(function ThreadHead({ conv, onOpen }: { conv: P.Conversa
   );
 });
 
+// ------------------------------------------------------------------ pane-wide file drop
+
+const PaneDropContext = createContext<{ current: ((files: File[]) => void) | null } | null>(null);
+
+function hasDraggedFiles(e: DragEvent): boolean {
+  return !!(e.dataTransfer && [...e.dataTransfer.types].includes('Files'));
+}
+
+function PaneDropOverlay({ dropping }: { dropping: Signal<boolean> }) {
+  if (!dropping.value) return null;
+  return (
+    <div class="pane-drop" aria-hidden="true">
+      <div class="pane-drop-card">
+        <Icon name="paperclip" size={24} />
+        <span>Drop files to attach</span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Chat pane wrapper that accepts dragged files anywhere over the timeline or composer without
+ * child-boundary dragleave flicker. Active only when a mounted Composer allows attaching files.
+ */
+export function DropPane({ class: cls, children }: { class?: string; children: ComponentChildren }) {
+  const handler = useRef<((files: File[]) => void) | null>(null);
+  const depth = useRef(new DropDepth());
+  const dropping = useSignal(false);
+  const onDragEnter = (e: DragEvent) => {
+    if (!handler.current || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    if (depth.current.enter(true) && !dropping.value) dropping.value = true;
+  };
+  const onDragOver = (e: DragEvent) => {
+    if (!handler.current || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    if (!dropping.value) {
+      depth.current.depth = Math.max(1, depth.current.depth);
+      dropping.value = true;
+    }
+  };
+  const onDragLeave = (e: DragEvent) => {
+    const inside = !!e.relatedTarget && (e.currentTarget as Element).contains(e.relatedTarget as Node);
+    if (!depth.current.leave(inside) && dropping.value) dropping.value = false;
+  };
+  const onDrop = (e: DragEvent) => {
+    depth.current.reset();
+    dropping.value = false;
+    const fn = handler.current;
+    if (!fn || !hasDraggedFiles(e) || e.defaultPrevented) return;
+    e.preventDefault();
+    const list = [...(e.dataTransfer?.files ?? [])];
+    if (list.length) fn(list);
+  };
+  return (
+    <PaneDropContext.Provider value={handler}>
+      <section
+        class={`pane${cls ? ` ${cls}` : ''}`}
+        onDragEnter={onDragEnter}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDragEnd={() => {
+          depth.current.reset();
+          dropping.value = false;
+        }}
+        onDrop={onDrop}
+      >
+        {children}
+        <PaneDropOverlay dropping={dropping} />
+      </section>
+    </PaneDropContext.Provider>
+  );
+}
+
 // ------------------------------------------------------------------ composer
 
 // The phone's + panel is a chunk of its own, loaded at the first press of + (ui/panel/Panel.tsx).
@@ -2013,7 +2192,6 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const place = draft ?? targets.convId;
   const attLimit = attachmentLimitFor(conv, sender);
   const att = useAttached(conv?.network, place, attLimit, { conversationId: targets.convId, accountId: targets.accountId ?? sender?.id });
-  const [dropping, setDropping] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   // A phone's attaching: the + panel in the keyboard's place (ui/panel/), the camera and the send screen
   // (ui/Attach.tsx), and the system pickers' inputs.
@@ -2225,6 +2403,16 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const chips = useChipBox(ta, text, onText, conv?.network);
   const limit = attLimit && attLimit.bytes > 0 ? `up to ${formatLimitMb(attLimit.bytes)} each${attLimit.source ? ` (${attLimit.source})` : ''}` : '';
   const attaching = canAttach && !edit && !disabledReason;
+  const paneDrop = useContext(PaneDropContext);
+  const addFilesRef = useRef(addFiles);
+  addFilesRef.current = addFiles;
+  useEffect(() => {
+    if (!paneDrop) return;
+    paneDrop.current = attaching ? (list) => void addFilesRef.current(list) : null;
+    return () => {
+      paneDrop.current = null;
+    };
+  }, [paneDrop, attaching]);
   // Making a poll (docs/polls.md): where an account here makes them, not in an open message request.
   const [polling, setPolling] = useState(false);
   useEffect(() => setPolling(false), [place]);
@@ -2436,22 +2624,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   };
   const viewOnceChip = offer.viewOnce && files.length > 0 && !edit && <ViewOnceChip on={viewOnce} set={setViewOnce} />;
   return (
-    <div
-      class={`composer ${dropping ? 'dropping' : ''}`}
-      data-track-area="composer"
-      onDragOver={(e) => {
-        if (!e.dataTransfer?.types.includes('Files')) return;
-        e.preventDefault();
-        setDropping(true);
-      }}
-      onDragLeave={() => setDropping(false)}
-      onDrop={(e) => {
-        if (!e.dataTransfer?.files.length) return;
-        e.preventDefault();
-        setDropping(false);
-        void addFiles([...e.dataTransfer.files]);
-      }}
-    >
+    <div class="composer" data-track-area="composer">
       <ScheduledStrip conversationId={targets.convId} />
       {edit && (
         <div class="composer-reply">
@@ -2839,7 +3012,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   // A mail thread as a chat of its own (mail/chats.ts): everyone on it answered, from the box.
   if (isMailThread(c.id))
     return (
-      <section class="pane mail-thread-pane">
+      <DropPane class="mail-thread-pane">
         <MailThreadHeader c={c} onBack={onBack} />
         <BackBar place={c.id} />
         <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
@@ -2856,7 +3029,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           }
         />
         <MailBox tkey={timelineKey('c', c.id)} targets={{ convId: c.id }} placeholder={threadPlaceholder(c.id)} reply={reply} clearReply={() => setReply(null)} disabledReason={composerBlocker(c)} post={mailPost(c.id, timelineKey('c', c.id), reply)} />
-      </section>
+      </DropPane>
     );
   // A network's notifications about you: cards, and no composer (docs/feed.md).
   if (c.variant === 'feed')
@@ -2948,7 +3121,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   );
   if (room)
     return (
-      <section class="pane room-pane">
+      <DropPane class="room-pane">
         <ConvHeader c={c} onBack={onBack} />
         <RoomSwitch c={c} />
         <div class={`room-split ${chat ? '' : 'alone'}`} data-show={roomSide(c)}>
@@ -2957,15 +3130,15 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           </div>
           {chat && <div class="room-chat">{body}</div>}
         </div>
-      </section>
+      </DropPane>
     );
   // The call's own chat: the call window's slot under the header (docked, or the whole page for Fill).
   return (
-    <section class="pane">
+    <DropPane>
       <ConvHeader c={c} onBack={onBack} />
       <CallSlot c={c} />
       {!fillsPage(c) && body}
-    </section>
+    </DropPane>
   );
 }
 
@@ -3021,7 +3194,36 @@ export function PersonPane({ personId, onBack }: { personId: string; onBack?: ()
   const person = db.persons.get(personId);
   const directs = directsOf(personId);
   if (!person) return <Empty icon="user" title="Person not found" />;
-  if (!directs.length) return <Empty icon="user" title={`No chats with ${person.name}`} />;
+  if (!directs.length) {
+    const idents = person.isSelf ? [] : person.identityIds.map((id) => db.identities.get(id)).filter((i): i is P.IdentityView => !!i && !isSelfIdentity(i.id));
+    const startable = startableIdentities(idents, db.accounts.values(), (a) => (a.selfIdentityId ? db.identities.get(a.selfIdentityId) : undefined));
+    const startChat = () => {
+      if (startable.length === 1) messageSomeone(startable[0].id);
+      else if (startable.length > 1) openPalette({ kind: 'reach', key: person.id });
+    };
+    return (
+      <section class="pane">
+        <Empty
+          icon="user"
+          title={`No chats with ${person.name}`}
+          actions={
+            <>
+              {startable.length > 0 && (
+                <button class="btn primary" data-track="start chat" onClick={startChat}>
+                  <Icon name="send" size={14} /> Start a chat
+                </button>
+              )}
+              <button class={startable.length > 0 ? 'btn ghost' : 'btn primary'} data-track="view profile" onClick={() => go({ view: 'profile', person: person.id })}>
+                <Icon name="user" size={14} /> View profile
+              </button>
+            </>
+          }
+        >
+          {startable.length > 0 ? 'Start a direct conversation or open their profile.' : 'No direct chat history yet. Open their profile to see their accounts and shared places.'}
+        </Empty>
+      </section>
+    );
+  }
   if (directs.length === 1 && directs[0].network !== 'email') return <PlainPane convId={directs[0].id} onBack={onBack} />;
   return <PersonChat person={person} directs={directs} onBack={onBack} />;
 }
@@ -3061,7 +3263,7 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
   const frozenPlace = frozenPlaceOf(focus);
   const fp = useFrozenParts(!!frozenPlace);
   return (
-    <section class="pane">
+    <DropPane>
       <ConvHeader c={focus} onBack={onBack} chat={{ person, directs, all: view === 'all', onView }} />
       {!held && shown.filter((d) => d.pending).map((d) => <LinkBanner key={d.id} c={d} />)}
       <NotStartedNote c={focus} />
@@ -3112,6 +3314,6 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
           post={isMailPlace(focus.id) ? mailPost(focus.id, tkey, reply) : undefined}
         />
       )}
-    </section>
+    </DropPane>
   );
 }
