@@ -8,6 +8,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { ago, bytes } from '../../format.ts';
 import { askFilesAccess, device, deviceFile, listFiles, asFile, type DeviceFile } from '../../device.ts';
 import { authorName, convTitle } from '../../model.ts';
+import { panelOpen, useLayer } from '../../phone.ts';
 import { db, isSelfIdentity, metaRev } from '../../state.ts';
 import { Icon } from '../icons.tsx';
 import { useHubFiles, type HubFile } from './hubfiles.ts';
@@ -81,9 +82,9 @@ export function FilesTab(p: Props) {
   return (
     <>
       {folder !== null ? (
-        <Folder path={folder} picks={picks} open={setFolder} close={() => setFolder(null)} />
+        <Folder key={folder} path={folder} picks={picks} open={setFolder} close={() => setFolder(null)} />
       ) : searching ? (
-        <Search q={q} setQ={setQ} picks={picks} back={() => setSearching(false)} phone={!!d?.files} />
+        <Search q={q} setQ={setQ} picks={picks} open={(p) => (setSearching(false), setFolder(p))} back={() => setSearching(false)} phone={!!d?.files} />
       ) : (
         <>
           <PanelHead full={false} setFull={setFull} title="Files">
@@ -120,10 +121,11 @@ function AskFiles({ pickFiles }: { pickFiles: () => void }) {
   );
 }
 
-function usePhone(o: { path?: string; q?: string; recent?: boolean }, key: string) {
+function usePhone(o: { path?: string; q?: string; recent?: boolean }, key: string, enabled = true) {
   const [entries, setEntries] = useState<DeviceFile[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     let live = true;
     setEntries(null);
     listFiles(o).then(
@@ -131,7 +133,7 @@ function usePhone(o: { path?: string; q?: string; recent?: boolean }, key: strin
       (e) => live && setFailed(String(e?.message ?? e)),
     );
     return () => void (live = false);
-  }, [key]);
+  }, [key, enabled]);
   return { entries, failed };
 }
 
@@ -178,6 +180,7 @@ function Chats({ query, picks, title = 'In your chats' }: { query: string; picks
 function Folder({ path, picks, open, close }: { path: string; picks: Picks; open: (p: string) => void; close: () => void }) {
   const r = usePhone({ path }, `dir:${path}`);
   const up = () => (path ? open(path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '') : close());
+  useLayer(() => (panelOpen.peek() ? up() : close()));
   return (
     <>
       <div class="kp-head">
@@ -197,13 +200,14 @@ function Folder({ path, picks, open, close }: { path: string; picks: Picks; open
   );
 }
 
-function Search({ q, setQ, picks, back, phone }: { q: string; setQ: (q: string) => void; picks: Picks; back: () => void; phone: boolean }) {
+function Search({ q, setQ, picks, open, back, phone }: { q: string; setQ: (q: string) => void; picks: Picks; open: (p: string) => void; back: () => void; phone: boolean }) {
+  useLayer(back);
   const [typed, setTyped] = useState(q);
   useEffect(() => {
     const t = setTimeout(() => setQ(typed.trim()), 250);
     return () => clearTimeout(t);
   }, [typed]);
-  const r = usePhone({ q }, `q:${q}`);
+  const r = usePhone({ q }, `q:${q}`, phone && !!q);
   return (
     <>
       <div class="kp-head">
@@ -217,7 +221,7 @@ function Search({ q, setQ, picks, back, phone }: { q: string; setQ: (q: string) 
           <>
             <div class="kp-sec">On this phone</div>
             {r.entries?.map((f) => (
-              <PhoneRow f={f} picks={picks} open={() => {}} />
+              <PhoneRow f={f} picks={picks} open={open} />
             ))}
             {r.entries && !r.entries.length && <div class="kp-empty">Nothing on this phone by that name.</div>}
           </>

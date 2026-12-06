@@ -1,12 +1,12 @@
 /**
  * A reaction pill's tooltip (reactions.ts): who reacted and, where known, when (docs/reactions.md "When").
  */
-import { expect, mock, test } from 'bun:test';
+import { afterEach, expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { selfIds, stateMock } from './fixtures/state.ts';
+import { answers, db, resetDb, selfIds, stateMock, timelines, toasts } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
-const { reactedAt, reactionTip, whenTitle } = await import('../src/reactions.ts');
+const { reactedAt, reactionTip, toggleReaction, whenTitle } = await import('../src/reactions.ts');
 const { fullTime, stamp } = await import('../src/format.ts');
 
 const now = new Date(2026, 10, 7, 15, 0).getTime();
@@ -62,4 +62,149 @@ test('the network’s time wins over when the hub heard', () => {
   expect(reactedAt({ at: { ann: 5 }, seenAt: { ann: 9 } }, 'ann')).toEqual({ at: 5, seen: false });
   expect(reactedAt({ seenAt: { ann: 9 } }, 'ann')).toEqual({ at: 9, seen: true });
   expect(reactedAt({}, 'ann')).toBeNull();
+});
+
+// ------------------------------------------------------------------ optimistic rollback
+
+function deferred<T = void>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function seedMessage(network: P.Network, reactions: P.ReactionView[]): P.MessageView {
+  resetDb();
+  selfIds.clear();
+  selfIds.add('idn_me');
+  timelines.clear();
+  answers.clear();
+  toasts.length = 0;
+  db.accounts.set('acct_1', {
+    id: 'acct_1',
+    network,
+    label: 'test',
+    status: 'online',
+    color: '#5c7cfa',
+    selfIdentityId: 'idn_me',
+    capabilities: {},
+  } as unknown as P.AccountView);
+  db.conversations.set('conv_1', {
+    id: 'conv_1',
+    network,
+    shape: 'direct',
+    name: 'Test',
+    spaceIds: [],
+    vantages: [{ accountId: 'acct_1' }],
+  } as unknown as P.ConversationView);
+  const msg = {
+    id: 'msg_1',
+    conversationId: 'conv_1',
+    network,
+    ts: now,
+    reactions,
+  } as unknown as P.MessageView;
+  timelines.set('conv_1', { key: 'conv_1', messages: [msg] });
+  return msg;
+}
+
+const currentMsg = () => timelines.get('conv_1')!.messages[0];
+
+afterEach(() => {
+  answers.clear();
+  selfIds.clear();
+  timelines.clear();
+  toasts.length = 0;
+});
+
+test('failed add rolls back only its own key and preserves concurrent reactions', async () => {
+  seedMessage('discord', [pill({ key: '👍', count: 1, identityIds: ['ann'] })]);
+  const first = deferred();
+  const second = deferred();
+  const calls: string[] = [];
+  answers.set('/api/messages/msg_1/react', (opts: any) => {
+    const k = opts?.body?.key;
+    calls.push(k);
+    return k === '👍' ? first.promise : second.promise;
+  });
+
+  const p1 = toggleReaction(currentMsg(), { key: '👍' });
+  expect(currentMsg().reactions).toEqual([
+    { key: '👍', style: 'normal', count: 2, identityIds: ['ann', 'idn_me'] },
+  ]);
+
+  const p2 = toggleReaction(currentMsg(), { key: '❤️' });
+  expect(currentMsg().reactions).toEqual([
+    { key: '👍', style: 'normal', count: 2, identityIds: ['ann', 'idn_me'] },
+    { key: '❤️', style: 'normal', count: 1, identityIds: ['idn_me'] },
+  ]);
+
+  // Usage is not mutated before the network confirms.
+  expect(db.reactionUsage).toEqual([]);
+
+  second.resolve();
+  await p2;
+  expect(db.reactionUsage).toEqual([{ key: '❤️', network: 'discord', count: 1 }]);
+
+  first.reject(new Error('rate limited'));
+  await p1;
+
+  // Rolling back 👍 must keep both Ann's 👍 and our concurrent ❤️, and must not record 👍 in reactionUsage.
+  expect(calls).toEqual(['👍', '❤️']);
+  expect(currentMsg().reactions).toEqual([
+    { key: '👍', style: 'normal', count: 1, identityIds: ['ann'] },
+    { key: '❤️', style: 'normal', count: 1, identityIds: ['idn_me'] },
+  ]);
+  expect(db.reactionUsage).toEqual([{ key: '❤️', network: 'discord', count: 1 }]);
+});
+
+test('failed remove restores its reaction without clobbering concurrent additions', async () => {
+  seedMessage('discord', [pill({ key: '👍', count: 1, identityIds: ['idn_me'] })]);
+  const rem = deferred();
+  const add = deferred();
+  answers.set('/api/messages/msg_1/react', (opts: any) => (opts?.body?.remove ? rem.promise : add.promise));
+
+  const pRem = toggleReaction(currentMsg(), { key: '👍' });
+  expect(currentMsg().reactions).toEqual([]);
+
+  const pAdd = toggleReaction(currentMsg(), { key: '🎉' });
+  add.resolve();
+  await pAdd;
+
+  rem.reject(new Error('network error'));
+  await pRem;
+
+  expect(currentMsg().reactions).toEqual([
+    { key: '🎉', style: 'normal', count: 1, identityIds: ['idn_me'] },
+    { key: '👍', style: 'normal', count: 1, identityIds: ['idn_me'] },
+  ]);
+  expect(db.reactionUsage).toEqual([{ key: '🎉', network: 'discord', count: 1 }]);
+});
+
+test('exclusive network: failed replacement restores the previous reaction only if no newer reaction took the slot', async () => {
+  // Case 1: no concurrent reaction — previous 👍 is restored.
+  seedMessage('signal', [pill({ key: '👍', count: 1, identityIds: ['idn_me'] })]);
+  answers.set('/api/messages/msg_1/react', () => Promise.reject(new Error('failed')));
+  await toggleReaction(currentMsg(), { key: '❤️' });
+  expect(currentMsg().reactions).toEqual([{ key: '👍', style: 'normal', count: 1, identityIds: ['idn_me'] }]);
+  expect(db.reactionUsage).toEqual([]);
+
+  // Case 2: concurrent 😂 succeeds before ❤️ fails — keep 😂, do not revert to 👍.
+  seedMessage('signal', [pill({ key: '👍', count: 1, identityIds: ['idn_me'] })]);
+  const heart = deferred();
+  const joy = deferred();
+  answers.set('/api/messages/msg_1/react', (opts: any) => (opts?.body?.key === '❤️' ? heart.promise : joy.promise));
+
+  const pHeart = toggleReaction(currentMsg(), { key: '❤️' });
+  const pJoy = toggleReaction(currentMsg(), { key: '😂' });
+  joy.resolve();
+  await pJoy;
+  heart.reject(new Error('stale'));
+  await pHeart;
+
+  expect(currentMsg().reactions).toEqual([{ key: '😂', style: 'normal', count: 1, identityIds: ['idn_me'] }]);
+  expect(db.reactionUsage).toEqual([{ key: '😂', network: 'signal', count: 1 }]);
 });

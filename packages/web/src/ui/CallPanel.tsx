@@ -58,6 +58,30 @@ function moveTargets(conversationId: string): P.ConversationView[] {
   return [...db.conversations.values()].filter((c) => c.id !== here.id && c.network === here.network && (c.variant === 'voice' || c.variant === 'stage') && c.spaceIds.some((s) => spaces.has(s)));
 }
 
+/** Stateful volume label + slider rendered inside the participant menu so dragging updates live without snapping back. */
+function VolumeRow({ id, who, initial }: { id: string; who: string; initial: number }) {
+  const [volume, setVolume] = useState(initial);
+  return (
+    <>
+      <div class="cm-label">Volume for you: {volume}%</div>
+      <input
+        class="call-volume"
+        type="range"
+        min={0}
+        max={VOLUME_MAX}
+        step={5}
+        value={volume}
+        aria-label={`${who}'s volume for you`}
+        onInput={(e) => {
+          const v = Number((e.target as HTMLInputElement).value);
+          setVolume(v);
+          setPersonVolume(id, { volume: v });
+        }}
+      />
+    </>
+  );
+}
+
 /** What a tap on someone in the call offers. */
 function personMenu(call: ActiveCall, p: P.CallParticipant, about: P.AboutView | null, setAbout: (v: P.AboutView) => void): MenuEntry[] {
   if (isCallSelf(call, p.id)) return [];
@@ -70,21 +94,9 @@ function personMenu(call: ActiveCall, p: P.CallParticipant, about: P.AboutView |
   return groups(
     callCan('callVolume')
       ? [
-          { kind: 'label', label: `Volume for you: ${volume}%` },
           {
             kind: 'row',
-            render: () => (
-              <input
-                class="call-volume"
-                type="range"
-                min={0}
-                max={VOLUME_MAX}
-                step={5}
-                value={volume}
-                aria-label={`${who}'s volume for you`}
-                onChange={(e) => setPersonVolume(p.id, { volume: Number((e.target as HTMLInputElement).value) })}
-              />
-            ),
+            render: () => <VolumeRow id={p.id} who={who} initial={volume} />,
           },
           { label: p.localMute ? 'Unmute for you' : 'Mute for you', icon: p.localMute ? 'mic' : 'micOff', checked: !!p.localMute, track: 'call local mute', run: () => setPersonVolume(p.id, { muted: !p.localMute }) },
         ]
