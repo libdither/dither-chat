@@ -60,7 +60,7 @@ function Talk({ t, kit, network, above, size, under }: { t: FeedTalk; kit: Kit; 
   const link = m.feed?.url;
   return (
     <div class="thread-post">
-      <button class="thread-face" onClick={() => openProfile(m.authorId)} aria-label={`${kit.name(m.authorId)}'s profile`}>
+      <button class="thread-face" onClick={() => openProfile(m.authorId)} title={`${kit.name(m.authorId)}'s profile`} aria-label={`${kit.name(m.authorId)}'s profile`}>
         <kit.Avatar id={m.authorId ?? m.id} name={kit.name(m.authorId)} url={kit.avatarUrl(m.authorId)} size={size ?? 30} />
       </button>
       <div class="thread-main">

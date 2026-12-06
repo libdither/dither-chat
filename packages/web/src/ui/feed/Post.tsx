@@ -268,7 +268,7 @@ export function Row({ p, kit, network, line, focal, size = 36, above, tag, aside
   };
   return (
     <article class={`thread-post ${line ? 'line' : ''}`} data-post={shown.id} onClick={open} tabIndex={focal ? undefined : 0} onKeyDown={(e) => !focal && e.key === 'Enter' && e.target === e.currentTarget && kit.openPost(network, shown.id)}>
-      <button class="thread-face" onClick={(e) => (e.stopPropagation(), openProfile(who))} aria-label={`${kit.name(who)}'s profile`}>
+      <button class="thread-face" onClick={(e) => (e.stopPropagation(), openProfile(who))} title={`${kit.name(who)}'s profile`} aria-label={`${kit.name(who)}'s profile`}>
         <kit.Avatar id={who ?? shown.id} name={kit.name(who)} url={kit.avatarUrl(who)} size={size} />
       </button>
       <div class="thread-main">
