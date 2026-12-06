@@ -209,6 +209,12 @@ export class MailPlaces {
     return all;
   }
 
+  /** Populate the in-memory person/route index once without rescanning every thread on later flushes. */
+  private ensurePrimed() {
+    if (this.primed) return;
+    this.prime();
+  }
+
   private remember(persons: Set<string>, chats: P.MailChatView[]) {
     for (const pid of persons) {
       for (const t of this.threadsOf.get(pid) ?? []) if (this.personOf.get(t) === pid) this.personOf.delete(t);
@@ -230,7 +236,7 @@ export class MailPlaces {
     const chat = this.chat;
     if (!chat || !threadIds.length) return [];
     this.ensureOwn();
-    this.prime();
+    this.ensurePrimed();
     const persons = new Set<string>();
     for (const t of threadIds) {
       const pid = this.personOf.get(t);

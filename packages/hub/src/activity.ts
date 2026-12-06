@@ -35,8 +35,8 @@ const REPLY_AFTER = 10 * MIN;
 const BURST_GAP = 30 * MIN;
 /** Features look back this far. */
 const FEATURE_WINDOW = 90 * DAY;
-/** Features are worked out again after this long. */
-const FEATURE_TTL = 5 * MIN;
+/** Features are worked out again after this long (the lookback window is 90 days). */
+const FEATURE_TTL = 30 * MIN;
 /** Hard caps, whatever the retention: the oldest rows go first. */
 const MAX_VISITS = 200_000;
 const MAX_NOTIFICATIONS = 100_000;
@@ -624,7 +624,12 @@ export class ActivityStore {
   }
 
   private keepFeatures(cid: string, now: number, v: Features | null): Features | null {
-    if (this.cache.size > 2000) this.cache.clear();
+    // Refresh LRU order and evict only the oldest entry when full instead of clearing all 2,000 cached places.
+    this.cache.delete(cid);
+    if (this.cache.size >= 2000) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
     this.cache.set(cid, { at: now, v });
     return v;
   }

@@ -427,4 +427,13 @@ describe('adversarial features', () => {
     expect(store.keptKinds().presence).toBe(false);
     store.setRetention(ADV);
   });
+
+  test('prevBody returns the newest replaced body even when edits share a timestamp', () => {
+    say(dc, 'g1', 'v0', 'ann', 'e-tie');
+    store.ingest(dc, { t: 'message', message: { nativeId: 'e-tie', conversation: 'g1', author: 'ann', ts: 1, editedTs: 5000, body: 'v1' } });
+    store.ingest(dc, { t: 'message', message: { nativeId: 'e-tie', conversation: 'g1', author: 'ann', ts: 1, editedTs: 5000, body: 'v2' } });
+    const id = hubId('msg', 'discord', 'e-tie');
+    expect(msg(id).edits).toBe(2);
+    expect(msg(id).prevBody).toBe('v1');
+  });
 });

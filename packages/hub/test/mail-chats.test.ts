@@ -415,4 +415,21 @@ describe('mail chats of their own and the routes list', () => {
     expect(seen(ids[0])).toBe(1);
     expect(seen(ids[1])).toBe(0);
   });
+
+  test('touched does not rescan allChats once MailPlaces is already primed', () => {
+    // Ensure primed first.
+    places.boot();
+    let fullScans = 0;
+    const orig = places.allChats.bind(places);
+    places.allChats = () => {
+      fullScans++;
+      return orig();
+    };
+    try {
+      places.touched([threadOf('<din0@x>')]);
+      expect(fullScans).toBe(0);
+    } finally {
+      places.allChats = orig;
+    }
+  });
 });
