@@ -260,7 +260,11 @@ open someone's profile; never in bulk or on a timer.
 `people.ts` picks the account that asks: yours, for your own identity; else one that shares a conversation with
 them; else any connected one on their network. The adapter answers a `PersonAbout` in native ids; the hub keeps it
 (the `about` table, keyed by identity) and turns it into hub ids: mutual servers into the hub's spaces (`spaceId`
-null for one it does not have), friends into identities, pictures into signed media paths.
+null for one it does not have), friends into identities, pictures into signed media paths. Background profile
+collection sends `light: true` (metadata only, preserving any previously kept posts and mutual lists) and `mutuals`
+only when needed; an adapter may answer `{ deferMs }` to pause background collection on that account without wiping
+cached metadata, or `{ gone: 'deleted' | 'suspended' | 'not_found' }` to record a permanent tombstone while keeping
+earlier fields visible.
 
 | | Bio | Status | Pronouns | Since | Relationship | Mutual spaces | Mutual friends | Your friends | Links | Facts |
 |---|---|---|---|---|---|---|---|---|---|---|
