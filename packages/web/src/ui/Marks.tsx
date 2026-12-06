@@ -46,8 +46,9 @@ export function MarkToggles({ m, small, onDone }: { m: Markable; small?: boolean
     const less = lessToggle(t);
     const said = less.on ? `${less.label}: you said so. Click to take it back.` : less.label;
     return (
-      <span class={`mark-toggles ${small ? 'small' : ''}`}>
+      <span class={`mark-toggles ${small ? 'small' : ''}`} role="group" aria-label="Mail mark">
         <button
+          type="button"
           class={cls(less.on)}
           data-mark="less"
           data-track="mark less"
@@ -74,12 +75,12 @@ export function MarkToggles({ m, small, onDone }: { m: Markable; small?: boolean
   };
   const tip = (a: 'louder' | 'quieter', label: string) => (said === a ? `${label}: you said so` : label);
   return (
-    <span class={`mark-toggles ${small ? 'small' : ''}`}>
-      <button class={cls(said === 'louder')} data-mark="louder" data-track="mark louder" aria-pressed={said === 'louder'} aria-label="Louder" title={tip('louder', 'Louder: like this should reach you sooner')} onClick={say('louder')}>
+    <span class={`mark-toggles ${small ? 'small' : ''}`} role="group" aria-label="Louder or quieter">
+      <button type="button" class={cls(said === 'louder')} data-mark="louder" data-track="mark louder" aria-pressed={said === 'louder'} aria-label="Louder" title={tip('louder', 'Louder: like this should reach you sooner')} onClick={say('louder')}>
         <Icon name="chevronUp" size={small ? 15 : 13} />
         {!small && ' Louder'}
       </button>
-      <button class={cls(said === 'quieter')} data-mark="quieter" data-track="mark quieter" aria-pressed={said === 'quieter'} aria-label="Quieter" title={tip('quieter', 'Quieter: like this could wait')} onClick={say('quieter')}>
+      <button type="button" class={cls(said === 'quieter')} data-mark="quieter" data-track="mark quieter" aria-pressed={said === 'quieter'} aria-label="Quieter" title={tip('quieter', 'Quieter: like this could wait')} onClick={say('quieter')}>
         <Icon name="chevronDown" size={small ? 15 : 13} />
         {!small && ' Quieter'}
       </button>
