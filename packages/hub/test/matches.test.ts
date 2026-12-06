@@ -12,13 +12,17 @@ import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { closeness } from '../src/closeness.ts';
 import { solveComponent } from '../src/match-cluster.ts';
+import { averagePrecision, diagnoseMissed, evaluateHoldout, expectedCalibrationError, recallAtPrecision } from '../src/match-eval.ts';
 import { crowdStrangerPenalty, moderateLogOdds, placeOverlapLLR, propagateBridges } from '../src/match-graph.ts';
 import { buildDiurnalProfile, diurnalLLR, extractSelfClaims, normalizeSharedUrl } from '../src/match-history.ts';
 import { CharLM, channelEditCost, editDistance, nullFreq, priorLogOdds, softMatchLLR } from '../src/match-info.ts';
+import { centerVisionEmbeddings, dequantizeVision, l2Normalize, quantizeVision, VISION_MODEL, visionCosine, visionLLR, visionSimHashBands } from '../src/match-vision.ts';
 import { claimsOf, domainKey, fitScales, jaroWinkler, nameHandle, norm, ownKeys, pairKey, phoneKey, puppetOf, run } from '../src/matches.ts';
 import { keepAbout } from '../src/people.ts';
+import { READING, ReadingPace } from '../src/readingpace.ts';
 import { COLLECT_PACE, ProfileCollector, SameMatches } from '../src/samepeople.ts';
 import { Store, type AccountRow } from '../src/store.ts';
+import { FakeClock } from './fixtures/clock.ts';
 
 const did = (n: string) => hubId('idn', 'discord', n);
 const sid = (n: string) => hubId('idn', 'signal', n);
@@ -1255,6 +1259,306 @@ describe('chat-history mining and uncertainty-driven profile collection (PR 3)',
       const first = await collector.tick();
       expect(first).toEqual([did('uncertain-person')]);
       expect(fetched).toEqual([did('uncertain-person')]);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  test('ProfileCollector obeys ReadingPace, deferMs circuit breaker, tiered TTLs, unasked/gone handling, person_link queuing, durable backoff, and multi-account pacing', async () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-collector-policy-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const x1 = s.createAccount({ network: 'x', label: 'main', color: '#111', adapter: 'x' });
+      const x2 = s.createAccount({ network: 'x', label: 'alt', color: '#222', adapter: 'x' });
+      for (const [acc, self] of [[x1, 'me-1'], [x2, 'me-2']] as const) {
+        s.ingest(acc, { t: 'status', status: 'online', self: { nativeId: self, displayName: 'Me', isSelf: true } });
+        s.db.query('UPDATE account SET capabilities = ? WHERE id = ?').run(JSON.stringify(['profile', 'relationships']), acc.id);
+      }
+      // Identities:
+      // - friend-1 (person_link 'friend' -> rank 0, mutuals: true, 14d TTL) with ONLY an unasked passive profile
+      // - follow-1 (person_link 'following' -> rank 1, mutuals: false, 30d TTL), never fetched
+      // - gone-1 (direct chat -> rank 0, already marked gone: 'suspended' -> skipped permanently)
+      // - fresh-member (membership -> rank 3, 90d TTL, fetched 40d ago -> still fresh, skipped)
+      // - stale-dm (direct chat -> rank 0, 14d TTL, fetched 20d ago -> due after never-fetched rank 0)
+      for (const n of ['friend-1', 'follow-1', 'gone-1', 'fresh-member', 'stale-dm']) {
+        s.ingest(x1, { t: 'identity', identity: { nativeId: n, displayName: n } });
+      }
+      s.ingest(x1, { t: 'conversation', conversation: { nativeId: 'dm-gone', shape: 'direct', participants: ['me-1', 'gone-1'] } });
+      s.ingest(x1, { t: 'conversation', conversation: { nativeId: 'dm-stale', shape: 'direct', participants: ['me-1', 'stale-dm'] } });
+      s.ingest(x1, { t: 'relationships', list: [{ identity: 'friend-1', relationship: 'friend' }, { identity: 'follow-1', relationship: 'following' }] });
+      const sp = hubId('spc', 'x', 'sp1');
+      s.db.query(`INSERT INTO space (id, network, native_id, kind, name, updated_at) VALUES (?, 'x', 'sp1', 'community', 'Club', 0)`).run(sp);
+      s.db.query(`INSERT INTO membership (space_id, identity_id, source, first_seen, last_seen) VALUES (?, ?, 'walk', 0, 0)`).run(sp, xid('fresh-member'));
+      s.setRetention({ ...DEFAULT_RETENTION, adversarial: true, profiles: true, members: true });
+
+      const DAY = 86_400_000;
+      const at = (h: number, day = 1) => new Date(2026, 4, day, h, 0).getTime();
+      const clock = new FakeClock(at(3)); // 3:00 AM (outside default 9:00-1:00 awake hours)
+      const pace = new ReadingPace(s, READING, clock, () => 0.5);
+
+      // Seed passive unasked profile on friend-1 (must NOT count as fresh), gone on gone-1, 20d-old on stale-dm, 40d-old on fresh-member.
+      keepAbout(s, xid('friend-1'), x1.id, 'x', { bio: 'seen in notifs' }, at(10) - 1000, true);
+      keepAbout(s, xid('gone-1'), x1.id, 'x', { gone: 'suspended' }, at(10) - 100 * DAY);
+      keepAbout(s, xid('stale-dm'), x1.id, 'x', { bio: 'old' }, at(10) - 20 * DAY);
+      keepAbout(s, xid('fresh-member'), x1.id, 'x', { bio: 'ok' }, at(10) - 40 * DAY);
+
+      const calls: { id: string; opts: unknown }[] = [];
+      let nextMode: 'ok' | 'defer' | 'fail' = 'ok';
+      const mkCollector = () =>
+        new ProfileCollector({
+          store: s,
+          pace,
+          online: () => true,
+          now: () => clock.now(),
+          people: {
+            async get(id, opts) {
+              calls.push({ id, opts });
+              if (nextMode === 'defer') {
+                nextMode = 'ok';
+                return { identityId: id, stale: 'X asked to try again later', deferMs: 30 * 60_000 } as P.PersonAboutView;
+              }
+              if (nextMode === 'fail') {
+                nextMode = 'ok';
+                return { identityId: id, stale: 'Could not ask X: network error' } as P.PersonAboutView;
+              }
+              keepAbout(s, id, x1.id, 'x', { bio: 'fetched' }, clock.now(), false, { light: true });
+              return { identityId: id } as P.PersonAboutView;
+            },
+          },
+        });
+
+      const collector = mkCollector();
+      // 1. Out of awake hours (3 AM): nothing is fetched.
+      expect(await collector.tick()).toEqual([]);
+      expect(calls).toHaveLength(0);
+
+      // 2. Inside awake hours (10 AM): both X accounts fire independently in one tick!
+      //    friend-1 (rank 0, unasked ignored, oldest/never-actively-fetched) goes first with mutuals: true;
+      //    stale-dm (rank 0, 20d > 14d TTL) goes second with mutuals: true. gone-1 is skipped!
+      clock.now = () => at(10);
+      const batch1 = await collector.tick();
+      expect(batch1).toEqual([xid('friend-1'), xid('stale-dm')]);
+      expect(calls[0]).toEqual({ id: xid('friend-1'), opts: { light: true, mutuals: true, accountId: x1.id } });
+      expect(calls[1]).toEqual({ id: xid('stale-dm'), opts: { light: true, mutuals: true, accountId: x2.id } });
+      // ReadingPace turn was released after fetching so other readers aren't starved.
+      expect(pace.wait(x1.id, 'jobs')).toBe(0);
+      pace.release(x1.id, 'jobs');
+
+      // 3. After gapMs, follow-1 (rank 1, mutuals: false) hits a deferMs circuit breaker:
+      //    it re-queues follow-1 instead of backing it off, and holds x1 in ReadingPace for 30 min.
+      clock.now = () => at(10) + COLLECT_PACE.x!.gapMs + 1000;
+      nextMode = 'defer';
+      const batch2 = await collector.tick();
+      // x1 picks follow-1 and defers; x2 then picks the re-queued follow-1 cleanly in the same tick!
+      expect(batch2).toEqual([xid('follow-1'), xid('follow-1')]);
+      expect(calls[2]).toEqual({ id: xid('follow-1'), opts: { light: true, mutuals: false, accountId: x1.id } });
+      expect(pace.resting(x1.id)?.why).toBe('break');
+      // fresh-member (40d < 90d rank-3 TTL) is NOT fetched.
+      expect(calls.some((c) => c.id === xid('fresh-member'))).toBe(false);
+
+      // 4. Durable failure backoff survives a collector restart (24 h on 1st failure).
+      s.ingest(x2, { t: 'identity', identity: { nativeId: 'flaky-u', displayName: 'Flaky' } });
+      s.ingest(x2, { t: 'conversation', conversation: { nativeId: 'dm-flaky', shape: 'direct', participants: ['me-2', 'flaky-u'] } });
+      clock.now = () => at(12);
+      nextMode = 'fail';
+      const c2 = mkCollector();
+      expect(await c2.tick()).toEqual([xid('flaky-u')]);
+      // Restarted collector 1 hour later still skips flaky-u due to persisted 24 h backoff.
+      clock.now = () => at(13);
+      const c3 = mkCollector();
+      expect(await c3.tick()).toEqual([]);
+      // 25 hours later, backoff expired and flaky-u is retried.
+      clock.now = () => at(13, 2);
+      expect(await c3.tick()).toEqual([xid('flaky-u')]);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('held-out evaluation harness', () => {
+  test('averagePrecision, recallAtPrecision, and ECE match exact values with conservative tie breaking', () => {
+    const preds = [
+      { p: 0.95, y: true },
+      { p: 0.85, y: true },
+      { p: 0.5, y: false },
+      { p: 0.5, y: true },
+      { p: 0.1, y: false },
+    ];
+    // Sorted with negatives before positives on ties: (0.95,T), (0.85,T), (0.5,F), (0.5,T), (0.1,F)
+    // Precisions at positives: 1/1, 2/2, 3/4 -> AP = (1 + 1 + 0.75) / 3 = 11/12
+    expect(averagePrecision(preds)).toBeCloseTo(11 / 12, 6);
+    // At threshold 0.85: 2/2 = 100% precision -> recall = 2/3. At 0.5: 3/4 = 75% < 95%.
+    expect(recallAtPrecision(preds, 0.95)).toBeCloseTo(2 / 3, 6);
+    expect(recallAtPrecision(preds, 0.75)).toBeCloseTo(1, 6);
+    expect(expectedCalibrationError([{ p: 0.9, y: true }, { p: 0.1, y: false }])).toBeCloseTo(0.1, 6);
+  });
+
+  test('evaluateHoldout splits merged people without leaking merged person names and respects disableKinds', () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-match-eval-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const dc = s.createAccount({ network: 'discord', label: 'dc', color: '#111', adapter: 'discord' });
+      const sg = s.createAccount({ network: 'signal', label: 'sg', color: '#222', adapter: 'signal' });
+      s.ingest(dc, { t: 'status', status: 'online', self: { nativeId: 'me-d', displayName: 'Me', isSelf: true } });
+      s.ingest(sg, { t: 'status', status: 'online', self: { nativeId: 'me-s', displayName: 'Me', isSelf: true } });
+
+      // Person 1: strong matching rare handle across Discord and Signal.
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'p1-d', handle: 'zephyrkite', displayName: 'Zephyr Kite', avatarUrl: 'https://img.example/p1d.png' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'p1-s', handle: 'zephyrkite', displayName: 'Zephyr Kite', avatarUrl: 'https://img.example/p1s.png' } });
+      // Person 2: completely unrelated names/handles across networks, merged manually under one person name.
+      // Splitting must NOT leak the merged person's name onto the separate sides!
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'p2-d', handle: 'northstar77', displayName: 'NorthStar', avatarUrl: 'https://img.example/p2d.png' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'p2-s', handle: 'cinderbox99', displayName: 'CinderBox', avatarUrl: 'https://img.example/p2s.png' } });
+
+      const p1 = s.ensurePerson(did('p1-d'));
+      s.mergePersons(p1, s.ensurePerson(sid('p1-s')));
+      const p2 = s.ensurePerson(did('p2-d'));
+      s.mergePersons(p2, s.ensurePerson(sid('p2-s')));
+      s.db.query('UPDATE person SET name = ? WHERE id = ?').run('LeakedMergedName', p2);
+
+      const full = evaluateHoldout(s.db, { folds: 1 });
+      expect(full.summary.peopleCount).toBe(2);
+      expect(full.summary.truePairs).toBe(2);
+      // Person 1 should be found; Person 2 must NOT match on the leaked merged name.
+      expect(full.summary.recallAt35).toBeCloseTo(0.5, 6);
+      expect(full.summary.blockingRecall).toBeCloseTo(0.5, 6);
+
+      const diag = diagnoseMissed(s.db, full.pairOutcomes);
+      expect(diag.missedAt35).toBe(1);
+      expect(diag.missedBlocking).toBe(1);
+      expect(diag.missedWithBothAvatars).toBe(1);
+
+      // Disabling 'name' removes Person 1's only signal as well.
+      const noName = evaluateHoldout(s.db, { folds: 1, disableKinds: new Set(['name']) });
+      expect(noName.summary.recallAt35).toBe(0);
+    } finally {
+      s.db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('local CLIP vision avatar embeddings', () => {
+  const makeVec = (seed: number, dims = 512): Float32Array => {
+    const out = new Float32Array(dims);
+    let x = seed >>> 0 || 1;
+    for (let i = 0; i < dims; i++) {
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      out[i] = ((x >>> 0) / 0x7fffffff) - 1;
+    }
+    return l2Normalize(out);
+  };
+
+  test('quantization round-trip, SimHash bands, generic filtering, and visionLLR thresholds behave cleanly', () => {
+    const v = makeVec(42);
+    const { blob, scale } = quantizeVision(v);
+    expect(blob.byteLength).toBe(512);
+    const back = dequantizeVision(blob, scale)!;
+    expect(back).not.toBeNull();
+    expect(visionCosine(v, back)).toBeGreaterThan(0.999);
+    expect(visionSimHashBands(v)).toHaveLength(6);
+
+    // 5 identical avatars among 24 distinct ones get flagged as generic/default.
+    const raw = new Map<string, Float32Array>();
+    const def = makeVec(999);
+    for (let i = 0; i < 6; i++) raw.set(`def-${i}`, def);
+    for (let i = 0; i < 20; i++) raw.set(`uniq-${i}`, makeVec(1000 + i));
+    const { centered, generic } = centerVisionEmbeddings(raw);
+    expect(generic.has('def-0')).toBe(true);
+    expect(generic.has('uniq-0')).toBe(false);
+    expect(centered.has('uniq-0')).toBe(true);
+
+    expect(visionLLR(0.45, true)).toBeNull();
+    expect(visionLLR(0.56, false)).toBeNull();
+    expect(visionLLR(0.56, true)!.weight).toBeGreaterThan(1.0);
+    expect(visionLLR(0.70, false)!.weight).toBeGreaterThan(2.5);
+    expect(visionLLR(0.85, false)!.weight).toBeGreaterThan(3.8);
+  });
+
+  test('hub run() blocks and scores cropped avatars via CLIP without double-counting dHash or matching generic defaults', () => {
+    const d = mkdtempSync(join(tmpdir(), 'dither-match-vision-'));
+    const s = new Store(join(d, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const dc = s.createAccount({ network: 'discord', label: 'dc', color: '#111', adapter: 'discord' });
+      const sg = s.createAccount({ network: 'signal', label: 'sg', color: '#222', adapter: 'signal' });
+      s.ingest(dc, { t: 'status', status: 'online', self: { nativeId: 'me-d', displayName: 'Me', isSelf: true } });
+      s.ingest(sg, { t: 'status', status: 'online', self: { nativeId: 'me-s', displayName: 'Me', isSelf: true } });
+
+      // Pair 1: completely different names/handles and unrelated dHashes, but nearly identical CLIP embeddings (cropped avatar).
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'crop-d', handle: 'pinecone88', displayName: 'Pinecone', avatarUrl: 'https://img.example/crop-d.png' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'crop-s', handle: 'marigold77', displayName: 'Marigold', avatarUrl: 'https://img.example/crop-s.png' } });
+      // Pair 2: BOTH exact dHash AND identical CLIP embedding -> must emit only ONE picture evidence row (max, not sum).
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'both-d', handle: 'solstice4', displayName: 'Solstice', avatarUrl: 'https://img.example/both-d.png' } });
+      s.ingest(sg, { t: 'identity', identity: { nativeId: 'both-s', handle: 'solstice4', displayName: 'Solstice', avatarUrl: 'https://img.example/both-s.png' } });
+      // Generic default avatar shared by 6 accounts -> must NOT match.
+      for (let i = 0; i < 6; i++) {
+        const net = i % 2 === 0 ? dc : sg;
+        s.ingest(net, { t: 'identity', identity: { nativeId: `gen-${i}`, displayName: `User${i}X`, avatarUrl: `https://img.example/gen-${i}.png` } });
+      }
+      // Filler distinct avatars so mean-centering runs cleanly.
+      for (let i = 0; i < 16; i++) {
+        s.ingest(dc, { t: 'identity', identity: { nativeId: `fill-${i}`, displayName: `Fill${i}`, avatarUrl: `https://img.example/fill-${i}.png` } });
+      }
+
+      const now = Date.now();
+      const putEmb = s.db.query('INSERT INTO picture_embed (identity_id, url, model, vec, scale, at) VALUES (?, ?, ?, ?, ?, ?)');
+      const saveV = (id: string, url: string, v: Float32Array) => {
+        const { blob, scale } = quantizeVision(v);
+        putEmb.run(id, url, VISION_MODEL, blob, scale, now);
+      };
+
+      const vCropA = makeVec(101);
+      const vCropNoise = makeVec(102);
+      const vCropB = l2Normalize(Float32Array.from(vCropA, (x, i) => 0.94 * x + 0.1 * vCropNoise[i]));
+      saveV(did('crop-d'), 'https://img.example/crop-d.png', vCropA);
+      saveV(sid('crop-s'), 'https://img.example/crop-s.png', vCropB);
+      // Unrelated dHashes for crop-d / crop-s (32 bits apart)
+      s.db.query('INSERT INTO picture_hash (identity_id, url, hash, at) VALUES (?, ?, ?, ?)').run(did('crop-d'), 'https://img.example/crop-d.png', 'a5a5a5a5a5a5a5a5', now);
+      s.db.query('INSERT INTO picture_hash (identity_id, url, hash, at) VALUES (?, ?, ?, ?)').run(sid('crop-s'), 'https://img.example/crop-s.png', '5a5a5a5a5a5a5a5a', now);
+
+      const vBoth = makeVec(202);
+      saveV(did('both-d'), 'https://img.example/both-d.png', vBoth);
+      saveV(sid('both-s'), 'https://img.example/both-s.png', vBoth);
+      s.db.query('INSERT INTO picture_hash (identity_id, url, hash, at) VALUES (?, ?, ?, ?)').run(did('both-d'), 'https://img.example/both-d.png', 'f0e1d2c3b4a59687', now);
+      s.db.query('INSERT INTO picture_hash (identity_id, url, hash, at) VALUES (?, ?, ?, ?)').run(sid('both-s'), 'https://img.example/both-s.png', 'f0e1d2c3b4a59687', now);
+
+      const vGen = makeVec(303);
+      for (let i = 0; i < 6; i++) {
+        saveV(i % 2 === 0 ? did(`gen-${i}`) : sid(`gen-${i}`), `https://img.example/gen-${i}.png`, vGen);
+      }
+      for (let i = 0; i < 16; i++) {
+        saveV(did(`fill-${i}`), `https://img.example/fill-${i}.png`, makeVec(500 + i));
+      }
+
+      // Add an unembedded identity with an avatar and a DM message to verify embedPictures queues it.
+      s.ingest(dc, { t: 'identity', identity: { nativeId: 'todo-emb', displayName: 'TodoEmb', avatarUrl: 'https://img.example/todo.png' } });
+      s.ingest(dc, { t: 'conversation', conversation: { nativeId: 'dm-todo', shape: 'direct', participants: ['me-d', 'todo-emb'] } });
+      s.ingest(dc, { t: 'message', message: { nativeId: 'm-todo', conversation: 'dm-todo', author: 'todo-emb', ts: now, body: 'hi there' } });
+
+      const r = run(s.db);
+      const all = [...r.suggestions, ...r.faint];
+
+      // 1. Cropped avatar pair discovered by SimHash blocking and scored via CLIP.
+      const cropHit = all.find((x) => x.key === pairKey(did('crop-d'), sid('crop-s')));
+      expect(cropHit).toBeDefined();
+      expect(cropHit!.evidence.some((e) => e.kind === 'picture' && e.text.includes('profile picture'))).toBe(true);
+
+      // 2. Both dHash + CLIP pair has exactly ONE picture evidence entry (no double counting).
+      const bothHit = all.find((x) => x.key === pairKey(did('both-d'), sid('both-s')));
+      expect(bothHit).toBeDefined();
+      expect(bothHit!.evidence.filter((e) => e.kind === 'picture')).toHaveLength(1);
+
+      // 3. Generic default avatar accounts do NOT match each other.
+      expect(all.some((x) => x.key === pairKey(did('gen-0'), sid('gen-1')))).toBe(false);
+
+      // 4. embedPictures includes unembedded direct contact and omits already-embedded crop-d.
+      expect(r.embedPictures.some((x) => x.identityId === did('todo-emb'))).toBe(true);
+      expect(r.embedPictures.some((x) => x.identityId === did('crop-d'))).toBe(false);
     } finally {
       s.db.close();
       rmSync(d, { recursive: true, force: true });

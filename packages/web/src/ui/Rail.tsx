@@ -302,8 +302,8 @@ export function inboxMenu(): MenuSpec {
     label: 'Inbox',
     track: 'inbox menu',
     items: groups([
-      { label: 'Mark Everything As Read', icon: 'check', track: 'mark everything read', disabled: !sumUnread(all).unread, run: () => markAllRead(all, 'all your accounts') },
-      { label: 'How It Sorts', icon: 'sparkles', track: 'how it sorts', run: () => go({ view: 'model' }) },
+      { label: 'Mark Everything As Read', icon: 'check', hint: 'R', track: 'mark everything read', disabled: !sumUnread(all).unread, run: () => markAllRead(all, 'all your accounts') },
+      { label: 'How It Sorts', icon: 'sparkles', hint: 'H', track: 'how it sorts', run: () => go({ view: 'model' }) },
     ]),
   };
 }

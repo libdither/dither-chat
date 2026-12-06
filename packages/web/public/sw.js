@@ -333,9 +333,9 @@ async function dataUrl(canvas) {
 
 /**
  * Your say from the notification (docs/notifications.md, "Answers"), by how it reached you: one that sounded ('push')
- * was worth it or could have waited; a silent one ('quiet') should have been louder; a list row ('digest') quieter or
- * louder. Each is an answer (POST /api/loudness/answers). Mail keeps "Less like this" (POST
- * /api/messages/:id/feedback); `wrong` and `alert` are the marks from before, kept for a notification shown then.
+ * was worth it or could have waited; a silent Show ('quiet') or list row ('digest') quieter or louder. Each is an
+ * answer (POST /api/loudness/answers). Mail keeps "Less like this" (POST /api/messages/:id/feedback); `wrong` and
+ * `alert` are the marks from before, kept for a notification shown then.
  */
 const MARKS = {
   worth: { title: 'Worth it', answer: 'worth', said: 'More like this will sound.' },
@@ -348,7 +348,7 @@ const MARKS = {
 };
 /** How long "Noted" stays in an answered notification's place before it closes itself. */
 const NOTED_MS = 4000;
-const TIER_MARKS = { push: ['worth', 'could_wait'], quiet: ['louder'], digest: ['quieter', 'louder'] };
+const TIER_MARKS = { push: ['worth', 'could_wait'], quiet: ['quieter', 'louder'], digest: ['quieter', 'louder'] };
 /** A notice (docs/notices.md) is not a message the scale weighs: it keeps the marks. */
 const NOTICE_MARKS = { push: ['wrong'], quiet: ['alert'], digest: ['less', 'alert'] };
 
