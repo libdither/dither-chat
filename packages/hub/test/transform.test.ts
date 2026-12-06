@@ -6,6 +6,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inflateRawSync } from 'node:zlib';
 import type * as P from '@dither-chat/protocol';
 import { HubServer, mediaSigner } from '../src/server.ts';
 import { Store } from '../src/store.ts';
@@ -23,8 +24,8 @@ const fresh = (prefix = 'dither-tx-') => {
 };
 afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
-const ALL_TOOLS: P.UploadTransformTools = { image: true, video: true, audio: true };
-const NO_TOOLS: P.UploadTransformTools = { image: false, video: false, audio: false };
+const ALL_TOOLS: P.UploadTransformTools = { image: true, video: true, audio: true, zip: true };
+const NO_TOOLS: P.UploadTransformTools = { image: false, video: false, audio: false, zip: false };
 
 describe('planTransformOptions (pure)', () => {
   test('replaceExt cleanly swaps or appends extensions', () => {
@@ -87,9 +88,90 @@ describe('planTransformOptions (pure)', () => {
     expect(noTools.canFit).toBe(false);
     expect(noTools.reason).toContain('ImageMagick');
 
-    const bin = planTransformOptions({ name: 'data.bin', size: 15 * MB, mime: 'application/octet-stream', kind: 'file' }, 10 * MB, ALL_TOOLS);
-    expect(bin.canFit).toBe(false);
-    expect(bin.reason).toContain('cannot be automatically compressed');
+    const csv = planTransformOptions({ name: 'telemetry.csv', size: 15 * MB, mime: 'text/csv', kind: 'file' }, 10 * MB, ALL_TOOLS);
+    expect(csv.canFit).toBe(true);
+    expect(csv.items[0].option.id).toBe('zip-lossless');
+    expect(csv.items[0].option.name).toBe('telemetry.csv.zip');
+    expect(csv.items[0].option.mime).toBe('application/zip');
+
+    const alreadyZip = planTransformOptions({ name: 'archive.zip', size: 15 * MB, mime: 'application/zip', kind: 'file' }, 10 * MB, ALL_TOOLS);
+    expect(alreadyZip.canFit).toBe(false);
+    expect(alreadyZip.reason).toContain('already compressed');
+
+    const docx = planTransformOptions({ name: 'slides.pptx', size: 15 * MB, mime: 'application/octet-stream', kind: 'file' }, 10 * MB, ALL_TOOLS);
+    expect(docx.canFit).toBe(false);
+    expect(docx.reason).toContain('already compressed');
+
+    const tightImg = planTransformOptions({ name: 'big.png', size: 20 * MB, mime: 'image/png', kind: 'image', width: 4000, height: 3000 }, 250 * KB, ALL_TOOLS);
+    expect(tightImg.canFit).toBe(true);
+    expect(tightImg.items.some((x) => x.option.recommended && x.option.fitsLimit)).toBe(true);
+  });
+});
+
+describe('Lossless ZIP transforms (built-in deflate)', () => {
+  test('compresses a compressible CSV into a valid ZIP archive under targetBytes and reports fitsLimit=false for incompressible bytes', async () => {
+    const dir = fresh('dither-zip-');
+    const uploads = new Uploads(join(dir, 'uploads'));
+    const listeners: ((job: P.UploadTransformJob) => void)[] = [];
+    const mgr = new TransformManager(uploads, dir, { tools: () => ({ ffmpeg: null, ffprobe: null, magick: null }), onUpdate: (j) => listeners.forEach((fn) => fn(j)) });
+    try {
+      const csvText = 'id,label,value\n' + '1001,sensor-alpha,42.75\n'.repeat(12_000);
+      const csvBytes = new TextEncoder().encode(csvText);
+      expect(csvBytes.length).toBeGreaterThan(250 * KB);
+      const orig = uploads.put(csvBytes, 'telemetry.csv', 'text/csv');
+
+      const target = 40 * KB;
+      const { view } = await mgr.options(orig.id, target);
+      expect(view.canFit).toBe(true);
+      expect(view.options[0].id).toBe('zip-lossless');
+
+      const done = await runJob(mgr, listeners, orig.id, 'zip-lossless', target);
+      expect(done.state).toBe('done');
+      expect(done.result?.fitsLimit).toBe(true);
+      expect(done.result?.name).toBe('telemetry.csv.zip');
+      expect(done.result?.mime).toBe('application/zip');
+      expect(done.result!.size).toBeLessThanOrEqual(target);
+
+      // Verify PKWARE ZIP structure (EOCD, Central Directory, Local Header, Data Descriptor) and inflate byte-for-byte.
+      const zipPath = uploads.file(done.result!.id)!.path;
+      const zb = readFileSync(zipPath);
+      const eocdOff = zb.length - 22;
+      expect(zb.readUInt32LE(eocdOff)).toBe(0x06054b50);
+      expect(zb.readUInt16LE(eocdOff + 10)).toBe(1);
+      const cdOff = zb.readUInt32LE(eocdOff + 16);
+      expect(zb.readUInt32LE(cdOff)).toBe(0x02014b50);
+      expect(zb.readUInt16LE(cdOff + 10)).toBe(8); // deflate
+      const crc = zb.readUInt32LE(cdOff + 16);
+      const compSize = zb.readUInt32LE(cdOff + 20);
+      const uncompSize = zb.readUInt32LE(cdOff + 24);
+      const cdNameLen = zb.readUInt16LE(cdOff + 28);
+      expect(zb.subarray(cdOff + 46, cdOff + 46 + cdNameLen).toString('utf8')).toBe('telemetry.csv');
+      expect(uncompSize).toBe(csvBytes.length);
+
+      expect(zb.readUInt32LE(0)).toBe(0x04034b50);
+      const lhNameLen = zb.readUInt16LE(26);
+      expect(zb.subarray(30, 30 + lhNameLen).toString('utf8')).toBe('telemetry.csv');
+      const dataStart = 30 + lhNameLen;
+      const inflated = inflateRawSync(zb.subarray(dataStart, dataStart + compSize));
+      expect(inflated.toString('utf8')).toBe(csvText);
+      expect(Bun.hash.crc32(inflated) >>> 0).toBe(crc);
+      const ddOff = dataStart + compSize;
+      expect(zb.readUInt32LE(ddOff)).toBe(0x08074b50);
+      expect(zb.readUInt32LE(ddOff + 4)).toBe(crc);
+      expect(zb.readUInt32LE(ddOff + 8)).toBe(compSize);
+      expect(zb.readUInt32LE(ddOff + 12)).toBe(uncompSize);
+
+      // Incompressible random data: zip runs honestly and reports fitsLimit: false.
+      const rand = new Uint8Array(120 * KB);
+      for (let i = 0; i < rand.length; i += 65536) crypto.getRandomValues(rand.subarray(i, Math.min(rand.length, i + 65536)));
+      const origRand = uploads.put(rand, 'opaque.bin', 'application/octet-stream');
+      const doneRand = await runJob(mgr, listeners, origRand.id, 'zip-lossless', 60 * KB);
+      expect(doneRand.state).toBe('done');
+      expect(doneRand.result?.fitsLimit).toBe(false);
+      expect(doneRand.result!.size).toBeGreaterThan(60 * KB);
+    } finally {
+      mgr.stop();
+    }
   });
 });
 

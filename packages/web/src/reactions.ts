@@ -18,7 +18,7 @@ export interface Picked {
 export const pickerFor = signal<{ message: P.MessageView; anchor: DOMRect | null } | null>(null);
 export const reactorsFor = signal<{ message: P.MessageView; key: string; style: P.ReactionStyle; anchor: DOMRect } | null>(null);
 
-const FALLBACK_QUICK = ['👍', '❤️', '😂', '🎉', '😮', '🙏'];
+const FALLBACK_QUICK = ['👍', '❤️', '😂', '🎉', '😮', '🙏', '🔥', '👀', '🤔', '💯'];
 
 /** Moves when a reaction made here reorders `db.reactionUsage` (bumpUsage). */
 const usageRev = signal(0);
@@ -27,7 +27,7 @@ const usageRev = signal(0);
  * not with every row and message on each reaction, as `changed('shown')` did. The hub's copy comes with the bootstrap or
  * a sync, which move `metaRev`.
  */
-const QUICK_MAX = 6;
+const QUICK_MAX = 10;
 const quickBy = new Map<P.Network, ReadonlySignal<string>>();
 
 /** Your most-used emoji on this network, then on any network. Custom emoji only appear in the picker, where we know they still work. */
