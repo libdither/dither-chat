@@ -9,7 +9,7 @@ import { effect, signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { DEFAULT_DARK, DEFAULT_LIGHT, THEMES, themeById, tokens, type Theme } from '../themes.ts';
 import { pref, setPrefs } from '../state.ts';
-import { phone } from '../phone.ts';
+import { phone, useLayer } from '../phone.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
 
@@ -154,24 +154,41 @@ export function ThemeList({ onChosen, compact }: { onChosen?: () => void; compac
   );
 }
 
+function DesktopThemePop({ box, btn, onClose }: { box: { current: HTMLDivElement | null }; btn: { current: HTMLButtonElement | null }; onClose: () => void }) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useLayer(() => close.current());
+  useLayoutEffect(() => {
+    const down = (e: MouseEvent) => box.current && !box.current.contains(e.target as Node) && close.current();
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      close.current();
+      btn.current?.focus();
+    };
+    document.addEventListener('mousedown', down);
+    window.addEventListener('keydown', key, true);
+    return () => {
+      document.removeEventListener('mousedown', down);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, []);
+  return (
+    <div class="theme-pop" role="dialog" aria-label="Theme">
+      <ThemeList compact />
+    </div>
+  );
+}
+
 /** The title bar's theme button: a dropdown on a desktop, a sheet on a phone. */
 export function ThemeButton({ class: cls }: { class?: string }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!open || phone.value) return;
-    const down = (e: MouseEvent) => box.current && !box.current.contains(e.target as Node) && setOpen(false);
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), setOpen(false));
-    document.addEventListener('mousedown', down);
-    window.addEventListener('keydown', key);
-    return () => {
-      document.removeEventListener('mousedown', down);
-      window.removeEventListener('keydown', key);
-    };
-  }, [open]);
+  const btn = useRef<HTMLButtonElement>(null);
   return (
     <div class={`theme-anchor ${cls ?? ''}`} ref={box}>
-      <button class={`tb-btn ${open ? 'on' : ''}`} title={`Theme: ${chosenTheme().name}`} aria-label="Theme" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={btn} class={`tb-btn ${open ? 'on' : ''}`} title={`Theme: ${chosenTheme().name}`} aria-label="Theme" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <Icon name="palette" size={16} />
       </button>
       {open &&
@@ -180,9 +197,7 @@ export function ThemeButton({ class: cls }: { class?: string }) {
             <ThemeList />
           </Sheet>
         ) : (
-          <div class="theme-pop" role="dialog" aria-label="Theme">
-            <ThemeList compact />
-          </div>
+          <DesktopThemePop box={box} btn={btn} onClose={() => setOpen(false)} />
         ))}
     </div>
   );
