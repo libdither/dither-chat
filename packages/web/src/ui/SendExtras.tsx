@@ -9,14 +9,14 @@ import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { canReplyQuietly, canSaveOnNetwork, canSendSilently, knowSaved, rememberReplyMentions, replyMentions, scheduled, scheduleSend, waitingIn, watchScheduled, whenWords } from '../sending.ts';
-import { db } from '../state.ts';
+import { db, toast } from '../state.ts';
 import { Menu } from './bits.tsx';
 import { TimerLines, useTimer } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
 
 /** What the lists' layer shows: the Send later picker, a list of what waits, or what you saved on the network. */
 export type SendPanel =
-  | { kind: 'later'; title: string; onPick: (dueAt: number) => void; initial?: number }
+  | { kind: 'later'; title: string; onPick: (dueAt: number) => Promise<boolean | void> | boolean | void; initial?: number }
   | { kind: 'scheduled'; conversationId?: string }
   | { kind: 'saved' };
 export const sendPanel = signal<SendPanel | null>(null);
@@ -93,28 +93,36 @@ export function useSendExtras(o: ExtrasInput) {
     </button>
   ) : null;
 
-  const later = async () => {
+  const later = () => {
     const conv = o.conv;
-    if (!conv || !o.sender) return;
+    const sender = o.sender;
+    if (!conv || !sender) return;
     sendPanel.value = {
       kind: 'later',
       title: 'Send later',
       onPick: async (dueAt) => {
-        const d = await o.draft();
-        if (!d) return;
+        let d: { body: string; attachments: string[] } | null;
+        try {
+          d = await o.draft();
+        } catch (e) {
+          const msg = `${(e as Error)?.message ?? e}. Try it again or remove it.`;
+          toast({ kind: 'error', title: 'A file did not upload', body: msg });
+          throw new Error(msg);
+        }
+        if (!d) return false;
         const v = await scheduleSend({
           conversationId: conv.id,
-          accountId: o.sender!.id,
+          accountId: sender.id,
           body: d.body,
           ...(d.attachments.length ? { attachments: d.attachments } : {}),
           ...(o.reply ? { replyTo: o.reply.id } : {}),
           ...opts,
           dueAt,
         });
-        if (v) {
-          setSilent(false);
-          o.done();
-        }
+        if (!v) return false;
+        setSilent(false);
+        o.done();
+        return true;
       },
     };
   };

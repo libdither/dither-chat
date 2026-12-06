@@ -14,38 +14,54 @@ import type { SendPanel } from './SendExtras.tsx';
 import './sendlists.css';
 
 export function SendPanelView({ panel, onClose }: { panel: SendPanel; onClose: () => void }) {
-  if (panel.kind === 'later') return <LaterPicker title={panel.title} initial={panel.initial} onPick={(t) => (onClose(), panel.onPick(t))} onClose={onClose} />;
+  if (panel.kind === 'later') return <LaterPicker title={panel.title} initial={panel.initial} onPick={panel.onPick} onClose={onClose} />;
   if (panel.kind === 'scheduled') return <ScheduledList conversationId={panel.conversationId} onClose={onClose} />;
   return <SavedList onClose={onClose} />;
 }
 
 // ------------------------------------------------------------------ the time
 
-function LaterPicker({ title, initial, onPick, onClose }: { title: string; initial?: number; onPick: (t: number) => void; onClose: () => void }) {
+function LaterPicker({ title, initial, onPick, onClose }: { title: string; initial?: number; onPick: (t: number) => Promise<boolean | void> | boolean | void; onClose: () => void }) {
   const now = Date.now();
   const [value, setValue] = useState(toLocalInput(initial ?? now + 3_600_000));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const at = fromLocalInput(value);
   const problem = sendLaterProblem(at ?? NaN, Date.now());
+  const pick = async (t: number) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const ok = await onPick(t);
+      if (ok !== false) onClose();
+    } catch (e) {
+      setError((e as Error)?.message ?? String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
-    <Modal title={title} onClose={onClose}>
+    <Modal title={title} onClose={() => !busy && onClose()}>
       <div class="send-lists">
       <div class="later-picker">
         <div class="later-choices">
           {laterChoices(now).map((c) => (
-            <button class="btn" data-track="send later (choice)" onClick={() => onPick(c.at)}>
+            <button class="btn" data-track="send later (choice)" disabled={busy} onClick={() => void pick(c.at)}>
               {c.label}
             </button>
           ))}
         </div>
         <label class="later-custom">
           <span>Or pick a time</span>
-          <input type="datetime-local" value={value} min={toLocalInput(now + 60_000)} onInput={(e) => setValue((e.target as HTMLInputElement).value)} />
+          <input type="datetime-local" value={value} min={toLocalInput(now + 60_000)} disabled={busy} onInput={(e) => setValue((e.target as HTMLInputElement).value)} />
         </label>
         {at !== null && problem && <p class="form-error">{problem}</p>}
+        {error && <p class="form-error">{error}</p>}
         <p class="muted small">The hub sends it then, from the same account. If that account is not connected, it waits; more than half an hour late, it waits for you to say so.</p>
         <div class="later-actions">
-          <button class="btn primary" data-track="send later (custom)" disabled={at === null || !!problem} onClick={() => at !== null && onPick(at)}>
-            Schedule
+          <button class="btn primary" data-track="send later (custom)" disabled={busy || at === null || !!problem} aria-busy={busy || undefined} onClick={() => at !== null && void pick(at)}>
+            {busy ? 'Scheduling…' : 'Schedule'}
           </button>
         </div>
       </div>

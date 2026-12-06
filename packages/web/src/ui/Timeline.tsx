@@ -59,11 +59,13 @@ import {
   canDelete,
   canEdit,
   deleteMessage,
+  deletingIds,
   editDrafts,
   editMessage,
   editing,
   jumpInChat,
   jumpTo,
+  savingIds,
   startEditing,
   loadNewer,
   openMessage,
@@ -140,7 +142,7 @@ import { ActivityStrip } from './ActivityStrip.tsx';
 import { countKey } from '../clicklog.ts';
 import { badgeShows, focusedPair, focusPair, headNames, loadChat, PairDropdown, PairLead, RouteTag, SendAsLead, SendLine, setView, viewOf } from './Pairs.tsx';
 import { nicknamable, NicknamedName, ownName } from './Nickname.tsx';
-import { Loading } from './Loader.tsx';
+import { DitherOrb, Loading } from './Loader.tsx';
 import { ANCHOR_EDGE_PX, ScrollStream, STREAM_SLICE } from '../scrollStream.ts';
 import { Slices, whenIdle } from '../slices.ts';
 import { calendarOn } from '../plans.ts';
@@ -479,6 +481,15 @@ function SystemLine({ m }: { m: P.MessageView }) {
   ) : (
     <Body m={m} />
   );
+}
+
+/** A pending send's text, rendered through the same Markdown and mention rules as a sent message. */
+function PendingBody({ body, conversationId }: { body: string; conversationId: string }) {
+  metaRev.value;
+  const network = db.conversations.get(conversationId)?.network ?? 'discord';
+  const html = useMemo(() => renderMarkdown(body, useMdContext(network)), [body, network, /<[@#]/.test(body) ? metaRev.value : 0]);
+  if (!body) return null;
+  return <div class={`msg-body ${isJumbo(body) ? 'jumbo' : ''}`} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
@@ -888,7 +899,7 @@ function TriageNote({ m }: { m: P.MessageView }) {
  * draws them; `run`, the messages whose pictures this one draws after its own, when it ends a run of them; `absorbed`,
  * a message of a run whose pictures the run's last message draws.
  */
-const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean }) {
+const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: boolean; deleting?: boolean }) {
   if (counting) rendered('MessageItem');
   metaRev.value;
   // On a touch screen the action bar (it shows on hover) and the tooltips are not drawn: a long-press opens the same
@@ -935,8 +946,9 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
 
   if (m.kind === 'system')
     return (
-      <div class="msg system" id={`m-${m.id}`} {...menuProps}>
+      <div class={`msg system${deleting ? ' deleting' : ''}`} id={`m-${m.id}`} {...menuProps}>
         <Icon name="chevronRight" size={12} /> <SystemLine m={m} /> <span class="msg-time">{clock(m.ts)}</span>
+        {deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
         <ReactionBar m={m} />
       </div>
     );
@@ -963,7 +975,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
       : undefined;
   return (
     <div
-      class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''}`}
+      class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''} ${deleting ? 'deleting' : ''}`}
       id={`m-${m.id}`}
       ref={(el) => void (el && swipeReply.set(el, () => onReply(m)))}
       onClick={onMsgClick}
@@ -1013,7 +1025,9 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             )}
             {/* A person's chat (ui/Pairs.tsx): where the route changes, which one, quietly. A click sends through it. */}
             {mail ? (subject || mail.only) && <SubjectTag m={m} tag={!!subject} /> : conv && chatPerson && onTag && <RouteTag c={conv} directs={directsOf(chatPerson.id)} side={self ? 'mine' : who !== undefined ? 'theirs' : 'other'} onPick={() => onTag(conv.id)} />}
-            {(m.editedTs || m.edits) && <Edited m={m} />}
+            {(m.editedTs || m.edits) && !saving && !deleting && <Edited m={m} />}
+            {saving && <span class="msg-edited msg-inflight">Saving…</span>}
+            {deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
             {m.movedAt && <Moved m={m} />}
             <DisappearsMark m={m} self={self} />
             <Marks m={m} />
@@ -1064,7 +1078,9 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         )}
         <SendFailures m={m} />
         {ticks && (!m.body || gif || m.deleted || (m.poll && !m.forward)) && <span class="msg-marks">{ticks}</span>}
-        {grouped && (m.editedTs || m.edits) && <Edited m={m} />}
+        {grouped && (m.editedTs || m.edits) && !saving && !deleting && <Edited m={m} />}
+        {grouped && saving && <span class="msg-edited msg-inflight">Saving…</span>}
+        {grouped && deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
         {grouped && m.movedAt && <Moved m={m} />}
         {grouped && <DisappearsMark m={m} self={self} />}
         {grouped && (m.pinned || m.rich?.silent || m.rich?.marks) && (
@@ -1087,12 +1103,12 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         <div class="msg-actions" data-track-area="message">
           {!mail && <HoverReactions m={m} />}
           {canEdit(m) && (
-            <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" onClick={() => startEditing(m)}>
+            <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" disabled={saving || deleting} onClick={() => startEditing(m)}>
               <Icon name="pencil" size={14} />
             </button>
           )}
           {canDelete(m) && (
-            <button class="icon-btn small" data-track="delete" data-key="D" title="Delete (Shift+click to force)" onClick={(e) => deleteMessage(m, e.shiftKey)}>
+            <button class="icon-btn small" data-track="delete" data-key="D" title="Delete (Shift+click to force)" disabled={deleting} onClick={(e) => deleteMessage(m, e.shiftKey)}>
               <Icon name="trash" size={14} />
             </button>
           )}
@@ -1757,6 +1773,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   };
   // What came in after what you saw, for a send held by it: marked where it is.
   const cameSince = new Set(mine.flatMap((x) => x.hold?.ids ?? []));
+  const saving = savingIds.value;
+  const deleting = deletingIds.value;
   // A person's chat: how each account in it is named (the routes shown; a bot in a DM is not among them).
   const heads = chat ? headNames(convIds) : null;
   const unreadFrom = stream
@@ -1870,6 +1888,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         subject={subject}
         quoteAbove={!!m.mail?.inReplyTo && prev?.mail?.messageId === m.mail.inReplyTo}
         cameSince={cameSince.has(m.id)}
+        saving={saving.has(m.id)}
+        deleting={deleting.has(m.id)}
       />,
     );
     prev = above = m;
@@ -1916,7 +1936,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
             <div key={p.key} class={`msg pending ${p.mark}${p.queued ? ' queued' : ''}${p.behind ? ' behind' : ''}${p.files.length ? ' with-files' : ''}`} data-temp-id={p.key}>
               <div class="msg-gutter" />
               <div class="msg-main">
-                <div class="msg-body">{p.body}</div>
+                <PendingBody body={p.body} conversationId={p.conversationId} />
                 {p.files.length ? <PendingFiles tempId={p.key} names={p.files} held={p.filesComing} /> : null}
                 <PendingNote s={p} />
               </div>
@@ -2032,6 +2052,10 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // Stickers, recording and view-once, where the sending account has them (ComposerMedia.tsx).
   const offer = mediaOffer(sender, canAttach);
   const [viewOnce, setViewOnce] = useState(false);
+  // In-flight `post` send (new Stream topic or mail-in-chat): disables Send and prevents duplicate Enter presses.
+  const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false);
+  const postRun = useRef(0);
   const [queuedSend, setQueuedSend] = useState(false);
   const addFiles = async (list: File[]) => {
     if (!list.length || !conv) return [];
@@ -2049,6 +2073,9 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     setReview(false);
     setEmojiAt(null);
     setViewOnce(false);
+    postRun.current++;
+    postingRef.current = false;
+    setPosting(false);
     setQueuedSend(false);
   }, [place]);
   const files = att.sendable;
@@ -2139,19 +2166,31 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     }
     setQueuedSend(false);
     if (post) {
-      // A new topic: its files' uploads first, then the topic. Text and files stay in the box until it is started.
+      if (postingRef.current) return;
+      postingRef.current = true;
+      setPosting(true);
+      const run = ++postRun.current;
+      // A new topic or mail-in-chat: its files' uploads first, then the post. Text and files stay in the box until it goes.
       const sent = files;
-      void Promise.all(sent.map((f) => f.job!.settle())).then(
-        async (ups) => {
-          if (!(await post(body, ups.map((u) => u.id)))) return;
-          composerDone();
-          // What was typed meanwhile stays.
-          if (textNow.current.trim() === body) type('');
-          att.clear(true);
-          clearReply();
-        },
-        (e) => toast({ kind: 'error', title: 'A file did not upload', body: `${(e as Error)?.message ?? e}. Try it again or remove it.` }),
-      );
+      void Promise.all(sent.map((f) => f.job!.settle()))
+        .then(
+          async (ups) => {
+            if (!(await post(body, ups.map((u) => u.id)))) return;
+            if (postRun.current !== run) return;
+            composerDone();
+            // What was typed meanwhile stays.
+            if (textNow.current.trim() === body) type('');
+            att.clear(true);
+            clearReply();
+          },
+          (e) => toast({ kind: 'error', title: 'A file did not upload', body: `${(e as Error)?.message ?? e}. Try it again or remove it.` }),
+        )
+        .finally(() => {
+          if (postRun.current === run) {
+            postingRef.current = false;
+            setPosting(false);
+          }
+        });
       return;
     }
     send(targets.convId, body, {
@@ -2199,15 +2238,15 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       toast({ kind: 'error', title: 'The GIF did not go', body: (e as Error).message });
     }
   };
-  const canSend = !((!text.trim() && !files.length && !att.preparing) || !!disabledReason || (!!att.blocker && !edit));
-  const sendTitle = !edit && att.blocker ? att.blocker : !edit && att.preparing ? 'Send when ready — sends automatically once files finish fitting' : undefined;
+  const canSend = !((!text.trim() && !files.length && !att.preparing) || !!disabledReason || (!!att.blocker && !edit) || posting);
+  const sendTitle = posting ? 'Sending…' : !edit && att.blocker ? att.blocker : !edit && att.preparing ? 'Send when ready — sends automatically once files finish fitting' : undefined;
   // Reply without a ping, send silently, send later (SendExtras.tsx, docs/sending.md).
   const extras = useSendExtras({
     conv,
     sender,
     reply,
     canSend,
-    blocked: !!edit || !!disabledReason,
+    blocked: !!edit || !!disabledReason || posting,
     draft: async () => ({ body: text.trim(), attachments: (await Promise.all(files.map((f) => f.job!.settle()))).map((u) => u.id) }),
     done: () => {
       composerDone();
@@ -2404,8 +2443,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const sendBtn = recording ? (
       <VoiceButton conversationId={targets.convId} onPhone={onPhone} voice={offer.voice} onSend={(f, voice) => sendMedia({ files: [f], ...(voice ? { media: { voice } } : {}) })} />
   ) : (
-    <button class={"send-btn"} data-track="send" disabled={!canSend} onMouseDown={keepFocus} onClick={submit} aria-label="Send" title={`${sendTitle ?? 'Send'}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''}`}>
-      <Icon name="send" size={17} />
+    <button class={`send-btn${posting ? ' posting' : ''}`} data-track="send" disabled={!canSend} aria-busy={posting || undefined} onMouseDown={keepFocus} onClick={submit} aria-label={posting ? 'Sending…' : 'Send'} title={`${sendTitle ?? 'Send'}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''}`}>
+      {posting ? <DitherOrb size={16} appear={false} /> : <Icon name="send" size={17} />}
     </button>
   );
   // On a phone, holding send opens the send menu (Send silently, Send later…); a right-click does with a mouse.
@@ -2415,9 +2454,10 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     sendMenuOpen.current = toggle;
     return (
       <button
-        class={`send-btn ${extras.silent ? 'silent' : ''}`}
+        class={`send-btn ${extras.silent ? 'silent' : ''}${posting ? ' posting' : ''}`}
         data-track="send"
         disabled={!canSend}
+        aria-busy={posting || undefined}
         onMouseDown={keepFocus}
         onClick={submit}
         {...sendHold}
@@ -2425,12 +2465,12 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           e.preventDefault();
           if (!matchMedia('(pointer: coarse)').matches) toggle();
         }}
-        aria-label="Send"
+        aria-label={posting ? 'Sending…' : 'Send'}
         aria-haspopup="menu"
         title={`${sendTitle ?? 'Send'}${extras.silent ? ', silently' : ''}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''} (hold for more ways to send)`}
       >
-        <Icon name="send" size={17} />
-        {extras.silent && <Icon name="bellOff" size={10} class="send-badge" />}
+        {posting ? <DitherOrb size={16} appear={false} /> : <Icon name="send" size={17} />}
+        {!posting && extras.silent && <Icon name="bellOff" size={10} class="send-badge" />}
         </button>
     );
   };
@@ -2453,6 +2493,11 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       }}
     >
       <ScheduledStrip conversationId={targets.convId} />
+      {posting && (
+        <div class="composer-reply composer-posting" role="status" aria-live="polite">
+          <DitherOrb size={13} appear={false} /> Sending…
+        </div>
+      )}
       {edit && (
         <div class="composer-reply">
           <Icon name="pencil" size={13} /> Editing your message
