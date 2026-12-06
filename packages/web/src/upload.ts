@@ -12,7 +12,7 @@
  */
 import { computed, signal, type ReadonlySignal, type Signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { MAX_UPLOAD, UPLOAD_PIECE } from '@dither-chat/protocol';
+import { MAX_RAW_UPLOAD, MAX_UPLOAD, UPLOAD_PIECE } from '@dither-chat/protocol';
 import type { Packed } from './progressive/pack.ts';
 
 export interface Transport {
@@ -86,6 +86,11 @@ export async function readable(b: Blob): Promise<boolean> {
 
 export const UNREADABLE = 'Cannot be read: it may have been moved or deleted, or be a folder';
 const mb = (n: number) => `${Math.round((n / 1024 / 1024) * 10) / 10} MB`;
+
+/** Whether an oversized file fits within the hub's raw spool cap (MAX_RAW_UPLOAD) so it can be shrunk on the hub. */
+export function canShrinkSize(size: number, netBytes: number, rawCap = MAX_RAW_UPLOAD): boolean {
+  return size > netBytes && size <= rawCap;
+}
 
 /**
  * Why this file cannot be sent to this network, before any of it is uploaded; null when it can. `index` is how many
@@ -254,19 +259,39 @@ export class UploadJob {
   file: Blob;
   /** A progressive photo's layers, once packed: where its picture is whole, fair, good (pack.ts). */
   packed: Packed | null = null;
+  /** True when this job wraps an already-completed derived upload produced by a hub transform. */
+  readonly derived: boolean;
+  private readySize?: number;
   private ctl = new AbortController();
   private current!: Promise<Uploaded>;
   private ready: Promise<void>;
   private stopped = false;
 
+  /** Wraps an already-completed hub upload (e.g. a hub-transformed derived file) as a ready UploadJob. */
+  static fromReady(view: P.UploadView, file: Blob, transport?: Transport): UploadJob {
+    return new UploadJob(file, view.name, view.mime, { ready: view, transport });
+  }
+
   constructor(
     readonly original: Blob,
     readonly name: string,
     readonly type: string,
-    private opts: Pick<UploadOpts, 'transport' | 'retries' | 'wait'> & { id?: string; packer?: Packer | null } = {},
+    private opts: Pick<UploadOpts, 'transport' | 'retries' | 'wait'> & { id?: string; packer?: Packer | null; ready?: P.UploadView } = {},
   ) {
-    this.id = opts.id;
     this.file = original;
+    if (opts.ready) {
+      this.derived = true;
+      this.id = opts.ready.id;
+      this.result = opts.ready;
+      this.readySize = opts.ready.size;
+      this.progress = signal<UploadProgress>({ sent: opts.ready.size, status: 'done' });
+      this.status = computed(() => this.progress.value.status);
+      this.ready = Promise.resolve();
+      this.current = Promise.resolve(opts.ready);
+      return;
+    }
+    this.derived = false;
+    this.id = opts.id;
     const photo = type === 'image/jpeg' || /\.jpe?g$/i.test(name);
     const packer = opts.packer === undefined ? loadPacker : opts.packer;
     this.progress = signal<UploadProgress>({ sent: 0, status: photo && packer ? 'packing' : 'uploading' });
@@ -288,7 +313,7 @@ export class UploadJob {
   }
 
   get size() {
-    return this.file.size;
+    return this.readySize ?? this.file.size;
   }
 
   private run() {

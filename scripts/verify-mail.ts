@@ -1050,7 +1050,7 @@ async function leftAsLeft(tag: string) {
   await reply();
   check(`${tag}: a reply starts with its quote`, await holds(`!!document.querySelector('.me-rich-doc blockquote, .me-island')`));
   await typeBody('');
-  await holds(`!document.querySelector('.me-rich-doc blockquote, .me-island')`);
+  await holds(`!document.querySelector('.me-rich-doc blockquote, .me-island') && !!document.querySelector('.mc-quote-add')`);
   // Its chat is open beside the list, so it opened in the box's place: there ✕ is "Back to the box".
   await click(await at('.mc-head .icon-btn', `el => /^(Close|Back to the box)/.test(el.getAttribute('aria-label') ?? '')`));
   await holds(`!document.querySelector('.mc-layer')`);

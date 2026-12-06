@@ -1114,6 +1114,15 @@ CREATE TABLE IF NOT EXISTS picture_hash (
   hash        TEXT,                         -- NULL: the picture would not load
   at          INTEGER NOT NULL
 ) WITHOUT ROWID;
+-- Local CLIP vision embeddings of cached profile pictures (match-vision.ts), quantized int8 (512 bytes/picture).
+CREATE TABLE IF NOT EXISTS picture_embed (
+  identity_id TEXT PRIMARY KEY,
+  url         TEXT NOT NULL,
+  model       TEXT NOT NULL,
+  vec         BLOB,                         -- NULL: image could not be decoded
+  scale       REAL,
+  at          INTEGER NOT NULL
+) WITHOUT ROWID;
 -- jev's answers on a pair's two profile cards, by the cards' hash: asked once per version of the cards.
 CREATE TABLE IF NOT EXISTS match_model (
   key  TEXT PRIMARY KEY,
