@@ -6,8 +6,9 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseDemoPubUrl, parseRoutes, patchIndexHtml, prMarkdown } from '../../../scripts/pr-demo.ts';
+import { parseBuildArgs, parseDemoPubUrl, parseRoutes, patchIndexHtml, prMarkdown } from '../../../scripts/pr-demo.ts';
 import { collectMediaUrls, extForMedia, harvestDemo, mergeMessagePages, rewriteMediaUrls } from '../../../scripts/static-demo/harvest.ts';
+import { installHashBridge } from '../../../scripts/static-demo/hash-bridge.ts';
 
 describe('patchIndexHtml', () => {
   test('injects demo-shim.js first in <head>, rewrites icons, and strips manifest', () => {
@@ -202,5 +203,194 @@ describe('harvestDemo against a mock hub', () => {
       srv.stop(true);
       rmSync(outDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('parseBuildArgs', () => {
+  test('parses --pr as a positive integer without double-consuming the flag', () => {
+    const parsed = parseBuildArgs(['--out', '/tmp/demo', '--base', 'origin/main', '--pr', '999', '--routes', 'Settings=#/settings,Inbox=#/inbox', '--env', 'FOO=bar', '--no-verify']);
+    expect(parsed.out).toBe('/tmp/demo');
+    expect(parsed.base).toBe('origin/main');
+    expect(parsed.prNum).toBe(999);
+    expect(parsed.routesSpec).toBe('Settings=#/settings,Inbox=#/inbox');
+    expect(parsed.extraEnv).toEqual({ FOO: 'bar' });
+    expect(parsed.noVerify).toBe(true);
+  });
+
+  test('leaves prNum undefined when --pr is omitted and rejects non-positive or non-integer values', () => {
+    expect(parseBuildArgs([]).prNum).toBeUndefined();
+    expect(() => parseBuildArgs(['--pr', '0'])).toThrow('--pr wants a positive integer');
+    expect(() => parseBuildArgs(['--pr', '-3'])).toThrow('--pr wants a positive integer');
+    expect(() => parseBuildArgs(['--pr', 'abc'])).toThrow('--pr wants a positive integer');
+    expect(() => parseBuildArgs(['--pr', '1.5'])).toThrow('--pr wants a positive integer');
+  });
+});
+
+describe('installHashBridge', () => {
+  function createMockFrame(side: 'before' | 'after', initialHash = '#/inbox') {
+    let hash = initialHash;
+    const baseHref = `https://demo.example.invalid/${side}/`;
+    const listeners = {
+      hashchange: [] as ((ev: any) => void)[],
+      popstate: [] as ((ev: any) => void)[],
+      message: [] as ((ev: any) => void)[],
+    };
+    const posted: { type: 'dither-demo:hash'; side: string; hash: string }[] = [];
+    const microtasks: (() => void)[] = [];
+    const timers = new Map<number, () => void>();
+    let nextTimerId = 1;
+    const pendingHashChanges: { oldURL: string; newURL: string }[] = [];
+
+    const history = {
+      pushState(_data: any, _unused: string, url?: string | URL | null) {
+        if (typeof url === 'string') {
+          const i = url.indexOf('#');
+          hash = i >= 0 ? url.slice(i) : '';
+        }
+      },
+      replaceState(_data: any, _unused: string, url?: string | URL | null) {
+        if (typeof url === 'string') {
+          const i = url.indexOf('#');
+          hash = i >= 0 ? url.slice(i) : '';
+        }
+      },
+    };
+
+    installHashBridge(
+      {
+        getHash: () => hash,
+        setHash: (next) => {
+          const oldURL = `${baseHref}${hash}`;
+          hash = next;
+          const newURL = `${baseHref}${hash}`;
+          pendingHashChanges.push({ oldURL, newURL });
+        },
+        getHref: () => `${baseHref}${hash}`,
+        hasParent: () => true,
+        postToParent: (msg) => posted.push(msg),
+        addEventListener: (type, fn) => listeners[type].push(fn),
+        removeEventListener: (type, fn) => {
+          const idx = listeners[type].indexOf(fn);
+          if (idx >= 0) listeners[type].splice(idx, 1);
+        },
+        history,
+        setTimeout: (fn) => {
+          const id = nextTimerId++;
+          timers.set(id, fn);
+          return id;
+        },
+        clearTimeout: (id) => {
+          timers.delete(id);
+        },
+        queueMicrotask: (fn) => microtasks.push(fn),
+      },
+      side,
+    );
+
+    const flushMicrotasks = () => {
+      while (microtasks.length) {
+        const fn = microtasks.shift()!;
+        fn();
+      }
+    };
+
+    const fireNextHashChange = () => {
+      const ev = pendingHashChanges.shift();
+      if (!ev) return false;
+      for (const fn of [...listeners.hashchange]) fn(ev);
+      flushMicrotasks();
+      return true;
+    };
+
+    const fireAllTimers = () => {
+      for (const [id, fn] of [...timers.entries()]) {
+        timers.delete(id);
+        fn();
+      }
+      flushMicrotasks();
+    };
+
+    const deliverMessage = (data: unknown) => {
+      for (const fn of [...listeners.message]) fn({ data });
+      flushMicrotasks();
+    };
+
+    return {
+      history,
+      posted,
+      listeners,
+      getHash: () => hash,
+      flushMicrotasks,
+      fireNextHashChange,
+      fireAllTimers,
+      deliverMessage,
+    };
+  }
+
+  test('coalesces synchronous replaceState + pushState pairs into one settled hash message', () => {
+    const frame = createMockFrame('before', '#/inbox');
+    // Simulate phone-width `state.ts` `write()` -> `listUnder()`: replaceState('#/inbox') then pushState('#/inbox/c/cnv_1')
+    frame.history.replaceState({ prev: null }, '', '#/inbox');
+    frame.history.pushState({ prev: '#/inbox' }, '', '#/inbox/c/cnv_1');
+    expect(frame.posted).toEqual([]);
+    frame.flushMicrotasks();
+    expect(frame.posted).toEqual([{ type: 'dither-demo:hash', side: 'before', hash: '#/inbox/c/cnv_1' }]);
+  });
+
+  test('keeps notifications suppressed through the async hashchange macrotask and its phone-layout listUnder writes', () => {
+    const frame = createMockFrame('after', '#/inbox');
+    // Register a simulated `state.ts` hashchange handler (added after shim loads) that calls
+    // `history.replaceState('#/inbox')` then `history.pushState(currentHash)` on phone layout.
+    frame.listeners.hashchange.push(() => {
+      const target = frame.getHash();
+      if (target.startsWith('#/inbox/c/')) {
+        frame.history.replaceState({ prev: '#/inbox' }, '', '#/inbox');
+        frame.history.pushState({ prev: '#/inbox' }, '', target);
+      }
+    });
+
+    // Parent syncs `after` to `#/inbox/c/cnv_1`.
+    frame.deliverMessage({ type: 'dither-demo:set-hash', hash: '#/inbox/c/cnv_1' });
+    // Even after microtasks flush, hashchange macrotask hasn't fired yet and nothing was posted.
+    expect(frame.posted).toEqual([]);
+
+    // Now the browser fires the `hashchange` macrotask: `state.ts` runs replaceState + pushState.
+    expect(frame.fireNextHashChange()).toBe(true);
+    expect(frame.getHash()).toBe('#/inbox/c/cnv_1');
+    // Zero echo back to parent (no ping-pong!).
+    expect(frame.posted).toEqual([]);
+
+    // Subsequent user navigation in `after` notifies parent normally.
+    frame.history.pushState({ prev: '#/inbox/c/cnv_1' }, '', '#/people');
+    frame.flushMicrotasks();
+    expect(frame.posted).toEqual([{ type: 'dither-demo:hash', side: 'after', hash: '#/people' }]);
+  });
+
+  test('stays suppressed across rapid back-to-back set-hash messages and falls back on timer if no hashchange fires', () => {
+    const frame = createMockFrame('after', '#/inbox');
+    frame.listeners.hashchange.push(() => {
+      const target = frame.getHash();
+      if (target.startsWith('#/inbox/c/')) {
+        frame.history.replaceState({ prev: '#/inbox' }, '', '#/inbox');
+        frame.history.pushState({ prev: '#/inbox' }, '', target);
+      }
+    });
+
+    frame.deliverMessage({ type: 'dither-demo:set-hash', hash: '#/inbox/c/cnv_1' });
+    frame.deliverMessage({ type: 'dither-demo:set-hash', hash: '#/inbox/c/cnv_2' });
+    // First hashchange (for cnv_1) must not re-enable notify early.
+    expect(frame.fireNextHashChange()).toBe(true);
+    expect(frame.posted).toEqual([]);
+    // Second hashchange (for cnv_2) settles cleanly.
+    expect(frame.fireNextHashChange()).toBe(true);
+    expect(frame.posted).toEqual([]);
+
+    // Now simulate a set-hash where no hashchange fires: fallback timer clears suppression.
+    frame.deliverMessage({ type: 'dither-demo:set-hash', hash: '#/settings' });
+    frame.fireAllTimers();
+    expect(frame.posted).toEqual([]);
+    frame.history.pushState({}, '', '#/feed');
+    frame.flushMicrotasks();
+    expect(frame.posted).toEqual([{ type: 'dither-demo:hash', side: 'after', hash: '#/feed' }]);
   });
 });

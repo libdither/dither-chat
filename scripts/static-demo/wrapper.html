@@ -422,10 +422,15 @@
         }
         state.route = normalizeHash(state.route);
 
-        function frameUrl(side, hash) {
+        const paneHash = { before: state.route, after: state.route };
+        let lastActiveSide = 'after';
+        let reloadEpoch = 0;
+
+        function frameUrl(side, hash, epoch = 0) {
           const u = new URL(`./${side}/`, location.href);
           u.searchParams.set('side', side);
           u.searchParams.set('theme', state.theme);
+          if (epoch > 0) u.searchParams.set('r', String(epoch));
           u.hash = normalizeHash(hash);
           return u.href;
         }
@@ -440,8 +445,8 @@
         }
 
         function updateOpenLinks() {
-          openBefore.href = frameUrl('before', state.route);
-          openAfter.href = frameUrl('after', state.route);
+          openBefore.href = frameUrl('before', paneHash.before);
+          openAfter.href = frameUrl('after', paneHash.after);
         }
 
         function renderControls() {
@@ -490,14 +495,17 @@
         }
 
         function loadFrames() {
+          paneHash.before = state.route;
+          paneHash.after = state.route;
           if (state.sides.includes('before')) {
-            frameBefore.src = frameUrl('before', state.route);
+            frameBefore.src = frameUrl('before', state.route, reloadEpoch);
             document.getElementById('hash-before').textContent = state.route;
           }
           if (state.sides.includes('after')) {
-            frameAfter.src = frameUrl('after', state.route);
+            frameAfter.src = frameUrl('after', state.route, reloadEpoch);
             document.getElementById('hash-after').textContent = state.route;
           }
+          updateOpenLinks();
         }
 
         function postTo(side, msg) {
@@ -509,11 +517,14 @@
         }
 
         function setRoute(hash) {
-          state.route = normalizeHash(hash);
-          postTo('before', { type: 'dither-demo:set-hash', hash: state.route });
-          postTo('after', { type: 'dither-demo:set-hash', hash: state.route });
-          document.getElementById('hash-before').textContent = state.route;
-          document.getElementById('hash-after').textContent = state.route;
+          const h = normalizeHash(hash);
+          state.route = h;
+          paneHash.before = h;
+          paneHash.after = h;
+          postTo('before', { type: 'dither-demo:set-hash', hash: h });
+          postTo('after', { type: 'dither-demo:set-hash', hash: h });
+          document.getElementById('hash-before').textContent = h;
+          document.getElementById('hash-after').textContent = h;
           renderControls();
         }
 
@@ -542,8 +553,28 @@
         );
         syncCheckbox.addEventListener('change', () => {
           state.syncNav = syncCheckbox.checked;
+          if (state.syncNav) {
+            const source = state.sides.includes(lastActiveSide) ? lastActiveSide : state.sides[0];
+            if (source) {
+              const target = paneHash[source];
+              state.route = target;
+              const other = source === 'before' ? 'after' : 'before';
+              if (state.sides.includes(other) && paneHash[other] !== target) {
+                paneHash[other] = target;
+                postTo(other, { type: 'dither-demo:set-hash', hash: target });
+                const otherHashEl = document.getElementById(`hash-${other}`);
+                if (otherHashEl) otherHashEl.textContent = target;
+              }
+              renderControls();
+            }
+          }
         });
-        document.getElementById('btn-reset').addEventListener('click', () => loadFrames());
+        document.getElementById('btn-reset').addEventListener('click', () => {
+          reloadEpoch += 1;
+          paneHash.before = state.route;
+          paneHash.after = state.route;
+          loadFrames();
+        });
         document.getElementById('btn-flip-now').addEventListener('click', () => {
           state.flipShowing = state.flipShowing === 'before' ? 'after' : 'before';
           renderControls();
@@ -571,15 +602,21 @@
           if (!msg || typeof msg !== 'object' || msg.type !== 'dither-demo:hash') return;
           const hash = normalizeHash(msg.hash);
           const from = msg.side === 'before' ? 'before' : msg.side === 'after' ? 'after' : '';
-          if (!from) return;
+          if (!from || !state.sides.includes(from)) return;
+          if (hash === paneHash[from]) return;
+          paneHash[from] = hash;
+          lastActiveSide = from;
           const hashEl = document.getElementById(`hash-${from}`);
           if (hashEl) hashEl.textContent = hash;
-          state.route = hash;
           if (state.syncNav) {
+            state.route = hash;
             const other = from === 'before' ? 'after' : 'before';
-            postTo(other, { type: 'dither-demo:set-hash', hash });
-            const otherHashEl = document.getElementById(`hash-${other}`);
-            if (otherHashEl) otherHashEl.textContent = hash;
+            if (state.sides.includes(other) && paneHash[other] !== hash) {
+              paneHash[other] = hash;
+              postTo(other, { type: 'dither-demo:set-hash', hash });
+              const otherHashEl = document.getElementById(`hash-${other}`);
+              if (otherHashEl) otherHashEl.textContent = hash;
+            }
           }
           renderControls();
         });
@@ -623,6 +660,9 @@
                 ]);
 
           if (!params.get('route') && routes[0]?.hash) state.route = normalizeHash(routes[0].hash);
+          paneHash.before = state.route;
+          paneHash.after = state.route;
+          syncCheckbox.checked = state.syncNav;
 
           routeContainer.innerHTML = '';
           for (const r of routes) {

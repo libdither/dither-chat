@@ -9,6 +9,7 @@
  *   mutations (sending messages, reactions, reads, edits/deletes, search, mail ops, uploads) purely in memory.
  * - Bridges hash navigation and theme changes with `wrapper.html` via `postMessage`.
  */
+import { installHashBridge } from './hash-bridge.ts';
 import type { DemoManifest, ExtrasBundle, FeedBundle, GraphBundle, MailBundle, ProfilesBundle } from './types.ts';
 
 (() => {
@@ -1409,51 +1410,28 @@ import type { DemoManifest, ExtrasBundle, FeedBundle, GraphBundle, MailBundle, P
 
   // ------------------------------------------------------------------ 8. Wrapper postMessage bridge
 
-  let suppressNotify = false;
-  let lastNotifiedHash = location.hash;
-
-  function notifyParentHash(): void {
-    if (suppressNotify || window.parent === window) return;
-    const h = location.hash;
-    if (h === lastNotifiedHash) return;
-    lastNotifiedHash = h;
-    try {
-      window.parent.postMessage({ type: 'dither-demo:hash', side: sideHint, hash: h }, '*');
-    } catch {}
-  }
-
-  window.addEventListener('hashchange', notifyParentHash);
-  window.addEventListener('popstate', notifyParentHash);
-
-  // `packages/web/src/state.ts` uses `history.pushState` / `replaceState` for navigation, which does not fire `hashchange`.
-  const origPushState = history.pushState.bind(history);
-  const origReplaceState = history.replaceState.bind(history);
-  history.pushState = function (data: any, unused: string, url?: string | URL | null) {
-    origPushState(data, unused, url);
-    notifyParentHash();
-  };
-  history.replaceState = function (data: any, unused: string, url?: string | URL | null) {
-    origReplaceState(data, unused, url);
-    notifyParentHash();
-  };
-
-  window.addEventListener('message', (ev: MessageEvent) => {
-    const msg = ev.data;
-    if (!msg || typeof msg !== 'object') return;
-    if (msg.type === 'dither-demo:set-hash' && typeof msg.hash === 'string') {
-      const target = msg.hash.startsWith('#') ? msg.hash : `#${msg.hash}`;
-      if (location.hash === target) return;
-      suppressNotify = true;
-      lastNotifiedHash = target;
-      location.hash = target;
-      queueMicrotask(() => {
-        suppressNotify = false;
-      });
-    } else if (msg.type === 'dither-demo:set-theme' && typeof msg.theme === 'string') {
-      const nextUrl = new URL(location.href);
-      if (nextUrl.searchParams.get('theme') === msg.theme) return;
-      nextUrl.searchParams.set('theme', msg.theme);
-      location.replace(nextUrl.toString());
-    }
-  });
+  installHashBridge(
+    {
+      getHash: () => location.hash,
+      setHash: (h) => {
+        location.hash = h;
+      },
+      getHref: () => location.href,
+      hasParent: () => window.parent !== window,
+      postToParent: (msg) => window.parent.postMessage(msg, '*'),
+      addEventListener: (type, fn) => window.addEventListener(type, fn),
+      removeEventListener: (type, fn) => window.removeEventListener(type, fn),
+      history,
+      onTheme: (theme) => {
+        const nextUrl = new URL(location.href);
+        if (nextUrl.searchParams.get('theme') === theme) return;
+        nextUrl.searchParams.set('theme', theme);
+        location.replace(nextUrl.toString());
+      },
+      setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+      clearTimeout: (id) => window.clearTimeout(id),
+      queueMicrotask: (fn) => queueMicrotask(fn),
+    },
+    sideHint,
+  );
 })();
