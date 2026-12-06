@@ -334,7 +334,7 @@ describe('hub load & query-plan gate', () => {
 
     const activity = new ActivityStore(store);
     activity.featurePage = 1;
-    activity.slices = { budgetMs: 0, pause: () => new Promise((r) => setTimeout(r, 0)) };
+    activity.slices = { budgetMs: 0, pause: () => Promise.resolve() };
 
     // 1. In-flight deduplication: 10 concurrent featuresSliced() calls on the same uncached channel run 1 scan, not 10.
     let messageScans = 0;
