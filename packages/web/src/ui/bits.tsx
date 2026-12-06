@@ -7,7 +7,7 @@ import { GLYPH } from '../brand.ts';
 import { linkParts } from '../links.ts';
 import { hueOf, initials } from '../format.ts';
 import { annotateAccounts, netColor, netName, usualAccount } from '../model.ts';
-import { db, go, metaRev } from '../state.ts';
+import { db, go, metaRev, route } from '../state.ts';
 import { phone, slideAway, useLayer, useSheetDrag } from '../phone.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
@@ -215,23 +215,62 @@ export function Modal({ title, onClose, children, wide }: { title: ComponentChil
   );
 }
 
-/** Scrolls Settings to one of its sections (`set-adversarial`). */
-export function showSection(id: string, behavior: ScrollBehavior = 'smooth') {
-  const to = () => document.getElementById(id)?.scrollIntoView({ behavior, block: 'start' });
-  // Parts of the page drawn later (Later.tsx) are drawn first, the section's own or those below it, and it is gone to
-  // once they are.
-  if (drawLater()) return void requestAnimationFrame(to);
-  if (document.getElementById(id)) return void to();
-  // Settings is a chunk of its own (LazyPane.tsx): opened a moment ago, it may not be drawn yet. Once it is, the same.
-  const mo = new MutationObserver(() => {
-    const later = drawLater();
-    if (!later && !document.getElementById(id)) return;
+let cancelShowSection: (() => void) | null = null;
+
+/** Scrolls Settings to one of its sections (`set-adversarial`), navigating to Settings first if elsewhere. */
+export function showSection(id: string, behavior?: ScrollBehavior) {
+  cancelShowSection?.();
+  cancelShowSection = null;
+  const nav = route.value.view !== 'settings';
+  const how = behavior ?? (nav ? 'auto' : 'smooth');
+  if (nav) go({ view: 'settings' });
+  const scroll = () => {
+    const el = document.getElementById(id);
+    if (!el) return false;
+    el.scrollIntoView({ behavior: how, block: 'start' });
+    return true;
+  };
+  // Already on Settings with every deferred block drawn and the target in the DOM: scroll at once.
+  if (!nav && !drawLater() && scroll()) return;
+  // Settings is mounting (route switch or lazy chunk), or deferred parts (Later.tsx, SessionSettings) have not
+  // painted yet: draw any waiting Later blocks and wait until the target section exists, then scroll to it.
+  let raf = 0;
+  const stop = () => {
     mo.disconnect();
     clearTimeout(t);
-    requestAnimationFrame(to);
-  });
-  const t = setTimeout(() => mo.disconnect(), 10_000);
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    if (cancelShowSection === stop) cancelShowSection = null;
+  };
+  const check = () => {
+    if (drawLater()) {
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          check();
+        });
+      }
+      return;
+    }
+    if (document.getElementById(id)) {
+      mo.disconnect();
+      clearTimeout(t);
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (cancelShowSection === stop) cancelShowSection = null;
+        scroll();
+      });
+    }
+  };
+  const mo = new MutationObserver(check);
+  const t = setTimeout(stop, 10_000);
+  cancelShowSection = stop;
   mo.observe(document.body, { childList: true, subtree: true });
+  raf = requestAnimationFrame(() => {
+    raf = 0;
+    check();
+  });
 }
 
 /** Opens Settings at Adversarial features. */

@@ -1,5 +1,5 @@
 import type * as P from '@dither-chat/protocol';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Loading } from './Loader.tsx';
 import { dayLabel, type DayDividerStyle } from '../format.ts';
 import { liveRules, netName, ruleIcon, ruleName } from '../model.ts';
@@ -25,7 +25,7 @@ import { SessionSettings } from './Login.tsx';
 import { MailAccessNote, MailAccountRows } from './mail/MailAccounts.tsx';
 import { MailReadSetting } from './mail/MailReadSetting.tsx';
 import { phone } from '../phone.ts';
-import { SECTIONS } from './settingsSections.ts';
+import { activeSettingsSection, pickActiveSection, SECTIONS } from './settingsSections.ts';
 import { Sheet } from './Sheet.tsx';
 import { chosenTheme, followsSystem, Swatch, ThemeList } from './Themes.tsx';
 import { themeById } from '../themes.ts';
@@ -163,10 +163,47 @@ function AccountsBlock() {
 export function SettingsPane() {
   rev.value;
   const [keyword, setKeyword] = useState('');
+  const scrollRef = useRef<HTMLDivElement>(null);
   const rules = liveRules();
   const keywordRules = rules.filter((r) => r.scope === 'keyword');
   // Every rule on a place or a person, and any wider one kept from before the tiers, so that it can be cleared.
   const scoped = rules.filter((r) => r.scope !== 'keyword');
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      const top = el.getBoundingClientRect().top;
+      const items: { id: string; top: number }[] = [];
+      for (const [, , id] of SECTIONS) {
+        const sec = document.getElementById(id);
+        if (sec && el.contains(sec)) items.push({ id, top: sec.getBoundingClientRect().top - top });
+      }
+      const next = pickActiveSection(items, {
+        scrollTop: el.scrollTop,
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+      });
+      if (next && activeSettingsSection.value !== next) activeSettingsSection.value = next;
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(measure);
+    };
+    measure();
+    el.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule, { passive: true });
+    const mo = new MutationObserver(schedule);
+    mo.observe(el, { childList: true });
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      el.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+      mo.disconnect();
+      activeSettingsSection.value = null;
+    };
+  }, []);
 
   return (
     <section class="pane settings">
@@ -182,7 +219,7 @@ export function SettingsPane() {
           <p>Notification rules apply to every account at once. The most specific rule always wins.</p>
         </div>
       </header>
-      <div class="settings-scroll">
+      <div class="settings-scroll" ref={scrollRef}>
         <AccountsBlock />
 
         <section class="set-block" id="set-notifications">
@@ -412,7 +449,7 @@ export function SettingsPane() {
             <CallInputSettings />
           </section>
 
-          <section class="set-block">
+          <section class="set-block" id="set-about">
             <h3>About</h3>
             <p class="set-help">
               dither-chat runs entirely on your hub and is served to your devices over Tailscale. It aggregates Discord, Signal, Matrix and WhatsApp into one ontology: people, groups, and
