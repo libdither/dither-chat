@@ -84,8 +84,13 @@ and `GET /api/graph/tuning` (`closeness.ts`, `graph.ts`) remain available for Pr
 - **Multi-select and bridges**: toggle **Select +** or **Shift+click** up to 6 people or places to compare them in
   **Shared** (mutual connections and shortest bridges) or **Union** mode, or center the whole layout around the
   selected group as a multi-person perspective.
-- **Find and filter**: search any person or place in **Find**, switch **Time / % Share** or **All / 1 yr / 2 mo**, and
-  filter by **platform** (Discord, Signal, Matrix, etc.) in the subbar.
+- **Find and filter**: search any person or place in **Find** (with arrow keys, `Enter`, `Escape`, and a **No matches**
+  state); if active filters hide the match, they widen automatically with a **Restore filters** toast. Switch
+  **Time / % Share** or **All / 1 yr / 2 mo**, filter by **platform** in the subbar, or open the **Filters** popover
+  (with active count badge) to focus on one server or group, toggle **Groups**, **Servers**, **Reciprocal**, and
+  display options, or clear everything with **Reset filters**.
+- **Key**: a compact **? Key** pill (bottom left above the minimap, collapsed by default) expands to explain node
+  sizes, server and group contours, 2-hop dots, ties, and perspective rings.
 - **Tune**: opens controls inside the right-hand panel for channel weights (direct, group co-presence, responses, voice),
   reciprocity toggle, indirect multi-hop reach, smooth-min blend radius, non-member carving, place toggles, and scroll
   wheel behavior.

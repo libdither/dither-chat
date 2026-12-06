@@ -54,6 +54,131 @@ export const DEFAULT_SETTINGS: TimeSettings = {
   you: 1.75,
 };
 
+export interface GraphFilters {
+  place: number | null;
+  groups: boolean;
+  spaces: boolean;
+}
+
+export const DEFAULT_GRAPH_FILTERS: GraphFilters = { place: null, groups: true, spaces: true };
+
+/** How many secondary filters (inside the Filters popover) differ from the defaults. */
+export function activePopoverFilterCount(f: GraphFilters, offPlaceCount = 0): number {
+  let n = offPlaceCount;
+  if (f.place !== null) n++;
+  if (!f.groups) n++;
+  if (!f.spaces) n++;
+  return n;
+}
+
+/** Whether any filter (platform or popover) differs from the defaults. */
+export function hasActiveFilters(filterNets: ReadonlySet<string>, f: GraphFilters, offPlaceCount = 0): boolean {
+  return filterNets.size > 0 || activePopoverFilterCount(f, offPlaceCount) > 0;
+}
+
+/**
+ * Compute widened filters so a hidden or filtered-out person/place becomes active, plus a plain summary of what changed.
+ */
+export function widenFiltersForReveal(
+  state: TimeGraphState,
+  filterNets: ReadonlySet<string>,
+  f: GraphFilters,
+  item: SelItem,
+): { changed: boolean; nextNets: Set<string>; nextFilters: GraphFilters; enablePlaces: number[]; reason: string } {
+  const nextNets = new Set(filterNets);
+  const nextFilters: GraphFilters = { ...f };
+  const enablePlaces: number[] = [];
+  const changes: string[] = [];
+
+  if (item.kind === 'place') {
+    const pl = state.places[item.g];
+    if (!pl) return { changed: false, nextNets, nextFilters, enablePlaces, reason: '' };
+    if (!pl.on) {
+      enablePlaces.push(pl.q);
+      changes.push(`re-enabled ${pl.name}`);
+    }
+    if (filterNets.size > 0 && (!pl.net || !filterNets.has(pl.net))) {
+      nextNets.clear();
+      changes.push('cleared platform filter');
+    }
+    if (f.place !== null && f.place !== pl.q) {
+      nextFilters.place = null;
+      changes.push('cleared server/group filter');
+    }
+    if (!f.groups && pl.kind === 'group') {
+      nextFilters.groups = true;
+      changes.push('enabled groups');
+    }
+    if (!f.spaces && pl.kind === 'space') {
+      nextFilters.spaces = true;
+      changes.push('enabled servers');
+    }
+    const reason = changes.length ? `Adjusted filters (${changes.join(', ')}) to show this place.` : '';
+    return { changed: changes.length > 0, nextNets, nextFilters, enablePlaces, reason };
+  }
+
+  const n = item.n;
+  const offCount = state.places.reduce((c, pl) => c + (!pl.on && !pl.isDM ? 1 : 0), 0);
+  if (n.you || n.totMin > 0 || !hasActiveFilters(filterNets, f, offCount)) {
+    return { changed: false, nextNets, nextFilters, enablePlaces, reason: '' };
+  }
+
+  // Check if any active filter hides pairs involving this person.
+  const disabledForPerson = new Set<number>();
+  let hasPair = false;
+  for (const e of state.pairs) {
+    if (e.a !== n && e.b !== n) continue;
+    hasPair = true;
+    for (const b of e.by) {
+      if (b.q >= 0 && !state.places[b.q]?.on) disabledForPerson.add(b.q);
+    }
+  }
+  if (!hasPair) return { changed: false, nextNets, nextFilters, enablePlaces, reason: '' };
+
+  if (filterNets.size > 0) {
+    nextNets.clear();
+    changes.push('cleared platform filter');
+  }
+  if (f.place !== null || !f.groups || !f.spaces) {
+    nextFilters.place = null;
+    nextFilters.groups = true;
+    nextFilters.spaces = true;
+    changes.push('cleared restrictive filters');
+  }
+  if (disabledForPerson.size > 0) {
+    for (const q of disabledForPerson) enablePlaces.push(q);
+    changes.push(`re-enabled ${disabledForPerson.size} excluded ${disabledForPerson.size === 1 ? 'place' : 'places'}`);
+  }
+  const reason = changes.length ? `Adjusted filters (${changes.join(', ')}) to show this person.` : '';
+  return { changed: changes.length > 0, nextNets, nextFilters, enablePlaces, reason };
+}
+
+type FinderAction =
+  | { type: 'move'; index: number }
+  | { type: 'pick'; index: number }
+  | { type: 'close' }
+  | { type: 'open' }
+  | null;
+
+/** Combobox keyboard reducer for the People Graph Finder. */
+export function finderKeyAction(key: string, open: boolean, active: number, count: number, hasQuery: boolean): FinderAction {
+  // escape: pure reducer returning an action; Finder's onKeyDown in GraphView.tsx calls e.preventDefault().
+  if (key === 'Escape') return open ? { type: 'close' } : null;
+  if (!hasQuery) return null;
+  if (key === 'ArrowDown') {
+    if (!open) return { type: 'open' };
+    return count > 0 ? { type: 'move', index: (active + 1) % count } : null;
+  }
+  if (key === 'ArrowUp') {
+    if (!open) return { type: 'open' };
+    return count > 0 ? { type: 'move', index: (active - 1 + count) % count } : null;
+  }
+  if (key === 'Enter' && open && count > 0) {
+    return { type: 'pick', index: Math.min(Math.max(active, 0), count - 1) };
+  }
+  return null;
+}
+
 export interface TPlaceMem {
   q: number;
   x: number;
@@ -516,7 +641,13 @@ export function assignPlaceColors(state: TimeGraphState) {
   }
 }
 
-export function weighTimeGraph(state: TimeGraphState, tw: TimeSettings, filterNets: ReadonlySet<string>, selMode: 'shared' | 'union' = 'shared') {
+export function weighTimeGraph(
+  state: TimeGraphState,
+  tw: TimeSettings,
+  filterNets: ReadonlySet<string>,
+  selMode: 'shared' | 'union' = 'shared',
+  graphFilters: GraphFilters = DEFAULT_GRAPH_FILTERS,
+) {
   const off = tw.when * NK;
   state.pprCache.clear();
   for (const n of state.nodes) {
@@ -538,8 +669,11 @@ export function weighTimeGraph(state: TimeGraphState, tw: TimeSettings, filterNe
       if (b.q >= 0) {
         const pl = state.places[b.q];
         if (!pl?.on) continue;
+        if (graphFilters.place !== null && b.q !== graphFilters.place) continue;
+        if (!graphFilters.groups && pl.kind === 'group') continue;
+        if (!graphFilters.spaces && pl.kind === 'space') continue;
         if (filterNets.size && (!pl.net || !filterNets.has(pl.net))) continue;
-      } else if (filterNets.size) continue;
+      } else if (graphFilters.place !== null || filterNets.size) continue;
       let m = 0;
       for (let k = 0; k < NK; k++) m += tw.w[k] * b.c[off + k];
       if (!(m > 0)) continue;

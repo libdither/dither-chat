@@ -9178,9 +9178,20 @@ body.dragging * {
 .dir-controls {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   padding: 0 24px 12px;
   border-bottom: 1px solid var(--border-soft);
+}
+.dir-bar {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.dir-manage {
+  margin-left: auto;
 }
 .dir-search {
   flex: 1 1 260px;
@@ -9345,6 +9356,9 @@ body.dragging * {
     flex-wrap: nowrap;
     overflow-x: auto;
     max-width: 100%;
+  }
+  .dir-manage {
+    margin-left: 0;
   }
   .cat-edit {
     grid-template-columns: 1fr auto;
@@ -14692,6 +14706,7 @@ button.msg-edited.link:hover {
   gap: 4px;
 }
 .pg-controls {
+  position: relative;
   padding-top: 10px;
   align-items: center;
 }
@@ -14892,7 +14907,8 @@ button.msg-edited.link:hover {
   font-size: 13px;
   color: var(--text);
 }
-.pg-row:hover {
+.pg-row:hover,
+.pg-row.active {
   background: var(--bg-hover);
 }
 .pg-row-name {

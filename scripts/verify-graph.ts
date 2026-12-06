@@ -103,6 +103,12 @@ try {
   await Bun.sleep(900);
   if (shots) await p.shot(`${shots}/after-overview.png`);
   check(true, 'nodes, links, and smooth-min blobs draw on the canvas');
+  check(await p.eval<boolean>(`!!document.querySelector('.pgt-key-closed')`), 'Key starts collapsed by default');
+  await click('.pgt-key-closed');
+  await p.until(`document.querySelectorAll('.pgt-key-row').length >= 3`, 3000);
+  check((await p.eval<number>(`document.querySelectorAll('.pgt-key-row').length`)) >= 3, 'Key expands to show legend rows');
+  await click('.pgt-key .pgt-x');
+  await p.until(`!!document.querySelector('.pgt-key-closed')`, 3000);
 
   // Permanent right-hand inspector is visible immediately with perspective overview.
   const asideText = await p.eval<string>(`document.querySelector('.pgt-aside')?.innerText ?? ''`);
@@ -115,23 +121,46 @@ try {
   await clickText('.pgt-seg button', '1 yr');
   await clickText('.pgt-seg button', 'Time');
 
-  // Platform filter works when multiple networks exist.
+  // Platform filter + Reset filters + Filters popover with active count badge.
   const netBtns = await p.eval<number>(`document.querySelectorAll('.pgt-nets button').length`);
   if (netBtns > 2) {
     await p.eval(`document.querySelectorAll('.pgt-nets button')[1].click()`);
     await Bun.sleep(150);
     const pressed = await p.eval<string>(`document.querySelectorAll('.pgt-nets button')[1].getAttribute('aria-pressed')`);
     check(pressed === 'true', 'platform filter toggles cleanly');
-    await p.eval(`document.querySelectorAll('.pgt-nets button')[0].click()`);
+    check(await p.eval<boolean>(`!!document.querySelector('.pgt-reset-btn')`), 'Reset filters appears when platform filter is active');
+    await click('.pgt-reset-btn');
+    await p.until(`!document.querySelector('.pgt-reset-btn')`, 3000);
+    check(await p.eval<boolean>(`!document.querySelector('.pgt-reset-btn')`), 'Reset filters clears active platform filter');
   }
+  await click('.pgt-filters-btn');
+  await p.until(`!!document.querySelector('.pgt-filters-pop')`, 3000);
+  await clickText('.pgt-filters-pop [aria-label="Show"] button', 'Groups');
+  await p.until(`document.querySelector('.pgt-filter-badge')?.textContent === '1'`, 3000);
+  check((await p.eval<string>(`document.querySelector('.pgt-filter-badge')?.textContent ?? ''`)) === '1', 'Filters popover badge tracks active secondary filters');
+  await p.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+  await p.until(`!document.querySelector('.pgt-filters-pop')`, 3000);
+  check((await p.eval<string>('location.hash')) === '#/people/graph', 'Escape closes Filters popover without leaving the graph');
+  await click('.pgt-reset-btn');
+  await p.until(`!document.querySelector('.pgt-reset-btn')`, 3000);
 
-  // Find a person via Find input -> pins them in the permanent inspector.
-  const targetName = await p.eval<string>(`document.querySelectorAll('#pgt-names option')[1]?.value ?? ''`);
-  check(!!targetName, 'datalist populated with people/places', targetName);
+  // Finder combobox: "No matches" empty row, Escape dismissal, and Enter to pick + pin in inspector.
+  await p.eval(`(() => { const i = document.querySelector('.pgt-find'); i.focus(); i.value = 'zzznomatchzzz'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await p.until(`!!document.querySelector('.pgt-hits-empty')`, 3000);
+  check((await p.eval<string>(`document.querySelector('.pgt-hits-empty')?.textContent?.trim() ?? ''`)) === 'No matches', 'Finder shows No matches when nothing matches');
+  await p.eval(`document.querySelector('.pgt-find').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+  await p.until(`!document.querySelector('.pgt-hits')`, 3000);
+  check(await p.eval<boolean>(`!document.querySelector('.pgt-hits')`), 'Escape dismisses Finder results');
+
+  const targetPerson = on.people.find((x: any) => tm.people.includes(x.id) && x.name);
+  const targetName = targetPerson?.name ?? '';
+  check(!!targetName, 'graph has a named person to find', targetName);
   if (targetName) {
     await p.eval(
-      `(() => { const i = document.querySelector('.pgt-find'); i.value = ${JSON.stringify(targetName)}; i.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+      `(() => { const i = document.querySelector('.pgt-find'); i.focus(); i.value = ${JSON.stringify(targetName)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`,
     );
+    await p.until(`!!document.querySelector('.pgt-hits .pgt-hit')`, 3000);
+    await p.eval(`document.querySelector('.pgt-find').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
     await p.until(`(document.querySelector('.pgt-aside')?.innerText ?? '').includes(${JSON.stringify(targetName)})`, 5000);
     await Bun.sleep(450);
     if (shots) await p.shot(`${shots}/after-pinned.png`);

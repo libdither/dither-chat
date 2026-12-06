@@ -9,12 +9,17 @@ import type * as P from '@dither-chat/protocol';
 import { buildPlaceBlob, inPlaceBlob, smax, smin } from '../src/graph/blobs.ts';
 import { ForceEngine } from '../src/graph/force.ts';
 import {
+  activePopoverFilterCount,
   applyPOV,
   buildTimeGraph,
   computeMultiWeb,
   computeSingleWeb,
+  DEFAULT_GRAPH_FILTERS,
   DEFAULT_SETTINGS,
+  finderKeyAction,
+  hasActiveFilters,
   weighTimeGraph,
+  widenFiltersForReveal,
   type TimeSettings,
 } from '../src/graph/timeModel.ts';
 
@@ -234,4 +239,60 @@ test('ForceEngine settles with finite positions and keeps closer people nearer t
   const cara = state.nodes.find((n) => n.id === 'p-cara')!;
   // Direct closest person Alice settles nearer to You than indirect 2-hop Cara
   expect(Math.hypot(alice.x, alice.y)).toBeLessThan(Math.hypot(cara.x, cara.y));
+});
+
+test('filter counts, GraphFilters weighting, reveal widening, and Finder keyboard reducer', () => {
+  expect(activePopoverFilterCount(DEFAULT_GRAPH_FILTERS)).toBe(0);
+  expect(hasActiveFilters(ALL_NETS, DEFAULT_GRAPH_FILTERS)).toBe(false);
+
+  // Platform chips live in the subbar, not in the Filters popover badge, but still trigger Reset filters.
+  const discordOnly = new Set(['discord']);
+  expect(activePopoverFilterCount(DEFAULT_GRAPH_FILTERS)).toBe(0);
+  expect(hasActiveFilters(discordOnly, DEFAULT_GRAPH_FILTERS)).toBe(true);
+
+  // Every secondary filter and excluded place increments the popover badge count.
+  const allSecondary = { place: 2, groups: false, spaces: false };
+  expect(activePopoverFilterCount(allSecondary, 2)).toBe(5);
+  expect(hasActiveFilters(ALL_NETS, allSecondary, 2)).toBe(true);
+
+  // GraphFilters restricts weighTimeGraph to a specific place or place kind.
+  const { graph, time } = fixture();
+  const state = buildTimeGraph(graph, time);
+  const guild = state.places.find((p) => p.id === 'pl-guild')!;
+  const crew = state.places.find((p) => p.id === 'pl-crew')!;
+  weighTimeGraph(state, DEFAULT_SETTINGS, ALL_NETS, 'shared', { ...DEFAULT_GRAPH_FILTERS, place: guild.q });
+  const dan = state.nodes.find((n) => n.id === 'p-dan')!;
+  const bob = state.nodes.find((n) => n.id === 'p-bob')!;
+  expect(dan.totMin).toBe(0);
+  expect(bob.totMin).toBeGreaterThan(0);
+
+  // widenFiltersForReveal clears restrictive filters to reveal a hidden person (Dan) or hidden place (Crew).
+  const revealDan = widenFiltersForReveal(state, new Set(['discord']), { ...DEFAULT_GRAPH_FILTERS, place: guild.q }, { kind: 'person', n: dan });
+  expect(revealDan.changed).toBe(true);
+  expect(revealDan.nextNets.size).toBe(0);
+  expect(revealDan.nextFilters).toEqual(DEFAULT_GRAPH_FILTERS);
+  expect(revealDan.reason).toContain('cleared platform filter');
+  expect(revealDan.reason).toContain('cleared restrictive filters');
+
+  crew.on = false;
+  const revealCrew = widenFiltersForReveal(state, new Set(['discord']), { ...DEFAULT_GRAPH_FILTERS, groups: false }, { kind: 'place', g: crew.q });
+  expect(revealCrew.changed).toBe(true);
+  expect(revealCrew.enablePlaces).toEqual([crew.q]);
+  expect(revealCrew.nextNets.size).toBe(0);
+  expect(revealCrew.nextFilters.groups).toBe(true);
+  expect(revealCrew.reason).toContain(`re-enabled ${crew.name}`);
+
+  // finderKeyAction handles ArrowDown, ArrowUp, Enter, and Escape.
+  expect(finderKeyAction('ArrowDown', false, 0, 0, false)).toBeNull();
+  expect(finderKeyAction('Enter', true, 0, 0, false)).toBeNull();
+  expect(finderKeyAction('Escape', true, 0, 0, false)).toEqual({ type: 'close' });
+  expect(finderKeyAction('Escape', false, 0, 0, true)).toBeNull();
+  expect(finderKeyAction('ArrowDown', false, 0, 3, true)).toEqual({ type: 'open' });
+  expect(finderKeyAction('ArrowUp', false, 0, 3, true)).toEqual({ type: 'open' });
+  expect(finderKeyAction('ArrowDown', true, 0, 3, true)).toEqual({ type: 'move', index: 1 });
+  expect(finderKeyAction('ArrowDown', true, 2, 3, true)).toEqual({ type: 'move', index: 0 });
+  expect(finderKeyAction('ArrowUp', true, 0, 3, true)).toEqual({ type: 'move', index: 2 });
+  expect(finderKeyAction('Enter', true, 1, 3, true)).toEqual({ type: 'pick', index: 1 });
+  expect(finderKeyAction('Enter', true, 9, 3, true)).toEqual({ type: 'pick', index: 2 });
+  expect(finderKeyAction('Enter', true, 0, 0, true)).toBeNull();
 });
