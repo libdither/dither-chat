@@ -28,7 +28,7 @@ import type { Kit } from './lazy.tsx';
 import { PostActions, type AnswerCtx } from './Actions.tsx';
 import { PostComposer, Ring } from './Composer.tsx';
 import { newPoll, PollForm, pollToSend } from './PollForm.tsx';
-import { accountsKey, addMine, dropDraft, dropMix, dropPost, drafts, editing, line, loadDrafts, loadSources, more, newMix, openSource, refresh, saveDraft, saveMix, sources, tuning } from './feedstate.ts';
+import { accountsKey, addMine, dropDraft, dropMix, dropPost, drafts, editing, line, loadDrafts, loadSources, more, newMix, openSource, refresh, saveDraft, saveMix, scheduleDropDraft, scheduleDropMix, sources, tuning } from './feedstate.ts';
 import { density, setDensity, type Density } from './look.ts';
 import { Row } from './Post.tsx';
 import { DENSITY_ICONS, flip, Seg, snap } from './Seg.tsx';
@@ -559,12 +559,39 @@ function TunePanel({ mix, kit, entries, onClose }: { mix: P.FeedMixView; kit: Ki
         )}
         <footer class="feed-tune-foot">
           {mix.custom ? (
-            <button class="btn danger" onClick={() => void dropMix(mix.id).then(() => (onClose(), toFeed('following', true)), fail)}>
+            <button
+              class="btn danger"
+              onClick={() => {
+                const undo = scheduleDropMix(mix, fail, () => toFeed(mix.id));
+                onClose();
+                toFeed('following', true);
+                kit.toast({ title: `Deleted “${mix.name}”`, body: 'Tap Undo to keep it.', kind: 'info', actionLabel: 'Undo', action: undo }, 6000);
+              }}
+            >
               <kit.Icon name="trash" size={14} /> Delete this feed
             </button>
           ) : (
             changed && (
-              <button class="link-btn" onClick={() => void dropMix(mix.id).catch(fail)}>
+              <button
+                class="link-btn"
+                onClick={() => {
+                  const snapshot = { name: mix.name, order: mix.order, sources: mix.sources.map((x) => ({ ...x })) };
+                  void dropMix(mix.id).then(
+                    () =>
+                      kit.toast(
+                        {
+                          title: `${mix.name} reset`,
+                          body: 'Put back as it was.',
+                          kind: 'info',
+                          actionLabel: 'Undo',
+                          action: () => void saveMix(mix.id, snapshot).catch(fail),
+                        },
+                        6000,
+                      ),
+                    fail,
+                  );
+                }}
+              >
                 Put {mix.name} back as it was
               </button>
             )
@@ -889,7 +916,22 @@ function DraftsList({ kit, onEdit }: { kit: Kit; onEdit: () => void }) {
             <button class="btn" onClick={() => ((editing.value = d), onEdit())}>
               <kit.Icon name="pencil" size={14} /> Edit
             </button>
-            <button class="btn" onClick={() => void dropDraft(d.id).catch((e) => kit.toast({ title: 'Could not delete the draft', body: (e as Error).message, kind: 'error' }))}>
+            <button
+              class="btn danger"
+              onClick={() => {
+                const undo = scheduleDropDraft(d, (e) => kit.toast({ title: 'Could not delete the draft', body: (e as Error).message, kind: 'error' }));
+                kit.toast(
+                  {
+                    title: 'Draft deleted',
+                    body: kit.feed.clip(d.text || Object.values(d.own ?? {})[0] || '', 80) || 'Tap Undo to restore it.',
+                    kind: 'info',
+                    actionLabel: 'Undo',
+                    action: undo,
+                  },
+                  6000,
+                );
+              }}
+            >
               <kit.Icon name="trash" size={14} /> Delete
             </button>
           </div>

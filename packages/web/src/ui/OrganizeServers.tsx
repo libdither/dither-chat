@@ -745,8 +745,21 @@ export function Organize({ onClose }: { onClose: () => void }) {
                                   title={x.best ? `Move to ${x.name}: it fits best` : `Move to ${x.name}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    const before = db.folders.map((y) => ({ ...y, items: [...y.items] }));
                                     moveToFolder([r.key], x.folder);
-                                    toast({ kind: 'info', title: `Moved to “${x.name}”`, body: r.name });
+                                    toast(
+                                      {
+                                        kind: 'info',
+                                        title: `Moved to “${x.name}”`,
+                                        body: r.name,
+                                        actionLabel: 'Undo',
+                                        action: () => {
+                                          saveFolders(before);
+                                          if (sortOf('rail') !== 'manual') setTimeout(() => resort('asked'));
+                                        },
+                                      },
+                                      8000,
+                                    );
                                   }}
                                 >
                                   <Icon name={x.best ? 'sparkles' : 'folder'} size={12} />
@@ -769,7 +782,27 @@ export function Organize({ onClose }: { onClose: () => void }) {
                                     label: 'Move to folder',
                                     head: <div class="cm-sheet-title">Move {r.name} to…</div>,
                                     items: [
-                                      ...db.folders.filter((f) => mayHold(asLayout(db.folders), f.id, r.key) && !near.some((x) => x.folder === f.id)).map((f): MenuEntry => ({ label: parentFolder(f.id) ? `${parentFolder(f.id)!.name} › ${f.name}` : f.name, icon: 'folder', run: () => moveToFolder([r.key], f.id) })),
+                                      ...db.folders.filter((f) => mayHold(asLayout(db.folders), f.id, r.key) && !near.some((x) => x.folder === f.id)).map((f): MenuEntry => ({
+                                        label: parentFolder(f.id) ? `${parentFolder(f.id)!.name} › ${f.name}` : f.name,
+                                        icon: 'folder',
+                                        run: () => {
+                                          const before = db.folders.map((y) => ({ ...y, items: [...y.items] }));
+                                          moveToFolder([r.key], f.id);
+                                          toast(
+                                            {
+                                              kind: 'info',
+                                              title: `Moved to “${f.name}”`,
+                                              body: r.name,
+                                              actionLabel: 'Undo',
+                                              action: () => {
+                                                saveFolders(before);
+                                                if (sortOf('rail') !== 'manual') setTimeout(() => resort('asked'));
+                                              },
+                                            },
+                                            8000,
+                                          );
+                                        },
+                                      })),
                                       { kind: 'sep' } as MenuEntry,
                                       { label: 'New Folder…', icon: 'plus', run: () => (setSel(new Set([rowId(r)])), startDraft()) },
                                     ],

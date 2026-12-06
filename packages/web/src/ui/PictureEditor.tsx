@@ -8,6 +8,7 @@ import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, SELF_LIMITS } from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import './picture.css';
+import { askConfirm } from '../confirm.ts';
 import { api, toast } from '../state.ts';
 import { uploadFile } from '../upload.ts';
 import { centred, clamp, cover, cropRect, MAX_ZOOM, zoomAbout as zoomAt, type Place } from '../picturecrop.ts';
@@ -152,7 +153,13 @@ export function pictureMenu(e: MouseEvent, target: PictureTarget, open: (s: Pict
           track: 'picture: remove',
           run: () => {
             const ds = can.filter((d) => target.ticked.includes(d.key) && d.current);
-            if (ds.length && confirm(`Remove the picture${target.dests.length > 1 ? ` on ${names(ds)}` : ''}? Everyone there sees it go.`)) void send(target, ds, null);
+            if (!ds.length) return;
+            void askConfirm({
+              title: 'Remove picture?',
+              body: `Remove the picture${target.dests.length > 1 ? ` on ${names(ds)}` : ''}? Everyone there sees it go.`,
+              confirmLabel: 'Remove picture',
+              danger: true,
+            }).then((ok) => ok && void send(target, ds, null));
           },
         },
     ],
@@ -404,9 +411,18 @@ export function PictureEditor({ target, start, onClose }: { target: PictureTarge
       setBusy(null);
     }
   };
-  const remove = () => {
+  const remove = async () => {
     const ds = dests.filter((d) => d.current);
-    if (!ds.length || !confirm(`Remove the picture${target.dests.length > 1 ? ` on ${names(ds)}` : ''}? Everyone there sees it go.`)) return;
+    if (
+      !ds.length ||
+      !(await askConfirm({
+        title: 'Remove picture?',
+        body: `Remove the picture${target.dests.length > 1 ? ` on ${names(ds)}` : ''}? Everyone there sees it go.`,
+        confirmLabel: 'Remove picture',
+        danger: true,
+      }))
+    )
+      return;
     setBusy('saving');
     void send(target, ds, null).then((ok) => (setBusy(null), ok && onClose()));
   };
