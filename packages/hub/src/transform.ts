@@ -8,8 +8,9 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { createDeflateRaw } from 'node:zlib';
 import type * as P from '@dither-chat/protocol';
 import { attachmentKind, formatLimitMb } from '@dither-chat/protocol';
 import { analyze, fileSource } from './fileinfo.ts';
@@ -52,6 +53,7 @@ function toolAvailability(t: MediaTools): P.UploadTransformTools {
     image: !!t.magick,
     video: !!(t.ffmpeg && t.ffprobe),
     audio: !!(t.ffmpeg && t.ffprobe),
+    zip: true,
   };
 }
 
@@ -75,7 +77,8 @@ interface MediaProbe {
 type TransformRecipe =
   | { kind: 'image'; inputMime: string; format: 'jpeg' | 'webp'; quality: number; maxDim?: number; flattenAlpha?: boolean; outName: string; outMime: string }
   | { kind: 'video'; maxHeight: number; maxFps: number; videoKbps: number; audioKbps: number; dropAudio: boolean; fromGif?: boolean; outName: string; outMime: string }
-  | { kind: 'audio'; codec: 'opus' | 'aac'; bitrateKbps: number; outName: string; outMime: string };
+  | { kind: 'audio'; codec: 'opus' | 'aac'; bitrateKbps: number; outName: string; outMime: string }
+  | { kind: 'zip'; entryName: string; outName: string; outMime: 'application/zip' };
 
 interface PlannedOption {
   option: P.TransformOption;
@@ -90,6 +93,23 @@ interface TransformPlan {
 }
 
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/avif', 'image/bmp', 'image/tiff', 'image/jxl']);
+const ALREADY_COMPRESSED_MIMES = new Set([
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/gzip',
+  'application/x-gzip',
+  'application/x-7z-compressed',
+  'application/vnd.rar',
+  'application/x-rar-compressed',
+  'application/zstd',
+  'application/x-xz',
+  'application/x-bzip2',
+  'application/epub+zip',
+  'application/java-archive',
+  'application/vnd.android.package-archive',
+  'font/woff2',
+]);
+const ALREADY_COMPRESSED_EXT = /\.(zip|gz|tgz|7z|rar|zst|xz|bz2|br|lz4|docx|xlsx|pptx|odt|ods|odp|epub|jar|apk|ipa|dmg|woff2)$/i;
 const VIDEO_MIN_KBPS = 150;
 const AUDIO_MIN_KBPS = 24;
 /** Refuse video transcodes longer than 60 minutes to protect hub CPU/disk. */
@@ -194,6 +214,21 @@ function planImages(probe: MediaProbe, targetBytes: number, tools: P.UploadTrans
   }
 
   const trimmed = items.slice(0, 3);
+  // If none of the standard presets is estimated to fit a tight custom targetBytes, tailor the 3rd option to targetBytes.
+  if (!trimmed.some((x) => x.option.fitsLimit) && targetBytes >= 100 * 1024 && trimmed.length > 0) {
+    const last = trimmed[trimmed.length - 1];
+    const ratio = targetBytes / Math.max(1, last.option.estimatedBytes);
+    const baseDim = last.recipe.kind === 'image' ? (last.recipe.maxDim ?? (longEdge || 1600)) : 1280;
+    const fitDim = Math.max(480, Math.round(baseDim * Math.min(0.9, Math.max(0.35, Math.sqrt(ratio) * 0.94))));
+    const fitQ = Math.max(52, Math.min(78, Math.round(62 + ratio * 18)));
+    const fmt = keepAlpha ? 'webp' : 'jpeg';
+    items.length = 0;
+    push('img-fit', `Fit ${formatLimitMb(targetBytes)}`, fmt, fitQ, fitDim, false);
+    if (items[0]) {
+      items[0].option.fitsLimit = true;
+      trimmed[trimmed.length - 1] = items[0];
+    }
+  }
   const rec = trimmed.find((x) => x.option.fitsLimit) ?? trimmed[trimmed.length - 1];
   if (rec) rec.option.recommended = true;
   const canFit = trimmed.some((x) => x.option.fitsLimit) || targetBytes >= 100 * 1024;
@@ -369,6 +404,44 @@ function planAudio(probe: MediaProbe, targetBytes: number, tools: P.UploadTransf
   return { fits: false, canFit: true, items: items.slice(0, 3) };
 }
 
+function planZip(probe: MediaProbe, targetBytes: number, tools: P.UploadTransformTools): TransformPlan {
+  if (tools.zip === false) {
+    return { fits: false, canFit: false, reason: `This file type (${probe.mime}) cannot be automatically compressed on the hub`, items: [] };
+  }
+  if (ALREADY_COMPRESSED_MIMES.has(probe.mime) || ALREADY_COMPRESSED_EXT.test(probe.name)) {
+    return {
+      fits: false,
+      canFit: false,
+      reason: `This file is already compressed (${probe.mime}) and cannot be shrunk further`,
+      items: [],
+    };
+  }
+  const entryName = (probe.name.trim() || 'file').replace(/[\\/]/g, '_');
+  const outName = `${entryName}.zip`;
+  // Lossless deflate ratio varies wildly by file contents; verify exact size after zipping.
+  const texty = /^text\/|json|xml|csv|svg|javascript|sql|yaml|toml/i.test(probe.mime) || /\.(csv|json|txt|log|xml|svg|sql|md|html|css|js|ts|yaml|yml|tar)$/i.test(entryName);
+  const est = Math.max(256, Math.round(probe.size * (texty ? 0.25 : 0.72)));
+  return {
+    fits: false,
+    canFit: true,
+    items: [
+      {
+        option: {
+          id: 'zip-lossless',
+          label: 'Compress to ZIP',
+          detail: `Lossless deflate · ${outName}`,
+          mime: 'application/zip',
+          name: outName,
+          estimatedBytes: est,
+          fitsLimit: est <= targetBytes,
+          recommended: true,
+        },
+        recipe: { kind: 'zip', entryName, outName, outMime: 'application/zip' },
+      },
+    ],
+  };
+}
+
 /** Pure planner: turns a probed media file + target byte limit into concrete transform options. */
 export function planTransformOptions(probe: MediaProbe, targetBytes: number, tools: P.UploadTransformTools): TransformPlan {
   if (probe.size <= targetBytes) {
@@ -381,12 +454,7 @@ export function planTransformOptions(probe: MediaProbe, targetBytes: number, too
   if (IMAGE_MIMES.has(probe.mime)) return planImages(probe, targetBytes, tools);
   if (probe.kind === 'video' || probe.mime.startsWith('video/')) return planVideo(probe, targetBytes, tools);
   if (probe.kind === 'audio' || probe.mime.startsWith('audio/')) return planAudio(probe, targetBytes, tools);
-  return {
-    fits: false,
-    canFit: false,
-    reason: `This file type (${probe.mime}) cannot be automatically compressed on the hub`,
-    items: [],
-  };
+  return planZip(probe, targetBytes, tools);
 }
 
 // ------------------------------------------------------------------ probing
@@ -739,7 +807,8 @@ export class TransformManager {
       let outPath: string;
       if (recipe.kind === 'image') outPath = await this.runImage(rec, src.path, probe, recipe, targetBytes, scratchDir);
       else if (recipe.kind === 'video') outPath = await this.runVideo(rec, src.path, probe, recipe, targetBytes, scratchDir);
-      else outPath = await this.runAudio(rec, src.path, probe, recipe, targetBytes, scratchDir);
+      else if (recipe.kind === 'audio') outPath = await this.runAudio(rec, src.path, probe, recipe, targetBytes, scratchDir);
+      else outPath = await this.runZip(rec, src.path, recipe, scratchDir);
 
       if (rec.cancelled) return;
       const outSize = statSync(outPath).size;
@@ -1014,4 +1083,144 @@ export class TransformManager {
     const second = await attempt(nextKbps, 2);
     return statSync(second).size < statSync(first).size ? second : first;
   }
+
+  /** Streams a single file into a standard PKWARE deflate ZIP archive with zero external binaries. */
+  private async runZip(
+    rec: JobRecord,
+    srcPath: string,
+    recipe: Extract<TransformRecipe, { kind: 'zip' }>,
+    scratchDir: string,
+  ): Promise<string> {
+    const outPath = join(scratchDir, 'out.zip');
+    const nameBuf = Buffer.from(recipe.entryName, 'utf8');
+    // General purpose bit flags: bit 3 (data descriptor follows compressed data) + bit 11 (UTF-8 filename).
+    const flags = 0x0808;
+    const localHeader = Buffer.alloc(30 + nameBuf.length);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4); // version needed: 2.0
+    localHeader.writeUInt16LE(flags, 6);
+    localHeader.writeUInt16LE(8, 8); // compression method: deflate
+    localHeader.writeUInt16LE(0, 10); // mod time
+    localHeader.writeUInt16LE(0x5421, 12); // fixed DOS date (2022-01-01)
+    localHeader.writeUInt32LE(0, 14); // crc32 (in data descriptor)
+    localHeader.writeUInt32LE(0, 18); // compressed size (in data descriptor)
+    localHeader.writeUInt32LE(0, 22); // uncompressed size (in data descriptor)
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    nameBuf.copy(localHeader, 30);
+
+    const totalSize = Math.max(1, statSync(srcPath).size);
+    let crc = 0xffffffff;
+    let rawBytes = 0;
+    let compBytes = 0;
+    let lastEmit = 0;
+
+    await new Promise<void>((resolve, reject) => {
+      const inp = createReadStream(srcPath);
+      const def = createDeflateRaw({ level: 6 });
+      const out = createWriteStream(outPath, { mode: 0o600 });
+      let finished = false;
+      const fail = (err: Error) => {
+        if (finished) return;
+        finished = true;
+        inp.destroy();
+        def.destroy();
+        out.destroy();
+        reject(err);
+      };
+      // Register cancel handle so DELETE /api/uploads/transforms/:jobId aborts streaming zip immediately.
+      rec.activeProc = {
+        child: null as unknown as ChildProcess,
+        kill: () => fail(new Error('cancelled')),
+      };
+
+      out.on('error', fail);
+      inp.on('error', fail);
+      def.on('error', fail);
+
+      out.write(localHeader);
+      inp.on('data', (chunk: string | Buffer) => {
+        if (rec.cancelled) return fail(new Error('cancelled'));
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+        crc = crc32Update(crc, buf);
+        rawBytes += buf.length;
+        const now = this.now();
+        if (now - lastEmit >= 200) {
+          lastEmit = now;
+          this.emit(rec, { progress: Math.min(0.95, Math.round((rawBytes / totalSize) * 100) / 100) });
+        }
+      });
+      def.on('data', (chunk: Buffer) => {
+        compBytes += chunk.length;
+        if (!out.write(chunk)) {
+          def.pause();
+          out.once('drain', () => !finished && def.resume());
+        }
+      });
+      def.on('end', () => {
+        if (finished) return;
+        const finalCrc = (crc ^ 0xffffffff) >>> 0;
+        const dd = Buffer.alloc(16);
+        dd.writeUInt32LE(0x08074b50, 0);
+        dd.writeUInt32LE(finalCrc, 4);
+        dd.writeUInt32LE(compBytes >>> 0, 8);
+        dd.writeUInt32LE(rawBytes >>> 0, 12);
+
+        const cdOffset = localHeader.length + compBytes + dd.length;
+        const cd = Buffer.alloc(46 + nameBuf.length);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(20, 4); // version made by
+        cd.writeUInt16LE(20, 6); // version needed
+        cd.writeUInt16LE(flags, 8);
+        cd.writeUInt16LE(8, 10); // deflate
+        cd.writeUInt16LE(0, 12);
+        cd.writeUInt16LE(0x5421, 14);
+        cd.writeUInt32LE(finalCrc, 16);
+        cd.writeUInt32LE(compBytes >>> 0, 20);
+        cd.writeUInt32LE(rawBytes >>> 0, 24);
+        cd.writeUInt16LE(nameBuf.length, 28);
+        cd.writeUInt16LE(0, 30);
+        cd.writeUInt16LE(0, 32);
+        cd.writeUInt16LE(0, 34);
+        cd.writeUInt16LE(0, 36);
+        cd.writeUInt32LE(0, 38);
+        cd.writeUInt32LE(0, 42); // local header offset
+        nameBuf.copy(cd, 46);
+
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0);
+        eocd.writeUInt16LE(0, 4);
+        eocd.writeUInt16LE(0, 6);
+        eocd.writeUInt16LE(1, 8);
+        eocd.writeUInt16LE(1, 10);
+        eocd.writeUInt32LE(cd.length, 12);
+        eocd.writeUInt32LE(cdOffset >>> 0, 16);
+        eocd.writeUInt16LE(0, 20);
+
+        out.write(dd);
+        out.write(cd);
+        out.end(eocd);
+      });
+      out.on('finish', () => {
+        if (finished) return;
+        finished = true;
+        rec.activeProc = null;
+        resolve();
+      });
+      inp.pipe(def);
+    });
+    return outPath;
+  }
+}
+
+const CRC32_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  CRC32_TABLE[i] = c >>> 0;
+}
+function crc32Update(crc: number, buf: Uint8Array): number {
+  let c = crc;
+  for (let i = 0; i < buf.length; i++) c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return c;
 }

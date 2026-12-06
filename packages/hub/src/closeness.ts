@@ -26,6 +26,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
+import { attentionTime, type AttentionTimeRun } from './attention-time.ts';
 import { communities } from './graph.ts';
 import type { Store } from './store.ts';
 import { together, voiceLogged, voiceStretches } from './voicetime.ts';
@@ -640,12 +641,16 @@ export function sideCloseness(run: ClosenessRun, identityIds: readonly string[],
 
 const KEEP_MS = 30 * 60_000;
 
-/** Runs closeness() on its worker when asked and nothing recent is kept; one run at a time. */
+/** Runs closeness() and attentionTime() on its worker when asked and nothing recent is kept; one run at a time per kind. */
 export class Closeness {
   private last: ClosenessRun | null = null;
   private at = 0;
   private running: Promise<ClosenessRun> | null = null;
+  private lastTime: AttentionTimeRun | null = null;
+  private timeAt = 0;
+  private runningTime: Promise<AttentionTimeRun> | null = null;
   private worker: Worker | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private d: { store: Store; file: string | null; log?: (line: string) => void }) {}
 
@@ -657,7 +662,7 @@ export class Closeness {
 
   async get(): Promise<ClosenessRun> {
     if (this.last && Date.now() - this.at < KEEP_MS) return this.last;
-    this.running ??= this.compute()
+    this.running ??= this.runWorker<ClosenessRun>('closeness')
       .then((r) => {
         this.last = r;
         this.at = Date.now();
@@ -669,18 +674,37 @@ export class Closeness {
     return this.last ?? this.running;
   }
 
-  private compute(): Promise<ClosenessRun> {
-    if (!this.d.file) return Promise.resolve(closeness(this.d.store.db));
-    this.worker ??= this.startWorker();
-    const w = this.worker;
-    return new Promise((resolve, reject) => {
-      w.onmessage = (e: MessageEvent<{ t: 'done'; run: ClosenessRun } | { t: 'failed'; error: string }>) => (e.data.t === 'done' ? resolve(e.data.run) : reject(new Error(e.data.error)));
-      w.onerror = (e) => {
-        this.worker = null;
-        reject(new Error(e.message));
-      };
-      w.postMessage({ file: this.d.file });
-    });
+  async getTime(): Promise<AttentionTimeRun> {
+    if (this.lastTime && Date.now() - this.timeAt < KEEP_MS) return this.lastTime;
+    this.runningTime ??= this.runWorker<AttentionTimeRun>('time')
+      .then((r) => {
+        this.lastTime = r;
+        this.timeAt = Date.now();
+        this.d.log?.(`attention-time: ${Object.keys(r.pairs).length} pairs in ${r.ms} ms`);
+        return r;
+      })
+      .finally(() => (this.runningTime = null));
+    return this.lastTime ?? this.runningTime;
+  }
+
+  private runWorker<T>(kind: 'closeness' | 'time'): Promise<T> {
+    if (!this.d.file) return Promise.resolve((kind === 'time' ? attentionTime(this.d.store.db) : closeness(this.d.store.db)) as T);
+    const task = this.queue.then(
+      () =>
+        new Promise<T>((resolve, reject) => {
+          this.worker ??= this.startWorker();
+          const w = this.worker;
+          w.onmessage = (e: MessageEvent<{ t: 'done'; run: T } | { t: 'failed'; error: string }>) =>
+            e.data.t === 'done' ? resolve(e.data.run) : reject(new Error(e.data.error));
+          w.onerror = (e) => {
+            this.worker = null;
+            reject(new Error(e.message));
+          };
+          w.postMessage({ file: this.d.file, kind });
+        }),
+    );
+    this.queue = task.catch(() => {});
+    return task;
   }
 
   private startWorker(): Worker {
