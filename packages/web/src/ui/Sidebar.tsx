@@ -152,8 +152,8 @@ function Ago({ ts }: { ts: number | null | undefined }) {
 }
 
 /**
- * A reply you owe: ↩ and how long, and the chance it needs one (`p`, docs/inbox.md "Needs a reply") as a faint
- * percentage that styles.css draws from `data-p`, so the row has no more elements.
+ * A reply you owe: ↩ and how long. The chance it needs one (`p`, docs/inbox.md "Needs a reply") stays in the tooltip,
+ * `aria-label`, and `data-p` rather than cluttering the inline row text.
  */
 function Owed({ at, p }: { at: number; p?: number | null }) {
   readMinute();

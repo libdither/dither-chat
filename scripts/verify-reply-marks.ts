@@ -237,7 +237,10 @@ await p.until(`!!document.querySelector('.app.phone')`, 15000);
 await p.until(`[...document.querySelectorAll('.inbox-row.owes')].some((el) => el.dataset.rowKey.startsWith('cnv_'))`, 15000);
 await Bun.sleep(500);
 const phoneOwes = (await findRow('owes'))!;
-check(await p.eval(`getComputedStyle(document.querySelector(${JSON.stringify(mark(phoneOwes))})).clipPath === 'none'`), "phone: the ↩ button lies over the row's ↩, to be tapped");
+const phoneBox = await p.eval<{ w: number; h: number; rowRight: number; markLeft: number; clip: string }>(
+  `(() => { const b = document.querySelector(${JSON.stringify(mark(phoneOwes))}); const r = document.querySelector('[data-row="${phoneOwes}"]').getBoundingClientRect(); const m = b.getBoundingClientRect(); return { w: Math.round(m.width), h: Math.round(m.height), rowRight: Math.round(r.right), markLeft: Math.round(m.left), clip: getComputedStyle(b).clipPath }; })()`,
+);
+check(phoneBox.clip === 'none' && phoneBox.w >= 44 && phoneBox.h >= 40 && phoneBox.markLeft >= phoneBox.rowRight, "phone: the ↩ button is a separated, finger-sized pill beside the row", phoneBox);
 
 // A long-press sheet has no marks.
 const [px, py] = await at(`[data-row="${phoneOwes}"]`);
@@ -263,11 +266,14 @@ check(await hasToast('No reply needed'), '…with Undo on the toast');
 check(await until(async () => (await view(phoneOwes))?.owedSince === null, 20000), '…and the hub agrees');
 await clearToasts();
 
-// A row without ↩: its button is out of sight, and a left swipe does not mark it.
-const phoneFree = await findRow('can-need', free ? [free] : []);
+// A row without ↩: renders no empty .row-mark button on phone, and a left swipe does not mark it.
+check((await p.eval<number>(`document.querySelectorAll('.sidebar .inbox-row.can-need .row-mark').length`)) === 0, 'phone: unset rows render no empty .row-mark button');
+const phoneFree = await p.eval<string | null>(
+  `[...document.querySelectorAll('.sidebar [data-row]')].map((el) => el.dataset.row).find((k) => k.startsWith('cnv_') && !document.querySelector('[data-row="' + k + '"] .row-owed') && !${JSON.stringify(free ? [free] : [])}.includes(k)) ?? null`,
+);
 check(!!phoneFree, 'phone: a row with no ↩', phoneFree);
 if (phoneFree) {
-  check(await p.eval(`getComputedStyle(document.querySelector(${JSON.stringify(mark(phoneFree))})).clipPath !== 'none'`), '…its button is out of sight');
+  check(!(await p.eval<boolean>(`!!document.querySelector(${JSON.stringify(mark(phoneFree))})`)), '…has no .row-mark button in the DOM');
   const [sx, sy] = await at(`[data-row="${phoneFree}"]`);
   await swipe([sx + 100, sy], [sx - 60, sy]);
   await Bun.sleep(400);

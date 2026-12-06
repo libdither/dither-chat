@@ -5,15 +5,16 @@
  *   without opening the chat. A row with no ↩ shows a faint one in the same place while the pointer is on the row,
  *   "Reply needed". The button sits beside the row's own button, not in it, so Tab reaches it and a screen reader
  *   names it.
- * - On a phone, the same button lies unseen over the ↩, so a tap on the ↩ is "No reply needed". There is no "Reply
- *   needed" there: rows are not swiped, since a left swipe on the list is the pager's (Pager.ts), bringing back the
- *   page peeking at the edge.
+ * - On a phone or touch screen, an owed row's ↩ is a separated, finger-sized pill button beside the row, so tapping
+ *   the row opens the chat and tapping the pill marks "No reply needed". Rows without ↩ render no empty button (rows
+ *   are not swiped, since a left swipe on the list is the pager's, bringing back the page peeking at the edge).
  *
  * Both go through markRow, with its Undo toast.
  */
 import type { ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { since } from '../format.ts';
+import { phone, touchOnly } from '../phone.ts';
 import { markRow, needsReplyLabel, REPLY_MARK_LABEL } from '../replymarks.ts';
 import { readMinute } from '../state.ts';
 
@@ -54,8 +55,9 @@ export function MarkableRow({
   below?: ComponentChildren;
   children: ComponentChildren;
 }) {
+  const compactTouch = phone.value || touchOnly.value;
   const owes = owedSince != null;
-  const mark: P.ReplyMark | null = owes ? 'none' : canNeed ? 'needs' : null;
+  const mark: P.ReplyMark | null = owes ? 'none' : canNeed && !compactTouch ? 'needs' : null;
   // Nothing to mark and nothing beside it: the row as it is, with no wrapper.
   if (!mark && !fold && !below) return <>{children}</>;
   const label = mark && REPLY_MARK_LABEL[mark];
