@@ -289,6 +289,7 @@ export interface Features {
 export class ActivityStore {
   private lastPrune = 0;
   private cache = new Map<string, { at: number; v: Features | null }>();
+  private inflight = new Map<string, Promise<Features | null>>();
   /** DITHER_ACTIVITY_FEATURES: triage adds the features to its reasons and keeps them with each decision. */
   featuresInTriage: boolean;
   /** Told each new word from a device about a notification: a tap or a swipe ends a phone list row (phonelist.ts). */
@@ -449,7 +450,7 @@ export class ActivityStore {
         if (v.pushId && (v.source === 'notification' || v.source === 'toast')) this.link(v);
         // A person's stay counts for each of their DMs.
         if (v.conversationId) this.changed(v.conversationId);
-        else if (v.personId) this.cache.clear();
+        else if (v.personId) this.changedPerson(v.personId);
         n++;
       }
     })();
@@ -481,7 +482,22 @@ export class ActivityStore {
 
   /** Features worked out before this change are stale. */
   private changed(cid: string | null | undefined) {
-    if (cid) this.cache.delete(cid);
+    if (!cid) return;
+    this.cache.delete(cid);
+    this.inflight.delete(cid);
+  }
+
+  /** Evict only a person's direct conversations instead of wiping the whole feature cache. */
+  private changedPerson(personId: string) {
+    const rows = this.db
+      .query(`SELECT DISTINCT c.id FROM conversation c JOIN participant pa ON pa.conversation_id = c.id JOIN identity i ON i.id = pa.identity_id WHERE c.shape = 'direct' AND i.person_id = ?`)
+      .all(personId) as Row[];
+    for (const r of rows) this.changed(r.id as string);
+  }
+
+  private clearCache() {
+    this.cache.clear();
+    this.inflight.clear();
   }
 
   // ---------------------------------------------------------------- keeping it bounded
@@ -517,7 +533,7 @@ export class ActivityStore {
       if (f) n += this.db.query('DELETE FROM foryou_item WHERE id IN (SELECT id FROM foryou_item ORDER BY created_at LIMIT ?)').run(f).changes;
       n += this.db.query('DELETE FROM foryou_event WHERE at < ?').run(cutoff).changes;
     })();
-    if (n) this.cache.clear();
+    if (n) this.clearCache();
     return n;
   }
 
@@ -539,7 +555,7 @@ export class ActivityStore {
   /** Everything in the log. Usage totals (place_usage) are separate and stay. */
   clear() {
     this.db.exec('DELETE FROM visit; DELETE FROM notification; DELETE FROM notification_event; DELETE FROM notification_device; DELETE FROM triage_input; DELETE FROM inbox_action; DELETE FROM push_skip; DELETE FROM foryou_item; DELETE FROM foryou_event;');
-    this.cache.clear();
+    this.clearCache();
   }
 
   // ---------------------------------------------------------------- features
@@ -620,7 +636,23 @@ export class ActivityStore {
   async featuresSliced(cid: string, now = Date.now(), o: SliceOptions = this.slices): Promise<Features | null> {
     const hit = this.cache.get(cid);
     if (hit && now - hit.at < FEATURE_TTL) return hit.v;
-    return this.keepFeatures(cid, now, await sliced('activity features', this.featuresSteps(cid, now), o));
+    const pending = this.inflight.get(cid);
+    if (pending) return pending;
+    const p = sliced('activity features', this.featuresSteps(cid, now), o).then(
+      (v) => {
+        if (this.inflight.get(cid) === p) {
+          this.inflight.delete(cid);
+          return this.keepFeatures(cid, now, v);
+        }
+        return v;
+      },
+      (err) => {
+        if (this.inflight.get(cid) === p) this.inflight.delete(cid);
+        throw err;
+      },
+    );
+    this.inflight.set(cid, p);
+    return p;
   }
 
   private keepFeatures(cid: string, now: number, v: Features | null): Features | null {

@@ -1,0 +1,384 @@
+/**
+ * Deterministic hub load & SQLite query-plan regression gate (docs/perf.md "Hub load gate").
+ *
+ * Replicates the live-hub load hazards that caused multi-second stalls and high CPU:
+ * - A high-churn edited message (10,000 edit events in `message_event`) read through `Store.message()` / `messages()`
+ * - Repeated `MailPlaces.touched()` flushes over 1,500 mail threads after priming
+ * - `Journal.prune()` over 20,000 `sync_change` rows
+ * - `MailAttention.candidates()` over 10,000 mostly-bulk `mail_thread` rows
+ * - SQLite `PRAGMA cache_size` on read-write and read-only `Store` handles
+ * - `ActivityStore` 30-minute TTL, oldest-entry LRU eviction, person-visit scoped invalidation, and `featuresSliced()`
+ *   in-flight deduplication under concurrent triage bursts
+ *
+ * Gates strictly on query plans (`EXPLAIN QUERY PLAN`) and exact work counts — never wall-clock times — so it runs in
+ * CI on every push and in nightly stress runs with zero timing flakes. Invented data only.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import type { Database } from 'bun:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type * as P from '@dither-chat/protocol';
+import { hubId } from '@dither-chat/protocol/ids';
+import { ActivityStore } from '../src/activity.ts';
+import { Journal } from '../src/journal.ts';
+import { mailAttention } from '../src/mail/attention.ts';
+import { FakeMailBackend } from '../src/mail/fake.ts';
+import { MailHub } from '../src/mail/index.ts';
+import { mailPeople } from '../src/mail/people.ts';
+import { mailPlaces } from '../src/mail/places.ts';
+import { Store } from '../src/store.ts';
+
+const MIN = 60_000;
+const H = 60 * MIN;
+const DAY = 24 * H;
+const NOW = Date.UTC(2026, 11, 1, 12);
+
+const dirs: string[] = [];
+const stores: Store[] = [];
+const hubs: MailHub[] = [];
+
+function makeDir(tag: string): string {
+  const d = mkdtempSync(join(tmpdir(), `dither-hub-load-${tag}-`));
+  dirs.push(d);
+  return d;
+}
+
+function makeStore(tag: string, reader = false, existingPath?: string): { dir: string; path: string; store: Store } {
+  const dir = existingPath ? '' : makeDir(tag);
+  const path = existingPath ?? join(dir, 'hub.sqlite');
+  const store = new Store(path, (raw) => raw ?? null, { reader });
+  stores.push(store);
+  return { dir, path, store };
+}
+
+afterEach(() => {
+  for (const h of hubs.splice(0)) h.stop();
+  for (const s of stores.splice(0)) s.db.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+interface RecordedQuery {
+  sql: string;
+  plan: string[];
+}
+
+/**
+ * Intercepts every `db.query(sql)` invoked inside `fn` and explains each unique query once `fn` returns (outside any
+ * open transaction), so tests gate on the actual SQL production code executes rather than hardcoded copies.
+ */
+function capturePlans<T>(db: Database, fn: () => T): { result: T; queries: RecordedQuery[] } {
+  const origQuery = db.query.bind(db);
+  const seen = new Set<string>();
+  const captured: string[] = [];
+  (db as any).query = (sql: string) => {
+    const trimmed = sql.trim();
+    if (!seen.has(trimmed) && /^(SELECT|DELETE|UPDATE|WITH)\b/i.test(trimmed)) {
+      seen.add(trimmed);
+      captured.push(trimmed);
+    }
+    return origQuery(sql);
+  };
+  let result: T;
+  try {
+    result = fn();
+  } finally {
+    (db as any).query = origQuery;
+  }
+  const queries = captured.map((sql) => ({
+    sql,
+    plan: (origQuery(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail),
+  }));
+  return { result, queries };
+}
+
+describe('hub load & query-plan gate', () => {
+  test('edited message with 10,000 edit events reads O(1) edits via message_event_msg index', () => {
+    const { store } = makeStore('edits');
+    const acc = store.createAccount({ network: 'discord', label: 'Load Discord', color: '#5865f2', adapter: 'discord' });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'bot-1', handle: 'status-bot', displayName: 'Status Bot', isBot: true } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'chan-ops', shape: 'channel', name: 'ops-status' } });
+
+    const msgTs = NOW - 7 * DAY;
+    store.ingest(acc, { t: 'message', message: { nativeId: 'msg-bot-1', conversation: 'chan-ops', author: 'bot-1', ts: msgTs, body: 'status v10000', editedAt: NOW - MIN }, live: true });
+    const convId = hubId('cnv', acc.network, 'chan-ops');
+    const msgId = hubId('msg', acc.network, 'msg-bot-1');
+    const actorId = hubId('idn', acc.network, 'bot-1');
+
+    // Seed 10,000 historical edit events (mirroring a bot editing one status message every minute for weeks).
+    const EDITS = 10_000;
+    const insertEdit = store.db.query(`INSERT INTO message_event (message_id, kind, data, actor_id, at, account_id) VALUES (?, 'edit', ?, ?, ?, ?)`);
+    store.db.transaction(() => {
+      for (let i = 1; i <= EDITS; i++) {
+        insertEdit.run(msgId, JSON.stringify({ body: `status v${i - 1} ${'x'.repeat(80)}` }), actorId, msgTs + i * 1000, acc.id);
+      }
+    })();
+
+    // Capture the exact SQL plans and count JSON.parse calls while loading the message and its page.
+    let parseCalls = 0;
+    const origParse = JSON.parse;
+    JSON.parse = ((...args: Parameters<typeof JSON.parse>) => {
+      parseCalls++;
+      return origParse(...args);
+    }) as typeof JSON.parse;
+
+    try {
+      const { result: single, queries: singleQueries } = capturePlans(store.db, () => store.messageView(msgId));
+      expect(single).not.toBeNull();
+      expect(single!.prevBody).toStartWith(`status v${EDITS - 1} `);
+      // O(1) edit lookup: must NOT parse all 10,000 historical edit JSON rows.
+      expect(parseCalls).toBeLessThanOrEqual(15);
+
+      const editQueries = singleQueries.filter((q) => /\bmessage_event\b/i.test(q.sql));
+      expect(editQueries.length).toBeGreaterThan(0);
+      for (const q of editQueries) {
+        expect(q.plan.some((line) => /SCAN\s+message_event\b/i.test(line))).toBe(false);
+        expect(q.plan.some((line) => /USING\s+(?:COVERING\s+)?INDEX\s+message_event_msg\b/i.test(line))).toBe(true);
+      }
+
+      parseCalls = 0;
+      const page = store.messages(convId, null, 20);
+      expect(page.messages).toHaveLength(1);
+      expect(page.messages[0]!.prevBody).toStartWith(`status v${EDITS - 1} `);
+      expect(parseCalls).toBeLessThanOrEqual(15);
+
+      // 20 back-to-back live edits must also remain O(1) per read.
+      parseCalls = 0;
+      for (let k = 1; k <= 20; k++) {
+        store.ingest(acc, { t: 'message', message: { nativeId: 'msg-bot-1', conversation: 'chan-ops', author: 'bot-1', ts: msgTs, body: `status v${EDITS + k}`, editedAt: NOW + k * 1000 }, live: true });
+        const updated = store.messageView(msgId);
+        expect(updated!.body).toBe(`status v${EDITS + k}`);
+      }
+      expect(parseCalls).toBeLessThanOrEqual(20 * 15);
+    } finally {
+      JSON.parse = origParse;
+    }
+  });
+
+  test('MailPlaces.touched() never rescans allChats() on flushes after priming', async () => {
+    const { store } = makeStore('mail-places');
+    const fake = new FakeMailBackend();
+    const accId = 'acc_loadMail01';
+    fake.addAccount(accId, { email: 'me@example.com', name: 'Robin Vale' });
+    // Seed a two-way exchange so mailPeople recognises Alice as a person with a chat route, then bulk-add 1,500 threads.
+    fake.put(accId, {
+      mailboxId: 'Sent',
+      messageId: '<seed-sent@example.com>',
+      from: [{ name: 'Robin Vale', email: 'me@example.com' }],
+      to: [{ name: 'Alice Chen', email: 'alice@example.org' }],
+      subject: 'Hello Alice',
+      receivedAt: NOW - 2 * DAY,
+      flags: { seen: true },
+    });
+    fake.put(accId, {
+      mailboxId: 'INBOX',
+      messageId: '<seed-0@example.org>',
+      from: [{ name: 'Alice Chen', email: 'alice@example.org' }],
+      to: [{ name: 'Robin Vale', email: 'me@example.com' }],
+      subject: 'Project note',
+      receivedAt: NOW - H,
+      flags: { seen: false },
+    });
+    const hub = new MailHub({ db: store.db, backend: fake, log: () => {}, now: () => NOW });
+    hubs.push(hub);
+    const people = mailPeople(hub)!;
+    const places = mailPlaces(hub)!;
+    people.connect(store);
+    hub.start();
+    await hub.sync(accId)!.whenSynced();
+    people.settle();
+
+    // Bulk-insert 1,500 additional mail threads + parties to make full-table allChats() expensive if ever called.
+    const insertThread = store.db.query(
+      `INSERT INTO mail_thread (id, account_id, subject_key, subject, first_at, last_at, count, unread, participants, roles, mailboxes, class, muted)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, '["inbox"]', '[]', 'personal', 0)`,
+    );
+    const insertParty = store.db.query(`INSERT INTO mail_party (address, thread_id, account_id, sent, got, mine, name, name_from, name_at, last_at) VALUES (?, ?, ?, 1, 0, 0, ?, 1, ?, ?)`);
+    store.db.transaction(() => {
+      for (let i = 0; i < 1_500; i++) {
+        const tid = `mth_bulk_${i}`;
+        const addr = `sender${i}@example.net`;
+        insertThread.run(tid, accId, `bulk ${i}`, `Bulk ${i}`, NOW - DAY, NOW - DAY + i, JSON.stringify([{ e: addr, n: `Sender ${i}`, f: 1, l: NOW - DAY + i }]));
+        insertParty.run(addr, tid, accId, `Sender ${i}`, NOW - DAY + i, NOW - DAY + i);
+      }
+    })();
+
+    const seededTid = store.one<{ id: string }>(`SELECT id FROM mail_thread WHERE subject = 'Project note'`)!.id;
+
+    // Prime once via boot() (as HubServer bootstrap does), then verify 100 touched() flushes invoke allChats() 0 times.
+    expect(places.boot().chats.length).toBeGreaterThanOrEqual(1);
+    let allChatsCalls = 0;
+    const origAllChats = places.allChats.bind(places);
+    places.allChats = () => {
+      allChatsCalls++;
+      return origAllChats();
+    };
+
+    for (let i = 0; i < 100; i++) {
+      const evs = places.touched([seededTid]);
+      expect(evs.length).toBeGreaterThanOrEqual(1);
+    }
+    expect(allChatsCalls).toBe(0);
+    people.stop();
+  });
+
+  test('Journal.prune() uses sync_change_at index over 20,000 sync_change rows', () => {
+    const { store } = makeStore('journal');
+    const journal = new Journal(store.db);
+
+    const TOTAL = 20_000;
+    const EXPIRED = 50;
+    const keepMs = 7 * DAY;
+    const insert = store.db.query(`INSERT INTO sync_change (kind, id, seq, conv, removed, at) VALUES ('message', ?, ?, 'cnv_1', 0, ?)`);
+    store.db.transaction(() => {
+      for (let i = 1; i <= TOTAL; i++) {
+        const at = i <= EXPIRED ? NOW - keepMs - (EXPIRED - i + 1) * 1000 : NOW - H + i;
+        insert.run(`msg_${i}`, i, at);
+      }
+    })();
+
+    const { queries } = capturePlans(store.db, () => journal.prune(NOW, keepMs, 100_000));
+    const ageQueries = queries.filter((q) => /\bWHERE\s+at\s*</i.test(q.sql));
+    expect(ageQueries.length).toBeGreaterThan(0);
+    for (const q of ageQueries) {
+      expect(q.plan.some((line) => /SCAN\s+sync_change\b/i.test(line))).toBe(false);
+      expect(q.plan.some((line) => /USING\s+(?:COVERING\s+)?INDEX\s+sync_change_at\b/i.test(line))).toBe(true);
+    }
+
+    const remaining = store.one<{ n: number }>('SELECT COUNT(*) AS n FROM sync_change')!.n;
+    expect(remaining).toBe(TOTAL - EXPIRED);
+  });
+
+  test('MailAttention.candidates() uses partial indexes with zero full mail_thread scans over 10,000 threads', async () => {
+    const { store } = makeStore('mail-attention');
+    const fake = new FakeMailBackend();
+    const accId = 'acc_loadAttn01';
+    fake.addAccount(accId, { email: 'me@example.com', name: 'Robin Vale' });
+    const hub = new MailHub({ db: store.db, backend: fake, log: () => {}, now: () => NOW });
+    hubs.push(hub);
+    hub.start();
+    await hub.sync(accId)!.whenSynced();
+
+    const attn = mailAttention(hub)!;
+
+    // Seed 10,000 mail threads: 9,950 bulk/old/muted + 25 recent unread personal + 15 recently opened personal + 10 owed personal.
+    const insertThread = store.db.query(
+      `INSERT INTO mail_thread (id, account_id, subject_key, subject, first_at, last_at, count, unread, participants, roles, mailboxes, class, muted, opened_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, '[]', '["inbox"]', '[]', ?, ?, ?)`,
+    );
+    const insertFeature = store.db.query(`INSERT INTO mail_feature (thread_id, owed_since) VALUES (?, ?)`);
+
+    const expected = new Set<string>();
+    store.db.transaction(() => {
+      for (let i = 0; i < 9_950; i++) {
+        const cls = i % 5 === 0 ? 'personal' : 'bulk';
+        const muted = cls === 'personal' && i % 2 === 0 ? 1 : 0;
+        const oldAt = NOW - 120 * DAY + i;
+        insertThread.run(`mth_noise_${i}`, accId, `n${i}`, `Noise ${i}`, oldAt, oldAt, 0, cls, muted, null);
+      }
+      for (let i = 0; i < 25; i++) {
+        const id = `mth_unread_${i}`;
+        expected.add(id);
+        insertThread.run(id, accId, `u${i}`, `Unread ${i}`, NOW - H, NOW - H + i, 1, 'personal', 0, null);
+      }
+      for (let i = 0; i < 15; i++) {
+        const id = `mth_opened_${i}`;
+        expected.add(id);
+        insertThread.run(id, accId, `o${i}`, `Opened ${i}`, NOW - 60 * DAY, NOW - 60 * DAY, 0, 'personal', 0, NOW - H + i);
+      }
+      for (let i = 0; i < 10; i++) {
+        const id = `mth_owed_${i}`;
+        expected.add(id);
+        insertThread.run(id, accId, `w${i}`, `Owed ${i}`, NOW - 60 * DAY, NOW - 60 * DAY, 0, 'personal', 0, null);
+        insertFeature.run(id, NOW - DAY + i);
+      }
+    })();
+
+    const { result: got, queries } = capturePlans(store.db, () => attn.candidates(NOW));
+    expect(new Set(got)).toEqual(expected);
+
+    const candQuery = queries.find((q) => /\bmail_thread\b/i.test(q.sql) && /\bUNION\b/i.test(q.sql));
+    expect(candQuery).toBeDefined();
+    const joined = candQuery!.plan.join('\n');
+    expect(joined).not.toMatch(/SCAN\s+mail_thread\b/i);
+    expect(joined).not.toMatch(/SCAN\s+mail_feature\b/i);
+    expect(joined).toMatch(/mail_thread_personal_last\b/);
+    expect(joined).toMatch(/mail_thread_personal_opened\b/);
+    expect(joined).toMatch(/mail_feature_owed\b/);
+  });
+
+  test('Store configures 64 MiB main and 16 MiB readonly SQLite page caches', () => {
+    const { path, store } = makeStore('cache-size');
+    const mainCache = (store.db.query('PRAGMA cache_size').get() as { cache_size: number }).cache_size;
+    expect(mainCache).toBe(-65536);
+
+    const { store: ro } = makeStore('cache-size-ro', true, path);
+    const roCache = (ro.db.query('PRAGMA cache_size').get() as { cache_size: number }).cache_size;
+    expect(roCache).toBe(-16384);
+  });
+
+  test('ActivityStore keeps 30m TTL, LRU eviction, scoped person-visit invalidation, and coalesces concurrent featuresSliced()', async () => {
+    const { store } = makeStore('activity');
+    const acc = store.createAccount({ network: 'discord', label: 'Act Discord', color: '#5865f2', adapter: 'discord' });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'alice-1', handle: 'alice', displayName: 'Alice Chen' } });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'bob-1', handle: 'bob', displayName: 'Bob Patel' } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'chan-busy', shape: 'channel', name: 'general' } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'dm-alice', shape: 'direct', name: 'Alice Chen', participants: ['alice-1'] } });
+
+    store.ingest(acc, { t: 'message', message: { nativeId: 'm1', conversation: 'chan-busy', author: 'bob-1', ts: NOW - H, body: 'hello channel' }, live: true });
+    store.ingest(acc, { t: 'message', message: { nativeId: 'm2', conversation: 'dm-alice', author: 'alice-1', ts: NOW - H, body: 'hello dm' }, live: true });
+    const busyId = hubId('cnv', acc.network, 'chan-busy');
+    const dmId = hubId('cnv', acc.network, 'dm-alice');
+    const aliceIdentity = hubId('idn', acc.network, 'alice-1');
+    const personId = store.ensurePerson(aliceIdentity);
+
+    const activity = new ActivityStore(store);
+    activity.featurePage = 1;
+    activity.slices = { budgetMs: 0, pause: () => Promise.resolve() };
+
+    // 1. In-flight deduplication: 10 concurrent featuresSliced() calls on the same uncached channel run 1 scan, not 10.
+    let messageScans = 0;
+    const origQuery = store.db.query.bind(store.db);
+    (store.db as any).query = (sql: string) => {
+      if (sql.includes('FROM message m LEFT JOIN triage')) messageScans++;
+      return origQuery(sql);
+    };
+    try {
+      const results = await Promise.all(Array.from({ length: 10 }, () => activity.featuresSliced(busyId, NOW)));
+      expect(results.every((r) => r !== null)).toBe(true);
+      expect(messageScans).toBe(1);
+
+      // 2. 30-minute TTL: still cached at +20 minutes (catches regressions back to 5-minute TTL).
+      messageScans = 0;
+      expect(activity.features(busyId, NOW + 20 * MIN)).not.toBeNull();
+      expect(messageScans).toBe(0);
+
+      // 3. Person visit invalidates only that person's DM, NOT unrelated cached channels.
+      expect(activity.features(dmId, NOW)).not.toBeNull();
+      messageScans = 0;
+      activity.visits([{ id: 'v-person-1', device: 'dev-1', view: 'person', personId, start: NOW, end: NOW + 5000, active: 5000, source: 'list', closed: true }], NOW);
+      // Unrelated busy channel remains cached (0 scans).
+      expect(activity.features(busyId, NOW + 1000)).not.toBeNull();
+      expect(messageScans).toBe(0);
+      // Alice's DM was evicted (recomputed -> scans).
+      expect(activity.features(dmId, NOW + 1000)).not.toBeNull();
+      expect(messageScans).toBeGreaterThan(0);
+
+      // 4. Oldest-entry eviction at 2,000 cap: adding a 2,001st entry does not wipe cached hot channels.
+      const cache = (activity as any).cache as Map<string, { at: number; v: unknown }>;
+      // Refresh busyId so it is newest, then fill 2,000 synthetic entries.
+      activity.features(busyId, NOW + 2000);
+      for (let i = 0; i < 2005; i++) {
+        (activity as any).keepFeatures(`cnv_synth_${i}`, NOW + 2000, null);
+      }
+      expect(cache.size).toBe(2000);
+      // Re-insert busyId and add one more: busyId stays cached (evicts oldest synthetic entry, not cache.clear()).
+      (activity as any).keepFeatures(busyId, NOW + 2000, activity.features(busyId, NOW + 2000));
+      (activity as any).keepFeatures('cnv_one_more', NOW + 2000, null);
+      expect(cache.size).toBe(2000);
+      expect(cache.has(busyId)).toBe(true);
+    } finally {
+      (store.db as any).query = origQuery;
+    }
+  });
+});
