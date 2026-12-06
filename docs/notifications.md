@@ -148,7 +148,7 @@ What you say about a message. Each answer changes only the part of the model it 
 | --- | --- |
 | A message's bell, menu or the phone's sheet | **Louder**, **Quieter** (for its kind, or for the person or chat) |
 | A notification that sounded | **Worth it**, **Could have waited** |
-| A silent one | **Louder** |
+| A silent one (Show) | **Quieter**, **Louder** |
 | A list row | **Quieter**, **Louder** |
 | The calibration feed | **Sound**, **Show**, **Inbox**, and what it was wrong about |
 
@@ -166,7 +166,12 @@ and never twice in a row for the same answer.
 
 A reason routes the answer: *not this chat* moves only that chat's want, *not this person* the person's, *not this
 topic* the words, *it could have waited* and the wait chips only the can-wait part, *a bad moment* only the moment's
-cost. Louder and Quieter also stand as the marks they replace (below), so the tiers keep learning from them: Louder as
+cost. On an unaddressed group or channel message (not a direct mention or reply), **Quieter** scopes to that chat's
+background chatter (`conv:<id>&!you`) and, when silent, lowers the 6-hour wait cut instead of the 1-hour cut — so
+mentions, replies, the sender's DMs, and genuinely urgent messages still come through. Negative answers halve every
+30 days with no permanent floor (`negativeAnswerWeight`, fading to zero once negligible), and each later session where
+you write in that chat (at least an hour after the answer and an hour apart) halves them again so a quieted group is
+never ignored forever. Louder and Quieter also stand as the marks they replace (below), so the tiers keep learning from them: Louder as
 Should have alerted; Quieter as Alert was wrong on an alert and Less like this elsewhere; Could have waited on an
 alert as the old Not urgent; Shouldn't have reached me as Less like this (and Alert was wrong on an alert). A mark
 taken back on the old route takes back the answer it stood as.

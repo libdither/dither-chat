@@ -688,6 +688,34 @@ export interface GraphActivity {
   ties?: GraphTies;
 }
 
+/** A place in GET /api/graph/time: a server (`space`), group chat (`group`), or per-network direct-chat bucket (`dm`). */
+export interface GraphTimePlace {
+  id: string;
+  kind: 'space' | 'group' | 'dm';
+  name: string | null;
+  network: Network | '';
+  total?: number;
+}
+
+/**
+ * GET /api/graph/time: shared attention time (in minutes) per pair and per place, you included (attention-time.ts,
+ * docs/people-graph.md "Shared attention time"). Four physical minute channels (direct chat sessions, group/thread
+ * co-presence split 1/(k-1), explicit replies/reactions/mentions, and voice calls together split 1/(k-1)) across
+ * three exponential half-life windows (all time, 1-year half-life, 2-month half-life). Counts and timings only,
+ * never message text.
+ */
+export interface GraphTime {
+  /** Graph person ids: `'me'` at index 0, followed by graph person/identity keys matching PeopleGraph.people[i].id. */
+  people: string[];
+  places: GraphTimePlace[];
+  /**
+   * Flat pair runs: [a, b, months, abPct, nPlaces, (placeIx, 12 tenths-of-minutes)*].
+   * `a < b` index into `people` (0 = you); `abPct` is 0..100 share initiated by `a` toward `b` (for reciprocity);
+   * each place block holds 4 channels × 3 windows ([direct, group, response, voice] for all, 1yr, 2mo) in 0.1 min.
+   */
+  pairs: number[];
+}
+
 /**
  * Ties between two people, neither of them you, keyed by graph person id: `ids` lists the people, and the rest index it.
  *  - `links`: runs of [a, b, n, then n pairs of month and weight × 10], months ascending. A month's weight is replies

@@ -110,6 +110,28 @@ describe('reading pace', () => {
     expect(pace.wait('acc_dc', 'gapfill')).toBe(0);
   });
 
+  test('defer() circuit breaker holds all readers, persists across restart, and clamps extremes', () => {
+    const { store } = world();
+    const clock = new FakeClock(at(11));
+    const pace = new ReadingPace(store, READING, clock, seeded(6));
+    expect(pace.wait('acc_dc', 'profiles')).toBe(0);
+    pace.defer('acc_dc', 30 * MIN);
+    expect(pace.resting('acc_dc')).toEqual({ until: at(11) + 30 * MIN, why: 'break' });
+    expect(pace.wait('acc_dc', 'jobs')).toBe(30 * MIN);
+    expect(pace.wait('acc_dc', 'profiles')).toBe(30 * MIN);
+    // Shorter defer never cuts a longer cooldown short.
+    pace.defer('acc_dc', 5 * MIN);
+    expect(pace.resting('acc_dc')).toEqual({ until: at(11) + 30 * MIN, why: 'break' });
+    // Survives a restart against the same database.
+    const reloaded = new ReadingPace(store, READING, clock, seeded(7));
+    expect(reloaded.wait('acc_dc', 'profiles')).toBe(30 * MIN);
+    // Extreme values are clamped to [5 s, 24 h].
+    reloaded.defer('acc_dc', 999 * HOUR);
+    expect(reloaded.resting('acc_dc')!.until).toBe(at(11) + 24 * HOUR);
+    clock.now = () => at(11) + 24 * HOUR + 1000;
+    expect(reloaded.wait('acc_dc', 'profiles')).toBe(0);
+  });
+
   test('an index job through a day: only in hours, in sessions with breaks, no more than the cap', async () => {
     const { store, acc } = world();
     store.ingest(acc, { t: 'space', space: { nativeId: 'g1', kind: 'community', name: 'Big' } });
