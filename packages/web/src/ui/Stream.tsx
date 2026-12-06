@@ -14,8 +14,9 @@ import { ableAccount } from '../threads.ts';
 import { LinkBanner } from './Requests.tsx';
 import { TopicChip } from './TopicChip.tsx';
 import { TypingBar } from './Typing.tsx';
+import { setDraftReply } from '../composerDrafts.ts';
 import './Stream.css';
-import { Composer, composerBlocker, ConvHeader, firstUnread, Timeline, ViewSwitch, type StreamOpts } from './Timeline.tsx';
+import { Composer, composerBlocker, ConvHeader, firstUnread, Timeline, useDraftReply, ViewSwitch, type StreamOpts } from './Timeline.tsx';
 
 /**
  * A channel's stream (stream.ts, docs/threads.md "The channel stream"): every thread's messages together by time, with
@@ -29,7 +30,6 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
   const ids = streamConvIds(c);
   const own = takesOwn(c);
   const words = threadWords(c);
-  const [reply, setReply] = useState<P.MessageView | null>(null);
   const [picked, setPicked] = useState<string | null>(() => pickedThread(c.id));
   const [newName, setNewName] = useState<string | null>(null);
   // Where each thread was read to as the stream opened: the "New" line is before the first message past its own.
@@ -48,8 +48,6 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
       pickThread(c.id, id);
       setPicked(id);
       setNewName(null);
-      // A reply goes in its own thread: another picked, it is no longer one.
-      setReply((r) => (r && r.conversationId !== id ? null : r));
     },
     [],
   );
@@ -65,7 +63,7 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
   );
   const onReply = useMemo(
     () => (m: P.MessageView) => {
-      setReply(m);
+      setDraftReply(m.conversationId, m);
       pick(m.conversationId);
     },
     [],
@@ -121,6 +119,9 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
     }
   };
   const to = target ? db.conversations.get(target) : undefined;
+  const replyPlace = newName === null && to ? to.id : c.id;
+  const draftReply = useDraftReply(replyPlace, tkey);
+  const reply = newName === null ? draftReply : null;
   const blocked =
     newName !== null
       ? (threadNameProblem(newName) ?? (canNew ? null : `No account here can start a ${words.one}`))
@@ -136,12 +137,13 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
       <Timeline tkey={tkey} convIds={ids} onReply={onReply} firstUnreadTs={null} focus={focus} stream={opts} />
       <TypingBar convIds={ids} tkey={tkey} lead={<TopicChip c={c} value={target} newName={newName} own={own} canNew={canNew} onPick={pick} onNew={setNewName} />} />
       <Composer
-        targets={{ convId: newName === null && to ? to.id : c.id }}
+        targets={{ convId: replyPlace }}
+        timeline={tkey}
         draft={`stream:${c.id}`}
         also={ids}
         placeholder={`Message ${convLabel(c)}${where ? ` › ${where}` : ''}`}
         reply={reply}
-        clearReply={() => setReply(null)}
+        clearReply={() => setDraftReply(replyPlace, null)}
         disabledReason={blocked}
         post={newName !== null ? post : undefined}
       />
