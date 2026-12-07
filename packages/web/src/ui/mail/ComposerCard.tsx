@@ -573,7 +573,12 @@ export function Composer({ open }: { open: ComposeOpen }) {
 
   // A reply starts in the text, a new message in To.
   useEffect(() => {
-    if (d && !load.loading && Editor && (d.kind !== 'new' || inThread) && d.to.length) requestAnimationFrame(() => editorApi.current?.focus());
+    if (!(d && !load.loading && Editor && (d.kind !== 'new' || inThread) && d.to.length)) return;
+    // Skip if focus is already inside the composer (e.g. the user clicked or selected text before the frame ran).
+    const id = requestAnimationFrame(() => {
+      if (!box.current?.contains(document.activeElement)) editorApi.current?.focus();
+    });
+    return () => cancelAnimationFrame(id);
   }, [load.loading, !!Editor]);
 
   /** A change, as a step of undo (typing: a burst in one field is one step). */

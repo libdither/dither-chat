@@ -533,7 +533,9 @@ export function MailEditor(p: MailEditorProps) {
     mounting.current = false;
     if (p.apiRef)
       p.apiRef.current = {
-        focus: () => (shownRef.current === 'rich' ? void e.commands.focus() : cm.current?.focus()),
+        // Focus ProseMirror directly instead of TipTap's commands.focus(), whose extra rAF scrollIntoView can run a
+        // frame later and overwrite a selection made right after the composer opened.
+        focus: () => (shownRef.current === 'rich' ? void (!e.view.hasFocus() && e.view.focus()) : cm.current?.focus()),
         addPictures: (files) => take(files),
         addIsland: (island, from) => {
           // Rich, as the composer has it too: from Plain that means an HTML part again (MailDraft.plainOnly off).

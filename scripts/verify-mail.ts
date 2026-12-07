@@ -545,9 +545,13 @@ async function press(key: string, code: string, vk: number, modifiers = 0) {
  * quote (`start`), or wherever the editor left its caret (`caret`).
  */
 async function typeBody(text: string, where: 'all' | 'start' | 'caret' = 'all') {
-  await page.eval(`(() => { const d = document.querySelector('.me-rich-doc'); d.focus(); ${where === 'all' ? "document.execCommand('selectAll');" : where === 'start' ? "getSelection().collapse(d.querySelector('p') ?? d, 0);" : ''} })()`);
-  if (where === 'all') await press('Delete', 'Delete', 46);
-  await page.send('Input.insertText', { text });
+  await page.eval(`(() => { const d = document.querySelector('.me-rich-doc'); d.focus(); ${where === 'start' ? "getSelection().collapse(d.querySelector('p') ?? d, 0);" : ''} })()`);
+  if (where === 'all') {
+    // Ctrl+A updates ProseMirror's own selection synchronously before Delete (execCommand('selectAll') waits on selectionchange).
+    await press('a', 'KeyA', 65, 2);
+    await press('Delete', 'Delete', 46);
+  }
+  if (text) await page.send('Input.insertText', { text });
 }
 /** The text "Here they are." with `word` selected (ProseMirror follows the page's selection). */
 const selectWord = (word: string) =>
@@ -1050,7 +1054,7 @@ async function leftAsLeft(tag: string) {
   await reply();
   check(`${tag}: a reply starts with its quote`, await holds(`!!document.querySelector('.me-rich-doc blockquote, .me-island')`));
   await typeBody('');
-  await holds(`!document.querySelector('.me-rich-doc blockquote, .me-island') && !!document.querySelector('.mc-quote-add')`);
+  check(`${tag}: emptying removes the quote`, await holds(`!document.querySelector('.me-rich-doc blockquote, .me-island') && !!document.querySelector('.mc-quote-add')`));
   // Its chat is open beside the list, so it opened in the box's place: there ✕ is "Back to the box".
   await click(await at('.mc-head .icon-btn', `el => /^(Close|Back to the box)/.test(el.getAttribute('aria-label') ?? '')`));
   await holds(`!document.querySelector('.mc-layer')`);
