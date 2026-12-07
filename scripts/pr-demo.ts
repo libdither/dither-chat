@@ -6,6 +6,7 @@
  *                                [--title <text>] [--env KEY=VALUE]... [--no-verify]
  *                                [--publish --slug <slug> [--about <text>] [--dry-run]]
  *   bun scripts/pr-demo.ts publish <dir> --slug <slug> [--about <text>] [--dry-run]
+ *   bun scripts/pr-demo.ts refresh-wrapper <dir> [dir2...]
  *
  * build: builds the web app with `--base ./` for `before` (at `git merge-base <base> HEAD` in a temp worktree) and
  * `after` (this checkout, into a temp output dir without touching `packages/web/dist`), harvests an ephemeral `--demo`
@@ -299,14 +300,38 @@ async function verifyStaticDemo(outDir: string, sides: DemoSide[]): Promise<void
       );
     }
     await Bun.sleep(500);
-    console.log(`  verified wrapper index.html (${sides.join(' + ')})`);
+    // Verify desktop monitor scaling: default full-screen preset (1440x900) scales cleanly in split view
+    // so both panes show real desktop layout (innerWidth 1440, not phone layout) without overflow.
+    const defaultVp = await page.eval<{ w: string; h: string; scale: number; innerW: number; wrapOverflow: number }>(`(() => {
+      const st = document.getElementById('stage');
+      const f = document.getElementById('frame-${sides[0]}');
+      const w = document.getElementById('wrap-${sides[0]}');
+      return {
+        w: st?.dataset.viewportW || '',
+        h: st?.dataset.viewportH || '',
+        scale: Number(st?.dataset.scale || '0'),
+        innerW: f?.contentWindow?.innerWidth || 0,
+        wrapOverflow: w ? Math.max(w.scrollWidth - w.clientWidth, w.scrollHeight - w.clientHeight) : -1,
+      };
+    })()`);
+    if (defaultVp.w !== '1440' || defaultVp.h !== '900' || defaultVp.innerW !== 1440 || !(defaultVp.scale > 0.2 && defaultVp.scale <= 1) || defaultVp.wrapOverflow > 2) {
+      throw new Error(`wrapper: unexpected default desktop scaling state: ${JSON.stringify(defaultVp)}`);
+    }
+    // Switch to Half screen (960x1020) and Phone (390x844), verifying virtual innerWidth and scaling update cleanly.
+    await page.eval(`document.querySelector('[data-vp-group="half"]').click()`);
+    await page.until(`document.getElementById('frame-${sides[0]}')?.contentWindow?.innerWidth === 960`, 5_000);
+    await page.eval(`document.querySelector('[data-vp-group="phone"]').click()`);
+    await page.until(`document.getElementById('frame-${sides[0]}')?.contentWindow?.innerWidth === 390`, 5_000);
+    await page.eval(`document.querySelector('[data-vp-group="full"]').click()`);
+    await page.until(`document.getElementById('frame-${sides[0]}')?.contentWindow?.innerWidth === 1440`, 5_000);
+    console.log(`  verified wrapper index.html (${sides.join(' + ')}, scaled ${defaultVp.w}x${defaultVp.h} @ ${Math.round(defaultVp.scale * 100)}%)`);
 
     if (sides.includes('before') && sides.includes('after')) {
-      // Sync nav at 1280x800 split width (each iframe <= 820px phone layout): verify clicking a conversation
-      // in `before` syncs `after` with no hash-message ping-pong loop.
+      // Sync nav at phone width (<= 820px phone layout, exercising state.ts listUnder() replaceState+pushState):
+      // verify clicking a conversation in `before` syncs `after` with no hash-message ping-pong loop.
       stage = 'wrapper-sync-nav';
       await page.goto('about:blank');
-      await page.goto(`${srv.url}/?route=%23%2Finbox`);
+      await page.goto(`${srv.url}/?viewport=phone&route=%23%2Finbox`);
       for (const side of ['before', 'after'] as const) {
         await page.until(
           `(() => {
@@ -451,6 +476,16 @@ async function verifyStaticDemo(outDir: string, sides: DemoSide[]): Promise<void
   }
 }
 
+/** Replace an existing static demo bundle's root `index.html` with the latest `wrapper.html` without touching `before/`, `after/` or `meta.json`. */
+export function refreshWrapper(dir: string): string {
+  const absDir = resolve(dir);
+  const metaPath = join(absDir, 'meta.json');
+  if (!existsSync(metaPath)) throw new Error(`${absDir} has no meta.json (not a pr-demo bundle)`);
+  const target = join(absDir, 'index.html');
+  cpSync(join(STATIC_DEMO_DIR, 'wrapper.html'), target);
+  return target;
+}
+
 function publishDemo(dir: string, slug: string, opts: { about?: string; dryRun?: boolean }): void {
   const absDir = resolve(dir);
   if (!existsSync(join(absDir, 'index.html'))) throw new Error(`${absDir} has no index.html`);
@@ -562,10 +597,20 @@ if (import.meta.main) {
       process.exit(2);
     }
     publishDemo(dir, slug, { about, dryRun });
+  } else if (verb === 'refresh-wrapper') {
+    if (!rest.length) {
+      console.error('usage: bun scripts/pr-demo.ts refresh-wrapper <dir> [dir2...]');
+      process.exit(2);
+    }
+    for (const dir of rest) {
+      const updated = refreshWrapper(dir);
+      console.log(`refreshed ${updated}`);
+    }
   } else {
     console.error(
       'usage: bun scripts/pr-demo.ts build [--out <dir>] [--base origin/main] [--only before|after] [--scenario <list>] [--routes <hash1,hash2>] [--pr <number>] [--title <text>] [--env KEY=VALUE]... [--no-verify] [--publish --slug <slug> [--about <text>] [--dry-run]]\n' +
-        '       bun scripts/pr-demo.ts publish <dir> --slug <slug> [--about <text>] [--dry-run]',
+        '       bun scripts/pr-demo.ts publish <dir> --slug <slug> [--about <text>] [--dry-run]\n' +
+        '       bun scripts/pr-demo.ts refresh-wrapper <dir> [dir2...]',
     );
     process.exit(2);
   }
