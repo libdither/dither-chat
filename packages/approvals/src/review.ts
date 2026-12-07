@@ -64,6 +64,124 @@ function run(args: string[], o: { cwd?: string; input?: string; env?: Record<str
   return r;
 }
 
+interface ReviewCommit {
+  sha: string;
+  subject: string;
+  body: string;
+}
+
+/** Parse `git log --format=%h%x1f%s%x1f%b%x1e` output into structured commits. */
+export function parseReviewCommits(raw: string): ReviewCommit[] {
+  return raw
+    .split('\x1e')
+    .map((chunk) => chunk.trim())
+    .filter(Boolean)
+    .map((chunk) => {
+      const [sha = '', subject = '', ...rest] = chunk.split('\x1f');
+      const body = rest
+        .join('\x1f')
+        .split('\n')
+        .map((l) => l.trimEnd())
+        .filter((l) => !/^(Signed-off-by|Co-authored-by|Approval-(Statement|Payload|Signature|Policy)):/i.test(l.trim()))
+        .join('\n')
+        .trim();
+      return { sha: sha.trim(), subject: subject.trim(), body };
+    })
+    .filter((c) => c.sha || c.subject);
+}
+
+/** Pull host names out of paths like `cells/nixos/hosts/<host>/...` or `hosts/<host>/...`. */
+export function hostsFromFiles(files: string[]): string[] {
+  const hosts = new Set<string>();
+  for (const f of files) {
+    const m = /(?:^|\/)hosts\/([^/]+)\//.exec(f);
+    if (m?.[1]) hosts.add(m[1]);
+  }
+  return [...hosts].sort();
+}
+
+/** Turn `git diff --shortstat` (" 3 files changed, 10 insertions(+), 2 deletions(-)") into "3 files (+10/-2)". */
+function compactShortstat(shortstat: string, fileCount: number): string {
+  const ins = /(\d+) insertion/.exec(shortstat)?.[1];
+  const del = /(\d+) deletion/.exec(shortstat)?.[1];
+  const n = Number(/(\d+) file/.exec(shortstat)?.[1] ?? fileCount);
+  if (!n) return 'no file changes';
+  const delta = ins || del ? ` (+${ins ?? 0}/-${del ?? 0})` : '';
+  return `${n} file${n === 1 ? '' : 's'}${delta}`;
+}
+
+/** Summarize CI check lines without long store paths ("host-a ok /nix/store/..." -> "host-a ok"). */
+function compactCiSummary(lines: string[]): string {
+  const items: string[] = [];
+  for (const l of lines) {
+    const parts = l.trim().split(/\s+/);
+    const status = parts[1]?.toLowerCase();
+    if (parts[0] && (status === 'ok' || status === 'failed' || status === 'pending')) items.push(`${parts[0]} ${parts[1]}`);
+  }
+  return items.join(', ');
+}
+
+/** Build a human-readable title and structured body for a merge approval request. */
+export function formatMergeAsk(o: {
+  repo: string;
+  target: string;
+  branch: string;
+  base: string;
+  head: string;
+  commits: ReviewCommit[];
+  files: string[];
+  stat: string;
+  shortstat: string;
+  ci: { lines: string[]; failed: boolean };
+}): { title: string; body: string } {
+  const ciPrefix = o.ci.failed ? '[CI failed] ' : '';
+  const first = o.commits[0];
+  let title: string;
+  if (first?.subject) {
+    const extra = o.commits.length > 1 ? ` (+${o.commits.length - 1} more)` : '';
+    const suffix = `${extra} (${o.branch})`;
+    const maxSubj = Math.max(24, 195 - ciPrefix.length - o.repo.length - 2 - suffix.length);
+    const subj = first.subject.length > maxSubj ? `${first.subject.slice(0, maxSubj - 1)}…` : first.subject;
+    title = `${ciPrefix}${o.repo}: ${subj}${suffix}`;
+  } else {
+    title = `${ciPrefix}Merge ${o.branch} into ${o.target} (${o.repo})`;
+  }
+
+  const hosts = hostsFromFiles(o.files);
+  const summaryParts: string[] = [];
+  if (hosts.length) summaryParts.push(`Hosts: ${hosts.join(', ')}`);
+  summaryParts.push(compactShortstat(o.shortstat, o.files.length));
+  const ciShort = compactCiSummary(o.ci.lines);
+  if (ciShort) summaryParts.push(`CI: ${ciShort}`);
+
+  const commitLines: string[] = [];
+  for (const c of o.commits) {
+    commitLines.push(`• ${c.subject} (${c.sha})`);
+    if (c.body) {
+      const bodyLines = c.body.split('\n').slice(0, 12);
+      for (const bl of bodyLines) commitLines.push(bl ? `  ${bl}` : '');
+      if (c.body.split('\n').length > 12) commitLines.push('  …');
+    }
+  }
+
+  const body = [
+    `Summary: ${summaryParts.join(' · ')}`,
+    '',
+    'What changed:',
+    ...(commitLines.length ? commitLines : ['(no commits)']),
+    '',
+    'Files:',
+    o.stat || '(none)',
+    '',
+    `CI${o.ci.failed ? ' (FAILED)' : ''}:`,
+    ...(o.ci.lines.length ? o.ci.lines : ['(no CI for this repository)']),
+    '',
+    `Git: ${o.branch} → ${o.target} in ${o.repo} · base ${o.base.slice(0, 12)} · head ${o.head.slice(0, 12)}`,
+  ].join('\n');
+
+  return { title, body: body.slice(0, 30_000) };
+}
+
 export class Reviewer {
   private stateFile: string;
   private state: Record<string, Record<string, BranchState>>;
@@ -170,13 +288,17 @@ export class Reviewer {
       Object.assign(s, { state: 'conflict', id: v.id, base, note: 'conflicts' });
       return this.log(`[${repo.name}] ${branch}: conflicts with ${repo.target}`);
     }
+    const rawCommits = this.git(repo, ['log', '--no-decorate', '-n', '25', '--format=%h%x1f%s%x1f%b%x1e', `${base}..${s.head}`]).out;
+    const commits = parseReviewCommits(rawCommits);
+    const files = this.git(repo, ['diff', '--name-only', base, tree]).out.split('\n').map((l) => l.trim()).filter(Boolean);
     const stat = this.git(repo, ['diff', '--stat=100', base, tree]).out.trimEnd();
-    const body = [`${branch} → ${repo.target} in ${repo.name}`, `base ${base.slice(0, 12)}, head ${s.head.slice(0, 12)}`, '', 'Commits:', log || '(none)', '', 'Changes:', stat || '(none)', '', `CI${ci.failed ? ' (FAILED)' : ''}:`, ...(ci.lines.length ? ci.lines : ['(no CI for this repository)'])].join('\n');
+    const shortstat = this.git(repo, ['diff', '--shortstat', base, tree]).out.trim();
+    const { title, body } = formatMergeAsk({ repo: repo.name, target: repo.target, branch, base, head: s.head, commits, files, stat, shortstat, ci });
     const payload = mergePayload({ repo: repo.name, target: repo.target, branch, base, head: s.head, tree });
     const v = await this.hub.create({
       kind: 'merge',
-      title: `${ci.failed ? '[CI failed] ' : ''}Merge ${branch} into ${repo.target} (${repo.name})`,
-      body: body.slice(0, 30_000),
+      title,
+      body,
       payload,
       actions: ACTIONS,
       urgency: 'normal',

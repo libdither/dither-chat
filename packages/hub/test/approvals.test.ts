@@ -258,4 +258,47 @@ describe('dither-ask', () => {
     const bad = ask(['request', '--kind', 'merge', '--title', 'x']);
     expect(await bad.exited).toBe(64);
   });
+
+  test('dither-ask card requests phone approval and verifies the signed payload', async () => {
+    const cardTokenFile = join(dir, 'card.token');
+    writeFileSync(cardTokenFile, approvals.askers.add('card-cli', ['card']));
+    const n = link.asked.length;
+    const p = Bun.spawn(
+      [
+        'bun',
+        CLI,
+        'card',
+        '--account',
+        'acc_demo1234',
+        '--op',
+        'create',
+        '--memo',
+        'Acme Storage',
+        '--type',
+        'MERCHANT_LOCKED',
+        '--limit',
+        '5',
+        '--duration',
+        'MONTHLY',
+        '--reason',
+        'Off-site backup',
+        '--wait',
+        '30',
+        '--keys',
+        keysFile,
+        '--url',
+        base,
+        '--token-file',
+        cardTokenFile,
+      ],
+      { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, DITHER_ASK_URL: '', DITHER_ASK_TOKEN_FILE: '' } },
+    );
+    const id = await next(n);
+    await phoneAnswers(id, 'approve');
+    expect(await p.exited).toBe(0);
+    const j = JSON.parse(await new Response(p.stdout).text());
+    expect(j).toMatchObject({ id, kind: 'card', state: 'answered', action: 'approve', signed: true, verified: true });
+    expect(j.payload).toContain('dither-card-v1');
+    expect(j.payload).toContain('limit-cents 500');
+  });
 });

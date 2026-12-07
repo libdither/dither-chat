@@ -7,7 +7,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { type ActionSpec, expandHome, Hub, HubError, readKeys, type RequestView, verifyAnswer } from './client.ts';
-import { approvalTrailers, checkSigned, type Kind, KINDS, NAME_RE, policyPayload } from './statement.ts';
+import { approvalTrailers, type CardDuration, type CardOp, cardPayload, type CardType, checkSigned, formatCardLimit, type Kind, KINDS, NAME_RE, parsePayload, policyPayload, readCard } from './statement.ts';
 import { diffHash, GitError, verifyCommit, verifyRange } from './verify.ts';
 
 const EXIT = { ok: 0, notCovered: 1, usage: 64, badRange: 65, unavailable: 69, noAnswer: 75, unverified: 76, denied: 77 } as const;
@@ -27,6 +27,9 @@ const USAGE = `dither-ask: ask for approval on your devices (docs/approvals.md)
   verify-range BASE TIP --keys F [--repo NAME] [--git-dir D] [--json]
   diff-hash DIR [--base REV]
   policy  --name N --repo R --target T --path P... --line RE... --max-lines N --expires-days D [--wait S] [--keys F] --out F
+  card    --account ID --op create|update|pause|resume|close|reveal [--card-id ID] [--memo TEXT]
+          [--type SINGLE_USE|MERCHANT_LOCKED|UNLOCKED] [--limit USD] [--duration TRANSACTION|MONTHLY|ANNUALLY|FOREVER]
+          [--funding ID] [--reason TEXT] [--expires S] [--wait S] [--keys F]
   review status BRANCH [--repo R]
   review watch --config F [--once]
 
@@ -98,6 +101,7 @@ async function finish(v: RequestView, a: Args, expect: Parameters<typeof verifyA
     signed: v.signed,
     device: v.device,
     ...(v.via ? { via: v.via } : {}),
+    ...(v.payload ? { payload: v.payload } : {}),
     ...(v.statement ? { statement: v.statement, signature: v.signature } : {}),
     ...(v.cancelReason ? { cancelReason: v.cancelReason } : {}),
     ...(verified !== undefined ? { verified } : {}),
@@ -153,6 +157,89 @@ async function policy(a: Args, hub: () => Hub): Promise<number> {
   writeFileSync(expandHome(outFile), approvalTrailers({ statement: done.statement, payload, signature: done.signature, policy: name }));
   say(`the trailers are in ${outFile}: append them to each covered commit's message`);
   return EXIT.ok;
+}
+
+const CARD_OP_LABEL: Record<CardOp, string> = {
+  create: 'Create card',
+  update: 'Update card',
+  pause: 'Pause card',
+  resume: 'Resume card',
+  close: 'Close card',
+  reveal: 'Reveal card details',
+};
+
+const CARD_TYPE_LABEL: Record<CardType, string> = {
+  SINGLE_USE: 'Single-use',
+  MERCHANT_LOCKED: 'Merchant-locked',
+  UNLOCKED: 'Unlocked',
+};
+
+async function card(a: Args, hub: () => Hub): Promise<number> {
+  const account = a.one('account') ?? '';
+  const op = (a.one('op') ?? '') as CardOp;
+  const cardId = a.one('card-id');
+  const memo = a.one('memo')?.trim();
+  const type = a.one('type')?.toUpperCase().replace(/-/g, '_') as CardType | undefined;
+  const limitUsd = a.one('limit');
+  const duration = a.one('duration')?.toUpperCase() as CardDuration | undefined;
+  const funding = a.one('funding');
+  const reason = a.one('reason')?.trim() ?? '';
+
+  let limitCents: number | undefined;
+  if (limitUsd !== undefined) {
+    const n = Number(limitUsd);
+    if (!Number.isFinite(n) || n < 0) throw new Usage('--limit is a non-negative USD amount (e.g. 5 or 12.50)');
+    limitCents = Math.round(n * 100);
+  }
+
+  const payload = cardPayload({
+    account,
+    op,
+    ...(cardId ? { cardId } : {}),
+    ...(memo ? { memo } : {}),
+    ...(type ? { type } : {}),
+    ...(limitCents !== undefined ? { limitCents } : {}),
+    ...(duration ? { limitDuration: duration } : {}),
+    ...(funding ? { funding } : {}),
+  });
+  const parsed = parsePayload(payload);
+  const checked = typeof parsed === 'string' ? parsed : readCard(parsed);
+  if (typeof checked === 'string') throw new Usage(checked);
+
+  const opLabel = CARD_OP_LABEL[checked.op];
+  const subject = checked.memo ?? checked.cardId ?? checked.account;
+  const limitText = checked.limitCents !== undefined && checked.limitDuration ? formatCardLimit(checked.limitCents, checked.limitDuration) : null;
+  const title = `${opLabel}: ${subject}${limitText ? ` (${limitText})` : ''}`;
+  const lines = [
+    `Action: ${opLabel}`,
+    ...(checked.memo ? [`Memo: ${checked.memo}`] : []),
+    ...(checked.type ? [`Type: ${CARD_TYPE_LABEL[checked.type]}`] : []),
+    ...(limitText ? [`Limit: ${limitText}`] : []),
+    ...(checked.cardId ? [`Card ID: ${checked.cardId}`] : []),
+    ...(checked.funding ? [`Funding: ${checked.funding}`] : []),
+    `Account: ${checked.account}`,
+    ...(reason ? ['', `Reason: ${reason}`] : []),
+  ];
+  const body = lines.join('\n');
+  const actions: ActionSpec[] = [
+    { id: 'approve', label: opLabel, needs: 'signed' },
+    { id: 'deny', label: 'Deny', needs: 'any' },
+  ];
+  const h = hub();
+  const v = await h.create({
+    kind: 'card',
+    title,
+    body,
+    payload,
+    actions,
+    urgency: 'high',
+    expiresIn: a.num('expires') ?? 600,
+    topic: `card:${checked.account}`,
+  });
+  say(`${v.id}: asked (${title}); answer on your phone or the page`);
+  const wait = a.num('wait') ?? 300;
+  const done = wait > 0 && v.state === 'waiting' ? await h.wait(v.id, wait) : v;
+  return finish(done, a, { kind: 'card', title, body, payload, actions });
 }
 
 async function verifyOne(a: Args): Promise<number> {
@@ -239,6 +326,8 @@ async function main(argv: string[]): Promise<number> {
     }
     case 'policy':
       return policy(a, hub);
+    case 'card':
+      return card(a, hub);
     case 'review': {
       const { reviewCommand } = await import('./review.ts');
       return reviewCommand(a.pos.slice(1), { repo: a.one('repo'), config: a.one('config'), once: a.has('once'), hub });

@@ -5,8 +5,8 @@
 import { createHash } from 'node:crypto';
 
 export const STATEMENT_V1 = 'dither-approval-v1';
-export type Kind = 'alert' | 'rebuild' | 'deploy' | 'merge' | 'policy';
-export const KINDS: readonly Kind[] = ['alert', 'rebuild', 'deploy', 'merge', 'policy'];
+export type Kind = 'alert' | 'rebuild' | 'deploy' | 'merge' | 'policy' | 'card';
+export const KINDS: readonly Kind[] = ['alert', 'rebuild', 'deploy', 'merge', 'policy', 'card'];
 
 /** The asker's part of the statement. */
 export interface Ask {
@@ -188,6 +188,96 @@ export function readPolicy(p: Payload): PolicyPayload | string {
       return `a policy line is not a regex: ${l.slice(0, 60)}`;
     }
   return { name, repo, target, paths, lines, maxLines: Number(max) };
+}
+
+export type CardOp = 'create' | 'update' | 'pause' | 'resume' | 'close' | 'reveal';
+export const CARD_OPS: readonly CardOp[] = ['create', 'update', 'pause', 'resume', 'close', 'reveal'];
+export type CardType = 'SINGLE_USE' | 'MERCHANT_LOCKED' | 'UNLOCKED';
+export const CARD_TYPES: readonly CardType[] = ['SINGLE_USE', 'MERCHANT_LOCKED', 'UNLOCKED'];
+export type CardDuration = 'TRANSACTION' | 'MONTHLY' | 'ANNUALLY' | 'FOREVER';
+export const CARD_DURATIONS: readonly CardDuration[] = ['TRANSACTION', 'MONTHLY', 'ANNUALLY', 'FOREVER'];
+
+const CARD_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const CENTS_RE = /^(0|[1-9][0-9]{0,9})$/;
+const MEMO_RE = /^[\x20-\x7e]{1,80}$/;
+
+export interface CardPayload {
+  account: string;
+  op: CardOp;
+  cardId?: string;
+  memo?: string;
+  type?: CardType;
+  limitCents?: number;
+  limitDuration?: CardDuration;
+  funding?: string;
+}
+
+export function cardPayload(c: CardPayload): string {
+  const fields: [string, string][] = [
+    ['account', c.account],
+    ['op', c.op],
+  ];
+  if (c.cardId !== undefined) fields.push(['card-id', c.cardId]);
+  if (c.memo !== undefined) fields.push(['memo', c.memo]);
+  if (c.type !== undefined) fields.push(['type', c.type]);
+  if (c.limitCents !== undefined) fields.push(['limit-cents', String(c.limitCents)]);
+  if (c.limitDuration !== undefined) fields.push(['limit-duration', c.limitDuration]);
+  if (c.funding !== undefined) fields.push(['funding', c.funding]);
+  return payloadText({ format: 'dither-card-v1', fields });
+}
+
+export function readCard(p: Payload): CardPayload | string {
+  if (p.format !== 'dither-card-v1') return 'not a dither-card-v1 payload';
+  const order = ['account', 'op', 'card-id', 'memo', 'type', 'limit-cents', 'limit-duration', 'funding'];
+  const seen = new Set<string>();
+  let lastIdx = -1;
+  for (const [k] of p.fields) {
+    const idx = order.indexOf(k);
+    if (idx < 0) return `a card payload has unknown field ${k}`;
+    if (seen.has(k)) return `a card payload repeats ${k}`;
+    if (idx < lastIdx) return 'a card payload is not in canonical field order';
+    seen.add(k);
+    lastIdx = idx;
+  }
+  const account = one(p, 'account');
+  const op = one(p, 'op') as CardOp | null;
+  const cardId = one(p, 'card-id') ?? undefined;
+  const memo = one(p, 'memo') ?? undefined;
+  const type = (one(p, 'type') as CardType | null) ?? undefined;
+  const limitRaw = one(p, 'limit-cents');
+  const limitDuration = (one(p, 'limit-duration') as CardDuration | null) ?? undefined;
+  const funding = one(p, 'funding') ?? undefined;
+  if (!account || !CARD_ID_RE.test(account)) return 'a card payload needs a valid account id';
+  if (!op || !CARD_OPS.includes(op)) return `a card op is one of ${CARD_OPS.join(', ')}`;
+  if (op === 'create' && cardId !== undefined) return 'create may not carry a card-id';
+  if (op !== 'create' && (!cardId || !CARD_ID_RE.test(cardId))) return `${op} needs a valid card-id`;
+  if (cardId !== undefined && !CARD_ID_RE.test(cardId)) return 'a bad card-id';
+  if (op === 'create' && !memo) return 'create needs a memo';
+  if (memo !== undefined && (!MEMO_RE.test(memo) || memo.trim() !== memo)) return 'memo is 1-80 trimmed printable ASCII characters';
+  if (op === 'create' && !type) return 'create needs a card type';
+  if (type !== undefined && !CARD_TYPES.includes(type)) return `card type is one of ${CARD_TYPES.join(', ')}`;
+  if ((limitRaw !== null) !== (limitDuration !== undefined)) return 'limit-cents and limit-duration go together';
+  let limitCents: number | undefined;
+  if (limitRaw !== null) {
+    if (!CENTS_RE.test(limitRaw)) return 'limit-cents is a non-negative integer';
+    limitCents = Number(limitRaw);
+  }
+  if (limitDuration !== undefined && !CARD_DURATIONS.includes(limitDuration)) return `limit-duration is one of ${CARD_DURATIONS.join(', ')}`;
+  if (funding !== undefined && !CARD_ID_RE.test(funding)) return 'a bad funding id';
+  const out: CardPayload = { account, op };
+  if (cardId !== undefined) out.cardId = cardId;
+  if (memo !== undefined) out.memo = memo;
+  if (type !== undefined) out.type = type;
+  if (limitCents !== undefined) out.limitCents = limitCents;
+  if (limitDuration !== undefined) out.limitDuration = limitDuration;
+  if (funding !== undefined) out.funding = funding;
+  return out;
+}
+
+export function formatCardLimit(limitCents: number, duration: CardDuration): string {
+  const dollars = `$${(limitCents / 100).toFixed(2)}`;
+  const per: Record<CardDuration, string> = { TRANSACTION: 'per transaction', MONTHLY: 'monthly', ANNUALLY: 'yearly', FOREVER: 'total' };
+  return `${dollars} ${per[duration]}`;
 }
 
 // ------------------------------------------------------------------ signatures

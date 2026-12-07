@@ -36,6 +36,7 @@ against. Change them only by adding: a new kind, a new optional field, a new `v2
 | `deploy` | `nixos-deploy` on a host | the asker's: `resume`, `hold`, `rollback`, `drop-local`, … and `deny` | `dither-deploy-v1`: host, the commit, what failed |
 | `merge` | the review watcher | `approve`, `deny` | `dither-merge-v1`: repo, target, branch, base, head, tree |
 | `policy` | you, once (`dither-ask policy`) | `approve`, `deny` | `dither-policy-v1`: a standing approval for one narrow kind of commit (below) |
+| `card` | an agent or CLI (`dither-ask card`) | `approve`, `deny` | `dither-card-v1`: account, op (`create\|update\|pause\|resume\|close\|reveal`), memo, type, limit-cents, limit-duration, card-id, funding |
 
 Every kind that has actions also has `deny`, which never needs a signature. An action an asker marks `signed`
 (every `approve`, and for `deploy` whichever the asker says) counts only with a device's signature; one it marks
