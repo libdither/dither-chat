@@ -463,6 +463,7 @@ builds an in-browser-only static before/after comparison bundle with no hub behi
 bun scripts/pr-demo.ts build --out /tmp/demo --pr 123           # builds before + after, harvests demo data, verifies in Chromium
 bun scripts/pr-demo.ts publish /tmp/demo --slug pr-123          # uploads with demo-pub and prints PR Markdown
 bun scripts/pr-demo.ts build --out /tmp/demo --publish --slug pr-123  # build, verify and publish in one step
+bun scripts/pr-demo.ts refresh-wrapper /tmp/demo                # updates an existing bundle's index.html wrapper in place
 ```
 
 - **How it works.** For each side (`before` at the merge base with `--base`, in a temporary worktree, and `after` from
@@ -473,9 +474,13 @@ bun scripts/pr-demo.ts build --out /tmp/demo --publish --slug pr-123  # build, v
   `fetch`/`WebSocket`/`XMLHttpRequest`, and supports local in-memory sending, reading, reactions, edits/deletes, mail
   actions and search. Production `packages/web/src/` code and byte budgets stay untouched.
 - **Comparison wrapper.** The bundle's root `index.html` (`scripts/static-demo/wrapper.html`) hosts `./before/` and
-  `./after/` in iframes with Side-by-Side, Flip (`Space` / `1` / `2`), Before-only and After-only layouts, Desktop and
-  Phone (`390×844`) viewports, synced hash navigation, Dark/Light theme switching, preset route buttons (`--routes`),
-  and Reset. Initial state can be linked via `?mode=split|flip|before|after&viewport=desktop|phone&route=...&theme=...`.
+  `./after/` in iframes with Side-by-Side, Flip (`Space` / `1` / `2`), Before-only and After-only layouts, scaled
+  desktop monitor presets (**Full** `1440×900`, `1920×1080`, `2560×1440`; **Half** `960×1020`, `1280×1380`, `1280×800`;
+  **Phone** `390×844`; and **Fill** native 1:1 pane), automatic `ResizeObserver` fit-to-pane scaling with a `Fit` / `100%`
+  toggle so Side-by-Side renders true desktop layouts rather than collapsing into mobile width, synced hash navigation,
+  Dark/Light theme switching, preset route buttons (`--routes`), and Reset. Initial state can be linked via
+  `?mode=split|flip|before|after&viewport=full|1080p|1440p|half|half-1440p|phone|fill|WxH&scale=1&route=...&theme=...`.
+  Existing bundles keep their `before/` and `after/` builds untouched and can be updated in place with `refresh-wrapper`.
 - **Verification.** Unless `--no-verify` is passed, `build` serves the bundle from a plain static HTTP server (no hub)
   and opens `before/`, `after/` and the wrapper in headless Chromium (`scripts/browser.ts`), failing on any page error,
   `console.error` or failed HTTP request.

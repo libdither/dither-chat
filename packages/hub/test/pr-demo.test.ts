@@ -3,10 +3,10 @@
  * docs/testing.md "Interactive demo for a pull request").
  */
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseBuildArgs, parseDemoPubUrl, parseRoutes, patchIndexHtml, prMarkdown } from '../../../scripts/pr-demo.ts';
+import { parseBuildArgs, parseDemoPubUrl, parseRoutes, patchIndexHtml, prMarkdown, refreshWrapper } from '../../../scripts/pr-demo.ts';
 import { collectMediaUrls, extForMedia, harvestDemo, mergeMessagePages, rewriteMediaUrls } from '../../../scripts/static-demo/harvest.ts';
 import { installHashBridge } from '../../../scripts/static-demo/hash-bridge.ts';
 
@@ -392,5 +392,40 @@ describe('installHashBridge', () => {
     frame.history.pushState({}, '', '#/feed');
     frame.flushMicrotasks();
     expect(frame.posted).toEqual([{ type: 'dither-demo:hash', side: 'after', hash: '#/feed' }]);
+  });
+});
+
+describe('refreshWrapper and wrapper.html viewport scaling', () => {
+  test('refreshWrapper updates index.html while leaving before/, after/ and meta.json intact, and rejects non-demo dirs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dither-refresh-wrapper-'));
+    try {
+      expect(() => refreshWrapper(dir)).toThrow('has no meta.json');
+
+      mkdirSync(join(dir, 'before'), { recursive: true });
+      mkdirSync(join(dir, 'after'), { recursive: true });
+      writeFileSync(join(dir, 'meta.json'), JSON.stringify({ title: 'Keep me' }));
+      writeFileSync(join(dir, 'before', 'index.html'), 'before-body');
+      writeFileSync(join(dir, 'after', 'index.html'), 'after-body');
+      writeFileSync(join(dir, 'index.html'), 'stale-wrapper');
+
+      const out = refreshWrapper(dir);
+      expect(out).toBe(join(dir, 'index.html'));
+      const html = readFileSync(out, 'utf8');
+      expect(html).toContain('viewport-select');
+      expect(html).toContain('1440x900');
+      expect(html).toContain('1920x1080');
+      expect(html).toContain('2560x1440');
+      expect(html).toContain('960x1020');
+      expect(html).toContain('1280x1380');
+      expect(html).toContain('data-vp-group="full"');
+      expect(html).toContain('data-vp-group="half"');
+      expect(html).toContain('ResizeObserver');
+      expect(html).not.toContain('border-radius: 999px');
+      expect(readFileSync(join(dir, 'before', 'index.html'), 'utf8')).toBe('before-body');
+      expect(readFileSync(join(dir, 'after', 'index.html'), 'utf8')).toBe('after-body');
+      expect(JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'))).toEqual({ title: 'Keep me' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

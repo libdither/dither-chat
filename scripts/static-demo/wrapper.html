@@ -39,8 +39,8 @@
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px 12px;
-        padding: 8px 12px;
+        gap: 6px 10px;
+        padding: 7px 12px;
         background: var(--bar);
         border-bottom: 1px solid var(--border);
         flex-shrink: 0;
@@ -58,38 +58,31 @@
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        max-width: 340px;
+        max-width: 320px;
       }
-      .meta-pill {
+      .meta-info {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 11px;
         color: var(--dim);
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        padding: 2px 8px;
         white-space: nowrap;
       }
       .badge {
         font-size: 11px;
         color: var(--accent);
-        background: var(--accent-soft);
-        border: 1px solid rgba(183, 155, 255, 0.3);
-        border-radius: 999px;
-        padding: 2px 8px;
         white-space: nowrap;
       }
       .controls {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
       }
       .seg {
         display: inline-flex;
+        align-items: center;
         background: var(--surface);
         border: 1px solid var(--border);
-        border-radius: 7px;
+        border-radius: 6px;
         padding: 2px;
         gap: 2px;
       }
@@ -101,8 +94,8 @@
         color: var(--dim);
         font: inherit;
         font-size: 12px;
-        padding: 4px 9px;
-        border-radius: 5px;
+        padding: 4px 8px;
+        border-radius: 4px;
         cursor: pointer;
         text-decoration: none;
         white-space: nowrap;
@@ -130,9 +123,31 @@
         border-color: var(--border);
         color: var(--text);
       }
-      button.plain:hover,
+      button.plain:hover:not(:disabled),
       a.btn.plain:hover {
         border-color: #3c4660;
+      }
+      select.vp-select {
+        appearance: auto;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        font: inherit;
+        font-size: 12px;
+        padding: 4px 6px;
+        height: 27px;
+        cursor: pointer;
+      }
+      select.vp-select:hover {
+        border-color: #3c4660;
+      }
+      button.scale-btn {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        min-width: 72px;
+        justify-content: center;
+        padding: 4px 7px;
       }
       .toggle {
         display: inline-flex;
@@ -143,7 +158,7 @@
         padding: 4px 8px;
         background: var(--surface);
         border: 1px solid var(--border);
-        border-radius: 7px;
+        border-radius: 6px;
         cursor: pointer;
         user-select: none;
       }
@@ -154,8 +169,8 @@
       .routesbar {
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 6px 12px;
+        gap: 2px;
+        padding: 0 12px;
         background: #0e1118;
         border-bottom: 1px solid var(--border);
         overflow-x: auto;
@@ -166,20 +181,27 @@
         color: var(--dim);
         text-transform: uppercase;
         letter-spacing: 0.05em;
-        margin-right: 4px;
+        margin-right: 8px;
+        padding: 6px 0;
       }
       .route-btn {
-        background: var(--surface);
-        border: 1px solid var(--border);
+        background: transparent;
+        border: none;
+        border-bottom: 2px solid transparent;
+        border-radius: 0;
         color: var(--dim);
-        padding: 3px 9px;
-        border-radius: 999px;
+        padding: 6px 10px;
         font-size: 12px;
+      }
+      .route-btn:hover {
+        background: rgba(255, 255, 255, 0.03);
+        color: var(--text);
       }
       .route-btn.active {
         color: var(--text);
-        background: var(--accent-soft);
-        border-color: rgba(183, 155, 255, 0.4);
+        background: transparent;
+        border-color: transparent;
+        border-bottom-color: var(--accent);
       }
       .flip-hint {
         margin-left: auto;
@@ -188,6 +210,7 @@
         gap: 6px;
         font-size: 12px;
         color: var(--dim);
+        padding: 4px 0;
       }
       .flip-hint.show {
         display: inline-flex;
@@ -208,7 +231,7 @@
         gap: 8px;
         padding: 8px;
         background: var(--bg);
-        overflow: auto;
+        overflow: hidden;
       }
       .stage.mode-split {
         grid-template-columns: 1fr 1fr;
@@ -228,7 +251,7 @@
         min-height: 0;
         background: #090b0f;
         border: 1px solid var(--border);
-        border-radius: 8px;
+        border-radius: 6px;
         overflow: hidden;
       }
       .pane.hidden {
@@ -260,6 +283,7 @@
         width: 8px;
         height: 8px;
         border-radius: 50%;
+        flex-shrink: 0;
       }
       .dot.before {
         background: var(--before);
@@ -276,6 +300,12 @@
         font-size: 11px;
         color: var(--dim);
       }
+      .pane-size {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        color: var(--dim);
+        white-space: nowrap;
+      }
       .pane-hash {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 11px;
@@ -289,30 +319,56 @@
       .frame-wrap {
         flex: 1;
         min-height: 0;
+        min-width: 0;
         display: flex;
-        justify-content: center;
-        align-items: stretch;
         background: #07080c;
         overflow: auto;
+        position: relative;
       }
-      iframe {
+      .stage.is-scaled .frame-wrap {
+        padding: 12px;
+      }
+      .stage.is-fill .frame-wrap {
+        padding: 0;
+        overflow: hidden;
+      }
+      .frame-stage {
+        position: relative;
+        flex: 0 0 auto;
+        margin: auto;
+        overflow: hidden;
+        background: #0a0b0f;
+        box-sizing: content-box;
+      }
+      .stage.is-fill .frame-stage {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+      }
+      .stage.is-desktop-frame .frame-stage {
+        border-radius: 6px;
+        border: 1px solid #2b3245;
+        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+      }
+      .stage.is-phone-frame .frame-stage {
+        border-radius: 24px;
+        border: 5px solid #232838;
+        box-shadow: 0 16px 44px rgba(0, 0, 0, 0.55);
+      }
+      .frame-stage iframe {
+        position: absolute;
+        top: 0;
+        left: 0;
         width: 100%;
         height: 100%;
         border: 0;
         background: #0a0b0f;
+        transform-origin: 0 0;
       }
-      .stage.viewport-phone .frame-wrap {
-        align-items: center;
-        padding: 16px;
-      }
-      .stage.viewport-phone iframe {
-        width: 390px;
-        height: 844px;
-        max-height: 100%;
-        flex: 0 0 auto;
-        border-radius: 26px;
-        border: 6px solid #232838;
-        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+      .stage.is-fill .frame-stage iframe {
+        width: 100%;
+        height: 100%;
+        transform: none;
       }
       @media (max-width: 900px) {
         .stage.mode-split {
@@ -327,8 +383,8 @@
       <header class="topbar">
         <div class="brand">
           <span class="title" id="demo-title">dither-chat PR Demo</span>
-          <span class="meta-pill" id="demo-meta" hidden></span>
-          <span class="badge">Static client-side demo · invented data</span>
+          <span class="meta-info" id="demo-meta" hidden></span>
+          <span class="badge">Static demo · invented data</span>
         </div>
         <div class="controls">
           <div class="seg" role="group" aria-label="Layout mode">
@@ -337,10 +393,29 @@
             <button type="button" data-mode="before">Before</button>
             <button type="button" data-mode="after">After</button>
           </div>
-          <div class="seg" role="group" aria-label="Viewport size">
-            <button type="button" data-viewport="desktop">Desktop</button>
-            <button type="button" data-viewport="phone">Phone</button>
+          <div class="seg" role="group" aria-label="Screen type">
+            <button type="button" data-vp-group="full" title="Full-screen desktop monitor">Full</button>
+            <button type="button" data-vp-group="half" title="Half-screen tiled desktop window">Half</button>
+            <button type="button" data-vp-group="phone" title="Phone viewport (390×844)">Phone</button>
+            <button type="button" data-vp-group="fill" title="Fill pane at native 1:1 pixels">Fill</button>
           </div>
+          <select class="vp-select" id="viewport-select" aria-label="Monitor preset">
+            <optgroup label="Full screen">
+              <option value="1440x900">1440×900 · Laptop</option>
+              <option value="1920x1080">1920×1080 · 1080p</option>
+              <option value="2560x1440">2560×1440 · 1440p</option>
+            </optgroup>
+            <optgroup label="Half screen">
+              <option value="960x1020">960×1020 · Half 1080p</option>
+              <option value="1280x1380">1280×1380 · Half 1440p</option>
+              <option value="1280x800">1280×800 · Compact</option>
+            </optgroup>
+            <optgroup label="Other">
+              <option value="phone">390×844 · Phone</option>
+              <option value="fill">Fill pane (1:1)</option>
+            </optgroup>
+          </select>
+          <button type="button" class="plain scale-btn" id="btn-scale" title="Toggle auto-fit scaling vs 100% native pixels">Fit</button>
           <div class="seg" role="group" aria-label="Theme">
             <button type="button" data-theme="dither-dark">Dark</button>
             <button type="button" data-theme="dither-light">Light</button>
@@ -350,14 +425,14 @@
             Sync nav
           </label>
           <button type="button" class="plain" id="btn-reset" title="Reload both demos fresh">Reset</button>
-          <a class="btn plain" id="open-before" href="./before/" target="_blank" rel="noopener">Open Before ↗</a>
-          <a class="btn plain" id="open-after" href="./after/" target="_blank" rel="noopener">Open After ↗</a>
+          <a class="btn plain" id="open-before" href="./before/" target="_blank" rel="noopener">Before ↗</a>
+          <a class="btn plain" id="open-after" href="./after/" target="_blank" rel="noopener">After ↗</a>
         </div>
       </header>
 
       <nav class="routesbar" aria-label="Preset screens">
         <span class="routes-label">Screens</span>
-        <div id="route-buttons" style="display: inline-flex; gap: 6px; align-items: center"></div>
+        <div id="route-buttons" style="display: inline-flex; gap: 2px; align-items: center"></div>
         <span class="flip-hint" id="flip-hint">
           Showing <strong id="flip-side-label">After</strong> ·
           <button type="button" class="plain" id="btn-flip-now">Flip (<kbd>Space</kbd>)</button>
@@ -365,16 +440,19 @@
         </span>
       </nav>
 
-      <main class="stage mode-split viewport-desktop" id="stage">
+      <main class="stage mode-split" id="stage">
         <section class="pane" id="pane-before">
           <div class="pane-head">
             <span class="dot before"></span>
             <span class="pane-name">Before</span>
             <span class="pane-sha" id="sha-before"></span>
+            <span class="pane-size" id="size-before"></span>
             <span class="pane-hash" id="hash-before"></span>
           </div>
-          <div class="frame-wrap">
-            <iframe id="frame-before" title="Before demo"></iframe>
+          <div class="frame-wrap" id="wrap-before">
+            <div class="frame-stage" id="stage-before">
+              <iframe id="frame-before" title="Before demo"></iframe>
+            </div>
           </div>
         </section>
         <section class="pane" id="pane-after">
@@ -382,10 +460,13 @@
             <span class="dot after"></span>
             <span class="pane-name">After</span>
             <span class="pane-sha" id="sha-after"></span>
+            <span class="pane-size" id="size-after"></span>
             <span class="pane-hash" id="hash-after"></span>
           </div>
-          <div class="frame-wrap">
-            <iframe id="frame-after" title="After demo"></iframe>
+          <div class="frame-wrap" id="wrap-after">
+            <div class="frame-stage" id="stage-after">
+              <iframe id="frame-after" title="After demo"></iframe>
+            </div>
           </div>
         </section>
       </main>
@@ -393,12 +474,66 @@
 
     <script>
       (() => {
+        const VIEWPORTS = {
+          '1440x900': { group: 'full', w: 1440, h: 900, kind: 'desktop' },
+          '1920x1080': { group: 'full', w: 1920, h: 1080, kind: 'desktop' },
+          '2560x1440': { group: 'full', w: 2560, h: 1440, kind: 'desktop' },
+          '960x1020': { group: 'half', w: 960, h: 1020, kind: 'desktop' },
+          '1280x1380': { group: 'half', w: 1280, h: 1380, kind: 'desktop' },
+          '1280x800': { group: 'half', w: 1280, h: 800, kind: 'desktop' },
+          phone: { group: 'phone', w: 390, h: 844, kind: 'phone' },
+          fill: { group: 'fill', w: null, h: null, kind: 'fill' },
+        };
+
+        const VIEWPORT_ALIASES = {
+          desktop: '1440x900',
+          full: '1440x900',
+          laptop: '1440x900',
+          '1080p': '1920x1080',
+          '1440p': '2560x1440',
+          half: '960x1020',
+          'half-1080p': '960x1020',
+          'half-1440p': '1280x1380',
+          compact: '1280x800',
+          phone: 'phone',
+          fill: 'fill',
+        };
+
+        function resolveViewportKey(raw) {
+          if (!raw) return '1440x900';
+          const key = String(raw).trim().toLowerCase();
+          if (VIEWPORTS[key]) return key;
+          if (VIEWPORT_ALIASES[key]) return VIEWPORT_ALIASES[key];
+          const m = /^(\d{3,4})x(\d{3,4})$/.exec(key);
+          if (m) {
+            const w = Math.max(320, Math.min(3840, Number(m[1])));
+            const h = Math.max(400, Math.min(2160, Number(m[2])));
+            const customKey = `${w}x${h}`;
+            VIEWPORTS[customKey] = {
+              group: w <= 480 ? 'phone' : w <= 1280 ? 'half' : 'full',
+              w,
+              h,
+              kind: w <= 480 ? 'phone' : 'desktop',
+            };
+            return customKey;
+          }
+          return '1440x900';
+        }
+
         const params = new URLSearchParams(location.search);
         const stage = document.getElementById('stage');
         const paneBefore = document.getElementById('pane-before');
         const paneAfter = document.getElementById('pane-after');
+        const wrapBefore = document.getElementById('wrap-before');
+        const wrapAfter = document.getElementById('wrap-after');
+        const stageBefore = document.getElementById('stage-before');
+        const stageAfter = document.getElementById('stage-after');
         const frameBefore = document.getElementById('frame-before');
         const frameAfter = document.getElementById('frame-after');
+        const sizeBefore = document.getElementById('size-before');
+        const sizeAfter = document.getElementById('size-after');
+        const vpSelect = document.getElementById('viewport-select');
+        const scaleBtn = document.getElementById('btn-scale');
         const syncCheckbox = document.getElementById('sync-nav');
         const routeContainer = document.getElementById('route-buttons');
         const flipHint = document.getElementById('flip-hint');
@@ -406,10 +541,19 @@
         const openBefore = document.getElementById('open-before');
         const openAfter = document.getElementById('open-after');
 
+        const initialVp = resolveViewportKey(params.get('viewport'));
+        const lastByGroup = {
+          full: VIEWPORTS[initialVp].group === 'full' ? initialVp : '1440x900',
+          half: VIEWPORTS[initialVp].group === 'half' ? initialVp : '960x1020',
+          phone: 'phone',
+          fill: 'fill',
+        };
+
         const state = {
           sides: ['before', 'after'],
-          mode: params.get('mode') || 'split',
-          viewport: params.get('viewport') === 'phone' ? 'phone' : 'desktop',
+          mode: ['split', 'flip', 'before', 'after'].includes(params.get('mode') || '') ? params.get('mode') : 'split',
+          viewport: initialVp,
+          scaleMode: params.get('scale') === '1' || params.get('scale') === '100' ? '100' : 'fit',
           theme: params.get('theme') === 'dither-light' ? 'dither-light' : 'dither-dark',
           route: params.get('route') || '#/inbox',
           flipShowing: 'after',
@@ -425,6 +569,15 @@
         const paneHash = { before: state.route, after: state.route };
         let lastActiveSide = 'after';
         let reloadEpoch = 0;
+        let layoutRaf = 0;
+
+        function ensureSelectOption(vpKey) {
+          if ([...vpSelect.options].some((o) => o.value === vpKey)) return;
+          const opt = document.createElement('option');
+          opt.value = vpKey;
+          opt.textContent = `${vpKey} · Custom`;
+          vpSelect.appendChild(opt);
+        }
 
         function frameUrl(side, hash, epoch = 0) {
           const u = new URL(`./${side}/`, location.href);
@@ -439,6 +592,8 @@
           const u = new URL(location.href);
           u.searchParams.set('mode', state.mode);
           u.searchParams.set('viewport', state.viewport);
+          if (state.scaleMode === '100') u.searchParams.set('scale', '1');
+          else u.searchParams.delete('scale');
           u.searchParams.set('theme', state.theme);
           u.searchParams.set('route', state.route);
           history.replaceState(null, '', u.pathname + u.search);
@@ -449,11 +604,103 @@
           openAfter.href = frameUrl('after', paneHash.after);
         }
 
+        function layoutFrames() {
+          layoutRaf = 0;
+          const vp = VIEWPORTS[state.viewport] || VIEWPORTS['1440x900'];
+
+          if (vp.kind === 'fill' || !vp.w || !vp.h) {
+            for (const [st, fr] of [
+              [stageBefore, frameBefore],
+              [stageAfter, frameAfter],
+            ]) {
+              st.style.width = '';
+              st.style.height = '';
+              fr.style.width = '';
+              fr.style.height = '';
+              fr.style.transform = '';
+            }
+            const bw = Math.round(wrapBefore.clientWidth);
+            const bh = Math.round(wrapBefore.clientHeight);
+            const aw = Math.round(wrapAfter.clientWidth);
+            const ah = Math.round(wrapAfter.clientHeight);
+            sizeBefore.textContent = bw && bh ? `${bw}×${bh}` : '';
+            sizeAfter.textContent = aw && ah ? `${aw}×${ah}` : '';
+            scaleBtn.textContent = '1:1';
+            scaleBtn.disabled = true;
+            stage.dataset.viewportW = String(aw || bw || 0);
+            stage.dataset.viewportH = String(ah || bh || 0);
+            stage.dataset.scale = '1';
+            return;
+          }
+
+          const visibleWraps = [];
+          if (!paneBefore.classList.contains('hidden')) visibleWraps.push(wrapBefore);
+          if (!paneAfter.classList.contains('hidden')) visibleWraps.push(wrapAfter);
+
+          // Account for .frame-wrap padding (12px * 2) and .frame-stage border (1px * 2 desktop, 5px * 2 phone).
+          const pad = 24 + (vp.kind === 'phone' ? 10 : 2);
+          let availW = Infinity;
+          let availH = Infinity;
+          for (const w of visibleWraps) {
+            if (w.clientWidth > 0) availW = Math.min(availW, w.clientWidth - pad);
+            if (w.clientHeight > 0) availH = Math.min(availH, w.clientHeight - pad);
+          }
+          if (!Number.isFinite(availW) || availW < 120) availW = 640;
+          if (!Number.isFinite(availH) || availH < 120) availH = 480;
+
+          const fitScale = Math.min(availW / vp.w, availH / vp.h, 1);
+          const scale = state.scaleMode === '100' ? 1 : Math.max(0.1, fitScale);
+          const scaledW = Math.floor(vp.w * scale);
+          const scaledH = Math.floor(vp.h * scale);
+          const transform = scale >= 0.9999 ? 'none' : `scale(${scale.toFixed(6)})`;
+
+          for (const [st, fr] of [
+            [stageBefore, frameBefore],
+            [stageAfter, frameAfter],
+          ]) {
+            st.style.width = `${scaledW}px`;
+            st.style.height = `${scaledH}px`;
+            fr.style.width = `${vp.w}px`;
+            fr.style.height = `${vp.h}px`;
+            fr.style.transform = transform;
+          }
+
+          const pct = Math.round(scale * 100);
+          const readout = `${vp.w}×${vp.h} · ${pct}%`;
+          sizeBefore.textContent = readout;
+          sizeAfter.textContent = readout;
+          scaleBtn.disabled = false;
+          scaleBtn.textContent = state.scaleMode === '100' ? '100%' : `Fit · ${pct}%`;
+          scaleBtn.classList.toggle('active', state.scaleMode === '100');
+          stage.dataset.viewportW = String(vp.w);
+          stage.dataset.viewportH = String(vp.h);
+          stage.dataset.scale = scale.toFixed(4);
+        }
+
+        function scheduleLayout() {
+          if (layoutRaf) return;
+          layoutRaf = requestAnimationFrame(layoutFrames);
+        }
+
+        function setViewport(vpKey) {
+          const resolved = resolveViewportKey(vpKey);
+          state.viewport = resolved;
+          const vp = VIEWPORTS[resolved];
+          if (vp && (vp.group === 'full' || vp.group === 'half')) {
+            lastByGroup[vp.group] = resolved;
+          }
+          renderControls();
+        }
+
         function renderControls() {
           const hasBefore = state.sides.includes('before');
           const hasAfter = state.sides.includes('after');
           if (!hasBefore && state.mode !== 'after') state.mode = 'after';
           if (!hasAfter && state.mode !== 'before') state.mode = 'before';
+
+          const vp = VIEWPORTS[state.viewport] || VIEWPORTS['1440x900'];
+          ensureSelectOption(state.viewport);
+          vpSelect.value = state.viewport;
 
           document.querySelectorAll('[data-mode]').forEach((btn) => {
             const m = btn.dataset.mode;
@@ -465,8 +712,8 @@
             btn.disabled = disabled;
             btn.classList.toggle('active', m === state.mode);
           });
-          document.querySelectorAll('[data-viewport]').forEach((btn) => {
-            btn.classList.toggle('active', btn.dataset.viewport === state.viewport);
+          document.querySelectorAll('[data-vp-group]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.vpGroup === vp.group);
           });
           document.querySelectorAll('[data-theme]').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.theme === state.theme);
@@ -478,7 +725,13 @@
           openBefore.style.display = hasBefore ? '' : 'none';
           openAfter.style.display = hasAfter ? '' : 'none';
 
-          stage.className = `stage mode-${state.mode} viewport-${state.viewport}`;
+          const frameClass =
+            vp.kind === 'fill'
+              ? 'is-fill'
+              : vp.kind === 'phone'
+                ? 'is-scaled is-phone-frame'
+                : 'is-scaled is-desktop-frame';
+          stage.className = `stage mode-${state.mode} viewport-${vp.kind} ${frameClass}`;
           paneBefore.classList.toggle('hidden', !hasBefore || state.mode === 'after');
           paneAfter.classList.toggle('hidden', !hasAfter || state.mode === 'before');
 
@@ -492,6 +745,7 @@
 
           updateOpenLinks();
           updateQueryUrl();
+          layoutFrames();
         }
 
         function loadFrames() {
@@ -542,12 +796,18 @@
             renderControls();
           }),
         );
-        document.querySelectorAll('[data-viewport]').forEach((btn) =>
+        document.querySelectorAll('[data-vp-group]').forEach((btn) =>
           btn.addEventListener('click', () => {
-            state.viewport = btn.dataset.viewport;
-            renderControls();
+            const g = btn.dataset.vpGroup;
+            setViewport(lastByGroup[g] || g);
           }),
         );
+        vpSelect.addEventListener('change', () => setViewport(vpSelect.value));
+        scaleBtn.addEventListener('click', () => {
+          if (scaleBtn.disabled) return;
+          state.scaleMode = state.scaleMode === '100' ? 'fit' : '100';
+          renderControls();
+        });
         document.querySelectorAll('[data-theme]').forEach((btn) =>
           btn.addEventListener('click', () => setTheme(btn.dataset.theme)),
         );
@@ -621,6 +881,14 @@
           renderControls();
         });
 
+        if (typeof ResizeObserver === 'function') {
+          const ro = new ResizeObserver(scheduleLayout);
+          ro.observe(stage);
+          ro.observe(wrapBefore);
+          ro.observe(wrapAfter);
+        }
+        window.addEventListener('resize', scheduleLayout);
+
         async function init() {
           let meta = null;
           try {
@@ -649,7 +917,7 @@
           }
 
           const routes =
-            (meta && Array.isArray(meta.routes) && meta.routes.length
+            meta && Array.isArray(meta.routes) && meta.routes.length
               ? meta.routes
               : [
                   { label: 'Inbox', hash: '#/inbox' },
@@ -657,7 +925,7 @@
                   { label: 'Feed', hash: '#/feed' },
                   { label: 'People Graph', hash: '#/people/graph' },
                   { label: 'Settings', hash: '#/settings' },
-                ]);
+                ];
 
           if (!params.get('route') && routes[0]?.hash) state.route = normalizeHash(routes[0].hash);
           paneHash.before = state.route;
