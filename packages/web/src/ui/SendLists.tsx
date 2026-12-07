@@ -6,10 +6,11 @@ import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, sendLaterProblem } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { authorName, convTitle, plainBody } from '../model.ts';
-import { cancelScheduled, editScheduled, fromLocalInput, laterChoices, loadSaved, loadScheduled, scheduled, sendScheduledNow, toLocalInput, unsaveOnNetwork, whenWords } from '../sending.ts';
+import { cancelScheduled, editScheduled, laterChoices, loadSaved, loadScheduled, scheduled, sendScheduledNow, unsaveOnNetwork, whenWords } from '../sending.ts';
 import { db, go, metaRev } from '../state.ts';
 import { Modal } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { DateTimePicker } from './kit/index.ts';
 import type { SendPanel } from './SendExtras.tsx';
 import './sendlists.css';
 
@@ -22,29 +23,28 @@ export function SendPanelView({ panel, onClose }: { panel: SendPanel; onClose: (
 // ------------------------------------------------------------------ the time
 
 function LaterPicker({ title, initial, onPick, onClose }: { title: string; initial?: number; onPick: (t: number) => void; onClose: () => void }) {
-  const now = Date.now();
-  const [value, setValue] = useState(toLocalInput(initial ?? now + 3_600_000));
-  const at = fromLocalInput(value);
-  const problem = sendLaterProblem(at ?? NaN, Date.now());
+  const [openedAt] = useState(() => Date.now());
+  const [at, setAt] = useState(() => initial ?? openedAt + 3_600_000);
+  const problem = sendLaterProblem(at, Date.now());
   return (
     <Modal title={title} onClose={onClose}>
       <div class="send-lists">
       <div class="later-picker">
         <div class="later-choices">
-          {laterChoices(now).map((c) => (
+          {laterChoices(openedAt).map((c) => (
             <button class="btn" data-track="send later (choice)" onClick={() => onPick(c.at)}>
               {c.label}
             </button>
           ))}
         </div>
-        <label class="later-custom">
+        <div class="later-custom">
           <span>Or pick a time</span>
-          <input type="datetime-local" value={value} min={toLocalInput(now + 60_000)} onInput={(e) => setValue((e.target as HTMLInputElement).value)} />
-        </label>
-        {at !== null && problem && <p class="form-error">{problem}</p>}
+          <DateTimePicker value={at} min={openedAt + 60_000} onChange={setAt} aria-label="Send time" />
+        </div>
+        {problem && <p class="form-error">{problem}</p>}
         <p class="muted small">The hub sends it then, from the same account. If that account is not connected, it waits; more than half an hour late, it waits for you to say so.</p>
         <div class="later-actions">
-          <button class="btn primary" data-track="send later (custom)" disabled={at === null || !!problem} onClick={() => at !== null && onPick(at)}>
+          <button class="btn primary" data-track="send later (custom)" disabled={!!problem} onClick={() => onPick(at)}>
             Schedule
           </button>
         </div>
@@ -93,9 +93,8 @@ function ScheduledRow({ v, showPlace, editing, onEdit, onOpen }: { v: P.Schedule
   const c = db.conversations.get(v.conversationId);
   const acc = db.accounts.get(v.accountId);
   const [body, setBody] = useState(v.body);
-  const [when, setWhen] = useState(toLocalInput(Math.max(v.dueAt, Date.now() + 5 * 60_000)));
-  const at = fromLocalInput(when);
-  const problem = sendLaterProblem(at ?? NaN, Date.now());
+  const [at, setAt] = useState(() => Math.max(v.dueAt, Date.now() + 5 * 60_000));
+  const problem = sendLaterProblem(at, Date.now());
   const hub = v.where === 'hub';
   return (
     <li class={`scheduled-row ${v.state}`}>
@@ -117,8 +116,8 @@ function ScheduledRow({ v, showPlace, editing, onEdit, onOpen }: { v: P.Schedule
       {editing ? (
         <div class="scheduled-edit">
           <textarea rows={3} value={body} onInput={(e) => setBody((e.target as HTMLTextAreaElement).value)} />
-          <input type="datetime-local" value={when} onInput={(e) => setWhen((e.target as HTMLInputElement).value)} />
-          {at !== null && problem && <p class="form-error">{problem}</p>}
+          <DateTimePicker value={at} min={Date.now() + 60_000} onChange={setAt} aria-label="New send time" />
+          {problem && <p class="form-error">{problem}</p>}
           <div class="later-actions">
             <button class="btn" onClick={() => onEdit(false)}>
               Keep as it was
@@ -126,9 +125,9 @@ function ScheduledRow({ v, showPlace, editing, onEdit, onOpen }: { v: P.Schedule
             <button
               class="btn primary"
               data-track="scheduled (save edit)"
-              disabled={at === null || !!problem || !body.trim()}
+              disabled={!!problem || !body.trim()}
               onClick={async () => {
-                if (await editScheduled(v.id, { body, dueAt: at! })) onEdit(false);
+                if (await editScheduled(v.id, { body, dueAt: at })) onEdit(false);
               }}
             >
               Save
