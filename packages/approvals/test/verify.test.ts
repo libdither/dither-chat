@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { type Ask, approvalTrailers, displayHash, mergePayload, newId, parseKeys, parseStatement, policyPayload, sha256hex, statementText, verifySignature, keysLine, checkSigned } from '../src/statement.ts';
+import { type Ask, approvalTrailers, cardPayload, checkSigned, displayHash, keysLine, mergePayload, newId, parseKeys, parsePayload, parseStatement, policyPayload, readCard, sha256hex, statementText, verifySignature } from '../src/statement.ts';
 import { diffHash, verifyCommit, verifyRange } from '../src/verify.ts';
 import { commitFile, FakeDevice, sh, tempRepo } from './helpers.ts';
 
@@ -52,6 +52,23 @@ describe('statement', () => {
     const line = keysLine(d.key());
     expect(parseKeys(`# a comment\n${line}\n`)).toEqual([d.key()]);
     expect(parseKeys(line.replace(/ [0-9a-f:]{23} /, ' 00:00:00:00:00:00:00:00 '))).toBeString();
+  });
+
+  test('card payloads round trip, validate rules, and sign', async () => {
+    const d = await FakeDevice.make();
+    const payload = cardPayload({ account: 'acc_demo1234', op: 'create', memo: 'Acme Cloud', type: 'MERCHANT_LOCKED', limitCents: 500, limitDuration: 'MONTHLY' });
+    const parsed = parsePayload(payload);
+    expect(typeof parsed).toBe('object');
+    expect(readCard(parsed as any)).toEqual({ account: 'acc_demo1234', op: 'create', memo: 'Acme Cloud', type: 'MERCHANT_LOCKED', limitCents: 500, limitDuration: 'MONTHLY' });
+    const a = ask('card', payload);
+    const { statement, signature } = await d.answer(a, 'approve');
+    expect((await checkSigned(statement, signature, [d.key()], { kind: 'card', payload })).ok).toBe(true);
+    // Tampering with the spend limit fails payload verification.
+    expect((await checkSigned(statement, signature, [d.key()], { kind: 'card', payload: payload.replace('500', '50000') })).ok).toBe(false);
+    // Validation rejects missing card-id on close, card-id on create, or unpaired limit fields.
+    expect(readCard(parsePayload('dither-card-v1\naccount acc_1\nop close\n') as any)).toBeString();
+    expect(readCard(parsePayload('dither-card-v1\naccount acc_1\nop create\ncard-id c1\nmemo X\ntype SINGLE_USE\n') as any)).toBeString();
+    expect(readCard(parsePayload('dither-card-v1\naccount acc_1\nop create\nmemo X\ntype SINGLE_USE\nlimit-cents 500\n') as any)).toBeString();
   });
 });
 

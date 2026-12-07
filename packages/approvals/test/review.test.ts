@@ -9,7 +9,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ActionSpec, Hub, RequestView } from '../src/client.ts';
-import { pushRefusal, type ReviewHub, Reviewer, reviewCommand } from '../src/review.ts';
+import { formatMergeAsk, hostsFromFiles, parseReviewCommits, pushRefusal, type ReviewHub, Reviewer, reviewCommand } from '../src/review.ts';
 import { type Ask, askText, cleanTitle, displayHash, keysLine, newId, sha256hex, type Kind } from '../src/statement.ts';
 import { verifyCommit } from '../src/verify.ts';
 import { FakeDevice, sh } from './helpers.ts';
@@ -114,7 +114,8 @@ describe('review', () => {
     ciPasses(head);
     await bot.tick();
     const [req] = hub.waiting();
-    expect(req!.title).toBe('Merge review/fix into main (sys)');
+    expect(req!.title).toBe('sys: agent: fix (review/fix)');
+    expect(req!.body).toContain('What changed:');
     expect(req!.body).toContain('host-a ok');
     expect(req!.payload).toContain(`head ${head}`);
     expect(req!.topic).toBe('sys:review/fix');
@@ -260,5 +261,28 @@ describe('review', () => {
   test("a refused push is said in the remote's words", () => {
     expect(pushRefusal('remote: error: GH006: Protected branch update failed for refs/heads/main.        \nremote: error: Commits must have verified signatures.        \nTo example.com:o/r.git\n ! [remote rejected] abc -> main (protected branch hook declined)\nerror: failed to push some refs\n')).toBe('GH006: Protected branch update failed for refs/heads/main. Commits must have verified signatures.');
     expect(pushRefusal('To ../r.git\n ! [rejected]        abc -> main (fetch first)\nerror: failed to push some refs\nhint: Updates were rejected\n')).toBe('! [rejected] abc -> main (fetch first)');
+  });
+
+  test('formatMergeAsk summarizes hosts, commit bodies, files, and CI cleanly', () => {
+    expect(hostsFromFiles(['cells/nixos/hosts/box-a/default.nix', 'cells/nixos/hosts/box-b/power.nix', 'cells/nixos/profiles/services/backup.nix'])).toEqual(['box-a', 'box-b']);
+    const commits = parseReviewCommits('abc1234\x1fbackups: switch to restic\x1f- Add nightly timer\n- Drop old cron\nSigned-off-by: Agent <a@example.com>\x1e');
+    expect(commits).toEqual([{ sha: 'abc1234', subject: 'backups: switch to restic', body: '- Add nightly timer\n- Drop old cron' }]);
+    const { title, body } = formatMergeAsk({
+      repo: 'sys-conf',
+      target: 'main',
+      branch: 'review/backups',
+      base: '1111111111111111111111111111111111111111',
+      head: '2222222222222222222222222222222222222222',
+      commits,
+      files: ['cells/nixos/hosts/box-a/default.nix', 'cells/nixos/profiles/services/backup.nix'],
+      stat: ' cells/nixos/hosts/box-a/default.nix | 2 +\n 2 files changed, 42 insertions(+), 3 deletions(-)',
+      shortstat: '2 files changed, 42 insertions(+), 3 deletions(-)',
+      ci: { lines: ['box-a ok /nix/store/aaaa-nixos-system-box-a'], failed: false },
+    });
+    expect(title).toBe('sys-conf: backups: switch to restic (review/backups)');
+    expect(body).toContain('Summary: Hosts: box-a · 2 files (+42/-3) · CI: box-a ok');
+    expect(body).toContain('• backups: switch to restic (abc1234)');
+    expect(body).toContain('  - Add nightly timer');
+    expect(body).not.toContain('Signed-off-by');
   });
 });

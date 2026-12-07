@@ -90,6 +90,15 @@ function Access({ access, managerUrl }: { access: P.NoticeAccessState; managerUr
   );
 }
 
+function approvalPreview(body: string): string {
+  const lines = body.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  if (/^Summary:/i.test(lines[0]!)) return lines[0]!.replace(/^Summary:\s*/i, '');
+  const reason = lines.find((l) => /^Reason:/i.test(l));
+  if (reason) return reason.replace(/^Reason:\s*/i, '');
+  return lines[0]!;
+}
+
 function NoticeRow({ n, open, focused, onToggle }: { n: P.NoticeView; open: boolean; focused: boolean; onToggle: () => void }) {
   const tier = tierOf(n);
   const reasons = n.triage?.reasons ?? [];
@@ -116,7 +125,7 @@ function NoticeRow({ n, open, focused, onToggle }: { n: P.NoticeView; open: bool
             {n.context ? ` · ${n.context}` : ''} · {ago(n.at)}
           </span>
           <span class="notice-title">{n.title}</span>
-          {n.body && <span class="notice-body">{n.body}</span>}
+          {n.body && !(n.approval && open) && <span class="notice-body">{n.approval ? approvalPreview(n.body) : n.body}</span>}
           <span class="notice-why">
             <span class={`notice-tier tier-${tier ?? 'none'}`}>{tierLabel(tier)}</span> {reasons[0] ?? ''}
           </span>

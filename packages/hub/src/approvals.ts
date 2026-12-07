@@ -31,6 +31,7 @@ import {
   NAME_RE,
   newId,
   parsePayload,
+  readCard,
   readMerge,
   readPolicy,
   sha256hex,
@@ -314,7 +315,8 @@ export class Approvals {
       if (typeof p === 'string') throw new ApprovalError(p);
       if (kind === 'merge' && typeof readMerge(p) === 'string') throw new ApprovalError(readMerge(p) as string);
       if (kind === 'policy' && typeof readPolicy(p) === 'string') throw new ApprovalError(readPolicy(p) as string);
-    } else if (kind === 'merge' || kind === 'policy') throw new ApprovalError(`a ${kind} needs its payload`);
+      if (kind === 'card' && typeof readCard(p) === 'string') throw new ApprovalError(readCard(p) as string);
+    } else if (kind === 'merge' || kind === 'policy' || kind === 'card') throw new ApprovalError(`a ${kind} needs its payload`);
     const actions = kind === 'alert' ? [] : actionsOf(b.actions);
     const urgency: Urgency = b.urgency === 'high' || b.urgency === 'normal' || b.urgency === 'low' ? b.urgency : kind === 'alert' ? 'normal' : 'high';
     const expiresIn = typeof b.expiresIn === 'number' && Number.isFinite(b.expiresIn) ? Math.min(Math.max(b.expiresIn, 60), 7 * 86_400) : 3600;
