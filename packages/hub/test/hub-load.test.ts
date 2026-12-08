@@ -21,6 +21,8 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { ActivityStore } from '../src/activity.ts';
+import { Attention } from '../src/attention.ts';
+import { chatElsewhere } from '../src/elsewhere.ts';
 import { Journal } from '../src/journal.ts';
 import { mailAttention } from '../src/mail/attention.ts';
 import { FakeMailBackend } from '../src/mail/fake.ts';
@@ -380,5 +382,118 @@ describe('hub load & query-plan gate', () => {
     } finally {
       (store.db as any).query = origQuery;
     }
+  });
+
+  test('chatElsewhere caches 90-day self-authored conversations incrementally and batches per-conversation metadata', () => {
+    const { store } = makeStore('elsewhere-batch');
+    const acc = store.createAccount({ network: 'discord', label: 'Els Discord', color: '#5865f2', adapter: 'discord' });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'me', displayName: 'Me', isSelf: true } });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'al', displayName: 'Alice' } });
+    const alicePerson = store.ensurePerson(hubId('idn', 'discord', 'al'));
+
+    // Seed 20 groups where Alice wrote and you wrote in half of them.
+    store.db.transaction(() => {
+      for (let i = 0; i < 20; i++) {
+        store.ingest(acc, { t: 'conversation', conversation: { nativeId: `g${i}`, shape: 'group', name: `Group ${i}`, participants: ['me', 'al'] } });
+        store.ingest(acc, { t: 'message', message: { nativeId: `m_al_${i}`, conversation: `g${i}`, author: 'al', ts: NOW - H + i * 1000, body: `hey ${i}`, mentionsSelf: true } });
+        if (i % 2 === 0) {
+          store.ingest(acc, { t: 'message', message: { nativeId: `m_me_${i}`, conversation: `g${i}`, author: 'me', ts: NOW - 2 * H + i * 1000, body: 'hi' } });
+        }
+      }
+    })();
+
+    // First call warms the 90-day self-authored cache.
+    const first = chatElsewhere(store, alicePerson, 0, NOW + DAY, { now: NOW });
+    expect(first.length).toBe(20);
+    expect(first.every((e) => e.awaits)).toBe(true);
+
+    // Warm second call: zero 90-day full author scans, and bounded total queries regardless of the 20 groups.
+    const { queries: warmQ } = capturePlans(store.db, () => chatElsewhere(store, alicePerson, 0, NOW + DAY, { now: NOW }));
+    expect(warmQ.some((q) => /FROM message WHERE author_id IN/i.test(q.sql))).toBe(false);
+    expect(warmQ.length).toBeLessThan(15);
+
+    // Answering in g0 updates the cache incrementally past maxRowid and immediately clears awaits for g0.
+    store.ingest(acc, { t: 'message', message: { nativeId: 'm_me_reply_0', conversation: 'g0', author: 'me', ts: NOW, body: 'got it' } });
+    const after = chatElsewhere(store, alicePerson, 0, NOW + DAY, { now: NOW });
+    const g0Id = hubId('cnv', 'discord', 'g0');
+    expect(after.find((e) => e.place === g0Id)?.awaits).toBe(false);
+    expect(after.find((e) => e.place === hubId('cnv', 'discord', 'g1'))?.awaits).toBe(true);
+  });
+
+  test('ActivityStore.pruneSliced() uses indexes and slices across batches; triage_notified_created covers rescore lookup', async () => {
+    const { store } = makeStore('prune-and-triage-idx');
+    const act = new ActivityStore(store);
+
+    // Seed 1,200 expired visits + 200 fresh visits + expired notifications & triage_input.
+    const insVisit = store.db.query(
+      `INSERT INTO visit (id, device, view, start_at, end_at, active, source, sent, reactions, history, threads, attachments, closed, updated_at)
+       VALUES (?, 'dev1', 'inbox', ?, ?, 1, 'list', 0, 0, 0, 0, 0, 1, ?)`,
+    );
+    const insNotif = store.db.query(`INSERT INTO notification (id, kind, sent_at, title, body, look) VALUES (?, 'message', ?, 'T', 'B', '{}')`);
+    const insTriageIn = store.db.query(`INSERT INTO triage_input (message_id, features, at) VALUES (?, '{}', ?)`);
+    const oldAt = NOW - 400 * DAY;
+    store.db.transaction(() => {
+      for (let i = 0; i < 1200; i++) insVisit.run(`v_old_${i}`, oldAt + i, oldAt + i + 100, oldAt);
+      for (let i = 0; i < 200; i++) insVisit.run(`v_new_${i}`, NOW - H + i, NOW - H + i + 100, NOW);
+      for (let i = 0; i < 60; i++) insNotif.run(`n_old_look_${i}`, NOW - 20 * DAY + i);
+      for (let i = 0; i < 60; i++) insTriageIn.run(`ti_old_${i}`, oldAt + i);
+    })();
+
+    // Verify query plans for new indexes (zero full table scans).
+    const planVisitEnd = (store.db.query('EXPLAIN QUERY PLAN SELECT id FROM visit WHERE end_at < ? LIMIT 500').all(NOW - 365 * DAY) as { detail: string }[]).map((r) => r.detail).join('\n');
+    expect(planVisitEnd).toMatch(/visit_end\b/);
+    const planNotifLook = (store.db.query('EXPLAIN QUERY PLAN SELECT id FROM notification WHERE sent_at < ? AND look IS NOT NULL LIMIT 500').all(NOW - 14 * DAY) as { detail: string }[]).map((r) => r.detail).join('\n');
+    expect(planNotifLook).toMatch(/notification_look_sent\b/);
+    const planTriageIn = (store.db.query('EXPLAIN QUERY PLAN SELECT rowid FROM triage_input WHERE at < ? LIMIT 500').all(NOW - 365 * DAY) as { detail: string }[]).map((r) => r.detail).join('\n');
+    expect(planTriageIn).toMatch(/triage_input_at\b/);
+    const planTriageNotif = (
+      store.db
+        .query(`EXPLAIN QUERY PLAN SELECT DISTINCT m.conversation_id AS id FROM triage t JOIN message m ON m.id = t.message_id WHERE t.decision IN ('push', 'quiet', 'digest') AND t.created_at > ?`)
+        .all(NOW - 14 * DAY) as { detail: string }[]
+    )
+      .map((r) => r.detail)
+      .join('\n');
+    expect(planTriageNotif).toMatch(/triage_notified_created\b/);
+
+    // Prune sliced: yields multiple times across the 1,200 expired visits (batch 500).
+    const slices: number[] = [];
+    const removed = await act.pruneSliced(NOW, true, undefined, { clock: () => 0, budgetMs: 0, pause: async () => {}, onSlice: (n) => slices.push(n) });
+    expect(removed).toBe(1200);
+    expect(slices.length).toBeGreaterThanOrEqual(4);
+    expect(store.one<{ n: number }>('SELECT COUNT(*) AS n FROM visit')!.n).toBe(200);
+    expect(store.one<{ n: number }>('SELECT COUNT(*) AS n FROM notification WHERE look IS NOT NULL')!.n).toBe(0);
+    expect(store.one<{ n: number }>('SELECT COUNT(*) AS n FROM triage_input')!.n).toBe(0);
+  });
+
+  test('Attention.rescoreAllSliced() slices through MailAttention.rescoreSteps() across many threads', async () => {
+    const { store } = makeStore('attn-mail-sliced');
+    const fake = new FakeMailBackend();
+    const accId = 'acc_sliceMail1';
+    fake.addAccount(accId, { email: 'me@example.com', name: 'Robin Vale' });
+    const hub = new MailHub({ db: store.db, backend: fake, log: () => {}, now: () => NOW });
+    hubs.push(hub);
+    hub.start();
+    await hub.sync(accId)!.whenSynced();
+
+    const mAttn = mailAttention(hub)!;
+    const attn = new Attention(store, { now: () => NOW });
+    mAttn.connect(store, attn, () => NOW);
+
+    // Seed 150 personal inbox threads so rescoreSteps yields multiple RESCORE_STEP (64) slices.
+    const insThread = store.db.query(
+      `INSERT INTO mail_thread (id, account_id, subject_key, subject, first_at, last_at, count, unread, participants, roles, mailboxes, class, muted)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, '["inbox"]', '[]', 'personal', 0)`,
+    );
+    store.db.transaction(() => {
+      for (let i = 0; i < 150; i++) {
+        insThread.run(`mth_sl_${i}`, accId, `subj ${i}`, `Subj ${i}`, NOW - H, NOW - H + i, JSON.stringify([{ e: `p${i}@example.org`, n: `Person ${i}`, f: 1, l: NOW - H + i }]));
+      }
+    })();
+
+    const slices: number[] = [];
+    await attn.rescoreAllSliced(NOW, { clock: () => 0, budgetMs: 0, pause: async () => {}, onSlice: (n) => slices.push(n) });
+    // 150 threads with RESCORE_STEP=64 yields multiple slices beyond the 3 initial chat queries.
+    expect(slices.length).toBeGreaterThanOrEqual(7);
+    mAttn.stop();
   });
 });

@@ -23,7 +23,8 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { decayed, EXPLORE_REASON } from '@dither-chat/protocol';
-import { ALERT_PIN, emptyTally, foldMessage, freshState, PIN_FOR, sameView, scoreConversation, sumTallies, type Attention, type AttentionSource, type ConvState, type FoldMessage, type Place, type ScoreInput, type Scored, type Settled, type Tally } from '../attention.ts';
+import { ALERT_PIN, emptyTally, foldMessage, freshState, PIN_FOR, RESCORE_STEP, sameView, scoreConversation, sumTallies, type Attention, type AttentionSource, type ConvState, type FoldMessage, type Place, type ScoreInput, type Scored, type Settled, type Tally } from '../attention.ts';
+import { whole } from '../slices.ts';
 import type { Store } from '../store.ts';
 import type { MailSide } from '../rank.ts';
 import { foldMark } from '../replymarks.ts';
@@ -488,11 +489,12 @@ class MailAttention implements AttentionSource {
 
   // ---------------------------------------------------------- AttentionSource
 
-  rescore(now: number, all: boolean): { items: P.AttentionView[]; removed: string[] } {
+  *rescoreSteps(now: number, all: boolean): Generator<number, { items: P.AttentionView[]; removed: string[] }> {
     const items: P.AttentionView[] = [];
     const removed: string[] = [];
     if (!all && !this.pending.size && !this.refold.size) return { items, removed };
     const ids = all ? new Set([...this.views.keys(), ...this.candidates(now), ...this.pending, ...this.refold]) : new Set([...this.pending, ...this.refold]);
+    if (all) yield 1;
     const start = this.budgetClock();
     // Out of time: the rest waits for the next flush. At least one step each, however slow the machine is.
     let steps = 0;
@@ -507,6 +509,7 @@ class MailAttention implements AttentionSource {
       this.fold(id);
       refolded = true;
       steps++;
+      if (all && steps % RESCORE_STEP === 0) yield RESCORE_STEP;
     }
     for (const id of ids) {
       if (this.refold.has(id)) continue;
@@ -521,11 +524,11 @@ class MailAttention implements AttentionSource {
           this.views.delete(id);
           removed.push(id);
         }
-        continue;
+      } else if (!prev || !sameView(prev, v)) {
+        this.views.set(id, v);
+        items.push(v);
       }
-      if (prev && sameView(prev, v)) continue;
-      this.views.set(id, v);
-      items.push(v);
+      if (all && steps % RESCORE_STEP === 0) yield RESCORE_STEP;
     }
     // A thread merged into another goes without a recompute of its own.
     if (refolded && this.views.size) {
@@ -534,6 +537,10 @@ class MailAttention implements AttentionSource {
     }
     this.keepListed(listed);
     return { items, removed };
+  }
+
+  rescore(now: number, all: boolean): { items: P.AttentionView[]; removed: string[] } {
+    return whole(this.rescoreSteps(now, all));
   }
 
   /** mail_thread.listed follows, so the bootstrap's window carries every listed thread. */
