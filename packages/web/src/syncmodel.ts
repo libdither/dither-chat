@@ -147,7 +147,7 @@ export function putIdentity(db: Db, i: P.IdentityView): boolean {
  * in a channel (surfaces.ts) have signals of their own. An event not here is a change to the lists (state.ts
  * `applyEvents`): one that belongs here and is left out draws every row of the sidebar again each time it comes.
  */
-export const NOT_DB: ReadonlySet<P.ClientEvent['t']> = new Set<P.ClientEvent['t']>(['typing', 'notify', 'cleared', 'sync', 'readProgress', 'resync', 'sent', 'sends', 'plans', 'calendar', 'presence', 'activities', 'uploadTransform']);
+export const NOT_DB: ReadonlySet<P.ClientEvent['t']> = new Set<P.ClientEvent['t']>(['typing', 'notify', 'cleared', 'sync', 'readProgress', 'resync', 'sent', 'sends', 'plans', 'calendar', 'presence', 'activities', 'uploadTransform', 'matches']);
 
 /**
  * Whether someone arriving may be drawn somewhere already: the client holds them, they are one of a person's accounts,

@@ -324,6 +324,13 @@ interface PageTap {
 export class Store {
   readonly db: Database;
   readonly dirty = new Dirty();
+  private graphSeq = 0;
+
+  /** Monotonic token bumped whenever accounts, identities, persons, spaces, or retention change. */
+  get graphRev(): string {
+    const d = this.dirty;
+    return `${this.graphSeq}:${d.accounts.size}:${d.identities.size}:${d.persons.size}:${d.spaces.size}:${d.removed.length}`;
+  }
   /** Conversation -> the oldest new message stored since attention.ts last looked, so it can tell appends from backfill. */
   readonly ingested = new Map<string, number>();
   /**
@@ -1164,6 +1171,7 @@ export class Store {
           break;
         case 'members':
           this.members(acc, ev);
+          this.graphSeq++;
           break;
         case 'reactionsCleared': {
           const mid = hubId('msg', acc.network, ev.message);
@@ -2558,6 +2566,7 @@ export class Store {
     // Shown as before by the one kept's face, unless it had none; the face's picture, or another's where it has none.
     this.refreshFace(intoId);
     this.dirty.persons.add(intoId);
+    this.graphSeq++;
     this.dirty.removed.push({ t: 'person.removed', id: fromId });
     for (const r of this.db.query('SELECT id FROM identity WHERE person_id = ?').all(intoId) as Row[]) this.dirty.identities.add(r.id);
     this.touchDirectsOf(intoId);
@@ -2902,6 +2911,7 @@ export class Store {
     const before = this.retention();
     this.setMetaJson('retention', r);
     this.retentionCache = null;
+    this.graphSeq++;
     const after = this.retention();
     const changed: Record<string, [unknown, unknown]> = {};
     for (const k of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof P.RetentionSettings>)
@@ -5117,6 +5127,7 @@ export class Store {
     const presence = this.presenceNow.take(all);
     if (!this.db.inTransaction) this.presenceNow.save();
     if (d.empty) return presence ? [presence] : [];
+    if (d.accounts.size || d.identities.size || d.persons.size || d.spaces.size || d.removed.length) this.graphSeq++;
     const out: P.ClientEvent[] = [];
     for (const id of d.accounts) {
       const a = this.account(id);

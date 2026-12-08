@@ -9,7 +9,7 @@ import { Fragment } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
-import { api, go, toast } from '../state.ts';
+import { api, eventHooks, go, toast } from '../state.ts';
 import { Avatar, Empty, Modal, NetBadge, openAdversarial } from '../ui/bits.tsx';
 import { Icon } from '../ui/icons.tsx';
 import { Loading } from '../ui/Loader.tsx';
@@ -157,16 +157,21 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
         setError(null);
         setView(v);
         setHidden(new Set(inFlightKeys.current));
-        // While a run is going, look again shortly.
-        if (v.running) timer.current = setTimeout(() => load(), 2000);
+        // Live socket `matches` event reloads immediately when the run finishes; keep a slow safety fallback.
+        if (v.running) timer.current = setTimeout(() => load(), 15_000);
       })
       .catch((e) => alive.current && setError((e as Error).message));
   };
   useEffect(() => {
     alive.current = true;
     load();
+    const onEv = (ev: P.ClientEvent) => {
+      if (ev.t === 'matches') load();
+    };
+    eventHooks.add(onEv);
     return () => {
       alive.current = false;
+      eventHooks.delete(onEv);
       if (timer.current) clearTimeout(timer.current);
     };
   }, []);

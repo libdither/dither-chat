@@ -731,11 +731,30 @@ export function attentionTimeIncremental(
   return { run, save: { key: ATTENTION_TIME_KEY, version: ATTENTION_TIME_VER, watermark: nextWm, data: nextSnap } };
 }
 
+const TIME_VIEW_CACHE = new WeakMap<Store, { run: AttentionTimeRun; maxPeople: number; key: string; value: P.GraphTime }>();
+
+function timeViewKey(store: Store): string {
+  const r = store.db
+    .query(`SELECT (SELECT COALESCE(MAX(rowid), 0) FROM identity) AS ir, (SELECT COUNT(*) FROM person) AS pc`)
+    .get() as Row;
+  return `${store.graphRev}|${r.ir}|${r.pc}`;
+}
+
 /**
  * Projects an AttentionTimeRun onto current person keys (`person_id ?? identity_id`), capping at the top `maxPeople`
  * people (everyone with time with you, plus the most-connected peers in your circle) for GET /api/graph/time.
+ * Memoized per `(store, run, maxPeople)` until identities/persons change.
  */
 export function attentionTimeView(store: Store, run: AttentionTimeRun, maxPeople = 1500): P.GraphTime {
+  const key = timeViewKey(store);
+  const hit = TIME_VIEW_CACHE.get(store);
+  if (hit && hit.run === run && hit.maxPeople === maxPeople && hit.key === key) return hit.value;
+  const value = computeAttentionTimeView(store, run, maxPeople);
+  TIME_VIEW_CACHE.set(store, { run, maxPeople, key, value });
+  return value;
+}
+
+function computeAttentionTimeView(store: Store, run: AttentionTimeRun, maxPeople = 1500): P.GraphTime {
   const keyOf = new Map<string, string>();
   const bots = new Set<string>();
   for (const r of store.db.query('SELECT id, person_id, is_bot FROM identity').all() as Row[]) {
