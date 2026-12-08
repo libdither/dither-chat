@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keysLine, mergePayload, parseKeys } from '@dither-chat/approvals';
+import { keysLine, mergePayload, parseKeys, policyPayload } from '@dither-chat/approvals';
 import { verifyAnswer, type RequestView } from '../../approvals/src/client.ts';
 import { FakeDevice } from '../../approvals/test/helpers.ts';
 import { type ApprovalDevice, type ApprovalLink, Approvals, type DeviceAnswer } from '../src/approvals.ts';
@@ -218,6 +218,16 @@ describe('answers', () => {
     // Any asker reads a topic's requests (an agent reads what its review got).
     const items = ((await (await call(tokenB, 'GET', '/api/approvals?topic=r%3Areview%2Fx')).json()) as any).items;
     expect(items.map((x: any) => x.id)).toEqual([r.id]);
+  });
+
+  test('a standing policy may last up to a year while other requests cap at a week', () => {
+    const payload = policyPayload({ name: 'app-bump', repo: 'r', target: 'main', paths: ['pkgs/app.nix'], lines: ['^version = .*$'], maxLines: 4 });
+    const policy = approvals.create({ asker: 'policy-asker', kinds: ['policy'] }, { kind: 'policy', title: 'Standing policy', payload, expiresIn: 365 * 86_400 });
+    expect(policy.expires - policy.created).toBe(365 * 86_400 * 1000);
+    const over = approvals.create({ asker: 'policy-asker', kinds: ['policy'] }, { kind: 'policy', title: 'Standing policy', payload, expiresIn: 500 * 86_400 });
+    expect(over.expires - over.created).toBe(365 * 86_400 * 1000);
+    const oneOff = approvals.create({ asker: 'policy-asker', kinds: ['deploy'] }, { kind: 'deploy', title: 'Deploy', expiresIn: 365 * 86_400 });
+    expect(oneOff.expires - oneOff.created).toBe(7 * 86_400 * 1000);
   });
 });
 
