@@ -318,12 +318,15 @@ function computeVoiceLayer(
   placeOf: (cid: string | null) => string | null,
   nowMo: number,
   nowMs: number,
+  until?: number,
 ): RawLayer {
   const voiceAcc = emptyAcc();
   if (!voiceLogged(db)) return dumpAcc(voiceAcc);
   const addVoice = makeAdder(voiceAcc, self, bots, placeOf, nowMo);
   const byConv = new Map<string, ReturnType<typeof voiceStretches>>();
-  for (const s of voiceStretches(db, nowMs)) {
+  const capTs = until ?? nowMs;
+  for (const s of voiceStretches(db, capTs)) {
+    if (until !== undefined && s.from > until) continue;
     let l = byConv.get(s.conversationId);
     if (!l) byConv.set(s.conversationId, (l = []));
     l.push(s);
@@ -347,7 +350,7 @@ function selfAndBots(db: Database) {
   };
 }
 
-function fullSnapshot(db: Database, now: Date): { snap: AttentionTimeSnapshot; wm: AttentionTimeWatermark; run: AttentionTimeRun } {
+function fullSnapshot(db: Database, now: Date, until?: number): { snap: AttentionTimeSnapshot; wm: AttentionTimeWatermark; run: AttentionTimeRun } {
   const t0 = performance.now();
   const { maxMsgRowid, maxRxnRowid } = tableWatermarks(db);
   const voiceOn = voiceLogged(db);
@@ -355,6 +358,8 @@ function fullSnapshot(db: Database, now: Date): { snap: AttentionTimeSnapshot; w
   const { self, bots, selfSig, botSig } = selfAndBots(db);
   const { conv, placeMeta, placeOf } = makePlaceHelpers(db);
   const nowMo = now.getUTCFullYear() * 12 + now.getUTCMonth();
+  // Unary `+m.ts` avoids misleading SQLite's planner into scanning `message_ts` instead of narrower indexes.
+  const cutoffSql = until !== undefined ? ` AND +m.ts <= ${Math.floor(until)}` : '';
 
   const acc = emptyAcc();
   const addMin = makeAdder(acc, self, bots, placeOf, nowMo);
@@ -376,7 +381,7 @@ function fullSnapshot(db: Database, now: Date): { snap: AttentionTimeSnapshot; w
       .query(
         `SELECT m.conversation_id, m.author_id, m.ts FROM message m
          JOIN conversation c ON c.id = m.conversation_id AND c.shape = 'direct'
-         WHERE m.author_id IS NOT NULL AND m.rowid <= ? ORDER BY m.conversation_id, m.ts`,
+         WHERE m.author_id IS NOT NULL AND m.rowid <= ?${cutoffSql} ORDER BY m.conversation_id, m.ts`,
       )
       .values(maxMsgRowid) as [string, string, number][]) {
       const other = dmOther.get(cid);
@@ -411,14 +416,14 @@ function fullSnapshot(db: Database, now: Date): { snap: AttentionTimeSnapshot; w
     .query(
       `SELECT m.conversation_id AS id FROM message m
        JOIN conversation c ON c.id = m.conversation_id AND c.shape = 'channel'
-       WHERE m.author_id IS NOT NULL AND m.rowid <= ? GROUP BY m.conversation_id HAVING count(DISTINCT m.author_id) BETWEEN 2 AND ${CROWD}`,
+       WHERE m.author_id IS NOT NULL AND m.rowid <= ?${cutoffSql} GROUP BY m.conversation_id HAVING count(DISTINCT m.author_id) BETWEEN 2 AND ${CROWD}`,
     )
     .all(maxMsgRowid) as Row[]) {
     eligible.push(r.id as string);
     smallChannels.push(r.id as string);
   }
   const slotTail: Record<string, SlotTail> = {};
-  const slotQ = db.query('SELECT author_id, ts FROM message WHERE conversation_id = ? AND author_id IS NOT NULL AND rowid <= ? ORDER BY ts');
+  const slotQ = db.query(`SELECT author_id, ts FROM message m WHERE m.conversation_id = ? AND m.author_id IS NOT NULL AND m.rowid <= ?${cutoffSql} ORDER BY m.ts`);
   for (const cid of eligible) {
     let curSlot = -1;
     let minTs = 0;
@@ -447,7 +452,7 @@ function fullSnapshot(db: Database, now: Date): { snap: AttentionTimeSnapshot; w
     .query(
       `SELECT m.author_id, r.author_id, m.ts, m.conversation_id FROM message m
        JOIN message r ON r.id = m.reply_to_id
-       WHERE m.reply_to_id IS NOT NULL AND m.rowid <= ? AND m.author_id IS NOT NULL AND r.author_id IS NOT NULL AND m.author_id <> r.author_id`,
+       WHERE m.reply_to_id IS NOT NULL AND m.rowid <= ? AND m.author_id IS NOT NULL AND r.author_id IS NOT NULL AND m.author_id <> r.author_id${cutoffSql}`,
     )
     .values(maxMsgRowid) as [string, string, number, string][]) {
     if (conv.get(cid)?.shape !== 'direct') addMin(a, b, cid, monthOf(ts), 2, 0.75);
@@ -456,7 +461,7 @@ function fullSnapshot(db: Database, now: Date): { snap: AttentionTimeSnapshot; w
     .query(
       `SELECT x.identity_id, m.author_id, m.ts, m.conversation_id FROM reaction x
        JOIN message m ON m.id = x.message_id
-       WHERE x.rowid <= ? AND m.author_id IS NOT NULL AND x.identity_id <> m.author_id`,
+       WHERE x.rowid <= ? AND m.author_id IS NOT NULL AND x.identity_id <> m.author_id${cutoffSql}`,
     )
     .values(maxRxnRowid) as [string, string, number, string][]) {
     addMin(a, b, cid, monthOf(ts), 2, 0.2);
@@ -466,7 +471,7 @@ function fullSnapshot(db: Database, now: Date): { snap: AttentionTimeSnapshot; w
       .query(
         `SELECT m.author_id AS who, m.conversation_id AS cid, ${MONTH_SQL} AS mo, count(*) AS n
          FROM message m JOIN conversation c ON c.id = m.conversation_id AND c.shape IN ('channel', 'thread')
-         WHERE m.mentions_self = 1 AND m.mentions_all = 0 AND m.author_id IS NOT NULL AND m.rowid <= ?
+         WHERE m.mentions_self = 1 AND m.mentions_all = 0 AND m.author_id IS NOT NULL AND m.rowid <= ?${cutoffSql}
          GROUP BY who, cid, mo`,
       )
       .all(maxMsgRowid) as Row[]) {
@@ -475,7 +480,7 @@ function fullSnapshot(db: Database, now: Date): { snap: AttentionTimeSnapshot; w
   }
 
   // 4. Voice calls together (kept in separate layer so incremental updates can replace it cleanly)
-  const voice = computeVoiceLayer(db, self, bots, placeOf, nowMo, now.getTime());
+  const voice = computeVoiceLayer(db, self, bots, placeOf, nowMo, now.getTime(), until);
 
   const placesOut: Record<string, AttentionTimePlaceMeta> = {};
   for (const [pid, meta] of placeMeta) placesOut[pid] = meta;
@@ -485,8 +490,8 @@ function fullSnapshot(db: Database, now: Date): { snap: AttentionTimeSnapshot; w
   return { snap, wm, run };
 }
 
-export function attentionTime(db: Database, now = new Date()): AttentionTimeRun {
-  return fullSnapshot(db, now).run;
+export function attentionTime(db: Database, now = new Date(), until?: number): AttentionTimeRun {
+  return fullSnapshot(db, now, until).run;
 }
 
 /** Fast startup hydration from `rollup_cache` without scanning message history. */

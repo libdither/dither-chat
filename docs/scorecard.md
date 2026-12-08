@@ -164,11 +164,13 @@ day's values and their n; a table under them lists every day. The demo world see
 
 ```sh
 bun scripts/scorecard.ts --db <copy of hub.sqlite> [--days 28] [--stored] [--json]
+bun scripts/notif-status.ts (--db <copy of hub.sqlite> | --snapshot) [--days 14] [--json]
 ```
 
-It scores every matured day of a copy as the hub would, without writing (read-only), and prints a table per chart and
+`scorecard.ts` scores every matured day of a copy as the hub would, without writing (read-only), and prints a table per chart and
 each line's last week against the week before. `--stored` prints what the hub kept instead; `--json` the API's shape.
-Days are the machine's: set `TZ` to the hub's zone when it differs. Make the copy with
+`notif-status.ts` prints a compact one-screen health summary (stored scorecard last 7d vs prior 7d, notification outcomes by band and shape, calibration coverage, and visit dwell times); `--snapshot` opens the newest local ZFS snapshot read-only without copying the database.
+Days are the machine's: set `TZ` to the hub's zone when it differs. Make a copy with
 `sqlite3 <live db> "VACUUM INTO '<file>'"`, never a plain copy of a live database.
 
 The loop, for an agent once a week:

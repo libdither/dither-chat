@@ -27,6 +27,7 @@
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { attentionTimeIncremental, hydrateAttentionTime, type AttentionTimeRun } from './attention-time.ts';
+import { buildGraphPriors, identityKeyMap, type GraphPriors } from './graph-priors.ts';
 import { communities } from './graph.ts';
 import { readRollup, tableWatermarks, writeRollup, type RollupSave } from './rollup-cache.ts';
 import type { Store } from './store.ts';
@@ -1358,6 +1359,8 @@ export class Closeness {
   private lastTime: AttentionTimeRun | null = null;
   private timeAt = 0;
   private runningTime: Promise<AttentionTimeRun> | null = null;
+  private lastPriors: GraphPriors | null = null;
+  private priorsAt = 0;
   private closenessWorker: Worker | null = null;
   private timeWorker: Worker | null = null;
 
@@ -1403,11 +1406,24 @@ export class Closeness {
         if (save) writeRollup(this.d.store.db, save.key, save.version, save.watermark, save.data);
         this.lastTime = run;
         this.timeAt = Date.now();
+        this.lastPriors = null;
         this.d.log?.(`attention-time: ${Object.keys(run.pairs).length} pairs in ${run.ms} ms`);
         return run;
       })
       .finally(() => (this.runningTime = null));
     return this.lastTime ?? this.runningTime;
+  }
+
+  /** Non-blocking read of soft person-graph priors from the cached AttentionTimeRun, refreshing in the background if stale. */
+  peekPriors(): GraphPriors | null {
+    if (!this.lastTime || Date.now() - this.timeAt >= KEEP_MS) void this.getTime().catch(() => {});
+    if (!this.lastTime) return null;
+    if (!this.lastPriors || this.priorsAt < this.timeAt) {
+      const { keyOf, bots } = identityKeyMap(this.d.store.db);
+      this.lastPriors = buildGraphPriors(this.lastTime, { keyOf, bots });
+      this.priorsAt = this.timeAt;
+    }
+    return this.lastPriors;
   }
 
   private runWorker<T>(kind: 'closeness' | 'time'): Promise<{ run: T; save: RollupSave | null }> {

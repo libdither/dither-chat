@@ -23,7 +23,8 @@ import { noteWork } from './stalls.ts';
 import { foldMark, NEEDS_HOLD } from './replymarks.ts';
 import { emptyTally, FEATURE_HALF_LIFE, medianLatency, record, recordDismissed, REPLY_WINDOW, replyRate, sumTallies, tallyAt, toward, type Tally } from './tally.ts';
 import { DEFAULT_OWED_TABLE, fitOwedTable, OWED_SHOWN, owedChance, rateBucket, turnRate, validTable, type OwedTable, type OwedTurn } from './owed.ts';
-import { calibrationReport, fitNeedsModelSteps, needsChance, needsOutcomes, RECORD_AGES, turnMessagesQuery, validNeedsModel, type CalibrationReport, type MessageFacts, type NeedsModel, type TurnMessages } from './needsreply.ts';
+import { calibrationReport, fitNeedsModelSteps, lateRate, needsChance, needsOutcomes, RECORD_AGES, turnMessagesQuery, validNeedsModel, type CalibrationReport, type MessageFacts, type NeedsModel, type TurnMessages } from './needsreply.ts';
+import { clusterAnswered, smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
 import { jobFailed } from './errors.ts';
 
 type Row = Record<string, any>;
@@ -368,6 +369,12 @@ export interface ScoreInput {
   needsModel?: NeedsModel | null;
   /** The open turn's messages from others, as facts (needsreply.ts), for the needs-reply model. */
   turnMessages?: readonly MessageFacts[] | null;
+  /** Optional graph-neighborhood late reply rate at this turn's age (graph-priors.ts). */
+  nbrLate?: number | null;
+  /** Optional cluster explaining-away score (0..0.9) for group/thread turns. */
+  clusterAnswered?: number | null;
+  /** Optional reciprocal mutual attention minutes (1-year half-life) with the turn's author. */
+  meMin?: number | null;
   /** Learned loudness preference for this chat (and peer in a DM), -1..1 (loudlearn.ts `affinity`). */
   affinity?: number;
 }
@@ -518,7 +525,21 @@ export function scoreConversation(x: ScoreInput): Scored {
     // Marked "Reply needed": owed in full, at any age, for a week from the mark.
     const held = turn.held != null && now - turn.held < NEEDS_HOLD;
     const table = owedChance(x.owedTable ?? DEFAULT_OWED_TABLE, x.shape, rate, age);
-    const chance = held ? 1 : needsChance(x.needsModel, { shape: x.shape, kind: turn.kind, age, tableChance: table, conv, person, messages: x.turnMessages ?? [], authorKey: turn.authorKey });
+    const chance = held
+      ? 1
+      : needsChance(x.needsModel, {
+          shape: x.shape,
+          kind: turn.kind,
+          age,
+          tableChance: table,
+          conv,
+          person,
+          messages: x.turnMessages ?? [],
+          authorKey: turn.authorKey,
+          nbrLate: x.nbrLate ?? null,
+          clusterAnswered: x.clusterAnswered ?? null,
+          meMin: x.meMin ?? null,
+        });
     owed = { age, rate, chance, table, ...(held ? { held: true } : {}) };
   }
   const owedSince = turn && owed && owed.chance >= OWED_SHOWN ? turn.addressed : null;
@@ -731,6 +752,8 @@ export class Attention {
   activity?: Pick<ActivityStore, 'features'>;
   /** Learned notification preference -1..1 for a conversation (and peer in a DM), from loudlearn.ts. */
   affinityOf?: (cid: string, peer: string | null) => number;
+  /** Cached soft person-graph priors (closeness.ts `peekPriors`), for graph-aware reply scoring and fitting. */
+  priorsOf?: () => GraphPriors | null;
   /** Other rows of the inbox: mail threads (mail/attention.ts). */
   readonly sources: AttentionSource[] = [];
   /** How you answer an author elsewhere (their mail, mail/attention.ts), summed with their chat tallies. */
@@ -832,7 +855,7 @@ export class Attention {
     this.refreshSelf();
     const turns = this.owedTurns();
     yield turns.length;
-    const m = yield* fitNeedsModelSteps(this.store.db, turns, { now, table: this.owedTable, mine: (i, p) => this.mine(i, p) });
+    const m = yield* fitNeedsModelSteps(this.store.db, turns, { now, table: this.owedTable, mine: (i, p) => this.mine(i, p), priors: this.priorsOf?.() ?? null });
     this.needsModel = m;
     this.turnFacts.clear();
     this.store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('needs_model', ?)`).run(JSON.stringify(m));
@@ -1108,6 +1131,42 @@ export class Attention {
     const u = db.query('SELECT score, visit_score, score_at, last_visit FROM place_usage WHERE kind = ? AND id = ?').get(usageKey[0], usageKey[1]) as Row | null;
     const peerKey = c.shape === 'direct' ? (peer?.person_id ?? peer?.id ?? null) : null;
     const affinity = this.affinityOf?.(cid, peerKey) ?? 0;
+    const turnMessages = turn && this.needsModel && now - turn.addressed! < REPLY_WINDOW ? this.turnMessages(cid, c.shape, turn, c.last_message_at, now) : null;
+    const priors = turn && this.needsModel && now - turn.addressed! < REPLY_WINDOW ? (this.priorsOf?.() ?? null) : null;
+    let nbrLate: number | null = null;
+    let cAns: number | null = null;
+    let meMin: number | null = null;
+    if (priors && turn?.authorKey) {
+      meMin = priors.meMin.get(turn.authorKey) ?? 0;
+      if (c.shape !== 'direct' && turnMessages?.length) {
+        cAns = clusterAnswered(
+          priors,
+          turn.authorKey,
+          turnMessages.slice(1).map((m) => m.authorKey),
+        );
+      }
+      const nbrs = priors.neighbors.get(turn.authorKey);
+      if (nbrs?.length) {
+        const age = Math.max(0, now - turn.addressed!);
+        const keys = nbrs.map((n) => n.key);
+        const byKey = new Map<string, Tally[]>();
+        for (const r of db.query(`SELECT author_key, tally FROM conv_author_feature WHERE author_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(keys)) as Row[]) {
+          const k = r.author_key as string;
+          let list = byKey.get(k);
+          if (!list) byKey.set(k, (list = []));
+          list.push(JSON.parse(r.tally));
+        }
+        const obs = new Map<string, NeighborObservation>();
+        for (const [k, list] of byKey) {
+          const nt = sumTallies(list, now);
+          if (nt.addressed > 0) obs.set(k, { mean: lateRate(nt, age, 0.5, 2), weight: nt.addressed });
+        }
+        if (obs.size) {
+          const baseTable = owedChance(this.owedTable, c.shape, turnRate(tallyAt(state.tally, now), author ? tallyAt(author, now) : null), age);
+          nbrLate = smoothOverNeighbors(priors, turn.authorKey, obs, baseTable, 1.5).value;
+        }
+      }
+    }
     return {
       listed,
       now,
@@ -1128,8 +1187,10 @@ export class Attention {
       judged: this.judged.get(cid) ?? null,
       owedTable: this.owedTable,
       needsModel: this.needsModel,
-      // Only a turn that can still be owed: past the window it weighs nothing whatever its messages.
-      turnMessages: turn && this.needsModel && now - turn.addressed! < REPLY_WINDOW ? this.turnMessages(cid, c.shape, turn, c.last_message_at, now) : null,
+      turnMessages,
+      ...(nbrLate !== null ? { nbrLate } : {}),
+      ...(cAns !== null ? { clusterAnswered: cAns } : {}),
+      ...(meMin !== null ? { meMin } : {}),
       ...(affinity ? { affinity } : {}),
     };
   }
