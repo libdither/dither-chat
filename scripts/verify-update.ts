@@ -122,6 +122,37 @@ await a.send('Emulation.setFocusEmulationEnabled', { enabled: false });
 await a.size(1200, 800);
 
 const ready = (p: Page) => p.until(`!!navigator.serviceWorker.controller && !!document.querySelector('.timeline-scroll .msg')`, 20000);
+let pingSeq = 0;
+/** Waits until the page's SW registration is active AND its /api/live WebSocket is actually receiving frames. */
+const liveReady = async (...pages: Page[]) => {
+  for (const p of pages) {
+    await ready(p);
+    await p.until(`performance.getEntriesByName('dither:fresh').length > 0`, 15000);
+    await p.until(`navigator.serviceWorker.getRegistration().then(r => !!r?.active)`, 10000);
+    // Ensure the initial HTTP GET /messages load has settled before sending a live WebSocket ping.
+    await p.until(`document.querySelector('.timeline-scroll')?.textContent?.includes('history 69')`, 15000);
+  }
+  const token = `live-ping-${++pingSeq}`;
+  await post(`/api/conversations/${conv}/send`, { body: token });
+  for (const p of pages) {
+    await p.until(`document.querySelector('.timeline-scroll')?.textContent?.includes(${JSON.stringify(token)})`, 15000);
+  }
+};
+const swDiag = (p: Page) =>
+  p
+    .eval(
+      `navigator.serviceWorker.getRegistration().then(async r => ({
+        ctrl: navigator.serviceWorker.controller?.state ?? null,
+        active: r?.active?.state ?? null,
+        waiting: r?.waiting?.state ?? null,
+        installing: r?.installing?.state ?? null,
+        caches: await caches.keys(),
+        vis: document.visibilityState,
+        bar: !!document.querySelector('.update-bar'),
+        val: document.querySelector('.composer textarea')?.value ?? null,
+      }))`,
+    )
+    .catch((e) => String(e));
 let tag = 0;
 /** Marks the page; a reload forgets it. */
 const mark = async (p: Page) => {
@@ -155,9 +186,7 @@ const touch = (p: Page) => p.eval(`window.dispatchEvent(new Event('pointerdown')
 
 try {
   await a.goto(`${base}/#/inbox/c/${conv}`);
-  await ready(a);
-  // Wait for the live WebSocket to connect so { t: 'webBuild' } reaches the page.
-  await a.until(`performance.getEntriesByName('dither:fresh').length > 0`, 15000);
+  await liveReady(a);
 
   // ------------------------------------------------------------------ web-alone hot-swap via POST /api/web
 
@@ -166,7 +195,7 @@ try {
   const r2 = await hotSwapWeb();
   await a.until(`!!document.querySelector('.update-bar')`, 15000).then(
     () => check('POST /api/web pushes webBuild and shows the bar without manual check', true),
-    () => check('POST /api/web pushes webBuild and shows the bar without manual check', false),
+    async () => check('POST /api/web pushes webBuild and shows the bar without manual check', false, await swDiag(a)),
   );
   // Busy page stays on r1 even past QUIET_MS (4 s) + idleCheck (2 s).
   await Bun.sleep(5000);
@@ -212,7 +241,7 @@ try {
     () => check('…and back at the latest, out of sight and idle, it takes the new build', false),
   );
   await show(a);
-  await ready(a);
+  await liveReady(a);
   check('…which is the one in control now', (await activeBuild(a)) === `dither-shell-${r2.id}`, await activeBuild(a));
   check('…and no bar after it', !(await bar(a)));
 
@@ -222,9 +251,9 @@ try {
   const r3 = await hotSwapWeb();
   await a.until(`window.__verifyMark !== ${t}`, 15000).then(
     () => check('an idle tab in sight takes a new build automatically after QUIET_MS', true),
-    () => check('an idle tab in sight takes a new build automatically after QUIET_MS', false),
+    async () => check('an idle tab in sight takes a new build automatically after QUIET_MS', false, await swDiag(a)),
   );
-  await ready(a);
+  await liveReady(a);
   check('…and runs the new build', (await activeBuild(a)) === `dither-shell-${r3.id}`, await activeBuild(a));
 
   // ------------------------------------------------------------------ the bar: at once, preserving draft
@@ -236,9 +265,9 @@ try {
   await a.eval(`document.querySelector('.update-bar').click()`);
   await a.until(`window.__verifyMark !== ${t}`, 15000).then(
     () => check('the bar takes the new build at once, even while busy', true),
-    () => check('the bar takes the new build at once, even while busy', false),
+    async () => check('the bar takes the new build at once, even while busy', false, await swDiag(a)),
   );
-  await ready(a);
+  await liveReady(a);
   check('…and the page runs it', (await activeBuild(a)) === `dither-shell-${r4.id}`, await activeBuild(a));
   check('…with the half-written message still in its box', await a.eval<boolean>(`document.querySelector('.composer textarea').value.includes('still typing')`));
 
@@ -247,8 +276,7 @@ try {
   // Keep `a` busy with typed text so `a` stays visible on r4 while we test `b` hiding.
   const b = await newPage(`${base}/#/inbox/c/${conv}`, { newWindow: true });
   await b.send('Emulation.setFocusEmulationEnabled', { enabled: false });
-  await ready(b);
-  await b.until(`performance.getEntriesByName('dither:fresh').length > 0`, 15000);
+  await liveReady(a, b);
   await type(b, 'hold b');
   let ta = await mark(a);
   let tb = await mark(b);
@@ -269,8 +297,7 @@ try {
   check('…once no window is in sight, it goes in, and each takes it', both.every(Boolean), both);
   await show(a);
   await show(b);
-  await ready(a);
-  await ready(b);
+  await liveReady(a, b);
   check('…both on the new build', (await activeBuild(a)) === `dither-shell-${r5.id}` && (await activeBuild(b)) === `dither-shell-${r5.id}`, [await activeBuild(a), await activeBuild(b)]);
 
   // The bar in one window while the other is in sight and busy.
@@ -285,7 +312,7 @@ try {
   await b.eval(`document.querySelector('.update-bar').click()`);
   await b.until(`window.__verifyMark !== ${tb}`, 15000).then(
     () => check('the window whose bar was tapped reloads', true),
-    () => check('the window whose bar was tapped reloads', false),
+    async () => check('the window whose bar was tapped reloads', false, await swDiag(b)),
   );
   await ready(b);
   await Bun.sleep(2500);
@@ -294,9 +321,9 @@ try {
   await a.eval(`document.querySelector('.update-bar').click()`);
   await a.until(`window.__verifyMark !== ${ta}`, 15000).then(
     () => check('…which reloads it into the new build', true),
-    () => check('…which reloads it into the new build', false),
+    async () => check('…which reloads it into the new build', false, await swDiag(a)),
   );
-  await ready(a);
+  await liveReady(a);
   check('…the same one as the other window', (await activeBuild(a)) === `dither-shell-${r6.id}`, await activeBuild(a));
 
   // ------------------------------------------------------------------ full hub restart with a new build

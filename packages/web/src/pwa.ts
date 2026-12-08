@@ -68,8 +68,9 @@ function step() {
   const quiet = !hidden && performance.now() - touched >= QUIET_MS;
   const s = nextStep({ waiting, stale, asked, hidden, quiet, busy: !asked && busy().length > 0 });
   updateReady.value = waiting || stale;
-  // Waiting for the page to be idle (a send on its way, a menu open, a hand on it): look again now and then.
-  if (s === 'offer') idleCheck ??= setInterval(step, 2000);
+  // Waiting for the page to be idle (a send on its way, a menu open, a hand on it), or for a tapped bar's skipWaiting
+  // to take effect: look again now and then.
+  if (s === 'offer' || (s === 'apply' && asked)) idleCheck ??= setInterval(step, 2000);
   else if (idleCheck) (clearInterval(idleCheck), (idleCheck = undefined));
   if (s === 'apply') {
     // From the bar or in sight, at once: the other windows of the app take it by the same rule once they are idle.
@@ -84,6 +85,7 @@ function step() {
 
 function watch(reg: ServiceWorkerRegistration) {
   step();
+  reg.installing?.addEventListener('statechange', step);
   reg.addEventListener('updatefound', () => {
     reg.installing?.addEventListener('statechange', step);
   });
@@ -120,23 +122,29 @@ export function registerServiceWorker() {
   new PerformanceObserver((list) => {
     if (list.getEntriesByName('dither:fresh').length) navigator.serviceWorker.controller?.postMessage({ t: 'keepAccounts', ids: [...db.accounts.keys()] });
   }).observe({ type: 'mark', buffered: true });
+  let pendingCheck = false;
+  let last = 0;
+  const check = (force: boolean) => {
+    if (!registration) {
+      if (force) pendingCheck = true;
+      return;
+    }
+    if (!navigator.onLine || (!force && Date.now() - last < 10 * 60_000)) return;
+    last = Date.now();
+    registration.update().catch(() => {});
+  };
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check(false));
+  window.addEventListener('dither:reconnected', () => check(true));
+  window.addEventListener('dither:webbuild', () => check(true));
   navigator.serviceWorker
     .register('/sw.js', { updateViaCache: 'none' })
     .then((reg) => {
       registration = reg;
       watch(reg);
-      // Each check downloads sw.js. A deploy restarts the hub, which the sync notices (dither:reconnected), or swaps in
-      // a new web build alone, which the hub says on the socket (dither:webbuild): coming back to the app only checks
-      // when the last check is a while ago. What it finds goes in by the same rule.
-      let last = 0;
-      const check = (force: boolean) => {
-        if (!navigator.onLine || (!force && Date.now() - last < 10 * 60_000)) return;
-        last = Date.now();
-        reg.update().catch(() => {});
-      };
-      document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && check(false));
-      window.addEventListener('dither:reconnected', () => check(true));
-      window.addEventListener('dither:webbuild', () => check(true));
+      if (pendingCheck) {
+        pendingCheck = false;
+        check(true);
+      }
       setInterval(() => check(true), 3_600_000);
       // Off the startup path: the first paint should not share the link with sw.js.
       setTimeout(() => check(true), 3000);

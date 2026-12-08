@@ -63,7 +63,7 @@ async function fillShell(urls) {
 const CAN_REPLY = typeof NotificationEvent !== 'undefined' && 'reply' in NotificationEvent.prototype;
 
 self.addEventListener('message', (e) => {
-  if (e.data === 'skipWaiting') self.skipWaiting();
+  if (e.data === 'skipWaiting') e.waitUntil(self.skipWaiting());
   // From a page out of sight (pwa.ts): only while no window of the app is in sight, so none is left on the old build.
   if (e.data?.t === 'skipWaiting' && e.data.unlessSeen)
     e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => cs.some((c) => c.visibilityState === 'visible') || self.skipWaiting()));
