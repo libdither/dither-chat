@@ -110,11 +110,12 @@ read, and asked again only when that changes. Nothing goes to a hosted service. 
 
 ## Running
 
-A run reads the database on a connection of its own in a worker, so the hub's thread never waits; it writes nothing.
-It runs when the list is first asked for, when it is older than 15 minutes, a few seconds after a merge or a decision
-(several clicks make one run; a merge or split from a profile or the details panel counts too), and from the page's
-refresh button. On a copy of a large hub it takes about a second. Until the next run, the list it hands out leaves out
-any pair that has become one person since, or whose side was merged away.
+A run reads the database on a connection of its own in a worker, so the hub's thread never waits; the hub persists the
+last run and its incremental chat-history and interaction-tie rollups in `rollup_cache`, so restarts hydrate immediately
+and subsequent runs scan only new messages and reactions past the last watermark. It runs when the list is first asked
+for, when it is older than 15 minutes, a few seconds after a merge or a decision (several clicks make one run; a merge
+or split from a profile or the details panel counts too), and from the page's refresh button. Until the next run, the
+list it hands out leaves out any pair that has become one person since, or whose side was merged away.
 
 **Pictures.** The browser hashes profile pictures into 64-bit difference hashes (`picture_hash` via
 `GET/POST /api/matches/pictures`, skipping mostly flat letter pictures with fewer than 12 bits set). In addition,
