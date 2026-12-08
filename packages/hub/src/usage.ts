@@ -5,7 +5,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
-import { addDecayed, cleanDelta, decayed, DEFAULT_ARRANGE, isPictureLayout, USAGE_HALF_LIFE } from '@dither-chat/protocol';
+import { addDecayed, cleanDelta, decayed, DEFAULT_ARRANGE, isPictureLayout, isSelfNameMode, isSelfPictureMode, USAGE_HALF_LIFE } from '@dither-chat/protocol';
 
 type Row = Record<string, any>;
 const SORT_MODES: P.SortMode[] = ['manual', 'smart', 'recent', 'az'];
@@ -114,21 +114,27 @@ export class UsageStore {
     const sort = { ...DEFAULT_ARRANGE.sort };
     for (const scope of SCOPES) if (SORT_MODES.includes(stored[scope])) sort[scope] = stored[scope];
     const pictures = get('pictures');
+    const selfName = get('selfName');
+    const selfPicture = get('selfPicture');
     return {
       sort,
       ...(get('followArchive') === false ? { followArchive: false } : {}),
       ...(get('quietShelf') === false ? { quietShelf: false } : {}),
       ...(isPictureLayout(pictures) ? { pictures } : {}),
+      ...(isSelfNameMode(selfName) ? { selfName } : {}),
+      ...(isSelfPictureMode(selfPicture) ? { selfPicture } : {}),
     };
   }
 
-  /** Only what is given changes: a sort mode per scope, pictures. */
-  patchArrange(p: { sort?: Partial<Record<string, string>>; followArchive?: unknown; quietShelf?: unknown; pictures?: unknown }): P.ArrangeSettings {
+  /** Only what is given changes: a sort mode per scope, pictures, self display modes. */
+  patchArrange(p: { sort?: Partial<Record<string, string>>; followArchive?: unknown; quietShelf?: unknown; pictures?: unknown; selfName?: unknown; selfPicture?: unknown }): P.ArrangeSettings {
     const cur = this.arrange();
     const put = (k: string, v: unknown) => this.db.query('INSERT OR REPLACE INTO arrange_setting (key, value) VALUES (?, ?)').run(k, JSON.stringify(v));
     if (typeof p.followArchive === 'boolean') put('followArchive', p.followArchive);
     if (typeof p.quietShelf === 'boolean') put('quietShelf', p.quietShelf);
     if (isPictureLayout(p.pictures)) put('pictures', p.pictures);
+    if (isSelfNameMode(p.selfName)) put('selfName', p.selfName);
+    if (isSelfPictureMode(p.selfPicture)) put('selfPicture', p.selfPicture);
     if (p.sort) {
       const sort = { ...cur.sort };
       for (const [scope, mode] of Object.entries(p.sort)) {

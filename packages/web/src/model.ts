@@ -15,6 +15,7 @@ import { routesByPerson, routesVersion } from './mail/chats.ts';
 import { accountName, chatKey, groupChats } from './chatroutes.ts';
 import { channelKey, groupChannels } from './channelrows.ts';
 import { isQuietConv } from './feed.ts';
+import { selfNameMode, selfPictureMode } from './selfdisplay.ts';
 
 /**
  * The memos below are kept by what is worked out (`kind`, a literal) and then by the place it is for (`id`, '' for one of
@@ -240,7 +241,7 @@ export function resolveTokens(text: string, network: P.Network): string {
     .replace(/<@&[^>\s]+>/g, '@role')
     .replace(/<@!?([^>\s]+)>/g, (_, id) => {
       const hid = db.identityByNative.get(`${network}:${id}`);
-      return '@' + (hid ? (isSelfIdentity(hid) ? 'you' : authorName(hid)) : 'user');
+      return '@' + (hid ? authorName(hid) : 'user');
     })
     .replace(/<#([^>\s]+)>/g, (_, id) => {
       const c = convByNative(network, id);
@@ -305,9 +306,41 @@ export function personOf(identityId: string | null | undefined): P.PersonView | 
   return i?.personId ? (db.persons.get(i.personId) ?? null) : null;
 }
 
-/** Author label: the person's name when they are someone you know, else the network display name. */
+/** Your own person (per_self), when loaded. */
+function selfPerson(identityId?: string | null): P.PersonView | null {
+  if (db.selfPersonId) {
+    const p = db.persons.get(db.selfPersonId);
+    if (p) return p;
+  }
+  const p = identityId ? personOf(identityId) : null;
+  return p?.isSelf ? p : null;
+}
+
+/**
+ * How one of your own accounts is named across the app (docs/profile.md "How you appear"):
+ * `default` shows your default profile name; `both` adds the account's platform name as `sub` when they differ;
+ * `multi` shows your default name in single chats and platform names in multi-route chats (`multi = true`);
+ * `platform` shows each account's own name on its network.
+ */
+export function selfNameParts(identityId: string | null | undefined, multi = false): { name: string; sub?: string } {
+  const mode = untracked(selfNameMode);
+  const acct = identityId && db.identities.has(identityId) ? identityName(identityId) : null;
+  const def = selfPerson(identityId)?.name?.trim() || null;
+  if (mode === 'platform' || (mode === 'multi' && multi)) return { name: acct ?? def ?? 'You' };
+  if (!def) return { name: acct ?? 'You' };
+  if (mode === 'both' && acct && acct.toLowerCase() !== def.toLowerCase()) return { name: def, sub: acct };
+  return { name: def };
+}
+
+/** One-line label for one of your own accounts (e.g. "Robin" or "Robin (robin.alt)" in `both` mode). */
+export function selfName(identityId: string | null | undefined, multi = false): string {
+  const { name, sub } = selfNameParts(identityId, multi);
+  return sub ? `${name} (${sub})` : name;
+}
+
+/** Author label: your self display name for your own accounts, the person's name when known, else the network display name. */
 export function authorName(identityId: string | null | undefined): string {
-  if (isSelfIdentity(identityId)) return 'You';
+  if (isSelfIdentity(identityId)) return selfName(identityId);
   const p = personOf(identityId);
   return p && !p.isSelf ? p.name : identityName(identityId);
 }
@@ -315,12 +348,13 @@ export function authorName(identityId: string | null | undefined): string {
 /**
  * The face an account's author is shown by (docs/chats.md, Names): their person's picture, else the account's own,
  * with `id` for the initials' colour (the person's, so every account of theirs has one) and the network the picture
- * came from. Your own accounts are shown as themselves.
+ * came from. Your own accounts follow your selfPicture setting (default profile picture, or each account's own).
  */
 export function faceOf(identityId: string | null | undefined): { id: string; url: string | null; network: P.Network | null } {
   const i = identityId ? db.identities.get(identityId) : undefined;
-  const p = personOf(identityId);
-  if (!p || p.isSelf || !p.avatar) return { id: p && !p.isSelf ? p.id : (identityId ?? ''), url: i?.avatar ?? null, network: i?.avatar ? i.network : null };
+  const p = personOf(identityId) ?? (isSelfIdentity(identityId) ? selfPerson() : null);
+  const usePerson = !!p && (!p.isSelf || untracked(selfPictureMode) === 'default');
+  if (!usePerson || !p.avatar) return { id: usePerson ? p.id : (identityId ?? ''), url: i?.avatar ?? null, network: i?.avatar ? i.network : null };
   const theirs = p.identityIds.map((x) => db.identities.get(x));
   const from = theirs.find((x) => x?.avatar === p.avatar) ?? db.identities.get(p.faceId ?? p.identityIds[0]);
   return { id: p.id, url: p.avatar, network: from?.network ?? null };

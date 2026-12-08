@@ -129,7 +129,7 @@ function preview(c: P.ConversationView): string {
   const m = c.lastMessage;
   if (!m) return c.topic ?? kindLabel(c);
   const who = m.authorId ? authorName(m.authorId) : '';
-  const showWho = c.shape !== 'direct' || who === 'You';
+  const showWho = c.shape !== 'direct' || isSelfIdentity(m.authorId);
   return `${showWho && who ? who + ': ' : ''}${plainBody(m.text, c.network) || (m.kind === 'media' ? 'Attachment' : '')}`;
 }
 

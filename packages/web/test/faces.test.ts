@@ -7,7 +7,8 @@ import type * as P from '@dither-chat/protocol';
 import { db, selfIds, stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
-const { convTitle, faceOf } = await import('../src/model.ts');
+const { authorName, convTitle, faceOf, selfName, selfNameParts } = await import('../src/model.ts');
+const { syncSelfDisplay } = await import('../src/selfdisplay.ts');
 
 const ident = (id: string, network: P.Network, displayName: string, more: Partial<P.IdentityView> = {}) =>
   ({ id, network, nativeId: id, handle: id, displayName, avatar: null, isBot: false, personId: null, ...more }) as unknown as P.IdentityView;
@@ -29,11 +30,50 @@ test('every account of a person is drawn with their face, which says the network
   expect(faceOf('kt')).toEqual({ id: 'pk', url: '/m/kt.png', network: 'telegram' });
 });
 
-test('no picture anywhere: initials in the person’s colour; no person: the account as it is; you: your account', () => {
+test('no picture anywhere: initials in the person’s colour; no person: the account as it is; you: follows selfPicture mode', () => {
   expect(faceOf('sol')).toEqual({ id: 'ps', url: null, network: null });
   expect(faceOf('stray')).toEqual({ id: 'stray', url: '/m/stray.png', network: 'discord' });
+  syncSelfDisplay({ selfPicture: 'default' });
+  expect(faceOf('me')).toEqual({ id: 'pme', url: '/m/other.png', network: 'discord' });
+  syncSelfDisplay({ selfPicture: 'platform' });
   expect(faceOf('me')).toEqual({ id: 'me', url: '/m/me.png', network: 'discord' });
+  syncSelfDisplay({});
   expect(faceOf(null)).toEqual({ id: '', url: null, network: null });
+});
+
+test('self name display modes: default, both, multi, and platform', () => {
+  db.selfPersonId = 'pme';
+  db.identities.set('me-sig', ident('me-sig', 'signal', 'Me', { personId: 'pme' }));
+  db.identities.set('me-alt', ident('me-alt', 'discord', 'alt-handle', { personId: 'pme' }));
+  selfIds.add('me-sig');
+  selfIds.add('me-alt');
+  db.persons.set('pme', person('pme', 'Alex', ['me', 'me-sig', 'me-alt'], { isSelf: true, avatar: '/m/other.png' }));
+
+  syncSelfDisplay({ selfName: 'default' });
+  expect(authorName('me-alt')).toBe('Alex');
+  expect(selfNameParts('me-alt', false)).toEqual({ name: 'Alex' });
+  expect(selfNameParts('me-alt', true)).toEqual({ name: 'Alex' });
+
+  syncSelfDisplay({ selfName: 'both' });
+  expect(selfNameParts('me-alt', false)).toEqual({ name: 'Alex', sub: 'alt-handle' });
+  expect(selfName('me-alt')).toBe('Alex (alt-handle)');
+  expect(authorName('me-alt')).toBe('Alex (alt-handle)');
+  // Matching name (case-insensitive) does not repeat itself.
+  db.identities.set('me-same', ident('me-same', 'matrix', 'alex', { personId: 'pme' }));
+  selfIds.add('me-same');
+  expect(selfNameParts('me-same', false)).toEqual({ name: 'Alex' });
+  expect(selfName('me-same')).toBe('Alex');
+
+  syncSelfDisplay({ selfName: 'multi' });
+  expect(selfNameParts('me-alt', false)).toEqual({ name: 'Alex' });
+  expect(selfNameParts('me-alt', true)).toEqual({ name: 'alt-handle' });
+
+  syncSelfDisplay({ selfName: 'platform' });
+  expect(authorName('me-alt')).toBe('alt-handle');
+  expect(selfNameParts('me-alt', false)).toEqual({ name: 'alt-handle' });
+
+  syncSelfDisplay({});
+  db.selfPersonId = null;
 });
 
 test('a group with no name is titled by its people’s names, as their messages name them', () => {

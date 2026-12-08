@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { POLL_RULES, pollDraftProblem, pollHoursLabel } from '@dither-chat/protocol';
 import { renderMarkdown } from '../markdown.ts';
-import { heldByRequest, identityName } from '../model.ts';
+import { authorName, heldByRequest } from '../model.ts';
 import { canEndPoll, endPoll, makePoll, vote, voter } from '../polls.ts';
 import { metaRev, rev } from '../state.ts';
 import { SourceChip } from './bits.tsx';
@@ -78,7 +78,7 @@ export function PollCard({ m }: { m: P.MessageView }) {
         {p.options.map((o) => {
           const on = choosing.includes(o.id);
           const share = votes ? Math.round((o.count / votes) * 100) : 0;
-          const names = o.voters?.map(identityName) ?? [];
+          const names = o.voters?.map(authorName) ?? [];
           return (
             <li>
               <button

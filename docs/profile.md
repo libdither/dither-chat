@@ -132,7 +132,8 @@ Right:
   ([notifications.md](notifications.md#rules)); a place you muted still stays silent. Stars left the app on
   2026-11-10 and the hub cleared the old ones once (`clearStars`, packages/hub/src/store.ts), so Always alert is the
   only way to have someone always get through. Then your **note**: yours only, kept on the hub, and on a network that
-  keeps notes too (below, "Your nickname and note on the network"). On your own page only the note, as **Note**.
+  keeps notes too (below, "Your nickname and note on the network"). On your own page only the note, as **Note**, plus
+  **How you appear** above Accounts (below, "How you appear").
 
 More on a person also has **Block on <network>…** (asks first) or **Unblock on <network>** where an account can
 (capability `block`: `POST /api/identities/:id/block { unblock? }`). Nothing from someone your account's list says you
@@ -149,8 +150,27 @@ that one; pressing it again (checked, **Main Account**) lets the hub choose agai
 account takes the picture from that one instead, while it has one; pressing it again goes back to the main account's,
 and so does making that account main or splitting it off. The hub keeps both on the person (`person.face_id` with `face_pinned`, and
 `person.picture_identity_id`, set with `PATCH /api/persons/:id { face, picture }`, an identity id of theirs or null;
-`PersonView.faceId`, `facePinned`, `pictureIdentityId`). Not on your own page: your own accounts go by the names you
-gave them on their networks.
+`PersonView.faceId`, `facePinned`, `pictureIdentityId`). Your own page works the same way: you can choose your main
+account, pick any of your accounts' names or type a custom default name in the hero, and pick which account's picture
+is your default picture (from **Choose Default Picture…** in the hero picture menu or **Use Its Picture** on an account
+row).
+
+### How you appear
+
+Your own profile has a **How you appear** card (mirrored in Settings → Appearance, synced across devices through
+`ArrangeSettings`: `selfName` and `selfPicture`):
+
+- **Default name everywhere** (`default`): shows your default profile name everywhere your own messages, posts, calls,
+  search results, mentions and member entries appear.
+- **Default + platform name** (`both`): shows your default name, with the account's platform name beside it (muted in
+  message heads, in parentheses in plain text) whenever the two differ (case-insensitively).
+- **Default, platform in merged chats** (`multi`): shows your default name in single chats, and each account's platform
+  name in merged multi-route chats.
+- **Platform-specific name** (`platform`): shows each account's own name on its network.
+
+**Use default picture everywhere** (`selfPicture: 'default' | 'platform'`, on by default) shows your default profile
+picture across all your accounts' messages, calls, feed posts, search results and member lists; turning it off shows
+each account's own platform picture.
 
 **Choosing from the hero.** Their name is text a click copies, with nothing after it but the pencil. Under it, always
 shown, a line of their other names ("also"), each once with "×N" where it is shared (hover for which accounts), a

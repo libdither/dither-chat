@@ -8,7 +8,7 @@
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { ago, fullTime } from '../format.ts';
-import { communitiesOf, convTitle, identityName, netName } from '../model.ts';
+import { authorName, communitiesOf, convTitle, faceOf, identityName, netName } from '../model.ts';
 import { api, db, go, isSelfIdentity, metaRev, openProfile, rev } from '../state.ts';
 import { changed } from '../versions.ts';
 import { Avatar, NetGlyph } from './bits.tsx';
@@ -47,12 +47,11 @@ function useLoad<T>(path: string, pick: (r: any) => T): T | undefined {
 
 /** Someone, as a picture and a name you can click, with a line under it. */
 function Someone({ id, sub, title }: { id: string; sub: string; title?: string }) {
-  const i = db.identities.get(id);
-  const p = i?.personId ? db.persons.get(i.personId) : null;
-  const n = isSelfIdentity(id) ? 'You' : (p?.name ?? identityName(id));
+  const f = faceOf(id);
+  const n = authorName(id);
   return (
     <button class="pf-row" onClick={() => openProfile(id)} title={title ?? n}>
-      <Avatar id={p?.id ?? id} name={n} url={p?.avatar ?? i?.avatar} size={28} />
+      <Avatar id={f.id || id} name={n} url={f.url} size={28} />
       <span class="pf-row-text">
         <b>{n}</b>
         <small>{sub}</small>

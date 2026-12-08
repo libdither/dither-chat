@@ -120,3 +120,119 @@
   align-items: center;
   gap: 6px;
 }
+.pf-self-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-soft, var(--hover));
+  margin-bottom: 10px;
+}
+.pf-self-preview-body {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.pf-self-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+}
+.pf-self-preview-name {
+  font-weight: 600;
+  color: var(--accent);
+}
+.pf-self-preview-sub {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.pf-self-preview-net {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-left: auto;
+}
+.pf-self-preview-line {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.pf-self-modes {
+  display: grid;
+  gap: 6px;
+}
+.pf-self-mode {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.pf-self-mode:hover {
+  background: var(--hover);
+}
+.pf-self-mode.on {
+  border-color: var(--accent);
+  background: var(--accent-soft, var(--hover));
+}
+.pf-self-mode-dot {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--text-faint);
+  box-sizing: border-box;
+}
+.pf-self-mode.on .pf-self-mode-dot {
+  border-color: var(--accent);
+  background: radial-gradient(circle, var(--accent) 45%, transparent 50%);
+}
+.pf-self-mode-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.pf-self-mode-text b {
+  font-size: 13px;
+  font-weight: 600;
+}
+.pf-self-mode-text small {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.pf-self-pic-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  cursor: pointer;
+}
+.pf-self-pic-toggle input {
+  margin-top: 3px;
+}
+.pf-self-pic-toggle span {
+  display: grid;
+  gap: 1px;
+}
+.pf-self-pic-toggle b {
+  font-size: 13px;
+  font-weight: 600;
+}
+.pf-self-pic-toggle small {
+  font-size: 12px;
+  color: var(--text-dim);
+}

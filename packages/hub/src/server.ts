@@ -2640,7 +2640,7 @@ export class HubServer {
       if (nf !== undefined && nf !== null && !(typeof nf === 'object' && typeof nf.identityId === 'string' && ['nickname', 'display', 'handle'].includes(nf.field as string)))
         return bad('nameFrom is { identityId, field: nickname | display | handle } or null');
       if (b.face !== undefined || b.picture !== undefined || nf !== undefined || b.nickname !== undefined) {
-        if (!s.one('SELECT 1 FROM person WHERE id = ? AND is_self = 0', m[1])) return bad('no such person', 404);
+        if (!s.one('SELECT 1 FROM person WHERE id = ?', m[1])) return bad('no such person', 404);
         // All checked before any is saved, so a refused request changes nothing.
         for (const id of [b.face, b.picture, nf?.identityId]) if (typeof id === 'string' && !s.one('SELECT 1 FROM identity WHERE id = ? AND person_id = ?', id, m[1])) return bad('that account is not theirs');
         if (nf) {

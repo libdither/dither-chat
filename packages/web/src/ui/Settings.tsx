@@ -29,8 +29,9 @@ import { SECTIONS } from './settingsSections.ts';
 import { Sheet } from './Sheet.tsx';
 import { chosenTheme, followsSystem, Swatch, ThemeList } from './Themes.tsx';
 import { themeById } from '../themes.ts';
-import { followsArchive, globalPictures, PICTURE_LABELS, setFollowArchive, setGlobalPictures } from '../arrange.ts';
-import { PICTURE_LAYOUTS, type PictureLayout } from '@dither-chat/protocol';
+import { followsArchive, globalPictures, PICTURE_LABELS, setFollowArchive, setGlobalPictures, setSelfNameMode, setSelfPictureMode } from '../arrange.ts';
+import { SELF_NAME_OPTIONS, selfNameMode, selfPictureMode } from '../selfdisplay.ts';
+import { PICTURE_LAYOUTS, type PictureLayout, type SelfNameMode } from '@dither-chat/protocol';
 import { applyCallInput, myInput } from '../call.ts';
 import { TranslateSettings } from './TranslateSettings.tsx';
 import { VersionInfo } from './Version.tsx';
@@ -353,6 +354,42 @@ export function SettingsPane() {
               </select>
             </div>
             <p class="set-help">Shown on day dividers between messages and on timestamps inside collapsed group activity.</p>
+            <div class="set-rule">
+              <span class="set-rule-label">Your name across chats</span>
+              <select
+                class="select"
+                data-track="settings: self name mode"
+                value={selfNameMode()}
+                onChange={(e) => setSelfNameMode((e.target as HTMLSelectElement).value as SelfNameMode)}
+              >
+                {SELF_NAME_OPTIONS.map((o) => (
+                  <option value={o.mode}>{o.label}</option>
+                ))}
+              </select>
+            </div>
+            <p class="set-help">
+              {SELF_NAME_OPTIONS.find((o) => o.mode === selfNameMode())?.help}
+              {db.selfPersonId && (
+                <>
+                  {' '}
+                  <button class="link-btn" onClick={() => go({ view: 'profile', person: db.selfPersonId! })}>
+                    Edit your default name and picture
+                  </button>
+                </>
+              )}
+            </p>
+            <label class="toggle-row">
+              <input
+                type="checkbox"
+                data-track="settings: self default picture"
+                checked={selfPictureMode() === 'default'}
+                onChange={(e) => setSelfPictureMode((e.target as HTMLInputElement).checked ? 'default' : 'platform')}
+              />
+              <span>
+                <b>Use your default picture everywhere</b>
+                <small>Show your default profile picture on all your messages, posts, search results and calls. Off: each account shows its own platform picture.</small>
+              </span>
+            </label>
             <div class="set-rule">
               <span class="set-rule-label">Open group or message in DMs</span>
               <div class="level-picker">

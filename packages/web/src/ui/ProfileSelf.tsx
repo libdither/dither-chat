@@ -5,14 +5,15 @@
  * (your name is SignalPeople.tsx's OwnProfileExtras, by the same list; your picture is the page's big picture).
  */
 import type * as P from '@dither-chat/protocol';
-import { NETWORK_META, SELF_LIMITS } from '@dither-chat/protocol';
+import { NETWORK_META, SELF_LIMITS, type SelfNameMode, type SelfPictureMode } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import './self.css';
+import { SELF_NAME_OPTIONS } from '../selfdisplay.ts';
 import { api, db, toast } from '../state.ts';
 import { uploadFile } from '../upload.ts';
 import { selfOffers } from '../selfparts.ts';
 import type { MenuEntry } from './ContextMenu.tsx';
-import { NetGlyph } from './bits.tsx';
+import { Avatar, NetGlyph } from './bits.tsx';
 
 // The app's model and format modules stay out of this chunk (they would split from the startup chunk they sit in).
 const netName = (n: P.Network) => NETWORK_META[n].name;
@@ -166,5 +167,92 @@ export function OwnProfileFields({ identity, about, onSaved }: { identity: P.Ide
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * How your own name and picture show across chats, feed, search, calls and lists (docs/profile.md "How you appear").
+ * Synced through the hub's ArrangeSettings so every device shows the same thing.
+ */
+export function SelfDisplayCard({
+  personId,
+  defaultName,
+  defaultPicture,
+  sample,
+  nameMode,
+  pictureMode,
+  onNameMode,
+  onPictureMode,
+}: {
+  personId: string;
+  defaultName: string;
+  defaultPicture: string | null | undefined;
+  /** One of your accounts (preferring one whose platform name differs from your default name) for the live preview. */
+  sample: { id: string; name: string; avatar: string | null; network: P.Network } | null;
+  nameMode: SelfNameMode;
+  pictureMode: SelfPictureMode;
+  onNameMode: (m: SelfNameMode) => void;
+  onPictureMode: (m: SelfPictureMode) => void;
+}) {
+  const acctName = sample?.name ?? defaultName;
+  const diff = acctName.toLowerCase() !== defaultName.toLowerCase();
+  const shownName = nameMode === 'platform' ? acctName : defaultName;
+  const shownSub = nameMode === 'both' && diff ? acctName : undefined;
+  const shownPic = pictureMode === 'default' ? (defaultPicture ?? sample?.avatar ?? null) : (sample?.avatar ?? null);
+  const shownId = pictureMode === 'default' ? personId : (sample?.id ?? personId);
+  return (
+    <>
+      <div class="pf-self-preview" aria-label="Message preview">
+        <Avatar id={shownId} name={shownName} url={shownPic} size={32} network={sample?.network} />
+        <div class="pf-self-preview-body">
+          <div class="pf-self-preview-head">
+            <span class="pf-self-preview-name">{shownName}</span>
+            {shownSub && <span class="pf-self-preview-sub">{shownSub}</span>}
+            {sample && (
+              <span class="pf-self-preview-net">
+                <NetGlyph network={sample.network} size={11} decorative /> {netName(sample.network)}
+              </span>
+            )}
+          </div>
+          <span class="pf-self-preview-line">
+            {nameMode === 'multi' && diff ? `Shows “${acctName}” in multi-route chats.` : 'How your messages, posts and calls look here.'}
+          </span>
+        </div>
+      </div>
+      <div class="pf-self-modes" role="radiogroup" aria-label="How your name appears">
+        {SELF_NAME_OPTIONS.map((o) => {
+          const on = nameMode === o.mode;
+          return (
+            <button
+              key={o.mode}
+              role="radio"
+              aria-checked={on}
+              class={`pf-self-mode ${on ? 'on' : ''}`}
+              data-mode={o.mode}
+              data-track={`self display: ${o.mode}`}
+              onClick={() => onNameMode(o.mode)}
+            >
+              <span class="pf-self-mode-dot" aria-hidden="true" />
+              <span class="pf-self-mode-text">
+                <b>{o.label}</b>
+                <small>{o.help}</small>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <label class="pf-self-pic-toggle">
+        <input
+          type="checkbox"
+          data-track="self display: default picture"
+          checked={pictureMode === 'default'}
+          onChange={(e) => onPictureMode((e.target as HTMLInputElement).checked ? 'default' : 'platform')}
+        />
+        <span>
+          <b>Use default picture everywhere</b>
+          <small>Off: each account shows its own platform picture.</small>
+        </span>
+      </label>
+    </>
   );
 }
