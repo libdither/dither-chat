@@ -12,6 +12,7 @@
 
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
+import { readRollup, tableWatermarks, type RollupSave } from './rollup-cache.ts';
 
 export interface ChatClaim {
   /** Normalized key matching `ownKeys` / `claimsOf`: `site:handle`, `phone:<digits>`, `email:<addr>`, or `domain:<host>`. */
@@ -243,6 +244,234 @@ export function diurnalLLR(
   return null;
 }
 
+export const MATCH_HISTORY_KEY = 'match_history';
+const MATCH_HISTORY_VER = 1;
+
+interface MatchHistoryWatermark {
+  maxMsgRowid: number;
+  newestTs: number;
+}
+
+interface UrlPostState {
+  display: string;
+  /** Identity id -> latest post ts; `viral` is true once > 4 distinct identities have posted it. */
+  posts: Record<string, number>;
+  maxTs: number;
+  viral?: true;
+}
+
+interface MatchHistorySnapshot {
+  /** Identity id -> extracted self-claims (up to 12 per identity). */
+  claimsByIdent: Record<string, ChatClaim[]>;
+  /** Normalized URL -> posting identities and timestamps (pruned for old 1-poster URLs past the 7-day window). */
+  urlPosts: Record<string, UrlPostState>;
+  /** Identity id -> 24-element UTC hourly message counts. */
+  hourCountsByIdent: Record<string, number[]>;
+}
+
+/** Single-pass scan over messages in `(fromRowid, toRowid]` updating identity-level claims, URLs, and diurnal counts. */
+function scanMessagesInto(
+  db: Database,
+  fromRowid: number,
+  toRowid: number,
+  snap: MatchHistorySnapshot,
+  phoneKey: (s: string) => string | null,
+  domainKey: (s: string) => string | null,
+): number {
+  let newestTs = 0;
+  if (toRowid <= fromRowid) return newestTs;
+
+  const rows = db
+    .query(`SELECT author_id, ts, kind, body FROM message WHERE rowid > ? AND rowid <= ? AND author_id IS NOT NULL AND deleted = 0`)
+    .values(fromRowid, toRowid) as [string, number, string, string][];
+
+  for (const [author, ts, kind, body] of rows) {
+    if (ts > newestTs) newestTs = ts;
+
+    // 1. Diurnal 24-hour UTC counts
+    let bins = snap.hourCountsByIdent[author];
+    if (!bins) snap.hourCountsByIdent[author] = bins = new Array<number>(24).fill(0);
+    const h = Math.floor((((ts % 86_400_000) + 86_400_000) % 86_400_000) / 3_600_000);
+    bins[h]++;
+
+    // 2. Explicit self-claims (text messages with first-person cue)
+    if (kind === 'text' && body.length >= 8 && body.length <= 1200 && FIRST_PERSON.test(body)) {
+      const existing = snap.claimsByIdent[author];
+      if (!existing || existing.length < 12) {
+        const found = extractSelfClaims(body, phoneKey, domainKey);
+        if (found.length) {
+          const list = existing ?? (snap.claimsByIdent[author] = []);
+          for (const c of found) {
+            if (list.length < 12 && !list.some((x) => x.key === c.key)) list.push(c);
+          }
+        }
+      }
+    }
+
+    // 3. Rare cross-posted URLs
+    if (body.includes('http') || body.includes('HTTP')) {
+      HTTP_URL_RE.lastIndex = 0;
+      for (let m = HTTP_URL_RE.exec(body); m; m = HTTP_URL_RE.exec(body)) {
+        const norm = normalizeSharedUrl(m[0]);
+        if (!norm) continue;
+        let entry = snap.urlPosts[norm.key];
+        if (!entry) snap.urlPosts[norm.key] = entry = { display: norm.display, posts: {}, maxTs: ts };
+        if (ts > entry.maxTs) entry.maxTs = ts;
+        if (entry.viral) continue;
+        const prevTs = entry.posts[author];
+        if (prevTs === undefined) {
+          if (Object.keys(entry.posts).length >= 5) {
+            entry.viral = true;
+            entry.posts = {};
+          } else {
+            entry.posts[author] = ts;
+          }
+        } else if (ts > prevTs) {
+          entry.posts[author] = ts;
+        }
+      }
+    }
+  }
+  return newestTs;
+}
+
+/** Drop single-poster URLs older than the 7-day cross-post window so the persisted snapshot stays compact. */
+function pruneUrlPosts(urlPosts: Record<string, UrlPostState>, newestTs: number) {
+  if (!newestTs) return;
+  const cutoff = newestTs - CROSSPOST_WINDOW_MS * 2;
+  for (const [k, entry] of Object.entries(urlPosts)) {
+    if (entry.viral) {
+      if (entry.maxTs < cutoff) delete urlPosts[k];
+      continue;
+    }
+    const keys = Object.keys(entry.posts);
+    if (keys.length <= 1 && entry.maxTs < cutoff) {
+      delete urlPosts[k];
+    }
+  }
+}
+
+/** Project identity-level history cache onto the current person/side partition (`sideOf`). */
+function projectHistory(
+  snap: MatchHistorySnapshot,
+  sideOf: ReadonlyMap<string, string>,
+  sideNets: ReadonlyMap<string, ReadonlySet<P.Network>>,
+  self: ReadonlySet<string>,
+  bots: ReadonlySet<string>,
+): HistorySignals {
+  const claimsBySide = new Map<string, ChatClaim[]>();
+  for (const [ident, claims] of Object.entries(snap.claimsByIdent)) {
+    if (self.has(ident) || bots.has(ident)) continue;
+    const sid = sideOf.get(ident);
+    if (!sid) continue;
+    let list = claimsBySide.get(sid);
+    if (!list) claimsBySide.set(sid, (list = []));
+    for (const c of claims) {
+      if (list.length < 12 && !list.some((x) => x.key === c.key)) list.push(c);
+    }
+  }
+
+  const sharedUrls = new Map<string, SharedUrlHit>();
+  for (const entry of Object.values(snap.urlPosts)) {
+    if (entry.viral) continue;
+    const bySide = new Map<string, number>();
+    let overflow = false;
+    for (const [ident, ts] of Object.entries(entry.posts)) {
+      if (self.has(ident) || bots.has(ident)) continue;
+      const sid = sideOf.get(ident);
+      if (!sid) continue;
+      const prev = bySide.get(sid);
+      if (prev === undefined) {
+        if (bySide.size >= 4) {
+          overflow = true;
+          break;
+        }
+        bySide.set(sid, ts);
+      } else if (ts > prev) {
+        bySide.set(sid, ts);
+      }
+    }
+    if (overflow || bySide.size < 2 || bySide.size > 3) continue;
+    const arr = [...bySide.entries()];
+    for (let i = 0; i < arr.length; i++) {
+      const [sa, tsa] = arr[i];
+      const na = sideNets.get(sa);
+      for (let j = i + 1; j < arr.length; j++) {
+        const [sb, tsb] = arr[j];
+        if (Math.abs(tsa - tsb) > CROSSPOST_WINDOW_MS) continue;
+        const nb = sideNets.get(sb);
+        // Only cross-network URL cross-posts count (two people posting the same link on the same server channel is common).
+        if (na && nb && [...na].some((net) => net !== 'email' && nb.has(net))) continue;
+        const pk = pairKeyOf(sa, sb);
+        const cur = sharedUrls.get(pk);
+        if (!cur) sharedUrls.set(pk, { display: entry.display, count: 1 });
+        else cur.count += 1;
+      }
+    }
+  }
+
+  const hourCounts = new Map<string, Int32Array>();
+  for (const [ident, bins] of Object.entries(snap.hourCountsByIdent)) {
+    if (self.has(ident) || bots.has(ident)) continue;
+    const sid = sideOf.get(ident);
+    if (!sid) continue;
+    let dst = hourCounts.get(sid);
+    if (!dst) hourCounts.set(sid, (dst = new Int32Array(24)));
+    for (let h = 0; h < 24; h++) dst[h] += bins[h] ?? 0;
+  }
+
+  const diurnal = new Map<string, DiurnalProfile>();
+  for (const [sid, bins] of hourCounts) {
+    const prof = buildDiurnalProfile(bins);
+    if (prof) diurnal.set(sid, prof);
+  }
+
+  return { claimsBySide, sharedUrls, diurnal };
+}
+
+/**
+ * Incrementally update identity-level chat-history signals from `rollup_cache` past its rowid watermark,
+ * then project onto the current `sideOf` partition. Returns an optional `save` payload for the main hub connection.
+ */
+export function mineHistoryIncremental(
+  db: Database,
+  sideOf: ReadonlyMap<string, string>,
+  sideNets: ReadonlyMap<string, ReadonlySet<P.Network>>,
+  self: ReadonlySet<string>,
+  bots: ReadonlySet<string>,
+  phoneKey: (s: string) => string | null,
+  domainKey: (s: string) => string | null,
+  opts: { useCache?: boolean } = {},
+): { signals: HistorySignals; save: RollupSave<MatchHistoryWatermark, MatchHistorySnapshot> | null } {
+  const { maxMsgRowid } = tableWatermarks(db);
+  const cached = opts.useCache !== false ? readRollup<MatchHistoryWatermark, MatchHistorySnapshot>(db, MATCH_HISTORY_KEY, MATCH_HISTORY_VER) : null;
+
+  let snap: MatchHistorySnapshot;
+  let fromRowid = 0;
+  let newestTs = 0;
+  if (cached && maxMsgRowid >= cached.watermark.maxMsgRowid) {
+    snap = cached.data;
+    fromRowid = cached.watermark.maxMsgRowid;
+    newestTs = cached.watermark.newestTs;
+    if (maxMsgRowid === fromRowid) {
+      return { signals: projectHistory(snap, sideOf, sideNets, self, bots), save: null };
+    }
+  } else {
+    snap = { claimsByIdent: {}, urlPosts: {}, hourCountsByIdent: {} };
+  }
+
+  const seenMaxTs = scanMessagesInto(db, fromRowid, maxMsgRowid, snap, phoneKey, domainKey);
+  newestTs = Math.max(newestTs, seenMaxTs);
+  pruneUrlPosts(snap.urlPosts, newestTs);
+
+  const signals = projectHistory(snap, sideOf, sideNets, self, bots);
+  const save: RollupSave<MatchHistoryWatermark, MatchHistorySnapshot> | null =
+    opts.useCache !== false
+      ? { key: MATCH_HISTORY_KEY, version: MATCH_HISTORY_VER, watermark: { maxMsgRowid, newestTs }, data: snap }
+      : null;
+  return { signals, save };
+}
+
 /**
  * Scan local message history once per matching run (read-only) to extract self-claims, rare cross-posted URLs,
  * and 24-hour UTC activity profiles.
@@ -256,96 +485,5 @@ export function mineHistory(
   phoneKey: (s: string) => string | null,
   domainKey: (s: string) => string | null,
 ): HistorySignals {
-  const claimsBySide = new Map<string, ChatClaim[]>();
-  const urlPosts = new Map<string, { display: string; posts: Map<string, number> }>();
-
-  // 1. Self-claims: pre-filter in SQL to messages containing a first-person cue or contact/URL token so we skip most rows.
-  const claimRows = db
-    .query(
-      `SELECT author_id, body FROM message
-       WHERE author_id IS NOT NULL AND deleted = 0 AND kind = 'text' AND length(body) BETWEEN 8 AND 1200
-         AND (body LIKE '%my %' OR body LIKE '%me %' OR body LIKE '%i''m %' OR body LIKE '%im %' OR body LIKE '%i am %')
-         AND (body LIKE '%http%' OR body LIKE '%@%' OR body LIKE '%github%' OR body LIKE '%twitter%'
-              OR body LIKE '% x %' OR body LIKE '% tg %' OR body LIKE '% ig %' OR body LIKE '% gh %'
-              OR body LIKE '%signal%' OR body LIKE '%telegram%' OR body LIKE '%discord%' OR body LIKE '%instagram%'
-              OR body LIKE '%bluesky%' OR body LIKE '%bsky%' OR body LIKE '%reddit%' OR body LIKE '%substack%'
-              OR body LIKE '%matrix%' OR body LIKE '%email%' OR body LIKE '%site%' OR body LIKE '%blog%'
-              OR body LIKE '%+%' OR body LIKE '%-%')`,
-    )
-    .values() as [string, string][];
-
-  for (const [author, body] of claimRows) {
-    if (self.has(author) || bots.has(author)) continue;
-    const sid = sideOf.get(author);
-    if (!sid) continue;
-    const found = extractSelfClaims(body, phoneKey, domainKey);
-    if (!found.length) continue;
-    let list = claimsBySide.get(sid);
-    if (!list) claimsBySide.set(sid, (list = []));
-    for (const c of found) {
-      if (list.length < 12 && !list.some((x) => x.key === c.key)) list.push(c);
-    }
-  }
-
-  // 2. Cross-posted rare URLs: scan messages with http(s)://, keep URLs shared by 2–3 distinct sides within 7 days.
-  const urlRows = db
-    .query(`SELECT author_id, ts, body FROM message WHERE author_id IS NOT NULL AND deleted = 0 AND body LIKE '%http%'`)
-    .values() as [string, number, string][];
-
-  for (const [author, ts, body] of urlRows) {
-    if (self.has(author) || bots.has(author)) continue;
-    const sid = sideOf.get(author);
-    if (!sid) continue;
-    HTTP_URL_RE.lastIndex = 0;
-    for (let m = HTTP_URL_RE.exec(body); m; m = HTTP_URL_RE.exec(body)) {
-      const norm = normalizeSharedUrl(m[0]);
-      if (!norm) continue;
-      let entry = urlPosts.get(norm.key);
-      if (!entry) urlPosts.set(norm.key, (entry = { display: norm.display, posts: new Map() }));
-      if (entry.posts.size > 4) continue;
-      const prevTs = entry.posts.get(sid);
-      if (prevTs === undefined || ts > prevTs) entry.posts.set(sid, ts);
-    }
-  }
-
-  const sharedUrls = new Map<string, SharedUrlHit>();
-  for (const { display, posts } of urlPosts.values()) {
-    if (posts.size < 2 || posts.size > 3) continue;
-    const arr = [...posts.entries()];
-    for (let i = 0; i < arr.length; i++) {
-      const [sa, tsa] = arr[i];
-      const na = sideNets.get(sa);
-      for (let j = i + 1; j < arr.length; j++) {
-        const [sb, tsb] = arr[j];
-        if (Math.abs(tsa - tsb) > CROSSPOST_WINDOW_MS) continue;
-        const nb = sideNets.get(sb);
-        // Only cross-network URL cross-posts count (two people posting the same link on the same server channel is common).
-        if (na && nb && [...na].some((net) => net !== 'email' && nb.has(net))) continue;
-        const pk = pairKeyOf(sa, sb);
-        const cur = sharedUrls.get(pk);
-        if (!cur) sharedUrls.set(pk, { display, count: 1 });
-        else cur.count += 1;
-      }
-    }
-  }
-
-  // 3. Diurnal 24-hour UTC activity histograms (numeric-only scan, fast even on large hubs).
-  const hourCounts = new Map<string, Int32Array>();
-  for (const [author, ts] of db.query(`SELECT author_id, ts FROM message WHERE author_id IS NOT NULL AND deleted = 0`).values() as [string, number][]) {
-    if (self.has(author) || bots.has(author)) continue;
-    const sid = sideOf.get(author);
-    if (!sid) continue;
-    let bins = hourCounts.get(sid);
-    if (!bins) hourCounts.set(sid, (bins = new Int32Array(24)));
-    const h = Math.floor((((ts % 86_400_000) + 86_400_000) % 86_400_000) / 3_600_000);
-    bins[h]++;
-  }
-
-  const diurnal = new Map<string, DiurnalProfile>();
-  for (const [sid, bins] of hourCounts) {
-    const prof = buildDiurnalProfile(bins);
-    if (prof) diurnal.set(sid, prof);
-  }
-
-  return { claimsBySide, sharedUrls, diurnal };
+  return mineHistoryIncremental(db, sideOf, sideNets, self, bots, phoneKey, domainKey, { useCache: false }).signals;
 }

@@ -191,6 +191,8 @@ CREATE INDEX IF NOT EXISTS message_author_ts ON message(author_id, ts);
 CREATE INDEX IF NOT EXISTS message_gone ON message(gone_how) WHERE gone_how IS NOT NULL;
 -- Logged posts by the post they answer (posts.ts, docs/feed.md "Threads"): a thread read back from what was logged.
 CREATE INDEX IF NOT EXISTS message_post_reply ON message(reply_to_id) WHERE native_id LIKE 'post:%';
+-- Non-null reply links across all networks, for closeness, attention-time and interaction ties without full table scans.
+CREATE INDEX IF NOT EXISTS message_reply_to ON message(reply_to_id) WHERE reply_to_id IS NOT NULL;
 
 -- Full-text search over bodies, kept current by triggers. Store backfills it once for older databases.
 -- It follows message.rowid, so after a VACUUM run: INSERT INTO message_fts(message_fts) VALUES ('rebuild');
@@ -1356,4 +1358,15 @@ CREATE TABLE IF NOT EXISTS place_invite (
   expires_at INTEGER,
   saved_at   INTEGER NOT NULL,
   PRIMARY KEY (kind, id)
+) WITHOUT ROWID;
+
+-- Persisted compressed rollup snapshots for background analytics (closeness, attention-time, same-person history/ties).
+-- Workers read prior snapshots on their read-only connection, apply incremental deltas past the stored watermark, and
+-- return the updated snapshot for the hub's main connection to save.
+CREATE TABLE IF NOT EXISTS rollup_cache (
+  key        TEXT PRIMARY KEY,
+  version    INTEGER NOT NULL,
+  watermark  TEXT NOT NULL,
+  data       BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
 ) WITHOUT ROWID;
