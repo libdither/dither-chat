@@ -201,6 +201,10 @@ triage.owedOf = (cid) => {
   if (!v?.needsReply || !v.owedSince) return null;
   return v.needsReply * (1 + Math.min(1, Math.max(0, Date.now() - v.owedSince) / 86_400_000));
 };
+triage.estimateTimeOf = (cid, shape, personKey, pReply, now) => {
+  if (!attention.hasScores) return null;
+  return attention.estimateTime(cid, shape, personKey, { pReply, owed: pReply > 0.2 }, now);
+};
 // New requests from someone you know notify once (docs/add.md "Requests").
 const requestNotices = new RequestNotifier(store);
 devices.otherChain = (id) => otherChain(id);
@@ -715,6 +719,7 @@ triage.bonds = () => {
   }
   return bondMap;
 };
+triage.priorsOf = () => server.closeness.peekPriors();
 ranker.bonds = () => server.closeness.get().then((r) => r.byIdentity);
 const rescoreInbox = () => {
   void attention

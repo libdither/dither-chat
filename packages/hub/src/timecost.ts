@@ -14,8 +14,14 @@
  * Returns both expected minutes (for budget math) and median minutes (for human-readable UI badges), plus calibrated
  * predictive uncertainty `sigmaLog` for Weitzman option value and EVOI.
  */
+import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
+import { formatEstTime } from '@dither-chat/protocol';
 import { smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
+
+export { formatEstTime };
+
+type Row = Record<string, any>;
 
 const DAY = 86_400_000;
 const HALF_LIFE_MS = 30 * DAY;
@@ -392,19 +398,19 @@ export function fitTimeCost(visits: readonly VisitObs[], priors?: GraphPriors | 
 
 /** Predict read-only, reply, and combined expected visit minutes for a conversation. */
 export function predictTimeCost(model: TimeCostModel, input: TimePredictInput, priors?: GraphPriors | null): TimeEstimate {
-  const x0 = input.phone ? 1 : 0;
-  const x1 = Math.log1p(Math.max(0, input.unread ?? 0));
-  const x2 = Math.log1p(Math.max(0, input.unreadChars ?? 0) / 200);
-  const x3 = input.owed ? 1 : 0;
+  const x0 = input.phone !== undefined ? (input.phone ? 1 : 0) : null;
+  const x1 = input.unread !== undefined ? Math.log1p(Math.max(0, input.unread)) : null;
+  const x2 = input.unreadChars !== undefined ? Math.log1p(Math.max(0, input.unreadChars) / 200) : null;
+  const x3 = input.owed !== undefined ? (input.owed ? 1 : 0) : null;
 
   const rBase = predictModeBase(model.read, input.conversationId, input.personKey, input.shape, priors);
   const rm = model.read.ctxMeans;
   const readLogMu =
     rBase.mu +
-    model.read.ctxWeights[0] * (x0 - rm[0]) +
-    model.read.ctxWeights[1] * (x1 - rm[1]) +
-    model.read.ctxWeights[2] * (x2 - rm[2]) +
-    model.read.ctxWeights[3] * (x3 - rm[3]);
+    (x0 !== null ? model.read.ctxWeights[0] * (x0 - rm[0]) : 0) +
+    (x1 !== null ? model.read.ctxWeights[1] * (x1 - rm[1]) : 0) +
+    (x2 !== null ? model.read.ctxWeights[2] * (x2 - rm[2]) : 0) +
+    (x3 !== null ? model.read.ctxWeights[3] * (x3 - rm[3]) : 0);
   const readLogSigma = Math.sqrt(Math.max(0.05, rBase.varPred));
   const readMedianMin = Math.min(MAX_READ_MIN, Math.exp(readLogMu));
   const readMin = Math.min(MAX_READ_MIN, Math.exp(readLogMu + 0.5 * rBase.varPred));
@@ -413,10 +419,10 @@ export function predictTimeCost(model: TimeCostModel, input: TimePredictInput, p
   const ym = model.reply.ctxMeans;
   const replyLogMu =
     yBase.mu +
-    model.reply.ctxWeights[0] * (x0 - ym[0]) +
-    model.reply.ctxWeights[1] * (x1 - ym[1]) +
-    model.reply.ctxWeights[2] * (x2 - ym[2]) +
-    model.reply.ctxWeights[3] * (x3 - ym[3]);
+    (x0 !== null ? model.reply.ctxWeights[0] * (x0 - ym[0]) : 0) +
+    (x1 !== null ? model.reply.ctxWeights[1] * (x1 - ym[1]) : 0) +
+    (x2 !== null ? model.reply.ctxWeights[2] * (x2 - ym[2]) : 0) +
+    (x3 !== null ? model.reply.ctxWeights[3] * (x3 - ym[3]) : 0);
   const replyLogSigma = Math.sqrt(Math.max(0.05, yBase.varPred));
   const replyMedianMin = Math.min(MAX_REPLY_MIN, Math.exp(replyLogMu));
   const replyMin = Math.min(MAX_REPLY_MIN, Math.max(readMin, Math.exp(replyLogMu + 0.5 * yBase.varPred)));
@@ -440,12 +446,67 @@ export function predictTimeCost(model: TimeCostModel, input: TimePredictInput, p
   };
 }
 
-/** Format a duration in minutes for compact UI badges ("~15s", "~1.5m", "~4m"). */
-export function formatEstTime(minutes: number): string {
-  const sec = Math.max(5, Math.round(minutes * 60));
-  if (sec < 55) return `~${Math.max(10, Math.round(sec / 5) * 5)}s`;
-  if (minutes < 2.5) return `~${(Math.round(minutes * 2) / 2).toFixed(minutes < 1.25 ? 0 : 1).replace(/\.0$/, '')}m`;
-  return `~${Math.round(minutes)}m`;
+/**
+ * Load recent conversation visits from SQLite as `VisitObs` (metadata only — never message text).
+ * Fast indexed read over `visit(start_at)`; skips very short pass-throughs (< MIN_ACTIVE_S).
+ */
+export function loadVisitObs(db: Database, opts: { since?: number; until?: number } = {}): VisitObs[] {
+  const since = opts.since ?? 0;
+  const until = opts.until ?? Number.MAX_SAFE_INTEGER;
+  const selfIds = new Set<string>(
+    (
+      db
+        .query(
+          `SELECT self_identity AS id FROM account WHERE self_identity IS NOT NULL
+           UNION SELECT i.id FROM identity i JOIN person p ON p.id = i.person_id WHERE p.is_self = 1`,
+        )
+        .all() as Row[]
+    ).map((r) => r.id as string),
+  );
+  const dmPeer = new Map<string, string>();
+  for (const [cid, iid, pid] of db
+    .query(
+      `SELECT p.conversation_id, p.identity_id, i.person_id
+       FROM participant p
+       JOIN conversation c ON c.id = p.conversation_id AND c.shape = 'direct'
+       JOIN identity i ON i.id = p.identity_id`,
+    )
+    .values() as [string, string, string | null][]) {
+    if (!selfIds.has(iid)) dmPeer.set(cid, pid ?? iid);
+  }
+  const rows = db
+    .query(
+      `SELECT v.conversation_id AS cid, v.person_id AS pid, c.shape AS shape,
+              v.active AS active, v.sent AS sent, v.start_at AS at,
+              v.device_label AS dev, v.owed_shown AS owed
+       FROM visit v
+       JOIN conversation c ON c.id = v.conversation_id
+       WHERE v.conversation_id IS NOT NULL
+         AND v.active >= ?
+         AND v.start_at >= ?
+         AND v.start_at <= ?
+       ORDER BY v.start_at ASC`,
+    )
+    .all(MIN_ACTIVE_S, since, until) as Row[];
+
+  const out: VisitObs[] = [];
+  for (const r of rows) {
+    const cid = r.cid as string;
+    const shape = (r.shape as string) || 'direct';
+    const dev = String(r.dev ?? '').toLowerCase();
+    const phone = dev.includes('phone') || dev.includes('android') || dev.includes('ios') || dev.includes('mobile');
+    out.push({
+      conversationId: cid,
+      personKey: (r.pid as string | null) ?? (shape === 'direct' ? (dmPeer.get(cid) ?? null) : null),
+      shape,
+      activeSec: Number(r.active),
+      replied: Number(r.sent) > 0,
+      at: Number(r.at),
+      phone,
+      owed: Boolean(r.owed),
+    });
+  }
+  return out;
 }
 
 /** Log-normal negative log-likelihood of an observed duration (in seconds) under (mu, sigma) in log-minutes. */

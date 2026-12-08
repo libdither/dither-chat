@@ -1,0 +1,317 @@
+/**
+ * Physical value-of-attention and interruption engine (shadowing loudness.ts).
+ *
+ * Every quantity is in physical units — expected minutes, endorsed attention minutes, and positive
+ * opportunity-cost multipliers — with zero unitless 0-100 score brackets:
+ *
+ *  1. 100% inferred attention pricing (no manual focus toggle):
+ *       lambda(t)    >= 1.0  opportunity cost multiplier of acting now vs during a natural break
+ *       switchMin(t) >= 0.1  context-switch cost in minutes (desk flow, cyclic time of day, sound bursts)
+ *  2. Endorsed value multiplier m(x) (endorsed minutes per actual minute spent):
+ *       graph-smoothed over K(u, .) via graph-priors.ts, discounted by effective independence n_eff.
+ *       Anti-Goodhart floor/cap: passive dwell never inflates m above 1.0.
+ *  3. Spoilage S(d) over delay d (endorsed minutes lost by waiting):
+ *       combines ordinal can-wait half-lives [10m, 1h, 6h, 7d] with owed-reply urgency.
+ *  4. Four-band physics rule:
+ *       Sound wins over Show  iff  S(20m) - S(3m)   > lambda * switchMin + (lambda - 1) * min(actMin, 5)
+ *       Show  wins over Inbox iff  S(240m) - S(20m) > c_shade (0.35 endorsed min)
+ *       Inbox wins over Unread iff V                > c_row   (0.10 endorsed min)
+ */
+import type * as P from '@dither-chat/protocol';
+import type { Facts } from './learn.ts';
+import type { Participation } from './loudness.ts';
+import { marginalNeff, smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
+
+/** Delays (in minutes) corresponding to the four bands: sound (3m), show (20m), inbox (4h), unread (24h). */
+const DELAY_MIN = { sound: 3, show: 20, inbox: 240, unread: 1440 } as const;
+/** Can-wait half-lives in minutes, matching loudness.ts WAIT_BUCKETS order: [10m, 1h, 6h, 7d]. */
+const HALF_LIFE_MIN = [10, 60, 360, 7 * 1440] as const;
+/** Shade clutter cost (endorsed minutes) to justify a silent Show notification over Inbox. */
+const SHADE_COST_MIN = 0.18;
+/** Row clutter cost (endorsed minutes) to justify lifting a message into Inbox over Unread only. */
+const ROW_COST_MIN = 0.24;
+/** Cap on deferral penalty duration (minutes) so genuine emergencies in long threads can still break through. */
+const MAX_DEFER_MIN = 5.0;
+
+/** Observed state used to infer attention shadow price lambda(t) and context-switch cost switchMin(t). */
+interface PriceContext {
+  /** Active desktop session outside chat (delivery.inUse). */
+  desk: boolean;
+  /** User recently interacted in dither-chat (e.g. within 5 min): already in communication mode. */
+  inChat?: boolean;
+  /** Local hour 0..23 (fractional allowed). */
+  hour: number;
+  /** Saturday or Sunday in local time. */
+  weekend?: boolean;
+  /** Continuous desktop focus streak in minutes (optional, 0..60). */
+  deskStreakMin?: number;
+  /** Milliseconds since the last sound notification, or null. */
+  sinceSoundMs: number | null;
+  /** Quiet hours active (caps band at Show unless forced). */
+  quietHours?: boolean;
+}
+
+/** Optional learned log-adjustments on attention pricing (defaults to 0; strictly preserves positivity). */
+interface PriceParams {
+  /** Added to log(lambda - 1) while at desk (clamped [-1.2, 1.2]). */
+  deskLambdaLog?: number;
+  /** Added to log(switchMin) globally (clamped [-1.2, 1.2]). */
+  switchLog?: number;
+  /** Added to log(switchMin) during desk focus (clamped [-1.2, 1.2]). */
+  deskSwitchLog?: number;
+}
+
+export interface AttentionPrice {
+  /** Opportunity-cost multiplier on time spent now vs natural break (>= 1.0). */
+  lambda: number;
+  /** Context-switch cost in minutes (>= 0.1). */
+  switchMin: number;
+  /** Plain-English tag for the inferred moment state. */
+  state: 'in_chat' | 'desk_flow' | 'away';
+}
+
+/**
+ * Infer lambda(t) and switchMin(t) purely from observed activity and cyclic time of day.
+ * Parameterized via exp(.) so neither quantity can ever invert negative under noisy updates.
+ */
+export function inferAttentionPrice(ctx: PriceContext, params: PriceParams = {}): AttentionPrice {
+  const clampAdj = (x?: number) => Math.max(-1.2, Math.min(1.2, x ?? 0));
+  const swAdj = Math.exp(clampAdj(params.switchLog));
+
+  // Smooth cyclic circadian factor on switch cost (peaks ~02:30 at ~2.1x, softest ~19:00 at ~0.85x).
+  const rad = (2 * Math.PI * ((ctx.hour % 24) + 24)) / 24;
+  // cos(rad - 0.65) peaks near 02:30 (2.5h = 0.65 rad) and troughs near 14:30.
+  const nightWave = Math.cos(rad - 0.65);
+  const workWave = !ctx.weekend ? Math.max(0, Math.cos(rad - (2 * Math.PI * 13.5) / 24)) : 0;
+  const circadian = Math.exp(0.45 * nightWave + 0.15 * workWave);
+
+  // Sound cascade protection: rapid back-to-back sounds pay sharply higher switch cost.
+  let burstMult = 1;
+  if (ctx.sinceSoundMs !== null && ctx.sinceSoundMs >= 0) {
+    if (ctx.sinceSoundMs < 5 * 60_000) burstMult = 2.0;
+    else if (ctx.sinceSoundMs < 30 * 60_000) burstMult = 1.3;
+  }
+
+  if (ctx.desk) {
+    const streak = Math.max(0, Math.min(60, ctx.deskStreakMin ?? 15));
+    const flowExtra = 1.0 + 0.6 * (1 - Math.exp(-streak / 25));
+    const lambda = 1.0 + flowExtra * Math.exp(clampAdj(params.deskLambdaLog));
+    const deskSwAdj = Math.exp(clampAdj(params.deskSwitchLog));
+    const switchMin = Math.max(0.1, 2.6 * circadian * burstMult * swAdj * deskSwAdj);
+    return { lambda: round2(lambda), switchMin: round2(switchMin), state: ctx.inChat ? 'in_chat' : 'desk_flow' };
+  }
+
+  if (ctx.inChat) {
+    const switchMin = Math.max(0.1, 0.9 * Math.min(1.5, circadian) * burstMult * swAdj);
+    return { lambda: 1.0, switchMin: round2(switchMin), state: 'in_chat' };
+  }
+
+  const switchMin = Math.max(0.1, 0.95 * circadian * burstMult * swAdj);
+  return { lambda: 1.15, switchMin: round2(switchMin), state: 'away' };
+}
+
+/**
+ * Prior endorsed value multiplier m (endorsed minutes per actual minute spent) from social topology
+ * and optional graph-neighbor hindsight observations. Passive reading never inflates m above 1.0.
+ */
+export function endorsedMultiplier(
+  facts: Facts,
+  part: Participation,
+  opts: {
+    priors?: GraphPriors | null;
+    authorKey?: string | null;
+    neighborLogMult?: ReadonlyMap<string, NeighborObservation>;
+    explicitLogMult?: number;
+  } = {},
+): number {
+  let m0: number;
+  if (facts.bot) {
+    m0 = 0.15;
+  } else {
+    const chatter = part.chatter ?? facts.chatter ?? 0;
+    const share = part.share ?? 0;
+    const read = part.read ?? 0;
+    const engaged = Math.min(1, Math.max(share * 3, read));
+    const noise = chatter * (1 - engaged);
+    const bond = facts.authorBond ?? (facts.known ? 0.3 : 0.15);
+
+    if (facts.shape === 'direct') {
+      m0 = 0.95 + 0.35 * bond;
+    } else if (facts.mention || facts.reply || facts.followed) {
+      m0 = 0.9 + 0.25 * bond;
+    } else if (facts.group || facts.keyword) {
+      m0 = 0.85;
+    } else if (facts.shape === 'group') {
+      const chatBond = facts.chatBond ?? 0;
+      const topBond = 0.55 * bond + 0.45 * chatBond;
+      // Passive read can lift an unengaged group toward neutral (<= 0.95), never above 1.0.
+      const base = 0.2 + 0.55 * part.intimacy + 0.25 * topBond * (0.4 + 0.6 * part.intimacy) + 0.15 * read;
+      m0 = Math.min(0.98, Math.max(0.12, base - 0.32 * noise * (1 - 0.5 * part.intimacy)));
+      if (facts.novel) m0 = Math.max(m0, 0.9);
+    } else {
+      const base = 0.15 + 0.35 * (facts.score ?? 0.15) + 0.15 * bond + 0.15 * read - 0.2 * noise;
+      m0 = Math.min(0.85, Math.max(0.1, base));
+    }
+  }
+
+  let logM = Math.log(Math.max(0.05, m0));
+  if (opts.priors && opts.authorKey && opts.neighborLogMult?.size) {
+    logM = smoothOverNeighbors(opts.priors, opts.authorKey, opts.neighborLogMult, logM, 2.0).value;
+  }
+  if (opts.explicitLogMult !== undefined) {
+    logM = Math.max(Math.log(0.05), Math.min(Math.log(2.5), logM + opts.explicitLogMult));
+  }
+  return round3(Math.max(0.05, Math.min(2.5, Math.exp(logM))));
+}
+
+/** Input to the physical value-of-attention decision rule. */
+interface ValueInput {
+  facts: Facts;
+  part: Participation;
+  /** Can-wait probability vector [10m, 1h, 6h, 7d] summing to 1 (from loudness.ts). */
+  wait: readonly [number, number, number, number];
+  /** Expected read-only duration in minutes (from timecost.ts). */
+  readMin: number;
+  /** Expected reply-visit duration in minutes (from timecost.ts, >= readMin). */
+  replyMin: number;
+  /** Probability user will reply (0..1, from needsreply.ts / owed.ts). */
+  pReply: number;
+  /** Observed context for 100% inferred attention pricing. */
+  priceCtx: PriceContext;
+  /** Optional soft person-graph priors for n_eff and multiplier smoothing. */
+  priors?: GraphPriors | null;
+  /** Canonical author person key (person_id ?? identity_id). */
+  authorKey?: string | null;
+  /** Other recent speakers in the same conversation burst (for n_eff discounting in groups/channels). */
+  recentSpeakers?: readonly string[];
+  /** Absolute user rule overrides. */
+  rule?: 'always' | 'list';
+  /** Message sent silently (@silent): never sounds. */
+  silently?: boolean;
+  /** Optional learned pricing adjustments (for offline calibration / future online fitting). */
+  priceParams?: PriceParams;
+  /** Optional neighbor log-multiplier observations from hindsight ratings. */
+  neighborLogMult?: ReadonlyMap<string, NeighborObservation>;
+  /** Optional explicit log-multiplier offset for this conversation/person. */
+  explicitLogMult?: number;
+}
+
+/** Compact physical breakdown kept in triage.loud_view.shadowVal (and used by replays & Why sheet). */
+export interface ValueDecision {
+  band: P.LoudBand;
+  /** Expected total minutes if opened (readMin + pReply * extraReplyMin). */
+  estMin: number;
+  /** Total expected endorsed value V in endorsed minutes. */
+  endorsedMin: number;
+  /** Spoilage saved by Sound (3m) vs Show (20m) in endorsed minutes. */
+  spoilageSoundMin: number;
+  /** Spoilage saved by Show (20m) vs Inbox (4h) in endorsed minutes. */
+  spoilageShowMin: number;
+  /** Interruption cost of sounding now (lambda * switchMin + deferral premium) in endorsed minutes. */
+  interruptCostMin: number;
+  /** Inferred shadow price lambda(t) >= 1.0. */
+  lambda: number;
+  /** Inferred context-switch cost switchMin(t) >= 0.1. */
+  switchMin: number;
+  /** Effective independence delta n_eff in (0, 1]. */
+  neff: number;
+  /** Endorsed value multiplier m (endorsed min / actual min). */
+  multiplier: number;
+  /** Inferred moment state tag. */
+  momentState: AttentionPrice['state'];
+}
+
+/** Fraction of value spoiled after waiting `delayMin` minutes under ordinal can-wait weights. */
+function waitSpoilageFrac(wait: readonly [number, number, number, number], delayMin: number): number {
+  let s = 0;
+  for (let i = 0; i < 4; i++) {
+    s += wait[i] * (1 - Math.pow(2, -delayMin / HALF_LIFE_MIN[i]));
+  }
+  return s;
+}
+
+/** Evaluate physical value, spoilage, interruption cost, and resulting band. */
+export function scoreValue(input: ValueInput): ValueDecision {
+  const price = inferAttentionPrice(input.priceCtx, input.priceParams);
+  const mult = endorsedMultiplier(input.facts, input.part, {
+    priors: input.priors,
+    authorKey: input.authorKey,
+    neighborLogMult: input.neighborLogMult,
+    explicitLogMult: input.explicitLogMult,
+  });
+
+  // Effective independence: DMs and direct mentions/replies are always independent (1.0);
+  // group/channel bursts discount correlated tight-circle pile-ons.
+  const neff =
+    input.facts.shape === 'direct' || input.facts.mention || input.facts.reply || !input.recentSpeakers?.length
+      ? 1
+      : marginalNeff(input.priors ?? null, input.authorKey ?? null, input.recentSpeakers);
+
+  const readMin = Math.max(0.08, input.readMin);
+  const replyMin = Math.max(readMin, input.replyMin);
+  const pReply = Math.max(0, Math.min(1, input.pReply));
+  const extraReplyMin = Math.max(0, replyMin - readMin);
+  const estMin = readMin + pReply * extraReplyMin;
+
+  const bond = input.facts.authorBond ?? (input.facts.known ? 0.3 : 0.15);
+  const directToYou = input.facts.shape === 'direct' || !!input.facts.mention || !!input.facts.reply || pReply >= 0.35;
+  const epistemicV = neff * mult * readMin;
+  const owedV = pReply * Math.max(0.5, mult) * Math.max(0.4, extraReplyMin) * (1 + 0.5 * bond);
+  // Timely coordination stakes: an urgent 15-second ping ("I'm outside") carries stakes beyond typing duration.
+  const urgentScale = directToYou ? 1.0 : 0.35;
+  const urgentStakesV = neff * mult * urgentScale * (7.5 * input.wait[0] + 1.4 * input.wait[1]);
+  const endorsedMin = epistemicV + owedV + urgentStakesV;
+
+  // Owed-reply half-life: faster for direct/close ties (~90m), slower for async groups (~6h).
+  const owedHalfLifeMin = input.facts.shape === 'direct' ? 90 : 360;
+  const spoilageAt = (d: number) => {
+    const wf = waitSpoilageFrac(input.wait, d);
+    const of = 1 - Math.pow(2, -d / owedHalfLifeMin);
+    return (epistemicV + urgentStakesV) * wf + owedV * (0.65 * wf + 0.35 * of);
+  };
+
+  // If you were just in chat, you'll see a silent Show within ~5m anyway — sounding saves very little delay.
+  const showDelayMin = input.priceCtx.inChat ? 5 : DELAY_MIN.show;
+  const spoilageSoundMin = Math.max(0, spoilageAt(showDelayMin) - spoilageAt(DELAY_MIN.sound));
+  const spoilageShowMin = Math.max(0, spoilageAt(DELAY_MIN.inbox) - spoilageAt(showDelayMin));
+
+  // Interruption cost = context switch paid at current lambda + deferral premium on work that could wait for a break.
+  const interruptCostMin = price.lambda * price.switchMin + Math.max(0, price.lambda - 1) * Math.min(estMin, MAX_DEFER_MIN);
+
+  // Shade clutter cost rises sharply for high-chatter unengaged bursts so noisy groups settle into Inbox/Unread.
+  const chatter = input.part.chatter ?? input.facts.chatter ?? 0;
+  const engaged = Math.min(1, Math.max((input.part.share ?? 0) * 3, input.part.read ?? 0));
+  const shadeCost = SHADE_COST_MIN * (1 + 2.5 * chatter * (1 - engaged));
+
+  let band: P.LoudBand;
+  if (input.rule === 'always') {
+    band = 'sound';
+  } else if (input.rule === 'list') {
+    band = endorsedMin > ROW_COST_MIN * 0.5 ? 'inbox' : 'unread';
+  } else if (spoilageSoundMin > interruptCostMin) {
+    band = input.silently || input.priceCtx.quietHours ? 'show' : 'sound';
+  } else if (spoilageShowMin > shadeCost) {
+    band = 'show';
+  } else if (endorsedMin > ROW_COST_MIN) {
+    band = 'inbox';
+  } else {
+    band = 'unread';
+  }
+
+  return {
+    band,
+    estMin: round2(estMin),
+    endorsedMin: round2(endorsedMin),
+    spoilageSoundMin: round2(spoilageSoundMin),
+    spoilageShowMin: round2(spoilageShowMin),
+    interruptCostMin: round2(interruptCostMin),
+    lambda: price.lambda,
+    switchMin: price.switchMin,
+    neff: round3(neff),
+    multiplier: mult,
+    momentState: price.state,
+  };
+}
+
+const round2 = (x: number) => Math.round(x * 100) / 100;
+const round3 = (x: number) => Math.round(x * 1000) / 1000;

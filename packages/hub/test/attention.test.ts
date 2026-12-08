@@ -393,6 +393,7 @@ describe('incremental features in the hub', () => {
     const item = (evs[0] as Extract<P.ClientEvent, { t: 'attention' }>).items.find((i) => i.id === cid('dm'))!;
     expect(item.owedSince).toBe(T0);
     expect(item.needs).toBe(true);
+    expect(item.estMin).toBeGreaterThan(0);
     expect(state('dm').totalReceived).toBe(1);
   });
 
