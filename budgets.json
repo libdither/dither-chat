@@ -298,7 +298,7 @@
     "js/src/ui/ServerParts.tsx.bytes": { "measured": 10607, "budget": 10820 },
     "js/src/ui/ServerParts.tsx.gzip": { "measured": 4126, "budget": 4199 },
     "js/src/ui/Settings.tsx.bytes": { "measured": 71694, "budget": 73128, "reason": "Unread badges preference picker (Quiet dots / Off / App counts) in Appearance settings (docs/notifications.md)" },
-    "js/src/ui/Settings.tsx.gzip": { "measured": 21974, "budget": 22170 },
+    "js/src/ui/Settings.tsx.gzip": { "measured": 22171, "budget": 22614, "reason": "Unread badges preference picker (Quiet dots / Off / App counts) in Appearance settings (docs/notifications.md)" },
     "js/src/ui/SignalPeople.tsx.bytes": { "measured": 6782, "budget": 6869 },
     "js/src/ui/SignalPeople.tsx.gzip": { "measured": 2639, "budget": 2657 },
     "js/src/ui/Stream.tsx.bytes": { "measured": 5842, "budget": 5885 },
