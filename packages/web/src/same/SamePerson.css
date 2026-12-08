@@ -248,3 +248,8 @@
   font-size: 14px;
   color: var(--text);
 }
+.sp-more {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0;
+}

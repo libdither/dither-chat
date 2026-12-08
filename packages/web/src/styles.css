@@ -9221,6 +9221,13 @@ body.dragging * {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg-raised);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 150px;
+}
+.dir-more {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 4px;
 }
 .dir-card.hidden-place {
   opacity: 0.55;
@@ -19871,6 +19878,8 @@ button.pair-last:hover {
   background: var(--bg-raised);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-lg);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
 }
 .sp-pair {
   display: grid;
