@@ -52,6 +52,9 @@ type Tier = (typeof TIERS)[number];
 
 const { page, close } = await launch();
 await page.size(1200, 800);
+// Enable numeric unread badges so the rail/tab count equality checks read exact numbers.
+await page.goto(`${base}/api/health`);
+await page.eval(`localStorage.setItem('dither-chat:prefs', JSON.stringify({ unreadBadges: 'counts' }))`);
 
 /** Open every line's Why, so each message is on the page. */
 const openAll = async () => {

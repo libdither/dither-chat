@@ -780,77 +780,6 @@ button.inbox-status:hover {
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
-.row-q {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  font-variant-numeric: tabular-nums;
-}
-.row-q-x {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 2px;
-  border-radius: 999px;
-  opacity: 0.7;
-  cursor: pointer;
-}
-.row-q-x:hover {
-  opacity: 1;
-  background: color-mix(in oklab, var(--accent) 22%, transparent);
-}
-.hindsight-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0 12px 6px;
-  padding: 8px 10px;
-  border: 1px solid color-mix(in oklab, var(--accent) 32%, var(--border-soft));
-  border-radius: 10px;
-  background: color-mix(in oklab, var(--accent-soft) 55%, var(--bg-raised));
-  font-size: 12.5px;
-}
-.hindsight-bar.saved {
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--text-dim);
-}
-.hindsight-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-.hindsight-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.hindsight-q {
-  color: var(--text);
-  font-weight: 550;
-}
-.hindsight-sub {
-  font-size: 11px;
-  color: var(--text-faint);
-}
-.hindsight-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.hindsight-x {
-  flex: none;
-}
 .row-owed {
   flex: none;
   display: inline-flex;
@@ -1117,6 +1046,42 @@ button.inbox-status:hover {
   border-radius: 50%;
   background: var(--accent);
   flex: none;
+}
+.unread-dot.muted {
+  background: var(--text-faint);
+  opacity: 0.65;
+}
+.msg-worth-xray {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 999px;
+  border: none;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+  margin-left: 5px;
+  background: color-mix(in oklab, var(--text) 8%, transparent);
+  color: var(--text-dim);
+}
+button.msg-worth-xray {
+  cursor: pointer;
+}
+button.msg-worth-xray:hover {
+  filter: brightness(1.12);
+}
+.msg-worth-xray.tone-high {
+  background: color-mix(in oklab, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+.msg-worth-xray.tone-mid {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.msg-worth-xray.tone-low {
+  opacity: 0.72;
 }
 
 .count {

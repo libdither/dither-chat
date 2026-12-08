@@ -781,6 +781,16 @@
   margin-top: 2px;
   gap: 4px;
 }
+.elsewhere.ew-quiet-wrap {
+  margin: 4px 14px 4px 52px;
+}
+.elsewhere .ew-quiet-body {
+  padding: 2px 0 4px;
+}
+.elsewhere .ew-quiet-body .msg {
+  padding-left: 4px;
+  padding-right: 4px;
+}
 
 @container (max-width: 420px) {
   .elsewhere .ew-line-excerpt {

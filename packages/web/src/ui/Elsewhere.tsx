@@ -17,6 +17,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
+import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { ago, fullTime, since, stamp } from '../format.ts';
 import {
@@ -1063,6 +1064,63 @@ function PlaceTranscript({
         </div>
       )}
       <div class="ew-msgs">{latestEntries.map((entry) => renderEntry(entry, collapsePlace))}</div>
+    </div>
+  );
+}
+
+/**
+ * Contiguous run of quieter messages folded using the same soft-veil accordion & pinAnchor mechanism as ElsewhereRows.
+ * Clicking the collapsed 1-line stub expands smoothly downward in place; "Fold quieter" folds it back.
+ */
+export function QuietRunFold({
+  runKey,
+  count,
+  authors,
+  children,
+}: {
+  runKey: string;
+  count: number;
+  authors: readonly string[];
+  children: ComponentChildren;
+}) {
+  const [open, setOpen] = useHeldState(runKey, false);
+  const mounted = useEver(open);
+  const names = authors.length <= 2 ? authors.join(', ') : `${authors.slice(0, 2).join(', ')} +${authors.length - 2}`;
+  const toggle = (next: boolean) => (e: MouseEvent) => {
+    pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-morph'));
+    setOpen(next);
+  };
+  return (
+    <div class="elsewhere ew-quiet-wrap" data-quiet-run={runKey}>
+      <div class={`ew-block ew-morph ew-veil ${open ? 'ew-open' : ''}`}>
+        <div class={`ew-acc ${!open ? 'open' : ''}`} aria-hidden={open}>
+          <div class="ew-acc-in">
+            <button type="button" class="ew-line" aria-expanded={false} data-track="quiet run open" onClick={toggle(true)}>
+              <span class="ew-line-main">
+                <b>{count} quieter messages</b>
+                {names ? ` · ${names}` : ''}
+              </span>
+              <span class="ew-line-meta">
+                <span class="ew-fold-ic" aria-hidden="true">
+                  <Icon name="unfold" size={11} />
+                </span>
+              </span>
+            </button>
+          </div>
+        </div>
+        <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
+          <div class="ew-acc-in">
+            {mounted && (
+              <div class="ew-quiet-body">
+                {children}
+                <button type="button" class="ew-link ew-fold-quiet" data-track="quiet run fold" onClick={toggle(false)}>
+                  <Icon name="fold" size={10} /> Fold {count} quieter messages
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

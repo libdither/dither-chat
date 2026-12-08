@@ -522,10 +522,10 @@ export class HubServer {
     this.closeness = new Closeness({ store, file: opts.matches?.file ?? null, log: (l) => console.log(l) });
     this.hindsight = new Hindsight(store.db);
     this.hindsight.priorsOf = () => this.closeness.peekPriors();
+    this.hindsight.bondsOf = () => triage.bonds?.() ?? null;
     triage.hindsight = this.hindsight;
     if (opts.attention) {
       opts.attention.priorsOf = () => this.closeness.peekPriors();
-      opts.attention.questionOf = (cid, now) => this.hindsight.pendingByConv(now).get(cid) ?? null;
       this.hindsight.onChange = (cid) => {
         const evs = opts.attention!.sync([cid]);
         if (evs.length) this.broadcast(evs);
@@ -1469,6 +1469,21 @@ export class HubServer {
         if (!ratings.includes(b.rating as P.HindsightRating)) return bad(`Say rating: one of ${ratings.join(', ')}`);
         const res = this.hindsight.answer(m[1], b.rating as P.HindsightRating);
         return res ? ok(res) : bad('question not found', 404);
+      }
+      // Passive + explicit worth breakdown and on-demand calibration for a conversation (hindsight.ts).
+      if ((m = path.match(/^\/api\/attention\/worth\/([\w-]+)$/)) && method === 'GET') {
+        const cid = m[1];
+        const pk = url.searchParams.get('person') || null;
+        return ok(this.hindsight.worthDetail(cid, pk));
+      }
+      if ((m = path.match(/^\/api\/attention\/worth\/([\w-]+)$/)) && method === 'POST') {
+        const cid = m[1];
+        const b = await body<{ rating?: unknown; person?: unknown; questionId?: unknown }>();
+        const ratings = ['more', 'worth', 'less', 'waste'] as const;
+        if (!ratings.includes(b.rating as (typeof ratings)[number])) return bad(`Say rating: one of ${ratings.join(', ')}`);
+        const pk = typeof b.person === 'string' && b.person ? b.person : null;
+        const qid = typeof b.questionId === 'string' && b.questionId ? b.questionId : undefined;
+        return ok(this.hindsight.rateConversation(cid, pk, b.rating as (typeof ratings)[number], Date.now(), qid));
       }
       // The weekly report of what attention cost (attnreport.ts, docs/scorecard.md "The weekly report").
       if (path === '/api/attention/report' && method === 'GET') {

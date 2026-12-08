@@ -158,6 +158,10 @@ interface Prefs {
   elsewhereJumpKey?: 'shift' | 'ctrl' | 'alt';
   /** How day dividers in chat timelines (and timestamps in collapsed group activity) show dates. */
   dayDivider?: import('./format.ts').DayDividerStyle;
+  /** Unread indicators across rows and rail: quiet dots + ~Nm time (default), raw app counts, or off. */
+  unreadBadges?: 'dots' | 'counts' | 'off';
+  /** Per-conversation toggle to collapse quieter messages into foldable runs (groups/channels). */
+  collapseQuiet?: Record<string, boolean>;
 }
 export type { InboxFilter };
 const PREFS_KEY = 'dither-chat:prefs';

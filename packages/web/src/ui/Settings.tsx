@@ -414,6 +414,29 @@ export function SettingsPane() {
               Clicking a group, earlier-messages row, or message inside a DM expands or collapses it; the button on its left opens it there. Hold{' '}
               {(pref('elsewhereJumpKey') ?? 'shift') === 'ctrl' ? 'Ctrl' : (pref('elsewhereJumpKey') ?? 'shift') === 'alt' ? 'Alt' : 'Shift'} while clicking anywhere on a row or message to open it directly.
             </p>
+            <div class="set-rule">
+              <span class="set-rule-label">Unread badges</span>
+              <div class="level-picker">
+                {(
+                  [
+                    ['dots', 'Quiet dots'],
+                    ['off', 'Off'],
+                    ['counts', 'App counts'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    class={`chip-btn ${(pref('unreadBadges') ?? 'dots') === k ? 'on' : ''}`}
+                    data-track={`settings: unread badges ${k}`}
+                    onClick={() => setPrefs({ unreadBadges: k })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p class="set-help">
+              Quiet dots replaces raw unread counts from each app with subtle dots alongside the estimated time (~2m) and direct @ mentions. Switch to App counts to see raw numbers again, or Off to hide dots too.
+            </p>
           </section>
 
           <TranslateSettings />

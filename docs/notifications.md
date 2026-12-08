@@ -68,9 +68,13 @@ whole of it (`GET /api/messages/:id/loudness`: band, parts and reasons).
 delay in endorsed attention minutes against 100% inferred attention pricing (`lambda >= 1`, `switchMin >= 0.1` from
 desktop activity, in-chat state, cyclic time of day, and sound bursts), graph-smoothed value multipliers, and effective
 independence (`n_eff`). Desk-softened sounds preserve `deskToast` (phone stays silent, active desktop still toasts).
-The Why sheet shows the physical balance sheet (`LoudView.value`), and `hindsight.ts` attaches blind in-chat EVOI
-questions (`? ~Nm`) directly to high-leverage chats (zero check-in notifications; 20% uniform audit for unbiased Return
-on Attention on **Your attention**). Compare live vs legacy loudness with
+Chat worth is estimated passively from proactive opens, two-way reply share, social closeness bonds, peer-graph
+neighbors, and explicit rules/marks (`GET /api/attention/worth/:id`), with zero inbox nagging: the chat top bar shows
+the estimated multiplier (`1.2×`, with a subtle `?` only when passive evidence is genuinely ambiguous) and opens a
+breakdown where you can optionally rate once to cut uncertainty. Holding `Shift` in a timeline reveals per-message
+interest/triage indicators, groups and channels have a header toggle to fold contiguous runs of quieter messages
+(re-using the soft-veil accordion), and raw unread numbers default to quiet dots + `~Nm` time (configurable in Settings
+→ Appearance → *Unread badges*). Compare live vs legacy loudness with
 `bun scripts/attention-eval.ts --snapshot --ablate --diagnose` and `bun scripts/notif-status.ts --snapshot`.
 
 **Next look went** (2026-11-25). There was a fifth band, 30 to 55, held for one silent bundle when you unlocked the
