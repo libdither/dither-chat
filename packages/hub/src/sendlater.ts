@@ -14,7 +14,6 @@
  * A network's own scheduled messages (Discord's, capability 'nativeScheduled') are read beside these when the list is
  * opened, as `where: 'network'`, and can be cancelled; they are the network's to send, not the hub's.
  */
-import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { ATTACHMENT_LIMITS, fileBatches, NETWORK_META, SEND_LATER_LATE_MS, SEND_LATER_MAX, sendLaterProblem, splitsFiles } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
@@ -29,30 +28,6 @@ const TICK_MS = 10_000;
 const SENT_KEEP_MS = 10 * 60_000;
 /** The longest a message may be. Matches what a send takes in practice; the network still has its own limit. */
 const BODY_MAX = 20_000;
-
-const made = new WeakSet<Database>();
-function sendLaterTables(db: Database) {
-  if (made.has(db)) return;
-  db.run(`CREATE TABLE IF NOT EXISTS send_later (
-    id              TEXT PRIMARY KEY,
-    conversation_id TEXT NOT NULL,
-    account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    body            TEXT NOT NULL,
-    reply_to        TEXT,
-    attachments     TEXT NOT NULL DEFAULT '[]',
-    files           TEXT NOT NULL DEFAULT '[]',
-    silent          INTEGER NOT NULL DEFAULT 0,
-    mention         INTEGER,
-    due_at          INTEGER NOT NULL,
-    state           TEXT NOT NULL,
-    note            TEXT,
-    message_id      TEXT,
-    created_at      INTEGER NOT NULL,
-    done_at         INTEGER
-  )`);
-  db.run('CREATE INDEX IF NOT EXISTS send_later_due ON send_later (state, due_at)');
-  made.add(db);
-}
 
 /** What the hub's send takes (server.ts SendBody), as Send later fills it. */
 export interface LaterSend {
@@ -103,7 +78,6 @@ export class SendLater {
     private store: Store,
     private d: SendLaterDeps,
   ) {
-    sendLaterTables(store.db);
     this.clock = d.clock ?? realClock;
     // Cut off mid-send by a restart: whether it went out is unknown, so it is not sent again by itself.
     store.db

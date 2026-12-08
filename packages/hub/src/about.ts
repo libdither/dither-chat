@@ -6,7 +6,7 @@
 import type * as P from '@dither-chat/protocol';
 import { ABOUT_LABEL, aboutChangeProblem, ADD_MEMBERS_MAX, addMembersNotBuilt, NETWORK_META, normalizePlaceInvite } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
-import { addTables, givePace, takePace } from './add.ts';
+import { givePace, takePace } from './add.ts';
 import type { Attempt } from './attempts.ts';
 import { lockedModeration, moderationView } from './moderation.ts';
 import { feedRefusalFor, isFeed } from './feed.ts';
@@ -379,7 +379,6 @@ export class Abouts {
  */
 export function candidatePool(store: Store, accountId: string, network: P.Network, who: P.AddWho, inIt: ReadonlySet<string> = new Set()): Pick<P.MemberCandidatesView, 'candidates' | 'identities'> {
   const db = store.db;
-  addTables(db);
   const acc = store.account(accountId)!;
   const links = new Map((db.query(`SELECT identity_id, relationship FROM person_link WHERE account_id = ? AND relationship IN ('friend', 'contact')`).all(accountId) as { identity_id: string; relationship: P.PersonRelationship }[]).map((r) => [r.identity_id, r.relationship]));
   // When this account last had a message with each person in a direct conversation.

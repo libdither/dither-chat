@@ -405,7 +405,9 @@ CREATE TABLE IF NOT EXISTS push_subscription (
   last_ok_at INTEGER,
   last_error TEXT,
   failures   INTEGER NOT NULL DEFAULT 0,
-  -- added later, so push.ts also adds them to older databases
+  -- added later (synced automatically onto older databases by syncSchemaColumns)
+  device          TEXT,
+  clears          INTEGER,
   last_error_at   INTEGER,
   last_test_at    INTEGER,
   last_arrived_at INTEGER,                   -- the device said a test push reached it
@@ -1375,3 +1377,288 @@ CREATE TABLE IF NOT EXISTS rollup_cache (
   data       BLOB NOT NULL,
   updated_at INTEGER NOT NULL
 ) WITHOUT ROWID;
+
+-- ------------------------------------------------------------------ devices (devices.ts)
+CREATE TABLE IF NOT EXISTS device (
+  id           TEXT PRIMARY KEY,
+  label        TEXT NOT NULL,
+  last_seen_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_rule (
+  device TEXT NOT NULL,
+  scope  TEXT NOT NULL CHECK (scope IN ('network', 'account', 'space', 'conversation')),
+  target TEXT NOT NULL,
+  level  TEXT NOT NULL CHECK (level IN ('hub', 'mentions', 'none')),
+  PRIMARY KEY (device, scope, target)
+);
+
+-- ------------------------------------------------------------------ account self and ignores (accountself.ts)
+CREATE TABLE IF NOT EXISTS account_self (
+  account_id          TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+  notices             TEXT,
+  presence            TEXT,
+  folders             TEXT,
+  privacy             TEXT,
+  folders_imported_at INTEGER,
+  dnd_quiet           INTEGER NOT NULL DEFAULT 0,
+  dnd_restore         TEXT
+) WITHOUT ROWID;
+-- Whom each account ignores on its network (the `ignored` events): the whole list each time.
+CREATE TABLE IF NOT EXISTS person_ignore (
+  account_id  TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  identity_id TEXT NOT NULL,
+  PRIMARY KEY (account_id, identity_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS person_ignore_identity ON person_ignore(identity_id);
+
+-- ------------------------------------------------------------------ requests, relationships and pace (add.ts)
+CREATE TABLE IF NOT EXISTS add_request (
+  id             TEXT PRIMARY KEY,
+  account_id     TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  native_id      TEXT NOT NULL,
+  kind           TEXT NOT NULL,
+  from_id        TEXT,
+  target_kind    TEXT,
+  target_native  TEXT,
+  target_id      TEXT,
+  target_name    TEXT,
+  target_members INTEGER,
+  ts             INTEGER NOT NULL,
+  answers        TEXT NOT NULL,
+  warning        TEXT,                       -- the network's words when it flagged a request
+  spam           INTEGER NOT NULL DEFAULT 0, -- filed as spam (RequestFact.spam): never notifies
+  for_others     INTEGER NOT NULL DEFAULT 0, -- someone else answers it (RequestFact.forOthers): shown, never notified
+  UNIQUE (account_id, native_id)
+);
+CREATE INDEX IF NOT EXISTS add_request_target ON add_request(target_id);
+-- Each account's list: friends, requests it sent, blocks, contacts, follows (the relationships events).
+CREATE TABLE IF NOT EXISTS person_link (
+  account_id   TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  identity_id  TEXT NOT NULL,
+  relationship TEXT NOT NULL,
+  since        INTEGER,
+  PRIMARY KEY (account_id, identity_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS person_link_identity ON person_link(identity_id);
+CREATE TABLE IF NOT EXISTS add_pace (
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL,
+  at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS add_pace_at ON add_pace(account_id, kind, at);
+-- Requests the hub has judged for a notification, once each (requestnotify.ts). Kept a while after they go, so one
+-- that comes back is not news again.
+CREATE TABLE IF NOT EXISTS add_request_seen (
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  native_id  TEXT NOT NULL,
+  at         INTEGER NOT NULL,
+  PRIMARY KEY (account_id, native_id)
+) WITHOUT ROWID;
+
+-- ------------------------------------------------------------------ calls and voice channels (callstate.ts)
+CREATE TABLE IF NOT EXISTS call_log (
+  id                  TEXT PRIMARY KEY,
+  account_id          TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  native_id           TEXT NOT NULL,
+  conversation_id     TEXT NOT NULL,
+  conversation_native TEXT NOT NULL,
+  caller_id           TEXT,
+  started_at          INTEGER NOT NULL,
+  state               TEXT NOT NULL,
+  rings_self          INTEGER NOT NULL DEFAULT 0,
+  rang_self           INTEGER NOT NULL DEFAULT 0,
+  outgoing            INTEGER NOT NULL DEFAULT 0,
+  video               INTEGER NOT NULL DEFAULT 0,
+  participants        TEXT NOT NULL DEFAULT '[]',
+  outcome             TEXT,
+  answered_at         INTEGER,
+  ended_at            INTEGER,
+  message_id          TEXT,
+  alerted_at          INTEGER,
+  declined_at         INTEGER,
+  heard_at            INTEGER NOT NULL,
+  UNIQUE (account_id, native_id)
+);
+CREATE INDEX IF NOT EXISTS call_log_state ON call_log(state, heard_at);
+CREATE INDEX IF NOT EXISTS call_log_conversation ON call_log(conversation_id, started_at);
+-- Who is in each voice channel now, as last heard (adversarial `voice` only).
+CREATE TABLE IF NOT EXISTS voice_member (
+  conversation_id TEXT NOT NULL,
+  identity_id     TEXT NOT NULL,
+  account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  flags           TEXT NOT NULL DEFAULT '{}',
+  since           INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, identity_id)
+);
+CREATE TABLE IF NOT EXISTS voice_channel (
+  conversation_id TEXT PRIMARY KEY,
+  status          TEXT,
+  at              INTEGER NOT NULL
+);
+
+-- ------------------------------------------------------------------ stories (media.ts)
+-- Stories as each account heard them: a story two accounts both see is kept once per account.
+CREATE TABLE IF NOT EXISTS story (
+  id              TEXT NOT NULL,
+  account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  native_id       TEXT NOT NULL,
+  author_id       TEXT NOT NULL,
+  conversation_id TEXT,
+  ts              INTEGER NOT NULL,
+  expires_at      INTEGER NOT NULL,
+  data            TEXT NOT NULL,
+  viewed          INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (id, account_id)
+);
+CREATE INDEX IF NOT EXISTS story_author ON story(author_id, expires_at);
+CREATE INDEX IF NOT EXISTS story_conversation ON story(conversation_id, expires_at);
+
+-- ------------------------------------------------------------------ polls (polls.ts)
+CREATE TABLE IF NOT EXISTS poll_state (
+  message_id TEXT PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+  counts     TEXT,
+  voters     INTEGER,
+  mine       TEXT,
+  ended      INTEGER NOT NULL DEFAULT 0,
+  at         INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS poll_vote (
+  message_id  TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+  identity_id TEXT NOT NULL,
+  options     TEXT NOT NULL,
+  seq         INTEGER NOT NULL,
+  at          INTEGER NOT NULL,
+  PRIMARY KEY (message_id, identity_id)
+);
+
+-- ------------------------------------------------------------------ saved messages and reminders (saved.ts)
+CREATE TABLE IF NOT EXISTS saved_message (
+  account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  message_id      TEXT NOT NULL,
+  conversation_id TEXT,
+  saved_at        INTEGER NOT NULL,
+  due_at          INTEGER,
+  note            TEXT,
+  summary         TEXT,
+  PRIMARY KEY (account_id, message_id)
+);
+
+-- ------------------------------------------------------------------ send later (sendlater.ts)
+CREATE TABLE IF NOT EXISTS send_later (
+  id              TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  body            TEXT NOT NULL,
+  reply_to        TEXT,
+  attachments     TEXT NOT NULL DEFAULT '[]',
+  files           TEXT NOT NULL DEFAULT '[]',
+  silent          INTEGER NOT NULL DEFAULT 0,
+  mention         INTEGER,
+  due_at          INTEGER NOT NULL,
+  state           TEXT NOT NULL,
+  note            TEXT,
+  message_id      TEXT,
+  created_at      INTEGER NOT NULL,
+  done_at         INTEGER
+);
+CREATE INDEX IF NOT EXISTS send_later_due ON send_later (state, due_at);
+
+-- ------------------------------------------------------------------ scheduled events and space gates (servers.ts)
+CREATE TABLE IF NOT EXISTS scheduled_event (
+  id         TEXT NOT NULL,
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  space_id   TEXT NOT NULL,
+  data       TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (id, account_id)
+);
+CREATE INDEX IF NOT EXISTS scheduled_event_space ON scheduled_event(space_id);
+CREATE TABLE IF NOT EXISTS space_gate (
+  space_id   TEXT NOT NULL,
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  data       TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (space_id, account_id)
+);
+
+-- ------------------------------------------------------------------ activities and surfaces (surfaces.ts)
+-- The apps running in a conversation, as each account that sees it last said.
+CREATE TABLE IF NOT EXISTS activity_now (
+  conversation_id TEXT NOT NULL,
+  account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  app             TEXT NOT NULL,
+  name            TEXT,
+  icon            TEXT,
+  participants    TEXT NOT NULL DEFAULT '[]',
+  at              INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, account_id, app)
+);
+CREATE INDEX IF NOT EXISTS activity_now_account ON activity_now(account_id);
+-- The app each account's own client has open, and where on its screen.
+CREATE TABLE IF NOT EXISTS activity_surface (
+  account_id      TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+  conversation_id TEXT NOT NULL,
+  app             TEXT NOT NULL,
+  name            TEXT,
+  rect            TEXT,
+  screen          TEXT,
+  covered         INTEGER NOT NULL DEFAULT 0,
+  at              INTEGER NOT NULL
+);
+
+-- ------------------------------------------------------------------ threads and forums (threads.ts)
+CREATE TABLE IF NOT EXISTS thread_info (
+  conversation_id TEXT NOT NULL,
+  account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  data            TEXT NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, account_id)
+);
+CREATE TABLE IF NOT EXISTS forum_info (
+  conversation_id TEXT PRIMARY KEY,
+  data            TEXT NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+
+-- ------------------------------------------------------------------ timelines, feeds and post drafts (timelines.ts)
+CREATE TABLE IF NOT EXISTS feed_item (
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  feed       TEXT NOT NULL,
+  post_id    TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  pos        REAL NOT NULL,
+  item       TEXT NOT NULL,
+  seen_at    INTEGER NOT NULL,
+  PRIMARY KEY (account_id, feed, post_id)
+);
+CREATE INDEX IF NOT EXISTS feed_item_order ON feed_item(feed, pos DESC);
+CREATE INDEX IF NOT EXISTS feed_item_message ON feed_item(message_id);
+CREATE TABLE IF NOT EXISTS feed_read (
+  account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  feed       TEXT NOT NULL,
+  top        TEXT,
+  bottom     TEXT,
+  read_at    INTEGER,
+  PRIMARY KEY (account_id, feed)
+);
+CREATE TABLE IF NOT EXISTS post_group (
+  message_id TEXT PRIMARY KEY,
+  grp        TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  at         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS post_group_grp ON post_group(grp);
+CREATE TABLE IF NOT EXISTS feed_mix (
+  id      TEXT PRIMARY KEY,
+  name    TEXT NOT NULL,
+  ord     TEXT NOT NULL,
+  shares  TEXT NOT NULL,
+  made_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS post_draft (
+  id           TEXT PRIMARY KEY,
+  body         TEXT NOT NULL,
+  scheduled_at INTEGER,
+  failed       TEXT,
+  updated_at   INTEGER NOT NULL
+);

@@ -12,7 +12,6 @@ import type * as P from '@dither-chat/protocol';
 import { DEFAULT_RETENTION, GRAPH_SOURCE } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { activityView, closeness, closeTo } from '../src/closeness.ts';
-import { addTables } from '../src/add.ts';
 import { peopleGraph } from '../src/graph.ts';
 import { Store } from '../src/store.ts';
 import { MAX_MS, personVoice, together, voiceStretches, type VoiceStretch } from '../src/voicetime.ts';
@@ -203,7 +202,6 @@ describe('with it on', () => {
   });
 
   test('the graph links whoever was in a voice channel to its server', () => {
-    addTables(store.db);
     const g = peopleGraph(store);
     const dan = g.people.findIndex((p) => p.id === did('dan'));
     const guild = g.places.findIndex((q) => q.id === hubId('spc', 'discord', 'g1'));

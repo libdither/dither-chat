@@ -1,5 +1,5 @@
 /**
- * MailStore opening a mail database an older hub made (store.ts MAIL_COLUMNS). #95 put an index on mail_text.cut into
+ * MailStore opening a mail database an older hub made (syncSchemaColumns). #95 put an index on mail_text.cut into
  * a schema file, and the live hub's mail_text, made before `cut`, failed it on start: old-database.test.ts's fixtures
  * then predated mail, so its tables were always made fresh. Here every fixture in test/fixtures/old-db that has mail
  * tables is opened by MailStore, and must end up with what a new database has: the same columns, indexes and
@@ -10,7 +10,7 @@ import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MAIL_LIMITS } from '../src/mail/limits.ts';
-import { MAIL_COLUMNS, MailStore, mailSchemas } from '../src/mail/store.ts';
+import { MailStore } from '../src/mail/store.ts';
 
 const fixtures = join(import.meta.dir, 'fixtures/old-db');
 
@@ -29,16 +29,6 @@ function fresh(): Database {
 }
 
 describe('the mail schema', () => {
-  test('every column MailStore adds to an older table is in its CREATE TABLE too', () => {
-    const db = new Database(':memory:', { strict: true });
-    for (const sql of mailSchemas()) db.exec(sql);
-    for (const [table, cols] of Object.entries(MAIL_COLUMNS)) {
-      const have = columns(db, table);
-      expect(have.length).toBeGreaterThan(0);
-      for (const c of Object.keys(cols)) expect({ table, column: c, made: have.includes(c) }).toEqual({ table, column: c, made: true });
-    }
-  });
-
   test('a new database opens twice (the second start changes nothing)', () => {
     const db = fresh();
     const before = mailTables(db).map((t) => [t, columns(db, t)]);
