@@ -516,24 +516,26 @@ test('the bridge dies: connecting, then a new bridge that reconnects', async () 
 test('unlinked from the phone: back to a QR code with a fresh session', async () => {
   const h = await harness();
   process.env.FAKE_WA_LOGGED_IN = '0';
-  await h.emit({ t: 'logged_out', reason: 'logged out from another device', onConnect: false });
-  expect(ofType(h.events, 'status').some((s) => s.attention?.kind === 'link_device' && s.attention.message.includes('unlinked'))).toBe(true);
+  await h.ctl({ emit: { t: 'logged_out', reason: 'logged out from another device', onConnect: false } });
+  await h.waitFor(() => ofType(h.events, 'status').some((s) => s.attention?.kind === 'link_device' && s.attention.message.includes('unlinked')));
   await h.waitFor(() => h.status()?.attention?.qr);
   expect(h.cmds.filter((c) => c.op === 'connect')).toHaveLength(2);
 });
 
 test('a temporary ban: say so, and do not reconnect', async () => {
   const h = await harness();
-  await h.emit({ t: 'temporary_ban', code: 101, reason: 'sent too many messages', expireSec: 3600, message: "You've been temporarily banned: sent too many messages" });
-  expect(h.status()).toMatchObject({ status: 'attention', attention: { kind: 'rate_limited', message: expect.stringContaining('stays disconnected') } });
+  await h.ctl({ emit: { t: 'temporary_ban', code: 101, reason: 'sent too many messages', expireSec: 3600, message: "You've been temporarily banned: sent too many messages" } });
+  const st = await h.waitFor(() => (h.status()?.status === 'attention' ? h.status() : null));
+  expect(st).toMatchObject({ status: 'attention', attention: { kind: 'rate_limited', message: expect.stringContaining('stays disconnected') } });
   await Bun.sleep(300);
   expect(h.cmds.filter((c) => c.op === 'connect')).toHaveLength(1);
 });
 
 test('another copy took the session: stop, and wait for Reconnect', async () => {
   const h = await harness();
-  await h.emit({ t: 'stream_replaced' });
-  expect(h.status()).toMatchObject({ status: 'error', attention: { message: expect.stringContaining('Another copy') } });
+  await h.ctl({ emit: { t: 'stream_replaced' } });
+  const st = await h.waitFor(() => (h.status()?.status === 'error' ? h.status() : null));
+  expect(st).toMatchObject({ status: 'error', attention: { message: expect.stringContaining('Another copy') } });
   await Bun.sleep(300);
   expect(h.cmds.filter((c) => c.op === 'connect')).toHaveLength(1);
   await h.adapter.command({ t: 'action', id: '1', action: 'reconnect' });
@@ -542,8 +544,9 @@ test('another copy took the session: stop, and wait for Reconnect', async () => 
 
 test('WhatsApp says the client is too old: an error that says what to update', async () => {
   const h = await harness();
-  await h.emit({ t: 'client_outdated' });
-  expect(h.status()).toMatchObject({ status: 'error', attention: { kind: 'selector_broken', message: expect.stringContaining('whatsmeow') } });
+  await h.ctl({ emit: { t: 'client_outdated' } });
+  const st = await h.waitFor(() => (h.status()?.status === 'error' ? h.status() : null));
+  expect(st).toMatchObject({ status: 'error', attention: { kind: 'selector_broken', message: expect.stringContaining('whatsmeow') } });
 });
 
 test('commands before linking say so', async () => {
