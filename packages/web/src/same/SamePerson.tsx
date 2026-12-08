@@ -24,6 +24,8 @@ type UndoEntry =
   | { id: number; kind: 'decide'; label: string; key: string; keys: string[] };
 
 const SORT_KEY = 'dither.same.sort';
+const INITIAL_CARDS = 30;
+const CARD_STEP = 30;
 const readSort = (): SortBy => {
   try {
     const v = localStorage.getItem(SORT_KEY);
@@ -121,15 +123,19 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
   const [zoomPair, setZoomPair] = useState<P.MatchSuggestion | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [faintOpen, setFaintOpen] = useState(false);
+  const [shownCount, setShownCount] = useState(INITIAL_CARDS);
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const [undoing, setUndoing] = useState(false);
   const alive = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
   const pinRef = useRef<{ nextKey: string; targetTop: number } | null>(null);
   const orderedRef = useRef<string[]>([]);
   const focusRef = useRef<string | null>(null);
   focusRef.current = focusKey;
+  const shownCountRef = useRef(shownCount);
+  shownCountRef.current = shownCount;
   const undoStackRef = useRef<UndoEntry[]>([]);
   undoStackRef.current = undoStack;
   const undoSeq = useRef(0);
@@ -164,22 +170,38 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
       if (timer.current) clearTimeout(timer.current);
     };
   }, []);
-  // Pictures the hub wants hashed: done here, a batch at a time, while the page is open.
+  // Pictures the hub wants hashed: defer slightly so initial card paint finishes uncontended.
   useEffect(() => {
     if (!view?.picturesWaiting || hashing !== null) return;
-    setHashing(0);
-    void hashPictures(
-      () => alive.current,
-      (n) => alive.current && setHashing(n),
-    )
-      .catch(() => {})
-      .finally(() => {
-        if (!alive.current) return;
-        setHashing(null);
-        // A run with the new hashes in it: the hub's own after them comes only once they settle.
-        load(true);
-      });
+    let cancelled = false;
+    const start = () => {
+      if (cancelled || !alive.current) return;
+      setHashing(0);
+      void hashPictures(
+        () => alive.current,
+        (n) => alive.current && setHashing(n),
+      )
+        .catch(() => {})
+        .finally(() => {
+          if (!alive.current) return;
+          setHashing(null);
+          // A run with the new hashes in it: the hub's own after them comes only once they settle.
+          load(true);
+        });
+    };
+    const rIC = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    const cIC = (globalThis as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+    const id = rIC ? rIC(start, { timeout: 1200 }) : setTimeout(start, 600);
+    return () => {
+      cancelled = true;
+      if (rIC && cIC) cIC(id as number);
+      else clearTimeout(id as ReturnType<typeof setTimeout>);
+    };
   }, [view?.picturesWaiting]);
+
+  useEffect(() => {
+    setShownCount(INITIAL_CARDS);
+  }, [filter, sort, circleOnly, q]);
 
   const rawAll = view?.suggestions ?? [];
   const rawFaint = view?.faint ?? [];
@@ -229,6 +251,25 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
           ...visibleGroups.map((group): RankedItem => ({ kind: 'group', cardKey: groupCardKey(group), group, p: group.p, closeness: groupCloseness(group) })),
           ...mainPairs.map((pair): RankedItem => ({ kind: 'pair', cardKey: pair.key, pair, p: pair.p, closeness: pairCloseness(pair) })),
         ].sort((a, b) => compareRanked(sort, a, b));
+
+  const totalMain = sort === 'odds' ? visibleGroups.length + mainPairs.length : rankedItems.length;
+  const hasMore = totalMain > shownCount;
+  const shownGroups = sort === 'odds' ? visibleGroups.slice(0, shownCount) : [];
+  const shownMainPairs = sort === 'odds' ? mainPairs.slice(0, Math.max(0, shownCount - shownGroups.length)) : [];
+  const shownRanked = sort === 'odds' ? [] : rankedItems.slice(0, shownCount);
+
+  useEffect(() => {
+    const el = moreRef.current;
+    if (!hasMore || !el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setShownCount((n) => n + CARD_STEP);
+      },
+      { root: bodyRef.current, rootMargin: '400px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, shownCount]);
 
   // Exact DOM order of top-level cards, so removing a card pins the next card's button right under the pointer/tap.
   const orderedCardKeys = [
@@ -319,9 +360,11 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
         e.preventDefault();
         const cur = focusRef.current;
         const idx = cur ? list.indexOf(cur) : -1;
-        const next = idx < 0 ? (dir > 0 ? list[0] : list[list.length - 1]) : list[Math.max(0, Math.min(list.length - 1, idx + dir))];
+        const nextIdx = idx < 0 ? (dir > 0 ? 0 : list.length - 1) : Math.max(0, Math.min(list.length - 1, idx + dir));
+        const next = list[nextIdx];
+        if (nextIdx >= shownCountRef.current) setShownCount((n) => Math.max(n, nextIdx + CARD_STEP));
         setFocusKey(next);
-        bodyRef.current?.querySelector<HTMLElement>(`[data-sp-card="${CSS.escape(next)}"]`)?.scrollIntoView({ block: 'nearest' });
+        requestAnimationFrame(() => bodyRef.current?.querySelector<HTMLElement>(`[data-sp-card="${CSS.escape(next)}"]`)?.scrollIntoView({ block: 'nearest' }));
       };
       if (k === 'j' || e.key === 'ArrowDown') return move(1);
       if (k === 'k' || e.key === 'ArrowUp') return move(-1);
@@ -508,7 +551,7 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
             <div class="sp-list sp-list-pin">
               {sort === 'odds' ? (
                 <>
-                  {visibleGroups.map((g) => (
+                  {shownGroups.map((g) => (
                     <GroupCard
                       key={groupCardKey(g)}
                       cardKey={groupCardKey(g)}
@@ -522,13 +565,13 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
                     />
                   ))}
                   <Banded
-                    pairs={mainPairs}
+                    pairs={shownMainPairs}
                     banded
                     card={(s) => <PairCard key={s.key} cardKey={s.key} s={s} focused={focusKey === s.key} onFocus={setFocusKey} onZoom={setZoomPair} onMerge={handleMerge} onDecide={handleDecide} />}
                   />
                 </>
               ) : (
-                rankedItems.map((item) =>
+                shownRanked.map((item) =>
                   item.kind === 'group' ? (
                     <GroupCard
                       key={item.cardKey}
@@ -545,6 +588,13 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
                     <PairCard key={item.cardKey} cardKey={item.cardKey} s={item.pair} focused={focusKey === item.cardKey} onFocus={setFocusKey} onZoom={setZoomPair} onMerge={handleMerge} onDecide={handleDecide} />
                   ),
                 )
+              )}
+              {hasMore && (
+                <div class="sp-more" ref={moreRef}>
+                  <button class="btn small ghost" onClick={() => setShownCount((n) => n + CARD_STEP)}>
+                    Show more ({(totalMain - shownCount).toLocaleString()} left)
+                  </button>
+                </div>
               )}
               {filter === 'all' && sortedFaint.length > 0 && (
                 <>

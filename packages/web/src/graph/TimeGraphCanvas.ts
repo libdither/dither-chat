@@ -152,7 +152,8 @@ export class TimeGraphCanvas {
     this.refreshTheme();
     this.resize();
     if (this.W > 0 && this.H > 0) this.force.ay = Math.max(0.72, Math.min(2.1, Math.pow(this.H / this.W, 1.3)));
-    this.force.settle(this.tw, false);
+    this.force.startSettle(this.tw, false);
+    this.force.stepSettle(this.tw, 12, 24);
     this.rebuild();
     this.fitAll(false);
     this.cam.x = this.camT.x;
@@ -208,7 +209,8 @@ export class TimeGraphCanvas {
   }
 
   onPOVChanged() {
-    this.force.settle(this.tw, true);
+    this.force.startSettle(this.tw, true);
+    this.force.stepSettle(this.tw, 12, 24);
     this.rebuild();
     this.recomputeSelection();
     this.fitAll(false);
@@ -268,7 +270,7 @@ export class TimeGraphCanvas {
   }
 
   isSettled(): boolean {
-    return !this.camAnim && this.force.alpha <= 0.006;
+    return !this.camAnim && !this.force.settling && this.force.alpha <= 0.006;
   }
 
   private recomputeSelection() {
@@ -434,7 +436,12 @@ export class TimeGraphCanvas {
 
   private frame = () => {
     if (this.destroyed) return;
-    if (this.force.alpha > 0.005) {
+    if (this.force.settling) {
+      const done = this.force.stepSettle(this.tw, 8, 36);
+      this.stale = true;
+      this.dirty = true;
+      if (done && this.fitted) this.fitAll(this.wide);
+    } else if (this.force.alpha > 0.005) {
       this.force.tick(this.tw);
       this.force.tick(this.tw);
       this.force.alpha *= 0.968;
@@ -791,13 +798,16 @@ export class TimeGraphCanvas {
       activeCross = w.cross;
     }
 
-    this.pickPlaces(act);
+    if (!this.force.settling) this.pickPlaces(act);
+    else this.vis = new Set();
     const overview = this.cam.k < this.fitK * 1.7;
     this.inScreen();
     this.ctx.clearRect(0, 0, this.W, this.H);
-    this.inWorld();
-    this.drawShapes(1 / this.cam.k, false, act);
-    this.inScreen();
+    if (!this.force.settling) {
+      this.inWorld();
+      this.drawShapes(1 / this.cam.k, false, act);
+      this.inScreen();
+    }
     this.drawLines(overview, act, activeRel, activeCross);
 
     const activePlaceG = this.sel.length === 1 && this.sel[0].kind === 'place' ? this.sel[0].g : this.hoverG;
@@ -1148,9 +1158,11 @@ export class TimeGraphCanvas {
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.clip();
-    ctx.setTransform(this.dpr * b.k, 0, 0, this.dpr * b.k, this.dpr * (b.x + b.w / 2 - b.cx * b.k), this.dpr * (b.y + b.h / 2 - b.cy * b.k));
-    this.drawShapes(0, true, null);
-    this.inScreen();
+    if (!this.force.settling) {
+      ctx.setTransform(this.dpr * b.k, 0, 0, this.dpr * b.k, this.dpr * (b.x + b.w / 2 - b.cx * b.k), this.dpr * (b.y + b.h / 2 - b.cy * b.k));
+      this.drawShapes(0, true, null);
+      this.inScreen();
+    }
     const anyAct = this.sel.length > 0 || !!this.hover || this.hoverG >= 0;
     for (const n of this.state.nodes) {
       const on = anyAct && (activeRel.has(n) || this.isSelectedNode(n) || n === this.hover);

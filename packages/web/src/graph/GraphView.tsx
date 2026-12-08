@@ -77,18 +77,38 @@ function AvatarDot({ state, n, sm }: { state: TimeGraphState; n: TNode; sm?: boo
 }
 
 export default function GraphView({ onBack }: { onBack: () => void }) {
-  const [data, setData] = useState<{ graph: P.PeopleGraph; time: P.GraphTime } | null>(null);
+  const [graph, setGraph] = useState<P.PeopleGraph | null>(null);
+  const [time, setTime] = useState<P.GraphTime | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gen, setGen] = useState(0);
+  const reqRef = useRef(0);
 
   const load = () => {
+    const id = ++reqRef.current;
     setError(null);
-    Promise.all([api<P.PeopleGraph>('/api/graph'), api<P.GraphTime>('/api/graph/time')])
-      .then(([graph, time]) => {
-        setData({ graph, time });
-        setGen((n) => n + 1);
+    let gDone: P.PeopleGraph | null = null;
+    let tDone: P.GraphTime | null = null;
+    const finish = () => {
+      if (id !== reqRef.current || !gDone || !tDone) return;
+      setGraph(gDone);
+      setTime(tDone);
+      setGen((n) => n + 1);
+    };
+    api<P.PeopleGraph>('/api/graph')
+      .then((g) => {
+        if (id !== reqRef.current) return;
+        gDone = g;
+        setGraph(g);
+        finish();
       })
-      .catch((e) => setError((e as Error).message));
+      .catch((e) => id === reqRef.current && setError((e as Error).message));
+    api<P.GraphTime>('/api/graph/time')
+      .then((t) => {
+        if (id !== reqRef.current) return;
+        tDone = t;
+        finish();
+      })
+      .catch((e) => id === reqRef.current && setError((e as Error).message));
   };
   useEffect(() => load(), []);
 
@@ -119,12 +139,12 @@ export default function GraphView({ onBack }: { onBack: () => void }) {
         <Empty icon="alert" title="Could not load the graph">
           {error}
         </Empty>
-      ) : !data ? (
-        <Loading fill label="Computing shared attention time…" />
-      ) : data.time.pairs.length === 0 ? (
-        <Sparse graph={data.graph} />
+      ) : !graph || !time ? (
+        <Loading fill label={graph ? `Loaded ${graph.people.length.toLocaleString()} people — computing shared attention time…` : 'Computing shared attention time…'} />
+      ) : time.pairs.length === 0 ? (
+        <Sparse graph={graph} />
       ) : (
-        <Stage key={gen} graph={data.graph} time={data.time} />
+        <Stage key={gen} graph={graph} time={time} />
       )}
     </section>
   );
@@ -150,9 +170,8 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
   void storeRev.value;
   const state = useMemo(() => {
     const st = buildTimeGraph(graph, time);
-    weighTimeGraph(st, { ...DEFAULT_SETTINGS, when: 0 }, new Set());
-    assignPlaceColors(st);
     weighTimeGraph(st, DEFAULT_SETTINGS, new Set());
+    assignPlaceColors(st);
     return st;
   }, [graph, time]);
 
@@ -274,6 +293,31 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
   // Suppress unused warning on rev: rev triggers inspector refresh when state mutates in place.
   void rev;
 
+  const findOptions = useMemo(() => {
+    const q = findText.trim().toLowerCase();
+    const out: { key: string; value: string }[] = [];
+    if (!q) {
+      for (const n of state.nodes) {
+        out.push({ key: `n-${n.i}`, value: n.name });
+        if (out.length >= 24) break;
+      }
+      for (const pl of state.byMass) {
+        if (out.length >= 30) break;
+        out.push({ key: `g-${pl.q}`, value: pl.name });
+      }
+      return out;
+    }
+    const rest: { key: string; value: string }[] = [];
+    const push = (key: string, name: string) => {
+      const low = name.toLowerCase();
+      if (low.startsWith(q)) out.push({ key, value: name });
+      else if (low.includes(q)) rest.push({ key, value: name });
+    };
+    for (const n of state.nodes) push(`n-${n.i}`, n.name);
+    for (const pl of state.byMass) push(`g-${pl.q}`, pl.name);
+    return [...out, ...rest].slice(0, 30);
+  }, [state, findText]);
+
   const isYouPOV = state.povNodes.length === 1 && !!state.povNodes[0].you;
   const povNetSet = new Set<string>();
   for (const fn of state.povNodes) for (const k of fn.netW.keys()) povNetSet.add(k);
@@ -320,11 +364,8 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
           onChange={(e) => onFindSubmit((e.target as HTMLInputElement).value)}
         />
         <datalist id="pgt-names">
-          {state.nodes.map((n) => (
-            <option key={`n-${n.i}`} value={n.name} />
-          ))}
-          {state.byMass.map((pl) => (
-            <option key={`g-${pl.q}`} value={pl.name} />
+          {findOptions.map((o) => (
+            <option key={o.key} value={o.value} />
           ))}
         </datalist>
 
