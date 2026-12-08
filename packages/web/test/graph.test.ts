@@ -123,6 +123,25 @@ test('weighTimeGraph ranks by reciprocal mutual minutes and discounts one-way ti
   expect(cara.indirectRank).toBeGreaterThanOrEqual(0);
 });
 
+test('buildTimeGraph works without /api/graph when inline peopleMeta and me are present', () => {
+  const { graph, time } = fixture();
+  const inlineTime: P.GraphTime = {
+    ...time,
+    me: graph.me,
+    members: false,
+    peopleMeta: graph.people.map(({ id, name, networks, dm, pic, identity }) => ({ id, name, networks, dm, pic, identity })),
+    places: time.places.map((pl) => ({ ...pl, pic: pl.id === 'pl-guild' ? '/media/guild.png' : undefined })),
+  };
+  const state = buildTimeGraph(null, inlineTime);
+  weighTimeGraph(state, DEFAULT_SETTINGS, ALL_NETS, 'shared');
+  expect(state.nodes[0].name).toBe('You');
+  const alice = state.nodes.find((n) => n.id === 'p-alice')!;
+  expect(alice.name).toBe('Alice');
+  expect(alice.nets).toEqual(['discord', 'signal']);
+  expect(alice.rank).toBe(0);
+  expect(state.places.find((p) => p.id === 'pl-guild')?.pic).toBe('/media/guild.png');
+});
+
 test('Time vs % Share metric and platform filter update pair weights cleanly', () => {
   const { graph, time } = fixture();
   const state = buildTimeGraph(graph, time);

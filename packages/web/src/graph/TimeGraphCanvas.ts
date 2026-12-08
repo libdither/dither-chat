@@ -30,6 +30,13 @@ interface CanvasCallbacks {
   onHover: (person: TNode | null, place: number) => void;
   onClickItem: (item: SelItem | null, additive: boolean) => void;
   onDoubleClickPerson: (n: TNode) => void;
+  onOpenProfile?: (n: TNode) => void;
+  onToggleAside?: () => void;
+}
+
+export interface CanvasViewState {
+  cam: { x: number; y: number; k: number };
+  wide: boolean;
 }
 
 interface Box {
@@ -144,6 +151,7 @@ export class TimeGraphCanvas {
     private tw: TimeSettings,
     private cb: CanvasCallbacks,
     private getCover: () => number,
+    opts?: { skipSettle?: boolean; view?: CanvasViewState },
   ) {
     const c = cv.getContext('2d');
     if (!c) throw new Error('2d canvas unavailable');
@@ -152,19 +160,33 @@ export class TimeGraphCanvas {
     this.refreshTheme();
     this.resize();
     if (this.W > 0 && this.H > 0) this.force.ay = Math.max(0.72, Math.min(2.1, Math.pow(this.H / this.W, 1.3)));
-    this.force.startSettle(this.tw, false);
-    this.force.stepSettle(this.tw, 12, 24);
+    if (!opts?.skipSettle) {
+      this.force.startSettle(this.tw, false);
+      this.force.stepSettle(this.tw, 12, 24);
+    }
     this.rebuild();
-    this.fitAll(false);
-    this.cam.x = this.camT.x;
-    this.cam.y = this.camT.y;
-    this.cam.k = this.camT.k;
-    this.camAnim = false;
+    if (opts?.view) {
+      this.cam = { ...opts.view.cam };
+      this.camT = { ...opts.view.cam };
+      this.wide = opts.view.wide;
+      this.fitted = false;
+      this.camAnim = false;
+    } else {
+      this.fitAll(false);
+      this.cam.x = this.camT.x;
+      this.cam.y = this.camT.y;
+      this.cam.k = this.camT.k;
+      this.camAnim = false;
+    }
 
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
     this.bindEvents();
     this.raf = requestAnimationFrame(this.frame);
+  }
+
+  getViewState(): CanvasViewState {
+    return { cam: { ...this.cam }, wide: this.wide };
   }
 
   destroy() {
@@ -1214,6 +1236,14 @@ export class TimeGraphCanvas {
   }
 
   private onPointerDown = (e: PointerEvent) => {
+    if (e.button === 1) {
+      // Middle-click opens a person's profile without triggering browser autoscroll.
+      e.preventDefault();
+      const p = this.local(e);
+      const h = this.hit(p.x, p.y);
+      if (h?.n && !h.n.you) this.cb.onOpenProfile?.(h.n);
+      return;
+    }
     this.cv.setPointerCapture(e.pointerId);
     const p = this.local(e);
     this.pts.set(e.pointerId, p);
@@ -1292,6 +1322,10 @@ export class TimeGraphCanvas {
     if (this.moved > 4 || e.type !== 'pointerup') return;
     const p = this.local(e);
     const h = this.hit(p.x, p.y);
+    if ((e.metaKey || e.ctrlKey) && h?.n && !h.n.you && this.cb.onOpenProfile) {
+      this.cb.onOpenProfile(h.n);
+      return;
+    }
     const add = e.shiftKey || e.ctrlKey || e.metaKey;
     if (h?.marker) {
       const k = h.marker;
@@ -1349,6 +1383,12 @@ export class TimeGraphCanvas {
       const ps = this.sel.filter((s): s is { kind: 'person'; n: TNode } => s.kind === 'person').map((s) => s.n);
       if (ps.length) this.cb.onDoubleClickPerson(ps[0]);
       else if (this.hover) this.cb.onDoubleClickPerson(this.hover);
+    } else if (e.key === 'p' || e.key === 'P') {
+      const target =
+        (this.sel.length === 1 && this.sel[0].kind === 'person' ? this.sel[0].n : null) ?? this.hover;
+      if (target && !target.you) this.cb.onOpenProfile?.(target);
+    } else if (e.key === 'i' || e.key === 'I') {
+      this.cb.onToggleAside?.();
     } else if (e.key === 'y') this.cb.onDoubleClickPerson(this.state.nodes[0]);
     else if (e.key === 'Escape') this.cb.onClickItem(null, false);
     else if (e.key === 'ArrowLeft') this.fly(this.camT.x - step / this.cam.k, this.camT.y);
