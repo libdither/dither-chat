@@ -57,6 +57,12 @@ main thread in `closeness-worker.ts` on a read-only SQLite connection and caches
 and `GET /api/graph/tuning` (`closeness.ts`, `graph.ts`) remain available for Profile **People in common**
 (`docs/profile.md`) and **Same person?** (`docs/same-person.md`).
 
+On the hub, `packages/hub/src/graph-priors.ts` (`Closeness.peekPriors()`) projects the cached `AttentionTimeRun` into a
+soft 1–2 hop peer neighborhood kernel $K(u, v)$ (excluding `'me'`), symmetric cluster affinity for group explaining-away,
+and effective independence $n_{\text{eff}}$ for discounting correlated intra-cluster bursts — feeding graph-aware reply
+probabilities (`needsreply.ts`) and Empirical-Bayes visit duration estimation (`timecost.ts`, backtested by
+`scripts/time-backtest.ts`).
+
 ## Smooth-min place blobs and layout
 
 - **Place contours (`blobs.ts`)**: servers and group chats are drawn as smooth organic shapes around their active

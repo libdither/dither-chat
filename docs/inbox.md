@@ -219,6 +219,10 @@ model per shape (DMs, and everything else) over:
 - how you answer this person (everywhere) and this conversation **once a turn is that old**: from the latency
   histogram of the tallies the fold keeps, the share of turns still open at that age that you answered, pulled
   toward the table's chance and then the person's (`lateRate`), and how many turns each has;
+- **person-graph neighborhood priors** (`graph-priors.ts`, fed by `attention-time.ts` via `Closeness.peekPriors`):
+  the graph-smoothed late reply rate across the asker's soft 1–2 hop peer neighborhood (`nbr:late`), reciprocal mutual
+  attention minutes with the asker (`cluster:meMin`), and in groups/threads **cluster explaining-away**
+  (`cluster:answered`: strongest cluster tie between the asker and any peer who wrote after them);
 - for a group, how the turn came to be owed: a mention, a reply, or a small group's question;
 - the turn's messages so far, as flags and counts worked out in SQLite (`FACTS_SQL`): whether the newest asks a
   question (a "?") and whether any did, whether any mentions or replies to you, the newest's length, whether it is a

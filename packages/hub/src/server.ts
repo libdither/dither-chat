@@ -518,6 +518,7 @@ export class HubServer {
     });
     this.theirAnswers = new Answers({ db: store.db, clocks: this.clocks });
     this.closeness = new Closeness({ store, file: opts.matches?.file ?? null, log: (l) => console.log(l) });
+    if (opts.attention) opts.attention.priorsOf = () => this.closeness.peekPriors();
     this.matches = new SameMatches({
       store,
       file: opts.matches?.file ?? null,

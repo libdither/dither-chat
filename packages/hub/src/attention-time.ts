@@ -66,11 +66,13 @@ export interface AttentionTimeRun {
   ms: number;
 }
 
-export function attentionTime(db: Database, now = new Date()): AttentionTimeRun {
+export function attentionTime(db: Database, now = new Date(), until?: number): AttentionTimeRun {
   const t0 = performance.now();
   const self = new Set((db.query(`SELECT id FROM identity WHERE id IN ${ME}`).all() as Row[]).map((r) => r.id as string));
   const bots = new Set((db.query('SELECT id FROM identity WHERE is_bot = 1').all() as Row[]).map((r) => r.id as string));
   const { spaces, convSpace } = communities(db);
+  // Unary `+m.ts` avoids misleading SQLite's planner into scanning `message_ts` instead of narrower indexes.
+  const cutoffSql = until !== undefined ? ` AND +m.ts <= ${Math.floor(until)}` : '';
   const conv = new Map<string, { net: string; shape: string; parent: string | null; name: string | null }>(
     (db.query(`SELECT id, network, shape, parent_id, name FROM conversation`).all() as Row[]).map((r) => [
       r.id as string,
@@ -174,7 +176,7 @@ export function attentionTime(db: Database, now = new Date()): AttentionTimeRun 
       .query(
         `SELECT m.conversation_id, m.author_id, m.ts FROM message m
          JOIN conversation c ON c.id = m.conversation_id AND c.shape = 'direct'
-         WHERE m.author_id IS NOT NULL ORDER BY m.conversation_id, m.ts`,
+         WHERE m.author_id IS NOT NULL${cutoffSql} ORDER BY m.conversation_id, m.ts`,
       )
       .values() as [string, string, number][]) {
       const other = dmOther.get(cid);
@@ -207,12 +209,12 @@ export function attentionTime(db: Database, now = new Date()): AttentionTimeRun 
     .query(
       `SELECT m.conversation_id AS id FROM message m
        JOIN conversation c ON c.id = m.conversation_id AND c.shape = 'channel'
-       WHERE m.author_id IS NOT NULL GROUP BY m.conversation_id HAVING count(DISTINCT m.author_id) BETWEEN 2 AND ${CROWD}`,
+       WHERE m.author_id IS NOT NULL${cutoffSql} GROUP BY m.conversation_id HAVING count(DISTINCT m.author_id) BETWEEN 2 AND ${CROWD}`,
     )
     .all() as Row[]) {
     eligible.push(r.id as string);
   }
-  const slotQ = db.query('SELECT author_id, ts FROM message WHERE conversation_id = ? AND author_id IS NOT NULL ORDER BY ts');
+  const slotQ = db.query(`SELECT author_id, ts FROM message m WHERE m.conversation_id = ? AND m.author_id IS NOT NULL${cutoffSql} ORDER BY m.ts`);
   for (const cid of eligible) {
     let curSlot = -1;
     let minTs = 0;
@@ -247,12 +249,12 @@ export function attentionTime(db: Database, now = new Date()): AttentionTimeRun 
 
   // 3. Explicit responses: replies (0.75m), reactions (0.20m), mentions of you (0.50m)
   for (const [a, b, ts, cid] of db
-    .query(`SELECT m.author_id, r.author_id, m.ts, m.conversation_id FROM message m JOIN message r ON r.id = m.reply_to_id WHERE m.author_id IS NOT NULL AND r.author_id IS NOT NULL AND m.author_id <> r.author_id`)
+    .query(`SELECT m.author_id, r.author_id, m.ts, m.conversation_id FROM message m JOIN message r ON r.id = m.reply_to_id WHERE m.author_id IS NOT NULL AND r.author_id IS NOT NULL AND m.author_id <> r.author_id${cutoffSql}`)
     .values() as [string, string, number, string][]) {
     if (conv.get(cid)?.shape !== 'direct') addMin(a, b, cid, monthOf(ts), 2, 0.75);
   }
   for (const [a, b, ts, cid] of db
-    .query(`SELECT x.identity_id, m.author_id, m.ts, m.conversation_id FROM reaction x JOIN message m ON m.id = x.message_id WHERE m.author_id IS NOT NULL AND x.identity_id <> m.author_id`)
+    .query(`SELECT x.identity_id, m.author_id, m.ts, m.conversation_id FROM reaction x JOIN message m ON m.id = x.message_id WHERE m.author_id IS NOT NULL AND x.identity_id <> m.author_id${cutoffSql}`)
     .values() as [string, string, number, string][]) {
     addMin(a, b, cid, monthOf(ts), 2, 0.2);
   }
@@ -261,7 +263,7 @@ export function attentionTime(db: Database, now = new Date()): AttentionTimeRun 
       .query(
         `SELECT m.author_id AS who, m.conversation_id AS cid, ${MONTH_SQL} AS mo, count(*) AS n
          FROM message m JOIN conversation c ON c.id = m.conversation_id AND c.shape IN ('channel', 'thread')
-         WHERE m.mentions_self = 1 AND m.mentions_all = 0 AND m.author_id IS NOT NULL
+         WHERE m.mentions_self = 1 AND m.mentions_all = 0 AND m.author_id IS NOT NULL${cutoffSql}
          GROUP BY who, cid, mo`,
       )
       .all() as Row[]) {
@@ -272,7 +274,9 @@ export function attentionTime(db: Database, now = new Date()): AttentionTimeRun 
   // 4. Voice calls together (sharedMs / 60_000, already divided by k - 1 for 2..25 speakers), keyed by server/place.
   if (voiceLogged(db)) {
     const byConv = new Map<string, ReturnType<typeof voiceStretches>>();
-    for (const s of voiceStretches(db, now.getTime())) {
+    const capTs = until ?? now.getTime();
+    for (const s of voiceStretches(db, capTs)) {
+      if (until !== undefined && s.from > until) continue;
       let l = byConv.get(s.conversationId);
       if (!l) byConv.set(s.conversationId, (l = []));
       l.push(s);

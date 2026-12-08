@@ -27,6 +27,7 @@
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { attentionTime, type AttentionTimeRun } from './attention-time.ts';
+import { buildGraphPriors, identityKeyMap, type GraphPriors } from './graph-priors.ts';
 import { communities } from './graph.ts';
 import type { Store } from './store.ts';
 import { together, voiceLogged, voiceStretches } from './voicetime.ts';
@@ -649,6 +650,8 @@ export class Closeness {
   private lastTime: AttentionTimeRun | null = null;
   private timeAt = 0;
   private runningTime: Promise<AttentionTimeRun> | null = null;
+  private lastPriors: GraphPriors | null = null;
+  private priorsAt = 0;
   private worker: Worker | null = null;
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -680,11 +683,24 @@ export class Closeness {
       .then((r) => {
         this.lastTime = r;
         this.timeAt = Date.now();
+        this.lastPriors = null;
         this.d.log?.(`attention-time: ${Object.keys(r.pairs).length} pairs in ${r.ms} ms`);
         return r;
       })
       .finally(() => (this.runningTime = null));
     return this.lastTime ?? this.runningTime;
+  }
+
+  /** Non-blocking read of soft person-graph priors from the cached AttentionTimeRun, refreshing in the background if stale. */
+  peekPriors(): GraphPriors | null {
+    if (!this.lastTime || Date.now() - this.timeAt >= KEEP_MS) void this.getTime().catch(() => {});
+    if (!this.lastTime) return null;
+    if (!this.lastPriors || this.priorsAt < this.timeAt) {
+      const { keyOf, bots } = identityKeyMap(this.d.store.db);
+      this.lastPriors = buildGraphPriors(this.lastTime, { keyOf, bots });
+      this.priorsAt = this.timeAt;
+    }
+    return this.lastPriors;
   }
 
   private runWorker<T>(kind: 'closeness' | 'time'): Promise<T> {
