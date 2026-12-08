@@ -23,6 +23,20 @@ export function needsReplyOf(ids: readonly string[]): number | null {
   return p;
 }
 
+/** Expected attention minutes across these rows (routes that need you), or null when none have an estimate. */
+export function estMinOf(ids: readonly string[]): number | null {
+  let sum = 0;
+  let any = false;
+  for (const id of ids) {
+    const a = db.attention.get(id);
+    if (a?.needs && typeof a.estMin === 'number' && a.estMin > 0) {
+      sum += a.estMin;
+      any = true;
+    }
+  }
+  return any ? Math.round(sum * 10) / 10 : null;
+}
+
 /**
  * The ↩ off these rows now, as the hub will have it once it has folded the mark. Returns the views as they were, to
  * put back on Undo or a failure: undone within seconds, the hub's view never changed, so no event would restore it.

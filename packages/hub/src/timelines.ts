@@ -14,7 +14,6 @@
  * Your posts are the messages your own identities wrote in the posts conversations; posts made together in one press
  * of Post are one entry with copies (`post_group`).
  */
-import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { HOME_FEEDS, homeFeedsOf, isEventNetwork, NETWORK_META, postIdOf, postNativeId, postRulesFor, REPLY_GATES, splitThread, withoutHiddenGuests } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
@@ -68,53 +67,6 @@ const BUILT_IN: Record<string, { name: string; order: MixOrder; on: (network: P.
 /** A timeline the network orders by time (a Following of posts); the others keep the network's order. */
 const byTime = (network: P.Network, feed: P.HomeFeed) => feed === 'following' && !isEventNetwork(network);
 
-const made = new WeakSet<Database>();
-function tables(db: Database) {
-  if (made.has(db)) return;
-  db.run(`CREATE TABLE IF NOT EXISTS feed_item (
-    account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    feed       TEXT NOT NULL,
-    post_id    TEXT NOT NULL,
-    message_id TEXT NOT NULL,
-    pos        REAL NOT NULL,
-    item       TEXT NOT NULL,
-    seen_at    INTEGER NOT NULL,
-    PRIMARY KEY (account_id, feed, post_id)
-  )`);
-  db.run('CREATE INDEX IF NOT EXISTS feed_item_order ON feed_item(feed, pos DESC)');
-  db.run('CREATE INDEX IF NOT EXISTS feed_item_message ON feed_item(message_id)');
-  db.run(`CREATE TABLE IF NOT EXISTS feed_read (
-    account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    feed       TEXT NOT NULL,
-    top        TEXT,
-    bottom     TEXT,
-    read_at    INTEGER,
-    PRIMARY KEY (account_id, feed)
-  )`);
-  db.run(`CREATE TABLE IF NOT EXISTS post_group (
-    message_id TEXT PRIMARY KEY,
-    grp        TEXT NOT NULL,
-    account_id TEXT NOT NULL,
-    at         INTEGER NOT NULL
-  )`);
-  db.run('CREATE INDEX IF NOT EXISTS post_group_grp ON post_group(grp)');
-  db.run(`CREATE TABLE IF NOT EXISTS feed_mix (
-    id      TEXT PRIMARY KEY,
-    name    TEXT NOT NULL,
-    ord     TEXT NOT NULL,
-    shares  TEXT NOT NULL,
-    made_at INTEGER NOT NULL
-  )`);
-  db.run(`CREATE TABLE IF NOT EXISTS post_draft (
-    id           TEXT PRIMARY KEY,
-    body         TEXT NOT NULL,
-    scheduled_at INTEGER,
-    failed       TEXT,
-    updated_at   INTEGER NOT NULL
-  )`);
-  made.add(db);
-}
-
 const caps = (store: Store, accountId: string): P.Capability[] => {
   try {
     return JSON.parse(store.account(accountId)?.capabilities ?? '[]');
@@ -136,9 +88,7 @@ export class Timelines {
   private notes = new Map<string, string>();
   private timer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private d: TimelinesDeps) {
-    tables(d.store.db);
-  }
+  constructor(private d: TimelinesDeps) {}
 
   /** Scheduled drafts go out at their time. */
   start() {

@@ -63,3 +63,11 @@ export function mutedNow(m: NativeMute | null | undefined, now = Date.now()): bo
   if (m.until !== undefined) return m.until > now;
   return m.muted === true || m.level === 'none';
 }
+
+/** Format an expected visit duration in minutes for compact badges ("~15s", "~1.5m", "~4m"). */
+export function formatEstTime(minutes: number): string {
+  const sec = Math.max(5, Math.round(minutes * 60));
+  if (sec < 55) return `~${Math.max(10, Math.round(sec / 5) * 5)}s`;
+  if (minutes < 2.5) return `~${(Math.round(minutes * 2) / 2).toFixed(minutes < 1.25 ? 0 : 1).replace(/\.0$/, '')}m`;
+  return `~${Math.round(minutes)}m`;
+}

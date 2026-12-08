@@ -14,22 +14,6 @@ import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
 
-const made = new WeakSet<Database>();
-export function savedTables(db: Database) {
-  if (made.has(db)) return;
-  db.run(`CREATE TABLE IF NOT EXISTS saved_message (
-    account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    message_id      TEXT NOT NULL,
-    conversation_id TEXT,
-    saved_at        INTEGER NOT NULL,
-    due_at          INTEGER,
-    note            TEXT,
-    summary         TEXT,
-    PRIMARY KEY (account_id, message_id)
-  )`);
-  made.add(db);
-}
-
 /** A reminder that came due, in hub ids, for whoever notifies. */
 export interface DueReminder {
   accountId: string;
@@ -63,7 +47,6 @@ function put(db: Database, acc: AccountRow, f: P.SavedFact) {
 
 /** Keep what a savedList answered: these, and (`complete`) only these. */
 export function keepSaved(db: Database, acc: AccountRow, saved: P.SavedFact[], complete: boolean) {
-  savedTables(db);
   if (complete) db.query('DELETE FROM saved_message WHERE account_id = ?').run(acc.id);
   for (const f of saved) if (isFact(f)) put(db, acc, f);
 }
@@ -71,7 +54,6 @@ export function keepSaved(db: Database, acc: AccountRow, saved: P.SavedFact[], c
 /** An adapter's saved, unsaved and reminderDue events (store.ts ingest). A due reminder goes to `due`. */
 export function ingestSaved(store: Store, acc: AccountRow, ev: P.AdapterEvent, due: (r: DueReminder) => void) {
   const db = store.db;
-  savedTables(db);
   const net = acc.network as P.Network;
   switch (ev.t) {
     case 'saved':
@@ -97,7 +79,6 @@ export function ingestSaved(store: Store, acc: AccountRow, ev: P.AdapterEvent, d
 
 /** What the hub last heard, newest saved first; reminders due soonest come first. */
 export function savedViews(db: Database, accountIds?: string[]): P.SavedView[] {
-  savedTables(db);
   const rows = db.query('SELECT * FROM saved_message ORDER BY due_at IS NULL, due_at, saved_at DESC').all() as Row[];
   return rows
     .filter((r) => !accountIds || accountIds.includes(r.account_id))

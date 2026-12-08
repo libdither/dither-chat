@@ -747,6 +747,39 @@ button.inbox-status:hover {
     inset: -9px -3px;
   }
 }
+.inbox-budget {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 12px 3px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.inbox-budget-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inbox-budget-text strong {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.inbox-quick-btn {
+  flex: none;
+  padding: 2px 7px;
+  font-size: 11px;
+  line-height: 1.25;
+  border-radius: 999px;
+}
+.row-est {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
 .row-owed {
   flex: none;
   display: inline-flex;

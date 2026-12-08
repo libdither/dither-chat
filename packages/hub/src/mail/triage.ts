@@ -164,7 +164,7 @@ class MailTriage {
   quietWaitMs = MAIL_TRIAGE.quietWaitMs;
 
   constructor(private hub: MailHub) {
-    // Its columns from after mail_triage was first made come with MailStore's (store.ts MAIL_COLUMNS).
+    // Its columns from after mail_triage was first made are synced from schema-triage.sql by MailStore.
     hub.on('ingested', (e) => {
       if (e.live) this.arrived(e.messageIds);
       else this.sweepSoon();

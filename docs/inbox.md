@@ -244,6 +244,12 @@ the age, and as the ↩'s tooltip, "Likely needs a reply: 70%" (from 50%) or "Ma
 ends with the same words, so the row's tooltip and its menu's "Why it's here" say it too. A held "Reply needed" shows
 no percentage.
 
+**Expected time (`timecost.ts`).** Every inbox row that needs you also carries `estMin` — the Empirical-Bayes expected
+attention duration (read time plus `needsReply` times extra reply time, hierarchically shrunk from shape → person-graph
+neighborhood → person → conversation over the last 90 days of visits). Rows show a faint `~20s` / `~2m` tag beside the
+unread count, and the inbox shows a compact total-time bar with a `≤2m` quick filter when both quick and longer chats
+are waiting.
+
 **Calibration over time.** The chance shown is kept once per open turn at 15 minutes, 1 hour, 6 hours and 1 day of age
 (`needs_prediction`, with the table's chance beside it; a year), and checked against what you did once the 3 days are
 over. `GET /api/attention/needs-reply` gives, by the day each turn began, how many, how many answered, the mean

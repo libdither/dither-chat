@@ -87,6 +87,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # HEAD^1 too: check-schema-compat.ts tests forward + code-only rollback against the base commit when schema/store files change.
+          fetch-depth: 2
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
@@ -94,6 +97,8 @@ jobs:
       # cjxl and djxl for the JPEG XL tests (hub test/jxl.test.ts), which skip without them.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libjxl-tools
       - run: bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts
+      # Real base <-> HEAD forward upgrade and code-only rollback check when hub schema/store files changed (fast-skips otherwise).
+      - run: bun run check:schema
 
   # The hub's mail-load tests on a runner of their own: 60k messages into SQLite take 20 to 30 s, as long as the rest of
   # the hub's suite on four workers.

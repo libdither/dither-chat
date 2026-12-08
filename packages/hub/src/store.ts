@@ -14,7 +14,7 @@ import { extraView, withNote } from './msgextra.ts';
 import { TypingRelay, typingTtl } from './typing.ts';
 import { PresenceNow } from './presence.ts';
 import { stepTimer } from './startup.ts';
-import { addTables, ingestRelationships, ingestRequests, pendingLinks } from './add.ts';
+import { ingestRelationships, ingestRequests, pendingLinks } from './add.ts';
 import { accountSelfView, ingestSelf } from './accountself.ts';
 import { lateNews } from './latenews.ts';
 import { eraseVoice, ingestCallEvent, voiceKept } from './callstate.ts';
@@ -24,7 +24,8 @@ import { applyPollUpdate, pollSeen, pollViews } from './polls.ts';
 import { ingestServers } from './servers.ts';
 import { ingestApps } from './apps.ts';
 import { ingestThreadFacts, threadParts, type ThreadParts } from './threads.ts';
-import { type DueReminder, ingestSaved, savedTables } from './saved.ts';
+import { type DueReminder, ingestSaved } from './saved.ts';
+import { syncSchemaColumns } from './schemasync.ts';
 import { feedItemOf, feedView, postAuthors, postView, scrubEventGuests, sharedLine, sharedOf } from './feed.ts';
 import { keepAbout } from './people.ts';
 import { alertBar, type Facts } from './learn.ts';
@@ -134,11 +135,15 @@ function triageView(t: Row): P.TriageView {
 }
 
 /** What triage keeps of a message's loudness (loudness.ts). */
+import type { ValueDecision } from './value.ts';
+
 export interface StoredLoud extends P.LoudView {
   /** Smooth participation as of the decision, and the moment's kinds: what answers about it teach. */
   part?: { intimacy: number; recent: number; habit: number };
   why?: string[];
   moment?: string[];
+  /** Physical value-of-attention shadow decision (value.ts): recorded beside loudness.ts, never decides yet. */
+  shadowVal?: ValueDecision;
 }
 
 /** A stored loudness as the Why sheet shows it. */
@@ -425,38 +430,18 @@ export class Store {
     }
     this.db.transaction(() => {
       const reactionsBefore = this.oldReactions();
-      const broadcastsUnknown = this.addMentionsAll();
-      this.addColumns('message', { gone_how: 'TEXT', gone_at: 'INTEGER', imported: 'INTEGER NOT NULL DEFAULT 0', mentions_group: 'INTEGER NOT NULL DEFAULT 0' });
-      const wildcardsUnknown = this.lacksColumn('vantage', 'wildcards');
-      this.addColumns('vantage', { wildcards: 'INTEGER NOT NULL DEFAULT 0' });
-      this.addColumns('identity', { status: 'TEXT', nickname: 'TEXT', net_nickname: 'TEXT', net_note: 'TEXT' });
-      this.addColumns('category', { threshold: 'REAL' });
-      this.addColumns('triage', { shadow: 'TEXT', explore: 'TEXT', propensity: 'REAL', was: 'TEXT', alert_mark: 'INTEGER', less_mark: 'INTEGER', marked_at: 'INTEGER', loud: 'REAL', loud_view: 'TEXT', message_ts: 'INTEGER' });
-      this.addColumns('owed_turn', { dismissed: 'INTEGER NOT NULL DEFAULT 0' });
-      this.addColumns('notification', { alert: 'INTEGER', title: 'TEXT', body: 'TEXT', look: 'TEXT', computer_in_use: 'INTEGER' });
-      this.addColumns('notification_event', { seen: 'TEXT' });
-      this.addColumns('checkin', { expired_at: 'INTEGER' });
-      this.addColumns('send_queue', { files_coming: 'INTEGER NOT NULL DEFAULT 0', cut: 'TEXT' });
-      this.addColumns('attn_answer', { parts: 'TEXT', chance: 'REAL' });
-      this.addColumns('visit', { depth: 'INTEGER', seen_to_ts: 'INTEGER', owed_since: 'INTEGER', owed_shown: 'INTEGER', typed: 'INTEGER NOT NULL DEFAULT 0', draft_left: 'INTEGER', exit: 'TEXT', shadow_rank: 'INTEGER' });
-      this.addColumns('person', { name_source: "TEXT NOT NULL DEFAULT 'network'", face_id: 'TEXT', face_pinned: 'INTEGER NOT NULL DEFAULT 0', picture_identity_id: 'TEXT', name_identity_id: 'TEXT', name_field: 'TEXT', nickname: 'TEXT' });
-      this.addColumns('attachment', { alt: 'TEXT', extra: 'TEXT' });
-      this.addColumns('notice', { caught: 'INTEGER NOT NULL DEFAULT 0', shown_ts: 'INTEGER', held_at: 'INTEGER' });
-      this.addColumns('place_pref', { mention_scope: 'TEXT', mention_same: 'INTEGER', pictures: 'TEXT' });
-      this.addColumns('folder', { parent_id: 'TEXT', parent_pos: 'REAL' });
-      this.addColumns('reaction', { at: 'INTEGER', at_exact: 'INTEGER NOT NULL DEFAULT 0' });
-      this.addColumns('catchup_hole', { named: 'TEXT' });
-      this.addColumns('catchup_task', { unsure: 'INTEGER NOT NULL DEFAULT 0' });
-      this.addColumns('account', { upload_limits: 'TEXT' });
-      this.addColumns('space', { upload_limits: 'TEXT' });
       const oldTriage = this.setAsideTriage();
       const oldLog = this.setAside('change_log', 'actor_id', ['change_log_target']);
+      const hadAddRequestSeen = !!this.db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'add_request_seen'`).get();
+      const added = syncSchemaColumns(this.db, schema);
       this.db.exec(schema);
-      // Counted once from the messages the hub holds: the @everyone-style mentions among the unread ones.
-      if (wildcardsUnknown) this.countWildcards();
       if (oldTriage) this.adoptOldTriage(oldTriage);
       if (oldLog) this.adoptOldChangeLog();
-      if (broadcastsUnknown) this.markBroadcasts();
+      if (added.has('message.mentions_all')) this.markBroadcasts();
+      // Counted once from the messages the hub holds: the @everyone-style mentions among the unread ones.
+      if (added.has('vantage.wildcards')) this.countWildcards();
+      // What the hub held before add_request_seen existed is not news (requestnotify.ts).
+      if (!hadAddRequestSeen) this.db.exec('INSERT OR IGNORE INTO add_request_seen (account_id, native_id, at) SELECT account_id, native_id, ts FROM add_request');
       this.adoptOldReactions(reactionsBefore);
       this.clearStars();
       this.toTiers();
@@ -876,33 +861,12 @@ export class Store {
       DROP TABLE change_log_v1;`);
   }
 
-  /** Columns added since a table was first made. Nothing to do for a new database: the schema has them. */
-  private addColumns(table: string, cols: Record<string, string>) {
-    const have = (this.db.query(`PRAGMA table_info(${table})`).all() as Row[]).map((c) => c.name);
-    if (!have.length) return;
-    for (const [name, type] of Object.entries(cols)) if (!have.includes(name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
-  }
-
-  /** A table that exists and has no such column. */
-  private lacksColumn(table: string, col: string): boolean {
-    const have = (this.db.query(`PRAGMA table_info(${table})`).all() as Row[]).map((c) => c.name);
-    return have.length > 0 && !have.includes(col);
-  }
-
   /** Each conversation's unread @everyone-style mentions, from its messages since the read point, at most its mentions. */
   private countWildcards() {
     this.db.exec(`UPDATE vantage SET wildcards = MIN(mentions, (
         SELECT COUNT(*) FROM message m JOIN message_seen s ON s.message_id = m.id AND s.account_id = vantage.account_id
         WHERE m.conversation_id = vantage.target_id AND m.ts > COALESCE(vantage.last_read_ts, 0) AND m.deleted = 0 AND m.mentions_self = 1 AND m.mentions_all = 1))
       WHERE target_kind = 'conversation' AND mentions > 0`);
-  }
-
-  /** Message tables from before @everyone was told apart from a mention by name get the column. */
-  private addMentionsAll(): boolean {
-    const cols = (this.db.query('PRAGMA table_info(message)').all() as Row[]).map((c) => c.name);
-    if (!cols.length || cols.includes('mentions_all')) return false;
-    this.db.exec('ALTER TABLE message ADD COLUMN mentions_all INTEGER NOT NULL DEFAULT 0');
-    return true;
   }
 
   /**
@@ -2258,7 +2222,6 @@ export class Store {
       this.db.query('UPDATE message SET conversation_id = ? WHERE id = ?').run(cid, id);
       // What points at the message by its conversation follows it.
       this.db.query('UPDATE reply_mark SET conversation_id = ? WHERE message_id = ?').run(cid, id);
-      savedTables(this.db);
       this.db.query('UPDATE saved_message SET conversation_id = ? WHERE message_id = ?').run(cid, id);
       const last = this.db.query('SELECT id, ts FROM message WHERE conversation_id = ? AND deleted = 0 ORDER BY ts DESC LIMIT 1').get(old.conversation_id) as Row | null;
       this.db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(last?.id ?? null, last?.ts ?? null, old.conversation_id);
@@ -5094,7 +5057,6 @@ export class Store {
     for (const p of parts) identityIds.add(p.identity_id);
     for (const m of lasts.values()) if (m.author_id) identityIds.add(m.author_id);
     for (const r of db.query('SELECT id FROM identity WHERE person_id IS NOT NULL').all() as Row[]) identityIds.add(r.id);
-    addTables(db);
     for (const r of db.query('SELECT from_id FROM add_request WHERE from_id IS NOT NULL').all() as Row[]) identityIds.add(r.from_id);
     for (const s of this.selfIdentities) identityIds.add(s);
     const identities = this.identitiesByIds(identityIds);

@@ -25,6 +25,7 @@ import { emptyTally, FEATURE_HALF_LIFE, medianLatency, record, recordDismissed, 
 import { DEFAULT_OWED_TABLE, fitOwedTable, OWED_SHOWN, owedChance, rateBucket, turnRate, validTable, type OwedTable, type OwedTurn } from './owed.ts';
 import { calibrationReport, fitNeedsModelSteps, lateRate, needsChance, needsOutcomes, RECORD_AGES, turnMessagesQuery, validNeedsModel, type CalibrationReport, type MessageFacts, type NeedsModel, type TurnMessages } from './needsreply.ts';
 import { clusterAnswered, smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
+import { fitTimeCost, loadVisitObs, predictTimeCost, type TimeCostModel } from './timecost.ts';
 import { jobFailed } from './errors.ts';
 
 type Row = Record<string, any>;
@@ -726,11 +727,16 @@ export const sameView = (a: P.AttentionView, b: P.AttentionView) =>
   a.owedSince === b.owedSince &&
   a.replyMark === b.replyMark &&
   a.needsReply === b.needsReply &&
+  sameEst(a.estMin, b.estMin) &&
   sameShadow(a.shadow, b.shadow) &&
   a.reasons.join('\n') === b.reasons.join('\n');
 
 /** A shadow score moved enough to send again: as `score`, half a point (or it came or went). */
 const sameShadow = (a: number | undefined, b: number | undefined) => (a === undefined || b === undefined ? a === b : Math.abs(a - b) < 0.5);
+const sameEst = (a: number | undefined, b: number | undefined) => (a === undefined || b === undefined ? a === b : Math.abs(a - b) < 0.2);
+
+/** Refresh the cached visit-duration model at most this often. */
+const TIME_MODEL_KEEP_MS = 30 * MIN;
 
 export class Attention {
   /** What the inbox lists, as last computed. */
@@ -754,6 +760,8 @@ export class Attention {
   affinityOf?: (cid: string, peer: string | null) => number;
   /** Cached soft person-graph priors (closeness.ts `peekPriors`), for graph-aware reply scoring and fitting. */
   priorsOf?: () => GraphPriors | null;
+  private timeModel: TimeCostModel | null = null;
+  private timeModelAt = 0;
   /** Other rows of the inbox: mail threads (mail/attention.ts). */
   readonly sources: AttentionSource[] = [];
   /** How you answer an author elsewhere (their mail, mail/attention.ts), summed with their chat tallies. */
@@ -1078,7 +1086,7 @@ export class Attention {
 
   // ---------------------------------------------------------------- scoring
 
-  private input(cid: string, now: number): (ScoreInput & { listed: boolean }) | null {
+  private input(cid: string, now: number): (ScoreInput & { listed: boolean; peerKey: string | null }) | null {
     const db = this.store.db;
     const c = db.query(`SELECT c.id, c.shape, c.variant, c.last_message_at, ${LISTED} AS listed FROM conversation c WHERE c.id = ?`).get(cid) as Row | null;
     // An open message request waits under Requests, not in the inbox (add.ts); a network's notifications have a row
@@ -1169,6 +1177,7 @@ export class Attention {
     }
     return {
       listed,
+      peerKey,
       now,
       shape: c.shape,
       members,
@@ -1210,9 +1219,12 @@ export class Attention {
     const f = x.state;
     // So what the learned order says is as of now too.
     this.judge?.rank?.(cid, x, s);
+    const pReply = s.owed?.held ? 1 : s.needsReply !== null ? s.needsReply : s.owedSince !== null ? (s.owed?.chance ?? 0.5) : 0;
+    const time = this.estimateTime(cid, x.shape, f.turn?.authorKey ?? x.peerKey, { unread: x.unread, owed: s.owedSince !== null, pReply }, now);
     return {
       ...s,
       listed: x.listed,
+      time: { readMin: time.readMin, replyMin: time.replyMin, expectedMin: time.expectedMin },
       features: {
         received: f.totalReceived,
         sent: f.totalSent,
@@ -1246,6 +1258,41 @@ export class Attention {
     return noiseOf(JSON.parse(row.state), u ? { score: u.score, visitScore: u.visit_score, at: u.score_at, lastVisit: u.last_visit } : null, now);
   }
 
+  /** Cached Empirical-Bayes visit-duration model, refreshed lazily from the last 90 days of visits. */
+  private ensureTimeModel(now: number): TimeCostModel {
+    if (!this.timeModel || Math.abs(now - this.timeModelAt) >= TIME_MODEL_KEEP_MS) {
+      const obs = loadVisitObs(this.store.db, { since: now - 90 * DAY, until: now });
+      this.timeModel = fitTimeCost(obs, this.priorsOf?.() ?? null, { now });
+      this.timeModelAt = now;
+    }
+    return this.timeModel;
+  }
+
+  /** Expected read/reply/combined minutes for a conversation, using cached Empirical-Bayes + graph priors. */
+  estimateTime(
+    cid: string,
+    shape: P.Shape | string,
+    personKey: string | null,
+    opts: { unread?: number; owed?: boolean; pReply?: number; pOpen?: number } = {},
+    now = this.now(),
+  ) {
+    const model = this.ensureTimeModel(now);
+    const priors = this.priorsOf?.() ?? null;
+    return predictTimeCost(
+      model,
+      {
+        conversationId: cid,
+        personKey,
+        shape,
+        unread: opts.unread,
+        owed: opts.owed,
+        pOpen: opts.pOpen ?? 1,
+        pReply: opts.pReply ?? 0,
+      },
+      priors,
+    );
+  }
+
   private compute(cid: string, now: number): P.AttentionView | null {
     const x = this.input(cid, now);
     if (!x) return null;
@@ -1256,6 +1303,13 @@ export class Attention {
     const reasons = !r?.reason ? s.reasons : r.reason === EXPLORE_REASON ? [r.reason, ...s.reasons.slice(0, 3)] : [...s.reasons.slice(0, 3), r.reason];
     const turn = x.state.turn;
     if (s.owed && turn?.addressed != null) this.recordNeeds(cid, turn, s.owed, now);
+    let estMin: number | undefined;
+    if (s.needs) {
+      const pReply = s.owed?.held ? 1 : s.needsReply !== null ? s.needsReply : s.owedSince !== null ? (s.owed?.chance ?? 0.5) : 0;
+      const est = this.estimateTime(cid, x.shape, turn?.authorKey ?? x.peerKey, { unread: x.unread, owed: s.owedSince !== null, pReply }, now);
+      const rounded = Math.round(est.expectedMin * 10) / 10;
+      if (rounded > 0) estMin = rounded;
+    }
     // An alert you have not seen comes before everything, whatever the order learned.
     return {
       id: cid,
@@ -1265,6 +1319,7 @@ export class Attention {
       owedSince: s.owedSince,
       ...(s.owed?.held ? { replyMark: 'needs' as const } : {}),
       ...(s.needsReply !== null ? { needsReply: s.needsReply } : {}),
+      ...(estMin !== undefined ? { estMin } : {}),
       ...(shadow !== null ? { shadow: shadow + (x.alerted ? ALERT_PIN : 0) } : {}),
       at: now,
     };

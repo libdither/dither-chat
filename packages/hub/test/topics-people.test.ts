@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_RETENTION, GRAPH_SOURCE } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
-import { addTables } from '../src/add.ts';
 import { closeness } from '../src/closeness.ts';
 import { peopleGraph } from '../src/graph.ts';
 import { People } from '../src/people.ts';
@@ -31,7 +30,6 @@ const say = (topic: string, author: number, ts: number) => store.ingest(z, { t: 
 
 beforeAll(() => {
   store = new Store(join(dir, 'hub.sqlite'), (raw) => (raw ? `/signed/${raw}` : null));
-  addTables(store.db);
   store.setRetention({ ...DEFAULT_RETENTION, changes: true });
   z = store.createAccount({ network: 'zulip', label: 'z', color: '#6492FE', adapter: 'zulip' });
   store.ingest(z, { t: 'status', status: 'online', self: { nativeId: uid(8), displayName: 'Quinn Park', isSelf: true } });
