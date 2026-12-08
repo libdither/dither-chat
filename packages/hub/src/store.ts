@@ -135,11 +135,15 @@ function triageView(t: Row): P.TriageView {
 }
 
 /** What triage keeps of a message's loudness (loudness.ts). */
+import type { ValueDecision } from './value.ts';
+
 export interface StoredLoud extends P.LoudView {
   /** Smooth participation as of the decision, and the moment's kinds: what answers about it teach. */
   part?: { intimacy: number; recent: number; habit: number };
   why?: string[];
   moment?: string[];
+  /** Physical value-of-attention shadow decision (value.ts): recorded beside loudness.ts, never decides yet. */
+  shadowVal?: ValueDecision;
 }
 
 /** A stored loudness as the Why sheet shows it. */

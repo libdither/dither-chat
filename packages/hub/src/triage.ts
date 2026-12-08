@@ -28,6 +28,8 @@ import { describeActivity, type ActivityStore, type Features } from './activity.
 import { alertBar, emptyModel, judgedAlert, THRESHOLDS, UNJUDGED, words, type Facts, type Level, type Model, type Namer } from './learn.ts';
 import { InteractionLog } from './interact.ts';
 import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, type Participation } from './loudness.ts';
+import { scoreValue } from './value.ts';
+import type { GraphPriors } from './graph-priors.ts';
 import { bondAt, bondScale, groupBondAt } from './bonds.ts';
 import type { LoudLearner } from './loudlearn.ts';
 import type { StoredLoud } from './store.ts';
@@ -106,6 +108,10 @@ export class Triage {
   owedOf: ((conversationId: string) => number | null) | null = null;
   /** Non-blocking people-graph closeness map (`person_id` and `identity_id` → monthly pairs, bonds.ts). */
   bonds: (() => ReadonlyMap<string, number[]> | null) | null = null;
+  /** Non-blocking soft person-graph priors (closeness.ts `peekPriors`), for shadow value.ts n_eff & smoothing. */
+  priorsOf: (() => GraphPriors | null) | null = null;
+  /** Expected visit duration estimator (attention.ts `estimateTime`), for shadow value.ts. */
+  estimateTimeOf: ((conversationId: string, shape: string, personKey: string | null, pReply: number, now: number) => { readMin: number; replyMin: number } | null) | null = null;
   private interactions: InteractionLog | null = null;
   private markedCache: { at: number; convs: Set<string>; authors: Set<string> } | null = null;
 
@@ -439,6 +445,50 @@ export class Triage {
       d.deskToast = true;
     }
 
+    // Physical value-of-attention shadow evaluation (value.ts): purely logged into loud_view, never decides yet.
+    const dNow = new Date(now);
+    const inChat = !!this.store.one<Row>('SELECT 1 AS ok FROM visit WHERE end_at >= ? LIMIT 1', now - 5 * 60_000);
+    const priors = this.priorsOf?.() ?? null;
+    const pReplyEst = Math.max(0, Math.min(1, loudInput.owed ?? out.parts.owed));
+    const tEst = this.estimateTimeOf?.(m.conversation_id, f.shape, f.author ?? null, pReplyEst, now) ?? {
+      readMin: f.shape === 'direct' ? 0.35 : 0.3,
+      replyMin: f.shape === 'direct' ? 1.8 : 1.5,
+    };
+    let recentSpeakers: string[] | undefined;
+    if (f.shape !== 'direct' && !f.mention && !f.reply && priors) {
+      const sp = this.store.raw<Row>(
+        `SELECT DISTINCT COALESCE(i.person_id, m.author_id) AS k
+         FROM message m LEFT JOIN identity i ON i.id = m.author_id
+         WHERE m.conversation_id = ? AND m.ts >= ? AND m.ts < ? AND m.author_id IS NOT NULL
+         LIMIT 10`,
+        m.conversation_id,
+        m.ts - 10 * 60_000,
+        m.ts,
+      );
+      if (sp.length) recentSpeakers = sp.map((r) => r.k as string);
+    }
+    const shadowVal = scoreValue({
+      facts: f,
+      part,
+      wait: out.parts.wait,
+      readMin: tEst.readMin,
+      replyMin: tEst.replyMin,
+      pReply: pReplyEst,
+      priceCtx: {
+        desk: moment.desk,
+        inChat,
+        hour: dNow.getHours() + dNow.getMinutes() / 60,
+        weekend: dNow.getDay() === 0 || dNow.getDay() === 6,
+        sinceSoundMs: moment.sinceSound,
+        quietHours: !!out.parts.quiet,
+      },
+      priors,
+      authorKey: f.author ?? null,
+      recentSpeakers,
+      ...(d.forced ? { rule: 'always' as const } : f.cap ? { rule: 'list' as const } : {}),
+      silently,
+    });
+
     d.loud = {
       loudness: out.loudness,
       band: out.band,
@@ -447,6 +497,7 @@ export class Triage {
       reasons: out.reasons.slice(0, 10),
       part,
       moment: momentKeys(moment),
+      shadowVal,
       ...(d.forced ? { rule: 'Always alert' } : f.cap ? { rule: 'List only' } : {}),
     };
     d.decision = BAND_DECISION[out.band];

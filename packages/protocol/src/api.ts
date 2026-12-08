@@ -1849,6 +1849,11 @@ export interface AttentionView {
    */
   needsReply?: number;
   /**
+   * Expected attention minutes if opened now (timecost.ts, docs/inbox.md): read time plus `needsReply` times extra
+   * reply time, rounded to 0.1 min. Present while `needs` is true.
+   */
+  estMin?: number;
+  /**
    * The order with mail's score for it, while that order is worked out in shadow (docs/inbox.md, "Mail in the learned
    * order"): what `score` would be if it sorted the inbox. Only to compare; nothing sorts by it.
    */

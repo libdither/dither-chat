@@ -63,6 +63,14 @@ The decision codes stay the tiers' (`push`, `quiet`, `digest`, `drop`): with the
 `quiet`, the inbox `digest`, unread `drop`. A message's `triage` carries `loudness`, the number; its bell fetches the
 whole of it (`GET /api/messages/:id/loudness`: band, parts and reasons).
 
+**Physical value-of-attention shadow (`value.ts`).** Alongside `loudness.ts`, triage evaluates `scoreValue()` in shadow
+and records `shadowVal` inside `triage.loud_view` (never changing live decisions or the client's `LoudView`). It
+measures spoilage over delay in endorsed attention minutes against 100% inferred attention pricing (`lambda`,
+`switchMin` from desktop activity, in-chat state, cyclic time of day, and sound bursts), graph-smoothed value
+multipliers, and effective independence (`n_eff`). Compare live vs shadow and run leave-one-module-out ablations with
+`bun scripts/attention-eval.ts --snapshot --ablate --diagnose` (and see live shadow counts in
+`bun scripts/notif-status.ts --snapshot`).
+
 **Next look went** (2026-11-25). There was a fifth band, 30 to 55, held for one silent bundle when you unlocked the
 phone, opened the app or at set times. It is gone, with its unlock and set-time sending and its settings: what fell in
 it shows now, minimized. The hub's migration (`bandsWithoutNextLook` in `store.ts`, once) rewrote what was stored as

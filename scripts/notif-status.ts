@@ -186,6 +186,18 @@ const visits = {
   replied: dwell('sent > 0'),
 };
 
+// 6. Shadow value.ts comparison (once triage.loud_view carries $.shadowVal)
+const shadowRows = db
+  .query(
+    `SELECT json_extract(loud_view, '$.band') AS live_band,
+            json_extract(loud_view, '$.shadowVal.band') AS shadow_band,
+            count(*) AS n
+     FROM triage
+     WHERE created_at >= ? AND loud_view IS NOT NULL AND json_extract(loud_view, '$.shadowVal.band') IS NOT NULL
+     GROUP BY live_band, shadow_band`,
+  )
+  .all(since7) as Row[];
+
 const out = {
   window: { scoreFrom: scoreDays[0] ?? null, scoreTo: scoreDays.at(-1) ?? null, days },
   model: {
@@ -198,6 +210,7 @@ const out = {
   last7d: { notifByAlert, notifByShape, skips },
   feedback: { answers, calCards },
   visits,
+  shadowVal: shadowRows,
 };
 
 if (flag('json')) {
@@ -229,5 +242,12 @@ if (skips.length) console.log(`  Skipped: ${skips.map((r) => `${r.why}=${r.n}`).
 
 console.log(`\nFeedback: cal cards ${calCards?.answered ?? 0}/${calCards?.total ?? 0} answered (${calCards?.pending ?? 0} pending) | answers by source: ${answers.map((r) => `${r.source}=${r.total}(${r.recent7d} in 7d)`).join(', ')}`);
 console.log(`Visit dwell (last ${days}d): read-only n=${visits.readOnly.n} p50=${visits.readOnly.p50}s p75=${visits.readOnly.p75}s p90=${visits.readOnly.p90}s | replied n=${visits.replied.n} p50=${visits.replied.p50}s p75=${visits.replied.p75}s p90=${visits.replied.p90}s`);
+if (shadowRows.length) {
+  const sumBand = (col: 'live_band' | 'shadow_band', b: string) => shadowRows.filter((r) => r[col] === b).reduce((s, r) => s + Number(r.n), 0);
+  const tot = shadowRows.reduce((s, r) => s + Number(r.n), 0);
+  console.log(
+    `Shadow value.ts (last 7d, n=${tot}): Sound ${sumBand('live_band', 'sound')} -> ${sumBand('shadow_band', 'sound')} | Show ${sumBand('live_band', 'show')} -> ${sumBand('shadow_band', 'show')} | Inbox ${sumBand('live_band', 'inbox')} -> ${sumBand('shadow_band', 'inbox')}`,
+  );
+}
 db.close();
 }

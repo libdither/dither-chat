@@ -3,7 +3,7 @@
   "hub": {
     "bootstrap.bytes": { "measured": 389799, "budget": 392093 },
     "bootstrap.zstd": { "measured": 42065, "budget": 42392 },
-    "bootstrap.fields": { "measured": 17709, "budget": 17709, "reason": "Bulk mail sorting: the demo world has three earlier issues of a newsletter you read and five offers never opened, a library notice and a receipt, for Updates' sections and the Unsubscribe in a thread's header (ten more mail threads)" },
+    "bootstrap.fields": { "measured": 17718, "budget": 17718, "reason": "Expected visit duration (timecost.ts, docs/inbox.md): AttentionView carries optional estMin on conversations where needs is true (+9 fields across 9 needing-attention rows in the perf world)" },
     "bootstrap.conversations": { "measured": 574, "budget": 574 },
     "bootstrap.identities": { "measured": 146, "budget": 146 },
     "bootstrap.persons": { "measured": 51, "budget": 51 },
@@ -26,13 +26,13 @@
     "page.older.fields": { "measured": 1803, "budget": 1803 },
     "page.older.messages": { "measured": 60, "budget": 60 },
     "live.message.bytes": { "measured": 1556, "budget": 1588, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" },
-    "live.message.fields": { "measured": 70, "budget": 70 },
+    "live.message.fields": { "measured": 71, "budget": 71, "reason": "Expected visit duration (timecost.ts, docs/inbox.md): AttentionView carries optional estMin when needs is true (+1 field on the live attention frame)" },
     "live.message.events": { "measured": 4, "budget": 4, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" },
     "live.triaged.bytes": { "measured": 871, "budget": 876 },
     "live.triaged.fields": { "measured": 41, "budget": 41, "reason": "Unified loudness triage (triage.ts, loudness.ts): every decided chat message carries triage.loudness (0-100) on the live message view" },
     "live.triaged.events": { "measured": 2, "budget": 2 },
     "sync.missed.bytes": { "measured": 1193, "budget": 1217 },
-    "sync.missed.fields": { "measured": 55, "budget": 55 },
+    "sync.missed.fields": { "measured": 56, "budget": 56, "reason": "Expected visit duration (timecost.ts, docs/inbox.md): AttentionView carries optional estMin when needs is true (+1 field on the missed-message attention frame)" },
     "sync.missed.events": { "measured": 3, "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
