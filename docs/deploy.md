@@ -90,8 +90,9 @@ release they started in until their own code changes (dither-accounts docs/super
    a flaky job that goes green deploys: after a tenth of the failure's age, from a minute up to an hour (`askAgain`).
 2. Build its release. A build that fails is told and never tried again.
 3. Wait while a call is on (`GET /api/calls`).
-4. For the hub, copy the database to `backups/pre-deploy.sqlite` (at most every 6 hours: a schema change is copied by
-   the hub itself, and a rollback changes the code, not the database).
+4. For the hub, copy the database to `backups/pre-deploy.sqlite` while the old hub still serves (at most every 6 hours
+   on a routine restart, and always when the hub's schema or migration version changed so the new hub sees a fresh copy
+   and skips its own blocking pre-migrate copy).
 5. Point `current` at the release and restart the service.
 6. Check it. The hub's checks send its service token (`<DITHER_DEPLOY_HUB_DATA>/api.token`, [login.md](login.md)).
    The hub must log `startup: ready`, answer `/api/health` and connect to the manager (its notices' access
