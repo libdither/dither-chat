@@ -248,6 +248,23 @@ describe('the rules, as plain functions', () => {
   });
 });
 
+describe('stale-while-revalidate', () => {
+  test('returns kept About immediately with swr while refreshing in the background when stale, and awaits without swr', async () => {
+    const c = conv('signal', (x) => x.name === 'Climbing crew 🧗');
+    // Ensure a kept row exists, then age it past ABOUT_FRESH_MS (5 min).
+    await abouts.get('conversation', c.id);
+    store.db.query('UPDATE about SET fetched_at = ? WHERE target_id = ?').run(Date.now() - 10 * 60_000, c.id);
+    const before = sent.length;
+    const cached = await abouts.get('conversation', c.id, undefined, { swr: true });
+    expect(cached.fields.name?.value).toBe('Climbing crew 🧗');
+    // Background refresh was kicked off immediately without blocking the return.
+    expect(sent.length).toBe(before + 1);
+    // Live get (fresh=1 / default) awaits the fresh fetch.
+    await abouts.get('conversation', c.id);
+    expect(sent.length).toBeGreaterThanOrEqual(before + 1);
+  });
+});
+
 describe('members seen (adversarial, passive)', () => {
   test("a server's About says how many members were seen only with the members setting on", async () => {
     const id = space('discord', 'libdither');

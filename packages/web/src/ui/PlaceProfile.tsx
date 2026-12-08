@@ -276,7 +276,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
       {conv && retention.value.adversarial && <KeptHere conversationId={conv.id} />}
 
       {conv && conv.shape === 'group' && view && view.blocked !== undefined && GroupBlock && (
-        <GroupBlock conversationId={conv.id} network={network} blocked={view.blocked} onDone={() => void api<P.AboutView>(`/api/conversations/${conv.id}/about${view.accountId ? `?account=${encodeURIComponent(view.accountId)}` : ''}`).then(replace)} />
+        <GroupBlock conversationId={conv.id} network={network} blocked={view.blocked} onDone={() => void api<P.AboutView>(`/api/conversations/${conv.id}/about?fresh=1${view.accountId ? `&account=${encodeURIComponent(view.accountId)}` : ''}`).then(replace)} />
       )}
 
       {conv && view?.thread && tp && <tp.ThreadCard c={conv} view={view} onDone={replace} />}

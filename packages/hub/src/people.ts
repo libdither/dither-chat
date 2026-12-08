@@ -31,6 +31,8 @@ type PeopleCommand =
 
 interface ProfileAskOpts {
   force?: boolean;
+  /** Return any active kept profile immediately and refresh asynchronously in the background when stale. */
+  swr?: boolean;
   /** Metadata-only validation read: skip fetching recent posts/events where the adapter supports it. */
   light?: boolean;
   /** Explicit control over mutual-follower lookup (e.g. X FollowersYouKnow). */
@@ -101,9 +103,21 @@ export class People {
     return out;
   }
 
-  /** Fresh from the network, unless a fresh one is kept; else the last kept, saying why. */
+  /** Fresh from the network, unless a fresh one is kept; with `swr`, returns stale kept answers immediately while refreshing in the background. */
   async get(identityId: string, opts: boolean | ProfileAskOpts = false): Promise<P.PersonAboutView> {
     const o: ProfileAskOpts = typeof opts === 'boolean' ? { force: opts } : opts;
+    if (o.swr && !o.force) {
+      const k = this.keptOne(identityId);
+      const accountId = o.accountId ?? this.accountFor(identityId);
+      if (k && !k.about.unasked && accountId && this.d.online(accountId) && caps(this.d.store, accountId).includes('profile')) {
+        if (Date.now() - k.at >= FRESH_MS && !this.asking.has(identityId)) {
+          const bg = this.ask(identityId, { ...o, swr: false }).finally(() => this.asking.delete(identityId));
+          this.asking.set(identityId, bg);
+          void bg.catch(() => {});
+        }
+        return this.view(identityId, k.accountId, k.about, k.at, undefined);
+      }
+    }
     const live = this.asking.get(identityId);
     if (live) return live;
     const p = this.ask(identityId, o).finally(() => this.asking.delete(identityId));

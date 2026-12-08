@@ -672,6 +672,8 @@ export interface AttentionJudge {
 export interface AttentionSource {
   /** Score everything (`all`), or what changed since it last did: the views that changed, and ids no longer listed. */
   rescore(now: number, all: boolean): { items: P.AttentionView[]; removed: string[] };
+  /** Optional sliced rescore for `rescoreAllSteps` so full rescans yield back to the event loop. */
+  rescoreSteps?(now: number, all: boolean): Generator<number, { items: P.AttentionView[]; removed: string[] }>;
   view(id: string): P.AttentionView | undefined;
   list(): P.AttentionView[];
   explain?(id: string, now: number): unknown;
@@ -1268,9 +1270,18 @@ export class Attention {
       else if (r) items.push(r);
       if (++done % RESCORE_STEP === 0) yield RESCORE_STEP;
     }
-    this.fromSources(now, true, items, removed);
+    yield* this.fromSourcesSteps(now, true, items, removed);
     this.scored = true;
     return this.event(items, removed);
+  }
+
+  private *fromSourcesSteps(now: number, all: boolean, items: P.AttentionView[], removed: string[]): Generator<number, void> {
+    for (const src of this.sources) {
+      const r = src.rescoreSteps ? yield* src.rescoreSteps(now, all) : src.rescore(now, all);
+      items.push(...r.items);
+      removed.push(...r.removed);
+      yield 1;
+    }
   }
 
   private fromSources(now: number, all: boolean, items: P.AttentionView[], removed: string[]) {

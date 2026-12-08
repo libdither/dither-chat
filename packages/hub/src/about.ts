@@ -31,6 +31,8 @@ interface AboutDeps {
 const ADD_MEMBERS_TIMEOUT = 90_000;
 /** At most this many people offered to pick from. */
 const CANDIDATES_MAX = 400;
+/** A kept About this recent is returned without re-asking the network unless `?fresh=1`. */
+const ABOUT_FRESH_MS = 5 * 60_000;
 
 type Kind = P.AboutTarget['kind'];
 
@@ -46,6 +48,9 @@ export class AboutError extends Error {
 export const caps = (store: Store, accountId: string): P.Capability[] => JSON.parse(store.account(accountId)?.capabilities ?? '[]');
 
 export class Abouts {
+  /** In-flight live About fetches, keyed by target+account so concurrent or background SWR asks deduplicate. */
+  private asking = new Map<string, Promise<P.AboutView>>();
+
   constructor(private d: AboutDeps) {}
 
   private target(kind: Kind, id: string): { network: P.Network; nativeId: string } | null {
@@ -59,8 +64,25 @@ export class Abouts {
     return vs.find((a) => this.d.online(a)) ?? vs[0] ?? null;
   }
 
-  /** The About as the network has it now, or the last one kept, or what the hub knows itself. */
-  async get(kind: Kind, id: string, requested?: string): Promise<P.AboutView> {
+  private fetchLive(kind: Kind, id: string, network: P.Network, accountId: string, nativeId: string): Promise<P.AboutView> {
+    const key = `${kind}:${id}:${accountId}`;
+    const live = this.asking.get(key);
+    if (live) return live;
+    const p = (async () => {
+      try {
+        const about = await this.d.command<P.About>(accountId, { t: 'about', target: { kind, nativeId } }, 30_000);
+        this.keep(id, accountId, about);
+        return this.view(kind, id, network, accountId, about, this.d.now?.() ?? Date.now(), undefined, caps(this.d.store, accountId).includes('configure'));
+      } catch (e) {
+        return this.fallback(kind, id, network, accountId, `Could not ask ${NETWORK_META[network].name}: ${(e as Error).message}`);
+      }
+    })().finally(() => this.asking.delete(key));
+    this.asking.set(key, p);
+    return p;
+  }
+
+  /** The About as the network has it now, or (with `swr`) the last one kept while refreshing in the background when stale. */
+  async get(kind: Kind, id: string, requested?: string, opts?: { swr?: boolean }): Promise<P.AboutView> {
     const t = this.target(kind, id);
     if (!t) throw new AboutError(`no such ${kind}`, 404);
     const accountId = this.account(kind, id, requested);
@@ -68,13 +90,13 @@ export class Abouts {
     // A conversation the hub made (a feed, logged posts, a followed post): the network has no settings for it to ask.
     if (kind === 'conversation' && isFeed(this.d.store.db, id)) return this.fallback(kind, id, t.network, accountId, feedRefusalFor(this.d.store.db, id)!);
     if (accountId && this.d.online(accountId) && caps(this.d.store, accountId).includes('about')) {
-      try {
-        const about = await this.d.command<P.About>(accountId, { t: 'about', target: { kind, nativeId: t.nativeId } }, 30_000);
-        this.keep(id, accountId, about);
-        return this.view(kind, id, t.network, accountId, about, Date.now(), undefined, caps(this.d.store, accountId).includes('configure'));
-      } catch (e) {
-        return this.fallback(kind, id, t.network, accountId, `Could not ask ${NETWORK_META[t.network].name}: ${(e as Error).message}`);
+      const k = opts?.swr ? this.kept(id, accountId) : null;
+      if (k && k.accountId === accountId) {
+        const now = this.d.now?.() ?? Date.now();
+        if (now - k.at >= ABOUT_FRESH_MS) void this.fetchLive(kind, id, t.network, accountId, t.nativeId).catch(() => {});
+        return this.view(kind, id, t.network, accountId, k.about, k.at, undefined, caps(this.d.store, accountId).includes('configure'));
       }
+      return this.fetchLive(kind, id, t.network, accountId, t.nativeId);
     }
     const why = !accountId
       ? this.d.store.placeArchive(kind, id)
