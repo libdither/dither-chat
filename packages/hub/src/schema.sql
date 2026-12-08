@@ -478,6 +478,8 @@ CREATE INDEX IF NOT EXISTS triage_created ON triage(created_at);
 CREATE INDEX IF NOT EXISTS triage_tier_score ON triage(decision, score);
 -- Alerts and Conversations newest first: the inbox's notified pick walks it and stops at its limit.
 CREATE INDEX IF NOT EXISTS triage_notified ON triage(message_ts) WHERE decision IN ('push', 'quiet');
+-- 14-day notified/digest rescore lookup (attention.ts rescoreAllSteps): covering index avoids table heap & old rows.
+CREATE INDEX IF NOT EXISTS triage_notified_created ON triage(decision, created_at, message_id) WHERE decision IN ('push', 'quiet', 'digest');
 CREATE INDEX IF NOT EXISTS triage_feedback ON triage(feedback_at) WHERE feedback IS NOT NULL;
 CREATE INDEX IF NOT EXISTS triage_marked ON triage(marked_at) WHERE marked_at IS NOT NULL;
 
@@ -678,6 +680,7 @@ CREATE TABLE IF NOT EXISTS visit (
   shadow_rank     INTEGER                    -- from an inbox row: its position in the shadow order with mail
 );
 CREATE INDEX IF NOT EXISTS visit_start ON visit(start_at);
+CREATE INDEX IF NOT EXISTS visit_end ON visit(end_at);
 CREATE INDEX IF NOT EXISTS visit_conv ON visit(conversation_id, start_at) WHERE conversation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS visit_person ON visit(person_id, start_at) WHERE person_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS visit_push ON visit(push_id) WHERE push_id IS NOT NULL;
@@ -723,6 +726,7 @@ CREATE TABLE IF NOT EXISTS notification (
   computer_in_use INTEGER                    -- 1: a computer had the app in use when it went out
 );
 CREATE INDEX IF NOT EXISTS notification_sent ON notification(sent_at);
+CREATE INDEX IF NOT EXISTS notification_look_sent ON notification(sent_at) WHERE look IS NOT NULL;
 CREATE INDEX IF NOT EXISTS notification_conv ON notification(conversation_id, sent_at);
 CREATE INDEX IF NOT EXISTS notification_message ON notification(message_id) WHERE message_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS notification_event (
@@ -805,6 +809,7 @@ CREATE TABLE IF NOT EXISTS triage_input (
   features   TEXT NOT NULL,                  -- JSON { conversation, person } of PlaceActivity
   at         INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS triage_input_at ON triage_input(at);
 
 -- The last About an adapter gave for a conversation or space, per account (about.ts, docs/group-settings.md).
 -- Shown, read-only, while that account is offline. Native ids inside, as the adapter sent it.

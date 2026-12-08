@@ -1789,7 +1789,8 @@ export class HubServer {
           return bad((e as Error).message, (e as { status?: number }).status ?? 500);
         }
       }
-      const v = await this.people.get(m[1], url.searchParams.get('fresh') === '1');
+      const fresh = url.searchParams.get('fresh') === '1';
+      const v = await this.people.get(m[1], fresh ? { force: true } : { swr: true });
       this.flush();
       return ok(v);
     }
@@ -2105,7 +2106,7 @@ export class HubServer {
         }
         // ?kept=1: what was kept, without asking the network (null when nothing was).
         if (url.searchParams.get('kept') === '1') return ok(this.abouts.keptView(kind, m[2], url.searchParams.get('account') ?? undefined));
-        const v = await this.abouts.get(kind, m[2], url.searchParams.get('account') ?? undefined);
+        const v = await this.abouts.get(kind, m[2], url.searchParams.get('account') ?? undefined, { swr: url.searchParams.get('fresh') !== '1' });
         this.flush();
         return ok(v);
       } catch (e) {
