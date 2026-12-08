@@ -37,33 +37,6 @@ export function estMinOf(ids: readonly string[]): number | null {
   return any ? Math.round(sum * 10) / 10 : null;
 }
 
-/** First pending blind hindsight question across these conversation ids, or null. */
-export function questionOf(ids: readonly string[]): NonNullable<P.AttentionView['question']> | null {
-  for (const id of ids) {
-    const q = db.attention.get(id)?.question;
-    if (q) return q;
-  }
-  return null;
-}
-
-/** Optimistically clear a hindsight question from the inbox and dismiss it on the hub (raises ask threshold). */
-export async function dismissQuestion(questionId: string, ids: readonly string[]): Promise<void> {
-  const cleared: P.AttentionView[] = [];
-  for (const id of ids) {
-    const a = db.attention.get(id);
-    if (a?.question?.id === questionId) {
-      const { question: _, ...rest } = a;
-      cleared.push(rest);
-    }
-  }
-  if (cleared.length) applyEvents([{ t: 'attention', items: cleared, removed: [] }]);
-  try {
-    await api(`/api/attention/questions/${encodeURIComponent(questionId)}/dismiss`, { method: 'POST', body: {} });
-  } catch {
-    // Hub sync will reconcile if offline.
-  }
-}
-
 /**
  * The ↩ off these rows now, as the hub will have it once it has folded the mark. Returns the views as they were, to
  * put back on Undo or a failure: undone within seconds, the hub's view never changed, so no event would restore it.

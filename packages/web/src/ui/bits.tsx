@@ -7,7 +7,7 @@ import { GLYPH } from '../brand.ts';
 import { linkParts } from '../links.ts';
 import { hueOf, initials } from '../format.ts';
 import { annotateAccounts, netColor, netName, usualAccount } from '../model.ts';
-import { db, go, metaRev } from '../state.ts';
+import { db, go, metaRev, pref } from '../state.ts';
 import { phone, slideAway, useLayer, useSheetDrag } from '../phone.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
@@ -176,7 +176,9 @@ export function Avatar({
 }
 
 export function Count({ n, muted }: { n: number; muted?: boolean }) {
-  if (!n) return null;
+  const mode = pref('unreadBadges') ?? 'dots';
+  if (!n || mode === 'off') return null;
+  if (mode === 'dots') return <span class={`unread-dot ${muted ? 'muted' : ''}`} title={`${n} unread`} aria-label={`${n} unread`} />;
   return <span class={`count ${muted ? 'muted' : ''}`}>{n > 99 ? '99+' : n}</span>;
 }
 

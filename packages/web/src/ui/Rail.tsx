@@ -2,7 +2,7 @@ import { startRetention } from '../history.ts';
 import type * as P from '@dither-chat/protocol';
 import { Fragment } from 'preact';
 import { accountsNeedingYou, convTitle, directsOf, folderConvs, folderLeaves, people, inboxBadge, placePref, spaceUnread, sumUnread, netName, unreadOf, visibleConv, type RailEntry } from '../model.ts';
-import { db, go, markAllRead, patchPlaces, rev, route, type Route } from '../state.ts';
+import { db, go, markAllRead, patchPlaces, pref, rev, route, type Route } from '../state.ts';
 import { memo } from './memo.ts';
 import { preloadMail } from './mail/lazy.tsx';
 import { preloadFeed } from './feed/lazy.tsx';
@@ -30,13 +30,14 @@ import { offline, OfflineOrb, toggleOfflinePop } from './Offline.tsx';
 /** `track`: its key for button counts (clicks.ts), never the title, which may be a name. */
 function RailItem({ active, unread, badge, title, sub, keys, onClick, children, dnd, menu, class: cls, track }: { active: boolean; unread?: boolean; badge?: number; title: string; sub?: string; keys?: string; onClick: (e: { currentTarget: HTMLElement }) => void; children: any; dnd?: Record<string, unknown>; menu?: () => MenuSpec | null; class?: string; track: string }) {
   const ctx = useMenu(menu ?? (() => null));
+  const mode = pref('unreadBadges') ?? 'dots';
   return (
     <div class={`rail-item ${active ? 'active' : ''} ${cls ?? ''}`} {...dnd}>
-      <span class={`rail-pill ${active ? 'active' : unread ? 'unread' : ''}`} />
+      <span class={`rail-pill ${active ? 'active' : (unread || !!badge) && mode !== 'off' ? 'unread' : ''}`} />
       <button class="rail-btn" data-track={track} {...tipProps(title, sub, undefined, keys)} onClick={onClick} {...(menu ? ctx : {})}>
         {children}
       </button>
-      {!!badge && (
+      {!!badge && mode === 'counts' && (
         <span class="rail-count">
           <Count n={badge} />
         </span>

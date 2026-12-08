@@ -2,6 +2,7 @@ import { isArrivedCopy } from '../arrived.ts';
 import { useFrozenParts } from './FrozenPartsLazy.tsx';
 import type * as P from '@dither-chat/protocol';
 import { durationLabel, formatLimitMb, NETWORK_META, RULE_LABEL, RULE_LEVELS, sendBlocker, showsGone, showsInline, type PictureLayout } from '@dither-chat/protocol';
+import { signal } from '@preact/signals';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import { clock, dayLabel, fullTime, gap, sameDay, since } from '../format.ts';
@@ -76,7 +77,7 @@ import {
 import { mailRev } from '../versions.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill, threadsFailed } from '../mail/chats.ts';
 import { openPalette } from './Palette.tsx';
-import { ElsewhereRows, embedSummary, pinAnchor, useHeldState } from './Elsewhere.tsx';
+import { ElsewhereRows, QuietRunFold, embedSummary, pinAnchor, useHeldState } from './Elsewhere.tsx';
 import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, clearJumpHighlights, jumpHighlightsFor, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder, unshadeMessage } from './MailChat.tsx';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
@@ -110,7 +111,8 @@ import { AttachedFiles, PendingFiles, sendFileOf, useAttached } from './Composer
 import { PendingNote } from './PendingNote.tsx';
 import { shownSends } from '../sendrows.ts';
 import { TypingBar } from './Typing.tsx';
-import { HindsightBar } from './HindsightBar.tsx';
+import { WorthMenu } from './ChatWorth.tsx';
+import { contextParentsOf, messageInterest } from '../interest.ts';
 import { HeadOrb, offline } from './Offline.tsx';
 import { DisappearsMark, TimerLabel } from './Disappearing.tsx';
 import { useGrow } from './grow.ts';
@@ -189,6 +191,101 @@ function Crumbs({ c }: { c: P.ConversationView }) {
           )}
         </>
       ))}
+    </span>
+  );
+}
+
+/** Per-conversation toggle in the header of groups/channels to fold runs of quieter messages. */
+function QuietToggleButton({ convId }: { convId: string }) {
+  const map = pref('collapseQuiet') ?? {};
+  const on = !!map[convId];
+  const toggle = () => {
+    const next = { ...map };
+    if (on) delete next[convId];
+    else next[convId] = true;
+    setPrefs({ collapseQuiet: next });
+  };
+  return (
+    <button
+      type="button"
+      class={`hdr-btn phone-hide ${on ? 'on' : ''}`}
+      data-track="collapse quieter messages"
+      data-quiet-toggle
+      aria-pressed={on}
+      title={on ? 'Showing highlights (click to expand all messages)' : 'Collapse quieter messages'}
+      aria-label={on ? 'Show all messages' : 'Collapse quieter messages'}
+      onClick={toggle}
+    >
+      <Icon name="sparkles" size={16} />
+    </button>
+  );
+}
+
+/** Live signal while the user holds Shift outside a text box, revealing per-message worth indicators. */
+const shiftHeld = signal(false);
+let shiftWatchers = 0;
+
+function isEditingFocus(): boolean {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
+}
+
+const syncShift = (e: KeyboardEvent) => {
+  const next = e.shiftKey && !isEditingFocus();
+  if (shiftHeld.value !== next) shiftHeld.value = next;
+};
+const clearShift = () => {
+  if (shiftHeld.value) shiftHeld.value = false;
+};
+
+function useShiftWatcher() {
+  useEffect(() => {
+    if (shiftWatchers++ === 0) {
+      window.addEventListener('keydown', syncShift);
+      window.addEventListener('keyup', syncShift);
+      window.addEventListener('blur', clearShift);
+    }
+    return () => {
+      if (--shiftWatchers === 0) {
+        window.removeEventListener('keydown', syncShift);
+        window.removeEventListener('keyup', syncShift);
+        window.removeEventListener('blur', clearShift);
+        shiftHeld.value = false;
+      }
+    };
+  }, []);
+}
+
+/** Compact per-message physical/interest indicator shown only while holding Shift. */
+function ShiftWorthPill({ m, self, bot, repliedToSelf }: { m: P.MessageView; self: boolean; bot: boolean; repliedToSelf: boolean }) {
+  if (!shiftHeld.value) return null;
+  const info = messageInterest(m, { self, bot, repliedToSelf });
+  const clickable = !!m.triage;
+  const openWhy = (e: MouseEvent) => {
+    if (!clickable) return;
+    e.stopPropagation();
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    openMenu(
+      { x: r.right - 340, y: r.bottom + 4 },
+      { label: 'Notification', items: [{ kind: 'row', render: (close) => <TriageWhy m={m} marks={!self} onDone={close} /> }] },
+      e.currentTarget as HTMLElement,
+    );
+  };
+  return clickable ? (
+    <button
+      type="button"
+      class={`msg-worth-xray tone-${info.tone}`}
+      data-shift-worth={m.id}
+      title={`${info.reason} (click for Why breakdown)`}
+      onClick={openWhy}
+    >
+      {info.label}
+    </button>
+  ) : (
+    <span class={`msg-worth-xray tone-${info.tone}`} data-shift-worth={m.id} title={info.reason}>
+      {info.label}
     </span>
   );
 }
@@ -425,6 +522,12 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
         <button class="hdr-btn" data-track="search here" title={all ? 'Search in every chat with them' : 'Search in this conversation'} aria-label={all ? 'Search in every chat with them' : 'Search in this conversation'} onClick={() => go({ view: 'search', q: `in:${all ? chat!.person.id : c.id}` })}>
           <Icon name="search" size={16} />
         </button>
+        {(c.shape === 'group' || c.shape === 'channel' || c.shape === 'thread') && !isMailPlace(c.id) && (
+          <QuietToggleButton convId={c.id} />
+        )}
+        {(c.shape === 'direct' || c.shape === 'group' || c.shape === 'channel' || c.shape === 'thread') && !isMailPlace(c.id) && (
+          <WorthMenu c={c} personId={person?.id ?? null} />
+        )}
         <LevelMenu c={c} also={all ? chat!.directs.filter((d) => d.id !== c.id) : undefined} />
         <button class={`hdr-btn phone-hide ${detailsShown() ? 'on' : ''}`} data-track="details" onClick={() => showDetails(!detailsShown())} title="Details" aria-label="Details">
           <Icon name="panel" size={16} />
@@ -1020,6 +1123,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             {m.movedAt && <Moved m={m} />}
             <DisappearsMark m={m} self={self} />
             <Marks m={m} />
+            <ShiftWorthPill m={m} self={self} bot={!!author?.isBot} repliedToSelf={!!target && isSelfIdentity(target.authorId)} />
             {m.encryptionWarning && (
               <span class="msg-e2ee-warning" title={m.encryptionWarning} aria-label={m.encryptionWarning}>
                 <Icon name="alert" size={12} />
@@ -1027,6 +1131,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             )}
           </div>
         )}
+        {grouped && <ShiftWorthPill m={m} self={self} bot={!!author?.isBot} repliedToSelf={!!target && isSelfIdentity(target.authorId)} />}
         {mail ? (
           <MailWords m={m} quoteAbove={quoteAbove} />
         ) : m.forward && !m.deleted ? (
@@ -1266,6 +1371,7 @@ function localDaySpan(ts: number): { start: number; end: number; key: string } {
  * back through the chat did not reach. `stream`: a channel's stream (StreamPane), a header where the thread changes.
  */
 export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, stream }: { tkey: string; convIds: string[]; onReply: (m: P.MessageView) => void; firstUnreadTs: number | null; focus?: string; chat?: { badge: boolean; onFocus: (convId: string) => void; onMissing: () => void }; stream?: StreamOpts }) {
+  useShiftWatcher();
   if (counting) rendered('Timeline');
   const tRev = timelineRev(tkey).value;
   const scroller = useRef<HTMLDivElement>(null);
@@ -1809,12 +1915,61 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   // The row above, for grouping: a left-out row isn't one.
   let above: P.MessageView | null = null;
   const dayStyle = pref('dayDivider') ?? 'date';
+  const collapseQuiet = convIds.length === 1 && !chat && !!(pref('collapseQuiet') ?? {})[convIds[0]];
+  let keptInterest: Set<string> | null = null;
+  if (collapseQuiet) {
+    const slice = all.slice(start, end);
+    const base = new Set<string>();
+    for (const m of slice) {
+      const target = m.replyToId ? (msgById(m.replyToId) ?? quoted.get(m.replyToId) ?? null) : null;
+      const author = m.authorId ? db.identities.get(m.authorId) : undefined;
+      if (
+        messageInterest(m, {
+          self: isSelfIdentity(m.authorId),
+          bot: !!author?.isBot,
+          repliedToSelf: !!target && isSelfIdentity(target.authorId),
+        }).interesting
+      ) {
+        base.add(m.id);
+      }
+    }
+    const parents = contextParentsOf(slice, base);
+    keptInterest = new Set([...base, ...parents]);
+  }
+  const quietBuf: { m: P.MessageView; el: ComponentChildren }[] = [];
+  const flushQuiet = () => {
+    if (!quietBuf.length) return;
+    if (quietBuf.length === 1) {
+      items.push(quietBuf[0].el);
+    } else {
+      const authors: string[] = [];
+      const seenA = new Set<string>();
+      for (const q of quietBuf) {
+        const who = authorName(q.m.authorId);
+        if (who && !seenA.has(who)) {
+          seenA.add(who);
+          authors.push(who);
+        }
+      }
+      const firstId = quietBuf[0].m.id;
+      items.push(
+        <QuietRunFold key={`qr-${firstId}`} runKey={`qr:${convIds[0]}:${firstId}`} count={quietBuf.length} authors={authors}>
+          {quietBuf.map((q) => q.el)}
+        </QuietRunFold>,
+      );
+    }
+    quietBuf.length = 0;
+  };
   for (let i = start; i < end; i++) {
     const m = all[i];
-    if (elsewhere.length) elsewhereUpTo(m.ts - 1);
+    if (elsewhere.length) {
+      flushQuiet();
+      elsewhereUpTo(m.ts - 1);
+    }
     const sameAsSpan = inDaySpan(m.ts);
     const newDay = !prev || !sameAsSpan || !inDaySpan(prev.ts);
     if (!sameAsSpan) {
+      flushQuiet();
       const span = setDaySpan(m.ts);
       items.push(
         <div key={`day-${span.key}`} class="day-sep">
@@ -1822,26 +1977,33 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         </div>,
       );
     }
-    if (i === unreadFrom) items.push(<div key="new-sep" class="new-sep"><span>New</span></div>);
+    if (i === unreadFrom) {
+      flushQuiet();
+      items.push(<div key="new-sep" class="new-sep"><span>New</span></div>);
+    }
     // A stream: the thread's name where it changes (stream.ts headBefore), and its messages grouped under it.
     if (stream && headBefore(prev, m, newDay)) {
+      flushQuiet();
       items.push(<ThreadHead key={`h-${m.id}`} conv={db.conversations.get(m.conversationId)} onOpen={onHead} />);
       above = null;
     }
     // A push's copy, before the hub has answered (arrived.ts): what came before it may not be here yet.
-    if (isArrivedCopy(m) && !(prev && isArrivedCopy(prev)))
+    if (isArrivedCopy(m) && !(prev && isArrivedCopy(prev))) {
+      flushQuiet();
       items.push(
         <div key={`arr-${m.id}`} class="day-sep arrived-sep" role="note">
           <span>From notifications · earlier messages may be missing until the hub is back</span>
         </div>,
       );
+    }
     const run = runs.get(m.id);
     const ends = !!run && run[run.length - 1] === m;
     if (run && !ends && onlyPictures(m)) {
       prev = m;
       continue;
     }
-    const grouped = groups(above, m);
+    const isQuiet = !!keptInterest && !keptInterest.has(m.id) && flash !== m.id;
+    const grouped = isQuiet ? quietBuf.length > 0 && groups(quietBuf[quietBuf.length - 1].m, m) : groups(above, m);
     const subject = !!m.mail && !ownThread && m.mail.threadId !== lastThread;
     if (m.mail) lastThread = m.mail.threadId;
     const target = m.replyToId ? (msgById(m.replyToId) ?? quoted.get(m.replyToId) ?? null) : null;
@@ -1849,7 +2011,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     // All chats together: where the route changes, grouping breaks (above) and the head line says which route.
     const tag = !!chat && convIds.length > 1 && !grouped && (!prev || prev.conversationId !== m.conversationId);
     const head = heads && m.authorId ? heads.get(m.authorId) : undefined;
-    items.push(
+    const el = (
       <MessageItem
         key={m.id}
         m={m}
@@ -1873,10 +2035,18 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         subject={subject}
         quoteAbove={!!m.mail?.inReplyTo && prev?.mail?.messageId === m.mail.inReplyTo}
         cameSince={cameSince.has(m.id)}
-      />,
+      />
     );
-    prev = above = m;
+    if (isQuiet) {
+      quietBuf.push({ m, el });
+    } else {
+      flushQuiet();
+      items.push(el);
+      above = m;
+    }
+    prev = m;
   }
+  flushQuiet();
   if (elsewhere.length && end === all.length) elsewhereUpTo(Infinity);
   // Your mail from here still in the outbox (MailChat.tsx): under the newest message.
   const mailPlaces = end === all.length ? convIds.filter(isMailPlace) : [];
@@ -2917,7 +3087,6 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
         </>
       )}
       {!held && !frozenPlace && shows !== 'cards' && <RequestSentNote c={c} />}
-      {!held && !frozenPlace && shows !== 'cards' && <HindsightBar convIds={[c.id]} />}
       <TypingBar
         convIds={[c.id]}
         tkey={timelineKey('c', c.id)}
@@ -3080,7 +3249,6 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
       />
       {/* Above the route line so switching to a pending route never moves the switcher. */}
       {!held && !frozenPlace && <RequestSentNote c={focus} />}
-      {!held && !frozenPlace && <HindsightBar convIds={directs.map((d) => d.id)} />}
       {/* The route line shares the typing line's row, over the box (docs/chats.md "The message box"). */}
       <TypingBar
         convIds={shown.map((d) => d.id)}

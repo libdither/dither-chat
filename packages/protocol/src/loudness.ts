@@ -107,6 +107,43 @@ export interface HindsightAnswerResult {
   evoiMin: number;
 }
 
+/** One contributing signal in a conversation's passive + explicit worth calculation. */
+export interface WorthFactor {
+  label: string;
+  detail: string;
+  effect: 'up' | 'down' | 'neutral';
+}
+
+/** Full passive + explicit worth breakdown for one conversation (GET /api/conversations/:id/worth). */
+export interface ConversationWorthView {
+  conversationId: string;
+  /** Estimated endorsed-value multiplier m (endorsed min / actual min). */
+  multiplier: number;
+  /** 80% credible interval [low, high] for m. */
+  range: [number, number];
+  /** Posterior uncertainty 0..100 (higher = less behavioral/explicit evidence). */
+  uncertaintyPct: number;
+  /** True when uncertainty is high enough that answering a quick rating meaningfully sharpens m. */
+  highUncertainty: boolean;
+  /** Plain-English breakdown of behavioral, graph, and explicit signals driving m. */
+  factors: WorthFactor[];
+  /** Recent active dwell minutes (when available) to frame the optional blind check-in question. */
+  recentMin?: number;
+  /** Estimated uncertainty reduction (%) from answering once. */
+  dropPct: number;
+  /** Pending question id if one exists (answering works on-demand with or without one). */
+  questionId?: string;
+  /** Explicit hindsight ratings recorded for this conversation/person. */
+  ratings: number;
+}
+
+export interface ConversationWorthAnswerResult {
+  ok: true;
+  beforeMult: number;
+  afterMult: number;
+  worth: ConversationWorthView;
+}
+
 /** The answers the app can give about a message (POST /api/loudness/answers). */
 export type AttnAnswer =
   | 'sound' // The calibration feed: it should have sounded

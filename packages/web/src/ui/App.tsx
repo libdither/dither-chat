@@ -345,14 +345,15 @@ function TabBar({ r }: { r: Route }) {
     ...(calendarOn ? [{ id: 'calendar' as const, label: 'Calendar', icon: 'calendar', to: (): Route => ({ view: 'calendar' }) }] : []),
     { id: 'you', label: 'You', icon: 'user', to: () => ({ view: 'settings' }), dot: attention },
   ];
+  const badgeMode = pref('unreadBadges') ?? 'dots';
   return (
     <nav class="tabbar" aria-label="Sections">
       {tabs.map((t) => (
         <button class={`tab ${tab === t.id ? 'active' : ''}`} data-track={`tabs: ${t.label}`} aria-current={tab === t.id ? 'page' : undefined} onClick={() => go(t.to())}>
           <span class="tab-icon">
             <Icon name={t.icon} size={22} />
-            {!!t.badge && <span class="tab-badge">{t.badge > 99 ? '99+' : t.badge}</span>}
-            {t.dot && <span class="tab-dot" />}
+            {!!t.badge && badgeMode === 'counts' && <span class="tab-badge">{t.badge > 99 ? '99+' : t.badge}</span>}
+            {((!!t.badge && badgeMode === 'dots') || (t.dot && badgeMode !== 'off')) && <span class="tab-dot" />}
           </span>
           <span>{t.label}</span>
         </button>
