@@ -325,11 +325,17 @@ export class Store {
   readonly db: Database;
   readonly dirty = new Dirty();
   private graphSeq = 0;
+  private personMergeSeq = 0;
 
   /** Monotonic token bumped whenever accounts, identities, persons, spaces, or retention change. */
   get graphRev(): string {
     const d = this.dirty;
     return `${this.graphSeq}:${d.accounts.size}:${d.identities.size}:${d.persons.size}:${d.spaces.size}:${d.removed.length}`;
+  }
+
+  /** Monotonic counter bumped only on person merges/splits/renames and retention toggles (not background identity noise). */
+  get personMergeRev(): number {
+    return this.personMergeSeq;
   }
   /** Conversation -> the oldest new message stored since attention.ts last looked, so it can tell appends from backfill. */
   readonly ingested = new Map<string, number>();
@@ -1629,6 +1635,7 @@ export class Store {
     // A picture account made main is no longer a picture of its own: their picture is the main account's again.
     if (identityId) this.db.query('UPDATE person SET picture_identity_id = NULL WHERE id = ? AND picture_identity_id = ?').run(pid, identityId);
     this.refreshFace(pid, identityId === null);
+    this.personMergeSeq++;
     this.dirty.persons.add(pid);
     this.personsChanged?.([pid]);
     return true;
@@ -1642,6 +1649,7 @@ export class Store {
     if (identityId !== null && !this.db.query('SELECT 1 FROM identity WHERE id = ? AND person_id = ?').get(identityId, pid)) return false;
     this.db.query('UPDATE person SET picture_identity_id = ? WHERE id = ?').run(identityId, pid);
     this.refreshFace(pid);
+    this.personMergeSeq++;
     this.dirty.persons.add(pid);
     this.personsChanged?.([pid]);
     return true;
@@ -1660,6 +1668,7 @@ export class Store {
     }
     this.db.query('UPDATE person SET name_identity_id = ?, name_field = ?, nickname = NULL WHERE id = ?').run(from?.identityId ?? null, from?.field ?? null, pid);
     this.refreshFace(pid);
+    this.personMergeSeq++;
     this.dirty.persons.add(pid);
     this.personsChanged?.([pid]);
     return true;
@@ -1676,6 +1685,7 @@ export class Store {
     if (text) this.db.query('UPDATE person SET nickname = ?, name_identity_id = NULL, name_field = NULL WHERE id = ?').run(text, pid);
     else this.db.query('UPDATE person SET nickname = NULL WHERE id = ?').run(pid);
     this.refreshFace(pid);
+    this.personMergeSeq++;
     this.dirty.persons.add(pid);
     this.personsChanged?.([pid]);
     return true;
@@ -2567,6 +2577,7 @@ export class Store {
     this.refreshFace(intoId);
     this.dirty.persons.add(intoId);
     this.graphSeq++;
+    this.personMergeSeq++;
     this.dirty.removed.push({ t: 'person.removed', id: fromId });
     for (const r of this.db.query('SELECT id FROM identity WHERE person_id = ?').all(intoId) as Row[]) this.dirty.identities.add(r.id);
     this.touchDirectsOf(intoId);
@@ -2666,6 +2677,7 @@ export class Store {
       this.touchDirectsOf(p.id as string);
     }
     for (const i of snap.identities) this.dirty.identities.add(i.id);
+    this.personMergeSeq++;
     if (allPersonIds.length) this.personsChanged?.(allPersonIds);
   }
 
@@ -2703,6 +2715,7 @@ export class Store {
       this.dirty.persons.add(old);
     }
     this.dirty.persons.add(pid);
+    this.personMergeSeq++;
     this.touchDirectsOf(pid);
     this.touchDirectsOf(old);
     this.personsChanged?.([pid, old]);
@@ -2721,6 +2734,7 @@ export class Store {
       const face = (this.db.query('SELECT * FROM identity WHERE person_id = ?').all(id) as Row[]).find((i) => shownName(i) === patch.name);
       if (face) this.db.query('UPDATE person SET face_id = ? WHERE id = ?').run(face.id, id), this.refreshFace(id);
       else this.db.query(`UPDATE person SET name = ?, manual = 1, name_source = 'merge' WHERE id = ?`).run(patch.name, id);
+      this.personMergeSeq++;
     }
     if (patch.note !== undefined) this.db.query('UPDATE person SET note = ? WHERE id = ?').run(patch.note, id);
     this.dirty.persons.add(id);
@@ -2912,6 +2926,7 @@ export class Store {
     this.setMetaJson('retention', r);
     this.retentionCache = null;
     this.graphSeq++;
+    this.personMergeSeq++;
     const after = this.retention();
     const changed: Record<string, [unknown, unknown]> = {};
     for (const k of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof P.RetentionSettings>)

@@ -105,12 +105,27 @@ describe('incremental rollups', () => {
     expect(hydrated).not.toBeNull();
     expect(hydrated!.run.pairs).toEqual(rFull.pairs);
 
-    // Historical backfill (timestamp older than DM tail) triggers clean full fallback and stays exact
+    // Historical backfill (timestamp older than DM tail) stays incremental (no full message table scan) and exact.
     msg(d, 'dm-ann', 'ann', slotBase - 600_000);
-    const rBackfill = attentionTimeIncremental(store.db, NOW);
+    msg(s, 'grp', 'ann-s', slotBase - 900_000);
+    msg(s, 'grp', 'fay', slotBase - 840_000);
+    const sqls: string[] = [];
+    const origQ = store.db.query.bind(store.db);
+    (store.db as any).query = (sql: string) => {
+      sqls.push(sql);
+      return origQ(sql);
+    };
+    let rBackfill: ReturnType<typeof attentionTimeIncremental>;
+    try {
+      rBackfill = attentionTimeIncremental(store.db, NOW);
+    } finally {
+      (store.db as any).query = origQ;
+    }
     const rFull2 = attentionTime(store.db, NOW);
     expect(rBackfill.run.pairs).toEqual(rFull2.pairs);
     expect(rBackfill.run.dir).toEqual(rFull2.dir);
+    // Must not have executed a full-history DM scan (which queries message without rowid > ?).
+    expect(sqls.some((q) => /FROM message m\s+JOIN conversation c ON c\.id = m\.conversation_id AND c\.shape = 'direct'/i.test(q))).toBe(false);
   });
 
   test('closeness incremental matches full compute across appends, turns, mentions, and restart hydration', () => {

@@ -695,6 +695,17 @@ export interface GraphTimePlace {
   name: string | null;
   network: Network | '';
   total?: number;
+  pic?: string;
+}
+
+/** Inline metadata for one person in `GraphTime.people` so the graph view needs no separate `/api/graph` fetch. */
+export interface GraphTimePerson {
+  id: string;
+  identity?: true;
+  name: string;
+  networks: Network[];
+  dm: number[];
+  pic?: string;
 }
 
 /**
@@ -714,6 +725,12 @@ export interface GraphTime {
    * each place block holds 4 channels × 3 windows ([direct, group, response, voice] for all, 1yr, 2mo) in 0.1 min.
    */
   pairs: number[];
+  /** Inline metadata for the people in `people`, `me`, and whether server members are recorded. */
+  me?: { name: string; pic?: string };
+  members?: boolean;
+  peopleMeta?: GraphTimePerson[];
+  /** Timestamp when the underlying attention-time rollup was produced, for client cache revalidation. */
+  at?: number;
 }
 
 /**
