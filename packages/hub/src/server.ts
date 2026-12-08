@@ -74,6 +74,7 @@ import { lowerForSend } from './mentionrefs.ts';
 import { graphTuning, peopleGraph, setGraphTuning } from './graph.ts';
 import { attentionTimeView } from './attention-time.ts';
 import { activityView, Closeness, closeTo } from './closeness.ts';
+import { Hindsight } from './hindsight.ts';
 import { personVoice } from './voicetime.ts';
 import { ProfileCollector, SameMatches } from './samepeople.ts';
 import type { MailHub } from './mail/index.ts';
@@ -396,6 +397,7 @@ export class HubServer {
   readonly matches: SameMatches;
   /** How much you have had to do with each person, by month, for the people graph (closeness.ts). */
   readonly closeness: Closeness;
+  readonly hindsight: Hindsight;
   /** Message search on its own thread, when the hub was given its database file (search-thread.ts). */
   readonly searchThread: SearchThread | null;
   readonly collector: ProfileCollector;
@@ -518,7 +520,17 @@ export class HubServer {
     });
     this.theirAnswers = new Answers({ db: store.db, clocks: this.clocks });
     this.closeness = new Closeness({ store, file: opts.matches?.file ?? null, log: (l) => console.log(l) });
-    if (opts.attention) opts.attention.priorsOf = () => this.closeness.peekPriors();
+    this.hindsight = new Hindsight(store.db);
+    this.hindsight.priorsOf = () => this.closeness.peekPriors();
+    triage.hindsight = this.hindsight;
+    if (opts.attention) {
+      opts.attention.priorsOf = () => this.closeness.peekPriors();
+      opts.attention.questionOf = (cid, now) => this.hindsight.pendingByConv(now).get(cid) ?? null;
+      this.hindsight.onChange = (cid) => {
+        const evs = opts.attention!.sync([cid]);
+        if (evs.length) this.broadcast(evs);
+      };
+    }
     this.matches = new SameMatches({
       store,
       file: opts.matches?.file ?? null,
@@ -809,6 +821,7 @@ export class HubServer {
         const sources: P.AttnSource[] = ['sheet', 'notification', 'followup'];
         if (typeof b.messageId !== 'string' || !answers.includes(b.answer as P.AttnAnswer)) return bad(`Say messageId and answer: one of ${answers.join(', ')}`);
         const r = L.answer({ messageId: b.messageId, answer: b.answer as P.AttnAnswer, source: sources.includes(b.source as P.AttnSource) ? (b.source as P.AttnSource) : 'sheet', ...(b.scope === 'person' || b.scope === 'chat' ? { scope: b.scope } : {}) });
+        this.hindsight.refit();
         this.flush();
         return ok(r);
       }
@@ -1441,9 +1454,25 @@ export class HubServer {
       if (path === '/api/attention/model' && method === 'GET') return ok((a.judge as { view?: () => unknown } | undefined)?.view?.() ?? { mode: 'off' });
       // How well "needs a reply" chances matched what you did (needsreply.ts): by day, and in bins.
       if (path === '/api/attention/needs-reply' && method === 'GET') return ok(a.needsCalibration(Date.now(), Math.min(365, Math.max(1, num('days') ?? 60))));
+      // Blind in-chat EVOI hindsight questions (hindsight.ts): zero notifications, strictly blind until answered.
+      if (path === '/api/attention/questions' && method === 'GET') {
+        const cid = url.searchParams.get('conversation') || undefined;
+        return ok({ questions: this.hindsight.listPending(cid), askThresholdMin: this.hindsight.askThresholdMin });
+      }
+      if ((m = path.match(/^\/api\/attention\/questions\/([\w-]+)\/dismiss$/)) && method === 'POST') {
+        if (!this.hindsight.dismiss(m[1])) return bad('question not found', 404);
+        return ok({ ok: true, askThresholdMin: this.hindsight.askThresholdMin });
+      }
+      if ((m = path.match(/^\/api\/attention\/questions\/([\w-]+)$/)) && method === 'POST') {
+        const b = await body<{ rating?: unknown }>();
+        const ratings: P.HindsightRating[] = ['more', 'worth', 'less', 'waste', 'interrupt', 'fine_later'];
+        if (!ratings.includes(b.rating as P.HindsightRating)) return bad(`Say rating: one of ${ratings.join(', ')}`);
+        const res = this.hindsight.answer(m[1], b.rating as P.HindsightRating);
+        return res ? ok(res) : bad('question not found', 404);
+      }
       // The weekly report of what attention cost (attnreport.ts, docs/scorecard.md "The weekly report").
       if (path === '/api/attention/report' && method === 'GET') {
-        const r = attentionReport(this.store.db, { owed: () => a.list(), self: () => selfIds(this.store.db) });
+        const r = attentionReport(this.store.db, { owed: () => a.list(), self: () => selfIds(this.store.db), hindsight: this.hindsight });
         // Settings → "People you're drifting from" off: the report names no one.
         return ok(this.opts.loud && !this.opts.loud.prefs().drifting ? { ...r, drifting: null } : r);
       }

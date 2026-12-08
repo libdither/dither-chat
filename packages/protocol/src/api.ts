@@ -1854,6 +1854,11 @@ export interface AttentionView {
    */
   estMin?: number;
   /**
+   * High-EVOI blind hindsight question attached to this chat (hindsight.ts): boosts the row slightly and shows a quiet
+   * `?` pill with 1-click dismiss. Present on at most a few chats at a time.
+   */
+  question?: { id: string; evoiMin: number; dropPct: number };
+  /**
    * The order with mail's score for it, while that order is worked out in shadow (docs/inbox.md, "Mail in the learned
    * order"): what `score` would be if it sorted the inbox. Only to compare; nothing sorts by it.
    */

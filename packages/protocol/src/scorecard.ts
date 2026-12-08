@@ -329,6 +329,23 @@ export interface AttentionReport {
    * weeks of the 12 before. Chosen once a week (from the week's Monday), never notified.
    */
   drifting: { personId: string | null; identityId: string; conversationId: string | null; lastAt: number; weeks: number } | null;
+  /** Physical attention economy summary (Return on Attention, daily time split, and top circles by minutes & multiplier). */
+  physical?: {
+    /** IPS-weighted endorsed minutes per actual minute spent (from unbiased hindsight ratings), or null until >= 3 ratings. */
+    roa: number | null;
+    roaN: number;
+    /** Active chat minutes per day (last 7d) and estimated interruption switch-minutes per day (last 7d). */
+    activeMinDay: number;
+    switchMinDay: number;
+    /** Top active places/circles over the last 14d: minutes spent and learned/prior endorsed multiplier. */
+    circles: { name: string; min: number; mult: number }[];
+    /** Which interruption engine is deciding live ('value' vs 'loudness'). */
+    mode: 'value' | 'loudness';
+    /** Learned EVOI ask threshold in future endorsed minutes. */
+    askThresholdMin: number;
+    /** Total hindsight questions answered. */
+    answered: number;
+  };
 }
 
 /** A value over the last 7 days, and over the 7 before. */

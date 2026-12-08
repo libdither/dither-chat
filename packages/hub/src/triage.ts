@@ -27,9 +27,10 @@ import { namedTokens } from './mentionrefs.ts';
 import { describeActivity, type ActivityStore, type Features } from './activity.ts';
 import { alertBar, emptyModel, judgedAlert, THRESHOLDS, UNJUDGED, words, type Facts, type Level, type Model, type Namer } from './learn.ts';
 import { InteractionLog } from './interact.ts';
-import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, type Participation } from './loudness.ts';
-import { scoreValue } from './value.ts';
+import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, wantPrior, type Participation } from './loudness.ts';
+import { isValueLive, scoreValue, valueLoudness, valueReasons } from './value.ts';
 import type { GraphPriors } from './graph-priors.ts';
+import type { Hindsight } from './hindsight.ts';
 import { bondAt, bondScale, groupBondAt } from './bonds.ts';
 import type { LoudLearner } from './loudlearn.ts';
 import type { StoredLoud } from './store.ts';
@@ -108,10 +109,14 @@ export class Triage {
   owedOf: ((conversationId: string) => number | null) | null = null;
   /** Non-blocking people-graph closeness map (`person_id` and `identity_id` → monthly pairs, bonds.ts). */
   bonds: (() => ReadonlyMap<string, number[]> | null) | null = null;
-  /** Non-blocking soft person-graph priors (closeness.ts `peekPriors`), for shadow value.ts n_eff & smoothing. */
+  /** Non-blocking soft person-graph priors (closeness.ts `peekPriors`), for value.ts n_eff & smoothing. */
   priorsOf: (() => GraphPriors | null) | null = null;
-  /** Expected visit duration estimator (attention.ts `estimateTime`), for shadow value.ts. */
+  /** Expected visit duration estimator (attention.ts `estimateTime`), for value.ts. */
   estimateTimeOf: ((conversationId: string, shape: string, personKey: string | null, pReply: number, now: number) => { readMin: number; replyMin: number } | null) | null = null;
+  /** Bayesian hindsight learner (hindsight.ts) supplying learned multipliers and pricing adjustments. */
+  hindsight: Hindsight | null = null;
+  /** Whether the physical value engine decides live (default true unless DITHER_VALUE_LIVE=0). */
+  valueLive = isValueLive();
   private interactions: InteractionLog | null = null;
   private markedCache: { at: number; convs: Set<string>; authors: Set<string> } | null = null;
 
@@ -445,7 +450,7 @@ export class Triage {
       d.deskToast = true;
     }
 
-    // Physical value-of-attention shadow evaluation (value.ts): purely logged into loud_view, never decides yet.
+    // Physical value-of-attention engine (value.ts): decides live when valueLive is on, else shadows loudness.ts.
     const dNow = new Date(now);
     const inChat = !!this.store.one<Row>('SELECT 1 AS ok FROM visit WHERE end_at >= ? LIMIT 1', now - 5 * 60_000);
     const priors = this.priorsOf?.() ?? null;
@@ -467,7 +472,16 @@ export class Triage {
       );
       if (sp.length) recentSpeakers = sp.map((r) => r.k as string);
     }
-    const shadowVal = scoreValue({
+    const readilyAdj = prefs.readily === 'less' ? 0.45 : prefs.readily === 'more' ? -0.45 : 0;
+    const hp = this.hindsight?.priceParams;
+    const post = this.hindsight?.posteriorFor(m.conversation_id, f.author ?? null, now);
+    const baseWant = Math.max(0.001, Math.min(0.999, wantPrior(f, part)));
+    const wantZ0 = Math.log(baseWant / (1 - baseWant)) + 1.2 * part.recent + 1.0 * part.habit;
+    const outWant = Math.max(0.001, Math.min(0.999, out.parts.want));
+    const wantZ = Math.log(outWant / (1 - outWant));
+    const learnedWantLog = Math.max(-1.0, Math.min(0.8, (wantZ - wantZ0) * 0.45));
+    const combinedExplicitLog = (post && post.n > 0 ? post.mean : 0) + learnedWantLog;
+    const valInput = {
       facts: f,
       part,
       wait: out.parts.wait,
@@ -482,33 +496,66 @@ export class Triage {
         sinceSoundMs: moment.sinceSound,
         quietHours: !!out.parts.quiet,
       },
+      priceParams: {
+        switchLog: (hp?.switchLog ?? 0) + readilyAdj,
+        deskSwitchLog: hp?.deskSwitchLog ?? 0,
+      },
       priors,
       authorKey: f.author ?? null,
       recentSpeakers,
+      ...(this.hindsight ? { neighborLogMult: this.hindsight.neighborLogMult } : {}),
+      ...(Math.abs(combinedExplicitLog) >= 1e-4 ? { explicitLogMult: combinedExplicitLog } : {}),
       ...(d.forced ? { rule: 'always' as const } : f.cap ? { rule: 'list' as const } : {}),
       silently,
-    });
+    };
+    const shadowVal = scoreValue(valInput);
+
+    const useVal = this.valueLive;
+    if (useVal && silently && (d.forced || (shadowVal.band === 'show' && shadowVal.spoilageSoundMin > shadowVal.interruptCostMin && !valInput.priceCtx.quietHours))) {
+      wasSilenced = true;
+    }
+    const finalBand = useVal ? shadowVal.band : out.band;
+    const finalLoudness = useVal ? (d.forced ? (silently ? 79 : 100) : valueLoudness(shadowVal)) : out.loudness;
+    const ruleLabel = d.forced ? 'Always alert' : f.cap ? 'List only' : undefined;
+    const finalReasons = useVal ? valueReasons(shadowVal, { rule: ruleLabel, silently: wasSilenced, part }) : out.reasons.slice(0, 10);
+
+    if (useVal) {
+      delete d.deskToast;
+      if (
+        !d.forced &&
+        !silently &&
+        moment.desk &&
+        shadowVal.band === 'show' &&
+        scoreValue({ ...valInput, priceCtx: { ...valInput.priceCtx, desk: false } }).band === 'sound'
+      ) {
+        d.deskToast = true;
+      }
+    }
 
     d.loud = {
-      loudness: out.loudness,
-      band: out.band,
+      loudness: finalLoudness,
+      band: finalBand,
       live: true,
       parts: out.parts,
-      reasons: out.reasons.slice(0, 10),
+      reasons: finalReasons,
       part,
       moment: momentKeys(moment),
       shadowVal,
-      ...(d.forced ? { rule: 'Always alert' } : f.cap ? { rule: 'List only' } : {}),
+      legacyBand: out.band,
+      ...(ruleLabel ? { rule: ruleLabel } : {}),
     };
-    d.decision = BAND_DECISION[out.band];
-    d.score = Math.round(out.loudness) / 100;
+    d.decision = BAND_DECISION[finalBand];
+    d.score = Math.round(finalLoudness) / 100;
     d.probs = { alert: round(alert ?? UNJUDGED), important: round(out.parts.want) };
     d.decidedBy = d.forced ? 'rules' : 'model';
     if (!d.forced) {
       if (d.unjudged) d.reasons.push('The local model was too slow: checking again');
       if (d.keyword && !f.cap) d.reasons.unshift(`Says “${d.keyword}”, one of your keywords`);
       else if (d.keyword && f.cap) d.reasons.push(`Says “${d.keyword}”, one of your keywords: kept in the inbox here`);
-      const loudLines = out.reasons.filter((r) => (r.by !== 0 || r === out.reasons[0]) && !r.text.startsWith('Sent silently:')).slice(0, 3).map((r) => (r.by ? `${r.text} (${r.by > 0 ? '+' : ''}${r.by})` : r.text));
+      const loudLines = finalReasons
+        .filter((r) => (r.by !== 0 || r === finalReasons[0]) && !r.text.startsWith('Sent silently:'))
+        .slice(0, 3)
+        .map((r) => (r.by ? `${r.text} (${r.by > 0 ? '+' : ''}${r.by})` : r.text));
       d.reasons.unshift(...loudLines);
     }
     if (wasSilenced) d.reasons.unshift('Sent silently: it never alerts');

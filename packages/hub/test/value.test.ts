@@ -194,10 +194,11 @@ describe('value.ts physical interruption engine', () => {
       expect(dec!.loud?.shadowVal).toBeDefined();
       expect(dec!.loud?.shadowVal?.estMin).toBeGreaterThan(0);
       expect(dec!.loud?.shadowVal?.lambda).toBeGreaterThanOrEqual(1);
-      // Client loudViewOf strips internal shadowVal so wire payload stays unchanged.
+      // Client loudViewOf strips raw shadowVal and exposes structured `value` balance sheet for the Why sheet.
       const raw = JSON.stringify(dec!.loud);
       const clientView = loudViewOf(raw) as Record<string, unknown>;
       expect(clientView.shadowVal).toBeUndefined();
+      expect((clientView.value as { estMin?: number })?.estMin).toBeGreaterThan(0);
     } finally {
       store.db.close();
       rmSync(dir, { recursive: true, force: true });

@@ -5,7 +5,7 @@
  */
 import { useEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
-import { BAND_NAME, BAND_RANGE, LOUD_BANDS, LOUDER_WAITS, LOUDER_WHY, QUIETER_WAITS, QUIETER_WHY, WAIT_LABEL, WHY_LABEL } from '@dither-chat/protocol';
+import { BAND_NAME, BAND_RANGE, formatEstTime, LOUD_BANDS, LOUDER_WAITS, LOUDER_WHY, QUIETER_WAITS, QUIETER_WHY, WAIT_LABEL, WHY_LABEL } from '@dither-chat/protocol';
 import { answer, attnState, fetchLoudness, forgetLearned, loadAttention, sendWhy, setAttentionPrefs, whyAsk } from '../loudness.ts';
 import { go } from '../state.ts';
 import { showSection } from './bits.tsx';
@@ -34,6 +34,36 @@ function LoudScale({ loudness, band }: { loudness: number; band: P.LoudBand }) {
 
 const points = (by: number) => `${by > 0 ? '+' : by < 0 ? '−' : ''}${Math.abs(Math.round(by))}`;
 
+const MOMENT_LABEL: Record<P.ValueBreakdown['momentState'], string> = {
+  desk_flow: 'Desk flow',
+  in_chat: 'In chat',
+  away: 'Away',
+};
+
+function PhysicalBalance({ val }: { val: P.ValueBreakdown }) {
+  return (
+    <div class="loud-phys" data-loud-phys>
+      <div class="loud-phys-row">
+        <span>Time &amp; value</span>
+        <b>
+          {formatEstTime(val.estMin)} · endorsed ~{val.endorsedMin.toFixed(1)}m ({val.multiplier.toFixed(1)}×)
+        </b>
+      </div>
+      <div class="loud-phys-row">
+        <span>{MOMENT_LABEL[val.momentState]} check</span>
+        <b>
+          20m spoil ~{val.spoilageSoundMin.toFixed(1)}m vs cost ~{val.interruptCostMin.toFixed(1)}m
+        </b>
+      </div>
+      {val.neff < 0.92 && (
+        <div class="loud-phys-sub">
+          Cluster burst overlap discounted ({Math.round(val.neff * 100)}% independent)
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * A message's loudness and why, under its tier's reasons on the bell: fetched when the bell opens. `marks` false
  * leaves Louder / Quieter out (your own message).
@@ -53,9 +83,9 @@ export function WhyLoud({ m, marks = true, onDone }: { m: { id: string; triage?:
         <>
           <div class="loud-head">
             <b>{BAND_NAME[v.band]}</b>
-            <span class="loud-num">{Math.round(v.loudness)}</span>
+            <span class="loud-num">{v.value ? formatEstTime(v.value.estMin) : Math.round(v.loudness)}</span>
           </div>
-          <LoudScale loudness={v.loudness} band={v.band} />
+          {v.value ? <PhysicalBalance val={v.value} /> : <LoudScale loudness={v.loudness} band={v.band} />}
           {v.rule && <div class="loud-rule">{v.rule}</div>}
           <ul class="loud-reasons">
             {v.reasons.map((r, i) => (

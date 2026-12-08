@@ -18,9 +18,13 @@
  *       Inbox wins over Unread iff V                > c_row   (0.10 endorsed min)
  */
 import type * as P from '@dither-chat/protocol';
+import { formatEstTime } from '@dither-chat/protocol';
 import type { Facts } from './learn.ts';
 import type { Participation } from './loudness.ts';
 import { marginalNeff, smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
+
+/** Physical value engine decides live unless explicitly opted out via DITHER_VALUE_LIVE=0. */
+export const isValueLive = () => process.env.DITHER_VALUE_LIVE !== '0';
 
 /** Delays (in minutes) corresponding to the four bands: sound (3m), show (20m), inbox (4h), unread (24h). */
 const DELAY_MIN = { sound: 3, show: 20, inbox: 240, unread: 1440 } as const;
@@ -142,15 +146,27 @@ export function endorsedMultiplier(
     } else if (facts.group || facts.keyword) {
       m0 = 0.85;
     } else if (facts.shape === 'group') {
-      const chatBond = facts.chatBond ?? 0;
-      const topBond = 0.55 * bond + 0.45 * chatBond;
-      // Passive read can lift an unengaged group toward neutral (<= 0.95), never above 1.0.
-      const base = 0.2 + 0.55 * part.intimacy + 0.25 * topBond * (0.4 + 0.6 * part.intimacy) + 0.15 * read;
-      m0 = Math.min(0.98, Math.max(0.12, base - 0.32 * noise * (1 - 0.5 * part.intimacy)));
-      if (facts.novel) m0 = Math.max(m0, 0.9);
+      if (facts.cap || facts.native === 'none') {
+        m0 = 0.15;
+      } else {
+        const chatBond = facts.chatBond ?? 0;
+        const topBond = 0.55 * bond + 0.45 * chatBond;
+        // Active participation (recent turn / continuation or habit) lifts the group cleanly, decaying as talk moves on.
+        const activeLift = 0.72 * part.recent + 0.35 * part.habit;
+        // Passive read can lift an unengaged group toward neutral (<= 0.98), never above 1.0 unless actively talking.
+        const base = 0.2 + 0.55 * part.intimacy + 0.25 * topBond * (0.4 + 0.6 * part.intimacy) + 0.15 * read + activeLift;
+        m0 = Math.min(part.recent > 0.2 ? 1.05 : 0.98, Math.max(0.12, base - 0.32 * noise * (1 - 0.5 * part.intimacy) * (1 - 0.8 * part.recent)));
+        if (facts.novel) m0 = Math.max(m0, 0.9);
+      }
+    } else if (facts.cap || facts.native === 'none') {
+      m0 = 0.15;
+    } else if (facts.everyone && facts.notify) {
+      m0 = 0.9;
+    } else if (facts.notify && facts.native === 'all') {
+      m0 = Math.min(1.0, Math.max(0.2, 0.95 + 0.1 * read - 0.35 * noise));
     } else {
-      const base = 0.15 + 0.35 * (facts.score ?? 0.15) + 0.15 * bond + 0.15 * read - 0.2 * noise;
-      m0 = Math.min(0.85, Math.max(0.1, base));
+      const base = 0.08 + 0.3 * (facts.score ?? 0.15) + 0.12 * bond + 0.15 * read + 0.55 * part.recent + 0.25 * part.habit - 0.2 * noise;
+      m0 = Math.min(0.85, Math.max(0.08, base));
     }
   }
 
@@ -254,11 +270,23 @@ export function scoreValue(input: ValueInput): ValueDecision {
   const estMin = readMin + pReply * extraReplyMin;
 
   const bond = input.facts.authorBond ?? (input.facts.known ? 0.3 : 0.15);
-  const directToYou = input.facts.shape === 'direct' || !!input.facts.mention || !!input.facts.reply || pReply >= 0.35;
-  const epistemicV = neff * mult * readMin;
+  const directToYou =
+    input.facts.shape === 'direct' ||
+    !!input.facts.mention ||
+    !!input.facts.reply ||
+    !!input.facts.novel ||
+    ((!!input.facts.keyword || !!input.facts.group) && input.rule !== 'list') ||
+    pReply >= 0.35;
+  const activeThread = !directToYou && input.part.recent >= 0.25;
+  const epistemicV =
+    neff * mult * readMin +
+    (input.facts.novel ? 0.8 * mult : 0) +
+    (input.facts.keyword && input.rule !== 'list' ? 1.5 * mult : 0) +
+    (input.facts.group && input.rule !== 'list' ? 1.2 * mult : 0) +
+    (input.facts.shape !== 'direct' && input.part.recent >= 0.25 ? 0.65 * input.part.recent * mult : 0);
   const owedV = pReply * Math.max(0.5, mult) * Math.max(0.4, extraReplyMin) * (1 + 0.5 * bond);
   // Timely coordination stakes: an urgent 15-second ping ("I'm outside") carries stakes beyond typing duration.
-  const urgentScale = directToYou ? 1.0 : 0.35;
+  const urgentScale = directToYou ? 1.0 : activeThread ? 0.45 : 0.22;
   const urgentStakesV = neff * mult * urgentScale * (7.5 * input.wait[0] + 1.4 * input.wait[1]);
   const endorsedMin = epistemicV + owedV + urgentStakesV;
 
@@ -281,11 +309,11 @@ export function scoreValue(input: ValueInput): ValueDecision {
   // Shade clutter cost rises sharply for high-chatter unengaged bursts so noisy groups settle into Inbox/Unread.
   const chatter = input.part.chatter ?? input.facts.chatter ?? 0;
   const engaged = Math.min(1, Math.max((input.part.share ?? 0) * 3, input.part.read ?? 0));
-  const shadeCost = SHADE_COST_MIN * (1 + 2.5 * chatter * (1 - engaged));
+  const shadeCost = directToYou || activeThread ? SHADE_COST_MIN : SHADE_COST_MIN * (1 + 2.5 * chatter * (1 - engaged));
 
   let band: P.LoudBand;
   if (input.rule === 'always') {
-    band = 'sound';
+    band = input.silently ? 'show' : 'sound';
   } else if (input.rule === 'list') {
     band = endorsedMin > ROW_COST_MIN * 0.5 ? 'inbox' : 'unread';
   } else if (spoilageSoundMin > interruptCostMin) {
@@ -311,6 +339,56 @@ export function scoreValue(input: ValueInput): ValueDecision {
     multiplier: mult,
     momentState: price.state,
   };
+}
+
+/**
+ * Map a physical ValueDecision smoothly onto the legacy [0, 100] visual compatibility scale
+ * strictly within its band's range (unread 0..10, inbox 10..30, show 30..80, sound 80..100).
+ */
+export function valueLoudness(v: ValueDecision): number {
+  const sq = (x: number) => Math.max(0, Math.min(1, x / (1 + Math.max(0, x))));
+  if (v.band === 'sound') {
+    const ratio = v.interruptCostMin > 0 ? Math.max(0, v.spoilageSoundMin - v.interruptCostMin) / v.interruptCostMin : 1;
+    return Math.round(82 + 18 * sq(ratio));
+  }
+  if (v.band === 'show') {
+    const frac = v.interruptCostMin > 0 ? Math.max(0, Math.min(1, v.spoilageSoundMin / v.interruptCostMin)) : 0.5;
+    return Math.round(35 + 44 * frac);
+  }
+  if (v.band === 'inbox') {
+    const frac = Math.max(0, Math.min(1, v.spoilageShowMin / Math.max(0.05, SHADE_COST_MIN)));
+    return Math.round(12 + 17 * frac);
+  }
+  const frac = Math.max(0, Math.min(1, v.endorsedMin / Math.max(0.05, ROW_COST_MIN)));
+  return Math.round(9 * frac);
+}
+
+/** Plain-English physical reasons (in minutes) for triage logs and the Why sheet. */
+export function valueReasons(v: ValueDecision, opts: { rule?: string; silently?: boolean; part?: Participation } = {}): P.LoudReason[] {
+  const out: P.LoudReason[] = [];
+  if (opts.silently) out.push({ text: 'Sent silently: it never alerts', by: 0 });
+  if (opts.rule) out.push({ text: opts.rule, by: 0 });
+  const momentLabel = v.momentState === 'desk_flow' ? 'desk focus' : v.momentState === 'in_chat' ? 'in chat' : 'away';
+  out.push({
+    text: `Est. ${formatEstTime(v.estMin)} · endorsed ~${v.endorsedMin.toFixed(1)}m (${v.multiplier.toFixed(1)}×)`,
+    by: 0,
+  });
+  if (v.band === 'sound') {
+    out.push({ text: `Urgent spoilage ~${v.spoilageSoundMin.toFixed(1)}m > ${momentLabel} cost ~${v.interruptCostMin.toFixed(1)}m`, by: 0 });
+  } else if (v.band === 'show') {
+    out.push({ text: `Spoilage ~${v.spoilageSoundMin.toFixed(1)}m held under ${momentLabel} cost ~${v.interruptCostMin.toFixed(1)}m`, by: 0 });
+  } else if (v.band === 'inbox') {
+    out.push({ text: `4h spoilage ~${v.spoilageShowMin.toFixed(1)}m can wait in the inbox`, by: 0 });
+  } else {
+    out.push({ text: `Low endorsed value (~${v.endorsedMin.toFixed(2)}m) kept unread`, by: 0 });
+  }
+  if (opts.part && opts.part.recent >= 0.15) {
+    out.push({ text: opts.part.cont !== undefined ? 'Carries on your conversation here' : 'You were talking here recently', by: 0, key: 'part:recent' });
+  }
+  if (v.neff < 0.9) {
+    out.push({ text: `Cluster burst overlap discounted (${Math.round(v.neff * 100)}% independent)`, by: 0 });
+  }
+  return out;
 }
 
 const round2 = (x: number) => Math.round(x * 100) / 100;
