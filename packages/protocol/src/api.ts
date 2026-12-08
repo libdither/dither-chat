@@ -1957,6 +1957,8 @@ export type ClientEvent =
   | { t: 'devices'; devices: DeviceView[] }
   /** What the hub keeps of deleted, disappeared and edited messages changed (docs/history.md). */
   | { t: 'retention'; retention: RetentionSettings }
+  /** Same person? background match run completed (samepeople.ts): open pages reload without 2s polling. Ephemeral. */
+  | { t: 'matches'; at: number | null; running: boolean }
   /** New or changed inbox scores, and conversations the inbox no longer lists. `replace`: these are all of them. */
   | { t: 'attention'; items: AttentionView[]; removed: string[]; replace?: true }
   /** Mark-all-read still telling the networks: how many reads are left, how many were given up on. */

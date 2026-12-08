@@ -526,6 +526,7 @@ export class HubServer {
       closeness: () => this.closeness.peek(),
       log: (l) => console.log(l),
       flush: () => this.flush(),
+      onDone: (at, running) => this.broadcast([{ t: 'matches', at, running }]),
     });
     this.searchThread = opts.searchFile ? new SearchThread({ store, file: opts.searchFile, secret: opts.secret, log: (l) => console.log(l) }) : null;
     // Its timer starts in start() with the others: a hub built and never started (a test's) runs nothing after its
