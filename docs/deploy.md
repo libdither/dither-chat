@@ -269,7 +269,7 @@ worker in only while no other window of the app is in sight (`sw.js`); a tab in 
 a tab another one updated keeps running its build, with the bar, until it is idle too, and then reloads.
 Settings, About, shows the commit the app here was built from; a click on it lists the versions this device ran
 before, when it switched to each, and a link to what changed (`packages/web/src/buildhistory.ts`).
-`bun scripts/verify-update.ts <demo hub> --dist <its --web dir>` checks all of this in a browser.
+`bun scripts/verify-update.ts --web packages/web/dist` checks all of this in a browser (including `POST /api/web` hot-swaps, stale-tab lazy chunks and a hub restart; runs in CI's `boot` job).
 The new worker keeps every file of the new build, taking those the old build's cache already holds from there, so
 the first start after a deploy works with the hub out of reach too (docs/android.md, "Starting fast";
 `bun run check:offline`).
