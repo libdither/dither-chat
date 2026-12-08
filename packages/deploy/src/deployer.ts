@@ -25,7 +25,7 @@
 import { appendFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { askAgain, type Candidate, type CodeRestarts, codeRestartsOffline, codeRestartsProblem, codeRestartsSettled, codeRestartsUnfinished, deadlines, deployedNotice, failedNotice, interrupted, type Known, lockHeld, type Pending, pick, type ProcView, reexecFrom, releasesInUse, ROLLBACK_MS, short, timeToShip, unmarkedRelease, webAlone, worthAsking } from './plan.ts';
+import { askAgain, type Candidate, type CodeRestarts, codeRestartsOffline, codeRestartsProblem, codeRestartsSettled, codeRestartsUnfinished, deadlines, deployedNotice, failedNotice, hubSchemaSig, interrupted, type Known, lockHeld, MAIL_SCHEMA_FILE, type Pending, pick, type ProcView, reexecFrom, releasesInUse, ROLLBACK_MS, short, shouldBackup, timeToShip, unmarkedRelease, webAlone, worthAsking } from './plan.ts';
 
 const HOME = homedir();
 const ROOT = process.env.DITHER_DEPLOY_ROOT ?? join(HOME, '.local/share/dither-deploy');
@@ -535,17 +535,40 @@ function prune(a: App) {
   tryRun(['git', '-C', repoOf(a), 'worktree', 'prune']);
 }
 
+/** Schema signature of a hub release folder, or null if it cannot be read (treated as changed so backup fails safe). */
+function hubSchemaSigOf(dir: string): string | null {
+  try {
+    const hubSrc = join(dir, 'packages/hub/src');
+    const storeSource = readFileSync(join(hubSrc, 'store.ts'), 'utf8');
+    const schema = readFileSync(join(hubSrc, 'schema.sql'), 'utf8');
+    const mailDir = join(hubSrc, 'mail');
+    const mailSchemas = readdirSync(mailDir)
+      .filter((f) => MAIL_SCHEMA_FILE.test(f))
+      .map((name) => ({ name, text: readFileSync(join(mailDir, name), 'utf8') }));
+    return hubSchemaSig(storeSource, schema, mailSchemas);
+  } catch {
+    return null;
+  }
+}
+
+/** True when a chat release changes the hub's schema signature (or either release's signature cannot be read). */
+function hubSchemaChanged(currentDir: string, nextDir: string): boolean {
+  const a = hubSchemaSigOf(currentDir);
+  const b = hubSchemaSigOf(nextDir);
+  return a === null || b === null || a !== b;
+}
+
 /**
- * The hub's database, copied before a restart when the last copy is older than BACKUP_EVERY (one rolling file, as by
- * hand: VACUUM INTO from the sqlite3 shell). Not at every merge: 2 GB each time, and a rollback changes the code, not
- * the database. A schema change is copied by the hub itself first (backups/pre-migrate-*) unless this copy was just
- * made, and ZFS snapshots the data directory.
+ * The hub's database, copied before a restart while the old hub still serves (one rolling file, as by hand: VACUUM
+ * INTO from the sqlite3 shell). Skipped when the last copy is younger than BACKUP_EVERY, unless `schemaChanged` is
+ * true: a schema change forces a fresh online copy so the new hub sees a fresh pre-deploy.sqlite and skips its own
+ * blocking pre-migrate copy during startup downtime.
  */
-const BACKUP_EVERY = 6 * 3_600_000;
-function backup() {
+function backup(schemaChanged = false) {
   const db = join(HUB_DATA, 'hub.sqlite');
   const out = join(HUB_DATA, 'backups', 'pre-deploy.sqlite');
-  if (existsSync(out) && Date.now() - statSync(out).mtimeMs < BACKUP_EVERY) return;
+  const age = existsSync(out) ? Date.now() - statSync(out).mtimeMs : null;
+  if (!shouldBackup(age, schemaChanged)) return;
   rmSync(`${out}.new`, { force: true });
   run(['sqlite3', db, `PRAGMA busy_timeout=5000; VACUUM INTO '${out}.new'`], undefined, 600_000);
   renameSync(`${out}.new`, out);
@@ -641,7 +664,11 @@ async function deploy(a: App, state: State, byHand?: string): Promise<'shipped' 
     if (swapped) return swapped;
     log(`${a.name}: the hub that runs cannot swap its web build; restarting it instead`);
   }
-  if (a.key === 'chat') backup();
+  if (a.key === 'chat') {
+    const schemaChanged = hubSchemaChanged(releaseOf(a, current), releaseOf(a, rel));
+    if (schemaChanged) log(`${a.name}: ${short(rel)} changes the schema: copying the database while the hub still runs`);
+    backup(schemaChanged);
+  }
   // The build took this run's time too: a check that could not finish waits for the next run (the release is built).
   if (!timeToShip(Date.now(), RUN)) {
     log(`${a.name}: ${short(rel)} is built; its restart waits for the next run (too little of this one's time is left)`);
