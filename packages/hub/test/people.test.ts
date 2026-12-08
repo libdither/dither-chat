@@ -208,6 +208,22 @@ test('keepAbout preserves mutualFriends/friends/posts on unasked and light reads
     expect(gone.gone).toBe('suspended');
     expect(gone.bio).toBe('light bio');
     expect(gone.stale).toBeUndefined();
+
+    // Stale-while-revalidate returns the kept profile immediately while triggering a background refresh.
+    let resolveBg!: (v: P.PersonAbout) => void;
+    const bgPromise = new Promise<P.PersonAbout>((r) => (resolveBg = r));
+    s.db.query('UPDATE about SET fetched_at = ? WHERE target_id = ?').run(Date.now() - 60 * 60_000, id);
+    const pSwr = new People({
+      store: s,
+      online: () => true,
+      command: async () => bgPromise as never,
+    });
+    const immediate = await pSwr.get(id, { swr: true });
+    expect(immediate.bio).toBe('light bio');
+    resolveBg({ bio: 'refreshed bio' });
+    await bgPromise;
+    await Promise.resolve();
+    expect(pSwr.kept([id])[0].bio).toBe('refreshed bio');
   } finally {
     s.db.close();
   }

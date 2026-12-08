@@ -319,7 +319,8 @@ export class Approvals {
     } else if (kind === 'merge' || kind === 'policy' || kind === 'card') throw new ApprovalError(`a ${kind} needs its payload`);
     const actions = kind === 'alert' ? [] : actionsOf(b.actions);
     const urgency: Urgency = b.urgency === 'high' || b.urgency === 'normal' || b.urgency === 'low' ? b.urgency : kind === 'alert' ? 'normal' : 'high';
-    const expiresIn = typeof b.expiresIn === 'number' && Number.isFinite(b.expiresIn) ? Math.min(Math.max(b.expiresIn, 60), 7 * 86_400) : 3600;
+    const maxExpiresIn = kind === 'policy' ? 365 * 86_400 : 7 * 86_400;
+    const expiresIn = typeof b.expiresIn === 'number' && Number.isFinite(b.expiresIn) ? Math.min(Math.max(b.expiresIn, 60), maxExpiresIn) : 3600;
     const topic = typeof b.topic === 'string' && b.topic.trim() ? b.topic.trim().slice(0, 200) : null;
     const waiting = (this.db.query(`SELECT COUNT(*) AS n FROM request WHERE asker = ? AND state = 'waiting'`).get(asker) as Row).n as number;
     if (kind !== 'alert' && waiting >= MAX_WAITING) throw new ApprovalError(`${asker} has ${MAX_WAITING} requests waiting already`, 429);

@@ -51,7 +51,9 @@ is tracked per pair so the client can compute:
 keys (merged identities share one person key so merges apply immediately without recomputing), `places` lists each
 direct-chat network bucket (`dm:<network>`), group chat, and server/space referenced, and `pairs` encodes each active
 pair flat as `[a, b, activeMonths, abPct, placeCount, placeIndex, ...12 tenths-of-minutes]`. The hub runs it off the
-main thread in `closeness-worker.ts` on a read-only SQLite connection and caches it for 30 minutes.
+main thread on its own `closeness-worker.ts` worker (separate from `closeness.ts` so the two never queue behind each
+other), persists incremental rollups in `rollup_cache` so restarts hydrate immediately and refreshes only scan rows
+past the last watermark, and caches the result for 30 minutes.
 
 `GET /api/graph` supplies names, pictures, networks, direct-chat flags, and server member totals. `GET /api/graph/activity`
 and `GET /api/graph/tuning` (`closeness.ts`, `graph.ts`) remain available for Profile **People in common**
@@ -102,7 +104,8 @@ probabilities (`needsreply.ts`) and Empirical-Bayes visit duration estimation (`
 
 ## How it stays quick
 
-The hub computes `GET /api/graph/time` off the main thread on a read-only SQLite connection and caches the result for
-30 minutes; the web page lazy-loads `GraphView` as its own chunk only when opened. Layout runs in a flat typed-array
-spatial hash with zero per-frame allocations, SDF place contours are cached per settled position stamp and rebuilt
-incrementally, and portraits are fetched lazily for visible nodes only.
+The hub computes `GET /api/graph/time` off the main thread on its own worker with a read-only SQLite connection,
+persists incremental rollups in `rollup_cache` so restarts hydrate immediately and refreshes scan only new messages and
+reactions, and caches the result for 30 minutes; the web page lazy-loads `GraphView` as its own chunk only when opened.
+Layout runs in a flat typed-array spatial hash with zero per-frame allocations, SDF place contours are cached per
+settled position stamp and rebuilt incrementally, and portraits are fetched lazily for visible nodes only.

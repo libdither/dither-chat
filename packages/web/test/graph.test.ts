@@ -235,3 +235,28 @@ test('ForceEngine settles with finite positions and keeps closer people nearer t
   // Direct closest person Alice settles nearer to You than indirect 2-hop Cara
   expect(Math.hypot(alice.x, alice.y)).toBeLessThan(Math.hypot(cara.x, cara.y));
 });
+
+test('ForceEngine time-sliced stepSettle matches synchronous settle exactly', () => {
+  const f1 = fixture();
+  const st1 = buildTimeGraph(f1.graph, f1.time);
+  weighTimeGraph(st1, DEFAULT_SETTINGS, ALL_NETS, 'shared');
+  new ForceEngine(st1).settle(DEFAULT_SETTINGS, false);
+
+  const f2 = fixture();
+  const st2 = buildTimeGraph(f2.graph, f2.time);
+  weighTimeGraph(st2, DEFAULT_SETTINGS, ALL_NETS, 'shared');
+  const sliced = new ForceEngine(st2);
+  sliced.startSettle(DEFAULT_SETTINGS, false);
+  expect(sliced.settling).toBe(true);
+  let steps = 0;
+  while (!sliced.stepSettle(DEFAULT_SETTINGS, 0, 15)) {
+    steps++;
+    expect(steps).toBeLessThan(100);
+  }
+  expect(sliced.settling).toBe(false);
+  expect(steps).toBeGreaterThan(5);
+  for (let i = 0; i < st1.nodes.length; i++) {
+    expect(st2.nodes[i].x).toBe(st1.nodes[i].x);
+    expect(st2.nodes[i].y).toBe(st1.nodes[i].y);
+  }
+});

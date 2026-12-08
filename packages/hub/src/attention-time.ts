@@ -13,10 +13,14 @@
  * Each channel is accumulated in three exponential half-life windows: all time, 1-year half-life, and 2-month
  * half-life. Directionality (`a -> b` vs `b -> a`) is tracked so the client computes reciprocal mutual minutes
  * without arbitrary constants.
+ *
+ * Persisted incrementally in `rollup_cache` (rollup-cache.ts): within the same UTC month, append-only messages and
+ * reactions update the saved snapshot past its rowid watermark instead of rescanning the full message history.
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { communities } from './graph.ts';
+import { readRollup, tableWatermarks, voiceWatermark, type RollupSave } from './rollup-cache.ts';
 import type { Store } from './store.ts';
 import { together, voiceLogged, voiceStretches } from './voicetime.ts';
 
@@ -29,6 +33,9 @@ const VOICE_STRETCH_MAX_MS = 3 * 3600_000;
 const LN2 = Math.LN2;
 const ME = `(SELECT self_identity FROM account WHERE self_identity IS NOT NULL UNION SELECT i.id FROM identity i JOIN person p ON p.id = i.person_id WHERE p.is_self = 1)`;
 const MONTH_SQL = `(CAST(strftime('%Y', m.ts / 1000, 'unixepoch') AS INTEGER) * 12 + CAST(strftime('%m', m.ts / 1000, 'unixepoch') AS INTEGER) - 1)`;
+
+const ATTENTION_TIME_KEY = 'attention-time';
+const ATTENTION_TIME_VER = 1;
 
 const NET_LABEL: Record<string, string> = {
   discord: 'Discord',
@@ -66,13 +73,93 @@ export interface AttentionTimeRun {
   ms: number;
 }
 
-export function attentionTime(db: Database, now = new Date(), until?: number): AttentionTimeRun {
-  const t0 = performance.now();
-  const self = new Set((db.query(`SELECT id FROM identity WHERE id IN ${ME}`).all() as Row[]).map((r) => r.id as string));
-  const bots = new Set((db.query('SELECT id FROM identity WHERE is_bot = 1').all() as Row[]).map((r) => r.id as string));
+interface SlotTail {
+  slot: number;
+  minTs: number;
+  maxTs: number;
+  /** `[dedupKey, representativeIdentityId]` entries in this trailing 5-minute slot (unflushed into `pairs`). */
+  speakers: [string, string][];
+}
+
+interface AttentionTimeWatermark {
+  nowMo: number;
+  maxMsgRowid: number;
+  maxRxnRowid: number;
+  maxVoiceRowid: number;
+  voiceOn: boolean;
+  selfSig: string;
+  botSig: string;
+}
+
+interface RawLayer {
+  /** Pair key -> placeId -> 12 unrounded minutes floats (stored to 1e-4 precision). */
+  pairs: Record<string, Record<string, number[]>>;
+  dir: Record<string, [number, number]>;
+  /** Pair key -> sorted distinct UTC month indices. */
+  months: Record<string, number[]>;
+}
+
+interface AttentionTimeSnapshot {
+  base: RawLayer;
+  voice: RawLayer;
+  places: Record<string, AttentionTimePlaceMeta>;
+  /** DM conversation id -> [lastTs, lastAuthorId]. */
+  dmTail: Record<string, [number, string]>;
+  /** Eligible group/thread/small-channel conversation id -> trailing unflushed 5-min slot. */
+  slotTail: Record<string, SlotTail>;
+  /** Channel ids currently eligible (2..CROWD distinct authors). */
+  smallChannels: string[];
+}
+
+const r4 = (x: number) => Math.round(x * 10_000) / 10_000;
+
+interface AccState {
+  pairAcc: Map<string, Map<string, Float64Array>>;
+  dirAcc: Map<string, [number, number]>;
+  moAcc: Map<string, Set<number>>;
+}
+
+function emptyAcc(): AccState {
+  return { pairAcc: new Map(), dirAcc: new Map(), moAcc: new Map() };
+}
+
+function loadAcc(layer: RawLayer): AccState {
+  const s = emptyAcc();
+  for (const [pk, byPlace] of Object.entries(layer.pairs)) {
+    const m = new Map<string, Float64Array>();
+    for (const [pid, arr] of Object.entries(byPlace)) m.set(pid, Float64Array.from(arr));
+    s.pairAcc.set(pk, m);
+  }
+  for (const [pk, d] of Object.entries(layer.dir)) s.dirAcc.set(pk, [d[0], d[1]]);
+  for (const [pk, mos] of Object.entries(layer.months)) s.moAcc.set(pk, new Set(mos));
+  return s;
+}
+
+function dumpAcc(s: AccState): RawLayer {
+  const pairs: Record<string, Record<string, number[]>> = {};
+  for (const [pk, byPlace] of s.pairAcc) {
+    const obj: Record<string, number[]> = {};
+    for (const [pid, arr] of byPlace) {
+      let any = false;
+      const out = new Array<number>(NK * 3);
+      for (let i = 0; i < NK * 3; i++) {
+        const v = r4(arr[i]);
+        out[i] = v;
+        if (v > 0) any = true;
+      }
+      if (any) obj[pid] = out;
+    }
+    if (Object.keys(obj).length) pairs[pk] = obj;
+  }
+  const dir: Record<string, [number, number]> = {};
+  for (const [pk, d] of s.dirAcc) dir[pk] = [r4(d[0]), r4(d[1])];
+  const months: Record<string, number[]> = {};
+  for (const [pk, set] of s.moAcc) months[pk] = [...set];
+  return { pairs, dir, months };
+}
+
+function makePlaceHelpers(db: Database, seedPlaces?: Record<string, AttentionTimePlaceMeta>) {
   const { spaces, convSpace } = communities(db);
-  // Unary `+m.ts` avoids misleading SQLite's planner into scanning `message_ts` instead of narrower indexes.
-  const cutoffSql = until !== undefined ? ` AND +m.ts <= ${Math.floor(until)}` : '';
   const conv = new Map<string, { net: string; shape: string; parent: string | null; name: string | null }>(
     (db.query(`SELECT id, network, shape, parent_id, name FROM conversation`).all() as Row[]).map((r) => [
       r.id as string,
@@ -82,7 +169,7 @@ export function attentionTime(db: Database, now = new Date(), until?: number): A
   const totals = new Map<string, number>();
   for (const r of db.query('SELECT space_id, total FROM member_coverage WHERE total IS NOT NULL').all() as Row[]) totals.set(r.space_id as string, r.total as number);
 
-  const placeMeta = new Map<string, AttentionTimePlaceMeta>();
+  const placeMeta = new Map<string, AttentionTimePlaceMeta>(seedPlaces ? Object.entries(seedPlaces) : []);
   const ensurePlace = (pid: string): string => {
     if (placeMeta.has(pid)) return pid;
     if (pid === 'dm' || pid.startsWith('dm:')) {
@@ -116,20 +203,13 @@ export function attentionTime(db: Database, now = new Date(), until?: number): A
     return null;
   };
 
-  const nowMo = now.getUTCFullYear() * 12 + now.getUTCMonth();
+  return { conv, placeMeta, placeOf };
+}
+
+function makeAdder(acc: AccState, self: Set<string>, bots: Set<string>, placeOf: (cid: string | null) => string | null, nowMo: number) {
   const hl12 = Float64Array.from({ length: 360 }, (_, a) => Math.exp((-a * LN2) / 12));
   const hl2 = Float64Array.from({ length: 360 }, (_, a) => Math.exp((-a * LN2) / 2));
-  const monthOf = (ts: number) => {
-    const d = new Date(ts);
-    return d.getUTCFullYear() * 12 + d.getUTCMonth();
-  };
-
-  // Identity-level maps (merged to person keys in attentionTimeView so merges take effect without re-running).
-  const pairAcc = new Map<string, Map<string, Float64Array>>();
-  const dirAcc = new Map<string, [number, number]>();
-  const moAcc = new Map<string, Set<number>>();
-
-  const addMin = (a: string | null, b: string | null, cid: string | null, mo: number, kind: number, mins: number, undirected = false) => {
+  return (a: string | null, b: string | null, cid: string | null, mo: number, kind: number, mins: number, undirected = false) => {
     if (!a || !b || !(mins > 0) || bots.has(a) || bots.has(b)) return;
     const ka = self.has(a) ? 'me' : a;
     const kb = self.has(b) ? 'me' : b;
@@ -137,8 +217,8 @@ export function attentionTime(db: Database, now = new Date(), until?: number): A
     const place = placeOf(cid) ?? '?';
     const fwd = ka < kb;
     const pk = fwd ? `${ka} ${kb}` : `${kb} ${ka}`;
-    let byPlace = pairAcc.get(pk);
-    if (!byPlace) pairAcc.set(pk, (byPlace = new Map()));
+    let byPlace = acc.pairAcc.get(pk);
+    if (!byPlace) acc.pairAcc.set(pk, (byPlace = new Map()));
     let v = byPlace.get(place);
     if (!v) byPlace.set(place, (v = new Float64Array(NK * 3)));
     const age = Math.max(0, nowMo - mo);
@@ -147,18 +227,142 @@ export function attentionTime(db: Database, now = new Date(), until?: number): A
     v[kind] += mins;
     v[NK + kind] += mins * f12;
     v[NK * 2 + kind] += mins * f2;
-    let d = dirAcc.get(pk);
-    if (!d) dirAcc.set(pk, (d = [0, 0]));
+    let d = acc.dirAcc.get(pk);
+    if (!d) acc.dirAcc.set(pk, (d = [0, 0]));
     const dm = mins * f12;
     if (undirected) {
       d[0] += dm * 0.5;
       d[1] += dm * 0.5;
     } else if (fwd) d[0] += dm;
     else d[1] += dm;
-    let ms = moAcc.get(pk);
-    if (!ms) moAcc.set(pk, (ms = new Set()));
+    let ms = acc.moAcc.get(pk);
+    if (!ms) acc.moAcc.set(pk, (ms = new Set()));
     ms.add(mo);
   };
+}
+
+const monthOf = (ts: number) => {
+  const d = new Date(ts);
+  return d.getUTCFullYear() * 12 + d.getUTCMonth();
+};
+
+function flushSlot(
+  tail: SlotTail,
+  cid: string,
+  addMin: ReturnType<typeof makeAdder>,
+) {
+  const k = tail.speakers.length;
+  if (k < 2 || k > CROWD) return;
+  const spanMin = Math.max(1, Math.min(5, (tail.maxTs - tail.minTs) / 60_000 + 0.5));
+  const share = spanMin / (k - 1);
+  const mo = monthOf(tail.minTs);
+  for (let i = 0; i < k; i++) {
+    for (let j = i + 1; j < k; j++) addMin(tail.speakers[i][1], tail.speakers[j][1], cid, mo, 1, share, true);
+  }
+}
+
+function materializeRun(
+  snap: AttentionTimeSnapshot,
+  self: Set<string>,
+  bots: Set<string>,
+  placeOf: (cid: string | null) => string | null,
+  nowMo: number,
+  t0: number,
+): AttentionTimeRun {
+  const acc = loadAcc(snap.base);
+  // Merge voice overlay
+  for (const [pk, byPlace] of Object.entries(snap.voice.pairs)) {
+    let dst = acc.pairAcc.get(pk);
+    if (!dst) acc.pairAcc.set(pk, (dst = new Map()));
+    for (const [pid, arr] of Object.entries(byPlace)) {
+      let v = dst.get(pid);
+      if (!v) dst.set(pid, (v = new Float64Array(NK * 3)));
+      for (let i = 0; i < NK * 3; i++) v[i] += arr[i] ?? 0;
+    }
+  }
+  for (const [pk, d] of Object.entries(snap.voice.dir)) {
+    let dst = acc.dirAcc.get(pk);
+    if (!dst) acc.dirAcc.set(pk, (dst = [0, 0]));
+    dst[0] += d[0];
+    dst[1] += d[1];
+  }
+  for (const [pk, mos] of Object.entries(snap.voice.months)) {
+    let dst = acc.moAcc.get(pk);
+    if (!dst) acc.moAcc.set(pk, (dst = new Set()));
+    for (const mo of mos) dst.add(mo);
+  }
+  // Fold trailing unflushed 5-minute slots into this materialized output (leaves snap.base untouched)
+  const addMin = makeAdder(acc, self, bots, placeOf, nowMo);
+  for (const [cid, tail] of Object.entries(snap.slotTail)) flushSlot(tail, cid, addMin);
+
+  const pairsOut: Record<string, Record<string, number[]>> = {};
+  for (const [pk, byPlace] of acc.pairAcc) {
+    const obj: Record<string, number[]> = {};
+    for (const [pid, arr] of byPlace) {
+      const nums = Array.from(arr, (x) => Math.round(x * 10));
+      if (nums.some((x) => x > 0)) obj[pid] = nums;
+    }
+    if (Object.keys(obj).length) pairsOut[pk] = obj;
+  }
+  const dirOut: Record<string, [number, number]> = {};
+  for (const [pk, d] of acc.dirAcc) dirOut[pk] = [Math.round(d[0] * 10), Math.round(d[1] * 10)];
+  const moOut: Record<string, number> = {};
+  for (const [pk, s] of acc.moAcc) moOut[pk] = s.size;
+  return { pairs: pairsOut, dir: dirOut, months: moOut, places: snap.places, ms: Math.round(performance.now() - t0) };
+}
+
+function computeVoiceLayer(
+  db: Database,
+  self: Set<string>,
+  bots: Set<string>,
+  placeOf: (cid: string | null) => string | null,
+  nowMo: number,
+  nowMs: number,
+  until?: number,
+): RawLayer {
+  const voiceAcc = emptyAcc();
+  if (!voiceLogged(db)) return dumpAcc(voiceAcc);
+  const addVoice = makeAdder(voiceAcc, self, bots, placeOf, nowMo);
+  const byConv = new Map<string, ReturnType<typeof voiceStretches>>();
+  const capTs = until ?? nowMs;
+  for (const s of voiceStretches(db, capTs)) {
+    if (until !== undefined && s.from > until) continue;
+    let l = byConv.get(s.conversationId);
+    if (!l) byConv.set(s.conversationId, (l = []));
+    l.push(s);
+  }
+  for (const [cid, list] of byConv) {
+    together(list, (a, b, from, _ms, sharedMs) => {
+      addVoice(a, b, cid, monthOf(from), 3, Math.min(sharedMs, VOICE_STRETCH_MAX_MS) / 60_000, true);
+    });
+  }
+  return dumpAcc(voiceAcc);
+}
+
+function selfAndBots(db: Database) {
+  const selfList = (db.query(`SELECT id FROM identity WHERE id IN ${ME}`).all() as Row[]).map((r) => r.id as string).sort();
+  const botList = (db.query('SELECT id FROM identity WHERE is_bot = 1').all() as Row[]).map((r) => r.id as string).sort();
+  return {
+    self: new Set(selfList),
+    bots: new Set(botList),
+    selfSig: selfList.join(','),
+    botSig: `${botList.length}:${botList[0] ?? ''}:${botList[botList.length - 1] ?? ''}`,
+  };
+}
+
+function fullSnapshot(db: Database, now: Date, until?: number): { snap: AttentionTimeSnapshot; wm: AttentionTimeWatermark; run: AttentionTimeRun } {
+  const t0 = performance.now();
+  const { maxMsgRowid, maxRxnRowid } = tableWatermarks(db);
+  const voiceOn = voiceLogged(db);
+  const maxVoiceRowid = voiceOn ? voiceWatermark(db) : 0;
+  const { self, bots, selfSig, botSig } = selfAndBots(db);
+  const { conv, placeMeta, placeOf } = makePlaceHelpers(db);
+  const nowMo = now.getUTCFullYear() * 12 + now.getUTCMonth();
+  // Unary `+m.ts` avoids misleading SQLite's planner into scanning `message_ts` instead of narrower indexes.
+  const cutoffSql = until !== undefined ? ` AND +m.ts <= ${Math.floor(until)}` : '';
+
+  const acc = emptyAcc();
+  const addMin = makeAdder(acc, self, bots, placeOf, nowMo);
 
   // 1. Direct chat session minutes
   const dmOther = new Map<string, string>();
@@ -167,6 +371,7 @@ export function attentionTime(db: Database, now = new Date(), until?: number): A
     .values() as [string, string][]) {
     if (!self.has(iid)) dmOther.set(cid, iid);
   }
+  const dmTail: Record<string, [number, string]> = {};
   const meAny = self.values().next().value as string | undefined;
   if (meAny) {
     let prevCid = '';
@@ -176,9 +381,9 @@ export function attentionTime(db: Database, now = new Date(), until?: number): A
       .query(
         `SELECT m.conversation_id, m.author_id, m.ts FROM message m
          JOIN conversation c ON c.id = m.conversation_id AND c.shape = 'direct'
-         WHERE m.author_id IS NOT NULL${cutoffSql} ORDER BY m.conversation_id, m.ts`,
+         WHERE m.author_id IS NOT NULL AND m.rowid <= ?${cutoffSql} ORDER BY m.conversation_id, m.ts`,
       )
-      .values() as [string, string, number][]) {
+      .values(maxMsgRowid) as [string, string, number][]) {
       const other = dmOther.get(cid);
       if (!other || bots.has(aid) || bots.has(other)) continue;
       let dtMin: number;
@@ -191,6 +396,7 @@ export function attentionTime(db: Database, now = new Date(), until?: number): A
       prevCid = cid;
       prevTs = ts;
       prevAuthor = aid;
+      dmTail[cid] = [ts, aid];
       if (dtMin > 0) {
         const mo = monthOf(ts);
         if (self.has(aid)) addMin(meAny, other, cid, mo, 0, dtMin);
@@ -205,36 +411,30 @@ export function attentionTime(db: Database, now = new Date(), until?: number): A
     keyPreview.set(id, self.has(id) ? 'me' : (pid ?? id));
   }
   const eligible: string[] = (db.query(`SELECT id FROM conversation WHERE shape IN ('group', 'thread')`).all() as Row[]).map((r) => r.id as string);
+  const smallChannels: string[] = [];
   for (const r of db
     .query(
       `SELECT m.conversation_id AS id FROM message m
        JOIN conversation c ON c.id = m.conversation_id AND c.shape = 'channel'
-       WHERE m.author_id IS NOT NULL${cutoffSql} GROUP BY m.conversation_id HAVING count(DISTINCT m.author_id) BETWEEN 2 AND ${CROWD}`,
+       WHERE m.author_id IS NOT NULL AND m.rowid <= ?${cutoffSql} GROUP BY m.conversation_id HAVING count(DISTINCT m.author_id) BETWEEN 2 AND ${CROWD}`,
     )
-    .all() as Row[]) {
+    .all(maxMsgRowid) as Row[]) {
     eligible.push(r.id as string);
+    smallChannels.push(r.id as string);
   }
-  const slotQ = db.query(`SELECT author_id, ts FROM message m WHERE m.conversation_id = ? AND m.author_id IS NOT NULL${cutoffSql} ORDER BY m.ts`);
+  const slotTail: Record<string, SlotTail> = {};
+  const slotQ = db.query(`SELECT author_id, ts FROM message m WHERE m.conversation_id = ? AND m.author_id IS NOT NULL AND m.rowid <= ?${cutoffSql} ORDER BY m.ts`);
   for (const cid of eligible) {
     let curSlot = -1;
     let minTs = 0;
     let maxTs = 0;
-    let speakers = new Map<string, string>(); // dedup key -> representative identity id
-    const flush = () => {
-      const k = speakers.size;
-      if (k < 2 || k > CROWD) return;
-      const spanMin = Math.max(1, Math.min(5, (maxTs - minTs) / 60_000 + 0.5));
-      const share = spanMin / (k - 1);
-      const mo = monthOf(minTs);
-      const ids = [...speakers.values()];
-      for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) addMin(ids[i], ids[j], cid, mo, 1, share, true);
-    };
-    for (const [aid, ts] of slotQ.values(cid) as [string, number][]) {
+    let speakers = new Map<string, string>();
+    for (const [aid, ts] of slotQ.values(cid, maxMsgRowid) as [string, number][]) {
       if (bots.has(aid)) continue;
       const pk = keyPreview.get(aid) ?? aid;
       const s = Math.floor(ts / GAP_MS);
       if (s !== curSlot) {
-        if (curSlot !== -1) flush();
+        if (curSlot !== -1) flushSlot({ slot: curSlot, minTs, maxTs, speakers: [...speakers.entries()] }, cid, addMin);
         curSlot = s;
         minTs = ts;
         maxTs = ts;
@@ -244,18 +444,26 @@ export function attentionTime(db: Database, now = new Date(), until?: number): A
         speakers.set(pk, aid);
       }
     }
-    if (curSlot !== -1) flush();
+    if (curSlot !== -1) slotTail[cid] = { slot: curSlot, minTs, maxTs, speakers: [...speakers.entries()] };
   }
 
   // 3. Explicit responses: replies (0.75m), reactions (0.20m), mentions of you (0.50m)
   for (const [a, b, ts, cid] of db
-    .query(`SELECT m.author_id, r.author_id, m.ts, m.conversation_id FROM message m JOIN message r ON r.id = m.reply_to_id WHERE m.author_id IS NOT NULL AND r.author_id IS NOT NULL AND m.author_id <> r.author_id${cutoffSql}`)
-    .values() as [string, string, number, string][]) {
+    .query(
+      `SELECT m.author_id, r.author_id, m.ts, m.conversation_id FROM message m
+       JOIN message r ON r.id = m.reply_to_id
+       WHERE m.reply_to_id IS NOT NULL AND m.rowid <= ? AND m.author_id IS NOT NULL AND r.author_id IS NOT NULL AND m.author_id <> r.author_id${cutoffSql}`,
+    )
+    .values(maxMsgRowid) as [string, string, number, string][]) {
     if (conv.get(cid)?.shape !== 'direct') addMin(a, b, cid, monthOf(ts), 2, 0.75);
   }
   for (const [a, b, ts, cid] of db
-    .query(`SELECT x.identity_id, m.author_id, m.ts, m.conversation_id FROM reaction x JOIN message m ON m.id = x.message_id WHERE m.author_id IS NOT NULL AND x.identity_id <> m.author_id${cutoffSql}`)
-    .values() as [string, string, number, string][]) {
+    .query(
+      `SELECT x.identity_id, m.author_id, m.ts, m.conversation_id FROM reaction x
+       JOIN message m ON m.id = x.message_id
+       WHERE x.rowid <= ? AND m.author_id IS NOT NULL AND x.identity_id <> m.author_id${cutoffSql}`,
+    )
+    .values(maxRxnRowid) as [string, string, number, string][]) {
     addMin(a, b, cid, monthOf(ts), 2, 0.2);
   }
   if (meAny) {
@@ -263,48 +471,269 @@ export function attentionTime(db: Database, now = new Date(), until?: number): A
       .query(
         `SELECT m.author_id AS who, m.conversation_id AS cid, ${MONTH_SQL} AS mo, count(*) AS n
          FROM message m JOIN conversation c ON c.id = m.conversation_id AND c.shape IN ('channel', 'thread')
-         WHERE m.mentions_self = 1 AND m.mentions_all = 0 AND m.author_id IS NOT NULL${cutoffSql}
+         WHERE m.mentions_self = 1 AND m.mentions_all = 0 AND m.author_id IS NOT NULL AND m.rowid <= ?${cutoffSql}
          GROUP BY who, cid, mo`,
       )
-      .all() as Row[]) {
+      .all(maxMsgRowid) as Row[]) {
       if (!self.has(r.who as string)) addMin(r.who as string, meAny, r.cid as string, r.mo as number, 2, 0.5 * (r.n as number));
     }
   }
 
-  // 4. Voice calls together (sharedMs / 60_000, already divided by k - 1 for 2..25 speakers), keyed by server/place.
-  if (voiceLogged(db)) {
-    const byConv = new Map<string, ReturnType<typeof voiceStretches>>();
-    const capTs = until ?? now.getTime();
-    for (const s of voiceStretches(db, capTs)) {
-      if (until !== undefined && s.from > until) continue;
-      let l = byConv.get(s.conversationId);
-      if (!l) byConv.set(s.conversationId, (l = []));
-      l.push(s);
-    }
-    for (const [cid, list] of byConv) {
-      together(list, (a, b, from, _ms, sharedMs) => {
-        addMin(a, b, cid, monthOf(from), 3, Math.min(sharedMs, VOICE_STRETCH_MAX_MS) / 60_000, true);
-      });
-    }
-  }
+  // 4. Voice calls together (kept in separate layer so incremental updates can replace it cleanly)
+  const voice = computeVoiceLayer(db, self, bots, placeOf, nowMo, now.getTime(), until);
 
-  const pairsOut: Record<string, Record<string, number[]>> = {};
-  for (const [pk, byPlace] of pairAcc) {
-    const obj: Record<string, number[]> = {};
-    for (const [pid, arr] of byPlace) {
-      const nums = Array.from(arr, (x) => Math.round(x * 10));
-      if (nums.some((x) => x > 0)) obj[pid] = nums;
-    }
-    if (Object.keys(obj).length) pairsOut[pk] = obj;
-  }
-  const dirOut: Record<string, [number, number]> = {};
-  for (const [pk, d] of dirAcc) dirOut[pk] = [Math.round(d[0] * 10), Math.round(d[1] * 10)];
-  const moOut: Record<string, number> = {};
-  for (const [pk, s] of moAcc) moOut[pk] = s.size;
   const placesOut: Record<string, AttentionTimePlaceMeta> = {};
   for (const [pid, meta] of placeMeta) placesOut[pid] = meta;
+  const snap: AttentionTimeSnapshot = { base: dumpAcc(acc), voice, places: placesOut, dmTail, slotTail, smallChannels };
+  const wm: AttentionTimeWatermark = { nowMo, maxMsgRowid, maxRxnRowid, maxVoiceRowid, voiceOn, selfSig, botSig };
+  const run = materializeRun(snap, self, bots, placeOf, nowMo, t0);
+  return { snap, wm, run };
+}
 
-  return { pairs: pairsOut, dir: dirOut, months: moOut, places: placesOut, ms: Math.round(performance.now() - t0) };
+export function attentionTime(db: Database, now = new Date(), until?: number): AttentionTimeRun {
+  return fullSnapshot(db, now, until).run;
+}
+
+/** Fast startup hydration from `rollup_cache` without scanning message history. */
+export function hydrateAttentionTime(db: Database, now = new Date()): { run: AttentionTimeRun; updatedAt: number } | null {
+  const t0 = performance.now();
+  const cached = readRollup<AttentionTimeWatermark, AttentionTimeSnapshot>(db, ATTENTION_TIME_KEY, ATTENTION_TIME_VER);
+  if (!cached) return null;
+  const { self, bots } = selfAndBots(db);
+  const { placeOf } = makePlaceHelpers(db, cached.data.places);
+  const run = materializeRun(cached.data, self, bots, placeOf, cached.watermark.nowMo, t0);
+  return { run, updatedAt: cached.updatedAt };
+}
+
+/**
+ * Computes `AttentionTimeRun` incrementally from `rollup_cache` when within the same UTC month and append-only;
+ * falls back to a full compute on first run, month rollover, or historical backfill.
+ */
+export function attentionTimeIncremental(
+  db: Database,
+  now = new Date(),
+): { run: AttentionTimeRun; save: RollupSave<AttentionTimeWatermark, AttentionTimeSnapshot> | null } {
+  const t0 = performance.now();
+  const nowMo = now.getUTCFullYear() * 12 + now.getUTCMonth();
+  const cached = readRollup<AttentionTimeWatermark, AttentionTimeSnapshot>(db, ATTENTION_TIME_KEY, ATTENTION_TIME_VER);
+  const { maxMsgRowid, maxRxnRowid } = tableWatermarks(db);
+  const voiceOn = voiceLogged(db);
+  const maxVoiceRowid = voiceOn ? voiceWatermark(db) : 0;
+  const { self, bots, selfSig, botSig } = selfAndBots(db);
+
+  if (
+    !cached ||
+    cached.watermark.nowMo !== nowMo ||
+    cached.watermark.selfSig !== selfSig ||
+    cached.watermark.botSig !== botSig ||
+    maxMsgRowid < cached.watermark.maxMsgRowid ||
+    maxRxnRowid < cached.watermark.maxRxnRowid
+  ) {
+    const full = fullSnapshot(db, now);
+    return { run: full.run, save: { key: ATTENTION_TIME_KEY, version: ATTENTION_TIME_VER, watermark: full.wm, data: full.snap } };
+  }
+
+  const wm = cached.watermark;
+  const snap = cached.data;
+  const { conv, placeMeta, placeOf } = makePlaceHelpers(db, snap.places);
+
+  // Nothing changed since snapshot: zero message/reaction scans.
+  if (maxMsgRowid === wm.maxMsgRowid && maxRxnRowid === wm.maxRxnRowid && voiceOn === wm.voiceOn && maxVoiceRowid === wm.maxVoiceRowid) {
+    return { run: materializeRun(snap, self, bots, placeOf, nowMo, t0), save: null };
+  }
+
+  const acc = loadAcc(snap.base);
+  const addMin = makeAdder(acc, self, bots, placeOf, nowMo);
+  const dmTail: Record<string, [number, string]> = { ...snap.dmTail };
+  const slotTail: Record<string, SlotTail> = { ...snap.slotTail };
+  const smallSet = new Set(snap.smallChannels);
+
+  if (maxMsgRowid > wm.maxMsgRowid) {
+    const meAny = self.values().next().value as string | undefined;
+    // Fetch only newly inserted messages past the watermark.
+    const newMsgs = db
+      .query(
+        `SELECT rowid, conversation_id, author_id, ts, reply_to_id, mentions_self, mentions_all FROM message
+         WHERE rowid > ? AND rowid <= ? AND author_id IS NOT NULL ORDER BY conversation_id, ts`,
+      )
+      .all(wm.maxMsgRowid, maxMsgRowid) as {
+      rowid: number;
+      conversation_id: string;
+      author_id: string;
+      ts: number;
+      reply_to_id: string | null;
+      mentions_self: number;
+      mentions_all: number;
+    }[];
+
+    // Group new messages by conversation for DM & slot checks.
+    const byConv = new Map<string, typeof newMsgs>();
+    for (const m of newMsgs) {
+      let l = byConv.get(m.conversation_id);
+      if (!l) byConv.set(m.conversation_id, (l = []));
+      l.push(m);
+    }
+
+    const dmOther = new Map<string, string>();
+    for (const [cid, iid] of db
+      .query(`SELECT p.conversation_id, p.identity_id FROM participant p JOIN conversation c ON c.id = p.conversation_id AND c.shape = 'direct'`)
+      .values() as [string, string][]) {
+      if (!self.has(iid)) dmOther.set(cid, iid);
+    }
+
+    const keyPreview = new Map<string, string>();
+    for (const [id, pid] of db.query('SELECT id, person_id FROM identity').values() as [string, string | null][]) {
+      keyPreview.set(id, self.has(id) ? 'me' : (pid ?? id));
+    }
+    const distinctAuthorsQ = db.query('SELECT count(DISTINCT author_id) AS n FROM message WHERE conversation_id = ? AND author_id IS NOT NULL AND rowid <= ?');
+    const slotFullQ = db.query('SELECT author_id, ts FROM message WHERE conversation_id = ? AND author_id IS NOT NULL AND rowid <= ? ORDER BY ts');
+    const replyAuthorQ = db.query('SELECT author_id FROM message WHERE id = ?');
+
+    for (const [cid, list] of byConv) {
+      const c = conv.get(cid);
+      if (!c) continue;
+
+      if (c.shape === 'direct' && meAny) {
+        const other = dmOther.get(cid);
+        if (other && !bots.has(other)) {
+          let prev = dmTail[cid];
+          for (const m of list) {
+            if (bots.has(m.author_id)) continue;
+            // Historical backfill before tail -> fall back to full compute for exact session boundaries
+            if (prev && m.ts < prev[0]) {
+              const full = fullSnapshot(db, now);
+              return { run: full.run, save: { key: ATTENTION_TIME_KEY, version: ATTENTION_TIME_VER, watermark: full.wm, data: full.snap } };
+            }
+            let dtMin: number;
+            if (prev && m.ts - prev[0] <= GAP_MS) {
+              dtMin = (m.ts - prev[0]) / 60_000;
+              if (m.author_id !== prev[1] && dtMin < 0.15) dtMin = 0.15;
+            } else {
+              dtMin = 0.5;
+            }
+            prev = [m.ts, m.author_id];
+            if (dtMin > 0) {
+              const mo = monthOf(m.ts);
+              if (self.has(m.author_id)) addMin(meAny, other, cid, mo, 0, dtMin);
+              else addMin(m.author_id, meAny, cid, mo, 0, dtMin);
+            }
+          }
+          if (prev) dmTail[cid] = prev;
+        }
+      } else if (c.shape === 'group' || c.shape === 'thread' || c.shape === 'channel') {
+        let eligible = c.shape !== 'channel';
+        let newlySmallChannel = false;
+        if (c.shape === 'channel') {
+          const nAuth = Number((distinctAuthorsQ.get(cid, maxMsgRowid) as Row | null)?.n ?? 0);
+          const wasSmall = smallSet.has(cid);
+          if (wasSmall && nAuth > CROWD) {
+            // Channel grew past CROWD=25: drop its past co-presence via full rebuild
+            const full = fullSnapshot(db, now);
+            return { run: full.run, save: { key: ATTENTION_TIME_KEY, version: ATTENTION_TIME_VER, watermark: full.wm, data: full.snap } };
+          }
+          if (nAuth >= 2 && nAuth <= CROWD) {
+            eligible = true;
+            if (!wasSmall) {
+              smallSet.add(cid);
+              newlySmallChannel = true;
+            }
+          }
+        }
+        if (eligible) {
+          if (newlySmallChannel) {
+            let curSlot = -1;
+            let minTs = 0;
+            let maxTs = 0;
+            let speakers = new Map<string, string>();
+            for (const [aid, ts] of slotFullQ.values(cid, maxMsgRowid) as [string, number][]) {
+              if (bots.has(aid)) continue;
+              const pk = keyPreview.get(aid) ?? aid;
+              const s = Math.floor(ts / GAP_MS);
+              if (s !== curSlot) {
+                if (curSlot !== -1) flushSlot({ slot: curSlot, minTs, maxTs, speakers: [...speakers.entries()] }, cid, addMin);
+                curSlot = s;
+                minTs = ts;
+                maxTs = ts;
+                speakers = new Map([[pk, aid]]);
+              } else {
+                maxTs = ts;
+                speakers.set(pk, aid);
+              }
+            }
+            if (curSlot !== -1) slotTail[cid] = { slot: curSlot, minTs, maxTs, speakers: [...speakers.entries()] };
+          } else {
+            const prevTail = slotTail[cid];
+            let curSlot = prevTail ? prevTail.slot : -1;
+            let minTs = prevTail ? prevTail.minTs : 0;
+            let maxTs = prevTail ? prevTail.maxTs : 0;
+            let speakers = new Map<string, string>(prevTail ? prevTail.speakers : []);
+            for (const m of list) {
+              if (bots.has(m.author_id)) continue;
+              if (curSlot !== -1 && m.ts < maxTs) {
+                const full = fullSnapshot(db, now);
+                return { run: full.run, save: { key: ATTENTION_TIME_KEY, version: ATTENTION_TIME_VER, watermark: full.wm, data: full.snap } };
+              }
+              const pk = keyPreview.get(m.author_id) ?? m.author_id;
+              const s = Math.floor(m.ts / GAP_MS);
+              if (s !== curSlot) {
+                if (curSlot !== -1) flushSlot({ slot: curSlot, minTs, maxTs, speakers: [...speakers.entries()] }, cid, addMin);
+                curSlot = s;
+                minTs = m.ts;
+                maxTs = m.ts;
+                speakers = new Map([[pk, m.author_id]]);
+              } else {
+                maxTs = m.ts;
+                speakers.set(pk, m.author_id);
+              }
+            }
+            if (curSlot !== -1) slotTail[cid] = { slot: curSlot, minTs, maxTs, speakers: [...speakers.entries()] };
+          }
+        }
+      }
+
+      // Explicit replies & mentions of you on new messages
+      for (const m of list) {
+        if (m.reply_to_id && c.shape !== 'direct') {
+          const r = replyAuthorQ.get(m.reply_to_id) as { author_id: string | null } | null;
+          if (r?.author_id && r.author_id !== m.author_id) addMin(m.author_id, r.author_id, cid, monthOf(m.ts), 2, 0.75);
+        }
+        if (meAny && (c.shape === 'channel' || c.shape === 'thread') && m.mentions_self === 1 && m.mentions_all === 0 && !self.has(m.author_id)) {
+          addMin(m.author_id, meAny, cid, monthOf(m.ts), 2, 0.5);
+        }
+      }
+    }
+  }
+
+  if (maxRxnRowid > wm.maxRxnRowid) {
+    for (const [a, b, ts, cid] of db
+      .query(
+        `SELECT x.identity_id, m.author_id, m.ts, m.conversation_id FROM reaction x
+         JOIN message m ON m.id = x.message_id
+         WHERE x.rowid > ? AND x.rowid <= ? AND m.author_id IS NOT NULL AND x.identity_id <> m.author_id`,
+      )
+      .values(wm.maxRxnRowid, maxRxnRowid) as [string, string, number, string][]) {
+      addMin(a, b, cid, monthOf(ts), 2, 0.2);
+    }
+  }
+
+  const voice =
+    voiceOn !== wm.voiceOn || maxVoiceRowid !== wm.maxVoiceRowid
+      ? computeVoiceLayer(db, self, bots, placeOf, nowMo, now.getTime())
+      : snap.voice;
+
+  const placesOut: Record<string, AttentionTimePlaceMeta> = {};
+  for (const [pid, meta] of placeMeta) placesOut[pid] = meta;
+  const nextSnap: AttentionTimeSnapshot = {
+    base: dumpAcc(acc),
+    voice,
+    places: placesOut,
+    dmTail,
+    slotTail,
+    smallChannels: [...smallSet],
+  };
+  const nextWm: AttentionTimeWatermark = { nowMo, maxMsgRowid, maxRxnRowid, maxVoiceRowid, voiceOn, selfSig, botSig };
+  const run = materializeRun(nextSnap, self, bots, placeOf, nowMo, t0);
+  return { run, save: { key: ATTENTION_TIME_KEY, version: ATTENTION_TIME_VER, watermark: nextWm, data: nextSnap } };
 }
 
 /**
