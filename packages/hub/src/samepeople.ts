@@ -5,13 +5,18 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
-import { type ClosenessRun, sideCloseness } from './closeness.ts';
+import { type ClosenessRun, MATCH_TIES_KEY, sideCloseness } from './closeness.ts';
+import { MATCH_HISTORY_KEY } from './match-history.ts';
 import { cachedAvatarPath } from './match-vision.ts';
-import { type MatchRun, run as runMatches } from './matches.ts';
+import { type MatchRun, runWithRollups } from './matches.ts';
 import type { People } from './people.ts';
 import type { ReadingPace } from './readingpace.ts';
+import { deleteRollups, readRollup, writeRollup, writeRollups, type RollupSave } from './rollup-cache.ts';
 import type { MergeSnapshot, Store } from './store.ts';
 import type { VisionWorkerReq, VisionWorkerRes } from './vision-worker.ts';
+
+const MATCHES_LAST_KEY = 'same_matches_last';
+const MATCHES_LAST_VER = 1;
 
 type Row = Record<string, any>;
 
@@ -69,7 +74,14 @@ export class SameMatches {
   private undoLog = new Map<string, MergeUndo>();
   private undoSeq = 0;
 
-  constructor(private d: MatchesDeps) {}
+  constructor(private d: MatchesDeps) {
+    // Hydrate the last persisted MatchRun immediately so restarts serve suggestions at once while catching up.
+    const cached = readRollup<{ at: number }, MatchRun>(d.store.db, MATCHES_LAST_KEY, MATCHES_LAST_VER);
+    if (cached) {
+      this.last = cached.data;
+      this.at = cached.watermark.at ?? cached.updatedAt;
+    }
+  }
 
   /** The list, as last worked out; starts a run when there is none or it is old. */
   view(opts: { side?: string } = {}): P.MatchesView {
@@ -182,20 +194,24 @@ export class SameMatches {
   }
 
   private async once() {
-    const r = await this.compute();
+    const { run: r, saves } = await this.compute();
+    const now = Date.now();
     this.last = r;
-    this.at = Date.now();
+    this.at = now;
+    if (saves.length) writeRollups(this.d.store.db, saves, now);
+    writeRollup(this.d.store.db, MATCHES_LAST_KEY, MATCHES_LAST_VER, { at: now }, r, now);
     this.d.log?.(`same person: ${r.suggestions.length} pairs, ${r.groups.length} groups in ${r.ms} ms; ${r.ask.length} for jev, ${r.pictures.length} pictures to hash`);
     if (r.ask.length) void this.askJev(r.ask);
     if (r.embedPictures.length) void this.embedAvatars(r.embedPictures);
   }
 
-  private compute(): Promise<MatchRun> {
-    if (!this.d.file) return Promise.resolve(runMatches(this.d.store.db));
+  private compute(): Promise<{ run: MatchRun; saves: RollupSave[] }> {
+    if (!this.d.file) return Promise.resolve(runWithRollups(this.d.store.db));
     this.worker ??= this.startWorker();
     const w = this.worker;
     return new Promise((resolve, reject) => {
-      w.onmessage = (e: MessageEvent<{ t: 'done'; run: MatchRun } | { t: 'failed'; error: string }>) => (e.data.t === 'done' ? resolve(e.data.run) : reject(new Error(e.data.error)));
+      w.onmessage = (e: MessageEvent<{ t: 'done'; run: MatchRun; saves?: RollupSave[] } | { t: 'failed'; error: string }>) =>
+        e.data.t === 'done' ? resolve({ run: e.data.run, saves: e.data.saves ?? [] }) : reject(new Error(e.data.error));
       w.onerror = (e) => {
         this.worker = null;
         reject(new Error(e.message));
@@ -349,6 +365,7 @@ export class SameMatches {
   /** The demo world was put back as it began (POST /api/demo/reset): what was decided and hashed goes with it. */
   forget(): Promise<void> {
     for (const t of ['match_decision', 'match_model', 'picture_hash', 'picture_embed']) this.d.store.db.run(`DELETE FROM ${t}`);
+    deleteRollups(this.d.store.db, [MATCHES_LAST_KEY, MATCH_HISTORY_KEY, MATCH_TIES_KEY]);
     this.undoLog.clear();
     this.last = null;
     this.at = null;
