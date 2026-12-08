@@ -175,7 +175,8 @@ function opener(key: string, open: () => void): () => void {
   return f;
 }
 
-function EstTime({ min }: { min: number }) {
+/** Render a row's estimated attention duration as a plain span (no component wrapper per row). */
+function estBadge(min: number) {
   const label = formatEstTime(min);
   return (
     <span class="row-est" aria-label={`Estimated time ${label}`} title={`Estimated time: ${label}`}>
@@ -282,7 +283,7 @@ const ConvRow = memo(function ConvRow({
           <span class="row-preview">{preview(c)}</span>
           {u.muted && <Icon name={ruleIcon(lvl.level)} size={12} class="row-muted" />}
           {u.badge ? <Count n={u.badge} /> : u.unread && !u.muted ? <span class="unread-dot" /> : null}
-          {estMin ? <EstTime min={estMin} /> : null}
+          {estMin ? estBadge(estMin) : null}
           {owedSince ? <Owed at={owedSince} p={needsP} /> : null}
         </span>
       </span>
@@ -420,7 +421,7 @@ const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread
             </span>
           ) : null}
           <Count n={n.unread} muted={!n.loud} />
-          {estMin ? <EstTime min={estMin} /> : null}
+          {estMin ? estBadge(estMin) : null}
           {owedSince ? <Owed at={owedSince} p={needsP} /> : null}
         </span>
       </span>
@@ -586,7 +587,7 @@ const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP, estM
             </span>
           )}
           <Count n={t.unread} />
-          {estMin ? <EstTime min={estMin} /> : null}
+          {estMin ? estBadge(estMin) : null}
           {owedSince ? <Owed at={owedSince} p={needsP} /> : null}
         </span>
       </span>
