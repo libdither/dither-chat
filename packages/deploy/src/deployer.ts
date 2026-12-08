@@ -88,7 +88,18 @@ interface Since {
 }
 
 const bun = process.execPath;
-const APPS: App[] = [
+const CHAT_URL = process.env.DITHER_DEPLOY_CHAT_URL?.trim() || 'https://github.com/libdither/dither-chat.git';
+const CHAT_BUILD: string[][] = process.env.DITHER_DEPLOY_CHAT_BUILD
+  ? (JSON.parse(process.env.DITHER_DEPLOY_CHAT_BUILD) as string[][])
+  : [
+      [bun, 'install', '--frozen-lockfile'],
+      [bun, 'run', 'web:build'],
+    ];
+const POLL_MS = Number(process.env.DITHER_DEPLOY_POLL_MS ?? 2000);
+const STEADY_MS = Number(process.env.DITHER_DEPLOY_STEADY_MS ?? 20_000);
+const UP_TIMEOUT_MS = Number(process.env.DITHER_DEPLOY_UP_TIMEOUT_MS ?? 300_000);
+const ONLY_APPS = process.env.DITHER_DEPLOY_APPS?.split(',').filter(Boolean);
+const ALL_APPS: App[] = [
   {
     key: 'accounts',
     name: 'dither-accounts',
@@ -125,27 +136,28 @@ const APPS: App[] = [
     key: 'chat',
     name: 'dither-chat',
     repo: 'libdither/dither-chat',
-    url: 'https://github.com/libdither/dither-chat.git',
+    url: CHAT_URL,
     branch: 'main',
     unit: 'dither-chat.service',
-    build: [[bun, 'install', '--frozen-lockfile'], [bun, 'run', 'web:build']],
+    build: CHAT_BUILD,
     up: async (s) => {
       // A schema change copies the database first (about 20 s on a 2 GB database), then the hub says it is ready.
-      await until(async () => (await hubLogSince(s.hubLogSize)).includes('startup: ready'), 300_000, 'the hub to log "startup: ready"');
-      await until(() => health(`${HUB}/api/health`), 60_000, 'the hub to answer /api/health');
+      await until(async () => (await hubLogSince(s.hubLogSize)).includes('startup: ready'), Math.min(300_000, UP_TIMEOUT_MS), 'the hub to log "startup: ready"');
+      await until(() => health(`${HUB}/api/health`), Math.min(60_000, UP_TIMEOUT_MS), 'the hub to answer /api/health');
       await steady('dither-chat.service', s);
       // Linked to the manager: a hub that cannot reach it still lists its accounts online from before (2026-11-13: it
       // could not load the manager's client from a release folder, and nothing else showed it). A fresh hub's notices
       // say "unreachable" until it has connected and read its grants.
-      await until(hubLinked, 120_000, 'the hub to connect to dither-accounts (its notices access to leave "unreachable")');
+      await until(hubLinked, Math.min(120_000, UP_TIMEOUT_MS), 'the hub to connect to dither-accounts (its notices access to leave "unreachable")');
       // Accounts it restarts after gaps (one per kind at a time) come back first; those still waiting are not counted.
-      await untilOr(async () => (await hubGapRestarts()) === 0, 180_000);
+      await untilOr(async () => (await hubGapRestarts()) === 0, Math.min(180_000, UP_TIMEOUT_MS));
       const gaps = await hubGapRestarts().catch(() => 0);
-      await until(async () => (await onlineAccounts()) >= s.online - gaps, 180_000, `its accounts to be online again (${s.online} before${gaps ? `, ${gaps} still restarting after gaps` : ''})`);
+      await until(async () => (await onlineAccounts()) >= s.online - gaps, Math.min(180_000, UP_TIMEOUT_MS), `its accounts to be online again (${s.online} before${gaps ? `, ${gaps} still restarting after gaps` : ''})`);
       if (gaps) return `${gaps} account${gaps === 1 ? ' was' : 's were'} still being restarted after gaps when the check ended.`;
     },
   },
 ];
+const APPS: App[] = ONLY_APPS?.length ? ALL_APPS.filter((a) => ONLY_APPS.includes(a.key)) : ALL_APPS;
 
 // ---------------------------------------------------------------- small helpers
 
@@ -176,13 +188,13 @@ const git = (dir: string, ...args: string[]) => run(['git', '-C', dir, ...args])
 
 async function until(f: () => boolean | Promise<boolean>, ms: number, what: string) {
   // Never past the check's deadline: the unit kills a run that takes too long (plan.ts deadlines).
-  ms = Math.max(1000, Math.min(ms, checkBy - Date.now()));
+  ms = Math.max(Math.min(ms, 1000), Math.min(ms, checkBy - Date.now()));
   const end = Date.now() + ms;
   while (Date.now() < end) {
     try {
       if (await f()) return;
     } catch {}
-    await Bun.sleep(2000);
+    await Bun.sleep(POLL_MS);
   }
   throw new Error(`timed out after ${Math.round(ms / 1000)} s waiting for ${what}`);
 }
@@ -194,8 +206,8 @@ async function untilOr(f: () => boolean | Promise<boolean>, ms: number, by = che
     try {
       if (await f()) return true;
     } catch {}
-    if (Date.now() + 2000 > end) return false;
-    await Bun.sleep(2000);
+    if (Date.now() + POLL_MS > end) return false;
+    await Bun.sleep(POLL_MS);
   }
 }
 
@@ -272,7 +284,7 @@ const active = (unit: string) => tryRun(['systemctl', '--user', 'is-active', uni
 
 /** Up, and not crashing: still active and not restarted by systemd since, 20 s on. */
 async function steady(unit: string, s: Since) {
-  await Bun.sleep(Math.max(0, Math.min(20_000, checkBy - Date.now())));
+  if (STEADY_MS > 0) await Bun.sleep(Math.max(0, Math.min(STEADY_MS, checkBy - Date.now())));
   if (!active(unit)) throw new Error(`${unit} is not active`);
   if (restarts(unit) > s.restarts) throw new Error(`${unit} crashed and restarted ${restarts(unit) - s.restarts} times`);
 }
@@ -569,6 +581,7 @@ function backup(schemaChanged = false) {
   const out = join(HUB_DATA, 'backups', 'pre-deploy.sqlite');
   const age = existsSync(out) ? Date.now() - statSync(out).mtimeMs : null;
   if (!shouldBackup(age, schemaChanged)) return;
+  mkdirSync(join(HUB_DATA, 'backups'), { recursive: true, mode: 0o700 });
   rmSync(`${out}.new`, { force: true });
   run(['sqlite3', db, `PRAGMA busy_timeout=5000; VACUUM INTO '${out}.new'`], undefined, 600_000);
   renameSync(`${out}.new`, out);
@@ -877,8 +890,8 @@ async function main() {
   const args = process.argv.slice(2).filter((x) => !x.startsWith('--'));
   const state = loadState();
   // A chat check a killed run left is about the release this deployer runs from: the one before judges it.
-  const chat = APPS.find((x) => x.key === 'chat')!;
-  const prevDeployer = state.pending.chat ? join(releaseOf(chat, state.pending.chat.previous), 'packages/deploy/src/deployer.ts') : '';
+  const chat = APPS.find((x) => x.key === 'chat');
+  const prevDeployer = chat && state.pending.chat ? join(releaseOf(chat, state.pending.chat.previous), 'packages/deploy/src/deployer.ts') : '';
   const canResolve = !!prevDeployer && existsSync(prevDeployer) && readFileSync(prevDeployer, 'utf8').includes('resolvePending');
   const from = reexecFrom(state.pending.chat, ownRelease(), canResolve, process.env.DITHER_DEPLOY_REEXEC === '1');
   if (from && !dry) {

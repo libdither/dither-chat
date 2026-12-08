@@ -1121,8 +1121,8 @@ export class HubServer {
 
   /** Who a request is (auth.ts Who), or null: nobody, and only the login's routes and the app's files answer. */
   private whoIs(req: Request, who: string): Who | null {
-    if (this.opts.open) return { kind: 'open' };
     if (this.auth.isToken(bearerOf(req))) return { kind: 'token' };
+    if (this.opts.open) return { kind: 'open' };
     const s = this.auth.session(cookieOf(req), who);
     return s ? { kind: 'session', ...s } : null;
   }
