@@ -30,20 +30,14 @@ function graphCacheKey(s: Store): string {
       `SELECT
          (SELECT COUNT(*) FROM person) AS pc,
          (SELECT COUNT(*) FROM account) AS ac,
-         (SELECT COALESCE(MAX(rowid), 0) FROM identity) AS ir,
          (SELECT COALESCE(MAX(rowid), 0) FROM space) AS sr,
          (SELECT COALESCE(MAX(rowid), 0) FROM space_edge) AS ser,
          (SELECT COALESCE(MAX(rowid), 0) FROM conversation) AS cr,
-         (SELECT COALESCE(MAX(rowid), 0) FROM participant) AS ptr,
-         (SELECT COUNT(*) FROM about) AS abc,
-         (SELECT COALESCE(MAX(fetched_at), 0) FROM about) AS abf,
-         (SELECT COALESCE(MAX(rowid), 0) FROM vantage) AS vr,
          (SELECT COUNT(*) FROM person_link) AS plc,
-         (SELECT COALESCE(SUM(total), 0) FROM member_coverage) AS mcs,
-         (SELECT COALESCE(MAX(rowid), 0) FROM change_log) AS clr`,
+         (SELECT COALESCE(SUM(total), 0) FROM member_coverage) AS mcs`,
     )
     .get() as Row;
-  return `${s.graphRev}|${members}|${voice}|${r.pc}|${r.ac}|${r.ir}|${r.sr}|${r.ser}|${r.cr}|${r.ptr}|${r.abc}|${r.abf}|${r.vr}|${r.plc}|${r.mcs}|${r.clr}`;
+  return `${s.personMergeRev}|${members}|${voice}|${r.pc}|${r.ac}|${r.sr}|${r.ser}|${r.cr}|${r.plc}|${r.mcs}`;
 }
 
 export function peopleGraph(s: Store): P.PeopleGraph {
@@ -248,7 +242,7 @@ export function communities(db: Store['db']) {
 }
 
 /** You: your person's name and picture, else your first account's. */
-function meOf(s: Store, accounts: Row[]): P.PeopleGraph['me'] {
+export function meOf(s: Store, accounts: Row[]): P.PeopleGraph['me'] {
   const p = s.db.query('SELECT name, avatar_url FROM person WHERE is_self = 1 ORDER BY created_at LIMIT 1').get() as Row | null;
   const ids = accounts.map((a) => a.self_identity).filter(Boolean);
   // Your own identities, one with a picture first.

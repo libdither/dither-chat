@@ -71,13 +71,25 @@ describe('graph and matches view caches', () => {
     expect(g2).toBe(g1);
     expect(graphWarmQ).toBeLessThanOrEqual(4);
 
-    // Warm attentionTimeView: second call hits cache with 1 fingerprint query.
+    // Warm attentionTimeView: returns inline metadata (me, members, peopleMeta, at) and hits warm cache with 0 SQL queries.
     const run = attentionTime(store.db, new Date(now));
-    const t1 = attentionTimeView(store, run);
-    const { result: t2, count: timeWarmQ } = countQueries(store, () => attentionTimeView(store, run));
+    const t1 = attentionTimeView(store, run, 1500, now);
+    const { result: t2, count: timeWarmQ } = countQueries(store, () => attentionTimeView(store, run, 1500, now));
     expect(t2).toBe(t1);
-    expect(timeWarmQ).toBe(1);
+    expect(timeWarmQ).toBe(0);
     expect(t1.people.length).toBe(3); // me + a_d + a_s
+    expect(t1.at).toBe(now);
+    expect(t1.me?.name).toBe('Me');
+    expect(t1.members).toBe(false);
+    expect(t1.peopleMeta?.length).toBe(2);
+    expect(t1.peopleMeta?.map((p) => p.name).sort()).toEqual(['Alice D', 'Alice S']);
+
+    // Background sync churn (unrelated identity insert, about refresh, voice change_log) must NOT thrash warm caches.
+    store.ingest(d, { t: 'identity', identity: { nativeId: 'bg_user', displayName: 'Background User' } });
+    store.db.query(`INSERT INTO about (target_id, account_id, data, fetched_at) VALUES (?, ?, '{}', ?)`).run(hubId('idn', 'discord', 'a_d'), d.id, now + 1000);
+    store.db.query(`INSERT INTO change_log (at, target_kind, target_id, field, old, new) VALUES (?, 'identity', ?, 'voice', NULL, NULL)`).run(now + 1000, hubId('idn', 'discord', 'a_d'));
+    expect(peopleGraph(store)).toBe(g1);
+    expect(attentionTimeView(store, run, 1500, now)).toBe(t1);
 
     // Merging the two Alice identities invalidates both caches immediately.
     const p1 = store.ensurePerson(hubId('idn', 'discord', 'a_d'));
@@ -87,15 +99,20 @@ describe('graph and matches view caches', () => {
     expect(g3).not.toBe(g1);
     expect(g3.people.length).toBe(1);
 
-    const t3 = attentionTimeView(store, run);
+    const t3 = attentionTimeView(store, run, 1500, now);
     expect(t3).not.toBe(t1);
     expect(t3.people.length).toBe(2); // me + merged Alice
+    expect(t3.peopleMeta?.length).toBe(1);
+    expect(t3.peopleMeta?.[0].networks.sort()).toEqual(['discord', 'signal']);
 
-    // Toggling retention invalidates peopleGraph immediately.
+    // Toggling retention invalidates both peopleGraph and attentionTimeView immediately.
     store.setRetention({ ...DEFAULT_RETENTION, adversarial: true, members: true });
     const g4 = peopleGraph(store);
     expect(g4).not.toBe(g3);
     expect(g4.members).toBe(true);
+    const t4 = attentionTimeView(store, run, 1500, now);
+    expect(t4).not.toBe(t3);
+    expect(t4.members).toBe(true);
   });
 
   test('SameMatches.view batches side lookups in O(1) queries, skips heavy counts on ?side=, caches full view, and emits onDone', async () => {

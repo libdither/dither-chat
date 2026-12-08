@@ -57,6 +57,7 @@ check(tm.people?.[0] === 'me' && tm.people.length > 1 && tm.pairs.length > 0, '/
   places: tm.places?.length,
   pairsLen: tm.pairs?.length,
 });
+check(Array.isArray(tm.peopleMeta) && tm.peopleMeta.length === tm.people.length - 1 && !!tm.me?.name, '/api/graph/time inlines me and peopleMeta');
 check(!JSON.stringify(tm).match(/"(body|text|bio)"/), 'no message text or profile fields in /api/graph/time');
 
 const { page: p, close } = await launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -104,9 +105,23 @@ try {
   if (shots) await p.shot(`${shots}/after-overview.png`);
   check(true, 'nodes, links, and smooth-min blobs draw on the canvas');
 
-  // Permanent right-hand inspector is visible immediately with perspective overview.
+  // Compact single top bar and permanent right-hand inspector are visible immediately.
+  const barH = await p.eval<number>(`Math.round(document.querySelector('.pgt-bar')?.getBoundingClientRect().height ?? 999)`);
+  check(barH > 0 && barH <= 56, 'compact single top bar stays slim', barH);
   const asideText = await p.eval<string>(`document.querySelector('.pgt-aside')?.innerText ?? ''`);
   check(/overview|closest people/i.test(asideText) && asideText.length > 40, 'permanent inspector renders perspective summary immediately');
+
+  // Hideable sidebar expands canvas width and restores cleanly.
+  const stageWBefore = await p.eval<number>(`Math.round(document.querySelector('.pgt-stage')?.getBoundingClientRect().width ?? 0)`);
+  await click('button[aria-label="Hide sidebar"]');
+  await p.until(`document.querySelector('.pgt-aside')?.classList.contains('hidden')`, 3000);
+  await Bun.sleep(250);
+  const stageWAfter = await p.eval<number>(`Math.round(document.querySelector('.pgt-stage')?.getBoundingClientRect().width ?? 0)`);
+  check(stageWAfter > stageWBefore + 200, 'hiding sidebar expands canvas width', { before: stageWBefore, after: stageWAfter });
+  if (shots) await p.shot(`${shots}/after-no-sidebar.png`);
+  await click('button[aria-label="Show sidebar"]');
+  await p.until(`!document.querySelector('.pgt-aside')?.classList.contains('hidden')`, 3000);
+  await Bun.sleep(200);
 
   // Switching Time / % Share and decay windows works.
   await clickText('.pgt-seg button', '% Share');
@@ -137,6 +152,16 @@ try {
     if (shots) await p.shot(`${shots}/after-pinned.png`);
     const pinText = await p.eval<string>(`document.querySelector('.pgt-aside')?.innerText ?? ''`);
     check(pinText.includes(targetName) && /Profile|View from/i.test(pinText), 'Find pins person in permanent inspector with actions');
+    const quickText = await p.eval<string>(`document.querySelector('.pgt-quick')?.innerText ?? ''`);
+    check(quickText.includes(targetName) && quickText.includes('Profile'), 'pinned person shows floating quick-profile pill on canvas');
+
+    // Quick-profile jump navigates straight to profile, and returning back restores graph cleanly.
+    await clickText('.pgt-quick button', 'Profile');
+    await p.until(`location.hash.startsWith('#/p/') || location.hash.startsWith('#/i/')`, 5000);
+    check(await p.eval<boolean>(`location.hash.startsWith('#/p/') || location.hash.startsWith('#/i/')`), 'floating quick-profile pill jumps directly to profile', await p.eval('location.hash'));
+    await p.eval('history.back()');
+    await p.until(`location.hash === '#/people/graph' && !!document.querySelector('.pgt-cv')`, 5000);
+    check((await p.eval<string>('location.hash')) === '#/people/graph', 'back from profile restores cached graph immediately');
 
     // Switch perspective (POV) to that person.
     await clickText('.pgt-aside button', 'View from');

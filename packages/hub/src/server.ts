@@ -1473,7 +1473,16 @@ export class HubServer {
     // People and the places they share (graph.ts, attention-time.ts, docs/people-graph.md).
     if (path === '/api/graph' && method === 'GET') return ok(peopleGraph(s));
     if (path === '/api/graph/activity' && method === 'GET') return ok(activityView(s, await this.closeness.get()));
-    if (path === '/api/graph/time' && method === 'GET') return ok(attentionTimeView(s, await this.closeness.getTime()));
+    if (path === '/api/graph/time' && method === 'GET') {
+      const { run, at } = await this.closeness.getTimeWithAt();
+      const etag = `W/"${at}-${s.personMergeRev}-${s.recordsMembers() ? 1 : 0}"`;
+      if (req.headers.get('if-none-match') === etag) {
+        return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'private, no-cache' } });
+      }
+      return Response.json(attentionTimeView(s, run, 1500, at), {
+        headers: { ETag: etag, 'Cache-Control': 'private, no-cache' },
+      });
+    }
     // A person's time in voice and who they are closest to (docs/profile.md "Voice", "Close to"), keyed as the graph is.
     if ((m = path.match(/^\/api\/(persons|identities)\/([\w-]+)\/(voice|close)$/)) && method === 'GET') {
       const ids = m[1] === 'persons' ? (s.db.query('SELECT id FROM identity WHERE person_id = ?').all(m[2]) as { id: string }[]).map((r) => r.id) : [m[2]];

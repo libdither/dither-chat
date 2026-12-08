@@ -1400,7 +1400,11 @@ export class Closeness {
   }
 
   async getTime(): Promise<AttentionTimeRun> {
-    if (this.lastTime && Date.now() - this.timeAt < KEEP_MS) return this.lastTime;
+    return (await this.getTimeWithAt()).run;
+  }
+
+  async getTimeWithAt(): Promise<{ run: AttentionTimeRun; at: number }> {
+    if (this.lastTime && Date.now() - this.timeAt < KEEP_MS) return { run: this.lastTime, at: this.timeAt };
     this.runningTime ??= this.runWorker<AttentionTimeRun>('time')
       .then(({ run, save }) => {
         if (save) writeRollup(this.d.store.db, save.key, save.version, save.watermark, save.data);
@@ -1411,7 +1415,9 @@ export class Closeness {
         return run;
       })
       .finally(() => (this.runningTime = null));
-    return this.lastTime ?? this.runningTime;
+    if (this.lastTime) return { run: this.lastTime, at: this.timeAt };
+    const run = await this.runningTime;
+    return { run, at: this.timeAt };
   }
 
   /** Non-blocking read of soft person-graph priors from the cached AttentionTimeRun, refreshing in the background if stale. */

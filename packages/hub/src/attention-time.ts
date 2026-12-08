@@ -19,7 +19,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
-import { communities } from './graph.ts';
+import { communities, meOf } from './graph.ts';
 import { readRollup, tableWatermarks, voiceWatermark, type RollupSave } from './rollup-cache.ts';
 import type { Store } from './store.ts';
 import { together, voiceLogged, voiceStretches } from './voicetime.ts';
@@ -597,12 +597,25 @@ export function attentionTimeIncremental(
         const other = dmOther.get(cid);
         if (other && !bots.has(other)) {
           let prev = dmTail[cid];
+          let backPrev: [number, string] | undefined;
           for (const m of list) {
             if (bots.has(m.author_id)) continue;
-            // Historical backfill before tail -> fall back to full compute for exact session boundaries
             if (prev && m.ts < prev[0]) {
-              const full = fullSnapshot(db, now);
-              return { run: full.run, save: { key: ATTENTION_TIME_KEY, version: ATTENTION_TIME_VER, watermark: full.wm, data: full.snap } };
+              // Historical backfill older than tail: accumulate as its own session stream without a full-table rescan.
+              let dtMin: number;
+              if (backPrev && m.ts - backPrev[0] <= GAP_MS) {
+                dtMin = (m.ts - backPrev[0]) / 60_000;
+                if (m.author_id !== backPrev[1] && dtMin < 0.15) dtMin = 0.15;
+              } else {
+                dtMin = 0.5;
+              }
+              backPrev = [m.ts, m.author_id];
+              if (dtMin > 0) {
+                const mo = monthOf(m.ts);
+                if (self.has(m.author_id)) addMin(meAny, other, cid, mo, 0, dtMin);
+                else addMin(m.author_id, meAny, cid, mo, 0, dtMin);
+              }
+              continue;
             }
             let dtMin: number;
             if (prev && m.ts - prev[0] <= GAP_MS) {
@@ -667,14 +680,29 @@ export function attentionTimeIncremental(
             let minTs = prevTail ? prevTail.minTs : 0;
             let maxTs = prevTail ? prevTail.maxTs : 0;
             let speakers = new Map<string, string>(prevTail ? prevTail.speakers : []);
+            let backSlot = -1;
+            let backMin = 0;
+            let backMax = 0;
+            let backSpeakers = new Map<string, string>();
             for (const m of list) {
               if (bots.has(m.author_id)) continue;
-              if (curSlot !== -1 && m.ts < maxTs) {
-                const full = fullSnapshot(db, now);
-                return { run: full.run, save: { key: ATTENTION_TIME_KEY, version: ATTENTION_TIME_VER, watermark: full.wm, data: full.snap } };
-              }
               const pk = keyPreview.get(m.author_id) ?? m.author_id;
               const s = Math.floor(m.ts / GAP_MS);
+              if (curSlot !== -1 && s < curSlot) {
+                // Historical backfill older than open slot: bucket into local slots without rescanning full history.
+                if (s !== backSlot) {
+                  if (backSlot !== -1) flushSlot({ slot: backSlot, minTs: backMin, maxTs: backMax, speakers: [...backSpeakers.entries()] }, cid, addMin);
+                  backSlot = s;
+                  backMin = m.ts;
+                  backMax = m.ts;
+                  backSpeakers = new Map([[pk, m.author_id]]);
+                } else {
+                  if (m.ts < backMin) backMin = m.ts;
+                  if (m.ts > backMax) backMax = m.ts;
+                  backSpeakers.set(pk, m.author_id);
+                }
+                continue;
+              }
               if (s !== curSlot) {
                 if (curSlot !== -1) flushSlot({ slot: curSlot, minTs, maxTs, speakers: [...speakers.entries()] }, cid, addMin);
                 curSlot = s;
@@ -682,10 +710,12 @@ export function attentionTimeIncremental(
                 maxTs = m.ts;
                 speakers = new Map([[pk, m.author_id]]);
               } else {
-                maxTs = m.ts;
+                if (m.ts < minTs) minTs = m.ts;
+                if (m.ts > maxTs) maxTs = m.ts;
                 speakers.set(pk, m.author_id);
               }
             }
+            if (backSlot !== -1) flushSlot({ slot: backSlot, minTs: backMin, maxTs: backMax, speakers: [...backSpeakers.entries()] }, cid, addMin);
             if (curSlot !== -1) slotTail[cid] = { slot: curSlot, minTs, maxTs, speakers: [...speakers.entries()] };
           }
         }
@@ -736,33 +766,35 @@ export function attentionTimeIncremental(
   return { run, save: { key: ATTENTION_TIME_KEY, version: ATTENTION_TIME_VER, watermark: nextWm, data: nextSnap } };
 }
 
-const TIME_VIEW_CACHE = new WeakMap<Store, { run: AttentionTimeRun; maxPeople: number; key: string; value: P.GraphTime }>();
+const TIME_VIEW_TTL_MS = 5 * 60_000;
+const TIME_VIEW_CACHE = new WeakMap<Store, { run: AttentionTimeRun; maxPeople: number; key: string; cachedAt: number; value: P.GraphTime }>();
 
 function timeViewKey(store: Store): string {
-  const r = store.db
-    .query(`SELECT (SELECT COALESCE(MAX(rowid), 0) FROM identity) AS ir, (SELECT COUNT(*) FROM person) AS pc`)
-    .get() as Row;
-  return `${store.graphRev}|${r.ir}|${r.pc}`;
+  return `${store.personMergeRev}|${store.recordsMembers() ? 1 : 0}`;
 }
 
 /**
  * Projects an AttentionTimeRun onto current person keys (`person_id ?? identity_id`), capping at the top `maxPeople`
  * people (everyone with time with you, plus the most-connected peers in your circle) for GET /api/graph/time.
- * Memoized per `(store, run, maxPeople)` until identities/persons change.
+ * Inlines metadata (`me`, `members`, `peopleMeta`, place icons) for the kept people and places so the graph view
+ * never needs a separate `/api/graph` fetch. Memoized per `(store, run, maxPeople)` until person merges/edits or
+ * retention change, without busting on background sync churn.
  */
-export function attentionTimeView(store: Store, run: AttentionTimeRun, maxPeople = 1500): P.GraphTime {
+export function attentionTimeView(store: Store, run: AttentionTimeRun, maxPeople = 1500, at?: number): P.GraphTime {
+  const now = Date.now();
   const key = timeViewKey(store);
   const hit = TIME_VIEW_CACHE.get(store);
-  if (hit && hit.run === run && hit.maxPeople === maxPeople && hit.key === key) return hit.value;
-  const value = computeAttentionTimeView(store, run, maxPeople);
-  TIME_VIEW_CACHE.set(store, { run, maxPeople, key, value });
+  if (hit && hit.run === run && hit.maxPeople === maxPeople && hit.key === key && now - hit.cachedAt < TIME_VIEW_TTL_MS) return hit.value;
+  const value = computeAttentionTimeView(store, run, maxPeople, at);
+  TIME_VIEW_CACHE.set(store, { run, maxPeople, key, cachedAt: now, value });
   return value;
 }
 
-function computeAttentionTimeView(store: Store, run: AttentionTimeRun, maxPeople = 1500): P.GraphTime {
+function computeAttentionTimeView(store: Store, run: AttentionTimeRun, maxPeople = 1500, at?: number): P.GraphTime {
+  const db = store.db;
   const keyOf = new Map<string, string>();
   const bots = new Set<string>();
-  for (const r of store.db.query('SELECT id, person_id, is_bot FROM identity').all() as Row[]) {
+  for (const r of db.query('SELECT id, person_id, is_bot FROM identity').all() as Row[]) {
     keyOf.set(r.id as string, (r.person_id as string | null) ?? (r.id as string));
     if (r.is_bot) bots.add(r.id as string);
   }
@@ -878,5 +910,110 @@ function computeAttentionTimeView(store: Store, run: AttentionTimeRun, maxPeople
     pairs.push(ia, ib, mo, abPct, rows.length / (1 + NK * 3), ...rows);
   }
 
-  return { people, places, pairs };
+  // Targeted metadata for ONLY the kept people (<= maxPeople) and places so GraphView skips /api/graph.
+  const members = store.recordsMembers();
+  const accounts = db.query('SELECT id, self_identity FROM account ORDER BY position, created_at').all() as Row[];
+  const accIx = new Map(accounts.map((a, i) => [a.id as string, i]));
+  const me = meOf(store, accounts);
+
+  const peopleMeta: P.GraphTimePerson[] = [];
+  if (keep.length) {
+    const keepJson = JSON.stringify(keep);
+    const personRows = new Map<string, Row>(
+      (db.query('SELECT id, name, avatar_url FROM person WHERE id IN (SELECT value FROM json_each(?))').all(keepJson) as Row[]).map((r) => [r.id as string, r]),
+    );
+    const byKey = new Map<string, Row[]>();
+    const keptIdentIds: string[] = [];
+    for (const r of db
+      .query(
+        `SELECT id, network, display_name, handle, person_id, avatar_url, seen_via FROM identity
+         WHERE person_id IN (SELECT value FROM json_each(?)) OR id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(keepJson, keepJson) as Row[]) {
+      const k = (r.person_id as string | null) ?? (r.id as string);
+      let l = byKey.get(k);
+      if (!l) byKey.set(k, (l = []));
+      l.push(r);
+      keptIdentIds.push(r.id as string);
+    }
+    const dmByKey = new Map<string, number[]>();
+    if (keptIdentIds.length) {
+      const idnJson = JSON.stringify(keptIdentIds);
+      for (const r of db
+        .query(
+          `SELECT p.identity_id, v.account_id FROM participant p
+           JOIN conversation c ON c.id = p.conversation_id AND c.shape = 'direct'
+           JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = c.id
+           WHERE p.identity_id IN (SELECT value FROM json_each(?))`,
+        )
+        .all(idnJson) as Row[]) {
+        const k = mapKey(r.identity_id as string);
+        const ai = accIx.get(r.account_id as string);
+        if (ai === undefined) continue;
+        let l = dmByKey.get(k);
+        if (!l) dmByKey.set(k, (l = []));
+        if (!l.includes(ai)) l.push(ai);
+      }
+    }
+    for (const k of keep) {
+      const pRow = personRows.get(k);
+      const list = byKey.get(k) ?? [];
+      const networks = [...new Set(list.map((x) => x.network as P.Network))];
+      const withPic = list.find((x) => x.avatar_url);
+      const pic = store.mediaUrl(pRow?.avatar_url ?? withPic?.avatar_url, (withPic ?? list[0])?.seen_via);
+      peopleMeta.push({
+        id: k,
+        ...(pRow ? {} : { identity: true as const }),
+        name: (pRow?.name ?? list[0]?.display_name ?? list[0]?.handle ?? 'Someone') as string,
+        networks,
+        dm: dmByKey.get(k) ?? [],
+        ...(pic ? { pic } : {}),
+      });
+    }
+  }
+
+  // Targeted icons & member totals for ONLY the places referenced in this view.
+  const spaceIds = places.filter((p) => p.kind === 'space').map((p) => p.id);
+  const groupIds = places.filter((p) => p.kind === 'group').map((p) => p.id);
+  const fallbackAcc = (accounts[0]?.id as string | undefined) ?? null;
+  if (spaceIds.length) {
+    const spJson = JSON.stringify(spaceIds);
+    for (const r of db
+      .query(
+        `SELECT s.id, s.icon_url,
+                (SELECT v.account_id FROM vantage v WHERE v.target_kind = 'space' AND v.target_id = s.id LIMIT 1) AS acc
+         FROM space s WHERE s.id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(spJson) as Row[]) {
+      const q = placeAt.get(r.id as string);
+      if (q === undefined) continue;
+      const pic = r.icon_url ? store.mediaUrl(r.icon_url, (r.acc as string | null) ?? fallbackAcc) : null;
+      if (pic) places[q].pic = pic;
+    }
+    if (members) {
+      for (const r of db
+        .query('SELECT space_id, total FROM member_coverage WHERE total IS NOT NULL AND space_id IN (SELECT value FROM json_each(?))')
+        .all(spJson) as Row[]) {
+        const q = placeAt.get(r.space_id as string);
+        if (q !== undefined && places[q].total === undefined) places[q].total = r.total as number;
+      }
+    }
+  }
+  if (groupIds.length) {
+    const grJson = JSON.stringify(groupIds);
+    for (const r of db
+      .query(
+        `SELECT c.id, c.avatar_url,
+                (SELECT v.account_id FROM vantage v WHERE v.target_kind = 'conversation' AND v.target_id = c.id LIMIT 1) AS acc
+         FROM conversation c WHERE c.id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(grJson) as Row[]) {
+      const q = placeAt.get(r.id as string);
+      if (q === undefined) continue;
+      const pic = r.avatar_url ? store.mediaUrl(r.avatar_url, (r.acc as string | null) ?? fallbackAcc) : null;
+      if (pic) places[q].pic = pic;
+    }
+  }
+
+  return { people, places, pairs, me, members, peopleMeta, ...(at ? { at } : {}) };
 }
