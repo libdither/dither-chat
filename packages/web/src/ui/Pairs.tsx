@@ -16,8 +16,9 @@ import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { badgeDiffers, cameFromThem, headIdents, lastRouteTells, leadTells, tagTells, tagText, tells, yourAccount, yourName, type HeadName, type RouteKey, type Side } from '../chatroutes.ts';
 import { ago, hueOf, initials } from '../format.ts';
-import { convLabel, identityName, netColor, netName, visibleAccount } from '../model.ts';
+import { convLabel, identityName, netColor, netName, selfNameParts, visibleAccount } from '../model.ts';
 import { phone } from '../phone.ts';
+import { selfDisplayState } from '../selfdisplay.ts';
 import { api, db, go, isSelfIdentity, metaRev, pref, setPrefs, timelineKey, timelines } from '../state.ts';
 import { Avatar, Count, FromChips, Menu, NetBadge, NetGlyph } from './bits.tsx';
 import { TimerLabel } from './Disappearing.tsx';
@@ -103,20 +104,34 @@ export function RouteTag({ c, directs, side, onPick }: { c: P.ConversationView; 
  * the same name (chatroutes.ts headIdents). Keyed by identity. Someone else in a DM (a bot) is not in it.
  */
 export function headNames(convIds: string[]): Map<string, { name: string; ident?: string }> {
+  selfDisplayState.value; // redraw multi-route heads when the self name mode changes
   const theirs: HeadName[] = [];
   const mine: HeadName[] = [];
+  const mineSub = new Map<string, string>();
   const head = (i: P.IdentityView): HeadName => ({ id: i.id, network: i.network, name: identityName(i.id), ident: i.handle ?? i.nativeId });
+  const myHead = (i: P.IdentityView): HeadName => {
+    const parts = selfNameParts(i.id, true);
+    if (parts.sub) mineSub.set(i.id, parts.sub);
+    const acct = identityName(i.id);
+    const disambig = acct.toLowerCase() !== parts.name.toLowerCase() ? acct : (i.handle ?? i.nativeId);
+    return { id: i.id, network: i.network, name: parts.name, ident: disambig };
+  };
   for (const id of convIds) {
     const c = db.conversations.get(id);
     if (!c) continue;
     const p = pairOf(c);
     if (p.theirs) theirs.push(head(p.theirs));
-    if (p.mine) mine.push(head(p.mine));
+    if (p.mine) mine.push(myHead(p.mine));
   }
   const out = new Map<string, { name: string; ident?: string }>();
   for (const side of [theirs, mine]) {
     const idents = headIdents(side);
-    for (const a of side) out.set(a.id, idents.has(a.id) ? { name: a.name, ident: idents.get(a.id) } : { name: a.name });
+    for (const a of side) {
+      const sub = mineSub.get(a.id);
+      const extra = idents.get(a.id);
+      const ident = sub && extra && sub.toLowerCase() !== extra.toLowerCase() ? `${sub} · ${extra}` : (sub ?? extra);
+      out.set(a.id, ident ? { name: a.name, ident } : { name: a.name });
+    }
   }
   return out;
 }

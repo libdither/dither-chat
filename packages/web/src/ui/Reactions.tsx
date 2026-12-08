@@ -870,7 +870,7 @@ function Reactors({ m, reactionKey, style, anchor, onClose }: { m: P.MessageView
     el.style.top = `${anchor.top - 8 >= h ? anchor.top - h - 6 : Math.min(innerHeight - h - 8, anchor.bottom + 6)}px`;
   });
   const unknown = count - ids.length;
-  const nameOf = (id: string) => (isSelfIdentity(id) ? 'You' : authorName(id));
+  const nameOf = (id: string) => authorName(id);
   // When each reacted (docs/reactions.md "When"): you first, then the earliest; no time means it was there before the hub saw the message.
   const when = new Map(ids.map((id) => [id, reactedAt(v, id)]));
   const order = [...ids].sort((a, b) => +isSelfIdentity(b) - +isSelfIdentity(a) || (when.get(a)?.at ?? -Infinity) - (when.get(b)?.at ?? -Infinity));

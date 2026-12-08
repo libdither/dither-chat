@@ -32,7 +32,7 @@ import {
   type TimeBucket,
 } from '../elsewhere.ts';
 import { renderMarkdown } from '../markdown.ts';
-import { authorName, identityName } from '../model.ts';
+import { authorName } from '../model.ts';
 import { isPicture } from '../pictures.ts';
 import { connected, db, isSelfIdentity, loadTimeline, pref, timelineKey, timelineRev, timelines } from '../state.ts';
 import { NetGlyph } from './bits.tsx';
@@ -205,7 +205,7 @@ function mdContextOf(network: P.Network) {
     user: (nativeId: string) => {
       const id = db.identityByNative.get(`${network}:${nativeId}`);
       if (!id) return null;
-      return { name: isSelfIdentity(id) ? identityName(id) : authorName(id), self: isSelfIdentity(id) };
+      return { name: authorName(id), self: isSelfIdentity(id) };
     },
     room: (nativeId: string) => {
       for (const c of db.conversations.values()) if (c.network === network && c.nativeId === nativeId) return c.name;
@@ -214,7 +214,7 @@ function mdContextOf(network: P.Network) {
     person: (id: string) => db.persons.get(id)?.name ?? null,
     identity: (id: string) => {
       const i = db.identities.get(id);
-      return i ? { name: isSelfIdentity(id) ? identityName(id) : authorName(id), network: i.network } : null;
+      return i ? { name: authorName(id), network: i.network } : null;
     },
   };
 }

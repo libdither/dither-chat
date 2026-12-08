@@ -28,7 +28,6 @@ import {
   effectiveLevel,
   frozenPlaceOf,
   heldHere,
-  identityName,
   netName,
   peerIdentity,
   faceOf,
@@ -36,6 +35,7 @@ import {
   ruleIcon,
   ruleName,
   ruleOn,
+  selfNameParts,
   visibleAccount,
 } from '../model.ts';
 import {
@@ -442,7 +442,7 @@ function useMdContext(network: P.Network) {
     user: (nativeId: string) => {
       const id = db.identityByNative.get(`${network}:${nativeId}`);
       if (!id) return null;
-      return { name: isSelfIdentity(id) ? identityName(id) : authorName(id), self: isSelfIdentity(id) };
+      return { name: authorName(id), self: isSelfIdentity(id) };
     },
     room: (nativeId: string) => {
       const c = convByNative(network, nativeId);
@@ -896,10 +896,12 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   const hover = !touchOnly.value;
   const author = m.authorId ? db.identities.get(m.authorId) : null;
   const self = isSelfIdentity(m.authorId);
-  // In a person's chat, each account by its own name and picture (`who`); elsewhere theirs by the person's name.
-  const name = who ?? (self ? identityName(m.authorId) || 'You' : authorName(m.authorId));
+  const selfHead = self && who === undefined ? selfNameParts(m.authorId) : null;
+  // In a person's chat, each account by its own name and picture (`who`); elsewhere by the person's (or your self display mode).
+  const name = who ?? (selfHead ? selfHead.name : authorName(m.authorId));
+  const ident = whoIdent ?? selfHead?.sub;
   // Their face elsewhere (model.ts faceOf): with the network's badge where the picture is from another network's account.
-  const face = who !== undefined ? null : faceOf(m.authorId);
+  const face = who !== undefined && !self ? null : faceOf(m.authorId);
   const picture = face ? face.url : author?.avatar;
   const faceElsewhere = !!face?.network && face.network !== m.network && !self;
   const conv = net || tag ? convById(m.conversationId) : undefined;
@@ -979,7 +981,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
           </span>
         ) : (
           <button class="avatar-btn" data-identity={m.authorId ?? undefined} onClick={() => openProfile(m.authorId)} aria-label={`Profile of ${name}`}>
-            <Avatar id={(who !== undefined ? m.authorId : face?.id) || m.authorId || m.id} name={name} url={picture} size={36} network={net || faceElsewhere ? m.network : undefined} accountIds={net ? conv?.vantages.map((v) => v.accountId) : undefined} />
+            <Avatar id={(face ? face.id : m.authorId) || m.authorId || m.id} name={name} url={picture} size={36} network={net || faceElsewhere ? m.network : undefined} accountIds={net ? conv?.vantages.map((v) => v.accountId) : undefined} />
           </button>
         )}
       </div>
@@ -991,9 +993,9 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             <span class={`msg-author ${self ? 'self' : ''}`} data-identity={m.authorId ?? undefined} role="link" tabindex={0} onClick={() => openProfile(m.authorId)} onKeyDown={(e) => e.key === 'Enter' && openProfile(m.authorId)} title={author ? `${author.nickname ? `${author.nickname} (your nickname; their name: ${author.displayName ?? author.handle ?? author.nativeId})` : (author.displayName ?? '')} ${author.handle ? '· ' + author.handle : ''} on ${netName(author.network)}` : ''}>
               {name}
             </span>
-            {whoIdent && (
+            {ident && (
               <span class="msg-ident" title={`${name} on ${netName(m.network)}`}>
-                {whoIdent}
+                {ident}
               </span>
             )}
             {author?.isBot && <span class="bot-tag">BOT</span>}

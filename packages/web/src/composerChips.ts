@@ -14,8 +14,8 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { insideCode } from './emojiComplete.ts';
-import { authorName, identityName, netName } from './model.ts';
-import { db, isSelfIdentity } from './state.ts';
+import { authorName, netName } from './model.ts';
+import { db } from './state.ts';
 
 const TAG = 0xe0000;
 /** The cancel tag, which ends a chip. */
@@ -136,7 +136,7 @@ export const nameOf =
       return i ? `@${authorName(i.id)} · ${netName(i.network)}` : null;
     }
     const id = network && !token.startsWith('<@&') ? db.identityByNative.get(`${network}:${token.slice(2, -1).replace(/^!/, '')}`) : undefined;
-    return id ? `@${isSelfIdentity(id) ? identityName(id) : authorName(id)}` : null;
+    return id ? `@${authorName(id)}` : null;
   };
 
 /** Where a chip opens: the person's page, or the account's. */

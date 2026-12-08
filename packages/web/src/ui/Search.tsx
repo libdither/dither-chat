@@ -288,7 +288,7 @@ function Places({ found, skip, max }: { found: P.PersonHit[]; skip: Set<string>;
         const p = i?.personId ? db.persons.get(i.personId) : undefined;
         return (
           <Menuable build={() => (p ? personMenu(p) : identityMenu(id))}>{(ctx) => <button class="search-place" onClick={() => openProfile(id)} {...ctx}>
-            <Avatar id={p?.id ?? id} name={authorName(id)} url={p?.avatar ?? i?.avatar} size={24} network={p ? undefined : i?.network} /> {authorName(id)}{' '}
+            <Avatar id={faceOf(id).id || id} name={authorName(id)} url={faceOf(id).url} size={24} network={p ? undefined : i?.network} /> {authorName(id)}{' '}
             <small>{match ? <Snippet text={match} network={i?.network ?? 'discord'} /> : p ? 'Person' : 'Seen in chats'}</small>
           </button>}</Menuable>
         );

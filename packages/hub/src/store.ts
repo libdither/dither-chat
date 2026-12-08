@@ -464,6 +464,7 @@ export class Store {
       this.sourceNames();
       this.nicknamesToAccounts();
       this.facesOnce();
+      this.selfFaceOnce();
       this.forgetGoneSeenVia();
       this.releaseGoneSelfOnce();
       this.bandsWithoutNextLook();
@@ -630,6 +631,24 @@ export class Store {
   }
 
   /**
+   * Your own person also has a face (docs/profile.md, "Which account speaks for them"), so its default name and
+   * picture can be chosen from your accounts or given a custom default name. On existing hubs, keep the account whose
+   * name matches what `per_self` already showed.
+   */
+  private selfFaceOnce() {
+    if (this.db.query(`SELECT 1 FROM meta WHERE key = 'self_person_face'`).get()) return;
+    const norm = (x: unknown) => (typeof x === 'string' ? x.trim().toLowerCase().replace(/^@/, '') : null);
+    for (const p of this.db.query(`SELECT id, name FROM person WHERE is_self = 1 AND face_id IS NULL`).all() as Row[]) {
+      const ids = this.db.query('SELECT * FROM identity WHERE person_id = ?').all(p.id) as Row[];
+      if (!ids.length) continue;
+      const named = ids.find((i) => shownName(i) === p.name) ?? ids.find((i) => [i.display_name, i.handle].some((n) => norm(n) === norm(p.name)));
+      if (named) this.db.query('UPDATE person SET face_id = ? WHERE id = ?').run(named.id, p.id);
+      this.refreshFace(p.id);
+    }
+    this.db.query(`INSERT INTO meta (key, value) VALUES ('self_person_face', ?)`).run(String(Date.now()));
+  }
+
+  /**
    * Nicknames belong to accounts since 2026-11-11, once: a person you had named (`user`) gives that name to each of
    * their accounts that has none of its own, and their name is then made from their accounts' names again.
    */
@@ -724,12 +743,13 @@ export class Store {
         .get(id);
     for (const id of gone) {
       this.db.query('UPDATE identity SET person_id = NULL WHERE id = ?').run(id);
-      this.db.query('UPDATE person SET face_id = NULL WHERE id = ? AND face_id = ?').run(self, id);
+      this.db.query('UPDATE person SET face_id = NULL, face_pinned = 0 WHERE id = ? AND face_id = ?').run(self, id);
       this.db.query('UPDATE person SET picture_identity_id = NULL WHERE id = ? AND picture_identity_id = ?').run(self, id);
       this.db.query('UPDATE person SET name_identity_id = NULL, name_field = NULL WHERE id = ? AND name_identity_id = ?').run(self, id);
       this.dirty.identities.add(id);
       if (seen(id)) this.ensurePerson(id);
     }
+    this.refreshFace(self);
     this.dirty.persons.add(self);
     this.touchDirectsOf(self);
     this.personsChanged?.([self]);
@@ -1538,6 +1558,7 @@ export class Store {
       this.db.query('INSERT OR IGNORE INTO person (id, name, is_self, created_at) VALUES (?, ?, 1, ?)').run(pid, f.displayName ?? f.handle ?? 'You', Date.now());
     }
     this.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(pid, identityId);
+    this.refreshFace(pid);
     this.dirty.persons.add(pid);
     this.dirty.identities.add(identityId);
   }
@@ -1593,15 +1614,14 @@ export class Store {
 
   /**
    * A person's name and picture, made again from their face (docs/chats.md, Names): the one account they are shown
-   * by, its name as you see it (your nickname for the person, else the name you chose while that account has it) and
-   * its picture (the picture account's
-   * when you chose one), else the picture of another of theirs you talked with last. The face
-   * stays until you pin another, it leaves them, or (`rechoose`) you ask the hub to choose again; a new one is chosen by
-   * chooseFace. Your own person is named by your accounts' networks, not here.
+   * by, its name as you see it (your nickname or default name for the person, else the name you chose while that
+   * account has it) and its picture (the picture account's when you chose one), else the picture of another of theirs
+   * you talked with last. The face stays until you pin another, it leaves them, or (`rechoose`) you ask the hub to
+   * choose again; a new one is chosen by chooseFace.
    */
   private refreshFace(pid: string, rechoose = false) {
     const p = this.db.query('SELECT name, avatar_url, face_id, face_pinned, picture_identity_id, name_identity_id, name_field, nickname, manual, name_source, is_self FROM person WHERE id = ?').get(pid) as Row | null;
-    if (!p || p.is_self) return;
+    if (!p) return;
     const ids = this.db.query('SELECT id, nickname, display_name, handle, native_id, avatar_url, updated_at FROM identity WHERE person_id = ?').all(pid) as Row[];
     if (!ids.length) return;
     const kept = ids.find((i) => i.id === p.face_id);
@@ -1616,13 +1636,13 @@ export class Store {
     }
     const several = ids.length > 1;
     const chosen = ids.find((i) => i.id === p.name_identity_id);
-    const next = { name: (p.nickname as string | null) || (chosen && nameIn(chosen, p.name_field)) || shownName(face), avatar_url: avatar, face_id: face.id, face_pinned: pinned ? 1 : 0, manual: several ? 1 : 0, name_source: several ? 'merge' : 'network' };
+    const next = { name: (p.nickname as string | null) || (chosen && nameIn(chosen, p.name_field)) || shownName(face), avatar_url: avatar, face_id: face.id, face_pinned: pinned ? 1 : 0, manual: p.is_self ? p.manual : several ? 1 : 0, name_source: several ? 'merge' : 'network' };
     if ((Object.keys(next) as (keyof typeof next)[]).every((k) => p[k] === next[k])) return;
     this.db
       .query('UPDATE person SET name = ?, avatar_url = ?, face_id = ?, face_pinned = ?, manual = ?, name_source = ? WHERE id = ?')
       .run(next.name, next.avatar_url, next.face_id, next.face_pinned, next.manual, next.name_source, pid);
     this.dirty.persons.add(pid);
-    if (p.name !== next.name) this.touchDirectsOf(pid);
+    if (!p.is_self && p.name !== next.name) this.touchDirectsOf(pid);
   }
 
   /**
@@ -1675,12 +1695,12 @@ export class Store {
   }
 
   /**
-   * Your nickname for a person (docs/chats.md, Names), or none (null or empty): no account's, only you see it, it is
-   * never sent to a network, and it shows over every name of their accounts, taking the place of a name you chose
-   * from one. False for no such person, or your own.
+   * Your nickname for a person (or custom default name for yourself; docs/chats.md, Names), or none (null or empty):
+   * no account's, only you see it, it is never sent to a network, and it shows over every name of their accounts,
+   * taking the place of a name you chose from one. False for no such person.
    */
   setPersonNickname(pid: string, nickname: string | null): boolean {
-    if (!this.db.query('SELECT 1 FROM person WHERE id = ? AND is_self = 0').get(pid)) return false;
+    if (!this.db.query('SELECT 1 FROM person WHERE id = ?').get(pid)) return false;
     const text = nickname?.trim().slice(0, 200) || null;
     if (text) this.db.query('UPDATE person SET nickname = ?, name_identity_id = NULL, name_field = NULL WHERE id = ?').run(text, pid);
     else this.db.query('UPDATE person SET nickname = NULL WHERE id = ?').run(pid);

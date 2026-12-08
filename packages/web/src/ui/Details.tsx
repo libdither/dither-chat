@@ -1,8 +1,8 @@
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, RULE_LABEL, RULE_LEVELS } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
-import { AUTOMATIC, AUTOMATIC_HELP, RULE_HELP, communitiesOf, convLabel, convTitle, deepLink, directsOf, effectiveLevel, identityName, kindLabel, linkOpensIn, netName, placeConv, ruleHelp, ruleIcon, ruleName, ruleOn, threadsOf, threadWords } from '../model.ts';
-import { api, db, go, isSelfIdentity, openProfile, rev, setRule } from '../state.ts';
+import { AUTOMATIC, AUTOMATIC_HELP, RULE_HELP, authorName, communitiesOf, convLabel, convTitle, deepLink, directsOf, effectiveLevel, faceOf, identityName, kindLabel, linkOpensIn, netName, placeConv, ruleHelp, ruleIcon, ruleName, ruleOn, threadsOf, threadWords } from '../model.ts';
+import { api, db, go, isSelfIdentity, metaRev, openProfile, rev, setRule } from '../state.ts';
 import { AccountChip, Avatar, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
@@ -44,6 +44,7 @@ const ORDER = ['this conversation', 'thread parent', 'section', 'server / space'
 
 export function ConversationDetails({ convId }: { convId: string }) {
   rev.value;
+  metaRev.value;
   const c = db.conversations.get(convId);
   if (!c) return null;
   const eff = effectiveLevel(c);
@@ -177,11 +178,13 @@ export function ConversationDetails({ convId }: { convId: string }) {
               {parts.map((i) => {
                 const p = i.personId ? db.persons.get(i.personId) : null;
                 const self = isSelfIdentity(i.id);
+                const face = faceOf(i.id);
+                const name = authorName(i.id);
                 return (
                   <Menuable build={() => identityMenu(i.id)}>{(ctx) => <button class="member" onClick={() => openProfile(i.id)} {...ctx}>
-                    <Avatar id={p?.id ?? i.id} name={p?.name ?? identityName(i.id)} url={p?.avatar ?? i.avatar} size={28} />
+                    <Avatar id={face.id || i.id} name={name} url={face.url} size={28} />
                     <span>
-                      <b>{self ? 'You' : (p?.name ?? identityName(i.id))}</b>
+                      <b>{self ? `${name} (you)` : name}</b>
                       <small>{i.handle ?? i.nativeId}</small>
                     </span>
                     {p && !self && p.identityIds.length > 1 && (

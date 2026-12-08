@@ -121,7 +121,10 @@ the one that went.
 
 **One face everywhere.** Wherever a person's account shows outside its own tile (message heads in a group or channel,
 reactions, call faces, the ringing card, search results, feed posts), it is drawn with the person's picture and the
-initials' colour of the person, not the account (`faceOf` in `model.ts`). In a message head the picture gets the
+initials' colour of the person, not the account (`faceOf` in `model.ts`). Your own accounts follow your **How you
+appear** settings on your profile (`ArrangeSettings.selfName` and `selfPicture`, docs/profile.md): by default your
+default profile name and picture show across all of your accounts, or you can choose platform-specific names/pictures
+or a combination. In a message head the picture gets the
 network's badge only when it came from another network's account, so a Discord message from Kit with Kit's Telegram
 picture says it was written on Discord. A group with no name of its own is titled with its first three people's names
 as their messages name them (`convTitle`).
@@ -156,7 +159,8 @@ the account's own beneath it, muted ("their name: kitty"). The menu of an author
 that account. Your nickname for the person is typed in the field the pencil by the name at the top of their profile
 opens (docs/profile.md, "Choosing from the hero"), with Set Nickname… and Remove Nickname for it under More; a chat of
 one route has the pencil by its name, for the person at the other end. A chat of several routes has none in its header
-(it links to the profile). Leaving an editor empty takes the nickname away. Your own accounts and person take none.
+(it links to the profile). Leaving an editor empty takes the nickname away. Your own profile uses the same hero picker
+for your default name; individual accounts of yours do not take separate local nicknames.
 
 `person.name_source` says where a person's name came from:
 

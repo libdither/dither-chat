@@ -14,6 +14,7 @@ import { BRIDGE_MIDS, CALL_INPUT_DEFAULT, callInput, NETWORK_META } from '@dithe
 import { AUTO_GATE_DB, type CallControl, type CallStatus, controlsFor, featuredPicker, levelShown, smoothLevel, speakingHold, stageCan, statusFor, talkGate } from './callmarks.ts';
 import { requestsOf } from './room.ts';
 import { playCallSound, preloadCallSounds, soundLog } from './callsounds.ts';
+import { selfName } from './model.ts';
 import { changed, db, isSelfIdentity, pref, toast } from './state.ts';
 
 export interface CallStats {
@@ -620,10 +621,11 @@ export function isCallSelf(call: Pick<ActiveCall, 'accountId'>, identityId: stri
   return db.accounts.get(call.accountId)?.selfIdentityId === identityId;
 }
 
-/** A person in a call, by name: another of the owner's own accounts is named as that account, not "You". */
+/** A person in a call, by name: your own accounts follow your self name mode. */
 export function callName(identityId: string): string {
+  if (isSelfIdentity(identityId)) return selfName(identityId);
   const i = db.identities.get(identityId);
-  const person = i?.personId && !isSelfIdentity(identityId) ? db.persons.get(i.personId) : null;
+  const person = i?.personId ? db.persons.get(i.personId) : null;
   return person?.name ?? i?.displayName ?? i?.handle ?? 'Someone';
 }
 
