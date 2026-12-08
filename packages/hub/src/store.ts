@@ -142,15 +142,25 @@ export interface StoredLoud extends P.LoudView {
   part?: { intimacy: number; recent: number; habit: number };
   why?: string[];
   moment?: string[];
-  /** Physical value-of-attention shadow decision (value.ts): recorded beside loudness.ts, never decides yet. */
+  /** Physical value-of-attention decision (value.ts): decides live when valueLive is on. */
   shadowVal?: ValueDecision;
+  /** Legacy loudness.ts band kept beside value.ts for ongoing live comparison. */
+  legacyBand?: P.LoudBand;
 }
 
 /** A stored loudness as the Why sheet shows it. */
 export function loudViewOf(raw: string): P.LoudView | null {
   const v = json<StoredLoud | null>(raw, null);
   if (!v || typeof v.loudness !== 'number') return null;
-  return { loudness: v.loudness, band: v.band, live: !!v.live, ...(v.rule ? { rule: v.rule } : {}), ...(v.parts ? { parts: v.parts } : {}), reasons: v.reasons ?? [] };
+  return {
+    loudness: v.loudness,
+    band: v.band,
+    live: !!v.live,
+    ...(v.rule ? { rule: v.rule } : {}),
+    ...(v.parts ? { parts: v.parts } : {}),
+    ...(v.shadowVal ? { value: v.shadowVal } : {}),
+    reasons: v.reasons ?? [],
+  };
 }
 
 /**

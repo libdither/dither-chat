@@ -63,13 +63,15 @@ The decision codes stay the tiers' (`push`, `quiet`, `digest`, `drop`): with the
 `quiet`, the inbox `digest`, unread `drop`. A message's `triage` carries `loudness`, the number; its bell fetches the
 whole of it (`GET /api/messages/:id/loudness`: band, parts and reasons).
 
-**Physical value-of-attention shadow (`value.ts`).** Alongside `loudness.ts`, triage evaluates `scoreValue()` in shadow
-and records `shadowVal` inside `triage.loud_view` (never changing live decisions or the client's `LoudView`). It
-measures spoilage over delay in endorsed attention minutes against 100% inferred attention pricing (`lambda`,
-`switchMin` from desktop activity, in-chat state, cyclic time of day, and sound bursts), graph-smoothed value
-multipliers, and effective independence (`n_eff`). Compare live vs shadow and run leave-one-module-out ablations with
-`bun scripts/attention-eval.ts --snapshot --ablate --diagnose` (and see live shadow counts in
-`bun scripts/notif-status.ts --snapshot`).
+**Physical value-of-attention engine (`value.ts`, `hindsight.ts`).** By default (`DITHER_VALUE_LIVE !== '0'`),
+`scoreValue()` decides the four bands (`sound`, `show`, `inbox`, `unread`) directly using physical units: spoilage over
+delay in endorsed attention minutes against 100% inferred attention pricing (`lambda >= 1`, `switchMin >= 0.1` from
+desktop activity, in-chat state, cyclic time of day, and sound bursts), graph-smoothed value multipliers, and effective
+independence (`n_eff`). Desk-softened sounds preserve `deskToast` (phone stays silent, active desktop still toasts).
+The Why sheet shows the physical balance sheet (`LoudView.value`), and `hindsight.ts` attaches blind in-chat EVOI
+questions (`? ~Nm`) directly to high-leverage chats (zero check-in notifications; 20% uniform audit for unbiased Return
+on Attention on **Your attention**). Compare live vs legacy loudness with
+`bun scripts/attention-eval.ts --snapshot --ablate --diagnose` and `bun scripts/notif-status.ts --snapshot`.
 
 **Next look went** (2026-11-25). There was a fifth band, 30 to 55, held for one silent bundle when you unlocked the
 phone, opened the app or at set times. It is gone, with its unlock and set-time sending and its settings: what fell in

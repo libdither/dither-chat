@@ -728,6 +728,7 @@ export const sameView = (a: P.AttentionView, b: P.AttentionView) =>
   a.replyMark === b.replyMark &&
   a.needsReply === b.needsReply &&
   sameEst(a.estMin, b.estMin) &&
+  a.question?.id === b.question?.id &&
   sameShadow(a.shadow, b.shadow) &&
   a.reasons.join('\n') === b.reasons.join('\n');
 
@@ -760,6 +761,8 @@ export class Attention {
   affinityOf?: (cid: string, peer: string | null) => number;
   /** Cached soft person-graph priors (closeness.ts `peekPriors`), for graph-aware reply scoring and fitting. */
   priorsOf?: () => GraphPriors | null;
+  /** Optional blind in-chat EVOI question lookup (hindsight.ts). */
+  questionOf?: (cid: string, now: number) => { id: string; evoiMin: number; dropPct: number } | null;
   private timeModel: TimeCostModel | null = null;
   private timeModelAt = 0;
   /** Other rows of the inbox: mail threads (mail/attention.ts). */
@@ -1310,16 +1313,19 @@ export class Attention {
       const rounded = Math.round(est.expectedMin * 10) / 10;
       if (rounded > 0) estMin = rounded;
     }
+    const q = this.questionOf?.(cid, now) ?? null;
+    const evoiLift = q ? Math.min(12, q.evoiMin * 1.5) : 0;
     // An alert you have not seen comes before everything, whatever the order learned.
     return {
       id: cid,
-      score: (r ? r.score : s.score) + (x.alerted ? ALERT_PIN : 0),
+      score: (r ? r.score : s.score) + evoiLift + (x.alerted ? ALERT_PIN : 0),
       needs: s.needs,
       reasons,
       owedSince: s.owedSince,
       ...(s.owed?.held ? { replyMark: 'needs' as const } : {}),
       ...(s.needsReply !== null ? { needsReply: s.needsReply } : {}),
       ...(estMin !== undefined ? { estMin } : {}),
+      ...(q ? { question: q } : {}),
       ...(shadow !== null ? { shadow: shadow + (x.alerted ? ALERT_PIN : 0) } : {}),
       at: now,
     };

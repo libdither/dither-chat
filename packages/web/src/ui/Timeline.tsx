@@ -110,6 +110,7 @@ import { AttachedFiles, PendingFiles, sendFileOf, useAttached } from './Composer
 import { PendingNote } from './PendingNote.tsx';
 import { shownSends } from '../sendrows.ts';
 import { TypingBar } from './Typing.tsx';
+import { HindsightBar } from './HindsightBar.tsx';
 import { HeadOrb, offline } from './Offline.tsx';
 import { DisappearsMark, TimerLabel } from './Disappearing.tsx';
 import { useGrow } from './grow.ts';
@@ -2916,6 +2917,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
         </>
       )}
       {!held && !frozenPlace && shows !== 'cards' && <RequestSentNote c={c} />}
+      {!held && !frozenPlace && shows !== 'cards' && <HindsightBar convIds={[c.id]} />}
       <TypingBar
         convIds={[c.id]}
         tkey={timelineKey('c', c.id)}
@@ -3078,6 +3080,7 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
       />
       {/* Above the route line so switching to a pending route never moves the switcher. */}
       {!held && !frozenPlace && <RequestSentNote c={focus} />}
+      {!held && !frozenPlace && <HindsightBar convIds={directs.map((d) => d.id)} />}
       {/* The route line shares the typing line's row, over the box (docs/chats.md "The message box"). */}
       <TypingBar
         convIds={shown.map((d) => d.id)}

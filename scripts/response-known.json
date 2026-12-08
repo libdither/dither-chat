@@ -93,12 +93,18 @@
   "For you / less like this": [
    "M$1"
   ],
+  "For you / row (channel, unread)": [
+   "M$1"
+  ],
   "Notices / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
   "Notices / hub: a visit counted": [
+   "M$1"
+  ],
+  "Notices / row (channel, unread)": [
    "M$1"
   ],
   "Notification calibration / calibration answer inbox": [
@@ -116,6 +122,9 @@
    "Owed"
   ],
   "Notification calibration / hub: a visit counted": [
+   "M$1"
+  ],
+  "Notification calibration / row (channel, unread)": [
    "M$1"
   ],
   "People / held: the app's clocks": [
@@ -188,6 +197,9 @@
    "M$1"
   ],
   "Requests / link-btn.request-name:Wren": [
+   "M$1"
+  ],
+  "Requests / row (channel, unread)": [
    "M$1"
   ],
   "Search / held: the app's clocks": [

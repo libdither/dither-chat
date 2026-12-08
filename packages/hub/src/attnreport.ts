@@ -7,6 +7,8 @@
  */
 import type { Database } from 'bun:sqlite';
 import type { AttentionReport, Pair } from '@dither-chat/protocol/scorecard';
+import type { Hindsight } from './hindsight.ts';
+import { isValueLive } from './value.ts';
 import { dayBounds, dayOf, MATURE_AFTER, OWED_LOOKBACK, PEOPLE_SQL, quantile } from './scorecard.ts';
 
 type Row = Record<string, any>;
@@ -26,6 +28,7 @@ const DRIFT_WEEKS = 4;
 interface ReportDeps {
   owed(): { id: string; kind?: 'mail'; owedSince: number | null; needsReply?: number }[];
   self(): string[];
+  hindsight?: Hindsight | null;
 }
 
 /** Local midnight of the Monday of `t`'s week: the drifting person is chosen from there, once a week. */
@@ -117,6 +120,85 @@ export function attentionReport(db: Database, deps: ReportDeps, now = Date.now()
     waiting: waiting.slice(0, WAITING_SHOWN),
     waitingTotal: waiting.length,
     drifting: drifting(db, deps.self(), weekStart(now)),
+    physical: physicalSummary(db, deps.hindsight ?? null, now, half(sounds, 'mean').recent),
+  };
+}
+
+/** Physical attention-economy summary: IPS-weighted RoA, daily active & switch minutes, and top places by time & multiplier. */
+function physicalSummary(db: Database, hindsight: Hindsight | null, now: number, soundsPerDay: number | null): NonNullable<AttentionReport['physical']> {
+  const since7 = now - 7 * DAY;
+  const since14 = now - 14 * DAY;
+
+  const activeSec7 = Number(
+    (db.query(`SELECT COALESCE(sum(active), 0) AS s FROM visit WHERE conversation_id IS NOT NULL AND start_at >= ? AND active > 0`).get(since7) as Row | null)?.s ?? 0,
+  );
+  const activeMinDay = Math.round((activeSec7 / 60 / 7) * 10) / 10;
+
+  // Estimated switch-minutes per day over last 7d from shadowVal on Sound rows (falling back to ~1.5m/sound before shadowVal existed)
+  const swRow = db
+    .query(
+      `SELECT count(*) AS n,
+              COALESCE(sum(COALESCE(json_extract(loud_view, '$.shadowVal.lambda'), 1.2) * COALESCE(json_extract(loud_view, '$.shadowVal.switchMin'), 1.2)), 0) AS sw
+       FROM triage
+       WHERE created_at >= ? AND decision = 'push'`,
+    )
+    .get(since7) as Row | null;
+  const switchMinDay =
+    swRow && Number(swRow.n) > 0
+      ? Math.round((Number(swRow.sw) / 7) * 10) / 10
+      : soundsPerDay !== null
+        ? Math.round(soundsPerDay * 1.5 * 10) / 10
+        : 0;
+
+  // Top active places / circles over the last 14d (DMs aggregated into "Direct chats", groups/servers by place name)
+  const visitPlaces = db
+    .query(
+      `SELECT c.shape AS shape, c.id AS cid, c.name AS cname,
+              (SELECT s.name FROM space_edge e JOIN space s ON s.id = e.parent_id WHERE e.child_kind = 'conversation' AND e.child_id = c.id LIMIT 1) AS sname,
+              sum(v.active) AS sec
+       FROM visit v
+       JOIN conversation c ON c.id = v.conversation_id
+       WHERE v.conversation_id IS NOT NULL AND v.start_at >= ? AND v.active >= 3
+       GROUP BY c.id
+       ORDER BY sec DESC
+       LIMIT 80`,
+    )
+    .all(since14) as Row[];
+
+  const byBucket = new Map<string, { min: number; multSum: number; wSum: number }>();
+  for (const r of visitPlaces) {
+    const mins = Number(r.sec) / 60;
+    if (mins < 0.2) continue;
+    const shape = String(r.shape ?? 'direct');
+    const name = shape === 'direct' ? 'Direct chats' : String(r.sname || r.cname || 'Group chats');
+    const post = hindsight?.posteriorFor(r.cid as string, null, now);
+    const baseMult = shape === 'direct' ? 1.1 : shape === 'group' ? 0.85 : 0.55;
+    const mult = Math.max(0.1, Math.min(2.5, baseMult * Math.exp(post?.mean ?? 0)));
+    const slot = byBucket.get(name) ?? { min: 0, multSum: 0, wSum: 0 };
+    slot.min += mins;
+    slot.multSum += mult * mins;
+    slot.wSum += mins;
+    byBucket.set(name, slot);
+  }
+  const circles = [...byBucket.entries()]
+    .map(([name, s]) => ({
+      name,
+      min: Math.round(s.min * 10) / 10,
+      mult: Math.round((s.wSum > 0 ? s.multSum / s.wSum : 1) * 100) / 100,
+    }))
+    .sort((a, b) => b.min - a.min)
+    .slice(0, 6);
+
+  const roa = hindsight ? hindsight.roaSummary(now) : { roa: null, n: 0 };
+  return {
+    roa: roa.roa,
+    roaN: roa.n,
+    activeMinDay,
+    switchMinDay,
+    circles,
+    mode: isValueLive() ? 'value' : 'loudness',
+    askThresholdMin: hindsight?.askThresholdMin ?? 2.0,
+    answered: hindsight?.answered ?? 0,
   };
 }
 

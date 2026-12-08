@@ -22,9 +22,9 @@ const DAY = 24 * HOUR;
 
 /**
  * The local model, stood in for. Its answers sit either side of a DM's daytime sound boundary: "later" (0.015) shows
- * silently, "maybe" (0.025) sounds lightly, "now" (0.3) sounds strongly; the rest stay quiet.
+ * silently, "maybe" (0.055) sounds lightly, "now" (0.3) sounds strongly; the rest stay quiet.
  */
-const judge = async (text: string) => (/\bnow\b/.test(text) ? 0.3 : /\bmaybe\b/.test(text) ? 0.025 : /\blater\b/.test(text) ? 0.015 : 0.01);
+const judge = async (text: string) => (/\bnow\b/.test(text) ? 0.3 : /\bmaybe\b/.test(text) ? 0.055 : /\blater\b/.test(text) ? 0.015 : 0.01);
 
 const stores: Store[] = [];
 afterAll(() => {
@@ -116,7 +116,7 @@ describe('"should have alerted" and "the alert was wrong"', () => {
     const w = world();
     const first = await w.say('dm2', 'bob', 'maybe call me');
     expect(first.dec.decision).toBe('push');
-    expect(first.dec.facts!.judge).toBe(0.025);
+    expect(first.dec.facts!.judge).toBe(0.055);
     const r = w.mark(first.id, { alert: false }, w.clock);
     expect(r.marks).toEqual({ alert: false });
     expect(w.row(first.id)).toMatchObject({ decision: 'push', alert_mark: 0, marked_at: w.clock });

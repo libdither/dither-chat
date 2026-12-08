@@ -1662,3 +1662,29 @@ CREATE TABLE IF NOT EXISTS post_draft (
   failed       TEXT,
   updated_at   INTEGER NOT NULL
 );
+
+-- ------------------------------------------------------------------ hindsight session & delay feedback (hindsight.ts)
+-- Blind in-chat EVOI questions (never notified): 80% high-EVOI active learning, 20% uniform audit for unbiased RoA.
+CREATE TABLE IF NOT EXISTS session_feedback (
+  id               TEXT PRIMARY KEY,
+  kind             TEXT NOT NULL CHECK (kind IN ('session', 'delay')),
+  conversation_id  TEXT NOT NULL,
+  person_key       TEXT,
+  visit_id         TEXT,
+  message_id       TEXT,
+  actual_min       REAL NOT NULL,
+  pred_min         REAL,
+  delay_min        REAL,
+  pred_mult        REAL NOT NULL,
+  evoi_min         REAL NOT NULL,
+  uncertainty_drop REAL NOT NULL,
+  sample_prob      REAL NOT NULL,
+  sample_kind      TEXT NOT NULL CHECK (sample_kind IN ('active', 'uniform_audit')),
+  created_at       INTEGER NOT NULL,
+  shown_at         INTEGER,
+  rating           TEXT CHECK (rating IN ('more', 'worth', 'less', 'waste', 'interrupt', 'fine_later')),
+  rated_at         INTEGER,
+  dismissed_at     INTEGER
+);
+CREATE INDEX IF NOT EXISTS session_feedback_pending ON session_feedback(conversation_id, created_at) WHERE rated_at IS NULL AND dismissed_at IS NULL;
+CREATE INDEX IF NOT EXISTS session_feedback_rated ON session_feedback(rated_at) WHERE rated_at IS NOT NULL;

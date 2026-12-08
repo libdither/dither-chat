@@ -51,6 +51,21 @@ export interface LoudReason {
   key?: string;
 }
 
+/** Physical balance sheet from the value-of-attention engine (value.ts), shown in the Why sheet. */
+export interface ValueBreakdown {
+  band: LoudBand;
+  estMin: number;
+  endorsedMin: number;
+  spoilageSoundMin: number;
+  spoilageShowMin: number;
+  interruptCostMin: number;
+  lambda: number;
+  switchMin: number;
+  neff: number;
+  multiplier: number;
+  momentState: 'in_chat' | 'desk_flow' | 'away';
+}
+
 /** A message's loudness: what it was, what it would have been sent as, and why. */
 export interface LoudView {
   loudness: number;
@@ -61,6 +76,35 @@ export interface LoudView {
   rule?: string;
   parts?: LoudParts;
   reasons: LoudReason[];
+  /** Physical value-of-attention breakdown (value.ts): present when scored by the physical engine. */
+  value?: ValueBreakdown;
+}
+
+/** Rating choices for blind in-chat hindsight questions (hindsight.ts). */
+export type HindsightRating = 'more' | 'worth' | 'less' | 'waste' | 'interrupt' | 'fine_later';
+
+/** Blind in-chat EVOI question (model's own prediction is strictly withheld until answered). */
+export interface HindsightQuestion {
+  id: string;
+  kind: 'session' | 'delay';
+  conversationId: string;
+  /** Observed visit minutes (session) or expected minutes (delay). */
+  actualMin: number;
+  /** Minutes until seen (for delay questions). */
+  delayMin?: number;
+  /** Expected endorsed minutes saved over the next 30 days by answering. */
+  evoiMin: number;
+  /** Share of posterior uncertainty cut by answering (0..100). */
+  dropPct: number;
+  createdAt: number;
+}
+
+/** Result returned after answering a blind hindsight question (revealing the before -> after multiplier update). */
+export interface HindsightAnswerResult {
+  ok: true;
+  beforeMult: number;
+  afterMult: number;
+  evoiMin: number;
 }
 
 /** The answers the app can give about a message (POST /api/loudness/answers). */

@@ -62,7 +62,7 @@ import { chatMenu, conversationMenu, folderMenuSpec, openPlaceMenu, personMenu, 
 import { accountMenu } from './accountMenu.tsx';
 import { MarkableRow } from './ReplyMark.tsx';
 import { formatEstTime } from '@dither-chat/protocol';
-import { estMinOf, needsReplyLabel, needsReplyOf } from '../replymarks.ts';
+import { dismissQuestion, estMinOf, needsReplyLabel, needsReplyOf, questionOf } from '../replymarks.ts';
 import { pickedRoute } from '../pairpick.ts';
 import { chatKey } from '../chatroutes.ts';
 import { threadDialog } from '../threads.ts';
@@ -185,6 +185,37 @@ function estBadge(min: number) {
   );
 }
 
+/** Render a quiet `?` pill for a pending in-chat EVOI question with 1-click inline dismiss (plain span, no component wrapper). */
+function questionBadge(q: NonNullable<P.AttentionView['question']>, ids: readonly string[]) {
+  const evoi = Math.max(1, Math.round(q.evoiMin));
+  return (
+    <span class="row-q" title={`Quick question inside: cuts uncertainty ~${q.dropPct}% (est. ~${evoi}m saved)`}>
+      ? ~{evoi}m
+      <span
+        role="button"
+        tabIndex={0}
+        class="row-q-x"
+        aria-label="Dismiss question"
+        title="Dismiss question"
+        onClick={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          void dismissQuestion(q.id, ids);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.stopPropagation();
+            e.preventDefault();
+            void dismissQuestion(q.id, ids);
+          }
+        }}
+      >
+        ×
+      </span>
+    </span>
+  );
+}
+
 /** Combine a row's hover reasons with its estimated attention time when present. */
 function rowTitle(why?: string[], estMin?: number | null): string | undefined {
   const parts = why?.length ? [...why] : [];
@@ -207,6 +238,8 @@ const ConvRow = memo(function ConvRow({
   owedSince,
   needsP,
   estMin,
+  question,
+  qIds,
   chat,
   loud,
 }: {
@@ -218,6 +251,8 @@ const ConvRow = memo(function ConvRow({
   owedSince?: number | null;
   needsP?: number | null;
   estMin?: number | null;
+  question?: NonNullable<P.AttentionView['question']> | null;
+  qIds?: readonly string[];
   chat?: { person: P.PersonView; routes: P.ConversationView[] };
   /** How loud its latest message was, 0 to 100 (docs/inbox.md "The loudness edge"): drawn while it is unread. */
   loud?: number;
@@ -283,6 +318,7 @@ const ConvRow = memo(function ConvRow({
           <span class="row-preview">{preview(c)}</span>
           {u.muted && <Icon name={ruleIcon(lvl.level)} size={12} class="row-muted" />}
           {u.badge ? <Count n={u.badge} /> : u.unread && !u.muted ? <span class="unread-dot" /> : null}
+          {question ? questionBadge(question, qIds ?? [c.id]) : null}
           {estMin ? estBadge(estMin) : null}
           {owedSince ? <Owed at={owedSince} p={needsP} /> : null}
         </span>
@@ -366,7 +402,7 @@ function channelCount(c: P.ConversationView, threads: P.ConversationView[]) {
  * typing and dot. Its menu is the channel's, whose Mark As Read reads every thread. `unread`: the channel's threads
  * with something unread, listed or not.
  */
-const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread, latest, active, why, owedSince, needsP, estMin, loud }: { c: P.ConversationView; rowKey: string; parts: P.ConversationView[]; unread: P.ConversationView[]; latest: P.ConversationView; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null; loud?: number }) {
+const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread, latest, active, why, owedSince, needsP, estMin, question, qIds, loud }: { c: P.ConversationView; rowKey: string; parts: P.ConversationView[]; unread: P.ConversationView[]; latest: P.ConversationView; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null; question?: NonNullable<P.AttentionView['question']> | null; qIds?: readonly string[]; loud?: number }) {
   metaRev.value;
   const n = channelCount(c, unread);
   const muted = parts.every((p) => unreadOf(p).muted);
@@ -421,6 +457,7 @@ const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread
             </span>
           ) : null}
           <Count n={n.unread} muted={!n.loud} />
+          {question ? questionBadge(question, qIds ?? [c.id]) : null}
           {estMin ? estBadge(estMin) : null}
           {owedSince ? <Owed at={owedSince} p={needsP} /> : null}
         </span>
@@ -471,6 +508,7 @@ type InboxRowProps = {
   owedSince: number | null;
   needsP: number | null;
   estMin: number | null;
+  question: NonNullable<P.AttentionView['question']> | null;
   latest?: string;
   /** The mail threads folded into a person's row (model.ts foldMailIntoChats), for its ↩. */
   mailThreads?: string[];
@@ -478,20 +516,22 @@ type InboxRowProps = {
 };
 /** The same chat: the inbox makes its rows again for each change, so a chat is the same person by the same routes. */
 const sameChat = (a?: RowChat, b?: RowChat) => a === b || (!!a && !!b && a.person === b.person && sameProps({ r: a.routes }, { r: b.routes }));
+const sameQuestion = (a?: P.AttentionView['question'] | null, b?: P.AttentionView['question'] | null) =>
+  a === b || (!!a && !!b && a.id === b.id && a.evoiMin === b.evoiMin && a.dropPct === b.dropPct);
 
 /**
  * One inbox row with its ↩ (ReplyMark.tsx): a mail thread when there is no `conv`. Drawn again only when what it shows
  * changes (memo.ts), so a message or a visit elsewhere draws the list again but not every row.
  */
 const InboxRowView = memo(
-  function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, estMin, latest, mailThreads = [], loud }: InboxRowProps) {
+  function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, estMin, question, latest, mailThreads = [], loud }: InboxRowProps) {
     if (conv && channel) {
       // Whether a thread is muted is a setting: drawn again on the settings' version (`sameChannel` sees no change).
       metaRev.value;
       const { fold, below } = channelFold(conv, rowKey, channel.unread, channel.open);
       return (
         <MarkableRow rowKey={rowKey} ids={ids} owedSince={owedSince} needsP={needsP} canNeed={!!latest} latest={latest} fold={fold} below={below}>
-          <ChannelInboxRow c={conv} rowKey={rowKey} parts={channel.parts} unread={channel.unread} latest={channel.latest} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
+          <ChannelInboxRow c={conv} rowKey={rowKey} parts={channel.parts} unread={channel.unread} latest={channel.latest} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} question={question} qIds={ids} loud={loud} />
         </MarkableRow>
       );
     }
@@ -506,14 +546,18 @@ const InboxRowView = memo(
     return (
       <MarkableRow rowKey={rowKey} ids={chatIds} mail={mailThreads} owedSince={owedSince} needsP={needsP} canNeed={!!latest || mailNeedable(mailThreads)} latest={latest}>
         {chat ? (
-          <ConvRow c={conv} chat={chat} active={active} onClick={opener(`inbox:${rowKey}`, () => go({ view: 'inbox', conv: chatOpens(chat.person.id) ?? conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
+          <ConvRow c={conv} chat={chat} active={active} onClick={opener(`inbox:${rowKey}`, () => go({ view: 'inbox', conv: chatOpens(chat.person.id) ?? conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} question={question} qIds={ids} loud={loud} />
         ) : (
-          <ConvRow c={conv} active={active} onClick={opener(`inbox:${conv.id}`, () => go({ view: 'inbox', conv: conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
+          <ConvRow c={conv} active={active} onClick={opener(`inbox:${conv.id}`, () => go({ view: 'inbox', conv: conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} question={question} qIds={ids} loud={loud} />
         )}
       </MarkableRow>
     );
   },
-  (a, b) => sameProps({ ...a, chat: undefined, channel: undefined }, { ...b, chat: undefined, channel: undefined }) && sameChat(a.chat, b.chat) && sameChannel(a.channel, b.channel),
+  (a, b) =>
+    sameProps({ ...a, chat: undefined, channel: undefined, question: undefined }, { ...b, chat: undefined, channel: undefined, question: undefined }) &&
+    sameChat(a.chat, b.chat) &&
+    sameChannel(a.channel, b.channel) &&
+    sameQuestion(a.question, b.question),
 );
 /** The same channel row: the same conversations, preview and open thread. */
 const sameChannel = (a?: InboxRowProps['channel'], b?: InboxRowProps['channel']) => a === b || (!!a && !!b && a.latest === b.latest && a.open === b.open && sameProps({ p: a.parts, u: a.unread }, { p: b.parts, u: b.unread }));
@@ -791,7 +835,8 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
     // A person's row with mail: the chance is the highest of its chats' and its mail threads' (mail's attention is by thread).
     const needsP = owedSince !== null ? needsReplyOf(r.kind === 'conv' && r.mailThreads ? [...ids, ...r.mailThreads] : ids) : null;
     const estMin = estByKey.get(r.key) ?? null;
-    if (r.kind === 'mail') return <InboxRowView key={r.key} rowKey={r.key} ids={ids} active={r.key === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} estMin={estMin} />;
+    const question = questionOf(ids);
+    if (r.kind === 'mail') return <InboxRowView key={r.key} rowKey={r.key} ids={ids} active={r.key === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} estMin={estMin} question={null} />;
     if (r.channel) {
       const ch = r.channel;
       const open = activeConv && db.conversations.get(activeConv);
@@ -800,9 +845,9 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
       const unread = unreadThreadsOf(r.conv.id);
       const threads = here && here !== r.conv && !unread.includes(here) ? [...unread, here] : unread;
       const channel = { parts: ch.parts, unread: threads, latest: ch.latest, open: here?.id };
-      return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} channel={channel} active={r.key === activeKey} why={r.reasons} owedSince={owedSince} needsP={needsP} estMin={estMin} latest={needsTarget(ch.latest)} loud={loudOf(louds, ids)} />;
+      return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} channel={channel} active={r.key === activeKey} why={r.reasons} owedSince={owedSince} needsP={needsP} estMin={estMin} question={question} latest={needsTarget(ch.latest)} loud={loudOf(louds, ids)} />;
     }
-    return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} chat={r.chat} active={r.chat ? r.key === activeKey : r.conv.id === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} estMin={estMin} latest={needsTarget(r.conv)} {...(r.mailThreads ? { mailThreads: r.mailThreads } : {})} loud={loudOf(louds, ids)} />;
+    return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} chat={r.chat} active={r.chat ? r.key === activeKey : r.conv.id === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} estMin={estMin} question={question} latest={needsTarget(r.conv)} {...(r.mailThreads ? { mailThreads: r.mailThreads } : {})} loud={loudOf(louds, ids)} />;
   };
   return (
     <div class={`sidebar-inner inbox-side ${offline.value ? 'offline' : ''}`} data-track-area="inbox">
