@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS mail_message (
   email_id        TEXT                          -- the server's id for it in every mailbox (Gmail's X-GM-MSGID), when it has one
 );
 CREATE INDEX IF NOT EXISTS mail_message_thread ON mail_message(thread_id, received_at);
+CREATE INDEX IF NOT EXISTS mail_message_email ON mail_message(account_id, email_id) WHERE email_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS mail_location (
   mailbox_id  TEXT NOT NULL REFERENCES mailbox(id) ON DELETE CASCADE,

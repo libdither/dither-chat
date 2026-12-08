@@ -43,63 +43,6 @@ export const PREVIEW_CACHE = { ttlMs: HOUR, max: 500, perRequest: 50 };
 
 const REQUEST_KINDS: readonly P.RequestFact['kind'][] = ['friend', 'follow', 'invite', 'message', 'join'];
 
-// ------------------------------------------------------------------ tables
-
-const made = new WeakSet<Database>();
-export function addTables(db: Database) {
-  if (made.has(db)) return;
-  db.exec(`CREATE TABLE IF NOT EXISTS add_request (
-    id             TEXT PRIMARY KEY,
-    account_id     TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    native_id      TEXT NOT NULL,
-    kind           TEXT NOT NULL,
-    from_id        TEXT,
-    target_kind    TEXT,
-    target_native  TEXT,
-    target_id      TEXT,
-    target_name    TEXT,
-    target_members INTEGER,
-    ts             INTEGER NOT NULL,
-    answers        TEXT NOT NULL,
-    UNIQUE (account_id, native_id)
-  )`);
-  db.exec('CREATE INDEX IF NOT EXISTS add_request_target ON add_request(target_id)');
-  // The network's words when it flagged a request (added after the table was).
-  if (!(db.query(`SELECT 1 FROM pragma_table_info('add_request') WHERE name = 'warning'`).get())) db.exec('ALTER TABLE add_request ADD COLUMN warning TEXT');
-  // The network filed it as spam (RequestFact.spam): it never notifies.
-  if (!(db.query(`SELECT 1 FROM pragma_table_info('add_request') WHERE name = 'spam'`).get())) db.exec('ALTER TABLE add_request ADD COLUMN spam INTEGER NOT NULL DEFAULT 0');
-  // Someone else answers it (RequestFact.forOthers): shown, never notified, no answers.
-  if (!(db.query(`SELECT 1 FROM pragma_table_info('add_request') WHERE name = 'for_others'`).get())) db.exec('ALTER TABLE add_request ADD COLUMN for_others INTEGER NOT NULL DEFAULT 0');
-  // Each account's list: friends, requests it sent, blocks, contacts, follows (the relationships events). Replaced
-  // by a `relationships` event, changed by a `relationship` one; 'stranger' is no row.
-  db.exec(`CREATE TABLE IF NOT EXISTS person_link (
-    account_id   TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    identity_id  TEXT NOT NULL,
-    relationship TEXT NOT NULL,
-    since        INTEGER,
-    PRIMARY KEY (account_id, identity_id)
-  ) WITHOUT ROWID`);
-  db.exec('CREATE INDEX IF NOT EXISTS person_link_identity ON person_link(identity_id)');
-  db.exec(`CREATE TABLE IF NOT EXISTS add_pace (
-    account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    kind       TEXT NOT NULL,
-    at         INTEGER NOT NULL
-  )`);
-  db.exec('CREATE INDEX IF NOT EXISTS add_pace_at ON add_pace(account_id, kind, at)');
-  // Requests the hub has judged for a notification, once each (requestnotify.ts). Kept a while after they go, so one
-  // that comes back is not news again.
-  const had = !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'add_request_seen'`).get();
-  db.exec(`CREATE TABLE IF NOT EXISTS add_request_seen (
-    account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    native_id  TEXT NOT NULL,
-    at         INTEGER NOT NULL,
-    PRIMARY KEY (account_id, native_id)
-  ) WITHOUT ROWID`);
-  // What the hub held before it notified any is not news.
-  if (!had) db.exec('INSERT OR IGNORE INTO add_request_seen (account_id, native_id, at) SELECT account_id, native_id, ts FROM add_request');
-  made.add(db);
-}
-
 const heardBy = new WeakMap<Store, (accountId: string, nativeIds: string[]) => void>();
 /** Told of every request an adapter sends, new or not: requestnotify.ts decides which are news. */
 export function onRequestsHeard(store: Store, fn: (accountId: string, nativeIds: string[]) => void) {
@@ -115,13 +58,11 @@ const requestId = (accountId: string, nativeId: string) =>
  * sender on Signal, Instagram, Messenger and X.
  */
 export function requestHeld(db: Database, conversationId: string): boolean {
-  addTables(db);
   return !!db.query(`SELECT 1 FROM add_request WHERE kind = 'message' AND target_kind = 'conversation' AND target_id = ? LIMIT 1`).get(conversationId);
 }
 
 export function requestViews(store: Store): P.RequestView[] {
   const db = store.db;
-  addTables(db);
   const rows = db.query('SELECT r.*, a.network FROM add_request r JOIN account a ON a.id = r.account_id ORDER BY r.ts DESC').all() as Row[];
   const has = (kind: string, id: string) => !!db.query(`SELECT 1 FROM ${kind === 'space' ? 'space' : 'conversation'} WHERE id = ?`).get(id);
   return rows.map((r) => ({
@@ -196,7 +137,6 @@ function putRequest(store: Store, acc: AccountRow, f: P.RequestFact) {
 /** The requests events, inside the store's ingest. The list stays as it is until the adapter sends one of these. */
 export function ingestRequests(store: Store, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'requests' | 'request' | 'requestGone' }>) {
   const db = store.db;
-  addTables(db);
   const held = new Set<string>();
   const people = new Set<string>();
   const heard: string[] = [];
@@ -248,7 +188,6 @@ const validLink = (x: unknown): x is P.LinkRelationship => LINK_RELATIONSHIPS.in
 
 /** One entry of an account's list, or none for 'stranger' (and for 'requesting': incoming requests are add_request). */
 export function setLink(store: Store, accountId: string, identityId: string, relationship: P.PersonRelationship | null, since?: number | null) {
-  addTables(store.db);
   if (relationship && validLink(relationship))
     store.db
       .query(
@@ -264,7 +203,6 @@ export function setLink(store: Store, accountId: string, identityId: string, rel
 /** The relationships events, inside the store's ingest. The list stays as it is until the adapter sends one. */
 export function ingestRelationships(store: Store, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'relationships' | 'relationship' }>) {
   const db = store.db;
-  addTables(db);
   const ok = (f: unknown): f is P.RelationshipFact => {
     const r = f as P.RelationshipFact;
     return !!r && typeof r.identity === 'string' && !!r.identity && (validLink(r.relationship) || r.relationship === 'stranger') && (r.since === undefined || typeof r.since === 'number');
@@ -287,13 +225,11 @@ export function ingestRelationships(store: Store, acc: AccountRow, ev: Extract<P
 
 /** How this account stands with them by its own list, when it has one for them. */
 export function linkOf(db: Database, accountId: string, identityId: string): P.LinkRelationship | null {
-  addTables(db);
   return ((db.query('SELECT relationship FROM person_link WHERE account_id = ? AND identity_id = ?').get(accountId, identityId) as Row | null)?.relationship as P.LinkRelationship) ?? null;
 }
 
 /** Whether one of your accounts blocked them (its own list says so): nothing from them alerts. */
 export function blockedByYou(db: Database, identityId: string): boolean {
-  addTables(db);
   return !!db.query(`SELECT 1 FROM person_link WHERE identity_id = ? AND relationship = 'blocked' LIMIT 1`).get(identityId);
 }
 
@@ -301,7 +237,6 @@ const linkView = (r: Row): P.PersonLinkView => ({ accountId: r.account_id, ident
 
 /** Every account's list entries for these identities (a profile). */
 export function linksOf(db: Database, identityIds: string[]): P.PersonLinkView[] {
-  addTables(db);
   return (
     db
       .query(`SELECT l.*, i.person_id FROM person_link l JOIN identity i ON i.id = l.identity_id WHERE l.identity_id IN (SELECT value FROM json_each(?)) ORDER BY l.account_id`)
@@ -315,7 +250,6 @@ export function linksOf(db: Database, identityIds: string[]): P.PersonLinkView[]
  * when given. Incoming wins when both are there.
  */
 export function pendingLinks(db: Database, identityIds?: string[]): Map<string, P.PendingLinkView> {
-  addTables(db);
   const out = new Map<string, P.PendingLinkView>();
   const only = identityIds ? JSON.stringify(identityIds) : null;
   const outgoing = db.query(`SELECT account_id, identity_id FROM person_link WHERE relationship = 'requested' AND (?1 IS NULL OR identity_id IN (SELECT value FROM json_each(?1)))`).all(only) as Row[];
@@ -332,7 +266,6 @@ export function pendingLinks(db: Database, identityIds?: string[]): Map<string, 
  */
 function peopleLinks(store: Store, relationship: string | null, accountId: string | null): P.PeopleLinksView {
   const db = store.db;
-  addTables(db);
   const rows = db
     .query(
       `SELECT l.*, i.person_id FROM person_link l JOIN identity i ON i.id = l.identity_id LEFT JOIN person p ON p.id = i.person_id
@@ -359,7 +292,6 @@ function peopleLinks(store: Store, relationship: string | null, accountId: strin
  * when that profile was kept.
  */
 function profileFollows(db: Database, only: { accountId?: string | null; identityIds?: string[] }): P.PersonLinkView[] {
-  addTables(db);
   const rows = db.query(PROFILE_FOLLOWS_SQL).all(only.accountId ?? null, only.identityIds ? JSON.stringify(only.identityIds) : null) as Row[];
   // JSON true reads back as 1.
   return rows.map((r) => ({ accountId: r.account_id, identityId: r.identity_id, personId: r.person_id ?? null, relationship: 'following', since: null, ...(r.follows_you === 1 ? { followsYou: true as const } : {}), from: 'profile', seenAt: r.fetched_at }));
@@ -419,7 +351,6 @@ const WHAT: Record<PaceKind, string> = { resolve: 'links and names', join: 'plac
 
 /** Count one more for this account, or say when the next frees up. */
 export function takePace(db: Database, acc: Pick<AccountRow, 'id' | 'network' | 'label'>, kind: PaceKind, now = Date.now()): { ok: true } | { ok: false; error: string; retryAt: number } {
-  addTables(db);
   const l = ADD_LIMITS[kind];
   const max = l.networks[acc.network] ?? l.max;
   const since = now - l.windowMs;
@@ -474,7 +405,6 @@ const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : n
 
 export class Adding {
   constructor(private d: AddDeps) {
-    addTables(d.store.db);
   }
 
   private now = () => this.d.now?.() ?? Date.now();

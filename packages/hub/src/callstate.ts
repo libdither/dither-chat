@@ -17,7 +17,6 @@
  * (docs/history.md): who is in each channel now (voice_member), and each join and leave in the change log, under the
  * person, like presence. A channel's status line (`voiceStatus`) is kept whatever the setting: it is the channel's.
  */
-import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { callSeconds, RING } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
@@ -25,52 +24,6 @@ import type { AccountRow, Store } from './store.ts';
 import { requestHeld } from './add.ts';
 
 type Row = Record<string, any>;
-
-const made = new WeakSet<Database>();
-
-function callTables(db: Database) {
-  if (made.has(db)) return;
-  db.exec(`CREATE TABLE IF NOT EXISTS call_log (
-    id                  TEXT PRIMARY KEY,
-    account_id          TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    native_id           TEXT NOT NULL,
-    conversation_id     TEXT NOT NULL,
-    conversation_native TEXT NOT NULL,
-    caller_id           TEXT,
-    started_at          INTEGER NOT NULL,
-    state               TEXT NOT NULL,
-    rings_self          INTEGER NOT NULL DEFAULT 0,
-    rang_self           INTEGER NOT NULL DEFAULT 0,
-    outgoing            INTEGER NOT NULL DEFAULT 0,
-    video               INTEGER NOT NULL DEFAULT 0,
-    participants        TEXT NOT NULL DEFAULT '[]',
-    outcome             TEXT,
-    answered_at         INTEGER,
-    ended_at            INTEGER,
-    message_id          TEXT,
-    alerted_at          INTEGER,
-    declined_at         INTEGER,
-    heard_at            INTEGER NOT NULL,
-    UNIQUE (account_id, native_id)
-  )`);
-  db.exec('CREATE INDEX IF NOT EXISTS call_log_state ON call_log(state, heard_at)');
-  db.exec('CREATE INDEX IF NOT EXISTS call_log_conversation ON call_log(conversation_id, started_at)');
-  // Who is in each voice channel now, as last heard (adversarial `voice` only).
-  db.exec(`CREATE TABLE IF NOT EXISTS voice_member (
-    conversation_id TEXT NOT NULL,
-    identity_id     TEXT NOT NULL,
-    account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    flags           TEXT NOT NULL DEFAULT '{}',
-    since           INTEGER NOT NULL,
-    PRIMARY KEY (conversation_id, identity_id)
-  )`);
-  db.exec(`CREATE TABLE IF NOT EXISTS voice_channel (
-    conversation_id TEXT PRIMARY KEY,
-    status          TEXT,
-    at              INTEGER NOT NULL
-  )`);
-  made.add(db);
-}
 
 const callId = (accountId: string, nativeId: string) =>
   `cll_${Buffer.from(new Bun.CryptoHasher('sha256').update(`${accountId}\0${nativeId}`).digest().subarray(0, 12)).toString('base64url')}`;
@@ -173,7 +126,6 @@ const ringingNow = (r: Row | null) => !!r && r.state !== 'ended' && !!r.rings_se
 export function ingestCall(store: Store, acc: AccountRow, f: P.CallFact, now = Date.now()) {
   if (!validFact(f)) return;
   const db = store.db;
-  callTables(db);
   const id = callId(acc.id, f.nativeId);
   const before = db.query('SELECT * FROM call_log WHERE id = ?').get(id) as Row | null;
   const conversationId = hubId('cnv', acc.network, f.conversation);
@@ -241,14 +193,12 @@ function changed(store: Store, id: string, before: Row | null, now: number) {
 
 /** Calls ringing you or going on, and those that ended in the last hour (GET /api/calls/ringing). */
 export function currentCalls(store: Store, now = Date.now()): P.CallView[] {
-  callTables(store.db);
   const rows = store.db.query(`SELECT * FROM call_log WHERE state != 'ended' OR ended_at > ? ORDER BY started_at DESC LIMIT 50`).all(now - 3_600_000) as Row[];
   return rows.map((r) => callView(store, r));
 }
 
 /** A conversation's calls, newest first (GET /api/calls/ringing?conversation=). */
 function conversationCalls(store: Store, conversationId: string, limit = 50): P.CallView[] {
-  callTables(store.db);
   return (store.db.query('SELECT * FROM call_log WHERE conversation_id = ? ORDER BY started_at DESC LIMIT ?').all(conversationId, limit) as Row[]).map((r) => callView(store, r));
 }
 
@@ -258,7 +208,6 @@ function conversationCalls(store: Store, conversationId: string, limit = 50): P.
  */
 export function sweepCalls(store: Store, now = Date.now()) {
   const db = store.db;
-  callTables(db);
   const hanging = db.query(`SELECT * FROM call_log WHERE state != 'ended' AND ((rings_self = 1 AND heard_at < ?) OR heard_at < ?)`).all(now - RING.maxMs, now - ONGOING_MAX) as Row[];
   for (const r of hanging) {
     // Nobody answered, or a call going on that nobody has said a word about for half a day: over. A call going on that
@@ -276,7 +225,6 @@ export function sweepCalls(store: Store, now = Date.now()) {
 
 /** You declined it here: it stops ringing on every device, whatever the network says next. */
 export function markDeclined(store: Store, id: string, now = Date.now()): P.CallView | null {
-  callTables(store.db);
   const before = store.db.query('SELECT * FROM call_log WHERE id = ?').get(id) as Row | null;
   if (!before) return null;
   store.db.query('UPDATE call_log SET declined_at = COALESCE(declined_at, ?) WHERE id = ?').run(now, id);
@@ -285,7 +233,6 @@ export function markDeclined(store: Store, id: string, now = Date.now()): P.Call
 }
 
 function callRow(store: Store, id: string): Row | null {
-  callTables(store.db);
   return store.db.query('SELECT * FROM call_log WHERE id = ?').get(id) as Row | null;
 }
 
@@ -305,7 +252,6 @@ function flagsOf(m: P.VoiceMember): Record<string, boolean> {
 
 function voiceView(store: Store, conversationId: string): P.VoiceChannelView {
   const db = store.db;
-  callTables(db);
   const members = logsVoice(store)
     ? (db.query('SELECT identity_id, flags FROM voice_member WHERE conversation_id = ? ORDER BY since').all(conversationId) as Row[]).map((r) => ({ identityId: r.identity_id, ...JSON.parse(r.flags) }))
     : [];
@@ -316,7 +262,6 @@ function voiceView(store: Store, conversationId: string): P.VoiceChannelView {
 /** Every voice channel with someone in it or a status line (GET /api/voice). */
 export function voiceChannels(store: Store): P.VoiceChannelView[] {
   const db = store.db;
-  callTables(db);
   const ids = new Set<string>((db.query('SELECT conversation_id FROM voice_channel WHERE status IS NOT NULL').all() as Row[]).map((r) => r.conversation_id));
   if (logsVoice(store)) for (const r of db.query('SELECT DISTINCT conversation_id FROM voice_member').all() as Row[]) ids.add(r.conversation_id);
   return [...ids].map((c) => voiceView(store, c));
@@ -326,7 +271,6 @@ export function voiceChannels(store: Store): P.VoiceChannelView[] {
 function ingestVoice(store: Store, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'voice' }>, now = Date.now()) {
   if (!logsVoice(store) || typeof ev.conversation !== 'string' || !Array.isArray(ev.members)) return;
   const db = store.db;
-  callTables(db);
   const cid = hubId('cnv', acc.network, ev.conversation);
   const at = typeof ev.ts === 'number' && Number.isFinite(ev.ts) ? ev.ts : now;
   const was = new Map((db.query('SELECT identity_id, flags FROM voice_member WHERE conversation_id = ?').all(cid) as Row[]).map((r) => [r.identity_id as string, r.flags as string]));
@@ -376,7 +320,6 @@ function ingestVoiceStatus(store: Store, acc: AccountRow, ev: Extract<P.AdapterE
   if (typeof ev.conversation !== 'string') return;
   const text = typeof ev.text === 'string' && ev.text.trim() ? ev.text.trim().slice(0, 500) : null;
   const db = store.db;
-  callTables(db);
   const cid = hubId('cnv', acc.network, ev.conversation);
   const had = db.query('SELECT status FROM voice_channel WHERE conversation_id = ?').get(cid) as Row | null;
   if ((had?.status ?? null) === text && had) return;
@@ -386,13 +329,11 @@ function ingestVoiceStatus(store: Store, acc: AccountRow, ev: Extract<P.AdapterE
 
 /** Whether anything about voice channels is kept (Forget, store.ts keptKinds). */
 export function voiceKept(store: Store): boolean {
-  callTables(store.db);
   return !!store.db.query(`SELECT 1 FROM voice_member LIMIT 1`).get() || !!store.db.query(`SELECT 1 FROM change_log WHERE target_kind = 'identity' AND field = 'voice' LIMIT 1`).get();
 }
 
 /** Forget who was in voice channels: now and the log. */
 export function eraseVoice(store: Store): number {
-  callTables(store.db);
   const channels = (store.db.query('SELECT DISTINCT conversation_id FROM voice_member').all() as Row[]).map((r) => r.conversation_id as string);
   const n = store.db.query('DELETE FROM voice_member').run().changes + store.db.query(`DELETE FROM change_log WHERE target_kind = 'identity' AND field = 'voice'`).run().changes;
   if (channels.length) store.dirty.extra.push({ t: 'voice', channels: channels.map((c) => voiceView(store, c)) });

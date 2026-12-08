@@ -15,10 +15,11 @@ import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { Devices } from '../src/devices.ts';
 import { MailStore } from '../src/mail/store.ts';
 import { PushService } from '../src/push.ts';
+import { syncSchemaColumns } from '../src/schemasync.ts';
 import { mediaSigner } from '../src/server.ts';
 import { Store } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
@@ -38,8 +39,6 @@ const objects = (db: Database, type: 'table' | 'index' | 'trigger') =>
 function openAll(path: string): { store: Store; mail: MailStore } {
   const store = new Store(path, mediaSigner('s'));
   const mail = new MailStore(store.db);
-  new Devices(store, new Triage(store));
-  new PushService(store, { publicKey: 'pub', privateKey: 'priv' }, 'mailto:test@example.com', {});
   return { store, mail };
 }
 
@@ -240,5 +239,111 @@ describe('code-only rollback and atomic migration failure', () => {
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
+  });
+});
+
+describe('syncSchemaColumns and centralized hub.sqlite DDL', () => {
+  test('Store + MailStore alone create the complete schema; Devices and PushService perform no DDL', () => {
+    const store = new Store(':memory:', mediaSigner('s'));
+    new MailStore(store.db);
+    const snap = {
+      tables: objects(store.db, 'table'),
+      indexes: objects(store.db, 'index'),
+      triggers: objects(store.db, 'trigger'),
+      pushCols: cols(store.db, 'push_subscription'),
+    };
+    new Devices(store, new Triage(store));
+    new PushService(store, { publicKey: 'pub', privateKey: 'priv' }, 'mailto:test@example.com', {});
+    expect(objects(store.db, 'table')).toEqual(snap.tables);
+    expect(objects(store.db, 'index')).toEqual(snap.indexes);
+    expect(objects(store.db, 'trigger')).toEqual(snap.triggers);
+    expect(cols(store.db, 'push_subscription')).toEqual(snap.pushCols);
+  });
+
+  test('syncSchemaColumns adds missing additive columns, ignores absent/virtual tables, and is idempotent', () => {
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE item (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+      INSERT INTO item (id, name) VALUES ('i1', 'alpha');
+      CREATE VIRTUAL TABLE item_fts USING fts5(name);
+    `);
+
+    const desired = `
+      CREATE TABLE IF NOT EXISTS item (
+        id    TEXT PRIMARY KEY,
+        name  TEXT NOT NULL,
+        note  TEXT,
+        flags INTEGER NOT NULL DEFAULT 0,
+        kind  TEXT NOT NULL DEFAULT 'plain'
+      );
+      CREATE TABLE IF NOT EXISTS brand_new (
+        id TEXT PRIMARY KEY,
+        v  INTEGER NOT NULL
+      );
+      CREATE VIRTUAL TABLE IF NOT EXISTS item_fts USING fts5(name);
+    `;
+
+    const added = syncSchemaColumns(db, desired);
+    expect([...added].sort()).toEqual(['item.flags', 'item.kind', 'item.note']);
+    expect(cols(db, 'item')).toEqual(['flags', 'id', 'kind', 'name', 'note']);
+    // Absent tables are left for db.exec(schema) rather than created by syncSchemaColumns.
+    expect(objects(db, 'table')).not.toContain('brand_new');
+    // Existing row received defaults for the new columns.
+    expect(db.query(`SELECT id, name, note, flags, kind FROM item WHERE id = 'i1'`).get()).toEqual({
+      id: 'i1',
+      name: 'alpha',
+      note: null,
+      flags: 0,
+      kind: 'plain',
+    });
+
+    // Running again is a no-op.
+    expect([...syncSchemaColumns(db, desired)]).toEqual([]);
+    db.close();
+  });
+
+  test('syncSchemaColumns fails loudly when a new NOT NULL column lacks a DEFAULT', () => {
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE item (id TEXT PRIMARY KEY);
+      INSERT INTO item (id) VALUES ('i1');
+    `);
+    const bad = `CREATE TABLE IF NOT EXISTS item (id TEXT PRIMARY KEY, required_no_default TEXT NOT NULL);`;
+    expect(() => syncSchemaColumns(db, bad)).toThrow(/NOT NULL/i);
+    db.close();
+  });
+
+  test('no hub.sqlite module executes DDL outside schema.sql and mail/schema*.sql', () => {
+    const srcRoot = join(import.meta.dir, '../src');
+    // Separate SQLite files (not hub.sqlite) and the column-sync helper itself.
+    const separateDbs = new Set(['auth.ts', 'approvals.ts', 'embeddings.ts', 'schemasync.ts']);
+    const ddlPattern = /\b(?:CREATE\s+(?:TEMP\s+|TEMPORARY\s+|VIRTUAL\s+)?TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX|CREATE\s+TRIGGER|ALTER\s+TABLE)\b/i;
+    const stripComments = (src: string) =>
+      src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(full));
+        else if (entry.name.endsWith('.ts')) out.push(full);
+      }
+      return out;
+    };
+
+    const offenders: string[] = [];
+    for (const file of walk(srcRoot)) {
+      const rel = relative(srcRoot, file).replace(/\\/g, '/');
+      if (separateDbs.has(rel) || rel.startsWith('imports/')) continue;
+      const code = stripComments(readFileSync(file, 'utf8'));
+      // store.ts may only run legacy table-rebuild renames (ALTER TABLE ... RENAME TO), never CREATE/ADD COLUMN DDL.
+      if (rel === 'store.ts') {
+        const forbiddenInStore = /\b(?:CREATE\s+(?:TEMP\s+|TEMPORARY\s+|VIRTUAL\s+)?TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX|CREATE\s+TRIGGER|ALTER\s+TABLE\s+\S+\s+ADD\s+COLUMN)\b/i;
+        if (forbiddenInStore.test(code)) offenders.push(rel);
+        continue;
+      }
+      if (ddlPattern.test(code)) offenders.push(rel);
+    }
+    expect(offenders).toEqual([]);
   });
 });

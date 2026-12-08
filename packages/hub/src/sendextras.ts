@@ -15,7 +15,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, PREVIEW_EDIT_WINDOW_MS, previewsRemovable } from '@dither-chat/protocol';
-import { keepSaved, savedTables, savedViews } from './saved.ts';
+import { keepSaved, savedViews } from './saved.ts';
 import { type LaterSend, nativeView, SendLater } from './sendlater.ts';
 import type { Store } from './store.ts';
 
@@ -74,7 +74,6 @@ export class SendExtras {
   readonly later: SendLater;
 
   constructor(private d: SendExtrasDeps) {
-    savedTables(d.store.db);
     this.later = new SendLater(d.store, { send: d.send, online: d.online, files: d.files, dropFiles: d.dropFiles, checkAttachments: d.checkAttachments, broadcast: d.broadcast });
   }
 

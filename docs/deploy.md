@@ -317,10 +317,13 @@ CI starts the hub on databases older hubs left (`packages/hub/test/old-database.
 hub stored. `bun scripts/old-db-fixture.ts <commit> <name>` makes another fixture from an older commit's demo hub
 (demo data only; it checks), when a migration should be tried from a new era. `hub-2026-11-11` is the first with mail
 tables (main before #95): `packages/hub/test/mail-migrate.test.ts` opens each such fixture with MailStore and checks it
-ends up with a new database's columns, indexes and triggers, rows kept. A column added to a mail table after the table
-was first made goes in its CREATE TABLE and in `MAIL_COLUMNS` (`mail/store.ts`), which MailStore adds to an older
-table before the schema files run, since their indexes and triggers may name it (#95's index on `mail_text.cut` did,
-and the live hub could not start).
+ends up with a new database's columns, indexes and triggers, rows kept. Every `hub.sqlite` table, column and index lives
+in `packages/hub/src/schema.sql` or `packages/hub/src/mail/schema*.sql` (checked by `schema-migration.test.ts`), and
+`syncSchemaColumns` (`packages/hub/src/schemasync.ts`) automatically adds any new additive column to existing tables
+before the schema SQL runs, so indexes and triggers can reference it immediately (#95's index on `mail_text.cut` broke
+the live hub before columns were added first) and the deployer's `hubSchemaSig` covers every table in `hub.sqlite`.
+When a change touches any schema or store file, `bun run check:schema` (`scripts/check-schema-compat.ts`) also runs a
+real base → HEAD → code-only rollback → HEAD cycle in CI.
 
 Check a deployment with a private browser that trusts nothing extra:
 

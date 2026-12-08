@@ -104,8 +104,6 @@ export class PushService {
   readonly browsers: BrowserClears;
 
   constructor(private store: Store, private keys: VapidKeys, private subject: string, env = process.env) {
-    const cols = (store.db.query('PRAGMA table_info(push_subscription)').all() as Row[]).map((c) => c.name);
-    for (const c of ['last_error_at', 'last_test_at', 'last_arrived_at', 'clears', 'refilled_at']) if (!cols.includes(c)) store.db.exec(`ALTER TABLE push_subscription ADD COLUMN ${c} INTEGER`);
     this.browsers = new BrowserClears(store.db);
     this.relays = extraRelays(env.DITHER_PUSH_RELAYS);
     this.topic = env.DITHER_NTFY_URL ? { url: env.DITHER_NTFY_URL, token: env.DITHER_NTFY_TOKEN, click: env.DITHER_PUBLIC_URL, lastOkAt: null, lastError: null } : null;

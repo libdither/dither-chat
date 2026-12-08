@@ -92,7 +92,13 @@ but those, as CI splits the hub. The hub in one process, as before: `cd packages
 - The hub's tests start the hub on databases older hubs left (`packages/hub/test/old-database.test.ts`,
   `schema-migration.test.ts`): it must copy the database aside, migrate cleanly to match a fresh database's full schema
   and integrity checks, survive code-only rollbacks onto a forward-migrated DB, roll back atomically on migration
-  failure, log `startup: ready` and read back what the old hub stored. `bun scripts/old-db-fixture.ts <commit> <name>`
+  failure, log `startup: ready` and read back what the old hub stored. `schema-migration.test.ts` also asserts that all
+  `hub.sqlite` DDL lives exclusively in `packages/hub/src/schema.sql` and `packages/hub/src/mail/schema*.sql` (no
+  scattered `CREATE TABLE` / `ALTER TABLE` / `CREATE INDEX` in feature modules), with additive columns synced
+  automatically by `syncSchemaColumns`. When any schema or store file changes, `bun run check:schema`
+  (`scripts/check-schema-compat.ts`, in `test-hub`) checks out the base commit and runs a real 4-stage demo-hub cycle:
+  base → forward upgrade to HEAD → code-only rollback to base → re-upgrade to HEAD, verifying search, writes, schema
+  convergence, and SQLite integrity/foreign-key checks at every stage. `bun scripts/old-db-fixture.ts <commit> <name>`
   adds a fixture from another commit's demo hub (demo data only; it checks), for a migration that should be tried from
   a new schema era. `packages/deploy/test/deployer.test.ts` runs the deployer end-to-end across web-alone hot-swaps,
   routine and schema-changing restarts, broken-release rollbacks, and interrupted-deploy recovery. docs/deploy.md has

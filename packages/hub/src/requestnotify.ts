@@ -15,7 +15,7 @@
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
-import { addTables, onRequestsHeard } from './add.ts';
+import { onRequestsHeard } from './add.ts';
 import type { Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -102,7 +102,6 @@ const SAYS: Record<P.RequestFact['kind'], (who: string, target: string | null) =
  */
 export function judgeRequest(store: Store, accountId: string, nativeId: string, now = Date.now()): RequestNotice | null {
   const db = store.db;
-  addTables(db);
   const r = db
     .query(
       `SELECT r.*, a.network, a.label, i.display_name, i.handle, i.avatar_url, i.seen_via, i.person_id, p.name AS person_name
@@ -175,7 +174,6 @@ export class RequestNotifier {
 
 /** Device rules for a request's notification (devices.ts): its account's, then its network's. */
 export function requestChain(db: Database, requestId: string): string[] | null {
-  addTables(db);
   const r = db.query('SELECT r.account_id, a.network FROM add_request r JOIN account a ON a.id = r.account_id WHERE r.id = ?').get(requestId) as Row | null;
   return r ? [`account:${r.account_id}`, `network:${r.network}`] : null;
 }
