@@ -2,7 +2,8 @@ import type { ComponentChild } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { bareSubject, NETWORK_META, searchOfList } from '@dither-chat/protocol';
 import { computed, type ReadonlySignal } from '@preact/signals';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { setInboxView } from '../activity.ts';
 import { ago, since } from '../format.ts';
 import {
   authorName,
@@ -106,7 +107,7 @@ function VirtualListWindow<T>({
   scrollerRef,
   estimateHeight,
   threshold,
-  pinnedIndex,
+  visibleEndRef,
   renderItem,
 }: {
   items: readonly T[];
@@ -114,11 +115,10 @@ function VirtualListWindow<T>({
   scrollerRef: { current: HTMLDivElement | null };
   estimateHeight: number;
   threshold: number;
-  pinnedIndex?: number;
-  renderItem: (item: T) => ComponentChild;
+  visibleEndRef?: { current: (() => number | null) | null };
+  renderItem: (item: T, index: number) => ComponentChild;
 }) {
-  const pinned = useMemo(() => (pinnedIndex !== undefined && pinnedIndex >= 0 ? [pinnedIndex] : undefined), [pinnedIndex]);
-  const { active, range, topSpacerRef, botSpacerRef } = useVirtualList({
+  const { active, range, topSpacerRef, botSpacerRef, getVisibleRange } = useVirtualList({
     scrollerRef,
     keys,
     estimateHeight,
@@ -126,18 +126,22 @@ function VirtualListWindow<T>({
     overscanPx: 600,
     overscanItems: 4,
     hysteresisPx: 250,
-    pinned,
   });
-  if (!active) return <>{items.map(renderItem)}</>;
+  if (visibleEndRef) visibleEndRef.current = active ? () => getVisibleRange().visibleEnd : null;
+  useEffect(
+    () => () => {
+      if (visibleEndRef) visibleEndRef.current = null;
+    },
+    [visibleEndRef],
+  );
+  if (!active) return <>{items.map((item, i) => renderItem(item, i))}</>;
   const slice: ComponentChild[] = [];
-  for (let i = range.start; i < range.end; i++) slice.push(renderItem(items[i]));
+  for (let i = range.start; i < range.end; i++) slice.push(renderItem(items[i], i));
   return (
     <>
-      {range.extraBefore.map((i) => renderItem(items[i]))}
       <div key="__vtop" ref={topSpacerRef} aria-hidden="true" style={{ height: `${range.topSpacer}px`, flexShrink: 0 }} />
       {slice}
       <div key="__vbot" ref={botSpacerRef} aria-hidden="true" style={{ height: `${range.bottomSpacer}px`, flexShrink: 0 }} />
-      {range.extraAfter.map((i) => renderItem(items[i]))}
     </>
   );
 }
@@ -260,6 +264,7 @@ const ConvRow = memo(function ConvRow({
   estMin,
   chat,
   loud,
+  rank,
 }: {
   c: P.ConversationView;
   active: boolean;
@@ -272,6 +277,8 @@ const ConvRow = memo(function ConvRow({
   chat?: { person: P.PersonView; routes: P.ConversationView[] };
   /** How loud its latest message was, 0 to 100 (docs/inbox.md "The loudness edge"): drawn while it is unread. */
   loud?: number;
+  /** True full-list rank when rendered inside the inbox (preserved across virtualization). */
+  rank?: number;
 }) {
   metaRev.value;
   const u = chat ? chatUnread(chat.routes) : unreadOf(c);
@@ -286,6 +293,7 @@ const ConvRow = memo(function ConvRow({
       onClick={onClick}
       title={rowTitle(why, estMin)}
       data-row={chat ? chatKey(chat.person.id) : c.id}
+      data-rank={rank}
       data-track={rowTrack(convKind(c.shape), !!u.unread, !!owedSince)}
       {...loudEdge(u.unread ? loud : undefined)}
       {...ctx}
@@ -417,7 +425,7 @@ function channelCount(c: P.ConversationView, threads: P.ConversationView[]) {
  * typing and dot. Its menu is the channel's, whose Mark As Read reads every thread. `unread`: the channel's threads
  * with something unread, listed or not.
  */
-const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread, latest, active, why, owedSince, needsP, estMin, loud }: { c: P.ConversationView; rowKey: string; parts: P.ConversationView[]; unread: P.ConversationView[]; latest: P.ConversationView; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null; loud?: number }) {
+const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread, latest, active, why, owedSince, needsP, estMin, loud, rank }: { c: P.ConversationView; rowKey: string; parts: P.ConversationView[]; unread: P.ConversationView[]; latest: P.ConversationView; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null; loud?: number; rank?: number }) {
   metaRev.value;
   const n = channelCount(c, unread);
   const muted = parts.every((p) => unreadOf(p).muted);
@@ -435,6 +443,7 @@ const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread
       title={rowTitle(why, estMin)}
       {...loudEdge(n.unread ? loud : undefined)}
       data-row={rowKey}
+      data-rank={rank}
       data-track={rowTrack(convKind(c.shape), !!n.unread, !!owedSince)}
       {...ctx}
     >
@@ -526,6 +535,8 @@ type InboxRowProps = {
   /** The mail threads folded into a person's row (model.ts foldMailIntoChats), for its ↩. */
   mailThreads?: string[];
   loud?: number;
+  /** True full-list rank in the inbox (stamped as `data-rank` so activity logging stays accurate when virtualized). */
+  rank?: number;
 };
 /** The same chat: the inbox makes its rows again for each change, so a chat is the same person by the same routes. */
 const sameChat = (a?: RowChat, b?: RowChat) => a === b || (!!a && !!b && a.person === b.person && sameProps({ r: a.routes }, { r: b.routes }));
@@ -535,21 +546,21 @@ const sameChat = (a?: RowChat, b?: RowChat) => a === b || (!!a && !!b && a.perso
  * changes (memo.ts), so a message or a visit elsewhere draws the list again but not every row.
  */
 const InboxRowView = memo(
-  function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, estMin, latest, mailThreads = [], loud }: InboxRowProps) {
+  function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, estMin, latest, mailThreads = [], loud, rank }: InboxRowProps) {
     if (conv && channel) {
       // Whether a thread is muted is a setting: drawn again on the settings' version (`sameChannel` sees no change).
       metaRev.value;
       const { fold, below } = channelFold(conv, rowKey, channel.unread, channel.open);
       return (
         <MarkableRow rowKey={rowKey} ids={ids} owedSince={owedSince} needsP={needsP} canNeed={!!latest} latest={latest} fold={fold} below={below}>
-          <ChannelInboxRow c={conv} rowKey={rowKey} parts={channel.parts} unread={channel.unread} latest={channel.latest} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
+          <ChannelInboxRow c={conv} rowKey={rowKey} parts={channel.parts} unread={channel.unread} latest={channel.latest} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} rank={rank} />
         </MarkableRow>
       );
     }
     if (!conv)
       return (
         <MarkableRow rowKey={rowKey} ids={[]} mail={ids} owedSince={owedSince} needsP={needsP} canNeed={mailNeedable(ids)}>
-          <MailRow id={rowKey} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} />
+          <MailRow id={rowKey} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} rank={rank} />
         </MarkableRow>
       );
     // A person's row with mail: its chats are marked as chats, its mail threads as mail (an email route is no chat).
@@ -557,9 +568,9 @@ const InboxRowView = memo(
     return (
       <MarkableRow rowKey={rowKey} ids={chatIds} mail={mailThreads} owedSince={owedSince} needsP={needsP} canNeed={!!latest || mailNeedable(mailThreads)} latest={latest}>
         {chat ? (
-          <ConvRow c={conv} chat={chat} active={active} onClick={opener(`inbox:${rowKey}`, () => go({ view: 'inbox', conv: chatOpens(chat.person.id) ?? conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
+          <ConvRow c={conv} chat={chat} active={active} onClick={opener(`inbox:${rowKey}`, () => go({ view: 'inbox', conv: chatOpens(chat.person.id) ?? conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} rank={rank} />
         ) : (
-          <ConvRow c={conv} active={active} onClick={opener(`inbox:${conv.id}`, () => go({ view: 'inbox', conv: conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
+          <ConvRow c={conv} active={active} onClick={opener(`inbox:${conv.id}`, () => go({ view: 'inbox', conv: conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} rank={rank} />
         )}
       </MarkableRow>
     );
@@ -601,7 +612,7 @@ function mailRowMenu(t: P.MailThreadView, why?: string[]): MenuSpec {
  * message. With more people, a chat of its own (docs/mail.md "Mail as chats"): the envelope tile, its name (the subject)
  * and "Jo: …", as its header has them.
  */
-const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP, estMin }: { id: string; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null }) {
+const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP, estMin, rank }: { id: string; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null; rank?: number }) {
   mailRev.value;
   metaRev.value;
   const t = db.mail.threads.get(id);
@@ -617,6 +628,7 @@ const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP, estM
       onClick={opener(`inbox:${id}`, () => go({ view: 'inbox', conv: id }))}
       title={rowTitle(why, estMin)}
       data-row={id}
+      data-rank={rank}
       data-track={rowTrack('mail', !!t.unread, !!owedSince)}
       {...ctx}
     >
@@ -835,17 +847,24 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   useFlip(scroll, snap.v, '[data-row-key], [data-row]:not([data-row-key] [data-row])');
   // A person's chat is one row, active whichever of their DMs is open.
   const activeKey = activeConv ? inboxKeyOf(activeConv) : undefined;
-  const rowKeys = useMemo(() => (virtualInbox ? rows.map((r) => r.key) : []), [virtualInbox, rows]);
-  const activeRowIndex = virtualInbox && (activeKey || activeConv) ? rows.findIndex((r) => (r.kind === 'mail' ? r.key === activeConv : r.channel || r.chat ? r.key === activeKey : r.conv.id === activeConv)) : -1;
+  const rowKeys = useMemo(() => rows.map((r) => r.key), [rows]);
+  const visibleEndRef = useRef<(() => number | null) | null>(null);
+  useLayoutEffect(() => {
+    if (mail) return;
+    const view = { ids: rowKeys, visibleEnd: () => visibleEndRef.current?.() ?? null };
+    setInboxView(view);
+    return () => setInboxView(null, view);
+  }, [mail, rowKeys]);
   const louds = loudByConv.value;
-  const row = (r: InboxRow) => {
+  const row = (r: InboxRow, rank: number) => {
     const owedSince = r.needs ? r.owedSince : null;
     // A channel row's ↩ goes on the parts that rank it: a muted thread does not lift it, nor take its marks.
     const ids = idsFor(r);
     // A person's row with mail: the chance is the highest of its chats' and its mail threads' (mail's attention is by thread).
     const needsP = owedSince !== null ? needsReplyOf(r.kind === 'conv' && r.mailThreads ? [...ids, ...r.mailThreads] : ids) : null;
     const estMin = estByKey.get(r.key) ?? null;
-    if (r.kind === 'mail') return <InboxRowView key={r.key} rowKey={r.key} ids={ids} active={r.key === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} estMin={estMin} />;
+    const common = { rowKey: r.key, ids, why: r.reasons, owedSince, needsP, estMin, rank };
+    if (r.kind === 'mail') return <InboxRowView key={r.key} {...common} active={r.key === activeConv} />;
     if (r.channel) {
       const ch = r.channel;
       const open = activeConv && db.conversations.get(activeConv);
@@ -854,9 +873,9 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
       const unread = unreadThreadsOf(r.conv.id);
       const threads = here && here !== r.conv && !unread.includes(here) ? [...unread, here] : unread;
       const channel = { parts: ch.parts, unread: threads, latest: ch.latest, open: here?.id };
-      return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} channel={channel} active={r.key === activeKey} why={r.reasons} owedSince={owedSince} needsP={needsP} estMin={estMin} latest={needsTarget(ch.latest)} loud={loudOf(louds, ids)} />;
+      return <InboxRowView key={r.key} {...common} conv={r.conv} channel={channel} active={r.key === activeKey} latest={needsTarget(ch.latest)} loud={loudOf(louds, ids)} />;
     }
-    return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} chat={r.chat} active={r.chat ? r.key === activeKey : r.conv.id === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} estMin={estMin} latest={needsTarget(r.conv)} {...(r.mailThreads ? { mailThreads: r.mailThreads } : {})} loud={loudOf(louds, ids)} />;
+    return <InboxRowView key={r.key} {...common} conv={r.conv} chat={r.chat} active={r.chat ? r.key === activeKey : r.conv.id === activeConv} latest={needsTarget(r.conv)} {...(r.mailThreads ? { mailThreads: r.mailThreads } : {})} loud={loudOf(louds, ids)} />;
   };
   return (
     <div class={`sidebar-inner inbox-side ${offline.value ? 'offline' : ''}`} data-track-area="inbox">
@@ -928,10 +947,10 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
         {!finding && filter !== 'mail' && <NoticesRow />}
         {!finding && filter !== 'mail' && <CalibrationRow />}
         {virtualInbox ? (
-          <VirtualListWindow items={rows} keys={rowKeys} scrollerRef={scroll} estimateHeight={56} threshold={SIDEBAR_VIRTUAL_THRESHOLD} pinnedIndex={activeRowIndex} renderItem={row} />
+          <VirtualListWindow items={rows} keys={rowKeys} scrollerRef={scroll} estimateHeight={56} threshold={SIDEBAR_VIRTUAL_THRESHOLD} visibleEndRef={visibleEndRef} renderItem={row} />
         ) : (
           <>
-            {rows.slice(0, drawn).map(row)}
+            {rows.slice(0, drawn).map((r, i) => row(r, i))}
             {more}
           </>
         )}
@@ -1092,7 +1111,6 @@ export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
   const [drawn, more] = useShown(virtualPeople ? 0 : list.length);
   const scroll = useRef<HTMLDivElement>(null);
   const peopleKeys = useMemo(() => (virtualPeople ? list.map((x) => x.person.id) : []), [virtualPeople, list]);
-  const activePersonIndex = virtualPeople && activePerson ? list.findIndex((x) => x.person.id === activePerson) : -1;
   const renderPerson = ({ person, directs }: (typeof list)[number]) => (
     <PersonRow key={person.id} person={person} directs={directs} active={person.id === activePerson} onClick={opener(`people:${person.id}`, () => go({ view: 'people', person: person.id }))} />
   );
@@ -1117,7 +1135,7 @@ export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
         {filter === 'chats' && <SectionHead id="people-all" label="Direct messages" count={list.length} />}
         {!isCollapsed('people-all') &&
           (virtualPeople ? (
-            <VirtualListWindow items={list} keys={peopleKeys} scrollerRef={scroll} estimateHeight={58} threshold={SIDEBAR_VIRTUAL_THRESHOLD} pinnedIndex={activePersonIndex} renderItem={renderPerson} />
+            <VirtualListWindow items={list} keys={peopleKeys} scrollerRef={scroll} estimateHeight={58} threshold={SIDEBAR_VIRTUAL_THRESHOLD} renderItem={renderPerson} />
           ) : (
             <>
               {list.slice(0, drawn).map(renderPerson)}
@@ -1216,6 +1234,35 @@ const ChannelHead = memo(function ChannelHead({ c, folded, active, depth, onOpen
   );
 });
 
+function MoreThreadsRow({ c, more, depth, onOpen }: { c: P.ConversationView; more: number; depth: number; onOpen: (c: P.ConversationView) => void }) {
+  const words = threadWords(c);
+  return (
+    <button class="chan thread chan-more" style={{ paddingLeft: `${26 + depth * 12}px` }} data-track={`more threads (${words.many})`} onClick={() => moreThreads(c, onOpen)}>
+      <span class="thread-elbow" />
+      <span class="chan-name">
+        {more} more {more === 1 ? words.one : words.many}
+      </span>
+    </button>
+  );
+}
+
+function TreeGroupHead({ s, kind, depth, collapsed, badge }: { s: P.SpaceView; kind: 'section' | 'subspace'; depth: number; collapsed: boolean; badge: number }) {
+  const key = `space:${s.id}`;
+  return (
+    <Menuable build={() => spaceMenu(s)}>
+      {(ctx) => (
+        <button class="tree-head" style={{ paddingLeft: `${6 + depth * 12}px` }} onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !collapsed } })} {...ctx}>
+          <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={11} />
+          {kind === 'subspace' && <NetGlyph network={s.network} size={11} />}
+          <span>{kind === 'section' ? s.name.toUpperCase() : s.name}</span>
+          {kind === 'subspace' && <span class="tree-tag">subspace</span>}
+          {collapsed && <Count n={badge} />}
+        </button>
+      )}
+    </Menuable>
+  );
+}
+
 /**
  * A channel and the threads under it (model.ts `shownThreads`, docs/servers.md "Threads under a channel"): a chevron
  * folds them away, and a last row says how many more its thread list has. Its badge is its threads' count with its own
@@ -1225,7 +1272,6 @@ const ChannelHead = memo(function ChannelHead({ c, folded, active, depth, onOpen
  */
 // redraws: threadWords reads only the channel's own kind and network, and the store replaces `c` when they change.
 const ChannelRow = memo(function ChannelRow({ c, shownThreads, more = 0, folded, active, depth, onOpen, alsoIn, dots = true, unread = 0, badge = 0 }: { c: P.ConversationView; shownThreads: P.ConversationView[]; more?: number; folded?: boolean; active?: string; depth: number; onOpen: (c: P.ConversationView) => void; alsoIn?: string[]; dots?: boolean; unread?: number; badge?: number }) {
-  const words = folded === undefined ? null : threadWords(c);
   return (
     <>
       <ChannelHead c={c} folded={folded} active={c.id === active} depth={depth} onOpen={onOpen} alsoIn={alsoIn} dots={dots} unread={unread} badge={badge} />
@@ -1236,14 +1282,7 @@ const ChannelRow = memo(function ChannelRow({ c, shownThreads, more = 0, folded,
       ))}
       {/* The rest are in the channel's thread list: a forum's post cards (ui/Threads.tsx), which the channel opens on;
           else the channel, with its thread browser over it. */}
-      {!folded && words && more > 0 && (
-        <button class="chan thread chan-more" style={{ paddingLeft: `${26 + depth * 12}px` }} data-track={`more threads (${words.many})`} onClick={() => moreThreads(c, onOpen)}>
-          <span class="thread-elbow" />
-          <span class="chan-name">
-            {more} more {more === 1 ? words.one : words.many}
-          </span>
-        </button>
-      )}
+      {!folded && folded !== undefined && more > 0 && <MoreThreadsRow c={c} more={more} depth={depth} onOpen={onOpen} />}
     </>
   );
 });
@@ -1276,22 +1315,11 @@ function SpaceTree({ spaceId, active, onOpen, depth = 0, seen = new Set<string>(
         }
         const s = db.spaces.get(k.id)!;
         if (k.kind === 'section' && !spaceChildren(s.id).length) return null; // a category whose channels this account can't see
-        const key = `space:${s.id}`;
-        const collapsed = !!folds[key];
+        const collapsed = !!folds[`space:${s.id}`];
         const u = spaceUnread(s.id);
         return (
           <div class={`tree-group ${k.kind}`}>
-            <Menuable build={() => spaceMenu(s)}>
-              {(ctx) => (
-            <button class="tree-head" style={{ paddingLeft: `${6 + depth * 12}px` }} onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !collapsed } })} {...ctx}>
-              <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={11} />
-              {k.kind === 'subspace' && <NetGlyph network={s.network} size={11} />}
-              <span>{k.kind === 'section' ? s.name.toUpperCase() : s.name}</span>
-              {k.kind === 'subspace' && <span class="tree-tag">subspace</span>}
-              {collapsed && <Count n={u.badge} />}
-            </button>
-              )}
-            </Menuable>
+            <TreeGroupHead s={s} kind={k.kind} depth={depth} collapsed={collapsed} badge={u.badge} />
             {!collapsed && <SpaceTree spaceId={s.id} active={active} onOpen={onOpen} depth={k.kind === 'subspace' ? depth + 1 : depth} seen={nextSeen} dots={dots} />}
           </div>
         );
@@ -1393,7 +1421,6 @@ export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeC
   const flat = flattenSpaceTree(spaceId, activeConv, folds, dots);
   const virtualTree = flat.length > TREE_VIRTUAL_THRESHOLD;
   const treeKeys = virtualTree ? flat.map((it) => it.key) : [];
-  const activeIdx = virtualTree && activeConv ? flat.findIndex((it) => (it.kind === 'chan' && it.c.id === activeConv) || (it.kind === 'thread' && it.t.id === activeConv)) : -1;
   const renderFlat = (it: FlatTreeItem): ComponentChild => {
     const wrap = (node: ComponentChild, key: string, inSub: boolean) =>
       inSub ? (
@@ -1404,21 +1431,9 @@ export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeC
         node
       );
     if (it.kind === 'head') {
-      const s = it.space;
-      const key = `space:${s.id}`;
       return (
         <div key={it.key} class={`tree-group ${it.groupKind}`}>
-          <Menuable build={() => spaceMenu(s)}>
-            {(ctx) => (
-              <button class="tree-head" style={{ paddingLeft: `${6 + it.depth * 12}px` }} onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !it.collapsed } })} {...ctx}>
-                <Icon name={it.collapsed ? 'chevronRight' : 'chevronDown'} size={11} />
-                {it.groupKind === 'subspace' && <NetGlyph network={s.network} size={11} />}
-                <span>{it.groupKind === 'section' ? s.name.toUpperCase() : s.name}</span>
-                {it.groupKind === 'subspace' && <span class="tree-tag">subspace</span>}
-                {it.collapsed && <Count n={it.badge} />}
-              </button>
-            )}
-          </Menuable>
+          <TreeGroupHead s={it.space} kind={it.groupKind} depth={it.depth} collapsed={it.collapsed} badge={it.badge} />
         </div>
       );
     }
@@ -1430,24 +1445,14 @@ export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeC
       );
     if (it.kind === 'voice') return wrap(<VoicePeople key={it.key} conversationId={it.convId} class="chan-voice" style={{ paddingLeft: `${36 + it.depth * 12}px` }} />, it.key, it.inSubspace);
     if (it.kind === 'thread') return wrap(<ThreadRow key={it.key} t={it.t} active={it.active} depth={it.depth} onOpen={open} />, it.key, it.inSubspace);
-    const words = threadWords(it.c);
-    return wrap(
-      <button key={it.key} class="chan thread chan-more" style={{ paddingLeft: `${26 + it.depth * 12}px` }} data-track={`more threads (${words.many})`} onClick={() => moreThreads(it.c, open)}>
-        <span class="thread-elbow" />
-        <span class="chan-name">
-          {it.more} more {it.more === 1 ? words.one : words.many}
-        </span>
-      </button>,
-      it.key,
-      it.inSubspace,
-    );
+    return wrap(<MoreThreadsRow key={it.key} c={it.c} more={it.more} depth={it.depth} onOpen={open} />, it.key, it.inSubspace);
   };
   return (
     <div class="sidebar-inner">
       <SpaceHeader space={space} />
       <div class="side-scroll tree" ref={scroll}>
         {virtualTree ? (
-          <VirtualListWindow items={flat} keys={treeKeys} scrollerRef={scroll} estimateHeight={34} threshold={TREE_VIRTUAL_THRESHOLD} pinnedIndex={activeIdx} renderItem={renderFlat} />
+          <VirtualListWindow items={flat} keys={treeKeys} scrollerRef={scroll} estimateHeight={34} threshold={TREE_VIRTUAL_THRESHOLD} renderItem={renderFlat} />
         ) : (
           <SpaceTree spaceId={spaceId} active={activeConv} onOpen={open} />
         )}

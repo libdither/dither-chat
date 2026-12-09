@@ -2,8 +2,9 @@
  * Unit tests for the unified LIFO overlay & Escape stack (phone.ts + escape.ts)
  * and Pager overlay swipe blocking (Pager.ts isBlockedByOverlay / OVERLAY_SELECTOR).
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
+import { stateMock } from './fixtures/state.ts';
 import {
   blockingLayerCount,
   closeTopLayer,
@@ -15,7 +16,9 @@ import {
   targetInTopLayer,
 } from '../src/phone.ts';
 import { installEscape } from '../src/escape.ts';
-import { isBlockedByOverlay, OVERLAY_SELECTOR } from '../src/ui/Pager.ts';
+
+mock.module('../src/state.ts', stateMock);
+const { isBlockedByOverlay, OVERLAY_SELECTOR } = await import('../src/ui/Pager.ts');
 
 let dom: DomEnv;
 const cleanupIds: number[] = [];
@@ -227,6 +230,58 @@ describe('unified LIFO overlay and Escape stack', () => {
     expect(layerCount()).toBe(0);
   });
 
+  test('rootless layer does not intercept Escape in capture phase: inner control consumes Escape first, then unhandled Escape closes the layer', () => {
+    const closed: string[] = [];
+    const innerControl = dom.document.createElement('input');
+    dom.document.body.append(innerControl);
+
+    let consumeNext = true;
+    let innerSaw = 0;
+    innerControl.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        innerSaw++;
+        if (consumeNext) {
+          consumeNext = false;
+          e.preventDefault();
+        }
+      }
+    });
+
+    uninstallEscape = installEscape({
+      layers: layerCount,
+      closeLayer: closeTopLayer,
+      targetInTopLayer,
+      canLeave: () => false,
+      leave: () => {},
+    });
+
+    // Rootless layer (no `contains` root, e.g. Accounts live view, Panel, BarLayer, VideoPlayer, TheirDay).
+    const id = track(
+      pushLayer(() => {
+        closed.push('rootless');
+        dropLayer(id);
+      }),
+    );
+
+    expect(targetInTopLayer(innerControl)).toBeNull();
+
+    // First Escape: inner control receives it, calls preventDefault(), and rootless layer stays open.
+    const ev1 = fireEscape(innerControl);
+    flushTimers();
+    expect(innerSaw).toBe(1);
+    expect(ev1.defaultPrevented).toBe(true);
+    expect(closed).toEqual([]);
+    expect(layerCount()).toBe(1);
+
+    // Second Escape: inner control does NOT call preventDefault(), so deferred Escape closes the rootless layer.
+    const ev2 = fireEscape(innerControl);
+    flushTimers();
+    expect(innerSaw).toBe(2);
+    expect(ev2.defaultPrevented).toBe(false);
+    expect(closed).toEqual(['rootless']);
+    expect(layerCount()).toBe(0);
+  });
+
   test('IME composition Escape (isComposing or keyCode 229) does not dismiss overlays', () => {
     const closed: string[] = [];
     const modal = dom.document.createElement('div');
@@ -301,5 +356,25 @@ describe('Pager overlay swipe blocking', () => {
     expect(isBlockedByOverlay(plain)).toBe(false);
     expect(isBlockedByOverlay(toast)).toBe(true);
     expect(isBlockedByOverlay(innerBtn)).toBe(true);
+  });
+
+  test('non-page-covering layers with blocksPager:false and data-overlay block swipes on the panel while allowing touches on the chat behind', () => {
+    const chatBehind = dom.document.createElement('div');
+    const panel = dom.document.createElement('div');
+    panel.setAttribute('data-overlay', '');
+    const panelBtn = dom.document.createElement('button');
+    panel.append(panelBtn);
+    dom.document.body.append(chatBehind, panel);
+
+    const panelId = track(pushLayer(() => {}, { blocksPager: false }));
+    expect(layerCount()).toBe(1);
+    expect(blockingLayerCount()).toBe(0);
+    // Touches starting on the panel itself are blocked via [data-overlay].
+    expect(isBlockedByOverlay(panel)).toBe(true);
+    expect(isBlockedByOverlay(panelBtn)).toBe(true);
+    // Touches starting on the chat behind remain unblocked.
+    expect(isBlockedByOverlay(chatBehind)).toBe(false);
+
+    dropLayer(panelId);
   });
 });

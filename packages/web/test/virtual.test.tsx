@@ -7,7 +7,7 @@
  * - Preact useVirtualList hook DOM windowing and threshold gating
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { useRef } from 'preact/hooks';
+import { useMemo, useRef } from 'preact/hooks';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import {
   buildOffsets,
@@ -343,5 +343,155 @@ describe('useVirtualList hook in DOM', () => {
     expect(dom.container.querySelector('[data-idx="0"]')).toBeNull();
     const topSpacer = dom.container.querySelector('[data-spacer="top"]') as HTMLDivElement;
     expect(Number.parseInt(topSpacer.style.height, 10)).toBeGreaterThan(0);
+  });
+
+  test('advances the virtual window on real scroll events with a stable keys reference', async () => {
+    const stableKeys = Array.from({ length: 200 }, (_, i) => `stable-${i}`);
+    let lastRangeStart = 0;
+
+    function StableList() {
+      const scrollerRef = useRef<HTMLDivElement>(null);
+      const keys = useMemo(() => stableKeys, []);
+      const { active, range, topSpacerRef, botSpacerRef } = useVirtualList({
+        scrollerRef,
+        keys,
+        estimateHeight: 50,
+        threshold: 30,
+        overscanPx: 150,
+        overscanItems: 2,
+        hysteresisPx: 50,
+      });
+      lastRangeStart = range.start;
+      const items = [];
+      for (let i = range.start; i < range.end; i++) {
+        items.push(
+          <div key={keys[i]} class="v-row" data-idx={i}>
+            Row {i}
+          </div>,
+        );
+      }
+      return (
+        <div ref={scrollerRef} class="v-scroll" data-active={active ? '1' : '0'}>
+          {active && <div key="__vtop" ref={topSpacerRef} data-spacer="top" style={{ height: `${range.topSpacer}px` }} />}
+          {items}
+          {active && <div key="__vbot" ref={botSpacerRef} data-spacer="bot" style={{ height: `${range.bottomSpacer}px` }} />}
+        </div>
+      );
+    }
+
+    await dom.mount(<StableList />);
+    const scroller = dom.container.querySelector('.v-scroll') as HTMLDivElement;
+    Object.defineProperty(scroller, 'clientHeight', { value: 400, configurable: true });
+    expect(lastRangeStart).toBe(0);
+    expect(dom.container.querySelector('[data-idx="0"]')).not.toBeNull();
+    expect(dom.container.querySelector('[data-idx="100"]')).toBeNull();
+
+    // Scroll to row 100 (5000px) with a real scroll event while `keys` reference never changes.
+    scroller.scrollTop = 5000;
+    scroller.dispatchEvent(new Event('scroll'));
+    await dom.flush();
+
+    expect(lastRangeStart).toBeGreaterThan(0);
+    expect(dom.container.querySelector('[data-idx="100"]')).not.toBeNull();
+    expect(dom.container.querySelector('[data-idx="0"]')).toBeNull();
+  });
+
+  test('scrollToIndex mounts the target item at its true positional slot in both normal and reverse modes', async () => {
+    const stableKeys = Array.from({ length: 500 }, (_, i) => `msg-${i}`);
+    let jump: ((idx: number) => void) | null = null;
+    let lastRange = { start: 0, end: 0, topSpacer: 0, bottomSpacer: 0 };
+
+    function ReverseList() {
+      const scrollerRef = useRef<HTMLDivElement>(null);
+      const { active, range, topSpacerRef, botSpacerRef, scrollToIndex } = useVirtualList({
+        scrollerRef,
+        keys: stableKeys,
+        estimateHeight: 50,
+        threshold: 100,
+        overscanPx: 200,
+        overscanItems: 2,
+        hysteresisPx: 50,
+        reverse: true,
+      });
+      jump = (idx) => scrollToIndex(idx, 'center');
+      lastRange = { start: range.start, end: range.end, topSpacer: range.topSpacer, bottomSpacer: range.bottomSpacer };
+      const items = [];
+      for (let i = range.start; i < range.end; i++) {
+        items.push(
+          <div key={stableKeys[i]} id={`m-${i}`} class="v-row" data-idx={i}>
+            Msg {i}
+          </div>,
+        );
+      }
+      return (
+        <div ref={scrollerRef} class="v-scroll">
+          {active && <div key="__vtop" ref={topSpacerRef} data-spacer="top" style={{ height: `${range.topSpacer}px` }} />}
+          {items}
+          {active && <div key="__vbot" ref={botSpacerRef} data-spacer="bot" style={{ height: `${range.bottomSpacer}px` }} />}
+        </div>
+      );
+    }
+
+    await dom.mount(<ReverseList />);
+    const scroller = dom.container.querySelector('.v-scroll') as HTMLDivElement;
+    Object.defineProperty(scroller, 'clientHeight', { value: 500, configurable: true });
+    // Initially at bottom (newest end): item 499 is mounted, item 50 is not.
+    expect(dom.container.querySelector('#m-499')).not.toBeNull();
+    expect(dom.container.querySelector('#m-50')).toBeNull();
+
+    // Jump to item 50: must mount in its true positional slot between topSpacer and botSpacer (not pinned out of order).
+    jump!(50);
+    await dom.flush();
+
+    expect(scroller.scrollTop).toBeLessThan(0);
+    const target = dom.container.querySelector('#m-50') as HTMLElement | null;
+    expect(target).not.toBeNull();
+    expect(dom.container.querySelector('#m-499')).toBeNull();
+    // Verify item 50 sits strictly between item 49 and item 51 inside [topSpacer, botSpacer].
+    expect(target!.previousElementSibling?.getAttribute('data-idx')).toBe('49');
+    expect(target!.nextElementSibling?.getAttribute('data-idx')).toBe('51');
+    const children = [...scroller.children];
+    const topIdx = children.findIndex((c) => c.getAttribute('data-spacer') === 'top');
+    const botIdx = children.findIndex((c) => c.getAttribute('data-spacer') === 'bot');
+    const targetPos = children.indexOf(target!);
+    expect(topIdx).toBe(0);
+    expect(botIdx).toBe(children.length - 1);
+    expect(targetPos).toBeGreaterThan(topIdx);
+    expect(targetPos).toBeLessThan(botIdx);
+    expect(lastRange.topSpacer).toBe(lastRange.start * 50);
+    expect(lastRange.bottomSpacer).toBe((500 - lastRange.end) * 50);
+  });
+
+  test('sets overflowAnchor=none on the scroller while active and restores previous value on deactivation/unmount', async () => {
+    const keys20 = Array.from({ length: 20 }, (_, i) => `k-${i}`);
+    const keys100 = Array.from({ length: 100 }, (_, i) => `k-${i}`);
+
+    function AnchorList({ activeKeys }: { activeKeys: readonly string[] }) {
+      const scrollerRef = useRef<HTMLDivElement>(null);
+      const { active, range, topSpacerRef, botSpacerRef } = useVirtualList({
+        scrollerRef,
+        keys: activeKeys,
+        estimateHeight: 50,
+        threshold: 50,
+      });
+      return (
+        <div ref={scrollerRef} class="v-scroll" style={{ overflowAnchor: 'auto' }}>
+          {active && <div ref={topSpacerRef} style={{ height: `${range.topSpacer}px` }} />}
+          {active && <div ref={botSpacerRef} style={{ height: `${range.bottomSpacer}px` }} />}
+        </div>
+      );
+    }
+
+    await dom.mount(<AnchorList activeKeys={keys20} />);
+    const scroller = dom.container.querySelector('.v-scroll') as HTMLDivElement;
+    expect(scroller.style.overflowAnchor).toBe('auto');
+
+    // Activating virtualization disables native scroll anchoring.
+    await dom.rerender(<AnchorList activeKeys={keys100} />);
+    expect(scroller.style.overflowAnchor).toBe('none');
+
+    // Deactivating virtualization restores the prior overflowAnchor value.
+    await dom.rerender(<AnchorList activeKeys={keys20} />);
+    expect(scroller.style.overflowAnchor).toBe('auto');
   });
 });

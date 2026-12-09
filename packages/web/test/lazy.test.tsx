@@ -2,10 +2,13 @@
  * Unit tests for src/ui/lazy.ts (`lazyChunk`) and src/ui/LazyPane.tsx (`lazyPane`):
  * deduplicated concurrent loads, module caching, want gating, failure recovery, retry, and unmount safety.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
+import { stateMock } from './fixtures/state.ts';
 import { lazyChunk } from '../src/ui/lazy.ts';
-import { lazyPane } from '../src/ui/LazyPane.tsx';
+
+mock.module('../src/state.ts', stateMock);
+const { lazyPane } = await import('../src/ui/LazyPane.tsx');
 
 let dom: DomEnv;
 
@@ -109,6 +112,60 @@ describe('lazyChunk', () => {
     resolveLoad({ ok: true });
     await dom.flush();
     expect(chunk.current()?.ok).toBe(true);
+  });
+
+  test('notifies all mounted consumers reactively when one consumer retries and succeeds', async () => {
+    let calls = 0;
+    let shouldFail = true;
+    const chunk = lazyChunk(async () => {
+      calls++;
+      if (shouldFail) throw new Error('temporary failure');
+      return { greeting: 'search-ready' };
+    });
+
+    function SearchPaneConsumer() {
+      const { mod, failed, retry } = chunk.use();
+      if (mod) return <div data-consumer="a" data-state="ok">{mod.greeting}</div>;
+      if (failed) {
+        return (
+          <div data-consumer="a" data-state="failed">
+            <button data-retry-a onClick={retry}>
+              Try again
+            </button>
+          </div>
+        );
+      }
+      return <div data-consumer="a" data-state="loading">loading</div>;
+    }
+
+    function InboxFoundConsumer() {
+      const { mod, failed } = chunk.use();
+      if (mod) return <div data-consumer="b" data-state="ok">{mod.greeting}</div>;
+      return <div data-consumer="b" data-state={failed ? 'failed' : 'loading'}>{failed ? 'failed' : 'loading'}</div>;
+    }
+
+    await dom.mount(
+      <div>
+        <SearchPaneConsumer />
+        <InboxFoundConsumer />
+      </div>,
+    );
+    await dom.flush();
+
+    expect(calls).toBe(1);
+    expect(dom.container.querySelector('[data-consumer="a"]')?.getAttribute('data-state')).toBe('failed');
+    expect(dom.container.querySelector('[data-consumer="b"]')?.getAttribute('data-state')).toBe('failed');
+
+    // Only consumer A triggers retry; both consumer A and consumer B must update immediately once it succeeds.
+    shouldFail = false;
+    (dom.container.querySelector('[data-retry-a]') as HTMLButtonElement).click();
+    await dom.flush();
+
+    expect(calls).toBe(2);
+    expect(dom.container.querySelector('[data-consumer="a"]')?.getAttribute('data-state')).toBe('ok');
+    expect(dom.container.querySelector('[data-consumer="a"]')?.textContent).toBe('search-ready');
+    expect(dom.container.querySelector('[data-consumer="b"]')?.getAttribute('data-state')).toBe('ok');
+    expect(dom.container.querySelector('[data-consumer="b"]')?.textContent).toBe('search-ready');
   });
 });
 

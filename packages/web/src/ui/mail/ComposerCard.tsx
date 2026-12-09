@@ -743,7 +743,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
   // On a phone it is a page of its own: back and Escape close it via the unified LIFO layer stack, keeping the draft.
   useLayoutEffect(() => {
     if (!p) return;
-    const id = pushLayer(() => closeRef.current(), { contains: (el) => !!el && !!box.current?.contains(el) });
+    const id = pushLayer(() => closeRef.current(), { blocksPager: false, contains: (el) => !!el && !!box.current?.contains(el) });
     return () => dropLayer(id);
   }, [p]);
   useLayoutEffect(() => {
@@ -869,7 +869,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
   );
 
   return (
-    <div class={`mc-layer ${p ? 'phone' : inThread ? 'inthread' : `dock${min ? ' min' : max ? ' max' : ''}`}`} style={floats ? dock.style : undefined}>
+    <div class={`mc-layer ${p ? 'phone' : inThread ? 'inthread' : `dock${min ? ' min' : max ? ' max' : ''}`}`} data-overlay={p ? '' : undefined} style={floats ? dock.style : undefined}>
       {floats &&
         !min &&
         !max &&

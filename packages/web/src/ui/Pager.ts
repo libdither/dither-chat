@@ -89,8 +89,10 @@ export function forwardTouches(frame: HTMLIFrameElement): () => void {
 }
 
 /**
- * Transient non-layer overlays (toasts, popovers outside `useLayer`) mark themselves with `data-overlay`
- * so `Pager` never starts a swipe over them; every `useLayer` / `useOverlay` overlay blocks via `blockingLayerCount() > 0`.
+ * Transient non-layer overlays (toasts, popovers outside `useLayer`) and non-page-covering layers
+ * (`blocksPager: false`, such as the keyboard panel, expanded call bar, TheirDay card, and phone mail composer)
+ * mark their own containers with `data-overlay` so `Pager` never starts a swipe over them while still allowing
+ * touches on the chat behind them; full-page overlays block globally via `blockingLayerCount() > 0`.
  */
 export const OVERLAY_SELECTOR = '[data-overlay]';
 const PULLABLE = '.side-scroll, .board-scroll';

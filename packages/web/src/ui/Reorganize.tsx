@@ -4,7 +4,7 @@
  */
 import type { SortMode, SortScope } from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
-import { arrange, freezeOrder, organizing, resort, setInteracting, setQuietShelf, setSort, snapshot, SORT_LABELS, sortOf, startArrange } from '../arrange.ts';
+import { arrange, beforeOrderChange, freezeOrder, organizing, resort, setInteracting, setQuietShelf, setSort, snapshot, SORT_LABELS, sortOf, startArrange } from '../arrange.ts';
 import { quietShelfOn } from '../quiet.ts';
 import { whenIdle } from '../slices.ts';
 import { rev, toast } from '../state.ts';
@@ -47,22 +47,47 @@ function rowTops(box: HTMLElement, sel: string) {
 
 /**
  * Moves animate: each row slides from where it was when the order changed. Rows are `sel`, keyed by their data.
- * Baseline row positions are captured lazily after paint (when layout is clean, never during render), and compared
- * inside `useLayoutEffect` only when `version` (the order) changes.
+ * Baseline row positions are captured outside render — lazily on mount, re-captured on ResizeObserver / window
+ * resize, and captured synchronously right before `resort` / `resortInbox` bumps `version` (`beforeOrderChange`) —
+ * so rows never animate from stale coordinates after a resize or reflow.
  */
 export function useFlip(ref: { current: HTMLElement | null }, version: number, sel = '[data-dnd-key]') {
   const seen = useRef(version);
   const lastTops = useRef<Map<string, number> | null>(null);
+  const selRef = useRef(sel);
+  selRef.current = sel;
   useEffect(() => {
-    if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    return whenIdle(() => {
+    const reduced = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const capture = () => {
+      if (reduced()) return;
       const box = ref.current;
       if (!box) return;
       const tops = new Map<string, number>();
-      for (const [k, { top }] of rowTops(box, sel)) tops.set(k, top);
+      for (const [k, { top }] of rowTops(box, selRef.current)) tops.set(k, top);
       lastTops.current = tops;
-    });
-  }, [version, sel]);
+    };
+    let cancelIdle: (() => void) | null = null;
+    const schedule = () => {
+      cancelIdle?.();
+      cancelIdle = whenIdle(() => {
+        cancelIdle = null;
+        capture();
+      });
+    };
+    beforeOrderChange.add(capture);
+    schedule();
+    const box = ref.current;
+    const ro = box && typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+    if (ro && box) ro.observe(box);
+    const onResize = () => schedule();
+    if (typeof window !== 'undefined') window.addEventListener('resize', onResize);
+    return () => {
+      beforeOrderChange.delete(capture);
+      cancelIdle?.();
+      ro?.disconnect();
+      if (typeof window !== 'undefined') window.removeEventListener('resize', onResize);
+    };
+  }, [sel]);
   useLayoutEffect(() => {
     if (seen.current === version) return;
     seen.current = version;

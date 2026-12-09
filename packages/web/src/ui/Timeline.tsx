@@ -1,5 +1,6 @@
 import { isArrivedCopy } from '../arrived.ts';
 import { useFrozenParts } from './FrozenPartsLazy.tsx';
+import { lazyChunk } from './lazy.ts';
 import { useVirtualList } from './virtual.ts';
 import type * as P from '@dither-chat/protocol';
 import { durationLabel, formatLimitMb, NETWORK_META, RULE_LABEL, RULE_LEVELS, sendBlocker, showsGone, showsInline, type PictureLayout } from '@dither-chat/protocol';
@@ -563,21 +564,14 @@ function useMdContext(network: P.Network) {
 }
 
 /** The text; `tail` (your message's ticks) sits right after its last word. */
-type SystemChunk = typeof import('./SystemChanges.tsx');
-let systemChunk: SystemChunk | null = null;
-let systemLoad: Promise<SystemChunk> | null = null;
+const systemChunk = lazyChunk(() => import('./SystemChanges.tsx'));
 
 /**
  * A line like "Sam updated the group.": once its chunk is here, it says what the line did, from the chat's History on
  * any network, and a click lists each change (SystemChanges.tsx). The chunk loads with the first such line shown.
  */
 function SystemLine({ m }: { m: P.MessageView }) {
-  const [chunk, setChunk] = useState(systemChunk);
-  useEffect(() => {
-    if (chunk) return;
-    systemLoad ??= import('./SystemChanges.tsx').then((c) => (systemChunk = c));
-    systemLoad.then(setChunk, () => (systemLoad = null));
-  }, []);
+  const { mod: chunk } = systemChunk.use();
   return chunk ? (
     <chunk.SystemChanges m={m}>
       <Body m={m} />
@@ -1036,7 +1030,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
     }
     const link = el?.closest<HTMLAnchorElement>('a[href]');
     if (link && /^https?:/i.test(link.href)) return linkMenu(link.href, m, reply);
-    return mail ? mailMessageMenu(m, reply) : messageMenu(m, reply);
+    return mail ? mailMessageMenu(m, reply) : messageMenu(m, reply, onQuote);
   };
   const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, menuAt(e.target)));
   const menuProps = { ...press, onContextMenu: (e: MouseEvent) => onMenu(() => menuAt(e.target))(e) };
@@ -1222,7 +1216,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             aria-label="More"
             onClick={(e) => {
               const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              openMenu({ x: r.left, y: r.bottom + 4 }, mail ? mailMessageMenu(m, reply) : messageMenu(m, reply), e.currentTarget);
+              openMenu({ x: r.left, y: r.bottom + 4 }, mail ? mailMessageMenu(m, reply) : messageMenu(m, reply, onQuote), e.currentTarget);
             }}
           >
             <Icon name="more" size={15} />
@@ -1362,23 +1356,24 @@ const TIMELINE_VIRTUAL_THRESHOLD = 400;
 
 /**
  * Windowed virtualizer for very long timelines (`items.length > TIMELINE_VIRTUAL_THRESHOLD`).
- * Keeps `.msg` elements as direct children of `.timeline-inner`, pins jump/focus/flash targets,
- * and isolates scroll re-windowing from `Timeline` so already-mounted memoized messages do not re-render.
+ * Keeps `.msg` elements as direct children of `.timeline-inner`, renders every item in its true positional slot
+ * (using `scrollToIndex` before jump/reveal/focus targets rather than out-of-order pinned rows), and isolates scroll
+ * re-windowing from `Timeline` so already-mounted memoized messages do not re-render.
  */
 function TimelineWindow({
   items,
   keys,
   estimates,
   scrollerRef,
-  pinnedIndices,
   scrollToIndexRef,
+  onWindowChange,
 }: {
   items: readonly ComponentChildren[];
   keys: readonly string[];
   estimates: readonly number[];
   scrollerRef: { current: HTMLDivElement | null };
-  pinnedIndices: readonly number[];
-  scrollToIndexRef: { current: ((index: number) => void) | null };
+  scrollToIndexRef: { current: ((index: number, align?: 'start' | 'center' | 'end' | 'nearest') => void) | null };
+  onWindowChange: { current: () => void };
 }) {
   const estimate = useCallback((i: number) => estimates[i] ?? 64, [estimates]);
   const { active, range, topSpacerRef, botSpacerRef, scrollToIndex } = useVirtualList({
@@ -1390,19 +1385,18 @@ function TimelineWindow({
     overscanItems: 12,
     hysteresisPx: 400,
     reverse: true,
-    pinned: pinnedIndices,
   });
-  scrollToIndexRef.current = active ? (index: number) => scrollToIndex(index, 'center') : null;
+  scrollToIndexRef.current = active ? scrollToIndex : null;
+  // Notify Timeline immediately after the virtual window commits a new slice so pending quote/focus/spot jumps run.
+  useLayoutEffect(() => {
+    onWindowChange.current();
+  }, [active, range]);
   if (!active) return <>{items}</>;
-  const slice: ComponentChildren[] = [];
-  for (let i = range.start; i < range.end; i++) slice.push(items[i]);
   return (
     <>
-      {range.extraBefore.map((i) => items[i])}
       <div key="__vtop" ref={topSpacerRef} aria-hidden="true" style={{ height: `${range.topSpacer}px`, flexShrink: 0 }} />
-      {slice}
+      {items.slice(range.start, range.end)}
       <div key="__vbot" ref={botSpacerRef} aria-hidden="true" style={{ height: `${range.bottomSpacer}px`, flexShrink: 0 }} />
-      {range.extraAfter.map((i) => items[i])}
     </>
   );
 }
@@ -1463,8 +1457,20 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     prevTop !== 0 && Math.abs(scrollTop - prevTop) <= Math.abs(liveH - prevH) + (prevC > 0 ? Math.abs(liveC - prevC) : 0) + 2;
   /** A quoted message on its way to the screen (onQuote below). */
   const revealing = useRef<string | null>(null);
+  const jumped = useRef<{ f?: string; r?: string; s?: string }>({});
+  /** Scroll helper from TimelineWindow when virtualization is active (`items.length > TIMELINE_VIRTUAL_THRESHOLD`). */
+  const scrollToVirtual = useRef<((index: number, align?: 'start' | 'center' | 'end' | 'nearest') => void) | null>(null);
+  const itemIdxByMsgId = useRef<Map<string, number>>(new Map());
+  const jumpVirtual = (slot: 'f' | 'r' | 's', id: string, align: 'start' | 'center' = 'center') => {
+    const vIdx = itemIdxByMsgId.current.get(id);
+    if (vIdx === undefined || !scrollToVirtual.current || jumped.current[slot] === id) return false;
+    jumped.current[slot] = id;
+    scrollToVirtual.current(vIdx, align);
+    return true;
+  };
   useEffect(() => {
     revealing.current = null;
+    jumped.current = {};
     // Back to a stream at its spot (streamSpots): not at the newest end.
     following.current = !focus && !spotHeld.current;
     spotHeld.current = false;
@@ -1476,15 +1482,17 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     else loadTimeline(tkey);
     scrolledTo.current = null;
   }, [tkey, focus]);
-  useEffect(() => {
+  const flushFocus = () => {
     if (!focus || scrolledTo.current === focus) return;
     const el = document.getElementById(`m-${focus}`);
-    if (!el) return;
+    if (!el) return void (jumpVirtual('f', focus) && (following.current = false));
     scrolledTo.current = focus;
+    jumped.current.f = undefined;
     following.current = false;
     el.scrollIntoView({ block: 'center' });
     flashIt(focus);
-  });
+  };
+  useEffect(flushFocus);
 
   const msgs = t?.messages ?? [];
   /** How many messages the timeline held when this was drawn: a page is merged into `msgs` before the redraw it asks for (onScroll). */
@@ -1839,15 +1847,18 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     }
   });
 
-  useLayoutEffect(() => {
+  const flushSpot = () => {
     const s = spot.current;
     const el = scroller.current;
-    const node = s && document.getElementById(`m-${s.id}`);
-    if (!s || !el || !node) return;
+    if (!s || !el) return;
+    const node = document.getElementById(`m-${s.id}`);
+    if (!node) return void jumpVirtual('s', s.id, 'start');
     spot.current = null;
+    jumped.current.s = undefined;
     el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - s.y;
     topSeen.current = el.scrollTop;
-  });
+  };
+  useLayoutEffect(flushSpot);
   /** A thread header's click: where the stream is goes into streamSpots, then the thread opens alone. */
   const openThread = useRef((_: string) => {});
   openThread.current = (convId: string) => {
@@ -1866,9 +1877,6 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     stream?.onOpen(convId);
   };
   const onHead = useMemo(() => (id: string) => openThread.current(id), []);
-  /** Scroll helper from TimelineWindow when virtualization is active (`items.length > TIMELINE_VIRTUAL_THRESHOLD`). */
-  const scrollToVirtual = useRef<((index: number) => void) | null>(null);
-  const itemIdxByMsgId = useRef<Map<string, number>>(new Map());
   // A reply's quote shows the message it quotes: drawn first if it is held but not drawn. One further back than the
   // timeline holds is fetched with the page around it, in place, as a link to a message is (jumpTo, jumpInChat); one
   // in another chat, or too far back in a person's chat, opens its own chat at it.
@@ -1880,13 +1888,9 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     // Near the top of what is drawn there is nothing above it to centre it among: what is around it is drawn first.
     const edge = i !== undefined && i - start < 20 && (start > 0 || more);
     if (el && !edge) return goTo(el, id);
-    const vIdx = itemIdxByMsgId.current.get(id);
-    if (vIdx !== undefined && scrollToVirtual.current && !edge) {
-      revealing.current = id;
-      scrollToVirtual.current(vIdx);
-      return;
-    }
     revealing.current = id;
+    jumped.current.r = undefined;
+    if (!edge && jumpVirtual('r', id)) return;
     if (i !== undefined) return draw(...around(i));
     const q = quoted.get(id);
     const away = () => {
@@ -1902,13 +1906,18 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const tagTo = useRef(chat?.onFocus);
   tagTo.current = chat?.onFocus;
   const onTag = useMemo(() => (id: string) => tagTo.current?.(id), []);
-  useLayoutEffect(() => {
+  const flushReveal = () => {
     const id = revealing.current;
-    const el = id && document.getElementById(`m-${id}`);
-    if (!el) return;
+    if (!id) return;
+    const el = document.getElementById(`m-${id}`);
+    if (!el) return void jumpVirtual('r', id);
     revealing.current = null;
+    jumped.current.r = undefined;
     goTo(el, id);
-  });
+  };
+  useLayoutEffect(flushReveal);
+  const onWindowChange = useRef(() => {});
+  onWindowChange.current = () => (flushSpot(), flushReveal(), flushFocus());
 
   // The browser holds what is in view still while the content changes (scroll anchoring), unless the view is right at
   // the newest end: a pixel above it, a new message came in below the view and stayed out of sight. So while the view
@@ -2180,12 +2189,6 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   flushQuiet();
   if (elsewhere.length && end === all.length) elsewhereUpTo(Infinity);
   itemIdxByMsgId.current = msgItemIdx;
-  const pinnedIndices: number[] = [];
-  for (const pinId of [focus, revealing.current, spot.current?.id, flash]) {
-    if (!pinId) continue;
-    const idx = msgItemIdx.get(pinId);
-    if (idx !== undefined && !pinnedIndices.includes(idx)) pinnedIndices.push(idx);
-  }
   // Your mail from here still in the outbox (MailChat.tsx): under the newest message.
   const mailPlaces = end === all.length ? convIds.filter(isMailPlace) : [];
 
@@ -2219,7 +2222,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
           showOlderLoading && <Loading inline label="Loading older messages" />
         )}
         {t && !t.loading && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
-        <TimelineWindow items={items} keys={itemKeys} estimates={itemEst} scrollerRef={scroller} pinnedIndices={pinnedIndices} scrollToIndexRef={scrollToVirtual} />
+        <TimelineWindow items={items} keys={itemKeys} estimates={itemEst} scrollerRef={scroller} scrollToIndexRef={scrollToVirtual} onWindowChange={onWindowChange} />
         {mailPlaces.length > 0 && <MailSends key="sends" places={mailPlaces} held={msgs} />}
         {/* Not yet sent: after the newest, so only while the newest is drawn. */}
         {end === all.length &&

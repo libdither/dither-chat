@@ -88,8 +88,27 @@ function placeOf(r: Route): Place {
   }
 }
 
+/** Full ordered inbox row keys & optional live visible-end accessor registered by InboxSidebar (even when virtualized). */
+interface InboxViewAccess {
+  ids: readonly string[];
+  visibleEnd?: () => number | null;
+}
+let inboxView: InboxViewAccess | null = null;
+
+/** Register the mounted inbox list's full ordered row IDs and optional live visible-end rank accessor. */
+export function setInboxView(view: InboxViewAccess | null, expected?: InboxViewAccess | null): void {
+  if (expected !== undefined && inboxView !== expected) return;
+  inboxView = view;
+}
+
+function parseRank(el: Element): number | null {
+  const s = el.getAttribute('data-rank');
+  const n = s ? +s : -1;
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
 /** How a click got the user somewhere, from where it landed. */
-function arrivalOf(el: Element | null): Arrival {
+export function arrivalOf(el: Element | null): Arrival {
   if (!el) return { source: 'other' };
   if (el.closest('.toast')) return { source: 'toast' };
   if (el.closest('.rail, .tabbar')) return { source: 'rail' };
@@ -108,9 +127,11 @@ function arrivalOf(el: Element | null): Arrival {
     const id = row.getAttribute('data-row')!;
     // A row of several conversations (a person's, a channel's) has the merge's score and need.
     const a = db.attention.get(id) ?? inboxRows().find((r) => r.key === id);
-    const ids = [...list.querySelectorAll('[data-row]')].map((r) => r.getAttribute('data-row')!);
-    const rank = ids.indexOf(id);
-    return { source: 'inbox', rank, score: a ? Math.round(a.score * 10) / 10 : null, needs: a?.needs ?? null, shadowRank: shadowRankAt(ids, rank) };
+    const ids = inboxView?.ids.length ? [...inboxView.ids] : [...list.querySelectorAll('[data-row]')].map((r) => r.getAttribute('data-row')!);
+    const dataRank = parseRank(row);
+    const rank = dataRank ?? ids.indexOf(id);
+    const shadowIdx = ids[rank] === id ? rank : ids.indexOf(id);
+    return { source: 'inbox', rank, score: a ? Math.round(a.score * 10) / 10 : null, needs: a?.needs ?? null, shadowRank: shadowRankAt(ids, shadowIdx) };
   }
   if (row || el.closest('.sidebar')) return { source: 'list' };
   if (el.closest('.timeline-scroll, .conv-head, .details, .pane')) return { source: 'link' };
@@ -139,7 +160,7 @@ function shadowRankAt(ids: string[], index: number): number | null {
  * The deepest inbox row on screen now (0 = top, counted as an inbox row's `rank` is), or null when the inbox's list
  * is not on screen. Numbers only: no row is named.
  */
-function inboxDepth(): number | null {
+export function inboxDepth(): number | null {
   if (document.visibilityState !== 'visible') return null;
   const list = document.querySelector('.sidebar-inner.inbox-side');
   const scroll = list?.querySelector('.side-scroll');
@@ -148,10 +169,32 @@ function inboxDepth(): number | null {
   const bottom = Math.min(box.bottom, window.innerHeight);
   if (box.height <= 0 || box.right <= 0 || box.left >= window.innerWidth || box.top >= bottom) return null;
   const rows = list.querySelectorAll('[data-row]');
-  // The last row whose top is above the list's bottom edge.
+  let deepest = -1;
+  let lastTop = -Infinity;
+  let ranked = false;
+  for (let i = 0; i < rows.length; i++) {
+    const el = rows[i];
+    if (el.hasAttribute('data-vpinned')) continue;
+    const r = parseRank(el);
+    if (!ranked) {
+      if (r === null) break;
+      ranked = true;
+    }
+    lastTop = el.getBoundingClientRect().top;
+    if (lastTop >= bottom) break;
+    if (r !== null && r > deepest) deepest = r;
+  }
+  if (ranked || !rows.length) {
+    const total = inboxView?.ids.length ?? 0;
+    if (inboxView?.visibleEnd && lastTop < bottom && (deepest < 0 || (total > 0 && deepest < total - 1))) {
+      const end = inboxView.visibleEnd();
+      if (end && end > 0) deepest = Math.max(deepest, total > 0 ? Math.min(total - 1, end - 1) : end - 1);
+    }
+    return deepest >= 0 ? deepest : null;
+  }
+  // Legacy fallback (no `data-rank`): the last row whose top is above the list's bottom edge.
   let lo = 0;
   let hi = rows.length - 1;
-  let deepest = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     if (rows[mid].getBoundingClientRect().top < bottom) {

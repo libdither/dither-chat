@@ -47,29 +47,31 @@ interface EscapeApp {
   /** Closes ONLY the topmost layer/overlay on the LIFO stack; defaults to `history.back()`. */
   closeLayer?: () => void;
   /**
-   * Whether the Escape event's target is inside the topmost overlay's DOM subtree (giving inner controls
-   * like submenus or input autocomplete first crack). When false and layers > 0, Escape is intercepted
-   * immediately in capture phase so underlying layers or page inputs cannot steal it.
+   * Whether the Escape event's target is inside the topmost overlay's registered DOM subtree (`true`),
+   * strictly outside that registered subtree (`false`), or `null` when the topmost overlay is rootless.
+   * Capture-phase Escape interception runs ONLY when this explicitly returns `false`; rootless layers
+   * fall back to the deferred bubble-phase handler so inner controls can consume Escape with `preventDefault()`.
    */
-  targetInTopLayer?: (target: EventTarget | null) => boolean;
+  targetInTopLayer?: (target: EventTarget | null) => boolean | null;
   canLeave: () => boolean;
   leave: () => void;
 }
 
 /**
- * Listens for Escape on the whole app. It looks before anything else sees the key: when an overlay is open and focus is
- * outside that overlay's own subtree, it closes ONLY the topmost LIFO overlay immediately so nothing underneath can
- * intercept it. Otherwise it decides once the key has gone by inner controls (a task later), so the order handlers were
- * added in does not matter. `app` says how many layers are open (phone.ts layerCount), closes the top layer
- * (phone.ts closeTopLayer), whether the page has somewhere to go back to, and goes there.
+ * Listens for Escape on the whole app. It looks before anything else sees the key: when the topmost overlay has a
+ * registered DOM root and focus is outside that root, it closes ONLY the topmost LIFO overlay immediately so nothing
+ * underneath can intercept it. Otherwise (including all rootless layers) it decides once the key has gone by inner
+ * controls (a task later), so the order handlers were added in does not matter. `app` says how many layers are open
+ * (phone.ts layerCount), closes the top layer (phone.ts closeTopLayer), whether the page has somewhere to go back to,
+ * and goes there.
  */
 export function installEscape(app: EscapeApp): () => void {
   const closeTop = () => (app.closeLayer ? app.closeLayer() : history.back());
   const key = (e: KeyboardEvent) => {
-    // escape: this is where what nothing took goes; it looks, and acts immediately for out-of-subtree top overlays or a task later otherwise.
+    // escape: this is where what nothing took goes; it looks, and acts immediately for out-of-subtree rooted top overlays or a task later otherwise.
     if (e.key !== 'Escape' || e.repeat || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     const layers = app.layers();
-    if (layers > 0 && app.targetInTopLayer && !app.targetInTopLayer(e.target)) {
+    if (layers > 0 && app.targetInTopLayer?.(e.target) === false) {
       e.preventDefault();
       e.stopPropagation();
       closeTop();

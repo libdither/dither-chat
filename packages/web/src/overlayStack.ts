@@ -11,11 +11,12 @@ import { useLayoutEffect, useRef } from 'preact/hooks';
 interface OverlayOpts {
   /** Whether this overlay owns a browser history entry (default true). */
   history?: boolean;
-  /** Whether this overlay blocks phone Pager swipes (default true). Only the pager's own details panel sets false. */
+  /** Whether this overlay blocks phone Pager swipes globally (default true). Non-page-covering layers set false and put `data-overlay` on their own containers. */
   blocksPager?: boolean;
   /**
    * Optional DOM subtree test for this overlay. When Escape fires with target outside this subtree,
    * `escape.ts` intercepts Escape in capture phase so no underlying layer or page control can steal it.
+   * Rootless layers (without `contains`) are not capture-intercepted and fall back to deferred bubble-phase Escape.
    */
   contains?: (el: Element | null) => boolean;
 }
@@ -128,9 +129,15 @@ export function blockingEntryCount(): number {
 
 export const isTopEntry = (id: number) => entries.length > 0 && entries[entries.length - 1].id === id;
 
-export function targetInTopEntry(target: EventTarget | null): boolean {
+/**
+ * Returns `true` when `target` is inside the topmost entry's DOM root, `false` when the topmost entry
+ * defines a `contains` root and `target` is outside it, or `null` when no entry is open or the topmost
+ * entry is rootless (no `contains` root, so capture-phase Escape must NOT intercept inner controls).
+ */
+export function targetInTopEntry(target: EventTarget | null): boolean | null {
   const top = entries[entries.length - 1];
-  if (!top?.contains || !(target instanceof Element)) return false;
+  if (!top?.contains) return null;
+  if (!(target instanceof Element)) return false;
   return top.contains(target);
 }
 
@@ -157,7 +164,9 @@ export function useStackEntry(onClose: () => void, root?: { current: Element | n
   useLayoutEffect(() => {
     const id = pushEntry(() => close.current(), {
       ...optsRef.current,
-      contains: optsRef.current?.contains ?? (rootRef ? (el) => !!el && !!rootRef.current?.contains(el) : undefined),
+      contains:
+        optsRef.current?.contains ??
+        (rootRef ? (el) => !rootRef.current || (!!el && rootRef.current.contains(el)) : undefined),
     });
     idRef.current = id;
     return () => {
@@ -174,7 +183,10 @@ export function useTransientEntry(onClose: () => void, root?: { current: Element
   const idRef = useRef(0);
   useLayoutEffect(() => {
     if (!active) return;
-    const id = pushTransient(() => close.current(), root ? { contains: (el) => !!el && !!root.current?.contains(el) } : undefined);
+    const id = pushTransient(
+      () => close.current(),
+      root ? { contains: (el) => !root.current || (!!el && root.current.contains(el)) } : undefined,
+    );
     idRef.current = id;
     return () => {
       idRef.current = 0;

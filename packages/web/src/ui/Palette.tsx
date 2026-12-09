@@ -5,7 +5,6 @@
  * The rules that need no browser are in palette.ts. This is the way in and the box; a page's frame is PaletteFrame.tsx,
  * and the pages (Switcher.tsx, NewPages.tsx, AddMembers.tsx) are a chunk of their own, loaded once the app is idle.
  */
-import { signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { addRows, isLink } from '../add.ts';
@@ -15,21 +14,11 @@ import { backTo, entry, paletteHeld, paletteStack, pop, push, toRoot, update, ty
 import { dropLayer, isTopLayer, phone, pushLayer, slideAway, useSheetDrag } from '../phone.ts';
 import { countKey } from '../clicklog.ts';
 import { db } from '../state.ts';
+import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
 
-type Pages = typeof import('./PalettePages.tsx');
-const pages = signal<Pages | null>(null);
-let loading: Promise<Pages> | null = null;
 /** The pages' chunk: once the app is idle after it starts, or at once when the palette opens first. */
-function preloadPalette(): Promise<Pages> {
-  return (loading ??= import('./PalettePages.tsx').then(
-    (m) => (pages.value = m),
-    (e) => {
-      loading = null;
-      throw e;
-    },
-  ));
-}
+const pagesChunk = lazyChunk(() => import('./PalettePages.tsx'));
 
 const NEW_TITLE = { message: 'New message', join: 'Join a server or group', add: 'Add someone' } as const;
 
@@ -193,7 +182,7 @@ export function Palette() {
     window.addEventListener('keydown', k);
     // Ready before the first Ctrl+K, without slowing the start: once the browser has nothing else to do.
     const idle = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
-    const later = () => void preloadPalette().catch(() => {});
+    const later = () => void pagesChunk.load().catch(() => {});
     const t = idle ? idle(later, { timeout: 4000 }) : setTimeout(later, 2000);
     return () => {
       window.removeEventListener('keydown', k);
@@ -244,8 +233,7 @@ function PaletteBox({ stack }: { stack: Entry[] }) {
   // Dragged away while a page holds it: it springs back.
   useSheetDrag(box, () => (paletteHeld.value ? box.current && (box.current.style.transform = '') : closePalette()), phone.value);
   const dismiss = () => (phone.value ? slideAway(box.current, closePalette) : closePalette());
-  const m = pages.value;
-  useEffect(() => void (m || preloadPalette().catch(() => {})), []);
+  const { mod: m } = pagesChunk.use();
   // The keys are the palette's while it is open: a page behind it that takes the focus as it loads (a conversation's
   // message box) gives it back. Toasts, menus and other layers keep theirs.
   useEffect(() => {

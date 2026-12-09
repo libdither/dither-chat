@@ -1,6 +1,7 @@
 /**
  * Shared typed helper for lazy-loaded JS chunks: deduplicated in-flight promise, module cache,
- * failure recovery, explicit retry, and Preact hook with unmount guard.
+ * shared reactive subscriber notifications across all mounted consumers, failure recovery, explicit
+ * retry, and Preact hook with unmount guard.
  *
  * Each caller keeps its own literal `() => import('./Chunk.tsx')` loader so Vite/rolldown preserves
  * the exact code-splitting chunk boundaries.
@@ -20,7 +21,8 @@ interface LazyChunk<T> {
   load(): Promise<T>;
   /**
    * Preact hook returning `{ mod, failed, retry }`. Loads lazily once `want` is true (default true),
-   * deduplicates concurrent loads, guards against setting state after unmount, and supports `retry()`.
+   * deduplicates concurrent loads, shares reactive updates across all mounted consumers of this chunk,
+   * guards against setting state after unmount, and supports `retry()`.
    */
   use(want?: boolean): LazyChunkState<T>;
 }
@@ -28,52 +30,75 @@ interface LazyChunk<T> {
 export function lazyChunk<T>(loader: () => Promise<T>): LazyChunk<T> {
   let cached: T | null = null;
   let inflight: Promise<T> | null = null;
+  let failedState = false;
+  const listeners = new Set<() => void>();
+
+  const notify = () => {
+    for (const fn of [...listeners]) fn();
+  };
 
   const load = (): Promise<T> => {
     if (cached !== null) return Promise.resolve(cached);
-    return (inflight ??= loader().then(
+    if (inflight !== null) return inflight;
+    if (failedState) {
+      failedState = false;
+      notify();
+    }
+    const p = loader().then(
       (m) => {
         cached = m;
+        inflight = null;
+        failedState = false;
+        notify();
         return m;
       },
       (err) => {
-        inflight = null;
+        if (inflight === p) inflight = null;
+        if (listeners.size > 0) {
+          failedState = true;
+          notify();
+        }
         throw err;
       },
-    ));
+    );
+    inflight = p;
+    return p;
   };
 
   const use = (want = true): LazyChunkState<T> => {
-    const [mod, setMod] = useState<T | null>(() => cached);
-    const [failed, setFailed] = useState(false);
-    const [attempt, setAttempt] = useState(0);
+    const [, bump] = useState(0);
+    const renderedMod = want ? cached : null;
+    const renderedFailed = want && cached === null && failedState;
 
     useEffect(() => {
       if (!want) return;
-      if (cached !== null) {
-        if (mod !== cached) setMod(() => cached);
-        if (failed) setFailed(false);
-        return;
-      }
       let live = true;
-      setFailed(false);
-      load().then(
-        (m) => live && setMod(() => m),
-        () => live && setFailed(true),
-      );
+      const onChange = () => {
+        if (live) bump((n) => n + 1);
+      };
+      listeners.add(onChange);
+      if (cached !== null) {
+        if (renderedMod !== cached) onChange();
+      } else if (inflight === null) {
+        if (failedState !== renderedFailed) onChange();
+        void load().catch(() => {});
+      } else if (failedState !== renderedFailed) {
+        onChange();
+      }
       return () => {
         live = false;
+        listeners.delete(onChange);
+        if (listeners.size === 0) failedState = false;
       };
-    }, [want, attempt]);
+    }, [want]);
 
     const retry = useCallback(() => {
-      setFailed(false);
-      setAttempt((n) => n + 1);
+      void load().catch(() => {});
     }, []);
 
     return {
-      mod: want ? (cached ?? mod) : null,
-      failed: want && cached === null && failed,
+      mod: renderedMod,
+      failed: renderedFailed,
       retry,
     };
   };
