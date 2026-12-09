@@ -27,6 +27,7 @@ import { Loading } from '../Loader.tsx';
 import type { EditorMode, MailEditorApi, MailEditorProps } from './editor/MailEditor.tsx';
 import { PicturesChoice, SizeMeter, useDraftSize } from './SendSize.tsx';
 import { clampDock, defaultDock, EDGES, loadDock, maxDock, moveDock, resizeDock, saveDock, BAR_W, type Dock, type DockSaved, type Edge } from '../../mail/dock.ts';
+import './ComposerCard.css';
 
 const MB = 1024 * 1024;
 const FILE_CAP = 25 * MB;

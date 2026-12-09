@@ -971,7 +971,7 @@
 /* Over the page at the body (Actions.tsx Floating): no scrolling box clips them. */
 .pa-float {
   position: fixed;
-  z-index: 120;
+  z-index: calc(var(--z-modal) + 20);
 }
 .pa-menu,
 .pa-pop {
@@ -1789,7 +1789,7 @@
   position: absolute;
   top: calc(100% + 4px);
   right: 0;
-  z-index: 30;
+  z-index: var(--z-dropdown);
   width: 340px;
   padding: 6px;
   border: 1px solid var(--border);
@@ -2254,7 +2254,7 @@
 }
 .look-tip {
   position: absolute;
-  z-index: 40;
+  z-index: calc(var(--z-dropdown) + 10);
   top: calc(100% + 8px);
   right: -6px;
   display: flex;

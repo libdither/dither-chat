@@ -35,6 +35,7 @@ import { useModeration } from './ModerationLazy.tsx';
 import { usePictureEditor } from './PictureEditorLazy.tsx';
 import type { PictureStart, PictureTarget } from './PictureEditor.tsx';
 import { MentionFinds } from './MentionFinds.tsx';
+import './Profile.css';
 
 /** "Seen 12 of 1,287 listed (1%) · 214 online": honest about how little that may be. */
 function coverageText(c: P.MemberCoverageView): string {

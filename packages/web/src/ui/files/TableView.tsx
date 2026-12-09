@@ -5,6 +5,7 @@ import { delimiter, parseCsv } from './csv.ts';
 import { Failed, Partial, useText, Waiting } from './load.tsx';
 import { SourceToggle } from './MarkdownView.tsx';
 import { Code } from './TextView.tsx';
+import './files.css';
 
 const ROWS = 1000;
 

@@ -14,6 +14,7 @@ import { api, db, go, isSelfIdentity, metaRev, openProfile, toast } from '../sta
 import type { MenuEntry } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
 import { Card } from './ProfileShell.tsx';
+import './Moderation.css';
 
 type Kind = 'conversation' | 'space';
 type Member = NonNullable<P.AboutView['members']>['list'][number];
