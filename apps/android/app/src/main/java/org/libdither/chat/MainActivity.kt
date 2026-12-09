@@ -662,8 +662,9 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         if (current == this) current = null
         nativeCamera?.close()
-        // The page that played is gone with this activity (swiped from Recents): so is its notification.
+        // The page that played or held a call is gone with this activity (swiped from Recents): so are their services.
         MediaService.stop(this)
+        CallService.stop(this)
         dropWeb()
         super.onDestroy()
     }

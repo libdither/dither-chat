@@ -24,6 +24,44 @@ import java.io.FileInputStream
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 
+/** Pure path visibility and query helpers for [Device], unit-tested on the JVM without a device. */
+object DeviceFilter {
+    /**
+     * True when a relative path under shared storage is allowed to be listed or served: no dotfile segment
+     * (`.secret`, `DCIM/.thumbnails/...`, `.`, `..`) and not the top-level `Android` directory (`Android`,
+     * `Android/...`, matched case-insensitively because Android shared storage is case-insensitive).
+     */
+    fun isVisiblePath(relativePath: String): Boolean {
+        val trimmed = relativePath.trimStart('/', '\\')
+        if (trimmed.isEmpty()) return true
+        val segments = trimmed.split('/', '\\').filter { it.isNotEmpty() }
+        if (segments.isEmpty()) return true
+        if (segments[0].equals("Android", ignoreCase = true)) return false
+        return segments.none { it.startsWith(".") }
+    }
+
+    /** Resolves `file` under `root`, returning null if it escapes `root` or fails [isVisiblePath]. */
+    fun resolveVisibleFile(root: File, file: File): File? = runCatching {
+        val r = root.canonicalFile
+        val f = file.canonicalFile
+        if (f == r) return f
+        if (!f.path.startsWith(r.path + File.separator)) return null
+        val rel = f.path.removePrefix(r.path + File.separator)
+        if (isVisiblePath(rel)) f else null
+    }.getOrNull()
+
+    /** Resolves a relative `path` under `root`, returning null if it escapes `root` or fails [isVisiblePath]. */
+    fun resolveVisible(root: File, path: String): File? = runCatching {
+        if ('\u0000' in path) return null
+        val r = root.canonicalFile
+        resolveVisibleFile(r, File(r, path.trimStart('/')))
+    }.getOrNull()
+
+    /** Escapes SQL `LIKE` wildcards (`\`, `%`, `_`) for use with `ESCAPE '\'`. */
+    fun escapeLike(query: String): String =
+        query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+}
+
 /**
  * The phone's own photos and files, for the message box's panel (docs/uploads.md, "The panel"): the gallery newest
  * first, by album, and the shared storage as folders, recent files and a search, so the page never needs the system's
@@ -187,12 +225,8 @@ object Device {
 
     private fun root(): File = Environment.getExternalStorageDirectory().canonicalFile
 
-    /** A path under the shared storage, or null for anything outside it. */
-    private fun under(path: String): File? {
-        val r = root()
-        val f = File(r, path.trimStart('/')).canonicalFile
-        return if (f == r || f.path.startsWith(r.path + File.separator)) f else null
-    }
+    /** A visible path under the shared storage, or null for anything outside it, hidden (dotfiles), or under Android/. */
+    private fun under(path: String): File? = DeviceFilter.resolveVisible(root(), path)
 
     private fun rel(f: File) = f.path.removePrefix(root().path).trimStart('/')
 
@@ -213,23 +247,26 @@ object Device {
         val out = JSONObject().put("access", filesAccess(c)).put("path", path)
         if (!filesAccess(c)) return out.put("entries", JSONArray())
         val entries = JSONArray()
+        val r = root()
         if (recent || !q.isNullOrBlank()) {
             val sel = StringBuilder("${MediaStore.Files.FileColumns.MIME_TYPE} IS NOT NULL")
             val args = ArrayList<String>()
-            if (!q.isNullOrBlank()) sel.append(" AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?").also { args.add("%${q.trim()}%") }
+            if (!q.isNullOrBlank()) {
+                sel.append(" AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? ESCAPE '\\'")
+                args.add("%${DeviceFilter.escapeLike(q.trim())}%")
+            }
             @Suppress("DEPRECATION") val data = MediaStore.MediaColumns.DATA
             query(c, arrayOf(data), sel.toString(), args, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC", 200)?.use { cur ->
                 while (cur.moveToNext() && entries.length() < 80) {
-                    val f = cur.getString(0)?.let(::File) ?: continue
-                    if (!f.isFile || f.name.startsWith(".") || under(f.path.removePrefix(root().path)) == null) continue
-                    if (rel(f).split('/').any { it.startsWith(".") } || rel(f).startsWith("Android/")) continue
+                    val f = cur.getString(0)?.let(::File)?.let { DeviceFilter.resolveVisibleFile(r, it) } ?: continue
+                    if (!f.isFile) continue
                     entries.put(entry(f))
                 }
             }
             return out.put("entries", entries)
         }
         val dir = under(path) ?: return out.put("entries", entries).put("error", "Not on this phone's storage")
-        val list = dir.listFiles()?.filter { !it.name.startsWith(".") && !(dir == root() && it.name == "Android") } ?: emptyList()
+        val list = dir.listFiles()?.filter { !it.name.startsWith(".") && !(dir == r && it.name.equals("Android", ignoreCase = true)) } ?: emptyList()
         for (f in list.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })) entries.put(entry(f))
         return out.put("entries", entries)
     }
