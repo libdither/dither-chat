@@ -1,12 +1,8 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-/** @jsxFrag Fragment */
 /**
  * What a post holds beyond its words (docs/feed.md "What a post can hold"), drawn the same for every network that
  * brings it: pictures, a video that plays in place, a GIF that loops, a picture under the network's warning, a link's
  * card, a poll, a note readers added, a post that cannot be shown, a post locked to the reader and a post's files.
  */
-import { Fragment, h } from 'preact';
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 // Its own path, so the rules ride in this chunk, not the app's start.
@@ -14,7 +10,9 @@ import { postRulesFor } from '@dither-chat/protocol/compose';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { api, db, metaRev } from '../../state.ts';
-import type { Kit } from './lazy.tsx';
+import { Linked } from '../bits.tsx';
+import { Icon } from '../icons.tsx';
+import { Video } from '../Video.tsx';
 import { fileKind, fileMeta, lockHref, lockPrice } from './postfiles.ts';
 
 /** Whether an account on the network can do this: `account` when the page names one, else any connected one. */
@@ -37,7 +35,7 @@ function clock(ms: number): string {
  * controls; one the network gave no file for shows its poster and opens the post there. One under a warning stays
  * covered, unloaded, until pressed.
  */
-function Medium({ m, kit, href }: { m: P.PostMedia; kit: Kit; href?: string }) {
+function Medium({ m, href }: { m: P.PostMedia; href?: string }) {
   const [covered, setCovered] = useState(!!m.warning);
   const [playing, setPlaying] = useState(false);
   const stop = (e: Event) => e.stopPropagation();
@@ -46,7 +44,7 @@ function Medium({ m, kit, href }: { m: P.PostMedia; kit: Kit; href?: string }) {
   if (covered)
     return (
       <button class="post-pic post-veil" style={m.width && m.height ? { aspectRatio: `${m.width} / ${m.height}` } : undefined} aria-label={`${m.warning}: show the ${what}`} onClick={(e) => (stop(e), setCovered(false))}>
-        <kit.Icon name="eyeOff" size={18} />
+        <Icon name="eyeOff" size={18} />
         <span class="post-veil-why">{m.warning}</span>
         <span class="post-veil-show">Show</span>
       </button>
@@ -62,14 +60,14 @@ function Medium({ m, kit, href }: { m: P.PostMedia; kit: Kit; href?: string }) {
     if (playing)
       return (
         <span class="post-pic post-video" onClick={stop}>
-          <kit.Video src={m.play.url} poster={m.url} width={m.play.width ?? m.width} height={m.play.height ?? m.height} autoPlay label={m.alt || 'Video'} />
+          <Video src={m.play.url} poster={m.url} width={m.play.width ?? m.width} height={m.play.height ?? m.height} autoPlay label={m.alt || 'Video'} />
         </span>
       );
     return (
       <button class="post-pic post-play" aria-label={`Play the video${m.durationMs ? `, ${clock(m.durationMs)}` : ''}`} title={m.alt || 'Play the video'} onClick={(e) => (stop(e), setPlaying(true))}>
         <img src={m.url} alt={m.alt ?? ''} loading="lazy" {...size} />
         <span class="post-play-mark" aria-hidden="true">
-          <kit.Icon name="play" size={22} />
+          <Icon name="play" size={22} />
         </span>
         {!!m.durationMs && <span class="post-pic-kind">{clock(m.durationMs)}</span>}
       </button>
@@ -89,13 +87,13 @@ function Medium({ m, kit, href }: { m: P.PostMedia; kit: Kit; href?: string }) {
  * A post's pictures and videos. Its size known, each keeps its place before it loads, so nothing under it moves when
  * it comes. `href`: where the post opens on its network.
  */
-export function Pics({ media, kit, href }: { media?: P.PostMedia[]; kit: Kit; href?: string }) {
+export function Pics({ media, href }: { media?: P.PostMedia[]; href?: string }) {
   const shown = (media ?? []).slice(0, 4);
   if (!shown.length) return null;
   return (
     <div class={`post-media n${shown.length}`}>
       {shown.map((m) => (
-        <Medium key={m.url} m={m} kit={kit} href={href} />
+        <Medium key={m.url} m={m} href={href} />
       ))}
     </div>
   );
@@ -113,7 +111,7 @@ const CARD_KIND: Record<NonNullable<P.PostCard['kind']>, { icon: string; label: 
  * site, the title and a line of description. Something that plays, a live broadcast or an app is marked as one. It
  * opens the link.
  */
-function LinkCard({ card, kit }: { card?: P.PostCard; kit: Kit }) {
+function LinkCard({ card }: { card?: P.PostCard }) {
   if (!card) return null;
   const kind = card.kind ? CARD_KIND[card.kind] : null;
   const large = card.size === 'large' && !!card.image;
@@ -124,7 +122,7 @@ function LinkCard({ card, kit }: { card?: P.PostCard; kit: Kit }) {
       ) : (
         kind && (
           <span class="post-card-pic post-card-glyph" aria-hidden="true">
-            <kit.Icon name={kind.icon} size={22} />
+            <Icon name={kind.icon} size={22} />
           </span>
         )
       )}
@@ -132,7 +130,7 @@ function LinkCard({ card, kit }: { card?: P.PostCard; kit: Kit }) {
         <span class="post-card-site">
           {kind && (
             <span class="post-card-kind">
-              <kit.Icon name={kind.icon} size={11} /> {kind.label}
+              <Icon name={kind.icon} size={11} /> {kind.label}
             </span>
           )}
           {card.site}
@@ -166,7 +164,7 @@ const votedRev = signal(0);
  * option with its share, your choice marked, the votes counted and the time left or "Final results". A vote the
  * network refuses says the network's sentence under the poll.
  */
-function PostPoll({ p, kit, network, account }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network; account?: string }) {
+function PostPoll({ p, network, account }: { p: P.PostFact<P.HubId>; network: P.Network; account?: string }) {
   const key = `${network}:${p.id}`;
   votedRev.value;
   const mine0 = voted.get(key);
@@ -222,7 +220,7 @@ function PostPoll({ p, kit, network, account }: { p: P.PostFact<P.HubId>; kit: K
                     {o.text}
                     {chose && (
                       <span class="post-poll-mine" aria-label="your vote">
-                        <kit.Icon name="check" size={13} />
+                        <Icon name="check" size={13} />
                       </span>
                     )}
                   </span>
@@ -245,7 +243,7 @@ function PostPoll({ p, kit, network, account }: { p: P.PostFact<P.HubId>; kit: K
       </div>
       {error && (
         <div class="post-poll-error" role="alert">
-          <kit.Icon name="alert" size={12} /> {error}
+          <Icon name="alert" size={12} /> {error}
         </div>
       )}
     </div>
@@ -253,15 +251,15 @@ function PostPoll({ p, kit, network, account }: { p: P.PostFact<P.HubId>; kit: K
 }
 
 /** A note readers added under a post (X's Community Notes), in the network's words, with where it is read. */
-function Note({ note, kit }: { note?: P.PostNote; kit: Kit }) {
+function Note({ note }: { note?: P.PostNote }) {
   if (!note?.text) return null;
   return (
     <div class="post-note" onClick={(e) => e.stopPropagation()}>
       <span class="post-note-head">
-        <kit.Icon name="users" size={12} /> Readers added context
+        <Icon name="users" size={12} /> Readers added context
       </span>
       <p class="post-note-text">
-        <kit.Linked text={note.text} markdown={false} />
+        <Linked text={note.text} markdown={false} />
       </p>
       {note.url && /^https?:\/\//i.test(note.url) && (
         <a class="post-note-more" href={note.url} target="_blank" rel="noreferrer noopener">
@@ -273,10 +271,10 @@ function Note({ note, kit }: { note?: P.PostNote; kit: Kit }) {
 }
 
 /** A post the network does not show, in its own words, where the post would be. */
-export function Gone({ p, kit }: { p: P.PostFact<P.HubId>; kit: Kit }) {
+export function Gone({ p }: { p: P.PostFact<P.HubId> }) {
   return (
     <div class="post-gone" data-gone={p.id}>
-      <kit.Icon name="eyeOff" size={13} /> <span>{p.unavailable}</span>
+      <Icon name="eyeOff" size={13} /> <span>{p.unavailable}</span>
     </div>
   );
 }
@@ -288,12 +286,12 @@ const GATE_SAYS: Partial<Record<P.ReplyGate, string>> = {
 };
 
 /** Who may reply, when the author limited it. */
-export function Gate({ p, kit }: { p: P.PostFact<P.HubId>; kit: Kit }) {
+export function Gate({ p }: { p: P.PostFact<P.HubId> }) {
   const says = p.replies && GATE_SAYS[p.replies];
   if (!says) return null;
   return (
     <span class="post-mark post-gate">
-      <kit.Icon name="lock" size={11} /> {says}
+      <Icon name="lock" size={11} /> {says}
     </span>
   );
 }
@@ -303,14 +301,14 @@ export function Gate({ p, kit }: { p: P.PostFact<P.HubId>; kit: Kit }) {
  * network's words for who may see it, the least that unlocks it, and Unlock on the network. Its `text` (a teaser, or
  * nothing) is drawn under it as any post's words are.
  */
-export function Lock({ p, kit, network }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network }) {
+export function Lock({ p, network }: { p: P.PostFact<P.HubId>; network: P.Network }) {
   const l = p.locked;
   if (!l) return null;
   const price = lockPrice(l);
   const href = lockHref(l);
   return (
     <div class="post-lock" data-locked={p.id} onClick={(e) => e.stopPropagation()}>
-      <kit.Icon name="lock" size={14} />
+      <Icon name="lock" size={14} />
       <span class="post-lock-why">
         {l.reason || 'Locked'}
         {price && <span class="post-lock-price"> · from {price}</span>}
@@ -331,7 +329,7 @@ const FILE_ICON = { audio: 'headphones', document: 'fileText', archive: 'archive
  * picture, name, kind, length and size, opening the file; audio plays here, in the browser's own player, loading
  * nothing until pressed.
  */
-function Files({ files, kit }: { files?: P.PostFile[]; kit: Kit }) {
+function Files({ files }: { files?: P.PostFile[] }) {
   const shown = (files ?? []).filter((f) => f && typeof f.url === 'string' && f.url);
   if (!shown.length) return null;
   return (
@@ -342,14 +340,14 @@ function Files({ files, kit }: { files?: P.PostFile[]; kit: Kit }) {
           <li key={f.url} class={`post-file ${kind}`} data-file={f.name}>
             <a class="post-file-row" href={f.url} target="_blank" rel="noreferrer noopener" download={f.name} title={`Open ${f.name}`}>
               <span class="post-file-icon" aria-hidden="true">
-                <kit.Icon name={FILE_ICON[kind]} size={18} />
+                <Icon name={FILE_ICON[kind]} size={18} />
               </span>
               <span class="post-file-words">
                 <span class="post-file-name">{f.name}</span>
                 <span class="post-file-meta">{fileMeta(f)}</span>
               </span>
               <span class="post-file-get" aria-hidden="true">
-                <kit.Icon name="download" size={14} />
+                <Icon name="download" size={14} />
               </span>
             </a>
             {kind === 'audio' && <audio class="post-file-audio" controls preload="none" src={f.url} aria-label={`Play ${f.name}`} />}
@@ -361,13 +359,13 @@ function Files({ files, kit }: { files?: P.PostFile[]; kit: Kit }) {
 }
 
 /** Everything under a post's words and pictures: its files, its link card or poll, and a note readers added. */
-export function Extras({ p, kit, network, account }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network; account?: string }) {
+export function Extras({ p, network, account }: { p: P.PostFact<P.HubId>; network: P.Network; account?: string }) {
   if (!p.card && !p.poll && !p.note && !p.files?.length) return null;
   return (
     <>
-      <Files files={p.files} kit={kit} />
-      {p.poll ? <PostPoll p={p} kit={kit} network={network} account={account} /> : <LinkCard card={p.card} kit={kit} />}
-      <Note note={p.note} kit={kit} />
+      <Files files={p.files} />
+      {p.poll ? <PostPoll p={p} network={network} account={account} /> : <LinkCard card={p.card} />}
+      <Note note={p.note} />
     </>
   );
 }

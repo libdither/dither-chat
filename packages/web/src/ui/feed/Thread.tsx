@@ -1,6 +1,3 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-/** @jsxFrag Fragment */
 /**
  * A post's thread (docs/feed.md "Threads"), in the feed's chunk: what it answers above it, joined by a line, the post
  * itself large, then its replies as a comment section (Comments.tsx: a tree as on Reddit, compact, flat or X's
@@ -18,17 +15,25 @@
  *
  * Also the posts conversation itself (variant 'posts'): what the hub logged, newest first, each opening its thread.
  */
-import { Fragment, h } from 'preact';
+import type { ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { api, db, loadTimeline, openProfile, timelineKey, timelines } from '../../state.ts';
+import { parsePostKey } from '../../feed.ts';
+import { fullTime } from '../../format.ts';
+import { authorName } from '../../model.ts';
+import { api, db, loadTimeline, openProfile, timelineKey, timelines, toast } from '../../state.ts';
 import { timelineRev } from '../../versions.ts';
-import type { Kit } from './lazy.tsx';
+import { Avatar, Empty } from '../bits.tsx';
+import { Icon } from '../icons.tsx';
+import { lazyChunk } from '../lazy.ts';
+import { Loading } from '../Loader.tsx';
+import { HeadOrb } from '../Offline.tsx';
 import { PostActions, type AnswerCtx } from './Actions.tsx';
 import { Comments, COMMENT_STYLES, StyleMenu, type CommentStyle } from './Comments.tsx';
 import { PostComposer } from './Composer.tsx';
 import { FollowButton } from './Follow.tsx';
+import { FeedNavContext, identityAvatar, identityHandle, isSelfId, useFeedNav, type FeedNav } from './nav.ts';
 import { Counts, Folded, Place, QuotedIn, Row, Text, Who } from './Post.tsx';
 import { Extras, Gate, Lock, Pics } from './PostParts.tsx';
 import { flip, snap } from './Seg.tsx';
@@ -84,42 +89,30 @@ interface Crumb {
 const trail: Crumb[] = [];
 let leaving: { crumb: Crumb; at: number } | null = null;
 
-type MarkdownChunk = typeof import('../files/MarkdownView.tsx');
-let markdown: MarkdownChunk | null = null;
+const markdownChunk = lazyChunk(() => import('../files/MarkdownView.tsx'));
 
 /**
  * A long-form post's whole body (`article`: Substack, LessWrong), in place of its preview and cover. The renderer is the file
  * viewer's chunk, loaded the first time an article shows; until then, and if it fails, the post's preview.
  */
-function Article({ p, kit, network }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network }) {
-  const [m, setM] = useState<MarkdownChunk | null>(markdown);
-  useEffect(() => {
-    if (m) return;
-    let live = true;
-    import('../files/MarkdownView.tsx').then(
-      (c) => live && setM((markdown = c)),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-  if (!m) return <Text p={p} kit={kit} network={network} cls="thread-focal-text" />;
-  return <m.MarkdownBody text={p.article!} cls="thread-article" />;
+function Article({ p, network }: { p: P.PostFact<P.HubId>; network: P.Network }) {
+  const { mod } = markdownChunk.use();
+  if (!mod) return <Text p={p} network={network} cls="thread-focal-text" />;
+  return <mod.MarkdownBody text={p.article!} cls="thread-article" />;
 }
 
 /** The post asked for, large: who, where, its title, its words (behind a content warning), pictures, the quote, its full time, counts, and Open on its network. */
-function Focal({ p, kit, network, joined, answer, children }: { p: P.PostView; kit: Kit; network: P.Network; joined: boolean; answer: AnswerCtx; children?: preact.ComponentChildren }) {
+function Focal({ p, network, joined, answer, children }: { p: P.PostView; network: P.Network; joined: boolean; answer: AnswerCtx; children?: ComponentChildren }) {
   const shown = p.repostOf ?? p;
   const who = shown.author ?? null;
-  const replyTo = shown.replyTo?.author ? kit.handle(shown.replyTo.author) : null;
+  const replyTo = shown.replyTo?.author ? identityHandle(shown.replyTo.author) : null;
   return (
     <article class={`thread-focal ${joined ? 'joined' : ''}`} data-post={shown.id} data-focal>
       <div class="thread-focal-head">
-        <button class="thread-face" onClick={() => openProfile(who)} aria-label={`${kit.name(who)}'s profile`}>
-          <kit.Avatar id={who ?? shown.id} name={kit.name(who)} url={kit.avatarUrl(who)} size={44} />
+        <button class="thread-face" onClick={() => openProfile(who)} aria-label={`${authorName(who)}'s profile`}>
+          <Avatar id={who ?? shown.id} name={authorName(who)} url={identityAvatar(who)} size={44} />
         </button>
-        <Who id={who} kit={kit} />
+        <Who id={who} />
         {shown.edited && (
           <span class="post-tag" title="Its author changed it after posting">
             Edited
@@ -128,28 +121,28 @@ function Focal({ p, kit, network, joined, answer, children }: { p: P.PostView; k
       </div>
       {shown.replyTo && !joined && <span class="post-mark">Replying to {replyTo ? `@${replyTo}` : 'a post'}</span>}
       <Place p={shown} />
-      <Gate p={shown} kit={kit} />
+      <Gate p={shown} />
       {shown.title && <h2 class="post-title thread-focal-title">{shown.title}</h2>}
-      <Lock p={shown} kit={kit} network={network} />
-      <Folded warning={shown.warning} kit={kit}>
+      <Lock p={shown} network={network} />
+      <Folded warning={shown.warning}>
         {shown.article ? (
           // Its pictures are in it; the cover (media) is the post's picture for cards, usually its first one again.
-          <Article p={shown} kit={kit} network={network} />
+          <Article p={shown} network={network} />
         ) : (
           <>
-            <Text p={shown} kit={kit} network={network} cls="thread-focal-text" />
-            <Pics media={shown.media} kit={kit} href={shown.url} />
+            <Text p={shown} network={network} cls="thread-focal-text" />
+            <Pics media={shown.media} href={shown.url} />
           </>
         )}
-        <Extras p={shown} kit={kit} network={network} account={answer.account} />
+        <Extras p={shown} network={network} account={answer.account} />
       </Folded>
-      {shown.quoteOf && <QuotedIn p={shown.quoteOf} kit={kit} network={network} />}
-      <div class="thread-focal-time">{kit.fullTime(shown.ts)}</div>
+      {shown.quoteOf && <QuotedIn p={shown.quoteOf} network={network} />}
+      <div class="thread-focal-time">{fullTime(shown.ts)}</div>
       <div class="thread-focal-foot">
-        <Counts p={shown} kit={kit} big network={network} />
+        <Counts p={shown} big network={network} />
         {shown.url && (
           <a class="post-open" href={shown.url} target="_blank" rel="noreferrer">
-            <kit.Icon name="external" size={12} /> Open on {NETWORK_META[network].name}
+            <Icon name="external" size={12} /> Open on {NETWORK_META[network].name}
           </a>
         )}
       </div>
@@ -161,7 +154,8 @@ function Focal({ p, kit, network, joined, answer, children }: { p: P.PostView; k
 }
 
 /** A post's thread, as a pane: read from the hub (which asks the network and logs it), more replies on asking. */
-export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit; onBack?: () => void; top?: preact.ComponentChildren }) {
+export function ThreadView({ src, onBack, top }: { src: Src; onBack?: () => void; top?: ComponentChildren }) {
+  const baseNav = useFeedNav();
   const key = 'message' in src ? src.message : `${src.network}:${src.post}`;
   // How this thread was come to: back to one left (as it was), from another (which Back returns to), or afresh.
   const [arrival] = useState(() => {
@@ -433,17 +427,17 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
           const ids = new Set(v.replies.flat().map((p) => p.id));
           return { ...v, replies: [...v.replies, ...t0.replies.filter((c) => !c.some((p) => ids.has(p.id)))], more: t0.more && v.more ? t0.more : v.more };
         });
-        kit.toast({ title: got.length ? `${got.length} new ${got.length === 1 ? 'reply' : 'replies'}` : 'No new replies', body: '', kind: 'info' }, 2500);
+        toast({ title: got.length ? `${got.length} new ${got.length === 1 ? 'reply' : 'replies'}` : 'No new replies', body: '', kind: 'info' }, 2500);
       },
       (e) => {
         setChecking(false);
-        kit.toast({ title: 'Could not check for replies', body: (e as Error).message, kind: 'error' });
+        toast({ title: 'Could not check for replies', body: (e as Error).message, kind: 'error' });
       },
     );
   };
   const network = t?.network ?? ('network' in src ? src.network : 'x');
   const focalOf = t?.focal ? (t.focal.repostOf ?? t.focal) : null;
-  const label = !focalOf ? 'the post' : base.isSelf(focalOf.author ?? null) ? 'your post' : `${base.name(focalOf.author ?? null)}'s post`;
+  const label = !focalOf ? 'the post' : isSelfId(focalOf.author ?? null) ? 'your post' : `${authorName(focalOf.author ?? null)}'s post`;
   /** Leaving for another thread from inside this one: it is kept, to come back to. */
   const noteLeaving = (went: string) => {
     if (!t || went === t.post) return;
@@ -452,27 +446,26 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
       crumb: { key: `${t.network}:${t.post}`, network: t.network, post: t.post, label, went, kept: { t, extra, done, folded, mine, acted, scrollTop: scroller.current?.scrollTop ?? 0 } },
     };
   };
-  const kit: Kit = useMemo(() => ({ ...base, openPost: (n: P.Network, id: string) => (noteLeaving(id), base.openPost(n, id)) }), [base, t, extra, done, folded, mine, acted, label]);
+  const nav = useMemo<FeedNav>(() => ({ ...baseNav, openPost: (n: P.Network, id: string) => (noteLeaving(id), baseNav.openPost(n, id)) }), [baseNav, t, extra, done, folded, mine, acted, label]);
   const onLink = (e: MouseEvent) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const href = (e.target as Element | null)?.closest?.('a[href*="pst_"]')?.getAttribute('href');
     const at = href?.match(/(?:\/c\/|\/p\/)(pst_[^/?#]+)/)?.[1];
-    const to = at ? base.feed.parsePostKey(decodeURIComponent(at)) : null;
+    const to = at ? parsePostKey(decodeURIComponent(at)) : null;
     if (!to || !('post' in to)) return;
     // Opened where this page opens threads (beside the list on the Feed page), the way back kept.
     e.preventDefault();
-    kit.openPost(to.network, to.post);
+    nav.openPost(to.network, to.post);
   };
-  const back = parent ? () => base.backToPost(parent.network, parent.post) : onBack;
+  const back = parent ? () => baseNav.backToPost(parent.network, parent.post) : onBack;
   const posted = (p: P.PostView, mode: 'reply' | 'quote') => {
     setAnswering(null);
     if (mode === 'reply' && p.replyTo) setMine((m) => [p, ...m]);
-    kit.toast({ title: mode === 'quote' ? 'Quoted' : 'Replied', body: p.text.slice(0, 80), kind: 'info', action: () => kit.openPost(network, p.id), actionLabel: 'View' }, 4000);
+    toast({ title: mode === 'quote' ? 'Quoted' : 'Replied', body: p.text.slice(0, 80), kind: 'info', action: () => nav.openPost(network, p.id), actionLabel: 'View' }, 4000);
   };
   const answer: AnswerCtx = {
-    kit,
     network,
-    ...(kit.account ? { account: kit.account } : {}),
+    ...(nav.account ? { account: nav.account } : {}),
     onReply: (p) => setAnswering({ mode: 'reply', post: p }),
     onQuote: (p) => setAnswering({ mode: 'quote', post: p }),
     acted,
@@ -484,7 +477,6 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
         key={`${answering.mode}:${p.id}`}
         network={network}
         target={answering.mode === 'quote' ? { quote: p } : { replyTo: p }}
-        kit={kit}
         autoFocus
         onCancel={() => setAnswering(null)}
         onPosted={(made) => posted(made, answering.mode)}
@@ -505,124 +497,125 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
   const counted = (shownFocal?.repostOf ?? shownFocal)?.counts?.replies;
   const allShown = counted !== undefined && nodes.length >= counted;
   return (
-    <section class="pane feed-pane thread-pane" aria-label="Post" onClickCapture={onLink}>
-      <header class="conv-head">
-        {back && (
-          <button class={`icon-btn back ${parent ? 'to-thread' : ''}`} data-track="pager: back button" onClick={back} aria-label={parent ? `Back to ${parent.label}` : 'Back'}>
-            <kit.Icon name="back" />
+    <FeedNavContext.Provider value={nav}>
+      <section class="pane feed-pane thread-pane" aria-label="Post" onClickCapture={onLink}>
+        <header class="conv-head">
+          {back && (
+            <button class={`icon-btn back ${parent ? 'to-thread' : ''}`} data-track="pager: back button" onClick={back} aria-label={parent ? `Back to ${parent.label}` : 'Back'}>
+              <Icon name="back" />
+            </button>
+          )}
+          <span class="conv-head-icon">
+            <Icon name="quote" size={18} />
+          </span>
+          <div class="conv-head-text">
+            <h2>{!shownFocal ? 'Post' : isSelfId(author) ? 'Your post' : `${authorName(author)}'s post`}</h2>
+            <div class="conv-head-sub">
+              <span class="muted-label">{t?.stored ? `As the hub logged it · ${net}` : `On ${net}`}</span>
+            </div>
+          </div>
+          <HeadOrb />
+          <FollowButton t={t} />
+          {shownFocal && (shownFocal.repostOf ?? shownFocal).url && (
+            <a class="icon-btn" href={(shownFocal.repostOf ?? shownFocal).url} target="_blank" rel="noreferrer" title={`Open on ${net}`} aria-label={`Open on ${net}`}>
+              <Icon name="external" size={16} />
+            </a>
+          )}
+        </header>
+        {parent && (
+          <button class="thread-crumb" onClick={back} data-track="thread: back to the thread it came from">
+            <Icon name="back" size={14} /> Back to <b>{parent.label}</b>
           </button>
         )}
-        <span class="conv-head-icon">
-          <kit.Icon name="quote" size={18} />
-        </span>
-        <div class="conv-head-text">
-          <h2>{!shownFocal ? 'Post' : kit.isSelf(author) ? 'Your post' : `${kit.name(author)}'s post`}</h2>
-          <div class="conv-head-sub">
-            <span class="muted-label">{t?.stored ? `As the hub logged it · ${net}` : `On ${net}`}</span>
-          </div>
-        </div>
-        <kit.HeadOrb />
-        <FollowButton t={t} kit={kit} />
-        {shownFocal && (shownFocal.repostOf ?? shownFocal).url && (
-          <a class="icon-btn" href={(shownFocal.repostOf ?? shownFocal).url} target="_blank" rel="noreferrer" title={`Open on ${net}`} aria-label={`Open on ${net}`}>
-            <kit.Icon name="external" size={16} />
-          </a>
-        )}
-      </header>
-      {parent && (
-        <button class="thread-crumb" onClick={back} data-track="thread: back to the thread it came from">
-          <kit.Icon name="back" size={14} /> Back to <b>{parent.label}</b>
-        </button>
-      )}
-      <div class="feed-scroll thread-scroll" ref={scroller} data-thread={t?.post ?? ''}>
-        <div class="feed-list thread-list">
-          {top}
-          {!t && !error && !seed && <kit.Loading inline label={`Reading the thread from ${net}…`} />}
-          {error && (
-            <kit.Empty icon="alert" title="Could not read this post">
-              {error}
-            </kit.Empty>
-          )}
-          {t?.stored && (
-            <p class="thread-stored" role="note">
-              <kit.Icon name="info" size={13} /> {t.stored} This is what the hub logged.
-            </p>
-          )}
-          {t && !focal && !error && (
-            <kit.Empty icon="quote" title="Not logged">
-              The hub has not read this post yet, and could not ask {net} now.
-            </kit.Empty>
-          )}
-          {shownFocal && (t || !error) && (
-            <>
-              {t?.ancestors.map((p) => (
-                <Row p={p} kit={kit} network={network} line />
-              ))}
-              <Focal p={shownFocal} kit={kit} network={network} joined={!!t?.ancestors.length} answer={answer}>
-                {/* The reply box under the post, one line until used, as X shows it; a quote of the post opens in its place. */}
-                {answering && answering.post.id === (shownFocal.repostOf ?? shownFocal).id && answering.mode === 'quote' ? (
-                  <div key="quote">{composerFor(shownFocal.repostOf ?? shownFocal)}</div>
-                ) : (
-                  // Reply under the post opens this box (focused), rather than a second one.
-                  <PostComposer
-                    key="reply"
-                    network={network}
-                    target={{ replyTo: shownFocal.repostOf ?? shownFocal }}
-                    kit={kit}
-                    collapsed={!(answering && answering.post.id === (shownFocal.repostOf ?? shownFocal).id)}
-                    autoFocus={!!(answering && answering.post.id === (shownFocal.repostOf ?? shownFocal).id)}
-                    onCancel={answering ? () => setAnswering(null) : undefined}
-                    onPosted={(made) => posted(made, 'reply')}
+        <div class="feed-scroll thread-scroll" ref={scroller} data-thread={t?.post ?? ''}>
+          <div class="feed-list thread-list">
+            {top}
+            {!t && !error && !seed && <Loading inline label={`Reading the thread from ${net}…`} />}
+            {error && (
+              <Empty icon="alert" title="Could not read this post">
+                {error}
+              </Empty>
+            )}
+            {t?.stored && (
+              <p class="thread-stored" role="note">
+                <Icon name="info" size={13} /> {t.stored} This is what the hub logged.
+              </p>
+            )}
+            {t && !focal && !error && (
+              <Empty icon="quote" title="Not logged">
+                The hub has not read this post yet, and could not ask {net} now.
+              </Empty>
+            )}
+            {shownFocal && (t || !error) && (
+              <>
+                {t?.ancestors.map((p) => (
+                  <Row p={p} network={network} line />
+                ))}
+                <Focal p={shownFocal} network={network} joined={!!t?.ancestors.length} answer={answer}>
+                  {/* The reply box under the post, one line until used, as X shows it; a quote of the post opens in its place. */}
+                  {answering && answering.post.id === (shownFocal.repostOf ?? shownFocal).id && answering.mode === 'quote' ? (
+                    <div key="quote">{composerFor(shownFocal.repostOf ?? shownFocal)}</div>
+                  ) : (
+                    // Reply under the post opens this box (focused), rather than a second one.
+                    <PostComposer
+                      key="reply"
+                      network={network}
+                      target={{ replyTo: shownFocal.repostOf ?? shownFocal }}
+                      collapsed={!(answering && answering.post.id === (shownFocal.repostOf ?? shownFocal).id)}
+                      autoFocus={!!(answering && answering.post.id === (shownFocal.repostOf ?? shownFocal).id)}
+                      onCancel={answering ? () => setAnswering(null) : undefined}
+                      onPosted={(made) => posted(made, 'reply')}
+                    />
+                  )}
+                </Focal>
+                {!t && (
+                  // Shown from the page that opened it; the replies come under it.
+                  <p class="thread-coming" data-pre="loading" role="status">
+                    <span class="pre-dot" aria-hidden="true" /> Reading the replies from {net}…
+                  </p>
+                )}
+                {t && (
+                  <div class="thread-replies-bar">
+                    <h3 class="thread-replies-head">
+                      Replies <span class="thread-replies-n">{treeSize(nodes)}</span>
+                    </h3>
+                    {!t.stored && (
+                      <button class="icon-btn thread-check" data-busy={checking ? '' : undefined} onClick={check} disabled={checking} title="Check for new replies" aria-label="Check for new replies" data-track="thread: check for new replies">
+                        <Icon name="refresh" size={15} />
+                      </button>
+                    )}
+                    {nodes.length > 0 && <StyleMenu style={style} pick={pickStyle} />}
+                  </div>
+                )}
+                {t && (
+                  <Comments
+                    nodes={nodes}
+                    style={style}
+                    ctx={{ network, op: author, folded, fold, loading, done, failed, ready, load: openUnder, auto, root: scroller, below, fresh }}
                   />
                 )}
-              </Focal>
-              {!t && (
-                // Shown from the page that opened it; the replies come under it.
-                <p class="thread-coming" data-pre="loading" role="status">
-                  <span class="pre-dot" aria-hidden="true" /> Reading the replies from {net}…
-                </p>
-              )}
-              {t && (
-                <div class="thread-replies-bar">
-                  <h3 class="thread-replies-head">
-                    Replies <span class="thread-replies-n">{treeSize(nodes)}</span>
-                  </h3>
-                  {!t.stored && (
-                    <button class="icon-btn thread-check" data-busy={checking ? '' : undefined} onClick={check} disabled={checking} title="Check for new replies" aria-label="Check for new replies" data-track="thread: check for new replies">
-                      <kit.Icon name="refresh" size={15} />
-                    </button>
-                  )}
-                  {nodes.length > 0 && <StyleMenu style={style} pick={pickStyle} />}
-                </div>
-              )}
-              {t && (
-                <Comments
-                  nodes={nodes}
-                  style={style}
-                  ctx={{ kit, network, op: author, folded, fold, loading, done, failed, ready, load: openUnder, auto, root: scroller, below, fresh }}
-                />
-              )}
-              <div ref={end} class="thread-end" aria-hidden="true" />
-              {t && !nodes.length && !t.more && <p class="thread-none">{t.stored ? 'No replies logged.' : 'No replies yet.'}</p>}
-              {t?.more && (!allShown || nextPage) && (
-                // Its dot says whether the page is read ahead: hollow not yet, pulsing being read, filled shows at once.
-                <button class={`btn thread-more`} data-pre={nextPage ? 'ready' : more === 'loading' ? 'loading' : 'idle'} onClick={() => loadMore(true)} disabled={asking}>
-                  <span class="pre-dot" aria-hidden="true" />
-                  {asking ? 'Loading more replies…' : nextPage ? `Show ${shortMore(nextPage)}` : 'Show more replies'}
-                  <span class="sr-only">{nextPage ? ', read already' : more === 'loading' ? ', being read' : ''}</span>
-                </button>
-              )}
-              {more !== 'idle' && more !== 'loading' && <p class="thread-none">{more}</p>}
-            </>
-          )}
+                <div ref={end} class="thread-end" aria-hidden="true" />
+                {t && !nodes.length && !t.more && <p class="thread-none">{t.stored ? 'No replies logged.' : 'No replies yet.'}</p>}
+                {t?.more && (!allShown || nextPage) && (
+                  // Its dot says whether the page is read ahead: hollow not yet, pulsing being read, filled shows at once.
+                  <button class={`btn thread-more`} data-pre={nextPage ? 'ready' : more === 'loading' ? 'loading' : 'idle'} onClick={() => loadMore(true)} disabled={asking}>
+                    <span class="pre-dot" aria-hidden="true" />
+                    {asking ? 'Loading more replies…' : nextPage ? `Show ${shortMore(nextPage)}` : 'Show more replies'}
+                    <span class="sr-only">{nextPage ? ', read already' : more === 'loading' ? ', being read' : ''}</span>
+                  </button>
+                )}
+                {more !== 'idle' && more !== 'loading' && <p class="thread-none">{more}</p>}
+              </>
+            )}
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </FeedNavContext.Provider>
   );
 }
 
 /** The posts conversation (variant 'posts'): what the hub logged, newest first, each opening its thread. */
-export function PostsList({ c, kit }: { c: P.ConversationView; kit: Kit }) {
+export function PostsList({ c }: { c: P.ConversationView }) {
   const tkey = timelineKey('c', c.id);
   timelineRev(tkey).value;
   useEffect(() => void loadTimeline(tkey), [tkey]);
@@ -636,18 +629,18 @@ export function PostsList({ c, kit }: { c: P.ConversationView; kit: Kit }) {
     <div class="feed-scroll" onScroll={onScroll} data-posts-view={c.id}>
       <div class="feed-list thread-list">
         <p class="thread-stored" role="note">
-          <kit.Icon name="info" size={13} /> Posts the hub logged as you read them on {NETWORK_META[c.network].name}: threads you opened and profiles' recent posts. Search finds them.
+          <Icon name="info" size={13} /> Posts the hub logged as you read them on {NETWORK_META[c.network].name}: threads you opened and profiles' recent posts. Search finds them.
         </p>
         {posts.map((m) => (
           <div class="thread-chain">
-            <Row p={m.post!} kit={kit} network={c.network} line={false} />
+            <Row p={m.post!} network={c.network} line={false} />
           </div>
         ))}
-        {tl?.loading && <kit.Loading inline label="Loading posts…" />}
+        {tl?.loading && <Loading inline label="Loading posts…" />}
         {!tl?.loading && !posts.length && (
-          <kit.Empty icon="quote" title="Nothing logged yet">
+          <Empty icon="quote" title="Nothing logged yet">
             Open a post from the notifications or a profile, and it is kept here.
-          </kit.Empty>
+          </Empty>
         )}
       </div>
     </div>

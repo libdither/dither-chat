@@ -18,7 +18,9 @@ import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { applyFormat, type Format, formatsAt, indentList, type Sel } from '../../../mail/edits.ts';
+import { useOverlay } from '../../../phone.ts';
 import { Icon } from '../../icons.tsx';
+import { lazyChunk } from '../../lazy.ts';
 import { docHtml, docMarkdown, extensions, fitFrame, type IslandAttrs, islandDoc, type IslandEdit, islandName, islandText, newRef, refsOf, setLeftOut, webBox } from './schema.ts';
 import './MailEditor.css';
 
@@ -308,8 +310,8 @@ function prettyHtml(html: string): string {
 }
 
 /** The Markdown and HTML views' CodeMirror (code.ts): loaded when one first opens. */
-let codeChunk: Promise<typeof import('./code.ts')> | null = null;
-const loadCode = () => (codeChunk ??= import('./code.ts'));
+const codeChunk = lazyChunk(() => import('./code.ts'));
+const loadCode = () => codeChunk.load();
 
 // ------------------------------------------------------------------ the bar
 
@@ -369,6 +371,7 @@ export function MailEditor(p: MailEditorProps) {
   const mdHost = useRef<HTMLDivElement>(null);
   const htmlHost = useRef<HTMLDivElement>(null);
   const plainHost = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLIFrameElement>(null);
   const editor = useRef<Editor | null>(null);
   const cm = useRef<EditorView | null>(null);
@@ -493,9 +496,10 @@ export function MailEditor(p: MailEditorProps) {
           // escape: ProseMirror calls preventDefault on every Escape and does nothing with it, which told the composer
           // around it that something had taken the key. It skips an event a handler here answers for, so a plain
           // Escape goes on untouched (one that ends a composition stays the editor's).
-          keydown: (_view, ev) => ev.key === 'Escape' && !ev.isComposing,
+          keydown: (_view, ev) => ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229,
         },
         handleKeyDown: (_view, ev) => {
+          if (ev.isComposing || ev.keyCode === 229) return false;
           const mod = ev.ctrlKey || ev.metaKey;
           if (ev.key === 'Enter' && mod) {
             ev.preventDefault();
@@ -743,19 +747,15 @@ export function MailEditor(p: MailEditorProps) {
     if (editor.current && p.mode !== shownRef.current) void switchTo(p.mode);
   }, [p.mode]);
 
-  // A popover open: Escape closes it (and not the composer).
-  useLayoutEffect(() => {
-    if (!pop) return;
-    const k = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
+  // A popover open: Escape closes it via the unified LIFO stack (and not the composer).
+  useOverlay(
+    () => {
       setPop(null);
       editor.current?.commands.focus();
-    };
-    window.addEventListener('keydown', k, true);
-    return () => window.removeEventListener('keydown', k, true);
-  }, [pop]);
+    },
+    popRef,
+    !!pop,
+  );
 
   // The HTML view's mail as it arrives, as tall as it is.
   useEffect(() => {
@@ -882,7 +882,7 @@ export function MailEditor(p: MailEditorProps) {
         }}
       />
       {p.bar && pop === 'link' && (
-        <div class="me-pop" role="dialog" aria-label="Link">
+        <div ref={popRef} data-overlay="" class="me-pop" role="dialog" aria-label="Link">
           <input
             class="me-pop-input"
             type="url"
@@ -891,6 +891,7 @@ export function MailEditor(p: MailEditorProps) {
             autoFocus
             onInput={(e) => setLinkText((e.target as HTMLInputElement).value)}
             onKeyDown={(e) => {
+              if (e.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 applyLink();
@@ -903,7 +904,7 @@ export function MailEditor(p: MailEditorProps) {
         </div>
       )}
       {p.bar && pop === 'color' && (
-        <div class="me-pop me-colors" role="dialog" aria-label="Text colour">
+        <div ref={popRef} data-overlay="" class="me-pop me-colors" role="dialog" aria-label="Text colour">
           {COLORS.map((c) => (
             <button
               class="me-swatch"

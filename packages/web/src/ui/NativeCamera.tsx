@@ -11,7 +11,7 @@ import { android, onNativeCamera } from '../android.ts';
 import { clockOf, modeLabel, nextFlash, nextTimer, zoomLabel, type FlashMode, type TimerSec } from '../camera.ts';
 import { captureFile } from '../device.ts';
 import { bytes } from '../format.ts';
-import { useLayer } from '../phone.ts';
+import { useLayer, useOverlay } from '../phone.ts';
 import { pref, setPrefs } from '../state.ts';
 import { displayNameOf, isAttachedVideo, statusOf, Thumb, type Attached } from './ComposerFiles.tsx';
 import { Icon } from './icons.tsx';
@@ -129,14 +129,12 @@ export function NativeCamera(props: NativeCameraProps) {
   };
 
   useLayer(close);
+  useOverlay(() => setSettingsOpen(false), undefined, settingsOpen);
 
   useLayoutEffect(() => {
     document.documentElement.classList.add('native-cam-open');
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), settingsOpen ? setSettingsOpen(false) : close());
-    window.addEventListener('keydown', k);
     return () => {
       document.documentElement.classList.remove('native-cam-open');
-      window.removeEventListener('keydown', k);
     };
   }, []);
 

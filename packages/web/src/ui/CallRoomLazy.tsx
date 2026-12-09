@@ -5,33 +5,12 @@
  * time, with a Try again when it could not load.
  */
 import { effect, signal } from '@preact/signals';
-import { useEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { activeCall, roomRequests, type ActiveCall } from '../call.ts';
 import { metaRev } from '../state.ts';
+import { lazyChunk } from './lazy.ts';
 
-type Parts = typeof import('./CallRoom.tsx');
-let parts: Parts | null = null;
-let loading: Promise<Parts> | null = null;
-
-/** The room's chunk: the parts once here, `failed` when the last try could not load it, and `retry`. */
-function useRoomParts(want: boolean): { parts: Parts | null; failed: boolean; retry: () => void } {
-  const [m, setM] = useState(parts);
-  const [failed, setFailed] = useState(false);
-  const [tries, setTries] = useState(0);
-  useEffect(() => {
-    if (!want || m) return;
-    setFailed(false);
-    (loading ??= import('./CallRoom.tsx').then(
-      (x) => (parts = x),
-      (e) => {
-        loading = null;
-        throw e;
-      },
-    )).then(setM, () => setFailed(true));
-  }, [want, tries]);
-  return { parts: m, failed, retry: () => setTries((n) => n + 1) };
-}
+const roomChunk = lazyChunk(() => import('./CallRoom.tsx'));
 
 /** Conversations switched to their chat while their room is on (narrow panes; this tab, this call only). */
 const toChat = signal<ReadonlySet<string>>(new Set());
@@ -91,7 +70,7 @@ export function RoomSwitch({ c }: { c: P.ConversationView }) {
 /** The room itself, once its chunk is here. */
 export function CallRoomLazy({ c }: { c: P.ConversationView }) {
   const call = roomCall(c);
-  const { parts: m, failed, retry } = useRoomParts(!!call);
+  const { mod: m, failed, retry } = roomChunk.use(!!call);
   if (!call) return null;
   const Room = m?.CallRoom;
   if (Room) return <Room call={call} />;

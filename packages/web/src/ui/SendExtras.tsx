@@ -13,6 +13,7 @@ import { db } from '../state.ts';
 import { Menu } from './bits.tsx';
 import { TimerLines, useTimer } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
+import { lazyChunk } from './lazy.ts';
 
 /** What the lists' layer shows: the Send later picker, a list of what waits, or what you saved on the network. */
 export type SendPanel =
@@ -21,25 +22,12 @@ export type SendPanel =
   | { kind: 'saved' };
 export const sendPanel = signal<SendPanel | null>(null);
 
-type Lists = typeof import('./SendLists.tsx');
-let lists: Lists | null = null;
-let loading: Promise<Lists> | null = null;
-const load = () =>
-  (loading ??= import('./SendLists.tsx').then(
-    (m) => (lists = m),
-    (e) => {
-      loading = null;
-      throw e;
-    },
-  ));
+const listsChunk = lazyChunk(() => import('./SendLists.tsx'));
 
 /** Mounted once beside the app's other layers (App.tsx). */
 export function SendingLayer() {
   const p = sendPanel.value;
-  const [m, setM] = useState(lists);
-  useEffect(() => {
-    if (p && !m) load().then(setM, () => {});
-  }, [p]);
+  const { mod: m } = listsChunk.use(!!p);
   if (!p || !m) return null;
   return <m.SendPanelView panel={p} onClose={() => (sendPanel.value = null)} />;
 }

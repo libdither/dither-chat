@@ -1,19 +1,20 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-/** @jsxFrag Fragment */
 /**
  * A network's notifications as cards (docs/feed.md "The feed's page"): one per post of yours that something happened
  * to, a mention or a reply on its own, a row of faces for follows. The feed's page draws them (FeedView.tsx), and the
  * Feed page's Activity, every account's notifications together (FeedPage.tsx).
  */
-import { Fragment, h, type ComponentChildren } from 'preact';
+import type { ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
-import type { FeedTalk, FeedUnit } from '../../feed.ts';
+import { clip, namesPhrase, reactionCounts, reactorsPhrase, reactWords, shortCount, type FeedTalk, type FeedUnit } from '../../feed.ts';
+import { ago, fullTime } from '../../format.ts';
+import { authorName } from '../../model.ts';
 import { openProfile } from '../../state.ts';
-import type { Kit } from './lazy.tsx';
+import { Avatar, Linked } from '../bits.tsx';
+import { Icon } from '../icons.tsx';
 import { ReactorsList } from './Actions.tsx';
+import { identityAvatar, isSelfId, useFeedNav } from './nav.ts';
 import { Row } from './Post.tsx';
 
 type PostUnit = Extract<FeedUnit, { kind: 'post' }>;
@@ -21,28 +22,29 @@ type PostUnit = Extract<FeedUnit, { kind: 'post' }>;
 const TALK_SHOWN = 3;
 /** At most this many faces on a line. */
 const FACES = 4;
-function Faces({ ids, kit, size = 20 }: { ids: string[]; kit: Kit; size?: number }) {
+function Faces({ ids, size = 20 }: { ids: string[]; size?: number }) {
   return (
     <span class="feed-stack">
       {ids.slice(0, FACES).map((id) => (
-        <kit.Avatar id={id} name={kit.name(id)} url={kit.avatarUrl(id)} size={size} />
+        <Avatar id={id} name={authorName(id)} url={identityAvatar(id)} size={size} />
       ))}
     </span>
   );
 }
 
 /** Your post at the head of its card, small: who and when, its words clipped, its first picture; opens its thread. */
-function Mine({ p, kit, network }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network }) {
+function Mine({ p, network }: { p: P.PostFact<P.HubId>; network: P.Network }) {
+  const nav = useFeedNav();
   const who = p.author ?? null;
   const pic = p.media?.[0];
   return (
-    <a class="feed-mine" href={kit.feed.postHref(network, p.id)} title="Open the thread" onClick={(e) => e.stopPropagation()}>
-      <kit.Avatar id={who ?? p.id} name={kit.name(who)} url={kit.avatarUrl(who)} size={22} />
+    <a class="feed-mine" href={nav.postHref(network, p.id)} title="Open the thread" onClick={(e) => e.stopPropagation()}>
+      <Avatar id={who ?? p.id} name={authorName(who)} url={identityAvatar(who)} size={22} />
       <span class="feed-mine-body">
         <span class="feed-mine-head">
-          <b>{kit.isSelf(who) ? 'Your post' : kit.name(who)}</b>{' '}
-          <span class="post-handle" title={kit.fullTime(p.ts)}>
-            · {kit.ago(p.ts)}
+          <b>{isSelfId(who) ? 'Your post' : authorName(who)}</b>{' '}
+          <span class="post-handle" title={fullTime(p.ts)}>
+            · {ago(p.ts)}
           </span>
         </span>
         {p.text ? <span class="post-clip">{p.text}</span> : <span class="post-clip muted">{pic ? 'A picture' : 'A post'}</span>}
@@ -53,29 +55,29 @@ function Mine({ p, kit, network }: { p: P.PostFact<P.HubId>; kit: Kit; network: 
 }
 
 /** Someone's post that talks to you: theirs in full, opening its thread; the words alone when the network sent no post. */
-function Talk({ t, kit, network, above, size, under }: { t: FeedTalk; kit: Kit; network: P.Network; above?: ComponentChildren; size?: number; under?: string }) {
+function Talk({ t, network, above, size, under }: { t: FeedTalk; network: P.Network; above?: ComponentChildren; size?: number; under?: string }) {
   const m = t.message;
   const tag = t.fresh ? 'new' : t.type === 'quote' ? 'quoted' : undefined;
-  if (t.theirs) return <Row p={t.theirs} kit={kit} network={network} line={false} size={size ?? 30} tag={tag} above={above} hideQuote={under} />;
+  if (t.theirs) return <Row p={t.theirs} network={network} line={false} size={size ?? 30} tag={tag} above={above} hideQuote={under} />;
   const link = m.feed?.url;
   return (
     <div class="thread-post">
-      <button class="thread-face" onClick={() => openProfile(m.authorId)} aria-label={`${kit.name(m.authorId)}'s profile`}>
-        <kit.Avatar id={m.authorId ?? m.id} name={kit.name(m.authorId)} url={kit.avatarUrl(m.authorId)} size={size ?? 30} />
+      <button class="thread-face" onClick={() => openProfile(m.authorId)} aria-label={`${authorName(m.authorId)}'s profile`}>
+        <Avatar id={m.authorId ?? m.id} name={authorName(m.authorId)} url={identityAvatar(m.authorId)} size={size ?? 30} />
       </button>
       <div class="thread-main">
         {above}
         <span class="thread-head">
-          <b>{kit.name(m.authorId)}</b>
-          <span class="post-handle">· {kit.ago(m.ts)}</span>
+          <b>{authorName(m.authorId)}</b>
+          <span class="post-handle">· {ago(m.ts)}</span>
           {tag && <span class={`post-tag ${tag === 'new' ? 'new' : ''}`}>{tag}</span>}
         </span>
         <p class="post-text">
-          <kit.Linked text={m.body} network={network} markdown={false} />
+          <Linked text={m.body} network={network} markdown={false} />
         </p>
         {link && (
           <a class="post-open" href={link} target="_blank" rel="noreferrer">
-            <kit.Icon name="external" size={12} /> Open on {NETWORK_META[network].name}
+            <Icon name="external" size={12} /> Open on {NETWORK_META[network].name}
           </a>
         )}
       </div>
@@ -84,39 +86,41 @@ function Talk({ t, kit, network, above, size, under }: { t: FeedTalk; kit: Kit; 
 }
 
 /** Who liked and reposted a post: Likes and Reposts, each ranked for you by the hub (Actions.tsx ReactorsList). */
-function Reactors({ u, kit }: { u: PostUnit; kit: Kit }) {
+function Reactors({ u }: { u: PostUnit }) {
   const [tab, setTab] = useState<'like' | 'repost'>(u.reactors.like.length ? 'like' : 'repost');
-  const counts = kit.feed.reactionCounts(u);
+  const counts = reactionCounts(u);
+  const words = reactWords(u.network);
   return (
     <div class="feed-reactors" role="region" aria-label="Who reacted">
       <div class="feed-reactors-tabs">
         {(['like', 'repost'] as const).map((k) => (
           <button aria-pressed={tab === k} class={`feed-tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
-            {k === 'like' ? kit.feed.reactWords(u.network).likes : kit.feed.reactWords(u.network).reposts} <span class="feed-tab-n">{kit.feed.shortCount(counts[k])}</span>
+            {k === 'like' ? words.likes : words.reposts} <span class="feed-tab-n">{shortCount(counts[k])}</span>
           </button>
         ))}
       </div>
-      <ReactorsList network={u.network} post={u.post.id} kind={tab} kit={kit} count={counts[tab]} />
+      <ReactorsList network={u.network} post={u.post.id} kind={tab} count={counts[tab]} />
     </div>
   );
 }
 
 /** One post of yours and what came of it. */
-function PostCard({ u, kit }: { u: PostUnit; kit: Kit }) {
+function PostCard({ u }: { u: PostUnit }) {
+  const nav = useFeedNav();
   const [all, setAll] = useState(false);
   const [open, setOpen] = useState(false);
   const talk = all ? u.talk : u.talk.slice(0, TALK_SHOWN);
-  const counts = kit.feed.reactionCounts(u);
+  const counts = reactionCounts(u);
   const reacted = u.reactors.like.length + u.reactors.repost.length > 0;
   const replies = counts.reply;
-  const phrase = kit.feed.reactorsPhrase(u, kit.name);
+  const phrase = reactorsPhrase(u, authorName);
   return (
     <article class={`feed-unit ${u.fresh ? 'fresh' : ''}`} data-unit="post" data-post={u.post.id}>
-      <Mine p={u.post} kit={kit} network={u.network} />
+      <Mine p={u.post} network={u.network} />
       {talk.length > 0 && (
         <div class="feed-talk">
           {talk.map((t) => (
-            <Talk t={t} kit={kit} network={u.network} under={u.post.id} />
+            <Talk t={t} network={u.network} under={u.post.id} />
           ))}
         </div>
       )}
@@ -127,7 +131,7 @@ function PostCard({ u, kit }: { u: PostUnit; kit: Kit }) {
           </button>
         )}
         {replies > 0 && (
-          <a class="feed-link" href={kit.feed.postHref(u.network, u.post.id)}>
+          <a class="feed-link" href={nav.postHref(u.network, u.post.id)}>
             The thread: {replies.toLocaleString()} {replies === 1 ? 'reply' : 'replies'} ›
           </a>
         )}
@@ -138,20 +142,20 @@ function PostCard({ u, kit }: { u: PostUnit; kit: Kit }) {
             <span class="feed-react-counts">
               {counts.like > 0 && (
                 <span class="like">
-                  <kit.Icon name={kit.feed.reactWords(u.network).likeIcon} size={13} /> {kit.feed.shortCount(counts.like)}
+                  <Icon name={reactWords(u.network).likeIcon} size={13} /> {shortCount(counts.like)}
                 </span>
               )}
               {counts.repost > 0 && (
                 <span class="repost">
-                  <kit.Icon name="repeat" size={13} /> {kit.feed.shortCount(counts.repost)}
+                  <Icon name="repeat" size={13} /> {shortCount(counts.repost)}
                 </span>
               )}
             </span>
             <span class="feed-react-who">{phrase}</span>
-            <Faces ids={u.reactors.like.length ? u.reactors.like : u.reactors.repost} kit={kit} size={18} />
-            <kit.Icon name={open ? 'chevronUp' : 'chevronDown'} size={14} />
+            <Faces ids={u.reactors.like.length ? u.reactors.like : u.reactors.repost} size={18} />
+            <Icon name={open ? 'chevronUp' : 'chevronDown'} size={14} />
           </button>
-          {open && <Reactors u={u} kit={kit} />}
+          {open && <Reactors u={u} />}
         </>
       )}
     </article>
@@ -164,19 +168,18 @@ const SAID: Record<FeedTalk['type'], (hasPost: boolean) => string> = {
   quote: () => 'quoted you',
 };
 
-export function Unit({ u, kit }: { u: FeedUnit; kit: Kit }) {
-  if (u.kind === 'post') return <PostCard u={u} kit={kit} />;
+export function Unit({ u }: { u: FeedUnit }) {
+  if (u.kind === 'post') return <PostCard u={u} />;
   if (u.kind === 'said')
     return (
       <article class={`feed-unit ${u.fresh ? 'fresh' : ''}`} data-unit="said">
         <Talk
           t={u.talk}
-          kit={kit}
           network={u.network}
           size={36}
           above={
             <span class="post-mark">
-              <kit.Icon name={u.talk.type === 'mention' ? 'at' : u.talk.type} size={11} /> {SAID[u.talk.type](false)}
+              <Icon name={u.talk.type === 'mention' ? 'at' : u.talk.type} size={11} /> {SAID[u.talk.type](false)}
             </span>
           }
         />
@@ -186,36 +189,35 @@ export function Unit({ u, kit }: { u: FeedUnit; kit: Kit }) {
     return (
       <article class={`feed-unit feed-slim ${u.fresh ? 'fresh' : ''}`} data-unit="follow">
         <span class="feed-slim-icon">
-          <kit.Icon name="userPlus" size={16} />
+          <Icon name="userPlus" size={16} />
         </span>
         <span class="feed-stack">
           {u.actors.slice(0, 8).map((id) => (
-            <button class="feed-face" onClick={() => openProfile(id)} title={kit.name(id)} aria-label={`${kit.name(id)}'s profile`}>
-              <kit.Avatar id={id} name={kit.name(id)} url={kit.avatarUrl(id)} size={24} />
+            <button class="feed-face" onClick={() => openProfile(id)} title={authorName(id)} aria-label={`${authorName(id)}'s profile`}>
+              <Avatar id={id} name={authorName(id)} url={identityAvatar(id)} size={24} />
             </button>
           ))}
         </span>
         <span class="feed-slim-what">
-          <b>{kit.feed.namesPhrase(u.actors.slice(0, 3).map(kit.name), u.actors.length)}</b> followed you
+          <b>{namesPhrase(u.actors.slice(0, 3).map(authorName), u.actors.length)}</b> followed you
         </span>
-        <span class="feed-when" title={kit.fullTime(u.ts)}>
-          {kit.ago(u.ts)}
+        <span class="feed-when" title={fullTime(u.ts)}>
+          {ago(u.ts)}
         </span>
       </article>
     );
   return (
     <article class={`feed-unit feed-slim ${u.fresh ? 'fresh' : ''}`} data-unit="other">
       <span class="feed-slim-icon">
-        <kit.Icon name="bell" size={16} />
+        <Icon name="bell" size={16} />
       </span>
       <span class="feed-slim-what">
         {u.text}
-        {u.post?.text && <span class="muted"> · “{kit.feed.clip(u.post.text, 60)}”</span>}
+        {u.post?.text && <span class="muted"> · “{clip(u.post.text, 60)}”</span>}
       </span>
-      <span class="feed-when" title={kit.fullTime(u.ts)}>
-        {kit.ago(u.ts)}
+      <span class="feed-when" title={fullTime(u.ts)}>
+        {ago(u.ts)}
       </span>
     </article>
   );
 }
-

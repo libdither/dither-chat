@@ -1,6 +1,3 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-/** @jsxFrag Fragment */
 /**
  * A post's replies drawn as a comment section (docs/feed.md "Threads"), from the tree tree.ts makes. Four ways, the
  * reader's choice, kept on the device:
@@ -17,16 +14,19 @@
  * "N more replies" (the network counts more under a reply than are known) loads by itself as it comes near the screen
  * (ctx.auto, a few at a time); its button stays for when that is used up or fails.
  */
-import { Fragment, h, type ComponentChildren } from 'preact';
+import type { ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';
-import { openProfile } from '../../state.ts';
 import { useEffect, useRef } from 'preact/hooks';
-import type { Kit } from './lazy.tsx';
+import { ago, fullTime } from '../../format.ts';
+import { authorName } from '../../model.ts';
+import { openProfile } from '../../state.ts';
+import { Avatar } from '../bits.tsx';
+import { freshReplies } from './fresh.ts';
+import { identityAvatar, identityHandle, useFeedNav } from './nav.ts';
 import { Counts, Folded, QuotedIn, Row, Text, Who } from './Post.tsx';
 import { Extras, Pics } from './PostParts.tsx';
 import { REPLY_ICONS, Seg } from './Seg.tsx';
 import { runOf, runPair, treeChains, type TreeNode } from './tree.ts';
-import { freshReplies } from './fresh.ts';
 
 export type CommentStyle = 'tree' | 'compact' | 'flat' | 'chains';
 export const COMMENT_STYLES: { id: CommentStyle; label: string; title: string }[] = [
@@ -57,7 +57,6 @@ const RUN_HEAD = 3;
 const RUN_TAIL = 2;
 
 interface CommentCtx {
-  kit: Kit;
   network: P.Network;
   /** The thread's author: their replies say OP. */
   op: string | null;
@@ -100,7 +99,7 @@ function MoreUnder({ n, ctx, under }: { n: TreeNode; ctx: CommentCtx; under?: bo
     return () => io.disconnect();
   }, [wanted, id]);
   if (!n.hidden || ctx.done.has(id)) return null;
-  const who = under ? ` under ${ctx.kit.name(n.post.author ?? null)}` : '';
+  const who = under ? ` under ${authorName(n.post.author ?? null)}` : '';
   // Read ahead, the count is what came and is not shown yet (X may count some it never shows).
   const count = read ? read.filter((p) => p.replyTo?.id === id && !n.children.some((c) => c.post.id === p.id)).length || n.hidden : n.hidden;
   const many = `${count} more ${count === 1 ? 'reply' : 'replies'}`;
@@ -119,20 +118,20 @@ function MoreUnder({ n, ctx, under }: { n: TreeNode; ctx: CommentCtx; under?: bo
 }
 
 function Head({ p, ctx, avatar, folded, size }: { p: P.PostView; ctx: CommentCtx; avatar: number; folded: boolean; size: number }) {
-  const { kit } = ctx;
+  const nav = useFeedNav();
   const who = p.author ?? null;
   return (
     <div class="ct-head">
       {avatar > 0 && (
-        <button class="ct-face" onClick={() => openProfile(who)} aria-label={`${kit.name(who)}'s profile`}>
-          <kit.Avatar id={who ?? p.id} name={kit.name(who)} url={kit.avatarUrl(who)} size={avatar} />
+        <button class="ct-face" onClick={() => openProfile(who)} aria-label={`${authorName(who)}'s profile`}>
+          <Avatar id={who ?? p.id} name={authorName(who)} url={identityAvatar(who)} size={avatar} />
         </button>
       )}
-      <Who id={who} kit={kit} />
+      <Who id={who} />
       {who && who === ctx.op && <span class="post-tag op" title="Wrote the post">OP</span>}
       {isNew(ctx, p.id) && <span class="post-tag new" title="Came since you last looked">new</span>}
-      <a class="post-handle ct-time" href={kit.feed.postHref(ctx.network, p.id)} title={`${kit.fullTime(p.ts)}: open as a thread`}>
-        · {kit.ago(p.ts)}
+      <a class="post-handle ct-time" href={nav.postHref(ctx.network, p.id)} title={`${fullTime(p.ts)}: open as a thread`}>
+        · {ago(p.ts)}
       </a>
       {folded && size > 0 && (
         <span class="ct-folded">
@@ -146,13 +145,13 @@ function Head({ p, ctx, avatar, folded, size }: { p: P.PostView; ctx: CommentCtx
 function Body({ p, ctx }: { p: P.PostView; ctx: CommentCtx }) {
   return (
     <>
-      <Folded warning={p.warning} kit={ctx.kit}>
-        <Text p={p} kit={ctx.kit} network={ctx.network} cls="post-text ct-text" />
-        <Pics media={p.media} kit={ctx.kit} href={p.url} />
-        <Extras p={p} kit={ctx.kit} network={ctx.network} />
+      <Folded warning={p.warning}>
+        <Text p={p} network={ctx.network} cls="post-text ct-text" />
+        <Pics media={p.media} href={p.url} />
+        <Extras p={p} network={ctx.network} />
       </Folded>
-      {p.quoteOf && <QuotedIn p={p.quoteOf} kit={ctx.kit} network={ctx.network} />}
-      {ctx.below ? ctx.below(p) : <Counts p={{ ...p, counts: p.counts ? { likes: p.counts.likes, reposts: p.counts.reposts } : undefined }} kit={ctx.kit} network={ctx.network} />}
+      {p.quoteOf && <QuotedIn p={p.quoteOf} network={ctx.network} />}
+      {ctx.below ? ctx.below(p) : <Counts p={{ ...p, counts: p.counts ? { likes: p.counts.likes, reposts: p.counts.reposts } : undefined }} network={ctx.network} />}
     </>
   );
 }
@@ -170,9 +169,10 @@ function Step({ n, ctx, compact }: { n: TreeNode; ctx: CommentCtx; compact: bool
 
 /** Tree and Compact: one reply and the run that goes on from it in its column, its rail, and the branches under it. */
 function Node({ n, depth, ctx, compact }: { n: TreeNode; depth: number; ctx: CommentCtx; compact: boolean }) {
+  const nav = useFeedNav();
   const p = n.post;
   const folded = ctx.folded.has(p.id);
-  const name = ctx.kit.name(p.author ?? null);
+  const name = authorName(p.author ?? null);
   const run = runOf(n);
   const last = run[run.length - 1];
   const steps = run.slice(1);
@@ -182,7 +182,7 @@ function Node({ n, depth, ctx, compact }: { n: TreeNode; depth: number; ctx: Com
   const tail = whole ? [] : steps.slice(-RUN_TAIL);
   const gap = steps.length - head.length - tail.length;
   const pair = runPair(run);
-  const between = pair ? ` between ${ctx.kit.name(pair[0])} and ${ctx.kit.name(pair[1])}` : '';
+  const between = pair ? ` between ${authorName(pair[0])} and ${authorName(pair[1])}` : '';
   return (
     <div class={`ct-node ${folded ? 'folded' : ''}`} data-post={p.id} data-depth={depth}>
       <div class="ct-side">
@@ -230,7 +230,7 @@ function Node({ n, depth, ctx, compact }: { n: TreeNode; depth: number; ctx: Com
             )}
             {last.children.length > 0 &&
               (depth + 1 >= MAX_DEPTH ? (
-                <a class="ct-continue" href={ctx.kit.feed.postHref(ctx.network, last.post.id)}>
+                <a class="ct-continue" href={nav.postHref(ctx.network, last.post.id)}>
                   Continue this thread ({last.size}) ›
                 </a>
               ) : (
@@ -275,7 +275,7 @@ function FlatBranch({ n, ctx }: { n: TreeNode; ctx: CommentCtx }) {
           {below.map(({ node, to }) => (
             <div class="ct-flat-reply" key={node.post.id} data-post={node.post.id}>
               <Head p={node.post} ctx={ctx} avatar={24} folded={false} size={0} />
-              {to && node.post.author !== to && <span class="ct-to">to @{ctx.kit.handle(to) ?? ctx.kit.name(to)}</span>}
+              {to && node.post.author !== to && <span class="ct-to">to @{identityHandle(to) ?? authorName(to)}</span>}
               <Body p={node.post} ctx={ctx} />
               <MoreUnder n={node} ctx={ctx} />
             </div>
@@ -298,11 +298,11 @@ export function Comments({ nodes, style, ctx }: { nodes: TreeNode[]; style: Comm
       <>
         {treeChains(nodes).map((chain) => {
           const first = chain[0];
-          const to = !tops.has(first.id) && first.replyTo?.author ? ctx.kit.handle(first.replyTo.author) : null;
+          const to = !tops.has(first.id) && first.replyTo?.author ? identityHandle(first.replyTo.author) : null;
           return (
             <div class="thread-chain" key={first.id}>
               {chain.map((p, i) => (
-                <Row p={p} kit={ctx.kit} network={ctx.network} line={i < chain.length - 1} above={i === 0 && to ? <span class="post-mark">Replying to @{to}</span> : undefined} below={ctx.below?.(p)} {...(isNew(ctx, p.id) ? { tag: 'new' } : {})} />
+                <Row p={p} network={ctx.network} line={i < chain.length - 1} above={i === 0 && to ? <span class="post-mark">Replying to @{to}</span> : undefined} below={ctx.below?.(p)} {...(isNew(ctx, p.id) ? { tag: 'new' } : {})} />
               ))}
               {chain.map((p) => byId.get(p.id)).map((x) => x && <MoreUnder n={x} ctx={ctx} under />)}
             </div>

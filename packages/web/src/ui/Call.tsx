@@ -10,26 +10,14 @@ import { Icon } from './icons.tsx';
 import { BarLayer, CallBar, CallSheet, callOpen } from './CallBar.tsx';
 import { phone } from '../phone.ts';
 import { callHasVideo, winControls, winPlace, winSlot } from './CallSlot.tsx';
+import { lazyChunk } from './lazy.ts';
 
 type PanelParts = typeof import('./CallPanel.tsx');
-let panel: PanelParts | null = null;
-let loading: Promise<PanelParts> | null = null;
+const panelChunk = lazyChunk(() => import('./CallPanel.tsx'));
+const windowChunk = lazyChunk(() => import('./CallWindow.tsx'));
 
 /** The open dock's chunk, asked for only once the dock is open. */
-function useCallPanel(want: boolean): PanelParts['CallPanel'] | null {
-  const [p, setP] = useState(panel);
-  useEffect(() => {
-    if (!want || p) return;
-    (loading ??= import('./CallPanel.tsx').then(
-      (m) => (panel = m),
-      (e) => {
-        loading = null;
-        throw e;
-      },
-    )).then(setP, () => {});
-  }, [want]);
-  return p?.CallPanel ?? null;
-}
+const useCallPanel = (want: boolean): PanelParts['CallPanel'] | null => panelChunk.use(want).mod?.CallPanel ?? null;
 
 /**
  * The header's call button: Join on voice channels an online account can call in; Call on a DM or group whose account
@@ -140,6 +128,7 @@ function Dock({ call, now, open, Panel, overBar, hidden }: { call: ActiveCall; n
       class={`call-dock ${open ? 'open' : ''} ${overBar ? 'over-bar' : ''} ${call.phase}`}
       aria-label="Call"
       hidden={hidden}
+      data-overlay={overBar ? '' : undefined}
       data-call-stats={call.stats ? JSON.stringify(call.stats) : undefined}
       data-call-phase={call.phase}
       data-call-connected={call.self?.connected || call.timing.connected !== undefined ? '1' : undefined}
@@ -173,25 +162,8 @@ function Dock({ call, now, open, Panel, overBar, hidden }: { call: ActiveCall; n
   );
 }
 
-type WindowParts = typeof import('./CallWindow.tsx');
-let videoWindow: WindowParts | null = null;
-let loadingWindow: Promise<WindowParts> | null = null;
-
 /** The call window's chunk (CallWindow.tsx), asked for only once the call has video or a room. */
-function useCallWindow(want: boolean): WindowParts['CallWindow'] | null {
-  const [w, setW] = useState(videoWindow);
-  useEffect(() => {
-    if (!want || w) return;
-    (loadingWindow ??= import('./CallWindow.tsx').then(
-      (m) => (videoWindow = m),
-      (e) => {
-        loadingWindow = null;
-        throw e;
-      },
-    )).then(setW, () => {});
-  }, [want]);
-  return w?.CallWindow ?? null;
-}
+const useCallWindow = (want: boolean) => windowChunk.use(want).mod?.CallWindow ?? null;
 
 /**
  * The call's window (CallWindow.tsx): once the call has video, and wherever a room is on the page (its speakers are
