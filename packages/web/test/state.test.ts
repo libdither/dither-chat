@@ -801,6 +801,23 @@ test('applyEvents space re-parenting wakes child conversations (or globalRulesRe
   });
 });
 
+test('showsHere suppresses notify events for messages already read in local state', () => {
+  resetStateStore();
+  state.db.conversations.set('cnv_seen', {
+    id: 'cnv_seen',
+    network: 'signal',
+    shape: 'direct',
+    title: 'Ann',
+    vantages: [{ accountId: 'acc_1', lastReadTs: 2000, unread: 0, mentions: 0 }],
+  } as unknown as P.ConversationView);
+
+  const base = { t: 'notify' as const, title: 'Ann', body: 'hi', conversationId: 'cnv_seen', messageId: 'm1', reasons: [] };
+  expect(state.showsHere({ ...base, ts: 1500 })).toBe(false);
+  expect(state.showsHere({ ...base, ts: 2000 })).toBe(false);
+  expect(state.showsHere({ ...base, ts: 2500 })).toBe(true);
+  expect(state.showsHere({ ...base, ts: 1500, keep: true })).toBe(true);
+});
+
 test('a background glance on a kept page preserves kept open attribution on real open', async () => {
   state.connect();
   await hub!.waitWs(1);

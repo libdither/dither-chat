@@ -812,10 +812,16 @@ function quietHere(ev: { quiet?: string[] }): boolean {
  * Only an alert shows on a page, as a toast or a system notification. A Conversation or a list row is a silent
  * notification on a phone (the hub sends it there): here its message only moves the lists and the badges.
  */
-export const showsHere = (ev: Extract<P.ClientEvent, { t: 'notify' }>) => (!ev.level || ev.level === 'push') && !quietHere(ev);
-
 /** Whether the page holds what a notification shows as read (shade.ts). */
 const readHere = readIn(db);
+
+function alreadyReadHere(ev: Extract<P.ClientEvent, { t: 'notify' }>): boolean {
+  if (ev.keep || ev.calendar || ev.noticeId || ev.ts === undefined) return false;
+  const tag = ev.mailThreadId ?? ev.conversationId;
+  return !!tag && readHere(tag, ev.ts, {}) === true;
+}
+
+export const showsHere = (ev: Extract<P.ClientEvent, { t: 'notify' }>) => (!ev.level || ev.level === 'push') && !quietHere(ev) && !alreadyReadHere(ev);
 
 /**
  * After each catch-up with the hub (a start, a reconnect): notices.ts checks its own. Notifications of what was read

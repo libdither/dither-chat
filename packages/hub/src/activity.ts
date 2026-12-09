@@ -277,7 +277,7 @@ export function describeActivity(f: P.PlaceActivity): string | null {
 /** `reminder`: a calendar reminder from before calendar accounts, with no message or conversation (old rows; now a reminder is a message). */
 type NotificationKind = 'message' | 'held' | 'digest' | 'request' | 'reminder' | 'ring';
 /** Why a push was not sent (`push_skip`). */
-type PushSkip = 'watched' | 'capped';
+type PushSkip = 'watched' | 'capped' | 'read' | 'stale';
 
 export interface Features {
   conversation: P.PlaceActivity;
@@ -778,6 +778,34 @@ export class ActivityStore {
     );
     this.inflight.set(cid, p);
     return p;
+  }
+
+  /**
+   * Like `featuresSliced`, but caps how long triage waits on a cold cache: if `cid` is already warming in the
+   * background, returns null immediately so bursts don't stall behind it; otherwise waits up to `timeoutMs` while
+   * letting the warm finish into the cache for subsequent messages.
+   */
+  async featuresInBudget(cid: string, now = Date.now(), timeoutMs?: number | null, o: SliceOptions = this.slices): Promise<Features | null> {
+    const hit = this.cache.get(cid);
+    if (hit && now - hit.at < FEATURE_TTL) return hit.v;
+    const alreadyWarming = this.inflight.has(cid);
+    const p = this.featuresSliced(cid, now, o);
+    if (timeoutMs == null) return p;
+    if (alreadyWarming) {
+      p.catch(() => {});
+      return null;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    });
+    const res = await Promise.race([p, timeout]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (res === 'timeout') {
+      p.catch(() => {});
+      return null;
+    }
+    return res;
   }
 
   private keepFeatures(cid: string, now: number, v: Features | null): Features | null {

@@ -373,6 +373,59 @@ describe('the log on the hub', () => {
     a.featuresInTriage = true;
   });
 
+  test('triage: activityTimeoutMs bounds cold-cache scans, warms in background, and silent rules skip scans', async () => {
+    const busyNative = `busy-cold-${++n}`;
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: busyNative, shape: 'group', name: 'Busy', participants: ['ann', 'me'] } });
+    const busyId = store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', busyNative)!.id;
+    const m1 = message(busyId, 'ann', NOW - 2 * MIN, null);
+    const m2 = message(busyId, 'ann', NOW - MIN, null);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const prevSlices = a.slices;
+    let pauses = 0;
+    a.slices = {
+      budgetMs: 0,
+      pause: () => {
+        pauses++;
+        return gate;
+      },
+    };
+    const t = new Triage(store, a);
+    t.activityTimeoutMs = 0;
+    try {
+      // First message exceeds budget: returns promptly without features while warming continues in background.
+      const d1 = await t.decide(m1, NOW);
+      expect(d1!.features).toBeUndefined();
+      expect(pauses).toBeGreaterThan(0);
+      // Burst follow-up while warm is already in flight returns immediately without starting a second scan.
+      const pausesBefore = pauses;
+      const d2 = await t.decide(m2, NOW + 1000);
+      expect(d2!.features).toBeUndefined();
+      expect(pauses).toBe(pausesBefore);
+      // Let background warm finish into the cache; subsequent decision hits cache immediately.
+      release();
+      await a.featuresSliced(busyId, NOW);
+      const d3 = await t.decide(m2, NOW + 2000);
+      expect(d3!.features).toBeDefined();
+      // Silenced places skip activity scans altogether even when uncached.
+      const mutedNative = `muted-cold-${++n}`;
+      store.ingest(acc, { t: 'conversation', conversation: { nativeId: mutedNative, shape: 'group', name: 'Muted', participants: ['ann', 'me'] } });
+      const mutedId = store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', mutedNative)!.id;
+      store.setRule('conversation', mutedId, 'none');
+      const mMuted = message(mutedId, 'ann', NOW, null);
+      const pausesMuted = pauses;
+      const dMuted = await t.decide(mMuted, NOW);
+      expect(dMuted!.decision).toBe('silent');
+      expect(dMuted!.features).toBeUndefined();
+      expect(pauses).toBe(pausesMuted);
+    } finally {
+      release();
+      a.slices = prevSlices;
+    }
+  });
+
   test('top() skips deleted conversations referenced by visits or notifications without throwing', () => {
     const goneNative = `gone-${++n}`;
     store.ingest(acc, { t: 'conversation', conversation: { nativeId: goneNative, shape: 'group', name: 'Gone', participants: ['ann', 'me'] } });

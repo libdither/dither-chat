@@ -257,4 +257,60 @@ describe('the notifier holds a push back', () => {
     await n.last;
     expect(calls.at(-1)!.opts).toEqual({ quietPhones: true });
   });
+
+  test('already-read and ancient messages are skipped even when a rule made them alerts', async () => {
+    store.db.exec('DELETE FROM push_skip');
+    const acc = store.createAccount({ network: 'signal', label: 'sig', color: '#000', adapter: 'signal' });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'dm-read', shape: 'direct', participants: ['peer'] } });
+    const now = Date.UTC(2026, 5, 1, 12, 0, 0);
+    const [mRead] = store.ingest(acc, { t: 'message', live: true, message: { nativeId: 'r1', conversation: 'dm-read', author: 'peer', ts: now - 60_000, body: 'seen' } });
+    const [mUnread] = store.ingest(acc, { t: 'message', live: true, message: { nativeId: 'r2', conversation: 'dm-read', author: 'peer', ts: now - 10_000, body: 'fresh' } });
+    const [mStale] = store.ingest(acc, { t: 'message', live: true, message: { nativeId: 'r3', conversation: 'dm-read', author: 'peer', ts: now - 48 * 3_600_000, body: 'ancient' } });
+    const cid = store.one<{ conversation_id: string }>('SELECT conversation_id FROM message WHERE id = ?', mRead)!.conversation_id;
+    const readAt = now - 30_000;
+    const pushed: string[] = [];
+    const n = new Notifier({
+      store,
+      activity,
+      devices: { addressed: () => false, quietOn: () => [] },
+      push: {
+        desktops: () => [],
+        notify: async (_t, _b, _c, extra) => {
+          pushed.push(String(extra.messageId));
+          return { devices: 1, accepted: 1 };
+        },
+      },
+      delivery: {
+        listDue: () => true,
+        conversationDue: () => true,
+        readTs: (id) => (id === cid ? readAt : id === 'mth_read' ? now : 0),
+        plan: () => null,
+      },
+      server: { notify: () => {}, warm: async () => {}, watched: () => false },
+      maxAgeMs: 24 * 3_600_000,
+      now: () => now,
+    });
+    expect(n.message('Peer', 'seen', cid, mRead, ['why'], {}, 'message', 'push', 0.9, { rule: true })).toBe(false);
+    expect(n.message('Peer', 'ancient', cid, mStale, ['why'], {}, 'message', 'quiet', 0.5)).toBe(false);
+    expect(n.message('Peer', 'fresh', cid, mUnread, ['why'], {}, 'message', 'push', 0.9)).toBe(true);
+    await n.last;
+    expect(pushed).toEqual([mUnread]);
+    expect(skips()).toEqual([
+      { message_id: mRead, conversation_id: cid, why: 'read' },
+      { message_id: mStale, conversation_id: cid, why: 'read' },
+    ]);
+    // Unread ancient message hits the stale guard instead of read.
+    store.db.exec('DELETE FROM push_skip');
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'grp-old', shape: 'group', name: 'Old' } });
+    const [mOldUnread] = store.ingest(acc, { t: 'message', live: true, message: { nativeId: 'o1', conversation: 'grp-old', author: 'peer', ts: now - 48 * 3_600_000, body: 'from 2024' } });
+    const oldCid = store.one<{ conversation_id: string }>('SELECT conversation_id FROM message WHERE id = ?', mOldUnread)!.conversation_id;
+    expect(n.message('Old', 'from 2024', oldCid, mOldUnread, ['why'], {}, 'message', 'quiet', 0.5)).toBe(false);
+    expect(skips()).toEqual([{ message_id: mOldUnread, conversation_id: oldCid, why: 'stale' }]);
+    // Already-read mail thread skips notification too.
+    store.db.exec('DELETE FROM push_skip');
+    n.mail({ accountId: acc.id, threadId: 'mth_read', messageId: 'mml_read', title: 'A', body: 'Sub', reasons: [], level: 'push', importance: 0.9, addressed: true, ts: now - 5_000, look: { network: 'email' } });
+    await n.last;
+    expect(pushed).toEqual([mUnread]);
+    expect(skips()).toEqual([{ message_id: 'mml_read', conversation_id: 'mth_read', why: 'read' }]);
+  });
 });

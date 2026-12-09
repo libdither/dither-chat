@@ -99,6 +99,8 @@ export class Triage {
   judge: Judge | null = null;
   /** How long a decision waits for the local model. */
   judgeTimeoutMs = 3000;
+  /** How long a decision waits on cold activity features before letting them warm in the background. */
+  activityTimeoutMs: number | null = null;
   /** Content features of a message (embeddings.ts), kept with activity features when DITHER_EMBEDDINGS is on. */
   content: ((messageId: string) => Record<string, number>) | null = null;
   /** The loudness scale's learning and settings (loudlearn.ts). */
@@ -332,7 +334,7 @@ export class Triage {
   async decide(messageId: string, now = Date.now()): Promise<Decision | null> {
     const d = this.decideByRules(messageId);
     if (!d) return null;
-    await this.withActivity(d, messageId, now);
+    if (d.decision !== 'silent') await this.withActivity(d, messageId, now);
     const silently = d.decision !== 'silent' && this.sentSilently(messageId);
     await this.withLoudness(d, messageId, now, silently);
     return d;
@@ -668,7 +670,7 @@ export class Triage {
     const a = this.activity;
     if (!a?.featuresInTriage || !a.enabled) return;
     const cid = this.store.one<Row>('SELECT conversation_id FROM message WHERE id = ?', messageId)?.conversation_id;
-    const f = cid ? await a.featuresSliced(cid, now) : null;
+    const f = cid ? await a.featuresInBudget(cid, now, this.activityTimeoutMs) : null;
     if (!f) return;
     const m = this.store.one<Row>('SELECT m.ts, COALESCE(i.person_id, m.author_id) AS author FROM message m LEFT JOIN identity i ON i.id = m.author_id WHERE m.id = ?', messageId);
     this.interactions ??= new InteractionLog(this.store.db);
