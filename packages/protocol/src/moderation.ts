@@ -11,7 +11,8 @@
  * Adapter side, capability 'moderate': the `moderate`, `bans` and `clearReactions` commands, and `redact` with
  * `moderator` for someone else's message. Join requests to a group you admin are requests (add.ts, kind 'join').
  */
-import type { IdentityView } from './api.ts';
+import type { IdentityView } from './api/accounts.ts';
+import type { HubId, NativeId } from './brands.ts';
 import type { Network } from './ontology.ts';
 
 /** One power over members here: whether this account may use it, and why not in words. */
@@ -41,11 +42,11 @@ export interface AboutModeration {
   /** Move someone in voice to another voice channel, or disconnect them (Discord: Move Members). */
   voiceMove?: ModPower;
   /** Who is banned, as native identity ids, when the network lists them without being asked (Signal). */
-  banned?: string[];
+  banned?: NativeId[];
   /** The banned list is read on a click, through the `bans` command (Discord). */
   bansOnRequest?: boolean;
   /** People asking to join, native identity ids; they are answered under Requests (kind 'join'). */
-  requesting?: string[];
+  requesting?: NativeId[];
   /** What moderating here is left to the network's own app, in words ("Audit log, AutoMod, …: open Discord"). */
   elsewhere?: string;
 }
@@ -61,24 +62,24 @@ export interface MemberMod {
   timedOutUntil?: number;
 }
 
-/** One moderating action. `who`: a native identity id (the hub's API takes hub identity ids instead). */
-export type ModAction =
-  | { op: 'remove'; who: string }
-  | { op: 'ban'; who: string; /** Delete their messages from this many seconds back (Discord); 0 or absent: none. */ deleteSeconds?: number }
-  | { op: 'unban'; who: string }
-  | { op: 'admin'; who: string; remove?: true }
-  | { op: 'role'; who: string; role: string; remove?: true }
+/** One moderating action. `who`: a native identity id on the adapter side, or a hub identity id in the hub's API. */
+export type ModAction<Id extends string = NativeId> =
+  | { op: 'remove'; who: Id }
+  | { op: 'ban'; who: Id; /** Delete their messages from this many seconds back (Discord); 0 or absent: none. */ deleteSeconds?: number }
+  | { op: 'unban'; who: Id }
+  | { op: 'admin'; who: Id; remove?: true }
+  | { op: 'role'; who: Id; role: string; remove?: true }
   /** 0 ends a timeout. */
-  | { op: 'timeout'; who: string; seconds: number }
+  | { op: 'timeout'; who: Id; seconds: number }
   | { op: 'end' }
   /** Server mute (on) or unmute someone in voice. */
-  | { op: 'voiceMute'; who: string; on: boolean }
+  | { op: 'voiceMute'; who: Id; on: boolean }
   /** Server deafen (on) or undeafen someone in voice. */
-  | { op: 'voiceDeafen'; who: string; on: boolean }
+  | { op: 'voiceDeafen'; who: Id; on: boolean }
   /** Move someone in voice to another voice channel of the same server: `to` its native id (the hub's API takes a hub conversation id). */
-  | { op: 'move'; who: string; to: string }
+  | { op: 'move'; who: Id; to: Id }
   /** Take someone out of voice. */
-  | { op: 'disconnect'; who: string };
+  | { op: 'disconnect'; who: Id };
 
 /** The actions on someone in voice: no rank above theirs is needed, only the permission (Discord's own member menu). */
 export const VOICE_MOD_OPS: readonly ModOp[] = ['voiceMute', 'voiceDeafen', 'move', 'disconnect'];
@@ -138,7 +139,7 @@ export function modActionProblem(a: unknown): string | null {
  * Why this account may not take this action, by the About it just gave; null when it may. `member` is how it stands
  * to the person, from the same About.
  */
-export function modRefusal(m: AboutModeration | undefined, a: ModAction, member?: MemberMod, isMember = true): string | null {
+export function modRefusal(m: AboutModeration | AboutModerationView | undefined, a: ModAction<string>, member?: MemberMod, isMember = true): string | null {
   const p = m?.[modPowerOf(a.op)] as ModPower | undefined;
   if (!p?.can) return p?.reason ?? 'You cannot do that here.';
   if (a.op === 'end') return null;
@@ -158,7 +159,7 @@ export function modRefusal(m: AboutModeration | undefined, a: ModAction, member?
 }
 
 /** What an action does, for a confirm and the hub's log: "Remove Ana from the group?" */
-export function modVerb(network: Network, a: ModAction): string {
+export function modVerb(network: Network, a: ModAction<string>): string {
   switch (a.op) {
     case 'remove':
       return network === 'discord' ? 'Kick' : 'Remove';
@@ -234,20 +235,20 @@ export function memberLabelProblem(text: unknown, emoji: unknown, max = MEMBER_L
 
 /** AboutView.moderation: About.moderation with hub identity ids. */
 export interface AboutModerationView extends Omit<AboutModeration, 'banned' | 'requesting'> {
-  banned?: string[];
-  requesting?: string[];
+  banned?: HubId[];
+  requesting?: HubId[];
 }
 
 /** POST /api/(conversations|spaces)/:id/moderate { action, accountId? }: `who` is a hub identity id. Answers the AboutView. */
 export interface ModerateRequest {
-  action: ModAction;
-  accountId?: string;
+  action: ModAction<HubId>;
+  accountId?: HubId;
 }
 
 /** GET /api/(conversations|spaces)/:id/bans: who is banned, as hub identity ids, with their identities. */
 export interface BansView {
-  accountId: string;
-  banned: { identityId: string; reason?: string }[];
+  accountId: HubId;
+  banned: { identityId: HubId; reason?: string }[];
   more?: boolean;
   identities: IdentityView[];
 }
@@ -255,7 +256,7 @@ export interface BansView {
 /** POST /api/messages/:id/clear-reactions { key?, identityId? }: all, one emoji's, or one person's. */
 export interface ClearReactionsRequest {
   key?: string;
-  identityId?: string;
+  identityId?: HubId;
 }
 
 /** The pictures a group or server picture may be, as the app uploads them. */

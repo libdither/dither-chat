@@ -22,7 +22,7 @@ import { dateBlock, eventWhen, eventWhere, goingLine, rsvpChoices, rsvpWords } f
 /** Faces in a card's row of guests. */
 const ROW_FACES = 8;
 
-function DateBlock({ e }: { e: P.EventFact }) {
+function DateBlock({ e }: { e: P.EventFact<P.HubId> }) {
   const d = dateBlock(e);
   return (
     <span class="ev-date" aria-hidden="true">
@@ -54,7 +54,7 @@ const names = (kit: Kit, ids: string[], max = 3) => {
 };
 
 /** The facts both the card and the page show: when, where, price, your RSVP. */
-function Facts({ e, network }: { e: P.EventFact; network: P.Network }) {
+function Facts({ e, network }: { e: P.EventFact<P.HubId>; network: P.Network }) {
   const when = eventWhen(e);
   const mine = rsvpWords(e);
   return (

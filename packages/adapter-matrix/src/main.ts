@@ -7,10 +7,11 @@
  * Secret ($DITHER_ACCOUNT_DIR/secret.json): { password?, accessToken?, deviceId?, userId?, e2ee? }
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { linkHub } from '@dither-chat/protocol/client';
 import { MatrixAdapter } from './adapter.ts';
+import { writeFileAtomic } from './files.ts';
 
 // One syncer per account. If another adapter process for this account is
 // alive (a restart that overlapped with the previous process, or an adapter
@@ -51,7 +52,7 @@ if (isSibling(lockHolder())) {
   }
   console.log('[info] previous adapter is gone; taking over');
 }
-writeFileSync(lockFile, String(process.pid), { mode: 0o600 });
+writeFileAtomic(lockFile, String(process.pid), 0o600);
 
 const adapter = new MatrixAdapter();
 const hub = linkHub({
