@@ -11,6 +11,7 @@ import { api, db, go, rev, toast } from '../state.ts';
 import { featureLabel, KindBadge } from './AccountFeatures.tsx';
 import { Modal, NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import './AddAccount.css';
 
 const NET_HELP: Record<P.Network, { adapter: string; blurb: string; fields: { key: string; label: string; placeholder?: string; secret?: boolean; optional?: boolean }[]; config?: string[] }> = {
   discord: {

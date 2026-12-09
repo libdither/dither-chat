@@ -1,0 +1,587 @@
+/* Mail composer card, fields, recipients, attachments, and footer (ui/mail/ComposerCard.tsx). */
+
+@layer components {
+  /* Moved, resized and minimized by ComposerCard.tsx (mail/dock.ts): its place and size come inline. */
+  .mc-layer.dock.min .mc > :not(.mc-head),
+  .mc-layer.dock.min .mc-discard {
+    display: none;
+  }
+  .mc-layer.dock.min .mc-head {
+    cursor: pointer;
+    border-bottom: 0;
+  }
+  .mc-layer.dock.min .mc-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mc-layer.dock.min .mc {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    border-bottom: 0;
+    animation: none;
+  }
+  .mc-layer.dock:not(.min) .mc-head {
+    cursor: move;
+    touch-action: none;
+    user-select: none;
+  }
+  .mc-grip {
+    position: absolute;
+    z-index: var(--z-base);
+    touch-action: none;
+  }
+  .mc-grip.n,
+  .mc-grip.s {
+    left: 12px;
+    right: 12px;
+    height: 8px;
+    cursor: ns-resize;
+  }
+  .mc-grip.n {
+    top: -4px;
+  }
+  .mc-grip.s {
+    bottom: -4px;
+  }
+  .mc-grip.e,
+  .mc-grip.w {
+    top: 12px;
+    bottom: 12px;
+    width: 8px;
+    cursor: ew-resize;
+  }
+  .mc-grip.w {
+    left: -4px;
+  }
+  .mc-grip.e {
+    right: -4px;
+  }
+  .mc-grip.nw,
+  .mc-grip.ne,
+  .mc-grip.sw,
+  .mc-grip.se {
+    z-index: calc(var(--z-base) + 1);
+    width: 16px;
+    height: 16px;
+  }
+  .mc-grip.nw {
+    top: -4px;
+    left: -4px;
+    cursor: nwse-resize;
+  }
+  .mc-grip.se {
+    bottom: -4px;
+    right: -4px;
+    cursor: nwse-resize;
+  }
+  .mc-grip.ne {
+    top: -4px;
+    right: -4px;
+    cursor: nesw-resize;
+  }
+  .mc-grip.sw {
+    bottom: -4px;
+    left: -4px;
+    cursor: nesw-resize;
+  }
+  .mc-layer.dock.max .mc-head {
+    cursor: default;
+  }
+  /* Files dragged over the composer: it takes them. */
+  .mc.dropping {
+    outline: 2px dashed var(--accent);
+    outline-offset: -6px;
+  }
+  .mc-layer.inthread .mc {
+    flex: 0 1 auto;
+    height: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+  /* As tall as its fields and text (the docked card's fill what room it has). */
+  .mc-layer.inthread .mc-scroll {
+    flex: 0 1 auto;
+  }
+  .mc-layer.inthread .mc:focus-within {
+    border-color: var(--accent);
+  }
+  .mc-layer.inthread .mc-head {
+    padding: 4px 6px 4px 12px;
+  }
+  .mc-layer.inthread .mc-title {
+    font-size: 13px;
+  }
+  .mc {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    background: var(--bg-center);
+    color: var(--text);
+  }
+  .mc-layer.dock .mc {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    animation: pop 0.15s;
+  }
+  .mc-layer.phone .mc {
+    padding-top: env(safe-area-inset-top);
+  }
+  .mc-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .mc-title {
+    flex: none;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .mc-saved {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .mc-send {
+    flex: none;
+  }
+  .mc-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 12px 0;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-raised);
+    color: var(--text-dim);
+    font-size: 12.5px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .mc-banner.warn {
+    border-color: var(--warn);
+  }
+  .mc-banner.error {
+    border-color: var(--danger);
+    color: var(--danger);
+  }
+  .mc-scroll {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 2px 14px 12px;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .mc-field {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    min-height: 42px;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .mc-label {
+    flex: none;
+    width: 52px;
+    color: var(--text-faint);
+    font-size: 13px;
+  }
+  .mc-chips {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .mc-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    max-width: 100%;
+    min-width: 0;
+    padding: 2px 3px 2px 9px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-raised);
+    font-size: 13px;
+  }
+  .mc-chip-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0;
+    font-size: inherit;
+    /* A click opens it back into text to edit. */
+    cursor: text;
+  }
+  .mc-chip-x {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 50%;
+    background: none;
+    color: var(--text-faint);
+    cursor: pointer;
+  }
+  .mc-chip-x:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .mc-addr-input,
+  .mc-subject {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
+  }
+  .mc-addrs {
+    align-items: flex-start;
+  }
+  .mc-addrs .mc-label,
+  .mc-addrs .mc-more {
+    line-height: 30px;
+  }
+  .mc-addr-input {
+    min-width: 90px;
+    height: 30px;
+  }
+  .mc-addr-input.bad {
+    color: var(--danger);
+    text-decoration: underline wavy var(--danger);
+  }
+  .mc-row-x {
+    flex: none;
+    /* No taller than the To line's own links. */
+    width: 24px;
+    height: 24px;
+    margin-left: auto;
+    color: var(--text-faint);
+  }
+  .mc-more {
+    display: flex;
+    flex: none;
+    gap: 10px;
+    margin-left: auto;
+    font-size: 13px;
+  }
+  .mc-hits {
+    position: absolute;
+    top: 100%;
+    left: 52px;
+    right: 0;
+    z-index: calc(var(--z-base) + 4);
+    max-height: 240px;
+    margin: 2px 0 0;
+    padding: 4px;
+    overflow-y: auto;
+    list-style: none;
+    background: var(--bg-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow);
+  }
+  .mc-hits li {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .mc-hits li.on,
+  .mc-hits li:hover {
+    background: var(--bg-hover);
+  }
+  .mc-hit-name {
+    flex: none;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+  }
+  .mc-hit-addr {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-faint);
+  }
+  .mc-from {
+    flex: 1;
+    min-width: 0;
+    max-width: 100%;
+    padding: 4px 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    color: var(--text);
+    font: inherit;
+    font-size: 13.5px;
+  }
+  .mc-from-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+  }
+  .mc-body {
+    flex: none;
+    width: 100%;
+    min-height: 160px;
+    /* Grows with what is written, so the quote follows the text. */
+    field-sizing: content;
+    padding: 12px 0;
+    border: none;
+    outline: none;
+    resize: none;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 14.5px;
+    line-height: 1.5;
+  }
+  .mc-quote {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 2px 0 6px;
+  }
+  /* Under the editor, whose bar reaches 12 px down into the scroller's padding (.me-bar): clear of it. */
+  .me + .mc-quote {
+    margin-top: 16px;
+  }
+  .mc-quote-add {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 0;
+    color: var(--text-faint);
+    font-size: 12px;
+  }
+  .mc-quote-add:hover {
+    color: var(--text-dim);
+  }
+  .mc-note {
+    margin: 4px 0;
+    color: var(--text-faint);
+    font-size: 12px;
+  }
+  .mc-files {
+    margin-top: 8px;
+  }
+  .mc-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px calc(6px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border-soft);
+  }
+  .mc-fmt-toggle.on {
+    background: var(--bg-raised);
+    color: var(--text);
+  }
+  .mc-fmt-aa {
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  .mc-limit {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-faint);
+    font-size: 12px;
+  }
+  .mc-limit.over {
+    color: var(--danger);
+  }
+  /* In the footer: how its pictures from the web go ("12 · Link"), opening the choice. */
+  .mc-pics {
+    position: relative;
+    flex: none;
+  }
+  .mc-pics-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+  .mc-pics-btn:hover {
+    color: var(--text);
+  }
+  .mc-pics-what {
+    margin: 0 0 6px;
+    color: var(--text);
+  }
+  .mc-pics-tell {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    color: var(--text);
+  }
+  .mc-pics-note {
+    margin: 8px 0 2px;
+    color: var(--text-dim);
+  }
+  .mc-seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 7px;
+    background: var(--bg-center);
+  }
+  .mc-seg-btn {
+    padding: 2px 10px;
+    border-radius: 5px;
+    color: var(--text-dim);
+    font-size: 12px;
+  }
+  .mc-seg-btn.on {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  /* The footer's size, and its breakdown. */
+  .mc-size {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+  .mc-size-btn {
+    display: block;
+    max-width: 100%;
+    text-align: left;
+  }
+  .mc-size-btn:hover {
+    color: var(--text);
+  }
+  .mc-size-pop {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 0;
+    z-index: calc(var(--z-base) + 4);
+    width: min(340px, 80vw);
+    padding: 10px 12px;
+    border: 1px solid var(--border-soft);
+    border-radius: 10px;
+    background: var(--bg-center);
+    box-shadow: 0 8px 28px rgb(0 0 0 / 0.22);
+    font-size: 12.5px;
+  }
+  @media (max-width: 600px) {
+    .mc-foot {
+      position: relative;
+    }
+    .mc-foot .mc-size,
+    .mc-foot .mc-pics {
+      position: static;
+    }
+    .mc-foot .mc-size-pop {
+      left: 8px;
+      right: 8px;
+      width: auto;
+    }
+    /* Room for the size and the pictures: the paperclip says Attach, the paper plane Send. */
+    .mc-foot .hdr-btn-label,
+    .mc-pics-n,
+    .mc-size-cap,
+    .mc-foot .mc-send-label {
+      display: none;
+    }
+    .mc-foot .mc-send {
+      padding-inline: 14px;
+    }
+    /* Big enough for a finger. */
+    .mc-foot .mc-pics-btn,
+    .mc-foot .mc-size-btn {
+      display: inline-flex;
+      align-items: center;
+      min-height: 40px;
+    }
+    .mc-seg-btn {
+      min-height: 34px;
+    }
+    .mc-pics-tell {
+      min-height: 34px;
+    }
+  }
+  .mc-size-pop table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .mc-size-pop th {
+    padding: 2px 0;
+    color: var(--text-dim);
+    font-weight: normal;
+    text-align: left;
+  }
+  .mc-size-pop td {
+    padding: 2px 0;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .mc-size-total th,
+  .mc-size-total td {
+    padding-top: 5px;
+    border-top: 1px solid var(--border-soft);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .mc-seg-warn {
+    color: var(--warn);
+    font-weight: 600;
+  }
+  .mc-seg-btn.on .mc-seg-warn {
+    color: inherit;
+  }
+  .mc-size-note {
+    margin: 8px 0;
+    color: var(--text-faint);
+  }
+  .mc-body-loading {
+    display: grid;
+    place-items: center;
+  }
+  @media (max-width: 820px) {
+    .mc-label {
+      width: 46px;
+    }
+    .mc-hits {
+      left: 0;
+    }
+  }
+}

@@ -8,6 +8,7 @@ import { bracketMatching, defaultHighlightStyle, foldEffect, foldGutter, foldKey
 import { EditorState } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { liveMarkdown, plainStands, type Stands } from './livemd.ts';
+import './MailEditor.css';
 
 interface CodeViewOpts {
   parent: HTMLElement;

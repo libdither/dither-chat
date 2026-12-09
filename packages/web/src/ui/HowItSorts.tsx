@@ -19,6 +19,7 @@ import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { useMenu } from './ContextMenu.tsx';
 import { messageMenu } from './menus.tsx';
+import './HowItSorts.css';
 
 /** Who or where a line is about, for its picture and name. */
 function lineFace(l: BoardLine): { id: string; name: string; url?: string | null; network: P.Network; accountIds?: string[]; square: boolean; where: string | null } | null {

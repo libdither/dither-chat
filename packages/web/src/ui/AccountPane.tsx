@@ -20,6 +20,7 @@ import { MailAccountSection } from './mail/MailAccounts.tsx';
 import { Loading } from './Loader.tsx';
 import { LiveView, STATUS } from './Accounts.tsx';
 import { StoriesSetting } from './StoriesSetting.tsx';
+import './AccountPane.css';
 
 /** What the network wants done, your status there, folders and sessions (AccountSelf.tsx): a chunk of its own. */
 type SelfParts = typeof import('./AccountSelf.tsx');

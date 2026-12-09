@@ -10,6 +10,7 @@ import type * as P from '@dither-chat/protocol';
 import { api, db, metaRev } from '../state.ts';
 import { NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import './QrCodes.css';
 
 /** A code, dark on light with its quiet zone whatever the theme. */
 export function QrImage({ text, label }: { text: string; label: string }) {

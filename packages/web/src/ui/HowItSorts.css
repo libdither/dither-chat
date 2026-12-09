@@ -1,0 +1,247 @@
+/* How it sorts / ranking explanation pane (ui/HowItSorts.tsx). */
+
+@layer components {
+  .model-stats {
+    color: var(--text-dim);
+    font-size: 13px;
+    margin-bottom: 20px;
+  }
+  .model-stats b {
+    color: var(--text);
+  }
+  .model-line {
+    border: 1px solid var(--border-soft);
+    border-radius: 10px;
+    margin-bottom: 6px;
+    background: var(--bg-raised);
+  }
+  .model-line.open {
+    border-color: var(--border);
+  }
+  .model-line-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding-right: 6px;
+  }
+  .model-line-main {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 7px 8px 7px 10px;
+    text-align: left;
+    border-radius: 10px 0 0 10px;
+  }
+  .model-line-main:hover {
+    background: var(--bg-hover);
+  }
+  .model-line-main .avatar {
+    flex: none;
+  }
+  .model-line-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .model-line-top {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    min-width: 0;
+  }
+  .model-line-top b {
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+  .model-where {
+    color: var(--text-faint);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex-shrink: 2;
+  }
+  .model-line-sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-faint);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .model-line-sub .unread-dot {
+    width: 7px;
+    height: 7px;
+  }
+  .model-why-btn {
+    flex: none;
+  }
+  .model-why-btn.on {
+    color: var(--text);
+    background: var(--bg-hover);
+  }
+  .model-marks {
+    flex: none;
+  }
+  /* A line's or a message's importance, beside its marks. */
+  .model-imp {
+    flex: none;
+    min-width: 30px;
+    text-align: right;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-faint);
+  }
+  .model-why {
+    padding: 2px 12px 10px 50px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .model-reasons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .model-reasons .reason b {
+    font-weight: 700;
+  }
+  .model-msgs {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+  }
+  .model-msg {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-radius: 8px;
+  }
+  .model-msg-main {
+    flex: 1;
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    min-width: 0;
+    padding: 4px 6px;
+    border-radius: 8px;
+    text-align: left;
+    font-size: 12.5px;
+  }
+  .model-msg-main:hover {
+    background: var(--bg-hover);
+  }
+  .model-msg-main b {
+    color: var(--text);
+    font-weight: 600;
+    flex: none;
+  }
+  .model-msg.unread .model-msg-text {
+    color: var(--text);
+  }
+  .model-subject {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .model-msg-time {
+    flex: none;
+    color: var(--text-faint);
+    font-size: 11px;
+  }
+  @media (max-width: 820px) {
+    /* A line's Why and votes go under its name, so the name keeps the width. */
+    .model-line-row {
+      flex-wrap: wrap;
+      padding: 0 6px 4px 0;
+    }
+    .model-line-main {
+      flex: 1 1 100%;
+      border-radius: 10px 10px 0 0;
+    }
+    .model-why-btn {
+      margin-left: 50px;
+      margin-right: auto;
+    }
+    .model-why {
+      padding-left: 12px;
+    }
+  }
+  .learned-group h4 {
+    margin: 10px 0 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-dim);
+  }
+  .learned .rule-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border: 1px solid var(--border-soft);
+    border-radius: 10px;
+    margin-bottom: 6px;
+    background: var(--bg-raised);
+    font-size: 13px;
+  }
+  .learned .rule-row.pinned {
+    border-color: color-mix(in oklab, var(--accent) 40%, var(--border));
+  }
+  .rule-text {
+    flex: 1;
+    min-width: 0;
+    color: var(--text);
+  }
+  .rule-marks {
+    font-size: 11px;
+    color: var(--text-faint);
+    white-space: nowrap;
+  }
+  .rule-dropped summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--text-dim);
+    margin: 6px 0;
+  }
+  .learned-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 10px;
+    margin-top: 8px;
+  }
+  /* How the "needs a reply" chances held up (HowItSorts.tsx NeedsReply): shown against answered, a small table. */
+  .needs-bins {
+    border-collapse: collapse;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    margin-top: 4px;
+  }
+  .needs-bins th,
+  .needs-bins td {
+    padding: 2px 14px 2px 0;
+    text-align: right;
+    color: var(--text-dim);
+  }
+  .needs-bins th {
+    font-weight: 600;
+  }
+  .factor-weight {
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .factor-weight.up {
+    color: var(--accent);
+  }
+  .factor-weight.down {
+    color: var(--text-faint);
+  }
+}

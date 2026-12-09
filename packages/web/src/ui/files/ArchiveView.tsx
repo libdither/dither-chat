@@ -4,6 +4,7 @@
  */
 import type { FileViewProps } from '../Viewer.tsx';
 import { size } from './load.tsx';
+import './files.css';
 
 export default function ArchiveView({ info }: FileViewProps) {
   if (!info?.list) return <div class="fv-wait">The hub has not looked inside this archive. Download it to see what it holds.</div>;
