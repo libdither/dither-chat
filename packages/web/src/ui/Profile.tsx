@@ -140,6 +140,7 @@ const PlaceIcon = memoOn(
     return <Avatar {...placePicture(c)} size={size} />;
   },
   ({ c, size }) => {
+    metaRev.value;
     const p = placePicture(c);
     return `${size ?? ''}\n${p.id}\n${p.name}\n${p.url ?? ''}\n${p.square}\n${p.network}`;
   },

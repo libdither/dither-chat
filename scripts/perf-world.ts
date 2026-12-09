@@ -11,8 +11,10 @@
  *
  *   import { seedWorld } from './perf-world.ts'; seedWorld(dir)   (a fresh dir; the hub then runs on it with --demo)
  */
-import { existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { hubId } from '@dither-chat/protocol/ids';
 import type * as P from '@dither-chat/protocol';
 import { createDemoAccounts } from '../packages/hub/src/demo.ts';
@@ -237,10 +239,104 @@ export function seedWorld(dir: string, opts: { scale?: number; anchor?: number }
 }
 
 /** The last midnight, less a minute: the newest seeded message is "yesterday, 23:59" whenever a world is seeded. */
-export function worldAnchor(now = new Date()): number {
+function worldAnchor(now = new Date()): number {
   const midnight = new Date(now);
   midnight.setHours(0, 0, 0, 0);
   return midnight.getTime() - 60_000;
+}
+
+/** The hub's inbox scores (bootstrap `attention`), the 40 best: what a changed order is explained by. */
+export type Scores = { id: string; score: number; reasons: string[] }[];
+
+/** A kept world's world.json. Its data dir beside it is the hub's, as seeded (or aged): each run works on a copy. */
+export interface KeptWorld {
+  format: number;
+  scale: number;
+  /** perf-world.ts's anchor: the last midnight less a minute, the day it was seeded. */
+  anchor: number;
+  /** A hash of each file that seeds it or lays out its database. */
+  code: Record<string, string>;
+  seededAt: number;
+  world: Omit<World, 'ms'>;
+  /** Kept as the ahead pass first found the hub (--age): after what, and the rows that pass then saw. */
+  aged?: { before: string; at: number; rows?: string[]; scores?: Scores; atRows?: Scores };
+}
+
+const KEPT_FORMAT = 1;
+const REPO_ROOT = resolve(import.meta.dir, '..');
+/** What seeds the world and what its database looks like: one changed, a kept world may not be what a seed gives now. */
+const WORLD_CODE = ['scripts/perf-world.ts', 'packages/hub/src/demo.ts', 'packages/hub/src/store.ts', 'packages/hub/src/schema.sql', 'packages/protocol/src/ids.ts'];
+
+function worldCode(): Record<string, string> {
+  const mail = readdirSync(join(REPO_ROOT, 'packages/hub/src/mail'))
+    .filter((f) => /^schema(?:-[\w-]+)?\.sql$/.test(f))
+    .sort()
+    .map((f) => `packages/hub/src/mail/${f}`);
+  return Object.fromEntries([...WORLD_CODE, ...mail].map((f) => [f, createHash('sha256').update(readFileSync(join(REPO_ROOT, f))).digest('hex').slice(0, 16)]));
+}
+
+/** A dir for a kept world: new, empty, or one kept before (replaced). Never anything else. */
+export function keepDir(dir: string) {
+  if (existsSync(dir) && readdirSync(dir).length && !existsSync(join(dir, 'world.json'))) throw new Error(`${dir} is not empty and holds no kept world: not overwriting it`);
+  rmSync(join(dir, 'world.json'), { force: true });
+  rmSync(join(dir, 'data'), { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+}
+
+export function stampWorld(world: World, scale: number, aged?: KeptWorld['aged']): KeptWorld {
+  const { ms: _, ...w } = world;
+  return { format: KEPT_FORMAT, scale, anchor: worldAnchor(), code: worldCode(), seededAt: Date.now(), world: w, ...(aged ? { aged } : {}) };
+}
+
+function copyDir(from: string, to: string) {
+  // A reflink where the disk has them: a full-size world is about a gigabyte.
+  const r = Bun.spawnSync(['cp', '-a', '--reflink=auto', from, to], { stderr: 'pipe' });
+  if (r.exitCode !== 0) throw new Error(`copying ${from}: ${r.stderr.toString()}`);
+}
+
+/** The world as seeded, before the hub ever ran on it. */
+export function keepWorld(dir: string, data: string, world: World, scale: number) {
+  keepDir(dir);
+  copyDir(data, join(dir, 'data'));
+  writeFileSync(join(dir, 'world.json'), JSON.stringify(stampWorld(world, scale), null, 1));
+  console.log(`kept the world in ${dir}: reuse it with --world ${dir}`);
+}
+
+/**
+ * A copy of a kept world in `data`, or an error saying why it is stale: another scale, another day (the seed is
+ * anchored at the last midnight), or a change to what seeds it. A world kept as seeded is dated as a fresh one
+ * would be (the demo accounts' epoch, which dates their own messages, is when it was seeded).
+ */
+export function reuseWorld(dir: string, data: string, scale: number, opts: { allowRecentAnchorMs?: number } = {}): KeptWorld & { ms: number } {
+  const t0 = performance.now();
+  const file = join(dir, 'world.json');
+  if (!existsSync(file)) throw new Error(`--world: no ${file}; keep a world with --keep-world <dir> or --age <dir>`);
+  const k = JSON.parse(readFileSync(file, 'utf8')) as KeptWorld;
+  const why: string[] = [];
+  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+  if (k.format !== KEPT_FORMAT) why.push(`it was kept by another version of this script (format ${k.format}, now ${KEPT_FORMAT})`);
+  if (k.scale !== scale) why.push(`its scale is ${k.scale}, this run's ${scale}`);
+  const recentAnchor = opts.allowRecentAnchorMs !== undefined && Date.now() - k.seededAt < opts.allowRecentAnchorMs;
+  if (k.anchor !== worldAnchor() && !recentAnchor) why.push(`it was seeded for ${day(k.anchor + 60_000)}, anchored at that day's midnight: today's world would be a day newer`);
+  const code = worldCode();
+  const changed = [...new Set([...Object.keys(code), ...Object.keys(k.code ?? {})])].filter((f) => code[f] !== k.code?.[f]);
+  if (changed.length) why.push(`what seeds it has changed since: ${changed.join(', ')}`);
+  if (k.aged && !k.aged.rows) why.push('the run that aged it stopped before its first ahead run');
+  if (why.length) throw new Error(`--world ${dir} is stale, so it is not used: ${why.join('; ')}. Keep a new one (--keep-world or --age).`);
+  copyDir(join(dir, 'data'), data);
+  if (!k.aged) {
+    const db = new Database(join(data, 'hub.sqlite'));
+    try {
+      const now = Date.now();
+      db.query(`UPDATE account SET config = json_set(config, '$.epoch', ?), created_at = ? WHERE demo = 1`).run(now, now);
+    } finally {
+      db.close();
+    }
+  }
+  const ms = Math.round(performance.now() - t0);
+  const ago = (t: number) => `${Math.round((Date.now() - t) / 60_000)} min ago`;
+  console.log(`a copy of the world kept ${ago(k.seededAt)} in ${dir}${k.aged ? `, aged ${ago(k.aged.at)} after ${k.aged.before}` : ''}, in ${(ms / 1000).toFixed(1)} s:`, JSON.stringify(k.world.counts));
+  return { ...k, ms };
 }
 
 function biggestDirect<T extends { at: { conv: string }; n: number }>(sizes: T[]): T {

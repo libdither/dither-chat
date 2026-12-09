@@ -14,8 +14,10 @@ on:
       - 'packages/web/src/arrived.ts'
       - 'packages/web/src/nowplaying.ts'
       - 'scripts/android-device.ts'
+      - 'scripts/android-release.ts'
       - 'scripts/android-testpush.ts'
       - 'scripts/verify-android*.ts'
+      - '.github/workflows/android.yml'
       - '.github/workflows/android-device.yml'
   push:
     branches: [main]
@@ -25,8 +27,10 @@ on:
       - 'packages/web/src/arrived.ts'
       - 'packages/web/src/nowplaying.ts'
       - 'scripts/android-device.ts'
+      - 'scripts/android-release.ts'
       - 'scripts/android-testpush.ts'
       - 'scripts/verify-android*.ts'
+      - '.github/workflows/android.yml'
       - '.github/workflows/android-device.yml'
   # Every night on main, whatever changed: the hub and the web app change under the app too, and the nightly runs are
   # the streak that shows whether it is steady enough to require.
@@ -70,6 +74,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun run web:build
 
