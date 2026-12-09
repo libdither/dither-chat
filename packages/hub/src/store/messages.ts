@@ -1047,14 +1047,23 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
       if (!cur || e.last > cur.at) PIN.set(e.message_id, { at: e.last, pinned: e.kind === 'pin' });
     }
   }
+  const MAX_PREV_BODIES = 4;
   const PREV = new Map<string, string>();
+  const PREVS = new Map<string, string[]>();
   const edited = [...E.keys()];
   if (edited.length) {
-    const latestEdit = host.db.query(`SELECT data FROM message_event WHERE message_id = ? AND kind = 'edit' ORDER BY at DESC, id DESC LIMIT 1`);
+    const recentEdits = host.db.query(`SELECT data FROM message_event WHERE message_id = ? AND kind = 'edit' ORDER BY at DESC, id DESC LIMIT ?`);
     for (const mid of edited) {
-      const e = latestEdit.get(mid) as Row | null;
-      const body = e ? json<{ body?: string }>(e.data, {}).body : undefined;
-      if (typeof body === 'string') PREV.set(mid, body);
+      const editRows = recentEdits.all(mid, MAX_PREV_BODIES) as Row[];
+      const bodies: string[] = [];
+      for (const e of editRows) {
+        const body = json<{ body?: string }>(e.data, {}).body;
+        if (typeof body === 'string') bodies.push(body);
+      }
+      if (bodies.length) {
+        PREV.set(mid, bodies[0]);
+        if (bodies.length > 1) PREVS.set(mid, bodies.reverse());
+      }
     }
   }
   const RC = new Map<string, NonNullable<P.MessageView['receipts']>>();
@@ -1115,6 +1124,7 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
       ...(r.deleted && r.gone_how ? { gone: { how: r.gone_how, at: r.gone_at, kept: !sealed && (!!r.body || !!A.get(r.id)?.length) } } : {}),
       ...(E.get(r.id) ? { edits: E.get(r.id) } : {}),
       ...(!sealed && PREV.has(r.id) ? { prevBody: PREV.get(r.id) } : {}),
+      ...(!sealed && PREVS.has(r.id) ? { prevBodies: PREVS.get(r.id) } : {}),
       ...(EV.get(r.id) ? { events: EV.get(r.id) } : {}),
       ...(PIN.get(r.id)?.pinned ? { pinned: true } : {}),
       ...(RC.get(r.id) ? { receipts: RC.get(r.id) } : {}),

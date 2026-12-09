@@ -208,6 +208,8 @@ export interface MessageView {
   edits?: number;
   /** The version before this one, when the hub kept it: the chat marks the words the last edit put in (docs/history.md "A message's history"). */
   prevBody?: string;
+  /** Up to the last four bodies replaced by edits, oldest first (when `edits > 1`): the chat marks earlier edits beside the last one (docs/history.md "A message's history"). */
+  prevBodies?: string[];
   /** When it was last moved to the conversation it is in now (ms epoch): a Zulip message moved to another topic (extra.ts movedAt). */
   movedAt?: number;
   /** An event host's announcement to every guest (extra.ts blast; docs/events.md "Conversations"). */

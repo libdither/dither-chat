@@ -40,7 +40,7 @@
     "startup.gzip": { "measured": 307416, "budget": 313565, "reason": "Store mutator encapsulation (store.ts) and scoped domain/entity signals (versions.ts, state.ts) combined with #590 virtualization and #588 lazy CSS" },
     "startup.files": { "measured": 4, "budget": 4 },
     "total.bytes": { "measured": 6776037, "budget": 6911558 },
-    "total.gzip": { "measured": 2091038, "budget": 2122254 },
+    "total.gzip": { "measured": 2122937, "budget": 2144166, "reason": "Multi-edit underline legend pips and per-pass provenance (wordDiff.ts, Timeline.tsx, styles.css): show earlier edits beside the last one with neutral-grey cooling, re-edit double dots, and hover scrub" },
     "html/index.html.bytes": { "measured": 8078, "budget": 8590, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "html/index.html.gzip": { "measured": 3197, "budget": 3453 },
     "css/ComposerFiles.css.bytes": { "measured": 8593, "budget": 9083, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
