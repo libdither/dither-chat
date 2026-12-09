@@ -36,11 +36,46 @@ export const SORT_INSTRUCT = 'Given an email (its sender, subject and opening), 
 /** In this order: `answers[i]` is the model's P(yes) for SORT_QUESTIONS[i]. */
 export const SORT_QUESTIONS = [
   { key: 'code', question: 'It gives a sign-in or verification code, a login link, or a password reset that was just asked for.' },
-  { key: 'act', question: 'It asks the reader to do something soon or by a date, or warns of a problem with their account, a payment, an order or a delivery.' },
+  {
+    key: 'act',
+    question: 'It asks the reader to do something, invites them to join an organization, team, repository, event or document, or warns of a problem with their account, payment, order or delivery.',
+  },
   { key: 'record', question: 'It is a receipt, an order or booking confirmation, a shipping update, a bill or a statement for the reader.' },
-  { key: 'personal', question: 'It is about something the reader did or someone who wrote to them (a reply, a mention, a comment on their post), not a newsletter or an announcement.' },
+  {
+    key: 'personal',
+    question: 'It is about something the reader did or a specific person interacting with them (a reply, mention, comment, share, or invitation), not a mass newsletter or marketing announcement.',
+  },
   { key: 'promo', question: 'It is marketing: a sale, an offer, a discount, a product announcement or a newsletter.' },
 ] as const;
+
+/** Unified content questions for physical value-of-attention mail scoring (value.ts). */
+const MAIL_VALUE_QUESTIONS = {
+  stopNow: 'Does this email need the reader to stop what they are doing and act or reply within the next hour or two?',
+  actionOrInvite: SORT_QUESTIONS[1].question,
+  interesting:
+    'It contains substantive discussion, specific useful information, or an unusual update worth reading, rather than a routine receipt, automated status log, or generic promotional marketing.',
+} as const;
+
+interface MailContentScores {
+  stopNow: number;
+  actionOrInvite: number;
+  interesting: number;
+}
+
+/** Run the three unified content questions on one or more emails through `jev` (or a test stand-in). */
+export async function judgeMailContent(judge: SortJudge, texts: string[]): Promise<(MailContentScores | null)[]> {
+  if (!texts.length) return [];
+  const [stop, act, interesting] = await Promise.all([
+    judge(MAIL_VALUE_QUESTIONS.stopNow, texts, SORT_INSTRUCT),
+    judge(MAIL_VALUE_QUESTIONS.actionOrInvite, texts, SORT_INSTRUCT),
+    judge(MAIL_VALUE_QUESTIONS.interesting, texts, SORT_INSTRUCT),
+  ]);
+  return texts.map((_, i) =>
+    typeof stop[i] === 'number' && typeof act[i] === 'number' && typeof interesting[i] === 'number'
+      ? { stopNow: stop[i] as number, actionOrInvite: act[i] as number, interesting: interesting[i] as number }
+      : null,
+  );
+}
 
 type SortBucket = P.MailSortBucket;
 
@@ -117,12 +152,20 @@ export type SortJudge = (question: string, texts: string[], instruct: string) =>
 
 /** A demo hub's stand-in for the model: words in the text. */
 export const keywordSortJudge: SortJudge = async (question, texts) => {
+  if (question === MAIL_VALUE_QUESTIONS.stopNow) {
+    return texts.map((t) => (/\b(urgent|asap|emergency|right now|sign[- ]?in code|verification code)\b/i.test(t) ? 0.75 : 0.02));
+  }
+  if (question === MAIL_VALUE_QUESTIONS.interesting) {
+    return texts.map((t) =>
+      /\b(sale|off|discount|receipt|order #\d+|shipped|unsubscribe)\b/i.test(t) ? 0.04 : t.length > 80 ? 0.55 : 0.25,
+    );
+  }
   const key = SORT_QUESTIONS.find((q) => q.question === question)?.key;
   const re: Record<string, RegExp> = {
     code: /\b(code|verify|sign[- ]?in|log[- ]?in|password)\b/i,
-    act: /\b(action required|due|expires?|overdue|failed|declined|problem|update your|renew)\b/i,
+    act: /\b(action required|due|expires?|overdue|failed|declined|problem|update your|renew|invited you|invitation|join the)\b/i,
     record: /\b(receipt|order|shipped|delivered|booking|confirmation|invoice|statement|bill)\b/i,
-    personal: /\b(replied|mentioned|commented|wrote to you|your post)\b/i,
+    personal: /\b(replied|mentioned|commented|wrote to you|your post|invited you|shared with you)\b/i,
     promo: /\b(sale|off|deal|offer|discount|new arrivals|newsletter|weekly|digest)\b/i,
   };
   return texts.map((t) => (key && re[key]?.test(t) ? 0.9 : 0.05));

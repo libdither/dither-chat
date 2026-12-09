@@ -1,0 +1,191 @@
+/**
+ * Phase 2 tests: physical value-of-attention scoring (value.ts) and unified content judge (mail/sort.ts)
+ * across personal mail, group reply-alls, automated invitations, newsletters, sign-in codes, and notices.
+ */
+import { describe, expect, test } from 'bun:test';
+import type { Facts } from '../src/learn.ts';
+import type { Participation } from '../src/loudness.ts';
+import { judgeMailContent, keywordSortJudge, sortBucket, SORT_INSTRUCT, SORT_QUESTIONS } from '../src/mail/sort.ts';
+import { mailWaitVector, noticeWaitVector, scoreValue } from '../src/value.ts';
+
+const AWAY = { desk: false, inChat: false, hour: 14, weekend: false, sinceSoundMs: null };
+const DESK = { desk: true, inChat: false, hour: 14, weekend: false, sinceSoundMs: null };
+
+const mailFacts = (overrides: Partial<Facts> = {}): Facts => ({
+  conversation: 'mth_1',
+  spaces: ['acc_mail1'],
+  shape: 'mail',
+  network: 'email',
+  author: 'idn_stranger',
+  bot: false,
+  urgent: false,
+  media: false,
+  base: 'digest',
+  known: false,
+  ...overrides,
+});
+
+const mailPart = (overrides: Partial<Participation> = {}): Participation => ({
+  intimacy: 0.25,
+  recent: 0,
+  habit: 0,
+  ...overrides,
+});
+
+describe('Phase 2: unified physical value scoring for mail and notices', () => {
+  test('group reply-all with thread-level known people and content lift clears inbox even from an unknown replier', () => {
+    const res = scoreValue({
+      facts: mailFacts({ known: false, everyone: true, chatBond: 0.65 }),
+      part: mailPart({ intimacy: 0.14 }),
+      wait: mailWaitVector({ mailKind: 'group', stopNow: 0.02, actionOrInvite: 0.05 }),
+      readMin: 0.8,
+      replyMin: 2.5,
+      pReply: 0.08,
+      priceCtx: AWAY,
+      mailKind: 'group',
+      contentLift: 0.35,
+    });
+    expect(res.band).toBe('inbox');
+    expect(res.endorsedMin).toBeGreaterThan(0.24);
+  });
+
+  test('automated org invitation lifts into show/inbox while low-open promo stays unread', () => {
+    const invite = scoreValue({
+      facts: mailFacts({ bot: true, mention: true }),
+      part: mailPart(),
+      wait: mailWaitVector({ mailKind: 'automated', stopNow: 0.05, actionOrInvite: 0.95 }),
+      readMin: 0.4,
+      replyMin: 1.2,
+      pReply: 0.6,
+      priceCtx: AWAY,
+      mailKind: 'automated',
+      contentLift: 0.95,
+      senderOpenRate: 0.08,
+    });
+    expect(['show', 'inbox']).toContain(invite.band);
+
+    const promo = scoreValue({
+      facts: mailFacts({ bot: true }),
+      part: mailPart(),
+      wait: mailWaitVector({ mailKind: 'newsletter', stopNow: 0.01, actionOrInvite: 0.01 }),
+      readMin: 0.3,
+      replyMin: 0.3,
+      pReply: 0,
+      priceCtx: AWAY,
+      mailKind: 'newsletter',
+      contentLift: 0.01,
+      senderOpenRate: 0.02,
+    });
+    expect(promo.band).toBe('unread');
+  });
+
+  test('regularly-read newsletter lands in inbox and never sounds or clutters the shade', () => {
+    const newsletter = scoreValue({
+      facts: mailFacts({ bot: true }),
+      part: mailPart({ read: 0.5 }),
+      wait: mailWaitVector({ mailKind: 'newsletter', stopNow: 0.01, actionOrInvite: 0.02 }),
+      readMin: 2.5,
+      replyMin: 2.5,
+      pReply: 0,
+      priceCtx: AWAY,
+      mailKind: 'newsletter',
+      contentLift: 0.6,
+      senderOpenRate: 0.48,
+    });
+    expect(newsletter.band).toBe('inbox');
+    expect(newsletter.spoilageShowMin).toBeLessThan(0.18);
+  });
+
+  test('sign-in code alerts via spoilage physics unless spoofed', () => {
+    const code = scoreValue({
+      facts: mailFacts({ bot: true, mention: true }),
+      part: mailPart(),
+      wait: mailWaitVector({ code: true, spoofed: false, mailKind: 'automated' }),
+      readMin: 0.2,
+      replyMin: 0.5,
+      pReply: 0.9,
+      priceCtx: AWAY,
+      mailKind: 'automated',
+      contentLift: 0.9,
+    });
+    expect(code.band).toBe('sound');
+
+    const spoofedCode = scoreValue({
+      facts: mailFacts({ bot: true, mention: true }),
+      part: mailPart(),
+      wait: mailWaitVector({ code: true, spoofed: true, mailKind: 'automated' }),
+      readMin: 0.2,
+      replyMin: 0.5,
+      pReply: 0.1,
+      priceCtx: AWAY,
+      mailKind: 'automated',
+      contentLift: 0.2,
+      spoofed: true,
+    });
+    expect(spoofedCode.band).not.toBe('sound');
+  });
+
+  test('notices map high/normal/low urgency smoothly through physical spoilage and cost', () => {
+    const noticeFacts = (overrides: Partial<Facts> = {}): Facts => ({
+      conversation: 'ntg_1',
+      spaces: ['acc_gh'],
+      shape: 'notice',
+      network: 'notice:github',
+      author: 'alice',
+      bot: false,
+      urgent: false,
+      media: false,
+      base: 'digest',
+      ...overrides,
+    });
+
+    const high = scoreValue({
+      facts: noticeFacts({ mention: true }),
+      part: mailPart(),
+      wait: noticeWaitVector('high'),
+      readMin: 0.3,
+      replyMin: 1.0,
+      pReply: 0.7,
+      priceCtx: AWAY,
+      noticeUrgency: 'high',
+    });
+    expect(high.band).toBe('sound');
+
+    const normalMentionDesk = scoreValue({
+      facts: noticeFacts({ mention: true }),
+      part: mailPart(),
+      wait: noticeWaitVector('normal', 0.04),
+      readMin: 0.35,
+      replyMin: 1.2,
+      pReply: 0.4,
+      priceCtx: DESK,
+      noticeUrgency: 'normal',
+    });
+    expect(['show', 'inbox']).toContain(normalMentionDesk.band);
+
+    const low = scoreValue({
+      facts: noticeFacts(),
+      part: mailPart(),
+      wait: noticeWaitVector('low'),
+      readMin: 0.2,
+      replyMin: 0.4,
+      pReply: 0.02,
+      priceCtx: AWAY,
+      noticeUrgency: 'low',
+    });
+    expect(low.band).toBe('unread');
+  });
+
+  test('unified content judge and bulk sorter classify org invitations as act/personal', async () => {
+    const inviteText = 'From: GitHub\nSubject: [GitHub] @alice has invited you to join the @acme-lang organization\nClick to accept.';
+    const promoText = 'From: Store\nSubject: 50% off sale!\nShop now to unsubscribe.';
+    const scores = await judgeMailContent(keywordSortJudge, [inviteText, promoText]);
+    expect(scores[0]!.actionOrInvite).toBeGreaterThan(0.5);
+    expect(scores[1]!.actionOrInvite).toBeLessThan(0.2);
+    expect(scores[0]!.interesting).toBeGreaterThan(scores[1]!.interesting);
+
+    const ans = await Promise.all(SORT_QUESTIONS.map((q) => keywordSortJudge(q.question, [inviteText], SORT_INSTRUCT)));
+    const vec = ans.map((a) => a[0] as number);
+    expect(sortBucket({ code: false, answers: vec, pRead: 0.05 })).toBe('act');
+  });
+});
