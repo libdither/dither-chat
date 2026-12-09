@@ -199,11 +199,15 @@ press on a reaction does. "All history" goes from either part to all of it. On a
 there is no room), and is placed again whenever it grows, as its rows load or a "Whole text" opens; on a phone it is a page of its own, which back closes. It is a chunk of its own, loaded the first
 time one opens.
 
-**In the chat**, the words a message's last edit put in are underlined, quietly, and a click on them opens its edits.
-The hub sends the version before (`MessageView.prevBody`, the body the last edit event kept), and the web app
-compares the two as rendered text, so markdown's marks are not words (`markChanged`). A right-click on them opens the
-edits too; elsewhere on the message it is the message's menu. Nothing is underlined when the edit only took words out,
-or when no word of the old text is left; "(edited)" is there either way.
+**In the chat**, the words a message's edits put in are underlined, quietly, and a click on them opens its edits.
+The hub sends the version before the last edit (`MessageView.prevBody`) and, when a message has been edited more than
+once, up to the last four replaced bodies oldest first (`MessageView.prevBodies`). The web app compares them as rendered
+text, so markdown's marks are not words (`markChanged`). On a multi-edit message, the latest edit keeps the accent
+dotted underline while earlier edits cool into neutral grey, words replacing an earlier edit carry a faint double dot,
+and matching recency pips sit beside "(edited)" — hovering a pip or an underlined phrase spotlights that pass and shows
+its order (`1/2`, `2/2`). A right-click on them opens the edits too; elsewhere on the message it is the message's menu.
+Nothing is underlined when an edit only took words out, or when no word of the old text is left; "(edited)" is there
+either way.
 
 ## Not logged
 

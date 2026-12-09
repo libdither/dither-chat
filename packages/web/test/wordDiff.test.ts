@@ -60,4 +60,48 @@ describe('markChanged', () => {
     expect(markChanged('something else entirely now', 'hi')).toBe('something else entirely now');
     expect(markChanged('short now', 'short now and long before')).toBe('short now');
   });
+  test('multi-edit marks each pass with its age and keeps spaces outside adjacent different passes', () => {
+    expect(
+      markChanged(
+        'I can drive, leaving at 5:45 from the gym, room for 3',
+        ['I can drive, leaving at 6', 'I can drive, leaving at 5:45'],
+      ),
+    ).toBe(
+      'I can drive, leaving at <span class="msg-changed msg-changed-older" data-edit-pass="1">5:45</span> <span class="msg-changed" data-edit-pass="2">from the gym, room for 3</span>',
+    );
+  });
+  test('multi-edit preserves chronological order even when the newer edit is earlier in the sentence', () => {
+    expect(
+      markChanged(
+        'we can meet by the west library steps around 12:30 if it clears',
+        ['we can meet by the south gate before noon if it clears', 'we can meet by the south gate around 12:30 if it clears'],
+      ),
+    ).toBe(
+      'we can meet by the <span class="msg-changed" data-edit-pass="2">west library steps</span> <span class="msg-changed msg-changed-older" data-edit-pass="1">around 12:30</span> if it clears',
+    );
+  });
+  test('three edits flag older tiers and mark overlapping re-edits', () => {
+    expect(
+      markChanged(
+        'bringing two flasks of spiced oolong tea and cheddar for the hike',
+        [
+          'bringing a thermos of tea and crackers for the hike',
+          'bringing two flasks of ginger tea and crackers for the hike',
+          'bringing two flasks of ginger tea and cheddar for the hike',
+        ],
+      ),
+    ).toBe(
+      'bringing <span class="msg-changed msg-changed-oldest" data-edit-pass="1">two flasks</span> of <span class="msg-changed msg-changed-reedit" data-edit-pass="3">spiced oolong</span> tea and <span class="msg-changed msg-changed-older" data-edit-pass="2">cheddar</span> for the hike',
+    );
+  });
+  test('a rewrite in an earlier edit resets provenance so a later tweak still marks cleanly', () => {
+    expect(
+      markChanged('completely fresh message here now', ['hi', 'completely fresh message here']),
+    ).toBe('completely fresh message here <span class="msg-changed" data-edit-pass="2">now</span>');
+  });
+  test('a deletion-only later edit keeps earlier insertions underlined', () => {
+    expect(
+      markChanged('meet at 6:30 today', ['meet at 6 today at the park', 'meet at 6:30 today at the park']),
+    ).toBe('meet at <span class="msg-changed msg-changed-older" data-edit-pass="1">6:30</span> today');
+  });
 });

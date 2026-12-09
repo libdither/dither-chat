@@ -597,19 +597,41 @@ function SystemLine({ m }: { m: P.MessageView }) {
   );
 }
 
+/** Highlight one edit pass across a message's changed words and legend pips without re-rendering the row. */
+function setEditHover(from: HTMLElement, pass: number, num: number, total: number) {
+  const msg = from.closest<HTMLElement>('.msg');
+  if (!msg) return;
+  msg.dataset.editHover = String(pass);
+  const readout = msg.querySelector<HTMLElement>('.msg-edit-readout');
+  if (readout) readout.textContent = `${num}/${total}`;
+}
+function clearEditHover(from: HTMLElement) {
+  const msg = from.closest<HTMLElement>('.msg');
+  if (!msg) return;
+  delete msg.dataset.editHover;
+  const readout = msg.querySelector<HTMLElement>('.msg-edit-readout');
+  if (readout) readout.textContent = '';
+}
+
 function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
   // Only mentions and room links read the db (names may arrive later); other bodies render once.
   // A role's name comes with the message (docs/rich-messages.md); a relative <t:…:R> moves on with the list.
   const roles = m.rich?.roles;
   const relative = /<t:-?\d+:R>/.test(m.body);
-  // The words the last edit put in are underlined, and open the edits (docs/history.md "A message's history"). A
-  // forward shows the forwarded text, which the edit was not to.
-  const prev = m.edits && m.prevBody != null && !m.forward ? m.prevBody : null;
+  // The words edits put in are underlined, and open the edits (docs/history.md "A message's history"). With several
+  // edits kept (`prevBodies`), earlier passes cool into grey beside the accent-lit last one. A forward shows the
+  // forwarded text, which the edit was not to.
+  const prevs = m.edits && !m.forward ? (m.prevBodies && m.prevBodies.length > 1 ? m.prevBodies : m.prevBody != null ? [m.prevBody] : null) : null;
+  const prevKey = prevs ? prevs.join('\0') : '';
   const html = useMemo(() => {
     const ctx = { ...useMdContext(m.network), role: (id: string) => roles?.find((r) => r.id === id) ?? null };
     const now = renderMarkdown(m.body, ctx);
-    return prev != null ? markChanged(now, renderMarkdown(prev, ctx)) : now;
-  }, [m.body, prev, m.network, /<@/.test(m.body) ? identitiesRev.value : 0, /<#/.test(m.body) ? convNamesRev.value : 0, roles, relative ? readMinute() : 0]);
+    if (!prevs) return now;
+    return markChanged(
+      now,
+      prevs.length > 1 ? prevs.map((b) => renderMarkdown(b, ctx)) : renderMarkdown(prevs[0], ctx),
+    );
+  }, [m.body, prevKey, m.network, /<@/.test(m.body) ? identitiesRev.value : 0, /<#/.test(m.body) ? convNamesRev.value : 0, roles, relative ? readMinute() : 0]);
   if (m.deleted) return <div class="msg-body deleted">{m.gone?.how === 'disappeared' ? 'Message disappeared' : 'Message deleted'}</div>;
   if (m.kind === 'encrypted')
     return (
@@ -618,7 +640,7 @@ function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
       </div>
     );
   if (!m.body) return null;
-  // The words the last edit put in, unless they are part of something with a click of its own (a link, a mention).
+  // The words the edits put in, unless they are part of something with a click of its own (a link, a mention).
   const changedAt = (hit: HTMLElement) =>
     hit.classList?.contains('msg-changed') && !hit.parentElement?.closest?.('a[href], [data-user], [data-person], [data-identity], .spoiler:not(.shown)') ? hit : null;
   const click = (e: MouseEvent) => {
@@ -645,16 +667,35 @@ function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
       openMenu({ x: e.clientX, y: e.clientY }, linkMenu(a.href, m));
     }
   };
+  const multi = !!(prevs && prevs.length > 1);
+  const totalEdits = m.edits ?? prevs?.length ?? 0;
+  const editOffset = multi ? Math.max(0, totalEdits - prevs!.length) : 0;
+  const hoverProps = multi
+    ? {
+        onMouseOver: (e: MouseEvent) => {
+          const span = (e.target as HTMLElement).closest?.('.msg-changed[data-edit-pass]') as HTMLElement | null;
+          if (!span) return;
+          const pass = Number(span.dataset.editPass);
+          if (pass) setEditHover(span, pass, editOffset + pass, totalEdits);
+        },
+        onMouseOut: (e: MouseEvent) => {
+          const from = (e.target as HTMLElement).closest?.('.msg-changed[data-edit-pass]') as HTMLElement | null;
+          if (!from) return;
+          const to = (e.relatedTarget as HTMLElement | null)?.closest?.('.msg-changed[data-edit-pass]') as HTMLElement | null;
+          if (from.dataset.editPass !== to?.dataset.editPass) clearEditHover(from);
+        },
+      }
+    : undefined;
   // Right-click on them opens the edits as well; Shift+right-click still gets the browser's own menu.
   const menu = historyOnMenu(m, 'edits', (e) => changedAt(e.target as HTMLElement));
   if (tail)
     return (
-      <div class={`msg-body ${isJumbo(m.body) ? 'jumbo' : ''}`} onClick={click} onContextMenu={menu}>
+      <div class={`msg-body ${isJumbo(m.body) ? 'jumbo' : ''}`} onClick={click} onContextMenu={menu} {...hoverProps}>
         <span class="msg-text" dangerouslySetInnerHTML={{ __html: html }} />
         {tail}
       </div>
     );
-  return <div class={`msg-body ${isJumbo(m.body) ? 'jumbo' : ''}`} dangerouslySetInnerHTML={{ __html: html }} onClick={click} onContextMenu={menu} />;
+  return <div class={`msg-body ${isJumbo(m.body) ? 'jumbo' : ''}`} dangerouslySetInnerHTML={{ __html: html }} onClick={click} onContextMenu={menu} {...hoverProps} />;
 }
 
 /**
@@ -703,7 +744,7 @@ function GoneLine({ m, name, picture, layout, highlight, menuProps }: { m: P.Mes
   );
 }
 
-/** "(edited)": with earlier versions kept, a click opens the message's history on its edits. */
+/** "(edited)": with earlier versions kept, a click opens the message's history on its edits; multi-edits carry legend pips. */
 function Edited({ m }: { m: P.MessageView }) {
   if (!m.edits)
     return (
@@ -711,15 +752,46 @@ function Edited({ m }: { m: P.MessageView }) {
         (edited)
       </span>
     );
+  const count = !m.forward && m.edits > 1 && m.prevBodies && m.prevBodies.length > 1 ? m.prevBodies.length : 0;
+  const open = (e: MouseEvent) => openHistory(m, 'edits', (e.currentTarget as HTMLElement).getBoundingClientRect());
+  const menu = historyOnMenu(m, 'edits');
+  if (!count)
+    return (
+      <button class="msg-edited link" onClick={open} onContextMenu={menu} title="See earlier versions">
+        (edited)
+      </button>
+    );
+  const offset = Math.max(0, m.edits - count);
   return (
-    <button
-      class="msg-edited link"
-      onClick={(e) => openHistory(m, 'edits', (e.currentTarget as HTMLElement).getBoundingClientRect())}
-      onContextMenu={historyOnMenu(m, 'edits')}
-      title="See earlier versions"
-    >
-      (edited)
-    </button>
+    <span class="msg-edited-wrap">
+      <button class="msg-edited link" onClick={open} onContextMenu={menu} title={`See earlier versions (${m.edits} edits)`}>
+        (edited)
+      </button>
+      <span class="msg-edit-pips" role="group" aria-label={`${m.edits} edits`}>
+        {Array.from({ length: count }, (_, i) => {
+          const pass = i + 1;
+          const age = Math.min(2, count - pass);
+          const num = offset + pass;
+          const label = `Edit ${num} of ${m.edits}`;
+          return (
+            <button
+              key={pass}
+              class={`msg-edit-pip age-${age}`}
+              data-edit-pass={pass}
+              aria-label={label}
+              title={label}
+              onMouseEnter={(e) => setEditHover(e.currentTarget as HTMLElement, pass, num, m.edits!)}
+              onMouseLeave={(e) => clearEditHover(e.currentTarget as HTMLElement)}
+              onFocus={(e) => setEditHover(e.currentTarget as HTMLElement, pass, num, m.edits!)}
+              onBlur={(e) => clearEditHover(e.currentTarget as HTMLElement)}
+              onClick={open}
+              onContextMenu={menu}
+            />
+          );
+        })}
+      </span>
+      <span class="msg-edit-readout" aria-hidden="true" />
+    </span>
   );
 }
 
