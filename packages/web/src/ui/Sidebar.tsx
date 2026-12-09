@@ -116,7 +116,7 @@ function VirtualListWindow<T>({
   estimateHeight: number;
   threshold: number;
   visibleEndRef?: { current: (() => number | null) | null };
-  renderItem: (item: T, index: number) => ComponentChild;
+  renderItem: (item: T) => ComponentChild;
 }) {
   const { active, range, topSpacerRef, botSpacerRef, getVisibleRange } = useVirtualList({
     scrollerRef,
@@ -134,9 +134,9 @@ function VirtualListWindow<T>({
     },
     [visibleEndRef],
   );
-  if (!active) return <>{items.map((item, i) => renderItem(item, i))}</>;
+  if (!active) return <>{items.map(renderItem)}</>;
   const slice: ComponentChild[] = [];
-  for (let i = range.start; i < range.end; i++) slice.push(renderItem(items[i], i));
+  for (let i = range.start; i < range.end; i++) slice.push(renderItem(items[i]));
   return (
     <>
       <div key="__vtop" ref={topSpacerRef} aria-hidden="true" style={{ height: `${range.topSpacer}px`, flexShrink: 0 }} />
@@ -264,7 +264,6 @@ const ConvRow = memo(function ConvRow({
   estMin,
   chat,
   loud,
-  rank,
 }: {
   c: P.ConversationView;
   active: boolean;
@@ -277,8 +276,6 @@ const ConvRow = memo(function ConvRow({
   chat?: { person: P.PersonView; routes: P.ConversationView[] };
   /** How loud its latest message was, 0 to 100 (docs/inbox.md "The loudness edge"): drawn while it is unread. */
   loud?: number;
-  /** True full-list rank when rendered inside the inbox (preserved across virtualization). */
-  rank?: number;
 }) {
   metaRev.value;
   const u = chat ? chatUnread(chat.routes) : unreadOf(c);
@@ -293,7 +290,6 @@ const ConvRow = memo(function ConvRow({
       onClick={onClick}
       title={rowTitle(why, estMin)}
       data-row={chat ? chatKey(chat.person.id) : c.id}
-      data-rank={rank}
       data-track={rowTrack(convKind(c.shape), !!u.unread, !!owedSince)}
       {...loudEdge(u.unread ? loud : undefined)}
       {...ctx}
@@ -425,7 +421,7 @@ function channelCount(c: P.ConversationView, threads: P.ConversationView[]) {
  * typing and dot. Its menu is the channel's, whose Mark As Read reads every thread. `unread`: the channel's threads
  * with something unread, listed or not.
  */
-const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread, latest, active, why, owedSince, needsP, estMin, loud, rank }: { c: P.ConversationView; rowKey: string; parts: P.ConversationView[]; unread: P.ConversationView[]; latest: P.ConversationView; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null; loud?: number; rank?: number }) {
+const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread, latest, active, why, owedSince, needsP, estMin, loud }: { c: P.ConversationView; rowKey: string; parts: P.ConversationView[]; unread: P.ConversationView[]; latest: P.ConversationView; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null; loud?: number }) {
   metaRev.value;
   const n = channelCount(c, unread);
   const muted = parts.every((p) => unreadOf(p).muted);
@@ -443,7 +439,6 @@ const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread
       title={rowTitle(why, estMin)}
       {...loudEdge(n.unread ? loud : undefined)}
       data-row={rowKey}
-      data-rank={rank}
       data-track={rowTrack(convKind(c.shape), !!n.unread, !!owedSince)}
       {...ctx}
     >
@@ -535,8 +530,6 @@ type InboxRowProps = {
   /** The mail threads folded into a person's row (model.ts foldMailIntoChats), for its ↩. */
   mailThreads?: string[];
   loud?: number;
-  /** True full-list rank in the inbox (stamped as `data-rank` so activity logging stays accurate when virtualized). */
-  rank?: number;
 };
 /** The same chat: the inbox makes its rows again for each change, so a chat is the same person by the same routes. */
 const sameChat = (a?: RowChat, b?: RowChat) => a === b || (!!a && !!b && a.person === b.person && sameProps({ r: a.routes }, { r: b.routes }));
@@ -546,21 +539,21 @@ const sameChat = (a?: RowChat, b?: RowChat) => a === b || (!!a && !!b && a.perso
  * changes (memo.ts), so a message or a visit elsewhere draws the list again but not every row.
  */
 const InboxRowView = memo(
-  function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, estMin, latest, mailThreads = [], loud, rank }: InboxRowProps) {
+  function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, estMin, latest, mailThreads = [], loud }: InboxRowProps) {
     if (conv && channel) {
       // Whether a thread is muted is a setting: drawn again on the settings' version (`sameChannel` sees no change).
       metaRev.value;
       const { fold, below } = channelFold(conv, rowKey, channel.unread, channel.open);
       return (
         <MarkableRow rowKey={rowKey} ids={ids} owedSince={owedSince} needsP={needsP} canNeed={!!latest} latest={latest} fold={fold} below={below}>
-          <ChannelInboxRow c={conv} rowKey={rowKey} parts={channel.parts} unread={channel.unread} latest={channel.latest} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} rank={rank} />
+          <ChannelInboxRow c={conv} rowKey={rowKey} parts={channel.parts} unread={channel.unread} latest={channel.latest} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
         </MarkableRow>
       );
     }
     if (!conv)
       return (
         <MarkableRow rowKey={rowKey} ids={[]} mail={ids} owedSince={owedSince} needsP={needsP} canNeed={mailNeedable(ids)}>
-          <MailRow id={rowKey} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} rank={rank} />
+          <MailRow id={rowKey} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} />
         </MarkableRow>
       );
     // A person's row with mail: its chats are marked as chats, its mail threads as mail (an email route is no chat).
@@ -568,9 +561,9 @@ const InboxRowView = memo(
     return (
       <MarkableRow rowKey={rowKey} ids={chatIds} mail={mailThreads} owedSince={owedSince} needsP={needsP} canNeed={!!latest || mailNeedable(mailThreads)} latest={latest}>
         {chat ? (
-          <ConvRow c={conv} chat={chat} active={active} onClick={opener(`inbox:${rowKey}`, () => go({ view: 'inbox', conv: chatOpens(chat.person.id) ?? conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} rank={rank} />
+          <ConvRow c={conv} chat={chat} active={active} onClick={opener(`inbox:${rowKey}`, () => go({ view: 'inbox', conv: chatOpens(chat.person.id) ?? conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
         ) : (
-          <ConvRow c={conv} active={active} onClick={opener(`inbox:${conv.id}`, () => go({ view: 'inbox', conv: conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} rank={rank} />
+          <ConvRow c={conv} active={active} onClick={opener(`inbox:${conv.id}`, () => go({ view: 'inbox', conv: conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
         )}
       </MarkableRow>
     );
@@ -612,7 +605,7 @@ function mailRowMenu(t: P.MailThreadView, why?: string[]): MenuSpec {
  * message. With more people, a chat of its own (docs/mail.md "Mail as chats"): the envelope tile, its name (the subject)
  * and "Jo: …", as its header has them.
  */
-const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP, estMin, rank }: { id: string; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null; rank?: number }) {
+const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP, estMin }: { id: string; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null }) {
   mailRev.value;
   metaRev.value;
   const t = db.mail.threads.get(id);
@@ -628,7 +621,6 @@ const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP, estM
       onClick={opener(`inbox:${id}`, () => go({ view: 'inbox', conv: id }))}
       title={rowTitle(why, estMin)}
       data-row={id}
-      data-rank={rank}
       data-track={rowTrack('mail', !!t.unread, !!owedSince)}
       {...ctx}
     >
@@ -856,14 +848,14 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
     return () => setInboxView(null, view);
   }, [mail, rowKeys]);
   const louds = loudByConv.value;
-  const row = (r: InboxRow, rank: number) => {
+  const row = (r: InboxRow) => {
     const owedSince = r.needs ? r.owedSince : null;
     // A channel row's ↩ goes on the parts that rank it: a muted thread does not lift it, nor take its marks.
     const ids = idsFor(r);
     // A person's row with mail: the chance is the highest of its chats' and its mail threads' (mail's attention is by thread).
     const needsP = owedSince !== null ? needsReplyOf(r.kind === 'conv' && r.mailThreads ? [...ids, ...r.mailThreads] : ids) : null;
     const estMin = estByKey.get(r.key) ?? null;
-    const common = { rowKey: r.key, ids, why: r.reasons, owedSince, needsP, estMin, rank };
+    const common = { rowKey: r.key, ids, why: r.reasons, owedSince, needsP, estMin };
     if (r.kind === 'mail') return <InboxRowView key={r.key} {...common} active={r.key === activeConv} />;
     if (r.channel) {
       const ch = r.channel;
@@ -950,7 +942,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
           <VirtualListWindow items={rows} keys={rowKeys} scrollerRef={scroll} estimateHeight={56} threshold={SIDEBAR_VIRTUAL_THRESHOLD} visibleEndRef={visibleEndRef} renderItem={row} />
         ) : (
           <>
-            {rows.slice(0, drawn).map((r, i) => row(r, i))}
+            {rows.slice(0, drawn).map(row)}
             {more}
           </>
         )}

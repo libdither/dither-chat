@@ -94,17 +94,23 @@ interface InboxViewAccess {
   visibleEnd?: () => number | null;
 }
 let inboxView: InboxViewAccess | null = null;
+let inboxIndex: Map<string, number> | null = null;
 
 /** Register the mounted inbox list's full ordered row IDs and optional live visible-end rank accessor. */
 export function setInboxView(view: InboxViewAccess | null, expected?: InboxViewAccess | null): void {
   if (expected !== undefined && inboxView !== expected) return;
   inboxView = view;
+  inboxIndex = null;
 }
 
-function parseRank(el: Element): number | null {
-  const s = el.getAttribute('data-rank');
-  const n = s ? +s : -1;
-  return Number.isInteger(n) && n >= 0 ? n : null;
+function inboxRankOf(id: string): number | null {
+  if (!inboxView) return null;
+  if (!inboxIndex) {
+    inboxIndex = new Map();
+    const { ids } = inboxView;
+    for (let i = 0; i < ids.length; i++) inboxIndex.set(ids[i], i);
+  }
+  return inboxIndex.get(id) ?? null;
 }
 
 /** How a click got the user somewhere, from where it landed. */
@@ -127,11 +133,10 @@ export function arrivalOf(el: Element | null): Arrival {
     const id = row.getAttribute('data-row')!;
     // A row of several conversations (a person's, a channel's) has the merge's score and need.
     const a = db.attention.get(id) ?? inboxRows().find((r) => r.key === id);
-    const ids = inboxView?.ids.length ? [...inboxView.ids] : [...list.querySelectorAll('[data-row]')].map((r) => r.getAttribute('data-row')!);
-    const dataRank = parseRank(row);
-    const rank = dataRank ?? ids.indexOf(id);
-    const shadowIdx = ids[rank] === id ? rank : ids.indexOf(id);
-    return { source: 'inbox', rank, score: a ? Math.round(a.score * 10) / 10 : null, needs: a?.needs ?? null, shadowRank: shadowRankAt(ids, shadowIdx) };
+    const hasView = !!inboxView?.ids.length;
+    const ids: readonly string[] = hasView ? inboxView!.ids : [...list.querySelectorAll('[data-row]')].map((r) => r.getAttribute('data-row')!);
+    const rank = hasView ? (inboxRankOf(id) ?? -1) : ids.indexOf(id);
+    return { source: 'inbox', rank, score: a ? Math.round(a.score * 10) / 10 : null, needs: a?.needs ?? null, shadowRank: shadowRankAt(ids, rank) };
   }
   if (row || el.closest('.sidebar')) return { source: 'list' };
   if (el.closest('.timeline-scroll, .conv-head, .details, .pane')) return { source: 'link' };
@@ -142,7 +147,7 @@ export function arrivalOf(el: Element | null): Arrival {
  * Where the row at `index` of the inbox's rows (`ids`, as on screen) would stand in the shadow order with mail, or
  * null when the hub works none out. A chat of several routes scores the highest of its routes, as in the order shown.
  */
-function shadowRankAt(ids: string[], index: number): number | null {
+function shadowRankAt(ids: readonly string[], index: number): number | null {
   if (index < 0) return null;
   const byKey = new Map(inboxRows().map((r) => [r.key, r]));
   const scoreOf = (id: string) => db.attention.get(id);
@@ -169,32 +174,30 @@ export function inboxDepth(): number | null {
   const bottom = Math.min(box.bottom, window.innerHeight);
   if (box.height <= 0 || box.right <= 0 || box.left >= window.innerWidth || box.top >= bottom) return null;
   const rows = list.querySelectorAll('[data-row]');
-  let deepest = -1;
-  let lastTop = -Infinity;
-  let ranked = false;
-  for (let i = 0; i < rows.length; i++) {
-    const el = rows[i];
-    if (el.hasAttribute('data-vpinned')) continue;
-    const r = parseRank(el);
-    if (!ranked) {
-      if (r === null) break;
-      ranked = true;
+  if (inboxView) {
+    let deepest = -1;
+    let lastTop = -Infinity;
+    for (let i = 0; i < rows.length; i++) {
+      const el = rows[i];
+      if (el.hasAttribute('data-vpinned')) continue;
+      const id = el.getAttribute('data-row');
+      const r = id ? inboxRankOf(id) : null;
+      if (r === null) continue;
+      lastTop = el.getBoundingClientRect().top;
+      if (lastTop >= bottom) break;
+      if (r > deepest) deepest = r;
     }
-    lastTop = el.getBoundingClientRect().top;
-    if (lastTop >= bottom) break;
-    if (r !== null && r > deepest) deepest = r;
-  }
-  if (ranked || !rows.length) {
-    const total = inboxView?.ids.length ?? 0;
-    if (inboxView?.visibleEnd && lastTop < bottom && (deepest < 0 || (total > 0 && deepest < total - 1))) {
+    const total = inboxView.ids.length;
+    if (inboxView.visibleEnd && lastTop < bottom && (deepest < 0 || (total > 0 && deepest < total - 1))) {
       const end = inboxView.visibleEnd();
       if (end && end > 0) deepest = Math.max(deepest, total > 0 ? Math.min(total - 1, end - 1) : end - 1);
     }
     return deepest >= 0 ? deepest : null;
   }
-  // Legacy fallback (no `data-rank`): the last row whose top is above the list's bottom edge.
+  // Fallback when no `inboxView` is registered: the last row whose top is above the list's bottom edge.
   let lo = 0;
   let hi = rows.length - 1;
+  let deepest = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     if (rows[mid].getBoundingClientRect().top < bottom) {

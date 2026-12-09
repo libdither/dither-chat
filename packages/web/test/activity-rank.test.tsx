@@ -87,7 +87,7 @@ describe('virtualized inbox rank and examination depth', () => {
       const slice = [];
       for (let i = range.start; i < range.end; i++) {
         slice.push(
-          <button key={stableKeys[i]} class="row conv-row" data-row={stableKeys[i]} data-rank={String(i)}>
+          <button key={stableKeys[i]} class="row conv-row" data-row={stableKeys[i]}>
             Row {i}
           </button>,
         );
@@ -109,10 +109,10 @@ describe('virtualized inbox rank and examination depth', () => {
     Object.defineProperty(scroll, 'clientHeight', { value: VIEWPORT_H, configurable: true });
     scroll.getBoundingClientRect = () => makeRect(0, VIEWPORT_H);
 
-    // Helper: attach deterministic viewport-relative rects to every mounted row based on scrollTop & data-rank.
+    // Helper: attach deterministic viewport-relative rects to every mounted row based on scrollTop & full-list index.
     const syncRowRects = () => {
       for (const el of dom.container.querySelectorAll<HTMLElement>('[data-row]')) {
-        const rank = Number(el.getAttribute('data-rank'));
+        const rank = keys.indexOf(el.getAttribute('data-row')!);
         const top = rank * ROW_H - scroll.scrollTop;
         el.getBoundingClientRect = () => makeRect(top, ROW_H);
       }
@@ -128,9 +128,8 @@ describe('virtualized inbox rank and examination depth', () => {
     expect(dom.container.querySelector('[data-row="conv-0"]')).toBeNull();
     const row50 = dom.container.querySelector<HTMLElement>('[data-row="conv-50"]');
     expect(row50).not.toBeNull();
-    expect(row50!.getAttribute('data-rank')).toBe('50');
 
-    // Click row 50: arrivalOf must return exact true full-list rank 50 (not its mounted DOM index)
+    // Click row 50: arrivalOf must return exact true full-list rank 50 (from setInboxView, without data-rank)
     // and shadowRank 49 across all 100 rows (rows 51..99 all have higher shadow score than row 50).
     const arrival = arrivalOf(row50);
     expect(arrival.source).toBe('inbox');
@@ -146,7 +145,6 @@ describe('virtualized inbox rank and examination depth', () => {
     // Even if an out-of-order pinned row is injected at the top of the list, inboxDepth ignores it.
     const pinned = dom.document.createElement('button');
     pinned.setAttribute('data-row', 'conv-95');
-    pinned.setAttribute('data-rank', '95');
     pinned.setAttribute('data-vpinned', '');
     pinned.getBoundingClientRect = () => makeRect(0, ROW_H);
     scroll.prepend(pinned);
@@ -157,5 +155,15 @@ describe('virtualized inbox rank and examination depth', () => {
     scroll.scrollTop = 70 * ROW_H; // rows 70..77 visible
     syncRowRects(); // mounted rows are still from the old 45..52 slice, all now above viewport top
     expect(inboxDepth()).toBe(77);
+
+    // When the inbox reorders (e.g. top row moves out), updating setInboxView invalidates the rank lookup
+    // immediately without changing props or DOM attributes on untouched rows.
+    const reordered = keys.slice(1); // conv-0 left, so conv-50 is now rank 49
+    setInboxView({ ids: reordered });
+    const afterReorder = arrivalOf(row50);
+    expect(afterReorder.source).toBe('inbox');
+    if (afterReorder.source === 'inbox') {
+      expect(afterReorder.rank).toBe(49);
+    }
   });
 });
