@@ -120,7 +120,7 @@ test('an answer without marks (a hub with no learning) keeps what was shown', as
   expect(none.failed).toEqual([]);
 });
 
-test('mail goes to its own route with only "less", true or false; an alert mark on mail sends nothing', async () => {
+test('mail goes to its own route with both "less" and "alert" marks', async () => {
   const on = deps({ marks: { less: true } });
   await sendMark({ id: 'mml_1', triage: triage('digest') }, { less: true }, on.d);
   expect(on.posted).toEqual([{ path: '/api/mail/triage/mml_1/vote', body: { less: true } }]);
@@ -129,10 +129,10 @@ test('mail goes to its own route with only "less", true or false; an alert mark 
   await sendMark({ id: 'mml_1', triage: triage('digest', { less: true }) }, { less: false }, off.d);
   expect(off.posted).toEqual([{ path: '/api/mail/triage/mml_1/vote', body: { less: false } }]);
   expect(off.applied.map((a) => a.marks)).toEqual([{}, {}]);
-  const alert = deps({});
+  const alert = deps({ marks: { alert: true } });
   await sendMark({ id: 'mml_1', triage: triage('digest') }, { alert: true }, alert.d);
-  expect(alert.posted).toEqual([]);
-  expect(alert.applied).toEqual([]);
+  expect(alert.posted).toEqual([{ path: '/api/mail/triage/mml_1/vote', body: { alert: true } }]);
+  expect(alert.applied.map((a) => a.marks)).toEqual([{ alert: true }, { alert: true }]);
 });
 
 test('nothing is sent for a silenced place, or for a message triage never decided on', async () => {

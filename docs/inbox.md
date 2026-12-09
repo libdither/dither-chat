@@ -707,11 +707,17 @@ from the opens of chats and mail threads alike, so chats and mail compete in one
 ### The floor and ceiling
 
 Some things can only count for a row, never against it (`FLOORED` in `rank.ts`: `formula`, `unread`, `mentions`,
-`owed`, `live`, `pinged`, `direct`, `noise`, `relationship`, `bond`, `mailTo`, `mailFlagged`, `mailKnown`, `mailBond`),
-and some can never count *for* a row (`CEILED` in `rank.ts`: `group`, `groupSize`, `chatter`, `muted`, `unreadOther`,
-`mailCc`, `mailUnknown`). When the open chance is fitted, floored weights cannot fall below the prior's and ceiled
-weights cannot rise above it (`fitSteps`, part of `FIT`). This preserves owed replies, loudness affinity, and the
-drowning penalty instead of letting collinear click features invert them. The send chance has no floor or ceiling.
+`owed`, `live`, `pinged`, `direct`, `noise`, `relationship`, `bond`, `valueEndorsed`, `mailTo`, `mailFlagged`,
+`mailKnown`, `mailBond`), and some can never count *for* a row (`CEILED` in `rank.ts`: `group`, `groupSize`,
+`chatter`, `muted`, `unreadOther`, `mailCc`, `mailUnknown`). When the open chance is fitted, floored weights cannot
+fall below the prior's and ceiled weights cannot rise above it (`fitSteps`, part of `FIT`). `valueEndorsed` feeds the
+physical attention engine's endorsed minutes directly into the ranker without unpinning legacy `TRIAGE_FEATURES`.
+This preserves owed replies, loudness affinity, and the drowning penalty instead of letting collinear click features
+invert them. The send chance has no floor or ceiling.
+
+Unread notices rated `inbox`, `show`, or `sound` also join the unified inbox (`notices/attention.ts`,
+`AttentionView.kind = 'notice'`) under the `All` filter, alongside chats, personal mail, and triaged bulk mail
+(automated invites and regularly-read newsletters).
 
 **Why.** A week of opens once taught the model that unread DMs you owe a reply in are opened less. They were at the
 top of the list anyway, so every open of something else counted against them, and a fresh DM sank to row 14.

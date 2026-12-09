@@ -15,6 +15,7 @@ import { routesByPerson, routesVersion } from './mail/chats.ts';
 import { accountName, chatKey, groupChats } from './chatroutes.ts';
 import { channelKey, groupChannels } from './channelrows.ts';
 import { isQuietConv } from './feed.ts';
+import { loadNotices, noticesPage } from './notices.ts';
 import { selfNameMode, selfPictureMode } from './selfdisplay.ts';
 
 /**
@@ -1390,8 +1391,8 @@ interface InboxScore {
   reasons: string[];
   owedSince: number | null;
 }
-/** One row of the inbox: a conversation, or a thread of mail from a person (docs/mail.md, slice 8). */
-export type InboxRow = ConvInboxRow | MailInboxRow;
+/** One row of the inbox: a conversation, a thread of mail, or an unread notice. */
+export type InboxRow = ConvInboxRow | MailInboxRow | NoticeInboxRow;
 export interface ConvInboxRow extends InboxScore {
   kind: 'conv';
   /** The conversation; for a chat of several routes, the one with the latest message (what a click opens). */
@@ -1414,15 +1415,19 @@ export interface MailInboxRow extends InboxScore {
   kind: 'mail';
   thread: P.MailThreadView;
 }
+export interface NoticeInboxRow extends InboxScore {
+  kind: 'notice';
+  notice: P.NoticeView;
+}
 
 /** A conversation row's conversations: its one, every route of a chat, or a channel's and its threads'. */
 export const rowConvs = (r: ConvInboxRow) => r.chat?.routes ?? r.channel?.parts ?? [r.conv];
 /** The latest message of a row, anyone's (a channel's row: of its threads that are not muted, while there are some). */
-export const rowLast = (r: InboxRow) => (r.kind === 'conv' ? (r.channel?.last ?? r.conv.lastMessageAt ?? 0) : r.thread.lastAt);
+export const rowLast = (r: InboxRow) => (r.kind === 'conv' ? (r.channel?.last ?? r.conv.lastMessageAt ?? 0) : r.kind === 'mail' ? r.thread.lastAt : r.notice.at);
 /** One other person: a DM, or a mail thread between you and one other. */
-export const rowDirect = (r: InboxRow) => (r.kind === 'conv' ? r.conv.shape === 'direct' : r.thread.participants <= 2);
+export const rowDirect = (r: InboxRow) => (r.kind === 'conv' ? r.conv.shape === 'direct' : r.kind === 'mail' ? r.thread.participants <= 2 : false);
 /** Muted here or on its network: below everything else. Notes to self notify nobody, which is not the same. */
-export const rowMuted = (r: InboxRow) => (r.kind === 'conv' ? r.conv.shape !== 'self' && rowConvs(r).every((c) => unreadOf(c).muted) : r.thread.muted);
+export const rowMuted = (r: InboxRow) => (r.kind === 'conv' ? r.conv.shape !== 'self' && rowConvs(r).every((c) => unreadOf(c).muted) : r.kind === 'mail' ? r.thread.muted : false);
 
 /** DMs, group chats, notes to self and rooms outside a space are always in the inbox; anything else only while the hub lists it. */
 const inboxShape = (c: P.ConversationView) => c.shape === 'direct' || c.shape === 'group' || c.shape === 'self' || (c.shape === 'channel' && !c.spaceIds.length);
@@ -1588,21 +1593,50 @@ function groupRows(rows: BaseRow[]): ConvInboxRow[] {
 /** Mail threads the hub lists in the inbox (`AttentionView.kind` 'mail'), with the thread the page holds. */
 const mailRows = (): MailInboxRow[] => mailInboxRows(db.attention.values(), db.mail).map((r) => ({ kind: 'mail', ...r }));
 
+let lastMissingNotices = '';
+/** Unread notices the hub lists in the unified inbox (`AttentionView.kind` 'notice'), matched against `noticesPage`. */
+function noticeRows(): NoticeInboxRow[] {
+  const page = noticesPage.peek();
+  const byId = page ? new Map(page.items.map((n) => [n.id, n])) : null;
+  const out: NoticeInboxRow[] = [];
+  const missing: string[] = [];
+  for (const a of db.attention.values()) {
+    if (a.kind !== 'notice') continue;
+    const n = byId?.get(a.id);
+    if (n && n.unread) out.push({ kind: 'notice', key: n.id, notice: n, score: a.score, needs: a.needs, reasons: a.reasons, owedSince: null });
+    else if (!n) missing.push(a.id);
+  }
+  if (missing.length && typeof window !== 'undefined') {
+    const key = missing.sort().join(',');
+    if (key !== lastMissingNotices) {
+      lastMissingNotices = key;
+      void loadNotices();
+    }
+  } else if (!missing.length) {
+    lastMissingNotices = '';
+  }
+  return out;
+}
+
 let mailMemo: { places: number; mail: number; rows: InboxRow[]; waiting: boolean } | null = null;
 /** Every inbox row, in no particular order: arrange it with inbox.ts. A hidden group only shows while it needs you. */
 export function inboxRows(): InboxRow[] {
   const convs = convRows();
-  if (!db.mail.accounts.size) return convs;
-  // Mail moves on its own version (versions.ts): the rows are made again when either places or mail moved.
-  const places = placesDataVersion();
-  const mail = mailDataVersion();
-  if (mailMemo?.places !== places || mailMemo.mail !== mail) {
-    const rows = mailRows();
-    let scored = 0;
-    for (const a of db.attention.values()) if (a.kind === 'mail') scored++;
-    mailMemo = { places, mail, rows: foldMailIntoChats(convs, rows), waiting: scored > rows.length };
+  let base: InboxRow[] = convs;
+  if (db.mail.accounts.size) {
+    // Mail moves on its own version (versions.ts): the rows are made again when either places or mail moved.
+    const places = placesDataVersion();
+    const mail = mailDataVersion();
+    if (mailMemo?.places !== places || mailMemo.mail !== mail) {
+      const rows = mailRows();
+      let scored = 0;
+      for (const a of db.attention.values()) if (a.kind === 'mail') scored++;
+      mailMemo = { places, mail, rows: foldMailIntoChats(convs, rows), waiting: scored > rows.length };
+    }
+    base = mailMemo.rows;
   }
-  return mailMemo.rows;
+  const notices = noticeRows();
+  return notices.length ? [...base, ...notices] : base;
 }
 
 /**

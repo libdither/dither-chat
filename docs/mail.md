@@ -768,14 +768,18 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
 - **Device rules** (`devices.ts`): a mail thread's chain is the thread, its mail account, then Email. Settings →
   Notifications → Each device lists Email (and each mail account when there are several), so "Email off on the
   phone" works. "Mentions only" keeps mail with you in To or answering you.
-- **One mark: "Less like this."** Mail has no alert marks. It is on How it sorts, where a mail thread is a line
-  beside chat's with an envelope and "by email"; on the notification; and in the reader, where a triaged message has
-  a Notification button with its tier, why, its importance and the mark. It goes to
-  `POST /api/mail/triage/:id/vote { less: true | false }` (or to `POST /api/messages/:id/feedback` with the mail
-  message's id, as chat's), and `false` takes it back. "Not a person" is "Less like this" on the thread's newest
-  decision.
-- **A sender nobody knows** reaches the one-list inbox only when the thread's newest message is on the list or
-  above and you have not marked it "Less like this" (§14 Q4, `mailAttention(hub).triage`).
+- **Unified Louder / Quieter marks and Why sheet.** Mail uses the same physical attention engine (`value.ts`) and two-way
+  marks as chat and notices: Louder (`alert: true`) and Quieter (`alert: false` on alerts, `less: true` otherwise) work
+  on How it sorts, on notifications, and in the reader's Why sheet (`GET /api/messages/:id/loudness`,
+  `POST /api/loudness/answers`, or `POST /api/mail/triage/:id/vote { alert, less }`). Answers on a sender transfer
+  across email and chat once merged into one person, and across issues of a newsletter by sender address.
+- **Automated invites and regularly-read newsletters in the unified inbox.** Mail triage runs on both `personal` and
+  non-junk `bulk` mail (automated notifications, invites, newsletters), using thread-level participant closeness across
+  all To/Cc correspondents and local content scoring (`judgeMailContent`). Bulk threads rated `inbox`, `show`, or
+  `sound` (such as direct invites or newsletters you regularly open) join the main unified inbox (`mail/attention.ts`,
+  `AttentionView` with `estMin`), while low-value promotions stay in Mail → Updates.
+- **A sender nobody knows** reaches the unified inbox when the thread's newest message is rated `inbox` or above and
+  not marked "Less like this" (§14 Q4, `mailAttention(hub).triage`).
 - **Quietly, what a sync found** (`MailTriage.sweep`). A stranger's thread that was already there when the account was
   added never arrived live, so it would never be rated and never listed. So the threads the one-list inbox could list
   (its window: unread within 30 days, mail in the last week, opened, owed; never a year of mail) from a sender

@@ -6,9 +6,11 @@ reaches you: it sounds, shows silently in the shade, sits in the inbox, or stays
 from your answers: Louder and Quieter on a message, Sound, Show or Inbox on [the calibration
 feed](#the-calibration-feed), the buttons on a notification, and per-burst engagement outcomes.
 
-The scale is the sole decision engine for chat notifications: the older three-tier rule (`tiers.ts`), candidate shadow
-model (`shadow.ts`), `DITHER_ATTENTION` switch, and phone-list gate (`phonelist.ts`) were removed. Mail and notices
-still use the two-chance importance/alert model (`learn.ts`, `votes.ts`), and their marks also teach the loudness scale.
+The physical attention/value engine (`value.ts`, `hindsight.ts`, `loudlearn.ts`) is the unified decision engine across
+chat, mail, and notices: every message, email (personal, automated, and newsletter), and notice is weighed in expected
+attention minutes against interruption cost and placed into Sound, Show, Inbox, or Unread. The older three-tier rule
+(`tiers.ts`), candidate shadow model (`shadow.ts`), `DITHER_ATTENTION` switch, and phone-list gate (`phonelist.ts`) were
+removed; `learn.ts` / `votes.ts` stay only for legacy opt-out (`DITHER_VALUE_LIVE=0`) and shared feature/mark helpers.
 
 ## One scale: loudness
 
@@ -349,9 +351,10 @@ alert or a Conversation. Most of the rest are group messages with no Conversatio
 The older three-tier chat decision engine (`tiers.ts`, `shadow.ts`, `DITHER_ATTENTION`, the Settings list-level slider,
 and `PUT /api/triage/level` / `GET /api/triage/shadow`) and the separate phone-list gate (`phonelist.ts`,
 `DITHER_PHONE_LIST`, `DITHER_PHONE_LIST_BUDGET`, `phone_episode` / `phone_push` / `phone_snooze`) were removed once
-the loudness scale replaced them. Chat sends only `sound` (`push`) and `show` (`quiet`) to devices; `inbox` (`digest`)
-and `unread` (`drop`) stay in the app. Mail and notices still use `learn.ts` and `votes.ts` for their own decisions and
-marks.
+the loudness scale replaced them. Chat, mail, and notices all send only `sound` (`push`) and `show` (`quiet`) to
+devices; `inbox` (`digest`) and `unread` (`drop`) stay in the app, with `inbox` rows joining the unified inbox.
+Louder / Quieter answers and the Why sheet (`GET /api/messages/:id/loudness`, `POST /api/loudness/answers`) work
+identically across chat (`msg_`), mail (`mml_`), and notices (`ntc_`).
 
 Code: `packages/hub/src/triage.ts` (chat decision, rules), `loudness.ts` (the loudness scale, pure),
 `loudlearn.ts` (answers, implicit outcomes, training), `calfeed.ts` (the calibration feed), `learn.ts` and `votes.ts`

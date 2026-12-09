@@ -44,7 +44,9 @@ export function NoticesRow() {
           {newest && <span class="row-time">{ago(newest.at)}</span>}
         </span>
         <span class="row-bottom">
-          <span class="row-preview">{access !== 'granted' ? accessLine(access) : (unread[0]?.title ?? newest?.title ?? 'Nothing yet')}</span>
+          <span class="row-preview">
+            {access !== 'granted' ? accessLine(access) : unread.length > 0 ? `${unread.length} unread · open all notices` : (newest?.title ?? 'Nothing yet')}
+          </span>
         </span>
       </span>
     </button>
