@@ -5,7 +5,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { declaredVarsInCss, declaredVarsInHtml, declaredVarsInTs, undefinedCssVars } from '../../../scripts/check-css.ts';
+import { checkSelectorScope, declaredVarsInCss, declaredVarsInHtml, declaredVarsInTs, expandSelectors, undefinedCssVars } from '../../../scripts/check-css.ts';
 
 test('every block in styles.css closes, and nothing closes twice', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
@@ -64,4 +64,76 @@ test('check-css collects declared custom properties from CSS, HTML, and TS/TSX s
     ts.ScriptKind.TSX,
   );
   expect([...declaredVarsInTs(sf)].sort()).toEqual(['--tok-a', '--tok-b', '--tok-c']);
+});
+
+test('check-css expands :is() and :where() so foreign/global branches cannot hide beside an own class', () => {
+  expect(expandSelectors(':is(.own, .composer)')).toEqual(['.own', '.composer']);
+  expect(expandSelectors('.vp:not(.vp-touch):hover :is(.vp-top, .vp-corner)')).toEqual([
+    '.vp:not(.vp-touch):hover .vp-top',
+    '.vp:not(.vp-touch):hover .vp-corner',
+  ]);
+  expect(expandSelectors(':is(.own, :where(.also-own, button))')).toEqual(['.own', '.also-own', 'button']);
+  expect(expandSelectors('.own:is(button, a)')).toEqual(['.own button', '.own a']);
+  // :is() inside :not() is an exclusion, not a disjunction.
+  expect(expandSelectors('.own:not(:is(.a, .b))')).toEqual(['.own:not(:is(.a, .b))']);
+
+  const own = new Set(['own', 'also-own', 'vp', 'vp-top', 'vp-corner']);
+  const isOwn = (c: string) => own.has(c);
+
+  // Legitimate scoped rules pass.
+  expect(checkSelectorScope('.vp:not(.vp-touch):hover :is(.vp-top, .vp-corner)', isOwn)).toEqual([]);
+  expect(checkSelectorScope('.own :is(.composer, button)', isOwn)).toEqual([]);
+  expect(checkSelectorScope(':is(.own, .also-own)', isOwn)).toEqual([]);
+  expect(checkSelectorScope('.own:is(button, a)', isOwn)).toEqual([]);
+
+  // Foreign or global branches inside :is() / :where() are caught.
+  expect(checkSelectorScope(':is(.own, .composer)', isOwn)).toEqual([
+    { kind: 'unscoped', selector: ':is(.own, .composer)', branch: '.composer', classes: ['composer'] },
+  ]);
+  expect(checkSelectorScope(':where(.own, button)', isOwn)).toEqual([
+    { kind: 'unscoped', selector: ':where(.own, button)', branch: 'button', classes: [] },
+  ]);
+  expect(checkSelectorScope(':is(.own, :where(.also-own, .shared))', isOwn)).toEqual([
+    { kind: 'unscoped', selector: ':is(.own, :where(.also-own, .shared))', branch: '.shared', classes: ['shared'] },
+  ]);
+  expect(checkSelectorScope('.wrapper:has(:is(.own, .foreign))', isOwn)).toEqual([
+    { kind: 'unscoped', selector: '.wrapper:has(:is(.own, .foreign))', branch: '.wrapper:has(.foreign)', classes: ['wrapper', 'foreign'] },
+  ]);
+  // An own class hidden inside :not() does not scope the selector.
+  expect(checkSelectorScope('.composer:not(:is(.own, .also-own))', isOwn)).toEqual([
+    { kind: 'unscoped', selector: '.composer:not(:is(.own, .also-own))', branch: '.composer:not(:is(.own, .also-own))', classes: ['composer'] },
+  ]);
+
+  // Top-class clashes inside :is() / :where() are caught too.
+  const topClasses = new Map<string, Set<string>>([
+    ['own', new Set(['styles.css', 'comp.css'])],
+    ['also-own', new Set(['comp.css'])],
+  ]);
+  expect(checkSelectorScope(':is(.own, .also-own)', isOwn, topClasses, 'comp.css')).toEqual([
+    { kind: 'top-clash', selector: ':is(.own, .also-own)', branch: '.own', classes: ['own'], top: 'own', others: ['styles.css'] },
+  ]);
+  expect(checkSelectorScope(':where(.own):hover', isOwn, topClasses, 'comp.css')).toEqual([
+    { kind: 'top-clash', selector: ':where(.own):hover', branch: '.own:hover', classes: ['own'], top: 'own', others: ['styles.css'] },
+  ]);
+});
+
+test('check-css reports an explicit expansion-overflow violation when :is()/:where() branches exceed 256', () => {
+  const own = new Set(['own', 'also-own']);
+  const isOwn = (c: string) => own.has(c);
+
+  // Exactly 256 branches (2^8) fits within the cap and passes when every branch is scoped.
+  const atCap = Array.from({ length: 8 }, () => ':is(.own, .also-own)').join(' ');
+  expect(checkSelectorScope(atCap, isOwn)).toEqual([]);
+
+  // 512 branches (2^9) overflows the 256-branch cap and reports an explicit violation instead of dropping branches.
+  const overCap = Array.from({ length: 9 }, () => ':is(.own, .also-own)').join(' ');
+  expect(checkSelectorScope(overCap, isOwn)).toEqual([
+    { kind: 'expansion-overflow', selector: overCap, branch: overCap, classes: [] },
+  ]);
+
+  // A flat disjunction with an unscoped branch placed past branch 256 cannot slip through silently.
+  const hiddenForeign = `:is(${Array.from({ length: 256 }, () => '.own').join(', ')}, .composer)`;
+  expect(checkSelectorScope(hiddenForeign, isOwn)).toEqual([
+    { kind: 'expansion-overflow', selector: hiddenForeign, branch: hiddenForeign, classes: [] },
+  ]);
 });

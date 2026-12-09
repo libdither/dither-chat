@@ -134,6 +134,21 @@ try {
   await p.goto(`${url}/#/inbox/c/${conv.id}`);
   await p.until(`!!navigator.serviceWorker.controller && document.querySelectorAll('.timeline-scroll .msg').length > 0 && !!document.querySelector('.conv-head-actions')`, 30000);
   check(!(await p.eval<boolean>(`!!document.querySelector('.offline-orb, .typing-off, .older-wait')`)), 'with the hub there, no orb, no line over the box, nothing at the top');
+  // Wait for the SW's automatic non-blocking background fill of __LAZY__ into dither-assets-<build> without visiting those pages.
+  const swText = await fetch(`${url}/sw.js`).then((r) => r.text());
+  const swBuild = swText.match(/const BUILD = '([^']*)';/)?.[1] ?? '';
+  const swLazy: string[] = JSON.parse((swText.match(/const LAZY = '(.*)';/)?.[1] ?? '[]').replace(/\\'/g, "'"));
+  if (swBuild && swLazy.length) {
+    await p
+      .until(
+        `caches.open(${JSON.stringify(`dither-assets-${swBuild}`)}).then(async (c) => { const ks = new Set((await c.keys()).map((r) => new URL(r.url).pathname)); return ${JSON.stringify(swLazy)}.every((f) => ks.has(f)); })`,
+        20000,
+      )
+      .then(
+        () => check(true, 'non-blocking background lazy fill populates unvisited pages before going offline'),
+        () => check(false, 'non-blocking background lazy fill populates unvisited pages before going offline'),
+      );
+  }
   // What the device keeps to start from, written when the app goes out of sight (snapshot.ts).
   await p.eval(`Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }), document.dispatchEvent(new Event('visibilitychange'))`);
   await p.until(

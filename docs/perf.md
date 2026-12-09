@@ -308,7 +308,9 @@ against 539,932).
 
 CI judges counts at 1× on a tenth-size world and never looks at a time, so a slow creep passes every check, and the
 counts at 4× (renders batch differently on a slow CPU) were only ever looked at by hand. So once a night
-`.github/workflows/perf-nightly.yml` runs verify-perf at both throttles and keeps what it measured:
+`.github/workflows/perf-nightly.yml` builds `packages/web/dist` once, runs verify-perf at both throttles (keeping the
+seeded world via `--keep-world`), then runs verify-memory and verify-scroll-up reusing that web build (`--web`) and
+seeded world (`--world`):
 
 ```sh
 bun scripts/verify-perf.ts --scale 1 --runs 5 --warmup 1 --cpu 1,4 --phone-cpu 1,4 --ahead-cpu 1,4 --slow-cpu 4 \
@@ -579,15 +581,21 @@ and time zone. Through the same HTTP and socket paths the web app uses on a cold
 bootstrap's bytes, inside their headroom, but hundreds of fields, and fields have none.
 
 **What the web build weighs** (`packages/web/test/bundle.test.ts`). It runs `vite build` with vite.config.ts into a temp
-dir, then measures bytes and gzip bytes (level 6, as vite prints them) of every chunk, the stylesheet and the workers,
-and of the startup set: what index.html loads before the app runs (its script, its modulepreloads and the stylesheet),
-added up, and how many files that is. Chunks are named by what they stand for, not their hashed file names: `js/entry`,
-a lazy chunk by its module (`js/src/ui/files/PdfView.tsx`, `js/jsqr/dist/jsQR.js`), a shared chunk by the name rolldown
-gave it (`js/shared/startup`).
+dir, then measures bytes and gzip bytes (level 6, as vite prints them) of the startup set (what index.html loads before
+the app runs: its script, its modulepreloads and the stylesheet, added up, and how many files that is), the total build
+(`total.bytes`, `total.gzip`, across every non-map output file), `html/index.html`, every startup-set file, and every
+meaningful lazy/shared chunk (`>= 8 KB` raw, or already present in `budgets.json` so chunks near 8 KB do not flap in and
+out). Tiny `< 8 KB` re-export stubs and small helper splits are guarded by
+`total.*` rather than tracked as individual keys so they do not cause churn. Chunks are named by what they stand for,
+not their hashed file names: `js/entry`, a lazy chunk by its module (`js/src/ui/files/PdfView.tsx`,
+`js/jsqr/dist/jsQR.js`), a shared chunk by the name rolldown gave it (`js/shared/startup`).
 
-**Passing.** A value over its budget fails. Bytes have 2% of headroom; counts and fields none. A value well under its
-budget, a measure with no budget yet (a new chunk), or a budget nothing measures any more prints a hint; only the
-new measure fails, until it has a budget.
+**Passing.** A value over its budget fails. Bytes have 2% of headroom — plus a minimum floor on web bundle budgets
+(512 B raw, 256 B gzip) so tiny shifts (such as `__BUILD_SUBJECT__` length differences or minifier import renames) do not
+trip CI while hub wire-size budgets stay tight at 2% and real regressions fail; counts and fields have no headroom. A
+value well under its budget, a brand-new lazy/shared web chunk that crossed 8 KB (already guarded by `total.*`), or a
+budget nothing measures any more prints a hint; a missing hub, startup, `html/index.html`, or `total.*` budget fails
+until it is added.
 
 ```sh
 bun scripts/budgets.ts                                   # both tests
@@ -628,8 +636,13 @@ already loaded. A module only lazy chunks use is not in it.
 Coverage of a cold load (the DevTools protocol's precise coverage, mapped back through the source map) found three
 quarters of the startup chunk never ran before the list showed. The biggest share no first screen uses were whole
 pages, and those are now chunks of their own (ui/LazyPane.tsx `lazyPane`): a person's profile, a place's page,
-Settings, the directory and How it sorts. Each loads when it is first opened, and all of them a few seconds after the
-hub's data is in, one per idle moment, so a first open is drawn at once as before. Going to one of Settings' sections
+Settings, the directory and How it sorts. Each loads when it is first opened, and all of them (along with the mail
+chunk in `Rail.tsx` and the emoji catalog in `App.tsx`) preload a few seconds after the hub's data is in, one per idle
+moment, gated on `connectionAllows()` (`link.ts`, skipping offline, Save-Data, and `2g`/`slow-2g` connections while
+allowing normal 4G/5G cellular) and re-arming automatically via `online` and `navigator.connection` `change` events
+when connectivity recovers, so a first open on fast links is drawn at once while Save-Data or 2G links avoid
+downloading unused chunks on startup.
+Going to one of Settings' sections
 (its nav, Adversarial features, Indexing) waits for the section to be drawn (bits.tsx `showSection`). The list of
 sections, which the nav beside Settings reads, is in ui/settingsSections.ts.
 
