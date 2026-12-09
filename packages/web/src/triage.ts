@@ -7,6 +7,7 @@ import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { isMailId, sendMark, type Markable } from './marks.ts';
 import { api, inbox, mailTriage, patchMessage, toast } from './state.ts';
+import { eventHooks } from './store.ts';
 import { details } from './mail/held.ts';
 import { changed, mailChanged } from './versions.ts';
 
@@ -14,6 +15,10 @@ export type { Markable };
 
 /** What the hub learned, as of the last mark or look. */
 export const triagePolicy = signal<P.TriagePolicyView | null>(null);
+
+eventHooks.add((ev) => {
+  if (ev.t === 'triagePolicy') triagePolicy.value = ev.policy;
+});
 
 /** The marks on every copy of a message the page holds: the inbox's, the timelines', mail's board and reader. */
 function setMarks(id: string, marks: P.TriageMarks) {

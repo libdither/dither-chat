@@ -83,6 +83,7 @@ beforeAll(() => {
   triage.momentOf = () => ({ desk: false, sinceSound: null });
 });
 afterAll(() => {
+  loud.stop();
   store.db.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -422,7 +423,9 @@ describe('the next look went', () => {
       expect(s2.one(`SELECT 1 FROM sqlite_master WHERE name = 'next_look'`)).toBeNull();
       expect(s2.metaValue('attention_prefs')).toEqual({ readily: 'less', ask: 'rarely' });
       // The prefs read back hold only what is still a setting.
-      expect(Object.keys(new LoudLearner(s2).prefs()).sort()).toEqual(['ask', 'computerFirst', 'drifting', 'readily']);
+      const l2 = new LoudLearner(s2);
+      expect(Object.keys(l2.prefs()).sort()).toEqual(['ask', 'computerFirst', 'drifting', 'readily']);
+      l2.stop();
       s2.db.close();
     } finally {
       rmSync(d2, { recursive: true, force: true });

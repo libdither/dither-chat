@@ -10,7 +10,7 @@ import type { DownloadAs } from '@dither-chat/protocol';
 import { chatIdOf, chatRef, chatRoutes, chatView, chooseRoute, defaultRoute, isEmailRoute, parseCursor } from './chats.ts';
 import { ATTACHMENT_LIMITS, CALENDAR_URL_DEFAULT, LIVE_RESUME, calendarAccountUrl, CLICK_BODY_MAX, directTarget, discordEmojiUrl, downloadsAs, formatLimitMb, IMPORT_CHUNK, KEPT_KINDS, MAX_UPLOAD, NETWORK_META, NETWORKS, postIdOf, PICTURE_MAX as P_PICTURE_MAX, PICTURE_TYPES as P_PICTURE_TYPES, RETENTION_GUARDED, RULE_LEVELS, CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, RUNGS, sendBlocker, UPLOAD_CHUNK, WATCH_EVERY } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
-import { ACCOUNT_COLORS, loudViewOf, type Store } from './store.ts';
+import { ACCOUNT_COLORS, dbFilePath, loudViewOf, type Store } from './store.ts';
 import type { AdapterSocketData, Supervisor } from './supervisor.ts';
 import type { PushService } from './push.ts';
 import type { ReadQueue } from './readqueue.ts';
@@ -85,7 +85,7 @@ import { mailPlaces } from './mail/places.ts';
 import { mailElsewhere, personPage } from './mail/chatpage.ts';
 import { chatElsewhere } from './elsewhere.ts';
 import { isRung, setPlaceRung } from './rungs.ts';
-import { Adding, profileLinksOf, requestHeld, requestViews } from './add.ts';
+import { Adding, profileLinksOf, requestHeld } from './add.ts';
 import { feedRefusalFor, isFeed } from './feed.ts';
 import { Posts, PostsError } from './posts.ts';
 import { Follows, type FollowConfig } from './follows.ts';
@@ -105,6 +105,7 @@ import { handlesPolls, pollRoute } from './polls.ts';
 import { SendExtras } from './sendextras.ts';
 import { reminderWords } from './saved.ts';
 import { ASK_LEVEL, isChatKind, type ManagerLink } from './accounts-manager.ts';
+import { BootstrapCalledOff, BootstrapThread } from './bootstrap-thread.ts';
 import { SearchCalledOff, SearchThread, type SearchAsk } from './search-thread.ts';
 import { Auth, bearerOf, clientIp, COOKIE, cookieOf, fileTicket, fromOwnPage, MIN_PASSWORD, overHttps, sessionCookie, ticketGood, USER, type Who } from './auth.ts';
 
@@ -149,8 +150,14 @@ type SendBody = {
   /** capability 'replyMention' */
   mentionReplied?: boolean;
 };
+/** Drop slow client WebSockets whose outbound send buffer exceeds this high-water mark (bytes). */
+const WS_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+/** Pre-open LiveView proxy message queue caps so a stalled upstream cannot grow memory unboundedly. */
+export const LIVEVIEW_QUEUE_MAX_MSGS = 256;
+export const LIVEVIEW_QUEUE_MAX_BYTES = 4 * 1024 * 1024;
+
 /** A browser's live view, carried to the account's VNC socket here, or (remote accounts) to dither-accounts' socket for it. */
-type LiveViewData = { kind: 'liveview'; accountId: string; socket?: string; url?: string; vnc?: Socket<unknown>; up?: WebSocket; queue: Uint8Array[]; closed?: boolean };
+type LiveViewData = { kind: 'liveview'; accountId: string; socket?: string; url?: string; vnc?: Socket<unknown>; up?: WebSocket; queue: Uint8Array[]; queuedBytes: number; closed?: boolean };
 
 /**
  * Whether a local adapter's live view is one to connect to: a Unix socket owned by this user (its sandbox's x11vnc,
@@ -240,6 +247,8 @@ interface ServerOpts {
   matches?: { file: string | null; jevUrl: string | null; visionDir?: string | null };
   /** The database file: /api/search runs on a thread of its own with a read-only connection to it (search-thread.ts). None: on this thread. */
   searchFile?: string | null;
+  /** Override database file for /api/bootstrap's read-only worker thread (bootstrap-thread.ts); defaults to store.db's file (null for :memory:). */
+  bootstrapFile?: string | null;
   /** New live messages the hub made itself (a followed post's replies, follows.ts): triage decides them (main.ts). */
   onFresh?: (messageIds: string[]) => void;
   /** How often a followed post is read again (follows.ts FOLLOW unless told otherwise). */
@@ -359,9 +368,12 @@ export class HubServer {
   /** The names a request's Host may carry (hosts.ts): DNS rebinding gets nowhere. */
   private names = hostNames();
   private clients = new Set<ServerWebSocket<ClientData>>();
+  /** High-water mark (bytes) for per-client WebSocket send backpressure; tests may lower it. */
+  wsMaxBufferedBytes = WS_MAX_BUFFERED_BYTES;
   private flushTimer?: Timer;
   private pruneTimer?: Timer;
   private stopped = false;
+  private detachVotes?: () => void;
   private rescoringRules = false;
   private rescoreRulesAgain = false;
   private uploads: Uploads;
@@ -403,6 +415,8 @@ export class HubServer {
   readonly hindsight: Hindsight;
   /** Message search on its own thread, when the hub was given its database file (search-thread.ts). */
   readonly searchThread: SearchThread | null;
+  /** GET /api/bootstrap's read-only SQLite assembly on a thread of its own (bootstrap-thread.ts); falls back inline for :memory:. */
+  readonly bootstrapThread: BootstrapThread;
   readonly collector: ProfileCollector;
   /** Public posts read and logged as messages (posts.ts, docs/feed.md "Threads"). */
   readonly posts: Posts;
@@ -544,6 +558,11 @@ export class HubServer {
       onDone: (at, running) => this.broadcast([{ t: 'matches', at, running }]),
     });
     this.searchThread = opts.searchFile ? new SearchThread({ store, file: opts.searchFile, secret: opts.secret, log: (l) => console.log(l) }) : null;
+    this.bootstrapThread = new BootstrapThread({
+      store,
+      file: opts.bootstrapFile !== undefined ? opts.bootstrapFile : dbFilePath(store.db),
+      log: (l) => console.log(l),
+    });
     // Its timer starts in start() with the others: a hub built and never started (a test's) runs nothing after its
     // store closes.
     this.collector = new ProfileCollector({ store, people: this.people, online: (a) => sup.online(a), pace, prioritize: () => this.matches.uncertainIdentities(), log: (l) => console.log(l) });
@@ -612,6 +631,17 @@ export class HubServer {
       const cid = w.conversationId;
       if (cid) queueMicrotask(() => this.opts.onSavedReminder?.({ title: w.title, body: w.body, conversationId: cid, messageId: r.messageId }));
     };
+    if (opts.votes) {
+      const prev = opts.votes.onLearned;
+      const onLearned = (policy: P.TriagePolicyView) => {
+        prev?.(policy);
+        if (!this.stopped && this.clients.size > 0) this.broadcast([{ t: 'triagePolicy', policy }]);
+      };
+      opts.votes.onLearned = onLearned;
+      this.detachVotes = () => {
+        if (opts.votes?.onLearned === onLearned) opts.votes.onLearned = prev;
+      };
+    }
     this.clicks = new ClickCounts(store.db);
     this.usage = new UsageStore(store.db, (changed, removed, all) => {
       const a = this.opts.attention;
@@ -675,17 +705,34 @@ export class HubServer {
           const d = ws.data;
           if (d.kind === 'client') {
             // The client's heartbeat: after a phone wakes, a dead socket shows in seconds rather than at a TCP timeout.
-            if (msg === 'ping') ws.send('pong');
-            else if (typeof msg === 'string' && msg.startsWith('{')) self.clientSaid(ws as ServerWebSocket<ClientData>, msg);
+            if (msg === 'ping') {
+              try {
+                ws.send('pong');
+              } catch {}
+            } else if (typeof msg === 'string' && msg.startsWith('{')) self.clientSaid(ws as ServerWebSocket<ClientData>, msg);
           } else if (d.kind === 'adapter') self.sup.receive(ws as ServerWebSocket<AdapterSocketData>, msg);
           else if (d.kind === 'call') self.calls.message(ws as ServerWebSocket<CallSocketData>, msg);
           else if (d.kind === 'voice') self.calls.voiceMessage(ws as ServerWebSocket<VoiceSocketData>, msg);
           else if (d.kind === 'callroom') demoCallRoom.message(msg);
           else if (d.kind === 'liveview') {
+            if (d.closed) return;
             const buf = typeof msg === 'string' ? new TextEncoder().encode(msg) : new Uint8Array(msg);
             if (d.vnc) d.vnc.write(buf);
             else if (d.up?.readyState === WebSocket.OPEN) d.up.send(buf);
-            else d.queue.push(buf);
+            else if (d.queue.length >= LIVEVIEW_QUEUE_MAX_MSGS || d.queuedBytes + buf.byteLength > LIVEVIEW_QUEUE_MAX_BYTES) {
+              d.closed = true;
+              d.queue = [];
+              d.queuedBytes = 0;
+              try {
+                d.up?.close(1008, 'proxy queue full');
+              } catch {}
+              try {
+                ws.close(1008, 'proxy queue full');
+              } catch {}
+            } else {
+              d.queue.push(buf);
+              d.queuedBytes += buf.byteLength;
+            }
           }
         },
         close(ws) {
@@ -700,6 +747,8 @@ export class HubServer {
           else if (d.kind === 'callroom') demoCallRoom.detach(ws as ServerWebSocket<CallRoomSocketData>);
           else {
             d.closed = true;
+            d.queue = [];
+            d.queuedBytes = 0;
             d.vnc?.end();
             d.up?.close();
           }
@@ -740,7 +789,11 @@ export class HubServer {
     this.mediaInfo.start();
     this.packer?.start();
     this.store.journal.prune();
-    this.pruneTimer = setInterval(() => this.store.journal.prune(), 3_600_000);
+    this.queue.prune();
+    this.pruneTimer = setInterval(() => {
+      this.store.journal.prune();
+      this.queue.prune();
+    }, 3_600_000);
     this.sendExtras.later.start();
     this.queue.start();
     this.timelines.start();
@@ -769,6 +822,8 @@ export class HubServer {
     this.matches.stop();
     this.closeness.stop();
     this.searchThread?.stop();
+    this.bootstrapThread.stop();
+    this.detachVotes?.();
     this.collector.stop();
     // The last frame carries presence held for coalescing too, so the journal a clean stop closes has it.
     this.flush(true);
@@ -799,19 +854,19 @@ export class HubServer {
       if (path === '/api/loudness/feed' && method === 'GET') return ok(L.feed.view(L.prefs()));
       if ((m = path.match(/^\/api\/loudness\/feed\/([\w-]+)$/)) && method === 'POST') {
         const b = await body<{ answer?: unknown }>();
-        const r = L.feedAnswer(m[1], b.answer as P.CalAnswer);
+        const r = await L.feedAnswerAsync(m[1], b.answer as P.CalAnswer);
         this.flush();
         return ok(r);
       }
       if ((m = path.match(/^\/api\/loudness\/feed\/([\w-]+)\/parts$/)) && method === 'POST') {
         const b = await body<{ parts?: unknown }>();
         if (!Array.isArray(b.parts)) return bad('Say parts: a list');
-        return ok(L.feedParts(m[1], b.parts as P.CalPart[]));
+        return ok(await L.feedPartsAsync(m[1], b.parts as P.CalPart[]));
       }
       if ((m = path.match(/^\/api\/loudness\/feed\/([\w-]+)\/settle$/)) && method === 'POST') {
         const b = await body<{ settle?: unknown }>();
         if (b.settle !== 'keep' && b.settle !== 'once' && b.settle !== 'undo') return bad('Say settle: keep, once or undo');
-        L.feedSettle(m[1], b.settle);
+        L.feedSettle(m[1], b.settle, undefined, { defer: true });
         this.flush();
         return ok();
       }
@@ -825,7 +880,11 @@ export class HubServer {
         const answers: P.AttnAnswer[] = ['worth', 'could_wait', 'shouldnt', 'sooner', 'fine', 'louder', 'quieter'];
         const sources: P.AttnSource[] = ['sheet', 'notification', 'followup'];
         if (typeof b.messageId !== 'string' || !answers.includes(b.answer as P.AttnAnswer)) return bad(`Say messageId and answer: one of ${answers.join(', ')}`);
-        const r = L.answer({ messageId: b.messageId, answer: b.answer as P.AttnAnswer, source: sources.includes(b.source as P.AttnSource) ? (b.source as P.AttnSource) : 'sheet', ...(b.scope === 'person' || b.scope === 'chat' ? { scope: b.scope } : {}) });
+        const r = L.answer(
+          { messageId: b.messageId, answer: b.answer as P.AttnAnswer, source: sources.includes(b.source as P.AttnSource) ? (b.source as P.AttnSource) : 'sheet', ...(b.scope === 'person' || b.scope === 'chat' ? { scope: b.scope } : {}) },
+          undefined,
+          { defer: true },
+        );
         this.hindsight.refit();
         this.flush();
         return ok(r);
@@ -833,12 +892,18 @@ export class HubServer {
       if (path === '/api/loudness/why' && method === 'POST') {
         const b = await body<Partial<P.WhyBody>>();
         if (typeof b.answerId !== 'string') return bad('Say answerId');
-        return ok(await L.why({ answerId: b.answerId, ...(typeof b.reason === 'string' ? { reason: b.reason as P.WhyReason } : {}), ...(typeof b.wait === 'string' ? { wait: b.wait as P.WhyWait } : {}), ...(typeof b.text === 'string' ? { text: b.text } : {}), ...(typeof b.until === 'number' ? { until: b.until } : {}) }));
+        return ok(
+          await L.why(
+            { answerId: b.answerId, ...(typeof b.reason === 'string' ? { reason: b.reason as P.WhyReason } : {}), ...(typeof b.wait === 'string' ? { wait: b.wait as P.WhyWait } : {}), ...(typeof b.text === 'string' ? { text: b.text } : {}), ...(typeof b.until === 'number' ? { until: b.until } : {}) },
+            undefined,
+            { defer: true },
+          ),
+        );
       }
       if (path === '/api/loudness/forget' && method === 'POST') {
         const b = await body<{ key?: unknown; rejected?: unknown }>();
         if (typeof b.key !== 'string' || typeof b.rejected !== 'boolean') return bad('Say key and rejected: true or false');
-        L.forget(b.key, b.rejected);
+        await L.forgetAsync(b.key, b.rejected);
         return ok(L.view());
       }
       // The Why sheet: a message's loudness, whole, with its reasons.
@@ -959,7 +1024,7 @@ export class HubServer {
       frame = this.record(events);
       s.fail(e);
     }
-    if (frame) for (const c of this.clients) c.send(frame);
+    if (frame) this.sendToClients(frame);
     // Status dots are written after the commit, so a failed one leaves them to write next time (presence.ts).
     try {
       this.store.presenceNow.save();
@@ -1039,8 +1104,10 @@ export class HubServer {
       s.fail(e);
     }
     const text = JSON.stringify({ resume: answer } satisfies P.LiveResume);
-    if (text.length > RESUME_GZIP_OVER) ws.send(Bun.gzipSync(Buffer.from(text)));
-    else ws.send(text);
+    try {
+      if (text.length > RESUME_GZIP_OVER) ws.send(Bun.gzipSync(Buffer.from(text)));
+      else ws.send(text);
+    } catch {}
     s.set({ bytes: text.length });
     s.end();
   }
@@ -1051,16 +1118,40 @@ export class HubServer {
    */
   sayStopping(usualMs: number | undefined) {
     const frame = JSON.stringify([{ t: 'stopping', ...(usualMs !== undefined ? { usualMs } : {}) } satisfies P.ClientEvent]);
-    for (const c of this.clients)
-      try {
-        c.send(frame);
-      } catch {}
+    this.sendToClients(frame);
   }
 
   /** To every client, and into the journal: a frame that changed something ends with its position (docs/sync.md). */
   broadcast(events: P.ClientEvent[]) {
     const frame = this.record(events);
-    if (frame) for (const c of this.clients) c.send(frame);
+    if (frame) this.sendToClients(frame);
+  }
+
+  /** Fanout a serialized frame to every client, dropping slow or broken sockets so healthy clients are never disrupted. */
+  private sendToClients(frame: string) {
+    for (const c of [...this.clients]) {
+      try {
+        if (typeof c.getBufferedAmount === 'function' && c.getBufferedAmount() > this.wsMaxBufferedBytes) {
+          this.dropClient(c, 1008, 'slow consumer');
+          continue;
+        }
+        if (c.send(frame) === 0) {
+          this.dropClient(c, 1008, 'send dropped');
+        }
+      } catch {
+        this.dropClient(c, 1011, 'send failed');
+      }
+    }
+  }
+
+  private dropClient(c: ServerWebSocket<ClientData>, code: number, reason: string) {
+    const hadWatch = !!c.data?.watching;
+    this.clients.delete(c);
+    if (hadWatch) this.queue.watchChanged();
+    try {
+      if (typeof c.terminate === 'function') c.terminate();
+      else c.close?.(code, reason);
+    } catch {}
   }
 
   /** Into the journal, and the frame that carries it; null when there is nothing to send. */
@@ -1081,8 +1172,13 @@ export class HubServer {
         if (d.closed) return up.close();
         for (const b of d.queue) up.send(b);
         d.queue = [];
+        d.queuedBytes = 0;
       };
-      up.onmessage = (e) => ws.sendBinary(new Uint8Array(e.data as ArrayBuffer));
+      up.onmessage = (e) => {
+        try {
+          ws.sendBinary(new Uint8Array(e.data as ArrayBuffer));
+        } catch {}
+      };
       up.onclose = () => {
         try {
           ws.close();
@@ -1100,12 +1196,19 @@ export class HubServer {
       unix: d.socket,
       socket: {
         open(sock) {
+          if (d.closed) {
+            sock.end();
+            return;
+          }
           d.vnc = sock;
           for (const b of d.queue) sock.write(b);
           d.queue = [];
+          d.queuedBytes = 0;
         },
         data(_sock, data) {
-          ws.sendBinary(data);
+          try {
+            ws.sendBinary(data);
+          } catch {}
         },
         close() {
           try {
@@ -1346,7 +1449,7 @@ export class HubServer {
       if (!url && (typeof lv?.vncSocket !== 'string' || !lv.vncSocket.startsWith('/'))) return new Response('no live view for this account', { status: 404 });
       const proto = req.headers.get('sec-websocket-protocol');
       const headers = proto?.split(',').map((s) => s.trim()).includes('binary') ? { 'Sec-WebSocket-Protocol': 'binary' } : undefined;
-      const data: LiveViewData = url ? { kind: 'liveview', accountId: m[1], url, queue: [] } : { kind: 'liveview', accountId: m[1], socket: lv!.vncSocket as string, queue: [] };
+      const data: LiveViewData = url ? { kind: 'liveview', accountId: m[1], url, queue: [], queuedBytes: 0 } : { kind: 'liveview', accountId: m[1], socket: lv!.vncSocket as string, queue: [], queuedBytes: 0 };
       if (server.upgrade(req, { data, headers })) return undefined;
       return new Response('upgrade failed', { status: 400 });
     }
@@ -1422,15 +1525,41 @@ export class HubServer {
     if (path === '/api/bootstrap') {
       // A page that gave up waiting has asked again: building its answer would only hold up the one it waits for now.
       if (req.signal?.aborted) return new Response(null, { status: 499 });
+      const edgesInConversations = url.searchParams.get('edges') === 'spaces';
+      // Everything changed so far is in the journal, so the position below covers what this reads.
+      this.flush();
+      let base;
+      try {
+        base = await this.bootstrapThread.run({ edgesInConversations }, { signal: req.signal });
+      } catch (e) {
+        if (e instanceof BootstrapCalledOff) return new Response(null, { status: 499 });
+        throw e;
+      }
+      if (req.signal?.aborted) return new Response(null, { status: 499 });
       // Just after a start the first scores are still being worked out a slice at a time. The answer goes without them
       // rather than wait (15 s on the live hub) or work them all out here at once (a second or more of the hub's
       // thread): the page keeps the scores it has, and the whole list follows on the socket once they are in (main.ts).
       const attention = this.opts.attention;
       const scores = attention && attention.hasScores ? attention.list() : undefined;
-      // Everything changed so far is in the journal, so the position below covers what this reads.
-      this.flush();
       const calendar = this.opts.calendar?.link();
-      return ok({ ...s.bootstrap({ edgesInConversations: url.searchParams.get('edges') === 'spaces' }), ...(scores ? { attention: scores } : {}), devices: this.opts.devices?.list(), ...(this.opts.mail ? { mail: this.opts.mail.bootstrap() } : {}), requests: requestViews(s), sends: (({ t: _, ...q }) => q)(this.queue.event()), ...(calendar ? { calendar: calendar.view() } : {}), ...(this.opts.notices ? { notices: this.opts.notices.boot() } : {}), sync: s.journal.position(), boot: this.boot, ...(this.build ? { build: this.build } : {}) } satisfies P.Bootstrap);
+      return ok({
+        ...base.boot,
+        accounts: s.accounts().map((a) => s.accountView(a)),
+        categoryProvider: s.categoryProvider,
+        ...(s.accountsManager ? { accountsManager: s.accountsManager } : {}),
+        presence: s.presenceNow.list(),
+        now: Date.now(),
+        ...(scores ? { attention: scores } : {}),
+        devices: this.opts.devices?.list(),
+        ...(this.opts.mail ? { mail: this.opts.mail.bootstrap() } : {}),
+        requests: base.requests,
+        sends: (({ t: _, ...q }) => q)(this.queue.event()),
+        ...(calendar ? { calendar: calendar.view() } : {}),
+        ...(this.opts.notices ? { notices: this.opts.notices.boot() } : {}),
+        sync: base.sync ?? s.journal.position(),
+        boot: this.boot,
+        ...(this.build ? { build: this.build } : {}),
+      } satisfies P.Bootstrap);
     }
     // Plans the calendar found in chats, from the hub's cache (calendar.ts): the chips under messages.
     if (path === '/api/plans' && method === 'GET') {
@@ -2711,9 +2840,9 @@ export class HubServer {
         return ok();
       }
       try {
-        const r = this.opts.votes.mark(m[1], marks);
+        const r = this.opts.votes.mark(m[1], marks, undefined, { defer: true });
         // The same as Louder / Quieter on the loudness scale (loudlearn.ts): the old marks are its aliases.
-        this.opts.loud?.fromMark(m[1], marks);
+        this.opts.loud?.fromMark(m[1], marks, undefined, { defer: true });
         this.flush();
         return ok(r);
       } catch (e: any) {
@@ -2738,14 +2867,14 @@ export class HubServer {
       return ok(this.opts.scorecard.view(days));
     }
     if (path === '/api/triage/policy/relearn' && method === 'POST' && this.opts.votes) {
-      this.opts.votes.learn('you asked');
+      await this.opts.votes.learnAsync('you asked');
       return ok(this.opts.votes.view());
     }
     // Forget something the model learned, for good ({ rejected: true }), or let it be learned again.
     if ((m = path.match(/^\/api\/triage\/factors\/([^/]+)$/)) && method === 'POST' && this.opts.votes) {
       const b = await body<{ rejected?: boolean }>();
       if (typeof b.rejected !== 'boolean') return bad('Say rejected: true or false');
-      this.opts.votes.forget(decodeURIComponent(m[1]), b.rejected);
+      await this.opts.votes.forgetAsync(decodeURIComponent(m[1]), b.rejected);
       return ok(this.opts.votes.view());
     }
 
@@ -2859,15 +2988,27 @@ export class HubServer {
         const stream = new ReadableStream({
           pull(c) {
             let chunk = '';
-            for (let i = 0; i < 500; i++) {
-              const n = lines.next();
-              if (n.done) {
-                if (chunk) c.enqueue(enc.encode(chunk));
-                return c.close();
+            try {
+              for (let i = 0; i < 500; i++) {
+                const n = lines.next();
+                if (n.done) {
+                  if (chunk) c.enqueue(enc.encode(chunk));
+                  return c.close();
+                }
+                chunk += n.value + '\n';
               }
-              chunk += n.value + '\n';
+              c.enqueue(enc.encode(chunk));
+            } catch (e) {
+              try {
+                lines.return?.(undefined);
+              } catch {}
+              c.error(e);
             }
-            c.enqueue(enc.encode(chunk));
+          },
+          cancel() {
+            try {
+              lines.return?.(undefined);
+            } catch {}
           },
         });
         return new Response(stream, { headers: { 'content-type': 'application/x-ndjson', ...SAFE_HEADERS, 'content-disposition': `attachment; filename="${name}-${new Date().toISOString().slice(0, 10)}.jsonl"` } });
@@ -3862,10 +4003,7 @@ export class HubServer {
       void this.packed.packAll(next);
       // Pages check for the new build now; one not here checks when it starts. Not journaled.
       const frame = JSON.stringify([{ t: 'webBuild' } satisfies P.ClientEvent]);
-      for (const c of this.clients)
-        try {
-          c.send(frame);
-        } catch {}
+      this.sendToClients(frame);
     }
     return Response.json({ ok: true, dir: next });
   }

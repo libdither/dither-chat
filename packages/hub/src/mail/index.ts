@@ -235,9 +235,10 @@ export class MailHub {
     }
   }
 
-  /** Accounts whose access ended a day ago go, with everything of them. */
+  /** Accounts whose access ended a day ago go, with everything of them; old settled outbox rows are pruned too. */
   private sweep() {
     for (const id of this.store.goneBefore(this.now() - MAIL_LIMITS.goneMs)) this.deleteAccount(id);
+    this.outbox.prune();
   }
 
   private deleteAccount(id: string) {

@@ -181,7 +181,7 @@ class MailTriage {
         `SELECT t.message_id AS id FROM mail_triage t JOIN mail_message m ON m.id = t.message_id WHERE m.thread_id = ? AND t.decision != 'silent' ORDER BY m.received_at DESC LIMIT 1`,
         e.threadId,
       );
-      if (r) this.deps.votes.mark(r.id, { less: true });
+      if (r) this.deps.votes.mark(r.id, { less: true }, undefined, { defer: true });
     });
     this.seams();
     // The thread's newest decision goes with its view (the board's mail rows), and each message's with its own.
@@ -856,7 +856,7 @@ export const triageRoutes: MailRouter = (hub) => {
         const votes = t.votes;
         try {
           if (votes) {
-            const r = votes.mark(params[0], { less });
+            const r = votes.mark(params[0], { less }, undefined, { defer: true });
             votes.onMark?.(params[0], { less });
             return ok(r);
           }

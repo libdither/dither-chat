@@ -36,6 +36,7 @@ import { STOP_QUESTION, Triage, URGENT, type Judge } from './triage.ts';
 import { LoudLearner } from './loudlearn.ts';
 import { mergeBonds } from './bonds.ts';
 import { TriageVotes } from './votes.ts';
+import { dailyRetrain } from './retrain.ts';
 import { Scorecard, seedDemoScores } from './scorecard.ts';
 import { seedDemoCalibration } from './demo-calibration.ts';
 import { loadVapidKeys } from './webpush.ts';
@@ -140,11 +141,11 @@ const votes = new TriageVotes(store, triage);
 // One loudness scale (loudness.ts, docs/notifications.md): decides what sounds, shows silently, waits in the inbox, or stays unread.
 const loud = new LoudLearner(store);
 triage.loud = loud;
-loud.mark = (id, marks) => void votes.mark(id, marks);
+loud.mark = (id, marks) => void votes.mark(id, marks, undefined, { defer: true });
 loud.namer = votes.namer();
 // Notices' and mail's marks teach the scale too (loudlearn.ts otherExamples), and mail's own vote route says so.
 loud.others = (now) => votes.others.flatMap((o) => o.examples(now));
-votes.onMark = (id, marks) => loud.fromMark(id, marks);
+votes.onMark = (id, marks) => loud.fromMark(id, marks, undefined, { defer: true });
 /** When the last sound went out: a second one minutes later costs more (loudness.ts momentKeys). */
 let lastSoundAt: number | null = null;
 // For you (docs/foryou.md): served items and their events are logged only while the activity log is on.
@@ -434,13 +435,23 @@ setTimeout(() => void scorecard.run(), 3 * 60_000);
 setInterval(() => void scorecard.run(), 3_600_000);
 
 setInterval(
-  () =>
-    span('votes and calibration', {}, () => {
-      votes.daily();
-      loud.daily();
-      // The calibration feed: what came, once what you did with it is known (at most once an hour).
-      loud.feed.fill(loud.prefs());
-    }),
+  () => {
+    if (stopping) return;
+    void span('votes and calibration', {}, () =>
+      dailyRetrain(votes, loud)
+        .catch((e) => (console.error('triage: daily retrain failed', e), jobFailed('triage: daily retrain', e)))
+        .finally(() => {
+          if (stopping) return;
+          // The calibration feed: what came, once what you did with it is known (at most once an hour), using the newly refit model.
+          try {
+            loud.feed.fill(loud.prefs());
+          } catch (e) {
+            console.error('calibration: feed fill failed', e);
+            jobFailed('calibration: feed fill', e);
+          }
+        }),
+    );
+  },
   60_000,
 );
 
@@ -778,6 +789,8 @@ const shutdown = async () => {
   backup.stop();
   checkpoints.stop();
   stalls.stop();
+  votes.stop();
+  loud.stop();
   ranker.stop();
   attention.stop();
   mail.stop();

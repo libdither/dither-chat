@@ -147,6 +147,7 @@ CREATE TABLE IF NOT EXISTS conversation (
   UNIQUE (network, native_id)
 );
 CREATE INDEX IF NOT EXISTS conversation_parent ON conversation(parent_id);
+CREATE INDEX IF NOT EXISTS conversation_last_message ON conversation(last_message_at, id);
 
 -- Members of directs, groups and self chats. Big channels don't list members here.
 CREATE TABLE IF NOT EXISTS participant (
@@ -556,6 +557,7 @@ CREATE TABLE IF NOT EXISTS conv_feature (
   stale_at        INTEGER,                    -- an older message arrived at this time: fold again from the start once quiet
   state           TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS conv_feature_stale ON conv_feature(stale_at, conversation_id) WHERE stale_at IS NOT NULL;
 -- The same, per author you were addressed by in that conversation (a person, else an identity), so a reply rate
 -- can be had per person across all their conversations by summing.
 CREATE TABLE IF NOT EXISTS conv_author_feature (
@@ -1343,6 +1345,7 @@ CREATE TABLE IF NOT EXISTS send_queue (
 );
 CREATE INDEX IF NOT EXISTS send_queue_open ON send_queue(conversation_id, seq) WHERE state NOT IN ('sent', 'cancelled');
 CREATE INDEX IF NOT EXISTS send_queue_state ON send_queue(state, updated_at);
+CREATE INDEX IF NOT EXISTS send_queue_seq ON send_queue(seq);
 
 -- Frozen places (docs/servers.md "Frozen archives"): spaces or conversations with no live vantage whose stored
 -- messages remain readable and searchable in a read-only archive until rejoined or explicitly deleted.

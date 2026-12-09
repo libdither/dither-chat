@@ -100,3 +100,17 @@ assumptions the journal, the flush and attention rely on, for that small share. 
 1. Build the bootstrap in a reader worker (read-only connection, same bytes, same journal position).
 2. Move activity's and the rescore's big reads to read-only connections, as the ranker's are.
 3. Revisit a writer thread only if, after those, write statements lead the stall log's holds.
+
+## Status
+
+- **Bootstrap reader worker (`bootstrap-thread.ts` / `bootstrap-worker.ts`)**: `GET /api/bootstrap` now assembles the
+  read-only SQLite snapshot (including its matching `sync_epoch`/`sync_seq` position and message requests) inside one
+  read transaction on a dedicated read-only worker thread, while merging live in-memory overlays (accounts, presence,
+  attention, devices, mail, sends, calendar, notices) on the main thread. In-memory (`:memory:`) test databases fall
+  back transparently to the main thread.
+- **Mail search reader worker (`mail/search-thread.ts` / `mail/search-worker.ts`)**: local mail FTS5, substring
+  fallback, spell-correction, and snippet extraction run on a read-only worker thread with atomic request cancellation,
+  matching chat's `SearchThread` (with `:memory:` fallback).
+- **Retrain worker (`retrain.ts` / `retrain-worker.ts`)**: `gatherOutcomes` runs once per daily cycle for both triage
+  votes and loudness on a read-only worker, and per-click feedback retrains debounce/coalesce and fit off the main
+  thread.

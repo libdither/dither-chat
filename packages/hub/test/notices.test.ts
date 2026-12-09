@@ -137,6 +137,7 @@ function world(o: { judge?: (t: string) => Promise<number | null>; level?: 'read
   const notices = new Notices({ store, triage, votes, link: fake, deliver: (n) => (sent.push(n), o.sends?.() ?? true), clock });
   fake.addAccount(GH, 'github', 'GitHub', o.level ?? 'write');
   cleanup = () => {
+    votes.stop();
     store.db.close();
     rmSync(dir, { recursive: true, force: true });
   };
