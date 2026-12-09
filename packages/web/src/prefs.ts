@@ -95,7 +95,7 @@ export function parseStoredPrefs(raw: string | null): Prefs {
 }
 
 /** Unique optimistic send ID, preferring crypto.randomUUID with safe fallbacks for non-secure contexts. */
-export function newTempId(rng: Pick<Crypto, 'randomUUID' | 'getRandomValues'> | null = typeof crypto !== 'undefined' ? crypto : null): string {
+export function newTempId(rng: Partial<Pick<Crypto, 'randomUUID' | 'getRandomValues'>> | null = typeof crypto !== 'undefined' ? crypto : null): string {
   if (typeof rng?.randomUUID === 'function') return 'tmp-' + rng.randomUUID();
   if (typeof rng?.getRandomValues === 'function') {
     const b = rng.getRandomValues(new Uint8Array(16));

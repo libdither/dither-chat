@@ -6,13 +6,13 @@
  */
 import { expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { signal } from '@preact/signals';
 import { DEFAULT_PREFS, newTempId, parseStoredPrefs } from '../src/prefs.ts';
 import { themeById, tokens } from '../src/themes.ts';
+import { phoneMock } from './fixtures/phone.ts';
 import { stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
-mock.module('../src/phone.ts', () => ({ phone: signal(false), useLayer: () => {}, pushLayer: () => 0, dropLayer: () => {} }));
+mock.module('../src/phone.ts', phoneMock);
 const { applyTheme } = await import('../src/ui/Themes.tsx');
 const { sameDraft } = await import('../src/ui/mail/ComposerCard.tsx');
 
@@ -34,12 +34,13 @@ test('parseStoredPrefs recovers from corrupt or non-object localStorage and migr
 test('newTempId prefers crypto.randomUUID and falls back safely when unavailable', () => {
   const withUuid = newTempId({
     randomUUID: () => '11111111-2222-4333-8444-555555555555',
-    getRandomValues: (a) => a,
+    getRandomValues: (() => {
+      throw new Error('should prefer randomUUID');
+    }) as unknown as Crypto['getRandomValues'],
   });
   expect(withUuid).toBe('tmp-11111111-2222-4333-8444-555555555555');
 
   const withBytes = newTempId({
-    randomUUID: undefined as any,
     getRandomValues: (<T extends ArrayBufferView>(arr: T) => {
       new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength).fill(0xab);
       return arr;

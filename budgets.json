@@ -37,7 +37,7 @@
   },
   "web": {
     "startup.bytes": { "measured": 1066679, "budget": 1088013, "reason": "Lightweight Preact AppErrorBoundary and PaneErrorBoundary (ui/ErrorBoundary.tsx, errors.ts reportCaughtError), localStorage prefs/API JSON/WS frame crash guards, and snapshot persistNow single-flight lock" },
-    "startup.gzip": { "measured": 319617, "budget": 319620, "reason": "Hover shortcuts and the ` menu trigger (docs/menus.md \"Hover shortcuts\"): hoverkeys.ts, ui/HoverKeys.tsx, peekMenu/openHoverMenu and quick-reaction/submenu digit keys in ContextMenu.tsx, and quick-jump/hint entries in menus.tsx and Organize.tsx" },
+    "startup.gzip": { "measured": 319637, "budget": 326030, "reason": "Lightweight Preact AppErrorBoundary and PaneErrorBoundary (ui/ErrorBoundary.tsx, errors.ts reportCaughtError), localStorage prefs/API JSON/WS frame crash guards, and snapshot persistNow single-flight lock" },
     "startup.files": { "measured": 4, "budget": 4 },
     "html/index.html.bytes": { "measured": 8078, "budget": 8181, "reason": "index.html's socket asks from the snapshot's journal position (read from localStorage), so the hub's catch-up comes as the socket's first frame (docs/sync.md, On the socket)" },
     "html/index.html.gzip": { "measured": 3200, "budget": 3208 },
