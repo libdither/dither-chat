@@ -30,6 +30,7 @@ import { selfIdentities } from '../src/embeddings.ts';
 import type * as P from '@dither-chat/protocol';
 import { Attention, RESCORE_STEP } from '../src/attention.ts';
 import { startCheckpointer } from '../src/checkpoint.ts';
+import { ErrorLog, setErrorLog, type ErrorRecord } from '../src/errors.ts';
 import { memTempDir } from './fixtures/memdir.ts';
 import { CACHE_STEP, pruneMediaCache, pruneMediaCacheSteps } from '../src/housekeeping.ts';
 import { HubServer } from '../src/server.ts';
@@ -447,6 +448,57 @@ describe('checkpoints', () => {
         d.stop();
       }
     } finally {
+      store.db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a failing checkpointer reports through errors.ts without throwing an uncaught exception', async () => {
+    const dir = memTempDir('dither-stalls-checkpoint-err-');
+    const file = join(dir, 'hub.sqlite');
+    const store = new Store(file, (raw) => raw ?? null);
+    const records: ErrorRecord[] = [];
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: unknown) => void uncaught.push(e);
+    process.on('uncaughtException', onUncaught);
+    let resolveFail!: () => void;
+    let resolveFallback!: () => void;
+    const failedReported = new Promise<void>((r) => (resolveFail = r));
+    const fallbackReported = new Promise<void>((r) => (resolveFallback = r));
+    setErrorLog(
+      new ErrorLog((rec) => {
+        records.push(rec);
+        if (rec.where === 'checkpoint') resolveFail();
+        if (rec.where === 'checkpoint worker') resolveFallback();
+      }),
+    );
+    const logs: string[] = [];
+    try {
+      const badFile = join(dir, 'corrupt.sqlite');
+      writeFileSync(badFile, 'not a sqlite database');
+      const c1 = startCheckpointer(store.db, badFile, { everyMs: 1, log: (l) => void logs.push(l) });
+      try {
+        await failedReported;
+        expect(c1.stats.failed).toBeGreaterThanOrEqual(1);
+      } finally {
+        c1.stop();
+      }
+      expect(records.some((r) => r.source === 'job' && r.where === 'checkpoint' && r.name === 'SQLiteError')).toBe(true);
+
+      // Unopenable path crashes the worker, exercising fallBack's reportError and wal_autocheckpoint restoration.
+      const c2 = startCheckpointer(store.db, join(dir, 'missing-dir', 'hub.sqlite'), { everyMs: 1, log: (l) => void logs.push(l) });
+      try {
+        await fallbackReported;
+        const pages = (store.db.query('PRAGMA wal_autocheckpoint').get() as { wal_autocheckpoint: number }).wal_autocheckpoint;
+        expect(pages).toBe(1000);
+      } finally {
+        c2.stop();
+      }
+      expect(records.some((r) => r.source === 'job' && r.where === 'checkpoint worker' && r.name === 'Error')).toBe(true);
+      expect(uncaught).toEqual([]);
+    } finally {
+      setErrorLog(null);
+      process.off('uncaughtException', onUncaught);
       store.db.close();
       rmSync(dir, { recursive: true, force: true });
     }

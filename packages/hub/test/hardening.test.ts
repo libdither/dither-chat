@@ -501,6 +501,35 @@ describe('upkeep', () => {
     expect(statSync(to!).mode & 0o077).toBe(0);
   });
 
+  test('a nightly copy keeps message_fts intact after deletions and rebuilds drifted FTS entries', async () => {
+    const d = join(dir, 'fts-backup');
+    mkdirSync(d);
+    const s = new Store(join(d, 'hub.sqlite'), mediaSigner('s'));
+    const acc = s.createAccount({ network: 'matrix', label: 'm', color: '#000', adapter: 'matrix' });
+    s.ingest(acc, { t: 'conversation', conversation: { nativeId: 'room', shape: 'group', name: 'Room' } });
+    s.ingest(acc, { t: 'message', message: { nativeId: 'm1', conversation: 'room', author: 'ann', ts: 1_700_000_001_000, body: 'deleted alpha token' } });
+    s.ingest(acc, { t: 'message', message: { nativeId: 'm2', conversation: 'room', author: 'ann', ts: 1_700_000_002_000, body: 'kept beta token' } });
+    s.ingest(acc, { t: 'message', message: { nativeId: 'm3', conversation: 'room', author: 'ann', ts: 1_700_000_003_000, body: 'kept gamma token' } });
+    s.db.exec(`DELETE FROM message WHERE native_id = 'm1'`);
+    // Simulate drifted FTS state (as from compacted message.rowid) to prove vacuumInto rebuilds message_fts in the copy.
+    s.db.exec(`INSERT INTO message_fts(message_fts) VALUES ('delete-all')`);
+    const to = await new NightlyBackup({ dataDir: d, db: join(d, 'hub.sqlite') }).tick(true);
+    s.db.close();
+    expect(to).not.toBeNull();
+    const copy = new Database(to!);
+    try {
+      expect(() => copy.exec(`INSERT INTO message_fts(message_fts) VALUES ('integrity-check')`)).not.toThrow();
+      const hits = (q: string) =>
+        (copy.query(`SELECT m.native_id FROM message_fts JOIN message m ON m.rowid = message_fts.rowid WHERE message_fts MATCH ? ORDER BY m.native_id`).all(q) as { native_id: string }[]).map((r) => r.native_id);
+      expect(hits('alpha')).toEqual([]);
+      expect(hits('beta')).toEqual(['m2']);
+      expect(hits('gamma')).toEqual(['m3']);
+      expect(hits('token')).toEqual(['m2', 'm3']);
+    } finally {
+      copy.close();
+    }
+  });
+
   test('an adapter log past its size is rotated', () => {
     const d = join(dir, 'accounts', 'acc_1');
     mkdirSync(d, { recursive: true });

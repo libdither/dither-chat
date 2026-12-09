@@ -80,18 +80,22 @@ interface CallSink {
   onAdapterGone(accountId: string): void;
 }
 
-/** Another connection held the database past busy_timeout (SQLITE_BUSY). */
-const isBusy = (e: unknown) => (e as { code?: string } | null)?.code === 'SQLITE_BUSY';
+/** Another connection held the database past busy_timeout (SQLITE_BUSY or any SQLITE_BUSY_* subtype). */
+const isBusy = (e: unknown) => {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code.startsWith('SQLITE_BUSY');
+};
 /**
  * Why a write failed for a reason outside the event itself, or null for a fault of the event's own (a bad record).
- * Locked (SQLITE_BUSY), the disk full (SQLITE_FULL), a file that could not be opened or written (SQLITE_CANTOPEN,
- * SQLITE_IOERR_*), or no memory: the same event goes in once that passes, so it is held, never skipped. On most of
- * these SQLite may roll the whole transaction back by itself, so nothing after it in the batch is applied either.
+ * Locked (SQLITE_BUSY / SQLITE_BUSY_*), the disk full (SQLITE_FULL), a file that could not be opened or written
+ * (SQLITE_CANTOPEN, SQLITE_IOERR_*), or no memory: the same event goes in once that passes, so it is held, never
+ * skipped. On most of these SQLite may roll the whole transaction back by itself, so nothing after it in the batch is
+ * applied either.
  */
 function heldFor(e: unknown): string | null {
   const code = (e as { code?: unknown } | null)?.code;
   if (typeof code !== 'string') return null;
-  if (code === 'SQLITE_BUSY') return 'the database is locked';
+  if (code.startsWith('SQLITE_BUSY')) return 'the database is locked';
   if (code === 'SQLITE_FULL' || code === 'SQLITE_NOMEM' || code === 'SQLITE_CANTOPEN' || code.startsWith('SQLITE_IOERR')) return `the database could not be written (${(e as Error).message})`;
   return null;
 }
@@ -483,34 +487,53 @@ export class Supervisor {
   private applyNow(accountId: string, events: P.AdapterEvent[]) {
     let busyAt = -1;
     let why = 'the database is locked';
+    const fresh: string[] = [];
     try {
-      timedWrite(`adapter events (${events.length})`, () => this.store.db.transaction(() => {
-        for (let i = 0; i < events.length; i++) {
-          let r: { held: string } | void;
-          try {
-            r = this.handle(accountId, events[i]);
-          } catch (e) {
-            console.error(`[${accountId}] ${events[i].t} failed:`, e);
-            jobFailed('adapter event', e, { account: accountId, event: events[i].t });
-            this.tell((w) => w.lost(accountId, [events[i]], String((e as Error)?.message ?? e).slice(0, 200)));
-            continue;
-          }
-          if (r) {
-            busyAt = i;
-            why = r.held;
-            return;
-          }
-        }
-      })());
+      // BEGIN IMMEDIATE: ingest reads before writing, so a deferred transaction can abort at once with
+      // SQLITE_BUSY_SNAPSHOT if another connection commits in between. Immediate waits for busy_timeout instead.
+      timedWrite(`adapter events (${events.length})`, () =>
+        this.store.db
+          .transaction(() => {
+            for (let i = 0; i < events.length; i++) {
+              let r: { held: string } | { fresh: string[] } | void;
+              try {
+                r = this.handle(accountId, events[i]);
+              } catch (e) {
+                console.error(`[${accountId}] ${events[i].t} failed:`, e);
+                jobFailed('adapter event', e, { account: accountId, event: events[i].t });
+                this.tell((w) => w.lost(accountId, [events[i]], String((e as Error)?.message ?? e).slice(0, 200)));
+                continue;
+              }
+              if (r && 'held' in r) {
+                busyAt = i;
+                why = r.held;
+                return;
+              }
+              if (r && 'fresh' in r) fresh.push(...r.fresh);
+            }
+          })
+          .immediate(),
+      );
     } catch (e) {
       // The transaction itself failed (the lock at its commit, a full disk): none of them is in. Held, not lost.
       busyAt = 0;
+      fresh.length = 0;
       if (!isBusy(e)) {
         why = `their commit failed (${(e as Error)?.message ?? e})`;
         console.error(`[${accountId}] applying ${events.length} events failed:`, e);
       }
     }
     const applied = busyAt < 0 ? events.length : busyAt;
+    // Only notify onFresh once the transaction has committed, so a rollback never starts triage on uncommitted ids,
+    // and before onApplied / barriers so listeners see both committed rows and fresh notifications.
+    if (fresh.length) {
+      try {
+        this.opts.onFresh(fresh);
+      } catch (e) {
+        console.error(`[${accountId}] triage of ${fresh.length} new messages could not start:`, e);
+        jobFailed('triage: start', e, { account: accountId });
+      }
+    }
     this.onApplied?.(applied);
     // Committed: the barriers among them are passed (one in a transaction that failed is held with it).
     if (this.barriers.size)
@@ -724,8 +747,8 @@ export class Supervisor {
     return n;
   }
 
-  /** One event. `held`: the database could not take it for now (locked, disk full) and nothing of it was applied. */
-  protected handle(accountId: string, ev: P.AdapterEvent): { held: string } | void {
+  /** One event. `held`: the database could not take it for now (locked, disk full) and nothing of it was applied. `fresh`: new live message ids to pass to onFresh once committed. */
+  protected handle(accountId: string, ev: P.AdapterEvent): { held: string } | { fresh: string[] } | void {
     // A barrier (`settled`): passed once its transaction commits, in applyNow.
     if ((ev as { t: string }).t === BARRIER) return;
     if (ev.t === 'reply') {
@@ -766,12 +789,7 @@ export class Supervisor {
       return;
     }
     if (ev.t === 'conversation') this.tell((w) => w.conversation(accountId, ev.conversation));
-    try {
-      if (fresh.length) this.opts.onFresh(fresh);
-    } catch (e) {
-      console.error(`[${accountId}] triage of ${fresh.length} new messages could not start:`, e);
-      jobFailed('triage: start', e, { account: accountId });
-    }
+    if (fresh.length) return { fresh };
   }
 
   online(id: string): boolean {

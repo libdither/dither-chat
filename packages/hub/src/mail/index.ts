@@ -250,6 +250,12 @@ export class MailHub {
 
   // ---------------------------------------------------------- for the server
 
+  /** Whether anything changed since the last flush (cheap in-memory check for server.ts flush). */
+  get dirty(): boolean {
+    const d = this.store.dirty;
+    return d.access || d.accounts.size > 0 || d.mailboxes.size > 0 || d.threads.size > 0 || d.threadsRemoved.size > 0 || d.progress.size > 0 || this.outbox.hasDirty;
+  }
+
   /** What changed since the last flush, as the page's events (server.ts flush). */
   flush(): P.ClientEvent[] {
     // The threads that changed, before the store's flush clears them: people's chats by email follow (places.ts).
