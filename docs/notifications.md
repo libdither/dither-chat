@@ -361,7 +361,7 @@ Code: `packages/hub/src/triage.ts` (chat decision, rules), `loudness.ts` (the lo
 (shared feature extraction and mail/notices marks), `labels.ts` (outcomes), `interact.ts` (who wrote when),
 `delivery.ts` (one notification per conversation), `notify.ts` (sending), `main.ts` (`judgeLate`, `alertJudge`),
 `attention.ts` and `rank.ts` (the inbox, [inbox.md](inbox.md)), `mail/triage.ts` (mail); `scripts/loudness-replay.ts`
-(the offline replay); `packages/web/src/ui/Loudness.tsx`, `ui/HowItSorts.tsx`, `public/sw.js`;
+and `scripts/unified-value-replay.ts` (offline replays); `packages/web/src/ui/Loudness.tsx`, `ui/HowItSorts.tsx`, `public/sw.js`;
 `apps/android/.../Notifications.kt` ([android.md](android.md)).
 
 ## The decision

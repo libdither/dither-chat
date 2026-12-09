@@ -160,10 +160,12 @@ export function endorsedMultiplier(
       m0 = Math.min(part.recent > 0.2 ? 1.1 : 1.0, Math.max(0.15, base));
       if (facts.novel) m0 = Math.max(m0, 0.85);
     } else if (kind === 'automated') {
-      m0 = Math.min(1.1, Math.max(0.08, 0.1 + 0.45 * openAffinity + 0.9 * lift));
+      m0 = Math.min(1.1, Math.max(0.06, 0.06 + 0.4 * openAffinity + 0.88 * lift));
     } else {
-      // newsletter: reading affinity lifts up to neutral 1.0 (anti-Goodhart), low-open blasts stay low.
-      m0 = Math.min(1.0, Math.max(0.06, 0.06 + 0.85 * openAffinity + 0.35 * lift));
+      // newsletter: reading affinity above a modest floor lifts toward neutral 1.0 (anti-Goodhart);
+      // rarely-opened blasts stay below ROW_COST_MIN.
+      const engagedOpen = Math.max(0, openAffinity - 0.12);
+      m0 = Math.min(1.0, Math.max(0.03, 0.03 + 0.78 * engagedOpen + 0.22 * lift));
     }
     if (facts.keyword) m0 = Math.max(m0, 0.85);
     if (opts.spoofed) m0 *= 0.35;
@@ -289,13 +291,14 @@ export function mailWaitVector(opts: {
   if (opts.code && !opts.spoofed) return [0.95, 0.04, 0.01, 0];
   const stop = Math.max(0, Math.min(1, opts.stopNow ?? 0));
   const act = Math.max(0, Math.min(1, opts.actionOrInvite ?? 0));
-  if (opts.mailKind === 'newsletter' && stop < 0.15 && act < 0.5) {
+  if (opts.mailKind === 'newsletter' && stop < 0.65) {
     return [0.002, 0.008, 0.04, 0.95];
   }
   // Map stopNow (same scale as chat's STOP_QUESTION, where >= 0.05..0.2 is time-sensitive) into fast buckets.
+  const actShift = opts.mailKind === 'automated' ? Math.max(0, act - 0.35) / 0.65 : act;
   const fast = Math.min(0.9, stop * 2.2 + (opts.urgent ? 0.18 : 0));
   const w10 = Math.min(0.85, fast * 0.65);
-  const w60 = Math.min(0.85 - w10, fast * 0.35 + act * 0.25 + (opts.reply ? 0.08 : 0));
+  const w60 = Math.min(0.85 - w10, fast * 0.35 + actShift * 0.25 + (opts.reply ? 0.08 : 0));
   const w360 = Math.min(0.95 - w10 - w60, (opts.mailKind === 'direct' ? 0.22 : 0.1) + act * 0.45 + (opts.reply ? 0.15 : 0));
   const w7d = Math.max(0.01, 1 - w10 - w60 - w360);
   const sum = w10 + w60 + w360 + w7d;
