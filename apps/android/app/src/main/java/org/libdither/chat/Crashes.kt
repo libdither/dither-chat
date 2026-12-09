@@ -98,11 +98,27 @@ object Crashes {
      */
     fun list(c: Context): JSONArray = list(File(c.filesDir, FILE))
 
-    /** Alias kept for backwards compatibility; non-destructive until acknowledged by [done]. */
-    fun take(c: Context): JSONArray = list(c)
+    /**
+     * Legacy destructive read-and-delete of waiting crash reports, used when an older web page omits
+     * `crashAck` in `hello` so it does not re-upload the same crashes in a loop.
+     */
+    fun take(c: Context): JSONArray = take(File(c.filesDir, FILE))
+
+    /** Reads waiting crashes non-destructively when [crashAck] is negotiated, or destructively for older pages. */
+    fun pending(c: Context, crashAck: Boolean): JSONArray = pending(File(c.filesDir, FILE), crashAck)
 
     /** Removes only crashes whose `id` is in [ids]; deletes the file once empty. Returns count removed. */
     fun done(c: Context, ids: Collection<String>): Int = done(File(c.filesDir, FILE), ids)
+
+    internal fun pending(f: File, crashAck: Boolean): JSONArray = if (crashAck) list(f) else take(f)
+
+    internal fun take(f: File): JSONArray {
+        synchronized(this) {
+            val list = read(f)
+            f.delete()
+            return list
+        }
+    }
 
     internal fun list(f: File): JSONArray {
         synchronized(this) {

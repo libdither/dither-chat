@@ -238,7 +238,14 @@ export function validateAdapterEvent(frame: unknown): ValidationResult<AdapterEv
   return { ok: true, value: frame as AdapterEvent };
 }
 
-/** Validate an inbound hub -> adapter command (`AdapterCommand` / `HubCommand`) frame. */
+/**
+ * Validate an inbound hub -> adapter command (`AdapterCommand` / `HubCommand`) frame.
+ *
+ * Only hub chat commands are accepted here (for example, `answer` is the chat request-answer
+ * command `{ t: 'answer', id, request, answer }`). Links running under `dither-accounts`'s
+ * manager must intercept manager-only control frames (`manager-going`, `{ t: 'answer', aid, ... }`)
+ * before calling `validateHubCommand`.
+ */
 export function validateHubCommand(frame: unknown): ValidationResult<AdapterCommand> {
   if (!isObj(frame)) return { ok: false, error: 'command must be a JSON object' };
   const t = frame.t;

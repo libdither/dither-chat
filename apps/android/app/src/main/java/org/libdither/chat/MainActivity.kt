@@ -787,21 +787,21 @@ class MainActivity : Activity() {
             UnifiedPush.tryUseCurrentOrDefaultDistributor(this) { ok ->
                 runOnUiThread {
                     if (ok) {
-                        Push.setPendingRegisterRid(rid)
+                        Push.addPendingRegisterRid(rid)
                         return@runOnUiThread Push.register(this)
                     }
                     val all = UnifiedPush.getDistributors(this)
                     when (all.size) {
                         0 -> b.send(Bridge.withRid(Push.error("No UnifiedPush distributor is installed. Install one, such as ntfy, and try again."), rid))
                         1 -> UnifiedPush.saveDistributor(this, all[0]).also {
-                            Push.setPendingRegisterRid(rid)
+                            Push.addPendingRegisterRid(rid)
                             Push.register(this)
                         }
                         else -> AlertDialog.Builder(this)
                             .setTitle("Push through")
                             .setItems(all.map(::appLabel).toTypedArray()) { _, i ->
                                 UnifiedPush.saveDistributor(this, all[i])
-                                Push.setPendingRegisterRid(rid)
+                                Push.addPendingRegisterRid(rid)
                                 Push.register(this)
                             }
                             .setOnCancelListener { b.send(Bridge.withRid(Push.error("No distributor picked."), rid)) }

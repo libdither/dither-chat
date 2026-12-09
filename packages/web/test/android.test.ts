@@ -103,10 +103,71 @@ describe('android bridge unified rid RPC', () => {
     expect(err.message).toBe('No distributor');
     expect(err.data.pkg).toBe('org.example.push');
   });
+
+  test('ask() ignores rid-less broadcasts once the APK advertises a rid-capable bridge', async () => {
+    const { port, sent, deliver } = fakePort();
+    const bridge = createAndroidBridge(port);
+    bridge.connect();
+
+    // New APK announces crashes.done (and therefore rid-correlated bridge RPCs).
+    deliver({ t: 'info', version: '1.3.0', distributors: [], opens: ['crashes.done'] });
+
+    let settled = false;
+    const p = bridge.ask<{ endpoint: string }>({ t: 'push.register', vapid: 'v1' }, 'push').then((r) => {
+      settled = true;
+      return r;
+    });
+    const rid = sent[0].rid as number;
+
+    // An unrelated rid-less broadcast (e.g. push status on hello/unregister) updates the signal but must NOT settle ask().
+    deliver({ t: 'push', endpoint: null });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(bridge.push.value).toBeNull();
+    expect(settled).toBe(false);
+
+    // Only the matching rid reply settles the pending ask().
+    deliver({ t: 'push', rid, endpoint: 'https://push.example/corr', p256dh: 'pk', auth: 'ak' });
+    expect((await p).endpoint).toBe('https://push.example/corr');
+    expect(settled).toBe(true);
+  });
 });
 
 describe('two-phase crashes.done acknowledgement', () => {
-  test('acknowledges only crash IDs whose upload succeeded and keeps failed crashes on disk', async () => {
+  test('hello() advertises crashAck: 1 and legacy crashes without ids upload without sending crashes.done', async () => {
+    const { port, sent, deliver } = fakePort();
+    const realFetch = globalThis.fetch;
+    const seen: any[] = [];
+    let uploaded!: () => void;
+    const uploadDone = new Promise<void>((r) => (uploaded = r));
+
+    globalThis.fetch = ((_url: string, init: RequestInit) => {
+      seen.push(JSON.parse(String(init.body)));
+      uploaded();
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }) as typeof fetch;
+
+    try {
+      const bridge = createAndroidBridge(port);
+      bridge.connect();
+      bridge.hello();
+      expect(sent[0]).toEqual({ t: 'hello', crashAck: 1 });
+
+      // Older APK does not list crashes.done and sends crashes without ids (already deleted via legacy take()).
+      deliver({ t: 'info', version: '1.0.0', distributors: [], opens: ['camera'] });
+      deliver({ t: 'crashes', list: [{ where: '/android/old', name: 'Boom', message: 'legacy' }] });
+
+      await uploadDone;
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(seen).toHaveLength(1);
+      expect(sent.some((m) => m.t === 'crashes.done')).toBe(false);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  test('acknowledges accepted and non-429 4xx crashes while keeping 429, 5xx, and network errors on disk', async () => {
     const { port, sent, deliver } = fakePort();
     const realFetch = globalThis.fetch;
     const seenBodies: any[] = [];
@@ -124,6 +185,9 @@ describe('two-phase crashes.done acknowledgement', () => {
       const body = JSON.parse(String(init.body));
       seenBodies.push(body);
       if (body.where === '/android/ok') return Promise.resolve(new Response(null, { status: 204 }));
+      if (body.where === '/android/400') return Promise.resolve(new Response('bad request', { status: 400 }));
+      if (body.where === '/android/422') return Promise.resolve(new Response('invalid', { status: 422 }));
+      if (body.where === '/android/429') return Promise.resolve(new Response('slow down', { status: 429 }));
       if (body.where === '/android/500') return Promise.resolve(new Response('fail', { status: 500 }));
       return Promise.reject(new Error('network offline'));
     }) as typeof fetch;
@@ -136,15 +200,18 @@ describe('two-phase crashes.done acknowledgement', () => {
         t: 'crashes',
         list: [
           { id: 'cr_ok', where: '/android/ok', name: 'Boom', message: 'first' },
+          { id: 'cr_400', where: '/android/400', name: 'Boom', message: 'bad' },
+          { id: 'cr_422', where: '/android/422', name: 'Boom', message: 'unproc' },
+          { id: 'cr_429', where: '/android/429', name: 'Boom', message: 'rate-limited' },
           { id: 'cr_500', where: '/android/500', name: 'Boom', message: 'second' },
           { id: 'cr_net', where: '/android/net', name: 'Boom', message: 'third' },
         ],
       });
 
       await doneSent;
-      expect(seenBodies).toHaveLength(3);
+      expect(seenBodies).toHaveLength(6);
       const ack = sent.find((m) => m.t === 'crashes.done');
-      expect(ack).toEqual({ t: 'crashes.done', ids: ['cr_ok'] });
+      expect(ack).toEqual({ t: 'crashes.done', ids: ['cr_ok', 'cr_400', 'cr_422'] });
     } finally {
       globalThis.fetch = realFetch;
     }

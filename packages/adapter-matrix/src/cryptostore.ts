@@ -7,7 +7,7 @@
  * The write happens inside the transaction's `complete` event, synchronously, before the
  * library's continuation runs. So by the time it acts on a commit (say, a ratchet advance
  * that is about to leave as a to-device message), that commit is on disk. Olm sessions must
- * never go backwards, which is also why this file syncs harder than matrix.sqlite does.
+ * never go backwards, which is why this file uses `PRAGMA synchronous = FULL`.
  *
  * Only the public IndexedDB surface is wrapped (put, add, delete, clear, cursor update and
  * delete), and fake-indexeddb is pinned to an exact version. The values are already encrypted

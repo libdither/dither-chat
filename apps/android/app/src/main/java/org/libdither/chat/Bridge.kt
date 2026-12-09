@@ -51,7 +51,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
     internal data class FilesQuery(val rid: Any?, val path: String, val query: String?, val recent: Boolean)
 
     internal interface Handler {
-        fun onHello(channel: BridgeChannel)
+        fun onHello(channel: BridgeChannel, crashAck: Boolean)
         fun onArrivedDone(upTo: Long)
         fun onCrashesList(rid: Any?, channel: BridgeChannel)
         fun onCrashesDone(ids: List<String>, rid: Any?, channel: BridgeChannel)
@@ -102,6 +102,8 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             val rid = m.opt("rid")
             return if (rid == null || rid === JSONObject.NULL) null else rid
         }
+
+        internal fun parseCrashAck(m: JSONObject): Boolean = m.optInt("crashAck", 0) >= 1
 
         internal fun withRid(o: JSONObject, rid: Any?): JSONObject {
             if (rid != null && rid !== JSONObject.NULL) o.put("rid", rid)
@@ -156,7 +158,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             when (val t = m.optString("t")) {
                 "hello" -> {
                     attach()
-                    handler.onHello(channel)
+                    handler.onHello(channel, parseCrashAck(m))
                     channel.flushQueue()
                 }
                 "arrived.done" -> handler.onArrivedDone(m.optLong("upTo"))
@@ -203,7 +205,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
     private val channel = BridgeChannel()
 
     private val handler = object : Handler {
-        override fun onHello(channel: BridgeChannel) {
+        override fun onHello(channel: BridgeChannel, crashAck: Boolean) {
             // A new page (first load, or a reload for an update): it replaces the old one's channel, and says again
             // whether it keeps the keyboard's room itself.
             activity.pageKeyboard = false
@@ -213,9 +215,10 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             channel.send(info())
             channel.send(Push.status(activity))
             channel.send(Uploads.state(activity))
-            // What took the app down since a page last heard (Crashes.kt): sent non-destructively; deleted only after
-            // the web page acknowledges upload via `crashes.done`.
-            Crashes.list(activity).takeIf { it.length() > 0 }?.let { channel.send(JSONObject().put("t", "crashes").put("list", it)) }
+            // What took the app down since a page last heard (Crashes.kt): only read non-destructively when
+            // the web page advertises `crashAck >= 1` in `hello`; older pages fall back to legacy destructive
+            // `take()` so persisted crashes aren't re-uploaded forever.
+            Crashes.pending(activity, crashAck).takeIf { it.length() > 0 }?.let { channel.send(JSONObject().put("t", "crashes").put("list", it)) }
             // What pushes brought since the hub last caught this app up (Arrived.kt): shown before it answers. Read
             // off the main thread; always sent, so the page knows there is nothing more to come.
             Arrived.work.execute {

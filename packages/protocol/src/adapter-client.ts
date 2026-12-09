@@ -18,12 +18,14 @@ import { PROTOCOL_VERSION, type AdapterCommand, type AdapterEvent } from './adap
 import { readSecretFile, writeSecretFile } from './secret-file.ts';
 import { validateHubCommand } from './validate.ts';
 
-/** O(1) bounded circular ring queue that evicts the oldest entry on overflow and tracks eviction count. */
+/** O(1) bounded circular ring queue that evicts the oldest entry on overflow and tracks eviction count & timestamp. */
 export class RingQueue<T> {
   private buf: (T | undefined)[] = [];
+  private times: number[] = [];
   private head = 0;
   private count = 0;
   private evicted = 0;
+  private oldestEvictedAt: number | null = null;
 
   constructor(readonly capacity: number) {
     if (!Number.isInteger(capacity) || capacity < 1) throw new RangeError('RingQueue capacity must be a positive integer');
@@ -37,19 +39,36 @@ export class RingQueue<T> {
     return this.evicted;
   }
 
-  /** Appends an item in O(1). Returns true if the oldest item was evicted to make room. */
-  push(item: T): boolean {
-    if (this.buf.length === 0) this.buf = new Array<T | undefined>(this.capacity);
+  /** Original enqueue timestamp (ms) of the oldest evicted item since the last drain, or null if none. */
+  get droppedFrom(): number | null {
+    return this.oldestEvictedAt;
+  }
+
+  /** Appends an item in O(1), recording its enqueue timestamp. Returns true if the oldest item was evicted. */
+  push(item: T, at = Date.now()): boolean {
+    if (this.buf.length === 0) {
+      this.buf = new Array<T | undefined>(this.capacity);
+      this.times = new Array<number>(this.capacity);
+    }
     if (this.count === this.capacity) {
+      if (this.oldestEvictedAt === null) this.oldestEvictedAt = this.times[this.head]!;
       this.buf[this.head] = item;
+      this.times[this.head] = at;
       this.head = (this.head + 1) % this.capacity;
       this.evicted++;
       return true;
     }
     const tail = (this.head + this.count) % this.capacity;
     this.buf[tail] = item;
+    this.times[tail] = at;
     this.count++;
     return false;
+  }
+
+  /** Returns the oldest item without removing it, or undefined if empty. */
+  peek(): T | undefined {
+    if (this.count === 0) return undefined;
+    return this.buf[this.head];
   }
 
   /** Removes and returns the oldest item in O(1), or undefined if empty. */
@@ -62,14 +81,16 @@ export class RingQueue<T> {
     if (this.count === 0) {
       this.head = 0;
       this.buf = [];
+      this.times = [];
     }
     return item;
   }
 
-  /** Returns and resets the number of evicted items since the last drain. */
+  /** Returns and resets the number of evicted items (and oldest evicted timestamp) since the last drain. */
   takeDropped(): number {
     const n = this.evicted;
     this.evicted = 0;
+    this.oldestEvictedAt = null;
     return n;
   }
 }
@@ -99,6 +120,11 @@ export interface LinkOptions {
 
 const MAX_QUEUE = 100_000;
 
+interface QueuedFrame {
+  raw: string;
+  type?: AdapterEvent['t'];
+}
+
 export function linkHub(opts: LinkOptions): HubLink {
   const env = (k: string) => {
     const v = process.env[k];
@@ -108,20 +134,29 @@ export function linkHub(opts: LinkOptions): HubLink {
   const url = `${env('DITHER_HUB_URL')}?account=${encodeURIComponent(env('DITHER_ACCOUNT_ID'))}&token=${encodeURIComponent(env('DITHER_ADAPTER_TOKEN'))}`;
   const accountDir = env('DITHER_ACCOUNT_DIR');
   const config = JSON.parse(process.env.DITHER_ACCOUNT_CONFIG || '{}');
-  const queue = new RingQueue<string>(opts.maxQueue ?? MAX_QUEUE);
-  let droppedSince = 0;
+  const queue = new RingQueue<QueuedFrame>(opts.maxQueue ?? MAX_QUEUE);
   let ws: WebSocket | null = null;
   let open = false;
   let closed = false;
   let attempt = 0;
 
-  const enqueue = (s: string) => {
-    if (queue.push(s) && droppedSince === 0) droppedSince = Date.now();
+  const canSend = (sock: WebSocket | null): sock is WebSocket =>
+    open && sock !== null && ws === sock && sock.readyState === WebSocket.OPEN;
+
+  const trySend = (sock: WebSocket, raw: string): boolean => {
+    if (!canSend(sock)) return false;
+    try {
+      sock.send(raw);
+      return true;
+    } catch {
+      open = false;
+      return false;
+    }
   };
 
-  const send = (s: string) => {
-    if (open && ws) ws.send(s);
-    else enqueue(s);
+  const send = (raw: string, type?: AdapterEvent['t']) => {
+    if (ws && trySend(ws, raw)) return;
+    queue.push({ raw, type });
   };
 
   const connect = () => {
@@ -135,25 +170,31 @@ export function linkHub(opts: LinkOptions): HubLink {
       // Strict post-hello ordering: let onConnect emit hello/status first, then announce any
       // dropped-event gap, then drain buffered events in O(1) FIFO order.
       opts.onConnect?.();
-      if (!open || ws !== sock) return;
-      const dropped = queue.takeDropped();
-      if (dropped > 0) {
-        const from = droppedSince || Date.now();
-        droppedSince = 0;
-        sock.send(
-          JSON.stringify({
-            t: 'gap',
-            from,
-            to: Date.now(),
-            dropped,
-            note: `adapter queue overflow: dropped ${dropped} queued event${dropped === 1 ? '' : 's'} while disconnected`,
-          } satisfies AdapterEvent),
-        );
+      if (!canSend(sock)) return;
+      if (queue.dropped > 0) {
+        const dropped = queue.dropped;
+        const from = queue.droppedFrom ?? Date.now();
+        const gapFrame = JSON.stringify({
+          t: 'gap',
+          from,
+          to: Date.now(),
+          dropped,
+          note: `adapter queue overflow: dropped ${dropped} queued event${dropped === 1 ? '' : 's'} while disconnected`,
+        } satisfies AdapterEvent);
+        if (!trySend(sock, gapFrame)) return;
+        queue.takeDropped();
       }
-      while (open && ws === sock) {
-        const item = queue.shift();
-        if (item === undefined) break;
-        sock.send(item);
+      while (queue.size > 0) {
+        if (!canSend(sock)) return;
+        const item = queue.peek()!;
+        // Drop stale queued status/hello frames after onConnect (which emits fresh ones)
+        // so an older status does not overwrite the current post-reconnect state.
+        if (opts.onConnect && (item.type === 'status' || item.type === 'hello')) {
+          queue.shift();
+          continue;
+        }
+        if (!trySend(sock, item.raw)) return;
+        if (queue.peek() === item) queue.shift();
       }
     };
     sock.onmessage = async (e) => {
@@ -166,7 +207,7 @@ export function linkHub(opts: LinkOptions): HubLink {
       const checked = validateHubCommand(raw);
       if (!checked.ok) {
         const id = raw && typeof raw === 'object' && typeof (raw as { id?: unknown }).id === 'string' ? (raw as { id: string }).id : '';
-        if (id) send(JSON.stringify({ t: 'reply', id, ok: false, error: `invalid command: ${checked.error}` } satisfies AdapterEvent));
+        if (id) send(JSON.stringify({ t: 'reply', id, ok: false, error: `invalid command: ${checked.error}` } satisfies AdapterEvent), 'reply');
         return;
       }
       const cmd = checked.value;
@@ -176,9 +217,9 @@ export function linkHub(opts: LinkOptions): HubLink {
       }
       try {
         const result = await opts.onCommand(cmd);
-        if ('id' in cmd) send(JSON.stringify({ t: 'reply', id: cmd.id, ok: true, result } satisfies AdapterEvent));
+        if ('id' in cmd) send(JSON.stringify({ t: 'reply', id: cmd.id, ok: true, result } satisfies AdapterEvent), 'reply');
       } catch (err: any) {
-        if ('id' in cmd) send(JSON.stringify({ t: 'reply', id: cmd.id, ok: false, error: String(err?.message ?? err) } satisfies AdapterEvent));
+        if ('id' in cmd) send(JSON.stringify({ t: 'reply', id: cmd.id, ok: false, error: String(err?.message ?? err) } satisfies AdapterEvent), 'reply');
       }
     };
     sock.onclose = () => {
@@ -197,9 +238,9 @@ export function linkHub(opts: LinkOptions): HubLink {
     config,
     label: process.env.DITHER_ACCOUNT_LABEL ?? '',
     // Every hello says which protocol this side speaks (adapter.ts PROTOCOL_VERSION).
-    emit: (ev) => send(JSON.stringify(ev.t === 'hello' && ev.protocol === undefined ? { ...ev, protocol: PROTOCOL_VERSION } : ev)),
+    emit: (ev) => send(JSON.stringify(ev.t === 'hello' && ev.protocol === undefined ? { ...ev, protocol: PROTOCOL_VERSION } : ev), ev.t),
     log: (level, msg, data) => {
-      send(JSON.stringify({ t: 'log', level, msg, data } satisfies AdapterEvent));
+      send(JSON.stringify({ t: 'log', level, msg, data } satisfies AdapterEvent), 'log');
       // When connected, the hub already persists this via the log event; only
       // echo to stdout when standalone (else every line lands in adapter.log twice).
       if (level !== 'debug' && !open) console.log(`[${level}] ${msg}`, data ?? '');

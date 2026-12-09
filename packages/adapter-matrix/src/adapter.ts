@@ -22,7 +22,6 @@ import type { HubLink } from '@dither-chat/protocol/client';
 import { configureAbout, readAbout, type AboutHost } from './about.ts';
 import { AdapterDb, type ThreadRow, type UtdRow } from './db.ts';
 import type { E2ee, VerificationState } from './e2ee.ts';
-import { readSinceToken, writeSinceToken } from './files.ts';
 import { markdownToMatrix, snippet } from './format.ts';
 import { openDirect, type DirectHost } from './direct.ts';
 import { pinChanges, receiptEvents, roleChanges, statusOf } from './history.ts';
@@ -176,8 +175,6 @@ export class MatrixAdapter {
   private typingTimer: ReturnType<typeof setInterval> | undefined;
   /** Homeserver upload limit from media/config; undefined until fetched, null when the server reports none. */
   private uploadLimits: P.UploadLimits | null | undefined = undefined;
-  /** Atomic 0600 file mirroring the sync/Olm `since` token outside SQLite's NORMAL-sync journal. */
-  private sincePath = '';
 
   // ================================================================ lifecycle
 
@@ -192,24 +189,9 @@ export class MatrixAdapter {
     }
   }
 
-  private getSince(): string | null {
-    if (this.sincePath) {
-      const res = readSinceToken(this.sincePath);
-      if (res.ok && res.token) return res.token;
-      if (!res.ok) this.log('error', `${res.error}; falling back to matrix.sqlite`);
-    }
-    return this.db.get('since');
-  }
-
-  private setSince(token: string | null) {
-    if (this.sincePath) writeSinceToken(this.sincePath, token);
-    this.db.set('since', token);
-  }
-
   start(hub: HubLink) {
     this.hub = hub;
     this.config = hub.config as Config;
-    this.sincePath = join(hub.accountDir, 'since.json');
     this.db = new AdapterDb(join(hub.accountDir, 'matrix.sqlite'));
     for (const r of this.db.loadRooms()) this.dir.rooms.set(r.id, r);
     this.dir.setDirect(this.parseKvJson('m.direct', {}));
@@ -466,7 +448,7 @@ export class MatrixAdapter {
     this.db.set('filter', JSON.stringify({ hash, id: res.filter_id, contacts }));
     const known = new Set(saved?.contacts ?? []);
     const fresh = contacts.filter((u) => !known.has(u));
-    if (fresh.length && this.getSince()) this.fetchStatuses(fresh).catch((e) => this.log('debug', `status lookup failed: ${describe(e)}`));
+    if (fresh.length && this.db.get('since')) this.fetchStatuses(fresh).catch((e) => this.log('debug', `status lookup failed: ${describe(e)}`));
     return res.filter_id;
   }
 
@@ -479,7 +461,7 @@ export class MatrixAdapter {
     while (!this.stopped) {
       await this.hubReady();
       if (this.restartSession) throw new Restart();
-      const since = this.getSince();
+      const since = this.db.get('since');
       const initial = !since;
       const ac = new AbortController();
       this.syncAbort = ac;
@@ -527,7 +509,6 @@ export class MatrixAdapter {
       failures = 0;
       const fetched = Date.now() - t0;
       await this.processSync(res, initial);
-      this.setSince(res.next_batch);
       if (initial) {
         const rooms = this.dir.joined().length;
         this.log('info', `initial sync: ${rooms} joined rooms (fetched in ${fetched}ms, processed in ${Date.now() - t0 - fetched}ms)`);
@@ -636,12 +617,15 @@ export class MatrixAdapter {
       if (!initial) this.typing(room, jr);
     }
     if (initial) this.emitThreads();
-    this.db.tx(() => {
-      for (const room of touched) if (this.dir.rooms.has(room.id)) this.db.saveRoom(room);
-    });
     // Threads whose activity is older than the sync window would otherwise only appear on scrollback.
     const discover = initial ? this.dir.joined() : [...newRooms].map((id) => this.dir.rooms.get(id)).filter((r): r is Room => !!r);
     if (discover.length) await this.discoverThreads(discover);
+    // Commit updated room metadata and the sync cursor atomically in matrix.sqlite (synchronous = FULL)
+    // so a crash or power loss can never leave `since` ahead of un-flushed room/state/thread rows.
+    this.db.tx(() => {
+      for (const room of touched) if (this.dir.rooms.has(room.id)) this.db.saveRoom(room);
+      if (typeof res.next_batch === 'string') this.db.set('since', res.next_batch);
+    });
   }
 
   /** Recent threads per room (GET /threads): thread conversations plus their roots. */
@@ -1731,7 +1715,7 @@ export class MatrixAdapter {
           deviceId: this.deviceId || null,
           homeserver: this.client?.baseUrl ?? null,
           status: this.status,
-          since: this.getSince(),
+          since: this.db.get('since'),
           rooms: this.dir.joined().filter((r) => !r.isSpace).length,
           spaces: this.dir.joined().filter((r) => r.isSpace).length,
           threads: this.db.threads().length,
@@ -1744,7 +1728,7 @@ export class MatrixAdapter {
   /** Forget the since token and run a full initial sync (facts re-sent with live=false). */
   private async resync() {
     this.api();
-    this.setSince(null);
+    this.db.set('since', null);
     this.emitted.clear();
     const done = new Promise<number>((r) => this.resyncWaiters.push(r));
     this.syncAbort?.abort();

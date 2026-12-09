@@ -11,7 +11,7 @@ import { Room, type MxEvent } from './rooms.ts';
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
+PRAGMA synchronous = FULL;
 
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 

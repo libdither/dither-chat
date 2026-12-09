@@ -96,6 +96,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
   const legacyByType = new Map<string, PendingRpc>();
   let rids = 0;
   let connected = false;
+  let ridCapable = false;
 
   const info = signal<AppInfo | null>(null);
   const audio = signal<{ routes: AudioRoute[]; current: number | null } | null>(null);
@@ -131,16 +132,19 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
         },
       };
       byRid.set(rid, entry);
-      if (legacyType) legacyByType.set(legacyType, entry);
+      if (legacyType && !ridCapable) legacyByType.set(legacyType, entry);
       send({ ...msg, rid });
     });
   };
 
   const receive = (d: any) => {
     const t = String(d?.t ?? '');
+    const hasRid = d?.rid !== undefined && d?.rid !== null;
+    if (hasRid) ridCapable = true;
+    if (t === 'info' && ((d.opens ?? []).includes('crashes.done') || d.rid !== undefined)) ridCapable = true;
     const ridEntry = typeof d?.rid === 'number' ? byRid.get(d.rid) : undefined;
     const base = t.endsWith('.error') ? t.slice(0, -6) : t;
-    const legacyEntry = d?.rid === undefined ? legacyByType.get(base) : undefined;
+    const legacyEntry = !ridCapable && !hasRid ? legacyByType.get(base) : undefined;
     const rpcEntry = ridEntry ?? legacyEntry;
 
     switch (t) {
@@ -272,6 +276,10 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
     },
     /** True when this Android build ships the native CameraX + Extensions camera overlay. */
     hasCamera: () => !!info.value?.opens.includes('camera'),
+    /** Announce the page to Android and negotiate two-phase `crashes.done` acknowledgement. */
+    hello() {
+      send({ t: 'hello', crashAck: 1 });
+    },
     connect,
   };
 }
@@ -305,7 +313,7 @@ export function reportFresh(ms: number) {
 export function startAndroid() {
   if (!port || !android) return;
   android.connect();
-  android.send({ t: 'hello' });
+  android.hello();
   onArrivedDone((upTo) => android!.send({ t: 'arrived.done', upTo }));
   // The call keeps going with the screen off only inside a foreground service, which the app starts and stops here.
   let last = '';

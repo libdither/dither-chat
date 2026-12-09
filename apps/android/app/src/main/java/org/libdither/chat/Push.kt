@@ -25,14 +25,26 @@ object Push {
     var vapid: String? = null
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val ridLock = Any()
-    private var pendingRegisterRid: Any? = null
+    private val pendingRegisterRids = ArrayList<Any>()
 
-    internal fun setPendingRegisterRid(rid: Any?) {
-        synchronized(ridLock) { pendingRegisterRid = rid }
+    internal fun addPendingRegisterRid(rid: Any?) {
+        if (rid == null || rid === JSONObject.NULL) return
+        synchronized(ridLock) { pendingRegisterRids.add(rid) }
     }
 
-    internal fun consumePendingRegisterRid(): Any? =
-        synchronized(ridLock) { pendingRegisterRid.also { pendingRegisterRid = null } }
+    internal fun takePendingRegisterRids(): List<Any> =
+        synchronized(ridLock) {
+            if (pendingRegisterRids.isEmpty()) emptyList()
+            else ArrayList(pendingRegisterRids).also { pendingRegisterRids.clear() }
+        }
+
+    internal fun buildRegisterReplies(rids: List<Any>, build: () -> JSONObject): List<JSONObject> =
+        if (rids.isEmpty()) listOf(build())
+        else rids.map { rid -> Bridge.withRid(build(), rid) }
+
+    private fun replyRegister(rids: List<Any>, build: () -> JSONObject) {
+        for (o in buildRegisterReplies(rids, build)) toPage(o)
+    }
 
     fun error(msg: String): JSONObject = JSONObject().put("t", "push.error").put("error", msg)
 
@@ -80,8 +92,8 @@ object Push {
     }
 
     fun onEndpoint(c: Context, e: PushEndpoint) {
-        val rid = consumePendingRegisterRid()
-        val keys = e.pubKeySet ?: return toPage(Bridge.withRid(error("The distributor gave no encryption keys."), rid))
+        val rids = takePendingRegisterRids()
+        val keys = e.pubKeySet ?: return replyRegister(rids) { error("The distributor gave no encryption keys.") }
         val p = Hub.prefs(c)
         val old = p.getString("push.endpoint", null)
         Thread {
@@ -90,11 +102,11 @@ object Push {
             if (code !in 200..299) {
                 Log.w(TAG, "the hub refused the endpoint: $code")
                 // The hub names the push server it does not send to yet; the page offers to allow it.
-                return@Thread toPage(Bridge.withRid(refusalError(text), rid))
+                return@Thread replyRegister(rids) { refusalError(text) }
             }
             p.edit().putString("push.endpoint", e.url).putString("push.p256dh", keys.pubKey).putString("push.auth", keys.auth).apply()
             if (old != null && old != e.url) runCatching { Hub.request(c, "POST", "/api/push/unsubscribe", JSONObject().put("endpoint", old)) }
-            toPage(Bridge.withRid(status(c), rid))
+            replyRegister(rids) { status(c) }
         }.start()
     }
 
@@ -110,7 +122,8 @@ object Push {
 
     fun onFailed(c: Context, reason: FailedReason) {
         val pkg = UnifiedPush.getAckDistributor(c) ?: UnifiedPush.getSavedDistributor(c)
-        toPage(Bridge.withRid(failedError(reason, pkg), consumePendingRegisterRid()))
+        val rids = takePendingRegisterRids()
+        replyRegister(rids) { failedError(reason, pkg) }
     }
 
     fun onUnregistered(c: Context) {

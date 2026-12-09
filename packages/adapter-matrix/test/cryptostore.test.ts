@@ -1,11 +1,12 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CryptoStore, CryptoStoreCorruptError, decodeValue, encodeValue } from '../src/cryptostore.ts';
 import { AdapterDb } from '../src/db.ts';
-import { readSinceToken, writeFileAtomic, writeSinceToken } from '../src/files.ts';
+import { enforcePrivatePermissions, writeFileAtomic } from '../src/files.ts';
+import { Room } from '../src/rooms.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'dither-cryptostore-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -234,61 +235,65 @@ describe('write-through IndexedDB', () => {
   });
 });
 
-describe('atomic file & since token persistence', () => {
-  test('writes since token atomically with 0600 and cleans up temp files', () => {
-    const sub = mkdtempSync(join(dir, 'since-'));
-    const path = join(sub, 'since.json');
+describe('atomic file permissions & matrix.sqlite durability', () => {
+  test('writeFileAtomic writes 0600 files cleanly without leaving temp files behind', () => {
+    const sub = mkdtempSync(join(dir, 'atomic-'));
+    const path = join(sub, 'adapter.pid');
 
-    expect(readSinceToken(path)).toEqual({ ok: true, token: null });
-
-    writeSinceToken(path, 's123_456');
+    writeFileAtomic(path, '12345', 0o600);
     expect(statSync(path).mode & 0o777).toBe(0o600);
-    expect(readSinceToken(path)).toEqual({ ok: true, token: 's123_456' });
-    expect(readdirSync(sub)).toEqual(['since.json']);
+    expect(readFileSync(path, 'utf8')).toBe('12345');
+    expect(readdirSync(sub)).toEqual(['adapter.pid']);
 
-    // Overwrite atomically and verify looser permissions are tightened on read.
-    writeSinceToken(path, 's789_000');
+    // Overwriting keeps 0600 and removes temp siblings; enforcePrivatePermissions tightens looser modes.
     chmodSync(path, 0o644);
-    expect(readSinceToken(path)).toEqual({ ok: true, token: 's789_000' });
+    enforcePrivatePermissions(path);
     expect(statSync(path).mode & 0o777).toBe(0o600);
 
-    // Clearing removes the file.
-    writeSinceToken(path, null);
-    expect(existsSync(path)).toBe(false);
-    expect(readSinceToken(path)).toEqual({ ok: true, token: null });
-  });
-
-  test('reports explicit diagnostics for empty, truncated, or malformed since.json', () => {
-    const sub = mkdtempSync(join(dir, 'since-bad-'));
-    const path = join(sub, 'since.json');
-
-    writeFileSync(path, '', { mode: 0o644 });
-    const empty = readSinceToken(path);
-    expect(empty.ok).toBe(false);
-    if (!empty.ok) expect(empty.error).toContain('empty/truncated');
+    writeFileAtomic(path, '67890', 0o600);
     expect(statSync(path).mode & 0o777).toBe(0o600);
-
-    writeFileAtomic(path, '{"since": "s123', 0o600);
-    const trunc = readSinceToken(path);
-    expect(trunc.ok).toBe(false);
-    if (!trunc.ok) expect(trunc.error).toContain('corrupt JSON');
-
-    writeFileAtomic(path, '{"since": 42}', 0o600);
-    const badType = readSinceToken(path);
-    expect(badType.ok).toBe(false);
-    if (!badType.ok) expect(badType.error).toContain('invalid "since"');
+    expect(readFileSync(path, 'utf8')).toBe('67890');
+    expect(readdirSync(sub)).toEqual(['adapter.pid']);
   });
 
-  test('AdapterDb enforces 0600 and survives corrupt stored JSON rows cleanly', () => {
+  test('AdapterDb uses PRAGMA synchronous = FULL, enforces 0600, commits since atomically with rooms, and survives corrupt JSON rows', () => {
     const dbPath = join(dir, 'matrix.sqlite');
     writeFileSync(dbPath, '', { mode: 0o644 });
     const adb = new AdapterDb(dbPath);
     expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+    for (const suffix of ['-wal', '-shm']) {
+      if (existsSync(dbPath + suffix)) expect(statSync(dbPath + suffix).mode & 0o777).toBe(0o600);
+    }
+    // PRAGMA synchronous = FULL corresponds to integer 2 in SQLite.
+    expect((adb.db.query('PRAGMA synchronous').get() as { synchronous: number }).synchronous).toBe(2);
+
+    // A rolled-back transaction must never leave `since` ahead of room/state rows.
+    const room = new Room('!ok:test');
+    room.membership = 'join';
+    room.latestEvent = '$e_ok';
+    adb.tx(() => {
+      adb.saveRoom(room);
+      adb.set('since', 's_100');
+    });
+    expect(adb.get('since')).toBe('s_100');
+    expect(adb.loadRooms().map((r) => [r.id, r.latestEvent])).toEqual([['!ok:test', '$e_ok']]);
+
+    expect(() =>
+      adb.tx(() => {
+        const room2 = new Room('!aborted:test');
+        room2.membership = 'join';
+        adb.saveRoom(room2);
+        adb.set('since', 's_200');
+        throw new Error('simulated crash mid-commit');
+      }),
+    ).toThrow('simulated crash mid-commit');
+    expect(adb.get('since')).toBe('s_100');
+    expect(adb.loadRooms().map((r) => r.id)).toEqual(['!ok:test']);
+
     adb.db.query("INSERT INTO room (id, membership, summary) VALUES ('!r:test', 'join', '{bad')").run();
     adb.db.query("INSERT INTO event (id, room, conv, type, sender, ts, json) VALUES ('$e1', '!r:test', '!r:test', 'm.room.message', '@u:test', 1, '{bad')").run();
     const rooms = adb.loadRooms();
-    expect(rooms).toHaveLength(1);
-    expect(rooms[0].summary).toEqual({});
+    expect(rooms.find((r) => r.id === '!r:test')?.summary).toEqual({});
     expect(adb.eventJson('$e1')).toBeNull();
     adb.close();
   });

@@ -278,8 +278,9 @@ export interface AppCrash {
 
 /**
  * The Android app's crash reports, as app `android`, outside the page's limits (the app keeps at most 20).
- * Resolves with the IDs of crashes accepted by the hub (`res.ok`) so Android can delete them in phase two
- * (`crashes.done`). Any crash whose upload fails is omitted so it stays persisted for the next start. Never throws.
+ * Resolves with the IDs of crashes accepted by the hub (`res.ok`) or permanently rejected (`4xx` except `429`)
+ * so Android can delete them in phase two (`crashes.done`). Network errors, `5xx`, and `429` responses are
+ * omitted so they stay persisted for retry on the next start. Never throws.
  */
 export async function reportAppCrashes(list: AppCrash[], version?: string): Promise<string[]> {
   const acked: string[] = [];
@@ -295,7 +296,7 @@ export async function reportAppCrashes(list: AppCrash[], version?: string): Prom
       const body = { app: 'android', name: String(c.name || 'Error'), message: c.message.slice(0, 600), stack: Array.isArray(c.stack) ? c.stack.slice(0, 20) : [], where: c.where, extra, ...(version ? { version } : {}) };
       const req = fetch('/api/errors', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, keepalive: true }).then(
         (res) => {
-          if (res.ok && id) acked.push(id);
+          if (id && (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429))) acked.push(id);
         },
         () => {},
       );

@@ -175,8 +175,22 @@ test('RingQueue handles wraparound, O(1) eviction, partial drains, and dropped c
   expect(q.shift()).toBeUndefined();
 
   // Reusable cleanly after full drain.
-  expect(q.push(42)).toBe(false);
+  expect(q.push(42, 100)).toBe(false);
+  expect(q.peek()).toBe(42);
   expect(q.shift()).toBe(42);
+  expect(q.droppedFrom).toBeNull();
+
+  // Tracks the oldest evicted item's ORIGINAL enqueue time, not the later eviction time.
+  const tq = new RingQueue<string>(2);
+  expect(tq.push('a', 1_000)).toBe(false);
+  expect(tq.push('b', 2_000)).toBe(false);
+  expect(tq.droppedFrom).toBeNull();
+  expect(tq.push('c', 50_000)).toBe(true); // evicts 'a' enqueued at 1_000
+  expect(tq.droppedFrom).toBe(1_000);
+  expect(tq.push('d', 60_000)).toBe(true); // evicts 'b' enqueued at 2_000; oldest stays 1_000
+  expect(tq.droppedFrom).toBe(1_000);
+  expect(tq.takeDropped()).toBe(2);
+  expect(tq.droppedFrom).toBeNull();
 });
 
 test('linkHub validates required environment variables', () => {
@@ -301,6 +315,161 @@ test('outbound ring queue evicts oldest entries and emits a post-hello gap frame
   expect(srv.events[1]).toMatchObject({ t: 'gap', dropped: 7 });
   expect(typeof (srv.events[1] as Extract<AdapterEvent, { t: 'gap' }>).from).toBe('number');
   expect(srv.events.slice(2).map((e) => (e as { msg: string }).msg)).toEqual(['7', '8', '9', '10', '11']);
+});
+
+test('gap.from uses the oldest evicted event enqueue time and flush drops stale queued status frames', async () => {
+  const srv = startHubServer();
+  activeServers.push(srv);
+  configureEnv(srv.port);
+
+  const realNow = Date.now;
+  let now = 1_700_000_000_000;
+  Date.now = () => now;
+  try {
+    const link = linkHub({
+      maxQueue: 3,
+      onConnect: () => {
+        link.emit({ t: 'hello', network: 'matrix', version: '0.1.0', capabilities: [] });
+        link.emit({ t: 'status', status: 'online' });
+      },
+      onCommand: () => {},
+    });
+    activeLinks.push(link);
+
+    // Enqueue 3 items at t0, t0+1s, t0+2s; then 60 s later overflow by 2 so events at t0 and t0+1s are evicted.
+    link.emit({ t: 'log', level: 'info', msg: 'evicted-oldest' });
+    now += 1_000;
+    link.emit({ t: 'log', level: 'info', msg: 'evicted-second' });
+    now += 1_000;
+    link.emit({ t: 'status', status: 'error' }); // survives eviction but must be dropped as stale on flush
+    now += 60_000; // eviction occurs 60 s after oldest item was enqueued
+    link.emit({ t: 'log', level: 'info', msg: 'kept-1' });
+    now += 5_000;
+    link.emit({ t: 'log', level: 'info', msg: 'kept-2' });
+    now += 10_000; // reconnect completes at t0 + 77 s
+
+    await srv.waitSocket(0);
+    // Expect: hello, fresh status('online'), gap(from=t0, to=t0+77s, dropped=2), kept-1, kept-2 (stale status('error') dropped!).
+    await srv.waitCount(5);
+    expect(srv.events[0]!.t).toBe('hello');
+    expect(srv.events[1]).toEqual({ t: 'status', status: 'online' });
+    const gap = srv.events[2] as Extract<AdapterEvent, { t: 'gap' }>;
+    expect(gap).toMatchObject({ t: 'gap', from: 1_700_000_000_000, to: 1_700_000_077_000, dropped: 2 });
+    expect(srv.events.slice(3).map((e) => (e as { msg: string }).msg)).toEqual(['kept-1', 'kept-2']);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('mid-flush socket close preserves gap and unsent queued frames cleanly for the next reconnect', async () => {
+  configureEnv(12345);
+
+  const RealWebSocket = globalThis.WebSocket;
+  const realSetTimeout = globalThis.setTimeout;
+  const realNow = Date.now;
+  let now = 1_700_000_100_000;
+  Date.now = () => now;
+
+  let triggerReconnect: (() => void) | null = null;
+  let resolveReconnectScheduled!: () => void;
+  let reconnectScheduled = new Promise<void>((r) => (resolveReconnectScheduled = r));
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+    if (typeof ms === 'number' && ms >= 500) {
+      triggerReconnect = () => fn(...rest);
+      resolveReconnectScheduled();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }
+    return realSetTimeout(fn, ms, ...rest);
+  }) as typeof setTimeout;
+
+  // Fake WebSocket that simulates socket #1 closing BEFORE gap sends, socket #2 closing mid-flush
+  // after sending 1 queued frame, and socket #3 staying healthy to drain the rest.
+  let sockIndex = 0;
+  const deliveredPerSocket: AdapterEvent[][] = [];
+  class FlakySocket {
+    static readonly OPEN = RealWebSocket.OPEN;
+    static readonly CLOSED = RealWebSocket.CLOSED;
+    readyState: number = RealWebSocket.OPEN;
+    onopen: (() => void) | null = null;
+    onmessage: ((e: { data: string }) => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    private readonly idx: number;
+
+    constructor(_url: string) {
+      this.idx = sockIndex++;
+      deliveredPerSocket.push([]);
+      queueMicrotask(() => {
+        if (this.readyState === RealWebSocket.OPEN) this.onopen?.();
+      });
+    }
+
+    send(raw: string) {
+      if (this.readyState !== RealWebSocket.OPEN) throw new Error('socket closed');
+      const parsed = JSON.parse(raw) as AdapterEvent;
+      // Socket 0: allow hello, then close before gap can be sent.
+      if (this.idx === 0 && parsed.t === 'gap') {
+        this.readyState = RealWebSocket.CLOSED;
+        queueMicrotask(() => this.onclose?.());
+        throw new Error('broken pipe on gap');
+      }
+      deliveredPerSocket[this.idx]!.push(parsed);
+      // Socket 1: allow hello + gap + first queued item ('b'), then mark closed before 'c' and 'd'.
+      if (this.idx === 1 && parsed.t === 'log' && (parsed as { msg: string }).msg === 'b') {
+        this.readyState = RealWebSocket.CLOSED;
+        queueMicrotask(() => this.onclose?.());
+      }
+    }
+
+    close() {
+      this.readyState = RealWebSocket.CLOSED;
+    }
+  }
+  (globalThis as any).WebSocket = FlakySocket;
+
+  try {
+    const link = linkHub({
+      maxQueue: 3,
+      onConnect: () => {
+        link.emit({ t: 'hello', network: 'matrix', version: '0.1.0', capabilities: [] });
+      },
+      onCommand: () => {},
+    });
+    activeLinks.push(link);
+
+    // Queue 4 events with maxQueue=3 -> 'a' (at 1_700_000_100_000) is evicted; 'b', 'c', 'd' survive.
+    link.emit({ t: 'log', level: 'info', msg: 'a' });
+    now += 2_000;
+    link.emit({ t: 'log', level: 'info', msg: 'b' });
+    now += 2_000;
+    link.emit({ t: 'log', level: 'info', msg: 'c' });
+    now += 10_000;
+    link.emit({ t: 'log', level: 'info', msg: 'd' });
+
+    // Socket 0 opens, sends hello, fails on gap -> schedules reconnect #1.
+    await reconnectScheduled;
+    expect(deliveredPerSocket[0]!.map((e) => e.t)).toEqual(['hello']);
+
+    // Socket 1 opens, sends hello + preserved gap(from=1_700_000_100_000, dropped=1) + 'b',
+    // then closes mid-flush -> 'c' and 'd' remain queued -> schedules reconnect #2.
+    reconnectScheduled = new Promise<void>((r) => (resolveReconnectScheduled = r));
+    triggerReconnect!();
+    await reconnectScheduled;
+    expect(deliveredPerSocket[1]!.map((e) => e.t)).toEqual(['hello', 'gap', 'log']);
+    expect(deliveredPerSocket[1]![1]).toMatchObject({ t: 'gap', from: 1_700_000_100_000, dropped: 1 });
+    expect((deliveredPerSocket[1]![2] as { msg: string }).msg).toBe('b');
+
+    // Socket 2 opens, sends hello + remaining 'c' and 'd' (no duplicate gap or 'b').
+    triggerReconnect!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(deliveredPerSocket[2]!.map((e) => e.t)).toEqual(['hello', 'log', 'log']);
+    expect(deliveredPerSocket[2]!.slice(1).map((e) => (e as { msg: string }).msg)).toEqual(['c', 'd']);
+  } finally {
+    globalThis.WebSocket = RealWebSocket;
+    globalThis.setTimeout = realSetTimeout;
+    Date.now = realNow;
+  }
 });
 
 test('outbound default 100k queue evicts oldest entries in O(1) and emits gap frame', async () => {

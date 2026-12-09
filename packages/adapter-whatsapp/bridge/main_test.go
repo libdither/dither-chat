@@ -162,6 +162,83 @@ func TestWorkPoolBoundsConcurrencyAndDrains(t *testing.T) {
 	}
 }
 
+func TestCommandDispatcherIsolatesInteractiveFromSaturatedMedia(t *testing.T) {
+	// Verify op lane classification.
+	for _, op := range []string{"download", "upload", "historyRequest", "pairPhone"} {
+		if !isSlowOp(op) {
+			t.Fatalf("expected %q to route to slow lane", op)
+		}
+	}
+	for _, op := range []string{"send", "chatPresence", "markRead", "presence", "status", "group"} {
+		if isSlowOp(op) {
+			t.Fatalf("expected %q to route to fast interactive lane", op)
+		}
+	}
+
+	const slowWorkers = 2
+	const slowQueue = 2
+	dispatcher := newCommandDispatcher(2, 4, slowWorkers, slowQueue)
+
+	releaseSlow := make(chan struct{})
+	slowStarted := make(chan struct{}, slowWorkers)
+	var slowCompleted atomic.Int32
+
+	// First occupy all slow workers and wait until each is actively blocked on releaseSlow,
+	// guaranteeing the buffered channel is empty before we fill its queue slots.
+	for i := 0; i < slowWorkers; i++ {
+		if !dispatcher.submit("download", func() {
+			slowStarted <- struct{}{}
+			<-releaseSlow
+			slowCompleted.Add(1)
+		}) {
+			t.Fatalf("slow worker submit %d unexpectedly rejected", i)
+		}
+	}
+	for i := 0; i < slowWorkers; i++ {
+		<-slowStarted
+	}
+	// Now fill every remaining slot in the slow lane's queue.
+	for i := 0; i < slowQueue; i++ {
+		if !dispatcher.submit("download", func() {
+			<-releaseSlow
+			slowCompleted.Add(1)
+		}) {
+			t.Fatalf("slow queue submit %d unexpectedly rejected", i)
+		}
+	}
+	totalSlow := slowWorkers + slowQueue
+
+	// An overflow slow command must fail fast without blocking the caller (stdin reader loop).
+	if dispatcher.submit("download", func() {}) {
+		t.Fatalf("expected overflow slow submit to return false without blocking")
+	}
+
+	// Interactive commands must execute and complete immediately while all slow workers stay blocked.
+	interactiveOps := []string{"send", "chatPresence", "markRead"}
+	interactiveDone := make(chan string, len(interactiveOps))
+	for _, op := range interactiveOps {
+		opName := op
+		if !dispatcher.submit(opName, func() {
+			interactiveDone <- opName
+		}) {
+			t.Fatalf("interactive op %q unexpectedly rejected", opName)
+		}
+	}
+	for range interactiveOps {
+		<-interactiveDone
+	}
+
+	// Slow jobs must still be blocked until released, then drain cleanly on shutdown.
+	if got := slowCompleted.Load(); got != 0 {
+		t.Fatalf("slow jobs completed early: %d", got)
+	}
+	close(releaseSlow)
+	dispatcher.shutdown()
+	if got := slowCompleted.Load(); got != int32(totalSlow) {
+		t.Fatalf("slow completed = %d, want %d", got, totalSlow)
+	}
+}
+
 func TestRunRejectsInvalidJSONForAllOps(t *testing.T) {
 	b := &bridge{ctx: context.Background()}
 	ops := []string{

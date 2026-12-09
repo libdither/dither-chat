@@ -20,12 +20,13 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
+import type { AdapterCommandType, Capability } from '../packages/protocol/src/adapter.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const PACKAGES = join(ROOT, 'packages');
 
 /** Capabilities that imply a specific AdapterCommand['t'] handler must exist. */
-const CAPABILITY_TO_COMMAND: Partial<Record<string, string>> = {
+const CAPABILITY_TO_COMMAND: Partial<Record<Capability, AdapterCommandType>> = {
   send: 'send',
   sendMedia: 'send',
   history: 'history',
@@ -41,9 +42,14 @@ const CAPABILITY_TO_COMMAND: Partial<Record<string, string>> = {
   about: 'about',
   configure: 'configure',
   profile: 'profile',
-  polls: 'vote',
+  polls: 'pollVote',
+  pollVote: 'pollVote',
+  pollCreate: 'pollCreate',
+  pollEnd: 'pollEnd',
   moderate: 'moderate',
-  feed: 'feedAction',
+  home: 'home',
+  posts: 'post',
+  postActions: 'postAct',
 };
 
 function parseFile(path: string): ts.SourceFile {
@@ -294,7 +300,7 @@ for (const dirName of adapterDirs) {
     if (!validCommands.has(cmd)) problems.push(`${dirName}: handled command "${cmd}" is not in protocol AdapterCommand union`);
   }
   for (const cap of capabilities) {
-    const reqCmd = CAPABILITY_TO_COMMAND[cap];
+    const reqCmd = CAPABILITY_TO_COMMAND[cap as Capability];
     if (reqCmd && !handledCommands.has(reqCmd)) {
       problems.push(`${dirName}: advertises capability "${cap}" but does not handle command "${reqCmd}"`);
     }

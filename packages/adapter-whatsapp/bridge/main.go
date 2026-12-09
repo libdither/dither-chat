@@ -44,10 +44,12 @@ import (
 )
 
 const (
-	bridgeVersion      = "0.1.0"
-	commandWorkers     = 16
-	commandQueueSize   = 128
-	maxThumbnailPixels = 40_000_000
+	bridgeVersion        = "0.1.0"
+	interactiveWorkers   = 16
+	interactiveQueueSize = 256
+	mediaWorkers         = 8
+	mediaQueueSize       = 256
+	maxThumbnailPixels   = 40_000_000
 )
 
 // ------------------------------------------------------------------ output
@@ -1276,9 +1278,55 @@ func (p *workPool) submit(ctx context.Context, job func()) bool {
 	}
 }
 
+func (p *workPool) trySubmit(job func()) bool {
+	select {
+	case p.jobs <- job:
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *workPool) shutdown() {
 	close(p.jobs)
 	p.wg.Wait()
+}
+
+// isSlowOp classifies long-running media/history-sync/pairing operations so they run in their own
+// bounded worker lane and cannot starve interactive commands or stall the stdin reader loop.
+func isSlowOp(op string) bool {
+	switch op {
+	case "download", "upload", "historyRequest", "pairPhone":
+		return true
+	default:
+		return false
+	}
+}
+
+// commandDispatcher routes interactive commands and slow media/history-sync commands onto separate
+// bounded worker pools, submitting without blocking the stdin reader loop.
+type commandDispatcher struct {
+	fast *workPool
+	slow *workPool
+}
+
+func newCommandDispatcher(fastWorkers, fastQueue, slowWorkers, slowQueue int) *commandDispatcher {
+	return &commandDispatcher{
+		fast: newWorkPool(fastWorkers, fastQueue),
+		slow: newWorkPool(slowWorkers, slowQueue),
+	}
+}
+
+func (d *commandDispatcher) submit(op string, job func()) bool {
+	if isSlowOp(op) {
+		return d.slow.trySubmit(job)
+	}
+	return d.fast.trySubmit(job)
+}
+
+func (d *commandDispatcher) shutdown() {
+	d.fast.shutdown()
+	d.slow.shutdown()
 }
 
 // ------------------------------------------------------------------ main
@@ -1344,11 +1392,11 @@ func main() {
 
 	emit("ready", obj{"version": bridgeVersion, "loggedIn": device.ID != nil})
 
-	pool := newWorkPool(commandWorkers, commandQueueSize)
+	dispatcher := newCommandDispatcher(interactiveWorkers, interactiveQueueSize, mediaWorkers, mediaQueueSize)
 	defer func() {
 		cancel()
 		b.shutdown()
-		pool.shutdown()
+		dispatcher.shutdown()
 	}()
 
 	lines := make(chan []byte)
@@ -1378,7 +1426,10 @@ func main() {
 				continue
 			}
 			cmd, raw := c, line
-			pool.submit(ctx, func() {
+			if !dispatcher.submit(cmd.Op, func() {
+				if ctx.Err() != nil {
+					return
+				}
 				res, err := b.run(cmd.Op, raw)
 				if cmd.ID == "" {
 					return
@@ -1388,7 +1439,12 @@ func main() {
 				} else {
 					out.send(obj{"t": "reply", "id": cmd.ID, "ok": true, "result": res})
 				}
-			})
+			}) {
+				log.Warnf("command queue full, rejecting op=%q (id=%q)", cmd.Op, cmd.ID)
+				if cmd.ID != "" {
+					out.send(obj{"t": "reply", "id": cmd.ID, "ok": false, "error": "bridge command queue full"})
+				}
+			}
 		}
 	}
 }
