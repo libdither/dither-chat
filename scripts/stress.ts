@@ -7,7 +7,7 @@
  *   bun scripts/stress.ts --packages=all --rerun-each=5                    # every package
  *   bun scripts/stress.ts --packages=web,protocol,deploy,approvals,desk,adapters --rerun-each=10
  *   bun scripts/stress.ts web protocol --rerun-each=5                      # positional package names work too
- *   bun scripts/stress.ts --rerun-each=50 -- test/sync.test.ts             # after --: more for bun test (files, -t)
+ *   bun scripts/stress.ts --rerun-each=50 -- test/sync.test.ts             # after -- (single package only): more for bun test (files, -t)
  */
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -53,6 +53,12 @@ function resolvePackages(argv: string[]): string[] {
 const runs = opt('rerun-each', 15);
 const workers = opt('parallel', 4);
 const targets = resolvePackages(own);
+if (extra.length && targets.length > 1) {
+  console.error(
+    `stress: extra args after \`--\` (${extra.join(' ')}) can only be used when targeting a single package (selected ${targets.length}: ${targets.join(', ')})`,
+  );
+  process.exit(2);
+}
 
 /** Failing tests by file and name, with how many runs failed; a hook that timed out is said so. */
 function failures(log: string, prefix: string): Map<string, number> {

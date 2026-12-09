@@ -137,6 +137,92 @@ describe('check-escape static gate', () => {
     expect(checkEscapeSource('sample.tsx', annotated)).toEqual([]);
   });
 
+  test('rejects negated && guards and conditional preventDefault after a guard return', () => {
+    const andGuardEnterOnly = `
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape' && e.key !== 'Enter') return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submit();
+          return;
+        }
+        close();
+      };
+    `;
+    const guardConditionalPrevent = `
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape') return;
+        if (e.shiftKey) {
+          e.preventDefault();
+        }
+        close();
+      };
+    `;
+    const orGuardGood = `
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape' || e.defaultPrevented) return;
+        e.preventDefault();
+        close();
+      };
+    `;
+    expect(checkEscapeSource('sample.tsx', andGuardEnterOnly)).toHaveLength(1);
+    expect(checkEscapeSource('sample.tsx', guardConditionalPrevent)).toHaveLength(1);
+    expect(checkEscapeSource('sample.tsx', orGuardGood)).toEqual([]);
+  });
+
+  test('follows simple local const boolean aliases for Escape checks', () => {
+    const aliasGood = `
+      const onKey = (e: KeyboardEvent) => {
+        const isEsc = e.key === 'Escape';
+        if (isEsc) {
+          e.preventDefault();
+          close();
+        }
+      };
+    `;
+    const aliasNegatedGuardGood = `
+      const onKey = (e: KeyboardEvent) => {
+        const isEsc = e.key === 'Escape';
+        if (!isEsc) return;
+        e.preventDefault();
+        close();
+      };
+    `;
+    const aliasBad = `
+      const onKey = (e: KeyboardEvent) => {
+        const isEsc = e.key === 'Escape';
+        if (isEsc) {
+          close();
+        }
+      };
+    `;
+    const aliasEarlyReturnBeforePrevent = `
+      const onKey = (e: KeyboardEvent) => {
+        const isEsc = e.key === 'Escape';
+        if (isEsc) {
+          close();
+          return;
+        }
+        e.preventDefault();
+      };
+    `;
+    const aliasShadowedBad = `
+      const onKey = (e: KeyboardEvent) => {
+        const isEsc = e.key === 'Escape';
+        {
+          const isEsc = true;
+          if (isEsc) e.preventDefault();
+        }
+        if (isEsc) close();
+      };
+    `;
+    expect(checkEscapeSource('sample.tsx', aliasGood)).toEqual([]);
+    expect(checkEscapeSource('sample.tsx', aliasNegatedGuardGood)).toEqual([]);
+    expect(checkEscapeSource('sample.tsx', aliasBad)).toHaveLength(1);
+    expect(checkEscapeSource('sample.tsx', aliasEarlyReturnBeforePrevent)).toHaveLength(1);
+    expect(checkEscapeSource('sample.tsx', aliasShadowedBad)).toHaveLength(1);
+  });
+
   test('flags Escape listeners registered inside useEffect instead of useLayoutEffect', () => {
     const inUseEffect = `
       useEffect(() => {

@@ -286,14 +286,14 @@ in the mail tests' `until` helpers and the adapters' tests.
 `.github/workflows/stress.yml` runs `bun scripts/stress.ts --packages=all --rerun-each=15 --parallel=4` once a day
 (07:17 UTC), and by hand from Actions > Stress > Run workflow, which asks how many runs and which packages (`all`,
 `hub`, `web`, `protocol`, `deploy`, `approvals`, `desk`, `adapters`, or a comma-separated list). That stresses every
-package's suite 15 times (~10 min for hub plus ~3–4 min for the rest). Any failure fails the job, and the job's summary
+package's suite 15 times (~10 min for hub plus ~10 min for the rest, ~20 min total). Any failure fails the job, and the job's summary
 lists each failing test with how many of its runs failed. Nothing else happens: no issue, no message beyond GitHub's
 own.
 
 The same locally: `bun scripts/stress.ts --rerun-each=3` (defaults to `hub`), `--packages=all` or
-`--packages=web,protocol,deploy,approvals,desk,adapters` (or positional package names), and after `--`, files or `-t`
-for bun test. What it finds gets fixed. If that can't happen at once, the test is quarantined with a note naming the
-issue.
+`--packages=web,protocol,deploy,approvals,desk,adapters` (or positional package names), and after `--` (when targeting a
+single package), files or `-t` for bun test. What it finds gets fixed. If that can't happen at once, the test is
+quarantined with a note naming the issue.
 
 ### The nightly perf run
 

@@ -1,9 +1,9 @@
 /**
  * Budgets for the web build (docs/perf.md "Budgets"): the startup set (what index.html loads before the app runs),
  * the total build (all non-map output files, raw and gzip), index.html, and every meaningful lazy/shared chunk
- * (>= 8 KB raw) so tiny re-export stubs do not cause churn while real regressions are caught. It builds the app with
- * vite.config.ts into a temp dir (packages/web/dist is never touched), about two seconds. Over a budget fails;
- * `bun scripts/budgets.ts --update` writes new ones (scripts/budgets.ts).
+ * (>= 8 KB raw, or already tracked in budgets.json) so tiny re-export stubs do not cause churn while real regressions
+ * are caught. It builds the app with vite.config.ts into a temp dir (packages/web/dist is never touched), about two
+ * seconds. Over a budget fails; `bun scripts/budgets.ts --update` writes new ones (scripts/budgets.ts).
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { build, type Rollup } from 'vite';
-import { checkBudgets, type Measure } from '../../../scripts/budgets.ts';
+import { budgetKeys, checkBudgets, WEB_BYTE_FLOOR, type Measure } from '../../../scripts/budgets.ts';
 
 const web = join(import.meta.dir, '..');
 const out = mkdtempSync(join(tmpdir(), 'dither-bundle-'));
@@ -82,10 +82,16 @@ test('the service worker keeps the whole build: every chunk, lazy ones and worke
 const TRACK_MIN_BYTES = 8 * 1024;
 
 test('within budget', () => {
+  const existing = budgetKeys('web');
   const measures: Measure[] = [];
-  const add = (key: string, s: { bytes: number; gzip: number }) => {
+  const requiredKeys = new Set<string>();
+  const add = (key: string, s: { bytes: number; gzip: number }, required = false) => {
     measures.push({ key: `${key}.bytes`, value: s.bytes, kind: 'bytes' });
     measures.push({ key: `${key}.gzip`, value: s.gzip, kind: 'bytes' });
+    if (required) {
+      requiredKeys.add(`${key}.bytes`);
+      requiredKeys.add(`${key}.gzip`);
+    }
   };
   const cache = new Map<string, { bytes: number; gzip: number }>();
   const sizeOf = (file: string) => {
@@ -105,24 +111,39 @@ test('within budget', () => {
   const set = startup.map((f) => ({ file: f, key: keyOf(byFile.get(f)!) ?? f, ...sizeOf(f) }));
   const startupKeys = new Set(set.map((s) => s.key));
   console.log(['startup set:', ...set.map((s) => `  ${s.key.padEnd(30)} ${s.bytes.toLocaleString('en-US').padStart(10)} ${s.gzip.toLocaleString('en-US').padStart(9)} gzip`)].join('\n'));
-  add('startup', { bytes: set.reduce((n, s) => n + s.bytes, 0), gzip: set.reduce((n, s) => n + s.gzip, 0) });
+  add('startup', { bytes: set.reduce((n, s) => n + s.bytes, 0), gzip: set.reduce((n, s) => n + s.gzip, 0) }, true);
   measures.push({ key: 'startup.files', value: set.length, kind: 'count' });
+  requiredKeys.add('startup.files');
 
   // Total across every non-map output file (HTML, JS chunks, CSS, workers, WASM), so untracked small chunks cannot grow unseen.
   const allFiles = output.filter((o) => !o.fileName.endsWith('.map'));
-  add('total', {
-    bytes: allFiles.reduce((n, o) => n + sizeOf(o.fileName).bytes, 0),
-    gzip: allFiles.reduce((n, o) => n + sizeOf(o.fileName).gzip, 0),
-  });
-  add('html/index.html', sizeOf('index.html'));
+  add(
+    'total',
+    {
+      bytes: allFiles.reduce((n, o) => n + sizeOf(o.fileName).bytes, 0),
+      gzip: allFiles.reduce((n, o) => n + sizeOf(o.fileName).gzip, 0),
+    },
+    true,
+  );
+  add('html/index.html', sizeOf('index.html'), true);
 
   const keyed = output.map((o) => ({ o, key: keyOf(o) })).filter((x): x is { o: Rollup.OutputChunk | Rollup.OutputAsset; key: string } => !!x.key);
   keyed.sort((a, b) => a.key.localeCompare(b.key));
   for (const { o, key } of keyed) {
     const s = sizeOf(o.fileName);
-    if (startupKeys.has(key) || s.bytes >= TRACK_MIN_BYTES) add(key, s);
+    const isStartup = startupKeys.has(key);
+    // Keep tracking chunks already present in budgets.json (hysteresis) so chunks near 8 KB do not flap in and out.
+    if (isStartup || s.bytes >= TRACK_MIN_BYTES || existing.has(`${key}.bytes`) || existing.has(`${key}.gzip`)) {
+      add(key, s, isStartup);
+    }
   }
 
-  const r = checkBudgets('web', measures, { title: 'Budgets: the web build' });
+  // Missing startup, total.*, or html/index.html budgets are fatal; a brand-new lazy chunk that just crossed 8 KB is
+  // already guarded by total.* and reported as a non-fatal hint until added with --update.
+  const r = checkBudgets('web', measures, {
+    title: 'Budgets: the web build',
+    byteFloor: WEB_BYTE_FLOOR,
+    missingAsHint: (key) => !requiredKeys.has(key),
+  });
   expect([...r.over, ...r.raisedWithoutReason, ...r.missing]).toEqual([]);
 });

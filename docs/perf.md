@@ -584,16 +584,18 @@ bootstrap's bytes, inside their headroom, but hundreds of fields, and fields hav
 dir, then measures bytes and gzip bytes (level 6, as vite prints them) of the startup set (what index.html loads before
 the app runs: its script, its modulepreloads and the stylesheet, added up, and how many files that is), the total build
 (`total.bytes`, `total.gzip`, across every non-map output file), `html/index.html`, every startup-set file, and every
-meaningful lazy/shared chunk (`>= 8 KB` raw). Tiny `< 8 KB` re-export stubs and small helper splits are guarded by
+meaningful lazy/shared chunk (`>= 8 KB` raw, or already present in `budgets.json` so chunks near 8 KB do not flap in and
+out). Tiny `< 8 KB` re-export stubs and small helper splits are guarded by
 `total.*` rather than tracked as individual keys so they do not cause churn. Chunks are named by what they stand for,
 not their hashed file names: `js/entry`, a lazy chunk by its module (`js/src/ui/files/PdfView.tsx`,
 `js/jsqr/dist/jsQR.js`), a shared chunk by the name rolldown gave it (`js/shared/startup`).
 
-**Passing.** A value over its budget fails. Bytes have 2% of headroom with a minimum floor (512 B raw, 256 B compressed
-for `.gzip`/`.zstd`) so tiny shifts (such as `__BUILD_SUBJECT__` length differences or minifier import renames) do not
-trip CI while real regressions fail; counts and fields have no headroom. A value well under its budget, a measure with
-no budget yet (a new chunk), or a budget nothing measures any more prints a hint; only the new measure fails, until it
-has a budget.
+**Passing.** A value over its budget fails. Bytes have 2% of headroom — plus a minimum floor on web bundle budgets
+(512 B raw, 256 B gzip) so tiny shifts (such as `__BUILD_SUBJECT__` length differences or minifier import renames) do not
+trip CI while hub wire-size budgets stay tight at 2% and real regressions fail; counts and fields have no headroom. A
+value well under its budget, a brand-new lazy/shared web chunk that crossed 8 KB (already guarded by `total.*`), or a
+budget nothing measures any more prints a hint; a missing hub, startup, `html/index.html`, or `total.*` budget fails
+until it is added.
 
 ```sh
 bun scripts/budgets.ts                                   # both tests

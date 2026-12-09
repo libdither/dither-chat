@@ -129,15 +129,12 @@ function topIf(stmt: ts.Statement): ts.Statement {
 }
 
 /**
- * Check statements following `stmt` inside `fn`.
- * When `afterGuard` is true (after `if (e.key !== 'Escape') return;`), the rest of that block IS the Escape branch, so
- * any preventDefault() in the remaining statements of that block counts. Otherwise (fallthrough out of a branch into
- * shared code, e.g. `else if (e.key === 'Escape') act(); ... e.preventDefault();`), only unconditional preventDefault()
- * calls after the enclosing `if`/`switch` count.
+ * Check statements following `stmt` inside `fn` for an unconditional preventDefault().
+ * Used both after a negated Escape guard (`if (e.key !== 'Escape') return;`) and on fallthrough out of an Escape branch:
+ * in both cases, only an unconditional top-level preventDefault() counts (not one hidden inside a conditional `if`).
  */
-function followingPrevents(stmt: ts.Statement, fn: ts.FunctionLikeDeclaration, helpers: ReadonlySet<string>, afterGuard: boolean): boolean {
-  let cur = afterGuard ? stmt : topIf(stmt);
-  let guardMode = afterGuard;
+function followingPrevents(stmt: ts.Statement, fn: ts.FunctionLikeDeclaration, helpers: ReadonlySet<string>): boolean {
+  let cur = topIf(stmt);
   for (;;) {
     const enc = enclosingList(cur, fn);
     if (!enc) return false;
@@ -145,12 +142,10 @@ function followingPrevents(stmt: ts.Statement, fn: ts.FunctionLikeDeclaration, h
     if (idx >= 0) {
       for (let i = idx + 1; i < enc.list.length; i++) {
         const s = enc.list[i];
-        if (guardMode ? preventsDirect(s, helpers) : stmtUnconditionallyPrevents(s, helpers)) return true;
+        if (stmtUnconditionallyPrevents(s, helpers)) return true;
         if (alwaysExits(s)) return false;
       }
     }
-    // Climbing past the block exits guard scope: outer statements run for non-Escape branches too unless unconditional.
-    guardMode = false;
     const owner = enc.owner;
     if (owner === fn.body || !owner.parent || owner.parent === fn) return false;
     if (ts.isStatement(owner.parent)) {
@@ -191,6 +186,184 @@ function enclosingStatement(n: ts.Node, fn: ts.FunctionLikeDeclaration): ts.Stat
   return null;
 }
 
+function bindingDeclares(b: ts.BindingName, name: string): boolean {
+  if (ts.isIdentifier(b)) return b.text === name;
+  return b.elements.some((el) => !ts.isOmittedExpression(el) && bindingDeclares(el.name, name));
+}
+
+function blockShadows(node: ts.Node, name: string): boolean {
+  const declsName = (list: ts.VariableDeclarationList) => list.declarations.some((d) => bindingDeclares(d.name, name));
+  if (ts.isBlock(node)) {
+    return node.statements.some(
+      (s) =>
+        (ts.isVariableStatement(s) && declsName(s.declarationList)) ||
+        (ts.isFunctionDeclaration(s) && s.name?.text === name) ||
+        (ts.isClassDeclaration(s) && s.name?.text === name),
+    );
+  }
+  if (ts.isForStatement(node) && node.initializer && ts.isVariableDeclarationList(node.initializer)) {
+    return declsName(node.initializer);
+  }
+  if ((ts.isForInStatement(node) || ts.isForOfStatement(node)) && ts.isVariableDeclarationList(node.initializer)) {
+    return declsName(node.initializer);
+  }
+  if (ts.isCatchClause(node) && node.variableDeclaration) {
+    return bindingDeclares(node.variableDeclaration.name, name);
+  }
+  return false;
+}
+
+function isValueRef(id: ts.Identifier): boolean {
+  const p = id.parent;
+  if (!p) return false;
+  if (ts.isPropertyAccessExpression(p) && p.name === id) return false;
+  if (ts.isPropertyAssignment(p) && p.name === id) return false;
+  if (ts.isMethodDeclaration(p) && p.name === id) return false;
+  if (ts.isVariableDeclaration(p) && p.name === id) return false;
+  if (ts.isBindingElement(p) && p.propertyName === id) return false;
+  if (ts.isLabeledStatement(p) && p.label === id) return false;
+  if (ts.isBreakOrContinueStatement(p) && p.label === id) return false;
+  if (ts.isTypeReferenceNode(p)) return false;
+  return true;
+}
+
+/** Find non-shadowed value references to a single-assignment `const` binding in the same lexical scope within `fn`. */
+function findConstRefs(decl: ts.VariableDeclaration, fn: ts.FunctionLikeDeclaration): ts.Identifier[] {
+  if (!ts.isIdentifier(decl.name)) return [];
+  const list = decl.parent;
+  if (!ts.isVariableDeclarationList(list) || (list.flags & ts.NodeFlags.Const) === 0) return [];
+  const varStmt = list.parent;
+  if (!ts.isVariableStatement(varStmt)) return [];
+  const enc = enclosingList(varStmt, fn);
+  if (!enc) return [];
+  const stmtIdx = enc.list.indexOf(varStmt);
+  if (stmtIdx < 0) return [];
+
+  const name = decl.name.text;
+  const refs: ts.Identifier[] = [];
+  const walk = (n: ts.Node) => {
+    if (isFn(n)) return;
+    if (n !== enc.owner && blockShadows(n, name)) return;
+    if (ts.isIdentifier(n) && n.text === name && isValueRef(n)) refs.push(n);
+    ts.forEachChild(n, walk);
+  };
+  const declIdx = list.declarations.indexOf(decl);
+  for (let i = declIdx + 1; i < list.declarations.length; i++) {
+    const init = list.declarations[i].initializer;
+    if (init) walk(init);
+  }
+  for (let i = stmtIdx + 1; i < enc.list.length; i++) walk(enc.list[i]);
+  return refs;
+}
+
+interface EscapeCond {
+  negated: boolean;
+  /** Truthiness of the current expression implies `e.key === 'Escape'`. */
+  trueImpliesEscape: boolean;
+  /** Falsiness of the current expression implies `e.key === 'Escape'`. */
+  falseImpliesEscape: boolean;
+}
+
+function branchPreventsFrom(
+  start: ts.Node,
+  init: EscapeCond,
+  fn: ts.FunctionLikeDeclaration,
+  helpers: ReadonlySet<string>,
+  depth = 0,
+): boolean {
+  let cur: ts.Node = start;
+  let { negated, trueImpliesEscape, falseImpliesEscape } = init;
+
+  // Walk up through parentheses, `!`, `&&`, `||`, or simple `const` aliases to the branch point (`&&`/`||`, `if`, or ternary).
+  while (cur.parent && cur.parent !== fn) {
+    const p = cur.parent;
+    if (ts.isParenthesizedExpression(p)) {
+      cur = p;
+      continue;
+    }
+    if (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) {
+      negated = !negated;
+      [trueImpliesEscape, falseImpliesEscape] = [falseImpliesEscape, trueImpliesEscape];
+      cur = p;
+      continue;
+    }
+    if (ts.isBinaryExpression(p)) {
+      const op = p.operatorToken.kind;
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+        // `e.key === 'Escape' && (e.preventDefault(), close())`
+        if (
+          !negated &&
+          p.left === cur &&
+          (trueImpliesEscape ? preventsDirect(p.right, helpers) : exprUnconditionallyPrevents(p.right, helpers))
+        ) {
+          return true;
+        }
+        // `A && B` being false does not guarantee Escape (e.g. `e.key !== 'Escape' && e.key !== 'Enter'`).
+        falseImpliesEscape = false;
+        cur = p;
+        continue;
+      }
+      if (op === ts.SyntaxKind.BarBarToken) {
+        // `e.key !== 'Escape' || (e.preventDefault(), close())`
+        if (
+          negated &&
+          p.left === cur &&
+          (falseImpliesEscape ? preventsDirect(p.right, helpers) : exprUnconditionallyPrevents(p.right, helpers))
+        ) {
+          return true;
+        }
+        // `A || B` being true does not guarantee Escape (e.g. `e.key === 'Escape' || e.key === 'Enter'`).
+        trueImpliesEscape = false;
+        cur = p;
+        continue;
+      }
+    }
+    if (ts.isVariableDeclaration(p) && p.initializer === cur && depth < 4) {
+      const refs = findConstRefs(p, fn);
+      if (refs.length) {
+        const varStmt = enclosingStatement(p, fn);
+        if (varStmt && precedingPrevents(varStmt, fn, helpers)) return true;
+        return refs.some((ref) => branchPreventsFrom(ref, { negated, trueImpliesEscape, falseImpliesEscape }, fn, helpers, depth + 1));
+      }
+      break;
+    }
+    if (ts.isConditionalExpression(p) && p.condition === cur) {
+      const branch = negated ? p.whenFalse : p.whenTrue;
+      const exact = negated ? falseImpliesEscape : trueImpliesEscape;
+      if (exact ? preventsDirect(branch, helpers) : exprUnconditionallyPrevents(branch, helpers)) return true;
+      const stmt = enclosingStatement(p, fn);
+      return !!stmt && (precedingPrevents(stmt, fn, helpers) || (!alwaysExits(stmt) && followingPrevents(stmt, fn, helpers)));
+    }
+    if (ts.isIfStatement(p) && p.expression === cur) {
+      if (precedingPrevents(p, fn, helpers)) return true;
+      if (!negated) {
+        if (trueImpliesEscape ? preventsDirect(p.thenStatement, helpers) : stmtUnconditionallyPrevents(p.thenStatement, helpers)) {
+          return true;
+        }
+        return !alwaysExits(p.thenStatement) && followingPrevents(p, fn, helpers);
+      }
+      // Negated guard (`if (e.key !== 'Escape') return;` or `if (e.key !== 'Escape' || ...) return;`):
+      // only enter guard mode when the negated Escape comparison reaches the `if` directly or through `||` (not `&&`),
+      // and require an unconditional top-level preventDefault() in the remainder of the block.
+      if (falseImpliesEscape && alwaysExits(p.thenStatement) && followingPrevents(p, fn, helpers)) return true;
+      if (p.elseStatement) {
+        if (falseImpliesEscape ? preventsDirect(p.elseStatement, helpers) : stmtUnconditionallyPrevents(p.elseStatement, helpers)) {
+          return true;
+        }
+        return !alwaysExits(p.elseStatement) && followingPrevents(p, fn, helpers);
+      }
+      return false;
+    }
+    break;
+  }
+
+  // Fallback for non-branch expressions: only unconditional preventDefault counts.
+  const stmt = enclosingStatement(cur, fn);
+  if (stmt && (precedingPrevents(stmt, fn, helpers) || followingPrevents(stmt, fn, helpers))) return true;
+  if (fn.body && !ts.isBlock(fn.body)) return exprUnconditionallyPrevents(fn.body, helpers);
+  return false;
+}
+
 /** Whether `preventDefault()` is invoked on the Escape-handling branch for the `'Escape'` / `"Escape"` check at `lit`. */
 function escapeBranchPrevents(lit: ts.StringLiteralLike, fn: ts.FunctionLikeDeclaration, helpers: ReadonlySet<string>): boolean {
   let cur: ts.Node = lit;
@@ -209,7 +382,7 @@ function escapeBranchPrevents(lit: ts.StringLiteralLike, fn: ts.FunctionLikeDecl
     }
     if (stmts.some((s) => preventsDirect(s, helpers))) return true;
     if (precedingPrevents(switchStmt, fn, helpers)) return true;
-    if (!stmts.some(alwaysExits) && followingPrevents(switchStmt, fn, helpers, false)) return true;
+    if (!stmts.some(alwaysExits) && followingPrevents(switchStmt, fn, helpers)) return true;
     return false;
   }
 
@@ -228,61 +401,12 @@ function escapeBranchPrevents(lit: ts.StringLiteralLike, fn: ts.FunctionLikeDecl
     }
   }
 
-  // Walk up through parentheses, `!`, `&&`, `||` to the branch point (`&&`/`||` action, `if`, or ternary).
-  while (cur.parent && cur.parent !== fn) {
-    const p = cur.parent;
-    if (ts.isParenthesizedExpression(p)) {
-      cur = p;
-      continue;
-    }
-    if (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) {
-      negated = !negated;
-      cur = p;
-      continue;
-    }
-    if (ts.isBinaryExpression(p)) {
-      const op = p.operatorToken.kind;
-      if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
-        // `e.key === 'Escape' && (e.preventDefault(), close())`
-        if (!negated && p.left === cur && preventsDirect(p.right, helpers)) return true;
-        cur = p;
-        continue;
-      }
-      if (op === ts.SyntaxKind.BarBarToken) {
-        // `e.key !== 'Escape' || (e.preventDefault(), close())`
-        if (negated && p.left === cur && preventsDirect(p.right, helpers)) return true;
-        cur = p;
-        continue;
-      }
-    }
-    if (ts.isConditionalExpression(p) && p.condition === cur) {
-      const branch = negated ? p.whenFalse : p.whenTrue;
-      if (preventsDirect(branch, helpers)) return true;
-      const stmt = enclosingStatement(p, fn);
-      return !!stmt && precedingPrevents(stmt, fn, helpers);
-    }
-    if (ts.isIfStatement(p) && p.expression === cur) {
-      if (precedingPrevents(p, fn, helpers)) return true;
-      if (!negated) {
-        if (preventsDirect(p.thenStatement, helpers)) return true;
-        return !alwaysExits(p.thenStatement) && followingPrevents(p, fn, helpers, false);
-      }
-      // Negated guard (`if (e.key !== 'Escape') return;`) or `if (e.key !== 'Escape') ... else ...`.
-      if (alwaysExits(p.thenStatement) && followingPrevents(p, fn, helpers, true)) return true;
-      if (p.elseStatement) {
-        if (preventsDirect(p.elseStatement, helpers)) return true;
-        return !alwaysExits(p.elseStatement) && followingPrevents(p, fn, helpers, false);
-      }
-      return false;
-    }
-    break;
-  }
-
-  // Fallback for non-branch expressions (e.g. `const isEsc = e.key === 'Escape'`): only unconditional preventDefault counts.
-  const stmt = enclosingStatement(cur, fn);
-  if (stmt && (precedingPrevents(stmt, fn, helpers) || followingPrevents(stmt, fn, helpers, false))) return true;
-  if (fn.body && !ts.isBlock(fn.body)) return exprUnconditionallyPrevents(fn.body, helpers);
-  return false;
+  return branchPreventsFrom(
+    cur,
+    { negated, trueImpliesEscape: !negated, falseImpliesEscape: negated },
+    fn,
+    helpers,
+  );
 }
 
 /** Whether a helper function unconditionally calls preventDefault() whenever invoked. */

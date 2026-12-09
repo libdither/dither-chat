@@ -309,14 +309,11 @@ function findDisjunction(s: string): { start: number; innerStart: number; end: n
 
 const MAX_EXPANDED = 256;
 
-/**
- * Expand `:is(...)` and `:where(...)` disjunctions (outside `:not(...)`, attribute selectors and quoted strings)
- * into individual selector branches so foreign/global selectors cannot hide beside an own class inside `:is()`/`:where()`.
- */
-export function expandSelectors(sel: string): string[] {
+function expandSelectorBranches(sel: string): { branches: string[]; overflow: boolean } {
   const out: string[] = [];
   const queue: string[] = [sel.trim()];
-  while (queue.length && out.length < MAX_EXPANDED) {
+  let overflow = false;
+  while (queue.length) {
     const cur = queue.shift()!;
     const found = findDisjunction(cur);
     if (!found) {
@@ -331,12 +328,30 @@ export function expandSelectors(sel: string): string[] {
       continue;
     }
     for (const part of parts) {
+      // Compound `:is()`/`:where()` forms whose inner branch starts with an identifier (e.g. `.own:is(button, a)`)
+      // insert a space (`.own button`, `.own a`) so tokens do not fuse into `.ownbutton`. That approximates compound
+      // matching as descendant matching, which is safe for class-scoping and top-class checks.
       const left = /[\w-]$/.test(before) && /^[\w-]/.test(part) ? `${before} ${part}` : `${before}${part}`;
       const next = (/[\w-]$/.test(left) && /^[\w-]/.test(after) ? `${left} ${after}` : `${left}${after}`).trim();
-      if (queue.length + out.length < MAX_EXPANDED) queue.push(next);
+      if (queue.length + out.length >= MAX_EXPANDED) {
+        overflow = true;
+        break;
+      }
+      queue.push(next);
     }
+    if (overflow) break;
   }
-  return out;
+  return { branches: out, overflow };
+}
+
+/**
+ * Expand `:is(...)` and `:where(...)` disjunctions (outside `:not(...)`, attribute selectors and quoted strings)
+ * into individual selector branches so foreign/global selectors cannot hide beside an own class inside `:is()`/`:where()`.
+ * Note: compound forms like `.own:is(button, a)` expand to `.own button` / `.own a`, approximating compound matching as
+ * descendant matching (safe for class-scoping checks).
+ */
+export function expandSelectors(sel: string): string[] {
+  return expandSelectorBranches(sel).branches;
 }
 
 /** Strip every `:not(...)` (even with nested parens like `:not(:is(.a, .b))`), outside quotes and `[...]`. */
@@ -384,7 +399,7 @@ function topClass(sel: string): string | null {
 }
 
 interface SelectorScopeIssue {
-  kind: 'unscoped' | 'top-clash';
+  kind: 'unscoped' | 'top-clash' | 'expansion-overflow';
   selector: string;
   branch: string;
   classes: string[];
@@ -400,7 +415,11 @@ export function checkSelectorScope(
   sheet = '',
 ): SelectorScopeIssue[] {
   const issues: SelectorScopeIssue[] = [];
-  for (const branch of expandSelectors(sel)) {
+  const { branches, overflow } = expandSelectorBranches(sel);
+  if (overflow) {
+    return [{ kind: 'expansion-overflow', selector: sel, branch: sel, classes: [] }];
+  }
+  for (const branch of branches) {
     const cs = classesOf(branch);
     if (!cs.some(isOwn)) {
       issues.push({ kind: 'unscoped', selector: sel, branch, classes: cs });
@@ -499,16 +518,23 @@ function main() {
   const sheetTexts = new Map(allSheets.map((s) => [s, readFileSync(s, 'utf8')]));
   const parsed = new Map(allSheets.map((s) => [s, rules(sheetTexts.get(s)!)]));
   for (const css of sheetTexts.values()) for (const v of declaredVarsInCss(css)) declaredVars.add(v);
+  const scopeProblems: string[] = [];
+  const rel = (f: string) => relative(ROOT, f);
   for (const [s, rs] of parsed)
     for (const r of rs)
-      for (const sel of r.selectors)
-        for (const branch of expandSelectors(sel)) {
+      for (const sel of r.selectors) {
+        const { branches, overflow } = expandSelectorBranches(sel);
+        if (overflow && s === GLOBAL && !r.allowed) {
+          scopeProblems.push(
+            `${rel(s)}:${r.line}: \`${sel}\` exceeds the ${MAX_EXPANDED}-branch :is()/:where() expansion cap; split the rule so every branch can be checked`,
+          );
+        }
+        for (const branch of branches) {
           const c = topClass(branch);
           if (c) (topClasses.get(c) ?? topClasses.set(c, new Set()).get(c)!).add(s);
         }
+      }
 
-  const scopeProblems: string[] = [];
-  const rel = (f: string) => relative(ROOT, f);
   for (const sheet of sheets) {
     const own = owners(sheet);
     if (!own.size) {
@@ -522,7 +548,11 @@ function main() {
       if (r.allowed) continue;
       for (const sel of r.selectors) {
         for (const issue of checkSelectorScope(sel, isOwn, topClasses, sheet)) {
-          if (issue.kind === 'unscoped') {
+          if (issue.kind === 'expansion-overflow') {
+            scopeProblems.push(
+              `${rel(sheet)}:${r.line}: \`${sel}\` exceeds the ${MAX_EXPANDED}-branch :is()/:where() expansion cap; split the rule so every branch can be checked`,
+            );
+          } else if (issue.kind === 'unscoped') {
             const cs = issue.classes;
             const shared = cs.length ? `names only classes used outside it (${cs.map((c) => `.${c}`).join(' ')})` : 'names no class';
             const users = cs.length

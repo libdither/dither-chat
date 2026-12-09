@@ -116,3 +116,24 @@ test('check-css expands :is() and :where() so foreign/global branches cannot hid
     { kind: 'top-clash', selector: ':where(.own):hover', branch: '.own:hover', classes: ['own'], top: 'own', others: ['styles.css'] },
   ]);
 });
+
+test('check-css reports an explicit expansion-overflow violation when :is()/:where() branches exceed 256', () => {
+  const own = new Set(['own', 'also-own']);
+  const isOwn = (c: string) => own.has(c);
+
+  // Exactly 256 branches (2^8) fits within the cap and passes when every branch is scoped.
+  const atCap = Array.from({ length: 8 }, () => ':is(.own, .also-own)').join(' ');
+  expect(checkSelectorScope(atCap, isOwn)).toEqual([]);
+
+  // 512 branches (2^9) overflows the 256-branch cap and reports an explicit violation instead of dropping branches.
+  const overCap = Array.from({ length: 9 }, () => ':is(.own, .also-own)').join(' ');
+  expect(checkSelectorScope(overCap, isOwn)).toEqual([
+    { kind: 'expansion-overflow', selector: overCap, branch: overCap, classes: [] },
+  ]);
+
+  // A flat disjunction with an unscoped branch placed past branch 256 cannot slip through silently.
+  const hiddenForeign = `:is(${Array.from({ length: 256 }, () => '.own').join(', ')}, .composer)`;
+  expect(checkSelectorScope(hiddenForeign, isOwn)).toEqual([
+    { kind: 'expansion-overflow', selector: hiddenForeign, branch: hiddenForeign, classes: [] },
+  ]);
+});
