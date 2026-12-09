@@ -32,9 +32,11 @@ describe('classifyDrag', () => {
     expect(classifyDrag(8, 12, true, true)).toBe('none');
   });
 
-  test('detects vertical pulldown on mouse, never hijacking touch vertical scroll', () => {
+  test('detects vertical pull (down or up) on mouse, never hijacking touch vertical scroll', () => {
     expect(classifyDrag(2, 12, true, false)).toBe('pulldown');
+    expect(classifyDrag(2, -12, true, false)).toBe('pulldown');
     expect(classifyDrag(2, 12, true, true)).toBe('none');
+    expect(classifyDrag(2, -12, true, true)).toBe('none');
     // When scrub is disabled on mouse, any drag >= 8px opens pulldown menu
     expect(classifyDrag(10, 0, false, false)).toBe('pulldown');
     expect(classifyDrag(10, 0, false, true)).toBe('none');

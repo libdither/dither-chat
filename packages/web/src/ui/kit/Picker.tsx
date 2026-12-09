@@ -179,10 +179,11 @@ export function Picker<T>({
       if (triggerRef.current?.contains(t) || popRef.current?.contains(t)) return;
       closeMenu(false);
     };
-    window.addEventListener('keydown', onKey);
+    // Capture phase so an open popover always consumes Escape before any underlying shelf or dialog regardless of mount order.
+    window.addEventListener('keydown', onKey, true);
     document.addEventListener('mousedown', onDown);
     return () => {
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       document.removeEventListener('mousedown', onDown);
     };
   }, [open]);

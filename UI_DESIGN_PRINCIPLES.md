@@ -48,9 +48,9 @@ Interactive value pickers should feel fast both when adjusting by feel and when 
   - **Horizontal drag on the trigger** (mouse or touch, `touch-action: pan-y` so phone vertical scroll is preserved)
     **scrubs** smoothly through ordered options live, showing adjacent `prev · [current] · next` context and a thin
     `2px` hairline progress rail along the trigger edge. Release commits the value.
-  - **Vertical pull-down drag on desktop** opens the popover under the pointer immediately; move over any option and
-    release to pick it in one fluid stroke (classic pull-down menu behavior, also available on non-scrubbable action
-    menus).
+  - **Vertical pull drag on desktop** (downward, or upward when anchored near the bottom edge so the popover opens above)
+    opens the popover immediately; move over any option and release to pick it in one fluid stroke (classic pull-down
+    menu behavior, also available on non-scrubbable action menus).
 
 ---
 

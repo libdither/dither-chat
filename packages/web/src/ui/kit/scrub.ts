@@ -29,7 +29,8 @@ export function classifyDrag(dx: number, dy: number, allowScrub: boolean, isTouc
   const ay = Math.abs(dy);
   if (allowScrub && ax >= SCRUB_THRESHOLD_PX && ax >= ay * 1.15) return 'scrub';
   if (!isTouch) {
-    if (dy >= PULLDOWN_THRESHOLD_PX && dy >= ax) return 'pulldown';
+    // Vertical drag (down when menu opens below, or up when anchored near the bottom edge) opens the popover immediately.
+    if (ay >= PULLDOWN_THRESHOLD_PX && ay >= ax) return 'pulldown';
     if (!allowScrub && Math.hypot(dx, dy) >= PULLDOWN_THRESHOLD_PX) return 'pulldown';
   }
   return 'none';

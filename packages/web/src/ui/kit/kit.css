@@ -54,7 +54,7 @@
   touch-action: pan-y;
 }
 
-.kit-trigger.scrubbable:hover:not(:disabled) {
+.kit-trigger.scrubbable.mono:hover:not(:disabled) {
   cursor: ew-resize;
 }
 
