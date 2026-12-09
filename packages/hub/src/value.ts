@@ -38,10 +38,10 @@ const ROW_COST_MIN = 0.24;
 const MAX_DEFER_MIN = 5.0;
 
 /** Soft format prior for email in the unified value engine (replaces a hard personal-vs-bulk wall). */
-type MailKind = 'direct' | 'group' | 'automated' | 'newsletter';
+export type MailKind = 'direct' | 'group' | 'automated' | 'newsletter';
 
 /** Observed state used to infer attention shadow price lambda(t) and context-switch cost switchMin(t). */
-interface PriceContext {
+export interface PriceContext {
   /** Active desktop session outside chat (delivery.inUse). */
   desk: boolean;
   /** User recently interacted in dither-chat (e.g. within 5 min): already in communication mode. */
@@ -59,7 +59,7 @@ interface PriceContext {
 }
 
 /** Optional learned log-adjustments on attention pricing (defaults to 0; strictly preserves positivity). */
-interface PriceParams {
+export interface PriceParams {
   /** Added to log(lambda - 1) while at desk (clamped [-1.2, 1.2]). */
   deskLambdaLog?: number;
   /** Added to log(switchMin) globally (clamped [-1.2, 1.2]). */
@@ -149,8 +149,12 @@ export function endorsedMultiplier(
     const kind: MailKind = opts.mailKind ?? (facts.bot ? 'automated' : facts.mention || facts.reply ? 'direct' : 'group');
 
     if (kind === 'direct') {
-      const start = facts.known || facts.reply ? 0.95 : 0.78;
-      m0 = Math.min(1.4, start + 0.35 * topBond + 0.25 * lift);
+      if (facts.known || facts.reply) {
+        m0 = Math.min(1.4, 0.95 + 0.35 * topBond + 0.25 * lift);
+      } else {
+        // Unknown 1:1 sender: boring cold mail stays below ROW_COST_MIN; questions, invites or real substance lift in.
+        m0 = Math.min(1.25, 0.24 + 0.35 * topBond + 0.75 * lift);
+      }
     } else if (kind === 'group') {
       const base = 0.22 + 0.5 * topBond + 0.25 * openAffinity + 0.45 * part.recent + 0.4 * lift;
       m0 = Math.min(part.recent > 0.2 ? 1.1 : 1.0, Math.max(0.15, base));
@@ -376,7 +380,7 @@ export function scoreValue(input: ValueInput): ValueDecision {
   const bond = input.facts.authorBond ?? (input.facts.known ? 0.3 : 0.15);
   const directToYou =
     input.facts.shape === 'direct' ||
-    !!input.facts.mention ||
+    (!!input.facts.mention && !input.facts.bot) ||
     !!input.facts.reply ||
     !!input.facts.novel ||
     ((!!input.facts.keyword || !!input.facts.group) && input.rule !== 'list') ||
@@ -388,7 +392,8 @@ export function scoreValue(input: ValueInput): ValueDecision {
     (input.facts.keyword && input.rule !== 'list' ? 1.5 * mult : 0) +
     (input.facts.group && input.rule !== 'list' ? 1.2 * mult : 0) +
     (input.facts.shape !== 'direct' && input.part.recent >= 0.25 ? 0.65 * input.part.recent * mult : 0);
-  const owedV = pReply * Math.max(0.5, mult) * Math.max(0.4, extraReplyMin) * (1 + 0.5 * bond);
+  const owedMult = input.explicitLogMult !== undefined && input.explicitLogMult < 0 ? mult : Math.max(0.5, mult);
+  const owedV = pReply * owedMult * Math.max(0.4, extraReplyMin) * (1 + 0.5 * bond);
   // Timely coordination stakes: an urgent 15-second ping ("I'm outside") carries stakes beyond typing duration.
   const urgentScale = directToYou ? 1.0 : activeThread ? 0.45 : 0.22;
   const urgentStakesV = neff * mult * urgentScale * (7.5 * input.wait[0] + 1.4 * input.wait[1]);

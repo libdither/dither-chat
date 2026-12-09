@@ -8367,6 +8367,55 @@
   button.msg-edited.link:hover {
     color: var(--link);
   }
+  /* Legend pips beside "(edited)" on multi-edit messages: count edits, key the underline colors, spotlight on hover. */
+  .msg-edited-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .msg-edit-pips {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 3px;
+    margin: -2px -3px;
+  }
+  .msg-edit-pip {
+    width: 4.5px;
+    height: 4.5px;
+    border-radius: 50%;
+    padding: 0;
+    background: var(--accent);
+    transition: transform 0.14s, background 0.14s, box-shadow 0.14s;
+  }
+  .msg-edit-pip.age-1 {
+    background: color-mix(in oklab, var(--text-faint) 75%, transparent);
+  }
+  .msg-edit-pip.age-2 {
+    background: color-mix(in oklab, var(--text-faint) 40%, transparent);
+  }
+  .msg-edit-pip:hover,
+  .msg-edit-pip:focus-visible,
+  .msg[data-edit-hover='1'] .msg-edit-pip[data-edit-pass='1'],
+  .msg[data-edit-hover='2'] .msg-edit-pip[data-edit-pass='2'],
+  .msg[data-edit-hover='3'] .msg-edit-pip[data-edit-pass='3'],
+  .msg[data-edit-hover='4'] .msg-edit-pip[data-edit-pass='4'] {
+    transform: scale(1.55);
+    background: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 26%, transparent);
+    outline: none;
+  }
+  .msg-edit-readout {
+    font-size: 10px;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+    opacity: 0;
+    transition: opacity 0.14s;
+    pointer-events: none;
+  }
+  .msg[data-edit-hover] .msg-edit-readout {
+    opacity: 1;
+  }
   /* History on profile pages */
   .hist-list {
     list-style: none;
@@ -8458,7 +8507,7 @@
     gap: 2px;
     margin-left: 2px;
   }
-  /* The words a message's last edit put in, in the chat: a quiet underline that opens the edits. */
+  /* The words a message's edits put in, in the chat: a quiet underline that opens the edits. */
   .msg-changed {
     text-decoration: underline dotted color-mix(in oklab, var(--accent) 70%, transparent);
     text-decoration-thickness: 1.5px;
@@ -8467,6 +8516,49 @@
   }
   .msg-changed:hover {
     text-decoration-style: solid;
+  }
+  /* Multi-edit messages: latest edit stays accent-lit, earlier edits cool into neutral grey, re-edited words get a subtle double dot. */
+  .msg-changed[data-edit-pass] {
+    --edit-dot: color-mix(in oklab, var(--accent) 82%, transparent);
+    text-decoration: none;
+    padding-bottom: 3.5px;
+    background-image: radial-gradient(circle, var(--edit-dot) 0.85px, transparent 1px);
+    background-size: 3.6px 2px;
+    background-position: 0 calc(100% - 1.5px);
+    background-repeat: repeat-x;
+    transition: opacity 0.14s;
+  }
+  .msg-changed-older {
+    --edit-dot: color-mix(in oklab, var(--text-faint) 64%, transparent);
+    background-size: 3.8px 2px;
+  }
+  .msg-changed-oldest {
+    --edit-dot: color-mix(in oklab, var(--text-faint) 36%, transparent);
+    background-size: 4.2px 2px;
+  }
+  .msg-changed-reedit {
+    background-image:
+      radial-gradient(circle, var(--edit-dot) 0.85px, transparent 1px),
+      radial-gradient(circle, color-mix(in oklab, var(--text-faint) 48%, transparent) 0.7px, transparent 0.85px);
+    background-size: 3.6px 2px, 3.6px 2px;
+    background-position: 0 calc(100% - 1.8px), 1.8px 100%;
+  }
+  .msg-changed[data-edit-pass]:hover {
+    background-image: linear-gradient(var(--accent), var(--accent));
+    background-size: 100% 1.5px;
+    background-position: 0 calc(100% - 1.5px);
+  }
+  .msg[data-edit-hover] .msg-changed[data-edit-pass] {
+    opacity: 0.48;
+  }
+  .msg[data-edit-hover='1'] .msg-changed[data-edit-pass='1'],
+  .msg[data-edit-hover='2'] .msg-changed[data-edit-pass='2'],
+  .msg[data-edit-hover='3'] .msg-changed[data-edit-pass='3'],
+  .msg[data-edit-hover='4'] .msg-changed[data-edit-pass='4'] {
+    opacity: 1;
+    background-image: linear-gradient(var(--accent), var(--accent));
+    background-size: 100% 1.5px;
+    background-position: 0 calc(100% - 1.5px);
   }
   .board-block.below > summary {
     cursor: pointer;

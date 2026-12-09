@@ -101,9 +101,26 @@ export function registerTriageRoutes(router: Router<HubRouteContext>): void {
     return res ? ok(res) : bad('question not found', 404);
   });
 
+  const resolveWorthPerson = (store: HubRouteContext['store'], id: string, explicit: string | null): string | null => {
+    if (explicit) return explicit;
+    if (!id.startsWith('mth_')) return null;
+    try {
+      const r = store.one<{ k: string | null; addr: string | null }>(
+        `SELECT COALESCE(i.person_id, i.id) AS k, lower(m.from_addr) AS addr
+         FROM mail_message m LEFT JOIN identity i ON i.network = 'email' AND i.native_id = lower(m.from_addr)
+         WHERE m.thread_id = ? AND m.addressed != 'self' AND m.from_addr IS NOT NULL
+         ORDER BY m.received_at DESC LIMIT 1`,
+        id,
+      );
+      return r?.k ?? (r?.addr ? `mail_sender:${r.addr}` : null);
+    } catch {
+      return null;
+    }
+  };
+
   router.get(/^\/api\/attention\/worth\/([\w-]+)$/, ({ match, url, ctx, ok, bad }) => {
     if (!ctx.opts.attention) return bad('attention is off', 404);
-    const pk = url.searchParams.get('person') || null;
+    const pk = resolveWorthPerson(ctx.store, match[1]!, url.searchParams.get('person') || null);
     return ok(ctx.hindsight.worthDetail(match[1]!, pk));
   });
 
@@ -112,7 +129,7 @@ export function registerTriageRoutes(router: Router<HubRouteContext>): void {
     const b = await json<{ rating?: unknown; person?: unknown; questionId?: unknown }>();
     const ratings = ['more', 'worth', 'less', 'waste'] as const;
     if (!ratings.includes(b.rating as (typeof ratings)[number])) return bad(`Say rating: one of ${ratings.join(', ')}`);
-    const pk = typeof b.person === 'string' && b.person ? b.person : null;
+    const pk = resolveWorthPerson(ctx.store, match[1]!, typeof b.person === 'string' && b.person ? b.person : null);
     const qid = typeof b.questionId === 'string' && b.questionId ? b.questionId : undefined;
     return ok(ctx.hindsight.rateConversation(match[1]!, pk, b.rating as (typeof ratings)[number], Date.now(), qid));
   });
@@ -186,6 +203,7 @@ export function registerTriageRoutes(router: Router<HubRouteContext>): void {
     try {
       const r = ctx.opts.votes.mark(match[1]!, marks, undefined, { defer: true });
       ctx.opts.loud?.fromMark(match[1]!, marks, undefined, { defer: true });
+      ctx.hindsight.refit();
       ctx.flush();
       return ok(r);
     } catch (e) {
@@ -378,7 +396,13 @@ export function registerTriageRoutes(router: Router<HubRouteContext>): void {
 
   router.get(/^\/api\/messages\/([\w-]+)\/loudness$/, ({ match, ctx, ok, bad }) => {
     if (!ctx.opts.loud) return bad('No loudness here', 404);
-    const raw = ctx.store.one<{ loud_view: string | null }>('SELECT loud_view FROM triage WHERE message_id = ?', match[1]!)?.loud_view;
+    const id = match[1]!;
+    const raw =
+      (id.startsWith('mml_')
+        ? ctx.store.one<{ loud_view: string | null }>('SELECT loud_view FROM mail_triage WHERE message_id = ?', id)
+        : id.startsWith('ntc_')
+          ? ctx.store.one<{ loud_view: string | null }>('SELECT loud_view FROM notice WHERE id = ?', id)
+          : ctx.store.one<{ loud_view: string | null }>('SELECT loud_view FROM triage WHERE message_id = ?', id))?.loud_view;
     return ok(raw ? loudViewOf(raw) : null);
   });
 

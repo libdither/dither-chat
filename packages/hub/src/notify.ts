@@ -177,12 +177,18 @@ export class Notifier {
    * rules keep Email or that account off left out (devices.ts), marks from the notification itself. The push's
    * conversation is the thread, which the app and the worker open beside the inbox.
    */
-  mail(n: MailNotice) {
+  mail(n: MailNotice): boolean {
     const { activity, devices, push, delivery, server } = this.d;
-    if (n.level === 'digest' && !delivery.listDue(n.threadId)) return;
-    if (typeof n.ts === 'number' && delivery.readTs && delivery.readTs(n.threadId) >= n.ts) return activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'read' });
+    if (n.level === 'digest' && !delivery.listDue(n.threadId)) return false;
+    if (typeof n.ts === 'number' && delivery.readTs && delivery.readTs(n.threadId) >= n.ts) {
+      activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'read' });
+      return false;
+    }
     const watchedHere = ((this.d.computerFirst?.() ?? true) && server.watched(n.threadId)) || !!server.watchedOnPhone?.(n.threadId);
-    if (n.level !== 'push' && watchedHere) return activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'watched' });
+    if (n.level !== 'push' && watchedHere) {
+      activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'watched' });
+      return false;
+    }
     const nid = activity.notification({ kind: 'message', messageId: n.messageId, conversationId: n.threadId });
     const quiet = devices.quietOn(n.threadId, n.addressed);
     const level = n.level === 'push' ? 'push' : 'quiet';
@@ -215,6 +221,7 @@ export class Notifier {
       .then(() => (desktopAlert ? push.notify(n.title, n.body, n.threadId, extra, skip, level, { desktopAlert: true }) : push.notify(n.title, n.body, n.threadId, extra, skip, level)))
       .then((r) => nid && activity.sent(nid, r, sounded(level, extra)))
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
+    return true;
   }
 
   /**

@@ -22,11 +22,13 @@
  * chat's examples (votes.ts `others`).
  */
 import type * as P from '@dither-chat/protocol';
+import { DEFAULT_ATTENTION_PREFS } from '@dither-chat/protocol';
 import { Router } from '../router.ts';
 import { fit, type Grouped, type Line } from '../delivery.ts';
 import { ALERT_BAR, voteWeight, type Example, type Facts } from '../learn.ts';
+import { readAffinityOf } from '../loudness.ts';
 import { realClock, type Clock } from '../clock.ts';
-import type { Store } from '../store.ts';
+import { loudViewOf, type Store } from '../store.ts';
 import type { Triage } from '../triage.ts';
 import type { OtherVotes, TriageVotes } from '../votes.ts';
 import { decideNotice, NOTICE_TRIAGE, sourceName, textOf, wantsJudge, type NoticeDecision, type NoticeInput, type NoticeRule, type Urgency } from './triage.ts';
@@ -77,7 +79,7 @@ export interface NoticeDelivery {
   /** Its title, then its text. */
   body: string;
   reasons: string[];
-  level: 'push' | 'digest';
+  level: 'push' | 'quiet' | 'digest';
   importance: number | null;
   /** About you by name (a mention, a review asked of you): what a device set to "Mentions only" still shows. */
   addressed: boolean;
@@ -403,7 +405,7 @@ export class Notices implements NoticeSink {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
          ON CONFLICT (id) DO UPDATE SET grp = excluded.grp, source = excluded.source, title = excluded.title, body = excluded.body, url = excluded.url,
            reason = excluded.reason, context = excluded.context, subject = excluded.subject, actors = excluded.actors, urgency = excluded.urgency,
-           at = excluded.at, unread = excluded.unread, read_at = NULL, decision = NULL, delivered = 0, caught = 0`,
+           at = excluded.at, unread = excluded.unread, read_at = NULL, decision = NULL, loud_view = NULL, delivered = 0, caught = 0`,
       )
       .run(id, account, p.id, grp, p.source, p.title.slice(0, 500), p.body?.slice(0, 2000) ?? null, p.url, p.reason, p.context, p.subject ? JSON.stringify(p.subject) : null, JSON.stringify(p.actors), p.urgency, p.at, p.unread ? 1 : 0, this.now());
     if (!live) this.decideNow(id, { catchUp: true });
@@ -416,6 +418,19 @@ export class Notices implements NoticeSink {
     const n = inputOf(r);
     const tr = this.o.triage;
     const now = this.now();
+    const prefs = tr.loud?.prefs() ?? DEFAULT_ATTENTION_PREFS;
+    const mo = tr.momentOf?.(now) ?? { desk: false, sinceSound: null };
+    const dNow = new Date(now);
+    const inChat = !!this.st.one<Row>('SELECT 1 AS ok FROM visit WHERE end_at >= ? LIMIT 1', now - 5 * 60_000);
+    const readilyAdj = prefs.readily === 'less' ? 0.45 : prefs.readily === 'more' ? -0.45 : 0;
+    const hp = tr.hindsight?.priceParams;
+    const actor = n.actors[0];
+    const authorKey = actor ? (actor.url ?? actor.name) : null;
+    const pReplyHint = n.urgency === 'high' ? 0.7 : n.urgency === 'low' ? 0.02 : Math.max(0.25, o.judge ?? 0);
+    const tEst = tr.estimateTimeOf?.(r.grp, 'notice', authorKey, pReplyHint, now) ?? { readMin: 0.25, replyMin: 0.8 };
+    const post = tr.hindsight?.posteriorFor(r.grp, authorKey, now);
+    const usageRow = this.st.one<Row>('SELECT score, visit_score, score_at FROM place_usage WHERE kind = ? AND id = ?', 'conversation', r.grp);
+    const readAffinity = readAffinityOf(usageRow ? { score: usageRow.score, visitScore: usageRow.visit_score, at: usageRow.score_at } : null, now);
     const d = decideNotice(n, {
       model: tr.learned,
       thresholds: tr.thresholds(),
@@ -426,12 +441,30 @@ export class Notices implements NoticeSink {
       unjudged: o.unjudged,
       catchUp: o.catchUp,
       now,
+      valueLive: tr.valueLive,
+      priceCtx: {
+        desk: prefs.computerFirst && mo.desk,
+        inChat,
+        hour: dNow.getHours() + dNow.getMinutes() / 60,
+        weekend: dNow.getDay() === 0 || dNow.getDay() === 6,
+        sinceSoundMs: mo.sinceSound,
+      },
+      priceParams: {
+        switchLog: (hp?.switchLog ?? 0) + readilyAdj,
+        deskSwitchLog: hp?.deskSwitchLog ?? 0,
+      },
+      readMin: tEst.readMin,
+      replyMin: tEst.replyMin,
+      priors: tr.priorsOf?.() ?? null,
+      ...(tr.hindsight ? { neighborLogMult: tr.hindsight.neighborLogMult } : {}),
+      ...(post && post.n > 0 ? { explicitLogMult: post.mean } : {}),
+      readAffinity,
     });
-    const ok = d.hold === null && (d.decision === 'push' || d.decision === 'digest');
+    const ok = d.hold === null && (tr.valueLive ? d.decision === 'push' || d.decision === 'quiet' : d.decision === 'push' || d.decision === 'digest');
     // Kept first: the notification's lines read the group's decisions.
     this.st.db
-      .query(`UPDATE notice SET decision = ?, importance = ?, alert = ?, reasons = ?, decided_by = ?, facts = ?, words = ?, delivered = 0, caught = ?, decided_at = ? WHERE id = ?`)
-      .run(d.decision, d.importance, d.alert, JSON.stringify(d.reasons), d.decidedBy, d.facts ? JSON.stringify(d.facts) : null, JSON.stringify(d.words), o.catchUp ? 1 : 0, now, id);
+      .query(`UPDATE notice SET decision = ?, importance = ?, alert = ?, reasons = ?, decided_by = ?, facts = ?, words = ?, loud_view = ?, delivered = 0, caught = ?, decided_at = ? WHERE id = ?`)
+      .run(d.decision, d.importance, d.alert, JSON.stringify(d.reasons), d.decidedBy, d.facts ? JSON.stringify(d.facts) : null, JSON.stringify(d.words), d.loud ? JSON.stringify(d.loud) : null, o.catchUp ? 1 : 0, now, id);
     // Delivered only when a notification really went out, and shown as of its time then: what is read of it takes the
     // notification off the phones (readTs), and a later update the notifier held does not.
     if (ok && this.o.deliver?.(this.delivery(r, n, d))) this.st.db.query('UPDATE notice SET delivered = 1, shown_ts = at WHERE id = ?').run(id);
@@ -480,7 +513,7 @@ export class Notices implements NoticeSink {
       title: groupTitle(r.source, r.context),
       body: n.body ? `${n.title} — ${n.body}` : n.title,
       reasons: d.reasons,
-      level: d.decision as 'push' | 'digest',
+      level: d.decision as 'push' | 'quiet' | 'digest',
       importance: d.importance,
       addressed: mention,
       look: { network: 'notice' },
@@ -561,7 +594,7 @@ export class Notices implements NoticeSink {
     for (const r of rows) {
       const mine = r.id === id;
       count++;
-      if (!mine && !['push', 'digest'].includes(r.decision)) continue;
+      if (!mine && !['push', 'quiet', 'digest'].includes(r.decision)) continue;
       if (lines.length >= LINES && !mine) continue;
       lines.push(lineOf(r));
     }
@@ -584,6 +617,7 @@ export class Notices implements NoticeSink {
     if (marks.less !== undefined) less = marks.less ? 1 : null;
     const any = alert !== null || less !== null;
     this.st.db.query('UPDATE notice SET alert_mark = ?, less_mark = ?, marked_at = ? WHERE id = ?').run(alert, less, any ? now : null, id);
+    this.o.triage.hindsight?.refit(now);
     return { ...(alert !== null ? { alert: !!alert } : {}), ...(less ? { less: true } : {}) };
   }
 
@@ -667,6 +701,7 @@ function inputOf(r: Row): NoticeInput {
 
 function viewOf(r: Row): P.NoticeView {
   const facts = json<Partial<Facts> | null>(r.facts, null);
+  const loud = r.loud_view ? loudViewOf(r.loud_view) : null;
   return {
     id: r.id,
     accountId: r.account,
@@ -693,6 +728,7 @@ function viewOf(r: Row): P.NoticeView {
             feedback: null,
             probs: r.alert != null && r.importance != null ? { alert: r.alert, important: r.importance } : null,
             ...(typeof facts?.judge === 'number' ? { judge: facts.judge, bar: ALERT_BAR.other } : {}),
+            ...(loud ? { loudness: loud.loudness } : {}),
             marks: { ...(r.alert_mark != null ? { alert: !!r.alert_mark } : {}), ...(r.less_mark ? { less: true } : {}) },
           } satisfies P.TriageView,
         }
