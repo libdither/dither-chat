@@ -26,6 +26,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -46,6 +47,30 @@ object Uploads {
 
     class Part(val uri: Uri, val path: String, val size: Long)
 
+    internal data class PartRecord(val uri: String, val path: String, val size: Long)
+
+    internal data class JobRecord(
+        val source: String?,
+        val account: String,
+        val name: String,
+        val parts: List<PartRecord>,
+        val state: String,
+        val error: String?,
+        val received: Long,
+        val picked: List<String> = emptyList(),
+        val tree: String? = null,
+    ) {
+        val size: Long get() = parts.sumOf { it.size }
+    }
+
+    internal sealed class PieceResponse {
+        object Ok : PieceResponse()
+        data class Conflict(val received: Long?) : PieceResponse()
+        object Gone : PieceResponse()
+        data class ClientError(val message: String) : PieceResponse()
+        data class Retryable(val message: String) : PieceResponse()
+    }
+
     class Job(
         /** The hub's upload; null until the picked files are listed (state `listing`). */
         val source: String?,
@@ -61,30 +86,46 @@ object Uploads {
         val tree: Uri? = null,
     ) {
         val size: Long get() = parts.sumOf { it.size }
+        internal fun toRecord() = JobRecord(
+            source, account, name,
+            parts.map { PartRecord(it.uri.toString(), it.path, it.size) },
+            state, error, received, picked.map { it.toString() }, tree?.toString(),
+        )
     }
 
     private fun file(c: Context) = File(c.filesDir, "upload.json")
 
-    @Synchronized
-    fun load(c: Context): Job? = runCatching {
-        val o = JSONObject(file(c).readText())
+    internal fun parseJobRecord(text: String): JobRecord? = runCatching {
+        val o = JSONObject(text)
         val a = o.getJSONArray("parts")
-        val parts = (0 until a.length()).map { a.getJSONObject(it).let { p -> Part(Uri.parse(p.getString("uri")), p.getString("path"), p.getLong("size")) } }
-        val picked = o.optJSONArray("picked")?.let { p -> (0 until p.length()).map { Uri.parse(p.getString(it)) } } ?: emptyList()
-        Job(o.optString("source").ifEmpty { null }, o.getString("account"), o.getString("name"), parts, o.getString("state"), o.optString("error").ifEmpty { null }, o.optLong("received"), picked, o.optString("tree").ifEmpty { null }?.let(Uri::parse))
+        val parts = (0 until a.length()).map { a.getJSONObject(it).let { p -> PartRecord(p.getString("uri"), p.getString("path"), p.getLong("size")) } }
+        val picked = o.optJSONArray("picked")?.let { p -> (0 until p.length()).map { p.getString(it) } } ?: emptyList()
+        JobRecord(o.optString("source").ifEmpty { null }, o.getString("account"), o.getString("name"), parts, o.getString("state"), o.optString("error").ifEmpty { null }, o.optLong("received"), picked, o.optString("tree").ifEmpty { null })
     }.getOrNull()
 
-    @Synchronized
-    fun save(c: Context, j: Job) {
+    internal fun formatJobRecord(j: JobRecord): JSONObject {
         val parts = JSONArray()
-        for (p in j.parts) parts.put(JSONObject().put("uri", p.uri.toString()).put("path", p.path).put("size", p.size))
-        val o = JSONObject().put("source", j.source ?: "").put("account", j.account).put("name", j.name).put("parts", parts)
+        for (p in j.parts) parts.put(JSONObject().put("uri", p.uri).put("path", p.path).put("size", p.size))
+        return JSONObject().put("source", j.source ?: "").put("account", j.account).put("name", j.name).put("parts", parts)
             .put("state", j.state).put("error", j.error ?: "").put("received", j.received)
-            .put("picked", JSONArray(j.picked.map { it.toString() })).put("tree", j.tree?.toString() ?: "")
-        val tmp = File(c.filesDir, "upload.json.tmp")
-        tmp.writeText(o.toString())
-        tmp.renameTo(file(c))
+            .put("picked", JSONArray(j.picked)).put("tree", j.tree ?: "")
     }
+
+    internal fun loadRecord(dir: File): JobRecord? = runCatching { parseJobRecord(File(dir, "upload.json").readText()) }.getOrNull()
+
+    internal fun saveRecord(dir: File, j: JobRecord) {
+        val tmp = File(dir, "upload.json.tmp")
+        tmp.writeText(formatJobRecord(j).toString())
+        tmp.renameTo(File(dir, "upload.json"))
+    }
+
+    @Synchronized
+    fun load(c: Context): Job? = loadRecord(c.filesDir)?.let { r ->
+        Job(r.source, r.account, r.name, r.parts.map { Part(Uri.parse(it.uri), it.path, it.size) }, r.state, r.error, r.received, r.picked.map(Uri::parse), r.tree?.let(Uri::parse))
+    }
+
+    @Synchronized
+    fun save(c: Context, j: Job) = saveRecord(c.filesDir, j.toRecord())
 
     /** Forget the job and give back only the read permissions belonging to it. What the hub has stays there. */
     @Synchronized
@@ -105,20 +146,51 @@ object Uploads {
         }
     }
 
-    /** What the page shows: the job, or none. `received` is live while the service runs. */
-    fun state(c: Context, j: Job? = load(c), state: String? = null): JSONObject {
+    internal fun stateJson(j: JobRecord?, liveReceived: Long? = null, state: String? = null): JSONObject {
         val o = JSONObject().put("t", "upload")
         if (j == null) return o.put("state", state ?: "none")
         return o.put("state", state ?: j.state).put("source", j.source ?: JSONObject.NULL).put("accountId", j.account).put("name", j.name.ifEmpty { JSONObject.NULL })
-            .put("received", UploadService.live?.liveReceived() ?: j.received).put("size", j.size).put("files", j.parts.size)
+            .put("received", liveReceived ?: j.received).put("size", j.size).put("files", j.parts.size)
             .put("error", j.error ?: JSONObject.NULL)
     }
+
+    /** What the page shows: the job, or none. `received` is live while the service runs. */
+    fun state(c: Context, j: Job? = load(c), state: String? = null): JSONObject =
+        stateJson(j?.toRecord(), UploadService.live?.liveReceived(), state)
 
     /** Parses the `received` byte offset from an HTTP 409 JSON body, or null if absent or non-JSON. */
     internal fun parseConflictReceived(text: String): Long? = runCatching {
         val o = JSONObject(text)
         if (o.has("received")) o.getLong("received").takeIf { it >= 0 } else null
     }.getOrNull()
+
+    internal fun nextPieceLength(size: Long, offset: Long, maxPiece: Int = PIECE): Int =
+        minOf(maxPiece.toLong(), (size - offset).coerceAtLeast(0L)).toInt()
+
+    internal fun retryBackoffMs(failures: Int): Long =
+        minOf(60_000L, 1000L shl minOf(failures.coerceAtLeast(0), 6))
+
+    internal fun progressPermille(received: Long, size: Long): Int =
+        if (size > 0) (received * 1000 / size).toInt().coerceIn(0, 1000) else 0
+
+    internal fun formatBytes(bytes: Long, locale: Locale = Locale.getDefault()): String {
+        val units = arrayOf("B", "KB", "MB", "GB", "TB")
+        var v = bytes.toDouble()
+        var i = 0
+        while (v >= 1024 && i < units.size - 1) {
+            v /= 1024
+            i++
+        }
+        return if (i == 0) "$bytes B" else String.format(locale, if (v < 10) "%.1f %s" else "%.0f %s", v, units[i])
+    }
+
+    internal fun classifyPieceResponse(code: Int, text: String): PieceResponse = when {
+        code in 200..299 -> PieceResponse.Ok
+        code == 409 -> PieceResponse.Conflict(parseConflictReceived(text))
+        code == 404 -> PieceResponse.Gone
+        code in 400..499 -> PieceResponse.ClientError(Hub.errorOf(text).ifEmpty { "The hub refused a piece ($code)." })
+        else -> PieceResponse.Retryable(Hub.errorOf(text).ifEmpty { "HTTP $code" })
+    }
 
     // ---------------------------------------------------------------- after the pick
 
@@ -165,11 +237,7 @@ object Uploads {
             }
             if (size < 0) size = c.contentResolver.openFileDescriptor(u, "r")?.use { it.statSize } ?: -1
             if (size < 0) throw IOException("Android doesn't say how large ${name ?: "a picked file"} is.")
-            var path = clean(name ?: "file")
-            // Two picked files with the same name: the hub wants distinct paths.
-            var n = 2
-            val base = path
-            while (!seen.add(path)) path = "${base.substringBeforeLast('.')} ($n)${if ('.' in base) "." + base.substringAfterLast('.') else ""}".also { n++ }
+            val path = uniquePath(name ?: "file", seen)
             parts.add(Part(u, path, size))
         }
         return (if (parts.size == 1) parts[0].path else "${parts.size} files") to parts
@@ -211,32 +279,55 @@ object Uploads {
     }
 
     /** One path segment's worth of name: no slashes, no dot-only names (the hub cleans paths the same way). */
-    private fun clean(name: String): String = name.replace('/', '_').replace('\u0000', '_').trim().let { if (it == "." || it == "..") "_" else it }
+    internal fun clean(name: String): String = name.replace('/', '_').replace('\u0000', '_').trim().let { if (it == "." || it == "..") "_" else it }
+
+    internal fun uniquePath(name: String, seen: MutableSet<String>): String {
+        val base = clean(name)
+        var path = base
+        var n = 2
+        while (!seen.add(path)) path = "${base.substringBeforeLast('.')} ($n)${if ('.' in base) "." + base.substringAfterLast('.') else ""}".also { n++ }
+        return path
+    }
+
+    internal fun matchPartialId(
+        sourcesJson: String,
+        account: String,
+        parts: List<Pair<String, Long>>,
+        fetchFiles: (String) -> String?,
+    ): String? {
+        val sources = JSONObject(sourcesJson).optJSONArray("sources") ?: return null
+        val size = parts.sumOf { it.second }
+        for (i in 0 until sources.length()) {
+            val s = sources.getJSONObject(i)
+            if (s.optString("status") != "uploading" || s.optString("accountId") != account || s.optLong("size") != size || s.optInt("files") != parts.size) continue
+            val id = s.getString("id")
+            val ft = fetchFiles(id) ?: continue
+            val files = JSONObject(ft).optJSONArray("files") ?: continue
+            val theirs = (0 until files.length()).map { files.getJSONObject(it).let { f -> f.optString("path") to f.optLong("size") } }
+            if (parts == theirs) return id
+        }
+        return null
+    }
 
     /** The hub's unfinished upload of these same files for this account, if there is one: carry it on. */
     private fun findPartial(c: Context, account: String, parts: List<Part>): String? {
         val (code, text) = Hub.request(c, "GET", "/api/imports")
         if (code !in 200..299) throw IOException("The hub didn't answer (${Hub.errorOf(text)}).")
-        val sources = JSONObject(text).optJSONArray("sources") ?: return null
-        val size = parts.sumOf { it.size }
-        for (i in 0 until sources.length()) {
-            val s = sources.getJSONObject(i)
-            if (s.optString("status") != "uploading" || s.optString("accountId") != account || s.optLong("size") != size || s.optInt("files") != parts.size) continue
-            val id = s.getString("id")
+        return matchPartialId(text, account, parts.map { it.path to it.size }) { id ->
             val (fc, ft) = Hub.request(c, "GET", "/api/imports/$id/files")
-            if (fc !in 200..299) continue
-            val files = JSONObject(ft).optJSONArray("files") ?: continue
-            val mine = parts.map { it.path to it.size }
-            val theirs = (0 until files.length()).map { files.getJSONObject(it).let { f -> f.optString("path") to f.optLong("size") } }
-            if (mine == theirs) return id
+            if (fc in 200..299) ft else null
         }
-        return null
+    }
+
+    internal fun createBody(account: String, parts: List<Pair<String, Long>>): JSONObject {
+        val body = JSONObject().put("accountId", account)
+        if (parts.size == 1) body.put("name", parts[0].first).put("size", parts[0].second)
+        else body.put("files", JSONArray().also { a -> parts.forEach { a.put(JSONObject().put("path", it.first).put("size", it.second)) } })
+        return body
     }
 
     private fun create(c: Context, account: String, parts: List<Part>): String {
-        val body = JSONObject().put("accountId", account)
-        if (parts.size == 1) body.put("name", parts[0].path).put("size", parts[0].size)
-        else body.put("files", JSONArray().also { a -> parts.forEach { a.put(JSONObject().put("path", it.path).put("size", it.size)) } })
+        val body = createBody(account, parts.map { it.path to it.size })
         val (code, text) = Hub.request(c, "POST", "/api/imports", body, 60_000)
         if (code !in 200..299) throw IOException(Hub.errorOf(text).ifEmpty { "The hub refused the upload ($code)." })
         return JSONObject(text).getString("id")
@@ -521,7 +612,7 @@ class UploadService : Service() {
         try {
             while (!run.halt && (offset < part.size || (part.size == 0L && offset == 0L))) {
                 if (input == null) input = openAt(part.uri, offset)
-                val len = minOf(Uploads.PIECE.toLong(), part.size - offset).toInt()
+                val len = Uploads.nextPieceLength(part.size, offset)
                 val hub = Hub.origin(this) ?: throw Fatal("No hub is set.")
                 val conn = URL("$hub/api/imports/${j.source}/data?file=$index&offset=$offset").openConnection() as HttpURLConnection
                 Hub.authorize(conn, hub)
@@ -545,16 +636,16 @@ class UploadService : Service() {
                     }
                     val code = conn.responseCode
                     val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-                    when {
-                        code in 200..299 -> {
+                    when (val outcome = Uploads.classifyPieceResponse(code, text)) {
+                        Uploads.PieceResponse.Ok -> {
                             offset += len
                             run.received.addAndGet(len.toLong())
                             failures = 0
                             progress(run, j)
                             if (part.size == 0L) break
                         }
-                        code == 409 -> {
-                            val at = Uploads.parseConflictReceived(text)
+                        is Uploads.PieceResponse.Conflict -> {
+                            val at = outcome.received
                             if (at != null) {
                                 // The hub has a different amount (a piece cut off midway): go on from there.
                                 run.received.addAndGet(at - offset)
@@ -565,9 +656,9 @@ class UploadService : Service() {
                                 return // already complete: the hub is checking it
                             }
                         }
-                        code == 404 -> throw Fatal("The hub no longer has this upload.")
-                        code in 400..499 -> throw Fatal(Hub.errorOf(text).ifEmpty { "The hub refused a piece ($code)." })
-                        else -> throw IOException(Hub.errorOf(text).ifEmpty { "HTTP $code" })
+                        Uploads.PieceResponse.Gone -> throw Fatal("The hub no longer has this upload.")
+                        is Uploads.PieceResponse.ClientError -> throw Fatal(outcome.message)
+                        is Uploads.PieceResponse.Retryable -> throw IOException(outcome.message)
                     }
                 } catch (e: IOException) {
                     if (run.halt) return
@@ -575,7 +666,7 @@ class UploadService : Service() {
                     input = null
                     if (++failures > TRIES) throw e
                     Log.i(TAG, "piece failed (${e.message}), trying again")
-                    val waitMs = minOf(60_000L, 1000L shl minOf(failures, 6))
+                    val waitMs = Uploads.retryBackoffMs(failures)
                     val deadline = SystemClock.elapsedRealtime() + waitMs
                     while (!run.halt && SystemClock.elapsedRealtime() < deadline) {
                         try {
@@ -648,30 +739,19 @@ class UploadService : Service() {
             .setContentIntent(Notifications.open(this, j?.let { "/accounts/${it.account}" }, ID))
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .setOnlyAlertOnce(true)
-        val amount = "${bytes(got)} of ${bytes(size)}"
+        val amount = "${Uploads.formatBytes(got)} of ${Uploads.formatBytes(size)}"
         when (state) {
             "running" -> {
                 b.setContentTitle(if (j?.source == null) "Getting the upload ready" else "Uploading ${j.name}").setContentText(amount).setOngoing(true)
-                    .setProgress(1000, if (size > 0) (got * 1000 / size).toInt() else 0, j == null)
+                    .setProgress(1000, Uploads.progressPermille(got, size), j == null)
                 val pi = PendingIntent.getService(this, 1, Intent(this, UploadService::class.java).setAction(PAUSE), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 b.addAction(Notification.Action.Builder(null, "Pause", pi).build())
             }
-            "done" -> b.setContentTitle("Uploaded ${j?.name}").setContentText("${bytes(size)} on the hub, which is checking it now.").setAutoCancel(true)
+            "done" -> b.setContentTitle("Uploaded ${j?.name}").setContentText("${Uploads.formatBytes(size)} on the hub, which is checking it now.").setAutoCancel(true)
             "paused" -> b.setContentTitle("Upload paused: ${j?.name}").setContentText(j?.error ?: "$amount. Open the account in dither to carry on.").setAutoCancel(true)
             else -> b.setContentTitle("Upload stopped: ${j?.name}").setContentText(j?.error ?: amount).setAutoCancel(true)
         }
         return b.build()
-    }
-
-    private fun bytes(n: Long): String {
-        val units = arrayOf("B", "KB", "MB", "GB", "TB")
-        var v = n.toDouble()
-        var i = 0
-        while (v >= 1024 && i < units.size - 1) {
-            v /= 1024
-            i++
-        }
-        return if (i == 0) "$n B" else String.format(if (v < 10) "%.1f %s" else "%.0f %s", v, units[i])
     }
 
     override fun onDestroy() {

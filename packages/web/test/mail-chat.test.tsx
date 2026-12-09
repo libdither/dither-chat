@@ -1,0 +1,323 @@
+/**
+ * DOM rendering tests for src/ui/MailChat.tsx.
+ * Covers MailWords (plain, formatted blocks, empty, long/show-all, deferred loading),
+ * SubjectTag, MailThreadHeader, MailThreadLead, SubjectChip, MailSends, and BackBar.
+ */
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import type * as P from '@dither-chat/protocol';
+import { createDom, type DomEnv } from './fixtures/dom.ts';
+import { phoneMock } from './fixtures/phone.ts';
+import { db, resetStateMock, stateMock } from './fixtures/state.ts';
+
+mock.module('../src/state.ts', stateMock);
+mock.module('../src/phone.ts', phoneMock);
+
+const { db: storeDb, timelines: storeTimelines } = await import('../src/store.ts');
+const { emptyDb } = await import('../src/syncmodel.ts');
+const { changed, flush, mailChanged } = await import('../src/versions.ts');
+const { chatSends } = await import('../src/mail/chats.ts');
+const { closeMenu, contextMenu } = await import('../src/ui/ContextMenu.tsx');
+const {
+  BackBar,
+  MailSends,
+  MailThreadHeader,
+  MailThreadLead,
+  MailWords,
+  SubjectChip,
+  SubjectTag,
+  answerEveryone,
+  clearJumpHighlights,
+  follow,
+  onlyOf,
+  pickSubject,
+  threadPlaceholder,
+} = await import('../src/ui/MailChat.tsx');
+
+let dom: DomEnv;
+let realFetch: typeof fetch;
+
+function seedMailWorld() {
+  const acc1 = { id: 'macc_1', label: 'Personal', address: 'me@example.com', name: 'Me' } as unknown as P.MailAccountView;
+  const acc2 = { id: 'macc_2', label: 'Work', address: 'work@example.com', name: 'Work Me' } as unknown as P.MailAccountView;
+  db.mail.accounts.set('macc_1', acc1);
+  storeDb.mail.accounts.set('macc_1', acc1);
+  db.mail.accounts.set('macc_2', acc2);
+  storeDb.mail.accounts.set('macc_2', acc2);
+
+  const thread1: P.MailThreadView = {
+    id: 'mth_1',
+    accountId: 'macc_1',
+    subject: 'Re: Quarterly Plan',
+    snippet: 'Looks good to me',
+    from: [
+      { name: 'Alice Rivera', email: 'alice@example.com' },
+      { name: 'Bob Chen', email: 'bob@example.com' },
+      { name: 'Cara Diaz', email: 'cara@example.com' },
+    ],
+    count: 3,
+    participants: 4,
+    unread: false,
+    starred: false,
+    roles: ['inbox'],
+    mailboxIds: ['mb_inbox'],
+    lastAt: 1_700_000_000_000,
+    hasAttachments: false,
+    personIds: [],
+  } as unknown as P.MailThreadView;
+
+  const threadArchived: P.MailThreadView = {
+    ...thread1,
+    id: 'mth_arch',
+    subject: 'Old Receipt',
+    roles: ['archive'],
+  } as unknown as P.MailThreadView;
+
+  db.mail.threads.set(thread1.id, thread1);
+  storeDb.mail.threads.set(thread1.id, thread1);
+  db.mail.threads.set(threadArchived.id, threadArchived);
+  storeDb.mail.threads.set(threadArchived.id, threadArchived);
+
+  changed('meta');
+  mailChanged();
+  flush();
+}
+
+function makeMailMsg(id: string, body: string, mailExtra: Partial<NonNullable<P.MessageView['mail']>> = {}): P.MessageView {
+  return {
+    id,
+    conversationId: 'mth_1',
+    network: 'email',
+    nativeId: id,
+    authorId: null,
+    ts: 1_700_000_000_000,
+    body,
+    kind: 'text',
+    replyToId: null,
+    editedTs: null,
+    deleted: false,
+    mentionsSelf: false,
+    reactions: [],
+    attachments: [],
+    embeds: [],
+    mail: {
+      accountId: 'macc_1',
+      threadId: 'mth_1',
+      messageId: `<${id}@example.com>`,
+      place: 'mth_1',
+      subject: 'Re: Quarterly Plan',
+      from: { name: 'Alice Rivera', email: 'alice@example.com' },
+      to: [
+        { name: 'Me', email: 'me@example.com' },
+        { name: 'Bob Chen', email: 'bob@example.com' },
+      ],
+      cc: [{ name: 'Cara Diaz', email: 'cara@example.com' }],
+      quoted: false,
+      rich: false,
+      bodyState: 'cached',
+      hasAttachments: false,
+      ...mailExtra,
+    },
+  } as unknown as P.MessageView;
+}
+
+beforeEach(() => {
+  dom = createDom();
+  realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+  resetStateMock();
+  Object.assign(storeDb, emptyDb());
+  storeTimelines.clear();
+  chatSends.clear();
+  closeMenu();
+  clearJumpHighlights();
+  answerEveryone('mth_1');
+  pickSubject('email:macc_1:alice@example.com', null);
+  seedMailWorld();
+});
+
+afterEach(async () => {
+  globalThis.fetch = realFetch;
+  resetStateMock();
+  Object.assign(storeDb, emptyDb());
+  storeTimelines.clear();
+  chatSends.clear();
+  closeMenu();
+  clearJumpHighlights();
+  answerEveryone('mth_1');
+  pickSubject('email:macc_1:alice@example.com', null);
+  changed('meta');
+  mailChanged();
+  flush();
+  await dom.cleanup();
+});
+
+test('MailWords renders formatted blocks, empty state, signature fold, long Show all toggle, and deferred preview', async () => {
+  const formatted = makeMailMsg('mml_blocks', 'Summary', {
+    blocks: [
+      { t: 'h', level: 2, c: ['Invoice Summary'] },
+      { t: 'p', c: ['Please review ', { t: 'b', c: ['item #1'] }, ' at ', { t: 'a', href: 'https://example.com/inv', c: ['Portal'] }] },
+      { t: 'grid', head: true, rows: [[['Item'], ['Total']], [['Hosting'], ['$42.00']]] },
+      { t: 'list', ordered: false, items: [[{ t: 'p', c: ['Paid in full'] }]] },
+      { t: 'img', alt: 'Company logo', w: 200, h: 80 },
+    ],
+    blocksFoot: 4,
+  });
+
+  await dom.mount(<MailWords m={formatted} />);
+  expect(dom.container.querySelector('.mail-h2')?.textContent).toBe('Invoice Summary');
+  expect(dom.container.querySelector('b')?.textContent).toBe('item #1');
+  expect(dom.container.querySelector('a')?.getAttribute('href')).toBe('https://example.com/inv');
+  expect(dom.container.querySelector('td.end')?.textContent).toBe('$42.00');
+  expect(dom.container.querySelector('ul.mail-wlist')?.textContent).toContain('Paid in full');
+
+  // Footer block is folded behind the … button and revealed on click.
+  const dots = dom.container.querySelector('button.mail-quote-dots') as HTMLButtonElement | null;
+  expect(dots).not.toBeNull();
+  expect(dom.container.querySelector('.mail-rest')).toBeNull();
+  dots!.click();
+  await dom.flush();
+  expect(dom.container.querySelector('.mail-rest')?.textContent).toContain('Company logo');
+
+  // Empty text mail without attachments renders "No text".
+  const emptyMsg = makeMailMsg('mml_empty', '', { bodyState: 'cached', hasAttachments: false });
+  await dom.rerender(<MailWords m={emptyMsg} />);
+  expect(dom.container.querySelector('.mail-words-empty')?.textContent).toBe('No text');
+
+  // Deferred long mail shows .mail-later slice before intersection.
+  const laterMsg = makeMailMsg('mml_later', 'A'.repeat(500), { blocksLater: true });
+  await dom.rerender(<MailWords m={laterMsg} />);
+  const laterEl = dom.container.querySelector('.mail-later');
+  expect(laterEl).not.toBeNull();
+  expect(laterEl?.textContent?.length).toBe(400);
+
+  // Long formatted mail renders Show all / Show less toggle and remembers per-message expansion.
+  const longMsg = makeMailMsg(`mml_long_${crypto.randomUUID().slice(0, 8)}`, 'Long text', {
+    blocks: [{ t: 'p', c: ['Word '.repeat(600)] }],
+  });
+  await dom.rerender(<MailWords m={longMsg} />);
+  const toggleBtn = dom.container.querySelector('button[data-track="mail show all"]') as HTMLButtonElement | null;
+  expect(toggleBtn?.textContent).toBe('Show all');
+  toggleBtn!.click();
+  await dom.flush();
+  const lessBtn = dom.container.querySelector('button[data-track="mail show all"]') as HTMLButtonElement | null;
+  expect(lessBtn?.textContent).toBe('Show less');
+  lessBtn!.click();
+  await dom.flush();
+  expect(dom.container.querySelector('button[data-track="mail show all"]')?.textContent).toBe('Show all');
+});
+
+test('SubjectTag, MailThreadHeader, and MailThreadLead render thread metadata, people count, and Only recipient switching', async () => {
+  const m = makeMailMsg('mml_sub', 'Hello', {
+    subject: 'Re: Quarterly Plan',
+    only: [{ name: 'Alice Rivera', email: 'alice@example.com' }],
+  });
+  await dom.mount(<SubjectTag m={m} />);
+  expect(dom.container.querySelector('.mail-tag .route-label')?.textContent).toBe('Quarterly Plan');
+  expect(dom.container.querySelector('.mail-only')?.textContent).toBe('to Alice only');
+
+  const mArch = makeMailMsg('mml_arch', 'Receipt', { threadId: 'mth_arch', subject: 'Old Receipt' });
+  await dom.rerender(<SubjectTag m={mArch} />);
+  expect(dom.container.querySelector('.mail-tag')?.getAttribute('title')).toContain('(archived)');
+
+  const threadConv = {
+    id: 'mth_1',
+    network: 'email',
+    shape: 'group',
+    variant: 'text',
+    name: 'Quarterly Plan',
+    participantIds: [],
+    vantages: [{ accountId: 'macc_1', unread: 0, mentions: 0, lastReadTs: null }],
+  } as unknown as P.ConversationView;
+
+  let backed = 0;
+  await dom.rerender(<MailThreadHeader c={threadConv} onBack={() => backed++} />);
+  expect(dom.container.querySelector('.mail-subject')?.textContent).toBe('Quarterly Plan');
+  expect(dom.container.querySelector('.mail-people-names')?.textContent).toBe('Alice Rivera, Bob Chen');
+  expect(dom.container.querySelector('.mail-people-more')?.textContent).toBe('+1');
+  expect(dom.container.querySelector('.mail-thread-account')?.textContent).toContain('me@example.com');
+
+  const backBtn = dom.container.querySelector('button[aria-label="Back"]') as HTMLButtonElement;
+  backBtn.click();
+  expect(backed).toBe(1);
+
+  // MailThreadLead shows Everyone · 3 and allows restricting reply to a single recipient.
+  storeTimelines.set('c:mth_1', { key: 'c:mth_1', messages: [m], hasMore: false, loading: false });
+  await dom.rerender(<MailThreadLead c={threadConv} tkey="c:mth_1" />);
+  const leadBtn = dom.container.querySelector('button[data-track="mail recipients"]') as HTMLButtonElement;
+  expect(leadBtn.textContent).toContain('Everyone · 3');
+  expect(threadPlaceholder('mth_1')).toBe('Reply to everyone');
+
+  leadBtn.click();
+  await dom.flush();
+  const onlyAlice = (contextMenu.value?.items ?? []).find((it) => 'label' in it && it.label === 'Only Alice' && 'run' in it);
+  expect(onlyAlice).toBeDefined();
+  if (onlyAlice && 'run' in onlyAlice && onlyAlice.run) onlyAlice.run();
+  await dom.flush();
+  expect(onlyOf('mth_1')?.email).toBe('alice@example.com');
+  expect(threadPlaceholder('mth_1')).toBe('Reply to Alice only');
+  expect(dom.container.querySelector('button[data-track="mail recipients"]')?.textContent).toContain('Only Alice');
+});
+
+test('SubjectChip, MailSends, and BackBar render interactive email route controls and outbox states', async () => {
+  const routeId = 'email:macc_1:alice@example.com';
+  const chatView: P.MailChatView = {
+    id: routeId,
+    accountId: 'macc_1',
+    address: 'alice@example.com',
+    personId: 'per_alice',
+    identityId: 'idn_alice',
+    subject: 'Quarterly Plan',
+    threadIds: ['mth_1'],
+    unread: 0,
+    preview: 'Looks good',
+    lastFromMe: false,
+    lastAt: 1_700_000_000_000,
+  } as unknown as P.MailChatView;
+  db.mail.chats.set(routeId, chatView);
+  storeDb.mail.chats.set(routeId, chatView);
+
+  await dom.mount(<SubjectChip routeId={routeId} subjects={[{ threadId: 'mth_1', subject: 'Quarterly Plan' }]} />);
+  expect(dom.container.querySelector('.mail-pill')?.textContent).toContain('Quarterly Plan');
+
+  // Switching to a new subject renders an input field; typing updates the pick and Escape cancels it.
+  pickSubject(routeId, { threadId: null, subject: '' });
+  await dom.flush();
+  const input = dom.container.querySelector('input[aria-label="Subject of a new thread"]') as HTMLInputElement;
+  expect(input).not.toBeNull();
+  input.value = 'Launch Checklist';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await dom.flush();
+  expect((dom.container.querySelector('input[aria-label="Subject of a new thread"]') as HTMLInputElement).value).toBe('Launch Checklist');
+
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await dom.flush();
+  expect(dom.container.querySelector('input[aria-label="Subject of a new thread"]')).toBeNull();
+
+  // MailSends renders held and failed outbox items, and nothing when empty.
+  await dom.rerender(<MailSends places={['mth_1']} held={[]} />);
+  expect(dom.container.querySelector('.mail-sends')).toBeNull();
+
+  storeDb.mail.outbox.set('out_1', { id: 'out_1', clientId: 'cli_1', accountId: 'macc_1', threadId: 'mth_1', subject: 'Quarterly Plan', state: 'held', holdUntil: Date.now() + 8000, error: null, sentMessageId: null } as unknown as P.MailOutboxView);
+  storeDb.mail.outbox.set('out_2', { id: 'out_2', clientId: 'cli_2', accountId: 'macc_1', threadId: 'mth_1', subject: 'Quarterly Plan', state: 'failed', holdUntil: null, error: 'SMTP refused', sentMessageId: null } as unknown as P.MailOutboxView);
+  chatSends.set('cli_1', { place: 'mth_1', text: 'Draft reply waiting', subject: 'Quarterly Plan', ts: 1_700_000_000_000 });
+  chatSends.set('cli_2', { place: 'mth_1', text: 'Failed reply', subject: 'Quarterly Plan', ts: 1_700_000_001_000 });
+  mailChanged();
+  flush();
+  await dom.rerender(<MailSends places={['mth_1']} held={[]} />);
+  const rows = [...dom.container.querySelectorAll('.mail-send')];
+  expect(rows).toHaveLength(2);
+  expect(rows[0]?.textContent).toContain('Draft reply waiting');
+  expect(rows[0]?.textContent).toContain('Undo');
+  expect(rows[1]?.textContent).toContain('Not sent: SMTP refused');
+  expect(rows[1]?.textContent).toContain('Dismiss');
+
+  // BackBar shows back navigation + unshade action when follow() is active.
+  follow('mth_1', 'Alice Rivera', 'mml_1', ['mml_2']);
+  await dom.rerender(<BackBar place="mth_1" />);
+  expect(dom.container.querySelector('.back-bar-go')?.textContent).toContain('Back to Alice Rivera');
+  const unshadeBtn = dom.container.querySelector('.back-bar-clear') as HTMLButtonElement;
+  expect(unshadeBtn.textContent).toContain('Unshade (2)');
+  unshadeBtn.click();
+  await dom.flush();
+  expect(dom.container.querySelector('.back-bar-clear')).toBeNull();
+});

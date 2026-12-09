@@ -87,7 +87,7 @@ interface Client {
   liveViewUrl(account: string): string;
   close(): void;
 }
-interface ClientModule {
+export interface ClientModule {
   AccountsClient: new (opts: {
     url: string;
     app: string;

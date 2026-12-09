@@ -4,7 +4,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
-const { buildRest, compactEdges, dropPages, dropSnapshot, mailRest, MAX_MAIL_BODIES, MAX_MAIL_CHARS, persistNow, readSnapshot, saveDelay, SAVE_WITHIN_MS } = await import('../src/snapshot.ts');
+const { buildRest, compactEdges, dropPages, dropSnapshot, mailRest, MAX_MAIL_BODIES, MAX_MAIL_CHARS, persistNow, readSnapshot, resetSnapshotForTest, saveDelay, SAVE_WITHIN_MS } = await import('../src/snapshot.ts');
 const { db: storeDb, loaded } = await import('../src/store.ts');
 const { changed } = await import('../src/versions.ts');
 const { applyBootstrapTo, emptyDb } = await import('../src/syncmodel.ts');
@@ -73,6 +73,7 @@ test("the bootstrap written again keeps the hub's compact edges, and reads back 
 });
 
 test('persistNow single-flight guard prevents back-to-back visibilitychange + pagehide from duplicating bootstrap serialization', async () => {
+  await resetSnapshotForTest();
   if (!globalThis.indexedDB) (globalThis as any).indexedDB = new IDBFactory();
   await dropSnapshot();
   await dropPages();
@@ -107,5 +108,6 @@ test('persistNow single-flight guard prevents back-to-back visibilitychange + pa
     loaded.value = false;
     await dropSnapshot();
     await dropPages();
+    await resetSnapshotForTest();
   }
 });

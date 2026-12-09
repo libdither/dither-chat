@@ -858,4 +858,82 @@ writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ reexec: process.env.DI
       rmSync(isoRoot, { recursive: true, force: true });
     }
   });
+
+  let edgeRun = 0;
+  test('corrupt state.json recovers cleanly, hold file and --dry skip deployment without side effects, and build failure marks commit failed', async () => {
+    const runId = ++edgeRun;
+    const stPath = join(env.root, 'state.json');
+
+    // 1. Corrupt state.json is treated as fresh empty state and atomically rewritten after shipping.
+    writeFileSync(stPath, '{corrupt truncated json');
+    const shaCorrupt = commitFiles(env, { 'packages/hub/src/server.ts': `export const VER = 300 + ${runId};\n` }, `Hub: corrupt state recovery (#15-${runId})`);
+    setGhChecks(env, { [shaCorrupt]: { check: 'success' } });
+    const rCorrupt = await runDeployer(env);
+    expect(rCorrupt.exitCode).toBe(0);
+    expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaCorrupt}`);
+    expect(existsSync(`${stPath}.tmp`)).toBe(false);
+    const parsedState = JSON.parse(readFileSync(stPath, 'utf8'));
+    expect(parsedState.known[shaCorrupt]?.check).toBe('success');
+    shaE = shaCorrupt;
+
+    // 2. --dry previews a green commit without restarting, moving current, or mutating state.json.
+    const shaDry = commitFiles(env, { 'packages/hub/src/server.ts': `export const VER = 400 + ${runId};\n` }, `Hub: dry and hold (#16-${runId})`);
+    setGhChecks(env, { [shaDry]: { check: 'success' } });
+    const stateBeforeDry = readFileSync(stPath, 'utf8');
+    const restartsBeforeDry = env.state.restarts.length;
+    const rDry = await runDeployer(env, ['--dry']);
+    expect(rDry.exitCode).toBe(0);
+    expect(env.state.restarts.length).toBe(restartsBeforeDry);
+    expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
+    expect(readFileSync(stPath, 'utf8')).toBe(stateBeforeDry);
+
+    // 3. <root>/chat/hold pauses deploys with its reason; removing it allows deployment to proceed.
+    const holdFile = join(env.root, 'chat', 'hold');
+    writeFileSync(holdFile, 'maintenance window\n');
+    try {
+      const rHold = await runDeployer(env);
+      expect(rHold.exitCode).toBe(0);
+      expect(rHold.stdout).toContain('held');
+      expect(rHold.stdout).toContain('maintenance window');
+      expect(env.state.restarts.length).toBe(restartsBeforeDry);
+      expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
+    } finally {
+      rmSync(holdFile, { force: true });
+    }
+    const rAfterHold = await runDeployer(env);
+    expect(rAfterHold.exitCode).toBe(0);
+    expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaDry}`);
+    shaE = shaDry;
+
+    // 4. Build step failure leaves current untouched with zero restarts, records failure, and is never retried.
+    const shaBuildFail = commitFiles(env, { 'packages/hub/src/server.ts': `export const VER = 500 + ${runId};\n` }, `Hub: build fail (#17-${runId})`);
+    setGhChecks(env, { [shaBuildFail]: { check: 'success' } });
+    const restartsBeforeFail = env.state.restarts.length;
+    const noticesBeforeFail = env.state.notices.length;
+    const rBuildFail = await runDeployer(env, [], {
+      DITHER_DEPLOY_CHAT_BUILD: JSON.stringify([[process.execPath, '-e', 'console.error("compile failed"); process.exit(2)']]),
+    });
+    expect(rBuildFail.exitCode).toBe(0);
+    expect(env.state.restarts.length).toBe(restartsBeforeFail);
+    expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
+    const stAfterBuild = JSON.parse(readFileSync(stPath, 'utf8'));
+    expect(stAfterBuild.failed.chat[shaBuildFail]).toContain('compile failed');
+    expect(env.state.notices.slice(noticesBeforeFail).some((n) => n.urgency === 'normal' && n.title.includes('Did not deploy') && n.title.includes(shaBuildFail.slice(0, 7)))).toBe(true);
+    // Next run skips the failed commit without re-running its build.
+    const rerunMarker = join(env.root, `build-rerun-${runId}`);
+    const noticesAfterFail = env.state.notices.length;
+    const rSkip = await runDeployer(env, [], {
+      DITHER_DEPLOY_CHAT_BUILD: JSON.stringify([
+        [process.execPath, '-e', `require("node:fs").writeFileSync(${JSON.stringify(rerunMarker)}, "ran"); console.error("should not rerun"); process.exit(2)`],
+      ]),
+    });
+    expect(rSkip.exitCode).toBe(0);
+    expect(existsSync(rerunMarker)).toBe(false);
+    expect(rSkip.stdout).not.toContain('should not rerun');
+    expect(rSkip.stderr).not.toContain('should not rerun');
+    expect(env.state.restarts.length).toBe(restartsBeforeFail);
+    expect(env.state.notices.length).toBe(noticesAfterFail);
+    const stAfterSkip = JSON.parse(readFileSync(stPath, 'utf8'));
+    expect(stAfterSkip.failed.chat[shaBuildFail]).toBe(stAfterBuild.failed.chat[shaBuildFail]);
+  });
 });
