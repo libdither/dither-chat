@@ -1103,7 +1103,8 @@ CREATE TABLE IF NOT EXISTS notice (
   alert_mark  INTEGER,                    -- 1 should have alerted, 0 the alert was wrong
   less_mark   INTEGER,                    -- 1 less like this
   marked_at   INTEGER,
-  created_at  INTEGER NOT NULL
+  created_at  INTEGER NOT NULL,
+  loud_view   TEXT                        -- JSON StoredLoud: physical value breakdown for the Why sheet
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS notice_at ON notice(at);
 CREATE INDEX IF NOT EXISTS notice_grp ON notice(grp, at);

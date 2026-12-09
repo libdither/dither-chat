@@ -378,7 +378,13 @@ export function registerTriageRoutes(router: Router<HubRouteContext>): void {
 
   router.get(/^\/api\/messages\/([\w-]+)\/loudness$/, ({ match, ctx, ok, bad }) => {
     if (!ctx.opts.loud) return bad('No loudness here', 404);
-    const raw = ctx.store.one<{ loud_view: string | null }>('SELECT loud_view FROM triage WHERE message_id = ?', match[1]!)?.loud_view;
+    const id = match[1]!;
+    const raw =
+      (id.startsWith('mml_')
+        ? ctx.store.one<{ loud_view: string | null }>('SELECT loud_view FROM mail_triage WHERE message_id = ?', id)
+        : id.startsWith('ntc_')
+          ? ctx.store.one<{ loud_view: string | null }>('SELECT loud_view FROM notice WHERE id = ?', id)
+          : ctx.store.one<{ loud_view: string | null }>('SELECT loud_view FROM triage WHERE message_id = ?', id))?.loud_view;
     return ok(raw ? loudViewOf(raw) : null);
   });
 

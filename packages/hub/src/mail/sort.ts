@@ -56,7 +56,7 @@ const MAIL_VALUE_QUESTIONS = {
     'It contains substantive discussion, specific useful information, or an unusual update worth reading, rather than a routine receipt, automated status log, or generic promotional marketing.',
 } as const;
 
-interface MailContentScores {
+export interface MailContentScores {
   stopNow: number;
   actionOrInvite: number;
   interesting: number;

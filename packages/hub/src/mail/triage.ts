@@ -40,11 +40,15 @@
  * mail/attention.ts `triage`), and tells the fold what was notified (`triageFacts`).
  */
 import type * as P from '@dither-chat/protocol';
+import { DEFAULT_ATTENTION_PREFS } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { bondAt, bondScale, groupBondAt } from '../bonds.ts';
 import { fit, type Grouped, type Line } from '../delivery.ts';
 import { describeWeight, importance, learnedFrom, isTier, OLD_VOTE, predict, prior, TIER_NAME, voteWeight, words as wordsOf, type Example, type Facts, type Level } from '../learn.ts';
-import type { Store } from '../store.ts';
+import { BAND_DECISION, readAffinityOf, type Participation } from '../loudness.ts';
+import { loudViewOf, type Store, type StoredLoud } from '../store.ts';
 import { URGENT, type Triage } from '../triage.ts';
+import { mailWaitVector, scoreValue, valueLoudness, valueReasons, type MailKind } from '../value.ts';
 import type { OtherVotes, TriageVotes } from '../votes.ts';
 import { mailAttention, type MailTriageFacts } from './attention.ts';
 import { bigOf } from './backfill.ts';
@@ -54,6 +58,7 @@ import type { MailHub } from './index.ts';
 import { mailPeople, type MailSender } from './people.ts';
 import { P1 } from './queue.ts';
 import type { MailRouter } from './routes.ts';
+import { judgeMailContent, mailSort, readChance, sortText, type MailContentScores } from './sort.ts';
 import { jobFailed } from '../errors.ts';
 
 type Row = Record<string, any>;
@@ -97,8 +102,8 @@ export interface MailNotice {
   /** Subject — preview. */
   body: string;
   reasons: string[];
-  /** An alert (mail from someone set to always alert), else a row on the list. */
-  level: 'push' | 'digest';
+  /** An alert ('push'), silent shade show ('quiet'), or legacy list row ('digest'). */
+  level: 'push' | 'quiet' | 'digest';
   /** Its importance, 0 to 1: where its row sorts on the list. */
   importance: number | null;
   /** You in To, or a reply to you: what a device set to "Mentions only" still shows. */
@@ -120,18 +125,28 @@ interface Decided {
   level: Level | null;
   score: number | null;
   reasons: string[];
-  decidedBy: 'rules' | 'learned';
+  decidedBy: 'rules' | 'model' | 'learned';
   facts: Facts | null;
   words: string[];
   probs: P.TriageProbs | null;
   /** Why it must not notify at all, though rated to. */
   hold: string | null;
+  /** Physical value breakdown for the Why sheet (loud_view). */
+  loud?: StoredLoud;
 }
 
-/** Mail rated after a sync found it (`sweep`): never notifies. */
+/** Options when deciding on a mail message. */
 interface DecideOpts {
+  /** Mail rated after a sync found it (`sweep`): never notifies. */
   quiet?: boolean;
+  /** Unified content scores from jev (judgeMailContent), when already evaluated. */
+  content?: MailContentScores | null;
 }
+
+const logit = (p: number) => {
+  const c = Math.max(0.001, Math.min(0.999, p));
+  return Math.log(c / (1 - c));
+};
 
 const json = <T>(s: string | null | undefined, fallback: T): T => {
   if (!s) return fallback;
@@ -158,6 +173,8 @@ class MailTriage {
   bodyWaitMs = MAIL_TRIAGE.bodyWaitMs;
   /** The quiet pass (`sweep`): messages whose body it asked for, and when. */
   private asked = new Map<string, number>();
+  /** Live messages currently awaiting jev content scoring. */
+  private judging = new Set<string>();
   private sweepTimer: Timer | null = null;
   private sweepEvery: Timer | null = null;
   /** How long the quiet pass waits for a body (tests shorten it). */
@@ -256,17 +273,19 @@ class MailTriage {
 
   private arrived(ids: string[]) {
     if (!this.deps || !ids.length) return;
-    const rows = this.hub.store.all<{ id: string; account_id: string; received_at: number; cached: number; class: string; subject: string }>(
-      `SELECT m.id, m.account_id, m.received_at, m.class, m.subject, EXISTS (SELECT 1 FROM mail_body WHERE message_id = m.id) AS cached FROM mail_message m
+    const rows = this.hub.store.all<{ id: string; account_id: string; received_at: number; cached: number; class: string; class_why: string | null; subject: string }>(
+      `SELECT m.id, m.account_id, m.received_at, m.class, m.class_why, m.subject, EXISTS (SELECT 1 FROM mail_body WHERE message_id = m.id) AS cached FROM mail_message m
        WHERE m.id IN (SELECT value FROM json_each(?)) AND m.class IN ('personal', 'bulk') AND m.addressed != 'self' AND m.draft = 0
+         AND NOT EXISTS (SELECT 1 FROM mail_location l JOIN mailbox b ON b.id = l.mailbox_id WHERE l.message_id = m.id AND b.role IN ('junk', 'trash'))
          AND NOT EXISTS (SELECT 1 FROM mail_triage WHERE message_id = m.id)`,
       JSON.stringify(ids),
     );
     const now = this.now();
+    const liveVal = this.deps.triage.valueLive;
     for (const r of rows) {
-      // Bulk only when it is a sign-in code, read from its subject: someone is waiting for it. Its body is waited
-      // for too, as it says whether the code looks spoofed.
-      if (r.class !== 'personal' && !signInCode(r.subject)) continue;
+      if (r.class_why === 'junk' && !signInCode(r.subject)) continue;
+      // Legacy opt-out (DITHER_VALUE_LIVE=0): keep the old personal-only + sign-in-code gate.
+      if (!liveVal && r.class !== 'personal' && !signInCode(r.subject)) continue;
       if (r.cached) {
         this.run(r.id);
         continue;
@@ -301,12 +320,51 @@ class MailTriage {
   }
 
   private run(id: string, o: DecideOpts = {}) {
+    const d = this.deps;
+    const judge = !o.quiet && d?.triage.valueLive ? mailSort(this.hub)?.judge ?? null : null;
+    if (judge && !this.judging.has(id)) {
+      this.judging.add(id);
+      void this.askContent(id, judge, Math.max(d!.triage.judgeTimeoutMs, 3_000))
+        .then((content) => {
+          this.judging.delete(id);
+          try {
+            this.decide(id, this.now(), { ...o, content });
+          } catch (e) {
+            console.warn(`mail triage: ${(e as Error)?.message ?? e}`);
+            jobFailed('mail: triage', e);
+          }
+        })
+        .catch(() => {
+          this.judging.delete(id);
+        });
+      return;
+    }
     try {
       this.decide(id, this.now(), o);
     } catch (e) {
       // A closed database (the hub stopping), or a message gone meanwhile.
       console.warn(`mail triage: ${(e as Error)?.message ?? e}`);
       jobFailed('mail: triage', e);
+    }
+  }
+
+  private async askContent(id: string, judge: NonNullable<ReturnType<typeof mailSort>>['judge'], timeoutMs: number): Promise<MailContentScores | null> {
+    if (!judge) return null;
+    const m = this.hub.store.one<Row>('SELECT from_name, subject, preview FROM mail_message WHERE id = ?', id);
+    if (!m) return null;
+    const body = this.bodyOf(id);
+    const text = sortText({ fromName: m.from_name, subject: m.subject, preview: body.text || m.preview });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const res = await Promise.race([
+        judgeMailContent(judge, [text]).then((r) => r[0] ?? null).catch(() => null),
+        new Promise<null>((r) => {
+          timer = setTimeout(() => r(null), timeoutMs);
+        }),
+      ]);
+      return res;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -339,15 +397,18 @@ class MailTriage {
     if (!this.deps || !a) return 0;
     const threads = a.candidates(now);
     if (!threads.length) return 0;
+    const liveVal = this.deps.triage.valueLive;
     const rows = st.all<{ account_id: string; mid: string | null; cached: number }>(
       `SELECT x.account_id, x.mid, EXISTS (SELECT 1 FROM mail_body WHERE message_id = x.mid) AS cached FROM (
-         SELECT t.account_id, t.last_at, (SELECT m.id FROM mail_message m WHERE m.thread_id = t.id AND m.class = 'personal' AND m.addressed != 'self' AND m.draft = 0
+         SELECT t.account_id, t.last_at, (SELECT m.id FROM mail_message m WHERE m.thread_id = t.id AND m.class IN ('personal', ?) AND COALESCE(m.class_why, '') != 'junk' AND m.addressed != 'self' AND m.draft = 0
                                           ORDER BY m.received_at DESC, m.id DESC LIMIT 1) AS mid
          FROM mail_thread t JOIN mail_feature f ON f.thread_id = t.id
-         WHERE t.id IN (SELECT value FROM json_each(?)) AND f.unknown = 1) x
+         WHERE t.id IN (SELECT value FROM json_each(?)) AND (f.unknown = 1 OR (? = 1 AND t.class = 'bulk'))) x
        WHERE x.mid IS NOT NULL AND NOT EXISTS (SELECT 1 FROM mail_triage WHERE message_id = x.mid)
        ORDER BY x.last_at DESC`,
+      liveVal ? 'bulk' : 'personal',
       JSON.stringify(threads),
+      liveVal ? 1 : 0,
     );
     const per = new Map<string, number>();
     const want: string[] = [];
@@ -385,17 +446,23 @@ class MailTriage {
     const st = this.hub.store;
     if (!d) return null;
     const m = st.one<Row>('SELECT * FROM mail_message WHERE id = ?', id);
-    if (!m || (m.class !== 'personal' && !(m.class === 'bulk' && signInCode(m.subject))) || m.addressed === 'self' || m.draft) return null;
+    if (!m || m.addressed === 'self' || m.draft) return null;
+    const isCode = signInCode(m.subject);
+    if (d.triage.valueLive) {
+      if ((m.class !== 'personal' && m.class !== 'bulk') || (m.class_why === 'junk' && !isCode)) return null;
+    } else if (m.class !== 'personal' && !(m.class === 'bulk' && isCode)) {
+      return null;
+    }
     if (st.one('SELECT 1 FROM mail_triage WHERE message_id = ?', id)) return null;
     const t = st.thread(m.thread_id);
     if (!t) return null;
     const quiet = !!o.quiet;
-    const x = this.judge(m, t, now, quiet);
-    const ok = !quiet && x.hold === null && (x.decision === 'push' || x.decision === 'digest');
+    const x = this.judge(m, t, now, quiet, o.content ?? null);
+    const ok = !quiet && x.hold === null && (d.triage.valueLive ? x.decision === 'push' || x.decision === 'quiet' : x.decision === 'push' || x.decision === 'digest');
     st.db
       .query(
-        `INSERT INTO mail_triage (message_id, thread_id, account_id, address, decision, level, score, reasons, decided_by, facts, words, probs, delivered, quiet, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO mail_triage (message_id, thread_id, account_id, address, decision, level, score, reasons, decided_by, facts, words, probs, loud_view, delivered, quiet, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -410,6 +477,7 @@ class MailTriage {
         x.facts ? JSON.stringify(x.facts) : null,
         JSON.stringify(x.words),
         x.probs ? JSON.stringify(x.probs) : null,
+        x.loud ? JSON.stringify(x.loud) : null,
         ok ? 1 : 0,
         quiet ? 1 : 0,
         now,
@@ -421,23 +489,35 @@ class MailTriage {
   }
 
   /** The decision, from the facts and the live model, then what keeps it from notifying (`quiet`: everything). */
-  private judge(m: Row, t: Row, now: number, quiet = false): Decided {
+  private judge(m: Row, t: Row, now: number, quiet = false, content: MailContentScores | null = null): Decided {
     const d = this.deps!;
     const st = this.hub.store;
     const from = lc(m.from_addr);
-    const sender = from ? (mailPeople(this.hub)?.sender(from) ?? null) : null;
+    const people = mailPeople(this.hub);
+    const sender = from ? (people?.sender(from) ?? null) : null;
     const person = sender?.personId ? d.store.one<Row>('SELECT * FROM person WHERE id = ?', sender.personId) : null;
     const name = person?.name ?? m.from_name ?? from ?? 'Someone';
     const reasons: string[] = [];
     if (t.muted) {
       reasons.push('Silenced: you muted this thread');
-      return { decision: 'silent', level: null, score: null, reasons, decidedBy: 'rules', facts: null, words: [], probs: null, hold: null };
+      return {
+        decision: 'silent',
+        level: null,
+        score: null,
+        reasons,
+        decidedBy: 'rules',
+        facts: null,
+        words: [],
+        probs: null,
+        hold: null,
+        loud: { loudness: 0, band: 'unread', live: true, rule: 'Silenced', reasons: [{ text: 'Silenced: you muted this thread', by: 0 }] },
+      };
     }
     const body = this.bodyOf(m.id);
     const text = body.text;
     const subject = bareSubject(m.subject);
     const all = `${subject}\n${text}`;
-    const mine = st.all<{ received_at: number }>(`SELECT received_at FROM mail_message WHERE thread_id = ? AND addressed = 'self' AND draft = 0 AND received_at < ?`, m.thread_id, m.received_at);
+    const mine = st.all<{ received_at: number }>(`SELECT received_at FROM mail_message WHERE thread_id = ? AND addressed = 'self' AND draft = 0 AND received_at < ? ORDER BY received_at DESC`, m.thread_id, m.received_at);
     const reply = !!m.in_reply_to && !!st.one(
       `SELECT 1 FROM mail_message WHERE account_id = ? AND message_id_hdr = ? AND addressed = 'self' AND thread_id IN (SELECT thread_id FROM mail_ref WHERE account_id = ? AND ref = ?)`,
       m.account_id,
@@ -446,13 +526,55 @@ class MailTriage {
       m.in_reply_to,
     );
     const known = !!sender?.known;
+    const self = st.selfAddresses(m.account_id);
+    const mailKind = mailKindOf(m, t, self);
+    const bot = mailKind === 'automated' || mailKind === 'newsletter';
+    const authorKey = authorOf(sender, from);
+
+    // Author bond and thread-level participant bond across To/Cc/thread members (solves large reply-all threads).
+    const bonds = d.triage.bonds?.() ?? null;
+    const authorBond = bonds && authorKey && !bot ? Math.round(bondScale(bondAt(bonds.get(authorKey), m.received_at)) * 1000) / 1000 : undefined;
+    const threadAddrs = new Set<string>();
+    for (const r of st.all<{ address: string }>('SELECT address FROM mail_party WHERE thread_id = ?', m.thread_id)) {
+      const a = lc(r.address);
+      if (a && !self.has(a)) threadAddrs.add(a);
+    }
+    for (const p of json<{ e?: string }[]>(t.participants, [])) {
+      const a = lc(p.e);
+      if (a && !self.has(a)) threadAddrs.add(a);
+    }
+    const others = Math.max(1, threadAddrs.size);
+    let chatBond: number | undefined;
+    if (mailKind === 'group' && threadAddrs.size > 0) {
+      const peerKeys: string[] = [];
+      let knownCount = 0;
+      for (const addr of threadAddrs) {
+        const s = people?.sender(addr) ?? null;
+        if (s?.known) knownCount++;
+        const k = authorOf(s, addr);
+        if (k) peerKeys.push(k);
+      }
+      const fromGraph = bonds && peerKeys.length ? groupBondAt(peerKeys, bonds, m.received_at) : undefined;
+      const fromKnown = knownCount > 0 ? Math.min(0.75, 0.35 + 0.1 * (knownCount - 1)) : undefined;
+      if (fromGraph !== undefined || fromKnown !== undefined) {
+        chatBond = Math.round(Math.max(fromGraph ?? 0, fromKnown ?? 0) * 1000) / 1000;
+      }
+    }
+
+    // Keyword rule matching (same semantics as chat and notices, skipped on spoofed mail).
+    const keywordMatch = !body.spoof
+      ? d.store
+          .rules()
+          .find((r) => r.scope === 'keyword' && r.target && r.level === 'all' && new RegExp(`\\b${r.target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(all))
+      : undefined;
+
     const f: Omit<Facts, 'base'> = {
       network: 'email',
       shape: 'mail',
       conversation: m.thread_id,
       spaces: [m.account_id],
-      author: authorOf(sender, from),
-      bot: false,
+      author: authorKey,
+      bot,
       mention: m.addressed === 'to',
       everyone: m.addressed === 'cc' || m.addressed === 'hidden',
       reply,
@@ -463,6 +585,10 @@ class MailTriage {
       link: /https?:\/\//.test(text),
       long: text.length > MAIL_TRIAGE.longChars,
       known,
+      ...(keywordMatch ? { keyword: true } : {}),
+      ...(authorBond !== undefined ? { authorBond } : {}),
+      ...(chatBond !== undefined ? { chatBond } : {}),
+      ...(others > 1 ? { members: others + 1 } : {}),
     };
     // How addressed to you it is: what decides whether a stranger's mail is worth the digest.
     let score = 0.15;
@@ -478,6 +604,7 @@ class MailTriage {
     const personRule = person ? d.store.rules().find((r) => r.scope === 'person' && r.target === person.id) : null;
     // Always alert is a person rule; stars left the app (store.ts clearStars).
     const starred = personRule?.level === 'all';
+    const listOnly = personRule?.level === 'digest';
     // A sign-in code you are waiting for (codes.ts): an alert, whoever sent it and whatever its class.
     const code = signInCode(m.subject);
     // Where the sender and the address lines put it, which is what a mail client would have notified you about.
@@ -495,14 +622,197 @@ class MailTriage {
     const facts: Facts = { ...f, base, score, notify: base !== 'digest' };
     const ws = wordsOf(all);
     const p = predict(d.triage.learned, facts, ws);
+    const p0 = prior(facts);
+
+    // Physical value-of-attention scoring (value.ts).
+    const sorter = mailSort(this.hub);
+    let senderOpenRate = 0;
+    if (from && sorter) {
+      const h = sorter.history(from, m.received_at);
+      if (h.n > 0 || h.dn > 0) senderOpenRate = readChance(h.sn, h.sr, h.dn, h.dr);
+    }
+    let contentScores: MailContentScores | null = content;
+    if (!contentScores) {
+      const sortRow = st.one<{ answers: string | null }>('SELECT answers FROM mail_sort WHERE message_id = ?', m.id);
+      if (sortRow?.answers) contentScores = scoresFromSortAnswers(json<number[] | null>(sortRow.answers, null));
+    }
+    const heuristicStop = code ? 0.95 : f.urgent && !bot ? 0.12 : 0;
+    const heuristicAct = code ? 0.9 : !bot ? (f.reply ? 0.45 : f.question && f.mention ? 0.35 : 0) : 0;
+    const heuristicInteresting = !bot && f.question ? 0.3 : 0;
+    const stopNow = contentScores ? contentScores.stopNow : heuristicStop;
+    const actionOrInvite = contentScores ? contentScores.actionOrInvite : heuristicAct;
+    const contentLift = contentScores
+      ? Math.max(contentScores.actionOrInvite, contentScores.interesting * 0.85, contentScores.stopNow)
+      : Math.max(heuristicAct, heuristicInteresting);
+
+    const lastOwnAt = mine[0]?.received_at ?? null;
+    const sinceOwn = lastOwnAt !== null && lastOwnAt <= m.received_at ? m.received_at - lastOwnAt : null;
+    const usageRow =
+      (mailKind === 'direct' && known && authorKey ? d.store.one<Row>('SELECT score, visit_score, score_at FROM place_usage WHERE kind = ? AND id = ?', 'person', authorKey) : null) ??
+      d.store.one<Row>('SELECT score, visit_score, score_at FROM place_usage WHERE kind = ? AND id = ?', 'conversation', m.thread_id);
+    const readAffinity = readAffinityOf(usageRow ? { score: usageRow.score, visitScore: usageRow.visit_score, at: usageRow.score_at } : null, now);
+    const part: Participation = {
+      intimacy: mailKind === 'direct' ? 1 : 1 / Math.max(2, others),
+      recent: sinceOwn !== null ? Math.exp(-sinceOwn / DAY) : 0,
+      habit: mine.length > 0 ? Math.min(1, mine.length / 4) : 0,
+      ...(Math.max(readAffinity, senderOpenRate) > 0 ? { read: Math.max(readAffinity, senderOpenRate) } : {}),
+    };
+    if (
+      mailKind === 'group' &&
+      !bot &&
+      mine.length === 0 &&
+      others <= 10 &&
+      Math.max(authorBond ?? 0, chatBond ?? 0) >= 0.3 &&
+      !st.one(`SELECT 1 FROM mail_triage WHERE thread_id = ? AND decision != 'silent' LIMIT 1`, m.thread_id)
+    ) {
+      facts.novel = true;
+    }
+
+    let pReply: number;
+    if (code && !body.spoof) {
+      pReply = 0.9;
+    } else if (mailKind === 'newsletter') {
+      pReply = 0;
+    } else if (mailKind === 'automated') {
+      pReply = Math.max(0, Math.min(0.8, actionOrInvite * 0.65));
+    } else {
+      const owed = d.triage.owedOf?.(m.thread_id) ?? null;
+      const baseP =
+        mailKind === 'direct'
+          ? (known ? 0.35 : 0.03) + (f.reply ? 0.25 : 0) + (f.question ? 0.15 : 0) + actionOrInvite * 0.25
+          : (f.reply ? 0.3 : f.mention ? 0.15 : 0.03) + (f.question ? 0.08 : 0) + actionOrInvite * 0.2;
+      pReply = Math.max(0, Math.min(0.85, owed !== null ? Math.max(owed, baseP) : baseP));
+    }
+    if (body.spoof) pReply = Math.min(pReply, 0.1);
+
+    const wait = mailWaitVector({ code, spoofed: !!body.spoof, stopNow, actionOrInvite, urgent: f.urgent && !bot, reply: f.reply, mailKind });
+    const tEst = d.triage.estimateTimeOf?.(m.thread_id, 'mail', authorKey, pReply, now) ?? { readMin: 0.65, replyMin: 2.5 };
+    const prefs = d.triage.loud?.prefs() ?? DEFAULT_ATTENTION_PREFS;
+    const mo = d.triage.momentOf?.(now) ?? { desk: false, sinceSound: null };
+    const dNow = new Date(now);
+    const inChat = !!d.store.one<Row>('SELECT 1 AS ok FROM visit WHERE end_at >= ? LIMIT 1', now - 5 * MIN);
+    const readilyAdj = prefs.readily === 'less' ? 0.45 : prefs.readily === 'more' ? -0.45 : 0;
+    const hp = d.triage.hindsight?.priceParams;
+    const priors = d.triage.priorsOf?.() ?? null;
+    let recentSpeakers: string[] | undefined;
+    if (mailKind === 'group' && priors) {
+      const sp = st.all<{ from_addr: string }>(
+        `SELECT DISTINCT from_addr FROM mail_message WHERE thread_id = ? AND addressed != 'self' AND received_at >= ? AND received_at < ? AND from_addr IS NOT NULL LIMIT 10`,
+        m.thread_id,
+        m.received_at - DAY,
+        m.received_at,
+      );
+      const keys = sp
+        .map((r) => {
+          const a = lc(r.from_addr);
+          return a ? authorOf(people?.sender(a) ?? null, a) : null;
+        })
+        .filter((k): k is string => !!k);
+      if (keys.length) recentSpeakers = keys;
+    }
+    const post = d.triage.hindsight?.posteriorFor(m.thread_id, authorKey, now);
+    const learnedImpDelta = logit(p.probs.important) - logit(p0.important);
+    const combinedExplicitLog = (post && post.n > 0 ? post.mean : 0) + Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
+    const rule = starred || code ? ('always' as const) : listOnly ? ('list' as const) : undefined;
+    const valInput = {
+      facts,
+      part,
+      wait,
+      readMin: tEst.readMin,
+      replyMin: tEst.replyMin,
+      pReply,
+      priceCtx: {
+        desk: prefs.computerFirst && mo.desk,
+        inChat,
+        hour: dNow.getHours() + dNow.getMinutes() / 60,
+        weekend: dNow.getDay() === 0 || dNow.getDay() === 6,
+        sinceSoundMs: mo.sinceSound,
+      },
+      priceParams: {
+        switchLog: (hp?.switchLog ?? 0) + readilyAdj,
+        deskSwitchLog: hp?.deskSwitchLog ?? 0,
+      },
+      priors,
+      authorKey,
+      recentSpeakers,
+      ...(d.triage.hindsight ? { neighborLogMult: d.triage.hindsight.neighborLogMult } : {}),
+      ...(Math.abs(combinedExplicitLog) >= 1e-4 ? { explicitLogMult: combinedExplicitLog } : {}),
+      mailKind,
+      contentLift,
+      senderOpenRate,
+      spoofed: !!body.spoof,
+      ...(rule ? { rule } : {}),
+    };
+    const shadowVal = scoreValue(valInput);
+    const finalLoudness = rule === 'always' ? (body.spoof ? 79 : 100) : valueLoudness(shadowVal);
+    const ruleLabel = starred ? `From ${name}, who is set to always alert` : code ? 'A sign-in code: you are waiting for it' : listOnly ? 'List only' : undefined;
+    const valReasons = valueReasons(shadowVal, { rule: ruleLabel, part });
+    const loud: StoredLoud = {
+      loudness: finalLoudness,
+      band: shadowVal.band,
+      live: d.triage.valueLive,
+      reasons: valReasons,
+      part,
+      shadowVal,
+      ...(ruleLabel ? { rule: ruleLabel } : {}),
+    };
+
+    if (d.triage.valueLive) {
+      const level = BAND_DECISION[shadowVal.band];
+      let decidedBy: Decided['decidedBy'] = rule ? 'rules' : 'model';
+      const outReasons: string[] = [];
+      if (!rule && (Math.abs(learnedImpDelta) > 0.2 || Math.abs(post?.mean ?? 0) > 0.1)) {
+        const baseVal = scoreValue({ ...valInput, explicitLogMult: undefined, neighborLogMult: undefined });
+        const before = BAND_DECISION[baseVal.band];
+        if (level !== before) {
+          const n = d.triage.namer;
+          const whyWords = n
+            ? p.why
+                .filter((w) => w.head === 'important')
+                .slice(0, 2)
+                .map((w) => describeWeight(w.feature, w.head, w.by, n))
+            : [];
+          outReasons.push(`${TIER_NAME[level]}, ${learnedFrom(level, before)} (was ${TIER_NAME[before]})`, ...whyWords);
+          decidedBy = 'learned';
+        }
+      }
+      if ((starred || code) && body.spoof) outReasons.unshift(`No alert: ${body.spoof}`);
+      if (keywordMatch) outReasons.push(`Says “${keywordMatch.target}”, one of your keywords`);
+      outReasons.push(...valReasons.map((r) => r.text));
+      for (const r of reasons) if (!outReasons.includes(r)) outReasons.push(r);
+      let hold: string | null = null;
+      if (quiet) {
+        hold = QUIET_REASON;
+        outReasons.push(hold);
+      } else if (level === 'push' || level === 'quiet') {
+        if (m.seen || m.seen_local) hold = 'Already read: no notification';
+        else if (now - m.received_at > MAIL_TRIAGE.freshMs) hold = 'Came in late: no notification';
+        else if (code && now - m.received_at > MAIL_TRIAGE.codeFreshMs) hold = 'A sign-in code that came in late: no notification';
+        else if (!st.one(`SELECT 1 FROM mail_location l JOIN mailbox b ON b.id = l.mailbox_id WHERE l.message_id = ? AND b.role = 'inbox'`, m.id)) hold = 'Not in Inbox: no notification';
+        else if (!code && this.notifiedByNotices(m, subject, text, now)) hold = 'Already notified via Notices';
+        if (hold) outReasons.push(hold);
+      }
+      return {
+        decision: level,
+        level,
+        score: Math.round(finalLoudness) / 100,
+        reasons: outReasons,
+        decidedBy,
+        facts,
+        words: ws,
+        probs: rounded(p.probs),
+        hold,
+        loud,
+      };
+    }
+
     const th = d.triage.thresholds();
-    // Mail has no Conversation tier, and nothing reads it for urgency: someone set to always alert, or a sign-in code,
-    // is an alert (never when the sender looks spoofed), the rest is on the list or below it by its importance.
+    // Legacy opt-out (DITHER_VALUE_LIVE=0): alert only for always-alert / sign-in code; rest on/below list by importance.
     const alert = (starred || code) && !body.spoof;
     const tierOf = (important: number): Level => (alert ? 'push' : important >= th.important ? 'digest' : 'drop');
     const level = tierOf(p.probs.important);
     let decidedBy: Decided['decidedBy'] = 'rules';
-    const before = tierOf(prior(facts).important);
+    const before = tierOf(p0.important);
     if (level !== before) {
       const n = d.triage.namer;
       const words = n
@@ -528,7 +838,32 @@ class MailTriage {
       else if (!st.one(`SELECT 1 FROM mail_location l JOIN mailbox b ON b.id = l.mailbox_id WHERE l.message_id = ? AND b.role = 'inbox'`, m.id)) hold = 'Not in Inbox: no notification';
       if (hold) reasons.push(hold);
     }
-    return { decision, level, score: importance(p.probs), reasons, decidedBy, facts, words: ws, probs: rounded(p.probs), hold };
+    return { decision, level, score: importance(p.probs), reasons, decidedBy, facts, words: ws, probs: rounded(p.probs), hold, loud };
+  }
+
+  /** Cross-source dedup: avoid double-notifying when Notices already delivered the same event within 10 minutes. */
+  private notifiedByNotices(m: Row, subject: string, text: string, now: number): boolean {
+    const store = this.deps?.store;
+    if (!store) return false;
+    try {
+      const recent = store.raw<{ source: string; title: string; url: string | null }>(
+        `SELECT source, title, url FROM notice WHERE delivered = 1 AND unread = 1 AND decided_at >= ? LIMIT 40`,
+        now - 10 * MIN,
+      );
+      if (!recent.length) return false;
+      const urls = new Set((text.match(/https?:\/\/[^\s<>)"']+/g) ?? []).slice(0, 8).map(normalizeUrl));
+      const cleanSubj = normalizeTitle(subject);
+      const from = lc(m.from_addr);
+      for (const n of recent) {
+        if (n.url && urls.has(normalizeUrl(n.url))) return true;
+        const cleanTitle = normalizeTitle(n.title);
+        if (cleanTitle.length >= 12 && cleanSubj.length >= 12) {
+          const sameSource = (n.source && from.includes(lc(n.source))) || lc(m.subject).includes(`[${lc(n.source)}]`);
+          if (sameSource && (cleanSubj.includes(cleanTitle) || cleanTitle.includes(cleanSubj))) return true;
+        }
+      }
+    } catch {}
+    return false;
   }
 
   /** The text the model reads, above any quote, and what the body warns of (slice 3's warnings). */
@@ -556,7 +891,7 @@ class MailTriage {
       title: w.name ?? m.from_name ?? from ?? 'Someone',
       body: preview ? `${subject} — ${preview}` : subject,
       reasons: x.reasons,
-      level: x.decision as 'push' | 'digest',
+      level: x.decision as 'push' | 'quiet' | 'digest',
       importance: x.score,
       addressed: !!x.facts?.mention || !!x.facts?.reply,
       look: { network: 'email', ...(w.icon ? { icon: w.icon } : {}) },
@@ -784,6 +1119,52 @@ class MailTriage {
   }
 }
 
+/** Soft format prior for email in the physical value engine (direct | group | automated | newsletter). */
+function mailKindOf(m: Row, t: Row, self: Set<string>): MailKind {
+  const labels = json<string[]>(m.labels, []);
+  const bulk = json<{ listId?: string | null; unsubscribe?: string | null; precedence?: string | null; autoSubmitted?: string | null } | null>(m.bulk, null);
+  const isNewsletterLabel = labels.some((l) => /newsletter|promotions/i.test(l));
+  const local = lc(m.from_addr).split('@')[0] ?? '';
+  const isAutoAddr = /^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|notifications?|notify|alerts?|security|billing|support|accounts?|mailer-daemon|postmaster|bounces?)(?:$|[-_.+])/i.test(local);
+  if (m.class === 'bulk') {
+    if (isNewsletterLabel) return 'newsletter';
+    if (isAutoAddr || (bulk?.autoSubmitted && bulk.autoSubmitted.toLowerCase() !== 'no') || m.class_why === 'automated') {
+      return 'automated';
+    }
+    if (bulk?.unsubscribe || bulk?.listId || m.class_why === 'list' || m.class_why === 'category') {
+      return 'newsletter';
+    }
+    return 'automated';
+  }
+  const others = json<{ e?: string }[]>(t.participants, []).filter((p) => p.e && !self.has(lc(p.e))).length;
+  const toCount = json<{ email?: string }[]>(m.to_json, []).length;
+  const ccCount = json<{ email?: string }[]>(m.cc_json, []).length;
+  if (m.addressed === 'to' && others <= 1 && ccCount === 0) return 'direct';
+  if (m.addressed === 'to' && toCount <= 2 && ccCount <= 1 && others <= 3) return 'direct';
+  return 'group';
+}
+
+/** Approximate unified content scores from cached mail_sort.answers ([code, act, record, personal, promo]). */
+function scoresFromSortAnswers(answers: number[] | null): MailContentScores | null {
+  if (!answers || answers.length < 5) return null;
+  const [code, act, record, personal, promo] = answers;
+  if ([code, act, record, personal, promo].some((x) => typeof x !== 'number')) return null;
+  return {
+    stopNow: code >= 0.7 ? 0.9 : 0.02,
+    actionOrInvite: Math.max(act, personal * 0.9),
+    interesting: Math.max(personal, act * 0.75) * (1 - 0.5 * promo) * (1 - 0.6 * record),
+  };
+}
+
+const normalizeUrl = (u: string) => u.replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
+const normalizeTitle = (s: string) =>
+  s
+    .replace(/\[[^\]]+\]/g, ' ')
+    .replace(/\(#\d+\)/g, ' ')
+    .replace(/[^a-z0-9]+/gi, ' ')
+    .trim()
+    .toLowerCase();
+
 /** Their person, else their identity, else the identity their address would have: as chat keys an author. */
 function authorOf(s: Pick<MailSender, 'personId' | 'identityId'> | null, address: string | null): string | null {
   return s?.personId ?? s?.identityId ?? (address ? hubId('idn', 'email', address) : null);
@@ -793,6 +1174,7 @@ function authorOf(s: Pick<MailSender, 'personId' | 'identityId'> | null, address
 function view(t: Row, tiersAt: number): P.TriageView {
   const probs = json<Partial<P.TriageProbs> | null>(t.probs, null);
   const less = t.feedback === 'drop' && (t.feedback_at ?? 0) >= tiersAt;
+  const loud = t.loud_view ? loudViewOf(t.loud_view) : null;
   return {
     decision: t.decision,
     score: t.score ?? null,
@@ -801,6 +1183,7 @@ function view(t: Row, tiersAt: number): P.TriageView {
     feedback: less ? null : (t.feedback ?? null),
     // Chances from before the tiers were three others.
     probs: probs && typeof probs.important === 'number' && typeof probs.alert === 'number' ? { alert: probs.alert, important: probs.important } : null,
+    ...(loud ? { loudness: loud.loudness } : {}),
     ...(less ? { marks: { less: true } } : {}),
   };
 }

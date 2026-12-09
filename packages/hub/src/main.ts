@@ -322,8 +322,15 @@ async function judgeLate(id: string) {
 /** Chat's, mail's and notices' notifications (notify.ts). Made once push and server are. */
 let notifier: Notifier | null = null;
 const deliver: Notifier['message'] = (...a) => notifier?.message(...a);
-const deliverMail = (n: MailNotice) => notifier?.mail(n);
-const deliverNotice = (n: NoticeDelivery) => notifier?.notice(n) ?? false;
+const deliverMail = (n: MailNotice) => {
+  if (n.level === 'push') lastSoundAt = Date.now();
+  notifier?.mail(n);
+};
+const deliverNotice = (n: NoticeDelivery) => {
+  const ok = notifier?.notice(n) ?? false;
+  if (ok && n.level === 'push') lastSoundAt = Date.now();
+  return ok;
+};
 
 /** A request's row on the list sorts as something the network would have notified you about. */
 const REQUEST_IMPORTANCE = 0.8;
