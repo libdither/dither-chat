@@ -8,7 +8,7 @@ import { computed, signal } from '@preact/signals';
 import { createPortal } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { stamp } from '../format.ts';
-import { phone, useLayer } from '../phone.ts';
+import { phone, useLayer, useOverlay } from '../phone.ts';
 import { connected, offlineSince, pending, restarting, tryNow, unreachable } from '../state.ts';
 import { DitherOrb } from './Loader.tsx';
 
@@ -83,41 +83,36 @@ function OfflinePop({ from, onClose }: { from: HTMLElement; onClose: () => void 
   const button = useRef<HTMLButtonElement>(null);
   const [trying, setTrying] = useState(false);
   const [missed, setMissed] = useState(false);
-  const [, relayout] = useState(0);
+  const [pos, setPos] = useState<{ left: number; top: number; width: number }>({ left: 12, top: 12, width: 272 });
   const close = () => {
     if (box.current?.contains(document.activeElement)) from.focus({ preventScroll: true });
     onClose();
   };
-  // Esc, a click anywhere else, and on a phone its back button close it. A click on the orb itself toggles it. Listening
-  // from the moment it is drawn (a layout effect, not one after the next paint), so an Esc right away is not missed.
+  const onPhone = phone.value;
+  useOverlay(close, box, !onPhone);
+  // A click anywhere else closes it; Escape and phone back close it via the unified LIFO overlay stack.
   useLayoutEffect(() => {
+    const place = () => {
+      const b = from.getBoundingClientRect();
+      const width = Math.min(272, innerWidth - 24);
+      const clamp = (v: number, max: number) => Math.max(12, Math.min(v, max));
+      const [left, top] = from.closest('.rail') ? [b.right + 8, clamp(b.top, innerHeight - 160)] : [clamp(b.right - width, innerWidth - width - 12), b.bottom + 6];
+      setPos({ left, top, width });
+    };
     const down = (e: PointerEvent) => {
       const t = e.target as Node;
       if (!box.current?.contains(t) && !from.contains(t)) onClose();
     };
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      close();
-    };
-    const resize = () => relayout((n) => n + 1);
+    place();
     document.addEventListener('pointerdown', down, true);
-    window.addEventListener('keydown', key, true);
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', place);
     return () => {
       document.removeEventListener('pointerdown', down, true);
-      window.removeEventListener('keydown', key, true);
-      window.removeEventListener('resize', resize);
+      window.removeEventListener('resize', place);
     };
   }, [from]);
   useLayoutEffect(() => button.current?.focus({ preventScroll: true }), []);
   const since = offlineSince();
-  const b = from.getBoundingClientRect();
-  const width = Math.min(272, innerWidth - 24);
-  const clamp = (v: number, max: number) => Math.max(12, Math.min(v, max));
-  // Beside the rail's orb; under a header's, its right edge on the orb's.
-  const [left, top] = from.closest('.rail') ? [b.right + 8, clamp(b.top, innerHeight - 160)] : [clamp(b.right - width, innerWidth - width - 12), b.bottom + 6];
   const again = async () => {
     setTrying(true);
     setMissed(false);
@@ -127,8 +122,8 @@ function OfflinePop({ from, onClose }: { from: HTMLElement; onClose: () => void 
     setMissed(!answered);
   };
   return createPortal(
-    <div class="offline-pop" ref={box} role="dialog" aria-labelledby="offline-pop-title" style={{ left: `${left}px`, top: `${top}px`, width: `${width}px` }}>
-      {phone.value && <BackCloses onClose={onClose} />}
+    <div class="offline-pop" data-overlay="" ref={box} role="dialog" aria-labelledby="offline-pop-title" style={{ left: `${pos.left}px`, top: `${pos.top}px`, width: `${pos.width}px` }}>
+      {onPhone && <BackCloses onClose={close} box={box} />}
       <b id="offline-pop-title">Can't reach the hub</b>
       <p>
         {since !== null && `Since ${sinceLabel(since)}. `}Showing what this device kept; messages you send go out when it's back.
@@ -145,7 +140,7 @@ function OfflinePop({ from, onClose }: { from: HTMLElement; onClose: () => void 
 }
 
 /** A phone's back button closes the popover before it leaves the page (phone.ts layers). */
-function BackCloses({ onClose }: { onClose: () => void }) {
-  useLayer(onClose);
+function BackCloses({ onClose, box }: { onClose: () => void; box: { current: HTMLElement | null } }) {
+  useLayer(onClose, box);
   return null;
 }

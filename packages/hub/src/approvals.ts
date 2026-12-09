@@ -15,6 +15,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { readSecretFile, writeSecretFile } from '@dither-chat/protocol/secret-file';
+import { Router } from './router.ts';
 import {
   type Ask,
   askText,
@@ -126,6 +127,8 @@ interface AskerEntry {
 }
 
 const ASKERS_FILE = 'askers.json';
+/** Maximum JSON body size accepted by /api/approvals routes (256 KiB). */
+const APPROVALS_MAX_BODY_BYTES = 256 * 1024;
 const DEFAULT_KINDS: Kind[] = KINDS.filter((k) => k !== 'policy');
 /** Waiting requests one asker may have at once. */
 const MAX_WAITING = 50;
@@ -227,6 +230,7 @@ export class Approvals {
   private waiters = new Map<string, Set<() => void>>();
   private sweeper: Timer;
   private deviceCache: { at: number; list: ApprovalDevice[] } | null = null;
+  private readonly router: Router<{ caller: Caller }>;
 
   constructor(o: Opts) {
     this.db = new Database(join(o.dataDir, 'approvals.sqlite'), { create: true });
@@ -237,6 +241,7 @@ export class Approvals {
     this.notices = o.notices ?? null;
     this.now = o.now ?? Date.now;
     this.sweeper = setInterval(() => this.sweep(), o.sweepMs ?? 15_000);
+    this.router = this.buildRouter();
   }
 
   stop() {
@@ -480,53 +485,56 @@ export class Approvals {
 
   // ---------------------------------------------------------------- routes
 
+  private buildRouter(): Router<{ caller: Caller }> {
+    const r = new Router<{ caller: Caller }>(APPROVALS_MAX_BODY_BYTES);
+    const readObj = (json: <T = Record<string, unknown>>(maxBytes?: number, opts?: { allowEmpty?: boolean; requireObject?: boolean }) => Promise<T>) =>
+      json<Record<string, unknown>>(APPROVALS_MAX_BODY_BYTES, { requireObject: true });
+
+    r.post('/api/approvals', async ({ ctx, json }) => Response.json(this.create(ctx.caller, await readObj(json)), { status: 201 }));
+    r.get('/api/approvals', ({ url, ctx }) => {
+      const state = url.searchParams.get('state') ?? undefined;
+      const topic = url.searchParams.get('topic') ?? undefined;
+      // By topic (a review branch's latest request), any asker may read: an agent reads the answer the bot's request got.
+      return Response.json({ items: this.list({ state, topic, asker: 'asker' in ctx.caller && !topic ? ctx.caller.asker : undefined }) });
+    });
+    r.get('/api/approvals/keys', async () => {
+      if (!this.link) throw new ApprovalError('no devices: this hub has no manager', 503);
+      return new Response(await this.keysFile(), { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
+    });
+    r.get('/api/approvals/devices', async ({ ctx }) => {
+      if ('asker' in ctx.caller) throw new ApprovalError('no such approvals route', 404);
+      return Response.json({ devices: await this.devices(true) });
+    });
+    r.get(/^\/api\/approvals\/(apv_[A-Za-z0-9_-]{22})$/, async ({ url, ctx, match }) => {
+      const id = match[1]!;
+      this.mine(ctx.caller, id);
+      const wait = Math.min(Math.max(Number(url.searchParams.get('wait') ?? 0) || 0, 0), MAX_WAIT_S);
+      if (wait > 0 && this.get(id)?.state === 'waiting') await this.waitFor(id, wait * 1000);
+      return Response.json(this.get(id));
+    });
+    r.post(/^\/api\/approvals\/(apv_[A-Za-z0-9_-]{22})\/cancel$/, async ({ ctx, match, json }) => {
+      const b = await readObj(json);
+      return Response.json(this.cancel(ctx.caller, match[1]!, typeof b.reason === 'string' ? b.reason : null));
+    });
+    r.post(/^\/api\/approvals\/(apv_[A-Za-z0-9_-]{22})\/answer$/, async ({ ctx, match, json }) => {
+      if ('asker' in ctx.caller || !ctx.caller.page) throw new ApprovalError('answers come from a device or from the page', 403);
+      const b = await readObj(json);
+      const res = await this.pageAnswer(match[1]!, typeof b.action === 'string' ? b.action : '', typeof b.message === 'string' ? b.message : null);
+      return Response.json({ ...res, request: this.get(match[1]!) });
+    });
+    return r;
+  }
+
   /** /api/approvals… for a caller already known (an asker's token, your session or the service token). */
   async route(req: Request, url: URL, caller: Caller): Promise<Response> {
-    const path = url.pathname;
     try {
-      if (path === '/api/approvals' && req.method === 'POST') return Response.json(this.create(caller, await body(req)), { status: 201 });
-      if (path === '/api/approvals' && req.method === 'GET') {
-        const state = url.searchParams.get('state') ?? undefined;
-        const topic = url.searchParams.get('topic') ?? undefined;
-        // By topic (a review branch's latest request), any asker may read: an agent reads the answer the bot's request got.
-        return Response.json({ items: this.list({ state, topic, asker: 'asker' in caller && !topic ? caller.asker : undefined }) });
-      }
-      if (path === '/api/approvals/keys' && req.method === 'GET') {
-        if (!this.link) throw new ApprovalError('no devices: this hub has no manager', 503);
-        return new Response(await this.keysFile(), { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
-      }
-      if (path === '/api/approvals/devices' && req.method === 'GET' && !('asker' in caller)) return Response.json({ devices: await this.devices(true) });
-      const m = /^\/api\/approvals\/(apv_[A-Za-z0-9_-]{22})(?:\/(cancel|answer))?$/.exec(path);
-      if (!m) throw new ApprovalError('no such approvals route', 404);
-      const id = m[1]!;
-      if (!m[2] && req.method === 'GET') {
-        this.mine(caller, id);
-        const wait = Math.min(Math.max(Number(url.searchParams.get('wait') ?? 0) || 0, 0), MAX_WAIT_S);
-        if (wait > 0 && this.get(id)?.state === 'waiting') await this.waitFor(id, wait * 1000);
-        return Response.json(this.get(id));
-      }
-      if (m[2] === 'cancel' && req.method === 'POST') {
-        const b = await body(req);
-        return Response.json(this.cancel(caller, id, typeof b.reason === 'string' ? b.reason : null));
-      }
-      if (m[2] === 'answer' && req.method === 'POST') {
-        if ('asker' in caller || !caller.page) throw new ApprovalError('answers come from a device or from the page', 403);
-        const b = await body(req);
-        const res = await this.pageAnswer(id, typeof b.action === 'string' ? b.action : '', typeof b.message === 'string' ? b.message : null);
-        return Response.json({ ...res, request: this.get(id) });
-      }
-      throw new ApprovalError('no such approvals route', 404);
+      const res = await this.router.dispatch(req, url, { caller });
+      return res ?? Response.json({ error: 'no such approvals route' }, { status: 404 });
     } catch (e) {
       if (e instanceof ApprovalError) return Response.json({ error: e.message }, { status: e.status });
       throw e;
     }
   }
-}
-
-async function body(req: Request): Promise<Record<string, unknown>> {
-  const b = await req.json().catch(() => null);
-  if (!b || typeof b !== 'object' || Array.isArray(b)) throw new ApprovalError('send a JSON object');
-  return b as Record<string, unknown>;
 }
 
 function askOf(r: Row): Ask {

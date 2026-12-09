@@ -9,7 +9,7 @@
   top: 0;
   width: 0;
   height: 0;
-  z-index: 41;
+  z-index: calc(var(--z-overlay) + 1);
 }
 .call-slot > .call-win-host,
 .croom-slot > .call-win-host {
@@ -364,7 +364,7 @@
   left: 50%;
   top: 12px;
   transform: translateX(-50%);
-  z-index: 42;
+  z-index: calc(var(--z-overlay) + 2);
   padding: 3px 10px;
   border-radius: 6px;
   font-size: 12px;

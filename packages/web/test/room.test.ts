@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { audienceList, requestsOf, roomCounts, roomOf } from '../src/room.ts';
 
-const p = (id: string, stage?: P.StageRole, extra: Partial<P.CallParticipant> = {}): P.CallParticipant => ({ id, muted: false, deafened: false, speaking: false, ...(stage ? { stage } : {}), ...extra });
+const p = (id: string, stage?: P.StageRole, extra: Partial<P.CallParticipant<P.HubId>> = {}): P.CallParticipant<P.HubId> => ({ id, muted: false, deafened: false, speaking: false, ...(stage ? { stage } : {}), ...extra });
 const me = (id: string) => id === 'me';
 
 describe('room zones', () => {

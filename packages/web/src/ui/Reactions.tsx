@@ -16,6 +16,7 @@ import { Sheet } from './Sheet.tsx';
 import { useLongPress } from './longpress.ts';
 import { Loading } from './Loader.tsx';
 import { tipProps } from './Tooltip.tsx';
+import './Reactions.css';
 
 const isSheet = () => matchMedia('(max-width: 820px), (pointer: coarse)').matches;
 
@@ -816,14 +817,9 @@ function Shell({ sheet, inline, box, onClose, label = 'Add a reaction', children
 
 /** Desktop: floats beside what opened it. */
 function Popover({ box, onClose, class: cls, label, children }: { box: { current: HTMLDivElement | null }; onClose: () => void; class: string; label?: string; children: any }) {
-  useLayer(onClose);
-  useLayoutEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), onClose());
-    document.addEventListener('keydown', h);
-    return () => document.removeEventListener('keydown', h);
-  }, []);
+  useLayer(onClose, box);
   return (
-    <div class="ep-layer" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class="ep-layer" data-overlay="" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div class={cls} ref={box} role="dialog" aria-label={label}>
         {children}
       </div>

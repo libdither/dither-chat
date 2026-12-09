@@ -17,16 +17,18 @@ import { details } from '../../mail/held.ts';
 import { cannotSend, deleteDraft, draftState, findAddresses, findContacts, flushDraft, isBlank, openDraft, saveDraft, send, sendingAgain } from '../../mail/drafts.ts';
 import { caretAfter, chipText, EditHistory, keptName, mergeHits } from '../../mail/edits.ts';
 import { pastedFiles } from '../../mail/paste.ts';
-import { dropLayer, phone, pushLayer } from '../../phone.ts';
+import { dropLayer, layerCount, phone, pushLayer } from '../../phone.ts';
 import { connected, db, mailRev, startUpload } from '../../state.ts';
 import { readable, refusalOf, type UploadJob } from '../../upload.ts';
 import { Icon } from '../icons.tsx';
+import { lazyChunk } from '../lazy.ts';
 import { discardLater, goneKeys } from './discard.ts';
 import { mailCompose, mailSlot, openCompose, type ComposeOpen } from './lazy.tsx';
 import { Loading } from '../Loader.tsx';
-import type { EditorMode, MailEditorApi, MailEditorProps } from './editor/MailEditor.tsx';
+import type { EditorMode, MailEditorApi } from './editor/MailEditor.tsx';
 import { PicturesChoice, SizeMeter, useDraftSize } from './SendSize.tsx';
 import { clampDock, defaultDock, EDGES, loadDock, maxDock, moveDock, resizeDock, saveDock, BAR_W, type Dock, type DockSaved, type Edge } from '../../mail/dock.ts';
+import './ComposerCard.css';
 
 const MB = 1024 * 1024;
 const FILE_CAP = 25 * MB;
@@ -354,6 +356,7 @@ function AddressField(props: {
             }
           }}
           onKeyDown={(e) => {
+            if (e.isComposing || e.keyCode === 229) return;
             const el = e.currentTarget;
             const typed = text.trim();
             if (e.key === 'ArrowDown' && hits.length) (e.preventDefault(), (moved.current = true), setPick((pick + 1) % hits.length));
@@ -423,18 +426,9 @@ const keepPref = (k: string, v: string) => {
 const barWanted = () => pref(BAR_KEY) !== '0';
 
 /** The editor's chunk (Tiptap, CodeMirror), loaded once when a composer first opens. */
-let editorChunk: Promise<typeof import('./editor/MailEditor.tsx')> | null = null;
+const editorChunk = lazyChunk(() => import('./editor/MailEditor.tsx'));
 function useEditor() {
-  const [E, setE] = useState<((p: MailEditorProps) => preact.JSX.Element) | null>(null);
-  useEffect(() => {
-    let live = true;
-    editorChunk ??= import('./editor/MailEditor.tsx');
-    void editorChunk.then((m) => live && setE(() => m.MailEditor));
-    return () => {
-      live = false;
-    };
-  }, []);
-  return E;
+  return editorChunk.use().mod?.MailEditor ?? null;
 }
 
 // ------------------------------------------------------------------ where it sits on a computer
@@ -747,20 +741,21 @@ export function Composer({ open }: { open: ComposeOpen }) {
     mailCompose.value = null;
   };
 
-  // On a phone it is a page of its own: back closes it, keeping the draft.
+  // On a phone it is a page of its own: back and Escape close it via the unified LIFO layer stack, keeping the draft.
   useLayoutEffect(() => {
     if (!p) return;
-    const id = pushLayer(() => closeRef.current());
+    const id = pushLayer(() => closeRef.current(), { blocksPager: false, contains: (el) => !!el && !!box.current?.contains(el) });
     return () => dropLayer(id);
   }, [p]);
   useLayoutEffect(() => {
+    if (p) return;
     const k = (e: KeyboardEvent) => {
-      // Minimized, it stays as it is: Escape neither closes nor throws away.
-      if (e.key === 'Escape' && !e.defaultPrevented && !minRef.current && box.current?.contains(document.activeElement)) (e.preventDefault(), closeRef.current());
+      // Minimized or covered by another overlay, it stays as it is: Escape closes the overlay on top instead.
+      if (e.key === 'Escape' && !e.defaultPrevented && !layerCount() && !minRef.current && box.current?.contains(document.activeElement)) (e.preventDefault(), closeRef.current());
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, []);
+  }, [p]);
 
   const attach = async (list: File[]) => {
     const checked = await Promise.all(list.map(async (file) => ({ file, readable: file.size === 0 || (await readable(file)) })));
@@ -847,6 +842,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
   /** Undo and redo anywhere in the composer: its own history, not each box's. */
   const inEditor = (e: Event) => !!(e.target as Element | null)?.closest?.('.me-views, .me-pop');
   const onKeyDownCapture = (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (!(e.ctrlKey || e.metaKey) || e.altKey || inEditor(e)) return;
     const k = e.key.toLowerCase();
     if (k !== 'z' && k !== 'y') return;
@@ -874,7 +870,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
   );
 
   return (
-    <div class={`mc-layer ${p ? 'phone' : inThread ? 'inthread' : `dock${min ? ' min' : max ? ' max' : ''}`}`} style={floats ? dock.style : undefined}>
+    <div class={`mc-layer ${p ? 'phone' : inThread ? 'inthread' : `dock${min ? ' min' : max ? ' max' : ''}`}`} data-overlay={p ? '' : undefined} style={floats ? dock.style : undefined}>
       {floats &&
         !min &&
         !max &&

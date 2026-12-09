@@ -17,6 +17,7 @@ import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, PREVIEW_EDIT_WINDOW_MS, previewsRemovable } from '@dither-chat/protocol';
 import { keepSaved, savedViews } from './saved.ts';
 import { type LaterSend, nativeView, SendLater } from './sendlater.ts';
+import { readJsonBody } from './router.ts';
 import type { Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -84,7 +85,7 @@ export class SendExtras {
   async route(req: Request, url: URL, path: string): Promise<Response | null> {
     if (!SendExtras.handles(path)) return null;
     const method = req.method;
-    const body = async <T>() => (await req.json().catch(() => ({}))) as T;
+    const body = <T>() => readJsonBody<T>(req);
     let m: RegExpMatchArray | null;
     try {
       if (path === '/api/scheduled' && method === 'GET') return Response.json({ items: await this.scheduled(url.searchParams.get('network') === '1') });

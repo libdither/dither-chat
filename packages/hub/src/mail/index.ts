@@ -28,6 +28,14 @@ import { mountRouters, type MailRoute } from './routes.ts';
 import { MailStore } from './store.ts';
 import { AccountSync } from './sync.ts';
 import { jobFailed } from '../errors.ts';
+import { HttpError, jsonErr, methodNotAllowed, readJsonBody, safeDecode } from '../router.ts';
+
+/**
+ * Mail sends allow up to a 25 MB provider send cap, and MailEditor.tsx embeds pasted inline photos
+ * (`INLINE_MAX` = 5 MiB each) as base64 data URIs (~33% expansion) inside JSON send/draft payloads,
+ * so cap mail JSON bodies at 40 MiB.
+ */
+export const MAIL_JSON_MAX_BYTES = 40 * 1024 * 1024;
 
 export interface MailHubEvents {
   ingested: { accountId: string; messageIds: string[]; live: boolean };
@@ -346,18 +354,29 @@ export class MailHub {
   /** Answer a /api/mail request, or null when no route matches. */
   async route(req: Request, url: URL): Promise<Response | null> {
     const path = url.pathname;
+    const allowed = new Set<string>();
     for (const r of this.routes) {
-      if (r.method !== req.method) continue;
       const m = path.match(r.path);
       if (!m) continue;
+      if (r.method !== req.method) {
+        allowed.add(r.method);
+        continue;
+      }
       try {
         // A group that matched nothing is '' (decodeURIComponent would make it "undefined").
-        return await r.handle({ req, url, params: m.slice(1).map((x) => (x === undefined ? '' : decodeURIComponent(x))), body: () => req.json().catch(() => ({})) });
+        return await r.handle({
+          req,
+          url,
+          params: m.slice(1).map((x) => (x === undefined ? '' : safeDecode(x))),
+          body: () => readJsonBody(req, MAIL_JSON_MAX_BYTES),
+        });
       } catch (e) {
+        if (e instanceof HttpError) return jsonErr(e.message, e.status, e.extra, e.headers);
         const err = asMailError(e);
         return Response.json({ error: err.message }, { status: err.status && err.status >= 400 && err.status < 600 ? err.status : 500 });
       }
     }
+    if (allowed.size) return methodNotAllowed(allowed);
     return null;
   }
 }
@@ -373,5 +392,4 @@ function freeOn(dir: string): number | null {
 }
 
 export { MailCallError } from './backend.ts';
-export { FakeMailBackend } from './fake.ts';
 export { ManagerMailBackend } from './backend.ts';

@@ -213,6 +213,9 @@ export function setInteracting(fn: () => boolean) {
 /** Some list is in use: no automatic order may move now. The inbox asks too (inbox.ts). */
 export const isInteracting = () => organizing.value || interactingCheck();
 
+/** Registered FLIP baseline capturers called synchronously right before an order version bumps. */
+export const beforeOrderChange = new Set<() => void>();
+
 let waiting: ReturnType<typeof setTimeout> | undefined;
 /** Take a new snapshot of every automatic order, if now is a good moment; otherwise as soon as it is. */
 export function resort(reason: ResortReason) {
@@ -233,6 +236,7 @@ export function resort(reason: ResortReason) {
   if (sortOf('people') === 'smart') lists.people = unpinned(people().map(personSortable), 'smart');
   const prev = snapshot.value;
   const same = sameSnapshot(prev.lists, lists);
+  if (!same) for (const fn of beforeOrderChange) fn();
   snapshot.value = { v: same ? prev.v : prev.v + 1, at: now, lists };
   try {
     localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(lists));

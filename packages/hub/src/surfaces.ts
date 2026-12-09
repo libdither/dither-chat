@@ -13,6 +13,7 @@
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, screenRect } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -231,7 +232,7 @@ export async function surfaceRoute(d: SurfaceRouteDeps, req: Request, path: stri
   const s = d.store;
   if (path === '/api/surfaces' && req.method === 'GET') return ok(activitiesView(s));
   if (req.method !== 'POST') return null;
-  const body = async () => ((await req.json().catch(() => ({}))) ?? {}) as { accountId?: unknown; messageId?: unknown; confirm?: unknown };
+  const body = () => readJsonBody<{ accountId?: unknown; messageId?: unknown; confirm?: unknown }>(req);
 
   const join = path.match(/^\/api\/conversations\/([\w-]+)\/activities\/([^/]+)\/join$/);
   if (join) {

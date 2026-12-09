@@ -11,7 +11,9 @@ import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync,
 import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { writeSecretFile } from '@dither-chat/protocol/secret-file';
+import { validateAdapterEvent } from '@dither-chat/protocol/validate';
 import type { AccountRow, Store } from './store.ts';
+import { realClock, type Clock } from './clock.ts';
 import { acquireLock, releaseLock } from './lock.ts';
 import { sliced, type SliceOptions } from './slices.ts';
 import { timedWrite } from './stalls.ts';
@@ -60,7 +62,7 @@ export interface AdapterSocketData {
 }
 
 interface Running {
-  retry?: Timer;
+  retry?: unknown;
   proc?: Subprocess;
   inproc?: InprocAdapter;
   ws?: ServerWebSocket<AdapterSocketData>;
@@ -131,23 +133,88 @@ function summary(batches: Batch[]): string {
 }
 const count = (batches: Batch[]) => batches.reduce((n, b) => n + b.events.length, 0);
 
-export class Supervisor {
-  protected running = new Map<string, Running>();
+export type AdapterCommandInput = P.AdapterCommand extends infer C ? (C extends { id: string } ? Omit<C, 'id'> : C) : never;
+
+export interface SupervisorOpts {
+  hubAdapterUrl: string;
+  dataDir: string;
+  repoRoot: string;
+  inproc: InprocFactory;
+  /** Called after each ingested batch with ids of new live messages. */
+  onFresh: (messageIds: string[]) => void;
+  /** Optional hook for scheduled restarts (crash backoff / lock retry) so RoutedSupervisor routes them. */
+  onRestart?: (accountId: string) => void;
+  /** Clock for restart backoff and lock-retry timers (default: realClock; tests may inject FakeClock). */
+  clock?: Clock;
+}
+
+/** Public supervisor contract shared by local `Supervisor` and composed `RoutedSupervisor`. */
+export interface AdapterSupervisor {
+  calls?: CallSink;
+  watch?: EventWatch;
+  slices: SliceOptions;
+  onApplied?: (events: number) => void;
+  readonly backlog: number;
+  readonly heldEvents: number;
+  accountDir(id: string): string;
+  writeSecret(id: string, secret: unknown): void;
+  created(acc: AccountRow, secret: unknown): Promise<void>;
+  forget(id: string, purge?: boolean): Promise<void>;
+  renamed(id: string, label: string): Promise<void>;
+  note(id: string, line: string): void;
+  log(id: string): Promise<string>;
+  liveViewUrl(id: string): string | null;
+  startAll(): void;
+  start(id: string): void;
+  stop(id: string): Promise<void>;
+  stopAll(): Promise<void>;
+  restart(id: string): Promise<void>;
+  authorize(accountId: string | null, token: string | null): string | null;
+  attach(ws: ServerWebSocket<AdapterSocketData>): void;
+  detach(ws: ServerWebSocket<AdapterSocketData>): void;
+  receive(ws: ServerWebSocket<AdapterSocketData>, raw: string | Buffer): void;
+  apply(accountId: string, events: P.AdapterEvent[]): void;
+  settled(accountId: string, timeoutMs?: number): Promise<boolean>;
+  drained(): Promise<void>;
+  retryHeld(): void;
+  settle(untilMs: number, now?: () => number): { applied: number; carried: number; lost: number };
+  resume(untilMs?: number, now?: () => number): number;
+  online(id: string): boolean;
+  command<T = unknown>(accountId: string, cmd: AdapterCommandInput, timeoutMs?: number): Promise<T>;
+  gapRestartsWaiting?(): number;
+}
+
+export class Supervisor implements AdapterSupervisor {
+  private running = new Map<string, Running>();
   private pending = new Map<string, Pending>();
   /** Where call events go (the server's Calls). */
   calls?: CallSink;
 
+  private readonly clock: Clock;
+
   constructor(
     private store: Store,
-    private opts: {
-      hubAdapterUrl: string;
-      dataDir: string;
-      repoRoot: string;
-      inproc: InprocFactory;
-      /** Called after each ingested batch with ids of new live messages. */
-      onFresh: (messageIds: string[]) => void;
-    },
-  ) {}
+    private opts: SupervisorOpts,
+  ) {
+    this.clock = opts.clock ?? realClock;
+  }
+
+  private clearRetry(r: Running) {
+    if (r.retry !== undefined) {
+      this.clock.clearTimeout(r.retry);
+      r.retry = undefined;
+    }
+  }
+
+  private scheduleRestart(id: string, r: Running, delayMs: number) {
+    this.clearRetry(r);
+    r.retry = this.clock.setTimeout(() => {
+      r.retry = undefined;
+      if (r.stopping || this.running.get(id) !== r) return;
+      if (this.opts.onRestart) this.opts.onRestart(id);
+      else this.start(id);
+    }, delayMs);
+  }
 
   accountDir(id: string): string {
     const dir = join(this.opts.dataDir, 'accounts', id);
@@ -203,9 +270,9 @@ export class Supervisor {
     const cur = this.running.get(id);
     if (cur && !cur.stopping && (cur.proc || cur.inproc)) return;
     const r: Running = cur ?? { restarts: 0, stopping: false, lastStart: 0 };
-    clearTimeout(r.retry);
+    this.clearRetry(r);
     r.stopping = false;
-    r.lastStart = Date.now();
+    r.lastStart = this.clock.now();
     this.running.set(id, r);
     const dir = this.accountDir(id);
 
@@ -228,7 +295,7 @@ export class Supervisor {
     // again later, so an orphan's account comes back once it is gone.
     const held = acquireLock(dir, 'dither-chat', id);
     if (held) {
-      r.retry = setTimeout(() => this.start(id), LOCK_RETRY_MS);
+      this.scheduleRestart(id, r, LOCK_RETRY_MS);
       // An adapter from before a crash that found its way back to this hub: it is the account's session; leave it be.
       if (r.ws) return;
       this.store.updateAccount(id, { status: 'error', attention: JSON.stringify({ kind: 'unknown', message: `Not started here: ${held}`, since: Date.now() }) });
@@ -280,18 +347,18 @@ export class Supervisor {
       return;
     }
     // A process that ran for a while gets a fresh backoff.
-    if (Date.now() - r.lastStart > 120_000) r.restarts = 0;
+    if (this.clock.now() - r.lastStart > 120_000) r.restarts = 0;
     const delay = BACKOFF[Math.min(r.restarts, BACKOFF.length - 1)];
     r.restarts++;
     if (acc.status !== 'attention') this.store.updateAccount(id, { status: 'error' });
-    setTimeout(() => this.start(id), delay * 1000);
+    this.scheduleRestart(id, r, delay * 1000);
   }
 
   async stop(id: string) {
     const r = this.running.get(id);
     if (!r) return;
     r.stopping = true;
-    clearTimeout(r.retry);
+    this.clearRetry(r);
     if (r.inproc) {
       r.inproc.stop();
       r.inproc = undefined;
@@ -307,8 +374,8 @@ export class Supervisor {
       p.kill('SIGTERM');
       await p.exited.catch(() => {});
       clearTimeout(killer);
-      releaseLock(this.accountDir(id));
     }
+    releaseLock(join(this.opts.dataDir, 'accounts', id));
     this.running.delete(id);
   }
 
@@ -350,12 +417,18 @@ export class Supervisor {
   }
 
   receive(ws: ServerWebSocket<AdapterSocketData>, raw: string | Buffer) {
-    let ev: P.AdapterEvent;
+    let parsed: unknown;
     try {
-      ev = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
+      parsed = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
     } catch {
       return;
     }
+    const checked = validateAdapterEvent(parsed);
+    if (!checked.ok) {
+      console.warn(`[${ws.data.accountId}] dropped invalid adapter event: ${checked.error}`);
+      return;
+    }
+    const ev = checked.value;
     span(`adapter event ${ev.t}`, { account: ws.data.accountId }, () => this.apply(ws.data.accountId, [ev]));
   }
 
@@ -748,7 +821,7 @@ export class Supervisor {
   }
 
   /** One event. `held`: the database could not take it for now (locked, disk full) and nothing of it was applied. `fresh`: new live message ids to pass to onFresh once committed. */
-  protected handle(accountId: string, ev: P.AdapterEvent): { held: string } | { fresh: string[] } | void {
+  private handle(accountId: string, ev: P.AdapterEvent): { held: string } | { fresh: string[] } | void {
     // A barrier (`settled`): passed once its transaction commits, in applyNow.
     if ((ev as { t: string }).t === BARRIER) return;
     if (ev.t === 'reply') {
@@ -797,7 +870,7 @@ export class Supervisor {
     return !!(r?.ws || r?.inproc);
   }
 
-  command<T = unknown>(accountId: string, cmd: P.AdapterCommand extends infer C ? (C extends { id: string } ? Omit<C, 'id'> : C) : never, timeoutMs = 30_000): Promise<T> {
+  command<T = unknown>(accountId: string, cmd: AdapterCommandInput, timeoutMs = 30_000): Promise<T> {
     const r = this.running.get(accountId);
     const id = crypto.randomUUID();
     const full = { ...cmd, id } as P.AdapterCommand;

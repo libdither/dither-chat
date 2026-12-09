@@ -9,6 +9,7 @@ import { AccountChip, Modal } from './bits.tsx';
 import { FeatureIcons, KindBadge } from './AccountFeatures.tsx';
 import { Icon } from './icons.tsx';
 import { MailAccessNote } from './mail/MailAccounts.tsx';
+import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
 import { memo } from './memo.ts';
 
@@ -280,16 +281,11 @@ export function LiveView({ account, onClose }: { account: LiveTarget; onClose: (
   );
 }
 
-/** A clock for countdowns, ticking once a second while `on`. */
 /** An account's page (AccountPane.tsx): a chunk of its own, loaded the first time one opens. */
-type PaneChunk = typeof import('./AccountPane.tsx');
-const paneChunk = signal<PaneChunk | null>(null);
-let paneLoading: Promise<unknown> | null = null;
-const loadPane = () => (paneLoading ??= import('./AccountPane.tsx').then((m) => (paneChunk.value = m), () => (paneLoading = null)));
+const paneChunk = lazyChunk(() => import('./AccountPane.tsx'));
 
 export function AccountPane(props: { accountId: string; onBack?: () => void }) {
-  const C = paneChunk.value;
-  useEffect(() => void loadPane(), []);
+  const { mod: C } = paneChunk.use();
   if (!C)
     return (
       <section class="pane account-pane">
@@ -300,14 +296,10 @@ export function AccountPane(props: { accountId: string; onBack?: () => void }) {
 }
 
 /** Add account (AddAccount.tsx): a chunk of its own, loaded the first time it opens. */
-type AddChunk = typeof import('./AddAccount.tsx');
-const addChunk = signal<AddChunk | null>(null);
-let addLoading: Promise<unknown> | null = null;
-const loadAdd = () => (addLoading ??= import('./AddAccount.tsx').then((m) => (addChunk.value = m), () => (addLoading = null)));
+const addChunk = lazyChunk(() => import('./AddAccount.tsx'));
 
 export function AddAccount({ onClose }: { onClose: () => void }) {
-  const C = addChunk.value;
-  useEffect(() => void loadAdd(), []);
+  const { mod: C } = addChunk.use();
   if (!C)
     return (
       <Modal title="Add an account" onClose={onClose}>

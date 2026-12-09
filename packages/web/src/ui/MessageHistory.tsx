@@ -34,13 +34,8 @@ export function MessageHistoryLayer() {
 function HistoryLayer({ m, focus: first, anchor }: { m: P.MessageView; focus: HistoryFocus; anchor?: DOMRect }) {
   const [focus, setFocus] = useState(first);
   const close = () => (historyOf.value = null);
-  useLayer(close);
-  useLayoutEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), close());
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, []);
   const box = useRef<HTMLDivElement>(null);
+  useLayer(close, box);
   const page = phone.value;
   // The side it first opened on, so growing (its rows loading, or switching to all of it) keeps it there rather than
   // jumping.

@@ -17,7 +17,7 @@ import { preloadMail } from './mail/lazy.tsx';
 import { Loading } from './Loader.tsx';
 import { MoreResults } from './more.tsx';
 import { jumpMatches, jumpTargets, type JumpTarget } from '../jump.ts';
-import { phone } from '../phone.ts';
+import { phone, useOverlay } from '../phone.ts';
 import { hasOperators, namesMatch, typedWords } from '../inboxfilter.ts';
 import './search.css';
 
@@ -141,13 +141,12 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
   metaRev.value; // the names on its chips, and your accounts' networks
   const [open, setOpen] = useState<Chip | null>(null);
   const bar = useRef<HTMLDivElement>(null);
+  useOverlay(() => setOpen(null), bar, !!open);
   useLayoutEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => !bar.current?.contains(e.target as Node) && setOpen(null);
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), setOpen(null));
     document.addEventListener('pointerdown', away, true);
-    document.addEventListener('keydown', esc, true);
-    return () => (document.removeEventListener('pointerdown', away, true), document.removeEventListener('keydown', esc, true));
+    return () => document.removeEventListener('pointerdown', away, true);
   }, [open]);
   const apply = (next: string) => (set(next), setOpen(null));
   const scoped = !!scopeOf(q);
@@ -189,7 +188,7 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
         {chip('sort', sortLabel, null, () => q, 'search-chip-sort')}
       </div>
       {open && (
-        <div class="search-chip-pop" role="dialog">
+        <div class="search-chip-pop" data-overlay="" role="dialog">
           {open === 'from' && <NamePick kinds={['person']} placeholder="Someone’s name" pick={(v) => apply(setSearchOp(q, 'from', v))} />}
           {open === 'in' && <NamePick kinds={['place', 'community']} placeholder="A chat, channel or server" pick={(v) => apply(setSearchOp(q, 'in', v))} />}
           {open === 'date' && (

@@ -16,7 +16,7 @@ import type * as P from '@dither-chat/protocol';
 import { callInput, NETWORK_META, STAGE_ACTIONS, VOLUME_MAX } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { Store } from './store.ts';
-import type { Supervisor } from './supervisor.ts';
+import type { AdapterSupervisor } from './supervisor.ts';
 
 /** An adapter command as the hub sends it, before the supervisor gives it an id. */
 type CommandIn = P.AdapterCommand extends infer C ? (C extends { id: string } ? Omit<C, 'id'> : C) : never;
@@ -94,7 +94,7 @@ export class Calls {
 
   constructor(
     private store: Store,
-    private sup: Supervisor,
+    private sup: AdapterSupervisor,
     private opts: {
       turn?: TurnConfig;
       /** The account to use for a conversation: the requested one if it can see it. */
@@ -414,11 +414,16 @@ export class Calls {
   }
 
   /** Native user ids become hub identity ids, with the identities alongside so the device can draw them. */
-  private hubState(call: Live, st: P.CallState): P.CallState & { identities: P.IdentityView[] } {
-    const idn = (native: string) => hubId('idn', call.network, native);
+  private hubState(call: Live, st: P.CallState): P.CallState<P.HubId> & { identities: P.IdentityView[] } {
+    const idn = (native: P.NativeId) => hubId('idn', call.network, native);
     const participants = st.participants.map((p) => ({ ...p, id: idn(p.id) }));
     const video = Array.isArray(st.video) ? st.video.filter((v) => typeof v?.who === 'string' && typeof v.slot === 'string').map((v) => ({ slot: v.slot, who: idn(v.who), source: v.source === 'stream' ? ('stream' as const) : ('camera' as const) })) : undefined;
-    const self = st.self ? { ...st.self, ...(Array.isArray(st.self.watching) ? { watching: st.self.watching.filter((w) => typeof w === 'string').map(idn) } : {}) } : undefined;
+    const self = st.self
+      ? (() => {
+          const { watching, ...selfRest } = st.self;
+          return { ...selfRest, ...(Array.isArray(watching) ? { watching: watching.filter((w) => typeof w === 'string').map(idn) } : {}) };
+        })()
+      : undefined;
     return {
       conversation: call.conversation,
       participants,

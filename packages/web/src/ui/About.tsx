@@ -15,6 +15,7 @@ import { noteTimer } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
 import { identityMenu } from './menus.tsx';
 import { QrImage } from './QrCodes.tsx';
+import './About.css';
 
 export type AboutTarget = { kind: 'conversation' | 'space'; id: string };
 

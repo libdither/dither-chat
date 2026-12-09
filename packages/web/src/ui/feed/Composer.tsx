@@ -1,6 +1,3 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-/** @jsxFrag Fragment */
 /**
  * Writing a post, a reply or a quote (docs/feed.md "Answering"), drawn from the network's rules (protocol compose.ts):
  * one composer for X, Mastodon, Reddit, Lemmy, Substack, Bluesky and LessWrong (its comments only).
@@ -14,15 +11,15 @@
  * Ctrl/Cmd+Enter posts, Escape closes. What you write is kept on the device until it is posted or cleared, per post
  * answered. Each composer posts once: a key goes with it, so a double press or a retry is one post (posts.ts).
  */
-import { Fragment, h } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 // Its own path, so the rules ride in this chunk, not the app's start.
 import { composeState, postRulesFor, rulesForReply, type PostRules } from '@dither-chat/protocol/compose';
 import { postPollProblem } from '@dither-chat/protocol/postpoll';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { api } from '../../state.ts';
-import type { Kit } from './lazy.tsx';
+import { api, toast } from '../../state.ts';
+import { Icon } from '../icons.tsx';
+import { identityHandle, useFeedNav } from './nav.ts';
 import { newPoll, PollForm, pollToSend } from './PollForm.tsx';
 import { QuotedIn } from './Post.tsx';
 import { accountCan } from './PostParts.tsx';
@@ -71,15 +68,14 @@ export function Ring({ st, rules }: { st: ReturnType<typeof composeState>; rules
 
 interface ComposeTarget {
   /** Answering this post. */
-  replyTo?: P.PostFact;
+  replyTo?: P.PostFact<P.HubId>;
   /** Quoting this post. */
-  quote?: P.PostFact;
+  quote?: P.PostFact<P.HubId>;
 }
 
 export function PostComposer({
   network,
   target,
-  kit,
   onPosted,
   onCancel,
   autoFocus,
@@ -88,15 +84,16 @@ export function PostComposer({
 }: {
   network: P.Network;
   target: ComposeTarget;
-  kit: Kit;
   onPosted: (p: P.PostView) => void;
   onCancel?: () => void;
   autoFocus?: boolean;
   /** One line until it is focused (the reply box under a thread's post, as X shows it). */
   collapsed?: boolean;
-  /** Post as this account (the Feed page's), else the kit's, else the first that can. */
+  /** Post as this account (the Feed page's), else the nav context's, else the first that can. */
   account?: string;
 }) {
+  const nav = useFeedNav();
+  const actAccount = account ?? nav.account;
   const base = postRulesFor(network);
   const rules = base && target.replyTo ? rulesForReply(base) : base;
   const draftKey = `${network}:${target.quote ? `q${target.quote.id}` : target.replyTo ? `r${target.replyTo.id}` : 'new'}`;
@@ -113,7 +110,7 @@ export function PostComposer({
   useEffect(() => setKey(fresh()), [draftKey]);
   // A poll under the words (X): not on a quote, and only where the account posting can make one.
   const [poll, setPoll] = useState<P.PostPollDraft | null>(null);
-  const pollable = !!base?.poll && !target.quote && accountCan(network, 'postPoll', account ?? kit.account);
+  const pollable = !!base?.poll && !target.quote && accountCan(network, 'postPoll', actAccount);
   const area = useRef<HTMLTextAreaElement>(null);
   const back = useRef<HTMLDivElement>(null);
   // Reply pressed under the post: its one-line box opens.
@@ -139,7 +136,7 @@ export function PostComposer({
   if (!rules) return null;
   const st = composeState(text, rules);
   const words = rules.words;
-  const to = target.replyTo ? kit.handle(target.replyTo.author ?? null) : null;
+  const to = target.replyTo ? identityHandle(target.replyTo.author ?? null) : null;
   const asked = poll && pollable ? pollToSend(poll) : null;
   const pollProblem = asked ? postPollProblem(asked, rules, NETWORK_META[network].name) : null;
   const send = () => {
@@ -148,7 +145,7 @@ export function PostComposer({
     setError(null);
     api<P.PostView>(`/api/posts/${network}/publish`, {
       method: 'POST',
-      body: { text, key, ...(warning?.trim() ? { warning: warning.trim() } : {}), ...(target.replyTo ? { replyTo: target.replyTo.id } : {}), ...(target.quote ? { quote: target.quote.id } : {}), ...(asked ? { poll: asked } : {}), ...((account ?? kit.account) ? { account: account ?? kit.account } : {}) },
+      body: { text, key, ...(warning?.trim() ? { warning: warning.trim() } : {}), ...(target.replyTo ? { replyTo: target.replyTo.id } : {}), ...(target.quote ? { quote: target.quote.id } : {}), ...(asked ? { poll: asked } : {}), ...(actAccount ? { account: actAccount } : {}) },
     }).then(
       (p) => {
         setSending(false);
@@ -184,7 +181,7 @@ export function PostComposer({
           }
           onCancel?.();
           if (collapsed !== undefined && had.trim())
-            kit.toast({ title: `${label} discarded`, body: '', kind: 'info', actionLabel: 'Undo', action: () => (setText(had), setOpen(true), setTimeout(() => area.current?.focus())) }, 5000);
+            toast({ title: `${label} discarded`, body: '', kind: 'info', actionLabel: 'Undo', action: () => (setText(had), setOpen(true), setTimeout(() => area.current?.focus())) }, 5000);
         }
       : undefined;
   // What is past the limit, marked behind the text as X marks it.
@@ -230,14 +227,15 @@ export function PostComposer({
           onInput={(e) => setText((e.currentTarget as HTMLTextAreaElement).value)}
           onScroll={(e) => back.current && (back.current.scrollTop = (e.currentTarget as HTMLTextAreaElement).scrollTop)}
           onKeyDown={(e) => {
+            if (e.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) (e.preventDefault(), send());
             if (e.key === 'Escape' && cancel) (e.preventDefault(), cancel());
           }}
           disabled={sending}
         />
       </div>
-      {target.quote && <QuotedIn p={target.quote} kit={kit} network={network} still />}
-      {poll && pollable && <PollForm poll={poll} rules={base!.poll!} kit={kit} onChange={setPoll} onRemove={() => setPoll(null)} disabled={sending} />}
+      {target.quote && <QuotedIn p={target.quote} network={network} still />}
+      {poll && pollable && <PollForm poll={poll} rules={base!.poll!} onChange={setPoll} onRemove={() => setPoll(null)} disabled={sending} />}
       {/* Said once when it goes over or comes back, not at every key. */}
       <span class="sr-only" aria-live="polite">
         {st.level === 'over' ? `Too long by ${-st.remaining}` : ''}
@@ -246,7 +244,7 @@ export function PostComposer({
         {rules.markdown && <span class="compose-hint">Markdown</span>}
         {pollable && !poll && (
           <button class="icon-btn compose-poll-add" title="Add a poll" aria-label="Add a poll" onClick={() => setPoll(newPoll(base!.poll!))} disabled={sending}>
-            <kit.Icon name="list" size={16} />
+            <Icon name="list" size={16} />
           </button>
         )}
         {pollProblem && asked!.options.length > 0 && (

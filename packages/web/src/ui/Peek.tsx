@@ -5,7 +5,7 @@
 import { createPortal } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { bytes } from '../format.ts';
-import { useLayer } from '../phone.ts';
+import { isTopLayer, useLayer } from '../phone.ts';
 import { displayMimeOf, displayNameOf, isAttachedVideo, statusOf, TransformBar, type Attached, type TransformActions } from './ComposerFiles.tsx';
 import { Icon } from './icons.tsx';
 import { LoupeCompare } from './LoupeCompare.tsx';
@@ -47,14 +47,14 @@ export function Peek({
     setFull(false);
     setCompare(false);
   };
-  useLayer(onClose);
+  const layerId = useLayer(onClose, card);
   useEffect(() => card.current?.focus(), []);
   useEffect(() => {
     if (!f) onClose();
   }, [f]);
   useLayoutEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') (e.preventDefault(), onClose());
+      if (!isTopLayer(layerId.current)) return;
       if (e.key === 'ArrowLeft') go(media[i - 1]);
       if (e.key === 'ArrowRight') go(media[i + 1]);
     };

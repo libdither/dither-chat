@@ -135,7 +135,7 @@ export function dropAhead(network: P.Network, post: string) {
 
 const seeds = new Map<Key, P.PostView>();
 /** The posts the page shows, by id: one opened shows at once, its thread coming under it. */
-export function seedPosts(network: P.Network, posts: readonly P.PostFact[]) {
+export function seedPosts(network: P.Network, posts: readonly P.PostFact<P.HubId>[]) {
   for (const p of posts) {
     const shown = p.repostOf ?? p;
     seeds.set(keyOf(network, shown.id), { ...shown, messageId: (shown as Partial<P.PostView>).messageId ?? null });

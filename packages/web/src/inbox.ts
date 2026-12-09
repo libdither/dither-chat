@@ -5,7 +5,7 @@
  * a new snapshot at once ('activity'), so the inbox stays as current as a chat app's while you are not touching it.
  */
 import { effect, signal } from '@preact/signals';
-import { isInteracting } from './arrange.ts';
+import { beforeOrderChange, isInteracting } from './arrange.ts';
 import { inboxKeyOf, inboxRows, mailRowsWaiting, rowConvs, rowDirect, rowLast, rowMuted, type InboxRow } from './model.ts';
 import { filterKeeps, inboxChanged, inboxSnapshot, inboxView, sameInbox, shouldResort, type Hold, type InboxSnapshot, type Ranked, type ResortReason } from './ordering.ts';
 import { loaded, mailRev, rev, route, type InboxFilter } from './state.ts';
@@ -52,6 +52,7 @@ function resortInbox(reason: ResortReason) {
   const snap = inboxSnapshot(ranked(inboxRows()), hold());
   const prev = inboxSnap.value;
   const same = sameInbox(prev.snap, snap);
+  if (!same) for (const fn of beforeOrderChange) fn();
   inboxSnap.value = { v: same ? prev.v : prev.v + 1, at: now, snap };
   try {
     localStorage.setItem(KEY, JSON.stringify(snap));

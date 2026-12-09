@@ -9,7 +9,7 @@ import { effect, signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { DEFAULT_DARK, DEFAULT_LIGHT, THEMES, themeById, tokens, type Theme } from '../themes.ts';
 import { pref, setPrefs } from '../state.ts';
-import { phone } from '../phone.ts';
+import { phone, useOverlay } from '../phone.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
 
@@ -159,20 +159,24 @@ export function ThemeList({ onChosen, compact }: { onChosen?: () => void; compac
 export function ThemeButton({ class: cls }: { class?: string }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  useOverlay(
+    () => {
+      setOpen(false);
+      btn.current?.focus();
+    },
+    box,
+    open && !phone.value,
+  );
   useLayoutEffect(() => {
     if (!open || phone.value) return;
     const down = (e: MouseEvent) => box.current && !box.current.contains(e.target as Node) && setOpen(false);
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), setOpen(false));
     document.addEventListener('mousedown', down);
-    window.addEventListener('keydown', key);
-    return () => {
-      document.removeEventListener('mousedown', down);
-      window.removeEventListener('keydown', key);
-    };
+    return () => document.removeEventListener('mousedown', down);
   }, [open]);
   return (
     <div class={`theme-anchor ${cls ?? ''}`} ref={box}>
-      <button class={`tb-btn ${open ? 'on' : ''}`} title={`Theme: ${chosenTheme().name}`} aria-label="Theme" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={btn} class={`tb-btn ${open ? 'on' : ''}`} title={`Theme: ${chosenTheme().name}`} aria-label="Theme" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name="palette" size={16} />
       </button>
       {open &&
@@ -181,7 +185,7 @@ export function ThemeButton({ class: cls }: { class?: string }) {
             <ThemeList />
           </Sheet>
         ) : (
-          <div class="theme-pop" role="dialog" aria-label="Theme">
+          <div class="theme-pop" data-overlay="" role="dialog" aria-label="Theme">
             <ThemeList compact />
           </div>
         ))}

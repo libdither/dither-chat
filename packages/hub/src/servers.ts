@@ -8,6 +8,7 @@ import type * as P from '@dither-chat/protocol';
 import { gateAnswerProblem, NETWORK_META, NETWORK_SPACE_CAP, nickProblem, normalizePlaceInvite } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { recordAboutInvite } from './about.ts';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Cmd =
@@ -541,7 +542,7 @@ export class Servers {
   async route(req: Request, url: URL, path: string): Promise<Response | null> {
     if (!Servers.handles(path)) return null;
     const method = req.method;
-    const body = async <T>() => (await req.json().catch(() => ({}))) as T;
+    const body = <T>() => readJsonBody<T>(req);
     const num = (k: string) => (url.searchParams.get(k) ? Number(url.searchParams.get(k)) : null);
     // A write is the owner's click on the hub's own page: a browser sends Origin, and the server has refused any other site's.
     const fromPage = () => {

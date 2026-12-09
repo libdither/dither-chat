@@ -2,6 +2,7 @@
  * How readily a category (or a "by meaning" filter) matches: a slider over the P(yes) a place needs, on a log scale,
  * because the reranker's answers crowd near zero (0.5 is a strong yes, 0.02 a weak one). Right is more places.
  */
+import './Sensitivity.css';
 
 /** Slider position 0…100 ↔ threshold 1 … 0.001. */
 const toThreshold = (v: number) => Math.round(10 ** (-3 * (v / 100)) * 10000) / 10000;

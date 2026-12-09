@@ -42,20 +42,20 @@ export interface ActiveCall {
   phase: 'connecting' | 'live' | 'ended';
   muted: boolean;
   deafened: boolean;
-  participants: P.CallParticipant[];
+  participants: P.CallParticipant<P.HubId>[];
   since: number;
   note?: string;
   stats?: CallStats;
   /** Present when the call is a stage. */
   stage?: P.CallStage;
   /** Sounds and emoji others sent in the last few seconds, newest last. */
-  effects: { at: number; effect: P.CallEffect }[];
+  effects: { at: number; effect: P.CallEffect<P.HubId> }[];
   /** The soundboard's sounds, once asked for (null while asking). */
   sounds?: { list: P.CallSound[]; reason?: string } | null;
   /** The account's own client in the call, as it last said (CallState.self). */
-  self?: P.CallSelf;
+  self?: P.CallSelf<P.HubId>;
   /** Bridge mode: others' video on the bridge's slots (hub identity ids). */
-  video: P.CallVideo[];
+  video: P.CallVideo<P.HubId>[];
   /** This device sends its camera, its screen. */
   camera: boolean;
   screen: boolean;
@@ -102,7 +102,7 @@ const speakingHeld = speakingHold(() => {
 const picker = featuredPicker((id) => (featuredSpeaker.value = id));
 const mutedGate = talkGate((on) => (mutedTalking.value = on));
 
-function withHeld(list: P.CallParticipant[]): P.CallParticipant[] {
+function withHeld(list: P.CallParticipant<P.HubId>[]): P.CallParticipant<P.HubId>[] {
   const on = speakingHeld.on;
   return list.map((p) => (p.speaking === on.has(p.id) ? p : { ...p, speaking: on.has(p.id) }));
 }
@@ -426,7 +426,7 @@ async function onServer(m: P.CallServerMessage) {
       transport?.signal(m.data);
       return;
     case 'state': {
-      const st = m.state as P.CallState & { identities?: P.IdentityView[] };
+      const st = m.state as P.CallState<P.HubId> & { identities?: P.IdentityView[] };
       if (st.identities?.length) absorbIdentities(st.identities, { quietUnasked: true });
       const participants = st.participants.map((p) => {
         const native = db.identities.get(p.id)?.nativeId;
@@ -453,7 +453,7 @@ async function onServer(m: P.CallServerMessage) {
         const now = new Set(participants.map((p) => p.id));
         if (participants.some((p) => !was.has(p.id) && !isCallSelf(cur, p.id))) sound('user_join');
         else if (before.some((p) => !now.has(p.id) && !isCallSelf(cur, p.id))) sound('user_leave');
-        const live = (list: P.CallParticipant[]) => new Set(list.filter((p) => p.streaming && !isCallSelf(cur, p.id)).map((p) => p.id));
+        const live = (list: P.CallParticipant<P.HubId>[]) => new Set(list.filter((p) => p.streaming && !isCallSelf(cur, p.id)).map((p) => p.id));
         const liveBefore = live(before);
         if ([...live(participants)].some((id) => !liveBefore.has(id))) sound('stream_started');
       }
@@ -603,7 +603,7 @@ export function myInput(): P.CallInput {
 }
 
 /** The people's volumes and mutes for this account, by native user id (what the direct transport plays by). */
-function volumesOf(participants: P.CallParticipant[]): Map<string, { volume: number; muted: boolean }> {
+function volumesOf(participants: P.CallParticipant<P.HubId>[]): Map<string, { volume: number; muted: boolean }> {
   const out = new Map<string, { volume: number; muted: boolean }>();
   for (const p of participants) {
     const native = db.identities.get(p.id)?.nativeId;
@@ -643,7 +643,7 @@ export function callStageCan(call: ActiveCall): { can: P.StageSelfAction[]; canO
  * Who asks to speak, oldest first, when you may invite them (an empty list otherwise): what a room's Room tab counts
  * and a call bar can show to a moderator who isn't looking at the room.
  */
-export function roomRequests(call: ActiveCall | null): P.CallParticipant[] {
+export function roomRequests(call: ActiveCall | null): P.CallParticipant<P.HubId>[] {
   if (!call?.stage || call.phase === 'ended' || !callStageCan(call).canOn.includes('invite')) return [];
   return requestsOf(call.participants, (id) => isCallSelf(call, id));
 }

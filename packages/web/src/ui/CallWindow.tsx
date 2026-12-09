@@ -13,7 +13,7 @@ import type * as P from '@dither-chat/protocol';
 import { type ActiveCall, callMedia, callName, featuredSpeaker, isCallSelf } from '../call.ts';
 import { BADGE_WORDS } from '../callmarks.ts';
 import { areaOf, autoChoices, type Bounds, clampDock, clampFloat, defaultFloat, fitHeight, layoutTiles, nearestCorner, PAD, type Arrange, type Corner, type LayoutTile, type MeMode, type Place, placeFor, type Rect } from '../callLayout.ts';
-import { phone } from '../phone.ts';
+import { phone, useOverlay } from '../phone.ts';
 import { db, metaRev } from '../state.ts';
 import { callOpen } from './CallBar.tsx';
 import { CallAvatar, CallBadgeMark, callMarks } from './CallAvatar.tsx';
@@ -29,7 +29,7 @@ interface WindowTile extends LayoutTile {
   /** The bridge slot it plays on (others' video). */
   slot?: string;
   /** The person a person's tile is (a screen's tile has none). */
-  person?: P.CallParticipant;
+  person?: P.CallParticipant<P.HubId>;
 }
 
 /**
@@ -98,7 +98,9 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   const [drag, setDrag] = useState<Drag | null>(null);
   const [dockHint, setDockHint] = useState(false);
   const [full, setFull] = useState(false);
-  const [bounds, setBounds] = useState(freeBounds);
+  const [bounds, setBounds] = useState<Bounds>(() => ({ x: 0, y: 0, w: typeof innerWidth === 'number' ? innerWidth : 1280, h: typeof innerHeight === 'number' ? innerHeight : 800 }));
+  const [headY, setHeadY] = useState(0);
+  const [paneMaxH, setPaneMaxH] = useState(() => (typeof innerHeight === 'number' ? innerHeight : 800));
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   // While dragging, the window's and the inset's rectangles before they are kept.
   const [liveFloat, setLiveFloat] = useState<Rect | null>(null);
@@ -137,12 +139,20 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   useLayoutEffect(() => {
     const b = freeBounds();
     if (b.x !== bounds.x || b.y !== bounds.y || b.w !== bounds.w || b.h !== bounds.h) setBounds(b);
+    const hb = headerBottom();
+    if (hb !== headY) setHeadY(hb);
+    const ph = Math.round(slot?.el.parentElement?.getBoundingClientRect().height ?? innerHeight);
+    if (ph !== paneMaxH) setPaneMaxH(ph);
   });
   useEffect(() => {
-    const on = () => setBounds(freeBounds());
+    const on = () => {
+      setBounds(freeBounds());
+      setHeadY(headerBottom());
+      setPaneMaxH(Math.round(slot?.el.parentElement?.getBoundingClientRect().height ?? innerHeight));
+    };
     addEventListener('resize', on);
     return () => removeEventListener('resize', on);
-  }, []);
+  }, [slot]);
 
   // Into its place: the page's slot, or the app (floating). A change of place animates from the old rectangle.
   useLayoutEffect(() => {
@@ -216,7 +226,7 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   }, [buttons, isPhone]);
 
   // Where the window is.
-  const float = clampFloat(liveFloat ?? saved.float ?? defaultFloat(bounds, headerBottom()), bounds);
+  const float = clampFloat(liveFloat ?? saved.float ?? defaultFloat(bounds, headY), bounds);
   const padPlace: Place = full ? 'fill' : (place ?? 'float');
   const pad = PAD[padPlace];
   const W = size?.w ?? 0;
@@ -225,6 +235,14 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   lastFocus.current = lay.focus;
 
   // The menu: Escape or a press outside closes it; it opens upward when there is no room below.
+  useOverlay(
+    () => {
+      setMenu(false);
+      btn.current?.focus();
+    },
+    ctl,
+    menu,
+  );
   useLayoutEffect(() => {
     if (!menu) return setMenuUp(false);
     const r = menuEl.current?.getBoundingClientRect();
@@ -233,23 +251,12 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   }, [menu]);
   useLayoutEffect(() => {
     if (!menu) return;
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      setMenu(false);
-      btn.current?.focus();
-    };
     const down = (e: PointerEvent) => {
       if (!ctl.current?.contains(e.target as Node)) setMenu(false);
     };
-    addEventListener('keydown', key, true);
     addEventListener('pointerdown', down, true);
     ctl.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
-    return () => {
-      removeEventListener('keydown', key, true);
-      removeEventListener('pointerdown', down, true);
-    };
+    return () => removeEventListener('pointerdown', down, true);
   }, [menu]);
 
   /** Follows the pointer from a press until it lets go; `move` gets the distance from the press. */
@@ -515,7 +522,7 @@ export function CallWindow({ call }: { call: ActiveCall }) {
             <Icon name="grid" size={16} />
           </button>
           {menu && (
-            <div ref={menuEl} class={`call-win-menu ${menuUp ? 'up' : ''}`} role="group" aria-label="Video layout">
+            <div ref={menuEl} data-overlay="" class={`call-win-menu ${menuUp ? 'up' : ''}`} role="group" aria-label="Video layout">
               <Choices label="Arrange" value={saved.arrange ?? 'auto'} set={(v) => pick('arrange', v)} options={[['auto', 'Auto', AUTO], ['grid', 'Grid', GRID], ['speaker', 'Speaker', SPEAKER]]} />
               <Choices label="Your camera" value={me} set={(v) => pick('me', v)} options={[['tile', 'Tile', ME_TILE], ['corner', 'Corner', ME_CORNER], ['off', 'Hidden', ME_OFF]]} />
               <Choices label="Place" value={chosen} set={(v) => pick('place', v)} options={[['float', 'Floating', FLOAT], ['dock', 'Above chat', DOCK], ['fill', 'Fill', FILL]]} />
@@ -541,9 +548,9 @@ export function CallWindow({ call }: { call: ActiveCall }) {
             tabIndex={0}
             aria-orientation="horizontal"
             aria-label="Video height"
-            aria-valuenow={Math.round(winEl.current?.getBoundingClientRect().height ?? saved.dockH ?? 0)}
+            aria-valuenow={Math.round(H || saved.dockH || 0)}
             aria-valuemin={120}
-            aria-valuemax={Math.round(paneH())}
+            aria-valuemax={paneMaxH}
             onPointerDown={onSplitDown}
             onKeyDown={onSplitKey}
           />

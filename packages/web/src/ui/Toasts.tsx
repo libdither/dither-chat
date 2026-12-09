@@ -134,7 +134,7 @@ export function Toasts() {
   const lift = useClearOfComposer(list.length > 0, route.value);
   if (!list.length) return null;
   return (
-    <div class="toasts" style={lift ? { '--toast-lift': `${lift}px` } : undefined}>
+    <div class="toasts" data-overlay="passive" style={lift ? { '--toast-lift': `${lift}px` } : undefined}>
       {list.map((t) => (
         <ToastItem key={t.id} t={t} />
       ))}

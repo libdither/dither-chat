@@ -484,30 +484,20 @@ export function ConnectActions({ identities, abouts, onChanged, row }: { identit
         </Modal>
       )}
       {check && (
-        <div class="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setCheck(null)}>
-          <div class="modal new-message" role="dialog" aria-label="A check first">
-            <header class="modal-head">
-              <h2>{netName(check.network)}</h2>
-              <button class="icon-btn small" onClick={() => setCheck(null)} aria-label="Close">
-                <Icon name="x" size={15} />
+        <Modal title={netName(check.network)} onClose={() => setCheck(null)}>
+          <CheckFirst
+            network={check.network}
+            result={check.res}
+            setLive={setLive}
+            onLeave={() => setCheck(null)}
+            back={
+              <button class="btn ghost small" onClick={() => setCheck(null)}>
+                Close
               </button>
-            </header>
-            <div class="modal-body">
-              <CheckFirst
-                network={check.network}
-                result={check.res}
-                setLive={setLive}
-                onLeave={() => setCheck(null)}
-                back={
-                  <button class="btn ghost small" onClick={() => setCheck(null)}>
-                    Close
-                  </button>
-                }
-              />
-              {live && account && <LiveView account={account} onClose={() => setLive(false)} />}
-            </div>
-          </div>
-        </div>
+            }
+          />
+          {live && account && <LiveView account={account} onClose={() => setLive(false)} />}
+        </Modal>
       )}
     </>
   );

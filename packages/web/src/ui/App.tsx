@@ -6,7 +6,7 @@ import { adoptOpened, api, back, connected, db, firstLoad, go, href, loaded, pre
 import { AppErrorBoundary, PaneErrorBoundary } from './ErrorBoundary.tsx';
 import { installEscape } from '../escape.ts';
 import { isPage, isTabRoot, listKey, listToWrite, ownList, restAfter, wayBack, type Places } from '../pages.ts';
-import { dropLayer, layerCount, phone, pushLayer } from '../phone.ts';
+import { closeTopLayer, dropLayer, layerCount, phone, pushLayer, targetInTopLayer } from '../phone.ts';
 import { AccountPane, AccountsSidebar, AddAccount, addingAccount } from './Accounts.tsx';
 import { ConversationDetails, PersonDetails } from './Details.tsx';
 import { DragLayer } from './dnd.tsx';
@@ -306,6 +306,8 @@ const mailList = (r: Route) => r.view === 'inbox' && !!r.mail && !r.conv;
  */
 const escapeApp = {
   layers: layerCount,
+  closeLayer: closeTopLayer,
+  targetInTopLayer,
   canLeave: () => isPage(route.value) || route.value.view === 'search' || route.value.view === 'settings' || mailList(route.value),
   // A mail list goes to the Inbox chip first (docs/inbox.md "Mail lists").
   leave: () => (isPage(route.value) ? leave(route.value) : mailList(route.value) ? toInboxChip() : back({ view: 'inbox' })),
@@ -417,7 +419,8 @@ function AppInner() {
   const detailsOpen = p && panel.value === 'details';
   useLayoutEffect(() => {
     if (!detailsOpen) return;
-    const id = pushLayer(() => (panel.value = 'main'));
+    // The details panel is a pager rest state: back closes it, while swiping right in Pager must still work.
+    const id = pushLayer(() => (panel.value = 'main'), { blocksPager: false });
     return () => dropLayer(id);
   }, [detailsOpen]);
   useEffect(() => {

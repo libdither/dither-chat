@@ -1,5 +1,7 @@
 import { isArrivedCopy } from '../arrived.ts';
 import { useFrozenParts } from './FrozenPartsLazy.tsx';
+import { lazyChunk } from './lazy.ts';
+import { useVirtualList } from './virtual.ts';
 import type * as P from '@dither-chat/protocol';
 import { durationLabel, formatLimitMb, NETWORK_META, RULE_LABEL, RULE_LEVELS, sendBlocker, showsGone, showsInline, type PictureLayout } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
@@ -129,7 +131,7 @@ import { GifPicker, gifSend, mediaOffer, preloadStickers, StickerPicker, sticker
 import type { GifPick } from './ComposerMediaParts.tsx';
 import { CAPTURE_ACCEPT, MEDIA_ACCEPT, opensSendScreen } from '../camera.ts';
 import { gifLinkOf, plainGifs } from '../gifs.ts';
-import { closePanel, openPanel, panelOpen, panelShown, phone, reducedMotion, touchOnly } from '../phone.ts';
+import { closePanel, layerCount, openPanel, panelOpen, panelShown, phone, reducedMotion, touchOnly } from '../phone.ts';
 import { composerDone, composerTyped } from '../typing.ts';
 import { noteNewest, noteSeen } from '../activity.ts';
 import { onMenu, openMenu, type MenuSpec } from './ContextMenu.tsx';
@@ -578,21 +580,14 @@ function useMdContext(network: P.Network) {
 }
 
 /** The text; `tail` (your message's ticks) sits right after its last word. */
-type SystemChunk = typeof import('./SystemChanges.tsx');
-let systemChunk: SystemChunk | null = null;
-let systemLoad: Promise<SystemChunk> | null = null;
+const systemChunk = lazyChunk(() => import('./SystemChanges.tsx'));
 
 /**
  * A line like "Sam updated the group.": once its chunk is here, it says what the line did, from the chat's History on
  * any network, and a click lists each change (SystemChanges.tsx). The chunk loads with the first such line shown.
  */
 function SystemLine({ m }: { m: P.MessageView }) {
-  const [chunk, setChunk] = useState(systemChunk);
-  useEffect(() => {
-    if (chunk) return;
-    systemLoad ??= import('./SystemChanges.tsx').then((c) => (systemChunk = c));
-    systemLoad.then(setChunk, () => (systemLoad = null));
-  }, []);
+  const { mod: chunk } = systemChunk.use();
   return chunk ? (
     <chunk.SystemChanges m={m}>
       <Body m={m} />
@@ -1053,7 +1048,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
     }
     const link = el?.closest<HTMLAnchorElement>('a[href]');
     if (link && /^https?:/i.test(link.href)) return linkMenu(link.href, m, reply);
-    return mail ? mailMessageMenu(m, reply) : messageMenu(m, reply);
+    return mail ? mailMessageMenu(m, reply) : messageMenu(m, reply, onQuote);
   };
   const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, menuAt(e.target)));
   const menuProps = { ...press, onContextMenu: (e: MouseEvent) => onMenu(() => menuAt(e.target))(e) };
@@ -1239,7 +1234,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             aria-label="More"
             onClick={(e) => {
               const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              openMenu({ x: r.left, y: r.bottom + 4 }, mail ? mailMessageMenu(m, reply) : messageMenu(m, reply), e.currentTarget);
+              openMenu({ x: r.left, y: r.bottom + 4 }, mail ? mailMessageMenu(m, reply) : messageMenu(m, reply, onQuote), e.currentTarget);
             }}
           >
             <Icon name="more" size={15} />
@@ -1344,7 +1339,7 @@ let lastShown = '';
  * preferring one other than `avoidId` (the previous top edge can lose its header when grouped).
  * Anchors on `bottom` so a collapsing header leaves the message body and everything below it still.
  */
-function findAnchorMsg(scroller: HTMLElement, avoidId: string | null): { id: string; bottom: number } | null {
+function findAnchorMsg(scroller: HTMLElement, avoidId: string | null): { id: string; bottom: number; boxTop: number; boxBottom: number } | null {
   const inner = scroller.firstElementChild;
   if (!inner) return null;
   const msgs = inner.getElementsByClassName('msg');
@@ -1363,16 +1358,65 @@ function findAnchorMsg(scroller: HTMLElement, avoidId: string | null): { id: str
   }
   if (firstVis >= n) return null;
   const avoid = avoidId ? `m-${avoidId}` : '';
-  let fallback: { id: string; bottom: number } | null = null;
+  let fallback: { id: string; bottom: number; boxTop: number; boxBottom: number } | null = null;
   for (let i = firstVis; i < Math.min(n, firstVis + 4); i++) {
     const el = msgs[i];
     if (!el.id) continue;
     const r = el.getBoundingClientRect();
     if (r.top >= box.bottom) break;
-    if (el.id !== avoid) return { id: el.id, bottom: r.bottom };
-    fallback ??= { id: el.id, bottom: r.bottom };
+    if (el.id !== avoid) return { id: el.id, bottom: r.bottom, boxTop: box.top, boxBottom: box.bottom };
+    fallback ??= { id: el.id, bottom: r.bottom, boxTop: box.top, boxBottom: box.bottom };
   }
   return fallback;
+}
+
+const TIMELINE_VIRTUAL_THRESHOLD = 400;
+
+/**
+ * Windowed virtualizer for very long timelines (`items.length > TIMELINE_VIRTUAL_THRESHOLD`).
+ * Keeps `.msg` elements as direct children of `.timeline-inner`, renders every item in its true positional slot
+ * (using `scrollToIndex` before jump/reveal/focus targets rather than out-of-order pinned rows), and isolates scroll
+ * re-windowing from `Timeline` so already-mounted memoized messages do not re-render.
+ */
+function TimelineWindow({
+  items,
+  keys,
+  estimates,
+  scrollerRef,
+  scrollToIndexRef,
+  onWindowChange,
+}: {
+  items: readonly ComponentChildren[];
+  keys: readonly string[];
+  estimates: readonly number[];
+  scrollerRef: { current: HTMLDivElement | null };
+  scrollToIndexRef: { current: ((index: number, align?: 'start' | 'center' | 'end' | 'nearest') => void) | null };
+  onWindowChange: { current: () => void };
+}) {
+  const estimate = useCallback((i: number) => estimates[i] ?? 64, [estimates]);
+  const { active, range, topSpacerRef, botSpacerRef, scrollToIndex } = useVirtualList({
+    scrollerRef,
+    keys,
+    estimateHeight: estimate,
+    threshold: TIMELINE_VIRTUAL_THRESHOLD,
+    overscanPx: 1400,
+    overscanItems: 12,
+    hysteresisPx: 400,
+    reverse: true,
+  });
+  scrollToIndexRef.current = active ? scrollToIndex : null;
+  // Notify Timeline immediately after the virtual window commits a new slice so pending quote/focus/spot jumps run.
+  useLayoutEffect(() => {
+    onWindowChange.current();
+  }, [active, range]);
+  if (!active) return <>{items}</>;
+  return (
+    <>
+      <div key="__vtop" ref={topSpacerRef} aria-hidden="true" style={{ height: `${range.topSpacer}px`, flexShrink: 0 }} />
+      {items.slice(range.start, range.end)}
+      <div key="__vbot" ref={botSpacerRef} aria-hidden="true" style={{ height: `${range.bottomSpacer}px`, flexShrink: 0 }} />
+    </>
+  );
 }
 
 /** Local-day midnight bounds and stable key for a timestamp: avoids per-message Date allocations in the render loop. */
@@ -1431,8 +1475,20 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     prevTop !== 0 && Math.abs(scrollTop - prevTop) <= Math.abs(liveH - prevH) + (prevC > 0 ? Math.abs(liveC - prevC) : 0) + 2;
   /** A quoted message on its way to the screen (onQuote below). */
   const revealing = useRef<string | null>(null);
+  const jumped = useRef<{ f?: string; r?: string; s?: string }>({});
+  /** Scroll helper from TimelineWindow when virtualization is active (`items.length > TIMELINE_VIRTUAL_THRESHOLD`). */
+  const scrollToVirtual = useRef<((index: number, align?: 'start' | 'center' | 'end' | 'nearest') => void) | null>(null);
+  const itemIdxByMsgId = useRef<Map<string, number>>(new Map());
+  const jumpVirtual = (slot: 'f' | 'r' | 's', id: string, align: 'start' | 'center' = 'center') => {
+    const vIdx = itemIdxByMsgId.current.get(id);
+    if (vIdx === undefined || !scrollToVirtual.current || jumped.current[slot] === id) return false;
+    jumped.current[slot] = id;
+    scrollToVirtual.current(vIdx, align);
+    return true;
+  };
   useEffect(() => {
     revealing.current = null;
+    jumped.current = {};
     // Back to a stream at its spot (streamSpots): not at the newest end.
     following.current = !focus && !spotHeld.current;
     spotHeld.current = false;
@@ -1444,15 +1500,17 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     else loadTimeline(tkey);
     scrolledTo.current = null;
   }, [tkey, focus]);
-  useEffect(() => {
+  const flushFocus = () => {
     if (!focus || scrolledTo.current === focus) return;
     const el = document.getElementById(`m-${focus}`);
-    if (!el) return;
+    if (!el) return void (jumpVirtual('f', focus) && (following.current = false));
     scrolledTo.current = focus;
+    jumped.current.f = undefined;
     following.current = false;
     el.scrollIntoView({ block: 'center' });
     flashIt(focus);
-  });
+  };
+  useEffect(flushFocus);
 
   const msgs = t?.messages ?? [];
   /** How many messages the timeline held when this was drawn: a page is merged into `msgs` before the redraw it asks for (onScroll). */
@@ -1502,6 +1560,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     [tkey],
   );
   const draw = (from: string | null, to: string | null) => {
+    if (to !== drawn.current.to && drawn.current.to !== null) captureAnchor('bot', boundsMeta.current.lastId);
+    else if (from !== drawn.current.from) captureAnchor('top', boundsMeta.current.firstId);
     drawn.current = { key: tkey, from, to };
     slices.whole();
     redraw((n) => n + 1);
@@ -1544,25 +1604,41 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const last = all[end - 1];
   const showOlderLoading = !!(t?.loading && t.older && !t.prefetch && msgs.length > 0);
 
-  // Synchronous pre-commit scroll anchoring: captured right here while the old DOM is still live on screen,
-  // 0 ms before Preact commits a prepend/append or loading-indicator toggle (never across an async fetch,
-  // which snapped users back to where they were before they kept scrolling).
-  // When prepending far above the viewport (topRemaining > ANCHOR_EDGE_PX), column-reverse already keeps
-  // everything in view at the exact same pixel, so we skip DOM measurements entirely (zero forced layouts).
+  // Scroll anchoring without layout reads during render:
+  // - Synchronous redraws (`stepOlderRef`, `draw`, `whenIdle`, fill-view `useLayoutEffect`) call `captureAnchor()`
+  //   right before `redraw()` (0 ms before Preact commits, outside render).
+  // - Asynchronous store redraws (loading-indicator toggle, urgent older-page prepend) reuse `liveAnchor`, captured
+  //   once in `onScroll` / `useLayoutEffect` when near an edge and tracked arithmetically (`bottom -= ΔscrollTop`) with
+  //   zero layout reads while scrolling.
+  // - Far above the viewport (`topRemaining > ANCHOR_EDGE_PX`), `column-reverse` already holds everything still with
+  //   zero DOM measurements.
   const pendingAnchor = useRef<{ id: string; bottom: number } | null>(null);
+  const liveAnchor = useRef<{ id: string; bottom: number; scrollTop: number; boxTop: number; boxBottom: number } | null>(null);
+  const needsAnchor = useRef(false);
   const prevBounds = useRef<{ key: string; firstId: string | null; lastId: string | null; loading: boolean }>({ key: tkey, firstId: null, lastId: null, loading: false });
+  const boundsMeta = useRef<{ firstId: string | null; lastId: string | null }>({ firstId: first?.id ?? null, lastId: last?.id ?? null });
+  boundsMeta.current = { firstId: first?.id ?? null, lastId: last?.id ?? null };
+  const captureAnchor = (edge: 'top' | 'bot', avoidId: string | null) => {
+    if (pendingAnchor.current) return;
+    const el = scroller.current;
+    if (!el || Math.abs(el.scrollTop) <= 1) return;
+    if (edge === 'top') {
+      const topRemaining = heightSeen.current && clientHeightSeen.current ? heightSeen.current + el.scrollTop - clientHeightSeen.current : 0;
+      if (topRemaining > ANCHOR_EDGE_PX) return;
+    }
+    const found = findAnchorMsg(el, avoidId);
+    if (found) pendingAnchor.current = { id: found.id, bottom: found.bottom };
+  };
   {
-    const elNow = scroller.current;
     const pb = prevBounds.current;
-    if (!pendingAnchor.current && elNow && pb.key === tkey && Math.abs(elNow.scrollTop) > 1) {
+    if (pb.key !== tkey) {
+      pendingAnchor.current = null;
+      liveAnchor.current = null;
+      needsAnchor.current = false;
+    } else {
       const topChanged = (pb.firstId !== null && first && first.id !== pb.firstId) || pb.loading !== showOlderLoading;
       const botChanged = pb.lastId !== null && last && last.id !== pb.lastId && drawn.current.to !== null;
-      if (topChanged) {
-        const topRemaining = heightSeen.current && clientHeightSeen.current ? heightSeen.current + elNow.scrollTop - clientHeightSeen.current : 0;
-        if (topRemaining <= ANCHOR_EDGE_PX) pendingAnchor.current = findAnchorMsg(elNow, pb.firstId);
-      } else if (botChanged) {
-        pendingAnchor.current = findAnchorMsg(elNow, pb.lastId);
-      }
+      if (topChanged || botChanged) needsAnchor.current = true;
     }
     prevBounds.current = { key: tkey, firstId: first?.id ?? null, lastId: last?.id ?? null, loading: showOlderLoading };
   }
@@ -1571,9 +1647,11 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const stepOlderRef = useRef<() => void>(() => {});
   stepOlderRef.current = () => {
     if (more) {
+      captureAnchor('top', boundsMeta.current.firstId);
       slices.next(want.start, end);
       redraw((n) => n + 1);
     } else if (start > 0) {
+      captureAnchor('top', boundsMeta.current.firstId);
       drawn.current = { key: tkey, from: all[Math.max(0, start - STREAM_SLICE)].id, to: drawn.current.to };
       slices.whole();
       redraw((n) => n + 1);
@@ -1627,6 +1705,27 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     } else {
       following.current = !jumping.current && Math.abs(scrollTop) < FOLLOW && drawn.current.to === null && !t?.detached;
       topSeen.current = scrollTop;
+    }
+
+    // Track a live edge anchor outside render: captured once upon entering the edge band, then updated
+    // purely arithmetically (`bottom -= ΔscrollTop`) until it scrolls out of view.
+    const topRemainingNow = scrollHeight && clientHeight ? scrollHeight + scrollTop - clientHeight : 0;
+    const nearEdge = Math.abs(scrollTop) > 1 && (topRemainingNow <= ANCHOR_EDGE_PX || drawn.current.to !== null);
+    if (!nearEdge) {
+      liveAnchor.current = null;
+    } else {
+      const cur = liveAnchor.current;
+      if (cur) {
+        cur.bottom -= scrollTop - cur.scrollTop;
+        cur.scrollTop = scrollTop;
+        if (cur.bottom <= cur.boxTop || cur.bottom > cur.boxBottom + 200) {
+          const refreshed = findAnchorMsg(el, drawn.current.to !== null ? boundsMeta.current.lastId : boundsMeta.current.firstId);
+          liveAnchor.current = refreshed ? { ...refreshed, scrollTop } : null;
+        }
+      } else {
+        const found = findAnchorMsg(el, drawn.current.to !== null ? boundsMeta.current.lastId : boundsMeta.current.firstId);
+        liveAnchor.current = found ? { ...found, scrollTop } : null;
+      }
     }
 
     // Stream buffered older messages smoothly and proactively prefetch the next page before hitting the top wall.
@@ -1706,6 +1805,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   useEffect(() => {
     if (!more) return;
     return whenIdle(() => {
+      captureAnchor('top', boundsMeta.current.firstId);
       slices.next(want.start, end);
       redraw((n) => n + 1);
     });
@@ -1717,6 +1817,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     if (!more || !el || !el.clientHeight || slices.filled === tkey) return;
     if (el.scrollHeight > el.clientHeight) slices.filled = tkey;
     else {
+      captureAnchor('top', boundsMeta.current.firstId);
       slices.next(want.start, end);
       redraw((n) => n + 1);
     }
@@ -1740,29 +1841,42 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   // Keep the visible message at the exact pixel across near-edge prepends/appends; off-edge prepends are already
   // held still by column-reverse without touching scrollTop.
   useLayoutEffect(() => {
-    const a = pendingAnchor.current;
-    if (!a) return;
+    const wantAnchor = needsAnchor.current || !!pendingAnchor.current;
+    needsAnchor.current = false;
+    const a = pendingAnchor.current ?? (wantAnchor ? liveAnchor.current : null);
     pendingAnchor.current = null;
+    if (!a) return;
     const el = scroller.current;
     const node = document.getElementById(a.id);
-    if (!el || !node) return;
+    if (!el || !node || Math.abs(el.scrollTop) <= 1) return;
     const moved = node.getBoundingClientRect().bottom - a.bottom;
     if (Math.abs(moved) >= 1) {
       el.scrollTop += moved;
       topSeen.current = el.scrollTop;
     }
     heightSeen.current = el.scrollHeight;
+    const topRemaining = heightSeen.current && clientHeightSeen.current ? heightSeen.current + el.scrollTop - clientHeightSeen.current : 0;
+    if (topRemaining <= ANCHOR_EDGE_PX || drawn.current.to !== null) {
+      const box = el.getBoundingClientRect();
+      const r = node.getBoundingClientRect();
+      liveAnchor.current = { id: a.id, bottom: r.bottom, scrollTop: el.scrollTop, boxTop: box.top, boxBottom: box.bottom };
+    } else {
+      liveAnchor.current = null;
+    }
   });
 
-  useLayoutEffect(() => {
+  const flushSpot = () => {
     const s = spot.current;
     const el = scroller.current;
-    const node = s && document.getElementById(`m-${s.id}`);
-    if (!s || !el || !node) return;
+    if (!s || !el) return;
+    const node = document.getElementById(`m-${s.id}`);
+    if (!node) return void jumpVirtual('s', s.id, 'start');
     spot.current = null;
+    jumped.current.s = undefined;
     el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - s.y;
     topSeen.current = el.scrollTop;
-  });
+  };
+  useLayoutEffect(flushSpot);
   /** A thread header's click: where the stream is goes into streamSpots, then the thread opens alone. */
   const openThread = useRef((_: string) => {});
   openThread.current = (convId: string) => {
@@ -1793,6 +1907,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     const edge = i !== undefined && i - start < 20 && (start > 0 || more);
     if (el && !edge) return goTo(el, id);
     revealing.current = id;
+    jumped.current.r = undefined;
+    if (!edge && jumpVirtual('r', id)) return;
     if (i !== undefined) return draw(...around(i));
     const q = quoted.get(id);
     const away = () => {
@@ -1808,13 +1924,18 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const tagTo = useRef(chat?.onFocus);
   tagTo.current = chat?.onFocus;
   const onTag = useMemo(() => (id: string) => tagTo.current?.(id), []);
-  useLayoutEffect(() => {
+  const flushReveal = () => {
     const id = revealing.current;
-    const el = id && document.getElementById(`m-${id}`);
-    if (!el) return;
+    if (!id) return;
+    const el = document.getElementById(`m-${id}`);
+    if (!el) return void jumpVirtual('r', id);
     revealing.current = null;
+    jumped.current.r = undefined;
     goTo(el, id);
-  });
+  };
+  useLayoutEffect(flushReveal);
+  const onWindowChange = useRef(() => {});
+  onWindowChange.current = () => (flushSpot(), flushReveal(), flushFocus());
 
   // The browser holds what is in view still while the content changes (scroll anchoring), unless the view is right at
   // the newest end: a pixel above it, a new message came in below the view and stayed out of sight. So while the view
@@ -1839,6 +1960,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       const liveC = el.clientHeight;
       heightSeen.current = liveH;
       clientHeightSeen.current = liveC;
+      if (prevC > 0 && liveC !== prevC) liveAnchor.current = null;
       // A run of pictures changing its way holds itself under the finger (PictureSwitch.tsx keepStill).
       if (following.current && el.scrollTop !== 0 && prevH > 0 && isAnchored(topSeen.current, el.scrollTop, prevH, liveH, prevC, liveC) && !heldByPictures(el)) {
         el.scrollTop = 0;
@@ -1874,7 +1996,17 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     painted.current = tkey;
     markPainted('dither:timeline', { key: tkey, messages: msgs.length });
   });
-  const items: any[] = [];
+  const items: ComponentChildren[] = [];
+  const itemKeys: string[] = [];
+  const itemEst: number[] = [];
+  const msgItemIdx = new Map<string, number>();
+  const pushItem = (el: ComponentChildren, key: string, est: number, msgId?: string) => {
+    const idx = items.length;
+    items.push(el);
+    itemKeys.push(key);
+    itemEst.push(est);
+    if (msgId) msgItemIdx.set(msgId, idx);
+  };
   let prev: P.MessageView | null = null;
   // Reuse `at` when `all === msgs` (the common case) to avoid allocating a second full Map every render.
   const hiddenById = all === msgs ? null : new Map(msgs.map((x) => [x.id, x]));
@@ -1918,7 +2050,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     const from = ew;
     while (ew < elsewhere.length && elsewhere[ew].ts <= ts) ew++;
     const chunk = elsewhere.slice(from, ew);
-    items.push(<ElsewhereRows key={`ew-${chunk[0].messageId}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} items={chunk} />);
+    pushItem(<ElsewhereRows key={`ew-${chunk[0].messageId}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} items={chunk} />, `ew-${chunk[0].messageId}`, 56);
     above = null;
   };
   // Before the first message drawn, nothing older than it: those are above, with older pages. At the start of the
@@ -1959,7 +2091,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const flushQuiet = () => {
     if (!quietBuf.length) return;
     if (quietBuf.length === 1) {
-      items.push(quietBuf[0].el);
+      pushItem(quietBuf[0].el, quietBuf[0].m.id, 44, quietBuf[0].m.id);
     } else {
       const authors: string[] = [];
       const seenA = new Set<string>();
@@ -1971,10 +2103,12 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         }
       }
       const firstId = quietBuf[0].m.id;
-      items.push(
+      pushItem(
         <QuietRunFold key={`qr-${firstId}`} runKey={`qr:${convIds[0]}:${firstId}`} count={quietBuf.length} authors={authors}>
           {quietBuf.map((q) => q.el)}
         </QuietRunFold>,
+        `qr-${firstId}`,
+        36,
       );
     }
     quietBuf.length = 0;
@@ -1990,29 +2124,33 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     if (!sameAsSpan) {
       flushQuiet();
       const span = setDaySpan(m.ts);
-      items.push(
+      pushItem(
         <div key={`day-${span.key}`} class="day-sep">
           <span title={fullTime(m.ts)}>{dayLabel(m.ts, undefined, dayStyle)}</span>
         </div>,
+        `day-${span.key}`,
+        34,
       );
     }
     if (i === unreadFrom) {
       flushQuiet();
-      items.push(<div key="new-sep" class="new-sep"><span>New</span></div>);
+      pushItem(<div key="new-sep" class="new-sep"><span>New</span></div>, 'new-sep', 28);
     }
     // A stream: the thread's name where it changes (stream.ts headBefore), and its messages grouped under it.
     if (stream && headBefore(prev, m, newDay)) {
       flushQuiet();
-      items.push(<ThreadHead key={`h-${m.id}`} conv={db.conversations.get(m.conversationId)} onOpen={onHead} />);
+      pushItem(<ThreadHead key={`h-${m.id}`} conv={db.conversations.get(m.conversationId)} onOpen={onHead} />, `h-${m.id}`, 34);
       above = null;
     }
     // A push's copy, before the hub has answered (arrived.ts): what came before it may not be here yet.
     if (isArrivedCopy(m) && !(prev && isArrivedCopy(prev))) {
       flushQuiet();
-      items.push(
+      pushItem(
         <div key={`arr-${m.id}`} class="day-sep arrived-sep" role="note">
           <span>From notifications · earlier messages may be missing until the hub is back</span>
         </div>,
+        `arr-${m.id}`,
+        34,
       );
     }
     const run = runs.get(m.id);
@@ -2060,16 +2198,17 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       quietBuf.push({ m, el });
     } else {
       flushQuiet();
-      items.push(el);
+      const est = m.attachments?.length ? 220 : grouped ? 32 : 58;
+      pushItem(el, m.id, est, m.id);
       above = m;
     }
     prev = m;
   }
   flushQuiet();
   if (elsewhere.length && end === all.length) elsewhereUpTo(Infinity);
+  itemIdxByMsgId.current = msgItemIdx;
   // Your mail from here still in the outbox (MailChat.tsx): under the newest message.
   const mailPlaces = end === all.length ? convIds.filter(isMailPlace) : [];
-  if (mailPlaces.length) items.push(<MailSends key="sends" places={mailPlaces} held={msgs} />);
 
   return (
     <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
@@ -2101,7 +2240,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
           showOlderLoading && <Loading inline label="Loading older messages" />
         )}
         {t && !t.loading && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
-        {items}
+        <TimelineWindow items={items} keys={itemKeys} estimates={itemEst} scrollerRef={scroller} scrollToIndexRef={scrollToVirtual} onWindowChange={onWindowChange} />
+        {mailPlaces.length > 0 && <MailSends key="sends" places={mailPlaces} held={msgs} />}
         {/* Not yet sent: after the newest, so only while the newest is drawn. */}
         {end === all.length &&
           mine.map((p) => (
@@ -2571,12 +2711,12 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           e.preventDefault();
           countKey('composer: send (Enter)');
           submit();
-        } else if (e.key === 'Escape' && (edit || reply)) {
+        } else if (e.key === 'Escape' && !layerCount() && (edit || reply)) {
           e.preventDefault();
           countKey(`composer: cancel ${edit ? 'edit' : 'reply'} (Esc)`);
           if (edit) cancelEdit();
           else clearReply();
-        } else if (e.key === 'Escape' && !chips.shown && !files.length) {
+        } else if (e.key === 'Escape' && !layerCount() && !chips.shown && !files.length) {
           e.preventDefault();
           countKey('composer: leave box (Esc)');
           (e.currentTarget as HTMLTextAreaElement).blur();

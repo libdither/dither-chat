@@ -9,6 +9,7 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { ADD_ACTIONS, addCapability, addRefKey, describeAddRef, inviteUrlOfRef, LINK_RELATIONSHIPS, NETWORK_META, notBuiltLine, REQUEST_ANSWERS, validAddRef } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -412,7 +413,7 @@ export class Adding {
   /** /api/add/*, /api/requests*, GET /api/people and POST /api/people/:id/remove, or null for any other path. */
   async route(req: Request, url: URL, path: string): Promise<Response | null> {
     const method = req.method;
-    const body = async <T>() => (await req.json().catch(() => ({}))) as T;
+    const body = <T>() => readJsonBody<T>(req);
     let m: RegExpMatchArray | null;
     try {
       if (path === '/api/add/resolve' && method === 'POST') return Response.json(await this.resolve(await body()));

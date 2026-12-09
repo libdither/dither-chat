@@ -1,0 +1,76 @@
+/* Message history coverage and fetch card (ui/HistoryCard.tsx). */
+
+@layer components {
+  .pf-role {
+    --role: var(--text-faint);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    padding: 0 6px;
+    border-radius: 6px;
+    background: var(--bg-raised);
+    color: var(--text-dim);
+  }
+  .pf-role::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--role);
+  }
+  .hist-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    text-align: left;
+    color: inherit;
+    font: inherit;
+  }
+  .hist-more {
+    color: var(--link);
+    font-size: 12px;
+  }
+  .hist-who {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text);
+    font-weight: 600;
+  }
+  .hist-pics {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .hist-pics img {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    object-fit: cover;
+  }
+  .hist-diff {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 4px 0 2px 19px;
+  }
+  .hist-diff p {
+    margin: 0;
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 6px 9px;
+    border-radius: 8px;
+  }
+  .hist-diff .was {
+    background: color-mix(in oklab, var(--danger) 10%, transparent);
+    color: var(--text-dim);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in oklab, var(--text-faint) 60%, transparent);
+  }
+  .hist-diff .now {
+    background: color-mix(in oklab, var(--good) 10%, transparent);
+    color: var(--text);
+  }
+}

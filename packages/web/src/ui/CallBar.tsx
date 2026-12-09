@@ -121,7 +121,7 @@ export function CallBar({ call, now }: { call: ActiveCall; now: number }) {
 
 /** While the bar's call is expanded, back and Escape fold it: it is a layer, which Escape closes (escape.ts). */
 export function BarLayer() {
-  useLayer(() => (callOpen.value = false));
+  useLayer(() => (callOpen.value = false), { blocksPager: false });
   return null;
 }
 
@@ -137,7 +137,7 @@ export function CallSheet({ call, Panel }: { call: ActiveCall; Panel: ((p: { cal
     <>
       <BarLayer />
       <div class="call-sheet-back" onClick={fold} aria-hidden="true" />
-      <section class="call-sheet" role="dialog" aria-label={`Call in ${title}`}>
+      <section class="call-sheet" data-overlay="" role="dialog" aria-label={`Call in ${title}`}>
         <div class="call-sheet-buttons">
           <CallControls call={call} track="call sheet" words />
         </div>

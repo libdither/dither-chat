@@ -12,6 +12,7 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { POLL_RULES, pollDraftProblem, pollVoteProblem } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 import { requestHeld } from './add.ts';
 
@@ -204,7 +205,7 @@ export async function pollRoute(d: PollRouteDeps, req: Request, path: string): P
   const ok = (v: unknown = { ok: true }) => Response.json(v);
   const bad = (error: string, status = 400) => Response.json({ error }, { status });
   const s = d.store;
-  const body = async <T>() => ((await req.json().catch(() => ({}))) ?? {}) as T;
+  const body = <T>() => readJsonBody<T>(req);
   const failed = (e: unknown, what: string) => bad(`The network refused to ${what}: ${String((e as Error)?.message ?? e)}`, 502);
   let m: RegExpMatchArray | null;
 

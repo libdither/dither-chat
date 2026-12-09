@@ -47,11 +47,6 @@ export function CameraView({ onShot, onFallback, onGallery, onClose }: { onShot:
     onClose();
   };
   useLayer(close);
-  useLayoutEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), close());
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, []);
 
   useEffect(() => {
     let live = true;
@@ -282,12 +277,6 @@ export function SendScreen(props: {
   const caption = useRef<HTMLTextAreaElement>(null);
   useLayer(onClose);
   useGrow(caption, text);
-  useLayoutEffect(() => {
-    // The picture viewer over it, opened from the photo, closes first.
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && !viewer.peek() && (e.preventDefault(), onClose());
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, []);
   // The last one removed: back to the composer, as Signal does.
   useEffect(() => {
     if (!files.length) onClose();
