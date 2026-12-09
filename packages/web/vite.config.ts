@@ -95,6 +95,7 @@ function serviceWorkerBuild(): Plugin {
     apply: 'build',
     writeBundle(opts, bundle) {
       const dir = opts.dir!;
+      writeFileSync(join(dir, 'build.json'), JSON.stringify({ sha: commit.sha, subject: commit.subject, committed: commit.time }) + '\n');
       const html = readFileSync(join(dir, 'index.html'), 'utf8');
       const linked = [...html.matchAll(/<link [^>]*href="\/([^"]+)"/g)].map((m) => m[1]).filter((f) => !f.startsWith('assets/'));
       const htmlAssets = [
@@ -122,7 +123,7 @@ function serviceWorkerBuild(): Plugin {
       const entryStatic = assetClosure(bundle, staticRoots);
       const timelineCritical = assetClosure(bundle, dynamicRoots, { followDynamic: true, stopDynamicAt: new Set(entryStatic) });
       const criticalAssets = [...new Set([...entryStatic, ...timelineCritical])].filter((f) => !f.endsWith('.map'));
-      const shell = [...new Set(['index.html', 'manifest.webmanifest', ...linked, ...manifestIcons, ...criticalAssets])].filter((f) => existsSync(join(dir, f))).sort();
+      const shell = [...new Set(['index.html', 'manifest.webmanifest', 'build.json', ...linked, ...manifestIcons, ...criticalAssets])].filter((f) => existsSync(join(dir, f))).sort();
       const shellSet = new Set(shell);
       const lazy = Object.keys(bundle)
         .filter((f) => !f.endsWith('.map') && f.startsWith('assets/') && !shellSet.has(f))
@@ -187,9 +188,23 @@ function buildCommit(): { sha: string; subject: string; time: number } {
 }
 const commit = buildCommit();
 
+/** Serves `/build.json` during `vite dev` so build metadata matches production without inlining commit strings into JS bundles. */
+function devBuildMeta(): Plugin {
+  return {
+    name: 'dither-dev-build-meta',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/build.json', (_req, res) => {
+        res.setHeader('content-type', 'application/json; charset=utf-8');
+        res.setHeader('cache-control', 'no-cache');
+        res.end(JSON.stringify({ sha: commit.sha, subject: commit.subject, committed: commit.time }));
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [preact(), serviceWorkerBuild(), chunkCycleGuard()],
-  define: { __BUILD_SHA__: JSON.stringify(commit.sha), __BUILD_SUBJECT__: JSON.stringify(commit.subject), __BUILD_TIME__: JSON.stringify(commit.time) },
+  plugins: [preact(), devBuildMeta(), serviceWorkerBuild(), chunkCycleGuard()],
   server: {
     port: 5319,
     proxy: {

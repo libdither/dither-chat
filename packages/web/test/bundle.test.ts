@@ -59,6 +59,24 @@ test('the build', () => {
   expect(output.some((o) => o.type === 'chunk' && o.isEntry)).toBe(true);
 });
 
+test('build metadata lives in build.json (precached) instead of inlined into startup JS', () => {
+  const meta = JSON.parse(readFileSync(join(out, 'build.json'), 'utf8')) as { sha: string; subject: string; committed: number };
+  expect(typeof meta.sha).toBe('string');
+  expect(meta.sha.length).toBeGreaterThan(0);
+  expect(typeof meta.subject).toBe('string');
+  expect(typeof meta.committed).toBe('number');
+
+  const sw = readFileSync(join(out, 'sw.js'), 'utf8');
+  const precache: string[] = JSON.parse(sw.match(/const PRECACHE = '(.*)';/)![1].replace(/\\'/g, "'"));
+  expect(precache).toContain('/build.json');
+
+  const startupChunk = output.find((o): o is Rollup.OutputChunk => o.type === 'chunk' && o.name === 'startup');
+  expect(startupChunk).toBeDefined();
+  if (meta.subject.length >= 12) expect(startupChunk!.code).not.toContain(meta.subject);
+  expect(startupChunk!.code).not.toContain('__BUILD_SUBJECT__');
+  expect(startupChunk!.code).not.toContain('__BUILD_SHA__');
+});
+
 test('built startup.css establishes cascade layer order tokens -> base -> layout -> components -> overlays -> utilities', () => {
   const startupCss = output.find((o): o is Rollup.OutputAsset => o.type === 'asset' && o.fileName.endsWith('.css') && (o.names[0] === 'startup.css' || /^assets\/startup-/.test(o.fileName)));
   expect(startupCss).toBeDefined();

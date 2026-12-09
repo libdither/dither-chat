@@ -586,6 +586,26 @@ describe('scoped revision signals & eviction', () => {
       }),
     ).toBe(true);
     expect(visited.size).toBe(0);
+
+    // Unsent offline visits still in outbox/tracker (`pending`) survive both replace: true and removed updates.
+    const offlineVisited = new Set(['sp_unsent', 'sp_stale']);
+    const pending = new Set(['sp_unsent']);
+    expect(
+      pruneLocalVisitedSpaces(
+        offlineVisited,
+        { t: 'usage', places: [], removed: [], replace: true },
+        pending,
+      ),
+    ).toBe(true);
+    expect([...offlineVisited]).toEqual(['sp_unsent']);
+    expect(
+      pruneLocalVisitedSpaces(
+        offlineVisited,
+        { t: 'usage', places: [], removed: [{ kind: 'space', id: 'sp_unsent' }] },
+        pending,
+      ),
+    ).toBe(false);
+    expect([...offlineVisited]).toEqual(['sp_unsent']);
   });
 
   test('patchPlacePrefsLocal scopes folder opens and single-conversation pref toggles off spacesRev', () => {

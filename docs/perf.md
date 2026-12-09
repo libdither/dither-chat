@@ -506,8 +506,9 @@ What changed:
   (`identitiesRev`, `accountsRev`, `spacesRev`, `rulesRev`, `globalRulesRev`, `requestsRev`, `convNamesRev`,
   `reactionUsageRev`) and per-conversation entity signals (`convRev(id)`, `reactionScopeRev(id)`, evicted on removal
   and pruned on bootstrap). Each timeline has its own (`timelineRev`), for its messages, its loading and the messages
-  its replies quote; loading a page no longer moves `rev` at all. All client `db.*` writes outside `syncmodel.ts` go
-  through typed store mutators in `store.ts` (`absorbIdentities`, `absorbMailThreads`, `markMailThreadReadLocal`,
+  its replies quote; loading a page no longer moves `rev` at all. All UI (`ui/**`) and general client `db.*` writes
+  outside `syncmodel.ts` (with `mail/api.ts` and `mail/model.ts` owning `db.mail` state) go through typed store
+  mutators in `store.ts` (`absorbIdentities`, `absorbMailThreads`, `markMailThreadReadLocal`,
   `setMailListLocal`, `putMailOutbox`, `removeMailOutbox`, `replaceMailOutbox`, `recordReactionUsage`,
   `setConversationLocal`, `setFoldersLocal`, `patchPlacePrefsLocal`, `advanceSyncSeq`), so unchanged identities
   (`syncmodel.ts` `putIdentity`) and narrow local edits only move the exact signals affected. `model.ts` memoizes on
@@ -600,7 +601,7 @@ not their hashed file names: `js/entry`, a lazy chunk by its module (`js/src/ui/
 `js/jsqr/dist/jsQR.js`), a shared chunk by the name rolldown gave it (`js/shared/startup`).
 
 **Passing.** A value over its budget fails. Bytes have 2% of headroom — plus a minimum floor on web bundle budgets
-(512 B raw, 256 B gzip) so tiny shifts (such as `__BUILD_SUBJECT__` length differences or minifier import renames) do not
+(512 B raw, 256 B gzip) so tiny shifts (such as minifier import renames) do not
 trip CI while hub wire-size budgets stay tight at 2% and real regressions fail; counts and fields have no headroom. A
 value well under its budget, a brand-new lazy/shared web chunk that crossed 8 KB (already guarded by `total.*`), or a
 budget nothing measures any more prints a hint; a missing hub, startup, `html/index.html`, or `total.*` budget fails
