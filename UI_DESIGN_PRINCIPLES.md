@@ -104,8 +104,8 @@ Keyboard & accessibility:
 
 - `Enter` / `Space` opens the menu; `ArrowLeft`/`ArrowRight` (or `ArrowUp`/`ArrowDown` when closed) steps values when
   `scrub` is enabled; `ArrowUp`/`ArrowDown`/`Home`/`End` moves highlight when open; typing letters jumps to matching
-  options; `Escape` closes via `useLayoutEffect` with `preventDefault()` (`bun run check:escape` compliant) and restores
-  focus to the trigger.
+  options; `Escape` joins the unified LIFO overlay stack (`useOverlay` from `phone.ts`) so it closes strictly the open
+  popover first (even inside a `Modal` or inline shelf) and restores focus to the trigger.
 - On phone (`phone.value`), opens inside `Sheet` (`Sheet.tsx`), inheriting swipe-down dismiss, backdrop tap, and Android
   back-button layer handling (`useLayer`).
 

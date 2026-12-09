@@ -10,7 +10,7 @@
  */
 import { createPortal, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { phone } from '../../phone.ts';
+import { phone, useOverlay } from '../../phone.ts';
 import { Icon } from '../icons.tsx';
 import { Sheet } from '../Sheet.tsx';
 import { clampPopover, classifyDrag, stepIndex, typeAheadMatch, type DragKind, type PickerOption, type PopoverRect } from './scrub.ts';
@@ -166,26 +166,17 @@ export function Picker<T>({
     };
   }, [open, columns, options.length, hideList]);
 
-  // Desktop Escape + outside-click handlers (useLayoutEffect + preventDefault for check:escape).
-  useLayoutEffect(() => {
+  // Desktop LIFO Escape via unified overlay stack (overlayStack.ts) + outside-click dismiss.
+  useOverlay(() => closeMenu(true), popRef, open && !phone.value);
+  useEffect(() => {
     if (!open || phone.value) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      e.preventDefault();
-      closeMenu(true);
-    };
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
       if (triggerRef.current?.contains(t) || popRef.current?.contains(t)) return;
       closeMenu(false);
     };
-    // Capture phase so an open popover always consumes Escape before any underlying shelf or dialog regardless of mount order.
-    window.addEventListener('keydown', onKey, true);
     document.addEventListener('mousedown', onDown);
-    return () => {
-      window.removeEventListener('keydown', onKey, true);
-      document.removeEventListener('mousedown', onDown);
-    };
+    return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
 
   // Scroll the selected/highlighted option into view when the desktop popover opens.
@@ -524,6 +515,7 @@ export function Picker<T>({
             <div
               ref={popRef}
               class="kit-pop"
+              data-overlay
               style={pos ? { top: `${pos.top}px`, left: `${pos.left}px`, minWidth: `${pos.minWidth}px`, maxHeight: `${pos.maxHeight}px` } : { visibility: 'hidden' }}
             >
               {header?.(() => closeMenu(true))}
