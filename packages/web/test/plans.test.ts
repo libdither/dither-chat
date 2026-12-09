@@ -1,7 +1,16 @@
 /** Plans from dither-calendar under messages (plans.ts, docs/calendar.md): which chip shows, and the store by message. */
-import { expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { applyPlanEvent, calendarFromBootstrap, calendarLink, chipOf, patchPlan, planByMessage, planWhen, plansRev } from '../src/plans.ts';
+import { applyPlanEvent, calendarFromBootstrap, calendarLink, calendarOn, chipOf, patchPlan, planByMessage, planWhen, plansRev } from '../src/plans.ts';
+
+function resetPlans() {
+  calendarFromBootstrap({});
+  applyPlanEvent({ t: 'plans', plans: [], replace: true });
+  calendarLink.value = null;
+}
+
+beforeEach(resetPlans);
+afterEach(resetPlans);
 
 const NOW = Date.parse('2026-11-11T12:00:00Z');
 const H = 3_600_000;
@@ -71,21 +80,21 @@ test('plans by the message that named the time; a replace drops the rest; the an
   expect(calendarLink.value).toEqual({ path: '/calendar/', reachable: false, waiting: 0 });
 });
 
-test('the calendar comes and goes with its account: off drops the plans and the link, the next event brings it back', async () => {
-  const plans = await import('../src/plans.ts');
+test('the calendar comes and goes with its account: off drops the plans and the link, the next event brings it back', () => {
+  expect(calendarFromBootstrap({ calendar: { path: '/calendar/', reachable: true, waiting: 1 } })).toBe(true);
   expect(calendarFromBootstrap({ calendar: { path: '/calendar/', reachable: true, waiting: 1 } })).toBe(false);
-  expect(plans.calendarOn).toBe(true);
+  expect(calendarOn).toBe(true);
   applyPlanEvent({ t: 'plans', plans: [plan({ id: 'prp_9', messageId: 'msg_9' })], replace: true });
   expect(applyPlanEvent({ t: 'calendar', reachable: false, waiting: 0, off: true })).toBe(false);
-  expect(plans.calendarOn).toBe(false);
+  expect(calendarOn).toBe(false);
   expect(calendarLink.value).toBeNull();
   expect(planByMessage.size).toBe(0);
   // Back: on again, and the caller is told to read its plans.
   expect(applyPlanEvent({ t: 'calendar', reachable: false, waiting: 0 })).toBe(true);
-  expect(plans.calendarOn).toBe(true);
+  expect(calendarOn).toBe(true);
   expect(calendarLink.value).toEqual({ path: '/calendar/', reachable: false, waiting: 0 });
   expect(applyPlanEvent({ t: 'calendar', reachable: true, waiting: 3 })).toBe(false);
   // A bootstrap from a hub whose calendar account went turns it off too.
   expect(calendarFromBootstrap({})).toBe(false);
-  expect(plans.calendarOn).toBe(false);
+  expect(calendarOn).toBe(false);
 });
