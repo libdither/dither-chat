@@ -164,7 +164,16 @@ export async function api<T = any>(path: string, init?: HubCall): Promise<T> {
   const { res, text } = got;
   // Not everything here is JSON: the account log and the access gate's refusals are plain text.
   const json = res.headers.get('content-type')?.includes('json');
-  const data = json && text ? JSON.parse(text) : text || null;
+  let data: any = text || null;
+  if (json && text) {
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      const err = Object.assign(new Error(`invalid JSON from ${method} ${path} (${res.status})`, { cause: e }), { status: res.status });
+      reportApiFailure(method, path, err, res.ok ? undefined : res.status);
+      throw err;
+    }
+  }
   if (!res.ok) {
     // No session (or one that ended): the sign-in screen (login.ts).
     if (isLoginRefusal(res.status, data)) needLogin(!!data?.setup);

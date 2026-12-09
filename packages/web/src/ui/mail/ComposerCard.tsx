@@ -112,6 +112,24 @@ type Typing = { field: string; wordEnd?: boolean };
 /** Where the caret goes after a change the page made (an undo, a format, a paste). */
 type Place = { id: string; start: number; end: number };
 
+const sameObj = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+  for (const k in a) if (a[k] !== b[k]) return false;
+  for (const k in b) if (a[k] !== b[k]) return false;
+  return true;
+};
+const sameRows = (a: readonly object[], b: readonly object[]) =>
+  a === b || (a.length === b.length && a.every((x, i) => x === b[i] || sameObj(x as Record<string, unknown>, b[i] as Record<string, unknown>)));
+
+/** Structural equality for drafts without JSON.stringify (html can carry multi-MB inline images). */
+export function sameDraft(a: P.MailDraft | null, b: P.MailDraft | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.html !== b.html || a.text !== b.text || a.subject !== b.subject) return false;
+  for (const k of ['accountId', 'kind', 'replyTo', 'from', 'quote', 'pictures', 'linkCanTell', 'plainOnly'] as const) if (a[k] !== b[k]) return false;
+  for (const k of ['to', 'cc', 'bcc', 'files', 'forwardParts'] as const) if (!sameRows(a[k], b[k])) return false;
+  return true;
+}
+
 /** Where an undo or a redo changed something, to put the caret there. */
 function placeOf(a: Ed, b: Ed): Place | null {
   if (a.d.text !== b.d.text) {
@@ -123,7 +141,7 @@ function placeOf(a: Ed, b: Ed): Place | null {
     return { id: 'mc-subject', start: c, end: c };
   }
   for (const f of ['to', 'cc', 'bcc'] as Field[]) {
-    if (a.addr[f] !== b.addr[f] || JSON.stringify(a.d[f]) !== JSON.stringify(b.d[f])) return { id: `mc-${f}`, start: b.addr[f].length, end: b.addr[f].length };
+    if (a.addr[f] !== b.addr[f] || !sameRows(a.d[f], b.d[f])) return { id: `mc-${f}`, start: b.addr[f].length, end: b.addr[f].length };
   }
   return null;
 }
@@ -514,14 +532,14 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const Editor = useEditor();
   const editorApi = useRef<MailEditorApi | null>(null);
   const clientId = useRef<string | null>(null);
-  const loadedSig = useRef('');
+  const loadedDraft = useRef<P.MailDraft | null>(null);
   /**
    * The draft as it opened, before the editor put its quote in. When the editor is ready before the draft is, it says
    * so in the same pass the draft is first drawn in, and that pass's save check then meets a draft that is neither
    * new nor the loaded one's latest form: it is still the untouched one.
    */
-  const openedSig = useRef('');
-  const untouched = (sig: string) => sig === loadedSig.current || sig === openedSig.current;
+  const openedDraft = useRef<P.MailDraft | null>(null);
+  const untouched = (draft: P.MailDraft | null) => sameDraft(draft, loadedDraft.current) || sameDraft(draft, openedDraft.current);
   const fileInput = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLElement>(null);
   // The state as of the last change, for a change made before the page draws again.
@@ -561,7 +579,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
         setResumed(o.resumed);
         setShowCc(o.draft.cc.length > 0);
         setShowBcc(o.draft.bcc.length > 0);
-        loadedSig.current = openedSig.current = JSON.stringify(o.draft);
+        loadedDraft.current = openedDraft.current = o.draft;
         setLoad({ loading: false, error: null });
       },
       (e) => live && setLoad({ loading: false, error: String(e?.message ?? e) }),
@@ -619,7 +637,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
     if (!e || (e.d.html === out.html && e.d.text === out.text)) return;
     const n = { ...e, d: { ...e.d, html: out.html, text: out.text } };
     // The editor's first say (the quote it put in): still the draft as opened, so closing it untouched keeps nothing.
-    if (initial && JSON.stringify(e.d) === loadedSig.current) loadedSig.current = JSON.stringify(n.d);
+    if (initial && sameDraft(e.d, loadedDraft.current)) loadedDraft.current = n.d;
     cur.current = n;
     setEd(n);
   };
@@ -628,13 +646,19 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const why = d ? cannotSend(account) : null;
   // Files that finished uploading are part of the draft; ones still going join it when done.
   const done = files.filter((f) => f.job?.status.value === 'done' && f.job.result).map(asDraftFile);
-  const all: P.MailDraft | null = d ? { ...d, files: [...d.files, ...done] } : null;
-  const sig = all ? JSON.stringify(all) : '';
+  const all: P.MailDraft | null = d ? (done.length ? { ...d, files: [...d.files, ...done] } : d) : null;
+  const prevDraft = useRef<P.MailDraft | null>(null);
+  const draftRev = useRef(0);
+  if (!sameDraft(all, prevDraft.current)) {
+    prevDraft.current = all;
+    draftRev.current++;
+  }
+  const rev = draftRev.current;
   useEffect(() => {
-    if (!key || !all || load.loading || sending === 'sending' || untouched(sig)) return;
+    if (!key || !all || load.loading || sending === 'sending' || untouched(all)) return;
     if (isBlank(all) && !resumed) return;
     saveDraft(key, all);
-  }, [sig]);
+  }, [rev]);
 
   const total = (all?.files ?? []).reduce((n, f) => n + f.size, 0) + (d?.forwardParts ?? []).reduce((n, f) => n + f.size, 0) + files.filter((f) => f.job && f.job.status.value !== 'done').reduce((n, f) => n + f.file.size, 0);
   // A draft with no choice of its own goes as the last one made on this device (written into it only when it is sent,
@@ -657,14 +681,13 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const keep = (force = false): boolean => {
     // As it is this moment (the editor's last keystrokes written back), not as this render had it.
     const cd = cur.current?.d;
-    const all: P.MailDraft | null = cd ? { ...cd, files: [...cd.files, ...done] } : null;
-    const sig = all ? JSON.stringify(all) : '';
+    const all: P.MailDraft | null = cd ? (done.length ? { ...cd, files: [...cd.files, ...done] } : cd) : null;
     if (!key || !all) return false;
     if (isBlank(all) && !files.length) {
       void deleteDraft(key);
       return false;
     }
-    if (force || !untouched(sig) || draftState.value[key] === 'saving') {
+    if (force || !untouched(all) || draftState.value[key] === 'saving') {
       saveDraft(key, all);
       void flushDraft(key);
     }

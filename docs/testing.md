@@ -411,7 +411,9 @@ string or template literal whose words could all be classes). Then:
 - every selector in it names at least one class of its own (`.thread-focal .post-composer`, not `.composer`, `.on`,
   `button` or `textarea:focus` alone);
 - a class it styles as a whole selector (`.x`, `.x:hover`) is not styled that way in styles.css or another
-  component's sheet too.
+  component's sheet too;
+- every `var(--name)` without a concrete fallback (including inside another `var()`'s fallback), across `styles.css` and
+  component stylesheets alike, references a custom property declared in CSS, `themes.ts`, `index.html`, or JS/TSX.
 
 The fix is a class of the component's own: rename the shared one, prefix it (`post-`, `mp-`), or put the component's
 root class in front. A box the rest of the app draws for the component (the feed's `.feed-pane`) is styled in

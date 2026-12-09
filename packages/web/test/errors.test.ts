@@ -1,6 +1,6 @@
 /** The page's error reports (src/errors.ts): route templates, the limits, and what is not reported. */
 import { expect, test } from 'bun:test';
-import { apiTemplate, BLIP_MS, HubLoss, type LossEnv, type LossVerdict, lossMessage, pageError, ReportLimiter, reportAppCrashes, routeTemplate } from '../src/errors.ts';
+import { apiTemplate, BLIP_MS, HubLoss, type LossEnv, type LossVerdict, lossMessage, pageError, ReportLimiter, reportAppCrashes, reportCaughtError, routeTemplate } from '../src/errors.ts';
 
 test('a route is a template: ids, names and anything typed become :id, the query goes', () => {
   expect(routeTemplate('#/inbox/c/dc_123?m=msg_9')).toBe('#/inbox/c/:id');
@@ -182,4 +182,27 @@ test("the Android app's crash reports go to the hub as app android, one post eac
   expect(posts.map((p) => p.url)).toEqual(['/api/errors', '/api/errors']);
   expect(posts[0].body).toEqual({ app: 'android', name: 'SecurityException', message: 'Starting FGS with type microphone', stack: ['at CallService.refresh(CallService.kt:83)'], where: '/android/uncaught', extra: { at: 5, sdk: 35 }, version: '0.12.0' });
   expect(posts[1].body).toMatchObject({ app: 'android', name: 'ANR', stack: [], extra: {} });
+});
+
+test('reportCaughtError sends ErrorBoundary catches to /api/errors once per error object with boundary metadata', () => {
+  const posts: { url: string; body: any }[] = [];
+  const realFetch = globalThis.fetch;
+  const realLoc = globalThis.location;
+  globalThis.fetch = ((url: string, init: RequestInit) => {
+    posts.push({ url, body: JSON.parse(String(init.body)) });
+    return Promise.resolve(new Response(null, { status: 204 }));
+  }) as typeof fetch;
+  (globalThis as any).location = { hash: '#/inbox/c/cnv_12345' };
+  try {
+    const err = new Error(`pane crashed ${Math.random()}`);
+    reportCaughtError(err, { boundary: 'pane' });
+    // The same Error instance is deduplicated.
+    reportCaughtError(err, { boundary: 'pane' });
+  } finally {
+    globalThis.fetch = realFetch;
+    (globalThis as any).location = realLoc;
+  }
+  expect(posts).toHaveLength(1);
+  expect(posts[0].url).toBe('/api/errors');
+  expect(posts[0].body).toMatchObject({ name: 'Error', where: '#/inbox/c/:id', extra: { boundary: 'pane' } });
 });

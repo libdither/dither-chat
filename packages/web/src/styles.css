@@ -425,7 +425,7 @@ button.inbox-status {
   cursor: pointer;
 }
 button.inbox-status:hover {
-  background: var(--hover);
+  background: var(--bg-hover);
 }
 .inbox-status-icon {
   flex: none;
@@ -3016,7 +3016,7 @@ button.msg-worth-xray:hover {
   transition: background 140ms ease, color 140ms ease;
 }
 .media-stub:hover {
-  background: var(--hover);
+  background: var(--bg-hover);
   color: var(--text-dim);
 }
 .media-stub-ic {
@@ -17339,7 +17339,7 @@ button.msg-edited.link:hover {
   color: var(--text);
 }
 .inbox-mail-row:not(.unread) .row-subject {
-  color: var(--text-muted);
+  color: var(--text-dim);
 }
 
 /* QR codes (docs/add.md, "QR codes"): Scan a code and My code, pages of New, and a place's invite link as a code. A code is
@@ -18917,7 +18917,7 @@ button.pair-last:hover {
   text-overflow: ellipsis;
 }
 .ring-text small {
-  color: var(--text-muted);
+  color: var(--text-dim);
 }
 .ring-buttons {
   display: flex;
@@ -18957,7 +18957,7 @@ button.pair-last:hover {
 }
 .voice-status {
   font-size: 0.85em;
-  color: var(--text-muted);
+  color: var(--text-dim);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

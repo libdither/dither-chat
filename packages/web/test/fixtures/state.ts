@@ -40,7 +40,10 @@ export const stateMock = () => ({
   loaded: { value: false },
   quoted: new Map(),
   rev: { value: 0 },
+  mailRev: { value: 0 },
   route: { value: { view: 'inbox' } },
+  go: () => {},
+  startUpload: () => null,
   timelines: new Map(),
   connected,
   api: async (path: string) => {

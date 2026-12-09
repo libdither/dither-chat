@@ -32,7 +32,7 @@ export function chosenTheme(): Theme {
 /** index.html applies this before any script runs, so a reload never flashes the wrong colours. */
 const CACHE_KEY = 'dither-chat:theme-vars';
 
-function apply(t: Theme, keep: boolean) {
+export function applyTheme(t: Theme, keep: boolean) {
   const root = document.documentElement;
   const vars = tokens(t);
   for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
@@ -48,14 +48,15 @@ function apply(t: Theme, keep: boolean) {
   meta.content = phone.value ? t.c.sidebar : vars['--titlebar'];
   if (keep)
     try {
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ scheme: t.scheme, css: root.style.cssText }));
+      // Store only the theme's own tokens so transient inline vars (--sidebar-w, --details-w, --app-h) never leak across reloads.
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ scheme: t.scheme, vars }));
     } catch {}
 }
 
 if (typeof document !== 'undefined') {
   effect(() => {
     const preview = previewTheme.value;
-    apply(preview ? themeById(preview) : chosenTheme(), !preview);
+    applyTheme(preview ? themeById(preview) : chosenTheme(), !preview);
   });
 }
 
