@@ -637,3 +637,46 @@ test('RoutedSupervisor cancels pending local crash-restart timer on manager take
   await mgr.waitAdmin((a) => a.do === 'update' && a.account === 'acc_takeover' && a.enabled === true);
   expect(spawnCount(dir, 'acc_takeover')).toBe(1);
 });
+
+test('inbound manager frames are validated and malformed entries are dropped without breaking valid events', async () => {
+  const s = makeSupervisor();
+  const warnings: string[] = [];
+  const realWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(' '));
+  try {
+    const pConn = waitClientEvent((e) => e.t === 'connection' && e.connected);
+    await s.connect();
+    await Promise.all([mgr.waitSocket(1), pConn]);
+
+    // Push a mix of malformed account frame + valid chat account frame.
+    const validAcc = makeAccount('acc_val_1', { online: false });
+    const pAcc = waitClientEvent((e) => e.t === 'accounts');
+    mgr.push({ t: 'accounts', accounts: [{ id: '', kind: 'discord' }, validAcc] });
+    await pAcc;
+    expect(s.isRemote('acc_val_1')).toBe(true);
+
+    // Push invalid chat event + valid chat events in one batch.
+    const pFresh = waitFresh();
+    mgr.push({
+      t: 'events',
+      account: 'acc_val_1',
+      events: [
+        { t: '' },
+        { t: 'message', message: { nativeId: 'broken' } },
+        { t: 'mail.ignored', id: 'm0' },
+        { t: 'identity', identity: { nativeId: 'u_bob', displayName: 'Bob' } },
+        { t: 'conversation', conversation: { nativeId: 'c_val', shape: 'direct', participants: ['u_bob'] } },
+        { t: 'message', message: { nativeId: 'm_val', conversation: 'c_val', author: 'u_bob', ts: 1_700_000_000_000, body: 'Valid after invalid' }, live: true },
+      ],
+    });
+    await pFresh;
+
+    const row = store.db.query('SELECT body FROM message WHERE native_id = ?').get('m_val') as { body: string } | null;
+    expect(row?.body).toBe('Valid after invalid');
+    expect(warnings.some((w) => w.includes('invalid account frame'))).toBe(true);
+    expect(warnings.some((w) => w.includes('invalid manager event'))).toBe(true);
+    expect(warnings.some((w) => w.includes('invalid chat event'))).toBe(true);
+  } finally {
+    console.warn = realWarn;
+  }
+});

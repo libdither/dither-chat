@@ -76,7 +76,7 @@ interface CommentCtx {
   /** What "near the screen" is measured against: the thread's scroller. */
   root?: { current: HTMLElement | null };
   /** What goes under a reply in place of its counts: its actions, and a composer when answering it. */
-  below?: (p: P.PostFact) => ComponentChildren;
+  below?: (p: P.PostFact<P.HubId>) => ComponentChildren;
   /** Replies that came with the last check for new ones: marked new. */
   fresh?: ReadonlySet<string>;
 }

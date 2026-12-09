@@ -40,7 +40,7 @@ function useCallAbout(call: ActiveCall): P.AboutView | null {
 }
 
 /** A moderator's action on someone in voice, after the owner's confirm; the network's sentence when it refuses. */
-async function moderate(call: ActiveCall, action: P.ModAction, question: string, done: string, setView: (v: P.AboutView) => void) {
+async function moderate(call: ActiveCall, action: P.ModAction<P.HubId>, question: string, done: string, setView: (v: P.AboutView) => void) {
   if (!confirm(question)) return;
   try {
     setView(await api<P.AboutView>(`/api/conversations/${call.conversationId}/moderate`, { body: { action, accountId: call.accountId } satisfies P.ModerateRequest }));
@@ -59,7 +59,7 @@ function moveTargets(conversationId: string): P.ConversationView[] {
 }
 
 /** What a tap on someone in the call offers. */
-function personMenu(call: ActiveCall, p: P.CallParticipant, about: P.AboutView | null, setAbout: (v: P.AboutView) => void): MenuEntry[] {
+function personMenu(call: ActiveCall, p: P.CallParticipant<P.HubId>, about: P.AboutView | null, setAbout: (v: P.AboutView) => void): MenuEntry[] {
   if (isCallSelf(call, p.id)) return [];
   const who = name(p.id);
   const volume = p.volume ?? 100;
@@ -122,7 +122,7 @@ function personMenu(call: ActiveCall, p: P.CallParticipant, about: P.AboutView |
   );
 }
 
-function Person({ call, p, about, setAbout }: { call: ActiveCall; p: P.CallParticipant; about: P.AboutView | null; setAbout: (v: P.AboutView) => void }) {
+function Person({ call, p, about, setAbout }: { call: ActiveCall; p: P.CallParticipant<P.HubId>; about: P.AboutView | null; setAbout: (v: P.AboutView) => void }) {
   metaRev.value; // names, pictures and the account's abilities change without `p` changing
   const who = name(p.id);
   const states = [
@@ -219,7 +219,7 @@ export function CallPanel({ call }: { call: ActiveCall }) {
   const c = db.conversations.get(call.conversationId);
   const title = c ? convTitle(c) : 'Call';
   const on = (r?: P.StageRole) => (call.stage ? call.participants.filter((p) => (r === 'speaker' ? p.stage === 'speaker' : p.stage !== 'speaker')) : call.participants);
-  const list = (people: P.CallParticipant[]) => people.map((p) => <Person call={call} p={p} about={view} setAbout={setAbout} />);
+  const list = (people: P.CallParticipant<P.HubId>[]) => people.map((p) => <Person call={call} p={p} about={view} setAbout={setAbout} />);
   return (
     <div class="call-dock-body">
       {call.stage && <StageBar call={call} />}

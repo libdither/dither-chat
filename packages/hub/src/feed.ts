@@ -97,32 +97,41 @@ function cardView(c: P.PostCard, media: (raw: string) => string | null): P.PostC
  * Native ids to hub ids and every address a browser loads to a signed path (pictures, a video's file, a link card's
  * picture, an article's pictures), in a post and the posts it holds.
  */
-export function postView(p: P.PostFact, network: P.Network, media: (raw: string) => string | null): P.PostFact {
-  const { card: rawCard, ...rest } = p;
+export function postView(p: P.PostFact, network: P.Network, media: (raw: string) => string | null): P.PostFact<P.HubId> {
+  const { card: rawCard, author, replyTo, repostOf, quoteOf, event, ...rest } = p;
   const card = rawCard ? cardView(rawCard, media) : null;
   return {
     ...rest,
     ...(card ? { card } : {}),
     ...(p.article ? { article: articleView(p.article, media) } : {}),
-    ...(p.author ? { author: hubId('idn', network, p.author) } : {}),
-    ...(p.replyTo ? { replyTo: { id: p.replyTo.id, ...(p.replyTo.author ? { author: hubId('idn', network, p.replyTo.author) } : {}) } } : {}),
-    ...(p.repostOf ? { repostOf: postView(p.repostOf, network, media) } : {}),
-    ...(p.quoteOf ? { quoteOf: postView(p.quoteOf, network, media) } : {}),
+    ...(author ? { author: hubId('idn', network, author) } : {}),
+    ...(replyTo ? { replyTo: { id: replyTo.id, ...(replyTo.author ? { author: hubId('idn', network, replyTo.author) } : {}) } } : {}),
+    ...(repostOf ? { repostOf: postView(repostOf, network, media) } : {}),
+    ...(quoteOf ? { quoteOf: postView(quoteOf, network, media) } : {}),
     ...(p.media ? { media: p.media.map((m) => mediaView(m, media)).filter((m) => m.url) } : {}),
     // A post's files (Patreon's audio and PDFs) through the hub as its pictures are; one it won't sign is left out.
     ...(p.files ? { files: p.files.flatMap((f) => (f && typeof f.url === 'string' ? [{ ...f, url: media(f.url) ?? '' }] : [])).filter((f) => f.url) } : {}),
     // Where a locked post unlocks, http(s) only.
     ...(p.locked ? { locked: lockView(p.locked) } : {}),
     // An event's hosts and guests as hub identity ids (docs/events.md).
-    ...(p.event ? { event: { ...p.event, hosts: (p.event.hosts ?? []).map((h) => hubId('idn', network, h)), ...(p.event.guests ? { guests: p.event.guests.map((g) => hubId('idn', network, g)) } : {}) } } : {}),
+    ...(event
+      ? {
+          event: {
+            ...event,
+            hosts: (event.hosts ?? []).map((h) => hubId('idn', network, h)),
+            ...(event.guests ? { guests: event.guests.map((g) => hubId('idn', network, g)) } : { guests: undefined }),
+          },
+        }
+      : {}),
   };
 }
 
-export function feedView(f: P.FeedItem, network: P.Network, media: (raw: string) => string | null): P.FeedItem {
+export function feedView(f: P.FeedItem, network: P.Network, media: (raw: string) => string | null): P.FeedItem<P.HubId> {
+  const { post, theirs, ...rest } = f;
   return {
-    ...f,
-    ...(f.post ? { post: postView(f.post, network, media) } : {}),
-    ...(f.theirs ? { theirs: postView(f.theirs, network, media) } : {}),
+    ...rest,
+    ...(post ? { post: postView(post, network, media) } : {}),
+    ...(theirs ? { theirs: postView(theirs, network, media) } : {}),
   };
 }
 
@@ -161,8 +170,8 @@ export function sharedLine(extra: unknown): string | null {
   return `Shared a post: ${words.length > SHARED_WORDS ? `${words.slice(0, SHARED_WORDS - 1)}…` : words}`;
 }
 
-/** Every identity a feed item or a post names (native), so their facts can be checked. */
-export function postAuthors(p: P.PostFact | undefined, out: string[] = []): string[] {
+/** Every identity a feed item or a post names, so their facts can be checked. */
+export function postAuthors<Id extends string>(p: P.PostFact<Id> | undefined, out: Id[] = []): Id[] {
   if (!p) return out;
   if (p.author) out.push(p.author);
   postAuthors(p.repostOf, out);

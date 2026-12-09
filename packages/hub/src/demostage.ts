@@ -148,7 +148,7 @@ export class DemoStage {
 
   /** One call's state: the room's people with their roles, then the simulated ones. */
   over(c: Call): P.CallState {
-    const room = c.room ?? { conversation: this.seed.channel, participants: [] };
+    const room: P.CallState = c.room ?? { conversation: this.seed.channel, participants: [] };
     const speaking = this.speakingNow();
     const inRoom = new Set(room.participants.map((p) => p.id));
     const roomPeople = room.participants.map((p): P.CallParticipant => {

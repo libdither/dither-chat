@@ -19,7 +19,7 @@ import { askTranslation, trRev, trState } from './translate.ts';
  * itself when the settings say so, else on "Translate post". Shown under the original ("Translated from Japanese by
  * Grok via X · Hide") or in its place ("· Show original"), as the settings say; either way a press goes back.
  */
-export function Text({ p, kit, network, cls }: { p: P.PostFact; kit: Kit; network: P.Network; cls: string }) {
+export function Text({ p, kit, network, cls }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network; cls: string }) {
   trRev.value;
   const tr = translation.value;
   useEffect(() => void loadTranslation(), []);
@@ -113,7 +113,7 @@ export function Text({ p, kit, network, cls }: { p: P.PostFact; kit: Kit; networ
   );
 }
 
-export function Counts({ p, kit, big, network }: { p: P.PostFact; kit: Kit; big?: boolean; network?: P.Network }) {
+export function Counts({ p, kit, big, network }: { p: P.PostFact<P.HubId>; kit: Kit; big?: boolean; network?: P.Network }) {
   const c = p.counts;
   if (!c) return null;
   // In the network's words: Mastodon's favourites and boosts, Reddit's comments and upvotes, Substack's restacks,
@@ -146,7 +146,7 @@ export function Counts({ p, kit, big, network }: { p: P.PostFact; kit: Kit; big?
  * Feed page). Not a link, so its words can be selected as the post's own can; a press that ends a selection opens
  * nothing. `still`: shown only (the post being quoted, in the composer).
  */
-export function QuotedIn({ p, kit, network, still }: { p: P.PostFact; kit: Kit; network: P.Network; still?: boolean }) {
+export function QuotedIn({ p, kit, network, still }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network; still?: boolean }) {
   const who = p.author ?? null;
   const href = kit.feed.postHref(network, p.id);
   const open = (e: MouseEvent | KeyboardEvent) => {
@@ -187,7 +187,7 @@ export function QuotedIn({ p, kit, network, still }: { p: P.PostFact; kit: Kit; 
 }
 
 /** Where it was posted, when not on its author's profile: "in r/rust", "in !rust@lemmy.example", a publication. */
-export function Place({ p }: { p: P.PostFact }) {
+export function Place({ p }: { p: P.PostFact<P.HubId> }) {
   if (!p.place) return null;
   return (
     <span class="post-mark post-place">
@@ -230,7 +230,7 @@ export function Who({ id, kit }: { id: string | null; kit: Kit }) {
 
 /** A post in a thread, small: their picture on the left with the line down to the next, then who, when and what. */
 export function Row({ p, kit, network, line, focal, size = 36, above, tag, aside, hideQuote, below, account }: {
-  p: P.PostFact;
+  p: P.PostFact<P.HubId>;
   kit: Kit;
   network: P.Network;
   line: boolean;

@@ -32,7 +32,7 @@ function Faces({ ids, kit, size = 20 }: { ids: string[]; kit: Kit; size?: number
 }
 
 /** Your post at the head of its card, small: who and when, its words clipped, its first picture; opens its thread. */
-function Mine({ p, kit, network }: { p: P.PostFact; kit: Kit; network: P.Network }) {
+function Mine({ p, kit, network }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network }) {
   const who = p.author ?? null;
   const pic = p.media?.[0];
   return (

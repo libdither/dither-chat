@@ -8,6 +8,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class BridgeTest {
     private class RecordingHandler : Bridge.Handler {
@@ -19,28 +21,52 @@ class BridgeTest {
         var lastLocus: String? = "unset"
         var lastFile: Triple<String, String?, String?>? = null
         var lastOpen: Pair<String, String?>? = null
+        var lastPushRegister: Pair<String, Any?>? = null
+        var lastCrashDoneIds: List<String>? = null
+        var lastHelloCrashAck: Boolean? = null
+        var crashFile: File? = null
         val cameraActions = ArrayList<String>()
 
-        override fun onHello(channel: BridgeChannel) {
-            events.add("hello")
+        override fun onHello(channel: BridgeChannel, crashAck: Boolean) {
+            lastHelloCrashAck = crashAck
+            events.add("hello:$crashAck")
             channel.send(JSONObject().put("t", "info"))
+            crashFile?.let { file ->
+                val list = Crashes.pending(file, crashAck)
+                if (list.length() > 0) channel.send(JSONObject().put("t", "crashes").put("list", list))
+            }
         }
         override fun onArrivedDone(upTo: Long) { events.add("arrived.done:$upTo") }
+        override fun onCrashesList(rid: Any?, channel: BridgeChannel) {
+            events.add("crashes.list:$rid")
+            channel.send(Bridge.withRid(JSONObject().put("t", "crashes").put("list", JSONArray()), rid))
+        }
+        override fun onCrashesDone(ids: List<String>, rid: Any?, channel: BridgeChannel) {
+            lastCrashDoneIds = ids
+            events.add("crashes.done:${ids.joinToString(",")}:$rid")
+            if (rid != null) channel.send(Bridge.withRid(JSONObject().put("t", "crashes.done").put("ok", true).put("removed", ids.size), rid))
+        }
         override fun onPageTiming(kind: String, ms: Long, source: String?) { events.add("timing:$kind:$ms:$source") }
         override fun onProbe(ms: Long, at: Long, origin: Long) { events.add("probe:$ms:$at:$origin") }
         override fun onCall(m: JSONObject) { events.add("call:${m.optString("state")}") }
         override fun onMedia(m: JSONObject) { events.add("media:${m.optString("state")}") }
-        override fun onAudioGet(channel: BridgeChannel) {
-            events.add("audio.get")
-            channel.send(JSONObject().put("t", "audio"))
+        override fun onAudioGet(rid: Any?, channel: BridgeChannel) {
+            events.add("audio.get:$rid")
+            channel.send(Bridge.withRid(JSONObject().put("t", "audio"), rid))
         }
-        override fun onAudioSet(id: Int, channel: BridgeChannel) {
-            events.add("audio.set:$id")
-            channel.send(JSONObject().put("t", "audio").put("id", id))
+        override fun onAudioSet(id: Int, rid: Any?, channel: BridgeChannel) {
+            events.add("audio.set:$id:$rid")
+            channel.send(Bridge.withRid(JSONObject().put("t", "audio").put("id", id), rid))
         }
-        override fun onPushRegister(vapid: String) { events.add("push.register:$vapid") }
+        override fun onPushRegister(vapid: String, rid: Any?) {
+            lastPushRegister = vapid to rid
+            events.add("push.register:$vapid:$rid")
+        }
         override fun onPushUnregister() { events.add("push.unregister") }
-        override fun onPushStatus(channel: BridgeChannel) { events.add("push.status") }
+        override fun onPushStatus(rid: Any?, channel: BridgeChannel) {
+            events.add("push.status:$rid")
+            channel.send(Bridge.withRid(JSONObject().put("t", "push"), rid))
+        }
         override fun onTheme(bg: String) { events.add("theme:$bg") }
         override fun onHubChange() { events.add("hub.change") }
         override fun onOpen(what: String, pkg: String?) { lastOpen = what to pkg; events.add("open:$what") }
@@ -48,7 +74,10 @@ class BridgeTest {
         override fun onUploadPause() { events.add("upload.pause") }
         override fun onUploadResume() { events.add("upload.resume") }
         override fun onUploadForget() { events.add("upload.forget") }
-        override fun onUploadStatus(channel: BridgeChannel) { events.add("upload.status") }
+        override fun onUploadStatus(rid: Any?, channel: BridgeChannel) {
+            events.add("upload.status:$rid")
+            channel.send(Bridge.withRid(JSONObject().put("t", "upload"), rid))
+        }
         override fun onDeviceMedia(query: Bridge.MediaQuery, channel: BridgeChannel) { lastMediaQuery = query; events.add("device.media") }
         override fun onDeviceFiles(query: Bridge.FilesQuery, channel: BridgeChannel) { lastFilesQuery = query; events.add("device.files") }
         override fun onDeviceMediaAccess() { events.add("device.mediaAccess") }
@@ -175,8 +204,9 @@ class BridgeTest {
         assertEquals("cnv_9", handler.lastLocus)
 
         assertTrue(Bridge.dispatch(JSONObject("""{"t":"audio.set","id":7}"""), channel, {}, handler, sdkInt = 34))
-        assertEquals("audio.set:7", handler.events.last())
+        assertEquals("audio.set:7:null", handler.events.last())
         assertEquals(7, JSONObject(posted.last()).getInt("id"))
+        assertFalse(JSONObject(posted.last()).has("rid"))
 
         assertTrue(Bridge.dispatch(JSONObject("""{"t":"camera.open"}"""), channel, {}, handler, sdkInt = 34))
         assertTrue(Bridge.dispatch(JSONObject("""{"t":"camera.shoot"}"""), channel, {}, handler, sdkInt = 34))
@@ -185,5 +215,172 @@ class BridgeTest {
 
         assertFalse(Bridge.dispatch(JSONObject("""{"t":"unknown.op"}"""), channel, {}, handler, sdkInt = 34))
         assertFalse(Bridge.dispatch(JSONObject("{}"), channel, {}, handler, sdkInt = 34))
+    }
+
+    @Test
+    fun dispatch_correlatesRidAcrossRpcCommandsAndCrashesProtocol() {
+        val channel = BridgeChannel()
+        val posted = ArrayList<String>()
+        channel.attach(posted::add)
+        val handler = RecordingHandler()
+
+        assertTrue("crashes.done" in Bridge.opensForSdk(29))
+        assertTrue("crashes.done" in Bridge.opensForSdk(34))
+
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"audio.get","rid":11}"""), channel, {}, handler, sdkInt = 34))
+        assertEquals(11, JSONObject(posted.last()).getInt("rid"))
+        assertEquals("audio", JSONObject(posted.last()).getString("t"))
+
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"audio.set","id":3,"rid":12}"""), channel, {}, handler, sdkInt = 34))
+        assertEquals(12, JSONObject(posted.last()).getInt("rid"))
+        assertEquals(3, JSONObject(posted.last()).getInt("id"))
+
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"push.status","rid":13}"""), channel, {}, handler, sdkInt = 34))
+        assertEquals(13, JSONObject(posted.last()).getInt("rid"))
+        assertEquals("push", JSONObject(posted.last()).getString("t"))
+
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"upload.status","rid":14}"""), channel, {}, handler, sdkInt = 34))
+        assertEquals(14, JSONObject(posted.last()).getInt("rid"))
+        assertEquals("upload", JSONObject(posted.last()).getString("t"))
+
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"push.register","vapid":"key_abc","rid":15}"""), channel, {}, handler, sdkInt = 34))
+        assertEquals("key_abc" to 15, handler.lastPushRegister)
+
+        // Both crashes.list and legacy alias crashes.take echo rid cleanly.
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"crashes.list","rid":16}"""), channel, {}, handler, sdkInt = 34))
+        assertEquals(16, JSONObject(posted.last()).getInt("rid"))
+        assertEquals("crashes", JSONObject(posted.last()).getString("t"))
+
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"crashes.take","rid":17}"""), channel, {}, handler, sdkInt = 34))
+        assertEquals(17, JSONObject(posted.last()).getInt("rid"))
+
+        // crashes.done parses non-empty IDs and replies with rid when requested.
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"crashes.done","ids":["cr_1","","cr_2"],"rid":18}"""), channel, {}, handler, sdkInt = 34))
+        assertEquals(listOf("cr_1", "cr_2"), handler.lastCrashDoneIds)
+        val doneReply = JSONObject(posted.last())
+        assertEquals("crashes.done", doneReply.getString("t"))
+        assertEquals(18, doneReply.getInt("rid"))
+        assertTrue(doneReply.getBoolean("ok"))
+        assertEquals(2, doneReply.getInt("removed"))
+
+        // Overlapping push.register calls queue every rid and build distinct correlated replies without losing the first.
+        Push.takePendingRegisterRids() // ensure clean state
+        Push.addPendingRegisterRid(99)
+        Push.addPendingRegisterRid(100)
+        Push.addPendingRegisterRid(null)
+        val pending = Push.takePendingRegisterRids()
+        assertEquals(listOf<Any>(99, 100), pending)
+        assertEquals(emptyList<Any>(), Push.takePendingRegisterRids())
+
+        val replies = Push.buildRegisterReplies(pending) { Push.statusJson("https://push.example/1", "pk", "ak") }
+        assertEquals(2, replies.size)
+        assertEquals(99, replies[0].getInt("rid"))
+        assertEquals(100, replies[1].getInt("rid"))
+        assertEquals("https://push.example/1", replies[0].getString("endpoint"))
+        assertEquals("https://push.example/1", replies[1].getString("endpoint"))
+
+        val broadcast = Push.buildRegisterReplies(emptyList()) { Push.statusJson(null, null, null) }
+        assertEquals(1, broadcast.size)
+        assertFalse(broadcast[0].has("rid"))
+    }
+
+    @Test
+    fun hello_negotiatesTwoPhaseCrashAckAndFallsBackToDestructiveTakeForLegacyPages() {
+        val dir = Files.createTempDirectory("dither-hello-crashes-test").toFile()
+        val file = File(dir, "crashes.json")
+        try {
+            // Case 1: New web page advertises crashAck: 1 -> non-destructive list() keeps crashes on disk until crashes.done.
+            val id1 = Crashes.add(file, JSONObject().put("where", "/android/new").put("name", "E1").put("message", "m1"), sdkInt = 34)
+            assertNotNull(id1)
+            val ch1 = BridgeChannel()
+            val posted1 = ArrayList<String>()
+            val h1 = RecordingHandler().also { it.crashFile = file }
+
+            assertTrue(Bridge.dispatch(JSONObject("""{"t":"hello","crashAck":1}"""), ch1, { ch1.attach(posted1::add) }, h1, sdkInt = 34))
+            assertEquals(true, h1.lastHelloCrashAck)
+            val crashesMsg1 = posted1.map(::JSONObject).first { it.getString("t") == "crashes" }
+            assertEquals(1, crashesMsg1.getJSONArray("list").length())
+            assertEquals(id1, crashesMsg1.getJSONArray("list").getJSONObject(0).getString("id"))
+            // Still persisted until acknowledged.
+            assertTrue(file.isFile)
+            assertEquals(1, Crashes.list(file).length())
+            assertEquals(1, Crashes.done(file, listOf(id1!!)))
+            assertFalse(file.exists())
+
+            // Case 2: Legacy web page omits crashAck -> destructive take() clears crashes.json immediately so they don't loop forever.
+            val id2 = Crashes.add(file, JSONObject().put("where", "/android/legacy").put("name", "E2").put("message", "m2"), sdkInt = 34)
+            assertNotNull(id2)
+            val ch2 = BridgeChannel()
+            val posted2 = ArrayList<String>()
+            val h2 = RecordingHandler().also { it.crashFile = file }
+
+            assertTrue(Bridge.dispatch(JSONObject("""{"t":"hello"}"""), ch2, { ch2.attach(posted2::add) }, h2, sdkInt = 34))
+            assertEquals(false, h2.lastHelloCrashAck)
+            val crashesMsg2 = posted2.map(::JSONObject).first { it.getString("t") == "crashes" }
+            assertEquals(1, crashesMsg2.getJSONArray("list").length())
+            assertEquals(id2, crashesMsg2.getJSONArray("list").getJSONObject(0).getString("id"))
+            // File was removed destructively: a second legacy hello receives no duplicate crashes.
+            assertFalse(file.exists())
+
+            val posted3 = ArrayList<String>()
+            assertTrue(Bridge.dispatch(JSONObject("""{"t":"hello"}"""), ch2, { ch2.attach(posted3::add) }, h2, sdkInt = 34))
+            assertFalse(posted3.map(::JSONObject).any { it.getString("t") == "crashes" })
+
+            // Explicit crashAck: 0 also uses the legacy path.
+            assertFalse(Bridge.parseCrashAck(JSONObject("""{"t":"hello","crashAck":0}""")))
+            assertTrue(Bridge.parseCrashAck(JSONObject("""{"t":"hello","crashAck":1}""")))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun crashes_twoPhaseListAndDoneNeverDropsUnacknowledgedLogs() {
+        val dir = Files.createTempDirectory("dither-crashes-test").toFile()
+        val file = File(dir, "crashes.json")
+        try {
+            val id1 = Crashes.add(file, JSONObject().put("where", "/android/a").put("name", "E1").put("message", "boom 1"), sdkInt = 34)
+            val id2 = Crashes.add(file, JSONObject().put("where", "/android/b").put("name", "E2").put("message", "boom 2"), sdkInt = 34)
+            assertNotNull(id1)
+            assertNotNull(id2)
+            assertTrue(file.isFile)
+
+            // Phase 1: list is non-destructive; repeated reads still return both entries with identical IDs.
+            val firstRead = Crashes.list(file)
+            assertEquals(2, firstRead.length())
+            assertEquals(id1, firstRead.getJSONObject(0).getString("id"))
+            assertEquals(id2, firstRead.getJSONObject(1).getString("id"))
+            val secondRead = Crashes.list(file)
+            assertEquals(2, secondRead.length())
+
+            // Partial ack (e.g. second upload failed mid-batch): only acknowledged id1 is removed; id2 persists!
+            assertEquals(1, Crashes.done(file, listOf(id1!!)))
+            assertTrue(file.isFile)
+            val remaining = Crashes.list(file)
+            assertEquals(1, remaining.length())
+            assertEquals(id2, remaining.getJSONObject(0).getString("id"))
+
+            // Duplicate ack of already-removed ID is a safe no-op.
+            assertEquals(0, Crashes.done(file, listOf(id1)))
+            assertEquals(1, Crashes.list(file).length())
+
+            // Final ack deletes the persisted file cleanly (leaving no temp files behind).
+            assertEquals(1, Crashes.done(file, listOf(id2!!)))
+            assertFalse(file.exists())
+            assertEquals(0, Crashes.list(file).length())
+            assertEquals(emptyList<String>(), dir.listFiles()!!.map { it.name })
+
+            // Legacy crash file written without IDs gets stable IDs backfilled on list() so crashes.done works.
+            file.writeText("""[{"where":"/android/legacy","name":"Old","message":"old crash"}]""")
+            val legacy = Crashes.list(file)
+            assertEquals(1, legacy.length())
+            val legacyId = legacy.getJSONObject(0).getString("id")
+            assertTrue(legacyId.isNotEmpty())
+            assertEquals(legacyId, Crashes.list(file).getJSONObject(0).getString("id"))
+            assertEquals(1, Crashes.done(file, listOf(legacyId)))
+            assertFalse(file.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

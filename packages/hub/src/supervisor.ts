@@ -11,6 +11,7 @@ import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync,
 import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { writeSecretFile } from '@dither-chat/protocol/secret-file';
+import { validateAdapterEvent } from '@dither-chat/protocol/validate';
 import type { AccountRow, Store } from './store.ts';
 import { realClock, type Clock } from './clock.ts';
 import { acquireLock, releaseLock } from './lock.ts';
@@ -416,12 +417,18 @@ export class Supervisor implements AdapterSupervisor {
   }
 
   receive(ws: ServerWebSocket<AdapterSocketData>, raw: string | Buffer) {
-    let ev: P.AdapterEvent;
+    let parsed: unknown;
     try {
-      ev = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
+      parsed = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
     } catch {
       return;
     }
+    const checked = validateAdapterEvent(parsed);
+    if (!checked.ok) {
+      console.warn(`[${ws.data.accountId}] dropped invalid adapter event: ${checked.error}`);
+      return;
+    }
+    const ev = checked.value;
     span(`adapter event ${ev.t}`, { account: ws.data.accountId }, () => this.apply(ws.data.accountId, [ev]));
   }
 
