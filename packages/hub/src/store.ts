@@ -134,6 +134,8 @@ export class Store {
   mailRoutes: ((personId: string) => P.ChatRoute[]) | null = null;
   /** A reminder set on a network came due (saved.ts): the server notifies. Called inside ingest's transaction. */
   reminderDue: ((r: DueReminder) => void) | null = null;
+  /** A reaction was added to a message (sendlater.ts custom stop rules). Called inside ingest's transaction. */
+  onReactionAdded: ((r: { conversationId: string; messageId: string; authorId: string; key: string; ts: number }) => void) | null = null;
   /** Contact nickname/note changes that should be pushed back out to the network. */
   contactNotesOut?: (identityId: string, change: { nickname?: string; note?: string }) => void;
   /** How long each step of opening the database took (startup.ts). */
@@ -233,6 +235,8 @@ export class Store {
       set contactNotesOut(v) { self.contactNotesOut = v; },
       get reminderDue() { return self.reminderDue; },
       set reminderDue(v) { self.reminderDue = v; },
+      get onReactionAdded() { return self.onReactionAdded; },
+      set onReactionAdded(v) { self.onReactionAdded = v; },
       bumpGraph: () => { self.graphSeq++; },
       bumpPersonMerge: () => { self.personMergeSeq++; },
       accounts: () => self.accounts(),

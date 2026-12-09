@@ -3,9 +3,9 @@
 A reply that does not ping its author, a message sent silently, sending later, taking the link previews off your own
 message, and what you saved on Discord with its reminders. Built in net-gaps (send-extras), from the rows of
 [research/discord-gaps.md](research/discord-gaps.md) "Messages: writing and actions" and "Search and discovery".
-Protocol: `packages/protocol/src/sending.ts`. Hub: `sendextras.ts` (routes), `sendlater.ts`, `saved.ts`. Page:
+Protocol: `packages/protocol/src/sending.ts`, `schedule.ts` (`@dither-chat/protocol/schedule`). Hub: `sendextras.ts` (routes), `sendlater.ts`, `saved.ts`. Page:
 `web/src/sending.ts`, `sendtimes.ts`, `ui/SendExtras.tsx`, `ui/SendLists.tsx` (a chunk of its own),
-`ui/sendingMenu.tsx`. The Discord side is dither-accounts' `extractors/discord/src/sending.ts` and hook.js "sending
+`ui/sendingMenu.tsx`, `ui/SendingSettings.tsx`. The Discord side is dither-accounts' `extractors/discord/src/sending.ts` and hook.js "sending
 extras".
 
 **Nothing here has run against a live account.** The hub's side is tested in `hub/test/sending.test.ts` (with the demo
@@ -63,26 +63,70 @@ It opens the network's own timers under it; a pick changes the chat's timer for 
 does ([group-settings.md](group-settings.md), "In the message box"). While a timer is on, the line above the box ends in
 it ("· 1w"), and each message that will disappear shows its timer after its time.
 
-## Send later
+## Send later, repeating and conditional sends
 
-**Send later…** in the same menu, on every network, needs nothing from an adapter: the hub sends it.
+**Send later / auto…** in the same menu, on every network, needs nothing from an adapter: the hub sends it.
 
-- Pick a time: in an hour, the next 9:00 and 13:00, Monday 9:00 (Discord's own choices), or any time from a minute to a
-  year ahead. What the composer holds goes, files too (uploaded first, then kept by the hub until it sends: the upload
-  sweep leaves them, `uploads.ts held`), with its reply, silent and ping choices. The composer empties as after a send.
-- It waits in `send_later` (made by `sendlater.ts`, no migration number). Every 10 seconds the hub sends what is due,
-  through the ordinary send (`sendOnce`) with all its refusals, under its own id as the send's `clientId`, so a retry
-  never sends it twice.
+Opening **Send later / auto…** reveals an inline **Composer Field Stack** shelf (`ScheduleShelf` in `SendLists.tsx`) directly above the composer box, styled with the same hairline rows and faint left labels as the mail composer (`.mc-field`), zero pill badges, and universal drag-and-click pickers (`<Picker>`, `<TimePicker>`, `<DateTimePicker>`, `<Segmented>` from `packages/web/src/ui/kit/`, `UI_DESIGN_PRINCIPLES.md`). It grows progressively only as needed:
+
+- **Tier 0 (1-line micro-rail)**: quick one-shot times (`1h`, `09:00`, `13:00`, `Mon 9:00`, custom time) plus compact labeled toggles for **Repeat**, **Auto** (event trigger), **Until** (stop rules), **Guard** (conditions/safety), and **Expand** (`When / If / Until`). While the shelf is open, pressing `Enter` or clicking the composer's action button schedules/arms the message instead of sending it immediately.
+- **Tier 1 (`.mc-field` hairline rows)**: toggling any section adds or collapses that row above the composer (Repeat cadence, Trigger event, Guards, or composable `Until` endings, showing active counts on collapsed toggles).
+- **Tier 2 (`When / If / Until`)**: expanding shows all three automation sections together under a single mode selector.
+
+The protocol generalizes one-shot Send later into four orthogonal parts (`ScheduleBody`, `packages/protocol/src/schedule.ts`):
+
+- **Once** (classic Send later): pick in an hour, the next 9:00 or 13:00, Monday 9:00, or any time from a minute to a
+  year ahead. What the composer holds goes, files too (uploaded first, then kept by the hub until it sends or a
+  repeating schedule finishes: `uploads.ts held`), with its reply, silent and ping choices. The composer empties as
+  after a send.
+- **Repeat** (`repeat`): calendar cadences (`daily`, `weekdays`, `weekly` on chosen days, `monthly` on day 1–31 clamped
+  to shorter months' last day) at a local wall-clock time in your IANA time zone (DST-safe), or fixed intervals
+  (`interval`, at least 5 minutes). Optionally stops after `maxSends` runs or at `until`. Repeating sends keep their
+  uploads until finished or cancelled, use per-occurrence `clientId`s (`<id>@<n>`), and **never burst-fire missed
+  slots** after downtime or offline gaps: a missed slot is skipped with a note and the schedule advances to the next
+  future slot.
+- **Auto / event triggers** (`trigger`):
+  - **When they message** (`kind: 'message'`): auto-reply on live incoming messages in that chat, with optional
+    case-insensitive text or safe regex filter (`match`, `matchMode`), optional direct reply (`replyToTrigger`), optional
+    repeat (`repeat: { unit: 'each' }`) with a cooldown (default 1 hour, floor 1 minute), and optional expiry. Always
+    ignores your own messages, bots, and historical backfill messages before the rule was armed.
+  - **When online** (`kind: 'online'`): fires when the target person/identity comes `online` in `PresenceNow` (offered
+    only on networks with presence — Discord, Matrix, Telegram, Zulip — or a DM whose merged person has one).
+  - **When chat goes quiet** (`kind: 'quiet'`): fires once no messages have arrived in the chat for `quietMs`.
+- **Composable repeat endings (`stopOn[]`)**: any rule can attach one or more live ending conditions (first match stops
+  the rule and records why it stopped):
+  - **Reply** (`reply`): stop when anyone else sends a message in the chat.
+  - **I message** (`selfMessage`): stop when you send a message in the chat yourself.
+  - **Keyword / regex** (`keyword`): stop when a message in the chat matches text or a safe regex (`from: 'other' | 'any' | 'me'`).
+  - **Reaction** (`reaction`): stop when a matching reaction (e.g. `✅` or any emoji) is added to your last scheduled
+    message (`on: 'lastSent'`) or any message in the chat (`on: 'any'`). Hooked via `store.onReactionAdded`.
+  - **Presence** (`presence`): stop when the target person/identity goes `online` or `offline`.
+  - **Calendar event** (`calendar`): stop when a named calendar event starts or ends (`eventAt`, `edge: 'start' | 'end'`).
+- **Conditions & safety** (`conditions`, `onMiss`, `confirm`, `expiresAt`):
+  - Guards checked before sending: **only if nobody replies first** (`noReply`), **only if I haven't messaged here**
+    (`noSelfMessage`), **only if quiet for N** (`quiet`), **only when they're online** (`online`), and **only during
+    local hours** (`window`, supporting overnight spans).
+  - `onMiss`: `stop` (default for `noReply`/`noSelfMessage` — stops immediately as soon as a reply lands, e.g. "nudge
+    every 2 days until they reply"), `skip` (skip that occurrence of a repeat and advance), or `defer` (keep waiting up
+    to `expiresAt` or the late window).
+  - **Ask me before sending** (`confirm: true`): when the trigger and conditions fire, the rule moves to `held` and
+    notifies your devices (`onSendHeld`) instead of sending automatically, waiting for your manual Send now or Cancel.
+- It waits in `send_later` (made and upgraded idempotently by `sendlater.ts`, no migration number). Every 10 seconds the
+  hub checks due/expiring rules, and live messages, reactions, and presence updates from `HubServer.flush` / `store` wake
+  `onMessage`, `onReaction`, and `onPresence` immediately. Every send goes through the ordinary send (`sendOnce`) with
+  all its refusals, under its per-occurrence `clientId`, so a retry never sends it twice.
 - **Its account not connected**: it stays waiting and says so ("Waiting for Discord · main to connect"), and goes once
   the account is back.
-- **Never more than half an hour late without asking** (`SEND_LATER_LATE_MS`): past that it is **held**, and goes only
-  when you say Send now (or you cancel it). A restart in the middle of a send leaves it failed with "it may have been
-  sent", never sent again by itself.
-- **Refused** (a message request, the network said no): **failed**, with the reason. Edit it and pick a time, Send
-  now, or Cancel.
-- A line above the box says what waits in this chat and when the first goes ("1 message goes out tomorrow at 9:00";
-  red when one is held or failed). **View** opens the list: this chat or everywhere; each with Edit (text and time),
-  Send now and Cancel. Sent ones stay ten minutes, then go. The list follows the hub's `scheduled` events.
+- **Never more than half an hour late without asking** (`SEND_LATER_LATE_MS`): past that a one-shot is **held**, and
+  goes only when you say Send now (or you cancel it). A restart in the middle of a send leaves it failed with "it may
+  have been sent", never sent again by itself.
+- **Refused** (a message request, the network said no): **failed**, with the reason. Edit it, Resume/Retry, Send now, or
+  Cancel.
+- A line above the box says what waits in this chat (red when one is held or failed). **View** (or **Scheduled &
+  auto-sends** in the Send menu or **Settings → Sending**) opens the list: underlined tabs for this chat or everywhere,
+  2px left status bars, plain `·`-separated metadata (no pills), and Pause/Resume, Edit, Send now, and Cancel/Dismiss.
+  Sent one-shots stay ten minutes; finished/auto-stopped repeating or conditional sends stay 24 hours so you can see why
+  they stopped. The list follows the hub's `scheduled` events.
 - **Discord's own scheduled messages** (capability `nativeScheduled`) are read into the same list when it is opened, as
   "Scheduled on Discord: it sends it, even with the hub down", and can be cancelled. Only where Discord's client offers
   them to the account: its experiment `2026-08-scheduled-messages` decides, read through the client's own gate
@@ -91,8 +135,9 @@ it ("· 1w"), and each message that will disappear shows its timer after its tim
   later covers it, on every network.
 
 Routes: `GET /api/scheduled` (`?network=1` adds the networks' own), `POST /api/scheduled` (`ScheduleBody`: a chat and
-route, or a conversation and account; `dueAt`), `PATCH /api/scheduled/:id` (`body`, `dueAt`), `POST
-/api/scheduled/:id/send`, `DELETE /api/scheduled/:id`.
+route, or a conversation and account; `dueAt`, optional `trigger`, `repeat`, `conditions`, `stopOn`, `onMiss`, `confirm`,
+`expiresAt`), `PATCH /api/scheduled/:id` (`ScheduleEditBody`, including `paused` and `stopOn`), `POST /api/scheduled/:id/send`,
+`DELETE /api/scheduled/:id`.
 
 ## Saved on Discord, and reminders
 

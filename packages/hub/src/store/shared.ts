@@ -300,6 +300,7 @@ export interface StoreHost {
   personsChanged: ((personIds: string[]) => void) | null;
   contactNotesOut?: (identityId: string, change: { nickname?: string; note?: string }) => void;
   reminderDue: ((r: DueReminder) => void) | null;
+  onReactionAdded: ((r: { conversationId: string; messageId: string; authorId: string; key: string; ts: number }) => void) | null;
   bumpGraph(): void;
   bumpPersonMerge(): void;
   accounts(): AccountRow[];

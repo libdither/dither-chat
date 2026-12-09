@@ -165,6 +165,444 @@ describe('Send later', () => {
     const again = new SendLater(store, { send: async () => answer(), online: () => true, files: () => [], dropFiles: () => {}, broadcast: () => {}, clock });
     expect(again.get(v.id)).toMatchObject({ state: 'failed' });
     expect(again.get(v.id)!.note).toContain('may have been sent');
+    later.cancel(v.id);
+  });
+});
+
+describe('Repeating, conditional and auto sends', () => {
+  let store: Store;
+  let later: SendLater;
+  let t = Date.UTC(2026, 10, 12, 8, 0); // Thu 2026-11-12 08:00 UTC
+  const clock = { now: () => t, setTimeout: () => 0, clearTimeout: () => {} };
+  let online = true;
+  const sends: { cid: string; b: LaterSend }[] = [];
+  const dropped: string[][] = [];
+  const readies: { v: P.ScheduledSendView; triggerMsgId?: string }[] = [];
+  let acc = '';
+  let cid = '';
+  let sigAcc = '';
+  let sigCid = '';
+  let peerId = '';
+  let botId = '';
+  let selfId = '';
+
+  beforeAll(() => {
+    store = new Store(join(dir, 'auto.sqlite'), mediaSigner('s'));
+    const a = store.createAccount({ network: 'discord', label: 'main', color: '#000', adapter: 'discord' });
+    acc = a.id;
+    store.ingest(a, { t: 'status', status: 'online', self: { nativeId: 'self1', displayName: 'Me', isSelf: true } });
+    store.ingest(a, { t: 'identity', identity: { nativeId: 'peer1', displayName: 'Alice' } });
+    store.ingest(a, { t: 'identity', identity: { nativeId: 'bot1', displayName: 'HelperBot', isBot: true } });
+    store.ingest(a, { t: 'conversation', conversation: { nativeId: 'c1', shape: 'direct', participants: ['self1', 'peer1'] } });
+    cid = hubId('cnv', 'discord', 'c1');
+    selfId = hubId('idn', 'discord', 'self1');
+    peerId = hubId('idn', 'discord', 'peer1');
+    botId = hubId('idn', 'discord', 'bot1');
+
+    const s = store.createAccount({ network: 'signal', label: 'phone', color: '#00f', adapter: 'signal' });
+    sigAcc = s.id;
+    store.ingest(s, { t: 'status', status: 'online', self: { nativeId: '+1000', isSelf: true } });
+    store.ingest(s, { t: 'conversation', conversation: { nativeId: '+2000', shape: 'direct', participants: ['+1000', '+2000'] } });
+    sigCid = hubId('cnv', 'signal', '+2000');
+
+    later = new SendLater(store, {
+      send: async (c, b) => {
+        sends.push({ cid: c, b });
+        return Response.json({ ok: true, accountId: b.accountId, messageId: `msg_${sends.length}` });
+      },
+      online: () => online,
+      files: (ids) => ids.map((i) => `${i}.png`),
+      dropFiles: (ids) => dropped.push(ids),
+      broadcast: () => {},
+      onReady: (v, triggerMsgId) => readies.push({ v, triggerMsgId }),
+      clock,
+    });
+  });
+  afterAll(() => store.db.close());
+
+  test('repeating schedule sends with distinct clientIds, keeps uploads until final run, then finishes done', async () => {
+    const before = sends.length;
+    const v = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Standup check-in',
+      attachments: ['rep1'],
+      repeat: { unit: 'daily', time: '09:00', tz: 'UTC', maxSends: 2 },
+    });
+    expect(v.dueAt).toBe(Date.UTC(2026, 10, 12, 9, 0));
+    expect(later.heldUploads().has('rep1')).toBe(true);
+
+    // First send at 09:00
+    t = Date.UTC(2026, 10, 12, 9, 0);
+    await later.tick();
+    expect(sends.length).toBe(before + 1);
+    expect(sends.at(-1)!.b).toMatchObject({ clientId: `${v.id}@0`, keepUploads: true });
+    expect(later.get(v.id)).toMatchObject({ state: 'waiting', sentCount: 1, dueAt: Date.UTC(2026, 10, 13, 9, 0) });
+    expect(later.heldUploads().has('rep1')).toBe(true);
+
+    // Second (final) send next day at 09:00
+    t = Date.UTC(2026, 10, 13, 9, 0);
+    await later.tick();
+    expect(sends.length).toBe(before + 2);
+    expect(sends.at(-1)!.b).toMatchObject({ clientId: `${v.id}@1` });
+    expect(sends.at(-1)!.b.keepUploads).toBeUndefined();
+    expect(later.get(v.id)).toMatchObject({ state: 'done', sentCount: 2 });
+    expect(later.heldUploads().has('rep1')).toBe(false);
+    later.cancel(v.id);
+  });
+
+  test('repeating schedule skips missed slots after downtime instead of burst-firing, and supports pause/resume', async () => {
+    const before = sends.length;
+    t = Date.UTC(2026, 10, 14, 8, 0);
+    const v = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Daily ping',
+      repeat: { unit: 'daily', time: '09:00', tz: 'UTC' },
+    });
+    // Offline for 3 days -> must skip missed slots, never burst-send
+    online = false;
+    t = Date.UTC(2026, 10, 17, 10, 0);
+    await later.tick();
+    expect(sends.length).toBe(before);
+    expect(later.get(v.id)).toMatchObject({ state: 'waiting', dueAt: Date.UTC(2026, 10, 18, 9, 0) });
+    expect(later.get(v.id)!.note).toContain('Skipped missed slot');
+    online = true;
+
+    // Pause prevents sending at due time; resume advances cleanly to next slot
+    expect(later.edit(v.id, { paused: true })).toMatchObject({ state: 'paused', note: 'Paused' });
+    t = Date.UTC(2026, 10, 18, 9, 0);
+    await later.tick();
+    expect(sends.length).toBe(before);
+    expect(later.edit(v.id, { paused: false })).toMatchObject({ state: 'waiting', dueAt: Date.UTC(2026, 10, 19, 9, 0) });
+    later.cancel(v.id);
+  });
+
+  test('noReply with onMiss=stop cancels immediately when peer replies; onMiss=skip skips one repeat turn', async () => {
+    const before = sends.length;
+    t = Date.UTC(2026, 10, 20, 8, 0);
+    const nudge = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Just checking in!',
+      dueAt: t + 60 * MIN,
+      conditions: [{ kind: 'noReply' }],
+      onMiss: 'stop',
+    });
+    const periodic = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Weekly bump',
+      repeat: { unit: 'daily', time: '09:00', tz: 'UTC' },
+      conditions: [{ kind: 'noReply' }],
+      onMiss: 'skip',
+    });
+
+    // Alice replies at 08:30
+    t = Date.UTC(2026, 10, 20, 8, 30);
+    store.ingest(store.account(acc)!, { t: 'message', message: { nativeId: 'm_alice1', conversation: 'c1', author: 'peer1', ts: t, body: 'Got it, thanks!' } });
+    await later.onMessage({ id: hubId('msg', 'discord', 'm_alice1'), conversationId: cid, authorId: peerId, ts: t, body: 'Got it, thanks!' });
+
+    // One-shot stopped immediately
+    expect(later.get(nudge.id)).toMatchObject({ state: 'done' });
+    expect(later.get(nudge.id)!.note).toContain('Alice replied');
+
+    // Periodic skips 09:00 today, then fires tomorrow at 09:00 when nobody replies
+    t = Date.UTC(2026, 10, 20, 9, 0);
+    await later.tick();
+    expect(sends.length).toBe(before);
+    expect(later.get(periodic.id)).toMatchObject({ state: 'waiting', dueAt: Date.UTC(2026, 10, 21, 9, 0) });
+    expect(later.get(periodic.id)!.note).toContain('Skipped: Alice replied');
+
+    t = Date.UTC(2026, 10, 21, 9, 0);
+    await later.tick();
+    expect(sends.length).toBe(before + 1);
+    // nudge finished > 24h earlier and was auto-pruned on list()
+    expect(later.get(nudge.id)).toBeNull();
+    later.cancel(periodic.id);
+  });
+
+  test('noSelfMessage stops when you already sent a message in the chat', async () => {
+    const before = sends.length;
+    t = Date.UTC(2026, 10, 22, 8, 0);
+    const v = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Dont forget!',
+      dueAt: t + 60 * MIN,
+      conditions: [{ kind: 'noSelfMessage' }],
+    });
+    t += 10 * MIN;
+    store.ingest(store.account(acc)!, { t: 'message', message: { nativeId: 'm_self1', conversation: 'c1', author: 'self1', ts: t, body: 'Already handled' } });
+    await later.onMessage({ id: hubId('msg', 'discord', 'm_self1'), conversationId: cid, authorId: selfId, ts: t, body: 'Already handled' });
+    expect(later.get(v.id)).toMatchObject({ state: 'done', note: 'Stopped: You already messaged here' });
+    t += 60 * MIN;
+    await later.tick();
+    expect(sends.length).toBe(before);
+    later.cancel(v.id);
+  });
+
+  test('online trigger waits until peer comes online, refuses non-presence network, and expires cleanly', async () => {
+    const before = sends.length;
+    t = Date.UTC(2026, 10, 23, 8, 0);
+    expect(() => later.create({ conversationId: sigCid, accountId: sigAcc, body: 'hi', trigger: { kind: 'online' } })).toThrow('does not report online status');
+
+    store.presenceNow.set(peerId, 'offline', [], acc, t);
+    const v = later.create({ conversationId: cid, accountId: acc, body: 'Got a minute?', trigger: { kind: 'online' }, expiresAt: t + 120 * MIN });
+    const expiring = later.create({ conversationId: cid, accountId: acc, body: 'Too late', trigger: { kind: 'online' }, expiresAt: t + 5 * MIN });
+    await later.tick();
+    expect(sends.length).toBe(before);
+
+    // Expire the short-lived one
+    t += 6 * MIN;
+    await later.tick();
+    expect(later.get(expiring.id)).toMatchObject({ state: 'done', note: 'Expired before sending' });
+
+    // Peer comes online -> fires immediately on onPresence
+    store.presenceNow.set(peerId, 'online', ['desktop'], acc, t);
+    await later.onPresence([{ identityId: peerId, state: 'online', at: t }]);
+    expect(sends.length).toBe(before + 1);
+    expect(later.get(v.id)).toMatchObject({ state: 'sent' });
+    later.cancel(expiring.id);
+  });
+
+  test('message trigger auto-replies safely: ignores self/bots/old messages, enforces cooldown, supports confirm', async () => {
+    const before = sends.length;
+    t = Date.UTC(2026, 10, 24, 10, 0);
+    const auto = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Guest wifi is sunshine42',
+      trigger: { kind: 'message', match: 'wifi', matchMode: 'contains', replyToTrigger: true, cooldownMs: 30 * MIN },
+      repeat: { unit: 'each' },
+      conditions: [{ kind: 'window', start: '09:00', end: '18:00', tz: 'UTC' }],
+    });
+
+    // Old message (before armedAt) ignored
+    await later.onMessage({ id: 'msg_old', conversationId: cid, authorId: peerId, ts: t - 1000, body: 'whats the wifi?' });
+    // Self message ignored
+    await later.onMessage({ id: 'msg_self', conversationId: cid, authorId: selfId, ts: t + 1000, body: 'wifi check' });
+    // Bot message ignored
+    await later.onMessage({ id: 'msg_bot', conversationId: cid, authorId: botId, ts: t + 2000, body: 'wifi status' });
+    // Non-matching text ignored
+    await later.onMessage({ id: 'msg_other', conversationId: cid, authorId: peerId, ts: t + 3000, body: 'hello there' });
+    expect(sends.length).toBe(before);
+
+    // Matching message from Alice fires and replies directly to it
+    t += 1 * MIN;
+    await later.onMessage({ id: 'msg_ask1', conversationId: cid, authorId: peerId, ts: t, body: 'Hey what is the WiFi password?' });
+    expect(sends.length).toBe(before + 1);
+    expect(sends.at(-1)!.b).toMatchObject({ body: 'Guest wifi is sunshine42', replyTo: 'msg_ask1', clientId: `${auto.id}@0` });
+
+    // Within 30m cooldown -> ignored
+    t += 5 * MIN;
+    await later.onMessage({ id: 'msg_ask2', conversationId: cid, authorId: peerId, ts: t, body: 'wifi again?' });
+    expect(sends.length).toBe(before + 1);
+
+    // Outside active window (19:00 UTC) -> ignored
+    t = Date.UTC(2026, 10, 24, 19, 0);
+    await later.onMessage({ id: 'msg_ask3', conversationId: cid, authorId: peerId, ts: t, body: 'wifi?' });
+    expect(sends.length).toBe(before + 1);
+
+    // Next day inside window, past cooldown -> fires again
+    t = Date.UTC(2026, 10, 25, 10, 0);
+    await later.onMessage({ id: 'msg_ask4', conversationId: cid, authorId: peerId, ts: t, body: 'wifi please' });
+    expect(sends.length).toBe(before + 2);
+    expect(sends.at(-1)!.b).toMatchObject({ replyTo: 'msg_ask4', clientId: `${auto.id}@1` });
+    later.cancel(auto.id);
+
+    // Confirm-before-sending holds and notifies instead of auto-sending, then sendNow sends with replyToTrigger
+    const confirmRule = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Sure, on my way!',
+      trigger: { kind: 'message', match: 'ready\\?', matchMode: 'regex', replyToTrigger: true },
+      confirm: true,
+    });
+    const beforeConfirm = sends.length;
+    const beforeReady = readies.length;
+    t += 2 * MIN;
+    await later.onMessage({ id: 'msg_ready_q', conversationId: cid, authorId: peerId, ts: t, body: 'Are you READY?' });
+    expect(sends.length).toBe(beforeConfirm);
+    expect(readies.length).toBe(beforeReady + 1);
+    expect(later.get(confirmRule.id)).toMatchObject({ state: 'held' });
+    expect(later.get(confirmRule.id)!.note).toContain('Alice wrote');
+    await later.sendNow(confirmRule.id);
+    expect(sends.length).toBe(beforeConfirm + 1);
+    expect(sends.at(-1)!.b).toMatchObject({ replyTo: 'msg_ready_q' });
+  });
+
+  test('quiet trigger waits until conversation has been silent for quietMs', async () => {
+    const before = sends.length;
+    t = Date.UTC(2026, 10, 26, 12, 0);
+    store.ingest(store.account(acc)!, { t: 'message', message: { nativeId: 'm_chatty', conversation: 'c1', author: 'peer1', ts: t, body: 'chatting' } });
+    const v = later.create({ conversationId: cid, accountId: acc, body: 'Topic change!', trigger: { kind: 'quiet', quietMs: 30 * MIN } });
+    t += 15 * MIN;
+    await later.tick();
+    expect(sends.length).toBe(before);
+    expect(later.get(v.id)!.note).toContain('Waiting for 30 min quiet');
+    t += 15 * MIN;
+    await later.tick();
+    expect(sends.length).toBe(before + 1);
+    expect(later.get(v.id)!.state).toBe('sent');
+  });
+
+  test('custom stopOn endings: keyword, reaction on last sent, presence, and calendar deadline', async () => {
+    const before = sends.length;
+    t = Date.UTC(2026, 10, 27, 8, 0);
+
+    // 1. Stop on keyword ("done") from others
+    const kw = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Checklist reminder',
+      repeat: { unit: 'daily', time: '09:00', tz: 'UTC' },
+      stopOn: [{ kind: 'keyword', match: 'done', who: 'others' }],
+    });
+    // Self saying "done" ignored when who=others
+    t += 5 * MIN;
+    await later.onMessage({ id: 'm_kw_self', conversationId: cid, authorId: selfId, ts: t, body: 'not done yet' });
+    expect(later.get(kw.id)!.state).toBe('waiting');
+    // Alice saying "All DONE!" stops it immediately
+    t += 5 * MIN;
+    await later.onMessage({ id: 'm_kw_peer', conversationId: cid, authorId: peerId, ts: t, body: 'All DONE!' });
+    expect(later.get(kw.id)).toMatchObject({ state: 'done' });
+    expect(later.get(kw.id)!.note).toContain('matched “done”');
+    later.cancel(kw.id);
+
+    // 2. Stop on ✅ reaction to the last sent message
+    const rx = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'React ✅ when complete',
+      repeat: { unit: 'daily', time: '09:00', tz: 'UTC' },
+      stopOn: [{ kind: 'reaction', emoji: '✅', on: 'lastSent', who: 'others' }],
+    });
+    t = Date.UTC(2026, 10, 27, 9, 0);
+    await later.tick();
+    expect(sends.length).toBe(before + 1);
+    const sentId = later.get(rx.id)!.messageId!;
+    // Reaction on another message or different emoji does not stop it
+    await later.onReaction({ conversationId: cid, messageId: 'msg_unrelated', authorId: peerId, key: '✅', ts: t + 1000 });
+    await later.onReaction({ conversationId: cid, messageId: sentId, authorId: peerId, key: '👀', ts: t + 2000 });
+    expect(later.get(rx.id)!.state).toBe('waiting');
+    // ✅ reaction on the last sent message stops it immediately
+    await later.onReaction({ conversationId: cid, messageId: sentId, authorId: peerId, key: '✅', ts: t + 3000 });
+    expect(later.get(rx.id)).toMatchObject({ state: 'done' });
+    expect(later.get(rx.id)!.note).toContain('reacted ✅');
+    later.cancel(rx.id);
+
+    // 3. Stop on presence (offline) and calendar deadline
+    store.presenceNow.set(peerId, 'online', ['desktop'], acc, t);
+    const pr = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Ping while online',
+      repeat: { unit: 'interval', every: 30 * MIN },
+      dueAt: t + 30 * MIN,
+      stopOn: [{ kind: 'presence', state: 'offline' }],
+    });
+    const cal = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Prep before demo',
+      repeat: { unit: 'daily', time: '10:00', tz: 'UTC' },
+      stopOn: [{ kind: 'calendar', title: 'Friday Demo', when: 'start', at: t + 20 * MIN }],
+    });
+    store.presenceNow.set(peerId, 'offline', [], acc, t + 5 * MIN);
+    await later.onPresence([{ identityId: peerId, state: 'offline', at: t + 5 * MIN }]);
+    expect(later.get(pr.id)).toMatchObject({ state: 'done', note: 'Stopped: They went offline' });
+    t += 20 * MIN;
+    await later.tick();
+    expect(later.get(cal.id)).toMatchObject({ state: 'done', note: 'Stopped: Friday Demo started' });
+    later.cancel(pr.id);
+    later.cancel(cal.id);
+  });
+
+  test('own echoed message, bots, pre-armed reactions, static presence, and imminent deadlines on body edit', async () => {
+    t = Date.UTC(2026, 10, 28, 8, 55);
+    // 1. Repeating rule with selfMessage + keyword(any) does NOT kill itself when its own echoed message arrives with ts > armed_at
+    const rep = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Daily standup ping',
+      repeat: { unit: 'daily', time: '09:00', tz: 'UTC' },
+      conditions: [{ kind: 'noSelfMessage' }],
+      stopOn: [
+        { kind: 'selfMessage' },
+        { kind: 'keyword', match: 'standup', who: 'any' },
+      ],
+    });
+    t = Date.UTC(2026, 10, 28, 9, 0);
+    await later.tick();
+    const sentId = later.get(rep.id)!.messageId!;
+    // Server echoes the rule's own message with +500ms clock skew, persisted in DB too
+    store.db
+      .query(`INSERT INTO message (id, network, native_id, conversation_id, author_id, ts, body) VALUES (?, 'discord', ?, ?, ?, ?, ?)`)
+      .run(sentId, `nat_${sentId}`, cid, selfId, t + 500, 'Daily standup ping');
+    await later.onMessage({ id: sentId, conversationId: cid, authorId: selfId, ts: t + 500, body: 'Daily standup ping' });
+    expect(later.get(rep.id)!.state).toBe('waiting');
+    // Next day's tick still fires (DB fallback in checkConditions & checkMessageStopsFallback also skips r.message_id)
+    const beforeNext = sends.length;
+    t = Date.UTC(2026, 10, 29, 9, 0);
+    await later.tick();
+    expect(sends.length).toBe(beforeNext + 1);
+    expect(later.get(rep.id)!.state).toBe('waiting');
+    later.cancel(rep.id);
+
+    // 2. Bot messages do not trip reply/keyword stop rules, and pre-armed / bot reactions do not trip reaction stop rules
+    t = Date.UTC(2026, 10, 30, 8, 0);
+    const botSafe = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Reminder',
+      repeat: { unit: 'daily', time: '09:00', tz: 'UTC' },
+      stopOn: [
+        { kind: 'reply' },
+        { kind: 'keyword', match: 'done', who: 'others' },
+        { kind: 'reaction', emoji: '✅', on: 'any', who: 'others' },
+      ],
+    });
+    await later.onMessage({ id: 'm_bot_1', conversationId: cid, authorId: botId, ts: t + 1000, body: 'done!' });
+    await later.onReaction({ conversationId: cid, messageId: 'm_old', authorId: peerId, key: '✅', ts: t - 5000 });
+    await later.onReaction({ conversationId: cid, messageId: 'm_bot_rx', authorId: botId, key: '✅', ts: t + 2000 });
+    expect(later.get(botSafe.id)!.state).toBe('waiting');
+    later.cancel(botSafe.id);
+
+    // 3. Presence stop ("until offline") ignores pre-existing offline state on tick() until a real transition occurs
+    store.presenceNow.set(peerId, 'offline', [], acc, t - 60_000);
+    const pr = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Ping',
+      repeat: { unit: 'interval', every: 30 * MIN },
+      dueAt: t + 30 * MIN,
+      stopOn: [{ kind: 'presence', state: 'offline' }],
+    });
+    t += 5 * MIN;
+    await later.tick();
+    expect(later.get(pr.id)!.state).toBe('waiting');
+    // Real transition: online -> offline stops it
+    store.presenceNow.set(peerId, 'online', ['desktop'], acc, t + 1000);
+    await later.onPresence([{ identityId: peerId, state: 'online', at: t + 1000 }]);
+    expect(later.get(pr.id)!.state).toBe('waiting');
+    store.presenceNow.set(peerId, 'offline', [], acc, t + 2000);
+    await later.onPresence([{ identityId: peerId, state: 'offline', at: t + 2000 }]);
+    expect(later.get(pr.id)).toMatchObject({ state: 'done', note: 'Stopped: They went offline' });
+    later.cancel(pr.id);
+
+    // 4. Editing body on a rule whose calendar stop is 30 seconds away succeeds
+    const calEdit = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Initial draft',
+      dueAt: t + 10 * MIN,
+      stopOn: [{ kind: 'calendar', title: 'Sync', when: 'start', at: t + 2 * MIN }],
+    });
+    t += 90_000; // calendar deadline is now 30s away
+    const edited = later.edit(calEdit.id, { body: 'Updated draft' });
+    expect(edited.body).toBe('Updated draft');
+    later.cancel(calEdit.id);
   });
 });
 
@@ -228,6 +666,26 @@ describe('the send passes silent and no-ping only where the account can', () => 
     expect(list.items.map((x) => x.id)).toEqual([v.id]);
     const del = await fetch(`http://127.0.0.1:${port}/api/scheduled/${v.id}`, { method: 'DELETE' });
     expect(del.status).toBe(200);
+
+    // Repeating + conditional schedule through HTTP routes, including pause/resume
+    const repRes = await post({
+      conversationId: dc,
+      body: 'Weekly check-in',
+      repeat: { unit: 'weekdays', time: '09:00', tz: 'UTC' },
+      conditions: [{ kind: 'noReply' }],
+      onMiss: 'skip',
+      confirm: true,
+    });
+    expect(repRes.status).toBe(200);
+    const rep = (await repRes.json()) as P.ScheduledSendView;
+    expect(rep).toMatchObject({ repeat: { unit: 'weekdays', time: '09:00', tz: 'UTC' }, conditions: [{ kind: 'noReply' }], onMiss: 'skip', confirm: true, state: 'waiting' });
+    const pausedRes = await fetch(`http://127.0.0.1:${port}/api/scheduled/${rep.id}`, { method: 'PATCH', body: JSON.stringify({ paused: true }) });
+    expect(pausedRes.status).toBe(200);
+    expect((await pausedRes.json()) as P.ScheduledSendView).toMatchObject({ state: 'paused', note: 'Paused' });
+    const resumedRes = await fetch(`http://127.0.0.1:${port}/api/scheduled/${rep.id}`, { method: 'PATCH', body: JSON.stringify({ paused: false }) });
+    expect(resumedRes.status).toBe(200);
+    expect((await resumedRes.json()) as P.ScheduledSendView).toMatchObject({ state: 'waiting', note: null });
+    expect((await fetch(`http://127.0.0.1:${port}/api/scheduled/${rep.id}`, { method: 'DELETE' })).status).toBe(200);
   });
 });
 

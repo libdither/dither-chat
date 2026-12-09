@@ -2709,14 +2709,19 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         // an input method's word: Safari sends it with isComposing false, but keyCode 229.
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && (!touchKeyboard() || e.ctrlKey || e.metaKey)) {
           e.preventDefault();
-          countKey('composer: send (Enter)');
-          submit();
+          if (extras.shelfOpen) {
+            countKey('composer: schedule (Enter)');
+            extras.submitShelf();
+          } else {
+            countKey('composer: send (Enter)');
+            submit();
+          }
         } else if (e.key === 'Escape' && !layerCount() && (edit || reply)) {
           e.preventDefault();
           countKey(`composer: cancel ${edit ? 'edit' : 'reply'} (Esc)`);
           if (edit) cancelEdit();
           else clearReply();
-        } else if (e.key === 'Escape' && !layerCount() && !chips.shown && !files.length) {
+        } else if (e.key === 'Escape' && !layerCount() && !extras.shelfOpen && !chips.shown && !files.length) {
           e.preventDefault();
           countKey('composer: leave box (Esc)');
           (e.currentTarget as HTMLTextAreaElement).blur();
@@ -2767,15 +2772,22 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       <Icon name={onEmojiTab ? 'keyboard' : 'smile'} size={onPhone ? 20 : 18} />
     </button>
   );
-  const recording = attaching && offer.record && !text.trim() && !files.length;
+  const recording = attaching && offer.record && !text.trim() && !files.length && !extras.shelfOpen;
   // The chat's disappearing timer is on: a stopwatch on whatever sits in send's place (Disappearing.tsx).
   // Send never takes the focus from the box: on a phone that would drop the keyboard after every message.
   const keepFocus = (e: MouseEvent) => e.preventDefault();
+  const primaryAct = extras.shelfOpen ? extras.submitShelf : submit;
+  const primaryDisabled = extras.shelfOpen ? !canSend || !extras.shelfAction || extras.shelfAction.disabled : !canSend;
+  const primaryIcon = extras.shelfOpen ? (extras.shelfAction?.icon ?? 'clock') : 'send';
+  const primaryLabel = extras.shelfOpen ? (extras.shelfAction?.label ?? 'Schedule') : 'Send';
+  const primaryTitle = extras.shelfOpen
+    ? `${primaryLabel} (Enter)`
+    : `${sendTitle ?? 'Send'}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''}`;
   const sendBtn = recording ? (
       <VoiceButton conversationId={targets.convId} onPhone={onPhone} voice={offer.voice} onSend={(f, voice) => sendMedia({ files: [f], ...(voice ? { media: { voice } } : {}) })} />
   ) : (
-    <button class={"send-btn"} data-track="send" disabled={!canSend} onMouseDown={keepFocus} onClick={submit} aria-label="Send" title={`${sendTitle ?? 'Send'}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''}`}>
-      <Icon name="send" size={17} />
+    <button class={"send-btn"} data-track={extras.shelfOpen ? 'send later (composer)' : 'send'} disabled={primaryDisabled} onMouseDown={keepFocus} onClick={primaryAct} aria-label={primaryLabel} title={primaryTitle}>
+      <Icon name={primaryIcon} size={17} />
     </button>
   );
   // On a phone, holding send opens the send menu (Send silently, Send later…); a right-click does with a mouse.
@@ -2786,20 +2798,20 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     return (
       <button
         class={`send-btn ${extras.silent ? 'silent' : ''}`}
-        data-track="send"
-        disabled={!canSend}
+        data-track={extras.shelfOpen ? 'send later (composer)' : 'send'}
+        disabled={primaryDisabled}
         onMouseDown={keepFocus}
-        onClick={submit}
+        onClick={primaryAct}
         {...sendHold}
         onContextMenu={(e) => {
           e.preventDefault();
           if (!matchMedia('(pointer: coarse)').matches) toggle();
         }}
-        aria-label="Send"
+        aria-label={primaryLabel}
         aria-haspopup="menu"
-        title={`${sendTitle ?? 'Send'}${extras.silent ? ', silently' : ''}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''} (hold for more ways to send)`}
+        title={extras.shelfOpen ? `${primaryLabel} (hold for more ways to send)` : `${sendTitle ?? 'Send'}${extras.silent ? ', silently' : ''}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''} (hold for more ways to send)`}
       >
-        <Icon name="send" size={17} />
+        <Icon name={primaryIcon} size={17} />
         {extras.silent && <Icon name="bellOff" size={10} class="send-badge" />}
         </button>
     );
@@ -2823,6 +2835,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       }}
     >
       <ScheduledStrip conversationId={targets.convId} />
+      {extras.shelf}
       {edit && (
         <div class="composer-reply">
           <Icon name="pencil" size={13} /> Editing your message
