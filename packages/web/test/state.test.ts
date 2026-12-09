@@ -13,7 +13,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
-import { resetSnapshotForTest } from '../src/snapshot.ts';
+import { pages, resetSnapshotForTest } from '../src/snapshot.ts';
 import { emptyDb } from '../src/syncmodel.ts';
 import { flush, reactionUsageRev } from '../src/versions.ts';
 import { login } from '../src/login.ts';
@@ -799,4 +799,41 @@ test('applyEvents space re-parenting wakes child conversations (or globalRulesRe
     convNamesRev: 1,
     reactionUsageRev: 1,
   });
+});
+
+test('a background glance on a kept page preserves kept open attribution on real open', async () => {
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+
+  pages.adopt([
+    {
+      schema: pages.schema,
+      key: 'c:cnv_kept',
+      text: JSON.stringify({ key: 'c:cnv_kept', messages: [], identities: [], quoted: [] }),
+    },
+  ]);
+
+  const seen: [string, string][] = [];
+  const hook = (key: string, from: string) => {
+    seen.push([key, from]);
+  };
+  state.openHooks.add(hook);
+  try {
+    await state.loadTimeline('c:cnv_kept', false, { glance: true });
+    expect(seen).toEqual([]);
+    await state.loadTimeline('c:cnv_kept');
+    await state.loadTimeline('c:cnv_kept');
+
+    await state.loadTimeline('c:cnv_cold', false, { glance: true });
+    await state.loadTimeline('c:cnv_cold');
+
+    expect(seen).toEqual([
+      ['c:cnv_kept', 'kept'],
+      ['c:cnv_kept', 'memory'],
+      ['c:cnv_cold', 'glance'],
+    ]);
+  } finally {
+    state.openHooks.delete(hook);
+  }
 });
