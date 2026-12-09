@@ -14,7 +14,7 @@ import { historyOf, type HistoryFocus } from '../messageHistory.ts';
 import { identityName, plainBody } from '../model.ts';
 import { phone, useLayer } from '../phone.ts';
 import { whenTitle } from '../reactions.ts';
-import { api, db, isSelfIdentity, metaRev, rev } from '../state.ts';
+import { absorbIdentities, api, db, isSelfIdentity, metaRev, rev } from '../state.ts';
 import { wordDiff, type Part } from '../wordDiff.ts';
 import { Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -100,7 +100,7 @@ function MessageHistory({ m, focus, onAll, page }: { m: P.MessageView; focus: Hi
   useEffect(() => {
     api<P.MessageHistoryView>(`/api/messages/${m.id}/history`).then(
       (x) => {
-        for (const i of x.identities) if (!db.identities.has(i.id)) db.identities.set(i.id, i);
+        absorbIdentities(x.identities, { overwrite: false, quietUnasked: true });
         setH(x);
       },
       () => setH({ versions: [{ body: m.body, at: m.editedTs ?? m.ts }], events: [], reactions: [], receipts: [], identities: [] }),

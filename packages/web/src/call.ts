@@ -15,7 +15,7 @@ import { AUTO_GATE_DB, type CallControl, type CallStatus, controlsFor, featuredP
 import { requestsOf } from './room.ts';
 import { playCallSound, preloadCallSounds, soundLog } from './callsounds.ts';
 import { selfName } from './model.ts';
-import { changed, db, isSelfIdentity, pref, toast } from './state.ts';
+import { absorbIdentities, db, isSelfIdentity, pref, toast } from './state.ts';
 
 export interface CallStats {
   /** Media bytes this device sent and received so far. */
@@ -427,8 +427,7 @@ async function onServer(m: P.CallServerMessage) {
       return;
     case 'state': {
       const st = m.state as P.CallState & { identities?: P.IdentityView[] };
-      for (const i of st.identities ?? []) db.identities.set(i.id, i);
-      if (st.identities?.length) changed('identity');
+      if (st.identities?.length) absorbIdentities(st.identities, { quietUnasked: true });
       const participants = st.participants.map((p) => {
         const native = db.identities.get(p.id)?.nativeId;
         const local = native ? speakingLocal.get(native) : undefined;

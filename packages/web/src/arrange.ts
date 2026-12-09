@@ -35,7 +35,7 @@ export const SORT_LABELS: Record<SortMode, string> = { manual: 'Manual', smart: 
 
 function setArrange(a: ArrangeSettings) {
   arrange.value = a;
-  if (syncSelfDisplay(a)) changed('meta');
+  if (syncSelfDisplay(a)) changed('shown', undefined, { identities: true });
   try {
     localStorage.setItem(ARRANGE_KEY, JSON.stringify(a));
   } catch {}

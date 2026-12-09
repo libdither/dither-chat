@@ -41,7 +41,7 @@ import {
   type RailEntry,
 } from '../model.ts';
 import { convPresence } from './PresenceDot.tsx';
-import { db, go, isSelfIdentity, mailRev, metaRev, pref, readMinute, rev, route, setPrefs, type InboxFilter } from '../state.ts';
+import { accountsRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, placesRev, pref, readMinute, rev, route, setPrefs, spacesRev, type InboxFilter } from '../state.ts';
 import { openPalette } from './Palette.tsx';
 import { INBOX_FILTERS } from '../ordering.ts';
 import { isGroupThread, listName, listSearch, searchIn, threadName, threadSnippet } from '../mail/model.ts';
@@ -222,7 +222,13 @@ const ConvRow = memo(function ConvRow({
   /** How loud its latest message was, 0 to 100 (docs/inbox.md "The loudness edge"): drawn while it is unread. */
   loud?: number;
 }) {
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  convRev(c.id).value;
+  if (c.parentId) convRev(c.parentId).value;
+  if (chat) for (const r of chat.routes) convRev(r.id).value;
   const u = chat ? chatUnread(chat.routes) : unreadOf(c);
   const lvl = effectiveLevel(c);
   const place = showPlace ? placeLine(c) : '';
@@ -323,8 +329,12 @@ function openChannelRow(channelId: string) {
 
 /** A thread under an open channel row: its name, its own unread count (red where it mentions you), and it opens the thread. */
 const ThreadSubRow = memo(function ThreadSubRow({ t, rowKey, active }: { t: P.ConversationView; rowKey: string; active: boolean }) {
-  // A rule or a mute changes no conversation: it draws again on the settings' version.
-  metaRev.value;
+  // Scoped subscriptions: names, accounts, broad rules, and this thread/parent.
+  identitiesRev.value;
+  accountsRev.value;
+  globalRulesRev.value;
+  convRev(t.id).value;
+  if (t.parentId) convRev(t.parentId).value;
   const u = unreadOf(t);
   const ctx = useMenu(() => conversationMenu(t));
   return (
@@ -367,7 +377,13 @@ function channelCount(c: P.ConversationView, threads: P.ConversationView[]) {
  * with something unread, listed or not.
  */
 const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread, latest, active, why, owedSince, needsP, estMin, loud }: { c: P.ConversationView; rowKey: string; parts: P.ConversationView[]; unread: P.ConversationView[]; latest: P.ConversationView; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null; loud?: number }) {
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  convRev(c.id).value;
+  for (const p of parts) convRev(p.id).value;
+  for (const u of unread) convRev(u.id).value;
   const n = channelCount(c, unread);
   const muted = parts.every((p) => unreadOf(p).muted);
   // The level the muted mark says: the latest listed part's, which is muted when the row is.
@@ -486,8 +502,11 @@ const sameChat = (a?: RowChat, b?: RowChat) => a === b || (!!a && !!b && a.perso
 const InboxRowView = memo(
   function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, estMin, latest, mailThreads = [], loud }: InboxRowProps) {
     if (conv && channel) {
-      // Whether a thread is muted is a setting: drawn again on the settings' version (`sameChannel` sees no change).
-      metaRev.value;
+      // Whether a thread is muted follows its own conversation/rule scope (`sameChannel` sees no change).
+      accountsRev.value;
+      globalRulesRev.value;
+      convRev(conv.id).value;
+      for (const t of channel.unread) convRev(t.id).value;
       const { fold, below } = channelFold(conv, rowKey, channel.unread, channel.open);
       return (
         <MarkableRow rowKey={rowKey} ids={ids} owedSince={owedSince} needsP={needsP} canNeed={!!latest} latest={latest} fold={fold} below={below}>
@@ -552,7 +571,7 @@ function mailRowMenu(t: P.MailThreadView, why?: string[]): MenuSpec {
  */
 const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP, estMin }: { id: string; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null }) {
   mailRev.value;
-  metaRev.value;
+  identitiesRev.value;
   const t = db.mail.threads.get(id);
   const ctx = useMenu(() => (t ? mailRowMenu(t, why) : null));
   if (!t) return null;
@@ -907,7 +926,10 @@ function walkFound(e: KeyboardEvent, list: HTMLElement | null) {
 
 /** `directs`: the person's direct conversations (directsOf), which change with each message where the person does not. */
 const PersonRow = memo(function PersonRow({ person, directs, active, onClick }: { person: P.PersonView; directs: P.ConversationView[]; active: boolean; onClick: () => void }) {
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  globalRulesRev.value;
+  for (const d of directs) convRev(d.id).value;
   const last = directs.reduce<P.ConversationView | null>((a, c) => (!a || (c.lastMessageAt ?? 0) > (a.lastMessageAt ?? 0) ? c : a), null);
   const u = sumUnread(directs);
   const { shown, more } = rowNets(directs);
@@ -1017,7 +1039,7 @@ function FindBox({ value, set, placeholder }: { value: string; set: (v: string) 
 const FIND: Record<PeopleFilter, string> = { chats: 'Filter people', friend: 'Filter friends', contact: 'Filter contacts', following: 'Filter follows' };
 
 export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
-  rev.value;
+  placesRev.value;
   // Friends, contacts and follows, where an account keeps such a list (docs/add.md "Relationships").
   const chips = peopleFilters(db.accounts.values());
   const filter = chips.find((f) => f.id === pref('peopleFilter'))?.id ?? 'chats';
@@ -1068,7 +1090,11 @@ function treeOpener(key: string, open: (c: P.ConversationView) => void) {
 
 /** A thread under its channel: drawn again only when it changes or is opened or left, not when another is. */
 const ThreadRow = memo(function ThreadRow({ t, active, depth, onOpen }: { t: P.ConversationView; active: boolean; depth: number; onOpen: (c: P.ConversationView) => void }) {
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  globalRulesRev.value;
+  convRev(t.id).value;
+  if (t.parentId) convRev(t.parentId).value;
   const tu = unreadOf(t);
   const ctx = useMenu(() => conversationMenu(t));
   return (
@@ -1100,7 +1126,11 @@ const foldKey = (id: string) => `chan:${id}`;
 
 /** A channel's own line: its name, count and fold. Not drawn again when one of its threads is opened or left. */
 const ChannelHead = memo(function ChannelHead({ c, folded, active, depth, onOpen, alsoIn, dots, unread, badge }: { c: P.ConversationView; folded?: boolean; active: boolean; depth: number; onOpen: (c: P.ConversationView) => void; alsoIn?: string[]; dots: boolean; unread: number; badge: number }) {
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  convRev(c.id).value;
   const muted = unreadOf(c).muted;
   const lvl = effectiveLevel(c);
   const ctx = useMenu(() => conversationMenu(c));
@@ -1180,7 +1210,7 @@ const ChannelRow = memo(function ChannelRow({ c, shownThreads, more = 0, folded,
  * otherwise stay as it was until something else moved.
  */
 function SpaceTree({ spaceId, active, onOpen, depth = 0, seen = new Set<string>(), dots }: { spaceId: string; active?: string; onOpen: (c: P.ConversationView) => void; depth?: number; seen?: Set<string>; dots?: boolean }) {
-  rev.value;
+  placesRev.value;
   if (seen.has(spaceId)) return null;
   const nextSeen = new Set(seen).add(spaceId);
   const kids = spaceChildren(spaceId);
@@ -1266,7 +1296,7 @@ function SpaceHeader({ space }: { space: P.SpaceView }) {
 }
 
 export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeConv?: string }) {
-  rev.value;
+  placesRev.value;
   const space = db.spaces.get(spaceId);
   if (!space) return <div class="sidebar-inner" />;
   return (
@@ -1282,7 +1312,7 @@ export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeC
 // ------------------------------------------------------------------ folders
 
 export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId: string; activeConv?: string; activePerson?: string }) {
-  rev.value;
+  placesRev.value;
   const found = db.folders.find((x) => x.id === folderId);
   if (!found) return <div class="sidebar-inner" />;
   const f = found;
@@ -1346,7 +1376,7 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
             const u = sumUnread(folderConvs(c));
             const n = folderLeaves(c).length;
             return (
-              <button class="row conv-row place-row" onClick={() => go({ view: 'folder', folder: c.id })} onContextMenu={onMenu(() => folderMenuSpec(c.id))}>
+              <button key={`folder:${c.id}`} class="row conv-row place-row" onClick={opener(`folder:${c.id}`, () => go({ view: 'folder', folder: c.id }))} onContextMenu={onMenu(() => folderMenuSpec(c.id))}>
                 <span class="row-avatar">
                   {c.icon ? (
                     <span class="folder-row-icon" style={{ '--folder': c.color ?? '#8b93a7' } as any}>
@@ -1375,7 +1405,7 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
             const collapsed = isCollapsed(key);
             const u = spaceUnread(s.id);
             return (
-              <div class="folder-space">
+              <div key={`space:${s.id}`} class="folder-space">
                 <button class="folder-space-head" onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !collapsed } })} onContextMenu={onMenu(() => spaceMenu(s))}>
                   <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} />
                   <Avatar id={s.id} name={s.name} url={s.icon} size={22} square network={s.network} />
@@ -1389,10 +1419,10 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
           }
           if (it.kind === 'person') {
             const p = db.persons.get(it.id);
-            return p ? <PersonRow person={p} directs={directsOf(p.id)} active={p.id === activePerson} onClick={() => go({ view: 'folder', folder: f.id, person: p.id })} /> : null;
+            return p ? <PersonRow key={`person:${p.id}`} person={p} directs={directsOf(p.id)} active={p.id === activePerson} onClick={opener(`folder:${f.id}:p:${p.id}`, () => go({ view: 'folder', folder: f.id, person: p.id }))} /> : null;
           }
           const c = db.conversations.get(it.id);
-          return c && visibleConv(c) ? <ConvRow c={c} active={c.id === activeConv} onClick={() => open(c)} /> : null;
+          return c && visibleConv(c) ? <ConvRow key={`conv:${c.id}`} c={c} active={c.id === activeConv} onClick={opener(`folder:${f.id}:c:${c.id}`, () => go({ view: 'folder', folder: f.id, conv: c.id }))} /> : null;
   }
 }
 
@@ -1415,7 +1445,7 @@ function ShelfRow({ list, n, open, frozen }: { list: string; n: number; open: bo
 
 const spacesDrop = arrangeDrop(dropPlace);
 function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean }) {
-  rev.value; // its count changes with each message and read, not `e`
+  placesRev.value; // its count changes with each message and read, not `e` or `attention` rescores
   const label = placeLabel(e.key);
   const folderId = e.kind === 'folder' ? e.folder.id : undefined;
   const props = dragProps({
@@ -1472,7 +1502,7 @@ function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean 
 }
 
 export function SpacesSidebar() {
-  rev.value;
+  placesRev.value;
   const hidden = railEntries('hidden');
   const scroll = useRef<HTMLDivElement>(null);
   useFlip(scroll, snapshot.value.v);

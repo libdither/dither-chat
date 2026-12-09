@@ -7,7 +7,7 @@ import { GLYPH } from '../brand.ts';
 import { linkParts } from '../links.ts';
 import { hueOf, initials } from '../format.ts';
 import { annotateAccounts, netColor, netName, usualAccount } from '../model.ts';
-import { db, go, metaRev, pref } from '../state.ts';
+import { accountsRev, convNamesRev, db, go, pref } from '../state.ts';
 import { phone, slideAway, useLayer, useSheetDrag } from '../phone.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
@@ -57,11 +57,12 @@ export const dotsLook = (network: P.Network, accountIds: string[]) =>
 
 /**
  * What every AccountDots draws from, as a string: whether each network's chats are annotated, its usual account, and
- * each account's colour and label. It follows `metaRev`, and the dots draw again only when it changes, not for every
- * name, rule or status that moves `metaRev` (docs/perf.md "What redraws").
+ * each account's colour and label. It follows `accountsRev` and `convNamesRev`, and the dots draw again only when it
+ * changes, not for every name, rule or status (docs/perf.md "What redraws").
  */
 const dotsSource = computed(() => {
-  metaRev.value;
+  accountsRev.value;
+  convNamesRev.value;
   const accs = [...db.accounts.values()];
   const nets = [...new Set(accs.map((a) => a.network))].map((n) => `${n} ${annotateAccounts(n)} ${usualAccount(n)}`);
   return `${nets.join('|')}#${accs.map((a) => `${a.id} ${a.color} ${a.label}`).join('|')}`;

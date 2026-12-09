@@ -2,7 +2,7 @@ import { startRetention } from '../history.ts';
 import type * as P from '@dither-chat/protocol';
 import { Fragment } from 'preact';
 import { accountsNeedingYou, convTitle, directsOf, folderConvs, folderLeaves, people, inboxBadge, placePref, spaceUnread, sumUnread, netName, unreadOf, visibleConv, type RailEntry } from '../model.ts';
-import { db, go, markAllRead, patchPlaces, pref, rev, route, type Route } from '../state.ts';
+import { db, go, markAllRead, patchPlaces, placesRev, pref, route, type Route } from '../state.ts';
 import { memo } from './memo.ts';
 import { updateReady } from '../pwa.ts';
 import { connectionAllows, schedulePreload } from '../link.ts';
@@ -207,8 +207,8 @@ function routeIn(f: P.FolderView, r: Route): boolean {
 
 /** A folder in the rail; `parent` when it sits inside another folder (one level). */
 function RailFolder({ folder: f, route: r, parent }: { folder: P.FolderView; route: Route; parent?: string }) {
-  // It reads the shelf's signal, so signals would skip it when its props stay the same: it follows `rev` itself.
-  rev.value;
+  // It reads the shelf's signal, so signals would skip it when its props stay the same: it follows `placesRev` itself.
+  placesRev.value;
   const u = sumUnread(folderConvs(f));
   const open = placePref('folder', f.id).open;
   // A closed folder stands in for what is open inside it, as Discord's does.
@@ -353,7 +353,7 @@ function useMailChunk() {
  * mentioned you there and you have not looked; never for likes or follows.
  */
 function RailFeed({ active }: { active: boolean }) {
-  rev.value;
+  placesRev.value;
   const feeds = [...db.conversations.values()].filter((c) => c.variant === 'feed');
   if (!feeds.length && ![...db.accounts.values()].some((a) => POST_NETWORKS.includes(a.network))) return null;
   const said = feeds.reduce((n, c) => n + c.vantages.reduce((m, v) => m + (v.mentions ?? 0), 0), 0);
@@ -385,7 +385,7 @@ function RailCalendar({ active }: { active: boolean }) {
 }
 
 export function Rail() {
-  rev.value;
+  placesRev.value;
   useMailChunk();
   const r = route.value;
   const priorityCount = inboxBadge() + accountsNeedingYou().length;

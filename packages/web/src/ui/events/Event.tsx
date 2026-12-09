@@ -14,7 +14,7 @@ import { Fragment, h } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
-import { api, db, go, openProfile } from '../../state.ts';
+import { absorbIdentities, api, go, openProfile } from '../../state.ts';
 import type { Kit } from '../feed/lazy.tsx';
 import './events.css';
 import { dateBlock, eventWhen, eventWhere, goingLine, rsvpChoices, rsvpWords } from './eventfmt.ts';
@@ -139,7 +139,7 @@ export function EventView({ network, event, kit, onBack }: { network: P.Network;
   const [asking, setAsking] = useState<P.EventRsvpChoice | null>(null);
   const [sending, setSending] = useState(false);
   const take = (v: P.EventPageView) => {
-    v.identities.forEach((i) => db.identities.set(i.id, i));
+    absorbIdentities(v.identities, { quietUnasked: true });
     setSt({ s: 'ok', v });
   };
   useEffect(() => {

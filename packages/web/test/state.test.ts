@@ -538,3 +538,108 @@ test('reconnect performs incremental /api/sync, flushes queued offline sends, an
   expect(state.db.sync?.seq).toBe(50);
   expect(state.db.conversations.get('cnv_1')?.vantages[0]?.unread).toBe(5);
 });
+
+test('applyEvents isolates scoped signals: usage stays off rev, conv/rule updates stay scoped, and removals evict', () => {
+  const count = (fn: () => void, signals: Record<string, { value: number }>) => {
+    const seen: Record<string, number> = {};
+    const stops = Object.entries(signals).map(([k, s]) => {
+      seen[k] = -1;
+      return effect(() => void (s.value, seen[k]++));
+    });
+    fn();
+    flush();
+    stops.forEach((stop) => stop());
+    return seen;
+  };
+
+  state.applyBootstrap({
+    ...makeBootstrap(1),
+    conversations: [
+      makeConv('cnv_a', 0),
+      { ...makeConv('cnv_b', 0), peerPersonId: 'per_other' } as unknown as P.ConversationView,
+      { ...makeConv('cnv_thread', 0), shape: 'thread', parentId: 'cnv_a' } as unknown as P.ConversationView,
+    ],
+  });
+  flush();
+
+  const revA = state.convRev('cnv_a');
+  const revB = state.convRev('cnv_b');
+  const revThread = state.convRev('cnv_thread');
+
+  // 1. Background usage & arrange events never bump rev or any db revision signal.
+  const usageSeen = count(
+    () => {
+      state.applyEvents([
+        { t: 'usage', entries: [] } as unknown as P.ClientEvent,
+        { t: 'arrange', arrange: {} } as unknown as P.ClientEvent,
+      ]);
+    },
+    { rev: state.rev, metaRev: state.metaRev, revA, revB, identitiesRev: state.identitiesRev, rulesRev: state.rulesRev },
+  );
+  expect(usageSeen).toEqual({ rev: 0, metaRev: 0, revA: 0, revB: 0, identitiesRev: 0, rulesRev: 0 });
+
+  // 2. Updating conversation A bumps convRev('cnv_a') and not convRev('cnv_b') or identitiesRev/rulesRev.
+  const convSeen = count(
+    () => {
+      state.applyEvents([{ t: 'conversation', conversation: makeConv('cnv_a', 3) }]);
+    },
+    { revA, revB, identitiesRev: state.identitiesRev, rulesRev: state.rulesRev, accountsRev: state.accountsRev },
+  );
+  expect(convSeen).toEqual({ revA: 1, revB: 0, identitiesRev: 0, rulesRev: 0, accountsRev: 0 });
+
+  // 3. A conversation-scoped rule on cnv_a wakes rulesRev, convRev('cnv_a'), and its thread, not cnv_b or identitiesRev/globalRulesRev.
+  const convRuleSeen = count(
+    () => {
+      state.applyEvents([{ t: 'rules', rules: [{ id: 'r1', scope: 'conversation', target: 'cnv_a', level: 'none' } as P.RuleView] }]);
+    },
+    { revA, revB, revThread, rulesRev: state.rulesRev, globalRulesRev: state.globalRulesRev, identitiesRev: state.identitiesRev },
+  );
+  expect(convRuleSeen).toEqual({ revA: 1, revB: 0, revThread: 1, rulesRev: 1, globalRulesRev: 0, identitiesRev: 0 });
+
+  // 4. A person-scoped rule wakes only rulesRev, never convRev or globalRulesRev.
+  const personRuleSeen = count(
+    () => {
+      state.applyEvents([
+        {
+          t: 'rules',
+          rules: [
+            { id: 'r1', scope: 'conversation', target: 'cnv_a', level: 'none' } as P.RuleView,
+            { id: 'r2', scope: 'person', target: 'per_alice', level: 'all' } as P.RuleView,
+          ],
+        },
+      ]);
+    },
+    { revA, revB, rulesRev: state.rulesRev, globalRulesRev: state.globalRulesRev, identitiesRev: state.identitiesRev },
+  );
+  expect(personRuleSeen).toEqual({ revA: 0, revB: 0, rulesRev: 1, globalRulesRev: 0, identitiesRev: 0 });
+
+  // 5. Pure attention rescores (e.g. visit counted) bump rev for the inbox without waking placesRev or convRev.
+  const attnSeen = count(
+    () => {
+      state.applyEvents([{ t: 'attention', items: [{ id: 'cnv_a', kind: 'conversation', score: 0.9, needs: false, reasons: [], owedSince: null, at: 1 } as unknown as P.AttentionView], removed: [] }]);
+    },
+    { rev: state.rev, placesRev: state.placesRev, revA, revB },
+  );
+  expect(attnSeen).toEqual({ rev: 1, placesRev: 0, revA: 0, revB: 0 });
+
+  // 6. Opening a folder (placePrefs onlyOpens) bumps placesRev without waking spacesRev or convRev.
+  state.applyEvents([{ t: 'placePrefs', prefs: [{ kind: 'folder', id: 'f1', position: 0, pinned: false, hidden: false, open: false, railed: false }] }]);
+  flush();
+  const openSeen = count(
+    () => {
+      state.applyEvents([{ t: 'placePrefs', prefs: [{ kind: 'folder', id: 'f1', position: 0, pinned: false, hidden: false, open: true, railed: false }] }]);
+    },
+    { placesRev: state.placesRev, spacesRev: state.spacesRev, revA },
+  );
+  expect(openSeen).toEqual({ placesRev: 1, spacesRev: 0, revA: 0 });
+
+  // 7. Removing cnv_b notifies its signal then evicts it so convRevs does not leak.
+  const removedSeen = count(
+    () => {
+      state.applyEvents([{ t: 'conversation.removed', id: 'cnv_b' }]);
+    },
+    { revA, revB },
+  );
+  expect(removedSeen).toEqual({ revA: 0, revB: 1 });
+  expect(state.db.conversations.has('cnv_b')).toBe(false);
+});

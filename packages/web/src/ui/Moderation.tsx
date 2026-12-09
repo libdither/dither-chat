@@ -10,7 +10,7 @@ import { modVerb, spanLabel } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import { fullTime } from '../format.ts';
 import { identityName, netName } from '../model.ts';
-import { api, db, go, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
+import { absorbIdentities, api, db, go, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
 import type { MenuEntry } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
 import { Card } from './ProfileShell.tsx';
@@ -117,7 +117,7 @@ export function ModerationCard({ view, onDone }: { view: P.AboutView; onDone: (v
     setLoading(true);
     try {
       const v = await api<P.BansView>(`${base(view)}/bans${view.accountId ? `?account=${encodeURIComponent(view.accountId)}` : ''}`);
-      for (const i of v.identities) db.identities.set(i.id, i);
+      absorbIdentities(v.identities, { quietUnasked: true });
       setBans(v);
     } catch (e) {
       toast({ kind: 'error', title: 'Could not read the banned', body: (e as Error).message });

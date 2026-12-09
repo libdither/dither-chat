@@ -15,7 +15,11 @@ function runCheck(componentSource: string) {
       export const rev: Signal<number> = { value: 0 };
       export const metaRev: Signal<number> = { value: 0 };
       export const presenceRev: Signal<number> = { value: 0 };
+      export const identitiesRev: Signal<number> = { value: 0 };
+      export const accountsRev: Signal<number> = { value: 0 };
       export function timelineRev(_key: string): Signal<number> { return rev; }
+      export function convRev(_id: string): Signal<number> { return rev; }
+      export function reactionScopeRev(_id: string): Signal<number> { return rev; }
     `,
     '/virtual/src/memo.ts': `
       export function memo<P>(c: (p: P) => any) { return c; }
@@ -138,5 +142,31 @@ describe('check-redraws memo() and memoOn() coverage', () => {
       );
     `);
     expect(res.found).toEqual(['Test.tsx LookReadsDb']);
+  });
+
+  test('recognizes scoped domain and per-conversation change signals', () => {
+    const res = runCheck(`
+      import { db } from './store.ts';
+      import { accountsRev, convRev, identitiesRev, reactionScopeRev } from './versions.ts';
+      import { memo } from './memo.ts';
+
+      export const ScopedConv = memo(function ScopedConv({ id }: { id: string }) {
+        convRev(id).value;
+        return <span>{db.items.get(id)}</span>;
+      });
+
+      export const ScopedDomain = memo(function ScopedDomain({ id }: { id: string }) {
+        identitiesRev.value;
+        accountsRev.value;
+        return <span>{db.items.get(id)}</span>;
+      });
+
+      export const ScopedReaction = memo(function ScopedReaction({ id }: { id: string }) {
+        reactionScopeRev(id).value;
+        return <span>{db.items.get(id)}</span>;
+      });
+    `);
+    expect(res.found).toEqual([]);
+    expect(res.problems).toEqual([]);
   });
 });

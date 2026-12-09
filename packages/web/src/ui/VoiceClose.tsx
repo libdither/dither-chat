@@ -9,8 +9,7 @@ import type * as P from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { ago, fullTime } from '../format.ts';
 import { authorName, communitiesOf, convTitle, faceOf, identityName, netName } from '../model.ts';
-import { api, db, go, isSelfIdentity, metaRev, openProfile, rev } from '../state.ts';
-import { changed } from '../versions.ts';
+import { absorbIdentities, api, db, go, isSelfIdentity, metaRev, openProfile, rev } from '../state.ts';
 import { Avatar, NetGlyph } from './bits.tsx';
 import { Card } from './ProfileShell.tsx';
 
@@ -33,9 +32,7 @@ function useLoad<T>(path: string, pick: (r: any) => T): T | undefined {
     api<{ identities: P.IdentityView[] }>(path).then(
       (r) => {
         if (!live) return;
-        let any = false;
-        for (const i of r.identities) if (!db.identities.has(i.id)) (db.identities.set(i.id, i), (any = true));
-        if (any) changed('identity');
+        absorbIdentities(r.identities, { overwrite: false, quietUnasked: true });
         setV(pick(r));
       },
       () => live && setV(pick({})),

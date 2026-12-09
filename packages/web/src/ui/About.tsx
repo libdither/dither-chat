@@ -8,7 +8,7 @@ import type * as P from '@dither-chat/protocol';
 import { ABOUT_LABEL, ABOUT_RULES, durationLabel, HISTORY_LABEL, JOIN_RULE_LABEL, WHO_LABEL } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { authorName, identityName, plainBody } from '../model.ts';
-import { api, db, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
+import { absorbIdentities, api, db, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
 import { Avatar } from './bits.tsx';
 import { groups, Menuable, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
 import { noteTimer } from './Disappearing.tsx';
@@ -91,7 +91,7 @@ export function useAbout(target: AboutTarget) {
   const path = `/api/${target.kind === 'space' ? 'spaces' : 'conversations'}/${target.id}/about`;
 
   const show = (v: P.AboutView) => {
-    for (const i of v.identities ?? []) db.identities.set(i.id, i);
+    if (v.identities?.length) absorbIdentities(v.identities, { quietUnasked: true });
     if (!v.stale) noteTimer(v);
     setView(v);
   };

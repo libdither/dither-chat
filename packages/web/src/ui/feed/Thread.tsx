@@ -22,7 +22,7 @@ import { Fragment, h } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { api, db, loadTimeline, openProfile, timelineKey, timelines } from '../../state.ts';
+import { absorbIdentities, api, loadTimeline, openProfile, timelineKey, timelines } from '../../state.ts';
 import { timelineRev } from '../../versions.ts';
 import type { Kit } from './lazy.tsx';
 import { PostActions, type AnswerCtx } from './Actions.tsx';
@@ -241,7 +241,7 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
     ('message' in src ? api<P.PostThreadView>(`/api/messages/${encodeURIComponent(src.message)}/thread`) : readThread(src.network, src.post)).then(
       (v) => {
         if (!live) return;
-        v.identities.forEach((i) => db.identities.has(i.id) || db.identities.set(i.id, i));
+        absorbIdentities(v.identities, { overwrite: false, quietUnasked: true });
         setT(v);
       },
       (e) => live && setError((e as Error).message),
@@ -281,7 +281,7 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
     setMore('loading');
     api<P.PostThreadView>(`/api/posts/${t.network}/${t.post}/thread?cursor=${encodeURIComponent(t.more)}`).then(
       (v) => {
-        v.identities.forEach((i) => db.identities.has(i.id) || db.identities.set(i.id, i));
+        absorbIdentities(v.identities, { overwrite: false, quietUnasked: true });
         // A page with nothing not shown yet is put in at once: its cursor (none, at the end) takes the button away.
         const seen = new Set(t.replies.flat().map((p) => p.id));
         if (wantMore.current || !v.replies.flat().some((p) => !seen.has(p.id))) showPage(v);
@@ -349,7 +349,7 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
     return api<P.PostThreadView>(`/api/posts/${t.network}/${id}/thread`).then(
       (v) => {
         if (v.stored) return fail(v.stored);
-        v.identities.forEach((i) => db.identities.has(i.id) || db.identities.set(i.id, i));
+        absorbIdentities(v.identities, { overwrite: false, quietUnasked: true });
         const got = [...v.replies.flat(), ...(v.logged ?? [])];
         // Nothing X shows under it (what it counts and never shows stays hidden): no button that never ends.
         if (want.current.has(id) || !got.some((p) => p.replyTo?.id === id)) showUnder(id, got);

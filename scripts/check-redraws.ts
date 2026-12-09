@@ -35,9 +35,27 @@ const KNOWN_FILE = join(import.meta.dir, 'redraws-known.json');
 
 /** The data no signal stands for, and the signals that move when it changes, by the file that declares them. */
 const DATA: Record<string, Set<string>> = { 'store.ts': new Set(['db', 'timelines', 'quoted']) };
-const VERSIONS: Record<string, Set<string>> = { 'versions.ts': new Set(['rev', 'metaRev', 'mailRev', 'presenceRev']) };
-/** Called, these give a change signal: `timelineRev(key).value`. */
-const VERSION_FNS: Record<string, Set<string>> = { 'versions.ts': new Set(['timelineRev']) };
+const VERSIONS: Record<string, Set<string>> = {
+  'versions.ts': new Set([
+    'rev',
+    'metaRev',
+    'placesRev',
+    'mailRev',
+    'presenceRev',
+    'identitiesRev',
+    'accountsRev',
+    'spacesRev',
+    'rulesRev',
+    'globalRulesRev',
+    'requestsRev',
+    'convNamesRev',
+    'reactionUsageRev',
+  ]),
+};
+/** Called, these give a change signal: `timelineRev(key).value`, `convRev(id).value`, `reactionScopeRev(id).value`. */
+const VERSION_FNS: Record<string, Set<string>> = {
+  'versions.ts': new Set(['timelineRev', 'convRev', 'reactionScopeRev']),
+};
 
 type Fn = ts.FunctionLikeDeclaration;
 const isFn = (n: ts.Node): n is Fn =>

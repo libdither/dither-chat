@@ -1,13 +1,15 @@
 /**
  * What changed, and the signals components read to re-render because of it (docs/perf.md).
  *
- * - `rev`, the list: anything in `db` or the inbox. The sidebars, the rail and the panes read it.
- * - `metaRev`, names and settings: everything but a conversation's last message and unread counts, the inbox
- *   ranking and the inbox itself. What a message or a sidebar row shows beyond its own object reads this, so a
- *   message arriving re-renders its row and not every row.
- * - `timelineRev(key)`, one per timeline: its messages, its loading and what replies in it quote.
- * - `mailRev`, mail (docs/mail.md): its accounts, threads, lists and what the reader has loaded. Mail moving leaves the
- *   chat lists alone, and chat moving leaves mail alone.
+ * - `rev`, the list: anything in `db` or the inbox (never `usage`/`arrange`, `presence`, or `mail.*`).
+ * - `metaRev`, names and settings: coarse compatibility signal for non-hot views.
+ * - Scoped domain signals: `identitiesRev` (identities, people, self-display), `accountsRev` (accounts and manager),
+ *   `spacesRev` (spaces, edges, folders, place settings), `rulesRev` (any notification rule), `globalRulesRev`
+ *   (broad rules affecting many conversations), `requestsRev` (open requests), `convNamesRev` (conversation names
+ *   and membership for room links), `reactionUsageRev` (quick-reaction ordering).
+ * - Scoped entity signals: `convRev(id)` (one per conversation, evicted when conversations disappear),
+ *   `reactionScopeRev(id)` (one per conversation's reaction scope), `timelineRev(key)` (one per timeline).
+ * - `mailRev`, mail (docs/mail.md): its accounts, threads, lists and what the reader has loaded.
  * - `presenceRev`, status dots (presence.ts): only the dots read it.
  * - `minute`, the clock: what says how long ago something was (`readMinute`).
  *
@@ -21,7 +23,28 @@ export const metaRev = signal(0);
 export const mailRev = signal(0);
 /** Status dots: moves when `db.presence` changes (presence.ts). Only the dots read it, so lists stay as they are. */
 export const presenceRev = signal(0);
+/** Identities, people, and self-display mode: what draws names and faces without reacting to rules or place settings. */
+export const identitiesRev = signal(0);
+/** Connected accounts and dither-accounts manager status. */
+export const accountsRev = signal(0);
+/** Spaces, space edges, folders, and place settings. */
+export const spacesRev = signal(0);
+/** Notification rules across all scopes (including person and keyword rules). */
+export const rulesRev = signal(0);
+/** Broad notification rules (account, network, global, or large spaces) that affect many conversations at once. */
+export const globalRulesRev = signal(0);
+/** Open message/friend requests. */
+export const requestsRev = signal(0);
+/** Conversation names and membership, for `<#id>` room links and fallback creation watches. */
+export const convNamesRev = signal(0);
+/** Spaces, folders, conversations, accounts, and people — everything `rev` moves for except pure `attention` rescores, `unasked` strangers, and `devices`. */
+export const placesRev = signal(0);
+/** Reaction usage ordering (quick reactions bar). */
+export const reactionUsageRev = signal(0);
+
 const timelineRevs = new Map<string, Signal<number>>();
+const convRevs = new Map<string, Signal<number>>();
+const reactionScopeRevs = new Map<string, Signal<number>>();
 
 let version = 0;
 /** Moves on every change to `db` at once, before the signals do: memos keyed on it are never stale. */
@@ -67,6 +90,9 @@ export const metaDataVersion = () => metaVersion;
 let mailVersion = 0;
 /** The same for mail (`mailChanged`): the inbox's mail rows are memoized on both. */
 export const mailDataVersion = () => mailVersion;
+let accountsVersion = 0;
+/** Synchronous counter for `db.accounts` changes (used by model.ts `accountsNeedingYou`). */
+export const accountsDataVersion = () => accountsVersion;
 
 export function timelineRev(key: string): Signal<number> {
   let s = timelineRevs.get(key);
@@ -74,23 +100,98 @@ export function timelineRev(key: string): Signal<number> {
   return s;
 }
 
-const dirty = { list: false, meta: false, all: false, mail: false, keys: new Set<string>() };
+/** Per-conversation revision signal: moves when this conversation, its threads, or its notification rule changes. */
+export function convRev(id: string): Signal<number> {
+  let s = convRevs.get(id);
+  if (!s) convRevs.set(id, (s = signal(0)));
+  return s;
+}
+
+/** Per-conversation reaction-scope signal: moves only when reactionContext changes what this conversation allows. */
+export function reactionScopeRev(id: string): Signal<number> {
+  let s = reactionScopeRevs.get(id);
+  if (!s) reactionScopeRevs.set(id, (s = signal(0)));
+  return s;
+}
+
+/** Current count of live per-conversation revision signals (for verify-memory.ts and tests). */
+export const convRevsSize = () => convRevs.size;
+/** Current count of live per-conversation reaction-scope signals (for verify-memory.ts and tests). */
+export const reactionScopeRevsSize = () => reactionScopeRevs.size;
+
+/** Remove scoped signals for conversations no longer present in `live` (called on full bootstrap). */
+export function pruneConvRevs(live: ReadonlyMap<string, unknown>) {
+  for (const id of convRevs.keys()) if (!live.has(id)) convRevs.delete(id);
+  for (const id of reactionScopeRevs.keys()) if (!live.has(id)) reactionScopeRevs.delete(id);
+}
+
+/** Fine-grained domain/entity dirty flags accompanying a `changed()` call. */
+export interface ScopedChanges {
+  convs?: ReadonlySet<string>;
+  allConvs?: boolean;
+  identities?: boolean;
+  accounts?: boolean;
+  spaces?: boolean;
+  rules?: boolean;
+  globalRules?: boolean;
+  requests?: boolean;
+  convNames?: boolean;
+  reactionUsage?: boolean;
+  /** True when only `db.attention` scores changed (leaves `placesRev` and `convRev` still). */
+  attentionOnly?: boolean;
+}
+
+const dirty = {
+  list: false,
+  places: false,
+  meta: false,
+  all: false,
+  mail: false,
+  identities: false,
+  accounts: false,
+  spaces: false,
+  rules: false,
+  globalRules: false,
+  requests: false,
+  convNames: false,
+  reactionUsage: false,
+  allConvs: false,
+  keys: new Set<string>(),
+  convs: new Set<string>(),
+  evictConvs: new Set<string>(),
+  reactionScopes: new Set<string>(),
+};
 let scheduled = false;
 
 /**
+ * Mark a removed conversation for eviction: notifies any current subscriber on the next flush, then deletes its
+ * per-conversation signals so deleted conversations never accumulate in memory.
+ */
+export function evictConv(id: string) {
+  dirty.convs.add(id);
+  dirty.evictConvs.add(id);
+  schedule();
+}
+
+/**
  * Something in `db` changed. 'meta': names or settings too, not only a conversation's last message and counts.
- * 'shown': only how things already where they are look (people's names and pictures, what a message's reaction row
- * offers), which moves `metaRev` but not what is where. 'open': only which folders are open, which moves what is where
- * (`metaDataVersion`) but nothing a message or a row shows, so `metaRev` stays and the rail draws it from `rev`.
+ * 'shown': only how things already where they are look (people's names and pictures), which moves `metaRev` but not
+ * what is where. 'open': only which folders are open, which moves what is where (`metaDataVersion`) but nothing a
+ * message or a row shows, so `metaRev` stays and the rail draws it from `rev`.
  * 'identity': only identities, the names and pictures of who wrote: as 'shown', but `placesDataVersion` stays.
- * 'unasked': only identities nothing had asked for (state.ts `putIdentity`): nothing drawn shows them, so `rev` moves,
- * for what lists everyone, and `metaRev` and `placesDataVersion` stay.
+ * 'unasked': only identities nothing had asked for (store.ts `absorbIdentities`): nothing drawn shows them, so `rev`
+ * moves, for what lists everyone, and `metaRev`, `identitiesRev`, and `placesDataVersion` stay.
  * 'inbox': only the inbox's messages (`inbox`, `mailTriage`), and 'devices' only the hub's list of devices: `rev`
  * moves, `placesDataVersion` stays.
- * `convs` with 'list': all that changed were these conversations' last messages, counts and inbox scores (an empty set:
- * nothing a place, a count or an order reads, such as reactions' usage); see `convsChangedSince`.
+ * `convs` with 'list': all that changed were these conversations' last messages, counts and inbox scores; see
+ * `convsChangedSince`.
+ * `scope`: optional narrow domain/entity flags; when omitted, conservative defaults apply for the `kind`.
  */
-export function changed(kind: 'list' | 'meta' | 'shown' | 'open' | 'identity' | 'unasked' | 'inbox' | 'devices', convs?: ReadonlySet<string>) {
+export function changed(
+  kind: 'list' | 'meta' | 'shown' | 'open' | 'identity' | 'unasked' | 'inbox' | 'devices',
+  convs?: ReadonlySet<string>,
+  scope?: ScopedChanges,
+) {
   version++;
   if (kind !== 'identity' && kind !== 'unasked' && kind !== 'inbox' && kind !== 'devices') {
     placesVersion++;
@@ -98,8 +199,45 @@ export function changed(kind: 'list' | 'meta' | 'shown' | 'open' | 'identity' | 
     placesLog.delete(placesVersion - LOG_KEPT);
   }
   dirty.list = true;
+  if (kind !== 'devices' && kind !== 'unasked' && !scope?.attentionOnly) dirty.places = true;
   if (kind === 'meta' || kind === 'shown' || kind === 'identity') dirty.meta = true;
   if (kind === 'meta' || kind === 'open') metaVersion++;
+
+  if (scope) {
+    if (scope.identities) dirty.identities = true;
+    if (scope.accounts) (dirty.accounts = true), accountsVersion++;
+    if (scope.spaces) dirty.spaces = true;
+    if (scope.rules) dirty.rules = true;
+    if (scope.globalRules) dirty.globalRules = true;
+    if (scope.requests) dirty.requests = true;
+    if (scope.convNames) dirty.convNames = true;
+    if (scope.reactionUsage) dirty.reactionUsage = true;
+    if (scope.allConvs) dirty.allConvs = true;
+    else {
+      if (scope.convs) for (const id of scope.convs) dirty.convs.add(id);
+      if (convs && !scope.attentionOnly) for (const id of convs) dirty.convs.add(id);
+    }
+  } else if (kind === 'meta') {
+    dirty.identities = true;
+    dirty.accounts = true;
+    accountsVersion++;
+    dirty.spaces = true;
+    dirty.rules = true;
+    dirty.globalRules = true;
+    dirty.requests = true;
+    dirty.convNames = true;
+    dirty.reactionUsage = true;
+    dirty.allConvs = true;
+  } else if (kind === 'shown') {
+    dirty.identities = true;
+    dirty.accounts = true;
+    accountsVersion++;
+  } else if (kind === 'identity') {
+    dirty.identities = true;
+  } else if (kind === 'list') {
+    if (convs) for (const id of convs) dirty.convs.add(id);
+    else dirty.allConvs = true;
+  }
   schedule();
 }
 
@@ -117,23 +255,114 @@ export function timelineChanged(key?: string) {
   schedule();
 }
 
+/** Reaction scope changed for one conversation (reactions.ts): wakes only that conversation's reaction controls. */
+export function reactionScopeChanged(convId: string) {
+  dirty.reactionScopes.add(convId);
+  schedule();
+}
+
+/** Reaction usage ordering changed (store.ts / sync): wakes only quick-reaction bars, never `rev` or `metaRev`. */
+export function reactionUsageChanged() {
+  dirty.reactionUsage = true;
+  schedule();
+}
+
 /** Moves the signals now. A timer does this by itself; tests call it. */
 export function flush() {
   scheduled = false;
-  if (!dirty.list && !dirty.all && !dirty.mail && !dirty.keys.size) return;
-  const { list, meta, all, mail, keys } = dirty;
-  dirty.list = dirty.meta = dirty.all = dirty.mail = false;
+  if (
+    !dirty.list &&
+    !dirty.places &&
+    !dirty.all &&
+    !dirty.mail &&
+    !dirty.keys.size &&
+    !dirty.identities &&
+    !dirty.accounts &&
+    !dirty.spaces &&
+    !dirty.rules &&
+    !dirty.globalRules &&
+    !dirty.requests &&
+    !dirty.convNames &&
+    !dirty.reactionUsage &&
+    !dirty.allConvs &&
+    !dirty.convs.size &&
+    !dirty.evictConvs.size &&
+    !dirty.reactionScopes.size
+  )
+    return;
+  const {
+    list,
+    places,
+    meta,
+    all,
+    mail,
+    identities,
+    accounts,
+    spaces,
+    rules,
+    globalRules,
+    requests,
+    convNames,
+    reactionUsage,
+    allConvs,
+    keys,
+    convs,
+    evictConvs,
+    reactionScopes,
+  } = dirty;
+  dirty.list =
+    dirty.places =
+    dirty.meta =
+    dirty.all =
+    dirty.mail =
+    dirty.identities =
+    dirty.accounts =
+    dirty.spaces =
+    dirty.rules =
+    dirty.globalRules =
+    dirty.requests =
+    dirty.convNames =
+    dirty.reactionUsage =
+    dirty.allConvs =
+      false;
   dirty.keys = new Set();
+  dirty.convs = new Set();
+  dirty.evictConvs = new Set();
+  dirty.reactionScopes = new Set();
   batch(() => {
     if (mail) mailRev.value++;
     if (list) rev.value = version;
+    if (places) placesRev.value++;
     if (meta) metaRev.value++;
-    if (all) for (const s of timelineRevs.values()) s.value++;
-    else for (const k of keys) {
-      const s = timelineRevs.get(k);
+    if (identities) identitiesRev.value++;
+    if (accounts) accountsRev.value++;
+    if (spaces) spacesRev.value++;
+    if (rules) rulesRev.value++;
+    if (globalRules) globalRulesRev.value++;
+    if (requests) requestsRev.value++;
+    if (convNames) convNamesRev.value++;
+    if (reactionUsage) reactionUsageRev.value++;
+    if (allConvs) for (const s of convRevs.values()) s.value++;
+    else
+      for (const id of convs) {
+        const s = convRevs.get(id);
+        if (s) s.value++;
+      }
+    for (const id of reactionScopes) {
+      const s = reactionScopeRevs.get(id);
       if (s) s.value++;
     }
+    if (all) for (const s of timelineRevs.values()) s.value++;
+    else
+      for (const k of keys) {
+        const s = timelineRevs.get(k);
+        if (s) s.value++;
+      }
   });
+  for (const id of evictConvs) {
+    convRevs.delete(id);
+    reactionScopeRevs.delete(id);
+  }
 }
 
 /**

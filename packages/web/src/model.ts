@@ -7,8 +7,8 @@
 import type * as P from '@dither-chat/protocol';
 import { untracked } from '@preact/signals';
 import { categoryThreshold, effectiveAttachmentLimit, mutedNow, NETWORK_META, POST_NETWORKS, RULE_LABEL } from '@dither-chat/protocol';
-import { dataVersion, db, inbox, isSelfIdentity, mailTriage, pref } from './state.ts';
-import { convsChangedSince, mailDataVersion, metaDataVersion, placesDataVersion } from './versions.ts';
+import { db, inbox, isSelfIdentity, mailTriage, pref } from './state.ts';
+import { accountsDataVersion, convsChangedSince, mailDataVersion, metaDataVersion, placesDataVersion } from './versions.ts';
 import { isMailItem, triageBoard, type Board, type BoardItem } from './board.ts';
 import { mailInboxRows, mailNames, scopeAccounts } from './mail/model.ts';
 import { routesByPerson, routesVersion } from './mail/chats.ts';
@@ -26,17 +26,6 @@ function entries<E>(all: Map<string, Map<string, E>>, kind: string): Map<string,
   let m = all.get(kind);
   if (!m) all.set(kind, (m = new Map()));
   return m;
-}
-
-const memos = new Map<string, Map<string, { rev: number; value: unknown }>>();
-function memo<T>(kind: string, id: string, fn: () => T): T {
-  const byId = entries(memos, kind);
-  const m = byId.get(id);
-  const v = dataVersion();
-  if (m && m.rev === v) return m.value as T;
-  const value = fn();
-  byId.set(id, { rev: v, value });
-  return value;
 }
 
 const placesMemos = new Map<string, Map<string, { rev: number; value: unknown; at: number; routes?: number }>>();
@@ -997,21 +986,19 @@ const NATIVE_DEFAULT: Record<P.Shape, 'all' | 'mentions' | 'none'> = { direct: '
 export type Level = Exclude<P.NotifyLevel, 'smart'>;
 const rank = (l: Level) => ({ none: 0, digest: 1, mentions: 2, all: 3 })[l];
 
-/** Your rules that still mean something. */
-export const liveRules = () => placesMemo('liveRules', '', () => db.rules.filter((r): r is P.RuleView & { level: Level } => r.level !== 'smart'), keep);
+/** Your rules that still mean something, indexed by reference identity of `db.rules` (O(1) until rules change). */
+let rulesCache: { rules: P.RuleView[]; live: (P.RuleView & { level: Level })[]; map: Map<string, Map<string, Level>> } | null = null;
+function rulesIndex() {
+  if (rulesCache?.rules === db.rules) return rulesCache;
+  const live = db.rules.filter((r): r is P.RuleView & { level: Level } => r.level !== 'smart');
+  const map = new Map<string, Map<string, Level>>();
+  // Of two rules on one place, the later holds (as a Map made from them in order).
+  for (const r of live) entries(map, r.scope).set(r.target ?? '', r.level);
+  return (rulesCache = { rules: db.rules, live, map });
+}
+export const liveRules = () => rulesIndex().live;
 /** Your rules by scope, then by target ('' for none): no string made for each look (effectiveLevel looks up several). */
-const ruleMap = () =>
-  placesMemo(
-    'rules',
-    '',
-    () => {
-      const m = new Map<string, Map<string, Level>>();
-      // Of two rules on one place, the later holds (as a Map made from them in order).
-      for (const r of liveRules()) entries(m, r.scope).set(r.target ?? '', r.level);
-      return m;
-    },
-    keep,
-  );
+const ruleMap = () => rulesIndex().map;
 /** The rule set on this very place, person or keyword; null with none. */
 export const ruleOn = (scope: P.NotifyScope, target: string | null): Level | null => ruleMap().get(scope)?.get(target ?? '') ?? null;
 
@@ -1377,20 +1364,18 @@ export function annotateAccounts(network: P.Network): boolean {
   return accountsOf(network).length > 1;
 }
 
-let usual: { convs: number; accounts: number; by: Map<P.Network, string | null> } | null = null;
 /**
  * The account most of a network's chats come through: the one its dots leave out, so a second account (a test one, an
  * alt) marks only the chats it is in. Counted again when chats or accounts come or go.
  */
 export function usualAccount(network: P.Network): string | null {
-  if (!usual || usual.convs !== db.conversations.size || usual.accounts !== db.accounts.size) usual = { convs: db.conversations.size, accounts: db.accounts.size, by: new Map() };
-  if (usual.by.has(network)) return usual.by.get(network)!;
-  const counts = new Map<string, number>();
-  for (const c of db.conversations.values()) if (c.network === network) for (const v of c.vantages) counts.set(v.accountId, (counts.get(v.accountId) ?? 0) + 1);
-  let best: string | null = null;
-  for (const a of accountsOf(network)) if (best === null || (counts.get(a.id) ?? 0) > (counts.get(best) ?? 0)) best = a.id;
-  usual.by.set(network, best);
-  return best;
+  return metaMemo('usual', network, () => {
+    const counts = new Map<string, number>();
+    for (const c of db.conversations.values()) if (c.network === network) for (const v of c.vantages) counts.set(v.accountId, (counts.get(v.accountId) ?? 0) + 1);
+    let best: string | null = null;
+    for (const a of accountsOf(network)) if (best === null || (counts.get(a.id) ?? 0) > (counts.get(best) ?? 0)) best = a.id;
+    return best;
+  });
 }
 
 // ------------------------------------------------------------------ inbox
@@ -1497,14 +1482,22 @@ const hasThreads = (c: P.ConversationView) => c.shape !== 'direct' && c.shape !=
  * this is one pass, once per change.
  */
 export function unreadThreadsOf(channelId: string): P.ConversationView[] {
-  return memo('ut', channelId, () => {
-    const out: P.ConversationView[] = [];
-    for (const id of db.threads.get(channelId) ?? []) {
-      const t = db.conversations.get(id);
-      if (t && t.vantages.some((v) => v.unread || v.mentions) && visibleConv(t)) out.push(t);
-    }
-    return out;
-  });
+  return placesMemo(
+    'ut',
+    channelId,
+    () => {
+      const out: P.ConversationView[] = [];
+      for (const id of db.threads.get(channelId) ?? []) {
+        const t = db.conversations.get(id);
+        if (t && t.vantages.some((v) => v.unread || v.mentions) && visibleConv(t)) out.push(t);
+      }
+      return out;
+    },
+    (prev, ids) => {
+      for (const id of ids) if (db.conversations.get(id)?.parentId === channelId) return undefined;
+      return prev;
+    },
+  );
 }
 
 /**
@@ -1595,19 +1588,19 @@ function groupRows(rows: BaseRow[]): ConvInboxRow[] {
 /** Mail threads the hub lists in the inbox (`AttentionView.kind` 'mail'), with the thread the page holds. */
 const mailRows = (): MailInboxRow[] => mailInboxRows(db.attention.values(), db.mail).map((r) => ({ kind: 'mail', ...r }));
 
-let mailMemo: { data: number; mail: number; rows: InboxRow[]; waiting: boolean } | null = null;
+let mailMemo: { places: number; mail: number; rows: InboxRow[]; waiting: boolean } | null = null;
 /** Every inbox row, in no particular order: arrange it with inbox.ts. A hidden group only shows while it needs you. */
 export function inboxRows(): InboxRow[] {
   const convs = convRows();
   if (!db.mail.accounts.size) return convs;
-  // Mail moves on its own version (versions.ts): the rows are made again when either moved.
-  const data = dataVersion();
+  // Mail moves on its own version (versions.ts): the rows are made again when either places or mail moved.
+  const places = placesDataVersion();
   const mail = mailDataVersion();
-  if (mailMemo?.data !== data || mailMemo.mail !== mail) {
+  if (mailMemo?.places !== places || mailMemo.mail !== mail) {
     const rows = mailRows();
     let scored = 0;
     for (const a of db.attention.values()) if (a.kind === 'mail') scored++;
-    mailMemo = { data, mail, rows: foldMailIntoChats(convs, rows), waiting: scored > rows.length };
+    mailMemo = { places, mail, rows: foldMailIntoChats(convs, rows), waiting: scored > rows.length };
   }
   return mailMemo.rows;
 }
@@ -1680,9 +1673,12 @@ export function mailRowsWaiting(): boolean {
   return !!db.mail.accounts.size && !!mailMemo?.waiting;
 }
 
+let attentionAccounts: { v: number; list: P.AccountView[] } | null = null;
 /** Accounts that need you to act (a QR to scan, a login): the rows above the conversations. */
 export function accountsNeedingYou(): P.AccountView[] {
-  return placesMemo('accountsNeedingYou', '', () => [...db.accounts.values()].filter((a) => a.attention && visibleAccount(a.id)), keep);
+  const v = accountsDataVersion();
+  if (attentionAccounts?.v !== v) attentionAccounts = { v, list: [...db.accounts.values()].filter((a) => a.attention && visibleAccount(a.id)) };
+  return attentionAccounts.list;
 }
 
 /** A triaged message you have not read: its conversation has unread messages, and you last read it before this one. */
@@ -1700,19 +1696,25 @@ function mailUnread(m: P.MailTriageItem): boolean {
 /** A board card you have not read, chat or mail. */
 export const boardUnread = (m: BoardItem) => (isMailItem(m) ? mailUnread(m) : messageUnread(m));
 
+let boardCache: { inbox: P.MessageView[]; mailTriage: P.MailTriageItem[]; places: number; mail: number; value: Board } | null = null;
 /** How it sorts' lists and counts (board.ts), for what is shown here: chat's messages and mail's. */
 export function board(): Board {
-  return memo('board', '', () =>
-    triageBoard<BoardItem>([...inbox.value, ...mailTriage.value], {
-      now: Date.now(),
-      shown: (m) => {
-        if (isMailItem(m)) return db.mail.accounts.has(m.accountId);
-        const c = db.conversations.get(m.conversationId);
-        return !!c && visibleConv(c);
-      },
-      unread: boardUnread,
-    }),
-  );
+  const inb = inbox.value;
+  const mt = mailTriage.value;
+  const pv = placesDataVersion();
+  const mv = mailDataVersion();
+  if (boardCache && boardCache.inbox === inb && boardCache.mailTriage === mt && boardCache.places === pv && boardCache.mail === mv) return boardCache.value;
+  const value = triageBoard<BoardItem>([...inb, ...mt], {
+    now: Date.now(),
+    shown: (m) => {
+      if (isMailItem(m)) return db.mail.accounts.has(m.accountId);
+      const c = db.conversations.get(m.conversationId);
+      return !!c && visibleConv(c);
+    },
+    unread: boardUnread,
+  });
+  boardCache = { inbox: inb, mailTriage: mt, places: pv, mail: mv, value };
+  return value;
 }
 
 /** Alerts and Conversation messages of the last week you have not read yet: the inbox button's count. The list does not count. */

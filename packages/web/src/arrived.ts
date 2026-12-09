@@ -16,7 +16,7 @@
  * are pushed, so the ones between may not be here yet.
  */
 import type * as P from '@dither-chat/protocol';
-import { db, inbox, timelines, type Timeline } from './store.ts';
+import { db, inbox, setConversationLocal, timelines, type Timeline } from './store.ts';
 import { conversationMetaChanged, mergeInbox, upsertInto } from './syncmodel.ts';
 import { changed, timelineChanged } from './versions.ts';
 
@@ -132,7 +132,7 @@ function apply() {
   /** The conversations put or put back: only their last messages and counts change (versions.ts `changed`), or null. */
   let touched: Set<string> | null = new Set();
   const swap = (id: string, from: P.ConversationView, to: P.ConversationView) => {
-    db.conversations.set(id, to);
+    setConversationLocal(id, to);
     if (conversationMetaChanged(from, to)) touched = null;
     else touched?.add(id);
   };
@@ -192,13 +192,14 @@ export function arrivedInto(t: Timeline) {
 export function dropArrived() {
   if (phase === 'closed') return;
   close();
-  for (const [id, { before, put }] of swapped) if (db.conversations.get(id) === put) db.conversations.set(id, before);
+  const restored = new Set<string>();
+  for (const [id, { before, put }] of swapped) if (db.conversations.get(id) === put) (setConversationLocal(id, before), restored.add(id));
   swapped.clear();
   yielded.clear();
   if (shown.length) {
     for (const t of timelines.values()) if (!t.loading) stripArrived(t);
     if (inbox.value.some((m) => copies.has(m)) || bumped.length) inbox.value = mergeInbox(inbox.value.filter((m) => !copies.has(m)), bumped);
-    changed('list');
+    changed('list', restored.size ? restored : undefined);
   }
   shown = [];
   bumped = [];

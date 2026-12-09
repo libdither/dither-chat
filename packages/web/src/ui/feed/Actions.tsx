@@ -14,7 +14,7 @@ import { NETWORK_META } from '@dither-chat/protocol';
 // Its own path, so the rules ride in this chunk, not the app's start.
 import { postRulesFor } from '@dither-chat/protocol/compose';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { api, db, openProfile } from '../../state.ts';
+import { absorbIdentities, api, openProfile } from '../../state.ts';
 import type { Kit } from './lazy.tsx';
 import { accountCan } from './PostParts.tsx';
 
@@ -106,7 +106,7 @@ export function ReactorsList({ network, post, kind, kit, count, compact }: { net
   const [v, setV] = useState<P.ReactorsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [more, setMore] = useState(false);
-  const take = (page: P.ReactorsView) => page.identities.forEach((i) => db.identities.has(i.id) || db.identities.set(i.id, i));
+  const take = (page: P.ReactorsView) => absorbIdentities(page.identities, { overwrite: false, quietUnasked: true });
   useEffect(() => {
     let live = true;
     const k = `${network}:${post}:${kind}`;

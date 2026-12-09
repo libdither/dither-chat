@@ -2,7 +2,7 @@ import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, RULE_LABEL, RULE_LEVELS } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import { AUTOMATIC, AUTOMATIC_HELP, RULE_HELP, authorName, communitiesOf, convLabel, convTitle, deepLink, directsOf, effectiveLevel, faceOf, identityName, kindLabel, linkOpensIn, netName, placeConv, ruleHelp, ruleIcon, ruleName, ruleOn, threadsOf, threadWords } from '../model.ts';
-import { api, db, go, isSelfIdentity, metaRev, openProfile, rev, setRule } from '../state.ts';
+import { accountsRev, api, convNamesRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, openProfile, rulesRev, setRule, spacesRev } from '../state.ts';
 import { AccountChip, Avatar, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
@@ -43,9 +43,14 @@ function Copyable({ text }: { text: string }) {
 const ORDER = ['this conversation', 'thread parent', 'section', 'server / space', 'account'];
 
 export function ConversationDetails({ convId }: { convId: string }) {
-  rev.value;
-  metaRev.value;
   const c = db.conversations.get(convId);
+  if (c) convRev(c.id).value;
+  else convNamesRev.value;
+  rulesRev.value;
+  globalRulesRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
   if (!c) return null;
   const eff = effectiveLevel(c);
   const own = ruleOn('conversation', c.id);
@@ -221,11 +226,16 @@ export function ConversationDetails({ convId }: { convId: string }) {
 }
 
 export function PersonDetails({ personId }: { personId: string }) {
-  rev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  rulesRev.value;
+  convNamesRev.value;
+  mailRev.value;
   const p = db.persons.get(personId);
   const [merging, setMerging] = useState(false);
   if (!p) return null;
   const directs = directsOf(p.id);
+  for (const d of directs) convRev(d.id).value;
   const ids = p.identityIds.map((id) => db.identities.get(id)).filter((i): i is P.IdentityView => !!i);
   const always = db.rules.some((r) => r.scope === 'person' && r.target === p.id && r.level === 'all');
   const others = [...db.persons.values()].filter((x) => x.id !== p.id && !x.isSelf).sort((a, b) => a.name.localeCompare(b.name));
