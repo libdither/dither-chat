@@ -95,6 +95,8 @@ export type SendBody = {
   silent?: boolean;
   /** capability 'replyMention' */
   mentionReplied?: boolean;
+  /** Internal (sendlater.ts): keep uploaded files on disk after this send for future repeating runs. */
+  keepUploads?: boolean;
 };
 
 export interface ServerOpts {

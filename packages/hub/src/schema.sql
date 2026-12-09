@@ -1562,9 +1562,21 @@ CREATE TABLE IF NOT EXISTS send_later (
   note            TEXT,
   message_id      TEXT,
   created_at      INTEGER NOT NULL,
-  done_at         INTEGER
+  done_at         INTEGER,
+  trigger_json    TEXT,
+  repeat_json     TEXT,
+  conditions_json TEXT,
+  stop_on_json    TEXT,
+  on_miss         TEXT,
+  confirm         INTEGER NOT NULL DEFAULT 0,
+  expires_at      INTEGER,
+  armed_at        INTEGER,
+  sent_count      INTEGER NOT NULL DEFAULT 0,
+  last_sent_at    INTEGER,
+  trigger_msg_id  TEXT
 );
 CREATE INDEX IF NOT EXISTS send_later_due ON send_later (state, due_at);
+CREATE INDEX IF NOT EXISTS send_later_conv ON send_later (state, conversation_id);
 
 -- ------------------------------------------------------------------ scheduled events and space gates (servers.ts)
 CREATE TABLE IF NOT EXISTS scheduled_event (

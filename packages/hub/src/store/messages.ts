@@ -843,7 +843,13 @@ function applyReactionAs(host: StoreHost, acc: AccountRow, mid: string, ev: Extr
   }
   const added = putReactor(host, mid, iid, key, style, ts, when.at);
   host.db.query('INSERT OR IGNORE INTO reaction_tally (message_id, key, style) VALUES (?, ?, ?)').run(mid, key, style);
-  if (added) host.db.query('UPDATE reaction_tally SET count = count + 1 WHERE message_id = ? AND key = ? AND style = ? AND count IS NOT NULL').run(mid, key, style);
+  if (added) {
+    host.db.query('UPDATE reaction_tally SET count = count + 1 WHERE message_id = ? AND key = ? AND style = ? AND count IS NOT NULL').run(mid, key, style);
+    if (host.onReactionAdded) {
+      const msg = host.db.query('SELECT conversation_id FROM message WHERE id = ?').get(mid) as { conversation_id: string } | null;
+      if (msg) host.onReactionAdded({ conversationId: msg.conversation_id, messageId: mid, authorId: iid, key, ts: when.at });
+    }
+  }
   if (ev.colors?.length) host.db.query('UPDATE reaction_tally SET colors = ? WHERE message_id = ? AND key = ? AND style = ?').run(JSON.stringify(ev.colors), mid, key, style);
 }
 

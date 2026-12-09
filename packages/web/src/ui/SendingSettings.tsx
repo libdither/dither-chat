@@ -9,8 +9,11 @@ import type * as P from '@dither-chat/protocol';
 import { CUT_WAITS, HOLD_SECONDS_DEFAULT, HOLD_SECONDS_MAX } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { cutSettings, loadCutSettings, setCutSettings } from '../cutsettings.ts';
+import { activeScheduled, scheduled, watchScheduled } from '../sending.ts';
 import { api, pref, setPrefs, toast } from '../state.ts';
+import { Icon } from './icons.tsx';
 import { Picker, Segmented } from './kit/index.ts';
+import { sendPanel } from './SendExtras.tsx';
 
 const CHOICES = [0, 5, 10, 15, 20, 30, 60, HOLD_SECONDS_MAX];
 
@@ -26,8 +29,10 @@ export function SendingSettings() {
   useEffect(() => {
     api<P.SendSettings>('/api/send-settings').then(setS, () => setS({ holdSeconds: HOLD_SECONDS_DEFAULT }));
     void loadCutSettings();
+    watchScheduled();
   }, []);
   const c = cutSettings.value;
+  const activeCount = activeScheduled(scheduled.value).length;
   const save = (holdSeconds: number) => {
     const before = s;
     setS({ holdSeconds });
@@ -134,6 +139,14 @@ export function SendingSettings() {
       <p class="set-help">
         On Android, saves shots from the in-app camera to DCIM/Camera with their full EXIF just like the phone’s own camera app (skipped for View once).
       </p>
+      <button class="link-row set-sorts" data-track="settings: scheduled" onClick={() => (sendPanel.value = { kind: 'scheduled' })}>
+        <Icon name="repeat" size={15} />
+        <span>
+          <b>Scheduled & auto-sends</b>
+          <small>{activeCount ? `${activeCount} active across your chats` : 'View scheduled, repeating, and conditional sends'}</small>
+        </span>
+        <Icon name="chevronRight" size={16} class="link-row-go" />
+      </button>
     </section>
   );
 }

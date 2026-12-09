@@ -16,7 +16,8 @@
     "./client": "./src/adapter-client.ts",
     "./secret-file": "./src/secret-file.ts",
     "./mail-markdown": "./src/mail-markdown.ts",
-    "./scorecard": "./src/scorecard.ts"
+    "./scorecard": "./src/scorecard.ts",
+    "./schedule": "./src/schedule.ts"
   },
   "dependencies": {
     "marked": "^18.1.3"

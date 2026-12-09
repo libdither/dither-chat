@@ -103,13 +103,11 @@ function liveResume(url: URL, protocols: string | null): P.SyncPosition | undefi
   if (!epoch || !Number.isSafeInteger(v) || !Number.isSafeInteger(seq) || seq < 0) return undefined;
   return { v, epoch, seq };
 }
-
 /** Drop slow client WebSockets whose outbound send buffer exceeds this high-water mark (bytes). */
 const WS_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 /** Pre-open LiveView proxy message queue caps so a stalled upstream cannot grow memory unboundedly. */
 export const LIVEVIEW_QUEUE_MAX_MSGS = 256;
 export const LIVEVIEW_QUEUE_MAX_BYTES = 4 * 1024 * 1024;
-
 /** A browser's live view, carried to the account's VNC socket here, or (remote accounts) to dither-accounts' socket for it. */
 type LiveViewData = { kind: 'liveview'; accountId: string; socket?: string; url?: string; vnc?: Socket<unknown>; up?: WebSocket; queue: Uint8Array[]; queuedBytes: number; closed?: boolean };
 
@@ -551,6 +549,7 @@ export class HubServer {
       dropFiles: (ids) => this.uploads.remove(ids),
       checkAttachments: (cid, aid, ids) => this.checkAttachments(cid, aid, ids, false),
       broadcast: (evs) => this.broadcast(evs),
+      onReady: (v, triggerMessageId) => this.scheduledReady(v, triggerMessageId),
       flush: () => this.flush(),
       messages: (ids) => {
         const views = store.messageViews(store.raw(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids)));
@@ -591,6 +590,9 @@ export class HubServer {
         if (opts.votes?.onLearned === onLearned) opts.votes.onLearned = prev;
       };
     }
+    store.onReactionAdded = (r) => {
+      queueMicrotask(() => void this.sendExtras.later.onReaction(r).catch((e) => jobFailed('sendlater: reaction', e)));
+    };
     this.clicks = new ClickCounts(store.db);
     this.usage = new UsageStore(store.db, (changed, removed, all) => {
       const a = this.opts.attention;
@@ -986,6 +988,11 @@ export class HubServer {
       this.store.presenceNow.save();
     } catch (e) {
       console.error('flush: presence not written; again next time', e);
+    }
+    // Notify auto/conditional sends of live incoming messages and presence changes outside the flush transaction.
+    for (const ev of events) {
+      if (ev.t === 'message' && ev.live) void this.sendExtras.later.onMessage(ev.message).catch((e) => jobFailed('sendlater: message', e));
+      else if (ev.t === 'presence' && ev.items.length) void this.sendExtras.later.onPresence(ev.items).catch((e) => jobFailed('sendlater: presence', e));
     }
     if (rules && this.opts.attention) this.scheduleRulesRescore(this.opts.attention);
     if (!events.length) s.drop();
@@ -1412,6 +1419,19 @@ export class HubServer {
     });
   }
 
+  /** A confirm-before-sending scheduled/auto send is ready: notify devices using the held-send pipeline. */
+  private scheduledReady(v: P.ScheduledSendView, triggerMessageId?: string) {
+    const conv = this.store.conversationViews([v.conversationId])[0];
+    const where = conv?.name ? ` to ${conv.name}` : '';
+    this.opts.onSendHeld?.({
+      title: `Scheduled message${where} is ready`,
+      body: `${v.note ?? 'Ready to send'} — “${v.body.slice(0, 80)}”.`,
+      conversationId: v.conversationId,
+      messageId: triggerMessageId ?? '',
+    });
+  }
+
+  /** Send later's send (sendlater.ts): a retry after its answer was lost goes out once, by the first one's answer. */
   private async sendOnce(conversationId: string, b: SendBody): Promise<Response> {
     const key = typeof b.clientId === 'string' && b.clientId ? `${conversationId}|${b.clientId.slice(0, 64)}` : null;
     const now = Date.now();
@@ -1484,7 +1504,8 @@ export class HubServer {
     } finally {
       if (preview?.image) rmSync(preview.image, { force: true });
     }
-    this.uploads.remove(ids);
+    if (!b.keepUploads) this.uploads.remove(ids);
+    // Message ids are derived from the network's, so this is the message's id whether or not it is stored yet.
     const native = (result as { nativeId?: unknown } | undefined)?.nativeId;
     const messageId = typeof native === 'string' && native ? hubId('msg', conv.network, native) : undefined;
     if (messageId && typeof b.clientId === 'string' && b.clientId && !b.clientId.startsWith('hub-')) {

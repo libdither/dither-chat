@@ -35,6 +35,8 @@ interface SendExtrasDeps {
   dropFiles: (ids: string[]) => void;
   checkAttachments?: (conversationId: string, accountId: string, ids: string[]) => { error: string; status: number } | null;
   broadcast: (events: P.ClientEvent[]) => void;
+  /** A confirm-before-sending scheduled/auto send is ready: notify devices. */
+  onReady?: (v: P.ScheduledSendView, triggerMessageId?: string) => void;
   flush: () => void;
   /** Message views and the identities they name, for the saved list. */
   messages: (ids: string[]) => { messages: P.MessageView[]; identities: P.IdentityView[] };
@@ -75,7 +77,15 @@ export class SendExtras {
   readonly later: SendLater;
 
   constructor(private d: SendExtrasDeps) {
-    this.later = new SendLater(d.store, { send: d.send, online: d.online, files: d.files, dropFiles: d.dropFiles, checkAttachments: d.checkAttachments, broadcast: d.broadcast });
+    this.later = new SendLater(d.store, {
+      send: d.send,
+      online: d.online,
+      files: d.files,
+      dropFiles: d.dropFiles,
+      checkAttachments: d.checkAttachments,
+      broadcast: d.broadcast,
+      onReady: d.onReady,
+    });
   }
 
   static handles(path: string): boolean {
@@ -92,7 +102,7 @@ export class SendExtras {
       if (path === '/api/scheduled' && method === 'POST') return Response.json(this.schedule(await body<P.ScheduleBody>()));
       if ((m = path.match(/^\/api\/scheduled\/([\w-]+)\/send$/)) && method === 'POST') return Response.json(await this.later.sendNow(m[1]));
       if ((m = path.match(/^\/api\/scheduled\/([\w-]+)$/))) {
-        if (method === 'PATCH') return Response.json(this.later.edit(m[1], await body<{ body?: unknown; dueAt?: unknown }>()));
+        if (method === 'PATCH') return Response.json(this.later.edit(m[1], await body<P.ScheduleEditBody>()));
         if (method === 'DELETE') {
           if (m[1].startsWith('nsch_')) await this.cancelNative(m[1]);
           else this.later.cancel(m[1]);
@@ -135,7 +145,14 @@ export class SendExtras {
       attachments: Array.isArray(b.attachments) ? b.attachments : [],
       silent: b.silent === true,
       ...(typeof b.mentionReplied === 'boolean' && b.replyTo ? { mentionReplied: b.mentionReplied } : {}),
-      dueAt: b.dueAt,
+      ...(b.dueAt !== undefined ? { dueAt: b.dueAt } : {}),
+      ...(b.trigger !== undefined ? { trigger: b.trigger } : {}),
+      ...(b.repeat !== undefined ? { repeat: b.repeat } : {}),
+      ...(b.conditions !== undefined ? { conditions: b.conditions } : {}),
+      ...(b.stopOn !== undefined ? { stopOn: b.stopOn } : {}),
+      ...(b.onMiss !== undefined ? { onMiss: b.onMiss } : {}),
+      ...(b.confirm !== undefined ? { confirm: b.confirm === true } : {}),
+      ...(b.expiresAt !== undefined ? { expiresAt: b.expiresAt } : {}),
     });
   }
 
