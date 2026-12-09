@@ -64,8 +64,8 @@ const VERSION_FNS: Record<string, Set<string>> = {
  */
 const DOMAIN_SIGNALS: Record<string, ReadonlySet<string>> = {
   spaces: new Set(['spacesRev', 'placesRev', 'metaRev', 'rev']),
-  rules: new Set(['rulesRev', 'globalRulesRev', 'metaRev', 'rev']),
-  accounts: new Set(['accountsRev', 'metaRev', 'rev']),
+  rules: new Set(['rulesRev', 'globalRulesRev', 'placesRev', 'metaRev', 'rev']),
+  accounts: new Set(['accountsRev', 'placesRev', 'metaRev', 'rev']),
   identities: new Set(['identitiesRev', 'metaRev', 'rev']),
 };
 

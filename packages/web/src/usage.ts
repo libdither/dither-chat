@@ -45,7 +45,7 @@ const localSpaceVisitRev = signal(0);
 eventHooks.add((ev) => {
   const s = usageState.value;
   if (ev.t === 'usage') {
-    const dropped = pruneLocalVisitedSpaces(localVisitedSpaces, ev);
+    const dropped = pruneLocalVisitedSpaces(localVisitedSpaces, ev, unsentVisitedSpaces());
     if (s || dropped) {
       batch(() => {
         if (s) usageState.value = applyUsageEvent(s, ev);
@@ -74,21 +74,20 @@ export function usageOf(kind: UsageKind, id: string): Pick<UsageView, 'score' | 
   return local().get(k) ?? null;
 }
 
+function unsentVisitedSpaces(): Set<string> {
+  const ids = new Set<string>();
+  for (const b of outbox)
+    for (const d of b.deltas) if (d.kind === 'space' && d.lastVisit) ids.add(d.id);
+  for (const [k, a] of tracker?.pending ?? []) if (k.startsWith('space:') && a.lastVisit) ids.add(k.slice(6));
+  return ids;
+}
+
 function syncLocalVisitedSpaces() {
   let added = false;
-  for (const b of outbox)
-    for (const d of b.deltas)
-      if (d.kind === 'space' && d.lastVisit && !localVisitedSpaces.has(d.id)) {
-        localVisitedSpaces.add(d.id);
-        added = true;
-      }
-  for (const [k, a] of tracker?.pending ?? []) {
-    if (k.startsWith('space:') && a.lastVisit) {
-      const id = k.slice(6);
-      if (!localVisitedSpaces.has(id)) {
-        localVisitedSpaces.add(id);
-        added = true;
-      }
+  for (const id of unsentVisitedSpaces()) {
+    if (!localVisitedSpaces.has(id)) {
+      localVisitedSpaces.add(id);
+      added = true;
     }
   }
   if (added) localSpaceVisitRev.value++;

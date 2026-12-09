@@ -33,7 +33,7 @@ interface ByteFloor {
   readonly compressed: number;
 }
 
-/** Minimum byte headroom for web bundle budgets so tiny shifts (e.g. __BUILD_SUBJECT__ length or mangled import names) do not trip CI. */
+/** Minimum byte headroom for web bundle budgets so tiny shifts (e.g. mangled import names) do not trip CI. */
 export const WEB_BYTE_FLOOR: ByteFloor = { raw: 512, compressed: 256 };
 
 const floorFor = (key: string, floor?: ByteFloor) => (!floor ? 0 : /\.(gzip|zstd)$/.test(key) ? floor.compressed : floor.raw);

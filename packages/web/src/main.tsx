@@ -75,6 +75,7 @@ new PerformanceObserver((list, obs) => {
   obs.disconnect();
   console.info(`[dither] fresh from the hub after ${fresh.startTime.toFixed(0)} ms`);
   reportFresh(fresh.startTime);
+  void noteVersion();
 }).observe({ type: 'mark', buffered: true });
 
 try {
@@ -92,6 +93,5 @@ try {
 // Tells the hub whether pictures may come as JPEG XL (jxl.ts).
 void noteJxl();
 registerServiceWorker();
-noteVersion();
 // Fetching ahead what you will likely open next (prefetch.ts): a chunk of its own, off the first screen's path.
 startAhead();

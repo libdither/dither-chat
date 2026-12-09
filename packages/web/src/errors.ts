@@ -7,8 +7,7 @@
  * minute. Reporting never throws.
  */
 
-declare const __BUILD_SHA__: string;
-const VERSION = typeof __BUILD_SHA__ === 'string' ? __BUILD_SHA__ : undefined;
+import { currentBuildSha } from './buildhistory.ts';
 
 /** The words of the app's addresses (routes.ts); every other segment is an id, a name or something typed. */
 const WORDS = new Set(['inbox', 'c', 'people', 'graph', 'p', 'i', 'about', 's', 'groups', 'spaces', 'f', 'accounts', 'settings', 'triage', 'foryou', 'model', 'attention', 'directory', 'search', 'requests', 'notices', 'calibration', 'mail', 'l', 't', 'calendar']);
@@ -73,7 +72,8 @@ function reportPageError(e: PageError, error?: unknown): void {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const where = routeTemplate(location.hash);
     if (!limiter.allow(`${e.name}\u0000${e.message}\u0000${where}`, Date.now())) return;
-    const body = { name: e.name, message: String(e.message).slice(0, 600), stack: (e.stack ?? '').slice(0, 4000), where, ...(e.status ? { status: e.status } : {}), ...(e.extra ? { extra: e.extra } : {}), ...(VERSION ? { version: VERSION } : {}) };
+    const version = currentBuildSha();
+    const body = { name: e.name, message: String(e.message).slice(0, 600), stack: (e.stack ?? '').slice(0, 4000), where, ...(e.status ? { status: e.status } : {}), ...(e.extra ? { extra: e.extra } : {}), ...(version ? { version } : {}) };
     void fetch('/api/errors', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, keepalive: true }).catch(() => {});
   } catch {}
 }

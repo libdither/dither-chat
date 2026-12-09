@@ -265,6 +265,11 @@ describe('check-redraws memo() and memoOn() coverage', () => {
         return <span>{db.accounts.get(id)}</span>;
       });
 
+      export const GoodAccountsAndRulesViaPlaces = memo(function GoodAccountsAndRulesViaPlaces({ id }: { id: string }) {
+        placesRev.value;
+        return <span>{db.accounts.get(id)}{db.rules.length}</span>;
+      });
+
       export const GoodIdentities = memo(function GoodIdentities({ id }: { id: string }) {
         identitiesRev.value;
         return <span>{db.identities.get(id)}</span>;

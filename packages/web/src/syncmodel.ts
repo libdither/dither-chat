@@ -502,11 +502,18 @@ export function applyUsageEvent(s: P.UsageState, ev: P.ClientEvent): P.UsageStat
   return s;
 }
 
-/** Remove space IDs from `localVisited` when a hub `usage` event drops or replaces them, so reset spaces can become quiet again. */
-export function pruneLocalVisitedSpaces(localVisited: Set<string>, ev: Extract<P.ClientEvent, { t: 'usage' }>): boolean {
+/**
+ * Remove space IDs from `localVisited` when a hub `usage` event drops or replaces them, so reset spaces can become
+ * quiet again, while preserving IDs in `pending` (unsent offline visits still queued locally).
+ */
+export function pruneLocalVisitedSpaces(
+  localVisited: Set<string>,
+  ev: Extract<P.ClientEvent, { t: 'usage' }>,
+  pending?: ReadonlySet<string>,
+): boolean {
   let dropped = false;
   if (ev.replace) {
-    const keep = new Set<string>();
+    const keep = new Set<string>(pending);
     for (const u of ev.places) if (u.kind === 'space' && u.lastVisit) keep.add(u.id);
     for (const id of [...localVisited]) {
       if (!keep.has(id)) {
@@ -515,8 +522,8 @@ export function pruneLocalVisitedSpaces(localVisited: Set<string>, ev: Extract<P
       }
     }
   } else {
-    for (const r of ev.removed) if (r.kind === 'space' && localVisited.delete(r.id)) dropped = true;
-    for (const u of ev.places) if (u.kind === 'space' && !u.lastVisit && localVisited.delete(u.id)) dropped = true;
+    for (const r of ev.removed) if (r.kind === 'space' && !pending?.has(r.id) && localVisited.delete(r.id)) dropped = true;
+    for (const u of ev.places) if (u.kind === 'space' && !u.lastVisit && !pending?.has(u.id) && localVisited.delete(u.id)) dropped = true;
   }
   return dropped;
 }
