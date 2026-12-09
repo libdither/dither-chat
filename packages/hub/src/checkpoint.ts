@@ -10,6 +10,7 @@
  * the worker stops, the hub's connection checkpoints again as SQLite would by default.
  */
 import type { Database } from 'bun:sqlite';
+import { reportError } from './errors.ts';
 
 interface Checkpointer {
   /** Checkpoints done, and the longest one (ms, on the worker's thread). */

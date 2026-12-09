@@ -361,6 +361,9 @@ export class HubServer {
   private clients = new Set<ServerWebSocket<ClientData>>();
   private flushTimer?: Timer;
   private pruneTimer?: Timer;
+  private stopped = false;
+  private rescoringRules = false;
+  private rescoreRulesAgain = false;
   private uploads: Uploads;
   /** Raw history sources waiting to be imported (imports/sources.ts, docs/import.md). */
   readonly imports: ImportSources;
@@ -619,6 +622,7 @@ export class HubServer {
   }
 
   start() {
+    this.stopped = false;
     this.searchThread?.start();
     const self = this;
     const guarded = (handler: (req: Request, server: Server<WsData>) => Promise<Response | undefined> | Response | undefined) =>
@@ -746,6 +750,7 @@ export class HubServer {
   }
 
   stop() {
+    this.stopped = true;
     clearInterval(this.flushTimer);
     clearInterval(this.pruneTimer);
     this.sendExtras.later.stop();
@@ -847,7 +852,81 @@ export class HubServer {
     return null;
   }
 
+  /** Cheap in-memory check before opening a write transaction on the 80 ms flush timer. */
+  private hasFlushWork(): boolean {
+    if (!this.store.dirty.empty || this.store.sizelessPictures) return true;
+    if (this.store.presenceNow.due()) return true;
+    if (this.opts.mail && (this.opts.mail.dirty ?? true)) return true;
+    const a = this.opts.attention;
+    if (a && a.hasScores !== false && (a.busy || this.store.ingested.size > 0 || this.store.selfReacted.size > 0 || a.sources?.some((s) => s.busy !== false))) return true;
+    return false;
+  }
+
+  /** Rescore attention after a rules change, a slice at a time outside flush's write lock. */
+  private scheduleRulesRescore(a: Attention) {
+    if (this.stopped) return;
+    if (typeof a.rescoreAllSliced !== 'function') {
+      try {
+        const evs = a.rescoreAll?.() ?? [];
+        if (evs.length && !this.stopped) this.broadcast(evs);
+      } catch (e) {
+        console.error('flush: attention failed', e);
+        jobFailed('flush: attention', e);
+      }
+      return;
+    }
+    if (this.rescoringRules) {
+      this.rescoreRulesAgain = true;
+      return;
+    }
+    this.rescoringRules = true;
+    const run = () => {
+      void a
+        .rescoreAllSliced()
+        .then((evs) => {
+          if (evs.length && !this.stopped) this.broadcast(evs);
+        })
+        .catch((e) => {
+          if (this.stopped) return;
+          console.error('flush: attention failed', e);
+          jobFailed('flush: attention', e);
+        })
+        .finally(() => {
+          if (this.rescoreRulesAgain && !this.stopped) {
+            this.rescoreRulesAgain = false;
+            run();
+          } else {
+            this.rescoringRules = false;
+          }
+        });
+    };
+    if (a.isRescoring) {
+      // Wait for the in-flight rescore to finish without double-broadcasting its result, then run fresh with the new rules.
+      void a.rescoreAllSliced().then(
+        () => {
+          if (!this.stopped) run();
+          else this.rescoringRules = false;
+        },
+        () => {
+          if (!this.stopped) run();
+          else this.rescoringRules = false;
+        },
+      );
+      return;
+    }
+    run();
+  }
+
   flush(all = false) {
+    // Cheap in-memory guard: an idle hub skips BEGIN IMMEDIATE instead of taking 12.5 write locks/sec.
+    if (!all && !this.hasFlushWork()) {
+      try {
+        this.store.presenceNow.save();
+      } catch (e) {
+        console.error('flush: presence not written; again next time', e);
+      }
+      return;
+    }
     // What a flush writes (attention's folds, one transaction per conversation; the journal) is one transaction: one
     // commit, and each commit waits for the disk on the hub's thread. The frame goes out once it is committed.
     // Every 80 ms: a span only when there was something to send (docs/tracing.md).
@@ -857,13 +936,14 @@ export class HubServer {
     // Begun immediate, it waits for the lock like any write and then reads what is newest.
     const s = startSpan('flush');
     let events: P.ClientEvent[] = [];
+    let rules = false;
     let frame: string | null = null;
     const mark = this.store.journal.mark();
     try {
       frame = timedWrite('flush', () =>
         this.store.db
           .transaction(() => {
-            events = this.gather(all);
+            ({ events, rules } = this.gather(all));
             return this.record(events);
           })
           .immediate(),
@@ -886,6 +966,7 @@ export class HubServer {
     } catch (e) {
       console.error('flush: presence not written; again next time', e);
     }
+    if (rules && this.opts.attention) this.scheduleRulesRescore(this.opts.attention);
     if (!events.length) s.drop();
     else {
       s.set({ events: events.length });
@@ -894,7 +975,7 @@ export class HubServer {
   }
 
   /** What changed since the last flush: the store's, mail's, and the scores they move. */
-  private gather(all = false): P.ClientEvent[] {
+  private gather(all = false): { events: P.ClientEvent[]; rules: boolean } {
     // What the store gives up here is no longer dirty: it goes out even when mail's or attention's part fails (a
     // locked database), or devices would miss it until their next bootstrap.
     const events = this.store.flush(all);
@@ -912,23 +993,23 @@ export class HubServer {
       jobFailed('flush: mail', e);
     }
     const a = this.opts.attention;
+    let rules = false;
     if (a) {
       const changed: string[] = [];
       const removed: string[] = [];
-      let rules = false;
       for (const e of events) {
         if (e.t === 'conversation') changed.push(e.conversation.id);
         else if (e.t === 'conversation.removed') removed.push(e.id);
         else if (e.t === 'rules') rules = true;
       }
       try {
-        events.push(...(rules ? a.rescoreAll() : a.sync(changed, removed)));
+        events.push(...a.sync(changed, removed));
       } catch (e) {
         console.error('flush: attention failed', e);
         jobFailed('flush: attention', e);
       }
     }
-    return events;
+    return { events, rules };
   }
 
   /** Every device drops what it kept and loads again: for changes made behind the journal's back. */
@@ -1455,7 +1536,7 @@ export class HubServer {
       // false here also means the hub has nothing more to say about it (verify-response.ts settle()).
       if (path === '/api/attention/waiting' && method === 'GET') {
         this.flush();
-        return ok({ waiting: a.waiting });
+        return ok({ waiting: a.waiting || this.rescoringRules });
       }
       // The learned order (ranker.ts): its mode and what it learned, as weights on named features.
       if (path === '/api/attention/model' && method === 'GET') return ok((a.judge as { view?: () => unknown } | undefined)?.view?.() ?? { mode: 'off' });
@@ -2982,8 +3063,6 @@ export class HubServer {
       // Triage reads a person or a keyword only as "always alert": there is nothing else to set on one.
       if ((b.scope === 'person' || b.scope === 'keyword') && b.level != null && b.level !== 'all') return bad('A person or a keyword can only be set to always alert (all); null takes the rule away');
       s.setRule(b.scope, b.target ?? null, b.level ?? null);
-      // Conversations under this rule now explain themselves differently.
-      for (const c of s.raw<{ id: string }>('SELECT id FROM conversation')) s.dirty.conversations.add(c.id);
       return ok();
     }
 

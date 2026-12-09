@@ -768,6 +768,11 @@ export class MailOutbox {
     return r ? this.view(r) : null;
   }
 
+  /** Whether the outbox has changes waiting for the next flush (mail/index.ts). */
+  get hasDirty(): boolean {
+    return this.dirty;
+  }
+
   flush(): P.ClientEvent[] {
     if (!this.dirty) return [];
     this.dirty = false;
