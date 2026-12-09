@@ -16,6 +16,7 @@ import {
   parseTimeHM,
   startOfLocalDay,
   stepIndex,
+  stepIndexWithWrap,
   typeAheadMatch,
 } from '../src/ui/kit/scrub.ts';
 
@@ -55,6 +56,10 @@ describe('stepIndex', () => {
     expect(stepIndex(23, 20, 20, 24, true)).toBe(0);
     expect(stepIndex(0, -20, 20, 24, true)).toBe(23);
     expect(stepIndex(0, -60, 20, 24, true)).toBe(21);
+    expect(stepIndexWithWrap(11, 18, 18, 12, true)).toEqual({ index: 0, wraps: 1 });
+    expect(stepIndexWithWrap(0, -18, 18, 12, true)).toEqual({ index: 11, wraps: -1 });
+    expect(stepIndexWithWrap(11, 234, 18, 12, true)).toEqual({ index: 0, wraps: 2 });
+    expect(stepIndexWithWrap(11, 18, 18, 12, false)).toEqual({ index: 11, wraps: 0 });
   });
 });
 

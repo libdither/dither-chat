@@ -104,38 +104,32 @@ export function SendingSettings() {
       </p>
       <div class="set-rule">
         <span class="set-rule-label">Strip photo metadata (EXIF) when sending</span>
-        <div class="level-picker" role="group" aria-label="Strip photo metadata when sending">
-          {[true, false].map((v) => (
-            <button
-              key={String(v)}
-              class={`chip-btn ${pref('stripExif') === v ? 'on' : ''}`}
-              aria-pressed={pref('stripExif') === v}
-              data-track="settings: strip exif"
-              onClick={() => setPrefs({ stripExif: v })}
-            >
-              {v ? 'Strip EXIF' : 'Keep EXIF'}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Strip photo metadata when sending"
+          data-track="settings: strip exif"
+          value={pref('stripExif')}
+          onChange={(v) => setPrefs({ stripExif: v })}
+          options={[
+            { value: true, label: 'Strip EXIF' },
+            { value: false, label: 'Keep EXIF' },
+          ]}
+        />
       </div>
       <p class="set-help">
         Removes camera details, timestamps and location from sent JPEGs while keeping their colour profile and rotation. Saved copies in your gallery always keep their original EXIF, and you can flip this per photo before sending.
       </p>
       <div class="set-rule">
         <span class="set-rule-label">Save camera photos and videos to gallery</span>
-        <div class="level-picker" role="group" aria-label="Save camera photos and videos to gallery">
-          {[true, false].map((v) => (
-            <button
-              key={String(v)}
-              class={`chip-btn ${pref('cameraSaveGallery') === v ? 'on' : ''}`}
-              aria-pressed={pref('cameraSaveGallery') === v}
-              data-track="settings: camera save gallery"
-              onClick={() => setPrefs({ cameraSaveGallery: v })}
-            >
-              {v ? 'Save to DCIM/Camera' : 'Do not save'}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Save camera photos and videos to gallery"
+          data-track="settings: camera save gallery"
+          value={pref('cameraSaveGallery')}
+          onChange={(v) => setPrefs({ cameraSaveGallery: v })}
+          options={[
+            { value: true, label: 'Save to DCIM/Camera' },
+            { value: false, label: 'Do not save' },
+          ]}
+        />
       </div>
       <p class="set-help">
         On Android, saves shots from the in-app camera to DCIM/Camera with their full EXIF just like the phone’s own camera app (skipped for View once).

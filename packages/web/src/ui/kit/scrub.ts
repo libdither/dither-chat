@@ -36,16 +36,21 @@ export function classifyDrag(dx: number, dy: number, allowScrub: boolean, isTouc
   return 'none';
 }
 
-/** Step an index by horizontal drag distance `deltaPx`, clamping or wrapping cleanly within `[0, count - 1]`. */
-export function stepIndex(startIdx: number, deltaPx: number, stepPx: number, count: number, wrap: boolean): number {
-  if (count <= 0) return -1;
+/** Step an index by horizontal drag distance `deltaPx`, returning both the new index and how many times it wrapped. */
+export function stepIndexWithWrap(startIdx: number, deltaPx: number, stepPx: number, count: number, wrap: boolean): { index: number; wraps: number } {
+  if (count <= 0) return { index: -1, wraps: 0 };
   const safeStart = startIdx >= 0 && startIdx < count ? startIdx : 0;
   const safeStep = Math.max(4, stepPx);
   const deltaSteps = Math.trunc(deltaPx / safeStep);
-  if (deltaSteps === 0) return safeStart;
+  if (deltaSteps === 0) return { index: safeStart, wraps: 0 };
   const raw = safeStart + deltaSteps;
-  if (wrap) return ((raw % count) + count) % count;
-  return Math.max(0, Math.min(count - 1, raw));
+  if (wrap) return { index: ((raw % count) + count) % count, wraps: Math.floor(raw / count) };
+  return { index: Math.max(0, Math.min(count - 1, raw)), wraps: 0 };
+}
+
+/** Step an index by horizontal drag distance `deltaPx`, clamping or wrapping cleanly within `[0, count - 1]`. */
+export function stepIndex(startIdx: number, deltaPx: number, stepPx: number, count: number, wrap: boolean): number {
+  return stepIndexWithWrap(startIdx, deltaPx, stepPx, count, wrap).index;
 }
 
 export interface PopoverRect {

@@ -13,18 +13,20 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { phone, useOverlay } from '../../phone.ts';
 import { Icon } from '../icons.tsx';
 import { Sheet } from '../Sheet.tsx';
-import { clampPopover, classifyDrag, stepIndex, typeAheadMatch, type DragKind, type PickerOption, type PopoverRect } from './scrub.ts';
+import { clampPopover, classifyDrag, stepIndexWithWrap, typeAheadMatch, type DragKind, type PickerOption, type PopoverRect } from './scrub.ts';
 import './kit.css';
 
 export type { PickerOption };
 
 /** Ensures opening one Picker immediately closes any other open Picker popover/sheet. */
 let activePickerClose: (() => void) | null = null;
+let nextPickerListId = 0;
 
 interface PickerProps<T> {
   value: T;
   options: readonly PickerOption<T>[];
-  onChange: (value: T) => void;
+  /** Called on commit or scrub; `wrapDelta` is non-zero when a `wrap` scrub/arrow step crossed the end boundary. */
+  onChange: (value: T, wrapDelta?: number) => void;
   /** Shown when `value` matches no option (e.g. action pickers like `+ Add ending…`). */
   placeholder?: string;
   /** Enable horizontal scrub-drag directly on the trigger (default true). */
@@ -84,6 +86,9 @@ export function Picker<T>({
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  const listIdRef = useRef<string | null>(null);
+  if (!listIdRef.current) listIdRef.current = `kit-list-${++nextPickerListId}`;
+  const listId = listIdRef.current;
   const typeBuf = useRef({ q: '', at: 0 });
   const suppressNextClick = useRef(false);
   const pulldownCleanup = useRef<(() => void) | null>(null);
@@ -107,6 +112,7 @@ export function Picker<T>({
     kind: DragKind;
     startEnabledPos: number;
     lastEnabledPos: number;
+    lastWrapTotal: number;
   } | null>(null);
 
   useEffect(() => () => pulldownCleanup.current?.(), []);
@@ -179,16 +185,23 @@ export function Picker<T>({
     return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
 
-  // Scroll the selected/highlighted option into view when the desktop popover opens.
+  // Scroll the selected/highlighted option into view (or focus a custom header control when `hideList`) on desktop open.
   useEffect(() => {
     if (!open || phone.value) return;
+    if (hideList) {
+      requestAnimationFrame(() => {
+        const target = popRef.current?.querySelector<HTMLElement>('[data-kit-focus]:not(:disabled), button:not(:disabled)');
+        target?.focus();
+      });
+      return;
+    }
     const idx = selectedIdx >= 0 ? selectedIdx : enabledIndices[0] ?? -1;
     setActiveIdx(idx);
     requestAnimationFrame(() => {
       const el = popRef.current?.querySelector(`[data-kit-idx="${idx}"]`) as HTMLElement | null;
       el?.scrollIntoView({ block: 'nearest' });
     });
-  }, [open]);
+  }, [open, hideList]);
 
   const armClickSuppress = () => {
     suppressNextClick.current = true;
@@ -254,6 +267,7 @@ export function Picker<T>({
       kind: 'none',
       startEnabledPos: enabledPos,
       lastEnabledPos: enabledPos,
+      lastWrapTotal: 0,
     };
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -282,11 +296,13 @@ export function Picker<T>({
 
     if (d.kind === 'scrub') {
       e.preventDefault();
-      const nextPos = stepIndex(d.startEnabledPos, dx, stepPx, enabledIndices.length, wrap);
+      const { index: nextPos, wraps } = stepIndexWithWrap(d.startEnabledPos, dx, stepPx, enabledIndices.length, wrap);
+      const wrapDelta = wraps - d.lastWrapTotal;
       const optIdx = enabledIndices[nextPos];
-      if (nextPos !== d.lastEnabledPos && optIdx !== undefined) {
+      if ((nextPos !== d.lastEnabledPos || wrapDelta !== 0) && optIdx !== undefined) {
         d.lastEnabledPos = nextPos;
-        onChange(options[optIdx].value);
+        d.lastWrapTotal = wraps;
+        onChange(options[optIdx].value, wrapDelta);
       }
       const rect = triggerRef.current?.getBoundingClientRect();
       if (rect && optIdx !== undefined) {
@@ -335,9 +351,9 @@ export function Picker<T>({
         e.preventDefault();
         const curPos = Math.max(0, enabledIndices.indexOf(selectedIdx));
         const delta = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
-        const nextPos = stepIndex(curPos, delta * stepPx, stepPx, enabledIndices.length, wrap);
+        const { index: nextPos, wraps } = stepIndexWithWrap(curPos, delta * stepPx, stepPx, enabledIndices.length, wrap);
         const optIdx = enabledIndices[nextPos];
-        if (optIdx !== undefined) onChange(options[optIdx].value);
+        if (optIdx !== undefined) onChange(options[optIdx].value, wraps);
         return;
       }
       if (!canScrub && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -346,6 +362,8 @@ export function Picker<T>({
       }
       return;
     }
+
+    if (hideList) return;
 
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       e.preventDefault();
@@ -389,13 +407,14 @@ export function Picker<T>({
     if (hideList) return null;
     if (columns && columns > 1) {
       return (
-        <div class="kit-grid" role="listbox" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+        <div id={listId} class="kit-grid" role="listbox" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
           {options.map((o, i) => {
             const sel = i === selectedIdx;
             const act = i === activeIdx;
             return (
               <button
                 key={i}
+                id={`${listId}-o-${i}`}
                 type="button"
                 role="option"
                 aria-selected={sel}
@@ -415,7 +434,7 @@ export function Picker<T>({
 
     let lastGroup: string | undefined;
     return (
-      <div class="kit-list" role="listbox">
+      <div id={listId} class="kit-list" role="listbox">
         {options.map((o, i) => {
           const sel = i === selectedIdx;
           const act = i === activeIdx;
@@ -426,6 +445,7 @@ export function Picker<T>({
               {showGroup && <div class="kit-group">{o.group}</div>}
               <button
                 key={i}
+                id={`${listId}-o-${i}`}
                 type="button"
                 role="option"
                 aria-selected={sel}
@@ -470,8 +490,10 @@ export function Picker<T>({
         id={id}
         type="button"
         role="combobox"
-        aria-haspopup="listbox"
+        aria-haspopup={hideList ? 'dialog' : 'listbox'}
         aria-expanded={open}
+        aria-controls={!hideList && open ? listId : undefined}
+        aria-activedescendant={!hideList && open && activeIdx >= 0 ? `${listId}-o-${activeIdx}` : undefined}
         aria-label={ariaLabel}
         data-track={dataTrack}
         title={title ?? (canScrub ? `${ariaLabel ?? triggerText} (click to pick, drag sideways to scrub)` : undefined)}
