@@ -114,7 +114,7 @@ export function seenContext(db: Database, messageId: string, row: SeenRow): P.Se
     if (sent.computerInUse === null) unknown.push('Whether a computer was in use then was not kept.');
   }
   const skip = !n && hasTable(db, 'push_skip') ? (db.query('SELECT why FROM push_skip WHERE message_id = ? ORDER BY at LIMIT 1').get(messageId) as Row | null) : null;
-  const notSent = skip?.why === 'watched' || skip?.why === 'capped' ? (skip.why as 'watched' | 'capped') : null;
+  const notSent = skip?.why === 'watched' || skip?.why === 'capped' || skip?.why === 'read' || skip?.why === 'stale' ? (skip.why as P.SeenContext['notSent']) : null;
   if (!n && !notSent) unknown.push('No notification went out for it: it waited in the inbox, so it only showed as a row there.');
   const v = row.conversationId
     ? (db.query('SELECT start_at, source, device_label FROM visit WHERE conversation_id = ? AND start_at >= ? ORDER BY start_at LIMIT 1').get(row.conversationId, row.at - OPEN_SLACK) as Row | null)

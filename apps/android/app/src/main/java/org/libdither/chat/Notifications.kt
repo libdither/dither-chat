@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import org.json.JSONObject
+import java.net.URLEncoder
 
 /**
  * Message notifications, from the hub's push payload (webpush.ts pushPayload), as the web app's sw.js shows them.
@@ -27,6 +28,27 @@ object Notifications {
     const val UPLOADS = NotificationChannels.UPLOADS
     const val REPLY = "reply"
     internal const val RECEIVER_TIMEOUT_MS = NotificationActions.RECEIVER_TIMEOUT_MS
+    /** Delayed pushes at least this old ask the hub whether their chat is still unread before buzzing (matches sw.js). */
+    internal const val STALE_CHECK_MS = 30_000L
+    internal const val EPOCH_MS_FLOOR = 1_000_000_000_000L
+    internal const val STALE_TIMEOUT_MS = 1_500
+
+    /** Path to `/api/push/still-unread` for a delayed chat/mail push, or null when no check is needed. */
+    internal fun staleCheckPath(d: JSONObject, nowMs: Long = System.currentTimeMillis()): String? {
+        if (d.optBoolean("test") || d.optBoolean("keep")) return null
+        if (d.optJSONObject("call")?.optString("id")?.isNotEmpty() == true) return null
+        val tag = d.optString("conversationId").ifEmpty { null } ?: return null
+        val ts = newest(d) ?: return null
+        if (ts < EPOCH_MS_FLOOR || nowMs - ts < STALE_CHECK_MS) return null
+        return "/api/push/still-unread?tag=${URLEncoder.encode(tag, "UTF-8")}&ts=$ts"
+    }
+
+    /** Fail-open parser for `/api/push/still-unread`: only suppresses on an explicit `{ unread: false }` 2xx answer. */
+    internal fun parseStillUnread(code: Int, text: String): Boolean {
+        if (code !in 200..299) return true
+        val body = runCatching { JSONObject(text) }.getOrNull() ?: return true
+        return body.opt("unread") != false
+    }
 
     internal fun runAsync(receiver: BroadcastReceiver, block: () -> Unit) = NotificationActions.runAsync(receiver, block)
 
@@ -83,6 +105,16 @@ object Notifications {
         val marks = marksOf(d, tier)
         // Pictures come from the hub: off the thread the push arrived on.
         Thread {
+            val checkPath = staleCheckPath(d)
+            if (checkPath != null) {
+                val unread = runCatching { Hub.request(app, "GET", checkPath, timeoutMs = STALE_TIMEOUT_MS, capTotal = true) }
+                    .map { (code, text) -> parseStillUnread(code, text) }
+                    .getOrDefault(true)
+                if (!unread) {
+                    outcome(app, nid, device, "suppressed")
+                    return@Thread
+                }
+            }
             val shown = if (tier == "digest") {
                 NotificationRender.listRow(app, conv ?: request?.let { "request:$it" } ?: "inbox", d, hash, nid, device, marks)
             } else if (notice != null) {

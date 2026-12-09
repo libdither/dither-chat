@@ -17,6 +17,7 @@ import { APPROVALS_ACCOUNT, Notices, type NoticeDelivery } from './notices/index
 import { Approvals } from './approvals.ts';
 import { clearRead } from './clears.ts';
 import { capped, Delivery } from './delivery.ts';
+import { isFreshLive, STALE_LIVE_MS } from './latenews.ts';
 import { Notifier } from './notify.ts';
 import { RequestNotifier, requestChain, type RequestNotice } from './requestnotify.ts';
 import { Devices } from './devices.ts';
@@ -134,6 +135,8 @@ const activity = new ActivityStore(store, { featuresInTriage: args.includes('--a
 activity.prune(Date.now(), true);
 startup.mark('activity log');
 const triage = new Triage(store, activity);
+// Cap cold-cache activity feature scans so a 200k-message channel warming after restart never stalls live triage.
+triage.activityTimeoutMs = 500;
 const votes = new TriageVotes(store, triage);
 // One loudness scale (loudness.ts, docs/notifications.md): decides what sounds, shows silently, waits in the inbox, or stays unread.
 const loud = new LoudLearner(store);
@@ -252,8 +255,11 @@ startup.mark('models');
 // so one a crash or restart caught in the queue is decided at the next start (below, after the server starts).
 let queue = Promise.resolve();
 function triageLater(ids: string[]) {
-  store.pendTriage(ids);
-  queue = queue.then(() => triageNow(ids)).catch((e) => {
+  const now = Date.now();
+  const fresh = ids.filter((id) => isFreshLive(store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ?', id)?.ts, now));
+  if (!fresh.length) return;
+  store.pendTriage(fresh);
+  queue = queue.then(() => triageNow(fresh)).catch((e) => {
     console.error('triage queue', e);
     jobFailed('triage queue', e);
   });
@@ -285,9 +291,12 @@ async function triageOne(id: string, sp: Span) {
     );
     done = true;
     store.dirty.messages.set(id, true);
-    if (d.decision === 'push') lastSoundAt = Date.now();
     // Sound and Show reach the devices; Inbox and Unread stay in the app.
-    if (d.decision === 'push' || d.decision === 'quiet') deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, { rule: !!d.alwaysNotify, capped: capped(d.decision, d.facts), ...(d.deskToast ? { deskToast: true } : {}) });
+    const sent =
+      d.decision === 'push' || d.decision === 'quiet'
+        ? deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, { rule: !!d.alwaysNotify, capped: capped(d.decision, d.facts), ...(d.deskToast ? { deskToast: true } : {}) })
+        : false;
+    if (d.decision === 'push' && sent) lastSoundAt = Date.now();
     // The local model was too slow: the message went out silent, and is read again once it has had time.
     if (d.unjudged) setTimeout(() => void judgeLate(id), LATE_JUDGE_MS);
   } catch (e) {
@@ -321,7 +330,7 @@ async function judgeLate(id: string) {
 
 /** Chat's, mail's and notices' notifications (notify.ts). Made once push and server are. */
 let notifier: Notifier | null = null;
-const deliver: Notifier['message'] = (...a) => notifier?.message(...a);
+const deliver: (...a: Parameters<Notifier['message']>) => boolean = (...a) => notifier?.message(...a) ?? false;
 const deliverMail = (n: MailNotice) => notifier?.mail(n);
 const deliverNotice = (n: NoticeDelivery) => notifier?.notice(n) ?? false;
 
@@ -649,7 +658,7 @@ const server = new HubServer(store, sup, triage, {
 delivery.liveDesktop = (now) => server.presence(now).desktops > 0;
 delivery.computerFirst = () => loud.prefs().computerFirst;
 push.browsers.liveDevice = (device) => server.hasDevice(device);
-notifier = new Notifier({ store, activity, devices, push, delivery, server, computerFirst: () => loud.prefs().computerFirst });
+notifier = new Notifier({ store, activity, devices, push, delivery, server, computerFirst: () => loud.prefs().computerFirst, maxAgeMs: STALE_LIVE_MS });
 
 
 const realAccounts = store.accounts().filter((a) => !a.demo);

@@ -103,6 +103,8 @@ export interface MailNotice {
   importance: number | null;
   /** You in To, or a reply to you: what a device set to "Mentions only" still shows. */
   addressed: boolean;
+  /** The mail message's received_at timestamp (ms), so delivery can skip if the thread was already read past it. */
+  ts?: number;
   look: { network: 'email'; icon?: string };
 }
 
@@ -559,6 +561,7 @@ class MailTriage {
       level: x.decision as 'push' | 'digest',
       importance: x.score,
       addressed: !!x.facts?.mention || !!x.facts?.reply,
+      ...(typeof m.received_at === 'number' ? { ts: m.received_at } : {}),
       look: { network: 'email', ...(w.icon ? { icon: w.icon } : {}) },
     };
   }

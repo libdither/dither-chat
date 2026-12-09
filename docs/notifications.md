@@ -887,10 +887,11 @@ decide what one costs, and the hub sends them only where they are cheap or cappe
   the next one without displacing any chat's alert, and carries everything cleared in the last ten minutes (`more`, 40
   tags at most). A push service that ignores the topic delivers each clear, and the hub has counted each one against the
   cap.
-- **Stale wake-up check.** When a regular push arrives in `sw.js` with a newest message at least 30 s old (for instance,
-  after a laptop wakes from sleep), the service worker briefly asks `GET /api/push/still-unread?tag=…&ts=…` (1.5 s
-  timeout, failing open if offline) before making noise. If the conversation was already read past `ts`, it shows
-  silently and closes immediately just like a push arriving while a window is focused.
+- **Stale wake-up check.** When a regular push arrives in `sw.js` or the Android app (`Notifications.kt`) with a newest
+  message at least 30 s old (for instance, after a laptop wakes from sleep or a delayed relay delivery), the device
+  briefly asks `GET /api/push/still-unread?tag=…&ts=…` (1.5 s timeout, failing open if offline) before making noise. If
+  the conversation was already read past `ts`, it suppresses the notification without buzzing. Open pages also skip
+  in-app toasts (`showsHere` in `state.ts`) when they already hold the conversation as read past `ev.ts`.
 - **Live incoming-call log lines.** Incoming call-offer log messages (`kind: 'call'`, e.g. *Incoming voice/video call*)
   triage as `silent` because live calls already trigger a dedicated ring notification (`callstate.ts`); missed calls
   still triage normally.

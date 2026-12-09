@@ -283,8 +283,8 @@ export interface SeenSent {
 export interface SeenContext {
   /** The notification that carried it; null when none went out. */
   sent: SeenSent | null;
-  /** Why no notification went out: its chat was open on a computer in use, or a silent one within its ten minutes. */
-  notSent: 'watched' | 'capped' | null;
+  /** Why no notification went out: its chat was open, capped, already read, or too old. */
+  notSent: 'watched' | 'capped' | 'read' | 'stale' | null;
   /** The first time you opened its chat after it came: from which list, on which device. */
   opened: { at: number; source: string; device: string; phone: boolean } | null;
   /** For you served it: where on the page, and whether a device said it was on screen. */

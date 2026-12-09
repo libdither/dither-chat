@@ -248,4 +248,31 @@ class NotificationsTest {
         assertNull(Uploads.parseConflictReceived("already complete"))
         assertNull(Uploads.parseConflictReceived(""))
     }
+
+    @Test
+    fun stalePushCheckOnlyRunsForDelayedRegularMessagesAndFailsOpen() {
+        val now = 1_750_000_000_000L
+        val staleTs = now - 60_000L
+        val freshTs = now - 5_000L
+
+        assertEquals(
+            "/api/push/still-unread?tag=cnv_1&ts=$staleTs",
+            Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", staleTs), now),
+        )
+        assertEquals(
+            "/api/push/still-unread?tag=cnv_1&ts=$staleTs",
+            Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("lines", JSONArray().put(line("A", "a", "hi", staleTs))), now),
+        )
+        assertNull(Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", freshTs), now))
+        assertNull(Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", 500L), now))
+        assertNull(Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", staleTs).put("keep", true), now))
+        assertNull(Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", staleTs).put("test", true), now))
+        assertNull(Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", staleTs).put("call", JSONObject().put("id", "c1")), now))
+
+        assertFalse(Notifications.parseStillUnread(200, """{"unread":false}"""))
+        assertTrue(Notifications.parseStillUnread(200, """{"unread":true}"""))
+        assertTrue(Notifications.parseStillUnread(200, """{}"""))
+        assertTrue(Notifications.parseStillUnread(500, """{"unread":false}"""))
+        assertTrue(Notifications.parseStillUnread(0, ""))
+    }
 }
