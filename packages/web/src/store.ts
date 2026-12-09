@@ -32,6 +32,8 @@ export interface Timeline {
   from?: P.SyncPosition;
   /** Loaded for a glance (Catch up's cards) from what the hub stored: opening it asks the network, as a first open does. */
   glance?: boolean;
+  /** Hydrated from the device's kept-page cache during a glance before its first real open (so open attribution stays `kept`). */
+  kept?: boolean;
   /** A person's chat: what they wrote in threads with others, in the range held (mail/chats.ts, ElsewhereView). */
   elsewhere?: P.ElsewhereView[];
 }
