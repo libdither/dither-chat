@@ -31,14 +31,17 @@ const DELAY_MIN = { sound: 3, show: 20, inbox: 240, unread: 1440 } as const;
 /** Can-wait half-lives in minutes, matching loudness.ts WAIT_BUCKETS order: [10m, 1h, 6h, 7d]. */
 const HALF_LIFE_MIN = [10, 60, 360, 7 * 1440] as const;
 /** Shade clutter cost (endorsed minutes) to justify a silent Show notification over Inbox. */
-const SHADE_COST_MIN = 0.18;
+export const SHADE_COST_MIN = 0.18;
 /** Row clutter cost (endorsed minutes) to justify lifting a message into Inbox over Unread only. */
-const ROW_COST_MIN = 0.24;
+export const ROW_COST_MIN = 0.24;
 /** Cap on deferral penalty duration (minutes) so genuine emergencies in long threads can still break through. */
 const MAX_DEFER_MIN = 5.0;
 
+/** Soft format prior for email in the unified value engine (replaces a hard personal-vs-bulk wall). */
+export type MailKind = 'direct' | 'group' | 'automated' | 'newsletter';
+
 /** Observed state used to infer attention shadow price lambda(t) and context-switch cost switchMin(t). */
-interface PriceContext {
+export interface PriceContext {
   /** Active desktop session outside chat (delivery.inUse). */
   desk: boolean;
   /** User recently interacted in dither-chat (e.g. within 5 min): already in communication mode. */
@@ -56,7 +59,7 @@ interface PriceContext {
 }
 
 /** Optional learned log-adjustments on attention pricing (defaults to 0; strictly preserves positivity). */
-interface PriceParams {
+export interface PriceParams {
   /** Added to log(lambda - 1) while at desk (clamped [-1.2, 1.2]). */
   deskLambdaLog?: number;
   /** Added to log(switchMin) globally (clamped [-1.2, 1.2]). */
@@ -126,10 +129,53 @@ export function endorsedMultiplier(
     authorKey?: string | null;
     neighborLogMult?: ReadonlyMap<string, NeighborObservation>;
     explicitLogMult?: number;
+    mailKind?: MailKind;
+    contentLift?: number;
+    senderOpenRate?: number;
+    noticeUrgency?: 'high' | 'normal' | 'low';
+    spoofed?: boolean;
   } = {},
 ): number {
   let m0: number;
-  if (facts.bot) {
+  const lift = Math.max(0, Math.min(1, opts.contentLift ?? 0));
+  const openRate = Math.max(0, Math.min(1, opts.senderOpenRate ?? 0));
+
+  if (facts.shape === 'mail') {
+    const read = part.read ?? 0;
+    const bond = facts.authorBond ?? (facts.known ? 0.3 : 0.15);
+    const chatBond = facts.chatBond ?? 0;
+    const topBond = Math.max(bond, chatBond);
+    const openAffinity = Math.max(read, openRate);
+    const kind: MailKind = opts.mailKind ?? (facts.bot ? 'automated' : facts.mention || facts.reply ? 'direct' : 'group');
+
+    if (kind === 'direct') {
+      const start = facts.known || facts.reply ? 0.95 : 0.78;
+      m0 = Math.min(1.4, start + 0.35 * topBond + 0.25 * lift);
+    } else if (kind === 'group') {
+      const base = 0.22 + 0.5 * topBond + 0.25 * openAffinity + 0.45 * part.recent + 0.4 * lift;
+      m0 = Math.min(part.recent > 0.2 ? 1.1 : 1.0, Math.max(0.15, base));
+      if (facts.novel) m0 = Math.max(m0, 0.85);
+    } else if (kind === 'automated') {
+      m0 = Math.min(1.1, Math.max(0.08, 0.1 + 0.45 * openAffinity + 0.9 * lift));
+    } else {
+      // newsletter: reading affinity lifts up to neutral 1.0 (anti-Goodhart), low-open blasts stay low.
+      m0 = Math.min(1.0, Math.max(0.06, 0.06 + 0.85 * openAffinity + 0.35 * lift));
+    }
+    if (facts.keyword) m0 = Math.max(m0, 0.85);
+    if (opts.spoofed) m0 *= 0.35;
+  } else if (facts.shape === 'notice') {
+    const read = part.read ?? 0;
+    const urg = opts.noticeUrgency ?? 'normal';
+    if (urg === 'high') {
+      m0 = 1.15;
+    } else if (urg === 'low') {
+      m0 = Math.min(0.85, Math.max(0.08, 0.14 + 0.35 * read + 0.45 * lift));
+    } else {
+      const start = facts.mention || facts.keyword ? 0.92 : 0.72;
+      m0 = Math.min(1.2, start + 0.25 * read + 0.35 * lift);
+    }
+    if (facts.keyword) m0 = Math.max(m0, 0.85);
+  } else if (facts.bot) {
     m0 = 0.15;
   } else {
     const chatter = part.chatter ?? facts.chatter ?? 0;
@@ -181,16 +227,16 @@ export function endorsedMultiplier(
 }
 
 /** Input to the physical value-of-attention decision rule. */
-interface ValueInput {
+export interface ValueInput {
   facts: Facts;
   part: Participation;
-  /** Can-wait probability vector [10m, 1h, 6h, 7d] summing to 1 (from loudness.ts). */
+  /** Can-wait probability vector [10m, 1h, 6h, 7d] summing to 1 (from loudness.ts / mailWaitVector / noticeWaitVector). */
   wait: readonly [number, number, number, number];
   /** Expected read-only duration in minutes (from timecost.ts). */
   readMin: number;
   /** Expected reply-visit duration in minutes (from timecost.ts, >= readMin). */
   replyMin: number;
-  /** Probability user will reply (0..1, from needsreply.ts / owed.ts). */
+  /** Probability user will reply or act (0..1, from needsreply.ts / owed.ts / content judge). */
   pReply: number;
   /** Observed context for 100% inferred attention pricing. */
   priceCtx: PriceContext;
@@ -210,6 +256,59 @@ interface ValueInput {
   neighborLogMult?: ReadonlyMap<string, NeighborObservation>;
   /** Optional explicit log-multiplier offset for this conversation/person. */
   explicitLogMult?: number;
+  /** Soft format prior for mail (replaces hard personal-vs-bulk gate). */
+  mailKind?: MailKind;
+  /** Content-interest / action lift (0..1) from jev or embeddings. */
+  contentLift?: number;
+  /** Decayed sender/domain open rate (0..1) for mail reading affinity. */
+  senderOpenRate?: number;
+  /** Source urgency for notices ('high' | 'normal' | 'low'). */
+  noticeUrgency?: 'high' | 'normal' | 'low';
+  /** Spoof warning on mail: suppresses sound alerts and discounts multiplier. */
+  spoofed?: boolean;
+}
+
+/**
+ * Can-wait probability vector [10m, 1h, 6h, 7d] for an email, summing to 1.
+ * Sign-in codes spoil within minutes; newsletters have near-zero short-term spoilage (never buzz or shade-clutter);
+ * jev's stop-now and action/invite scores shift mass into faster half-lives smoothly.
+ */
+export function mailWaitVector(opts: {
+  code?: boolean;
+  spoofed?: boolean;
+  stopNow?: number | null;
+  actionOrInvite?: number | null;
+  urgent?: boolean;
+  reply?: boolean;
+  mailKind?: MailKind;
+}): [number, number, number, number] {
+  if (opts.code && !opts.spoofed) return [0.95, 0.04, 0.01, 0];
+  const stop = Math.max(0, Math.min(1, opts.stopNow ?? 0));
+  const act = Math.max(0, Math.min(1, opts.actionOrInvite ?? 0));
+  if (opts.mailKind === 'newsletter' && stop < 0.15 && act < 0.5) {
+    return [0.002, 0.008, 0.04, 0.95];
+  }
+  // Map stopNow (same scale as chat's STOP_QUESTION, where >= 0.05..0.2 is time-sensitive) into fast buckets.
+  const fast = Math.min(0.9, stop * 2.2 + (opts.urgent ? 0.18 : 0));
+  const w10 = Math.min(0.85, fast * 0.65);
+  const w60 = Math.min(0.85 - w10, fast * 0.35 + act * 0.25 + (opts.reply ? 0.08 : 0));
+  const w360 = Math.min(0.95 - w10 - w60, (opts.mailKind === 'direct' ? 0.22 : 0.1) + act * 0.45 + (opts.reply ? 0.15 : 0));
+  const w7d = Math.max(0.01, 1 - w10 - w60 - w360);
+  const sum = w10 + w60 + w360 + w7d;
+  return [round3(w10 / sum), round3(w60 / sum), round3(w360 / sum), round3(w7d / sum)];
+}
+
+/** Can-wait probability vector [10m, 1h, 6h, 7d] for a notice from source urgency and optional jev stop-now score. */
+export function noticeWaitVector(urgency: 'high' | 'normal' | 'low', stopNow?: number | null): [number, number, number, number] {
+  if (urgency === 'high') return [0.75, 0.2, 0.04, 0.01];
+  if (urgency === 'low') return [0.005, 0.025, 0.12, 0.85];
+  const stop = Math.max(0, Math.min(1, stopNow ?? 0));
+  const w10 = Math.min(0.8, 0.03 + stop * 1.4);
+  const w60 = Math.min(0.85 - w10, 0.14 + stop * 0.5);
+  const w360 = Math.min(0.95 - w10 - w60, 0.45);
+  const w7d = Math.max(0.02, 1 - w10 - w60 - w360);
+  const sum = w10 + w60 + w360 + w7d;
+  return [round3(w10 / sum), round3(w60 / sum), round3(w360 / sum), round3(w7d / sum)];
 }
 
 /** Compact physical breakdown kept in triage.loud_view.shadowVal (and used by replays & Why sheet). */
@@ -254,6 +353,11 @@ export function scoreValue(input: ValueInput): ValueDecision {
     authorKey: input.authorKey,
     neighborLogMult: input.neighborLogMult,
     explicitLogMult: input.explicitLogMult,
+    mailKind: input.mailKind,
+    contentLift: input.contentLift,
+    senderOpenRate: input.senderOpenRate,
+    noticeUrgency: input.noticeUrgency,
+    spoofed: input.spoofed,
   });
 
   // Effective independence: DMs and direct mentions/replies are always independent (1.0);
@@ -313,11 +417,11 @@ export function scoreValue(input: ValueInput): ValueDecision {
 
   let band: P.LoudBand;
   if (input.rule === 'always') {
-    band = input.silently ? 'show' : 'sound';
+    band = input.silently || input.spoofed ? 'show' : 'sound';
   } else if (input.rule === 'list') {
     band = endorsedMin > ROW_COST_MIN * 0.5 ? 'inbox' : 'unread';
   } else if (spoilageSoundMin > interruptCostMin) {
-    band = input.silently || input.priceCtx.quietHours ? 'show' : 'sound';
+    band = input.silently || input.spoofed || input.priceCtx.quietHours ? 'show' : 'sound';
   } else if (spoilageShowMin > shadeCost) {
     band = 'show';
   } else if (endorsedMin > ROW_COST_MIN) {
