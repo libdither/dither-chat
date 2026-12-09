@@ -13,11 +13,9 @@
  */
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { fetchPublicToFile, type Lookup } from '../fetchsafe.ts';
 import { SANDBOX_CSP } from '../mediaheaders.ts';
-import { isPrivateAddress } from '../webpush.ts';
 
 const IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 const IMAGE_KEEP_MS = 7 * 86_400_000;
@@ -54,48 +52,6 @@ export function imageType(head: Uint8Array): string | null {
   if (ascii(0, 2) === 'BM' && head.length > 14) return 'image/bmp';
   if (head[0] === 0 && head[1] === 0 && head[2] === 1 && head[3] === 0) return 'image/x-icon';
   return null;
-}
-
-async function defaultLookup(h: string): Promise<string[]> {
-  const { lookup } = await import('node:dns/promises');
-  return (await lookup(h, { all: true })).map((r) => r.address);
-}
-
-/** Thrown when a name points anywhere but the public internet. */
-class PrivateAddressError extends Error {
-  status = 403;
-}
-
-/**
- * fetch(), but to the address the name was checked at: every address it resolves to must be public, and the request
- * is sent to the first of them, with the name in Host and in TLS's server name. A name that resolves to something
- * else by the time the request goes out (DNS rebinding) changes nothing. Redirects are left to the caller.
- */
-export function pinnedFetch(o: { lookup?: Lookup; fetch?: typeof fetch; headers?: Record<string, string> } = {}): typeof fetch {
-  const lookup = o.lookup ?? defaultLookup;
-  const base = o.fetch ?? fetch;
-  return (async (input: string | URL | Request, init?: RequestInit) => {
-    const u = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new PrivateAddressError('not http');
-    const host = u.hostname.replace(/^\[|\]$/g, '');
-    const addrs = isIP(host) ? [host] : host === 'localhost' || host.endsWith('.localhost') ? ['127.0.0.1'] : await lookup(host).catch(() => [] as string[]);
-    if (!addrs.length || addrs.some(isPrivateAddress)) throw new PrivateAddressError(`${host} is not a public address`);
-    const ip = addrs[0];
-    const at = new URL(u.href);
-    at.hostname = ip.includes(':') ? `[${ip}]` : ip;
-    const headers = new Headers(init?.headers);
-    for (const [k, v] of Object.entries(o.headers ?? {})) headers.set(k, v);
-    headers.set('host', u.host);
-    return base(at.href, {
-      ...init,
-      headers,
-      redirect: 'manual',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      proxy: false,
-      ...(u.protocol === 'https:' && !isIP(host) ? { tls: { serverName: host } } : {}),
-    } as RequestInit);
-  }) as typeof fetch;
 }
 
 interface ImageProxyOpts {
@@ -169,17 +125,22 @@ export class ImageProxy {
   private async fetchInto(url: string, file: string): Promise<Response> {
     if (!existsSync(this.o.dir)) mkdirSync(this.o.dir, { recursive: true, mode: 0o700 });
     const tmp = `${file}.fetch`;
-    const get = pinnedFetch({ lookup: this.o.lookup, fetch: this.o.fetch, headers: { 'user-agent': PROXY_UA, accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8', 'accept-language': 'en' } });
     let r;
     try {
-      r = await fetchPublicToFile(url, tmp, { maxBytes: IMAGE_MAX_BYTES, timeoutMs: 20_000, allowPrivate: false, lookup: this.o.lookup, fetch: get });
-    } catch (e) {
+      r = await fetchPublicToFile(url, tmp, {
+        maxBytes: IMAGE_MAX_BYTES,
+        timeoutMs: 20_000,
+        allowPrivate: false,
+        lookup: this.o.lookup,
+        fetch: this.o.fetch,
+        headers: { 'user-agent': PROXY_UA, accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8', 'accept-language': 'en' },
+      });
+    } catch {
       rmSync(tmp, { force: true });
-      if (e instanceof PrivateAddressError) return new Response('not a public address', { status: 403 });
       return new Response('the image could not be fetched', { status: 502 });
     }
     if (!r.ok) return new Response(r.error, { status: r.status });
-    const head = new Uint8Array(readFileSync(tmp).subarray(0, 32));
+    const head = await Bun.file(tmp).slice(0, 32).bytes();
     const type = imageType(head);
     if (!type) {
       rmSync(tmp, { force: true });

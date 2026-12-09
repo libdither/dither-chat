@@ -206,8 +206,27 @@ describe('with a password', () => {
     const h = await (await fetch(`${base}/api/health`, { headers: auth })).json();
     expect(h.gapRestarts).toBe(0);
     expect(h.droppedTargets).toEqual([]);
+    expect(h.onlineAccounts).toBe(0);
     const t = await fetch(`${base}/api/ticket`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ url: '/media/abc/def' }) });
     expect(t.status).toBe(200);
+  });
+
+  test('GET /api/health returns onlineAccounts only when authenticated', async () => {
+    const a1 = store.createAccount({ network: 'discord', label: 'on', color: '#000', adapter: 'discord' });
+    const a2 = store.createAccount({ network: 'signal', label: 'off', color: '#111', adapter: 'signal' });
+    store.ingest(a1, { t: 'status', status: 'online' });
+    store.ingest(a2, { t: 'status', status: 'offline' });
+    try {
+      const anon = await (await fetch(`${base}/api/health`)).json();
+      expect(Object.keys(anon).sort()).toEqual(['now', 'ok']);
+      expect(anon.onlineAccounts).toBeUndefined();
+
+      const authed = await (await fetch(`${base}/api/health`, { headers: { authorization: `Bearer ${token}` } })).json();
+      expect(authed.onlineAccounts).toBe(1);
+    } finally {
+      store.deleteAccount(a1.id);
+      store.deleteAccount(a2.id);
+    }
   });
 
   test('the service token can make a session for a browser a script drives; a session cannot', async () => {

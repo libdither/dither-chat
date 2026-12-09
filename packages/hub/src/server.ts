@@ -1,6 +1,6 @@
 import { unknownOutcome } from './outcome.ts';
 import type { Server, ServerWebSocket, Socket, WebSocketHandler } from 'bun';
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { codeBuild } from './restarts.ts';
@@ -507,7 +507,6 @@ export class HubServer {
     this.events = new Events({ store, posts: this.posts, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t) });
     this.timelines = new Timelines({ store, posts: this.posts, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), files: (ids) => this.postFiles(ids), changed: () => this.flush() });
     this.translator = new Translator({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t) });
-    this.people = new People({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t) });
     this.self = new AccountSelf({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), note: (a, line) => sup.note(a, line), flush: () => this.flush() });
     this.people = new People({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), note: (a, line) => sup.note(a, line), posts: (a, ps) => this.posts.log(a, ps) });
     // A note joined from yours and the network's goes back to the network (store.ts networkNotes).
@@ -763,6 +762,7 @@ export class HubServer {
     this.packer?.stop();
     this.imports.stop();
     this.matches.stop();
+    this.closeness.stop();
     this.searchThread?.stop();
     this.collector.stop();
     // The last frame carries presence held for coalescing too, so the journal a clean stop closes has it.
@@ -1321,8 +1321,15 @@ export class HubServer {
 
     // gapRestarts: accounts the hub still has to restart after a gap (remote.ts), which the deployer waits for.
     // droppedTargets: events whose message the hub does not hold, by network and kind, since it started (dropped.ts).
+    // onlineAccounts: accounts currently online, so the deployer can check without polling /api/bootstrap.
     if (path === '/api/health')
-      return ok({ ok: true, now: Date.now(), gapRestarts: (this.sup as { gapRestartsWaiting?: () => number }).gapRestartsWaiting?.() ?? 0, droppedTargets: this.store.droppedTargets() });
+      return ok({
+        ok: true,
+        now: Date.now(),
+        gapRestarts: (this.sup as { gapRestartsWaiting?: () => number }).gapRestartsWaiting?.() ?? 0,
+        droppedTargets: this.store.droppedTargets(),
+        onlineAccounts: this.store.accounts().filter((a) => a.status === 'online').length,
+      });
     if (path === '/api/demo/reset' && method === 'POST') {
       if (!this.opts.onDemoReset) return bad('demo is not enabled', 404);
       await this.opts.onDemoReset();
@@ -2664,7 +2671,13 @@ export class HubServer {
     // The profile's merge box: people by any of their names or handles, and email identities no person holds yet.
     if (path === '/api/persons/candidates' && method === 'GET') return ok(s.mergeCandidates(url.searchParams.get('q') ?? '', url.searchParams.get('except')));
     if (path === '/api/persons/merge' && method === 'POST') {
-      const b = await body<{ into: string; from: string }>();
+      const b = await body<{ into?: unknown; from?: unknown }>();
+      if (typeof b.into !== 'string' || !b.into || typeof b.from !== 'string' || !b.from) return bad('into and from must be person ids', 400);
+      if (b.into === b.from) return bad('cannot merge a person into themselves', 400);
+      const into = s.one<{ id: string }>('SELECT id FROM person WHERE id = ?', b.into);
+      const from = s.one<{ id: string; is_self: number }>('SELECT id, is_self FROM person WHERE id = ?', b.from);
+      if (!into || !from) return bad('no such person', 404);
+      if (from.is_self) return bad('cannot merge your own self person into another person', 409);
       s.mergePersons(b.into, b.from);
       this.flush();
       this.matches.changed();
@@ -3521,11 +3534,17 @@ export class HubServer {
     return f && this.uploads.common(f, await this.jxlTools());
   }
 
+  /** Constant-time check of a signed /media/ HMAC (mediasign.ts), safe against unequal lengths. */
+  private validMediaSig(sig: string, raw: string, accountId: string | null): boolean {
+    const want = Buffer.from(createHmac('sha256', this.opts.secret).update(`${raw}|${accountId ?? ''}`).digest('base64url').slice(0, 16));
+    const got = Buffer.from(sig);
+    return got.length === want.length && timingSafeEqual(got, want);
+  }
+
   /** `jxl`: the device shows JPEG XL (jxl.ts takesJxl). `as`: what it is, or a download in a chosen form (mediaAs). */
   private async media(sig: string, b64: string, accountId: string | null, jxl = false, as: string | null = null, name: string | null = null): Promise<Response> {
     const raw = Buffer.from(b64, 'base64url').toString('utf8');
-    const expect = createHmac('sha256', this.opts.secret).update(`${raw}|${accountId ?? ''}`).digest('base64url').slice(0, 16);
-    if (sig !== expect) return new Response('bad signature', { status: 403 });
+    if (!this.validMediaSig(sig, raw, accountId)) return new Response('bad signature', { status: 403 });
     if (as !== null) return this.mediaAs(raw, accountId, as, name, jxl);
     return this.fetchMedia(raw, accountId, undefined, jxl);
   }
@@ -3634,8 +3653,7 @@ export class HubServer {
       if (!m) continue;
       const raw = Buffer.from(m[2], 'base64url').toString('utf8');
       const acc = m[3] ? decodeURIComponent(m[3]) : null;
-      const expect = createHmac('sha256', this.opts.secret).update(`${raw}|${acc ?? ''}`).digest('base64url').slice(0, 16);
-      if (m[1] !== expect) continue;
+      if (!this.validMediaSig(m[1], raw, acc)) continue;
       jobs.push(this.archiveOne(raw, acc).catch(() => false));
     }
     if (!jobs.length) return;

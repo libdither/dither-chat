@@ -4,8 +4,9 @@
  * the body view's counts, files and warnings, and the files going with their message.
  */
 import { Database } from 'bun:sqlite';
-import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
+import { closeSync, existsSync, ftruncateSync, mkdtempSync, openSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
@@ -245,5 +246,74 @@ describe('parts and files', () => {
     expect(readdirSync(dir).filter((f) => f.startsWith('mailpart-'))).toEqual([]);
     expect(existsSync(dir)).toBe(true);
     void fake;
+  });
+
+  test('multi-message forget scans the media dir at most once and cleans only deleted messages and mail_file_info', async () => {
+    const mkMsg = (hdr: string): FakeInput => ({
+      messageId: hdr,
+      from: [SAM],
+      subject: `Sub ${hdr}`,
+      text: 'hi',
+      attachments: [{ id: 'a1', filename: 'doc.pdf', mime: 'application/pdf', size: 100, inline: false, contentId: null }],
+      files: { a1: demoPdf([hdr]) },
+    });
+    const hdrs = ['<del1@x>', '<del2@x>', '<del3@x>', '<keep@x>'];
+    const { get } = await world(hdrs.map(mkMsg));
+    for (const hdr of hdrs) {
+      const id = mid(hdr);
+      const body = (await (await get(`/api/mail/messages/${id}/body`)).json()) as P.MailBodyView;
+      await get(body.attachments[0].infoUrl);
+    }
+    expect(readdirSync(dir).filter((f) => f.startsWith('mailpart-'))).toHaveLength(8); // 4 files + 4 .mime
+    expect((hub!.store.one<{ n: number }>('SELECT COUNT(*) AS n FROM mail_file_info')!).n).toBe(4);
+
+    const spy = spyOn(fs, 'readdirSync');
+    try {
+      hub!.emit('deleted', { accountId: ACC, messageIds: ['<del1@x>', '<del2@x>', '<del3@x>'].map(mid) });
+      expect(spy.mock.calls.length).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(readdirSync(dir).filter((f) => f.startsWith('mailpart-'))).toHaveLength(2); // only <keep@x> + .mime
+    expect((hub!.store.one<{ n: number }>('SELECT COUNT(*) AS n FROM mail_file_info')!).n).toBe(1);
+  });
+
+  test('attachment and cid routes sniff only the file header without readFileSync on the full file', async () => {
+    const { get } = await world([LETTER]);
+    const id = mid('<letter@x>');
+    const body = (await (await get(`/api/mail/messages/${id}/body`)).json()) as P.MailBodyView;
+    const pdf = body.attachments[0]; // generic application/octet-stream, needs header sniff
+    // Materialize both cached part files, then grow them into large sparse files preserving their headers.
+    await get(pdf.url);
+    await get(`/api/mail/messages/${id}/cid/${encodeURIComponent('sketch@x')}`);
+    const partFiles = readdirSync(dir).filter((f) => f.startsWith('mailpart-') && !f.endsWith('.mime'));
+    expect(partFiles).toHaveLength(2);
+    for (const f of partFiles) {
+      const p = join(dir, f);
+      const fd = openSync(p, 'r+');
+      try {
+        ftruncateSync(fd, 64 * 1024 * 1024);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    // Verify sparse header reads work for both attachment sniff and cid imageType without readFileSync on payload.
+    const spy = spyOn(fs, 'readFileSync');
+    try {
+      const rPdf = await get(pdf.url);
+      expect(rPdf.status).toBe(200);
+      expect(rPdf.headers.get('content-type')).toBe('application/pdf');
+      await rPdf.body?.cancel();
+
+      const rCid = await get(`/api/mail/messages/${id}/cid/${encodeURIComponent('sketch@x')}`);
+      expect(rCid.status).toBe(200);
+      expect(rCid.headers.get('content-type')).toBe('image/png');
+      await rCid.body?.cancel();
+
+      const payloadReads = spy.mock.calls.filter(([p]) => typeof p === 'string' && !p.endsWith('.mime'));
+      expect(payloadReads).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

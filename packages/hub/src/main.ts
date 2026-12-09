@@ -786,6 +786,8 @@ const shutdown = async () => {
   server.stop();
   // Nothing new comes after this: the manager's client is closed and the adapters here are stopped.
   await sup.stopAll();
+  // Approvals' sweeper and its own SQLite handle close once HTTP and manager events have stopped.
+  approvals.stop();
   // Adapter events still queued or held (a backlog after a gap, a locked database): the manager handed them over and
   // keeps no copy, so they are applied now, and what does not make it by stopBy is carried over to the next start.
   // From here to exit nothing awaits, so no event can come in between.
