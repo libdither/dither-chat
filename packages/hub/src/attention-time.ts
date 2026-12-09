@@ -35,7 +35,7 @@ const ME = `(SELECT self_identity FROM account WHERE self_identity IS NOT NULL U
 const MONTH_SQL = `(CAST(strftime('%Y', m.ts / 1000, 'unixepoch') AS INTEGER) * 12 + CAST(strftime('%m', m.ts / 1000, 'unixepoch') AS INTEGER) - 1)`;
 
 const ATTENTION_TIME_KEY = 'attention-time';
-const ATTENTION_TIME_VER = 1;
+const ATTENTION_TIME_VER = 2;
 
 const NET_LABEL: Record<string, string> = {
   discord: 'Discord',
@@ -86,6 +86,7 @@ interface AttentionTimeWatermark {
   maxMsgRowid: number;
   maxRxnRowid: number;
   maxVoiceRowid: number;
+  maxMailRowid: number;
   voiceOn: boolean;
   selfSig: string;
   botSig: string;
@@ -102,6 +103,7 @@ interface RawLayer {
 interface AttentionTimeSnapshot {
   base: RawLayer;
   voice: RawLayer;
+  mail: RawLayer;
   places: Record<string, AttentionTimePlaceMeta>;
   /** DM conversation id -> [lastTs, lastAuthorId]. */
   dmTail: Record<string, [number, string]>;
@@ -176,6 +178,8 @@ function makePlaceHelpers(db: Database, seedPlaces?: Record<string, AttentionTim
       const net = pid.startsWith('dm:') ? pid.slice(3) : '';
       const lbl = NET_LABEL[net] ?? (net ? net[0].toUpperCase() + net.slice(1) : '');
       placeMeta.set(pid, { id: pid, kind: 'dm', name: lbl ? `${lbl} direct` : 'Direct chat', network: net as P.Network | '', total: 2 });
+    } else if (pid === 'group:email') {
+      placeMeta.set(pid, { id: pid, kind: 'group', name: 'Email threads', network: 'email' });
     } else if (spaces.has(pid)) {
       const sp = spaces.get(pid)!;
       const tot = totals.get(pid);
@@ -188,6 +192,7 @@ function makePlaceHelpers(db: Database, seedPlaces?: Record<string, AttentionTim
   };
 
   const placeOf = (cid: string | null): string | null => {
+    if (cid === 'dm:email' || cid === 'group:email') return ensurePlace(cid);
     const c = cid ? conv.get(cid) : undefined;
     if (!c) return null;
     if (c.shape === 'direct') return ensurePlace(c.net ? `dm:${c.net}` : 'dm');
@@ -211,8 +216,8 @@ function makeAdder(acc: AccState, self: Set<string>, bots: Set<string>, placeOf:
   const hl2 = Float64Array.from({ length: 360 }, (_, a) => Math.exp((-a * LN2) / 2));
   return (a: string | null, b: string | null, cid: string | null, mo: number, kind: number, mins: number, undirected = false) => {
     if (!a || !b || !(mins > 0) || bots.has(a) || bots.has(b)) return;
-    const ka = self.has(a) ? 'me' : a;
-    const kb = self.has(b) ? 'me' : b;
+    const ka = a === 'me' || self.has(a) ? 'me' : a;
+    const kb = b === 'me' || self.has(b) ? 'me' : b;
     if (ka === kb) return;
     const place = placeOf(cid) ?? '?';
     const fwd = ka < kb;
@@ -261,6 +266,30 @@ function flushSlot(
   }
 }
 
+function mergeLayer(acc: AccState, layer: RawLayer | undefined) {
+  if (!layer) return;
+  for (const [pk, byPlace] of Object.entries(layer.pairs)) {
+    let dst = acc.pairAcc.get(pk);
+    if (!dst) acc.pairAcc.set(pk, (dst = new Map()));
+    for (const [pid, arr] of Object.entries(byPlace)) {
+      let v = dst.get(pid);
+      if (!v) dst.set(pid, (v = new Float64Array(NK * 3)));
+      for (let i = 0; i < NK * 3; i++) v[i] += arr[i] ?? 0;
+    }
+  }
+  for (const [pk, d] of Object.entries(layer.dir)) {
+    let dst = acc.dirAcc.get(pk);
+    if (!dst) acc.dirAcc.set(pk, (dst = [0, 0]));
+    dst[0] += d[0];
+    dst[1] += d[1];
+  }
+  for (const [pk, mos] of Object.entries(layer.months)) {
+    let dst = acc.moAcc.get(pk);
+    if (!dst) acc.moAcc.set(pk, (dst = new Set()));
+    for (const mo of mos) dst.add(mo);
+  }
+}
+
 function materializeRun(
   snap: AttentionTimeSnapshot,
   self: Set<string>,
@@ -270,27 +299,8 @@ function materializeRun(
   t0: number,
 ): AttentionTimeRun {
   const acc = loadAcc(snap.base);
-  // Merge voice overlay
-  for (const [pk, byPlace] of Object.entries(snap.voice.pairs)) {
-    let dst = acc.pairAcc.get(pk);
-    if (!dst) acc.pairAcc.set(pk, (dst = new Map()));
-    for (const [pid, arr] of Object.entries(byPlace)) {
-      let v = dst.get(pid);
-      if (!v) dst.set(pid, (v = new Float64Array(NK * 3)));
-      for (let i = 0; i < NK * 3; i++) v[i] += arr[i] ?? 0;
-    }
-  }
-  for (const [pk, d] of Object.entries(snap.voice.dir)) {
-    let dst = acc.dirAcc.get(pk);
-    if (!dst) acc.dirAcc.set(pk, (dst = [0, 0]));
-    dst[0] += d[0];
-    dst[1] += d[1];
-  }
-  for (const [pk, mos] of Object.entries(snap.voice.months)) {
-    let dst = acc.moAcc.get(pk);
-    if (!dst) acc.moAcc.set(pk, (dst = new Set()));
-    for (const mo of mos) dst.add(mo);
-  }
+  mergeLayer(acc, snap.voice);
+  mergeLayer(acc, snap.mail);
   // Fold trailing unflushed 5-minute slots into this materialized output (leaves snap.base untouched)
   const addMin = makeAdder(acc, self, bots, placeOf, nowMo);
   for (const [cid, tail] of Object.entries(snap.slotTail)) flushSlot(tail, cid, addMin);
@@ -339,6 +349,101 @@ function computeVoiceLayer(
   return dumpAcc(voiceAcc);
 }
 
+function mailWatermark(db: Database): number {
+  const has = db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_message'`).get();
+  if (!has) return 0;
+  return Number((db.query('SELECT COALESCE(MAX(rowid), 0) AS n FROM mail_message').get() as { n: number } | null)?.n ?? 0);
+}
+
+function parseAddrs(raw: string | null | undefined): string[] {
+  if (!raw || raw === '[]') return [];
+  try {
+    const arr = JSON.parse(raw) as { email?: string }[];
+    if (!Array.isArray(arr)) return [];
+    const out: string[] = [];
+    for (const x of arr) {
+      const e = typeof x?.email === 'string' ? x.email.trim().toLowerCase() : '';
+      if (e) out.push(e);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Fold non-bulk, non-draft email exchanges into shared attention minutes (`dm:email` and `group:email`),
+ * so email correspondents and thread circles join GraphPriors alongside chat.
+ */
+function computeMailLayer(
+  db: Database,
+  self: Set<string>,
+  bots: Set<string>,
+  placeOf: (cid: string | null) => string | null,
+  nowMo: number,
+  until?: number,
+): RawLayer {
+  const mailAcc = emptyAcc();
+  if (!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_message'`).get()) return dumpAcc(mailAcc);
+  const emailIdent = new Map<string, string>();
+  for (const [id, nat] of db.query(`SELECT id, lower(trim(native_id)) FROM identity WHERE network = 'email'`).values() as [string, string][]) {
+    if (nat) emailIdent.set(nat, id);
+  }
+  if (!emailIdent.size) return dumpAcc(mailAcc);
+  const selfAddrs = new Set<string>();
+  for (const r of db.query('SELECT address, addresses FROM mail_account').all() as Row[]) {
+    if (typeof r.address === 'string' && r.address.trim()) selfAddrs.add(r.address.trim().toLowerCase());
+    for (const e of parseAddrs(r.addresses)) selfAddrs.add(e);
+  }
+  const addMail = makeAdder(mailAcc, self, bots, placeOf, nowMo);
+  const cutoffSql = until !== undefined ? ` AND received_at <= ${Math.floor(until)}` : '';
+  const threadSpeakers = new Map<string, { ids: Set<string>; mo: number }>();
+
+  for (const [tid, fromAddr, toJson, ccJson, addressed, ts] of db
+    .query(
+      `SELECT thread_id, lower(trim(COALESCE(from_addr, ''))), to_json, cc_json, addressed, received_at
+       FROM mail_message
+       WHERE draft = 0 AND (class IS NULL OR class != 'bulk')${cutoffSql}`,
+    )
+    .values() as [string, string, string, string, string, number][]) {
+    const mo = monthOf(ts);
+    const recips = [...new Set([...parseAddrs(toJson), ...parseAddrs(ccJson)].filter((e) => !selfAddrs.has(e)))];
+    if (addressed === 'self') {
+      const mapped = recips.map((e) => emailIdent.get(e)).filter((id): id is string => !!id && !self.has(id) && !bots.has(id));
+      if (mapped.length >= 1 && mapped.length <= 3) {
+        const per = 1.5 / mapped.length;
+        for (const id of mapped) addMail('me', id, 'dm:email', mo, 0, per);
+      } else if (mapped.length >= 4 && mapped.length <= 10) {
+        const per = 1.0 / mapped.length;
+        for (const id of mapped) addMail('me', id, 'group:email', mo, 2, per);
+      }
+      continue;
+    }
+    const fromId = fromAddr && !selfAddrs.has(fromAddr) ? emailIdent.get(fromAddr) : undefined;
+    if (!fromId || self.has(fromId) || bots.has(fromId)) continue;
+    const totalRecips = recips.length + (addressed === 'to' || addressed === 'cc' ? 1 : 0);
+    if (addressed === 'to' && totalRecips <= 3) {
+      addMail(fromId, 'me', 'dm:email', mo, 0, 1.0);
+    } else if ((addressed === 'to' || addressed === 'cc') && totalRecips <= CROWD) {
+      addMail(fromId, 'me', 'group:email', mo, 2, 0.5 / Math.max(1, totalRecips - 1));
+    }
+    let st = threadSpeakers.get(tid);
+    if (!st) threadSpeakers.set(tid, (st = { ids: new Set(), mo }));
+    st.ids.add(fromId);
+    if (mo > st.mo) st.mo = mo;
+  }
+
+  for (const { ids, mo } of threadSpeakers.values()) {
+    const arr = [...ids];
+    if (arr.length < 2 || arr.length > CROWD) continue;
+    const share = 1.0 / (arr.length - 1);
+    for (let i = 0; i < arr.length; i++) {
+      for (let j = i + 1; j < arr.length; j++) addMail(arr[i], arr[j], 'group:email', mo, 1, share, true);
+    }
+  }
+  return dumpAcc(mailAcc);
+}
+
 function selfAndBots(db: Database) {
   const selfList = (db.query(`SELECT id FROM identity WHERE id IN ${ME}`).all() as Row[]).map((r) => r.id as string).sort();
   const botList = (db.query('SELECT id FROM identity WHERE is_bot = 1').all() as Row[]).map((r) => r.id as string).sort();
@@ -355,6 +460,7 @@ function fullSnapshot(db: Database, now: Date, until?: number): { snap: Attentio
   const { maxMsgRowid, maxRxnRowid } = tableWatermarks(db);
   const voiceOn = voiceLogged(db);
   const maxVoiceRowid = voiceOn ? voiceWatermark(db) : 0;
+  const maxMailRowid = mailWatermark(db);
   const { self, bots, selfSig, botSig } = selfAndBots(db);
   const { conv, placeMeta, placeOf } = makePlaceHelpers(db);
   const nowMo = now.getUTCFullYear() * 12 + now.getUTCMonth();
@@ -479,13 +585,14 @@ function fullSnapshot(db: Database, now: Date, until?: number): { snap: Attentio
     }
   }
 
-  // 4. Voice calls together (kept in separate layer so incremental updates can replace it cleanly)
+  // 4. Voice calls together & non-bulk email (separate layers so incremental updates replace them cleanly)
   const voice = computeVoiceLayer(db, self, bots, placeOf, nowMo, now.getTime(), until);
+  const mail = computeMailLayer(db, self, bots, placeOf, nowMo, until);
 
   const placesOut: Record<string, AttentionTimePlaceMeta> = {};
   for (const [pid, meta] of placeMeta) placesOut[pid] = meta;
-  const snap: AttentionTimeSnapshot = { base: dumpAcc(acc), voice, places: placesOut, dmTail, slotTail, smallChannels };
-  const wm: AttentionTimeWatermark = { nowMo, maxMsgRowid, maxRxnRowid, maxVoiceRowid, voiceOn, selfSig, botSig };
+  const snap: AttentionTimeSnapshot = { base: dumpAcc(acc), voice, mail, places: placesOut, dmTail, slotTail, smallChannels };
+  const wm: AttentionTimeWatermark = { nowMo, maxMsgRowid, maxRxnRowid, maxVoiceRowid, maxMailRowid, voiceOn, selfSig, botSig };
   const run = materializeRun(snap, self, bots, placeOf, nowMo, t0);
   return { snap, wm, run };
 }
@@ -519,6 +626,7 @@ export function attentionTimeIncremental(
   const { maxMsgRowid, maxRxnRowid } = tableWatermarks(db);
   const voiceOn = voiceLogged(db);
   const maxVoiceRowid = voiceOn ? voiceWatermark(db) : 0;
+  const maxMailRowid = mailWatermark(db);
   const { self, bots, selfSig, botSig } = selfAndBots(db);
 
   if (
@@ -537,8 +645,14 @@ export function attentionTimeIncremental(
   const snap = cached.data;
   const { conv, placeMeta, placeOf } = makePlaceHelpers(db, snap.places);
 
-  // Nothing changed since snapshot: zero message/reaction scans.
-  if (maxMsgRowid === wm.maxMsgRowid && maxRxnRowid === wm.maxRxnRowid && voiceOn === wm.voiceOn && maxVoiceRowid === wm.maxVoiceRowid) {
+  // Nothing changed since snapshot: zero message/reaction/mail scans.
+  if (
+    maxMsgRowid === wm.maxMsgRowid &&
+    maxRxnRowid === wm.maxRxnRowid &&
+    voiceOn === wm.voiceOn &&
+    maxVoiceRowid === wm.maxVoiceRowid &&
+    maxMailRowid === wm.maxMailRowid
+  ) {
     return { run: materializeRun(snap, self, bots, placeOf, nowMo, t0), save: null };
   }
 
@@ -750,18 +864,20 @@ export function attentionTimeIncremental(
     voiceOn !== wm.voiceOn || maxVoiceRowid !== wm.maxVoiceRowid
       ? computeVoiceLayer(db, self, bots, placeOf, nowMo, now.getTime())
       : snap.voice;
+  const mail = maxMailRowid !== wm.maxMailRowid ? computeMailLayer(db, self, bots, placeOf, nowMo) : snap.mail;
 
   const placesOut: Record<string, AttentionTimePlaceMeta> = {};
   for (const [pid, meta] of placeMeta) placesOut[pid] = meta;
   const nextSnap: AttentionTimeSnapshot = {
     base: dumpAcc(acc),
     voice,
+    mail,
     places: placesOut,
     dmTail,
     slotTail,
     smallChannels: [...smallSet],
   };
-  const nextWm: AttentionTimeWatermark = { nowMo, maxMsgRowid, maxRxnRowid, maxVoiceRowid, voiceOn, selfSig, botSig };
+  const nextWm: AttentionTimeWatermark = { nowMo, maxMsgRowid, maxRxnRowid, maxVoiceRowid, maxMailRowid, voiceOn, selfSig, botSig };
   const run = materializeRun(nextSnap, self, bots, placeOf, nowMo, t0);
   return { run, save: { key: ATTENTION_TIME_KEY, version: ATTENTION_TIME_VER, watermark: nextWm, data: nextSnap } };
 }

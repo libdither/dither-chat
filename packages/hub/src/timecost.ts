@@ -31,8 +31,9 @@ const MAX_REPLY_MIN = 30;
 /** Minimum visits of a mode before Empirical-Bayes variance components override cold-start priors. */
 const MIN_EB_VISITS = 40;
 
-type TimeShape = 'direct' | 'group' | 'channel';
-const timeShape = (shape: P.Shape | string): TimeShape => (shape === 'direct' ? 'direct' : shape === 'group' ? 'group' : 'channel');
+type TimeShape = 'direct' | 'group' | 'channel' | 'mail' | 'notice';
+const timeShape = (shape: P.Shape | string): TimeShape =>
+  shape === 'direct' || shape === 'group' || shape === 'mail' || shape === 'notice' ? shape : 'channel';
 
 export interface VisitObs {
   conversationId: string;
@@ -135,8 +136,20 @@ interface FitTimeOptions {
   ctxL2?: number;
 }
 
-const COLD_READ_MU: Record<TimeShape, number> = { direct: Math.log(0.45), group: Math.log(0.3), channel: Math.log(0.25) };
-const COLD_REPLY_MU: Record<TimeShape, number> = { direct: Math.log(1.6), group: Math.log(1.0), channel: Math.log(1.0) };
+const COLD_READ_MU: Record<TimeShape, number> = {
+  direct: Math.log(0.45),
+  group: Math.log(0.3),
+  channel: Math.log(0.25),
+  mail: Math.log(0.65),
+  notice: Math.log(0.25),
+};
+const COLD_REPLY_MU: Record<TimeShape, number> = {
+  direct: Math.log(1.6),
+  group: Math.log(1.0),
+  channel: Math.log(1.0),
+  mail: Math.log(2.5),
+  notice: Math.log(0.8),
+};
 
 /** Solve a tiny symmetric positive-definite linear system A x = b by Gaussian elimination. */
 function solveSmall(A: number[][], b: number[]): number[] {
@@ -195,8 +208,8 @@ function fitMode(obs: readonly VisitObs[], cold: Record<TimeShape, number>, now:
   const byPerson = new Map<string, { sum: number; w: number; n: number }>();
   const rawConv = new Map<string, number[]>();
   const rawPerson = new Map<string, number[]>();
-  const shapeSum: Record<TimeShape, number> = { direct: 0, group: 0, channel: 0 };
-  const shapeW: Record<TimeShape, number> = { direct: 0, group: 0, channel: 0 };
+  const shapeSum: Record<TimeShape, number> = { direct: 0, group: 0, channel: 0, mail: 0, notice: 0 };
+  const shapeW: Record<TimeShape, number> = { direct: 0, group: 0, channel: 0, mail: 0, notice: 0 };
   let totalSum = 0;
   let totalW = 0;
 
@@ -235,6 +248,8 @@ function fitMode(obs: readonly VisitObs[], cold: Record<TimeShape, number>, now:
     direct: (shapeSum.direct + 3 * cold.direct) / (shapeW.direct + 3),
     group: (shapeSum.group + 3 * cold.group) / (shapeW.group + 3),
     channel: (shapeSum.channel + 3 * cold.channel) / (shapeW.channel + 3),
+    mail: (shapeSum.mail + 3 * cold.mail) / (shapeW.mail + 3),
+    notice: (shapeSum.notice + 3 * cold.notice) / (shapeW.notice + 3),
   };
 
   let sigmaWSq = 0.9;
@@ -506,6 +521,54 @@ export function loadVisitObs(db: Database, opts: { since?: number; until?: numbe
       owed: Boolean(r.owed),
     });
   }
+
+  // Mail & notice visits: learn reading and reply times for mail threads and notice groups alongside chats.
+  const hasMail = !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_message'`).get();
+  const mailSender = new Map<string, string>();
+  if (hasMail) {
+    for (const [tid, pid, iid] of db
+      .query(
+        `SELECT m.thread_id, i.person_id, i.id
+         FROM mail_message m
+         JOIN identity i ON i.network = 'email' AND i.native_id = lower(trim(m.from_addr))
+         WHERE m.addressed != 'self' AND m.draft = 0 AND m.from_addr IS NOT NULL
+         ORDER BY m.received_at ASC`,
+      )
+      .values() as [string, string | null, string][]) {
+      mailSender.set(tid, pid ?? iid);
+    }
+  }
+  const extraRows = db
+    .query(
+      `SELECT v.conversation_id AS cid, v.person_id AS pid, v.view AS view,
+              v.active AS active, v.sent AS sent, v.start_at AS at,
+              v.device_label AS dev, v.owed_shown AS owed
+       FROM visit v
+       WHERE v.conversation_id IS NOT NULL
+         AND v.view IN ('mail', 'notices')
+         AND v.active >= ?
+         AND v.start_at >= ?
+         AND v.start_at <= ?
+       ORDER BY v.start_at ASC`,
+    )
+    .all(MIN_ACTIVE_S, since, until) as Row[];
+  for (const r of extraRows) {
+    const cid = r.cid as string;
+    const shape: TimeShape = r.view === 'notices' || cid.startsWith('ntg_') ? 'notice' : 'mail';
+    const dev = String(r.dev ?? '').toLowerCase();
+    const phone = dev.includes('phone') || dev.includes('android') || dev.includes('ios') || dev.includes('mobile');
+    out.push({
+      conversationId: cid,
+      personKey: (r.pid as string | null) ?? (shape === 'mail' ? (mailSender.get(cid) ?? null) : null),
+      shape,
+      activeSec: Number(r.active),
+      replied: Number(r.sent) > 0,
+      at: Number(r.at),
+      phone,
+      owed: Boolean(r.owed),
+    });
+  }
+  if (extraRows.length) out.sort((a, b) => a.at - b.at);
   return out;
 }
 

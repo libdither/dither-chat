@@ -430,7 +430,29 @@ class MailAttention implements AttentionSource {
     );
     const unknown = !!this.hub.store.one<{ u: number }>('SELECT unknown AS u FROM mail_feature WHERE thread_id = ?', t.id)?.u;
     const addressed = last ? (last.addressed === 'to' || last.addressed === 'cc' ? last.addressed : 'hidden') : null;
-    return { addressed, unknown, flagged: !!t.flagged, account: this.hub.store.account(t.account_id)?.kind ?? 'imap', person: last?.a ? this.who(lc(last.a)).personId : null };
+    const persons = this.chat
+      ? [
+          ...new Set(
+            this.hub.store
+              .all<{ k: string }>(
+                `SELECT COALESCE(i.person_id, i.id) AS k
+                 FROM mail_party p
+                 JOIN identity i ON i.network = 'email' AND i.native_id = p.address
+                 WHERE p.thread_id = ? AND (i.person_id IS NOT NULL OR p.sent > 0)`,
+                t.id,
+              )
+              .map((r) => r.k),
+          ),
+        ]
+      : [];
+    return {
+      addressed,
+      unknown,
+      flagged: !!t.flagged,
+      account: this.hub.store.account(t.account_id)?.kind ?? 'imap',
+      person: last?.a ? this.who(lc(last.a)).personId : null,
+      ...(persons.length ? { persons } : {}),
+    };
   }
 
   private compute(threadId: string, now: number): P.AttentionView | null {

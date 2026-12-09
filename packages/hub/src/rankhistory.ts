@@ -70,6 +70,8 @@ export interface MailConv {
   /** The latest message from someone else so far: how it reached you, and its sender (lower-cased). */
   addressed: MailFacts['addressed'];
   from: string | null;
+  /** Non-self participant addresses on the thread (lower-cased), for thread-level closeness. */
+  participants: string[];
 }
 
 /** A turn's messages the needs-reply model reads, at most (needsreply.ts `turnMessagesQuery` reads as many). */
@@ -183,10 +185,20 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
   const person = authorKey?.startsWith('per_') ? authorKey : null;
   const author = authorKey ? sumTallies([...(w.mailTallies?.get(authorKey)?.values() ?? []), ...(person ? (w.tallies.get(person)?.values() ?? []) : [])], t) : null;
   const sender = m.from ? (w.personOf?.get(m.from) ?? null) : null;
+  const threadPersons = [...new Set(m.participants.map((e) => w.personOf?.get(e)).filter((p): p is string => !!p))];
+  const threadBond = threadPersons.length ? chatBondAt(c.shape === 'direct' ? 'direct' : 'group', threadPersons, w.bonds, t) : 0;
   return {
     conv: c,
     lastThere: there,
-    mail: { addressed: m.addressed, unknown: m.unknown, flagged: m.flagged, account: m.account, known: !!sender, bond: sender ? bondAt(w.bonds?.get(sender), t) : 0 },
+    mail: {
+      addressed: m.addressed,
+      unknown: m.unknown,
+      flagged: m.flagged,
+      account: m.account,
+      known: !!sender || threadPersons.length > 0,
+      bond: sender ? bondAt(w.bonds?.get(sender), t) : 0,
+      threadBond,
+    },
     input: {
       now: t,
       shape: c.shape,
@@ -425,7 +437,8 @@ function loadMail(db: Database, convs: Map<string, Conv>): Pick<World, 'mailTall
     try {
       parts = JSON.parse(r.participants);
     } catch {}
-    const others = parts.filter((p) => p.e && !selfAddr.has(lc(p.e))).length;
+    const otherAddrs = parts.map((p) => lc(p.e ?? null)).filter((e) => e && !selfAddr.has(e));
+    const others = otherAddrs.length;
     convs.set(r.id, {
       id: r.id,
       shape: others <= 1 ? 'direct' : 'group',
@@ -438,7 +451,7 @@ function loadMail(db: Database, convs: Map<string, Conv>): Pick<World, 'mailTall
       incoming: [],
       lastOwn: null,
       turnFacts: [],
-      mail: { account: r.kind, unknown: !!r.unknown, flagged: !!r.flagged, mine: new Set(), addressed: null, from: null },
+      mail: { account: r.kind, unknown: !!r.unknown, flagged: !!r.flagged, mine: new Set(), addressed: null, from: null, participants: otherAddrs },
     });
   }
   const personOf = new Map<string, string>();
