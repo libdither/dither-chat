@@ -20,6 +20,10 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { ALERT_BAR, describeWeight, importance, judgedAlert, learnedFrom, NOTIFIED, predict, TIER_NAME, UNJUDGED, words as wordsOf, type Facts, type Level, type Model, type Namer } from '../learn.ts';
+import type { GraphPriors, NeighborObservation } from '../graph-priors.ts';
+import { BAND_DECISION, type Participation } from '../loudness.ts';
+import type { StoredLoud } from '../store.ts';
+import { noticeWaitVector, scoreValue, valueLoudness, valueReasons, type PriceContext, type PriceParams } from '../value.ts';
 
 const MIN = 60_000;
 
@@ -81,6 +85,21 @@ export interface NoticeContext {
   /** Came by a catch-up (notify.list), not live: rated, never notifies. */
   catchUp?: boolean;
   now: number;
+  /** Whether the physical value engine decides live (default true). */
+  valueLive?: boolean;
+  /** Observed moment context for attention pricing (value.ts). */
+  priceCtx?: PriceContext;
+  /** Learned pricing adjustments (value.ts). */
+  priceParams?: PriceParams;
+  /** Expected read and reply durations in minutes (timecost.ts). */
+  readMin?: number;
+  replyMin?: number;
+  /** Soft person-graph priors and hindsight posteriors (value.ts). */
+  priors?: GraphPriors | null;
+  neighborLogMult?: ReadonlyMap<string, NeighborObservation>;
+  explicitLogMult?: number;
+  /** Reading affinity for this notice group (0..1). */
+  readAffinity?: number;
 }
 
 export interface NoticeDecision {
@@ -88,11 +107,13 @@ export interface NoticeDecision {
   importance: number | null;
   alert: number | null;
   reasons: string[];
-  decidedBy: 'rules' | 'learned';
+  decidedBy: 'rules' | 'model' | 'learned';
   facts: Facts | null;
   words: string[];
   /** Why it notifies nobody though rated to; null when it may. */
   hold: string | null;
+  /** Physical value breakdown for the Why sheet (loud_view). */
+  loud?: StoredLoud;
 }
 
 /** Whether the local model is asked: a normal notice that no rule of yours decides. */
@@ -129,14 +150,137 @@ export function factsOf(n: NoticeInput, judge?: number, keyword = false): Facts 
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const round = (x: number) => Math.round(x * 1000) / 1000;
+const logit = (p: number) => {
+  const c = Math.max(0.001, Math.min(0.999, p));
+  return Math.log(c / (1 - c));
+};
 
 export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
   const src = sourceName(n.source);
   const said = `${src} says: ${n.reason ? n.reason.replace(/_/g, ' ') : 'a notice'} (${n.urgency})`;
-  if (c.rule?.level === 'none') return { decision: 'silent', importance: null, alert: null, reasons: [`Silenced: ${c.rule.source}`, said], decidedBy: 'rules', facts: null, words: [], hold: null };
+  if (c.rule?.level === 'none') {
+    return {
+      decision: 'silent',
+      importance: null,
+      alert: null,
+      reasons: [`Silenced: ${c.rule.source}`, said],
+      decidedBy: 'rules',
+      facts: null,
+      words: [],
+      hold: null,
+      loud: { loudness: 0, band: 'unread', live: true, rule: 'Silenced', reasons: [{ text: `Silenced: ${c.rule.source}`, by: 0 }] },
+    };
+  }
   const facts = factsOf(n, c.judge, !!c.keyword);
   const words = wordsOf(textOf(n));
   const p = predict(c.model, facts, words);
+  const start = facts.start!;
+  const learnedImpDelta = logit(p.probs.important) - logit(start.important);
+  const learnedAlertDelta = logit(p.probs.alert) - logit(start.alert);
+
+  const dNow = new Date(c.now);
+  const priceCtx: PriceContext = c.priceCtx ?? {
+    desk: false,
+    inChat: false,
+    hour: dNow.getHours() + dNow.getMinutes() / 60,
+    weekend: dNow.getDay() === 0 || dNow.getDay() === 6,
+    sinceSoundMs: null,
+  };
+  const baseWait = noticeWaitVector(n.urgency, c.judge);
+  let wait: [number, number, number, number] = [...baseWait];
+  if (learnedAlertDelta < -0.5) {
+    const scale = Math.exp(Math.max(-4, learnedAlertDelta * 1.5));
+    const lost = wait[0] * (1 - scale);
+    wait = [round(wait[0] * scale), wait[1], round(wait[2] + lost), wait[3]];
+  } else if (learnedAlertDelta > 0.5 && c.rule?.level !== 'digest') {
+    const boost = Math.min(0.75 - wait[0], (1 - Math.exp(-learnedAlertDelta * 0.8)) * 0.65);
+    if (boost > 0) {
+      const rest = Math.max(0.01, 1 - wait[0]);
+      const rem = 1 - (wait[0] + boost);
+      wait = [round(wait[0] + boost), round((wait[1] / rest) * rem), round((wait[2] / rest) * rem), round((wait[3] / rest) * rem)];
+    }
+  }
+  const pReply = n.urgency === 'high' ? 0.7 : n.urgency === 'low' ? (c.keyword ? 0.15 : 0.02) : Math.max(facts.mention ? 0.45 : 0.15, c.judge ?? 0);
+  const part: Participation = {
+    intimacy: facts.mention ? 0.8 : 0.35,
+    recent: 0,
+    habit: 0,
+    ...(c.readAffinity ? { read: c.readAffinity } : {}),
+  };
+  const combinedExplicitLog = (c.explicitLogMult ?? 0) + Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
+  const rule = c.rule?.level === 'all' ? ('always' as const) : c.rule?.level === 'digest' ? ('list' as const) : undefined;
+  const valInput = {
+    facts,
+    part,
+    wait,
+    readMin: c.readMin ?? 0.25,
+    replyMin: c.replyMin ?? 0.8,
+    pReply,
+    priceCtx,
+    ...(c.priceParams ? { priceParams: c.priceParams } : {}),
+    ...(c.priors ? { priors: c.priors } : {}),
+    authorKey: facts.author ?? null,
+    ...(c.neighborLogMult ? { neighborLogMult: c.neighborLogMult } : {}),
+    ...(Math.abs(combinedExplicitLog) >= 1e-4 ? { explicitLogMult: combinedExplicitLog } : {}),
+    noticeUrgency: n.urgency,
+    ...(rule ? { rule } : {}),
+  };
+  const shadowVal = scoreValue(valInput);
+  const finalLoudness = rule === 'always' ? 100 : valueLoudness(shadowVal);
+  const ruleLabel = c.rule?.level === 'all' ? `Always alert: ${c.rule.source}` : c.rule?.level === 'digest' ? `List only: ${c.rule.source}` : undefined;
+  const valReasons = valueReasons(shadowVal, { rule: ruleLabel, part });
+  const loud: StoredLoud = {
+    loudness: finalLoudness,
+    band: shadowVal.band,
+    live: c.valueLive !== false,
+    reasons: valReasons,
+    part,
+    shadowVal,
+    ...(ruleLabel ? { rule: ruleLabel } : {}),
+  };
+
+  if (c.valueLive !== false) {
+    const decision = BAND_DECISION[shadowVal.band];
+    const reasons: string[] = [];
+    let decidedBy: NoticeDecision['decidedBy'] = rule ? 'rules' : 'model';
+    if (!rule && (Math.abs(learnedImpDelta) > 0.2 || Math.abs(learnedAlertDelta) > 0.2 || Math.abs(c.explicitLogMult ?? 0) > 0.1)) {
+      const baseVal = scoreValue({ ...valInput, wait: baseWait, explicitLogMult: undefined, neighborLogMult: undefined });
+      const before = BAND_DECISION[baseVal.band];
+      if (decision !== before) {
+        const head = decision === 'push' || before === 'push' ? 'alert' : 'important';
+        const why = c.namer
+          ? p.why
+              .filter((w) => w.head === head)
+              .slice(0, 2)
+              .map((w) => describeWeight(w.feature, w.head, w.by, c.namer!))
+          : [];
+        reasons.push(`${TIER_NAME[decision]}, ${learnedFrom(decision, before)} (was ${TIER_NAME[before]})`, ...why);
+        decidedBy = 'learned';
+      }
+    }
+    reasons.push(...valReasons.map((r) => r.text), said);
+    if (c.keyword) reasons.push(`Says “${c.keyword}”, one of your keywords`);
+    if (c.unjudged) reasons.push('The local model did not answer in time: not read for urgency');
+    let hold: string | null = null;
+    if (decision === 'push' || decision === 'quiet' || decision === 'digest') {
+      if (c.catchUp) hold = 'Came by a catch-up: no notification';
+      else if (!n.unread) hold = 'Already read: no notification';
+      else if (c.now - n.at > NOTICE_TRIAGE.freshMs) hold = 'Came in late: no notification';
+      if (hold) reasons.push(hold);
+    }
+    return {
+      decision,
+      importance: Math.round(finalLoudness) / 100,
+      alert: round(p.probs.alert),
+      reasons,
+      decidedBy,
+      facts,
+      words,
+      hold,
+      loud,
+    };
+  }
+
   const th = c.thresholds;
   const reasons = [said];
   let decision: Level;
@@ -185,5 +329,5 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     else if (c.now - n.at > NOTICE_TRIAGE.freshMs) hold = 'Came in late: no notification';
     if (hold) reasons.push(hold);
   }
-  return { decision: out, importance: importance(p.probs), alert: round(p.probs.alert), reasons, decidedBy, facts, words, hold };
+  return { decision: out, importance: importance(p.probs), alert: round(p.probs.alert), reasons, decidedBy, facts, words, hold, loud };
 }
