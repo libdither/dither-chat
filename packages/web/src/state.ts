@@ -14,7 +14,8 @@ import { seenUpTo } from './sendrows.ts';
 import { keepSent, keptFiles, noteSends } from './sentcopies.ts';
 import { hubTransport, UploadJob, type Packer } from './upload.ts';
 import { href, parseHash, type Route } from './routes.ts';
-import { inboxFilterOf, type InboxFilter } from './ordering.ts';
+import type { InboxFilter } from './ordering.ts';
+import { newTempId, parseStoredPrefs, type DirectorySort, type Prefs } from './prefs.ts';
 import { applyPlanEvent, calendarAt, calendarFromBootstrap, loadPlans } from './plans.ts';
 import { api, hedged, hubFetch } from './api.ts';
 import { isLoginRefusal, login, needLogin } from './login.ts';
@@ -110,70 +111,14 @@ export function toast(t: Omit<Toast, 'id'>, ms = 6000) {
 
 // ------------------------------------------------------------------ prefs
 
-export type DirectorySort = 'recency' | 'activity' | 'unread' | 'name' | 'network' | 'manual' | 'category';
-
-interface Prefs {
-  /** A theme id from themes.ts, or 'system' to follow the device with themeDark and themeLight. ('dark' and 'light' are older names for the Dither ones.) */
-  theme: string;
-  themeDark: string;
-  themeLight: string;
-  details: boolean;
-  collapsed: Record<string, boolean>;
-  sendAs: Record<string, string>;
-  /** Person -> conversation: the route this browser kept before the hub kept routes (chats.ts); moved there once, then gone. */
-  via: Record<string, string>;
-  notifications: boolean;
-  /** Index into the emoji catalog's skins; 0 is the default yellow. */
-  skinTone: number;
-  directorySort: DirectorySort;
-  /** This device gets Web Push, so the live socket need not raise its own notification. */
-  pushEnabled: boolean;
-  /** How this device carries calls: through the account's own client (bridge), or by itself (direct). */
-  callMode: 'bridge' | 'direct';
-  /** This device's microphone in calls: noise suppression and sensitivity (Settings → Calls). Absent: CALL_INPUT_DEFAULT. */
-  callInput?: import('@dither-chat/protocol').CallInput;
-  /** This device's microphone and camera for calls (a deviceId; absent: the browser's default). */
-  callMicId?: string;
-  callCameraId?: string;
-  /** Call sounds on this device: someone joins or leaves, you mute (default on). */
-  callSounds?: boolean;
-  /** The inbox's filter (its menu beside the search box). */
-  inboxFilter: InboxFilter;
-  /** How Mail's Inbox sorts on this device (docs/mail.md "Ranked"): absent is ranked. */
-  mailOrder?: 'ranked' | 'newest';
-  /** People's filter chip: chats, or one kind of list (docs/add.md "Relationships"). */
-  peopleFilter?: 'chats' | 'friend' | 'contact' | 'following';
-  /** How People's friends, contacts and follows sort: when you last talked (the default), or by name. */
-  peopleLinkSort?: 'recent' | 'az';
-  /** This device counts which buttons are pressed (clicklog.ts, docs/button-counts.md). Off unless switched on here. */
-  countClicks?: boolean;
-  /**
-   * GIFs drawn as just the GIF (docs/media-kinds.md "GIFs"): a Discord GIF link with no link text or card, and the
-   * networks' GIF videos looping with no player. On unless switched off.
-   */
-  plainGifs?: boolean;
-  /** What a channel with threads shows on this device: its stream, its thread cards, or its own messages (stream.ts). */
-  channelViews?: Record<string, import('./stream.ts').ChannelView>;
-  /** Modifier held while clicking a collapsed group or message in a DM to jump straight there instead of folding. */
-  elsewhereJumpKey?: 'shift' | 'ctrl' | 'alt';
-  /** How day dividers in chat timelines (and timestamps in collapsed group activity) show dates. */
-  dayDivider?: import('./format.ts').DayDividerStyle;
-  /** Unread indicators across rows and rail: quiet dots + ~Nm time (default), raw app counts, or off. */
-  unreadBadges?: 'dots' | 'counts' | 'off';
-  /** Per-conversation toggle to collapse quieter messages into foldable runs (groups/channels). */
-  collapseQuiet?: Record<string, boolean>;
-  /** Strip EXIF/XMP/comment metadata (keeping ICC colour profile and baking orientation) from JPEGs when sending (default on). */
-  stripExif: boolean;
-  /** Save photos and videos taken with the Android in-app camera to DCIM/Camera with full EXIF (default on). */
-  cameraSaveGallery: boolean;
-}
-export type { InboxFilter };
+export type { DirectorySort, InboxFilter };
 const PREFS_KEY = 'dither-chat:prefs';
-const defaults: Prefs = { theme: 'dither-dark', themeDark: 'dither-dark', themeLight: 'dither-light', details: false, collapsed: {}, sendAs: {}, via: {}, notifications: false, skinTone: 0, directorySort: 'recency', pushEnabled: false, callMode: 'bridge', inboxFilter: 'all', stripExif: true, cameraSaveGallery: true };
 function storedPrefs(): Prefs {
-  const p = { ...defaults, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') };
-  // The chips before the filter menu: People became Direct messages, and Unread is the New section, under All.
-  return { ...p, inboxFilter: inboxFilterOf(p.inboxFilter) };
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(PREFS_KEY);
+  } catch {}
+  return parseStoredPrefs(raw);
 }
 /**
  * Every setting in one signal, kept to this file: a component that read it whole would render again on every
@@ -190,7 +135,9 @@ export function pref<K extends keyof Prefs>(k: K): Prefs[K] {
 }
 export function setPrefs(p: Partial<Prefs>) {
   prefs.value = { ...prefs.value, ...p };
-  localStorage.setItem(PREFS_KEY, JSON.stringify(prefs.value));
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs.value));
+  } catch {}
 }
 
 // ------------------------------------------------------------------ routing
@@ -1165,7 +1112,7 @@ async function sendOne(conversationId: string, body: string, opts: SendOpts, ts:
 
 /** Kept and shown as on this device; the tempId to deliver now, or null when it waits for the hub. */
 async function queueSend(conversationId: string, body: string, opts: SendOpts, ts: number, seen?: P.SeenUpTo): Promise<string | null> {
-  const tempId = 'tmp-' + Math.random().toString(36).slice(2);
+  const tempId = newTempId();
   sentHere.add(tempId);
   const e: OutboxEntry = { tempId, conversationId, body, ts, accountId: opts.accountId, replyTo: opts.replyTo, files: opts.files?.map((f) => ({ name: f.name, type: f.type, blob: f })), ...(opts.media ? { media: opts.media } : {}), ...(opts.silent ? { silent: true } : {}), ...(opts.mentionReplied === false ? { mentionReplied: false } : {}), ...(seen ? { seenUpTo: seen } : {}) };
   // Sends that wait for the hub in this chat go first, when it is back: this one waits behind them.
@@ -1524,18 +1471,17 @@ export function markRead(conversationId: string) {
   const c = convById(conversationId);
   if (!c || !c.vantages.some((v) => v.unread || v.mentions)) return;
   clearTimeout(readTimers.get(conversationId));
-  readTimers.set(
-    conversationId,
-    setTimeout(() => {
-      // Mail as chats: an email route reads its threads, a thread itself (mail/chats.ts).
-      if (isMailPlace(conversationId)) {
-        const threadIds = isMailThread(conversationId) ? [conversationId] : (db.mail.chats.get(conversationId)?.threadIds ?? []);
-        if (threadIds.length) api('/api/mail/flag', { body: { threadIds, seen: true, clientId: `read-${conversationId}-${Date.now()}` } }).catch(() => {});
-        return;
-      }
-      api(`/api/conversations/${conversationId}/read`, { body: {} }).catch(() => {});
-    }, 600),
-  );
+  const t = setTimeout(() => {
+    if (readTimers.get(conversationId) === t) readTimers.delete(conversationId);
+    // Mail as chats: an email route reads its threads, a thread itself (mail/chats.ts).
+    if (isMailPlace(conversationId)) {
+      const threadIds = isMailThread(conversationId) ? [conversationId] : (db.mail.chats.get(conversationId)?.threadIds ?? []);
+      if (threadIds.length) api('/api/mail/flag', { body: { threadIds, seen: true, clientId: `read-${conversationId}-${Date.now()}` } }).catch(() => {});
+      return;
+    }
+    api(`/api/conversations/${conversationId}/read`, { body: {} }).catch(() => {});
+  }, 600);
+  readTimers.set(conversationId, t);
 }
 
 /** A rule on a place, a person or a keyword: Always alert, List only or Mute; null takes it away (Automatic). */
@@ -1705,10 +1651,27 @@ function applyFrame(f: P.ClientEvent[]) {
   if (seq !== null && synced && db.sync && seq > db.sync.seq) db.sync = { ...db.sync, seq };
 }
 
+let frameResync = false;
+function resyncAfterFrameError() {
+  if (frameResync) return;
+  frameResync = true;
+  synced = false;
+  void resync().finally(() => (frameResync = false));
+}
+
 function release() {
   const h = held ?? [];
   held = null;
-  for (const f of h) applyFrame(f);
+  let failed = false;
+  for (const f of h) {
+    try {
+      applyFrame(f);
+    } catch (err) {
+      console.error('held frame failed; resyncing', err);
+      failed = true;
+    }
+  }
+  if (failed && ws) resyncAfterFrameError();
 }
 
 function bootstrap() {
@@ -2100,7 +2063,8 @@ function use(sock: WebSocket, startedAt: number, e?: Early, from: P.SyncPosition
       if (held) held.push(f);
       else applyFrame(f);
     } catch (err) {
-      console.error(err);
+      console.error('live frame failed; resyncing', err);
+      if (ws === sock) resyncAfterFrameError();
     }
   };
   sock.onclose = () => {

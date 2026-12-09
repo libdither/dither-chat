@@ -227,17 +227,29 @@ const loss = new HubLoss({
   online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
   leaving: () => leaving,
   probe: () =>
-    fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(10_000) }).then(
-      () => true,
-      () => false,
-    ),
-  later: (f, ms) => setTimeout(f, ms),
+    typeof location === 'undefined'
+      ? Promise.resolve(false)
+      : fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(10_000) }).then(
+          () => true,
+          () => false,
+        ),
+  later: (f, ms) => {
+    const t = setTimeout(f, ms);
+    if (typeof window === 'undefined') (t as { unref?: () => void }).unref?.();
+    return t;
+  },
   send: ({ ms, ago, calls, stack }) =>
     reportPageError({ name: 'FetchError', message: lossMessage(ms), stack, extra: { lostMs: Math.round(ms), lostAgo: Math.round(ago), calls: calls.join(', ') } }),
   judged: (v, l, ms) => {
     if (v !== 'leaving') console.info(`[dither] the hub was not reached for ${Math.round(ms / 100) / 10} s (${l.calls.length} calls): ${v === 'report' ? 'reported' : `not reported, ${v}`}`);
   },
 });
+
+/** Report an error caught by an ErrorBoundary, through the page's rate limiter. Never throws. */
+export function reportCaughtError(e: unknown, extra?: Record<string, string | number | boolean>): void {
+  const r = pageError(e);
+  if (r) reportPageError(extra ? { ...r, extra: { ...r.extra, ...extra } } : r, e);
+}
 
 /**
  * api()'s failures: a fetch that did not reach the hub joins the current loss (above). An answer with a status is not

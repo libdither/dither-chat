@@ -107,7 +107,7 @@ button.cw-btn.cw-uncertain:hover {
   color: var(--text-faint);
 }
 .cw-f-up .cw-f-mark {
-  color: var(--ok);
+  color: var(--good);
 }
 .cw-f-down .cw-f-mark {
   color: var(--warn);

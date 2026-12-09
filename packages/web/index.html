@@ -16,11 +16,12 @@
     <script>
       // The last theme (ui/Themes.tsx keeps it here), before the app's script loads, so nothing flashes.
       try {
-        var t = JSON.parse(localStorage.getItem('dither-chat:theme-vars') || 'null');
+        var t = JSON.parse(localStorage.getItem('dither-chat:theme-vars') || 'null'), d = document.documentElement;
         if (t) {
-          document.documentElement.style.cssText = t.css;
-          document.documentElement.dataset.theme = t.scheme;
-          document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue('--titlebar').trim() || '#0a0b0f';
+          if (t.vars) for (var k in t.vars) d.style.setProperty(k, t.vars[k]);
+          else d.style.cssText = t.css;
+          d.dataset.theme = t.scheme;
+          document.querySelector('meta[name="theme-color"]').content = getComputedStyle(d).getPropertyValue('--titlebar').trim() || '#0a0b0f';
         }
       } catch (e) {}
     </script>

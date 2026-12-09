@@ -5,7 +5,6 @@
    "FeatureIcons",
    "Icon",
    "KindBadge",
-   "M$1",
    "RowName"
   ],
   "Accounts / add-btn:Add account": [
@@ -18,140 +17,88 @@
    "FeatureIcons",
    "Icon",
    "KindBadge",
-   "M$1",
    "RowName"
   ],
   "Accounts / hub: a visit counted": [
    "FeatureIcons",
    "Icon",
    "KindBadge",
-   "M$1",
    "RowName"
   ],
   "Accounts / input:on": [
    "FeatureIcons",
    "Icon",
    "KindBadge",
-   "M$1",
    "RowName"
   ],
   "Accounts / seg-btn:Do not disturb": [
    "FeatureIcons",
    "Icon",
    "KindBadge",
-   "M$1",
    "RowName"
   ],
   "Accounts / seg-btn:Idle": [
    "FeatureIcons",
    "Icon",
    "KindBadge",
-   "M$1",
    "RowName"
   ],
   "Accounts / seg-btn:Invisible": [
    "FeatureIcons",
    "Icon",
    "KindBadge",
-   "M$1",
    "RowName"
   ],
   "Accounts / seg-btn:Online": [
    "FeatureIcons",
    "Icon",
    "KindBadge",
-   "M$1",
    "RowName"
   ],
   "Feed / feed-src:Activity": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "Feed / feed-src:Drafts": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "Feed / feed-src:Your posts": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "Feed / hub: a visit counted": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "For you / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
-  "For you / how it sorts": [
-   "M$1"
-  ],
-  "For you / hub: a visit counted": [
-   "M$1"
-  ],
-  "For you / less like this": [
-   "M$1"
-  ],
-  "For you / row (channel, unread)": [
-   "M$1"
-  ],
   "Notices / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
-  ],
-  "Notices / hub: a visit counted": [
-   "M$1"
-  ],
-  "Notices / row (channel, unread)": [
-   "M$1"
-  ],
-  "Notification calibration / calibration answer inbox": [
-   "M$1"
-  ],
-  "Notification calibration / calibration answer show": [
-   "M$1"
-  ],
-  "Notification calibration / calibration answer sound": [
-   "M$1"
   ],
   "Notification calibration / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
-  "Notification calibration / hub: a visit counted": [
-   "M$1"
-  ],
-  "Notification calibration / row (channel, unread)": [
-   "M$1"
-  ],
   "People / held: the app's clocks": [
    "Ago"
   ],
   "People / hub: a visit counted": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "People / people graph": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "People / row (person)": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "People / row (person, unread)": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "People / same person": [
-   "Icon",
-   "M$1"
-  ],
-  "Requests / Nitro Drops's profile": [
-   "M$1"
+   "Icon"
   ],
   "Requests / Open your DM with Wren on Discord alt, without answering": [
    "AccountDots",
@@ -160,17 +107,10 @@
    "ConvRow",
    "Count",
    "Icon",
-   "M$1",
    "NetBadge",
    "NetGlyph",
    "RowTyping",
    "VoiceNowMark"
-  ],
-  "Requests / Wren's profile": [
-   "M$1"
-  ],
-  "Requests / btn.ghost.small:Decline": [
-   "M$1"
   ],
   "Requests / btn.primary.small:Accept": [
    "AccountDots",
@@ -179,7 +119,6 @@
    "ConvRow",
    "Count",
    "Icon",
-   "M$1",
    "NetBadge",
    "NetGlyph",
    "RowTyping",
@@ -190,18 +129,6 @@
    "Ago",
    "Owed"
   ],
-  "Requests / hub: a visit counted": [
-   "M$1"
-  ],
-  "Requests / link-btn.request-name:Nitro Drops": [
-   "M$1"
-  ],
-  "Requests / link-btn.request-name:Wren": [
-   "M$1"
-  ],
-  "Requests / row (channel, unread)": [
-   "M$1"
-  ],
   "Search / held: the app's clocks": [
    "Age",
    "Ago",
@@ -209,7 +136,6 @@
   ],
   "Search / hub: a visit counted": [
    "Line",
-   "M$1",
    "Menuable",
    "Snippet"
   ],
@@ -221,25 +147,19 @@
    "RowTyping",
    "VoiceNowMark"
   ],
-  "Search / search-chip-main:Mentions me": [
-   "M$1"
-  ],
   "Search / search: tab (files)": [
    "Line",
-   "M$1",
    "Menuable",
    "Snippet"
   ],
   "Search / search: tab (messages)": [
    "Line",
-   "M$1",
    "Menuable",
    "Snippet"
   ],
   "a DM / # people": [
    "AddButton",
-   "HoverReactions",
-   "M$1"
+   "HoverReactions"
   ],
   "a DM / held: the app's clocks": [
    "Age",
@@ -248,8 +168,7 @@
   ],
   "a DM, details open / # people": [
    "AddButton",
-   "HoverReactions",
-   "M$1"
+   "HoverReactions"
   ],
   "a DM, details open / Conversations and alerts are worked out for you": [
    "AccountDots",
@@ -263,7 +182,6 @@
    "Embeds",
    "Icon",
    "InviteCards",
-   "M$1",
    "Marks",
    "MessageItem",
    "MissingFiles",
@@ -290,7 +208,6 @@
    "Embeds",
    "Icon",
    "InviteCards",
-   "M$1",
    "Marks",
    "MessageItem",
    "MissingFiles",
@@ -317,7 +234,6 @@
    "Embeds",
    "Icon",
    "InviteCards",
-   "M$1",
    "Marks",
    "MessageItem",
    "MissingFiles",
@@ -344,7 +260,6 @@
    "Embeds",
    "Icon",
    "InviteCards",
-   "M$1",
    "Marks",
    "MessageItem",
    "MissingFiles",
@@ -380,15 +295,13 @@
    "VoiceNowMark"
   ],
   "a channel's About / About this server": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a channel's About / Discord channel": [
    "CallMark",
    "ChannelHead",
    "Count",
    "Icon",
-   "M$1",
    "VoiceNowMark"
   ],
   "a channel's About / Mute": [
@@ -396,18 +309,13 @@
    "ChannelHead",
    "Count",
    "Icon",
-   "M$1",
    "VoiceNowMark"
-  ],
-  "a channel's About / hub: a visit counted": [
-   "M$1"
   ],
   "a channel's About / input:on": [
    "CallMark",
    "ChannelHead",
    "Count",
    "Icon",
-   "M$1",
    "VoiceNowMark"
   ],
   "a channel's stream / held: the app's clocks": [
@@ -442,7 +350,6 @@
    "Embeds",
    "Icon",
    "InviteCards",
-   "M$1",
    "Marks",
    "MessageItem",
    "MissingFiles",
@@ -469,7 +376,6 @@
    "Embeds",
    "Icon",
    "InviteCards",
-   "M$1",
    "Marks",
    "MessageItem",
    "MissingFiles",
@@ -496,7 +402,6 @@
    "Embeds",
    "Icon",
    "InviteCards",
-   "M$1",
    "Marks",
    "MessageItem",
    "MissingFiles",
@@ -523,7 +428,6 @@
    "Embeds",
    "Icon",
    "InviteCards",
-   "M$1",
    "Marks",
    "MessageItem",
    "MissingFiles",
@@ -544,66 +448,37 @@
    "Owed"
   ],
   "a folder / Discord announcement channel": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a folder / Discord channel": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a folder / Discord stage channel": [
    "Count",
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a folder / Discord thread": [
    "Count",
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a folder / hub: a visit counted": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a folder / row (channel, unread)": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a group / # people": [
    "AddButton",
-   "HoverReactions",
-   "M$1"
+   "HoverReactions"
   ],
   "a group / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
-  "a mail list / how it sorts": [
-   "M$1"
-  ],
-  "a mail list / hub: a visit counted": [
-   "M$1"
-  ],
-  "a mail list / less like this": [
-   "M$1"
-  ],
-  "a mail list / mail list (Everything)": [
-   "M$1"
-  ],
-  "a mail list / mail list (Inbox)": [
-   "M$1"
-  ],
-  "a mail list / mail list (Updates)": [
-   "M$1"
-  ],
-  "a mail list / mail-row.row": [
-   "M$1"
-  ],
   "a person / # people": [
    "AddButton",
-   "HoverReactions",
-   "M$1"
+   "HoverReactions"
   ],
   "a person / Profile of You": [
    "AccountDots",
@@ -619,15 +494,13 @@
    "Ago"
   ],
   "a person's profile / Message": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a person's profile / held: the app's clocks": [
    "Ago"
   ],
   "a person's profile / hub: a visit counted": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a person's profile / input:on": [
    "AccountDots",
@@ -635,7 +508,6 @@
    "CallMark",
    "Count",
    "Icon",
-   "M$1",
    "NetBadge",
    "NetGlyph",
    "PersonRow",

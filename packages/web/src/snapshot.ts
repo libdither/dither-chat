@@ -439,6 +439,33 @@ export function persistSoon(bootstrapText?: string, ms = 1500) {
   );
 }
 
+let persistInFlight: Promise<void> | null = null;
+let persistFull = false;
+let rerunFull = false;
+
+/**
+ * Single-flight snapshot persist so back-to-back `visibilitychange` + `pagehide` events cannot trigger
+ * duplicate synchronous JSON.stringify runs. If a full save is requested while a partial save is in flight,
+ * one full save runs as soon as the partial save completes.
+ */
+export function persistNow(full = true): Promise<void> {
+  if (persistInFlight) {
+    if (full && !persistFull) rerunFull = true;
+    return persistInFlight;
+  }
+  persistFull = full;
+  const run = runPersist(full).finally(() => {
+    persistInFlight = null;
+    persistFull = false;
+    if (rerunFull) {
+      rerunFull = false;
+      void persistNow(true);
+    }
+  });
+  persistInFlight = run;
+  return run;
+}
+
 /**
  * `full`: the bootstrap is written again from `db` if anything changed since it was stored, as when the app goes out of
  * sight. Otherwise (the save after a conversation opens) the stored one stays unless it is old, and only the rest is
@@ -446,7 +473,7 @@ export function persistSoon(bootstrapText?: string, ms = 1500) {
  * main thread (docs/perf.md). The stored bootstrap carries its own sync position, so an older one is caught up as
  * any snapshot is.
  */
-async function persistNow(full = true) {
+async function runPersist(full = true) {
   clearTimeout(timer);
   timer = undefined;
   urgent = false;

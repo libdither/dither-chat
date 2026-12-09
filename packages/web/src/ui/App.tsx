@@ -2,7 +2,8 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { effect, untracked } from '@preact/signals';
 import { chatPersonOf, convsUnder, firstChannel, rootCommunity, totalUnread } from '../model.ts';
-import { adoptOpened, api, back, connected, db, firstLoad, go, loaded, pref, previousRoute, readProgress, refresh, rev, route, setListUnder, setRouteFill, type Route } from '../state.ts';
+import { adoptOpened, api, back, connected, db, firstLoad, go, href, loaded, pref, previousRoute, readProgress, refresh, rev, route, setListUnder, setRouteFill, type Route } from '../state.ts';
+import { AppErrorBoundary, PaneErrorBoundary } from './ErrorBoundary.tsx';
 import { installEscape } from '../escape.ts';
 import { isPage, isTabRoot, listKey, listToWrite, ownList, restAfter, wayBack, type Places } from '../pages.ts';
 import { dropLayer, layerCount, phone, pushLayer } from '../phone.ts';
@@ -379,7 +380,7 @@ function AppBadge() {
  * Reads no `rev`: each pane, list and layer below reads what it shows, so a change to one conversation does not
  * draw the whole app again (docs/perf.md). Only a place's profile page follows `db` for where it lives.
  */
-export function App() {
+function AppInner() {
   if (counting) rendered('App');
   const r = route.value;
   if (r.view === 'profile' || lastDetail?.view === 'profile') rev.value;
@@ -480,7 +481,7 @@ export function App() {
       <aside class="sidebar">{sidebarFor(r, () => (addingAccount.value = true))}</aside>
       {!p && !full && <PaneEdge pane="sidebar" detailsOpen={details} />}
       <main class="center" ref={card} inert={rest === 'away'}>
-        {pane}
+        <PaneErrorBoundary resetKey={href(shown)}>{pane}</PaneErrorBoundary>
         {p && (rest === 'peek' || rest === 'details') && (
           <button
             class="card-shield"
@@ -490,7 +491,11 @@ export function App() {
           />
         )}
       </main>
-      {(p ? !!detail : details) && <>{detail!.kind === 'conv' ? <ConversationDetails convId={detail!.id} /> : <PersonDetails personId={detail!.id} />}</>}
+      {(p ? !!detail : details) && (
+        <PaneErrorBoundary resetKey={`${detail!.kind}:${detail!.id}`} scope="details">
+          {detail!.kind === 'conv' ? <ConversationDetails convId={detail!.id} /> : <PersonDetails personId={detail!.id} />}
+        </PaneErrorBoundary>
+      )}
       {!p && details && <PaneEdge pane="details" detailsOpen />}
       {p && <TabBar r={r} />}
       {p && (
@@ -526,5 +531,13 @@ export function App() {
       <ViewerLayer />
       <SurfaceHost />
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <AppErrorBoundary>
+      <AppInner />
+    </AppErrorBoundary>
   );
 }
