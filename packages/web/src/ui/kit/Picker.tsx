@@ -507,7 +507,11 @@ export function Picker<T>({
         onKeyDown={onKeyDown}
       >
         <span class="kit-trigger-lbl">{triggerText}</span>
-        {!hideCaret && <Icon name="chevronDown" size={12} class="kit-caret" />}
+        {!hideCaret && (
+          <svg class="kit-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        )}
         {scrubHud && <span class="kit-scrub-rail" style={{ width: `${Math.max(8, Math.round(scrubHud.progress * 100))}%` }} />}
       </button>
 
