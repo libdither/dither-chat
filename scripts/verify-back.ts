@@ -223,6 +223,7 @@ const UNCOVERED: Record<string, string> = {
   'ui/Peek.tsx': 'the box over the chat needs a file picked',
   'ui/ComposerMediaParts.tsx': 'the sticker and GIF pickers: a network that sends them',
   'ui/mail/ComposerCard.tsx': 'mail compose needs a mail account',
+  'ui/NativeCamera.tsx': 'the native CameraX overlay needs the Android app bridge: verify-android-camera.ts',
   'ui/Offline.tsx': 'shown only while the hub is out of reach',
   'ui/panel/Panel.tsx': "the phone's keyboard panel needs the Android app's keyboard",
   'ui/Sheet.tsx': "a phone's sheets: verify-phone.ts",
