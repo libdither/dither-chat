@@ -150,15 +150,19 @@ export interface MailFacts {
   known: boolean;
   /** Closeness with the sender before now, months decayed (bondAt): 0 for none. */
   bond: number;
+  /** Thread-level closeness across all known participants on the thread (chatBondAt, 0..1): 0 for none. */
+  threadBond?: number;
 }
 
-/** What the mail side knows of a thread (mail/attention.ts): the ranker adds `known` and `bond` from `person`. */
-export type MailSide = Omit<MailFacts, 'known' | 'bond'> & { person: string | null };
+/** What the mail side knows of a thread (mail/attention.ts): the ranker adds `known`, `bond` and `threadBond` from `person`/`persons`. */
+export type MailSide = Omit<MailFacts, 'known' | 'bond' | 'threadBond'> & { person: string | null; persons?: string[] };
 
 /** A mail thread's row as the model sees it: the shared features as for a chat, then mail's own. */
 export function mailRankFeatures(x: ScoreInput, s: Scored, m: MailFacts): Features {
+  const threadBond = Math.max(0, Math.min(1, m.threadBond ?? 0));
+  const bestBond = Math.max(0, m.bond, threadBond);
   return {
-    ...rankFeatures(x, s),
+    ...rankFeatures(x, s, threadBond),
     mail: 1,
     mailTo: m.addressed === 'to' ? 1 : 0,
     mailCc: m.addressed === 'cc' ? 1 : 0,
@@ -167,7 +171,7 @@ export function mailRankFeatures(x: ScoreInput, s: Scored, m: MailFacts): Featur
     mailGoogle: m.account === 'google' ? 1 : 0,
     mailProton: m.account === 'proton' ? 1 : 0,
     mailKnown: m.known ? 1 : 0,
-    mailBond: Math.log1p(Math.max(0, m.bond)) / 5,
+    mailBond: Math.log1p(bestBond) / 5,
   };
 }
 

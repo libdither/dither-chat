@@ -334,7 +334,7 @@ class Keeper {
          WHERE m.account_id = ? AND m.to_json = '[]' AND m.cc_json = '[]' AND m.draft = 0
            AND EXISTS (SELECT 1 FROM mail_body b WHERE b.message_id = m.id)
            AND NOT EXISTS (SELECT 1 FROM mail_recipients_read r WHERE r.message_id = m.id)
-         ORDER BY t.class = 'personal' DESC, m.received_at DESC, m.id DESC LIMIT ?`,
+         ORDER BY m.addressed = 'self' DESC, t.class = 'personal' DESC, m.received_at DESC, m.id DESC LIMIT ?`,
         accountId,
         limit,
       )

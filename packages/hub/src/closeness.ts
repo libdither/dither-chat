@@ -76,6 +76,84 @@ const TURN_GROUP_MAX = 60;
 /** A thread lists nobody, so its size is who wrote in it: up to this many is a conversation, as a small group is. */
 const TURN_THREAD_MAX = 20;
 
+function parseMailAddrs(raw: string | null | undefined): string[] {
+  if (!raw || raw === '[]') return [];
+  try {
+    const arr = JSON.parse(raw) as { email?: string }[];
+    if (!Array.isArray(arr)) return [];
+    const out: string[] = [];
+    for (const x of arr) {
+      const e = typeof x?.email === 'string' ? x.email.trim().toLowerCase() : '';
+      if (e) out.push(e);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Overlay non-bulk, non-draft email correspondence into closeness (`byIdentity`) and small-thread peer ties (`ties`).
+ * Keeps chat and email correspondents on one shared bond graph.
+ */
+function foldMailCloseness(
+  db: Database,
+  self: Set<string>,
+  bots: Set<string>,
+  add: (who: string, mo: number, w: number) => void,
+  tie: (a: string | null, b: string | null, mo: number, w: number, kind: number, n?: number) => void,
+  monthOf: (ts: number) => number,
+) {
+  if (!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_message'`).get()) return;
+  const emailIdent = new Map<string, string>();
+  for (const [id, nat] of db.query(`SELECT id, lower(trim(native_id)) FROM identity WHERE network = 'email'`).values() as [string, string][]) {
+    if (nat) emailIdent.set(nat, id);
+  }
+  if (!emailIdent.size) return;
+  const selfAddrs = new Set<string>();
+  for (const r of db.query('SELECT address, addresses FROM mail_account').all() as Row[]) {
+    if (typeof r.address === 'string' && r.address.trim()) selfAddrs.add(r.address.trim().toLowerCase());
+    for (const e of parseMailAddrs(r.addresses)) selfAddrs.add(e);
+  }
+  const threadSpeakers = new Map<string, { ids: Set<string>; mo: number }>();
+  for (const [tid, fromAddr, toJson, ccJson, addressed, ts] of db
+    .query(
+      `SELECT thread_id, lower(trim(COALESCE(from_addr, ''))), to_json, cc_json, addressed, received_at
+       FROM mail_message
+       WHERE draft = 0 AND (class IS NULL OR class != 'bulk')`,
+    )
+    .values() as [string, string, string, string, string, number][]) {
+    const mo = monthOf(ts);
+    const recips = [...new Set([...parseMailAddrs(toJson), ...parseMailAddrs(ccJson)].filter((e) => !selfAddrs.has(e)))];
+    if (addressed === 'self') {
+      if (recips.length >= 1 && recips.length <= 10) {
+        const w = 1.5 / Math.max(1, Math.min(recips.length, 5));
+        for (const e of recips) {
+          const id = emailIdent.get(e);
+          if (id && !self.has(id) && !bots.has(id)) add(id, mo, w);
+        }
+      }
+      continue;
+    }
+    const fromId = fromAddr && !selfAddrs.has(fromAddr) ? emailIdent.get(fromAddr) : undefined;
+    if (!fromId || self.has(fromId) || bots.has(fromId)) continue;
+    const total = recips.length + (addressed === 'to' || addressed === 'cc' ? 1 : 0);
+    if (total <= 2) add(fromId, mo, 1);
+    else if (total <= GROUP_MAX) add(fromId, mo, 2 / Math.max(2, total));
+    let st = threadSpeakers.get(tid);
+    if (!st) threadSpeakers.set(tid, (st = { ids: new Set(), mo }));
+    st.ids.add(fromId);
+    if (mo > st.mo) st.mo = mo;
+  }
+  for (const { ids, mo } of threadSpeakers.values()) {
+    const arr = [...ids];
+    if (arr.length < 2 || arr.length > TURN_THREAD_MAX) continue;
+    for (let i = 0; i < arr.length; i++) {
+      for (let j = i + 1; j < arr.length; j++) tie(arr[i], arr[j], mo, TIE.turn, 2, 1);
+    }
+  }
+}
+
 export function closeness(db: Database): ClosenessRun {
   const t0 = performance.now();
   const acc = new Map<string, Map<number, number>>();
@@ -270,6 +348,7 @@ export function closeness(db: Database): ClosenessRun {
       if (self.has(a) !== self.has(b)) add(self.has(a) ? b : a, mo, (shared / 60_000) * VOICE_YOU);
       else tie(a, b, mo, (shared / 60_000) * VOICE_TIE, 3, Math.round(ms / 60_000), voiceAcc);
     });
+  foldMailCloseness(db, self, bots, add, tie, monthOf);
   // Friends: a profile's friends in common with you are its person's friends too.
   const friendPairs: string[] = [];
   const identOf = db.query('SELECT id FROM identity WHERE network = ? AND native_id = ?');
@@ -668,6 +747,7 @@ function finalizeCloseness(db: Database, base: ClosenessBaseSnapshot, self: Set<
       else tie(a, b, mo, (shared / 60_000) * VOICE_TIE, 3, Math.round(ms / 60_000), voiceAcc);
     });
   }
+  foldMailCloseness(db, self, bots, add, tie, monthOf);
 
   // Friends & mutuals from about
   const friendPairs: string[] = [];

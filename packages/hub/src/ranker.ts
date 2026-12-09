@@ -60,7 +60,7 @@ const MAIL_KEY = 'inbox_rank_mail';
 /** Bump when the chat order's features, objective or open filter change: a model saved before refits at start. */
 export const RANK_MODEL_VERSION = 4;
 /** Bump when the order with mail's features or rows change meaning: a model saved before is fitted again at start. */
-export const MAIL_MODEL_VERSION = 4;
+export const MAIL_MODEL_VERSION = 5;
 
 export class InboxRanker implements AttentionJudge {
   model: RankModel;
@@ -148,7 +148,9 @@ export class InboxRanker implements AttentionJudge {
   private features(conversationId: string, x: ScoreInput, formula: Scored, mail?: MailSide | null): Features {
     if (!mail) return rankFeatures(x, formula, this.chatBond(conversationId, x.shape, x.now));
     const bond = mail.person ? bondAt(this.personBonds.get(mail.person), x.now) : 0;
-    return mailRankFeatures(x, formula, { ...mail, known: !!mail.person, bond });
+    const threadBond = mail.persons?.length ? chatBondAt(x.shape === 'direct' ? 'direct' : 'group', mail.persons, this.personBonds, x.now) : 0;
+    const known = !!mail.person || (mail.persons?.some((k) => k.startsWith('per_')) ?? false);
+    return mailRankFeatures(x, formula, { ...mail, known, bond, threadBond });
   }
 
   /**
