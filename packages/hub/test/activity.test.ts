@@ -372,6 +372,30 @@ describe('the log on the hub', () => {
     expect((await new Triage(store, a).decide(id))!.features).toBeUndefined();
     a.featuresInTriage = true;
   });
+
+  test('top() skips deleted conversations referenced by visits or notifications without throwing', () => {
+    const goneNative = `gone-${++n}`;
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: goneNative, shape: 'group', name: 'Gone', participants: ['ann', 'me'] } });
+    const goneId = store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', goneNative)!.id;
+    // Give the deleted conversation more activity than the live one so it would rank #1.
+    for (let i = 0; i < 3; i++) {
+      a.notification({ kind: 'message', conversationId: goneId }, NOW - (i + 1) * HOUR);
+      a.visits([visit({ conversationId: goneId, start: NOW - (i + 1) * HOUR, end: NOW - (i + 1) * HOUR + MIN })], NOW);
+    }
+    a.visits([visit({ conversationId: dm, start: NOW - HOUR, end: NOW - HOUR + MIN })], NOW);
+    // Delete the conversation while leaving historical activity rows behind.
+    store.db.query('DELETE FROM conversation WHERE id = ?').run(goneId);
+    expect(a.features(goneId, NOW)).toBeNull();
+    const top1 = a.top(1, NOW);
+    expect(top1).toHaveLength(1);
+    expect(top1[0].conversationId).toBe(dm);
+    expect(a.top(10, NOW).map((p) => p.conversationId)).toEqual([dm]);
+    // Even if features() returns null (e.g. a cached null for a recreated id), top() still skips it cleanly.
+    const cache = (a as unknown as { cache: Map<string, { at: number; v: unknown }> }).cache;
+    cache.set(dm, { at: NOW, v: null });
+    expect(a.top(10, NOW)).toEqual([]);
+    cache.delete(dm);
+  });
 });
 
 describe('the API', () => {

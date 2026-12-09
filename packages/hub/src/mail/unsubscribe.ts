@@ -10,13 +10,13 @@
  * **No-reply**: the address an answer goes to (the newest mail's Reply-To, else its sender) reads as no-reply.
  *
  * **How** (`methodOf`), from its newest List-Unsubscribe: an https address with List-Unsubscribe-Post
- * `List-Unsubscribe=One-Click` (RFC 8058) is one POST from the hub, to the public internet only (images.ts
+ * `List-Unsubscribe=One-Click` (RFC 8058) is one POST from the hub, to the public internet only (fetchsafe.ts
  * pinnedFetch); else a mailto is one short mail from the account that got it, through the outbox like any mail you
  * send (so a dry-run account sends nothing); else an https address is a page the app opens for you to finish.
  */
 import type * as P from '@dither-chat/protocol';
 import { jobFailed } from '../errors.ts';
-import { pinnedFetch } from './images.ts';
+import { pinnedFetch } from '../fetchsafe.ts';
 import type { MailHub } from './index.ts';
 import type { MailRouter } from './routes.ts';
 

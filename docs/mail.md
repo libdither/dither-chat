@@ -855,7 +855,7 @@ the lists.
 - **Unsubscribe**, a button before the thread's Archive, Star and ⋯ (on a phone, a word under the subject, by the
   sender, so the subject keeps its room), from its newest List-Unsubscribe: with
   List-Unsubscribe-Post `List-Unsubscribe=One-Click` (RFC 8058, from dither-accounts' `bulk.unsubscribePost`), the hub
-  sends one POST of `List-Unsubscribe=One-Click` to its https address, to the public internet only (`images.ts`
+  sends one POST of `List-Unsubscribe=One-Click` to its https address, to the public internet only (`fetchsafe.ts`
   `pinnedFetch`), and a 2xx or 3xx answer is done. Else a mailto is one short mail from the account that got it,
   through the outbox like any mail you send (Undo, dry run and all). Else an https address is the sender's page,
   opened in a new tab for you to finish. A sender with none of them has no button. A toast says how it went

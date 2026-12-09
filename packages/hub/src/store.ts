@@ -2552,6 +2552,10 @@ export class Store {
 
   mergePersons(intoId: string, fromId: string) {
     if (intoId === fromId) return;
+    const from = this.db.query('SELECT is_self FROM person WHERE id = ?').get(fromId) as Row | null;
+    if (from?.is_self) throw Object.assign(new Error('Cannot merge your own self person into another person'), { status: 409 });
+    const into = this.db.query('SELECT id FROM person WHERE id = ?').get(intoId) as Row | null;
+    if (!into || !from) throw Object.assign(new Error('No such person'), { status: 404 });
     const tx = this.db.transaction(() => {
       this.db.query('UPDATE identity SET person_id = ? WHERE person_id = ?').run(intoId, fromId);
       // The one kept keeps its name, an account's as you see it. Account nicknames go along with their accounts; your
