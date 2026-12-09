@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["bun"]
   },
-  "include": ["test"]
+  "include": ["test", "src/shims.d.ts"]
 }

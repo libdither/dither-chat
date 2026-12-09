@@ -11,109 +11,251 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
 
+internal class BridgeChannel {
+    private var sink: ((String) -> Unit)? = null
+    private val queue = ArrayList<String>()
+
+    val connected: Boolean get() = sink != null
+
+    fun attach(post: (String) -> Unit) {
+        sink = post
+    }
+
+    fun flushQueue() {
+        val s = sink ?: return
+        if (queue.isEmpty()) return
+        val pending = ArrayList(queue)
+        queue.clear()
+        pending.forEach(s)
+    }
+
+    /** To the page if one is listening, else dropped: for what is stale a moment later (the keyboard's height). */
+    fun sendLive(o: JSONObject) {
+        sink?.invoke(o.toString())
+    }
+
+    /** To the page, or held until it says hello. */
+    fun send(o: JSONObject) {
+        val s = o.toString()
+        sink?.invoke(s) ?: queue.add(s)
+    }
+}
+
 /**
  * The page's side is packages/web/src/android.ts. Registered with an allowed-origin rule of the hub's origin only, so
  * no other page, frame or redirect target can post here; the check below repeats it. Runs on the main thread.
  */
 class Bridge(private val activity: MainActivity, private val origin: Uri) : WebViewCompat.WebMessageListener {
-    private var proxy: JavaScriptReplyProxy? = null
-    private val queue = ArrayList<String>()
+    internal data class ClearItem(val tag: String, val upTo: Long?)
+    internal data class MediaQuery(val rid: Any?, val album: String?, val before: String?, val limit: Int)
+    internal data class FilesQuery(val rid: Any?, val path: String, val query: String?, val recent: Boolean)
+
+    internal interface Handler {
+        fun onHello(channel: BridgeChannel)
+        fun onArrivedDone(upTo: Long)
+        fun onPageTiming(kind: String, ms: Long, source: String?)
+        fun onProbe(ms: Long, at: Long, origin: Long)
+        fun onCall(m: JSONObject)
+        fun onMedia(m: JSONObject)
+        fun onAudioGet(channel: BridgeChannel)
+        fun onAudioSet(id: Int, channel: BridgeChannel)
+        fun onPushRegister(vapid: String)
+        fun onPushUnregister()
+        fun onPushStatus(channel: BridgeChannel)
+        fun onTheme(bg: String)
+        fun onHubChange()
+        fun onOpen(what: String, pkg: String?)
+        fun onUploadPick(accountId: String, mode: String)
+        fun onUploadPause()
+        fun onUploadResume()
+        fun onUploadForget()
+        fun onUploadStatus(channel: BridgeChannel)
+        fun onDeviceMedia(query: MediaQuery, channel: BridgeChannel)
+        fun onDeviceFiles(query: FilesQuery, channel: BridgeChannel)
+        fun onDeviceMediaAccess()
+        fun onDeviceFilesAccess()
+        fun onKeyboard(page: Boolean)
+        fun onFile(url: String, name: String?, mime: String?)
+        fun onClearNotification(tag: String, upTo: Long?)
+        fun onLocus(conversationId: String?)
+        fun onCamera(action: String, m: JSONObject)
+    }
+
+    companion object {
+        internal fun acceptOrigin(isMainFrame: Boolean, sourceOrigin: String?, expectedOrigin: String): Boolean =
+            isMainFrame && Hub.sameOriginStrings(expectedOrigin, sourceOrigin)
+
+        internal fun parseMessage(raw: String?): JSONObject? =
+            runCatching { JSONObject(raw ?: return null) }.getOrNull()
+
+        internal fun parseClearItems(m: JSONObject): List<ClearItem> {
+            val items = m.optJSONArray("items") ?: return emptyList()
+            val out = ArrayList<ClearItem>(items.length())
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val tag = item.optString("tag").ifEmpty { continue }
+                val upTo = if (item.opt("upTo") is Number) item.getLong("upTo") else null
+                out.add(ClearItem(tag, upTo))
+            }
+            return out
+        }
+
+        internal fun parseMediaQuery(m: JSONObject): MediaQuery = MediaQuery(
+            rid = m.opt("rid"),
+            album = m.optString("album").ifEmpty { null },
+            before = m.optString("before").ifEmpty { null },
+            limit = m.optInt("limit", 60).coerceIn(1, 300),
+        )
+
+        internal fun parseFilesQuery(m: JSONObject): FilesQuery = FilesQuery(
+            rid = m.opt("rid"),
+            path = m.optString("path"),
+            query = m.optString("q").ifEmpty { null },
+            recent = m.optBoolean("recent"),
+        )
+
+        internal fun parseKeyboard(m: JSONObject, sdkInt: Int): Boolean =
+            m.optBoolean("page") && sdkInt >= 30
+
+        internal fun opensForSdk(sdkInt: Int): List<String> =
+            listOf("app", "appInfo", "notifications", "notifications.clear", "file", "upload", "device", "camera") +
+                (if (sdkInt >= 30) listOf("keyboard") else emptyList())
+
+        internal fun dispatch(m: JSONObject, channel: BridgeChannel, attach: () -> Unit, handler: Handler, sdkInt: Int): Boolean {
+            when (val t = m.optString("t")) {
+                "hello" -> {
+                    attach()
+                    handler.onHello(channel)
+                    channel.flushQueue()
+                }
+                "arrived.done" -> handler.onArrivedDone(m.optLong("upTo"))
+                "ready" -> handler.onPageTiming("content", m.optLong("ms"), m.optString("source"))
+                "fresh" -> handler.onPageTiming("fresh from the hub", m.optLong("ms"), null)
+                "probe" -> handler.onProbe(m.optLong("ms"), m.optLong("at"), m.optLong("origin"))
+                "call" -> handler.onCall(m)
+                "media" -> handler.onMedia(m)
+                "audio.get" -> handler.onAudioGet(channel)
+                "audio.set" -> handler.onAudioSet(m.optInt("id"), channel)
+                "push.register" -> handler.onPushRegister(m.optString("vapid"))
+                "push.unregister" -> handler.onPushUnregister()
+                "push.status" -> handler.onPushStatus(channel)
+                "theme" -> handler.onTheme(m.optString("bg"))
+                "hub.change" -> handler.onHubChange()
+                "open" -> handler.onOpen(m.optString("what"), m.optString("pkg").ifEmpty { null })
+                "upload.pick" -> handler.onUploadPick(m.optString("accountId"), m.optString("mode"))
+                "upload.pause" -> handler.onUploadPause()
+                "upload.resume" -> handler.onUploadResume()
+                "upload.forget" -> handler.onUploadForget()
+                "upload.status" -> handler.onUploadStatus(channel)
+                "device.media" -> handler.onDeviceMedia(parseMediaQuery(m), channel)
+                "device.files" -> handler.onDeviceFiles(parseFilesQuery(m), channel)
+                "device.mediaAccess" -> handler.onDeviceMediaAccess()
+                "device.filesAccess" -> handler.onDeviceFilesAccess()
+                "keyboard" -> handler.onKeyboard(parseKeyboard(m, sdkInt))
+                "file" -> handler.onFile(m.optString("url"), m.optString("name").ifEmpty { null }, m.optString("mime").ifEmpty { null })
+                "notifications.clear" -> {
+                    for (item in parseClearItems(m)) handler.onClearNotification(item.tag, item.upTo)
+                }
+                "locus" -> handler.onLocus(m.optString("conversationId").ifEmpty { null })
+                "camera.open", "camera.close", "camera.rect", "camera.mode", "camera.flip", "camera.flash",
+                "camera.torch", "camera.zoom", "camera.exposure", "camera.focus", "camera.settings",
+                "camera.shoot", "camera.recordStart", "camera.recordPause", "camera.recordResume",
+                "camera.recordStop", "camera.system" -> handler.onCamera(t, m)
+                else -> return false
+            }
+            return true
+        }
+    }
+
+    private val channel = BridgeChannel()
+
+    private val handler = object : Handler {
+        override fun onHello(channel: BridgeChannel) {
+            // A new page (first load, or a reload for an update): it replaces the old one's channel, and says again
+            // whether it keeps the keyboard's room itself.
+            activity.pageKeyboard = false
+            activity.nativeCamera?.close()
+            // What the old page played went with it.
+            activity.onMedia(JSONObject().put("state", "none"))
+            channel.send(info())
+            channel.send(Push.status(activity))
+            channel.send(Uploads.state(activity))
+            // What took the app down since a page last heard (Crashes.kt): the page posts it to the hub.
+            Crashes.take(activity).takeIf { it.length() > 0 }?.let { channel.send(JSONObject().put("t", "crashes").put("list", it)) }
+            // What pushes brought since the hub last caught this app up (Arrived.kt): shown before it answers. Read
+            // off the main thread; always sent, so the page knows there is nothing more to come.
+            Arrived.work.execute {
+                val list = runCatching { Arrived.list(activity) }.getOrDefault(JSONArray())
+                activity.runOnUiThread { channel.send(JSONObject().put("t", "arrived").put("list", list)) }
+            }
+        }
+
+        override fun onArrivedDone(upTo: Long) = Arrived.work.execute { runCatching { Arrived.done(activity, upTo) } }
+        override fun onPageTiming(kind: String, ms: Long, source: String?) = activity.onPageTiming(kind, ms, source)
+        override fun onProbe(ms: Long, at: Long, origin: Long) = activity.onProbe(ms, at, origin)
+        override fun onCall(m: JSONObject) = activity.onCall(m)
+        override fun onMedia(m: JSONObject) = activity.onMedia(m)
+        override fun onAudioGet(channel: BridgeChannel) = channel.send(Audio.state(activity))
+        override fun onAudioSet(id: Int, channel: BridgeChannel) {
+            Audio.select(activity, id)
+            channel.send(Audio.state(activity))
+        }
+        override fun onPushRegister(vapid: String) = activity.registerPush(vapid)
+        override fun onPushUnregister() = Push.unregister(activity)
+        override fun onPushStatus(channel: BridgeChannel) = channel.send(Push.status(activity))
+        override fun onTheme(bg: String) = activity.onTheme(bg)
+        override fun onHubChange() = activity.changeHub()
+        override fun onOpen(what: String, pkg: String?) = activity.openForPage(what, pkg)
+        override fun onUploadPick(accountId: String, mode: String) = activity.pickUpload(accountId, mode)
+        override fun onUploadPause() = UploadService.pause(activity)
+        override fun onUploadResume() = activity.resumeUpload()
+        override fun onUploadForget() = activity.forgetUpload()
+        override fun onUploadStatus(channel: BridgeChannel) = channel.send(Uploads.state(activity))
+        override fun onDeviceMedia(query: MediaQuery, channel: BridgeChannel) {
+            Device.run(activity, { Device.media(activity, query.album, query.before, query.limit) }) { channel.send(it.put("t", "device.media").put("rid", query.rid)) }
+        }
+        override fun onDeviceFiles(query: FilesQuery, channel: BridgeChannel) {
+            Device.run(activity, { Device.files(activity, query.path, query.query, query.recent) }) { channel.send(it.put("t", "device.files").put("rid", query.rid)) }
+        }
+        override fun onDeviceMediaAccess() = activity.askMediaAccess()
+        override fun onDeviceFilesAccess() = activity.askFilesAccess()
+        override fun onKeyboard(page: Boolean) { activity.pageKeyboard = page }
+        override fun onFile(url: String, name: String?, mime: String?) = activity.openFileForPage(url, name, mime)
+        override fun onClearNotification(tag: String, upTo: Long?) = Notifications.clear(activity, tag, upTo)
+        override fun onLocus(conversationId: String?) = activity.onLocus(conversationId)
+        override fun onCamera(action: String, m: JSONObject) {
+            val cam = activity.nativeCamera ?: return
+            when (action) {
+                "camera.open" -> cam.open(m)
+                "camera.close" -> cam.close()
+                "camera.rect" -> cam.setRect(m.optDouble("x"), m.optDouble("y"), m.optDouble("w"), m.optDouble("h"))
+                "camera.mode" -> cam.setMode(m.optString("mode"))
+                "camera.flip" -> cam.flip()
+                "camera.flash" -> cam.setFlash(m.optString("flash"))
+                "camera.torch" -> cam.setTorch(m.optBoolean("on"))
+                "camera.zoom" -> cam.setZoom(m.optDouble("ratio", 1.0).toFloat())
+                "camera.exposure" -> cam.setExposure(m.optInt("index", 0))
+                "camera.focus" -> cam.focus(m.optDouble("x", -1.0).toFloat(), m.optDouble("y", -1.0).toFloat(), m.optBoolean("lock", false))
+                "camera.settings" -> cam.updateSettings(m)
+                "camera.shoot" -> cam.shoot(m)
+                "camera.recordStart" -> cam.startRecording(m)
+                "camera.recordPause" -> cam.pauseRecording()
+                "camera.recordResume" -> cam.resumeRecording()
+                "camera.recordStop" -> cam.stopRecording()
+                "camera.system" -> cam.openSystemCamera()
+            }
+        }
+    }
 
     override fun onPostMessage(view: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, replyProxy: JavaScriptReplyProxy) {
         if (!isMainFrame || !Hub.sameOrigin(sourceOrigin, origin)) return
-        val m = runCatching { JSONObject(message.data ?: return) }.getOrNull() ?: return
-        when (m.optString("t")) {
-            "hello" -> {
-                // A new page (first load, or a reload for an update): it replaces the old one's channel, and says again
-                // whether it keeps the keyboard's room itself.
-                proxy = replyProxy
-                activity.pageKeyboard = false
-                activity.nativeCamera?.close()
-                // What the old page played went with it.
-                activity.onMedia(JSONObject().put("state", "none"))
-                send(info())
-                send(Push.status(activity))
-                send(Uploads.state(activity))
-                // What took the app down since a page last heard (Crashes.kt): the page posts it to the hub.
-                Crashes.take(activity).takeIf { it.length() > 0 }?.let { send(JSONObject().put("t", "crashes").put("list", it)) }
-                // What pushes brought since the hub last caught this app up (Arrived.kt): shown before it answers. Read
-                // off the main thread; always sent, so the page knows there is nothing more to come.
-                Arrived.work.execute {
-                    val list = runCatching { Arrived.list(activity) }.getOrDefault(JSONArray())
-                    activity.runOnUiThread { send(JSONObject().put("t", "arrived").put("list", list)) }
-                }
-                queue.forEach(replyProxy::postMessage)
-                queue.clear()
-            }
-            "arrived.done" -> m.optLong("upTo").let { upTo -> Arrived.work.execute { runCatching { Arrived.done(activity, upTo) } } }
-            "ready" -> activity.onPageTiming("content", m.optLong("ms"), m.optString("source"))
-            "fresh" -> activity.onPageTiming("fresh from the hub", m.optLong("ms"), null)
-            "probe" -> activity.onProbe(m.optLong("ms"), m.optLong("at"), m.optLong("origin"))
-            "call" -> activity.onCall(m)
-            "media" -> activity.onMedia(m)
-            "audio.get" -> send(Audio.state(activity))
-            "audio.set" -> {
-                Audio.select(activity, m.optInt("id"))
-                send(Audio.state(activity))
-            }
-            "push.register" -> activity.registerPush(m.optString("vapid"))
-            "push.unregister" -> Push.unregister(activity)
-            "push.status" -> send(Push.status(activity))
-            "theme" -> activity.onTheme(m.optString("bg"))
-            "hub.change" -> activity.changeHub()
-            "open" -> activity.openForPage(m.optString("what"), m.optString("pkg").ifEmpty { null })
-            "upload.pick" -> activity.pickUpload(m.optString("accountId"), m.optString("mode"))
-            "upload.pause" -> UploadService.pause(activity)
-            "upload.resume" -> activity.resumeUpload()
-            "upload.forget" -> activity.forgetUpload()
-            "upload.status" -> send(Uploads.state(activity))
-            // The panel's photos and files (Device.kt): answered with the same `t` and the page's `rid`.
-            "device.media" -> {
-                val rid = m.opt("rid")
-                Device.run(activity, { Device.media(activity, m.optString("album").ifEmpty { null }, m.optString("before").ifEmpty { null }, m.optInt("limit", 60).coerceIn(1, 300)) }) { send(it.put("t", "device.media").put("rid", rid)) }
-            }
-            "device.files" -> {
-                val rid = m.opt("rid")
-                Device.run(activity, { Device.files(activity, m.optString("path"), m.optString("q").ifEmpty { null }, m.optBoolean("recent")) }) { send(it.put("t", "device.files").put("rid", rid)) }
-            }
-            "device.mediaAccess" -> activity.askMediaAccess()
-            "device.filesAccess" -> activity.askFilesAccess()
-            "keyboard" -> activity.pageKeyboard = m.optBoolean("page") && android.os.Build.VERSION.SDK_INT >= 30
-            "file" -> activity.openFileForPage(m.optString("url"), m.optString("name").ifEmpty { null }, m.optString("mime").ifEmpty { null })
-            "notifications.clear" -> {
-                val items = m.optJSONArray("items") ?: return
-                for (i in 0 until items.length()) {
-                    val item = items.optJSONObject(i) ?: continue
-                    val tag = item.optString("tag").ifEmpty { continue }
-                    val upTo = if (item.opt("upTo") is Number) item.getLong("upTo") else null
-                    Notifications.clear(activity, tag, upTo)
-                }
-            }
-            "locus" -> activity.onLocus(m.optString("conversationId").ifEmpty { null })
-            // Native CameraX + Extensions overlay behind the transparent WebView (Camera.kt).
-            "camera.open" -> activity.nativeCamera?.open(m)
-            "camera.close" -> activity.nativeCamera?.close()
-            "camera.rect" -> activity.nativeCamera?.setRect(m.optDouble("x"), m.optDouble("y"), m.optDouble("w"), m.optDouble("h"))
-            "camera.mode" -> activity.nativeCamera?.setMode(m.optString("mode"))
-            "camera.flip" -> activity.nativeCamera?.flip()
-            "camera.flash" -> activity.nativeCamera?.setFlash(m.optString("flash"))
-            "camera.torch" -> activity.nativeCamera?.setTorch(m.optBoolean("on"))
-            "camera.zoom" -> activity.nativeCamera?.setZoom(m.optDouble("ratio", 1.0).toFloat())
-            "camera.exposure" -> activity.nativeCamera?.setExposure(m.optInt("index", 0))
-            "camera.focus" -> activity.nativeCamera?.focus(m.optDouble("x", -1.0).toFloat(), m.optDouble("y", -1.0).toFloat(), m.optBoolean("lock", false))
-            "camera.settings" -> activity.nativeCamera?.updateSettings(m)
-            "camera.shoot" -> activity.nativeCamera?.shoot(m)
-            "camera.recordStart" -> activity.nativeCamera?.startRecording(m)
-            "camera.recordPause" -> activity.nativeCamera?.pauseRecording()
-            "camera.recordResume" -> activity.nativeCamera?.resumeRecording()
-            "camera.recordStop" -> activity.nativeCamera?.stopRecording()
-            "camera.system" -> activity.nativeCamera?.openSystemCamera()
-        }
+        val m = parseMessage(message.data) ?: return
+        dispatch(m, channel, { channel.attach(replyProxy::postMessage) }, handler, android.os.Build.VERSION.SDK_INT)
     }
 
     /** A distributor may have been installed meanwhile, or access to photos and files given: the page hears again on every return to the app. */
     fun resumed() {
-        if (proxy != null) send(info())
+        if (channel.connected) send(info())
     }
 
     /** After Android answered a permission request. */
@@ -132,18 +274,13 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             .put("distributors", distributors)
             .put("current", UnifiedPush.getAckDistributor(activity) ?: UnifiedPush.getSavedDistributor(activity) ?: JSONObject.NULL)
             .put("notifications", activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
-            .put("opens", JSONArray(listOf("app", "appInfo", "notifications", "notifications.clear", "file", "upload", "device", "camera") + (if (android.os.Build.VERSION.SDK_INT >= 30) listOf("keyboard") else emptyList())))
+            .put("opens", JSONArray(opensForSdk(android.os.Build.VERSION.SDK_INT)))
             .put("device", Device.access(activity))
     }
 
     /** To the page if one is listening, else dropped: for what is stale a moment later (the keyboard's height). */
-    fun sendLive(o: JSONObject) {
-        proxy?.postMessage(o.toString())
-    }
+    fun sendLive(o: JSONObject) = channel.sendLive(o)
 
     /** To the page, or held until it says hello. */
-    fun send(o: JSONObject) {
-        val s = o.toString()
-        proxy?.postMessage(s) ?: queue.add(s)
-    }
+    fun send(o: JSONObject) = channel.send(o)
 }

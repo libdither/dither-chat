@@ -23,15 +23,19 @@ object Push {
     private const val TAG = "DitherPush"
     const val INSTANCE = "default"
     var vapid: String? = null
-    private val main = Handler(Looper.getMainLooper())
+    private val main by lazy { Handler(Looper.getMainLooper()) }
 
     fun error(msg: String): JSONObject = JSONObject().put("t", "push.error").put("error", msg)
 
+    internal fun statusJson(endpoint: String?, p256dh: String?, auth: String?): JSONObject {
+        val o = JSONObject().put("t", "push")
+        if (endpoint == null) return o.put("endpoint", JSONObject.NULL)
+        return o.put("endpoint", endpoint).put("p256dh", p256dh ?: "").put("auth", auth ?: "")
+    }
+
     fun status(c: Context): JSONObject {
         val p = Hub.prefs(c)
-        val o = JSONObject().put("t", "push")
-        val endpoint = p.getString("push.endpoint", null) ?: return o.put("endpoint", JSONObject.NULL)
-        return o.put("endpoint", endpoint).put("p256dh", p.getString("push.p256dh", "")).put("auth", p.getString("push.auth", ""))
+        return statusJson(p.getString("push.endpoint", null), p.getString("push.p256dh", ""), p.getString("push.auth", ""))
     }
 
     fun register(c: Context) = UnifiedPush.register(c, INSTANCE, "dither-chat", vapid)
@@ -54,21 +58,29 @@ object Push {
         Thread { runCatching { Hub.request(c, "POST", "/api/push/unsubscribe", JSONObject().put("endpoint", old)) } }.start()
     }
 
+    internal fun subscribeBody(url: String, p256dh: String, auth: String, model: String): JSONObject {
+        val sub = JSONObject().put("endpoint", url).put("keys", JSONObject().put("p256dh", p256dh).put("auth", auth))
+        return JSONObject().put("subscription", sub).put("label", "Android app, $model").put("clears", true)
+    }
+
+    internal fun refusalError(text: String): JSONObject {
+        val refusal = runCatching { JSONObject(text) }.getOrNull()
+        val o = error("The hub did not take this device's endpoint: ${Hub.errorOf(text)}")
+        refusal?.optString("server")?.takeIf { it.isNotEmpty() }?.let { o.put("server", it).put("http", refusal.optBoolean("http")) }
+        return o
+    }
+
     fun onEndpoint(c: Context, e: PushEndpoint) {
         val keys = e.pubKeySet ?: return toPage(error("The distributor gave no encryption keys."))
         val p = Hub.prefs(c)
         val old = p.getString("push.endpoint", null)
         Thread {
-            val sub = JSONObject().put("endpoint", e.url).put("keys", JSONObject().put("p256dh", keys.pubKey).put("auth", keys.auth))
-            val (code, text) = runCatching { Hub.request(c, "POST", "/api/push/subscribe", JSONObject().put("subscription", sub).put("label", "Android app, ${Build.MODEL}").put("clears", true)) }
+            val (code, text) = runCatching { Hub.request(c, "POST", "/api/push/subscribe", subscribeBody(e.url, keys.pubKey, keys.auth, Build.MODEL)) }
                 .getOrElse { 0 to (it.message ?: "network error") }
             if (code !in 200..299) {
                 Log.w(TAG, "the hub refused the endpoint: $code")
                 // The hub names the push server it does not send to yet; the page offers to allow it.
-                val refusal = runCatching { JSONObject(text) }.getOrNull()
-                val o = error("The hub did not take this device's endpoint: ${Hub.errorOf(text)}")
-                refusal?.optString("server")?.takeIf { it.isNotEmpty() }?.let { o.put("server", it).put("http", refusal.optBoolean("http")) }
-                return@Thread toPage(o)
+                return@Thread toPage(refusalError(text))
             }
             p.edit().putString("push.endpoint", e.url).putString("push.p256dh", keys.pubKey).putString("push.auth", keys.auth).apply()
             if (old != null && old != e.url) runCatching { Hub.request(c, "POST", "/api/push/unsubscribe", JSONObject().put("endpoint", old)) }
@@ -76,21 +88,37 @@ object Push {
         }.start()
     }
 
-    fun onFailed(c: Context, reason: FailedReason) {
-        toPage(error(when (reason) {
+    internal fun failedError(reason: FailedReason, distributorPkg: String?): JSONObject =
+        error(when (reason) {
             FailedReason.NETWORK -> "The distributor could not reach its server. Try again when online."
             FailedReason.ACTION_REQUIRED -> "The distributor needs something from you first: open it."
             FailedReason.VAPID_REQUIRED -> "The distributor wants a VAPID key, and the hub sent none."
             else -> "The distributor refused ($reason)."
         }).also { o ->
-            val pkg = UnifiedPush.getAckDistributor(c) ?: UnifiedPush.getSavedDistributor(c)
-            if (reason == FailedReason.ACTION_REQUIRED && pkg != null) o.put("action", "open").put("pkg", pkg)
-        })
+            if (reason == FailedReason.ACTION_REQUIRED && distributorPkg != null) o.put("action", "open").put("pkg", distributorPkg)
+        }
+
+    fun onFailed(c: Context, reason: FailedReason) {
+        val pkg = UnifiedPush.getAckDistributor(c) ?: UnifiedPush.getSavedDistributor(c)
+        toPage(failedError(reason, pkg))
     }
 
     fun onUnregistered(c: Context) {
         forget(c)
         toPage(status(c))
+    }
+
+    internal fun arrivedEvent(kept: List<JSONObject>): JSONObject? =
+        if (kept.isEmpty()) null else JSONObject().put("t", "arrived").put("list", JSONArray().also { a -> kept.forEach { a.put(it) } })
+
+    internal fun testConfirmationId(d: JSONObject): String? {
+        val device = d.optString("device")
+        return if (d.optBoolean("test") && device.isNotEmpty()) device else null
+    }
+
+    internal fun parsePayload(decrypted: Boolean, content: ByteArray): JSONObject? {
+        if (!decrypted) return null
+        return runCatching { JSONObject(String(content, Charsets.UTF_8)) }.getOrNull()
     }
 
     /**
@@ -103,12 +131,12 @@ object Push {
         val app = c.applicationContext
         Arrived.work.execute {
             runCatching { Arrived.keep(app, d) }
-                .onSuccess { r -> if (r.isNotEmpty()) toPage(JSONObject().put("t", "arrived").put("list", JSONArray().also { a -> r.forEach { a.put(it) } })) }
+                .onSuccess { r -> arrivedEvent(r)?.let(::toPage) }
                 .onFailure { Log.w(TAG, "arrived not kept", it) }
         }
         // A test asks to be confirmed, so Settings can tell "ntfy took it" from "it reached the phone".
-        val device = d.optString("device")
-        if (d.optBoolean("test") && device.isNotEmpty()) {
+        val device = testConfirmationId(d)
+        if (device != null) {
             Thread { runCatching { Hub.request(app, "POST", "/api/push/arrived", JSONObject().put("id", device)) } }.start()
         }
     }
@@ -123,7 +151,7 @@ class PushReceiver : PushService() {
             Log.w("DitherPush", "dropped a push that was not encrypted for this app")
             return
         }
-        val d = runCatching { JSONObject(String(message.content)) }.getOrNull() ?: return
+        val d = Push.parsePayload(true, message.content) ?: return
         Push.arrived(this, d)
     }
 

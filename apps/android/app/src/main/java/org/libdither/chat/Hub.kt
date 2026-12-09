@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 
 /** Which hub this app talks to, and the few calls the app makes to it itself (push registration, replies). */
@@ -42,20 +43,41 @@ object Hub {
     /** The configured origin matching `u`, or null if `u` is not one of this app's configured hub origins. */
     fun matchOrigin(c: Context, u: Uri?): Uri? = if (u == null) null else origins(c).firstOrNull { sameOrigin(u, it) }
 
-    /** What was typed, as an origin: scheme, host, port. https unless it says otherwise. */
-    fun normalize(input: String): Uri? {
+    internal fun normalizeOriginString(input: String): String? {
         val s = input.trim().trimEnd('/')
         if (s.isEmpty()) return null
-        val u = Uri.parse(if ("://" in s) s else "https://$s")
-        if (u.scheme != "https" && u.scheme != "http") return null
+        val u = runCatching { URI(if ("://" in s) s else "https://$s") }.getOrNull() ?: return null
+        val scheme = u.scheme?.lowercase()
+        if (scheme != "https" && scheme != "http") return null
         val host = u.host ?: return null
-        return Uri.Builder().scheme(u.scheme).encodedAuthority(if (u.port > 0) "$host:${u.port}" else host).build()
+        return if (u.port > 0) "$scheme://$host:${u.port}" else "$scheme://$host"
+    }
+
+    /** What was typed, as an origin: scheme, host, port. https unless it says otherwise. */
+    fun normalize(input: String): Uri? = normalizeOriginString(input)?.let(Uri::parse)
+
+    private fun effectivePort(scheme: String?, port: Int) = if (port > 0) port else if (scheme == "https") 443 else 80
+
+    internal fun sameOrigin(schemeA: String?, hostA: String?, portA: Int, schemeB: String?, hostB: String?, portB: Int): Boolean =
+        schemeA != null && schemeA == schemeB && hostA != null && hostA.equals(hostB, true) && effectivePort(schemeA, portA) == effectivePort(schemeB, portB)
+
+    internal fun sameOriginStrings(a: String, b: String?): Boolean {
+        if (b == null) return false
+        val ua = runCatching { URI(a) }.getOrNull() ?: return false
+        val ub = runCatching { URI(b) }.getOrNull() ?: return false
+        return sameOrigin(ua.scheme, ua.host, ua.port, ub.scheme, ub.host, ub.port)
     }
 
     fun sameOrigin(a: Uri, b: Uri?): Boolean =
-        b != null && a.scheme == b.scheme && a.host.equals(b.host, true) && effectivePort(a) == effectivePort(b)
+        b != null && sameOrigin(a.scheme, a.host, a.port, b.scheme, b.host, b.port)
 
-    private fun effectivePort(u: Uri) = if (u.port > 0) u.port else if (u.scheme == "https") 443 else 80
+    private fun cookieOf(origin: String): String? =
+        runCatching { CookieManager.getInstance().getCookie(origin) }.getOrNull()
+
+    internal fun applyHeaders(conn: HttpURLConnection, origin: String, cookie: String?) {
+        cookie?.takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("Cookie", it) }
+        conn.setRequestProperty("Origin", origin)
+    }
 
     /**
      * The hub is behind its login (docs/login.md): the app's own requests carry the page's session, the WebView's
@@ -63,8 +85,8 @@ object Hub {
      * answers 401 and the page shows its sign-in.
      */
     fun authorize(conn: HttpURLConnection, origin: Uri) {
-        runCatching { CookieManager.getInstance().getCookie(origin.toString()) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("Cookie", it) }
-        conn.setRequestProperty("Origin", origin.toString())
+        val s = origin.toString()
+        applyHeaders(conn, s, cookieOf(s))
     }
 
     /** Splits a remaining receiver deadline across remaining origins into `(connectTimeoutMs, readTimeoutMs)`. */
@@ -81,8 +103,18 @@ object Hub {
      * error. When [capTotal] is true (e.g. inside `BroadcastReceiver.goAsync()`), [timeoutMs] caps the total combined
      * connect + read budget across all configured origins so receivers never hit Android's ANR cutoff.
      */
-    fun request(c: Context, method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 15_000, capTotal: Boolean = false): Pair<Int, String> {
-        val list = origins(c)
+    fun request(c: Context, method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 15_000, capTotal: Boolean = false): Pair<Int, String> =
+        requestAcrossOrigins(origins(c).map { it.toString() }, method, path, body, timeoutMs, capTotal, ::cookieOf)
+
+    internal fun requestAcrossOrigins(
+        list: List<String>,
+        method: String,
+        path: String,
+        body: JSONObject? = null,
+        timeoutMs: Int = 15_000,
+        capTotal: Boolean = false,
+        cookieFor: (String) -> String? = { null },
+    ): Pair<Int, String> {
         if (list.isEmpty()) return 0 to "no hub"
         val deadline = if (capTotal) System.nanoTime() + timeoutMs.toLong() * 1_000_000L else 0L
         var lastErr: IOException? = null
@@ -94,7 +126,7 @@ object Hub {
                 timeoutMs to timeoutMs
             }
             try {
-                return requestTo(origin, method, path, body, connectMs, readMs)
+                return requestToOrigin(origin, method, path, body, connectMs, readMs, cookieFor(origin))
             } catch (e: IOException) {
                 lastErr = e
             }
@@ -102,9 +134,17 @@ object Hub {
         throw lastErr ?: IOException("timed out")
     }
 
-    private fun requestTo(origin: Uri, method: String, path: String, body: JSONObject?, connectTimeoutMs: Int, readTimeoutMs: Int): Pair<Int, String> {
+    internal fun requestToOrigin(
+        origin: String,
+        method: String,
+        path: String,
+        body: JSONObject?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        cookie: String? = null,
+    ): Pair<Int, String> {
         val conn = URL("$origin$path").openConnection() as HttpURLConnection
-        authorize(conn, origin)
+        applyHeaders(conn, origin, cookie)
         try {
             // Never follow redirects automatically so the hub's session cookie is never forwarded elsewhere.
             conn.instanceFollowRedirects = false
@@ -140,11 +180,20 @@ object Hub {
     }
 
     /** A GET from the hub as bytes (a notification's picture), or null. `path` is a hub path like /media/... */
-    fun bytes(c: Context, path: String, timeoutMs: Int = 15_000, maxBytes: Int = MAX_BYTES): ByteArray? {
+    fun bytes(c: Context, path: String, timeoutMs: Int = 15_000, maxBytes: Int = MAX_BYTES): ByteArray? =
+        bytesAcrossOrigins(origins(c).map { it.toString() }, path, timeoutMs, maxBytes, ::cookieOf)
+
+    internal fun bytesAcrossOrigins(
+        list: List<String>,
+        path: String,
+        timeoutMs: Int = 15_000,
+        maxBytes: Int = MAX_BYTES,
+        cookieFor: (String) -> String? = { null },
+    ): ByteArray? {
         if (!path.startsWith("/")) return null
-        for (origin in origins(c)) {
+        for (origin in list) {
             val conn = URL("$origin$path").openConnection() as HttpURLConnection
-            authorize(conn, origin)
+            applyHeaders(conn, origin, cookieFor(origin))
             try {
                 conn.instanceFollowRedirects = false
                 conn.connectTimeout = timeoutMs

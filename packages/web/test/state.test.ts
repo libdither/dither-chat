@@ -1,0 +1,535 @@
+/**
+ * Direct unit tests for the real src/state.ts state machine.
+ *
+ * Uses a `?real` specifier on dynamic import so it always loads the genuine src/state.ts even when
+ * other web test files in the same `bun test` process have mocked `../src/state.ts` via `stateMock`.
+ * Connects against a local port-0 Bun.serve HTTP + WebSocket test hub and strictly restores all
+ * globals and cancels every timer on teardown.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { effect } from '@preact/signals';
+import { IDBFactory } from 'fake-indexeddb';
+import type * as P from '@dither-chat/protocol';
+import { SYNC_VERSION } from '@dither-chat/protocol';
+import { createDom, type DomEnv } from './fixtures/dom.ts';
+import { emptyDb } from '../src/syncmodel.ts';
+import { flush } from '../src/versions.ts';
+import { login } from '../src/login.ts';
+
+type StateMod = typeof import('../src/state.ts');
+
+/** Await a reactive signal predicate with zero real-time waits. */
+function waitUntil(predicate: () => boolean): Promise<void> {
+  if (predicate()) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let stop: (() => void) | undefined;
+    stop = effect(() => {
+      if (!predicate()) return;
+      queueMicrotask(() => stop?.());
+      resolve();
+    });
+  });
+}
+
+function makeConv(id: string, unread = 0, lastMessage: P.ConversationView['lastMessage'] = null): P.ConversationView {
+  return {
+    id,
+    network: 'discord',
+    nativeId: id,
+    shape: 'direct',
+    variant: 'text',
+    name: 'Alice Rivera',
+    topic: null,
+    avatar: null,
+    encrypted: false,
+    archived: false,
+    parentId: null,
+    spaceIds: [],
+    participantIds: ['idn_self', 'idn_alice'],
+    peerPersonId: 'per_alice',
+    vantages: [{ accountId: 'acc_1', unread, mentions: 0, lastReadTs: null }],
+    lastMessage,
+    lastMessageAt: lastMessage?.ts ?? 1_700_000_000_000,
+    nativeMute: null,
+  } as unknown as P.ConversationView;
+}
+
+function makeMsg(id: string, conversationId: string, authorId: string, body: string, ts: number, extra: Partial<P.MessageView> = {}): P.MessageView {
+  return {
+    id,
+    conversationId,
+    network: 'discord',
+    nativeId: id,
+    authorId,
+    ts,
+    body,
+    kind: 'text',
+    replyToId: null,
+    editedTs: null,
+    deleted: false,
+    mentionsSelf: false,
+    reactions: [],
+    attachments: [],
+    embeds: [],
+    ...extra,
+  } as unknown as P.MessageView;
+}
+
+function makeBootstrap(syncSeq: number, epoch = 'ep-1', unread = 2): P.Bootstrap {
+  return {
+    sync: { v: SYNC_VERSION, epoch, seq: syncSeq },
+    boot: 'boot-1',
+    build: 'sha-1',
+    selfPersonId: 'per_self',
+    accounts: [
+      { id: 'acc_1', network: 'discord', label: 'Primary', status: 'online', selfIdentityId: 'idn_self', capabilities: ['edit', 'redact'] } as unknown as P.AccountView,
+    ],
+    identities: [
+      { id: 'idn_self', accountId: 'acc_1', network: 'discord', nativeId: 'u_self', displayName: 'Me', handle: 'me', avatar: null, personId: 'per_self' } as unknown as P.IdentityView,
+      { id: 'idn_alice', accountId: 'acc_1', network: 'discord', nativeId: 'u_alice', displayName: 'Alice Rivera', handle: 'alice', avatar: null, personId: 'per_alice' } as unknown as P.IdentityView,
+    ],
+    persons: [
+      { id: 'per_self', name: 'Me', isSelf: true, identityIds: ['idn_self'] } as unknown as P.PersonView,
+      { id: 'per_alice', name: 'Alice Rivera', isSelf: false, identityIds: ['idn_alice'] } as unknown as P.PersonView,
+    ],
+    spaces: [],
+    edges: [],
+    conversations: [makeConv('cnv_1', unread)],
+    rules: [],
+    folders: [],
+    placePrefs: [],
+    attention: [],
+    reactionUsage: [],
+    sends: { rows: [], now: 1_700_000_000_000 },
+  } as unknown as P.Bootstrap;
+}
+
+interface MockHub {
+  port: number;
+  allowWs: boolean;
+  sockets: Bun.ServerWebSocket<unknown>[];
+  requests: { method: string; path: string; body: unknown }[];
+  bootstrapHandler: () => Response;
+  syncHandler: (req: P.SyncRequest) => Response;
+  sendHandler: (convId: string, body: Record<string, unknown>) => Response;
+  waitWs: (count?: number) => Promise<Bun.ServerWebSocket<unknown>>;
+  waitReq: (pred: (r: { method: string; path: string; body: unknown }) => boolean) => Promise<{ method: string; path: string; body: unknown }>;
+  stop: () => void;
+}
+
+function createMockHub(): MockHub {
+  const sockets: Bun.ServerWebSocket<unknown>[] = [];
+  const requests: { method: string; path: string; body: unknown }[] = [];
+  const wsWaiters: { count: number; resolve: (ws: Bun.ServerWebSocket<unknown>) => void }[] = [];
+  const reqWaiters: { pred: (r: { method: string; path: string; body: unknown }) => boolean; resolve: (r: { method: string; path: string; body: unknown }) => void }[] = [];
+
+  const hub: MockHub = {
+    port: 0,
+    allowWs: true,
+    sockets,
+    requests,
+    bootstrapHandler: () => Response.json(makeBootstrap(10)),
+    syncHandler: (req) => Response.json({ full: false, sync: { v: SYNC_VERSION, epoch: req.epoch, seq: req.since ?? 10 }, events: [], timelines: [], identities: [], quoted: [] }),
+    sendHandler: (convId, body) => {
+      const row: P.SendRow = {
+        clientId: String(body.clientId),
+        conversationId: convId,
+        body: String(body.body ?? ''),
+        state: 'queued',
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_000_100,
+      } as unknown as P.SendRow;
+      return Response.json({ row } satisfies Partial<P.SendAccepted>);
+    },
+    waitWs(count = 1) {
+      if (sockets.length >= count) return Promise.resolve(sockets[count - 1]!);
+      return new Promise((resolve) => wsWaiters.push({ count, resolve }));
+    },
+    waitReq(pred) {
+      const hit = requests.find(pred);
+      if (hit) return Promise.resolve(hit);
+      return new Promise((resolve) => reqWaiters.push({ pred, resolve }));
+    },
+    stop() {
+      server.stop(true);
+    },
+  };
+
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      if (url.pathname === '/api/live') {
+        if (!hub.allowWs) return new Response('unavailable', { status: 503 });
+        if (srv.upgrade(req)) return;
+      }
+      let body: unknown = null;
+      if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+        const text = await req.text();
+        if (text) {
+          try {
+            body = JSON.parse(text);
+          } catch {
+            body = text;
+          }
+        }
+      }
+      const entry = { method: req.method, path: url.pathname + url.search, body };
+      requests.push(entry);
+      for (let i = reqWaiters.length - 1; i >= 0; i--) {
+        if (reqWaiters[i]!.pred(entry)) {
+          const w = reqWaiters.splice(i, 1)[0]!;
+          w.resolve(entry);
+        }
+      }
+
+      if (url.pathname === '/api/health') return new Response('ok');
+      if (url.pathname === '/api/bootstrap') return hub.bootstrapHandler();
+      if (url.pathname === '/api/sync') return hub.syncHandler(body as P.SyncRequest);
+      if (url.pathname === '/api/inbox') return Response.json({ items: [], identities: [] });
+      if (url.pathname === '/api/calls/ringing') return Response.json({ calls: [] });
+      if (url.pathname === '/api/voice') return Response.json({ channels: [] });
+      if (url.pathname === '/api/plans') return Response.json({ plans: [] });
+      if (/^\/api\/conversations\/[^/]+\/messages$/.test(url.pathname)) return Response.json({ messages: [], identities: [], hasMore: false });
+      if (/^\/api\/conversations\/[^/]+\/history$/.test(url.pathname)) return Response.json({ count: 0, done: true });
+      const sendMatch = url.pathname.match(/^\/api\/conversations\/([^/]+)\/send$/);
+      if (sendMatch) return hub.sendHandler(sendMatch[1]!, (body ?? {}) as Record<string, unknown>);
+      return Response.json({});
+    },
+    websocket: {
+      open(ws) {
+        sockets.push(ws);
+        for (let i = wsWaiters.length - 1; i >= 0; i--) {
+          if (sockets.length >= wsWaiters[i]!.count) {
+            const w = wsWaiters.splice(i, 1)[0]!;
+            w.resolve(sockets[w.count - 1]!);
+          }
+        }
+      },
+      message(ws, data) {
+        if (data === 'ping') ws.send('pong');
+      },
+    },
+  });
+
+  hub.port = server.port!;
+  return hub;
+}
+
+let dom: DomEnv;
+let state: StateMod;
+let hub: MockHub | null = null;
+let realFetch: typeof fetch;
+let realIdbDesc: PropertyDescriptor | undefined;
+let realSetTimeout: typeof setTimeout;
+let realSetInterval: typeof setInterval;
+let realClearTimeout: typeof clearTimeout;
+let realClearInterval: typeof clearInterval;
+const trackedTimeouts = new Set<ReturnType<typeof setTimeout>>();
+const trackedIntervals = new Set<ReturnType<typeof setInterval>>();
+const moduleIntervals = new Set<ReturnType<typeof setInterval>>();
+
+function clearTrackedTimers() {
+  for (const id of trackedTimeouts) realClearTimeout(id);
+  trackedTimeouts.clear();
+  for (const id of trackedIntervals) realClearInterval(id);
+  trackedIntervals.clear();
+}
+
+function resetStateStore() {
+  Object.assign(state.db, emptyDb());
+  state.timelines.clear();
+  state.quoted.clear();
+  state.loaded.value = false;
+  state.connected.value = false;
+  state.pending.value = [];
+  state.hubSends.value = { rows: [], offset: 0 };
+  state.sentHere.clear();
+  state.typing.value = {};
+  state.toasts.value = [];
+  state.inbox.value = [];
+  state.mailTriage.value = [];
+  state.catchingUp.value = null;
+  state.caught.value = null;
+  state.unreachable.value = false;
+  state.restarting.value = null;
+  state.nextTry.value = null;
+  login.value = null;
+  flush();
+}
+
+beforeAll(async () => {
+  realFetch = globalThis.fetch;
+  realIdbDesc = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+  Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true, writable: true });
+  realSetTimeout = globalThis.setTimeout;
+  realSetInterval = globalThis.setInterval;
+  realClearTimeout = globalThis.clearTimeout;
+  realClearInterval = globalThis.clearInterval;
+
+  dom = createDom('http://127.0.0.1/');
+  // Make requestAnimationFrame settle on the next microtask so state.ts's painted() never waits 100 ms.
+  const fastRaf = (cb: FrameRequestCallback) => {
+    queueMicrotask(() => cb(0));
+    return 0;
+  };
+  Object.defineProperty(globalThis, 'requestAnimationFrame', { value: fastRaf, configurable: true, writable: true });
+  (dom.window as unknown as Record<string, unknown>).requestAnimationFrame = fastRaf;
+
+  // Capture module-level intervals created while evaluating state.ts so afterAll clears them cleanly.
+  globalThis.setInterval = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+    const id = realSetInterval(fn, ms, ...rest);
+    moduleIntervals.add(id);
+    return id;
+  }) as typeof setInterval;
+
+  const realSpec = '../src/state.ts?real';
+  state = (await import(realSpec)) as StateMod;
+
+  globalThis.setInterval = realSetInterval;
+});
+
+afterAll(async () => {
+  // Prevent any pending socket reconnect while shutting down.
+  login.value = { setup: false };
+  state.connect();
+  clearTrackedTimers();
+  for (const id of moduleIntervals) realClearInterval(id);
+  moduleIntervals.clear();
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.setInterval = realSetInterval;
+  globalThis.clearTimeout = realClearTimeout;
+  globalThis.clearInterval = realClearInterval;
+  globalThis.fetch = realFetch;
+  if (realIdbDesc) Object.defineProperty(globalThis, 'indexedDB', realIdbDesc);
+  else delete (globalThis as Record<string, unknown>).indexedDB;
+  resetStateStore();
+  await dom.cleanup();
+});
+
+beforeEach(() => {
+  hub = createMockHub();
+  // Point location at the per-test port-0 server and rewrite relative /api/... fetches to it.
+  Object.defineProperty(globalThis, 'location', {
+    value: { protocol: 'http:', host: `127.0.0.1:${hub.port}`, hash: '#/inbox' },
+    configurable: true,
+    writable: true,
+  });
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    if (typeof input === 'string' && input.startsWith('/')) {
+      return realFetch(`http://127.0.0.1:${hub!.port}${input}`, init);
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+    const id = realSetTimeout(() => {
+      trackedTimeouts.delete(id);
+      fn(...rest);
+    }, ms);
+    trackedTimeouts.add(id);
+    return id;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout> | undefined) => {
+    if (id !== undefined) trackedTimeouts.delete(id);
+    return realClearTimeout(id);
+  }) as typeof clearTimeout;
+  globalThis.setInterval = ((fn: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+    const id = realSetInterval(fn, ms, ...rest);
+    trackedIntervals.add(id);
+    return id;
+  }) as typeof setInterval;
+  globalThis.clearInterval = ((id: ReturnType<typeof setInterval> | undefined) => {
+    if (id !== undefined) trackedIntervals.delete(id);
+    return realClearInterval(id);
+  }) as typeof clearInterval;
+
+  resetStateStore();
+});
+
+afterEach(async () => {
+  // Close active sockets while setTimeout is still tracked so any resulting dropped() retry timer is captured and cleared.
+  if (hub) {
+    hub.allowWs = false;
+    const active = [...hub.sockets];
+    hub.stop();
+    hub = null;
+    if (active.length && state.connected.value) await waitUntil(() => !state.connected.value);
+    await Bun.sleep(0);
+  }
+  login.value = { setup: false };
+  state.connect();
+  clearTrackedTimers();
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.setInterval = realSetInterval;
+  globalThis.clearTimeout = realClearTimeout;
+  globalThis.clearInterval = realClearInterval;
+  globalThis.fetch = realFetch;
+  resetStateStore();
+});
+
+test('connect loads bootstrap over HTTP, opens live WS, populates db/unread counts, and applies live WS frames', async () => {
+  state.connect();
+  const ws = await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+
+  expect(state.db.accounts.has('acc_1')).toBe(true);
+  expect(state.db.conversations.get('cnv_1')?.vantages[0]?.unread).toBe(2);
+  expect(state.db.sync).toEqual({ v: SYNC_VERSION, epoch: 'ep-1', seq: 10 });
+  expect(state.isSelfIdentity('idn_self')).toBe(true);
+  expect(state.isSelfIdentity('idn_alice')).toBe(false);
+
+  // Open a timeline in memory and deliver a live WS frame with a new message + updated unread count + sync seq.
+  state.timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [], hasMore: false, loading: false, fetchedAt: Date.now() });
+  const incoming = makeMsg('msg_live_1', 'cnv_1', 'idn_alice', 'Live hello!', 1_700_000_500_000);
+  const updatedConv = makeConv('cnv_1', 3, { id: incoming.id, authorId: incoming.authorId, text: incoming.body, ts: incoming.ts, kind: 'text' });
+
+  const prevRev = state.timelineRev('c:cnv_1').value;
+  ws.send(JSON.stringify([
+    { t: 'conversation', conversation: updatedConv },
+    { t: 'message', message: incoming, identities: [], live: true },
+    { t: 'sync', seq: 11 },
+  ] satisfies P.ClientEvent[]));
+
+  await waitUntil(() => {
+    state.timelineRev('c:cnv_1').value;
+    state.rev.value;
+    return (state.timelines.get('c:cnv_1')?.messages.length ?? 0) === 1;
+  });
+  flush();
+  expect(state.timelines.get('c:cnv_1')?.messages[0]?.body).toBe('Live hello!');
+  expect(state.db.conversations.get('cnv_1')?.vantages[0]?.unread).toBe(3);
+  expect(state.db.sync?.seq).toBe(11);
+  expect(state.timelineRev('c:cnv_1').value).toBeGreaterThan(prevRev);
+
+  // patchMessage updates both timeline copies and quoted copies.
+  state.quoted.set('msg_live_1', incoming);
+  state.patchMessage('msg_live_1', (m) => ({ ...m, body: 'Edited live hello!' }));
+  expect(state.timelines.get('c:cnv_1')?.messages[0]?.body).toBe('Edited live hello!');
+  expect(state.quoted.get('msg_live_1')?.body).toBe('Edited live hello!');
+});
+
+test('optimistic send posts to hub and reconciles into hubSends; refusal marks failed and supports retry and discard', async () => {
+  let rejectNext = false;
+  hub!.sendHandler = (convId, body) => {
+    if (rejectNext) return Response.json({ error: 'Rate limited' }, { status: 429 });
+    const row = {
+      clientId: String(body.clientId),
+      conversationId: convId,
+      body: String(body.body),
+      state: 'queued',
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_500,
+    } as unknown as P.SendRow;
+    return Response.json({ row });
+  };
+
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+
+  // Connected optimistic send reconciles into hubSends and clears pending.
+  await state.send('cnv_1', 'Optimistic hello');
+  expect(state.pending.value).toHaveLength(0);
+  expect(state.hubSends.value.rows).toHaveLength(1);
+  const sentRow = state.hubSends.value.rows[0]!;
+  expect(sentRow.body).toBe('Optimistic hello');
+  expect(state.sentHere.has(sentRow.clientId)).toBe(true);
+
+  // Server 4xx refusal keeps the pending entry with `failed` set; retrySend succeeds once refusal clears.
+  rejectNext = true;
+  await state.send('cnv_1', 'Will fail first');
+  expect(state.pending.value).toHaveLength(1);
+  const failedTempId = state.pending.value[0]!.tempId;
+  expect(state.pending.value[0]!.failed).toBeTruthy();
+
+  rejectNext = false;
+  state.retrySend(failedTempId);
+  await waitUntil(() => state.pending.value.length === 0);
+  expect(state.hubSends.value.rows.some((r) => r.clientId === failedTempId)).toBe(true);
+
+  // Another refusal can be thrown away cleanly with discardSend.
+  rejectNext = true;
+  await state.send('cnv_1', 'Discard me');
+  expect(state.pending.value).toHaveLength(1);
+  state.discardSend(state.pending.value[0]!.tempId);
+  expect(state.pending.value).toHaveLength(0);
+});
+
+test('reconnect performs incremental /api/sync, flushes queued offline sends, and falls back to full bootstrap on { full: true }', async () => {
+  let syncCalls = 0;
+  let forceFullNext = false;
+  const freshMsg = makeMsg('msg_delta_1', 'cnv_1', 'idn_alice', 'Arrived while away', Date.now() + 1000);
+  const unreadZeroConv = makeConv('cnv_1', 0, { id: freshMsg.id, authorId: freshMsg.authorId, text: freshMsg.body, ts: freshMsg.ts, kind: 'text' });
+
+  hub!.syncHandler = (req) => {
+    syncCalls++;
+    if (forceFullNext) return Response.json({ full: true });
+    return Response.json({
+      full: false,
+      sync: { v: SYNC_VERSION, epoch: req.epoch, seq: (req.since ?? 10) + 2 },
+      boot: 'boot-1',
+      build: 'sha-1',
+      events: [
+        { t: 'conversation', conversation: unreadZeroConv },
+        { t: 'message', message: freshMsg, identities: [] },
+      ],
+      timelines: [],
+      identities: [],
+      quoted: [],
+    });
+  };
+
+  state.connect();
+  const ws1 = await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  state.timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [], hasMore: false, loading: false, fetchedAt: Date.now() });
+
+  // Take the hub offline, drop the first socket, and queue a send while disconnected.
+  hub!.allowWs = false;
+  ws1.close();
+  await waitUntil(() => !state.connected.value);
+  await state.send('cnv_1', 'Queued offline');
+  expect(state.pending.value).toHaveLength(1);
+  expect(state.pending.value[0]!.queued).toBe(true);
+
+  // Bring the hub back and trigger immediate reconnect -> opens ws2, calls /api/sync with since: 10, applies delta, and flushes queued send.
+  hub!.allowWs = true;
+  const ok = await state.tryNow();
+  expect(ok).toBe(true);
+  const ws2 = await hub!.waitWs(2);
+  await waitUntil(() => {
+    state.rev.value;
+    state.caught.value;
+    return syncCalls >= 1 && state.db.sync?.seq === 12;
+  });
+  await waitUntil(() => state.pending.value.length === 0);
+
+  expect(state.timelines.get('c:cnv_1')?.messages.some((m) => m.id === 'msg_delta_1')).toBe(true);
+  expect(state.db.conversations.get('cnv_1')?.vantages[0]?.unread).toBe(0);
+  expect(state.hubSends.value.rows.some((r) => r.body === 'Queued offline')).toBe(true);
+  expect(state.caught.value?.fresh).toBe(1);
+
+  // Second disconnect where /api/sync refuses with { full: true } falls back to a full /api/bootstrap.
+  forceFullNext = true;
+  let bootCount = 0;
+  hub!.bootstrapHandler = () => {
+    bootCount++;
+    return Response.json(makeBootstrap(50, 'ep-2', 5));
+  };
+  hub!.allowWs = false;
+  ws2.close();
+  await waitUntil(() => !state.connected.value);
+  hub!.allowWs = true;
+  expect(await state.tryNow()).toBe(true);
+  await waitUntil(() => {
+    state.rev.value;
+    state.caught.value;
+    return bootCount >= 1 && state.db.sync?.epoch === 'ep-2';
+  });
+  await waitUntil(() => {
+    state.timelineRev('c:cnv_1').value;
+    return !state.timelines.get('c:cnv_1')?.loading;
+  });
+  expect(state.db.sync?.seq).toBe(50);
+  expect(state.db.conversations.get('cnv_1')?.vantages[0]?.unread).toBe(5);
+});

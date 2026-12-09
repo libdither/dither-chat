@@ -47,7 +47,7 @@ function parse(argv: string[]) {
     else if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       const name = eq > 0 ? a.slice(2, eq) : a.slice(2);
-      if (bools.has(name)) opts.set(name, ['']);
+      if (bools.has(name) && !(name === 'json' && (eq > 0 || pos[0] === 'verify'))) opts.set(name, ['']);
       else {
         const v = eq > 0 ? a.slice(eq + 1) : argv[++i];
         if (v === undefined) throw new Usage(`--${name} needs a value`);

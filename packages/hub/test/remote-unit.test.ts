@@ -1,0 +1,456 @@
+/**
+ * Self-contained unit & integration tests for packages/hub/src/remote.ts (RoutedSupervisor).
+ * Spins up an in-process mock dither-accounts HTTP + WebSocket manager on port 0 and injects
+ * test/fixtures/mock-accounts-client.ts via DITHER_ACCOUNTS_CLIENT — requires zero external
+ * ../dither-accounts checkout.
+ */
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { ASKED_KINDS, asksOf, kindsToAsk, noticesAccessOf, noticesToAsk, RoutedSupervisor } from '../src/remote.ts';
+import { Store } from '../src/store.ts';
+import type { MailSink } from '../src/mail/backend.ts';
+import type { NoticeSink } from '../src/notices/index.ts';
+import type { Approvals, DeviceAnswer } from '../src/approvals.ts';
+import type { MockAccountView } from './fixtures/mock-accounts-client.ts';
+
+const MOCK_CLIENT = resolve(import.meta.dir, './fixtures/mock-accounts-client.ts');
+
+interface MockManager {
+  url: string;
+  sockets: Bun.ServerWebSocket<unknown>[];
+  registrations: unknown[];
+  accessRequests: unknown[][];
+  calls: { account: string; op: string; input: Record<string, unknown>; trace: string | null }[];
+  admins: Record<string, unknown>[];
+  selfResponse: () => Response;
+  callHandler: (account: string, op: string, input: Record<string, unknown>) => Response;
+  adminHandler: (action: Record<string, unknown>) => Response;
+  push: (msg: unknown, socketIndex?: number) => void;
+  waitSocket: (count?: number) => Promise<Bun.ServerWebSocket<unknown>>;
+  waitAdmin: (pred: (a: Record<string, unknown>) => boolean) => Promise<Record<string, unknown>>;
+  stop: () => void;
+}
+
+function startMockManager(): MockManager {
+  const sockets: Bun.ServerWebSocket<unknown>[] = [];
+  const registrations: unknown[] = [];
+  const accessRequests: unknown[][] = [];
+  const calls: MockManager['calls'] = [];
+  const admins: Record<string, unknown>[] = [];
+  const sockWaiters: { count: number; resolve: (ws: Bun.ServerWebSocket<unknown>) => void }[] = [];
+  const adminWaiters: { pred: (a: Record<string, unknown>) => boolean; resolve: (a: Record<string, unknown>) => void }[] = [];
+
+  const mgr: MockManager = {
+    url: '',
+    sockets,
+    registrations,
+    accessRequests,
+    calls,
+    admins,
+    selfResponse: () =>
+      Response.json({
+        grants: [
+          { interface: 'chat', kinds: null },
+          { interface: 'accounts', kinds: ASKED_KINDS },
+          { interface: 'mail', kinds: null },
+          { interface: 'notifications', kinds: null },
+          { interface: 'approvals', kinds: null },
+        ],
+        requests: [],
+      }),
+    callHandler: (_account, op, input) => {
+      if (op === 'fail_op') return Response.json({ error: 'adapter exploded' }, { status: 500 });
+      if (op === 'approvals.devices') return Response.json({ devices: [{ id: 'dev_1', kind: 'phone', name: 'Phone', key: 'k', fingerprint: 'fp' }] });
+      return Response.json({ ok: true, op, input });
+    },
+    adminHandler: (action) => {
+      if (action.do === 'kinds') {
+        return Response.json({
+          kinds: [
+            { kind: 'discord', name: 'Discord', interfaces: ['chat'], add: { kind: 'token' }, manages: true },
+            { kind: 'signal', name: 'Signal', interfaces: ['chat'], add: { kind: 'qr' }, manages: false },
+          ],
+        });
+      }
+      if (action.do === 'create') return Response.json({ id: action.id ?? 'acc_new1' });
+      if (action.do === 'log') return Response.json({ lines: ['[manager] adapter started', '[manager] synced'] });
+      return Response.json({ ok: true });
+    },
+    push(msg, socketIndex) {
+      const sock = socketIndex === undefined ? sockets.at(-1) : sockets[socketIndex];
+      sock?.send(JSON.stringify(msg));
+    },
+    waitSocket(count = 1) {
+      if (sockets.length >= count) return Promise.resolve(sockets[count - 1]!);
+      return new Promise((resolve) => sockWaiters.push({ count, resolve }));
+    },
+    waitAdmin(pred) {
+      const hit = admins.find(pred);
+      if (hit) return Promise.resolve(hit);
+      return new Promise((resolve) => adminWaiters.push({ pred, resolve }));
+    },
+    stop() {
+      server.stop(true);
+    },
+  };
+
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      if (url.pathname.endsWith('/ws') && srv.upgrade(req)) return;
+      const bodyText = req.method === 'POST' ? await req.text() : '';
+      const body = bodyText ? JSON.parse(bodyText) : {};
+
+      if (url.pathname === '/api/apps/register' && req.method === 'POST') {
+        registrations.push(body);
+        return Response.json({ app: 'app_dither_chat', token: `tok_${registrations.length}` });
+      }
+      if (/^\/api\/apps\/[^/]+$/.test(url.pathname) && req.method === 'GET') {
+        return mgr.selfResponse();
+      }
+      if (url.pathname.endsWith('/requests') && req.method === 'POST') {
+        accessRequests.push((body as { requests: unknown[] }).requests ?? []);
+        return Response.json({ ok: true });
+      }
+      if (url.pathname.endsWith('/call') && req.method === 'POST') {
+        const c = body as { account: string; op: string; input: Record<string, unknown> };
+        calls.push({ account: c.account, op: c.op, input: c.input, trace: req.headers.get('traceparent') });
+        return mgr.callHandler(c.account, c.op, c.input);
+      }
+      if (url.pathname.endsWith('/admin') && req.method === 'POST') {
+        const a = body as Record<string, unknown>;
+        admins.push(a);
+        for (let i = adminWaiters.length - 1; i >= 0; i--) {
+          if (adminWaiters[i]!.pred(a)) {
+            const w = adminWaiters.splice(i, 1)[0]!;
+            w.resolve(a);
+          }
+        }
+        return mgr.adminHandler(a);
+      }
+      return new Response('not found', { status: 404 });
+    },
+    websocket: {
+      open(ws) {
+        sockets.push(ws);
+        for (let i = sockWaiters.length - 1; i >= 0; i--) {
+          if (sockets.length >= sockWaiters[i]!.count) {
+            const w = sockWaiters.splice(i, 1)[0]!;
+            w.resolve(sockets[w.count - 1]!);
+          }
+        }
+      },
+      message() {},
+    },
+  });
+
+  mgr.url = `http://127.0.0.1:${server.port}`;
+  return mgr;
+}
+
+/** Poll an in-process condition using microtask/macrotask turns with zero wall-clock waits. */
+async function waitCondition(cond: () => boolean, limit = 500): Promise<void> {
+  for (let i = 0; i < limit; i++) {
+    if (cond()) return;
+    await Bun.sleep(0);
+  }
+  throw new Error('condition not met');
+}
+
+function makeAccount(id: string, extra: Partial<MockAccountView> = {}): MockAccountView {
+  return {
+    id,
+    kind: 'discord',
+    label: 'Work Discord',
+    interfaces: ['chat'],
+    running: true,
+    online: true,
+    enabled: true,
+    grants: { chat: 'manage' },
+    dryRun: false,
+    manages: true,
+    liveView: true,
+    origin: 'self',
+    ...extra,
+  };
+}
+
+let dir: string;
+let store: Store;
+let mgr: MockManager;
+let sup: RoutedSupervisor | null;
+let savedClientEnv: string | undefined;
+let freshIds: string[];
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'dither-remote-unit-'));
+  store = new Store(':memory:', () => null);
+  mgr = startMockManager();
+  sup = null;
+  freshIds = [];
+  savedClientEnv = process.env.DITHER_ACCOUNTS_CLIENT;
+  process.env.DITHER_ACCOUNTS_CLIENT = MOCK_CLIENT;
+});
+
+afterEach(async () => {
+  if (sup) await sup.stopAll();
+  mgr.stop();
+  store.db.close();
+  if (savedClientEnv === undefined) delete process.env.DITHER_ACCOUNTS_CLIENT;
+  else process.env.DITHER_ACCOUNTS_CLIENT = savedClientEnv;
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function makeSupervisor(publicUrl: string | null = 'https://accounts.example.test') {
+  const s = new RoutedSupervisor(
+    store,
+    {
+      hubAdapterUrl: 'ws://127.0.0.1:1/adapter',
+      dataDir: dir,
+      repoRoot: dir,
+      inproc: () => null,
+      onFresh: (ids) => freshIds.push(...ids),
+    },
+    { url: mgr.url, dataDir: dir, repoRoot: dir, firstListMs: 10, publicUrl },
+  );
+  sup = s;
+  return s;
+}
+
+test('pure helpers: asksOf, noticesAccessOf, noticesToAsk, and kindsToAsk', () => {
+  const info: Parameters<typeof asksOf>[0] = {
+    grants: [{ interface: 'accounts', kinds: ['discord', 'matrix'] }],
+    requests: [
+      { interface: 'accounts', kinds: ['signal'], state: 'pending' },
+      { interface: 'mail', accounts: '*', state: 'denied' },
+      { interface: 'notifications', accounts: '*', state: 'pending' },
+      { interface: 'chat', accounts: ['acc_1'], state: 'approved' },
+    ],
+  };
+  expect(asksOf(info)).toEqual([
+    { interface: 'accounts', accounts: '*', kinds: ['signal'], state: 'pending' },
+    { interface: 'mail', accounts: '*', kinds: null, state: 'denied' },
+    { interface: 'notifications', accounts: '*', kinds: null, state: 'pending' },
+  ]);
+  expect(noticesAccessOf(info)).toBe('pending');
+  expect(noticesToAsk(info)).toBe(false);
+  expect(noticesAccessOf({ grants: [{ interface: 'notifications', kinds: null }] })).toBe('granted');
+  expect(noticesToAsk({})).toBe(true);
+  expect(kindsToAsk(info, ['discord', 'matrix', 'signal', 'telegram'])).toEqual(['telegram']);
+  expect(kindsToAsk({ grants: [{ interface: 'accounts', kinds: null }] }, ['discord', 'telegram'])).toEqual([]);
+});
+
+test('first-time registration persists credentials, discovers remote accounts, follows updates, and handles removal', async () => {
+  const mailAccounts: unknown[][] = [];
+  const mailAccessStates: string[] = [];
+  const noticeAccessStates: string[] = [];
+  const s = makeSupervisor();
+  s.mail = {
+    accounts: (a: unknown[]) => mailAccounts.push(a),
+    events: () => {},
+    gap: () => false,
+    connection: () => {},
+    setAccess: (st: string) => mailAccessStates.push(st),
+  } as unknown as MailSink;
+  s.notices = {
+    accounts: () => {},
+    events: () => {},
+    gap: () => false,
+    connection: () => {},
+    setAccess: (st: string) => noticeAccessStates.push(st),
+  } as unknown as NoticeSink;
+
+  await s.connect();
+  await mgr.waitSocket(1);
+
+  expect(mgr.registrations).toHaveLength(1);
+  expect(existsSync(join(dir, 'accounts-app.json'))).toBe(true);
+  const saved = JSON.parse(readFileSync(join(dir, 'accounts-app.json'), 'utf8'));
+  expect(saved).toMatchObject({ app: 'app_dither_chat', token: 'tok_1', url: mgr.url });
+  expect(mailAccessStates.at(-1)).toBe('pending');
+  expect(noticeAccessStates.at(-1)).toBe('pending');
+
+  // Manager pushes a remote chat account + a non-chat mail account.
+  const chatAcc = makeAccount('acc_rem1', { kind: 'discord', label: 'Team Chat', online: true });
+  const mailOnly = makeAccount('acc_ml1', { kind: 'imap', label: 'Inbox', interfaces: ['mail'], grants: { mail: 'write' } });
+  mgr.push({ t: 'accounts', accounts: [chatAcc, mailOnly] });
+
+  await waitCondition(() => s.isRemote('acc_rem1') && !!store.account('acc_rem1'));
+  expect(store.account('acc_rem1')?.label).toBe('Team Chat');
+  expect(s.online('acc_rem1')).toBe(true);
+  expect(s.managed('acc_rem1')).toEqual({ url: 'https://accounts.example.test/#/accounts/acc_rem1', origin: 'self' });
+  expect(s.managedOnly('acc_ml1')?.id).toBe('acc_ml1');
+  expect(s.liveViewUrl('acc_rem1')).toContain('/api/accounts/acc_rem1/live?token=tok_1');
+  expect(mailAccounts.length).toBeGreaterThanOrEqual(1);
+  // Newly discovered online account is restarted once for a fresh snapshot.
+  await mgr.waitAdmin((a) => a.do === 'restart' && a.account === 'acc_rem1');
+
+  // Follow rename, error attention, recovery, and disable from manager account updates.
+  mgr.push({ t: 'accounts', accounts: [{ ...chatAcc, label: 'Renamed Chat', running: false, online: false, error: 'token revoked' }] });
+  await waitCondition(() => store.account('acc_rem1')?.label === 'Renamed Chat' && store.account('acc_rem1')?.status === 'error');
+  expect(store.account('acc_rem1')?.attention).toContain('Not running in dither-accounts: token revoked');
+
+  // Recovery clears our manager error attention.
+  mgr.push({ t: 'accounts', accounts: [{ ...chatAcc, label: 'Renamed Chat', running: true, online: true, error: null }] });
+  await waitCondition(() => store.account('acc_rem1')?.attention === null);
+
+  // Removing a remote account that has no local session sets the GONE error attention.
+  mgr.push({ t: 'accounts', accounts: [] });
+  await waitCondition(() => !s.isRemote('acc_rem1') && (store.account('acc_rem1')?.attention ?? '').includes('Removed from dither-accounts'));
+});
+
+test('event routing ingests chat events, isolates mail/notices sink errors, routes approver answers, and handles gaps', async () => {
+  const receivedMail: { account: string; n: number }[] = [];
+  const receivedNotices: { account: string; n: number }[] = [];
+  const answered: DeviceAnswer[] = [];
+  let approvalsConnected = 0;
+
+  const s = makeSupervisor();
+  s.mail = {
+    accounts: () => {},
+    events: (account: string, events: unknown[]) => {
+      receivedMail.push({ account, n: events.length });
+      throw new Error('mail sink boom');
+    },
+    gap: (account: string) => account === 'acc_ml1',
+    connection: () => {},
+    setAccess: () => {},
+  } as unknown as MailSink;
+  s.notices = {
+    accounts: () => {},
+    events: (account: string, events: unknown[]) => {
+      receivedNotices.push({ account, n: events.length });
+      throw new Error('notices sink boom');
+    },
+    gap: () => false,
+    connection: () => {},
+    setAccess: () => {},
+  } as unknown as NoticeSink;
+  s.approvals = {
+    answered: async (ans: DeviceAnswer) => {
+      answered.push(ans);
+    },
+    connected: async () => {
+      approvalsConnected++;
+    },
+  } as unknown as Approvals;
+
+  const realErr = console.error;
+  const realWarn = console.warn;
+  console.error = () => {};
+  console.warn = () => {};
+  try {
+    await s.connect();
+    await mgr.waitSocket(1);
+
+    mgr.push({ t: 'accounts', accounts: [makeAccount('acc_chat_1', { online: false })] });
+    await waitCondition(() => s.isRemote('acc_chat_1') && !!store.account('acc_chat_1'));
+
+    // Even though mail & notices sinks throw, chat events still ingest into SQLite!
+    mgr.push({
+      t: 'events',
+      account: 'acc_chat_1',
+      events: [
+        { t: 'hello', network: 'discord', capabilities: ['edit'] },
+        { t: 'status', status: 'online' },
+        { t: 'identity', identity: { nativeId: 'u_alice', displayName: 'Alice', handle: 'alice' } },
+        { t: 'conversation', conversation: { nativeId: 'c_1', shape: 'direct', name: 'Alice', participants: ['u_alice'] } },
+        { t: 'message', message: { nativeId: 'm_1', conversation: 'c_1', author: 'u_alice', ts: 1_700_000_000_000, body: 'Routed hello!' }, live: true },
+      ],
+    });
+    await waitCondition(() => freshIds.length === 1);
+    expect(receivedMail.some((x) => x.account === 'acc_chat_1')).toBe(true);
+    expect(receivedNotices.some((x) => x.account === 'acc_chat_1')).toBe(true);
+    const storedMsg = store.db.query('SELECT body FROM message WHERE id = ?').get(freshIds[0]!) as { body: string } | null;
+    expect(storedMsg?.body).toBe('Routed hello!');
+
+    // Approver account routes approvals.answer directly to approvals.answered().
+    mgr.push({
+      t: 'events',
+      account: 'approver',
+      events: [{ t: 'approvals.answer', id: 'apv_1', action: 'approve', statement: 's', signature: 'sig', device: 'd1' }],
+    });
+    await waitCondition(() => answered.length === 1);
+    expect(answered[0]).toMatchObject({ id: 'apv_1', action: 'approve' });
+
+    // Gaps: approver calls approvals.connected(), mail gap doesn't restart, chat gap schedules staggered restart.
+    const connBefore = approvalsConnected;
+    mgr.push({ t: 'gap', account: 'approver', dropped: 2 });
+    await waitCondition(() => approvalsConnected > connBefore);
+
+    const adminsBefore = mgr.admins.length;
+    mgr.push({ t: 'gap', account: 'acc_ml1', dropped: 4 });
+    await Bun.sleep(0);
+    expect(mgr.admins.length).toBe(adminsBefore);
+
+    mgr.push({ t: 'gap', account: 'acc_chat_1', dropped: 15 });
+    await mgr.waitAdmin((a) => a.do === 'restart' && a.account === 'acc_chat_1');
+  } finally {
+    console.error = realErr;
+    console.warn = realWarn;
+  }
+});
+
+test('command forwarding, admin actions, approvalLink, 401 re-registration, and disconnect/reconnect recovery', async () => {
+  // Pre-seed accounts-app.json with a stale token that returns 401 so connect() re-registers automatically.
+  writeFileSync(join(dir, 'accounts-app.json'), JSON.stringify({ app: 'old_app', token: 'stale_tok', url: mgr.url, remote: ['acc_cmd_1'] }));
+  let selfChecks = 0;
+  mgr.selfResponse = () => {
+    selfChecks++;
+    if (selfChecks === 1) return new Response('unauthorized', { status: 401 });
+    return Response.json({
+      grants: [{ interface: 'chat', kinds: null }, { interface: 'accounts', kinds: ['discord'] }],
+      requests: [{ interface: 'accounts', kinds: ['signal'], state: 'pending' }],
+    });
+  };
+
+  const s = makeSupervisor();
+  await s.connect();
+  const ws1 = await mgr.waitSocket(1);
+  expect(mgr.registrations).toHaveLength(1);
+
+  const acc = makeAccount('acc_cmd_1', { online: true, manages: true });
+  const unManaged = makeAccount('acc_ro_1', { kind: 'github', interfaces: ['notifications'], grants: { notifications: 'read' }, manages: false });
+  mgr.push({ t: 'accounts', accounts: [acc, unManaged] });
+  await waitCondition(() => s.isRemote('acc_cmd_1'));
+
+  // Command forwarding + error propagation.
+  const res = await s.command<{ ok: boolean; op: string; input: Record<string, unknown> }>('acc_cmd_1', { t: 'send', conversationNativeId: 'c1', body: 'hi' } as unknown as Parameters<RoutedSupervisor['command']>[1]);
+  expect(res).toMatchObject({ ok: true, op: 'send', input: { conversationNativeId: 'c1', body: 'hi' } });
+  await expect(s.command('acc_cmd_1', { t: 'fail_op' } as unknown as Parameters<RoutedSupervisor['command']>[1])).rejects.toThrow('HTTP 500');
+
+  // approvalLink proxies through the built-in approver account.
+  const link = s.approvalLink();
+  expect((await link.devices())[0]?.id).toBe('dev_1');
+  await link.cancel('apv_1', 'done');
+  expect(mgr.calls.at(-1)).toMatchObject({ account: 'approver', op: 'approvals.cancel', input: { id: 'apv_1', reason: 'done' } });
+
+  // kinds() returns manager kinds with pending ask annotation, and caches subsequent calls.
+  const kinds = await s.kinds();
+  expect(kinds?.find((k) => k.kind === 'discord')?.manages).toBe(true);
+  expect(kinds?.find((k) => k.kind === 'signal')?.asked).toBe('pending');
+
+  // Admin operations & permission guards.
+  expect(await s.create('discord', 'New Acc', { token: 'x' })).toBe('acc_new1');
+  await s.setEnabled('acc_cmd_1', false);
+  expect(mgr.admins.at(-1)).toEqual({ do: 'update', account: 'acc_cmd_1', enabled: false });
+  await s.renamed('acc_cmd_1', 'New Name');
+  expect(mgr.admins.at(-1)).toEqual({ do: 'update', account: 'acc_cmd_1', label: 'New Name' });
+  expect(await s.log('acc_cmd_1')).toContain('[manager] synced');
+  await expect(s.remove('acc_ro_1', false)).rejects.toMatchObject({ status: 403 });
+  await expect(s.setEnabled('acc_ro_1', true)).rejects.toMatchObject({ status: 403 });
+
+  // Disconnect marks remote account offline and blocks created() with 503; reconnect brings it back online.
+  ws1.close();
+  await waitCondition(() => !s.online('acc_cmd_1'));
+  expect(store.account('acc_cmd_1')?.status).toBe('offline');
+  await expect(s.created(store.account('acc_cmd_1')!, {})).rejects.toMatchObject({ status: 503 });
+
+  // Mock client automatically reconnects -> ws2 opens -> online() returns true again.
+  await mgr.waitSocket(2);
+  await waitCondition(() => s.online('acc_cmd_1'));
+  expect(s.view().reachable).toBe(true);
+});

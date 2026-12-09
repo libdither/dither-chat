@@ -1,12 +1,16 @@
 /**
- * The one mock of src/state.ts for the tests that need one (snapshot.test.ts, model-memo.test.ts, network-tables.test.ts, apps.test.ts, menu-toggle.test.ts, mention-complete.test.ts, reactions.test.ts, retention-load.test.ts, threadcache.test.ts, sidebar-threads.test.ts, faces.test.ts). Bun's module mocks
+ * The one mock of src/state.ts for the tests that need one (snapshot.test.ts, model-memo.test.ts, network-tables.test.ts, apps.test.ts, menu-toggle.test.ts, mention-complete.test.ts, reactions.test.ts, retention-load.test.ts, threadcache.test.ts, sidebar-threads.test.ts, faces.test.ts, and component rendering tests). Bun's module mocks
  * are the whole process's, and the first test file to load state.ts fixes what it exports for the rest: so every such
  * test uses this, which has what each of them reads. Its `db` is a real empty one (syncmodel.ts). `selfIds`: the
  * identities a test calls yours (none unless it says).
  */
-import { signal } from '@preact/signals';
+import { signal, type Signal } from '@preact/signals';
+import type * as P from '@dither-chat/protocol';
+import { DEFAULT_PREFS, type Prefs } from '../../src/prefs.ts';
+import { href, parseHash, type Route } from '../../src/routes.ts';
+import type { Timeline } from '../../src/store.ts';
 import { emptyDb } from '../../src/syncmodel.ts';
-import { dataVersion } from '../../src/versions.ts';
+import { dataVersion, mailRev, metaRev, readMinute, rev, timelineRev } from '../../src/versions.ts';
 
 export const db = emptyDb();
 /** Empties `db` in place (the mock hands out this one object), for a test that builds its own world each time. */
@@ -23,35 +27,200 @@ export const asked: string[] = [];
 /** What `api` answers for any path, for a test that asks the hub (threadcache.test.ts); `answers` comes first. */
 export const hub: { answer: ((path: string) => Promise<unknown>) | null } = { answer: null };
 
+/** Routes passed to go() in tests. */
+export const navigated: Route[] = [];
+/** Toasts raised through toast() in tests. */
+export const toasted: { title: string; body: string; kind?: string }[] = [];
+/** Timeline keys requested via loadTimeline() in tests. */
+export const loadedTimelines: string[] = [];
+
+export const timelines = new Map<string, Timeline>();
+export const quoted = new Map<string, P.MessageView>();
+export const pending = signal<
+  { tempId: string; conversationId: string; body: string; ts: number; accountId?: string; failed?: string; files?: string[]; queued?: boolean; uploading?: boolean }[]
+>([]);
+export const hubSends = signal<{ rows: P.SendRow[]; offset: number }>({ rows: [], offset: 0 });
+export const sentHere = new Set<string>();
+const typing = signal<Record<string, unknown>>({});
+const toasts = signal<unknown[]>([]);
+const inbox = signal<P.MessageView[]>([]);
+const mailTriage = signal<P.MailTriageItem[]>([]);
+const loaded = signal(false);
+const noticesBoot = signal<P.NoticesBoot | null>(null);
+// Share stream.test.ts's route signal when running in the same process so stream.ts's route effect always watches the same signal.
+const gRoute = globalThis as { streamTestRoute?: Signal<Route> };
+const route = (gRoute.streamTestRoute ??= signal<Route>({ view: 'inbox' }));
+const editing = signal<P.MessageView | null>(null);
+const readProgress = signal<{ pending: number; failed: number }>({ pending: 0, failed: 0 });
+const unreachable = signal(false);
+const restarting = signal<{ at: number; usualMs?: number; build?: string } | null>(null);
+const nextTry = signal<number | null>(null);
+const catchingUp = signal<number | null>(null);
+const caught = signal<{ at: number; took: number; fresh: number; after?: 'updated' | 'restarted' | 'app' } | null>(null);
+const firstLoad = signal<{ phase: 'reach' | 'download' | 'draw'; got: number; total: number | null }>({ phase: 'reach', got: 0, total: null });
+const translation = signal<{ settings: P.TranslateSettings; networks: P.Network[] } | null>(null);
+const eventHooks = new Set<(ev: P.ClientEvent) => void>();
+const apiHooks = new Set<unknown>();
+const listUnderHooks = new Set<unknown>();
+const freshHooks = new Set<() => void>();
+const openHooks = new Set<unknown>();
+const socketOpenHooks = new Set<() => void>();
+const editDrafts = new Map<string, string>();
+
 /** This device's settings, as state.ts's pref() reads them and setPrefs() sets them. */
-const settings: Record<string, unknown> = {};
+const settings = signal<Record<string, unknown>>({ ...DEFAULT_PREFS });
+
+/** Reset shared mock state between component / call tests. */
+export function resetStateMock() {
+  resetDb();
+  selfIds.clear();
+  connected.value = false;
+  answers.clear();
+  asked.length = 0;
+  hub.answer = null;
+  navigated.length = 0;
+  toasted.length = 0;
+  loadedTimelines.length = 0;
+  timelines.clear();
+  quoted.clear();
+  pending.value = [];
+  hubSends.value = { rows: [], offset: 0 };
+  sentHere.clear();
+  typing.value = {};
+  toasts.value = [];
+  inbox.value = [];
+  mailTriage.value = [];
+  loaded.value = false;
+  noticesBoot.value = null;
+  route.value = { view: 'inbox' };
+  editing.value = null;
+  readProgress.value = { pending: 0, failed: 0 };
+  unreachable.value = false;
+  restarting.value = null;
+  nextTry.value = null;
+  catchingUp.value = null;
+  caught.value = null;
+  translation.value = null;
+  editDrafts.clear();
+  settings.value = { ...DEFAULT_PREFS };
+}
+
+const mockApi = async (path: string) => {
+  asked.push(path);
+  const answer = answers.get(path);
+  if (answer) return answer();
+  if (hub.answer) return hub.answer(path);
+  throw new TypeError('Failed to fetch');
+};
+
+const isSelfIdentity = (id: string | null | undefined) => !!id && selfIds.has(id);
+const ownAccount = (m: P.MessageView) => [...db.accounts.values()].find((a) => a.selfIdentityId === m.authorId);
 
 export const stateMock = () => ({
   db,
   dataVersion,
-  eventHooks: new Set(),
-  inbox: { value: [] },
-  mailTriage: { value: [] },
-  pref: (k: string) => settings[k],
-  setPrefs: (p: Record<string, unknown>) => void Object.assign(settings, p),
-  isSelfIdentity: (id: string | null | undefined) => !!id && selfIds.has(id),
+  eventHooks,
+  inbox,
+  mailTriage,
+  pref: <K extends keyof Prefs>(k: K) => settings.value[k] as Prefs[K],
+  setPrefs: (p: Record<string, unknown>) => void (settings.value = { ...settings.value, ...p }),
+  isSelfIdentity,
   changed: () => {},
   patchMessage: () => {},
-  loaded: { value: false },
-  quoted: new Map(),
-  rev: { value: 0 },
-  mailRev: { value: 0 },
-  route: { value: { view: 'inbox' } },
-  go: () => {},
-  startUpload: () => null,
-  timelines: new Map(),
-  connected,
-  api: async (path: string) => {
-    asked.push(path);
-    const answer = answers.get(path);
-    if (answer) return answer();
-    if (hub.answer) return hub.answer(path);
-    throw new TypeError('Failed to fetch');
+  loaded,
+  quoted,
+  rev,
+  metaRev,
+  mailRev,
+  readMinute,
+  timelineRev,
+  route,
+  href,
+  parseHash,
+  go: (r: Route) => {
+    navigated.push(r);
+    route.value = r;
   },
-  toast: () => {},
+  setListUnder: () => {},
+  setRouteFill: () => {},
+  listUnderHooks,
+  adoptOpened: () => {},
+  back: () => {},
+  previousRoute: () => null,
+  startUpload: () => null,
+  uploadsOf: () => [],
+  filesOf: () => [],
+  timelines,
+  timelineKey: (kind: 'c' | 'p' | 'k', id: string) => `${kind}:${id}`,
+  openHooks,
+  loadTimeline: async (key: string) => {
+    loadedTimelines.push(key);
+  },
+  jumpTo: async () => {},
+  jumpInChat: async () => false,
+  loadNewer: async () => {},
+  toLatest: async () => {},
+  openMessage: () => {},
+  connected,
+  noticesBoot,
+  loadMailTriage: async () => {},
+  pending,
+  hubSends,
+  sentHere,
+  typing,
+  toasts,
+  toast: (t: { title: string; body: string; kind?: string }) => {
+    toasted.push(t);
+  },
+  api: mockApi,
+  apiHooks,
+  adoptIdentities: () => {},
+  applyBootstrap: () => {},
+  applyEvents: () => {},
+  showsHere: () => true,
+  freshHooks,
+  send: async () => {},
+  retrySend: () => {},
+  discardSend: () => {},
+  sendAction: async () => {},
+  restoreOutbox: async () => {},
+  openDirect: async () => ({}),
+  openProfile: (id: string | null | undefined) => {
+    if (id) navigated.push({ view: 'profile', identity: id });
+  },
+  editing,
+  ownAccount,
+  canEdit: (m: P.MessageView) => !m.deleted && m.kind !== 'system' && !!ownAccount(m)?.capabilities.includes('edit'),
+  canDelete: (m: P.MessageView) => !m.deleted && !!ownAccount(m)?.capabilities.includes('redact'),
+  startEditing: (m: P.MessageView) => {
+    editing.value = m;
+  },
+  editDrafts,
+  editMessage: async () => {},
+  deleteMessage: () => {},
+  readProgress,
+  markAllRead: () => {},
+  markRead: () => {},
+  setRule: async () => {},
+  saveFolders: async () => {},
+  patchPlaces: async () => {},
+  unreachable,
+  restarting,
+  nextTry,
+  catchingUp,
+  caught,
+  firstLoad,
+  beforeSync: { wait: Promise.resolve() },
+  offlineFrom: () => null,
+  offlineSince: () => null,
+  refresh: async () => {},
+  hubCommit: () => null,
+  afterSync: async () => {},
+  socketOpenHooks,
+  sayLive: () => false,
+  connect: () => {},
+  tryNow: async () => false,
+  translation,
+  loadTranslation: async () => {},
+  setTranslation: async () => {},
 });
