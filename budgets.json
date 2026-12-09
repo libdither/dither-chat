@@ -84,7 +84,7 @@
     "js/shared/scorecard.bytes": { "measured": 9369, "budget": 9881, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.gzip": { "measured": 2973, "budget": 3229, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/startup.bytes": { "measured": 760838, "budget": 776052, "reason": "Lightweight Preact AppErrorBoundary and PaneErrorBoundary (ui/ErrorBoundary.tsx, errors.ts reportCaughtError), localStorage prefs/API JSON/WS frame crash guards, and snapshot persistNow single-flight lock" },
-    "js/shared/startup.gzip": { "measured": 261019, "budget": 266240 },
+    "js/shared/startup.gzip": { "measured": 266241, "budget": 271566, "reason": "Unified overlay stack (overlayStack.ts), touch pager (Pager.ts), shared lazyChunk loader (lazy.ts), and windowed virtualization (virtual.ts) for Sidebar and Timeline" },
     "js/shared/TextView.bytes": { "measured": 8500, "budget": 9012, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/TextView.gzip": { "measured": 3869, "budget": 4125, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/Timeline.bytes": { "measured": 183312, "budget": 185413, "reason": "Top-bar chat worth breakdown menu (ChatWorth.tsx), Shift-held per-message worth x-ray (interest.ts), and per-conversation quieter-message folding via Elsewhere.tsx QuietRunFold (docs/notifications.md)" },
