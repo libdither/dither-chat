@@ -315,6 +315,13 @@ export function ScheduleShelf({
   useOverlay(onClose, shelfRef);
   useOverlay(() => setAddingStop(null), addStopRef, !!addingStop);
 
+  // Drop incompatible "until reply" stop if the user switches into one-shot Auto mode (where a reply triggers/ends it).
+  useEffect(() => {
+    if (triggerOn && !(trigKind === 'message' && autoRepeat)) {
+      setStops((prev) => (prev.some((x) => x.kind === 'reply') ? prev.filter((x) => x.kind !== 'reply') : prev));
+    }
+  }, [triggerOn, trigKind, autoRepeat]);
+
   const addStop = (s: P.ScheduledStop) => {
     setStops((prev) => [...prev, s]);
     setUntilOn(true);

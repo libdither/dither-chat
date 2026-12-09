@@ -2777,7 +2777,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // Send never takes the focus from the box: on a phone that would drop the keyboard after every message.
   const keepFocus = (e: MouseEvent) => e.preventDefault();
   const primaryAct = extras.shelfOpen ? extras.submitShelf : submit;
-  const primaryDisabled = extras.shelfOpen ? !canSend || !!extras.shelfAction?.disabled : !canSend;
+  const primaryDisabled = extras.shelfOpen ? !canSend || !extras.shelfAction || extras.shelfAction.disabled : !canSend;
   const primaryIcon = extras.shelfOpen ? (extras.shelfAction?.icon ?? 'clock') : 'send';
   const primaryLabel = extras.shelfOpen ? (extras.shelfAction?.label ?? 'Schedule') : 'Send';
   const primaryTitle = extras.shelfOpen

@@ -114,13 +114,18 @@ describe('inTimeWindow', () => {
 });
 
 describe('safeRegex and validation', () => {
-  test('accepts simple regex and rejects nested quantifiers or syntax errors', () => {
+  test('accepts simple regex and rejects nested quantifiers, quantified alternations, backreferences, or syntax errors', () => {
     expect('re' in safeRegex('wifi|password')).toBe(true);
+    expect('re' in safeRegex('(\\+1)+')).toBe(true);
+    expect('re' in safeRegex('(?:foo|bar)')).toBe(true);
     expect('error' in safeRegex('(a+)+b')).toBe(true);
+    expect('error' in safeRegex('((a+))+')).toBe(true);
+    expect('error' in safeRegex('(a|a)+')).toBe(true);
+    expect('error' in safeRegex('(foo)\\1')).toBe(true);
     expect('error' in safeRegex('[unclosed')).toBe(true);
   });
 
-  test('validateScheduleSpec catches invalid specs and accepts valid ones', () => {
+  test('validateScheduleSpec catches invalid specs and accepts valid ones (and relaxes unchanged deadlines on edit)', () => {
     const now = Date.UTC(2026, 10, 12, 12, 0);
     expect(validateScheduleSpec({ dueAt: now + 10 * MIN }, now)).toBeNull();
     expect(validateScheduleSpec({ trigger: { kind: 'online' }, expiresAt: now + DAY }, now)).toBeNull();
@@ -130,6 +135,14 @@ describe('safeRegex and validation', () => {
     expect(validateScheduleSpec({ repeat: { unit: 'interval', every: 60_000 }, dueAt: now + 10 * MIN }, now)).toContain('between 5 minutes');
     expect(validateScheduleSpec({ trigger: { kind: 'message', match: '(a+)+', matchMode: 'regex' } }, now)).toContain('nested repeats');
     expect(validateScheduleSpec({ trigger: { kind: 'time' }, repeat: { unit: 'each' }, dueAt: now + 10 * MIN }, now)).toContain('time schedule');
+    // Unchanged imminent calendar stop or repeat.until is allowed during unrelated body edits
+    expect(
+      validateScheduleSpec(
+        { dueAt: now + 10 * MIN, stopOn: [{ kind: 'calendar', title: 'Standup', when: 'start', at: now + 20_000 }] },
+        now,
+        { checkCalendarStops: false },
+      ),
+    ).toBeNull();
   });
 
   test('plain-English descriptions read cleanly', () => {

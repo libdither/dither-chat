@@ -288,6 +288,11 @@ export class SendLater {
     const why = validateScheduleSpec(
       { trigger, repeat, conditions, stopOn, onMiss, dueAt: trigger.kind === 'time' ? due : patch.dueAt !== undefined ? due : undefined, expiresAt },
       now,
+      {
+        checkEndDates: patch.repeat !== undefined,
+        checkCalendarStops: patch.stopOn !== undefined,
+        checkExpiry: patch.expiresAt !== undefined,
+      },
     );
     if (why) throw refuse(why);
     this.checkPresenceSupport(r.conversation_id, trigger, conditions, stopOn);
@@ -367,12 +372,13 @@ export class SendLater {
       }
       const armedAt = armedOf(r);
       if (msg.ts <= armedAt) continue;
+      if (r.message_id && msg.id === r.message_id) continue;
       const trigger = triggerOf(r);
       const conditions = conditionsOf(r);
       const stopOn = stopOnOf(r);
 
       // Custom message-based endings (`stopOn`: keyword, reply, selfMessage) take priority.
-      const stopReason = this.matchMessageStop(stopOn, msg, fromSelf);
+      const stopReason = this.matchMessageStop(stopOn, msg, fromSelf, isBot);
       if (stopReason) {
         this.finishDone(r, `Stopped: ${stopReason}`, now);
         changed = true;
@@ -414,7 +420,7 @@ export class SendLater {
       // Immediately stop `onMiss === 'stop'` guards when their monotonic condition is permanently tripped.
       const onMiss: P.ConditionMiss = r.on_miss ?? defaultOnMiss(conditions);
       if (onMiss === 'stop') {
-        if (!fromSelf && conditions.some((c) => c.kind === 'noReply')) {
+        if (!fromSelf && !isBot && conditions.some((c) => c.kind === 'noReply')) {
           this.finishDone(r, `Stopped: ${this.authorLabel(msg.authorId)} replied`, now);
           changed = true;
         } else if (fromSelf && conditions.some((c) => c.kind === 'noSelfMessage')) {
@@ -434,14 +440,21 @@ export class SendLater {
     if (!rows.length) return;
     const now = this.clock.now();
     const fromSelf = this.store.isSelf(ev.authorId);
+    const isBot = ev.authorId ? this.isBot(ev.authorId) : false;
     let changed = false;
     for (const r of rows) {
       if (this.going.has(r.id)) continue;
+      if (this.expireIfPast(r, now)) {
+        changed = true;
+        continue;
+      }
+      if (ev.ts <= armedOf(r)) continue;
       for (const s of stopOnOf(r)) {
         if (s.kind !== 'reaction') continue;
         const who = s.who ?? 'others';
         if (who === 'others' && fromSelf) continue;
         if (who === 'self' && !fromSelf) continue;
+        if (who !== 'self' && isBot) continue;
         const target = s.on ?? 'lastSent';
         if (target === 'lastSent' && (!r.message_id || r.message_id !== ev.messageId)) continue;
         if (s.emoji && normEmoji(s.emoji) !== normEmoji(ev.key)) continue;
@@ -456,7 +469,14 @@ export class SendLater {
   /** Presence update hook (called when presence changes): evaluates online triggers/conditions and presence stop rules. */
   async onPresence(updates: readonly P.PresenceNowView[]) {
     if (!updates.length) return;
-    const anyOnline = updates.some((u) => u.state === 'online');
+    const updatedOnline = new Set<string>();
+    const updatedOffline = new Set<string>();
+    for (const u of updates) {
+      if (u.state === 'online') updatedOnline.add(u.identityId);
+      else if (u.state === 'offline') updatedOffline.add(u.identityId);
+    }
+    const anyOnline = updatedOnline.size > 0;
+    if (!anyOnline && updatedOffline.size === 0) return;
     const rows = this.store.db
       .query(
         anyOnline
@@ -469,7 +489,11 @@ export class SendLater {
     let changed = false;
     for (const r of rows) {
       if (this.going.has(r.id)) continue;
-      const stopReason = this.checkPresenceStop(r);
+      if (this.expireIfPast(r, now)) {
+        changed = true;
+        continue;
+      }
+      const stopReason = this.checkPresenceStop(r, updatedOnline, updatedOffline);
       if (stopReason) {
         this.finishDone(r, `Stopped: ${stopReason}`, now);
         changed = true;
@@ -480,11 +504,11 @@ export class SendLater {
     if (changed) this.changed();
   }
 
-  /** Periodic tick: sends what is due, checks triggers/conditions/endings/expiry, holds one-shots that are too late. */
+  /** Periodic tick: sends what is due, checks triggers/conditions/calendar endings/expiry, holds one-shots that are too late. */
   async tick() {
     const now = this.clock.now();
     const due = this.store.db
-      .query(`SELECT * FROM send_later WHERE state = 'waiting' AND (due_at <= ? OR (expires_at IS NOT NULL AND expires_at <= ?) OR stop_on_json IS NOT NULL) ORDER BY due_at`)
+      .query(`SELECT * FROM send_later WHERE state = 'waiting' AND (due_at <= ? OR (expires_at IS NOT NULL AND expires_at <= ?) OR stop_on_json LIKE '%"calendar"%') ORDER BY due_at`)
       .all(now, now) as Row[];
     let changed = false;
     for (const r of due) {
@@ -497,12 +521,17 @@ export class SendLater {
   /** Evaluate one waiting row at `now`. Returns true if any persisted state/note changed. */
   private async evaluateRow(r: Row, now: number): Promise<boolean> {
     if (this.expireIfPast(r, now)) return true;
-    const stopReason = this.checkStops(r, now);
-    if (stopReason) {
-      this.finishDone(r, `Stopped: ${stopReason}`, now);
+    const calStop = this.checkCalendarStop(r, now);
+    if (calStop) {
+      this.finishDone(r, `Stopped: ${calStop}`, now);
       return true;
     }
     if (r.due_at > now) return false;
+    const msgStop = this.checkMessageStopsFallback(r);
+    if (msgStop) {
+      this.finishDone(r, `Stopped: ${msgStop}`, now);
+      return true;
+    }
 
     const trigger = triggerOf(r);
     const repeat = repeatOf(r);
@@ -587,15 +616,17 @@ export class SendLater {
     for (const c of conditions) {
       if (c.kind === 'noReply') {
         const recent = this.store.db
-          .query(`SELECT author_id FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
-          .all(r.conversation_id, armedAt) as { author_id: string | null }[];
-        const other = recent.find((m) => !this.store.isSelf(m.author_id));
+          .query(`SELECT id, author_id FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
+          .all(r.conversation_id, armedAt) as { id: string; author_id: string | null }[];
+        const other = recent.find((m) => !this.store.isSelf(m.author_id) && !(m.author_id && this.isBot(m.author_id)));
         if (other) return { ok: false, permanent: true, reason: `${this.authorLabel(other.author_id)} replied` };
       } else if (c.kind === 'noSelfMessage') {
         const recent = this.store.db
-          .query(`SELECT author_id FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
-          .all(r.conversation_id, armedAt) as { author_id: string | null }[];
-        if (recent.some((m) => this.store.isSelf(m.author_id))) return { ok: false, permanent: true, reason: 'You already messaged here' };
+          .query(`SELECT id, author_id FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
+          .all(r.conversation_id, armedAt) as { id: string; author_id: string | null }[];
+        if (recent.some((m) => (!r.message_id || m.id !== r.message_id) && this.store.isSelf(m.author_id))) {
+          return { ok: false, permanent: true, reason: 'You already messaged here' };
+        }
       } else if (c.kind === 'quiet') {
         if (!this.isChatQuiet(r.conversation_id, c.quietMs, now)) return { ok: false, permanent: false, reason: `Waiting for ${durationWords(c.quietMs)} quiet` };
       } else if (c.kind === 'online') {
@@ -781,12 +812,18 @@ export class SendLater {
       const p = this.store.one<{ person_id: string | null }>('SELECT person_id FROM identity WHERE id = ?', identityId)?.person_id;
       if (p) addPerson(p);
     } else {
-      const parts = this.store.db.query('SELECT identity_id FROM participant WHERE conversation_id = ?').all(conversationId) as { identity_id: string }[];
-      for (const p of parts) {
-        if (this.store.isSelf(p.identity_id)) continue;
-        out.add(p.identity_id);
-        const pid = this.store.one<{ person_id: string | null }>('SELECT person_id FROM identity WHERE id = ?', p.identity_id)?.person_id;
-        if (pid) addPerson(pid);
+      // Single joined lookup for all non-self participants and any identities merged under the same person.
+      const rows = this.store.db
+        .query(
+          `SELECT DISTINCT COALESCE(peer.id, p.identity_id) AS id
+           FROM participant p
+           LEFT JOIN identity i ON i.id = p.identity_id
+           LEFT JOIN identity peer ON i.person_id IS NOT NULL AND peer.person_id = i.person_id
+           WHERE p.conversation_id = ?`,
+        )
+        .all(conversationId) as { id: string }[];
+      for (const row of rows) {
+        if (!this.store.isSelf(row.id)) out.add(row.id);
       }
     }
     return [...out];
@@ -819,10 +856,10 @@ export class SendLater {
     throw refuse(`${name} does not report online status`, 409);
   }
 
-  private matchMessageStop(stops: P.ScheduledStop[], msg: Pick<P.MessageView, 'authorId' | 'body'>, fromSelf: boolean): string | null {
+  private matchMessageStop(stops: P.ScheduledStop[], msg: Pick<P.MessageView, 'authorId' | 'body'>, fromSelf: boolean, isBot: boolean): string | null {
     for (const s of stops) {
       if (s.kind === 'reply') {
-        if (fromSelf) continue;
+        if (fromSelf || isBot) continue;
         if (s.fromIdentityId && msg.authorId !== s.fromIdentityId) continue;
         if (s.fromPersonId) {
           const pid = msg.authorId ? (this.store.one<{ person_id: string | null }>('SELECT person_id FROM identity WHERE id = ?', msg.authorId)?.person_id ?? null) : null;
@@ -835,6 +872,7 @@ export class SendLater {
         const who = s.who ?? 'others';
         if (who === 'others' && fromSelf) continue;
         if (who === 'self' && !fromSelf) continue;
+        if (who !== 'self' && isBot) continue;
         const text = (msg.body ?? '').slice(0, 4000);
         const hit =
           s.matchMode === 'regex'
@@ -849,40 +887,42 @@ export class SendLater {
     return null;
   }
 
-  private checkPresenceStop(r: Row): string | null {
+  /** Only fires on a live presence transition into `s.state`, never on pre-existing static state at creation time. */
+  private checkPresenceStop(r: Row, updatedOnline: ReadonlySet<string>, updatedOffline: ReadonlySet<string>): string | null {
     for (const s of stopOnOf(r)) {
       if (s.kind !== 'presence') continue;
       const iids = this.presenceIdentities(r.conversation_id, s.identityId, s.personId);
       if (s.state === 'online') {
-        if (iids.some((iid) => this.store.presenceNow?.get(iid)?.state === 'online')) return 'They came online';
-      } else if (iids.length && iids.every((iid) => this.store.presenceNow?.get(iid)?.state === 'offline')) {
+        if (iids.some((iid) => updatedOnline.has(iid))) return 'They came online';
+      } else if (iids.length && iids.some((iid) => updatedOffline.has(iid)) && iids.every((iid) => this.store.presenceNow?.get(iid)?.state === 'offline')) {
         return 'They went offline';
       }
     }
     return null;
   }
 
-  /** Evaluate all custom `stopOn` rules at `now` (calendar deadlines, presence, and DB fallback for missed messages). */
-  private checkStops(r: Row, now: number): string | null {
-    const stops = stopOnOf(r);
-    if (!stops.length) return null;
-    for (const s of stops) {
+  private checkCalendarStop(r: Row, now: number): string | null {
+    for (const s of stopOnOf(r)) {
       if (s.kind === 'calendar' && now >= s.at) {
         return s.title ? `${s.title} ${s.when === 'end' ? 'ended' : 'started'}` : `Event ${s.when === 'end' ? 'ended' : 'started'}`;
       }
     }
-    const pres = this.checkPresenceStop(r);
-    if (pres) return pres;
-    const msgStops = stops.filter((s) => s.kind === 'reply' || s.kind === 'selfMessage' || s.kind === 'keyword');
-    if (msgStops.length) {
-      const armedAt = armedOf(r);
-      const recent = this.store.db
-        .query(`SELECT author_id, body FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
-        .all(r.conversation_id, armedAt) as { author_id: string | null; body: string }[];
-      for (const m of recent) {
-        const hit = this.matchMessageStop(msgStops, { authorId: m.author_id, body: m.body }, this.store.isSelf(m.author_id));
-        if (hit) return hit;
-      }
+    return null;
+  }
+
+  /** DB fallback for missed message-based `stopOn` rules (evaluated right before a due send). */
+  private checkMessageStopsFallback(r: Row): string | null {
+    const msgStops = stopOnOf(r).filter((s) => s.kind === 'reply' || s.kind === 'selfMessage' || s.kind === 'keyword');
+    if (!msgStops.length) return null;
+    const armedAt = armedOf(r);
+    const recent = this.store.db
+      .query(`SELECT id, author_id, body FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
+      .all(r.conversation_id, armedAt) as { id: string; author_id: string | null; body: string }[];
+    for (const m of recent) {
+      if (r.message_id && m.id === r.message_id) continue;
+      const isBot = m.author_id ? this.isBot(m.author_id) : false;
+      const hit = this.matchMessageStop(msgStops, { authorId: m.author_id, body: m.body }, this.store.isSelf(m.author_id), isBot);
+      if (hit) return hit;
     }
     return null;
   }

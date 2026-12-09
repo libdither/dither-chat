@@ -268,16 +268,65 @@ export function inTimeWindow(ms: number, w: { start: string; end: string; tz?: s
 }
 
 /**
- * Validate and compile a user-supplied regex pattern safely: max 200 chars, rejects nested quantifiers
- * that can trigger catastrophic backtracking, case-insensitive by default.
+ * Validate and compile a user-supplied regex pattern safely: max 200 chars, rejects catastrophic
+ * backtracking constructs (nested quantifiers at any group depth, quantified alternations, and
+ * backreferences) while properly respecting escapes and character classes. Case-insensitive by default.
  */
 export function safeRegex(pattern: string): { re: RegExp } | { error: string } {
   if (pattern.length === 0) return { error: 'Enter a pattern to match' };
   if (pattern.length > 200) return { error: 'Pattern is too long (at most 200 characters)' };
-  // Reject groups containing quantifiers followed by another quantifier, e.g. (a+)+ or (\w*){2,}.
-  if (/\([^()]*[+*?\}][^()]*\)\s*[+*{]/.test(pattern)) {
-    return { error: 'That pattern has nested repeats and could be too slow: simplify it' };
+
+  const stack: { hasQuant: boolean; hasAlt: boolean }[] = [];
+  let inClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      const next = pattern[i + 1];
+      if (!inClass && next && ((next >= '1' && next <= '9') || next === 'k')) {
+        return { error: 'Backreferences are not allowed in match patterns' };
+      }
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      stack.push({ hasQuant: false, hasAlt: false });
+      continue;
+    }
+    if (ch === '|') {
+      if (stack.length) stack[stack.length - 1].hasAlt = true;
+      continue;
+    }
+    if (ch === ')') {
+      const top = stack.pop();
+      if (!top) continue;
+      // Check if this closing group is immediately followed by a quantifier (+, *, {).
+      let j = i + 1;
+      while (j < pattern.length && pattern[j] === ' ') j++;
+      const next = pattern[j];
+      const followedByQuant = next === '+' || next === '*' || next === '{';
+      if (followedByQuant && (top.hasQuant || top.hasAlt)) {
+        return { error: 'That pattern has nested repeats and could be too slow: simplify it' };
+      }
+      if (stack.length) {
+        if (top.hasQuant || followedByQuant) stack[stack.length - 1].hasQuant = true;
+      }
+      continue;
+    }
+    if (ch === '+' || ch === '*' || ch === '?' || ch === '{') {
+      // Ignore lazy modifier `?` on a quantifier or `(?:` / `(?=` group opener.
+      if (ch === '?' && i > 0 && pattern[i - 1] === '(') continue;
+      if (stack.length) stack[stack.length - 1].hasQuant = true;
+    }
   }
+
   try {
     return { re: new RegExp(pattern, 'i') };
   } catch (e) {
@@ -301,8 +350,20 @@ export interface ScheduleSpecInput {
   expiresAt?: number | null;
 }
 
+export interface ValidateScheduleOptions {
+  /** Enforce that `repeat.until` is still >60s ahead (default true; false when editing unrelated fields). */
+  checkEndDates?: boolean;
+  /** Enforce that `stopOn` calendar deadlines are >60s ahead (default true; false when editing unrelated fields). */
+  checkCalendarStops?: boolean;
+  /** Enforce that `expiresAt` is >60s ahead (default true; false when editing unrelated fields). */
+  checkExpiry?: boolean;
+}
+
 /** Validate a schedule / repeat / trigger / conditions spec. Returns a human error sentence, or null if valid. */
-export function validateScheduleSpec(spec: ScheduleSpecInput, now = Date.now()): string | null {
+export function validateScheduleSpec(spec: ScheduleSpecInput, now = Date.now(), opts: ValidateScheduleOptions = {}): string | null {
+  const checkEndDates = opts.checkEndDates ?? true;
+  const checkCalendarStops = opts.checkCalendarStops ?? true;
+  const checkExpiry = opts.checkExpiry ?? true;
   const trigger: ScheduledTrigger = spec.trigger ?? { kind: 'time' };
 
   // Validate trigger
@@ -369,7 +430,7 @@ export function validateScheduleSpec(spec: ScheduleSpecInput, now = Date.now()):
       }
     }
     if (repeat.until !== undefined) {
-      if (typeof repeat.until !== 'number' || !Number.isFinite(repeat.until) || repeat.until <= now + SEND_LATER_MIN_MS) {
+      if (typeof repeat.until !== 'number' || !Number.isFinite(repeat.until) || (checkEndDates && repeat.until <= now + SEND_LATER_MIN_MS)) {
         return 'End date must be in the future';
       }
     }
@@ -393,7 +454,7 @@ export function validateScheduleSpec(spec: ScheduleSpecInput, now = Date.now()):
   // Validate expiresAt
   if (spec.expiresAt !== undefined && spec.expiresAt !== null) {
     if (typeof spec.expiresAt !== 'number' || !Number.isFinite(spec.expiresAt)) return 'Pick a valid expiry time';
-    if (spec.expiresAt <= now + SEND_LATER_MIN_MS) return 'Expiry time must be at least a minute from now';
+    if (checkExpiry && spec.expiresAt <= now + SEND_LATER_MIN_MS) return 'Expiry time must be at least a minute from now';
     if (spec.expiresAt > now + SEND_LATER_MAX_MS) return 'Expiry time must be within a year';
     if (spec.dueAt !== undefined && spec.expiresAt <= spec.dueAt) return 'Expiry time must be after the start time';
   }
@@ -447,7 +508,7 @@ export function validateScheduleSpec(spec: ScheduleSpecInput, now = Date.now()):
     }
     if (s.kind === 'calendar') {
       if (s.when !== 'start' && s.when !== 'end') return 'Pick event start or end';
-      if (typeof s.at !== 'number' || !Number.isFinite(s.at) || s.at <= now + SEND_LATER_MIN_MS) return 'Calendar ending must be in the future';
+      if (typeof s.at !== 'number' || !Number.isFinite(s.at) || (checkCalendarStops && s.at <= now + SEND_LATER_MIN_MS)) return 'Calendar ending must be in the future';
       if (s.at > now + SEND_LATER_MAX_MS) return 'Calendar ending must be within a year';
       continue;
     }

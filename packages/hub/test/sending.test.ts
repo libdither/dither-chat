@@ -518,6 +518,92 @@ describe('Repeating, conditional and auto sends', () => {
     later.cancel(pr.id);
     later.cancel(cal.id);
   });
+
+  test('own echoed message, bots, pre-armed reactions, static presence, and imminent deadlines on body edit', async () => {
+    t = Date.UTC(2026, 10, 28, 8, 55);
+    // 1. Repeating rule with selfMessage + keyword(any) does NOT kill itself when its own echoed message arrives with ts > armed_at
+    const rep = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Daily standup ping',
+      repeat: { unit: 'daily', time: '09:00', tz: 'UTC' },
+      conditions: [{ kind: 'noSelfMessage' }],
+      stopOn: [
+        { kind: 'selfMessage' },
+        { kind: 'keyword', match: 'standup', who: 'any' },
+      ],
+    });
+    t = Date.UTC(2026, 10, 28, 9, 0);
+    await later.tick();
+    const sentId = later.get(rep.id)!.messageId!;
+    // Server echoes the rule's own message with +500ms clock skew, persisted in DB too
+    store.db
+      .query(`INSERT INTO message (id, network, native_id, conversation_id, author_id, ts, body) VALUES (?, 'discord', ?, ?, ?, ?, ?)`)
+      .run(sentId, `nat_${sentId}`, cid, selfId, t + 500, 'Daily standup ping');
+    await later.onMessage({ id: sentId, conversationId: cid, authorId: selfId, ts: t + 500, body: 'Daily standup ping' });
+    expect(later.get(rep.id)!.state).toBe('waiting');
+    // Next day's tick still fires (DB fallback in checkConditions & checkMessageStopsFallback also skips r.message_id)
+    const beforeNext = sends.length;
+    t = Date.UTC(2026, 10, 29, 9, 0);
+    await later.tick();
+    expect(sends.length).toBe(beforeNext + 1);
+    expect(later.get(rep.id)!.state).toBe('waiting');
+    later.cancel(rep.id);
+
+    // 2. Bot messages do not trip reply/keyword stop rules, and pre-armed / bot reactions do not trip reaction stop rules
+    t = Date.UTC(2026, 10, 30, 8, 0);
+    const botSafe = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Reminder',
+      repeat: { unit: 'daily', time: '09:00', tz: 'UTC' },
+      stopOn: [
+        { kind: 'reply' },
+        { kind: 'keyword', match: 'done', who: 'others' },
+        { kind: 'reaction', emoji: '✅', on: 'any', who: 'others' },
+      ],
+    });
+    await later.onMessage({ id: 'm_bot_1', conversationId: cid, authorId: botId, ts: t + 1000, body: 'done!' });
+    await later.onReaction({ conversationId: cid, messageId: 'm_old', authorId: peerId, key: '✅', ts: t - 5000 });
+    await later.onReaction({ conversationId: cid, messageId: 'm_bot_rx', authorId: botId, key: '✅', ts: t + 2000 });
+    expect(later.get(botSafe.id)!.state).toBe('waiting');
+    later.cancel(botSafe.id);
+
+    // 3. Presence stop ("until offline") ignores pre-existing offline state on tick() until a real transition occurs
+    store.presenceNow.set(peerId, 'offline', [], acc, t - 60_000);
+    const pr = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Ping',
+      repeat: { unit: 'interval', every: 30 * MIN },
+      dueAt: t + 30 * MIN,
+      stopOn: [{ kind: 'presence', state: 'offline' }],
+    });
+    t += 5 * MIN;
+    await later.tick();
+    expect(later.get(pr.id)!.state).toBe('waiting');
+    // Real transition: online -> offline stops it
+    store.presenceNow.set(peerId, 'online', ['desktop'], acc, t + 1000);
+    await later.onPresence([{ identityId: peerId, state: 'online', at: t + 1000 }]);
+    expect(later.get(pr.id)!.state).toBe('waiting');
+    store.presenceNow.set(peerId, 'offline', [], acc, t + 2000);
+    await later.onPresence([{ identityId: peerId, state: 'offline', at: t + 2000 }]);
+    expect(later.get(pr.id)).toMatchObject({ state: 'done', note: 'Stopped: They went offline' });
+    later.cancel(pr.id);
+
+    // 4. Editing body on a rule whose calendar stop is 30 seconds away succeeds
+    const calEdit = later.create({
+      conversationId: cid,
+      accountId: acc,
+      body: 'Initial draft',
+      dueAt: t + 10 * MIN,
+      stopOn: [{ kind: 'calendar', title: 'Sync', when: 'start', at: t + 2 * MIN }],
+    });
+    t += 90_000; // calendar deadline is now 30s away
+    const edited = later.edit(calEdit.id, { body: 'Updated draft' });
+    expect(edited.body).toBe('Updated draft');
+    later.cancel(calEdit.id);
+  });
 });
 
 describe('the send passes silent and no-ping only where the account can', () => {
