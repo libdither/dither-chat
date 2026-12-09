@@ -499,17 +499,26 @@ conversation's messages now come in one render where they came in two, so that o
 
 What changed:
 
-- **Scoped versions** (`packages/web/src/versions.ts`). `rev` still moves on any change to `db` or the inbox, and the
-  sidebars, the rail and the panes read it. `metaRev` moves only when names or settings may have: not for a
-  conversation's new last message or unread counts (`conversationMetaChanged` in syncmodel.ts), the inbox ranking,
-  or an identity sent again unchanged (`putIdentity` keeps the object it has). Each timeline has its own
-  (`timelineRev`), for its messages, its loading and the messages its replies quote; loading a page no longer moves
-  `rev` at all. model.ts memoizes on `dataVersion()`, a plain count that moves at once, so reading a model function
-  subscribes nothing.
+- **Scoped versions and store mutators** (`packages/web/src/versions.ts`, `store.ts`). `rev` moves on any change to
+  `db` or the inbox (never `usage`/`arrange`, `presence`, or `mail.*`), and `placesRev` tracks `placesDataVersion`
+  changes except pure `attention` rescores (leaving `identity`, `unasked`, `inbox`, and `devices` off it). `metaRev`
+  remains a coarse compatibility signal for non-hot views, while hot views subscribe to scoped domain signals
+  (`identitiesRev`, `accountsRev`, `spacesRev`, `rulesRev`, `globalRulesRev`, `requestsRev`, `convNamesRev`,
+  `reactionUsageRev`) and per-conversation entity signals (`convRev(id)`, `reactionScopeRev(id)`, evicted on removal
+  and pruned on bootstrap). Each timeline has its own (`timelineRev`), for its messages, its loading and the messages
+  its replies quote; loading a page no longer moves `rev` at all. All client `db.*` writes outside `syncmodel.ts` go
+  through typed store mutators in `store.ts` (`absorbIdentities`, `absorbMailThreads`, `markMailThreadReadLocal`,
+  `setMailListLocal`, `putMailOutbox`, `removeMailOutbox`, `replaceMailOutbox`, `recordReactionUsage`,
+  `setConversationLocal`, `setFoldersLocal`, `patchPlacePrefsLocal`, `advanceSyncSeq`), so unchanged identities
+  (`syncmodel.ts` `putIdentity`) and narrow local edits only move the exact signals affected. `model.ts` memoizes on
+  `placesDataVersion()`, `metaDataVersion()`, `mailDataVersion()`, and `accountsDataVersion()` so reading a model
+  function subscribes nothing.
 - **`App` reads no `rev`** (only on a place's profile page, which asks `db` where it lives). Every pane, list and
-  layer under it reads its own; the app badge is a small `AppBadge`.
-- **Memoised rows and messages** (`ui/memo.ts`). `MessageItem`, `ConvRow` and `PersonRow` render again only when
-  their props change or `metaRev` moves. Updates replace a message or conversation object rather than change it, so
+  layer under it reads its own scoped signals; the app badge is a small `AppBadge`.
+- **Memoised rows and messages** (`ui/memo.ts`). `MessageItem`, `ConvRow`, `ChannelInboxRow`, `ThreadRow`,
+  `ThreadSubRow`, and `PersonRow` render again only when their props change or their scoped signals (`convRev`,
+  `identitiesRev`, `accountsRev`, `spacesRev`, `globalRulesRev`, etc.) move. Updates replace a message or conversation
+  object rather than change it, so
   the same object is the same thing. What a message would read that changes with every message (its thread's
   conversation, the message its reply quotes, where it came from in a merged timeline) the timeline passes in. A
   deleted message's "ago" is a small component that still reads `rev`. An inbox row's "5m" and its ↩ and how long
@@ -1457,28 +1466,37 @@ names, and every message and row on the screen drew again. Both read by id now, 
 ## What redraws (2026-11-26)
 
 The client's copy of the hub's data (`db`, `timelines`, `quoted` in store.ts) is plain objects, and reading it
-subscribes nothing: a component shows a change when a signal it read moves (`rev`, `metaRev`, `mailRev`,
-`presenceRev`, a `timelineRev`, versions.ts), or when its parent draws it again with different props. @preact/signals
+subscribes nothing: a component shows a change when a signal it read moves (`rev`, `metaRev`, `placesRev`, `mailRev`,
+`presenceRev`, scoped domain signals `identitiesRev`, `accountsRev`, `spacesRev`, `rulesRev`, `globalRulesRev`,
+`requestsRev`, `convNamesRev`, `reactionUsageRev`, or per-entity `convRev(id)`, `reactionScopeRev(id)`,
+`timelineRev(key)` in versions.ts), or when its parent draws it again with different props. All client `db.*` writes
+go through typed store mutators in `store.ts` (enforced across `packages/web/src/ui/**` by an AST check in
+`packages/web/test/store-encapsulation.test.ts` that also catches local aliases and `.get()` mutations), so every
+mutation moves only the narrow signals that depend on it. @preact/signals
 skips a component whose props are all the same if it read any signal while it rendered, or keeps state
-(`useState`, `useReducer`, `useComputed`, `useSignal`), and `memo()` skips one too. A component Preact never skips
-draws whenever its parent does.
+(`useState`, `useReducer`, `useComputed`, `useSignal`), and `memo()` / `memoOn()` skip one too. A component Preact
+never skips draws whenever its parent does.
 
-So a component that reads one signal (a setting, the route) and the hub's data, but no change signal, shows the data
+So a component that reads one signal (a setting, the route) and the hub's data, but no change signal — or only an
+unrelated scoped signal — shows the data
 as it was the last time something else drew it. The server sidebar's channel tree read unread counts from `db` and a
 setting (`pref('collapsed')`): a topic read on another device stayed bold until something else redrew the tree
 ([#426](https://github.com/libdither/dither-chat/pull/426)).
 
 `bun run check:redraws` (scripts/check-redraws.ts) finds these. What a component reads while it renders counts,
-through every call into packages/web/src, and so does what a child it draws reads when that child is never skipped;
-event handlers, effects, timers and `useState`'s first value do not. A component that is right without a change
-signal, because its props change whenever what it reads does, says why in a comment starting `redraws:` just before
-it. It reads a change signal at all, not the right one: one that reads `metaRev` and shows unread counts passes,
-though counts move only `rev`.
+through every call into packages/web/src (including a `memoOn` look callback), and so does what a child it draws reads
+when that child is never skipped; event handlers, lazy menu/click builders (`useMenu`, `onMenu`, `opener`), effects,
+timers and `useState`'s first value do not. A component that is right without a change signal, because its props change
+whenever what it reads does, says why in a comment starting `redraws:` just before it. Beyond checking that some change
+signal is read, `check-redraws.ts` also checks key `db.*` domains against their required signals (`db.spaces` →
+`spacesRev`/`placesRev`/`metaRev`/`rev`, `db.rules` → `rulesRev`/`globalRulesRev`/`metaRev`/`rev`, `db.accounts` →
+`accountsRev`/`metaRev`/`rev`, `db.identities` → `identitiesRev`/`metaRev`/`rev`) so subscribing only to an unrelated
+scoped signal like `reactionScopeRev` is caught mechanically.
 
-A component in a long list that shows a little of what `metaRev` covers would draw on every rule, status or name that
-moves it. It reads a `computed` instead that follows the change signal and gives, as a string, only what it shows:
+A component in a long list that shows a little of what a domain signal covers would draw on every change in that
+domain. It reads a `computed` instead that follows the change signal and gives, as a string, only what it shows:
 a computed tells what reads it only when its value changes. AccountDots reads `dotsSource` (ui/bits.tsx), and a mail
-row's swipes `filingSource` (ui/mail/Filing.tsx). The check counts such a computed as a change signal.
+row's swipes `filingSource` (ui/mail/Filing.tsx). The check counts such a computed as carrying the signals it follows.
 
 ### People nobody asked about (2026-11-30)
 
@@ -1489,10 +1507,13 @@ them shows. A channel fetched ahead did not, since a look ahead and an older pag
 from midnight, the demo's from now, and which unread channel was first on the list, one fetched ahead or not, went
 with the time of day.
 
-Now someone arriving moves `metaRev` only when something may already show them (syncmodel.ts `identityShown`): the
+Now someone arriving moves `identitiesRev` (and `metaRev`) only when something may already show them (`store.ts`
+`absorbIdentities` with `syncmodel.ts` `identityShown` and `putIdentity`): the
 client holds them, they are an account of a person, or something asked for them by id and found nobody, which
-`db.identities` remembers (`Identities.missed`). Anyone else is `changed('unasked')`: `rev` moves, for what lists
-everyone, and no name is drawn again; the messages that came with them draw with them held. What finds someone
+`db.identities` remembers (`Identities.missed`). Anyone else is `changed('unasked')` (or skipped when
+`quietUnasked: true`): `rev` moves, for what lists
+everyone, and neither `placesRev` nor `identitiesRev` nor `metaRev` moves; the messages that came with them draw with
+them held. What finds someone
 another way than by id (a mention by handle, drawn before they arrived) keeps what it drew until names next move, as
 it did for a channel fetched ahead.
 

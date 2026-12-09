@@ -14,7 +14,7 @@ import { countKey } from '../clicklog.ts';
 import { ago, fullTime } from '../format.ts';
 import { authorName, convLabel, crumbs, plainBody } from '../model.ts';
 import { phone } from '../phone.ts';
-import { adoptIdentities, api, db, go, metaRev, rev, route } from '../state.ts';
+import { absorbIdentities, api, db, go, metaRev, rev, route } from '../state.ts';
 import { inUse } from '../usage.ts';
 import { viewer, type ViewerImage } from '../viewer.ts';
 import { Avatar } from './bits.tsx';
@@ -64,7 +64,7 @@ async function load(fresh: boolean) {
   update(() => ({ loading: true, failed: null }));
   try {
     const p = await api<P.ForYouPage>(`/api/foryou?limit=${PAGE}&from=${from}${epoch ? `&epoch=${encodeURIComponent(epoch)}` : ''}`);
-    adoptIdentities(p.identities);
+    absorbIdentities(p.identities);
     const restart = fresh || p.reset || p.epoch !== s.epoch;
     const quoted = new Map(restart ? [] : feed.value.quoted);
     for (const m of p.quoted) quoted.set(m.id, m);

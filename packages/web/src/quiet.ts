@@ -7,7 +7,7 @@ import { signal } from '@preact/signals';
 import { arrange } from './arrange.ts';
 import { activityOfSpace, spaceUnread } from './model.ts';
 import { db, route } from './state.ts';
-import { usageOf } from './usage.ts';
+import { hasVisitedSpace } from './usage.ts';
 
 const QUIET_AFTER = 180 * 86_400_000;
 /** Fewer than this many quiet places in a list are shown where they are: a shelf of one hides more than it saves. */
@@ -31,7 +31,7 @@ function isQuiet(key: string, now = Date.now()): boolean {
   if (db.placePrefs.get(`space:${id}`)?.pinned) return false;
   const u = spaceUnread(id);
   if (u.unread || u.badge) return false;
-  if (usageOf('space', id)?.lastVisit) return false;
+  if (hasVisitedSpace(id)) return false;
   return activityOfSpace(id) < now - QUIET_AFTER;
 }
 

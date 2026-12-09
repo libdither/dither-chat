@@ -42,19 +42,25 @@ import {
   visibleAccount,
 } from '../model.ts';
 import {
+  accountsRev,
+  convNamesRev,
+  convRev,
   db,
+  globalRulesRev,
   go,
+  identitiesRev,
   isSelfIdentity,
   loadTimeline,
   markRead,
   pending,
   hubSends,
+  requestsRev,
   sentHere,
+  spacesRev,
   toast,
   pref,
   quoted,
-  metaRev,
-  rev,
+  readMinute,
   route,
   send,
   setPrefs,
@@ -171,7 +177,12 @@ import { postMessageKey } from '../feed.ts';
  * before it (FromChips), and a chat's own name is the title, so neither repeats here; nor does "Groups".
  */
 function Crumbs({ c }: { c: P.ConversationView }) {
-  metaRev.value; // names change without `c` changing
+  spacesRev.value;
+  convNamesRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  convRev(c.id).value;
+  if (c.parentId) convRev(c.parentId).value;
   const r = route.value;
   const within = r.view === 'space' ? r.space : undefined;
   const cs = crumbs(c, within).filter((x) => x.kind !== 'network' && x.id && x.id !== c.id);
@@ -440,8 +451,13 @@ function HeadMore({ c, also, profile }: { c: P.ConversationView; also?: P.Conver
  * the same, saying the same of that route; it adds one control, the pill that opens the list of routes (Pairs.tsx).
  */
 export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?: () => void; chat?: { person: P.PersonView; directs: P.ConversationView[]; all: boolean; onView: (view: string) => void } }) {
-  // Names it shows come from people and accounts, which change without `c` changing (a nickname, a rename).
-  metaRev.value;
+  // Scoped subscriptions: names, accounts, spaces, broad rules, and this conversation's own state/rules.
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  convRev(c.id).value;
+  if (chat) for (const d of chat.directs) convRev(d.id).value;
   const accounts = c.vantages.map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a && visibleAccount(a.id));
   const isDirect = c.shape === 'direct';
   const person = chat?.person ?? (c.peerPersonId ? db.persons.get(c.peerPersonId) : null);
@@ -593,7 +609,7 @@ function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
     const ctx = { ...useMdContext(m.network), role: (id: string) => roles?.find((r) => r.id === id) ?? null };
     const now = renderMarkdown(m.body, ctx);
     return prev != null ? markChanged(now, renderMarkdown(prev, ctx)) : now;
-  }, [m.body, prev, m.network, /<[@#]/.test(m.body) ? metaRev.value : 0, roles, relative ? rev.value : 0]);
+  }, [m.body, prev, m.network, /<@/.test(m.body) ? identitiesRev.value : 0, /<#/.test(m.body) ? convNamesRev.value : 0, roles, relative ? readMinute() : 0]);
   if (m.deleted) return <div class="msg-body deleted">{m.gone?.how === 'disappeared' ? 'Message disappeared' : 'Message deleted'}</div>;
   if (m.kind === 'encrypted')
     return (
@@ -647,8 +663,8 @@ function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
  * (a tap) opens it in place, files and all; another folds it. A mention of you keeps a faint amber.
  */
 function GoneLine({ m, name, picture, layout, highlight, menuProps }: { m: P.MessageView; name: string; picture: string | null | undefined; layout: PictureLayout; highlight: boolean; menuProps: Record<string, unknown> }) {
-  // Its "1h ago" moves on with the list.
-  rev.value;
+  // Its "1h ago" moves on with the minute clock.
+  readMinute();
   const [open, setOpen] = useState(false);
   const g = m.gone!;
   const how = g.how === 'disappeared' ? 'Disappeared' : 'Deleted';
@@ -990,7 +1006,9 @@ function TriageNote({ m }: { m: P.MessageView }) {
  */
 const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean }) {
   if (counting) rendered('MessageItem');
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  if (net || tag) convNamesRev.value;
   // On a touch screen the action bar (it shows on hover) and the tooltips are not drawn: a long-press opens the same
   // actions. That is a third of a message's DOM nodes on a phone (docs/perf.md).
   const hover = !touchOnly.value;
@@ -2258,7 +2276,10 @@ function pickFrom(e: MouseEvent, byId: (id: string) => P.MessageView | undefined
  * click opening it alone; or, back among a room's own messages, the room's name.
  */
 const ThreadHead = memo(function ThreadHead({ conv, onOpen }: { conv: P.ConversationView | undefined; onOpen: (convId: string) => void }) {
-  metaRev.value; // the thread's or room's name
+  if (conv) convRev(conv.id).value;
+  convNamesRev.value; // the thread's or room's name
+  identitiesRev.value;
+  accountsRev.value;
   if (counting) rendered('ThreadHead');
   if (!conv) return <div class="stream-head" />;
   if (conv.shape !== 'thread')
@@ -2328,8 +2349,12 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   clearReply: () => void;
   disabledReason?: string | null;
 }) {
-  metaRev.value; // which accounts are connected, and what they can send
+  accountsRev.value; // which accounts are connected, and what they can send
+  spacesRev.value; // space upload limits and parent chain for attachmentLimitFor
+  identitiesRev.value; // reply banner author name and self-identity check
+  convRev(targets.convId).value;
   const conv = db.conversations.get(targets.convId);
+  if (conv?.parentId) convRev(conv.parentId).value;
   const accs = (conv?.vantages ?? []).map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a);
   const sender = accs.find((a) => a.id === targets.accountId) ?? accs.find((a) => a.status === 'online') ?? accs[0];
   const canAttach = !!conv && !!sender?.capabilities.includes('sendMedia') && !(conv.network === 'matrix' && conv.encrypted && !sender.capabilities.includes('e2ee'));
@@ -3163,10 +3188,13 @@ function NotStartedNote({ c }: { c: P.ConversationView }) {
  * theirs the address names: the page is the same, and sends through that DM.
  */
 export function ConversationPane({ convId, onBack, focus }: { convId: string; onBack?: () => void; focus?: string }) {
-  rev.value;
-  mailRev.value;
   // An email route or a mail thread is a conversation too (mail/chats.ts); a thread the page does not hold loads.
   const c = convById(convId);
+  if (c) convRev(c.id).value;
+  else convNamesRev.value;
+  if (isMailPlace(convId) || c?.shape === 'direct') mailRev.value;
+  identitiesRev.value;
+  accountsRev.value;
   useEffect(() => {
     if (!c && isMailThread(convId)) void loadMailThread(convId);
   }, [convId, !c]);
@@ -3198,8 +3226,14 @@ export function ConversationPane({ convId, onBack, focus }: { convId: string; on
 }
 
 function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => void; focus?: string }) {
-  rev.value;
   const c = convById(convId);
+  if (c) convRev(c.id).value;
+  else convNamesRev.value;
+  if (isMailPlace(convId)) mailRev.value;
+  spacesRev.value;
+  accountsRev.value;
+  requestsRev.value;
+  identitiesRev.value;
   const [reply, setReply] = useState<P.MessageView | null>(null);
   const unreadAt = useMemo(() => (c ? firstUnread([c]) : null), [convId]);
   useEffect(() => setReply(null), [convId]);
@@ -3354,7 +3388,7 @@ const loadStream = () =>
   ));
 
 function StreamLazy({ c, onBack, focus }: { c: P.ConversationView; onBack?: () => void; focus?: string }) {
-  metaRev.value; // whether the channel has threads yet, for its switch
+  convRev(c.id).value; // whether the channel has threads yet, for its switch
   const [m, setM] = useState(streamParts);
   useEffect(() => {
     if (!m) loadStream().then(setM, () => {});
@@ -3388,9 +3422,14 @@ export function ViewSwitch({ c, shows }: { c: P.ConversationView; shows: Channel
 
 /** A person's page: the chat with them. One conversation is that conversation's page; several are one chat over them. */
 export function PersonPane({ personId, onBack }: { personId: string; onBack?: () => void }) {
-  rev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  convNamesRev.value;
+  requestsRev.value;
+  mailRev.value;
   const person = db.persons.get(personId);
   const directs = directsOf(personId);
+  for (const d of directs) convRev(d.id).value;
   if (!person) return <Empty icon="user" title="Person not found" />;
   if (!directs.length) return <Empty icon="user" title={`No chats with ${person.name}`} />;
   if (directs.length === 1 && directs[0].network !== 'email') return <PlainPane convId={directs[0].id} onBack={onBack} />;

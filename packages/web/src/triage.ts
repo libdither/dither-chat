@@ -30,7 +30,7 @@ function setMarks(id: string, marks: P.TriageMarks) {
       const i = d.messages.findIndex((m) => m.id === id);
       if (i >= 0 && d.messages[i].triage) d.messages[i] = { ...d.messages[i], triage: put(d.messages[i].triage!) };
     }
-    changed('list');
+    changed('inbox');
     mailChanged();
     return;
   }

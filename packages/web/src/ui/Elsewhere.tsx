@@ -35,7 +35,7 @@ import {
 import { renderMarkdown } from '../markdown.ts';
 import { authorName } from '../model.ts';
 import { isPicture } from '../pictures.ts';
-import { connected, db, isSelfIdentity, loadTimeline, pref, timelineKey, timelineRev, timelines } from '../state.ts';
+import { accountsRev, connected, db, identitiesRev, isSelfIdentity, loadTimeline, pref, timelineKey, timelineRev, timelines } from '../state.ts';
 import { NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { follow } from './MailChat.tsx';
@@ -910,6 +910,8 @@ function PlaceTranscript({
   // Subscribe to the preloaded group/thread timeline so embeds, pictures, and context appear automatically.
   const tkey = target.placeKind === 'feed' ? null : timelineKey('c', r.place);
   if (tkey) timelineRev(tkey).value;
+  identitiesRev.value;
+  accountsRev.value;
   const timelineMsgs = tkey ? timelines.get(tkey)?.messages : undefined;
   const msgById = new Map<string, P.MessageView>();
   if (timelineMsgs) for (const m of timelineMsgs) msgById.set(m.id, m);

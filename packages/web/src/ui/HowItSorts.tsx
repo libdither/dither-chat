@@ -11,7 +11,7 @@ import { BELOW_DAYS, isMailItem, lineKey, linesOf, reasonsOf, topImportance, typ
 import { authorName, board, boardUnread, communitiesOf, convLabel, convTitle, plainBody } from '../model.ts';
 import type { FunctionComponent } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { db, go, loadMailTriage, mailRev, rev } from '../state.ts';
+import { accountsRev, db, go, identitiesRev, loadMailTriage, mailRev, rev, spacesRev } from '../state.ts';
 import { forgetFactor, loadNeedsCalibration, loadPolicy, needsCalibration, relearn, triagePolicy } from '../triage.ts';
 import { MarkToggles, percent, TIER_ICON } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
@@ -53,6 +53,9 @@ function Importance({ score, title }: { score: number | null | undefined; title:
 function Line({ l, below }: { l: BoardLine; below: boolean }) {
   // The rest comes new with `l`, made again each time HowItSorts draws for `rev`.
   mailRev.value; // a mail's unread is its thread's (mailUnread), which moves only `mailRev`
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
   const [open, setOpen] = useState(false);
   const face = lineFace(l);
   if (!face) return null;

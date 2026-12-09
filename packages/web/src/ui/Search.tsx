@@ -4,7 +4,7 @@ import type { ComponentType } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
 import { authorName, communitiesOf, convLabel, faceOf, convTitle, netName, plainBody, plainMarkdown, resolveTokens, visibleConv } from '../model.ts';
-import { api, back, db, go, mailRev, metaRev, openMessage, openProfile, rev } from '../state.ts';
+import { absorbIdentities, accountsRev, api, back, db, go, identitiesRev, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -432,7 +432,9 @@ function NetPlace({ p, jev }: { p: P.NetSearchPlace; jev: boolean }) {
  * finds it from then on; here it shows below the hub's own hits, without those.
  */
 function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few: boolean }) {
-  rev.value;
+  placesRev.value;
+  accountsRev.value;
+  identitiesRev.value;
   const nets = searchableNetworks();
   const [view, setView] = useState<P.NetSearchView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -440,7 +442,7 @@ function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few
   // The query each answer is for, so one that comes back after the query changed is dropped.
   const current = useRef(q);
   current.current = q;
-  const absorb = (v: P.NetSearchView) => v.identities.forEach((i) => db.identities.set(i.id, i));
+  const absorb = (v: P.NetSearchView) => absorbIdentities(v.identities, { quietUnasked: true });
   useEffect(() => {
     setView(null);
     setError(null);
@@ -571,7 +573,9 @@ const INBOX_HITS = 3;
  * asked of the hub a moment after the last key. `skip`: what the inbox's rows already stand for.
  */
 export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; onFull: () => void }) {
-  rev.value;
+  placesRev.value;
+  accountsRev.value;
+  identitiesRev.value;
   const targets = useMemo(jumpTargets, []);
   const words = typedWords(q);
   const text = words.join(' ');
@@ -592,7 +596,7 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
       api<P.SearchPage>(`/api/search?q=${encodeURIComponent(asked)}&limit=${INBOX_HITS}&typing=1`, { signal: ctl.signal }).then(
         (p) => {
           if (ctl.signal.aborted) return;
-          p.identities.forEach((i) => db.identities.set(i.id, i));
+          absorbIdentities(p.identities, { quietUnasked: true });
           setPage({ q, p });
         },
         () => {},
@@ -653,7 +657,9 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
 
 /** `onBack` when searching is a page (one conversation's): App knows where that goes back to. */
 export default function SearchPane({ q, onBack }: { q: string; onBack?: () => void }) {
-  rev.value;
+  placesRev.value;
+  accountsRev.value;
+  identitiesRev.value;
   const [page, setPage] = useState<P.SearchPage | null>(null);
   const [hits, setHits] = useState<P.SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
@@ -670,7 +676,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   };
   // The query this pane last put in the route: a different one came from elsewhere (a chip, Back, a link) and resets the box.
   const sent = useRef(q);
-  const absorb = (p: P.SearchPage) => p.identities.forEach((i) => db.identities.set(i.id, i));
+  const absorb = (p: P.SearchPage) => absorbIdentities(p.identities, { quietUnasked: true });
   const asked = TAB_HAS[tab] ? setSearchOp(q, 'has', TAB_HAS[tab]!) : q;
   // typing: sent as you type, so the hub skips the slow fallbacks (inside words, corrections) that Enter asks for.
   const ask = (query: string, cursor?: string, typing = false) => api<P.SearchPage>(`/api/search?q=${encodeURIComponent(query)}&context=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}${typing ? '&typing=1' : ''}`);

@@ -18,7 +18,7 @@ import { countText, countTitle } from '../msgcount.ts';
 import { communitiesOf, convLabel, convTitle, directsOf, externalProfile, identityName, kindLabel, netName, bioText, plainBody, rootCommunity } from '../model.ts';
 import { setSelfNameMode, setSelfPictureMode } from '../arrange.ts';
 import { selfNameMode, selfPictureMode } from '../selfdisplay.ts';
-import { api, db, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, setRule, toast } from '../state.ts';
+import { absorbIdentities, absorbMailThreads, api, db, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, setRule, toast } from '../state.ts';
 import { messageFrom, messageSomeone } from './Palette.tsx';
 import { Avatar, Empty, Linked, NetBadge, NetGlyph } from './bits.tsx';
 import { isQuietConv } from '../feed.ts';
@@ -344,7 +344,7 @@ function useProfile(personId?: string, identityId?: string) {
   const [asking, setAsking] = useState(0);
   const [counts, setCounts] = useState<Record<string, P.MessageCountEstimate>>({});
   const learn = (a: P.PersonAboutView) => {
-    a.identities.forEach((i) => db.identities.set(i.id, i));
+    absorbIdentities(a.identities, { quietUnasked: true });
     setAbouts((x) => ({ ...x, [a.identityId]: a }));
   };
   const ask = (all: string[], fresh = false) => {
@@ -362,7 +362,7 @@ function useProfile(personId?: string, identityId?: string) {
     api<P.ProfileView>(personId ? `/api/persons/${personId}/profile` : `/api/identities/${identityId}/profile`)
       .then((p) => {
         if (!live) return;
-        [...p.identities, ...p.mentioned].forEach((i) => db.identities.set(i.id, i));
+        absorbIdentities([...p.identities, ...p.mentioned], { quietUnasked: true });
         p.abouts.forEach(learn);
         setProfile(p);
         ask(p.identityIds);
@@ -1332,7 +1332,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
       <button
         class={`pf-row pf-msg pf-mail-row ${t.unread ? 'unread' : ''}`}
         onClick={() => {
-          db.mail.threads.set(t.id, t);
+          absorbMailThreads([t]);
           go({ view: 'inbox', conv: t.id });
         }}
         title={fullTime(t.lastAt)}

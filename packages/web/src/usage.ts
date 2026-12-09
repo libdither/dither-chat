@@ -3,12 +3,12 @@
  * sorts the same way (docs/organize.md). Counted only while the app is in front, focused and in use, and
  * only for the place that is open. Ids, seconds and times: never what was said.
  */
-import { effect, signal } from '@preact/signals';
+import { batch, computed, effect, signal } from '@preact/signals';
 import { addDecayed, type UsageDelta, type UsageKind, type UsageState, type UsageView } from '@dither-chat/protocol';
 import { IDLE_AFTER, NEW_VISIT_AFTER, Tracker, type Acc } from './tracker.ts';
 import { placeConv, rootCommunity } from './model.ts';
 import { afterSync, api, db, eventHooks, route, type Route } from './state.ts';
-import { applyUsageEvent } from './syncmodel.ts';
+import { applyUsageEvent, pruneLocalVisitedSpaces } from './syncmodel.ts';
 
 /** The usage keys a conversation counts for: the person for a DM; else the conversation and its community. */
 function keysOfConv(convId: string): string[] {
@@ -39,9 +39,22 @@ const PENDING_KEY = 'dither-chat:usage-pending';
 export const usageState = signal<UsageState | null>(null);
 export const usageLoaded = signal(false);
 
+const localVisitedSpaces = new Set<string>();
+const localSpaceVisitRev = signal(0);
+
 eventHooks.add((ev) => {
   const s = usageState.value;
-  if (s && (ev.t === 'usage' || ev.t === 'arrange')) usageState.value = applyUsageEvent(s, ev);
+  if (ev.t === 'usage') {
+    const dropped = pruneLocalVisitedSpaces(localVisitedSpaces, ev);
+    if (s || dropped) {
+      batch(() => {
+        if (s) usageState.value = applyUsageEvent(s, ev);
+        if (dropped) localSpaceVisitRev.value++;
+      });
+    }
+    return;
+  }
+  if (s && ev.t === 'arrange') usageState.value = applyUsageEvent(s, ev);
 });
 
 type Batch = { batch: string; deltas: UsageDelta[] };
@@ -53,11 +66,50 @@ const read = <T>(k: string, d: T): T => {
   }
 };
 let outbox: Batch[] = typeof localStorage !== 'undefined' ? read<Batch[]>(OUTBOX_KEY, []) : [];
+let tracker: Tracker | null = null;
 
 /** Usage as the hub has it plus what this device has not sent yet. */
 export function usageOf(kind: UsageKind, id: string): Pick<UsageView, 'score' | 'visitScore' | 'at' | 'lastVisit'> | null {
   const k = `${kind}:${id}`;
   return local().get(k) ?? null;
+}
+
+function syncLocalVisitedSpaces() {
+  let added = false;
+  for (const b of outbox)
+    for (const d of b.deltas)
+      if (d.kind === 'space' && d.lastVisit && !localVisitedSpaces.has(d.id)) {
+        localVisitedSpaces.add(d.id);
+        added = true;
+      }
+  for (const [k, a] of tracker?.pending ?? []) {
+    if (k.startsWith('space:') && a.lastVisit) {
+      const id = k.slice(6);
+      if (!localVisitedSpaces.has(id)) {
+        localVisitedSpaces.add(id);
+        added = true;
+      }
+    }
+  }
+  if (added) localSpaceVisitRev.value++;
+}
+syncLocalVisitedSpaces();
+
+const visitedSpaceKey = computed(() => {
+  localSpaceVisitRev.value;
+  const ids = new Set<string>(localVisitedSpaces);
+  for (const u of usageState.value?.places ?? []) if (u.kind === 'space' && u.lastVisit) ids.add(u.id);
+  return [...ids].sort().join('\n');
+});
+let visitedSetCache: { key: string; set: Set<string> } | null = null;
+/**
+ * Whether a space has ever been visited on any device. Subscribes only to the set of visited spaces,
+ * so background conversation/person usage events never trigger sidebar or rail redraws (quiet.ts).
+ */
+export function hasVisitedSpace(id: string): boolean {
+  const key = visitedSpaceKey.value;
+  if (!visitedSetCache || visitedSetCache.key !== key) visitedSetCache = { key, set: new Set(key ? key.split('\n') : []) };
+  return visitedSetCache.set.has(id);
 }
 
 let localCache: { state: UsageState | null; stamp: number; map: Map<string, Pick<UsageView, 'score' | 'visitScore' | 'at' | 'lastVisit'>> } | null = null;
@@ -115,6 +167,7 @@ async function flush(leaving = false) {
 
 function save() {
   stamp++;
+  syncLocalVisitedSpaces();
   try {
     localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox));
     localStorage.setItem(PENDING_KEY, JSON.stringify([...(tracker?.pending ?? [])]));
@@ -125,6 +178,10 @@ function save() {
 export async function resetUsage() {
   tracker?.take();
   outbox = [];
+  if (localVisitedSpaces.size) {
+    localVisitedSpaces.clear();
+    localSpaceVisitRev.value++;
+  }
   save();
   await api('/api/usage', { method: 'DELETE', body: {} });
   usageState.value = usageState.value ? { ...usageState.value, places: [] } : null;
@@ -132,7 +189,6 @@ export async function resetUsage() {
 
 // ------------------------------------------------------------------ wiring
 
-let tracker: Tracker | null = null;
 let lastInput = Date.now();
 let hiddenAt: number | null = null;
 /** Called when the app comes back to the front, after the hub's totals are fresh. */
@@ -157,6 +213,7 @@ export function startUsage() {
   tracker = new Tracker(Date.now());
   // What was measured but not yet sent when the app last closed.
   for (const [k, a] of read<[string, Acc][]>(PENDING_KEY, [])) tracker.pending.set(k, a);
+  syncLocalVisitedSpaces();
   effect(() => {
     route.value;
     tick();

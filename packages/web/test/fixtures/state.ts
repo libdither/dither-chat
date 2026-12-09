@@ -8,9 +8,38 @@ import { signal, type Signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_PREFS, type Prefs } from '../../src/prefs.ts';
 import { href, parseHash, type Route } from '../../src/routes.ts';
-import type { Timeline } from '../../src/store.ts';
+import {
+  absorbIdentitiesInto,
+  absorbMailThreadsInto,
+  markMailThreadReadInto,
+  putMailOutboxInto,
+  recordReactionUsageInto,
+  removeMailOutboxInto,
+  replaceMailOutboxInto,
+  setMailListLocalInto,
+  type AbsorbIdentitiesOptions,
+  type Timeline,
+} from '../../src/store.ts';
 import { emptyDb } from '../../src/syncmodel.ts';
-import { dataVersion, mailRev, metaRev, readMinute, rev, timelineRev } from '../../src/versions.ts';
+import {
+  accountsRev,
+  convNamesRev,
+  convRev,
+  dataVersion,
+  globalRulesRev,
+  identitiesRev,
+  mailRev,
+  metaRev,
+  placesRev,
+  reactionScopeRev,
+  reactionUsageRev,
+  readMinute,
+  requestsRev,
+  rev,
+  rulesRev,
+  spacesRev,
+  timelineRev,
+} from '../../src/versions.ts';
 
 export const db = emptyDb();
 /** Empties `db` in place (the mock hands out this one object), for a test that builds its own world each time. */
@@ -131,7 +160,18 @@ export const stateMock = () => ({
   quoted,
   rev,
   metaRev,
+  placesRev,
   mailRev,
+  identitiesRev,
+  accountsRev,
+  spacesRev,
+  rulesRev,
+  globalRulesRev,
+  requestsRev,
+  convNamesRev,
+  reactionUsageRev,
+  convRev,
+  reactionScopeRev,
   readMinute,
   timelineRev,
   route,
@@ -174,7 +214,14 @@ export const stateMock = () => ({
   },
   api: mockApi,
   apiHooks,
-  adoptIdentities: () => {},
+  absorbIdentities: (list: readonly P.IdentityView[], opts?: AbsorbIdentitiesOptions) => absorbIdentitiesInto(db, list, opts),
+  absorbMailThreads: (list: readonly P.MailThreadView[], opts?: { notify?: boolean }) => absorbMailThreadsInto(db, list, opts),
+  markMailThreadReadLocal: (id: string) => markMailThreadReadInto(db, id),
+  putMailOutbox: (item: P.MailOutboxView, opts?: { onlyExisting?: boolean }) => putMailOutboxInto(db, item, opts),
+  removeMailOutbox: (id: string) => removeMailOutboxInto(db, id),
+  replaceMailOutbox: (items: readonly P.MailOutboxView[]) => replaceMailOutboxInto(db, items),
+  setMailListLocal: (key: string, patch: Parameters<typeof setMailListLocalInto>[2]) => setMailListLocalInto(db, key, patch),
+  recordReactionUsage: (network: P.Network, key: string, emoji?: P.CustomEmojiView) => recordReactionUsageInto(db, network, key, emoji),
   applyBootstrap: () => {},
   applyEvents: () => {},
   showsHere: () => true,

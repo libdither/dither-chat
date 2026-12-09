@@ -484,7 +484,7 @@ function AppInner() {
       <AppBadge />
       {!p && <TitleBar />}
       <Rail />
-      <aside class="sidebar">{sidebarFor(r, () => (addingAccount.value = true))}</aside>
+      <aside class="sidebar">{sidebarFor(r, openAddAccount)}</aside>
       {!p && !full && <PaneEdge pane="sidebar" detailsOpen={details} />}
       <main class="center" ref={card} inert={rest === 'away'}>
         <PaneErrorBoundary resetKey={href(shown)}>{pane}</PaneErrorBoundary>
@@ -509,7 +509,7 @@ function AppInner() {
           <Icon name="refresh" size={18} />
         </div>
       )}
-      {addingAccount.value && <AddAccount onClose={() => (addingAccount.value = false)} />}
+      <AddAccountLayer />
       <CallDock bar={bar} />
       {playingBar && <PlayingBar />}
       <RingCards />
@@ -538,6 +538,12 @@ function AppInner() {
       <SurfaceHost />
     </div>
   );
+}
+
+const openAddAccount = () => (addingAccount.value = true);
+const closeAddAccount = () => (addingAccount.value = false);
+function AddAccountLayer() {
+  return addingAccount.value ? <AddAccount onClose={closeAddAccount} /> : null;
 }
 
 export function App() {

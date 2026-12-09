@@ -12,7 +12,7 @@ import { ago } from '../format.ts';
 import { convTitle, identityName } from '../model.ts';
 import { fitLine, groupCap, labelAccounts, leftOutLine, madeToast, makeLabel, makeProblem, mergePeople, namePlaceholder, networksOf, preselect, whereOptions, type GroupPerson, type MakerAccount } from '../groups.ts';
 import { matches, paletteHeld, paletteStack, type Entry } from '../palette.ts';
-import { api, applyEvents, db, go, rev, toast } from '../state.ts';
+import { absorbIdentities, api, applyEvents, db, go, rev, toast } from '../state.ts';
 import { AccountChip, Avatar, NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
@@ -41,7 +41,7 @@ function personName(identityId: string): string {
 function load(id: number) {
   api<P.GroupCandidatesView>('/api/groups/candidates')
     .then((view) => {
-      for (const i of view.identities) if (!db.identities.has(i.id)) db.identities.set(i.id, i);
+      absorbIdentities(view.identities, { overwrite: false, quietUnasked: true });
       const accounts = labelAccounts(view, (a) => db.accounts.get(a)?.label ?? a);
       const people = mergePeople(accounts, (identityId) => {
         const i = db.identities.get(identityId);

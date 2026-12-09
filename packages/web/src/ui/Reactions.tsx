@@ -7,7 +7,7 @@ import { customMarkup } from '../emojiComplete.ts';
 import { authorName, faceOf } from '../model.ts';
 import { clearReactions, modOf } from '../moderate.ts';
 import { addLook, hasMine, keyText, knownReactionContext, pickerFor, quickReactions, reactedAt, reactionContext, reactionScope, reactionTip, reactorsFor, replacing, toggleReaction, whenText, whenTitle, type Picked } from '../reactions.ts';
-import { api, db, isSelfIdentity, metaRev, pref, rev, setPrefs } from '../state.ts';
+import { absorbIdentities, accountsRev, api, db, identitiesRev, isSelfIdentity, pref, reactionScopeRev, setPrefs } from '../state.ts';
 import { phone, useLayer } from '../phone.ts';
 import { historyOnMenu, openHistory } from '../messageHistory.ts';
 import { Avatar } from './bits.tsx';
@@ -31,7 +31,8 @@ export function Glyph({ k, emoji, size = 18 }: { k: string; emoji?: P.CustomEmoj
 // ------------------------------------------------------------------ pills
 
 function Pill({ m, r }: { m: P.MessageView; r: P.ReactionView }) {
-  metaRev.value; // who reacted, by name, and which of them is you
+  identitiesRev.value;
+  accountsRev.value; // who reacted, by name, and which of them is you
   const mine = hasMine(r);
   const ref = useRef<HTMLButtonElement>(null);
   // A right-click or a long press opens the message's reactions, from the start, with a way to all of its history.
@@ -74,7 +75,7 @@ function pillTip(m: P.MessageView, r: P.ReactionView, mine: boolean) {
 const compact = (n: number) => (n < 1000 ? String(n) : n < 10_000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(n / 1000)}k`);
 
 export function ReactionBar({ m }: { m: P.MessageView }) {
-  metaRev.value; // what the account here may react with (reactionScope)
+  reactionScopeRev(m.conversationId).value; // what the account here may react with (reactionScope)
   if (!m.reactions.length) return null;
   return (
     <div class="reactions">
@@ -840,7 +841,8 @@ function turns(past: P.ReactionTakenBack[]): string[] {
 }
 
 function Reactors({ m, reactionKey, style, anchor, onClose }: { m: P.MessageView; reactionKey: string; style: P.ReactionStyle; anchor: DOMRect; onClose: () => void }) {
-  metaRev.value; // names and pictures
+  identitiesRev.value;
+  accountsRev.value; // names and pictures
   const r = m.reactions.find((x) => x.key === reactionKey && x.style === style);
   // What the message already says draws at once; the hub's answer adds who took theirs back, and the names behind a total.
   const [v, setV] = useState<P.MessageReactorsView>({ count: r?.count ?? 0, identityIds: r?.identityIds ?? [], at: r?.at, seenAt: r?.seenAt, takenBack: [], identities: [] });
@@ -850,7 +852,7 @@ function Reactors({ m, reactionKey, style, anchor, onClose }: { m: P.MessageView
   useEffect(() => {
     api<P.MessageReactorsView>(`/api/messages/${m.id}/reactors?key=${encodeURIComponent(reactionKey)}&style=${style}`)
       .then((res) => {
-        for (const i of res.identities) db.identities.set(i.id, i);
+        absorbIdentities(res.identities, { quietUnasked: true });
         setV(res);
       })
       .catch(() => {})
@@ -945,7 +947,6 @@ export function InsertPicker({ conversationId, network, anchor, onInsert, onClos
 
 /** The picker and who reacted, over the app while one is open (App.tsx ReactionLayer loads this chunk for them). */
 export function ReactionLayer() {
-  rev.value;
   const p = pickerFor.value;
   const w = reactorsFor.value;
   return (

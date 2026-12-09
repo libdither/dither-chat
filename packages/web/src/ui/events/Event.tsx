@@ -12,7 +12,7 @@ import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { authorName } from '../../model.ts';
-import { api, db, go, openProfile, toast } from '../../state.ts';
+import { absorbIdentities, api, go, openProfile, toast } from '../../state.ts';
 import { Avatar, Empty, Linked } from '../bits.tsx';
 import { Icon } from '../icons.tsx';
 import { Loading } from '../Loader.tsx';
@@ -145,7 +145,7 @@ export function EventView({ network, event, onBack }: { network: P.Network; even
   const [asking, setAsking] = useState<P.EventRsvpChoice | null>(null);
   const [sending, setSending] = useState(false);
   const take = (v: P.EventPageView) => {
-    v.identities.forEach((i) => db.identities.set(i.id, i));
+    absorbIdentities(v.identities, { quietUnasked: true });
     setSt({ s: 'ok', v });
   };
   useEffect(() => {

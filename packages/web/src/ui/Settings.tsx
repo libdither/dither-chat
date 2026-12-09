@@ -3,7 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { Loading } from './Loader.tsx';
 import { dayLabel, type DayDividerStyle } from '../format.ts';
 import { liveRules, netName, ruleIcon, ruleName } from '../model.ts';
-import { api, db, go, mailRev, pref, rev, setPrefs, setRule, toast } from '../state.ts';
+import { accountsRev, api, db, go, mailRev, pref, rev, setPrefs, setRule, spacesRev, toast } from '../state.ts';
 import { addingAccount, RowName } from './Accounts.tsx';
 import { FeatureIcons, KindBadge } from './AccountFeatures.tsx';
 import { accountRows } from '../accountrows.ts';
@@ -141,6 +141,8 @@ function MailSettings() {
 /** A phone has no rail with an accounts button: they head its settings, the way Discord's "You" tab does. */
 function AccountsBlock() {
   mailRev.value;
+  accountsRev.value;
+  spacesRev.value;
   const rows = accountRows();
   return (
     <section class="set-block phone-only" id="set-accounts">

@@ -15,7 +15,7 @@ import { reactWords, shortCount } from '../../feed.ts';
 import { ago, fullTime } from '../../format.ts';
 import { authorName } from '../../model.ts';
 import { useOverlay } from '../../phone.ts';
-import { api, db, openProfile, toast } from '../../state.ts';
+import { absorbIdentities, api, openProfile, toast } from '../../state.ts';
 import { Avatar } from '../bits.tsx';
 import { Icon } from '../icons.tsx';
 import { Loading } from '../Loader.tsx';
@@ -112,7 +112,7 @@ export function ReactorsList({ network, post, kind, count, compact }: { network:
   const [v, setV] = useState<P.ReactorsView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [more, setMore] = useState(false);
-  const take = (page: P.ReactorsView) => page.identities.forEach((i) => db.identities.has(i.id) || db.identities.set(i.id, i));
+  const take = (page: P.ReactorsView) => absorbIdentities(page.identities, { overwrite: false, quietUnasked: true });
   useEffect(() => {
     let live = true;
     const k = `${network}:${post}:${kind}`;

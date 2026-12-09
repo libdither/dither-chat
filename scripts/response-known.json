@@ -1,59 +1,14 @@
 {
  "note": "bun scripts/verify-response.ts --update (docs/perf.md, \"Every click\"): lists that clicks draw again, page / control to the components. It should only shrink.",
  "known": {
-  "Accounts / acc-row.row": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "RowName"
-  ],
-  "Accounts / add-btn:Add account": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "RowName"
-  ],
-  "Accounts / btn.primary.small:Set status": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "RowName"
-  ],
-  "Accounts / hub: a visit counted": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "RowName"
-  ],
-  "Accounts / input:on": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "RowName"
-  ],
   "Accounts / seg-btn:Do not disturb": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "RowName"
+   "Icon"
   ],
   "Accounts / seg-btn:Idle": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "RowName"
+   "Icon"
   ],
   "Accounts / seg-btn:Invisible": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "RowName"
-  ],
-  "Accounts / seg-btn:Online": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "RowName"
+   "Icon"
   ],
   "Feed / feed-src:Activity": [
    "Icon"
@@ -105,22 +60,7 @@
    "Avatar",
    "CallMark",
    "ConvRow",
-   "Count",
    "Icon",
-   "NetBadge",
-   "NetGlyph",
-   "RowTyping",
-   "VoiceNowMark"
-  ],
-  "Requests / btn.primary.small:Accept": [
-   "AccountDots",
-   "Avatar",
-   "CallMark",
-   "ConvRow",
-   "Count",
-   "Icon",
-   "NetBadge",
-   "NetGlyph",
    "RowTyping",
    "VoiceNowMark"
   ],
@@ -133,19 +73,6 @@
    "Age",
    "Ago",
    "Owed"
-  ],
-  "Search / hub: a visit counted": [
-   "Line",
-   "Menuable",
-   "Snippet"
-  ],
-  "Search / pager: back button": [
-   "AccountDots",
-   "CallMark",
-   "ConvRow",
-   "Count",
-   "RowTyping",
-   "VoiceNowMark"
   ],
   "Search / search: tab (files)": [
    "Line",
@@ -170,110 +97,6 @@
    "AddButton",
    "HoverReactions"
   ],
-  "a DM, details open / Conversations and alerts are worked out for you": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a DM, details open / Every message here is an alert": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a DM, details open / Never a conversation row or an alert; it can still be on the list": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a DM, details open / No notification and never on the list; the unread count only": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
   "a DM, details open / held: the app's clocks": [
    "Age",
    "Ago",
@@ -284,163 +107,18 @@
    "Ago",
    "Owed"
   ],
-  "a channel / inbox": [
-   "AccountDots",
-   "CallMark",
-   "ConvRow",
-   "Count",
-   "NetBadge",
-   "NetGlyph",
-   "RowTyping",
-   "VoiceNowMark"
-  ],
-  "a channel's About / About this server": [
-   "Icon"
-  ],
-  "a channel's About / Discord channel": [
-   "CallMark",
-   "ChannelHead",
-   "Count",
-   "Icon",
-   "VoiceNowMark"
-  ],
-  "a channel's About / Mute": [
-   "CallMark",
-   "ChannelHead",
-   "Count",
-   "Icon",
-   "VoiceNowMark"
-  ],
   "a channel's About / input:on": [
-   "CallMark",
-   "ChannelHead",
-   "Count",
-   "Icon",
-   "VoiceNowMark"
+   "Icon"
   ],
   "a channel's stream / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
-  "a channel's stream / next unread": [
-   "AccountDots",
-   "CallMark",
-   "ConvRow",
-   "Count",
-   "NetBadge",
-   "NetGlyph",
-   "RowTyping",
-   "VoiceNowMark"
-  ],
   "a channel, a message hovered / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
-  ],
-  "a channel, details open / Conversations and alerts are worked out for you": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a channel, details open / Every message here is an alert": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a channel, details open / Never a conversation row or an alert; it can still be on the list": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a channel, details open / No notification and never on the list; the unread count only": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
   ],
   "a channel, details open / held: the app's clocks": [
    "Age",
@@ -454,14 +132,9 @@
    "Icon"
   ],
   "a folder / Discord stage channel": [
-   "Count",
    "Icon"
   ],
   "a folder / Discord thread": [
-   "Count",
-   "Icon"
-  ],
-  "a folder / hub: a visit counted": [
    "Icon"
   ],
   "a folder / row (channel, unread)": [
@@ -483,9 +156,6 @@
   "a person / Profile of You": [
    "AccountDots",
    "CallMark",
-   "Count",
-   "NetBadge",
-   "NetGlyph",
    "PersonRow",
    "RowTyping",
    "VoiceNowMark"
@@ -501,21 +171,6 @@
   ],
   "a person's profile / hub: a visit counted": [
    "Icon"
-  ],
-  "a person's profile / input:on": [
-   "AccountDots",
-   "Avatar",
-   "CallMark",
-   "Count",
-   "Icon",
-   "NetBadge",
-   "NetGlyph",
-   "PersonRow",
-   "RowTyping",
-   "VoiceNowMark"
-  ],
-  "the directory / hub: a visit counted": [
-   "SpacesEntry"
   ]
  }
 }

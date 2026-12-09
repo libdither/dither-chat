@@ -14,7 +14,7 @@ import { ago } from '../format.ts';
 import { directsOf, identityName, netName } from '../model.ts';
 import { CONNECTION_KINDS, CONNECTION_TITLE, connectionLine, linkKind, linksLine, type Connection } from '../connections.ts';
 import { accountLine, ANSWER_LABEL, canRemove, FOLLOW_NETWORKS, groupRequests, linkRows, linkSinceLine, messageRequestNote, nameMatches, relation, removeNote, removeQuestion, requestLine, requestsRow, sentence, waitingOnYou, sortLinkRows, talkedLine, targetMembers, type LinkSort } from '../requests.ts';
-import { api, applyEvents, db, editing, go, metaRev, openDirect, openProfile, rev, toast } from '../state.ts';
+import { absorbIdentities, api, applyEvents, db, editing, go, metaRev, openDirect, openProfile, rev, toast } from '../state.ts';
 import { LiveView } from './Accounts.tsx';
 import { Avatar, Empty, Menu, Modal, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -773,7 +773,7 @@ export function usePeopleLinks(relationship: P.LinkRelationship | null) {
     api<P.PeopleLinksView>(`/api/people?relationship=${relationship}`)
       .then((v) => {
         if (!live) return;
-        v.identities.forEach((i) => db.identities.set(i.id, i));
+        absorbIdentities(v.identities, { quietUnasked: true });
         setGot({ relationship, view: v });
       })
       .catch((e) => live && setError(String(e?.message ?? e)));
