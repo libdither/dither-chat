@@ -128,7 +128,7 @@
     align-items: center;
     gap: 5px;
     padding: 2px 8px;
-    border-radius: 20px;
+    border-radius: var(--radius-sm);
     background: var(--bg-raised);
     border: 1px solid var(--border-soft);
     font-size: 12px;

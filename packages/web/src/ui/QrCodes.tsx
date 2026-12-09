@@ -10,6 +10,7 @@ import type * as P from '@dither-chat/protocol';
 import { api, db, metaRev } from '../state.ts';
 import { NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { Segmented } from './kit/index.ts';
 import './QrCodes.css';
 
 /** A code, dark on light with its quiet zone whatever the theme. */
@@ -85,13 +86,22 @@ export function MyCodes() {
   return (
     <div class="qr-mine" data-account={a.id}>
       {accounts.length > 1 && (
-        <div class="level-picker qr-accounts">
-          {accounts.map((x) => (
-            <button class={`chip-btn ${x.id === a.id ? 'on' : ''}`} data-account={x.id} onClick={() => (setPick(x.id), setShown(null))}>
-              <NetBadge network={x.network} size={14} /> {x.label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          class="qr-accounts"
+          aria-label="Account"
+          wrap
+          value={a.id}
+          onChange={(id) => (setPick(id), setShown(null))}
+          options={accounts.map((x) => ({
+            value: x.id,
+            dataAttr: { 'data-account': x.id },
+            label: (
+              <>
+                <NetBadge network={x.network} size={14} /> {x.label}
+              </>
+            ),
+          }))}
+        />
       )}
       {code && hidden ? (
         <div class="qr-hidden">

@@ -57,7 +57,7 @@
     flex: none;
     align-items: center;
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     font-size: 12.5px;
     white-space: nowrap;
   }
@@ -408,7 +408,7 @@
     min-height: 28px;
     padding: 3px 10px 3px 8px;
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     font-size: 12.5px;
   }
   .ns-place-name {
@@ -425,7 +425,7 @@
   }
   .ns-fit {
     padding: 0 5px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: var(--bg-raised);
   }
   .ns-place.done .ns-state {

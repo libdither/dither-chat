@@ -17,6 +17,7 @@ import { openPalette } from './Palette.tsx';
 import { HistoryCard } from './HistoryCard.tsx';
 import { retention, setShowIn } from '../history.ts';
 import { Icon } from './icons.tsx';
+import { Picker } from './kit/index.ts';
 import { conversationMenu, spaceMenu } from './menus.tsx';
 import { Action, Card, Columns, Facts, Hero, ProfilePage, Tag, viewPicture } from './ProfileShell.tsx';
 import { openConv } from '../opening.ts';
@@ -251,20 +252,19 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
       )}
 
       <Card title="Notifications" icon="bell">
-        <label class="pf-level">
-          <select class="select" value={ruleOf ?? ''} onChange={(e) => setRule(kind, id, ((e.target as HTMLSelectElement).value || null) as P.RuleLevel | null)}>
-            {/* A rule from before the tiers: shown as what is set, and any of the others replaces it. */}
-            {ruleOf === 'mentions' && (
-              <option value="mentions" disabled>
-                {OLDER_RULE}
-              </option>
-            )}
-            <option value="">{AUTOMATIC}</option>
-            {RULE_LEVELS.map((l) => (
-              <option value={l}>{RULE_LABEL[l]}</option>
-            ))}
-          </select>
-        </label>
+        <div class="pf-level">
+          <Picker
+            aria-label="Notification rule"
+            title="Notification rule"
+            value={ruleOf ?? ''}
+            onChange={(v) => setRule(kind, id, (v || null) as P.RuleLevel | null)}
+            options={[
+              ...(ruleOf === 'mentions' ? [{ value: 'mentions', label: OLDER_RULE, disabled: true }] : []),
+              { value: '', label: AUTOMATIC },
+              ...RULE_LEVELS.map((l) => ({ value: l, label: RULE_LABEL[l] })),
+            ]}
+          />
+        </div>
         <p class="pf-hint">
           {ruleHelp(ruleOf)}.{!ruleOf && eff ? ` Now: ${heldHere(eff)}.` : ''}
         </p>
@@ -358,13 +358,19 @@ function KeptHere({ conversationId }: { conversationId: string }) {
   const label = (v: 'shown' | 'hidden') => (v === 'shown' ? 'Shown' : 'Hidden');
   return (
     <Card title="Kept messages" icon="clock">
-      <label class="pf-level">
-        <select class="select" value={own ?? ''} onChange={(e) => void setShowIn(conversationId, ((e.target as HTMLSelectElement).value || null) as 'shown' | 'hidden' | null)}>
-          <option value="">Default ({label(r.show)})</option>
-          <option value="shown">Shown</option>
-          <option value="hidden">Hidden</option>
-        </select>
-      </label>
+      <div class="pf-level">
+        <Picker
+          aria-label="Kept messages"
+          title="Kept messages"
+          value={own ?? ''}
+          onChange={(v) => void setShowIn(conversationId, (v || null) as 'shown' | 'hidden' | null)}
+          options={[
+            { value: '', label: `Default (${label(r.show)})` },
+            { value: 'shown', label: 'Shown' },
+            { value: 'hidden', label: 'Hidden' },
+          ]}
+        />
+      </div>
       <p class="pf-hint">Deleted and disappeared messages the hub kept in this chat. Hidden only hides them here; nothing is forgotten.</p>
     </Card>
   );

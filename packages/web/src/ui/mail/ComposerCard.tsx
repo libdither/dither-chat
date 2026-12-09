@@ -21,6 +21,7 @@ import { dropLayer, layerCount, phone, pushLayer } from '../../phone.ts';
 import { connected, db, mailRev, startUpload } from '../../state.ts';
 import { readable, refusalOf, type UploadJob } from '../../upload.ts';
 import { Icon } from '../icons.tsx';
+import { Picker } from '../kit/index.ts';
 import { lazyChunk } from '../lazy.ts';
 import { discardLater, goneKeys } from './discard.ts';
 import { mailCompose, mailSlot, openCompose, type ComposeOpen } from './lazy.tsx';
@@ -983,19 +984,21 @@ export function Composer({ open }: { open: ComposeOpen }) {
             <div class="mc-field">
               <span class="mc-label">From</span>
               {choices.length > 1 ? (
-                <select
+                <Picker
+                  variant="line"
                   class="mc-from"
                   aria-label="From"
+                  title="Send from"
                   value={fromNow ? `${fromNow.accountId}\n${fromNow.email}` : ''}
-                  onChange={(e) => {
-                    const [acc, email] = (e.target as HTMLSelectElement).value.split('\n');
+                  onChange={(v) => {
+                    const [acc, email] = v.split('\n');
                     set({ accountId: acc, from: email });
                   }}
-                >
-                  {choices.map((c) => (
-                    <option value={`${c.accountId}\n${c.email}`}>{c.name ? `${c.name} <${c.email}>` : c.email}</option>
-                  ))}
-                </select>
+                  options={choices.map((c) => ({
+                    value: `${c.accountId}\n${c.email}`,
+                    label: c.name ? `${c.name} <${c.email}>` : c.email,
+                  }))}
+                />
               ) : (
                 <span class="mc-from-text">{fromNow ? mailAddressText(fromNow) : (account?.label ?? '')}</span>
               )}

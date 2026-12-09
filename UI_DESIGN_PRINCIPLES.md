@@ -109,17 +109,19 @@ Keyboard & accessibility:
 - On phone (`phone.value`), opens inside `Sheet` (`Sheet.tsx`), inheriting swipe-down dismiss, backdrop tap, and Android
   back-button layer handling (`useLayer`).
 
-### `<TimePicker>` & `<DateTimePicker>` (`packages/web/src/ui/kit/TimePicker.tsx`)
+### `<TimePicker>`, `<DatePicker>` & `<DateTimePicker>` (`packages/web/src/ui/kit/TimePicker.tsx`)
 
-Replaces inconsistent OS `<input type="time">` and `<input type="datetime-local">` widgets with universal drag-and-click
-pickers that behave identically on desktop and phone:
+Replaces inconsistent OS `<input type="time">`, `<input type="date">`, and `<input type="datetime-local">` widgets with
+universal drag-and-click pickers that behave identically on desktop and phone:
 
 - **`<TimePicker value="09:00" onChange={setTime} minuteStep={5} />`**:
-  - Two adjacent `<Picker>` triggers (`HH` : `MM`) that wrap cleanly on horizontal scrub and open a 6-column hour grid /
-    4-column minute grid on click or vertical pull-down.
+  - Two adjacent `<Picker>` triggers (`HH` : `MM`) that wrap cleanly on horizontal scrub (rolling minutes past `55`/`00`
+    into the hour) and open a 6-column hour grid / 4-column minute grid on click or vertical pull-down.
+- **`<DatePicker value="2026-12-09" onChange={setIso} placeholder="Any date" clearable />`**:
+  - Date-only `<Picker>` (horizontal scrub steps day-by-day; click opens quick picks `Today`, `Tomorrow`, `+1 week`,
+    optional `Clear`, and a keyboard-navigable month calendar grid).
 - **`<DateTimePicker value={ts} min={minTs} max={maxTs} onChange={setTs} />`**:
-  - Composes a Date `<Picker>` (horizontal scrub steps day-by-day; click opens quick picks `Today`, `Tomorrow`, `Next
-    Monday` plus a compact month calendar grid!) right beside `<TimePicker>`.
+  - Composes the calendar date `<Picker>` right beside `<TimePicker>`.
 
 ### `<Segmented<T>>` (`packages/web/src/ui/kit/Segmented.tsx`)
 
@@ -128,14 +130,30 @@ or multi-select options:
 
 - Single-select: `<Segmented value={quality} onChange={setQuality} options={[...]} aria-label="..." />`
 - Multi-select: `<Segmented multi values={weekDays} onChange={setWeekDays} minSelected={1} options={[...]} aria-label="Days" />`
+- Startup-reachable components (`Details.tsx`, `DeviceRules.tsx`, `NewMessage.tsx`) import `<LazyPicker>` /
+  `<LazySegmented>` from `./kit/lazy.tsx` so `ui/kit` stays in its own lazy chunk and adds zero bytes to
+  `js/shared/startup`.
 
 ---
+
+## Automated UI guard (`bun run check:ui`)
+
+`scripts/check-ui.ts` runs in CI's `typecheck` job and enforces five invariants across `packages/web/src/`:
+
+1. **Zero pills**: rejects CSS `border-radius >= 20px` (e.g. `999px`, `99px`, `20px`) unless a genuine circle/avatar has
+   `/* ui-check: <reason> */`.
+2. **No raw native pickers**: AST-rejects `<select>`, `<input type="time">`, `<input type="date">`, and
+   `<input type="datetime-local">` in TSX (use `<Picker>`, `<TimePicker>`, `<DatePicker>`, `<DateTimePicker>`).
+3. **Primitives own their look (`no-restyle`)**: rejects `.kit-*` CSS selectors outside `packages/web/src/ui/kit/`.
+4. **Z-index token scale**: rejects hardcoded numeric `z-index >= 10` in CSS (use `var(--z-*)` tokens).
+5. **No legacy `.level-picker` chip clouds**: rejects `level-picker` in TSX (use `<Segmented>` or `<Picker>`).
 
 ## Adding or updating kit components
 
 1. Keep pure math/layout helpers in framework-free files (e.g. `scrub.ts`) with fast unit tests in
    `packages/web/test/kit.test.ts` (run with `bun test --rerun-each 5`).
-2. Keep every selector in `kit.css` prefixed with `.kit-` and verify with `bun run check:css`.
-3. Every `Escape` listener must live in `useLayoutEffect` and call `e.preventDefault()`, verified by `bun run check:escape`.
+2. Keep every selector in `kit.css` prefixed with `.kit-` and verify with `bun run check:css` and `bun run check:ui`.
+3. Every `Escape` handler joins `useOverlay` / `useLayer` (`overlayStack.ts`) and calls `e.preventDefault()`, verified by
+   `bun run check:escape`.
 4. Verify both desktop (`1440×900`) and phone (`390×844`, `0px` horizontal overflow) in headless Chromium (`ui-test-headless`)
    before opening a PR.

@@ -13,6 +13,7 @@ import { calledOff, gateReady, repeatText, routeShowsPlace } from '../servers.ts
 import { api, db, go, metaRev, route, toast } from '../state.ts';
 import { EditableText, Locked } from './About.tsx';
 import { Icon } from './icons.tsx';
+import { Picker } from './kit/index.ts';
 import { Card } from './ProfileShell.tsx';
 import { QrImage } from './QrCodes.tsx';
 import './ServerParts.css';
@@ -187,14 +188,14 @@ export function GateCard({ spaceId, accountId }: { spaceId: string; accountId?: 
             </b>
             {q.description && <small>{q.description}</small>}
             {q.kind === 'choice' ? (
-              <select class="select" value={answers[q.id] === undefined ? '' : String(answers[q.id])} onChange={(e) => setAnswers({ ...answers, [q.id]: Number((e.target as HTMLSelectElement).value) })}>
-                <option value="" disabled>
-                  Pick one
-                </option>
-                {(q.choices ?? []).map((c, i) => (
-                  <option value={String(i)}>{c}</option>
-                ))}
-              </select>
+              <Picker
+                aria-label={q.label}
+                title={q.label}
+                value={answers[q.id] === undefined ? -1 : Number(answers[q.id])}
+                placeholder="Pick one"
+                onChange={(idx) => setAnswers({ ...answers, [q.id]: idx })}
+                options={(q.choices ?? []).map((c, i) => ({ value: i, label: c }))}
+              />
             ) : q.kind === 'paragraph' ? (
               <textarea class="about-input" rows={3} value={String(answers[q.id] ?? '')} onInput={(e) => setAnswers({ ...answers, [q.id]: (e.target as HTMLTextAreaElement).value })} />
             ) : (
@@ -330,19 +331,23 @@ export function InviteLinks({ inv, busy, onChange }: { inv: P.AboutInvite; busy:
         <div class="srv-new-link">
           <label>
             <small>Expire after</small>
-            <select class="select" value={String(maxAge)} onChange={(e) => setMaxAge(Number((e.target as HTMLSelectElement).value))}>
-              {o.maxAge.map((s) => (
-                <option value={String(s)}>{inviteAgeLabel(s)}</option>
-              ))}
-            </select>
+            <Picker
+              aria-label="Expire after"
+              title="Expire after"
+              value={maxAge}
+              onChange={setMaxAge}
+              options={o.maxAge.map((s) => ({ value: s, label: inviteAgeLabel(s) }))}
+            />
           </label>
           <label>
             <small>Max uses</small>
-            <select class="select" value={String(maxUses)} onChange={(e) => setMaxUses(Number((e.target as HTMLSelectElement).value))}>
-              {o.maxUses.map((n) => (
-                <option value={String(n)}>{inviteUsesLabel(n)}</option>
-              ))}
-            </select>
+            <Picker
+              aria-label="Max uses"
+              title="Max uses"
+              value={maxUses}
+              onChange={setMaxUses}
+              options={o.maxUses.map((n) => ({ value: n, label: inviteUsesLabel(n) }))}
+            />
           </label>
           <button class="btn ghost small" disabled={busy} onClick={() => onChange({ key: 'invite', op: 'create', maxAge, maxUses }, 'New invite link made')}>
             <Icon name="link" size={13} /> Make a link

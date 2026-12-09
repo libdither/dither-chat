@@ -24,6 +24,7 @@ import { ago, fullTime } from '../../format.ts';
 import { authorName } from '../../model.ts';
 import { phone as isPhone, useOverlay } from '../../phone.ts';
 import { api, db, go, loadTimeline, markRead, previousRoute, timelineKey, timelines, toast } from '../../state.ts';
+import { DateTimePicker, Picker } from '../kit/index.ts';
 import { uploadFile } from '../../upload.ts';
 import { rev, timelineRev } from '../../versions.ts';
 import { Avatar, Empty } from '../bits.tsx';
@@ -450,12 +451,17 @@ function AccountFilter({ kind, account }: { kind: 'activity' | 'mine'; account?:
   const accs = accounts().filter((a) => kind === 'mine' || a.feedConvId);
   if (accs.length < 2) return null;
   return (
-    <select class="feed-filter" aria-label="Which account" value={account ?? ''} onChange={(e) => toFeed((e.currentTarget as HTMLSelectElement).value ? `${(e.currentTarget as HTMLSelectElement).value}:${kind}` : kind, true)}>
-      <option value="">All accounts</option>
-      {accs.map((a) => (
-        <option value={a.accountId}>{handleOf(a)}</option>
-      ))}
-    </select>
+    <Picker
+      class="feed-filter"
+      aria-label="Which account"
+      title="Which account"
+      value={account ?? ''}
+      onChange={(v) => toFeed(v ? `${v}:${kind}` : kind, true)}
+      options={[
+        { value: '', label: 'All accounts' },
+        ...accs.map((a) => ({ value: a.accountId, label: handleOf(a) })),
+      ]}
+    />
   );
 }
 
@@ -997,12 +1003,6 @@ function partsFor(text: string, rules: PostRules, split: boolean): { parts: stri
 /** A post's fields with what is blank left out. */
 const trimmed = (f: P.PostFields): P.PostFields => Object.fromEntries(Object.entries(f).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, (v as string).trim()]));
 
-/** The local time a datetime-local field shows, for a ms epoch. */
-const localInput = (ms: number) => {
-  const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60_000);
-  return d.toISOString().slice(0, 16);
-};
-
 /** Whether a new post can start from this account: it posts, and its network takes more than replies (not LessWrong). */
 const startsPosts = (a: P.FeedAccountView) => a.publish && !postRulesFor(a.network)?.replyOnly;
 /** An account whose network takes only replies from here: its own timeline has no composer. */
@@ -1026,7 +1026,7 @@ function FeedComposer({ fixed, sheet, onDone }: { fixed?: string; sheet?: boolea
   const [gate, setGate] = useState<P.ReplyGate>('everyone');
   const [pics, setPics] = useState<Pic[]>([]);
   const [poll, setPoll] = useState<P.PostPollDraft | null>(null);
-  const [when, setWhen] = useState<string | null>(null);
+  const [when, setWhen] = useState<number | null>(null);
   const [draftId, setDraftId] = useState(fresh);
   const [key, setKey] = useState(fresh);
   const [sending, setSending] = useState(false);
@@ -1065,7 +1065,7 @@ function FeedComposer({ fixed, sheet, onDone }: { fixed?: string; sheet?: boolea
     setFields(ed.fields ?? {});
     setWarning(Object.values(ed.fields ?? {}).find((f) => f.warning)?.warning ?? null);
     setGate(ed.replies ?? 'everyone');
-    setWhen(ed.scheduledAt ? localInput(ed.scheduledAt) : null);
+    setWhen(ed.scheduledAt ?? null);
     setDraftId(ed.id);
     setKey(fresh());
     setResults(null);
@@ -1106,7 +1106,7 @@ function FeedComposer({ fixed, sheet, onDone }: { fixed?: string; sheet?: boolea
   const takesWarning = chosen.some((a) => rulesOf(a).warning);
   const setField = (id: string, k: keyof P.PostFields, v: string) => setFields((f) => ({ ...f, [id]: { ...f[id], [k]: v } }));
   const sendable = chosen.length > 0 && !empty && !over.length && !fieldProblems.length && !pollProblem && !uploading && !pics.some((p) => p.error) && !offline.length && !(pics.length && noMedia.length);
-  const scheduleAt = when ? new Date(when).getTime() : null;
+  const scheduleAt = when;
 
   const toggle = (id: string) => {
     if (fixed) return;
@@ -1386,13 +1386,13 @@ function FeedComposer({ fixed, sheet, onDone }: { fixed?: string; sheet?: boolea
         </p>
       )}
       {when !== null && (
-        <label class="feed-sched">
+        <div class="feed-sched">
           <Icon name="clock" size={14} /> Post at{' '}
-          <input type="datetime-local" value={when} min={localInput(Date.now())} onInput={(e) => setWhen((e.currentTarget as HTMLInputElement).value)} />
+          <DateTimePicker aria-label="Schedule post time" value={when} min={Date.now()} onChange={setWhen} />
           <button class="link-btn" onClick={() => setWhen(null)}>
             Not scheduled
           </button>
-        </label>
+        </div>
       )}
       {failed.length > 0 && (
         <div class="feed-results" role="alert">
@@ -1423,11 +1423,14 @@ function FeedComposer({ fixed, sheet, onDone }: { fixed?: string; sheet?: boolea
           </button>
         )}
         {gates.length > 1 && (
-          <select class="feed-gate" value={gate} aria-label="Who can reply" onChange={(e) => setGate((e.currentTarget as HTMLSelectElement).value as P.ReplyGate)}>
-            {gates.map((g) => (
-              <option value={g}>{GATE_WORDS[g]}</option>
-            ))}
-          </select>
+          <Picker
+            class="feed-gate"
+            aria-label="Who can reply"
+            title="Who can reply"
+            value={gate}
+            onChange={(g) => setGate(g as P.ReplyGate)}
+            options={gates.map((g) => ({ value: g, label: GATE_WORDS[g] }))}
+          />
         )}
         {chosen.length > 1 && (
           <button class="link-btn" onClick={() => setOwn(own ? null : Object.fromEntries(chosen.map((a) => [a.accountId, text])))} title="Different words on each account">
@@ -1442,7 +1445,7 @@ function FeedComposer({ fixed, sheet, onDone }: { fixed?: string; sheet?: boolea
             <Ring st={composeState(p.parts.length > 1 ? p.parts[p.parts.length - 1] : textOf(p.a), p.rules)} rules={p.rules} />
           </span>
         ))}
-        <button class="icon-btn" title={when === null ? 'Schedule' : 'Not scheduled'} aria-label="Schedule" aria-pressed={when !== null} disabled={sending || !!pics.length || !!asked} onClick={() => setWhen(when === null ? localInput(Date.now() + 3_600_000) : null)}>
+        <button class="icon-btn" title={when === null ? 'Schedule' : 'Not scheduled'} aria-label="Schedule" aria-pressed={when !== null} disabled={sending || !!pics.length || !!asked} onClick={() => setWhen(when === null ? Date.now() + 3_600_000 : null)}>
           <Icon name="clock" size={18} />
         </button>
         {!sheet && saveBtn}

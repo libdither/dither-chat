@@ -10,6 +10,7 @@ import { netName } from '../model.ts';
 import { api, db, go, rev as storeRev, type Route } from '../state.ts';
 import { Empty, openAdversarial } from '../ui/bits.tsx';
 import { Icon } from '../ui/icons.tsx';
+import { Picker } from '../ui/kit/index.ts';
 import { Loading } from '../ui/Loader.tsx';
 import { HeadOrb } from '../ui/Offline.tsx';
 import { TimeGraphCanvas, type CanvasViewState } from './TimeGraphCanvas.ts';
@@ -886,14 +887,20 @@ function Stage({
                   Center pull
                   <input type="range" min="0" max="5" step="0.05" value={tw.you} onInput={(e) => updateTw({ you: +(e.target as HTMLInputElement).value }, { heat: true })} />
                 </label>
-                <label class="pgt-trow">
+                <div class="pgt-trow">
                   Background lines
-                  <select value={tw.lines} onChange={(e) => updateTw({ lines: (e.target as HTMLSelectElement).value as TimeSettings['lines'] })}>
-                    <option value="strong">Each person&apos;s closest</option>
-                    <option value="picked">Only active&apos;s</option>
-                    <option value="all">All, faint</option>
-                  </select>
-                </label>
+                  <Picker
+                    aria-label="Background lines"
+                    title="Background lines"
+                    value={tw.lines}
+                    onChange={(lines) => updateTw({ lines: lines as TimeSettings['lines'] })}
+                    options={[
+                      { value: 'strong', label: "Each person's closest" },
+                      { value: 'picked', label: "Only active's" },
+                      { value: 'all', label: 'All, faint' },
+                    ]}
+                  />
+                </div>
                 <label class="pgt-trow">
                   Offscreen edge markers
                   <input type="checkbox" checked={tw.edge} onChange={(e) => updateTw({ edge: (e.target as HTMLInputElement).checked })} />
@@ -902,14 +909,20 @@ function Stage({
                   Small map
                   <input type="checkbox" checked={tw.mini} onChange={(e) => updateTw({ mini: (e.target as HTMLInputElement).checked })} />
                 </label>
-                <label class="pgt-trow">
+                <div class="pgt-trow">
                   Wheel
-                  <select value={tw.wheel} onChange={(e) => updateTw({ wheel: (e.target as HTMLSelectElement).value as TimeSettings['wheel'] })}>
-                    <option value="auto">Mouse zooms, touchpad pans</option>
-                    <option value="zoom">Always zooms</option>
-                    <option value="pan">Always pans</option>
-                  </select>
-                </label>
+                  <Picker
+                    aria-label="Wheel behavior"
+                    title="Wheel behavior"
+                    value={tw.wheel}
+                    onChange={(wheel) => updateTw({ wheel: wheel as TimeSettings['wheel'] })}
+                    options={[
+                      { value: 'auto', label: 'Mouse zooms, touchpad pans' },
+                      { value: 'zoom', label: 'Always zooms' },
+                      { value: 'pan', label: 'Always pans' },
+                    ]}
+                  />
+                </div>
               </details>
             </aside>
           )}

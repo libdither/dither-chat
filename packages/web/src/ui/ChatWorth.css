@@ -32,7 +32,7 @@ button.cw-btn.cw-uncertain:hover {
   justify-content: center;
   width: 13px;
   height: 13px;
-  border-radius: 999px;
+  border-radius: 50%;
   background: color-mix(in oklab, var(--warn) 22%, transparent);
   color: var(--warn);
   font-size: 9.5px;

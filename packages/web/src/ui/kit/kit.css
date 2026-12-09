@@ -453,7 +453,15 @@
   max-width: 100%;
 }
 
+.kit-seg.wrap {
+  flex-wrap: wrap;
+}
+
 .kit-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   background: transparent;
   border: none;
   border-right: 1px solid var(--border);
@@ -479,6 +487,11 @@
   background: var(--accent-fill);
   color: var(--on-accent);
   font-weight: 600;
+}
+
+.kit-seg-btn.on.inherited {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .kit-seg-btn:disabled {

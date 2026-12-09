@@ -7,7 +7,7 @@
 | Job | What it runs | The same locally |
 |---|---|---|
 | `changes` | decides what the pull request needs (scripts/ci-changes.ts) | `git diff --name-only origin/main... \| bun scripts/ci-changes.ts` |
-| `typecheck` | tsc on every package's `src/` and `test/` (with `packages/web/tsconfig.test.json` keeping `src/` free of Bun globals) and `scripts/` at once (scripts/typecheck.ts), then the checks below: test hygiene, stylesheets, import cycles, unused code, Escape handlers, redraws | `bun run typecheck`, `bun run check:tests`, `bun run check:css`, `bun run check:cycles`, `bun run knip`, `bun run check:escape`, `bun run check:redraws` |
+| `typecheck` | tsc on every package's `src/` and `test/` (with `packages/web/tsconfig.test.json` keeping `src/` free of Bun globals) and `scripts/` at once (scripts/typecheck.ts), then the checks below: test hygiene, stylesheets, UI design-system guard, import cycles, unused code, Escape handlers, redraws | `bun run typecheck`, `bun run check:tests`, `bun run check:css`, `bun run check:ui`, `bun run check:cycles`, `bun run knip`, `bun run check:escape`, `bun run check:redraws` |
 | `test-hub` | the hub's tests but mail-load's, its files on 4 workers (`bun test --parallel=4`) | `bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts` |
 | `test-hub-mail` | the hub's mail-load tests (60k messages; 20 to 30 s, as long as the rest of the hub's) | `bun scripts/test-all.ts hub -- test/mail-load.test.ts` |
 | `test-packages` | every other package's tests, all at once | `bun scripts/test-all.ts --except hub` |

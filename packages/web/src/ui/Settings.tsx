@@ -33,7 +33,7 @@ import { followsArchive, globalPictures, PICTURE_LABELS, setFollowArchive, setGl
 import { SELF_NAME_OPTIONS, selfNameMode, selfPictureMode } from '../selfdisplay.ts';
 import { PICTURE_LAYOUTS, type SelfNameMode } from '@dither-chat/protocol';
 import { applyCallInput, myInput } from '../call.ts';
-import { Picker } from './kit/index.ts';
+import { Picker, Segmented } from './kit/index.ts';
 import { TranslateSettings } from './TranslateSettings.tsx';
 import { VersionInfo } from './Version.tsx';
 import './Settings.css';
@@ -359,16 +359,14 @@ export function SettingsPane() {
             <p class="set-help">Shown on day dividers between messages and on timestamps inside collapsed group activity.</p>
             <div class="set-rule">
               <span class="set-rule-label">Your name across chats</span>
-              <select
-                class="select"
+              <Picker
+                aria-label="Your name across chats"
+                title="Your name across chats"
                 data-track="settings: self name mode"
                 value={selfNameMode()}
-                onChange={(e) => setSelfNameMode((e.target as HTMLSelectElement).value as SelfNameMode)}
-              >
-                {SELF_NAME_OPTIONS.map((o) => (
-                  <option value={o.mode}>{o.label}</option>
-                ))}
-              </select>
+                onChange={(m) => setSelfNameMode(m as SelfNameMode)}
+                options={SELF_NAME_OPTIONS.map((o) => ({ value: o.mode, label: o.label }))}
+              />
             </div>
             <p class="set-help">
               {SELF_NAME_OPTIONS.find((o) => o.mode === selfNameMode())?.help}
@@ -395,23 +393,18 @@ export function SettingsPane() {
             </label>
             <div class="set-rule">
               <span class="set-rule-label">Open group or message in DMs</span>
-              <div class="level-picker">
-                {(
+              <Segmented
+                aria-label="Open group or message in DMs"
+                value={pref('elsewhereJumpKey') ?? 'shift'}
+                onChange={(k) => setPrefs({ elsewhereJumpKey: k })}
+                options={(
                   [
                     ['shift', 'Shift + click'],
                     ['ctrl', 'Ctrl + click'],
                     ['alt', 'Alt + click'],
                   ] as const
-                ).map(([k, label]) => (
-                  <button
-                    class={`chip-btn ${(pref('elsewhereJumpKey') ?? 'shift') === k ? 'on' : ''}`}
-                    data-track={`settings: elsewhere jump ${k}`}
-                    onClick={() => setPrefs({ elsewhereJumpKey: k })}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+                ).map(([k, label]) => ({ value: k, label, dataTrack: `settings: elsewhere jump ${k}` }))}
+              />
             </div>
             <p class="set-help">
               Clicking a group, earlier-messages row, or message inside a DM expands or collapses it; the button on its left opens it there. Hold{' '}
@@ -419,23 +412,18 @@ export function SettingsPane() {
             </p>
             <div class="set-rule">
               <span class="set-rule-label">Unread badges</span>
-              <div class="level-picker">
-                {(
+              <Segmented
+                aria-label="Unread badges"
+                value={pref('unreadBadges') ?? 'dots'}
+                onChange={(k) => setPrefs({ unreadBadges: k })}
+                options={(
                   [
                     ['dots', 'Quiet dots'],
                     ['off', 'Off'],
                     ['counts', 'App counts'],
                   ] as const
-                ).map(([k, label]) => (
-                  <button
-                    class={`chip-btn ${(pref('unreadBadges') ?? 'dots') === k ? 'on' : ''}`}
-                    data-track={`settings: unread badges ${k}`}
-                    onClick={() => setPrefs({ unreadBadges: k })}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+                ).map(([k, label]) => ({ value: k, label, dataTrack: `settings: unread badges ${k}` }))}
+              />
             </div>
             <p class="set-help">
               Quiet dots replaces raw unread counts from each app with subtle dots alongside the estimated time (~2m) and direct @ mentions. Switch to App counts to see raw numbers again, or Off to hide dots too.
@@ -454,18 +442,15 @@ export function SettingsPane() {
             <h3>Calls</h3>
             <div class="set-rule">
               <span class="set-rule-label">Connect through</span>
-              <div class="level-picker">
-                {(
-                  [
-                    ['bridge', 'The account'],
-                    ['direct', 'This device'],
-                  ] as const
-                ).map(([m, label]) => (
-                  <button class={`chip-btn ${pref('callMode') === m ? 'on' : ''}`} onClick={() => setPrefs({ callMode: m })}>
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <Segmented
+                aria-label="Connect through"
+                value={pref('callMode')}
+                onChange={(m) => setPrefs({ callMode: m })}
+                options={[
+                  { value: 'bridge' as const, label: 'The account' },
+                  { value: 'direct' as const, label: 'This device' },
+                ]}
+              />
             </div>
             <p class="set-help">
               {pref('callMode') === 'bridge'
@@ -542,24 +527,27 @@ function CallInputSettings() {
     <>
       <div class="set-rule">
         <span class="set-rule-label">Noise suppression</span>
-        <div class="level-picker">
-          {([true, false] as const).map((on) => (
-            <button class={`chip-btn ${input.noiseSuppression === on ? 'on' : ''}`} onClick={() => set({ ...input, noiseSuppression: on })}>
-              {on ? 'On' : 'Off'}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Noise suppression"
+          value={input.noiseSuppression}
+          onChange={(on) => set({ ...input, noiseSuppression: on })}
+          options={[
+            { value: true, label: 'On' },
+            { value: false, label: 'Off' },
+          ]}
+        />
       </div>
       <div class="set-rule">
         <span class="set-rule-label">Input sensitivity</span>
-        <div class="level-picker">
-          <button class={`chip-btn ${auto ? 'on' : ''}`} onClick={() => set({ ...input, sensitivity: 'auto' })}>
-            Automatic
-          </button>
-          <button class={`chip-btn ${!auto ? 'on' : ''}`} onClick={() => set({ ...input, sensitivity: auto ? -50 : input.sensitivity })}>
-            Set by hand
-          </button>
-        </div>
+        <Segmented
+          aria-label="Input sensitivity"
+          value={auto}
+          onChange={(isAuto) => set({ ...input, sensitivity: isAuto ? 'auto' : auto ? -50 : input.sensitivity })}
+          options={[
+            { value: true, label: 'Automatic' },
+            { value: false, label: 'Set by hand' },
+          ]}
+        />
       </div>
       {!auto && (
         <div class="set-rule">
@@ -573,13 +561,15 @@ function CallInputSettings() {
       <CallDevices />
       <div class="set-rule">
         <span class="set-rule-label">Call sounds</span>
-        <div class="level-picker">
-          {([true, false] as const).map((on) => (
-            <button class={`chip-btn ${(pref('callSounds') !== false) === on ? 'on' : ''}`} onClick={() => setPrefs({ callSounds: on })}>
-              {on ? 'On' : 'Off'}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Call sounds"
+          value={pref('callSounds') !== false}
+          onChange={(on) => setPrefs({ callSounds: on })}
+          options={[
+            { value: true, label: 'On' },
+            { value: false, label: 'Off' },
+          ]}
+        />
       </div>
       <p class="set-help">Someone joining or leaving, muting, a camera or a stream starting: Discord's own sounds when the hub has them, short chimes otherwise.</p>
     </>
@@ -633,12 +623,16 @@ function CallDevices() {
     return (
       <div class="set-rule">
         <span class="set-rule-label">{label}</span>
-        <select value={value ?? ''} onChange={(e) => set((e.target as HTMLSelectElement).value || undefined)} aria-label={label}>
-          <option value="">The browser's default</option>
-          {of.map((d, i) => (
-            <option value={d.deviceId}>{d.label || `${label} ${i + 1}`}</option>
-          ))}
-        </select>
+        <Picker
+          aria-label={label}
+          title={label}
+          value={value ?? ''}
+          onChange={(v) => set(v || undefined)}
+          options={[
+            { value: '', label: "The browser's default" },
+            ...of.map((d, i) => ({ value: d.deviceId, label: d.label || `${label} ${i + 1}` })),
+          ]}
+        />
       </div>
     );
   };

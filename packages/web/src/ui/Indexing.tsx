@@ -13,6 +13,7 @@ import { clock, dayLabel } from '../format.ts';
 import { api, db, go, metaRev, rev, toast } from '../state.ts';
 import { Modal, NetGlyph, showSection } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { Picker } from './kit/index.ts';
 import { Loading } from './Loader.tsx';
 import { MailKeepLazy } from './mail/lazy.tsx';
 import { describe, indexing } from '../indexjobs.ts';
@@ -82,19 +83,23 @@ function IndexDialog({ kind, id, onClose }: { kind: P.JobTargetKind; id: string;
         <div class="index-fields">
           <label class="job-field">
             <span>Repeat</span>
-            <select class="select" value={repeat === null ? '' : String(repeat)} onChange={(e) => setRepeat((e.target as HTMLSelectElement).value ? Number((e.target as HTMLSelectElement).value) : null)}>
-              {JOB_REPEATS.map((r) => (
-                <option value={r.hours === null ? '' : String(r.hours)}>{r.label}</option>
-              ))}
-            </select>
+            <Picker
+              aria-label="Repeat"
+              title="Repeat"
+              value={repeat}
+              onChange={setRepeat}
+              options={JOB_REPEATS.map((r) => ({ value: r.hours, label: r.label }))}
+            />
           </label>
           <label class="job-field">
             <span>Priority</span>
-            <select class="select" value={priority} onChange={(e) => setPriority((e.target as HTMLSelectElement).value as P.JobPriority)}>
-              {JOB_PRIORITIES.map((p) => (
-                <option value={p}>{PRIORITY_LABEL[p]}</option>
-              ))}
-            </select>
+            <Picker
+              aria-label="Priority"
+              title="Priority"
+              value={priority}
+              onChange={setPriority}
+              options={JOB_PRIORITIES.map((p) => ({ value: p, label: PRIORITY_LABEL[p] }))}
+            />
           </label>
         </div>
         <div class="btn-row index-actions">
@@ -208,19 +213,25 @@ function JobRow({ j, reload }: { j: P.JobView; reload: () => void }) {
       <div class="job-controls">
         <label class="job-field">
           <span>Repeat</span>
-          <select class="select" disabled={busy} value={j.repeatHours === null ? '' : String(j.repeatHours)} onChange={(e) => void patch({ repeatHours: (e.target as HTMLSelectElement).value ? Number((e.target as HTMLSelectElement).value) : null })}>
-            {repeats.map((r) => (
-              <option value={r.hours === null ? '' : String(r.hours)}>{r.label}</option>
-            ))}
-          </select>
+          <Picker
+            aria-label="Repeat"
+            title="Repeat"
+            disabled={busy}
+            value={j.repeatHours}
+            onChange={(repeatHours) => void patch({ repeatHours })}
+            options={repeats.map((r) => ({ value: r.hours, label: r.label }))}
+          />
         </label>
         <label class="job-field">
           <span>Priority</span>
-          <select class="select" disabled={busy} value={j.priority} onChange={(e) => void patch({ priority: (e.target as HTMLSelectElement).value as P.JobPriority })}>
-            {JOB_PRIORITIES.map((p) => (
-              <option value={p}>{PRIORITY_LABEL[p]}</option>
-            ))}
-          </select>
+          <Picker
+            aria-label="Priority"
+            title="Priority"
+            disabled={busy}
+            value={j.priority}
+            onChange={(priority) => void patch({ priority })}
+            options={JOB_PRIORITIES.map((p) => ({ value: p, label: PRIORITY_LABEL[p] }))}
+          />
         </label>
         <div class="job-buttons">
           {(j.state === 'running' || j.state === 'queued') && (

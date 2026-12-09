@@ -13,6 +13,7 @@ import { identityName, netName } from '../model.ts';
 import { absorbIdentities, api, db, go, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
 import type { MenuEntry } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
+import { Picker } from './kit/index.ts';
 import { Card } from './ProfileShell.tsx';
 import './Moderation.css';
 
@@ -248,15 +249,16 @@ export function LeaveCard({ kind, id, name, view, onCancel }: { kind: Kind; id: 
   return (
     <Card title={`Leave ${name}`} icon="back" class="pf-leave">
       {l.needsAdmin && (
-        <label class="pf-level">
+        <div class="pf-level">
           <span>{l.warning ?? 'You are its only admin: pick who becomes admin.'}</span>
-          <select class="select" value={next} onChange={(e) => setNext((e.target as HTMLSelectElement).value)}>
-            <option value="">Who becomes admin…</option>
-            {others.map((m) => (
-              <option value={m.identityId}>{who(m.identityId)}</option>
-            ))}
-          </select>
-        </label>
+          <Picker
+            value={next}
+            onChange={setNext}
+            aria-label="Who becomes admin"
+            placeholder="Who becomes admin…"
+            options={others.map((m) => ({ value: m.identityId, label: who(m.identityId) }))}
+          />
+        </div>
       )}
       {l.canForget && (
         <label class="pf-check">

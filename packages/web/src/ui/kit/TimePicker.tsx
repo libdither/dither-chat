@@ -1,6 +1,7 @@
 /**
- * Universal drag-and-click `<TimePicker>` and `<DateTimePicker>` built on `<Picker>` (`UI_DESIGN_PRINCIPLES.md`).
- * Replaces inconsistent browser `<input type="time">` and `<input type="datetime-local">` widgets across desktop and phone.
+ * Universal drag-and-click `<TimePicker>`, `<DatePicker>`, and `<DateTimePicker>` built on `<Picker>`
+ * (`UI_DESIGN_PRINCIPLES.md`). Replaces inconsistent browser `<input type="time">`, `<input type="date">`,
+ * and `<input type="datetime-local">` widgets across desktop and phone.
  */
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Icon } from '../icons.tsx';
@@ -11,9 +12,11 @@ import {
   buildHourOptions,
   buildMinuteOptions,
   combineDateAndTime,
+  formatLocalISODate,
   formatShortDate,
   formatTimeHM,
   monthCalendarCells,
+  parseLocalISODate,
   parseTimeHM,
   startOfLocalDay,
 } from './scrub.ts';
@@ -77,63 +80,56 @@ export function TimePicker({ value, onChange, minuteStep = 5, variant = 'box', d
   );
 }
 
-interface DateTimePickerProps {
-  /** Selected timestamp in epoch milliseconds. */
-  value: number;
-  onChange: (ts: number) => void;
-  min?: number;
-  max?: number;
-  minuteStep?: number;
-  variant?: 'box' | 'line';
-  disabled?: boolean;
-  'aria-label'?: string;
+interface CalendarPickerFieldProps {
+  /** Selected local midnight ms, or null if empty. */
+  selectedDayMs: number | null;
+  todayMs: number;
+  minDayMs?: number;
+  maxDayMs?: number;
+  variant: 'box' | 'line';
+  disabled: boolean;
+  ariaLabel: string;
+  placeholder?: string;
+  clearable?: boolean;
   class?: string;
+  onPickDay: (dayMs: number) => void;
+  onClear?: () => void;
 }
 
-export function DateTimePicker({
-  value,
-  onChange,
-  min,
-  max,
-  minuteStep = 5,
-  variant = 'box',
-  disabled = false,
-  'aria-label': ariaLabel = 'Date and time',
+function CalendarPickerField({
+  selectedDayMs,
+  todayMs,
+  minDayMs,
+  maxDayMs,
+  variant,
+  disabled,
+  ariaLabel,
+  placeholder,
+  clearable = false,
   class: cls,
-}: DateTimePickerProps) {
-  const todayMs = startOfLocalDay(Date.now());
-  const selectedDayMs = startOfLocalDay(value);
-  const d = new Date(value);
-  const hm = formatTimeHM(d.getHours(), d.getMinutes());
-
-  const minDayMs = min !== undefined ? startOfLocalDay(min) : undefined;
-  const maxDayMs = max !== undefined ? startOfLocalDay(max) : undefined;
-
-  const [viewMonth, setViewMonth] = useState(() => ({ year: d.getFullYear(), month: d.getMonth() }));
-  const [focusDayMs, setFocusDayMs] = useState(selectedDayMs);
+  onPickDay,
+  onClear,
+}: CalendarPickerFieldProps) {
+  const anchorMs = selectedDayMs ?? todayMs;
+  const anchorDate = new Date(anchorMs);
+  const [viewMonth, setViewMonth] = useState(() => ({ year: anchorDate.getFullYear(), month: anchorDate.getMonth() }));
+  const [focusDayMs, setFocusDayMs] = useState(anchorMs);
   const calGridRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const picked = new Date(selectedDayMs);
+    const picked = new Date(anchorMs);
     setViewMonth({ year: picked.getFullYear(), month: picked.getMonth() });
-    setFocusDayMs(selectedDayMs);
-  }, [selectedDayMs]);
+    setFocusDayMs(anchorMs);
+  }, [anchorMs]);
 
-  const dateOpts = useMemo(() => buildDateOptions(selectedDayMs, todayMs, minDayMs, maxDayMs, 30), [selectedDayMs, todayMs, minDayMs, maxDayMs]);
+  const dateOpts = useMemo(() => buildDateOptions(anchorMs, todayMs, minDayMs, maxDayMs, 30), [anchorMs, todayMs, minDayMs, maxDayMs]);
   const cells = useMemo(() => monthCalendarCells(viewMonth.year, viewMonth.month, minDayMs, maxDayMs), [viewMonth.year, viewMonth.month, minDayMs, maxDayMs]);
-
-  const clampTs = (ts: number) => {
-    let out = ts;
-    if (min !== undefined && out < min) out = min;
-    if (max !== undefined && out > max) out = max;
-    return out;
-  };
 
   const pickDay = (dayMs: number) => {
     const picked = new Date(dayMs);
     setViewMonth({ year: picked.getFullYear(), month: picked.getMonth() });
     setFocusDayMs(dayMs);
-    onChange(clampTs(combineDateAndTime(dayMs, hm)));
+    onPickDay(dayMs);
   };
 
   const shiftMonth = (delta: number) => {
@@ -175,87 +171,202 @@ export function DateTimePicker({
   const nextWeekMs = addLocalDays(todayMs, 7);
 
   return (
+    <Picker
+      value={selectedDayMs ?? -1}
+      options={dateOpts}
+      onChange={pickDay}
+      stepPx={22}
+      variant={variant}
+      disabled={disabled}
+      class={cls}
+      aria-label={ariaLabel}
+      title="Date (drag sideways to scrub days, click for calendar)"
+      placeholder={selectedDayMs !== null ? formatShortDate(selectedDayMs, todayMs) : (placeholder ?? 'Pick date')}
+      hideList
+      header={(close) => (
+        <div class="kit-cal">
+          <div class="kit-cal-quick">
+            {[
+              { label: 'Today', ms: todayMs },
+              { label: 'Tomorrow', ms: tomorrowMs },
+              { label: '+1 week', ms: nextWeekMs },
+            ].map((q) => {
+              const off = (minDayMs !== undefined && q.ms < minDayMs) || (maxDayMs !== undefined && q.ms > maxDayMs);
+              return (
+                <button
+                  key={q.label}
+                  type="button"
+                  class={`kit-cal-qbtn ${q.ms === selectedDayMs ? 'on' : ''}`}
+                  disabled={off}
+                  onClick={() => {
+                    pickDay(q.ms);
+                    close();
+                  }}
+                >
+                  {q.label}
+                </button>
+              );
+            })}
+            {clearable && selectedDayMs !== null && onClear && (
+              <button
+                type="button"
+                class="kit-cal-qbtn"
+                onClick={() => {
+                  onClear();
+                  close();
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          <div class="kit-cal-head">
+            <button type="button" class="kit-cal-nav" aria-label="Previous month" onClick={() => shiftMonth(-1)}>
+              <Icon name="chevronLeft" size={14} />
+            </button>
+            <span class="kit-cal-title">
+              {MONTH_NAMES[viewMonth.month]} {viewMonth.year}
+            </span>
+            <button type="button" class="kit-cal-nav" aria-label="Next month" onClick={() => shiftMonth(1)}>
+              <Icon name="chevronRight" size={14} />
+            </button>
+          </div>
+          <div class="kit-cal-dow">
+            {DOW.map((n) => (
+              <span key={n}>{n}</span>
+            ))}
+          </div>
+          <div ref={calGridRef} class="kit-cal-grid" role="grid" aria-label={`${MONTH_NAMES[viewMonth.month]} ${viewMonth.year}`} onKeyDown={onCalendarKeyDown}>
+            {cells.map((c) => {
+              const isSel = selectedDayMs !== null && c.dayStartMs === selectedDayMs;
+              const isToday = c.dayStartMs === todayMs;
+              const isFocus = c.dayStartMs === focusDayMs;
+              return (
+                <button
+                  key={c.dayStartMs}
+                  type="button"
+                  data-day={c.dayStartMs}
+                  data-kit-focus={isFocus ? '' : undefined}
+                  tabIndex={isFocus ? 0 : -1}
+                  disabled={c.disabled}
+                  aria-selected={isSel}
+                  class={`kit-cal-day ${!c.inMonth ? 'out' : ''} ${isSel ? 'on' : ''} ${isToday ? 'today' : ''}`}
+                  onFocus={() => setFocusDayMs(c.dayStartMs)}
+                  onClick={() => {
+                    pickDay(c.dayStartMs);
+                    close();
+                  }}
+                >
+                  {c.dayOfMonth}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    />
+  );
+}
+
+interface DatePickerProps {
+  /** Local ISO date `"YYYY-MM-DD"`, or `""` when unset. */
+  value: string;
+  onChange: (isoDate: string) => void;
+  min?: string;
+  max?: string;
+  placeholder?: string;
+  clearable?: boolean;
+  variant?: 'box' | 'line';
+  disabled?: boolean;
+  'aria-label'?: string;
+  class?: string;
+}
+
+export function DatePicker({
+  value,
+  onChange,
+  min,
+  max,
+  placeholder = 'Any date',
+  clearable = true,
+  variant = 'box',
+  disabled = false,
+  'aria-label': ariaLabel = 'Date',
+  class: cls,
+}: DatePickerProps) {
+  const todayMs = startOfLocalDay(Date.now());
+  const selectedDayMs = parseLocalISODate(value);
+  const minDayMs = parseLocalISODate(min) ?? undefined;
+  const maxDayMs = parseLocalISODate(max) ?? undefined;
+
+  return (
+    <CalendarPickerField
+      selectedDayMs={selectedDayMs}
+      todayMs={todayMs}
+      minDayMs={minDayMs}
+      maxDayMs={maxDayMs}
+      variant={variant}
+      disabled={disabled}
+      ariaLabel={ariaLabel}
+      placeholder={placeholder}
+      clearable={clearable}
+      class={cls}
+      onPickDay={(dayMs) => onChange(formatLocalISODate(dayMs))}
+      onClear={() => onChange('')}
+    />
+  );
+}
+
+interface DateTimePickerProps {
+  /** Selected timestamp in epoch milliseconds. */
+  value: number;
+  onChange: (ts: number) => void;
+  min?: number;
+  max?: number;
+  minuteStep?: number;
+  variant?: 'box' | 'line';
+  disabled?: boolean;
+  'aria-label'?: string;
+  class?: string;
+}
+
+export function DateTimePicker({
+  value,
+  onChange,
+  min,
+  max,
+  minuteStep = 5,
+  variant = 'box',
+  disabled = false,
+  'aria-label': ariaLabel = 'Date and time',
+  class: cls,
+}: DateTimePickerProps) {
+  const todayMs = startOfLocalDay(Date.now());
+  const selectedDayMs = startOfLocalDay(value);
+  const d = new Date(value);
+  const hm = formatTimeHM(d.getHours(), d.getMinutes());
+
+  const minDayMs = min !== undefined ? startOfLocalDay(min) : undefined;
+  const maxDayMs = max !== undefined ? startOfLocalDay(max) : undefined;
+
+  const clampTs = (ts: number) => {
+    let out = ts;
+    if (min !== undefined && out < min) out = min;
+    if (max !== undefined && out > max) out = max;
+    return out;
+  };
+
+  return (
     <span class={`kit-dt ${cls ?? ''}`} role="group" aria-label={ariaLabel}>
-      <Picker
-        value={selectedDayMs}
-        options={dateOpts}
-        onChange={pickDay}
-        stepPx={22}
+      <CalendarPickerField
+        selectedDayMs={selectedDayMs}
+        todayMs={todayMs}
+        minDayMs={minDayMs}
+        maxDayMs={maxDayMs}
         variant={variant}
         disabled={disabled}
-        aria-label={`${ariaLabel} date`}
-        title="Date (drag sideways to scrub days, click for calendar)"
-        placeholder={formatShortDate(selectedDayMs, todayMs)}
-        hideList
-        header={(close) => (
-          <div class="kit-cal">
-            <div class="kit-cal-quick">
-              {[
-                { label: 'Today', ms: todayMs },
-                { label: 'Tomorrow', ms: tomorrowMs },
-                { label: '+1 week', ms: nextWeekMs },
-              ].map((q) => {
-                const off = (minDayMs !== undefined && q.ms < minDayMs) || (maxDayMs !== undefined && q.ms > maxDayMs);
-                return (
-                  <button
-                    key={q.label}
-                    type="button"
-                    class={`kit-cal-qbtn ${q.ms === selectedDayMs ? 'on' : ''}`}
-                    disabled={off}
-                    onClick={() => {
-                      pickDay(q.ms);
-                      close();
-                    }}
-                  >
-                    {q.label}
-                  </button>
-                );
-              })}
-            </div>
-            <div class="kit-cal-head">
-              <button type="button" class="kit-cal-nav" aria-label="Previous month" onClick={() => shiftMonth(-1)}>
-                <Icon name="chevronLeft" size={14} />
-              </button>
-              <span class="kit-cal-title">
-                {MONTH_NAMES[viewMonth.month]} {viewMonth.year}
-              </span>
-              <button type="button" class="kit-cal-nav" aria-label="Next month" onClick={() => shiftMonth(1)}>
-                <Icon name="chevronRight" size={14} />
-              </button>
-            </div>
-            <div class="kit-cal-dow">
-              {DOW.map((n) => (
-                <span key={n}>{n}</span>
-              ))}
-            </div>
-            <div ref={calGridRef} class="kit-cal-grid" role="grid" aria-label={`${MONTH_NAMES[viewMonth.month]} ${viewMonth.year}`} onKeyDown={onCalendarKeyDown}>
-              {cells.map((c) => {
-                const isSel = c.dayStartMs === selectedDayMs;
-                const isToday = c.dayStartMs === todayMs;
-                const isFocus = c.dayStartMs === focusDayMs;
-                return (
-                  <button
-                    key={c.dayStartMs}
-                    type="button"
-                    data-day={c.dayStartMs}
-                    data-kit-focus={isFocus ? '' : undefined}
-                    tabIndex={isFocus ? 0 : -1}
-                    disabled={c.disabled}
-                    aria-selected={isSel}
-                    class={`kit-cal-day ${!c.inMonth ? 'out' : ''} ${isSel ? 'on' : ''} ${isToday ? 'today' : ''}`}
-                    onFocus={() => setFocusDayMs(c.dayStartMs)}
-                    onClick={() => {
-                      pickDay(c.dayStartMs);
-                      close();
-                    }}
-                  >
-                    {c.dayOfMonth}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        ariaLabel={`${ariaLabel} date`}
+        onPickDay={(dayMs) => onChange(clampTs(combineDateAndTime(dayMs, hm)))}
       />
       <TimePicker value={hm} onChange={(nextHm) => onChange(clampTs(combineDateAndTime(selectedDayMs, nextHm)))} minuteStep={minuteStep} variant={variant} disabled={disabled} aria-label={`${ariaLabel} time`} />
     </span>

@@ -8,7 +8,7 @@
 }
 .call-av.square {
   --ring-r: calc(var(--s, 40px) * 0.3 + var(--ring-out, 4px));
-  border-radius: calc(var(--s, 40px) * 0.3);
+  border-radius: var(--radius-sm);
 }
 .call-av > .avatar {
   display: block;

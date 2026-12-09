@@ -10,6 +10,7 @@ import { answer, attnState, fetchLoudness, forgetLearned, loadAttention, sendWhy
 import { go } from '../state.ts';
 import { showSection } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { DatePicker, Segmented } from './kit/index.ts';
 import { Sheet } from './Sheet.tsx';
 import './loudness.css';
 
@@ -169,10 +170,10 @@ export function WhyFollowUp() {
           ))}
         </div>
         <input class="input" placeholder="Or say it in your words (read on the hub's machine only)" value={text} onInput={(e) => setText((e.target as HTMLInputElement).value)} />
-        <label class="loud-until">
+        <div class="loud-until">
           <span>Until (optional)</span>
-          <input class="input" type="date" value={until} onInput={(e) => setUntil((e.target as HTMLInputElement).value)} />
-        </label>
+          <DatePicker aria-label="Until date" value={until} onChange={setUntil} placeholder="No end date" />
+        </div>
         <div class="loud-actions">
           <button class="btn" onClick={close}>
             Skip
@@ -188,13 +189,13 @@ export function WhyFollowUp() {
 
 function Choice<T extends string>({ value, options, onPick, label }: { value: T; options: [T, string][]; onPick: (v: T) => void; label: string }) {
   return (
-    <div class="level-picker" role="radiogroup" aria-label={label}>
-      {options.map(([v, text]) => (
-        <button class={`chip-btn ${value === v ? 'on' : ''}`} role="radio" aria-checked={value === v} onClick={() => onPick(v)}>
-          {text}
-        </button>
-      ))}
-    </div>
+    <Segmented
+      role="radiogroup"
+      aria-label={label}
+      value={value}
+      onChange={onPick}
+      options={options.map(([v, text]) => ({ value: v, label: text }))}
+    />
   );
 }
 

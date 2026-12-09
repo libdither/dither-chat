@@ -22,7 +22,7 @@ export type { PickerOption };
 let activePickerClose: (() => void) | null = null;
 let nextPickerListId = 0;
 
-interface PickerProps<T> {
+export interface PickerProps<T> {
   value: T;
   options: readonly PickerOption<T>[];
   /** Called on commit or scrub; `wrapDelta` is non-zero when a `wrap` scrub/arrow step crossed the end boundary. */

@@ -10,9 +10,11 @@ import {
   clampPopover,
   classifyDrag,
   combineDateAndTime,
+  formatLocalISODate,
   formatShortDate,
   formatTimeHM,
   monthCalendarCells,
+  parseLocalISODate,
   parseTimeHM,
   startOfLocalDay,
   stepIndex,
@@ -123,5 +125,10 @@ describe('time and date helpers', () => {
     const d = new Date(combined);
     expect(d.getHours()).toBe(14);
     expect(d.getMinutes()).toBe(35);
+
+    expect(formatLocalISODate(today)).toBe('2026-12-06');
+    expect(parseLocalISODate('2026-12-06')).toBe(today);
+    expect(parseLocalISODate('')).toBeNull();
+    expect(parseLocalISODate('2026-02-31')).toBeNull();
   });
 });

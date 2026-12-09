@@ -176,7 +176,7 @@
     font-weight: 600;
     color: var(--accent);
     padding: 3px 8px;
-    border-radius: 99px;
+    border-radius: var(--radius-sm);
     background: color-mix(in oklab, var(--accent) 12%, transparent);
   }
   .tg-session-ask {

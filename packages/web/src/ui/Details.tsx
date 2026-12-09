@@ -5,6 +5,7 @@ import { AUTOMATIC, AUTOMATIC_HELP, RULE_HELP, authorName, communitiesOf, convLa
 import { accountsRev, api, convNamesRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, openProfile, rulesRev, setRule, spacesRev } from '../state.ts';
 import { AccountChip, Avatar, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { LazyPicker } from './kit/lazy.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { detailsShown, showDetails } from './Pager.ts';
 import { openConv } from '../opening.ts';
@@ -278,20 +279,19 @@ export function PersonDetails({ personId }: { personId: string }) {
             </div>
           ))}
           {merging ? (
-            <select
-              class="select"
-              onChange={(e) => {
-                const from = (e.target as HTMLSelectElement).value;
+            <LazyPicker
+              value=""
+              scrub={false}
+              aria-label={`Merge which person into ${p.name}`}
+              placeholder={`Merge which person into ${p.name}?`}
+              options={others.map((o) => ({
+                value: o.id,
+                label: `${o.name} (${o.identityIds.map((x) => db.identities.get(x)?.network).filter(Boolean).join(', ')})`,
+              }))}
+              onChange={(from) => {
                 if (from) api('/api/persons/merge', { body: { into: p.id, from } }).then(() => setMerging(false));
               }}
-            >
-              <option value="">Merge which person into {p.name}?</option>
-              {others.map((o) => (
-                <option value={o.id}>
-                  {o.name} ({o.identityIds.map((x) => db.identities.get(x)?.network).filter(Boolean).join(', ')})
-                </option>
-              ))}
-            </select>
+            />
           ) : (
             <button class="btn ghost small" onClick={() => setMerging(true)}>
               <Icon name="merge" size={13} /> Merge another identity in

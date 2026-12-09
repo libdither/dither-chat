@@ -9,6 +9,7 @@ import { memo, sameProps } from './memo.ts';
 import { AccountChip, Avatar, Count, Empty, Modal, NetBadge } from './bits.tsx';
 import { dragProps, dropClass } from './dnd.tsx';
 import { Icon } from './icons.tsx';
+import { Segmented } from './kit/index.ts';
 import { HeadOrb } from './Offline.tsx';
 import { dropPlace } from './Organize.tsx';
 import { openPlaceMenu } from './menus.tsx';
@@ -173,11 +174,17 @@ function PlaceCategories({ place: p, onClose }: { place: Place; onClose: () => v
                 {r?.override != null && ' · your choice'}
               </small>
             </span>
-            <span class="level-picker">
-              <button class={`chip-btn ${r?.override === true ? 'on' : ''}`} onClick={() => set(c.id, true)}>Yes</button>
-              <button class={`chip-btn ${r?.override === false ? 'on' : ''}`} onClick={() => set(c.id, false)}>No</button>
-              <button class={`chip-btn ${r?.override == null ? 'on' : ''}`} onClick={() => set(c.id, null)}>Auto{r?.override == null && yes ? ' (yes)' : ''}</button>
-            </span>
+            <Segmented
+              compact
+              aria-label={`Include in ${c.name}`}
+              value={r?.override ?? null}
+              onChange={(v) => set(c.id, v)}
+              options={[
+                { value: true as boolean | null, label: 'Yes' },
+                { value: false as boolean | null, label: 'No' },
+                { value: null as boolean | null, label: `Auto${r?.override == null && yes ? ' (yes)' : ''}` },
+              ]}
+            />
           </div>
         );
       })}
@@ -322,19 +329,28 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
           <Icon name="search" size={15} />
           <input placeholder="Filter by name, topic or category" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
         </div>
-        <div class="level-picker" role="group" aria-label="Order">
-          {SORTS.map((s) => (
-            <button class={`chip-btn ${sort === s.id ? 'on' : ''}`} onClick={() => setPrefs({ directorySort: s.id })}>
-              {s.label}
-            </button>
-          ))}
-        </div>
-        <div class="level-picker" role="group" aria-label="Network">
-          {NETWORKS.map((n) => (
-            <button class={`chip-btn ${net === n ? 'on' : ''}`} onClick={() => setNet(net === n ? null : n)}>
-              <NetBadge network={n} size={14} /> {netName(n)}
-            </button>
-          ))}
+        <Segmented
+          aria-label="Order"
+          wrap
+          value={sort}
+          onChange={(s) => setPrefs({ directorySort: s })}
+          options={SORTS.map((s) => ({ value: s.id, label: s.label }))}
+        />
+        <div class="btn-row" role="group" aria-label="Network">
+          <Segmented
+            aria-label="Network filter"
+            wrap
+            value={net}
+            onChange={(n) => setNet(net === n ? null : n)}
+            options={NETWORKS.map((n) => ({
+              value: n,
+              label: (
+                <>
+                  <NetBadge network={n} size={14} /> {netName(n)}
+                </>
+              ),
+            }))}
+          />
           <button class={`chip-btn ${showHidden ? 'on' : ''}`} onClick={() => setShowHidden(!showHidden)}>
             <Icon name="eye" size={13} /> Hidden
           </button>

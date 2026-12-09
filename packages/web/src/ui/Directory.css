@@ -114,7 +114,7 @@
   }
   .cat-chip {
     padding: 1px 8px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: color-mix(in srgb, var(--cat) 18%, transparent);
     color: color-mix(in srgb, var(--cat) 70%, var(--text));
     font-size: 11.5px;

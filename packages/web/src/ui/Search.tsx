@@ -8,6 +8,7 @@ import { absorbIdentities, api, back, db, go, identitiesRev, mailRev, metaRev, o
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { DatePicker } from './kit/index.ts';
 import { HeadOrb } from './Offline.tsx';
 import { homeRoute } from '../opening.ts';
 import { Menuable } from './ContextMenu.tsx';
@@ -199,14 +200,14 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
                 </button>
               ))}
               <div class="search-pick-dates">
-                <label>
+                <div>
                   <span>After</span>
-                  <input class="input" type="date" value={searchOp(q, 'after') ?? ''} onChange={(e) => set(setOps(q, { during: null, after: (e.target as HTMLInputElement).value || null }))} />
-                </label>
-                <label>
+                  <DatePicker aria-label="After date" value={searchOp(q, 'after') ?? ''} onChange={(v) => set(setOps(q, { during: null, after: v || null }))} placeholder="Any date" />
+                </div>
+                <div>
                   <span>Before</span>
-                  <input class="input" type="date" value={searchOp(q, 'before') ?? ''} onChange={(e) => set(setOps(q, { during: null, before: (e.target as HTMLInputElement).value || null }))} />
-                </label>
+                  <DatePicker aria-label="Before date" value={searchOp(q, 'before') ?? ''} onChange={(v) => set(setOps(q, { during: null, before: v || null }))} placeholder="Any date" />
+                </div>
               </div>
             </div>
           )}

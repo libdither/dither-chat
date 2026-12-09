@@ -12,6 +12,7 @@ import { netName } from '../model.ts';
 import { api, eventHooks, go, toast } from '../state.ts';
 import { Avatar, Empty, Modal, NetBadge, openAdversarial } from '../ui/bits.tsx';
 import { Icon } from '../ui/icons.tsx';
+import { Segmented } from '../ui/kit/index.ts';
 import { Loading } from '../ui/Loader.tsx';
 import { compareRanked, components, nextCardAfterRemoval, pairCloseness, type SortBy } from './merge.ts';
 import { hashPictures } from './pictures.ts';
@@ -506,19 +507,16 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
               <Icon name="search" size={15} />
               <input placeholder="Find by name or handle" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} aria-label="Find by name or handle" />
             </div>
-            <div class="level-picker" role="group" aria-label="Show">
-              {(
-                [
-                  ['all', `All ${all.length}`],
-                  ['strong', `Over ${pct(MATCH_STRONG)} ${strong.length}`],
-                  ['groups', `Groups ${groups.length}`],
-                ] as const
-              ).map(([k, label]) => (
-                <button class={`chip-btn ${filter === k ? 'on' : ''}`} aria-pressed={filter === k} onClick={() => setFilter(k)}>
-                  {label}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              aria-label="Show"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: 'all' as const, label: `All ${all.length}` },
+                { value: 'strong' as const, label: `Over ${pct(MATCH_STRONG)} ${strong.length}` },
+                { value: 'groups' as const, label: `Groups ${groups.length}` },
+              ]}
+            />
             {circleCount > 0 && circleCount < all.length && (
               <button
                 class={`chip-btn ${circleOnly ? 'on' : ''}`}
@@ -529,19 +527,16 @@ export default function SamePerson({ onBack }: { onBack: () => void }) {
                 In your circle {circleCount}
               </button>
             )}
-            <div class="level-picker" role="group" aria-label="Sort by">
-              {(
-                [
-                  ['relevance', 'Relevant', 'Mix of how likely and how close they are to you'],
-                  ['closest', 'Closest', 'People you talk to most first'],
-                  ['odds', 'Most likely', 'Highest match chance first, in bands'],
-                ] as const
-              ).map(([k, label, tip]) => (
-                <button class={`chip-btn ${sort === k ? 'on' : ''}`} aria-pressed={sort === k} title={tip} onClick={() => pickSort(k)}>
-                  {label}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              aria-label="Sort by"
+              value={sort}
+              onChange={pickSort}
+              options={[
+                { value: 'relevance' as const, label: 'Relevant', title: 'Mix of how likely and how close they are to you' },
+                { value: 'closest' as const, label: 'Closest', title: 'People you talk to most first' },
+                { value: 'odds' as const, label: 'Most likely', title: 'Highest match chance first, in bands' },
+              ]}
+            />
             {strong.length > 1 && (
               <button class="btn small" onClick={() => setReview(true)}>
                 <Icon name="merge" size={14} /> Merge all over {pct(MATCH_STRONG)}…

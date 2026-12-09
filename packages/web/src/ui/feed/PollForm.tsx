@@ -7,6 +7,7 @@ import type * as P from '@dither-chat/protocol';
 import type { PostRules } from '@dither-chat/protocol/compose';
 import { pollLengthLabel } from '@dither-chat/protocol/postpoll';
 import { Icon } from '../icons.tsx';
+import { Picker } from '../kit/index.ts';
 
 type PollRules = NonNullable<PostRules['poll']>;
 
@@ -48,14 +49,17 @@ export function PollForm({ poll, rules, onChange, onRemove, disabled }: { poll: 
           )}
         </div>
       ))}
-      <label class="compose-poll-length">
+      <div class="compose-poll-length">
         <Icon name="clock" size={13} /> Runs for
-        <select value={poll.minutes} aria-label="How long the poll runs" onChange={(e) => onChange({ ...poll, minutes: Number((e.currentTarget as HTMLSelectElement).value) })} disabled={disabled}>
-          {rules.lengths.map((m) => (
-            <option value={m}>{pollLengthLabel(m)}</option>
-          ))}
-        </select>
-      </label>
+        <Picker
+          aria-label="How long the poll runs"
+          title="How long the poll runs"
+          disabled={disabled}
+          value={poll.minutes}
+          onChange={(minutes) => onChange({ ...poll, minutes })}
+          options={rules.lengths.map((m) => ({ value: m, label: pollLengthLabel(m) }))}
+        />
+      </div>
     </div>
   );
 }
