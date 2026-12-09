@@ -18,7 +18,7 @@ import type { Triage } from './triage.ts';
 import { gatherOutcomes, type Outcome } from './labels.ts';
 import { jobFailed } from './errors.ts';
 import { buildImplicitFromOutcomes } from './retrain-core.ts';
-import { acquireRetrainThread, releaseRetrainThread, RetrainStopped, type RetrainThread } from './retrain.ts';
+import { acquireRetrainThread, isClosedDbError, releaseRetrainThread, RetrainStopped, type RetrainThread } from './retrain.ts';
 
 type Row = Record<string, any>;
 const HOUR = 3_600_000;
@@ -73,6 +73,8 @@ export class TriageVotes {
   readonly others: OtherVotes[] = [];
   /** Told of a mark taken by a route of its own (mail's vote), so the loudness scale learns it too (main.ts). */
   onMark: ((messageId: string, marks: P.TriageMarks) => void) | null = null;
+  /** Called after an off-main-thread retrain saves a new model, so listeners (e.g. HubServer) can push the fresh policy. */
+  onLearned: ((policy: P.TriagePolicyView) => void) | null = null;
 
   constructor(
     private store: Store,
@@ -102,12 +104,22 @@ export class TriageVotes {
   stop() {
     if (this.stopped) return;
     this.stopped = true;
+    const dirty = !!(this.debounceTimer || this.pendingLearn || this.learnRunning);
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
     this.pendingLearn = null;
     this.resolveLearnWaiters();
+    if (dirty) {
+      // Clear `learnedAt` before stopping so pending/in-flight marks trigger an immediate refit on the next startup.
+      this.state = { ...this.state, learnedAt: null };
+      try {
+        this.store.setTriagePolicy(this.state);
+      } catch (e) {
+        if (!isClosedDbError(e)) throw e;
+      }
+    }
     releaseRetrainThread(this.store, this.retrain);
   }
 
@@ -336,8 +348,9 @@ export class TriageVotes {
       if (this.stopped) return;
       this.state = { ...this.state, model, learnedAt: now, lastReason: reason };
       this.save();
+      if (this.onLearned) this.onLearned(this.view(now, ex));
     } catch (e) {
-      if (e instanceof RetrainStopped || this.stopped || /closed/i.test(String(e))) return;
+      if (e instanceof RetrainStopped || this.stopped || isClosedDbError(e)) return;
       console.error('triage: could not learn', e);
       jobFailed('triage: learn', e);
     }
@@ -356,10 +369,11 @@ export class TriageVotes {
    * this answers with what was last worked out, and with nothing until the first time.
    */
   preview(now = Date.now()): P.TriagePolicyView['preview'] {
+    if (this.stopped) return this.previewCache?.rows ?? [];
     if (!this.previewBusy && (!this.previewCache || now - this.previewCache.at >= PREVIEW_EVERY || now < this.previewCache.at)) {
       this.previewBusy = this.refreshPreview(now)
         // The hub stopping while it reads is not worth a line.
-        .catch((e) => /closed/i.test(String(e)) || (console.error('triage: the list preview could not be worked out', e), jobFailed('triage: list preview', e)))
+        .catch((e) => this.stopped || isClosedDbError(e) || (console.error('triage: the list preview could not be worked out', e), jobFailed('triage: list preview', e)))
         .finally(() => (this.previewBusy = null));
     }
     return this.previewCache?.rows ?? [];
@@ -375,6 +389,7 @@ export class TriageVotes {
 
   /** Work the preview out now, `stepHours` of decisions at a time with room for everything else between. */
   async refreshPreview(now = Date.now(), days = 7, stepHours = 6, pause: () => Promise<unknown> = () => new Promise((r) => setTimeout(r, 5))): Promise<P.TriagePolicyView['preview']> {
+    if (this.stopped) return [];
     const q = this.store.db.query(
       `SELECT m.conversation_id AS conv, CAST(t.created_at / ${DAY} AS INTEGER) AS day, MAX(t.score) AS score
        FROM triage t INDEXED BY triage_created JOIN message m ON m.id = t.message_id
@@ -384,12 +399,14 @@ export class TriageVotes {
     const best = new Map<string, number>();
     const step = stepHours * HOUR;
     for (let from = now - days * DAY; from < now; from += step) {
+      if (this.stopped) return [];
       for (const r of q.all(from, Math.min(now, from + step), LIST_LEVELS[0]) as Row[]) {
         const k = `${r.conv}|${r.day}`;
         if ((best.get(k) ?? 0) < r.score) best.set(k, r.score);
       }
       await pause();
     }
+    if (this.stopped) return [];
     const scores = [...best.values()];
     const rows = LIST_LEVELS.map((level) => ({ level, perDay: Math.round((scores.filter((s) => s >= level).length / days) * 10) / 10 }));
     this.previewCache = { at: now, rows };

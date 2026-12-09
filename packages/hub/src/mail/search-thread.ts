@@ -49,6 +49,7 @@ export class MailSearchThread {
   private lastId = 0;
   private waiting = new Map<number, Waiting>();
   private broken: string | null = null;
+  private stopped = false;
   /** For tests: the ids of the latest searches the worker ran, and of those it skipped. */
   readonly ran: number[] = [];
   readonly skipped: number[] = [];
@@ -66,7 +67,11 @@ export class MailSearchThread {
   }
 
   get usingWorker(): boolean {
-    return this.broken === null;
+    return this.broken === null && !this.stopped;
+  }
+
+  get isStopped(): boolean {
+    return this.stopped;
   }
 
   get lastAsked(): number {
@@ -74,6 +79,7 @@ export class MailSearchThread {
   }
 
   search(ask: MailSearchAsk, o: { signal?: AbortSignal } = {}): Promise<LocalMailSearchResult> {
+    if (this.stopped) return Promise.reject(new Error('mail search stopped'));
     if (o.signal?.aborted) return Promise.reject(new MailSearchCalledOff());
     if (this.broken) return Promise.resolve(this.here(ask));
     const id = this.nextId();
@@ -89,7 +95,7 @@ export class MailSearchThread {
 
   /** For tests: keeps the worker busy until the returned release function is called. */
   hold(): Promise<() => void> {
-    if (this.broken) return Promise.reject(new Error(`mail search worker unavailable: ${this.broken}`));
+    if (this.broken || this.stopped) return Promise.reject(new Error(`mail search worker unavailable: ${this.stopped ? 'stopped' : this.broken}`));
     const gate = new SharedArrayBuffer(4);
     const release = () => (Atomics.store(new Int32Array(gate), 0, 1), Atomics.notify(new Int32Array(gate), 0));
     return new Promise((resolve) => {
@@ -99,6 +105,7 @@ export class MailSearchThread {
   }
 
   stop() {
+    this.stopped = true;
     this.worker?.terminate();
     this.worker = null;
     this.holding = null;
@@ -127,6 +134,7 @@ export class MailSearchThread {
   }
 
   private post(m: MailSearchWorkerIn) {
+    if (this.stopped) return;
     this.worker ??= this.startWorker();
     this.worker.postMessage(m);
   }
@@ -145,6 +153,7 @@ export class MailSearchThread {
   }
 
   private heard(m: MailSearchWorkerOut) {
+    if (this.stopped) return;
     if (m.t === 'opened') return;
     if (m.t === 'holding') return void (this.holding?.(), (this.holding = null));
     if (m.t === 'broken') {

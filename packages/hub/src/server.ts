@@ -373,6 +373,7 @@ export class HubServer {
   private flushTimer?: Timer;
   private pruneTimer?: Timer;
   private stopped = false;
+  private detachVotes?: () => void;
   private rescoringRules = false;
   private rescoreRulesAgain = false;
   private uploads: Uploads;
@@ -630,6 +631,17 @@ export class HubServer {
       const cid = w.conversationId;
       if (cid) queueMicrotask(() => this.opts.onSavedReminder?.({ title: w.title, body: w.body, conversationId: cid, messageId: r.messageId }));
     };
+    if (opts.votes) {
+      const prev = opts.votes.onLearned;
+      const onLearned = (policy: P.TriagePolicyView) => {
+        prev?.(policy);
+        if (!this.stopped && this.clients.size > 0) this.broadcast([{ t: 'triagePolicy', policy }]);
+      };
+      opts.votes.onLearned = onLearned;
+      this.detachVotes = () => {
+        if (opts.votes?.onLearned === onLearned) opts.votes.onLearned = prev;
+      };
+    }
     this.clicks = new ClickCounts(store.db);
     this.usage = new UsageStore(store.db, (changed, removed, all) => {
       const a = this.opts.attention;
@@ -811,8 +823,7 @@ export class HubServer {
     this.closeness.stop();
     this.searchThread?.stop();
     this.bootstrapThread.stop();
-    this.opts.votes?.stop();
-    this.opts.loud?.stop();
+    this.detachVotes?.();
     this.collector.stop();
     // The last frame carries presence held for coalescing too, so the journal a clean stop closes has it.
     this.flush(true);
@@ -1124,7 +1135,9 @@ export class HubServer {
           this.dropClient(c, 1008, 'slow consumer');
           continue;
         }
-        c.send(frame);
+        if (c.send(frame) === 0) {
+          this.dropClient(c, 1008, 'send dropped');
+        }
       } catch {
         this.dropClient(c, 1011, 'send failed');
       }
@@ -1136,7 +1149,8 @@ export class HubServer {
     this.clients.delete(c);
     if (hadWatch) this.queue.watchChanged();
     try {
-      c.close?.(code, reason);
+      if (typeof c.terminate === 'function') c.terminate();
+      else c.close?.(code, reason);
     } catch {}
   }
 

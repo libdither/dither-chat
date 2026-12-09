@@ -1,7 +1,12 @@
 /** src/marks.ts: the two toggles on a decision, and the one function that posts a mark and applies the hub's answer. */
-import { expect, test } from 'bun:test';
+import { expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { alertToggle, isTier, lessToggle, oldVote, sendMark, withMarks, type MarkAnswer, type MarkDeps } from '../src/marks.ts';
+import { eventHooks } from '../src/store.ts';
+import { stateMock } from './fixtures/state.ts';
+
+mock.module('../src/state.ts', stateMock);
+const { triagePolicy } = await import('../src/triage.ts');
 
 const triage = (decision: P.TriageDecision, marks?: P.TriageMarks, feedback: P.NotifyTier | null = null): P.TriageView => ({ decision, score: 0.5, reasons: [], decidedBy: 'model', feedback, ...(marks ? { marks } : {}) });
 
@@ -148,4 +153,22 @@ test('a vote from before the tiers is said by its old name, and never for mail\'
   // Mail keeps "Less like this" in the old vote's field: it is the tick, not history.
   expect(oldVote(triage('digest', { less: true }, 'drop'))).toBe(null);
   expect(oldVote(triage('digest', { less: true }, 'push'))).toBe('Voted Important before the tiers');
+});
+
+test('triagePolicy signal updates when hub pushes a triagePolicy WS event after a deferred mark', () => {
+  const policy = {
+    factors: [],
+    rejected: [],
+    votes: 3,
+    errors: 0,
+    baseline: 2,
+    thresholds: { alert: 0.5, important: 0.6 },
+    bars: { direct: 0.05, other: 0.2 },
+    preview: [],
+    learnedAt: 1_750_000_000_000,
+    lastReason: 'a mark',
+  } satisfies P.TriagePolicyView;
+  triagePolicy.value = null;
+  for (const h of eventHooks) h({ t: 'triagePolicy', policy });
+  expect(triagePolicy.peek()).toEqual(policy);
 });

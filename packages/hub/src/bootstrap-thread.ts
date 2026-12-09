@@ -83,6 +83,7 @@ export class BootstrapThread {
   private readonly mediaMode: MediaMode;
   /** Why the worker is not used (in-memory DB, custom media signer, or open error): builds on the main thread instead. */
   private broken: string | null = null;
+  private stopped = false;
   /** For tests: the ids of the latest bootstraps the worker ran, and of those it skipped. */
   readonly ran: number[] = [];
   readonly skipped: number[] = [];
@@ -96,7 +97,11 @@ export class BootstrapThread {
 
   /** Whether requests will offload to the read-only worker thread rather than running inline. */
   get usingWorker(): boolean {
-    return this.broken === null;
+    return this.broken === null && !this.stopped;
+  }
+
+  get isStopped(): boolean {
+    return this.stopped;
   }
 
   /** For tests: the id the latest worker bootstrap got. */
@@ -105,6 +110,7 @@ export class BootstrapThread {
   }
 
   run(ask: BootstrapAsk, o: { signal?: AbortSignal } = {}): Promise<BootstrapDbResult> {
+    if (this.stopped) return Promise.reject(new Error('bootstrap stopped'));
     if (o.signal?.aborted) return Promise.reject(new BootstrapCalledOff());
     // Fall back to main thread for :memory: DBs, worker failure, or tests that stub `store.bootstrap`.
     if (this.broken || Object.hasOwn(this.d.store, 'bootstrap')) return Promise.resolve(this.here(ask));
@@ -121,7 +127,7 @@ export class BootstrapThread {
 
   /** For tests: keeps the worker busy until the returned release function is called. */
   hold(): Promise<() => void> {
-    if (this.broken) return Promise.reject(new Error(`bootstrap worker unavailable: ${this.broken}`));
+    if (this.broken || this.stopped) return Promise.reject(new Error(`bootstrap worker unavailable: ${this.stopped ? 'stopped' : this.broken}`));
     const gate = new SharedArrayBuffer(4);
     const release = () => (Atomics.store(new Int32Array(gate), 0, 1), Atomics.notify(new Int32Array(gate), 0));
     return new Promise((resolve) => {
@@ -131,6 +137,7 @@ export class BootstrapThread {
   }
 
   stop() {
+    this.stopped = true;
     this.worker?.terminate();
     this.worker = null;
     this.holding = null;
@@ -159,6 +166,7 @@ export class BootstrapThread {
   }
 
   private post(m: BootstrapWorkerIn) {
+    if (this.stopped) return;
     this.worker ??= this.startWorker();
     this.worker.postMessage(m);
   }
@@ -181,6 +189,7 @@ export class BootstrapThread {
   }
 
   private heard(m: BootstrapWorkerOut) {
+    if (this.stopped) return;
     if (m.t === 'opened') return;
     if (m.t === 'holding') return void (this.holding?.(), (this.holding = null));
     if (m.t === 'broken') {

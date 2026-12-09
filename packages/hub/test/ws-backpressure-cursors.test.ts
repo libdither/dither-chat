@@ -110,6 +110,68 @@ describe('WebSocket broadcast backpressure and error isolation', () => {
     expect(closed).toContainEqual({ who: 'broken', code: 1011, reason: 'send failed' });
     expect(received.length).toBe(1);
   });
+
+  test('drops clients when send() returns 0 and prefers terminate() over close()', () => {
+    const dir = memTempDir('dither-ws-terminate-');
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const store = new Store(':memory:', mediaSigner('s'));
+    const { server } = startHub(store, dir);
+    server.wsMaxBufferedBytes = 1024;
+
+    const clients = (server as unknown as { clients: Set<ServerWebSocket<any>> }).clients;
+    const events: string[] = [];
+    // 1. Socket with terminate() whose send() returns 0 (Bun dropped the frame).
+    const droppedWithTerminate = {
+      data: { kind: 'client' },
+      getBufferedAmount: () => 0,
+      send: () => 0,
+      terminate: () => events.push('dropped:terminate'),
+      close: () => events.push('dropped:close'),
+    } as unknown as ServerWebSocket<any>;
+    // 2. Slow socket with terminate() exceeding wsMaxBufferedBytes.
+    const slowWithTerminate = {
+      data: { kind: 'client' },
+      getBufferedAmount: () => 4096,
+      send: () => 10,
+      terminate: () => events.push('slow:terminate'),
+      close: () => events.push('slow:close'),
+    } as unknown as ServerWebSocket<any>;
+    // 3. Socket without terminate() whose send() returns 0 -> falls back to close(1008, 'send dropped').
+    const droppedFallbackClose = {
+      data: { kind: 'client' },
+      getBufferedAmount: () => 0,
+      send: () => 0,
+      close: (code: number, reason: string) => events.push(`fallback:close:${code}:${reason}`),
+    } as unknown as ServerWebSocket<any>;
+    // 4. Healthy socket returning > 0 stays connected; backpressure-queued (-1) under limit also stays connected.
+    const healthy = {
+      data: { kind: 'client' },
+      getBufferedAmount: () => 0,
+      send: () => 42,
+      terminate: () => events.push('healthy:terminate'),
+    } as unknown as ServerWebSocket<any>;
+    const queuedUnderCap = {
+      data: { kind: 'client' },
+      getBufferedAmount: () => 512,
+      send: () => -1,
+      terminate: () => events.push('queued:terminate'),
+    } as unknown as ServerWebSocket<any>;
+
+    clients.add(droppedWithTerminate);
+    clients.add(slowWithTerminate);
+    clients.add(droppedFallbackClose);
+    clients.add(healthy);
+    clients.add(queuedUnderCap);
+
+    server.broadcast([{ t: 'webBuild' }]);
+
+    expect(clients.has(droppedWithTerminate)).toBe(false);
+    expect(clients.has(slowWithTerminate)).toBe(false);
+    expect(clients.has(droppedFallbackClose)).toBe(false);
+    expect(clients.has(healthy)).toBe(true);
+    expect(clients.has(queuedUnderCap)).toBe(true);
+    expect(events).toEqual(['dropped:terminate', 'slow:terminate', 'fallback:close:1008:send dropped']);
+  });
 });
 
 describe('Pre-open proxy queue caps', () => {

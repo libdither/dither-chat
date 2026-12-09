@@ -97,6 +97,8 @@ async function world(seed: (put: (i: FakeInput) => void) => void = () => {}, lat
   // The people and the classes worked out in the background after the first sync.
   await until(() => mailPeople(hub)!.idle && mailClassifier(hub)!.idle, 4000, 'people and classes');
   cleanup = () => {
+    votes.stop();
+    loud.stop();
     mailPeople(hub)?.stop();
     hub.stop();
     chat.db.close();

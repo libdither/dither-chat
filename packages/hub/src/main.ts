@@ -435,12 +435,23 @@ setTimeout(() => void scorecard.run(), 3 * 60_000);
 setInterval(() => void scorecard.run(), 3_600_000);
 
 setInterval(
-  () =>
-    span('votes and calibration', {}, () => {
-      void dailyRetrain(votes, loud).catch((e) => (console.error('triage: daily retrain failed', e), jobFailed('triage: daily retrain', e)));
-      // The calibration feed: what came, once what you did with it is known (at most once an hour).
-      loud.feed.fill(loud.prefs());
-    }),
+  () => {
+    if (stopping) return;
+    void span('votes and calibration', {}, () =>
+      dailyRetrain(votes, loud)
+        .catch((e) => (console.error('triage: daily retrain failed', e), jobFailed('triage: daily retrain', e)))
+        .finally(() => {
+          if (stopping) return;
+          // The calibration feed: what came, once what you did with it is known (at most once an hour), using the newly refit model.
+          try {
+            loud.feed.fill(loud.prefs());
+          } catch (e) {
+            console.error('calibration: feed fill failed', e);
+            jobFailed('calibration: feed fill', e);
+          }
+        }),
+    );
+  },
   60_000,
 );
 

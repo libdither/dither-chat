@@ -32,6 +32,13 @@ export class RetrainStopped extends Error {
   }
 }
 
+/** True when an error is SQLite rejecting an operation on a closed database handle during teardown. */
+export function isClosedDbError(e: unknown): boolean {
+  if (typeof e === 'object' && e !== null && (e as { code?: unknown }).code === 'SQLITE_MISUSE') return true;
+  const msg = typeof e === 'object' && e !== null && 'message' in e ? String((e as { message?: unknown }).message ?? '') : String(e ?? '');
+  return /\bSQLITE_MISUSE\b|database.*closed|cannot use a closed database|closed database/i.test(msg);
+}
+
 type Job =
   | { kind: 'gather'; now: number; votes: boolean; loud: boolean; resolve: (r: GatheredImplicit) => void; reject: (e: Error) => void }
   | { kind: 'trainVotes'; examples: Example[]; rejected: string[]; resolve: (m: Model) => void; reject: (e: Error) => void }

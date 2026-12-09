@@ -1981,6 +1981,8 @@ export type ClientEvent =
   | { t: 'retention'; retention: RetentionSettings }
   /** Same person? background match run completed (samepeople.ts): open pages reload without 2s polling. Ephemeral. */
   | { t: 'matches'; at: number | null; running: boolean }
+  /** Triage's learned policy updated after a deferred or scheduled retrain (votes.ts). Ephemeral, not journaled. */
+  | { t: 'triagePolicy'; policy: TriagePolicyView }
   /** New or changed inbox scores, and conversations the inbox no longer lists. `replace`: these are all of them. */
   | { t: 'attention'; items: AttentionView[]; removed: string[]; replace?: true }
   /** Mark-all-read still telling the networks: how many reads are left, how many were given up on. */

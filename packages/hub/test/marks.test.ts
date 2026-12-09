@@ -27,7 +27,9 @@ const DAY = 24 * HOUR;
 const judge = async (text: string) => (/\bnow\b/.test(text) ? 0.3 : /\bmaybe\b/.test(text) ? 0.055 : /\blater\b/.test(text) ? 0.015 : 0.01);
 
 const stores: Store[] = [];
+const stoppables: { stop(): void }[] = [];
 afterAll(() => {
+  for (const s of stoppables) s.stop();
   for (const s of stores) s.db.close();
 });
 
@@ -40,6 +42,7 @@ function world(before?: (store: Store) => void) {
   triage.judge = judge;
   const votes = new TriageVotes(store, triage);
   const loud = new LoudLearner(store);
+  stoppables.push(votes, loud);
   triage.loud = loud;
   triage.momentOf = () => ({ desk: false, sinceSound: null });
   let d: AccountRow = store.createAccount({ network: 'discord', label: 'd', color: '#000', adapter: 'discord' });
@@ -482,9 +485,11 @@ describe('a model saved before the tiers', () => {
       expect(votes.view().lastReason).toBe('the tiers replaced the levels');
       // The next start finds a model of these chances and keeps it as it is.
       const again = new Triage(store);
-      new TriageVotes(store, again);
+      const votes2 = new TriageVotes(store, again);
       expect(again.learned).toEqual(triage.learned);
       expect(store.triagePolicy<{ learnedAt: number }>()!.learnedAt).toBe(kept.learnedAt);
+      votes.stop();
+      votes2.stop();
       store.db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -568,6 +573,8 @@ describe('the routes', () => {
       expect((await call('GET', '/api/bootstrap')).json).not.toHaveProperty('dailyDigest');
     } finally {
       hub.stop();
+      w.votes.stop();
+      w.loud.stop();
       rmSync(dir, { recursive: true, force: true });
     }
   });

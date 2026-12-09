@@ -30,7 +30,7 @@ import { gatherOutcomes, type Outcome } from './labels.ts';
 import { previewText, type Store } from './store.ts';
 import { jobFailed } from './errors.ts';
 import { attnBaseOf, behaviourLabel, buildImplicitFromOutcomes, RETRAIN_IMPLICIT_WINDOW } from './retrain-core.ts';
-import { acquireRetrainThread, releaseRetrainThread, RetrainStopped, type RetrainThread } from './retrain.ts';
+import { acquireRetrainThread, isClosedDbError, releaseRetrainThread, RetrainStopped, type RetrainThread } from './retrain.ts';
 
 export { behaviourLabel };
 
@@ -68,6 +68,8 @@ interface Saved {
   model: AttnModel;
   rejected: string[];
   marks?: boolean;
+  /** Set when shutdown cancelled a pending/in-flight refit so the next startup refits on its first tick. */
+  stale?: boolean;
 }
 
 export class LoudLearner {
@@ -109,18 +111,29 @@ export class LoudLearner {
       this.rejected = saved.rejected;
     }
     this.feed = new CalibrationFeed(store.db, (id) => this.describe(id), { loudNow: (id) => this.loudNow(id), points: (id) => this.points(id), signals: (now) => this.signals(now) });
-    this.stale = this.syncMarks() > 0 || !saved || !validAttnModel(saved.model) || !saved.marks;
+    this.stale = this.syncMarks() > 0 || !saved || !validAttnModel(saved.model) || !saved.marks || !!saved.stale;
   }
 
   stop() {
     if (this.stopped) return;
     this.stopped = true;
+    const dirty = !!(this.debounceTimer || this.pendingLearn || this.learnRunning || (this.stale && this.model.learnedAt != null));
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
     this.pendingLearn = null;
     this.resolveLearnWaiters();
+    if (dirty) {
+      // Persist stale state + cleared `learnedAt` before stopping so pending/in-flight feedback refits on next startup.
+      this.stale = true;
+      this.model = { ...this.model, learnedAt: null };
+      try {
+        this.store.setMetaValue('attn_model', { model: this.model, rejected: this.rejected, marks: true, stale: true } satisfies Saved);
+      } catch (e) {
+        if (!isClosedDbError(e)) throw e;
+      }
+    }
     releaseRetrainThread(this.store, this.retrain);
   }
 
@@ -546,10 +559,10 @@ export class LoudLearner {
 
   /** Fit again: after each answer (what you did as last read), and daily (read again). */
   learn(now = Date.now(), daily = false, outcomes?: Map<string, Outcome>) {
-    this.stale = false;
     try {
       const ex = [...this.answerExamples(now), ...this.implicitExamples(now, daily, outcomes)];
       this.model = trainAttn(ex, new Set(this.rejected), now);
+      this.stale = false;
       this.store.setMetaValue('attn_model', { model: this.model, rejected: this.rejected, marks: true } satisfies Saved);
       this.onLearn?.();
     } catch (e) {
@@ -626,7 +639,6 @@ export class LoudLearner {
   }
 
   private async runLearnOnce(now: number, o: { daily?: boolean; skipImplicitGather?: boolean }): Promise<void> {
-    this.stale = false;
     try {
       const staleImplicit = !this.implicitCache || now - this.implicitCache.at > DAY || now < this.implicitCache.at;
       if (!o.skipImplicitGather && (o.daily || staleImplicit)) {
@@ -638,10 +650,11 @@ export class LoudLearner {
       const model = await this.retrain.trainLoud(ex, this.rejected, now);
       if (this.stopped) return;
       this.model = model;
+      this.stale = false;
       this.store.setMetaValue('attn_model', { model: this.model, rejected: this.rejected, marks: true } satisfies Saved);
       this.onLearn?.();
     } catch (e) {
-      if (e instanceof RetrainStopped || this.stopped || /closed/i.test(String(e))) return;
+      if (e instanceof RetrainStopped || this.stopped || isClosedDbError(e)) return;
       console.error('attention: could not learn', e);
       jobFailed('attention: learn', e);
     }

@@ -7,13 +7,16 @@
  * - `:memory:` databases fall back transparently to async main-thread execution.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { rmSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import type * as P from '@dither-chat/protocol';
 import { ActivityStore } from '../src/activity.ts';
 import { LoudLearner } from '../src/loudlearn.ts';
 import { mediaSigner } from '../src/mediasign.ts';
-import { dailyRetrain } from '../src/retrain.ts';
+import { dailyRetrain, isClosedDbError } from '../src/retrain.ts';
+import { HubServer } from '../src/server.ts';
 import { Store } from '../src/store.ts';
+import { Supervisor } from '../src/supervisor.ts';
 import { Triage } from '../src/triage.ts';
 import { TriageVotes } from '../src/votes.ts';
 import { memTempDir } from './fixtures/memdir.ts';
@@ -172,5 +175,142 @@ describe('off-main-thread ML retraining', () => {
     expect(votes.retrain.trainCount).toBe(trainsBefore);
     await votes.flushLearn();
     expect(votes.retrain.trainCount).toBe(trainsBefore + 1);
+  });
+
+  test('stop() persists dirty state for pending debounced and in-flight retrains so restart refits immediately', async () => {
+    const dir = memTempDir('dither-retrain-dirty-');
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'hub.sqlite');
+    const { store, triage, votes, loud, msgIds, now } = await setupWorld(file);
+
+    // 1. Complete an initial fit so both models have a recent learnedAt and are not due.
+    await dailyRetrain(votes, loud, now);
+    expect(votes.dailyDue(now + 1000)).toBe(false);
+    expect(loud.dailyDue(now + 1000)).toBe(false);
+
+    // 2. Clean stop with no pending retrain preserves non-due state across restart.
+    votes.stop();
+    loud.stop();
+    const votesClean = new TriageVotes(store, triage);
+    const loudClean = new LoudLearner(store);
+    cleanups.push(() => {
+      votesClean.stop();
+      loudClean.stop();
+    });
+    expect(votesClean.dailyDue(now + 1000)).toBe(false);
+    expect(loudClean.dailyDue(now + 1000)).toBe(false);
+
+    // 3. Queue a debounced mark on votes and an in-flight learn on loud, then stop before either commits.
+    votesClean.debounceMs = 60_000;
+    votesClean.mark(msgIds[0], { alert: true }, now + 2000, { defer: true });
+    loudClean.mark = null;
+    const release = await loudClean.retrain.hold();
+    loudClean.answer({ messageId: msgIds[0], answer: 'quieter', source: 'sheet' }, now + 2000, { defer: true });
+    const loudInFlight = loudClean.learnAsync(now + 2000);
+
+    votesClean.stop();
+    loudClean.stop();
+    release();
+    await loudInFlight;
+
+    // 4. Simulate hub restart on the same SQLite store: both learners immediately see dirty state and refit on tick 1.
+    const triageAfter = new Triage(store);
+    const votesAfter = new TriageVotes(store, triageAfter);
+    const loudAfter = new LoudLearner(store);
+    triageAfter.loud = loudAfter;
+    cleanups.push(() => {
+      votesAfter.stop();
+      loudAfter.stop();
+    });
+    expect(votesAfter.dailyDue(now + 3000)).toBe(true);
+    expect(loudAfter.dailyDue(now + 3000)).toBe(true);
+
+    const refit = await dailyRetrain(votesAfter, loudAfter, now + 3000);
+    expect(refit).toEqual({ gathered: true, votes: true, loud: true });
+    expect(votesAfter.dailyDue(now + 4000)).toBe(false);
+    expect(loudAfter.dailyDue(now + 4000)).toBe(false);
+    expect(votesAfter.view(now + 4000).votes).toBe(1);
+    expect(votesAfter.view(now + 4000).learnedAt).toBe(now + 3000);
+  });
+
+  test('deferred mark invokes onLearned and broadcasts updated triagePolicy over WS; HubServer.stop() leaves caller-owned learners running', async () => {
+    const dir = memTempDir('dither-retrain-policy-ws-');
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const { store, triage, votes, loud, msgIds, now } = await setupWorld(join(dir, 'hub.sqlite'));
+    await dailyRetrain(votes, loud, now);
+
+    const learnedEvents: P.TriagePolicyView[] = [];
+    votes.onLearned = (p) => learnedEvents.push(p);
+
+    const webDist = join(dir, 'web');
+    mkdirSync(webDist, { recursive: true });
+    const sup = new Supervisor(store, { hubAdapterUrl: '', dataDir: dir, repoRoot: dir, inproc: () => null, onFresh: () => {} });
+    const server = new HubServer(store, sup, triage, {
+      port: 0,
+      hostname: '127.0.0.1',
+      webDist,
+      dataDir: dir,
+      secret: 'test-secret',
+      open: true,
+      votes,
+      loud,
+    });
+    const port = server.start().port;
+    cleanups.push(() => server.stop());
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/api/live`);
+    cleanups.push(() => ws.close());
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error('ws open failed'));
+    });
+
+    const policyEvent = new Promise<P.TriagePolicyView>((resolve) => {
+      ws.onmessage = (e) => {
+        const frames = JSON.parse(String(e.data)) as P.ClientEvent[];
+        for (const ev of frames) if (ev.t === 'triagePolicy') resolve(ev.policy);
+      };
+    });
+
+    // POST /api/messages/:id/feedback defers retraining off-main-thread; response returns immediately with old learnedAt.
+    votes.debounceMs = 60_000;
+    const res = await fetch(`http://127.0.0.1:${port}/api/messages/${msgIds[0]}/feedback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ alert: true }),
+    });
+    expect(res.status).toBe(200);
+    const immediate = (await res.json()) as { marks: P.TriageMarks; policy: P.TriagePolicyView };
+    expect(immediate.marks).toEqual({ alert: true });
+    expect(immediate.policy.learnedAt).toBe(now);
+    expect(learnedEvents).toHaveLength(0);
+
+    // Flush deferred fit -> onLearned fires and WS client receives updated triagePolicy with fresh learnedAt & factors.
+    await votes.flushLearn();
+    const pushed = await policyEvent;
+    expect(learnedEvents).toHaveLength(1);
+    expect(pushed.votes).toBe(1);
+    expect(pushed.lastReason).toBe('a mark');
+    expect(pushed.learnedAt).not.toBe(now);
+    expect(pushed.learnedAt).toBeGreaterThan(now);
+    expect(learnedEvents[0]).toEqual(pushed);
+
+    // Stopping HubServer detaches its broadcast hook without stopping caller-owned votes or loud.
+    server.stop();
+    expect(votes.retrain.isStopped).toBe(false);
+    expect(loud.retrain.isStopped).toBe(false);
+    votes.mark(msgIds[1], { less: true }, now + 5000, { defer: true });
+    await votes.flushLearn();
+    expect(learnedEvents).toHaveLength(2);
+    expect(learnedEvents[1]!.votes).toBe(2);
+  });
+
+  test('isClosedDbError matches only SQLite closed-DB / SQLITE_MISUSE errors', () => {
+    expect(isClosedDbError(new RangeError('Cannot use a closed database'))).toBe(true);
+    expect(isClosedDbError(new Error('database is closed'))).toBe(true);
+    expect(isClosedDbError(Object.assign(new Error('bad handle'), { code: 'SQLITE_MISUSE' }))).toBe(true);
+    expect(isClosedDbError(new Error('SQLITE_MISUSE: out of sequence'))).toBe(true);
+    expect(isClosedDbError(new Error('connection closed unexpectedly'))).toBe(false);
+    expect(isClosedDbError(new Error('conversation closed'))).toBe(false);
   });
 });

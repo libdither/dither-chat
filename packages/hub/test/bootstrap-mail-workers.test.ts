@@ -11,7 +11,8 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
-import { createDemoAccounts, demoFactory } from '../src/demo.ts';
+import { requestViews } from '../src/add.ts';
+import { applyDemoOverlay, createDemoAccounts, demoFactory } from '../src/demo.ts';
 import { FakeMailBackend } from '../src/mail/fake.ts';
 import { MailHub } from '../src/mail/index.ts';
 import { mailSearchOf } from '../src/mail/search.ts';
@@ -74,6 +75,19 @@ describe('BootstrapThread (GET /api/bootstrap)', () => {
     const file = join(dir, 'hub.sqlite');
     const store = new Store(file, mediaSigner('test-secret'));
     seedDemo(store, dir);
+    applyDemoOverlay(store);
+    // Seed non-empty placePrefs, categories, placeCategories, reactionUsage, and requests so all fields compare real rows.
+    const convId = store.one<{ id: string }>('SELECT id FROM conversation LIMIT 1')!.id;
+    const msgId = store.one<{ id: string }>('SELECT id FROM message LIMIT 1')!.id;
+    const selfAcc = store.one<{ id: string; self_identity: string }>('SELECT id, self_identity FROM account WHERE self_identity IS NOT NULL LIMIT 1')!;
+    store.patchPlacePrefs([{ kind: 'conversation', id: convId, pinned: true, open: true }]);
+    const catId = store.putCategory({ name: 'Priority', question: 'Is this priority?', keywords: ['urgent'], color: '#d97706', threshold: null });
+    store.setCategoryOverride(catId, 'conversation', convId, true);
+    store.db.query(`INSERT OR IGNORE INTO reaction (message_id, identity_id, key, style, at, at_exact) VALUES (?, ?, '🔥', 'unicode', ?, 1)`).run(msgId, selfAcc.self_identity, 1_750_000_000_000);
+    store.db
+      .query(`INSERT INTO add_request (id, account_id, native_id, kind, from_id, target_kind, target_id, target_name, ts, answers) VALUES (?, ?, 'req-boot-1', 'message', NULL, 'conversation', ?, 'Invite chat', ?, '["accept","decline"]')`)
+      .run('req_boot_worker_1', selfAcc.id, convId, 1_750_000_000_000);
+    store.flush();
     // Add live in-memory presence so we verify main-thread overlays merge on top of the worker snapshot.
     const idn = store.one<{ id: string }>('SELECT id FROM identity LIMIT 1')!.id;
     store.presenceNow.set(idn, 'online', ['desktop'], 'acc_demo-signal');
@@ -86,15 +100,30 @@ describe('BootstrapThread (GET /api/bootstrap)', () => {
     const body = (await res.json()) as P.Bootstrap & { sync: P.SyncPosition; boot: string; build: string };
     expect(server.bootstrapThread.ran.length).toBe(1);
 
-    // Compare against synchronous Store.bootstrap() for core read-only tables + live overlays.
+    // Compare against synchronous Store.bootstrap() + requestViews() for every read-only table + live overlay.
     const direct = store.bootstrap();
+    const directRequests = requestViews(store);
+    expect(direct.selfPersonId).not.toBeNull();
+    expect(direct.folders.length).toBeGreaterThan(0);
+    expect(direct.placePrefs?.length).toBeGreaterThan(0);
+    expect(direct.categories?.length).toBeGreaterThan(0);
+    expect(direct.placeCategories?.length).toBeGreaterThan(0);
+    expect(direct.reactionUsage?.length).toBeGreaterThan(0);
+    expect(directRequests.length).toBeGreaterThan(0);
+    expect(body.selfPersonId).toEqual(direct.selfPersonId);
     expect(body.accounts).toEqual(direct.accounts);
     expect(body.spaces).toEqual(direct.spaces);
     expect(body.edges).toEqual(direct.edges);
     expect(body.conversations).toEqual(direct.conversations);
     expect(body.identities).toEqual(direct.identities);
     expect(body.persons).toEqual(direct.persons);
+    expect(body.folders).toEqual(direct.folders);
+    expect(body.placePrefs).toEqual(direct.placePrefs);
+    expect(body.categories).toEqual(direct.categories);
+    expect(body.placeCategories).toEqual(direct.placeCategories);
     expect(body.rules).toEqual(direct.rules);
+    expect(body.reactionUsage).toEqual(direct.reactionUsage);
+    expect(body.requests).toEqual(directRequests);
     expect(body.presence).toEqual(direct.presence);
     expect(body.presence?.some((p) => p.identityId === idn && p.state === 'online')).toBe(true);
     expect(body.sync.v).toBe(store.journal.position().v);
@@ -157,6 +186,24 @@ describe('BootstrapThread (GET /api/bootstrap)', () => {
     expect(after.boot.conversations.length).toBeGreaterThan(0);
     expect(server.bootstrapThread.skipped).toContain(id);
     expect(server.bootstrapThread.ran).not.toContain(id);
+  });
+
+  test('refuses to spawn new workers after stop()', async () => {
+    const dir = memTempDir('dither-boot-stopped-');
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'hub.sqlite');
+    const store = new Store(file, mediaSigner('test-secret'));
+    seedDemo(store, dir);
+
+    const { server } = makeServer(store, dir);
+    expect(server.bootstrapThread.usingWorker).toBe(true);
+    server.bootstrapThread.stop();
+    expect(server.bootstrapThread.isStopped).toBe(true);
+    expect(server.bootstrapThread.usingWorker).toBe(false);
+
+    await expect(server.bootstrapThread.run({ edgesInConversations: false })).rejects.toThrow('bootstrap stopped');
+    await expect(server.bootstrapThread.hold()).rejects.toThrow('stopped');
+    expect((server.bootstrapThread as unknown as { worker: Worker | null }).worker).toBeNull();
   });
 });
 
@@ -229,5 +276,23 @@ describe('MailSearchThread (off-main-thread mail search)', () => {
     expect(page).toEqual(search.local('quince'));
     expect(page.hits.length).toBe(1);
     expect(search.thread.ran.length).toBe(0);
+  });
+
+  test('refuses to spawn new workers after stop()', async () => {
+    const dir = memTempDir('dither-mail-search-stopped-');
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const file = join(dir, 'mail.sqlite');
+    const db = new Database(file, { create: true, strict: true });
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    const { search } = await seedMail(db);
+
+    expect(search.thread.usingWorker).toBe(true);
+    search.thread.stop();
+    expect(search.thread.isStopped).toBe(true);
+    expect(search.thread.usingWorker).toBe(false);
+
+    await expect(search.search('quince')).rejects.toThrow('mail search stopped');
+    await expect(search.thread.hold()).rejects.toThrow('stopped');
+    expect((search.thread as unknown as { worker: Worker | null }).worker).toBeNull();
   });
 });

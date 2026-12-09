@@ -138,7 +138,7 @@ test('someone arriving may be drawn already only when held, asked for, or an acc
 
 test('what has signals of its own is no change to the lists', () => {
   // Each of these comes often and shows in one place: a status dot, who is typing, the apps running in a channel.
-  for (const t of ['typing', 'presence', 'readProgress', 'activities'] as const) expect(NOT_DB.has(t)).toBe(true);
+  for (const t of ['typing', 'presence', 'readProgress', 'activities', 'triagePolicy'] as const) expect(NOT_DB.has(t)).toBe(true);
   // What a row or a count shows is one.
   for (const t of ['conversation', 'message', 'person', 'account'] as const) expect(NOT_DB.has(t)).toBe(false);
 });
