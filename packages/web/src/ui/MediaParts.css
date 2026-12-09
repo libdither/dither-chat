@@ -49,7 +49,7 @@
   .story-viewer {
     position: fixed;
     inset: 0;
-    z-index: calc(var(--z-modal) + 40);
+    z-index: calc(var(--z-toast) + 10);
     display: flex;
     flex-direction: column;
     background: #000;

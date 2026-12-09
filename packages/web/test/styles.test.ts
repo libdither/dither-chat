@@ -44,25 +44,51 @@ test('every block in every web stylesheet closes, and nothing closes twice', () 
   }
 });
 
-test('styles.css declares cascade layers, 6-step --z-* scale, and standardized breakpoints', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+test('styles.css and layered component sheets declare cascade layers in order, --z-* tokens, and standardized breakpoints', () => {
+  const srcDir = join(import.meta.dir, '../src');
+  const layers = ['tokens', 'base', 'layout', 'components', 'overlays', 'utilities'] as const;
+  const css = readFileSync(join(srcDir, 'styles.css'), 'utf8');
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  expect(clean).toContain('@layer tokens, base, layout, components, overlays, utilities;');
-  for (const layer of ['tokens', 'base', 'layout', 'components', 'overlays', 'utilities']) {
-    expect(clean).toMatch(new RegExp(`@layer\\s+${layer}\\s*\\{`));
+  expect(clean).toContain(`@layer ${layers.join(', ')};`);
+  const blockPositions = layers.map((layer) => clean.search(new RegExp(`@layer\\s+${layer}\\s*\\{`)));
+  expect(blockPositions.every((pos) => pos >= 0)).toBe(true);
+  for (let i = 1; i < blockPositions.length; i++) {
+    expect(blockPositions[i]).toBeGreaterThan(blockPositions[i - 1]!);
   }
+  // main.tsx must import styles.css before any other local module so startup.css emits @layer tokens..utilities
+  // first even when Lightning CSS strips the bare `@layer` order statement.
+  const mainTsx = readFileSync(join(srcDir, 'main.tsx'), 'utf8').replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '');
+  const localImports = [...mainTsx.matchAll(/import\s+(?:[^'"]+\s+from\s+)?['"](\.[^'"]+)['"]/g)].map((m) => m[1]);
+  expect(localImports[0]).toBe('./styles.css');
+
   const declared = declaredVarsInCss(css);
   for (const tok of ['--z-base', '--z-sticky', '--z-dropdown', '--z-overlay', '--z-modal', '--z-toast']) {
     expect(declared.has(tok)).toBe(true);
   }
-  // No positive hardcoded z-index literals in styles.css (only negative backdrop / auto / var(--z-*)).
-  const hardcodedZ = [...clean.matchAll(/z-index\s*:\s*([^;}\n]+)/g)]
-    .map((m) => m[1].trim())
-    .filter((v) => !v.includes('var(--z-') && v !== '-1' && v !== 'auto');
-  expect(hardcodedZ).toEqual([]);
-  // All @media width breakpoints in styles.css use the three documented thresholds (600, 820/821, 1100/1101).
-  const widths = [...clean.matchAll(/@media[^{]*\((?:min|max)-width:\s*(\d+)px\)/g)].map((m) => Number(m[1]));
-  expect(widths.every((w) => [600, 820, 821, 1100, 1101].includes(w))).toBe(true);
+
+  // Standardized widths across styles.css and all extracted/layered component sheets:
+  // narrow (600), phone (820/821), profile two-column collapse (900), wide (1100/1101).
+  const allowedWidths = new Set([600, 820, 821, 900, 1100, 1101]);
+  const layeredFiles = walkCss(srcDir).filter((file) => /@layer\b/.test(readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')));
+  expect(layeredFiles.length).toBeGreaterThan(20);
+  for (const file of layeredFiles) {
+    const rel = relative(srcDir, file);
+    const stripped = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    // No positive hardcoded z-index literals (only negative backdrop / auto / var(--z-*)).
+    const hardcodedZ = [...stripped.matchAll(/z-index\s*:\s*([^;}\n]+)/g)]
+      .map((m) => m[1].trim())
+      .filter((v) => !v.includes('var(--z-') && v !== '-1' && v !== 'auto');
+    expect({ file: rel, hardcodedZ }).toEqual({ file: rel, hardcodedZ: [] });
+    // Extract every (min|max)-width inside every @media header (handles compound queries too).
+    const badWidths: number[] = [];
+    for (const m of stripped.matchAll(/@media([^{]+)/g)) {
+      for (const w of m[1].matchAll(/\((?:min|max)-width:\s*(\d+)px\)/g)) {
+        const px = Number(w[1]);
+        if (!allowedWidths.has(px)) badWidths.push(px);
+      }
+    }
+    expect({ file: rel, badWidths }).toEqual({ file: rel, badWidths: [] });
+  }
 });
 
 test('check-css flags undefined var(--name) without a concrete fallback, including nested fallback vars', () => {

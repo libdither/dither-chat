@@ -280,7 +280,7 @@
   .qr-full {
     position: fixed;
     inset: 0;
-    z-index: calc(var(--z-modal) + 50);
+    z-index: calc(var(--z-toast) + 40);
     background: #fff;
     display: flex;
     flex-direction: column;

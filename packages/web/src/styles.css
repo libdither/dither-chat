@@ -35,9 +35,10 @@
     --z-toast: 400;
 
     /* Standard responsive breakpoints:
-       - narrow: <= 600px  (@media (max-width: 600px))
-       - phone:  <= 820px  (@media (max-width: 820px) / (min-width: 821px), matching src/phone.ts)
-       - wide:   > 1100px  (@media (max-width: 1100px) / (min-width: 1101px), matching ui/PaneEdge.tsx OVERLAY_AT) */
+       - narrow:  <= 600px  (@media (max-width: 600px))
+       - phone:   <= 820px  (@media (max-width: 820px) / (min-width: 821px), matching src/phone.ts)
+       - profile: <= 900px  (@media (max-width: 900px), Profile two-column collapse)
+       - wide:    > 1100px  (@media (max-width: 1100px) / (min-width: 1101px), matching ui/PaneEdge.tsx OVERLAY_AT) */
     --titlebar-h: 0px;
     --call-bar-h: 52px;
     --call-bar-top: var(--call-bar-h);
@@ -193,7 +194,7 @@
     position: fixed;
     top: var(--titlebar-h);
     bottom: 0;
-    z-index: calc(var(--z-sticky) + 25);
+    z-index: calc(var(--z-overlay) + 5);
     width: 9px;
     cursor: col-resize;
     touch-action: none;
@@ -274,13 +275,13 @@
         top: 0;
         bottom: 0;
         width: min(var(--details-w), 90vw);
-        z-index: calc(var(--z-sticky) + 40);
+        z-index: calc(var(--z-overlay) + 20);
         box-shadow: var(--shadow);
       }
     .app.with-details .pane-edge-details {
         top: 0;
         right: calc(min(var(--details-w), 90vw) - 5px);
-        z-index: calc(var(--z-sticky) + 41);
+        z-index: calc(var(--z-overlay) + 21);
       }
   }
   @media (max-width: 820px) {
@@ -372,7 +373,7 @@
         display: block;
         position: absolute;
         inset: 0;
-        z-index: calc(var(--z-sticky) + 10);
+        z-index: var(--z-dropdown);
         background: rgb(0 0 0 / 0.18);
       }
     .tabbar {
@@ -397,7 +398,7 @@
         position: absolute;
         top: env(safe-area-inset-top);
         left: 50%;
-        z-index: calc(var(--z-sticky) + 20);
+        z-index: calc(var(--z-dropdown) + 10);
         width: 36px;
         height: 36px;
         border-radius: 50%;
@@ -6057,7 +6058,7 @@
   /* ---- swipe to reply ---- */
   .swipe-reply-icon {
     position: fixed;
-    z-index: calc(var(--z-sticky) + 30);
+    z-index: calc(var(--z-overlay) + 10);
     width: 36px;
     height: 36px;
     display: grid;
@@ -6245,7 +6246,7 @@
     position: fixed;
     bottom: max(72px, calc(env(safe-area-inset-bottom) + 72px));
     right: 16px;
-    z-index: calc(var(--z-sticky) + 40);
+    z-index: calc(var(--z-overlay) + 20);
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -6261,7 +6262,7 @@
     top: max(8px, env(safe-area-inset-top));
     left: 50%;
     transform: translateX(-50%);
-    z-index: calc(var(--z-sticky) + 40);
+    z-index: calc(var(--z-overlay) + 20);
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -6607,7 +6608,7 @@
     left: var(--rail-w);
     bottom: 0;
     width: var(--sidebar-w);
-    z-index: calc(var(--z-sticky) + 20);
+    z-index: var(--z-overlay);
     background: var(--bg-raised);
     border-top: 1px solid var(--bg-active);
     box-shadow: 0 -6px 18px rgb(0 0 0 / 0.25);
@@ -8055,8 +8056,8 @@
     gap: 10px;
     min-width: 0;
   }
-  /* One column below wide width: each side's lead (the glance, About, Between you, Accounts, In common) before the rest. */
-  @media (max-width: 1100px) {
+  /* One column below 900px: each side's lead (the glance, About, Between you, Accounts, In common) before the rest. */
+  @media (max-width: 900px) {
     .pf-cols {
         display: flex;
         flex-direction: column;
@@ -10498,7 +10499,7 @@
   .menu {
     position: absolute;
     top: calc(100% + 6px);
-    z-index: var(--z-dropdown);
+    z-index: calc(var(--z-dropdown) + 10);
     min-width: 240px;
     background: var(--bg-raised);
     border: 1px solid var(--border);
@@ -10630,7 +10631,7 @@
   .lv-full {
     position: fixed;
     inset: 0;
-    z-index: var(--z-overlay);
+    z-index: calc(var(--z-overlay) + 50);
     display: flex;
     flex-direction: column;
     background: #000;
@@ -11086,7 +11087,7 @@
   }
   .offline-pop {
     position: fixed;
-    z-index: calc(var(--z-dropdown) + 20);
+    z-index: calc(var(--z-overlay) + 40);
     padding: 12px 14px;
     background: var(--bg-raised);
     color: var(--text);
@@ -11119,7 +11120,7 @@
     position: fixed;
     top: 0;
     left: 0;
-    z-index: calc(var(--z-dropdown) + 30);
+    z-index: calc(var(--z-overlay) + 50);
     max-width: 220px;
     padding: 6px 12px;
     overflow: hidden;
@@ -11184,7 +11185,7 @@
     position: absolute;
     top: calc(100% + 6px);
     right: 0;
-    z-index: calc(var(--z-dropdown) + 10);
+    z-index: calc(var(--z-overlay) + 30);
     width: 330px;
     max-height: min(620px, calc(100vh - var(--titlebar-h) - 24px));
     overflow-y: auto;
@@ -11666,6 +11667,9 @@
     white-space: nowrap;
     border-bottom: 1px solid var(--border-soft);
   }
+  .mail-link-ask {
+    overflow-wrap: anywhere;
+  }
   .cm-sheet-back {
     width: 100%;
     display: flex;
@@ -12099,7 +12103,7 @@
     top: calc(var(--titlebar-h) + 10px);
     left: 50%;
     transform: translateX(-50%);
-    z-index: calc(var(--z-sticky) + 40);
+    z-index: calc(var(--z-overlay) + 20);
     display: flex;
     flex-direction: column;
     gap: 8px;

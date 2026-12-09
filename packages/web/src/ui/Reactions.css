@@ -476,6 +476,12 @@
   .reaction.add.swap {
     color: var(--accent);
   }
+  .reactor .reactor-remove {
+    margin-left: -4px;
+  }
+}
+
+@layer overlays {
   .sheet.emoji-picker,
   .sheet.reactors {
     position: relative;
@@ -518,8 +524,5 @@
   .sheet.reactors .reactor {
     min-height: 44px;
     font-size: 15px;
-  }
-  .reactor .reactor-remove {
-    margin-left: -4px;
   }
 }

@@ -1,3 +1,6 @@
+// Imported first so styles.css emits @layer tokens..utilities in order at the top of startup.css
+// (Lightning CSS drops bare `@layer a, b;` statements, so block order establishes cascade priority).
+import './styles.css';
 import { effect } from '@preact/signals';
 import { render } from 'preact';
 import { App } from './ui/App.tsx';
@@ -18,7 +21,6 @@ import { dropPages, dropSnapshot, readSnapshot, restore } from './snapshot.ts';
 import { applyBootstrap, applyEvents, beforeSync, connect, loaded, restoreOutbox } from './state.ts';
 import { installErrorReports } from './errors.ts';
 import { listenArrived, openArrived } from './arrived.ts';
-import './styles.css';
 
 const scriptAt = performance.now();
 // The page's errors to the hub's traces/errors.ndjson (errors.ts, docs/tracing.md "Errors").

@@ -159,27 +159,4 @@
       grid-row: auto;
     }
   }
-  .sensitivity {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 11.5px;
-    color: var(--text-faint);
-    min-width: 0;
-  }
-  .sensitivity input[type='range'] {
-    flex: 1;
-    min-width: 80px;
-    accent-color: var(--cat, var(--accent));
-  }
-  .sensitivity-label {
-    font-weight: 600;
-    color: var(--text-dim);
-  }
-  .sensitivity-count {
-    min-width: 2ch;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-dim);
-    white-space: nowrap;
-  }
 }

@@ -59,6 +59,19 @@ test('the build', () => {
   expect(output.some((o) => o.type === 'chunk' && o.isEntry)).toBe(true);
 });
 
+test('built startup.css establishes cascade layer order tokens -> base -> layout -> components -> overlays -> utilities', () => {
+  const startupCss = output.find((o): o is Rollup.OutputAsset => o.type === 'asset' && o.fileName.endsWith('.css') && (o.names[0] === 'startup.css' || /^assets\/startup-/.test(o.fileName)));
+  expect(startupCss).toBeDefined();
+  const text = typeof startupCss!.source === 'string' ? startupCss!.source : Buffer.from(startupCss!.source).toString('utf8');
+  const seen: string[] = [];
+  for (const m of text.matchAll(/@layer\s+([^{;]+)[{;]/g)) {
+    for (const name of m[1].split(',').map((s) => s.trim()).filter(Boolean)) {
+      if (!seen.includes(name)) seen.push(name);
+    }
+  }
+  expect(seen).toEqual(['tokens', 'base', 'layout', 'components', 'overlays', 'utilities']);
+});
+
 test('the service worker precaches only the critical app shell, leaving heavy lazy chunks in LAZY', () => {
   const sw = readFileSync(join(out, 'sw.js'), 'utf8');
   const stamped = sw.match(/const PRECACHE = '(.*)';/)?.[1];

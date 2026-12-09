@@ -2254,7 +2254,7 @@
 }
 .look-tip {
   position: absolute;
-  z-index: var(--z-dropdown);
+  z-index: calc(var(--z-dropdown) + 10);
   top: calc(100% + 8px);
   right: -6px;
   display: flex;

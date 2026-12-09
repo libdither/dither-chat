@@ -589,9 +589,6 @@
   .att-file .mail-file-warn {
     color: var(--warn);
   }
-  .mail-link-ask {
-    overflow-wrap: anywhere;
-  }
   /* Mail: the composer and the outbox strip (slice 5, ui/mail/Composer.tsx). */
   .mail-drafts-line {
     display: inline-flex;
@@ -613,7 +610,7 @@
   }
   .mc-layer {
     position: fixed;
-    z-index: calc(var(--z-dropdown) + 30);
+    z-index: calc(var(--z-overlay) + 50);
   }
   .mc-layer.dock {
     right: 16px;
@@ -648,7 +645,7 @@
     position: fixed;
     left: calc(var(--rail-w) + 16px);
     bottom: 16px;
-    z-index: calc(var(--z-dropdown) + 35);
+    z-index: calc(var(--z-overlay) + 55);
     display: flex;
     flex-direction: column;
     gap: 6px;

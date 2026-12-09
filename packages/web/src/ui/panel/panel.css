@@ -5,7 +5,7 @@
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: calc(var(--z-sticky) + 20);
+  z-index: var(--z-overlay);
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -17,7 +17,7 @@
 }
 .kp.full {
   border-top: none;
-  z-index: calc(var(--z-sticky) + 40);
+  z-index: calc(var(--z-overlay) + 20);
 }
 /* On the keyboard, at its own height: what it holds sizes it, up to a little over half of what the keyboard leaves. */
 .kp.lifted {
