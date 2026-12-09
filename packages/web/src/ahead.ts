@@ -9,6 +9,7 @@ import { chatPersonOf, directsOf, inboxRows } from './model.ts';
 import { channelKey } from './channelrows.ts';
 import { fromSnapshot, pages } from './snapshot.ts';
 import { channelView } from './stream.ts';
+import { updateReady } from './pwa.ts';
 import { connected, db, loaded, loadTimeline, openHooks, timelines } from './state.ts';
 
 /** The timeline a person's page opens: their one DM, or their chat of several routes (ui/Timeline.tsx PersonPane). */
@@ -42,7 +43,7 @@ const deps: Deps = {
   loaded: () => loaded.value,
   connected: () => connected.value,
   fresh: () => !fromSnapshot && performance.getEntriesByName('dither:fresh').length > 0,
-  busy: () => [...timelines.values()].some((t) => t.loading && !t.glance),
+  busy: () => updateReady.value || [...timelines.values()].some((t) => t.loading && !t.glance),
   // A chat of several routes is one row (docs/inbox.md), and opens the person's chat.
   rows: () =>
     shownInbox('all').flatMap((r) => {

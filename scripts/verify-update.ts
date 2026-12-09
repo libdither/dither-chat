@@ -113,7 +113,10 @@ const channel = boot.conversations.find((c: any) => c.shape === 'channel' && c.v
 if (!channel) throw new Error('no channel to write in');
 const conv: string = channel.id;
 const oldest = await api(`/api/conversations/${conv}/messages?limit=60`);
-for (let i = 0; i < 70; i++) await post(`/api/conversations/${conv}/send`, { body: `history ${i}` });
+// Seed well over two pages (>120) so jumping to `old` stays detached even if a post-settle loadNewer fetches one page.
+const HISTORY_COUNT = 140;
+for (let i = 0; i < HISTORY_COUNT; i++) await post(`/api/conversations/${conv}/send`, { body: `history ${i}` });
+const lastHistory = `history ${HISTORY_COUNT - 1}`;
 const old: string = (oldest.messages[0] ?? (await api(`/api/conversations/${conv}/messages?limit=60`)).messages[0]).id;
 
 const { page: a, newPage, close } = await launch();
@@ -130,7 +133,7 @@ const liveReady = async (...pages: Page[]) => {
     await p.until(`performance.getEntriesByName('dither:fresh').length > 0`, 15000);
     await p.until(`navigator.serviceWorker.getRegistration().then(r => !!r?.active)`, 10000);
     // Ensure the initial HTTP GET /messages load has settled before sending a live WebSocket ping.
-    await p.until(`document.querySelector('.timeline-scroll')?.textContent?.includes('history 69')`, 15000);
+    await p.until(`document.querySelector('.timeline-scroll')?.textContent?.includes(${JSON.stringify(lastHistory)})`, 15000);
   }
   const token = `live-ping-${++pingSeq}`;
   await post(`/api/conversations/${conv}/send`, { body: token });
@@ -218,6 +221,7 @@ try {
   await touch(a);
   await a.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${conv}`)}`);
   await ready(a);
+  await a.until(`document.querySelector('.timeline-scroll')?.textContent?.includes(${JSON.stringify(lastHistory)})`, 15000);
   // Draft is restored on return; ensure composer is non-empty for the hidden+busy test below.
   if (!(await a.eval<boolean>(`document.querySelector('.composer textarea').value.trim() !== ''`))) await type(a, 'half a thought');
 
