@@ -31,17 +31,17 @@ const DELAY_MIN = { sound: 3, show: 20, inbox: 240, unread: 1440 } as const;
 /** Can-wait half-lives in minutes, matching loudness.ts WAIT_BUCKETS order: [10m, 1h, 6h, 7d]. */
 const HALF_LIFE_MIN = [10, 60, 360, 7 * 1440] as const;
 /** Shade clutter cost (endorsed minutes) to justify a silent Show notification over Inbox. */
-export const SHADE_COST_MIN = 0.18;
+const SHADE_COST_MIN = 0.18;
 /** Row clutter cost (endorsed minutes) to justify lifting a message into Inbox over Unread only. */
-export const ROW_COST_MIN = 0.24;
+const ROW_COST_MIN = 0.24;
 /** Cap on deferral penalty duration (minutes) so genuine emergencies in long threads can still break through. */
 const MAX_DEFER_MIN = 5.0;
 
 /** Soft format prior for email in the unified value engine (replaces a hard personal-vs-bulk wall). */
-export type MailKind = 'direct' | 'group' | 'automated' | 'newsletter';
+type MailKind = 'direct' | 'group' | 'automated' | 'newsletter';
 
 /** Observed state used to infer attention shadow price lambda(t) and context-switch cost switchMin(t). */
-export interface PriceContext {
+interface PriceContext {
   /** Active desktop session outside chat (delivery.inUse). */
   desk: boolean;
   /** User recently interacted in dither-chat (e.g. within 5 min): already in communication mode. */
@@ -59,7 +59,7 @@ export interface PriceContext {
 }
 
 /** Optional learned log-adjustments on attention pricing (defaults to 0; strictly preserves positivity). */
-export interface PriceParams {
+interface PriceParams {
   /** Added to log(lambda - 1) while at desk (clamped [-1.2, 1.2]). */
   deskLambdaLog?: number;
   /** Added to log(switchMin) globally (clamped [-1.2, 1.2]). */
@@ -227,7 +227,7 @@ export function endorsedMultiplier(
 }
 
 /** Input to the physical value-of-attention decision rule. */
-export interface ValueInput {
+interface ValueInput {
   facts: Facts;
   part: Participation;
   /** Can-wait probability vector [10m, 1h, 6h, 7d] summing to 1 (from loudness.ts / mailWaitVector / noticeWaitVector). */

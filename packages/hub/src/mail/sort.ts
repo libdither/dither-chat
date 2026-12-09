@@ -49,14 +49,14 @@ export const SORT_QUESTIONS = [
 ] as const;
 
 /** Unified content questions for physical value-of-attention mail scoring (value.ts). */
-export const MAIL_VALUE_QUESTIONS = {
+const MAIL_VALUE_QUESTIONS = {
   stopNow: 'Does this email need the reader to stop what they are doing and act or reply within the next hour or two?',
   actionOrInvite: SORT_QUESTIONS[1].question,
   interesting:
     'It contains substantive discussion, specific useful information, or an unusual update worth reading, rather than a routine receipt, automated status log, or generic promotional marketing.',
 } as const;
 
-export interface MailContentScores {
+interface MailContentScores {
   stopNow: number;
   actionOrInvite: number;
   interesting: number;
