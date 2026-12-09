@@ -779,7 +779,7 @@ function EntryCard({ e, via, acted, onActed, answering, setAnswering }: {
     clearTimeout(hover.current);
     hover.current = setTimeout(() => readAhead(e.network, shown.id, true), HOVER_AHEAD_MS);
   };
-  const del = async (p: P.PostFact) => {
+  const del = async (p: P.PostFact<P.HubId>) => {
     try {
       await api(`/api/posts/${e.network}/${p.id}/delete`, { method: 'POST', body: { account: acting } });
       dropPost(e.network, p.id);

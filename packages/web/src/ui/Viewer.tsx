@@ -39,6 +39,7 @@ import { openMenu } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
 import { Video } from './Video.tsx';
+import './Viewer.css';
 
 import { viewer, type ViewerChoice, type ViewerImage } from '../viewer.ts';
 

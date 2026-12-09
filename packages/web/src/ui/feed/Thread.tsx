@@ -95,7 +95,7 @@ const markdownChunk = lazyChunk(() => import('../files/MarkdownView.tsx'));
  * A long-form post's whole body (`article`: Substack, LessWrong), in place of its preview and cover. The renderer is the file
  * viewer's chunk, loaded the first time an article shows; until then, and if it fails, the post's preview.
  */
-function Article({ p, network }: { p: P.PostFact; network: P.Network }) {
+function Article({ p, network }: { p: P.PostFact<P.HubId>; network: P.Network }) {
   const { mod } = markdownChunk.use();
   if (!mod) return <Text p={p} network={network} cls="thread-focal-text" />;
   return <mod.MarkdownBody text={p.article!} cls="thread-article" />;
@@ -189,7 +189,7 @@ export function ThreadView({ src, onBack, top }: { src: Src; onBack?: () => void
   const [style, setStyle] = useState<CommentStyle>(readStyle);
   const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map());
   // Answering: the post a reply or quote is being written to, and what you posted here (first in the tree).
-  const [answering, setAnswering] = useState<{ mode: 'reply' | 'quote'; post: P.PostFact } | null>(null);
+  const [answering, setAnswering] = useState<{ mode: 'reply' | 'quote'; post: P.PostFact<P.HubId> } | null>(null);
   const [mine, setMine] = useState<P.PostView[]>(() => arrival.kept?.mine ?? []);
   const [acted, setActed] = useState<ReadonlyMap<string, { viewer: P.PostViewer; counts: P.PostFact['counts'] }>>(() => arrival.kept?.acted ?? new Map());
   // Checking the network for new replies, and those it brought (marked new).
@@ -471,7 +471,7 @@ export function ThreadView({ src, onBack, top }: { src: Src; onBack?: () => void
     acted,
     onActed: (id, st) => setActed((m) => new Map(m).set(id, st)),
   };
-  const composerFor = (p: P.PostFact) =>
+  const composerFor = (p: P.PostFact<P.HubId>) =>
     answering && answering.post.id === p.id ? (
       <PostComposer
         key={`${answering.mode}:${p.id}`}
@@ -482,7 +482,7 @@ export function ThreadView({ src, onBack, top }: { src: Src; onBack?: () => void
         onPosted={(made) => posted(made, answering.mode)}
       />
     ) : null;
-  const below = (p: P.PostFact) => (
+  const below = (p: P.PostFact<P.HubId>) => (
     <>
       <PostActions p={p} ctx={answer} />
       {composerFor(p)}

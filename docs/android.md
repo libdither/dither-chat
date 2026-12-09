@@ -27,7 +27,7 @@ Around the WebView:
 | Launch | Theme, splash and WebView background are the page's own colour (`#14151b`, or the light theme's after the page reports it), so there is no white flash |
 | System bars | Edge to edge; the bars are padding around the WebView, and so is the keyboard for a page that doesn't keep its room itself (below) |
 | Keyboard | A page that says it keeps the keyboard's room (`{ t: 'keyboard', page: true }`, after `info` lists `keyboard`) gets the WebView's whole height, and the keyboard's height over the navigation bar on every frame of its slide (`{ t: 'ime', h, done }`, from a `WindowInsetsAnimation` callback; Android 11+). The page then sizes itself to what the keyboard leaves, so the message box rides on the keyboard, and a panel can take the keyboard's place without the box moving ([phone.md](phone.md), "The keyboard and the panel"). Each new page starts with the app making room, until it says so again |
-| Bridge | `WebViewCompat.addWebMessageListener` named `DitherAndroid`, with an allowed-origin rule of the hub's origin only, so no other page, frame or redirect target can post to it. Page side: `packages/web/src/android.ts` |
+| Bridge | `WebViewCompat.addWebMessageListener` named `DitherAndroid`, with an allowed-origin rule of the hub's origin only, so no other page, frame or redirect target can post to it. Page side: `packages/web/src/android.ts`. Request/reply RPCs (`audio.get`, `audio.set`, `push.status`, `push.register`, `upload.status`, `device.media`, `device.files`, `crashes.list`, `crashes.done`) correlate replies by a monotonic `rid` echoed back by `Bridge.kt` (`Push.kt` queues overlapping `push.register` `rid`s so concurrent calls do not time out). Legacy APKs that omit `rid` remain supported on `ask()`, but once the app advertises `crashes.done` in `info.opens` (or echoes `rid`), rid-less broadcasts no longer settle pending `ask()` calls |
 | Calls | `CallService`: a foreground service while the page says a call is live (`phoneCall`, and `microphone` once the microphone is allowed: [The call service](#the-call-service)), with an ongoing notification (Hang up, Mute, Audio route) |
 | Playing in the background | `MediaService`: a `mediaPlayback` foreground service while the page plays a voice message or a sound file, with a media notification and session (play and pause, the position, Close, the lock screen, a headset's button). See [Playing in the background](#playing-in-the-background) |
 | Audio route | `AudioManager.setCommunicationDevice` (Android 12+: speaker, earpiece, Bluetooth, wired, USB); speaker or earpiece before that. The notification's Audio button cycles; the call UI's speaker button uses `android.setAudioRoute()`. On the earpiece a proximity wake lock turns the screen off at the ear |
@@ -147,12 +147,27 @@ in the background with the screen off, the headset's pause and play, Close, the 
 ## Crashes
 
 `Crashes.kt` keeps what took the app down for the hub's `traces/errors.ndjson` (docs/tracing.md, "Errors"), where the
-bug watch sees it. A crash ends the process before anything can be sent, so it is written to `files/crashes.json`
-(an uncaught exception's class, message and frames), and handed to the next page that says hello, which posts each
-report to `/api/errors` as app `android`, `where` `/android/...`. Also kept: exits Android recorded since the last
-look (ANR, native crash, initialization failure, excessive resource use; Android 11+), the page's renderer crashing
-(not Android reclaiming it), and errors the app caught on purpose that should not happen (the call service refused).
-At most 20 wait at a time.
+bug watch sees it. A crash ends the process before anything can be sent, so it is written atomically to
+`files/crashes.json` (an uncaught exception's class, message and frames, each with a stable `id`), and handed to the next
+page that says hello, which posts each report to `/api/errors` as app `android`, `where` `/android/...`. Also kept:
+exits Android recorded since the last look (ANR, native crash, initialization failure, excessive resource use; Android
+11+), the page's renderer crashing (not Android reclaiming it), and errors the app caught on purpose that should not
+happen (the call service refused). At most 20 wait at a time.
+
+Deletion uses a negotiated two-phase handshake so crashes are not lost on an offline start or mid-upload crash, while
+staying backwards-compatible across skewed APK and web builds:
+
+- **Negotiation (`crashAck: 1`):** the web page sends `{ t: 'hello', crashAck: 1 }` and the app advertises `crashes.done`
+  in `info.opens`. When `hello` declares `crashAck >= 1`, `Bridge.kt` reads `files/crashes.json` non-destructively via
+  `Crashes.list()` and keeps each entry on disk until the page sends `{ t: 'crashes.done', ids }` for crashes accepted by
+  the hub (`2xx`) or permanently rejected (`4xx` other than `429`). Crashes that fail with network errors, `5xx`, or
+  `429` stay persisted for the next start.
+- **Explicit inspection (`crashes.list`):** the page can also request waiting crashes on demand with `{ t: 'crashes.list', rid }`,
+  receiving a `rid`-correlated `{ t: 'crashes', rid, list }` reply without triggering duplicate auto-uploads, and later
+  acknowledge IDs with `{ t: 'crashes.done', ids }`.
+- **Legacy fallback:** if an older web page omits `crashAck` in `hello`, `Bridge.kt` falls back to legacy destructive
+  `Crashes.take()` so the older page does not re-upload the same crashes in a loop. Conversely, when a newer web page
+  talks to an older APK (whose crash entries carry no `id`), it uploads them without sending `crashes.done`.
 
 ## Push
 

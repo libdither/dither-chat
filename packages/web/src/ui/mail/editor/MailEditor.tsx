@@ -22,6 +22,7 @@ import { useOverlay } from '../../../phone.ts';
 import { Icon } from '../../icons.tsx';
 import { lazyChunk } from '../../lazy.ts';
 import { docHtml, docMarkdown, extensions, fitFrame, type IslandAttrs, islandDoc, type IslandEdit, islandName, islandText, newRef, refsOf, setLeftOut, webBox } from './schema.ts';
+import './MailEditor.css';
 
 export type EditorMode = 'rich' | 'markdown' | 'html' | 'plain';
 

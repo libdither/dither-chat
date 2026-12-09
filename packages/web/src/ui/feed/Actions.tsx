@@ -30,9 +30,9 @@ const LEAVE_MS = 220;
 export interface AnswerCtx {
   network: P.Network;
   /** Reply to this post: the page opens a composer under it. */
-  onReply?: (p: P.PostFact) => void;
+  onReply?: (p: P.PostFact<P.HubId>) => void;
   /** Quote this post. */
-  onQuote?: (p: P.PostFact) => void;
+  onQuote?: (p: P.PostFact<P.HubId>) => void;
   /**
    * What you did to posts on this page, kept by the page so a bar drawn again (another style, a branch unfolded)
    * shows it: the post's viewer and counts as last changed here.
@@ -42,7 +42,7 @@ export interface AnswerCtx {
   /** Like and repost as this account (the Feed page: the account whose timeline showed it); else the hub picks. */
   account?: string;
   /** Delete a post of yours (the network's own Delete): offered in the post's menu when given. */
-  onDelete?: (p: P.PostFact) => void;
+  onDelete?: (p: P.PostFact<P.HubId>) => void;
   /** How far the post's thread is read ahead (threadcache.ts): a dot by its reply count, pulsing or filled. */
   pre?: (post: string) => 'loading' | 'ready' | null;
 }
@@ -304,7 +304,7 @@ function CountButton({
  * The bar under a post: reply, repost (a menu: Repost or Undo, and Quote), like, views. `big`: under the post a
  * thread is about. Changes show at once; the network's answer settles them, and a refusal takes back only its own.
  */
-export function PostActions({ p, ctx, big }: { p: P.PostFact; ctx: AnswerCtx; big?: boolean }) {
+export function PostActions({ p, ctx, big }: { p: P.PostFact<P.HubId>; ctx: AnswerCtx; big?: boolean }) {
   const { network } = ctx;
   const rules = postRulesFor(network);
   const kept = ctx.acted?.get(p.id);
@@ -429,7 +429,7 @@ export function PostActions({ p, ctx, big }: { p: P.PostFact; ctx: AnswerCtx; bi
 }
 
 /** A post of yours: its menu, with Delete (asked again first, as the network asks). */
-function MoreMenu({ p, ctx }: { p: P.PostFact; ctx: AnswerCtx }) {
+function MoreMenu({ p, ctx }: { p: P.PostFact<P.HubId>; ctx: AnswerCtx }) {
   const { network } = ctx;
   const [open, setOpen] = useState(false);
   const [sure, setSure] = useState(false);

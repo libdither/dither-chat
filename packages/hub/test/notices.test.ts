@@ -704,11 +704,12 @@ describe('asking dither-accounts for notices', () => {
     await h.notices.idle();
     expect(h.store.one<{ n: number }>('SELECT COUNT(*) AS n FROM notice')?.n).toBe(1);
     expect(applied).toEqual([]);
-    // Telegram's (chat and Desktop's popups): applied as chat, no notice.
+    // Telegram's (chat and Desktop's popups): chat events apply to chat, no notice;
+    // remote.ts filters out dotted non-chat events (notify.new) before apply().
     c.opts.onEvents?.(TG, [{ t: 'status', status: 'online' }, { t: 'notify.new', notification: note({ id: 'tg-1', source: 'telegram', context: 'Family' }) }]);
     await h.sup.drained();
     await h.notices.idle();
-    expect(applied).toEqual([2]);
+    expect(applied).toEqual([1]);
     expect(h.store.account(TG)?.status).toBe('online');
     expect(h.store.one<{ n: number }>('SELECT COUNT(*) AS n FROM notice')?.n).toBe(1);
     // A gap: GitHub's notices list again and nothing restarts; Telegram's restarts for a snapshot, as before.

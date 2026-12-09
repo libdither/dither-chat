@@ -16,6 +16,7 @@ import { Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
 import { MailKeepLazy } from './mail/lazy.tsx';
 import { describe, indexing } from '../indexjobs.ts';
+import './Indexing.css';
 
 /** Bumped when a job is made here, so the list shows it without waiting for its next look. */
 const jobsChanged = signal(0);

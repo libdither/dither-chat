@@ -1,7 +1,7 @@
 /* Their usual day, by a message's time (TheirDay.tsx, docs/profile.md "Their time"). */
 .their-day {
   position: fixed;
-  z-index: 900;
+  z-index: calc(var(--z-toast) + 25);
   width: 328px;
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);

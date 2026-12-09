@@ -68,9 +68,9 @@ export function Ring({ st, rules }: { st: ReturnType<typeof composeState>; rules
 
 interface ComposeTarget {
   /** Answering this post. */
-  replyTo?: P.PostFact;
+  replyTo?: P.PostFact<P.HubId>;
   /** Quoting this post. */
-  quote?: P.PostFact;
+  quote?: P.PostFact<P.HubId>;
 }
 
 export function PostComposer({

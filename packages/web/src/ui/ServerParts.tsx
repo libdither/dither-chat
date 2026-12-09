@@ -15,6 +15,7 @@ import { EditableText, Locked } from './About.tsx';
 import { Icon } from './icons.tsx';
 import { Card } from './ProfileShell.tsx';
 import { QrImage } from './QrCodes.tsx';
+import './ServerParts.css';
 
 // ---------------------------------------------------------------- events
 

@@ -33,7 +33,7 @@ function Faces({ ids, size = 20 }: { ids: string[]; size?: number }) {
 }
 
 /** Your post at the head of its card, small: who and when, its words clipped, its first picture; opens its thread. */
-function Mine({ p, network }: { p: P.PostFact; network: P.Network }) {
+function Mine({ p, network }: { p: P.PostFact<P.HubId>; network: P.Network }) {
   const nav = useFeedNav();
   const who = p.author ?? null;
   const pic = p.media?.[0];

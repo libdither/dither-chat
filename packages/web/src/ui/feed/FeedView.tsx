@@ -30,7 +30,7 @@ export { FollowChat } from './FollowChat.tsx';
  * Posts sent in a chat message (docs/rich-messages.md "Shared posts"): each as the feed's card, small, one under
  * another. A press opens the post's thread here, as a press on a card in the feed does.
  */
-export function SharedPosts({ posts, network }: { posts: P.PostFact[]; network: P.Network }) {
+export function SharedPosts({ posts, network }: { posts: P.PostFact<P.HubId>[]; network: P.Network }) {
   return (
     <div class="shared-posts" data-shared={posts.length}>
       {posts.map((p) => (

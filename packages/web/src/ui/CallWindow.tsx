@@ -29,7 +29,7 @@ interface WindowTile extends LayoutTile {
   /** The bridge slot it plays on (others' video). */
   slot?: string;
   /** The person a person's tile is (a screen's tile has none). */
-  person?: P.CallParticipant;
+  person?: P.CallParticipant<P.HubId>;
 }
 
 /**

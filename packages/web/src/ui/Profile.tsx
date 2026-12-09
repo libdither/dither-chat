@@ -42,6 +42,7 @@ import { peopleExtras } from './peopleExtras.ts';
 import { Stories } from './StoriesLazy.tsx';
 import { usePictureEditor } from './PictureEditorLazy.tsx';
 import type { PictureStart, PictureTarget } from './PictureEditor.tsx';
+import './Profile.css';
 
 import { signal } from '@preact/signals';
 
@@ -54,7 +55,7 @@ import { RecentPostsLazy } from './feed/lazy.tsx';
 import { clip, feedVerb, postKey } from '../feed.ts';
 
 /** A feed item in their Recent messages (docs/feed.md): "Liked your post: “…”" ("Favourited" on Mastodon), or what they wrote. */
-function feedLine(f: P.FeedItem, body: string, network: P.Network): string {
+function feedLine(f: P.FeedItem<P.HubId>, body: string, network: P.Network): string {
   const said = feedVerb(f.type, network);
   if (f.type === 'reply' || f.type === 'mention' || f.type === 'quote') return `${said[0]!.toUpperCase()}${said.slice(1)}: ${clip(f.theirs?.text ?? body, 140)}`;
   if (f.type === 'other') return f.text ?? body;

@@ -27,6 +27,7 @@ import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { kindAsk, NETWORKS } from '@dither-chat/protocol';
+import { isKnownAdapterEventType, validateAdapterEvent, validateManagerAccount, validateManagerEvent } from '@dither-chat/protocol/validate';
 import { ACCOUNT_COLORS, type AccountRow, type Store } from './store.ts';
 import { timedWork } from './stalls.ts';
 import { span } from './trace.ts';
@@ -380,13 +381,34 @@ export class RoutedSupervisor extends Supervisor implements ManagerLink {
       app: this.saved!.app,
       token: this.saved!.token,
       onAccounts: (list) => {
-        this.accountsChanged(list);
-        this.mail?.accounts(list);
-        this.notices?.accounts(list);
+        if (!Array.isArray(list)) {
+          console.warn('dither-accounts: dropped invalid accounts list');
+          return;
+        }
+        const valid: AccountView[] = [];
+        for (const item of list) {
+          const r = validateManagerAccount(item);
+          if (r.ok) valid.push(r.value);
+          else console.warn(`dither-accounts: dropped invalid account frame: ${r.error}`);
+        }
+        this.accountsChanged(valid);
+        this.mail?.accounts(valid);
+        this.notices?.accounts(valid);
         // A new list may answer a request (a grant approved): read the requests again.
         void this.readMailAccess();
       },
-      onEvents: (account, events) =>
+      onEvents: (account, rawEvents) => {
+        if (typeof account !== 'string' || !account || !Array.isArray(rawEvents)) {
+          console.warn('dither-accounts: dropped malformed events batch');
+          return;
+        }
+        const events: { t: string; [k: string]: unknown }[] = [];
+        for (const item of rawEvents) {
+          const r = validateManagerEvent(item);
+          if (r.ok) events.push(r.value);
+          else console.warn(`[${account}] dither-accounts: dropped invalid manager event: ${r.error}`);
+        }
+        if (!events.length) return;
         span(
           'adapter events',
           { account, events: events.length, kinds: kindsOf(events) },
@@ -410,11 +432,24 @@ export class RoutedSupervisor extends Supervisor implements ManagerLink {
               return;
             }
             if (!this.remote.has(account)) return;
-            void this.apply(account, events as P.AdapterEvent[]);
+            const chatEvents: P.AdapterEvent[] = [];
+            for (const ev of events) {
+              // Non-chat interface events (mail.*, notify.*, approvals.*) are handled by their sinks above.
+              if (!isKnownAdapterEventType(ev.t) && ev.t.includes('.')) continue;
+              const r = validateAdapterEvent(ev);
+              if (r.ok) chatEvents.push(r.value);
+              else console.warn(`[${account}] dither-accounts: dropped invalid chat event: ${r.error}`);
+            }
+            if (chatEvents.length) void this.apply(account, chatEvents);
           },
           { note: `adapter events (${events.length})` },
-        ),
+        );
+      },
       onGap: (account, dropped) => {
+        if (typeof account !== 'string' || !account || typeof dropped !== 'number' || !Number.isFinite(dropped) || dropped < 0) {
+          console.warn('dither-accounts: dropped invalid gap frame');
+          return;
+        }
         // Answers lost in the gap are asked for again (approvals.answers).
         if (account === APPROVER_ACCOUNT && this.approvals) return void this.approvals.connected();
         // A mail account catches up with mail.changes, and notices with notify.list; nothing restarts, unless it is
