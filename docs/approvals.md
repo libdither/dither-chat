@@ -115,12 +115,12 @@ A flake output of this repository: `packages.<system>.dither-ask` (needs only `b
 dither-ask request --kind rebuild --title TEXT [--body-file F] [--payload-file F] [--action ID[:signed|:any][=LABEL]]...
                    [--urgency high|normal|low] [--expires SECONDS] [--wait SECONDS] [--keys FILE]
 dither-ask alert   --title TEXT [--body-file F] [--urgency high|normal|low]
-dither-ask status  ID [--wait SECONDS] [--keys FILE]
+dither-ask status  ID [--wait SECONDS] [--keys FILE] [--kind K] [--payload-file F]
 dither-ask cancel  ID [--reason TEXT]
 dither-ask keys                                    the paired devices' approval keys, as a keys file (below)
 dither-ask verify  --keys FILE (--statement-file F --signature SIG | --json F)     one answer
-dither-ask verify-commit REV  --keys FILE [--repo NAME] [--git-dir DIR] [--json]
-dither-ask verify-range BASE TIP --keys FILE [--repo NAME] [--git-dir DIR] [--json]
+dither-ask verify-commit REV  --keys FILE [--repo NAME] [--target NAME] [--git-dir DIR] [--json]
+dither-ask verify-range BASE TIP --keys FILE [--repo NAME] [--target NAME] [--git-dir DIR] [--json]
 dither-ask diff-hash DIR [--base REV]              the rebuild payload's diff-sha256
 dither-ask policy  --name N --repo R --target T --path P... --line RE... --max-lines N --expires-days D
                    [--wait SECONDS] --out FILE           ask for a standing approval; writes its trailers
@@ -379,15 +379,17 @@ and, for a policy, `Approval-Policy: <name>`. The message above them may quote y
 ancestor of `TIP` (else it fails), and requires every commit on it to be covered. Commits reached only through a merge's
 second parent are covered by that merge's approval (its tree is what you approved). A commit is covered when:
 
-- **merge**: it has exactly two parents; the statement's signature checks with a key in `--keys`; its `kind` is `merge`,
-  `action` is `approve`, `payload-sha256` matches the payload; the payload is `dither-merge-v1` with `repo` equal to
-  `--repo` (when given), `base` and `head` equal to the commit's parents in order, and `tree` equal to its tree.
+- **merge**: it has exactly two parents; the statement's signature checks with a key in `--keys` and was signed before
+  expiry; its `kind` is `merge`, `action` is `approve`, `payload-sha256` matches the payload; the payload is
+  `dither-merge-v1` with `repo` equal to `--repo` (when given), `target` equal to `--target` (when given), `base` and
+  `head` equal to the commit's parents in order, and `tree` equal to its tree.
 - **policy**: it has exactly one parent and an `Approval-Policy` trailer; the statement checks as above with `kind`
-  `policy`, the payload's `name` equals the trailer, its `repo` equals `--repo` (when given), and it has not expired
-  (`expires` after now); and the commit's change from its parent obeys the payload: every changed file is a `path`
-  line, every removed and added line (whole lines, without the leading `-`/`+`) matches one of the `line` regexes
-  (JavaScript syntax, anchored by the regex itself), as many lines added as removed, at most `max-lines` changed, no
-  file added, deleted, renamed or changed in mode.
+  `policy`, the payload's `name` equals the trailer, its `repo` equals `--repo` (when given), its `target` equals
+  `--target` (when given), and it has not expired (`expires` after now); and the commit's change from its parent obeys
+  the payload: every changed file is a regular file (`100644` or `100755`) listed in a `path` line, every removed and
+  added line (whole lines, without the leading `-`/`+`) matches one of the `line` regexes (JavaScript syntax, anchored
+  to match the full line), each hunk adds as many lines as it removes, at most `max-lines` changed, no file added,
+  deleted, renamed or changed in mode.
 
 The bot's own SSH signature on the commit is not checked here (the deploy can keep checking SSH signatures as well).
 Exit 0 when every commit is covered, 1 when one isn't (each uncovered commit and why on stderr; `--json` prints

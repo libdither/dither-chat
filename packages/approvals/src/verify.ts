@@ -61,6 +61,8 @@ export interface VerifyOpts {
   keys: DeviceKey[];
   /** The payload's repo must be this, when given. */
   repo?: string;
+  /** The payload's target branch must be this, when given. */
+  target?: string;
   now?: number;
 }
 
@@ -100,6 +102,7 @@ export async function verifyCommit(dir: string, rev: string, o: VerifyOpts): Pro
     const m = readMerge(payload);
     if (typeof m === 'string') return no(m);
     if (o.repo && m.repo !== o.repo) return no(`approved for repo ${m.repo}, not ${o.repo}`);
+    if (o.target && m.target !== o.target) return no(`approved for target ${m.target}, not ${o.target}`);
     if (c.parents.length !== 2) return no('a merge approval covers only a commit with two parents');
     if (c.parents[0] !== m.base || c.parents[1] !== m.head) return no('its parents are not the approved base and head');
     if (c.tree !== m.tree) return no('its tree is not the approved tree');
@@ -110,6 +113,7 @@ export async function verifyCommit(dir: string, rev: string, o: VerifyOpts): Pro
   if (typeof p === 'string') return no(p);
   if (p.name !== policyName) return no(`the policy signed is ${p.name}, not ${policyName}`);
   if (o.repo && p.repo !== o.repo) return no(`the policy is for repo ${p.repo}, not ${o.repo}`);
+  if (o.target && p.target !== o.target) return no(`the policy is for target ${p.target}, not ${o.target}`);
   if (s.expires <= (o.now ?? Date.now())) return no(`the policy ${p.name} expired`);
   if (c.parents.length !== 1) return no('a policy covers only a commit with one parent');
   const why = obeys(dir, c.parents[0]!, c.rev, p);
@@ -129,11 +133,12 @@ export function obeys(dir: string, parent: string, rev: string, p: PolicyPayload
     if (!m || path === undefined) return 'an unreadable diff';
     if (m[3] !== 'M') return `${path} is ${m[3] === 'A' ? 'added' : m[3] === 'D' ? 'deleted' : 'not just modified'}`;
     if (m[1] !== m[2]) return `${path} changed mode`;
+    if (m[1] !== '100644' && m[1] !== '100755') return `${path} is not a regular file (mode ${m[1]})`;
     if (!p.paths.includes(path)) return `${path} is not one of the policy's files`;
     files.push(path);
   }
   if (!files.length) return 'it changes nothing';
-  const res = p.lines.map((l) => new RegExp(l));
+  const res = p.lines.map((l) => new RegExp(`^(?:${l})$`));
   let added = 0;
   let removed = 0;
   for (const f of files) {
@@ -152,6 +157,7 @@ export function obeys(dir: string, parent: string, rev: string, p: PolicyPayload
       }
       let minus = h[1] === undefined ? 1 : Number(h[1]);
       let plus = h[2] === undefined ? 1 : Number(h[2]);
+      if (minus !== plus) return `a hunk in ${f} adds ${plus} lines and removes ${minus}`;
       i++;
       while (minus > 0 || plus > 0) {
         const l = lines[i++];
@@ -168,6 +174,7 @@ export function obeys(dir: string, parent: string, rev: string, p: PolicyPayload
     }
   }
   if (added !== removed) return `${added} lines added but ${removed} removed`;
+  if (added + removed === 0) return 'it changes nothing';
   if (added + removed > p.maxLines) return `${added + removed} lines changed, more than ${p.maxLines}`;
   return null;
 }

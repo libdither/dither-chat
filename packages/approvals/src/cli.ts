@@ -19,12 +19,12 @@ const USAGE = `dither-ask: ask for approval on your devices (docs/approvals.md)
   request --kind K --title T [--body-file F] [--payload-file F] [--action ID[:signed|:any][=LABEL]]...
           [--urgency high|normal|low] [--expires S] [--topic T] [--wait S] [--keys F]
   alert   --title T [--body-file F] [--urgency high|normal|low]
-  status  ID [--wait S] [--keys F]
+  status  ID [--wait S] [--keys F] [--kind K] [--payload-file F]
   cancel  ID [--reason TEXT]
   keys
   verify  --keys F (--json F | --statement-file F --signature SIG)
-  verify-commit REV --keys F [--repo NAME] [--git-dir D] [--json]
-  verify-range BASE TIP --keys F [--repo NAME] [--git-dir D] [--json]
+  verify-commit REV --keys F [--repo NAME] [--target NAME] [--git-dir D] [--json]
+  verify-range BASE TIP --keys F [--repo NAME] [--target NAME] [--git-dir D] [--json]
   diff-hash DIR [--base REV]
   policy  --name N --repo R --target T --path P... --line RE... --max-lines N --expires-days D [--wait S] [--keys F] --out F
   card    --account ID --op create|update|pause|resume|close|reveal [--card-id ID] [--memo TEXT]
@@ -109,8 +109,8 @@ async function finish(v: RequestView, a: Args, expect: Parameters<typeof verifyA
   if (v.state === 'sent') return EXIT.ok;
   if (v.state !== 'answered') return say(`${v.id}: ${v.state === 'waiting' ? 'no answer yet' : v.state}`), EXIT.noAnswer;
   if (v.message) say(`The user's message: ${v.message}`);
-  if (v.action === 'deny') return say(`${v.id}: denied`), EXIT.denied;
   if (verified === false) return say(`${v.id}: answered ${v.action}, but it does not verify: ${why}`), EXIT.unverified;
+  if (v.action === 'deny') return say(`${v.id}: denied`), EXIT.denied;
   say(`${v.id}: ${v.action}${v.signed ? ` (signed on ${v.device?.name ?? v.device?.id})` : ' (unsigned)'}`);
   return EXIT.ok;
 }
@@ -128,7 +128,7 @@ async function request(a: Args, hub: () => Hub): Promise<number> {
   say(`${v.id}: asked (${kind}); answer on your phone or the page`);
   const wait = a.num('wait') ?? 0;
   const done = wait > 0 && v.state === 'waiting' ? await h.wait(v.id, wait) : v;
-  return finish(done, a, { kind, title, body, payload, actions: actions.length ? withDeny(actions) : [{ id: 'approve', needs: 'signed' }, { id: 'deny', needs: 'any' }] });
+  return finish(done, a, { id: v.id, kind, title, body, payload, actions: actions.length ? withDeny(actions) : [{ id: 'approve', needs: 'signed' }, { id: 'deny', needs: 'any' }] });
 }
 
 const withDeny = (l: ActionSpec[]) => (l.some((x) => x.id === 'deny') ? l : [...l, { id: 'deny', needs: 'any' as const }]);
@@ -151,7 +151,7 @@ async function policy(a: Args, hub: () => Hub): Promise<number> {
   const v = await h.create({ kind: 'policy', title, body, payload, expiresIn: days * 86_400 });
   say(`${v.id}: asked for the standing approval ${name}; answer on your phone`);
   const done = await h.wait(v.id, a.num('wait') ?? 600);
-  const code = await finish(done, a, { kind: 'policy', title, body, payload, actions: [{ id: 'approve', needs: 'signed' }, { id: 'deny', needs: 'any' }] });
+  const code = await finish(done, a, { id: v.id, kind: 'policy', title, body, payload, actions: [{ id: 'approve', needs: 'signed' }, { id: 'deny', needs: 'any' }] });
   if (code !== EXIT.ok) return code;
   if (!done.statement || !done.signature) return say('approved without a signature: no trailers written'), EXIT.unverified;
   writeFileSync(expandHome(outFile), approvalTrailers({ statement: done.statement, payload, signature: done.signature, policy: name }));
@@ -239,7 +239,7 @@ async function card(a: Args, hub: () => Hub): Promise<number> {
   say(`${v.id}: asked (${title}); answer on your phone or the page`);
   const wait = a.num('wait') ?? 300;
   const done = wait > 0 && v.state === 'waiting' ? await h.wait(v.id, wait) : v;
-  return finish(done, a, { kind: 'card', title, body, payload, actions });
+  return finish(done, a, { id: v.id, kind: 'card', title, body, payload, actions });
 }
 
 async function verifyOne(a: Args): Promise<number> {
@@ -266,7 +266,7 @@ async function verifyGit(cmd: string, a: Args): Promise<number> {
   const keysFile = a.one('keys');
   if (!keysFile) throw new Usage('--keys is needed');
   const dir = a.one('git-dir') ?? process.cwd();
-  const o = { keys: readKeys(keysFile), repo: a.one('repo') };
+  const o = { keys: readKeys(keysFile), repo: a.one('repo'), target: a.one('target') };
   if (cmd === 'verify-commit') {
     if (a.pos.length !== 2) throw new Usage('verify-commit REV');
     const c = await verifyCommit(dir, a.pos[1]!, o);
@@ -302,7 +302,15 @@ async function main(argv: string[]): Promise<number> {
       if (!id) throw new Usage('status ID');
       const h = hub();
       const wait = a.num('wait') ?? 0;
-      return finish(wait > 0 ? await h.wait(id, wait) : await h.get(id), a, {});
+      const expect: Parameters<typeof verifyAnswer>[2] = { id };
+      const kind = a.one('kind') as Kind | undefined;
+      if (kind) {
+        if (!KINDS.includes(kind)) throw new Usage(`--kind is one of ${KINDS.join(', ')}`);
+        expect.kind = kind;
+      }
+      const payload = readText(a.one('payload-file'));
+      if (payload !== undefined) expect.payload = payload;
+      return finish(wait > 0 ? await h.wait(id, wait) : await h.get(id), a, expect);
     }
     case 'cancel': {
       const id = a.pos[1];
