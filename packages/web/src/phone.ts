@@ -5,6 +5,20 @@
 import { effect, signal } from '@preact/signals';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { appHeight, clampPanel } from './keyboardroom.ts';
+import {
+  blockingEntryCount,
+  closeTopEntry,
+  dropEntry,
+  entryCount,
+  isTopEntry,
+  leaveEntry,
+  pushEntry,
+  pushTransient,
+  takeOverEntries,
+  targetInTopEntry,
+  useStackEntry,
+  useTransientEntry,
+} from './overlayStack.ts';
 
 const PHONE = '(max-width: 820px)';
 const phoneQuery = typeof matchMedia === 'function' ? matchMedia(PHONE) : null;
@@ -33,88 +47,23 @@ export const haptic = (ms = 8) => {
 // ------------------------------------------------------------------ layers and the back button
 
 /**
- * A sheet, menu, dialog or side panel that the back button closes. Each open layer owns one history entry
- * with the same URL, so Android's back button, the browser's and history.back() all close the top layer first.
+ * Unified LIFO overlay stack (overlayStack.ts): history-backed layers (`pushLayer` / `useLayer`) own one
+ * browser history entry so Android back, browser back, and Escape dismiss the topmost layer first; transient
+ * popovers (`pushOverlay` / `useOverlay`) join the same LIFO Escape & swipe-blocking stack without pushing
+ * a history entry.
  */
-interface Layer {
-  id: number;
-  close: () => void;
-}
-const layers: Layer[] = [];
-let seq = Number(history.state?.layer ?? 0);
-let pendingBack: ReturnType<typeof setTimeout> | undefined;
-let skipPops = 0;
-
-export function pushLayer(close: () => void): number {
-  const id = ++seq;
-  if (pendingBack !== undefined) {
-    // A layer closed in this same moment (a sheet that opens the emoji picker): take over its entry.
-    clearTimeout(pendingBack);
-    pendingBack = undefined;
-    history.replaceState({ ...history.state, layer: id }, '');
-  } else history.pushState({ ...history.state, layer: id }, '');
-  layers.push({ id, close });
-  return id;
-}
-
-/** The layer closed by itself: give back its history entry, unless a navigation takes it over first. */
-export function dropLayer(id: number) {
-  const i = layers.findIndex((l) => l.id === id);
-  if (i < 0) return;
-  layers.splice(i, 1);
-  if (history.state?.layer !== id) return;
-  clearTimeout(pendingBack);
-  pendingBack = setTimeout(() => {
-    pendingBack = undefined;
-    skipPops++;
-    history.back();
-  }, 0);
-}
-
-/**
- * A navigation is about to happen. Closes every layer without touching history and says whether the current
- * entry belonged to one, in which case the caller replaces it rather than stacking a new entry on top.
- */
-export function takeOverLayers(): boolean {
-  clearTimeout(pendingBack);
-  pendingBack = undefined;
-  for (const l of layers.splice(0)) l.close();
-  return history.state?.layer !== undefined;
-}
-
-/** After takeOverLayers, when the navigation goes nowhere new: step off the entry the layers left. */
-export function leaveLayerEntry() {
-  skipPops++;
-  history.back();
-}
-
-export const layerCount = () => layers.length;
-
-window.addEventListener('popstate', () => {
-  if (skipPops) {
-    skipPops--;
-    return;
-  }
-  const at = Number(history.state?.layer ?? 0);
-  while (layers.length && layers[layers.length - 1].id > at) layers.pop()!.close();
-  // An entry whose layer was closed some other way: step over it, so no press of back does nothing.
-  if (at && !layers.some((l) => l.id === at)) {
-    skipPops++;
-    history.back();
-  }
-});
-// A reload leaves us on a layer's entry with nothing open.
-if (history.state?.layer !== undefined) history.replaceState({ ...history.state, layer: undefined }, '');
-
-/** While mounted, the back button closes this. `onClose` may be called after unmount has begun; keep it idempotent. */
-export function useLayer(onClose: () => void) {
-  const close = useRef(onClose);
-  close.current = onClose;
-  useLayoutEffect(() => {
-    const id = pushLayer(() => close.current());
-    return () => dropLayer(id);
-  }, []);
-}
+export const pushLayer = pushEntry;
+export const pushOverlay = pushTransient;
+export const dropLayer = dropEntry;
+export const takeOverLayers = takeOverEntries;
+export const leaveLayerEntry = leaveEntry;
+export const layerCount = entryCount;
+export const blockingLayerCount = blockingEntryCount;
+export const isTopLayer = isTopEntry;
+export const targetInTopLayer = targetInTopEntry;
+export const closeTopLayer = closeTopEntry;
+export const useLayer = useStackEntry;
+export const useOverlay = useTransientEntry;
 
 // ------------------------------------------------------------------ keyboard
 

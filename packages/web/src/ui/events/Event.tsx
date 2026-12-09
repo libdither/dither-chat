@@ -1,6 +1,3 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-/** @jsxFrag Fragment */
 /**
  * Events from Luma and Partiful on the Feed page (docs/events.md): a card in a feed, and the event's page opened from it.
  *
@@ -10,12 +7,16 @@
  * people you know apart), the hosts, links to the site and its .ics, the event's conversation, and RSVP buttons, which
  * ask first: an RSVP is seen by the host and the guests.
  */
-import { Fragment, h } from 'preact';
+import type { ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
-import { api, db, go, openProfile } from '../../state.ts';
-import type { Kit } from '../feed/lazy.tsx';
+import { authorName } from '../../model.ts';
+import { api, db, go, openProfile, toast } from '../../state.ts';
+import { Avatar, Empty, Linked } from '../bits.tsx';
+import { Icon } from '../icons.tsx';
+import { Loading } from '../Loader.tsx';
+import { identityAvatar, useFeedNav } from '../feed/nav.ts';
 import './events.css';
 import { dateBlock, eventWhen, eventWhere, goingLine, rsvpChoices, rsvpWords } from './eventfmt.ts';
 
@@ -34,22 +35,25 @@ function DateBlock({ e }: { e: P.EventFact }) {
 }
 
 /** A row of faces: the people you know ringed, then the rest, and how many more. */
-function Faces({ ids, known, kit, more, size = 22 }: { ids: string[]; known: Set<string>; kit: Kit; more: number; size?: number }) {
+function Faces({ ids, known, more, size = 22 }: { ids: string[]; known: Set<string>; more: number; size?: number }) {
   if (!ids.length) return null;
   return (
     <span class="ev-faces">
-      {ids.map((id) => (
-        <span class={`ev-face ${known.has(id) ? 'known' : ''}`} title={`${kit.name(id)}${known.has(id) ? ' · you know them' : ''}`}>
-          <kit.Avatar id={id} name={kit.name(id)} url={kit.avatarUrl(id)} size={size} />
-        </span>
-      ))}
+      {ids.map((id) => {
+        const name = authorName(id);
+        return (
+          <span class={`ev-face ${known.has(id) ? 'known' : ''}`} title={`${name}${known.has(id) ? ' · you know them' : ''}`}>
+            <Avatar id={id} name={name} url={identityAvatar(id)} size={size} />
+          </span>
+        );
+      })}
       {more > 0 && <span class="ev-faces-more">+{more}</span>}
     </span>
   );
 }
 
-const names = (kit: Kit, ids: string[], max = 3) => {
-  const n = ids.slice(0, max).map((id) => kit.name(id));
+const names = (ids: string[], max = 3) => {
+  const n = ids.slice(0, max).map((id) => authorName(id));
   return ids.length > max ? `${n.join(', ')} and ${ids.length - max} more` : n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}` : (n[0] ?? '');
 };
 
@@ -76,7 +80,7 @@ function Facts({ e, network }: { e: P.EventFact; network: P.Network }) {
 }
 
 /** One event in a feed: opens its page. */
-export function EventCard({ e, kit, reason, onOpen }: { e: P.FeedEntryView; kit: Kit; reason?: preact.ComponentChildren; onOpen: () => void }) {
+export function EventCard({ e, reason, onOpen }: { e: P.FeedEntryView; reason?: ComponentChildren; onOpen: () => void }) {
   const p = e.post;
   const ev = p.event!;
   const v = p.eventView;
@@ -100,17 +104,17 @@ export function EventCard({ e, kit, reason, onOpen }: { e: P.FeedEntryView; kit:
           <Facts e={ev} network={e.network} />
           {!!ev.hosts.length && (
             <div class="ev-hosts-line">
-              <Faces ids={ev.hosts.slice(0, 3)} known={known} kit={kit} more={0} size={18} />
-              <span>Hosted by {names(kit, ev.hosts)}</span>
+              <Faces ids={ev.hosts.slice(0, 3)} known={known} more={0} size={18} />
+              <span>Hosted by {names(ev.hosts)}</span>
             </div>
           )}
           <div class="ev-going">
-            <Faces ids={guests.slice(0, ROW_FACES)} known={known} kit={kit} more={Math.max(0, guests.length - ROW_FACES) + (v?.guestsMore ?? 0)} />
+            <Faces ids={guests.slice(0, ROW_FACES)} known={known} more={Math.max(0, guests.length - ROW_FACES) + (v?.guestsMore ?? 0)} />
             <span class="ev-going-n">{goingLine(ev, v?.guestsMore ?? 0)}</span>
           </div>
           {(knownGuests.length > 0 || knownHosts.length > 0) && (
             <div class="ev-know">
-              <kit.Icon name="users" size={12} /> You know {names(kit, [...knownHosts, ...knownGuests])}
+              <Icon name="users" size={12} /> You know {names([...knownHosts, ...knownGuests])}
             </div>
           )}
         </div>
@@ -121,11 +125,12 @@ export function EventCard({ e, kit, reason, onOpen }: { e: P.FeedEntryView; kit:
 }
 
 /** Someone in a list on the event's page: their face and name, opening their profile. */
-function Person({ id, kit, known, note }: { id: string; kit: Kit; known: boolean; note?: string }) {
+function Person({ id, known, note }: { id: string; known: boolean; note?: string }) {
+  const name = authorName(id);
   return (
-    <button class={`ev-person ${known ? 'known' : ''}`} onClick={() => openProfile(id)} title={`Open ${kit.name(id)}'s profile`}>
-      <kit.Avatar id={id} name={kit.name(id)} url={kit.avatarUrl(id)} size={32} />
-      <span class="ev-person-name">{kit.name(id)}</span>
+    <button class={`ev-person ${known ? 'known' : ''}`} onClick={() => openProfile(id)} title={`Open ${name}'s profile`}>
+      <Avatar id={id} name={name} url={identityAvatar(id)} size={32} />
+      <span class="ev-person-name">{name}</span>
       {note && <span class="ev-person-note">{note}</span>}
     </button>
   );
@@ -134,7 +139,8 @@ function Person({ id, kit, known, note }: { id: string; kit: Kit; known: boolean
 type Load = { s: 'loading' } | { s: 'failed'; why: string } | { s: 'ok'; v: P.EventPageView };
 
 /** An event's page, opened from its card (`#/feed/<source>/p/<network>:<event>`). */
-export function EventView({ network, event, kit, onBack }: { network: P.Network; event: string; kit: Kit; onBack: () => void }) {
+export function EventView({ network, event, onBack }: { network: P.Network; event: string; onBack: () => void }) {
+  const nav = useFeedNav();
   const [st, setSt] = useState<Load>({ s: 'loading' });
   const [asking, setAsking] = useState<P.EventRsvpChoice | null>(null);
   const [sending, setSending] = useState(false);
@@ -145,7 +151,7 @@ export function EventView({ network, event, kit, onBack }: { network: P.Network;
   useEffect(() => {
     let live = true;
     setSt({ s: 'loading' });
-    api<P.EventPageView>(`/api/events/${network}/${encodeURIComponent(event)}${kit.account ? `?account=${encodeURIComponent(kit.account)}` : ''}`).then(
+    api<P.EventPageView>(`/api/events/${network}/${encodeURIComponent(event)}${nav.account ? `?account=${encodeURIComponent(nav.account)}` : ''}`).then(
       (v) => live && take(v),
       (e) => live && setSt({ s: 'failed', why: (e as Error).message }),
     );
@@ -155,7 +161,7 @@ export function EventView({ network, event, kit, onBack }: { network: P.Network;
   const head = (title: string) => (
     <div class="pane-head ev-head">
       <button class="icon-btn" onClick={onBack} aria-label="Back" title="Back">
-        <kit.Icon name="back" size={18} />
+        <Icon name="back" size={18} />
       </button>
       <h2 class="ev-head-title">{title}</h2>
     </div>
@@ -164,16 +170,16 @@ export function EventView({ network, event, kit, onBack }: { network: P.Network;
     return (
       <section class="pane ev-page">
         {head('Event')}
-        <kit.Loading fill />
+        <Loading fill />
       </section>
     );
   if (st.s === 'failed')
     return (
       <section class="pane ev-page">
         {head('Event')}
-        <kit.Empty icon="alert" title="Could not open the event">
+        <Empty icon="alert" title="Could not open the event">
           {st.why}
-        </kit.Empty>
+        </Empty>
       </section>
     );
   const { post: p, canRsvp } = st.v;
@@ -189,10 +195,10 @@ export function EventView({ network, event, kit, onBack }: { network: P.Network;
     setSending(true);
     try {
       take(await api<P.EventPageView>(`/api/events/${network}/${encodeURIComponent(event)}/rsvp`, { method: 'POST', body: { account: v.accountId, status } }));
-      kit.toast({ title: `RSVP sent to ${site}`, body: '', kind: 'info' }, 3000);
+      toast({ title: `RSVP sent to ${site}`, body: '', kind: 'info' }, 3000);
       setAsking(null);
     } catch (e) {
-      kit.toast({
+      toast({
         title: 'Could not RSVP',
         body: (e as Error).message,
         kind: 'error',
@@ -218,22 +224,22 @@ export function EventView({ network, event, kit, onBack }: { network: P.Network;
         <div class="ev-links">
           {p.url && (
             <a class="btn" href={p.url} target="_blank" rel="noreferrer">
-              <kit.Icon name="external" size={14} /> Open on {site}
+              <Icon name="external" size={14} /> Open on {site}
             </a>
           )}
           {ev.ics && (
             <a class="btn" href={ev.ics} target="_blank" rel="noreferrer">
-              <kit.Icon name="calendar" size={14} /> Add to calendar (.ics)
+              <Icon name="calendar" size={14} /> Add to calendar (.ics)
             </a>
           )}
           {ev.place?.url && (
             <a class="btn" href={ev.place.url} target="_blank" rel="noreferrer">
-              <kit.Icon name="globe" size={14} /> Map
+              <Icon name="globe" size={14} /> Map
             </a>
           )}
           {v?.conversationId && (
             <button class="btn" onClick={() => go({ view: 'inbox', conv: v.conversationId! })}>
-              <kit.Icon name="chat" size={14} /> The event's chat
+              <Icon name="chat" size={14} /> The event's chat
             </button>
           )}
         </div>
@@ -275,7 +281,7 @@ export function EventView({ network, event, kit, onBack }: { network: P.Network;
         )}
         {p.text && (
           <div class="ev-about">
-            <kit.Linked text={p.text} network={network} markdown={false} />
+            <Linked text={p.text} network={network} markdown={false} />
           </div>
         )}
         {!!ev.tags?.length && (
@@ -288,7 +294,7 @@ export function EventView({ network, event, kit, onBack }: { network: P.Network;
         <h3 class="ev-sub">Hosts</h3>
         <div class="ev-people">
           {ev.hosts.map((id) => (
-            <Person id={id} kit={kit} known={known.has(id)} />
+            <Person id={id} known={known.has(id)} />
           ))}
         </div>
         <h3 class="ev-sub">
@@ -303,7 +309,7 @@ export function EventView({ network, event, kit, onBack }: { network: P.Network;
                 <h4 class="ev-sub2">People you know</h4>
                 <div class="ev-people">
                   {knownGuests.map((id) => (
-                    <Person id={id} kit={kit} known />
+                    <Person id={id} known />
                   ))}
                 </div>
               </>
@@ -313,7 +319,7 @@ export function EventView({ network, event, kit, onBack }: { network: P.Network;
                 {knownGuests.length > 0 && <h4 class="ev-sub2">Others {site} showed</h4>}
                 <div class="ev-people">
                   {others.map((id) => (
-                    <Person id={id} kit={kit} known={false} />
+                    <Person id={id} known={false} />
                   ))}
                 </div>
               </>

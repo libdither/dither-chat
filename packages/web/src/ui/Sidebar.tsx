@@ -1,7 +1,8 @@
+import type { ComponentChild } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { bareSubject, NETWORK_META, searchOfList } from '@dither-chat/protocol';
 import { computed, type ReadonlySignal } from '@preact/signals';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ago, since } from '../format.ts';
 import {
   authorName,
@@ -87,9 +88,59 @@ import { counting, rendered } from '../perf.ts';
 import { memo, sameProps } from './memo.ts';
 import { convKind, rowTrack } from '../clicks.ts';
 import { useShown } from './more.tsx';
+import { useVirtualList } from './virtual.ts';
 import { VoicePeople } from './Ringing.tsx';
 import { MailListChips, MailTile } from './MailLists.tsx';
 import { CallMark, VoiceNowMark } from './CallBar.tsx';
+
+const SIDEBAR_VIRTUAL_THRESHOLD = 60;
+const TREE_VIRTUAL_THRESHOLD = 80;
+
+/**
+ * Isolated windowed-virtualizer child for long sidebar lists. Owning scroll state in a child component ensures
+ * scrolling never triggers parent sidebar renders (preserving `listScroll.sidebarRenders === 0`).
+ */
+function VirtualListWindow<T>({
+  items,
+  keys,
+  scrollerRef,
+  estimateHeight,
+  threshold,
+  pinnedIndex,
+  renderItem,
+}: {
+  items: readonly T[];
+  keys: readonly string[];
+  scrollerRef: { current: HTMLDivElement | null };
+  estimateHeight: number;
+  threshold: number;
+  pinnedIndex?: number;
+  renderItem: (item: T) => ComponentChild;
+}) {
+  const pinned = useMemo(() => (pinnedIndex !== undefined && pinnedIndex >= 0 ? [pinnedIndex] : undefined), [pinnedIndex]);
+  const { active, range, topSpacerRef, botSpacerRef } = useVirtualList({
+    scrollerRef,
+    keys,
+    estimateHeight,
+    threshold,
+    overscanPx: 600,
+    overscanItems: 4,
+    hysteresisPx: 250,
+    pinned,
+  });
+  if (!active) return <>{items.map(renderItem)}</>;
+  const slice: ComponentChild[] = [];
+  for (let i = range.start; i < range.end; i++) slice.push(renderItem(items[i]));
+  return (
+    <>
+      {range.extraBefore.map((i) => renderItem(items[i]))}
+      <div key="__vtop" ref={topSpacerRef} aria-hidden="true" style={{ height: `${range.topSpacer}px`, flexShrink: 0 }} />
+      {slice}
+      <div key="__vbot" ref={botSpacerRef} aria-hidden="true" style={{ height: `${range.bottomSpacer}px`, flexShrink: 0 }} />
+      {range.extraAfter.map((i) => renderItem(items[i]))}
+    </>
+  );
+}
 
 // ------------------------------------------------------------------ navigation helpers
 
@@ -773,7 +824,8 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   const rows = finding ? filterRows(listed, q) : filtered;
   // With a filter on, the rows it leaves out that hold the words are a tap away.
   const outside = finding && !asking && filter !== 'all' ? filterRows(shownInbox('all'), q).length - rows.length : 0;
-  const [drawn, more] = useShown(rows.length);
+  const virtualInbox = rows.length > SIDEBAR_VIRTUAL_THRESHOLD;
+  const [drawn, more] = useShown(virtualInbox ? 0 : rows.length);
   const full = () => {
     rememberSearch(q.trim());
     go({ view: 'search', q: q.trim() });
@@ -783,6 +835,8 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   useFlip(scroll, snap.v, '[data-row-key], [data-row]:not([data-row-key] [data-row])');
   // A person's chat is one row, active whichever of their DMs is open.
   const activeKey = activeConv ? inboxKeyOf(activeConv) : undefined;
+  const rowKeys = useMemo(() => (virtualInbox ? rows.map((r) => r.key) : []), [virtualInbox, rows]);
+  const activeRowIndex = virtualInbox && (activeKey || activeConv) ? rows.findIndex((r) => (r.kind === 'mail' ? r.key === activeConv : r.channel || r.chat ? r.key === activeKey : r.conv.id === activeConv)) : -1;
   const louds = loudByConv.value;
   const row = (r: InboxRow) => {
     const owedSince = r.needs ? r.owedSince : null;
@@ -873,8 +927,14 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
         {!finding && filter !== 'mail' && <RequestsRow />}
         {!finding && filter !== 'mail' && <NoticesRow />}
         {!finding && filter !== 'mail' && <CalibrationRow />}
-        {rows.slice(0, drawn).map(row)}
-        {more}
+        {virtualInbox ? (
+          <VirtualListWindow items={rows} keys={rowKeys} scrollerRef={scroll} estimateHeight={56} threshold={SIDEBAR_VIRTUAL_THRESHOLD} pinnedIndex={activeRowIndex} renderItem={row} />
+        ) : (
+          <>
+            {rows.slice(0, drawn).map(row)}
+            {more}
+          </>
+        )}
         {!rows.length && !finding && <p class="inbox-empty">{EMPTY[filter]}</p>}
         {finding && !asking && !rows.length && <p class="inbox-empty inbox-found-none">No chat in the inbox is named “{q.trim()}”.</p>}
         {outside > 0 && (
@@ -1028,7 +1088,14 @@ export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
   const accounts = relationship && links.view ? linkAccounts(links.view) : [];
   const scoped = accountId && accounts.some((a) => a.id === accountId) ? accountId : null;
   const list = filter === 'chats' ? arrangedPeople(people()).filter((x) => !q.trim() || nameMatches(x.person.name, q)) : [];
-  const [drawn, more] = useShown(list.length);
+  const virtualPeople = list.length > SIDEBAR_VIRTUAL_THRESHOLD;
+  const [drawn, more] = useShown(virtualPeople ? 0 : list.length);
+  const scroll = useRef<HTMLDivElement>(null);
+  const peopleKeys = useMemo(() => (virtualPeople ? list.map((x) => x.person.id) : []), [virtualPeople, list]);
+  const activePersonIndex = virtualPeople && activePerson ? list.findIndex((x) => x.person.id === activePerson) : -1;
+  const renderPerson = ({ person, directs }: (typeof list)[number]) => (
+    <PersonRow key={person.id} person={person} directs={directs} active={person.id === activePerson} onClick={opener(`people:${person.id}`, () => go({ view: 'people', person: person.id }))} />
+  );
   return (
     <div class="sidebar-inner" data-track-area="people">
       <header class="side-head">
@@ -1045,11 +1112,18 @@ export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
         </div>
       )}
       <FindBox value={q} set={setQ} placeholder={FIND[filter]} />
-      <div class="side-scroll">
+      <div class="side-scroll" ref={scroll}>
         {relationship && <PeopleLinks relationship={relationship} links={links} accountId={scoped} dots={accounts.length > 1 && !scoped} q={q} sort={pref('peopleLinkSort') ?? 'recent'} active={activePerson} />}
         {filter === 'chats' && <SectionHead id="people-all" label="Direct messages" count={list.length} />}
-        {!isCollapsed('people-all') && list.slice(0, drawn).map(({ person, directs }) => <PersonRow key={person.id} person={person} directs={directs} active={person.id === activePerson} onClick={opener(`people:${person.id}`, () => go({ view: 'people', person: person.id }))} />)}
-        {!isCollapsed('people-all') && more}
+        {!isCollapsed('people-all') &&
+          (virtualPeople ? (
+            <VirtualListWindow items={list} keys={peopleKeys} scrollerRef={scroll} estimateHeight={58} threshold={SIDEBAR_VIRTUAL_THRESHOLD} pinnedIndex={activePersonIndex} renderItem={renderPerson} />
+          ) : (
+            <>
+              {list.slice(0, drawn).map(renderPerson)}
+              {more}
+            </>
+          ))}
         {filter === 'chats' && q.trim() && !list.length && <p class="inbox-empty">Nobody here matches “{q.trim()}”.</p>}
       </div>
     </div>
@@ -1265,15 +1339,118 @@ function SpaceHeader({ space }: { space: P.SpaceView }) {
   );
 }
 
+type FlatTreeItem =
+  | { kind: 'head'; key: string; space: P.SpaceView; groupKind: 'section' | 'subspace'; depth: number; inSubspace: boolean; collapsed: boolean; badge: number }
+  | { kind: 'chan'; key: string; c: P.ConversationView; folded?: boolean; active: boolean; depth: number; inSubspace: boolean; alsoIn: string[]; dots: boolean; unread: number; badge: number }
+  | { kind: 'voice'; key: string; convId: string; depth: number; inSubspace: boolean }
+  | { kind: 'thread'; key: string; t: P.ConversationView; active: boolean; depth: number; inSubspace: boolean }
+  | { kind: 'more'; key: string; c: P.ConversationView; more: number; depth: number; inSubspace: boolean };
+
+/** Flatten a large space tree into single-element visible rows so SpaceSidebar can window-virtualize huge servers. */
+function flattenSpaceTree(spaceId: string, active: string | undefined, folds: Record<string, boolean>, dots: boolean): FlatTreeItem[] {
+  const out: FlatTreeItem[] = [];
+  const walk = (sid: string, depth: number, inSubspace: boolean, seen: Set<string>) => {
+    if (seen.has(sid)) return;
+    const nextSeen = new Set(seen).add(sid);
+    for (const k of spaceChildren(sid)) {
+      if (k.kind === 'conversation') {
+        const c = db.conversations.get(k.id)!;
+        const also = c.spaceIds
+          .filter((s) => s !== sid)
+          .map((s) => communityOfSpace(s)?.name ?? db.spaces.get(s)?.name ?? '')
+          .filter(Boolean);
+        const { shown, more } = shownThreads(c, active);
+        const has = shown.length > 0 || more > 0;
+        const folded = has ? !!folds[foldKey(c.id)] : undefined;
+        const u = channelUnread(c);
+        out.push({ kind: 'chan', key: `c:${c.id}`, c, folded, active: c.id === active, depth, inSubspace, alsoIn: also, dots, unread: u.unread, badge: u.badge });
+        if (c.variant === 'voice' || c.variant === 'stage') out.push({ kind: 'voice', key: `v:${c.id}`, convId: c.id, depth, inSubspace });
+        const threads = folded ? shown.filter((t) => t.id === active) : shown;
+        for (const t of threads) out.push({ kind: 'thread', key: `t:${t.id}`, t, active: t.id === active, depth, inSubspace });
+        if (!folded && folded !== undefined && more > 0) out.push({ kind: 'more', key: `m:${c.id}`, c, more, depth, inSubspace });
+        continue;
+      }
+      const s = db.spaces.get(k.id)!;
+      if (k.kind === 'section' && !spaceChildren(s.id).length) continue;
+      const collapsed = !!folds[`space:${s.id}`];
+      const u = spaceUnread(s.id);
+      out.push({ kind: 'head', key: `s:${s.id}`, space: s, groupKind: k.kind, depth, inSubspace, collapsed, badge: u.badge });
+      if (!collapsed) walk(s.id, k.kind === 'subspace' ? depth + 1 : depth, inSubspace || k.kind === 'subspace', nextSeen);
+    }
+  };
+  walk(spaceId, 0, false, new Set());
+  return out;
+}
+
 export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeConv?: string }) {
   rev.value;
   const space = db.spaces.get(spaceId);
+  const scroll = useRef<HTMLDivElement>(null);
   if (!space) return <div class="sidebar-inner" />;
+  const open = treeOpener(`space:${spaceId}`, (c) => go({ view: 'space', space: spaceId, conv: c.id }));
+  const folds = pref('collapsed');
+  const dots = space.accountIds.length > 1;
+  const flat = flattenSpaceTree(spaceId, activeConv, folds, dots);
+  const virtualTree = flat.length > TREE_VIRTUAL_THRESHOLD;
+  const treeKeys = virtualTree ? flat.map((it) => it.key) : [];
+  const activeIdx = virtualTree && activeConv ? flat.findIndex((it) => (it.kind === 'chan' && it.c.id === activeConv) || (it.kind === 'thread' && it.t.id === activeConv)) : -1;
+  const renderFlat = (it: FlatTreeItem): ComponentChild => {
+    const wrap = (node: ComponentChild, key: string, inSub: boolean) =>
+      inSub ? (
+        <div key={key} class="tree-group subspace">
+          {node}
+        </div>
+      ) : (
+        node
+      );
+    if (it.kind === 'head') {
+      const s = it.space;
+      const key = `space:${s.id}`;
+      return (
+        <div key={it.key} class={`tree-group ${it.groupKind}`}>
+          <Menuable build={() => spaceMenu(s)}>
+            {(ctx) => (
+              <button class="tree-head" style={{ paddingLeft: `${6 + it.depth * 12}px` }} onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !it.collapsed } })} {...ctx}>
+                <Icon name={it.collapsed ? 'chevronRight' : 'chevronDown'} size={11} />
+                {it.groupKind === 'subspace' && <NetGlyph network={s.network} size={11} />}
+                <span>{it.groupKind === 'section' ? s.name.toUpperCase() : s.name}</span>
+                {it.groupKind === 'subspace' && <span class="tree-tag">subspace</span>}
+                {it.collapsed && <Count n={it.badge} />}
+              </button>
+            )}
+          </Menuable>
+        </div>
+      );
+    }
+    if (it.kind === 'chan')
+      return wrap(
+        <ChannelHead key={it.key} c={it.c} folded={it.folded} active={it.active} depth={it.depth} onOpen={open} alsoIn={it.alsoIn} dots={it.dots} unread={it.unread} badge={it.badge} />,
+        it.key,
+        it.inSubspace,
+      );
+    if (it.kind === 'voice') return wrap(<VoicePeople key={it.key} conversationId={it.convId} class="chan-voice" style={{ paddingLeft: `${36 + it.depth * 12}px` }} />, it.key, it.inSubspace);
+    if (it.kind === 'thread') return wrap(<ThreadRow key={it.key} t={it.t} active={it.active} depth={it.depth} onOpen={open} />, it.key, it.inSubspace);
+    const words = threadWords(it.c);
+    return wrap(
+      <button key={it.key} class="chan thread chan-more" style={{ paddingLeft: `${26 + it.depth * 12}px` }} data-track={`more threads (${words.many})`} onClick={() => moreThreads(it.c, open)}>
+        <span class="thread-elbow" />
+        <span class="chan-name">
+          {it.more} more {it.more === 1 ? words.one : words.many}
+        </span>
+      </button>,
+      it.key,
+      it.inSubspace,
+    );
+  };
   return (
     <div class="sidebar-inner">
       <SpaceHeader space={space} />
-      <div class="side-scroll tree">
-        <SpaceTree spaceId={spaceId} active={activeConv} onOpen={treeOpener(`space:${spaceId}`, (c) => go({ view: 'space', space: spaceId, conv: c.id }))} />
+      <div class="side-scroll tree" ref={scroll}>
+        {virtualTree ? (
+          <VirtualListWindow items={flat} keys={treeKeys} scrollerRef={scroll} estimateHeight={34} threshold={TREE_VIRTUAL_THRESHOLD} pinnedIndex={activeIdx} renderItem={renderFlat} />
+        ) : (
+          <SpaceTree spaceId={spaceId} active={activeConv} onOpen={open} />
+        )}
       </div>
     </div>
   );

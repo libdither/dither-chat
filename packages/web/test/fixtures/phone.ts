@@ -5,6 +5,20 @@
  * and useSheetDrag).
  */
 import { signal } from '@preact/signals';
+import {
+  blockingEntryCount,
+  closeTopEntry,
+  dropEntry,
+  entryCount,
+  isTopEntry,
+  leaveEntry,
+  pushEntry,
+  pushTransient,
+  takeOverEntries,
+  targetInTopEntry,
+  useStackEntry,
+  useTransientEntry,
+} from '../../src/overlayStack.ts';
 
 const phone = signal(false);
 const touchOnly = signal(false);
@@ -19,12 +33,18 @@ export const phoneMock = (): typeof import('../../src/phone.ts') => ({
   touchOnly,
   reducedMotion: () => false,
   haptic: () => {},
-  pushLayer: () => 0,
-  dropLayer: () => {},
-  takeOverLayers: () => false,
-  leaveLayerEntry: () => {},
-  layerCount: () => 0,
-  useLayer: () => {},
+  pushLayer: pushEntry,
+  pushOverlay: pushTransient,
+  dropLayer: dropEntry,
+  takeOverLayers: takeOverEntries,
+  leaveLayerEntry: leaveEntry,
+  layerCount: entryCount,
+  blockingLayerCount: blockingEntryCount,
+  isTopLayer: isTopEntry,
+  targetInTopLayer: targetInTopEntry,
+  closeTopLayer: closeTopEntry,
+  useLayer: useStackEntry,
+  useOverlay: useTransientEntry,
   appKeyboard,
   imeHeight,
   panelOpen,

@@ -3,9 +3,10 @@
  * automatic order into your own, and rearrange many servers at once (OrganizeServers.tsx, a chunk of its own).
  */
 import type { SortMode, SortScope } from '@dither-chat/protocol';
-import { useLayoutEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { arrange, freezeOrder, organizing, resort, setInteracting, setQuietShelf, setSort, snapshot, SORT_LABELS, sortOf, startArrange } from '../arrange.ts';
 import { quietShelfOn } from '../quiet.ts';
+import { whenIdle } from '../slices.ts';
 import { rev, toast } from '../state.ts';
 import { resetUsage } from '../usage.ts';
 import { contextMenu, openMenu, type MenuEntry } from './ContextMenu.tsx';
@@ -46,26 +47,38 @@ function rowTops(box: HTMLElement, sel: string) {
 
 /**
  * Moves animate: each row slides from where it was when the order changed. Rows are `sel`, keyed by their data.
- * Rows are measured only when `version` (the order) changes: before the new order is drawn, from the DOM as it still
- * is, and after. Measuring after every render forced a layout of the whole list each time.
+ * Baseline row positions are captured lazily after paint (when layout is clean, never during render), and compared
+ * inside `useLayoutEffect` only when `version` (the order) changes.
  */
 export function useFlip(ref: { current: HTMLElement | null }, version: number, sel = '[data-dnd-key]') {
   const seen = useRef(version);
-  const before = useRef<ReturnType<typeof rowTops> | null>(null);
-  if (seen.current !== version && !before.current && ref.current && !matchMedia('(prefers-reduced-motion: reduce)').matches) before.current = rowTops(ref.current, sel);
+  const lastTops = useRef<Map<string, number> | null>(null);
+  useEffect(() => {
+    if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    return whenIdle(() => {
+      const box = ref.current;
+      if (!box) return;
+      const tops = new Map<string, number>();
+      for (const [k, { top }] of rowTops(box, sel)) tops.set(k, top);
+      lastTops.current = tops;
+    });
+  }, [version, sel]);
   useLayoutEffect(() => {
     if (seen.current === version) return;
     seen.current = version;
-    const was = before.current;
-    before.current = null;
+    const was = lastTops.current;
+    lastTops.current = null;
     const box = ref.current;
-    if (!box || !was) return;
+    if (!box || !was || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
+    const nextTops = new Map<string, number>();
     for (const [key, { el, top }] of rowTops(box, sel)) {
-      const from = was.get(key)?.top;
+      nextTops.set(key, top);
+      const from = was.get(key);
       if (from === undefined || Math.abs(from - top) < 1) continue;
       el.animate([{ transform: `translateY(${from - top}px)` }, { transform: 'none' }], { duration: 280, easing: 'cubic-bezier(.2,.7,.2,1)' });
     }
-  });
+    lastTops.current = nextTops;
+  }, [version, sel]);
 }
 
 // ------------------------------------------------------------------ the sort menu

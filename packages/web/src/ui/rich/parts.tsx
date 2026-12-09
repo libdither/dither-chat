@@ -5,45 +5,12 @@
  * voice-message and sound players and the video player are a chunk of their own (Rich.tsx), loaded when a message has one.
  */
 import type * as P from '@dither-chat/protocol';
-import { waveformPoints } from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { clock } from '../../format.ts';
-import { fileFacts } from '../../files.ts';
-import { renderMarkdown } from '../../markdown.ts';
-import { authorName, plainBody } from '../../model.ts';
-import { db, openMessage } from '../../state.ts';
-import { canPress, picksOf, press, pressState, stateWords } from '../../apps.ts';
-import { fileKey, playback, playFile, playingKey } from '../../nowplaying.ts';
+import { authorName } from '../../model.ts';
+import { db } from '../../state.ts';
 import { Icon } from '../icons.tsx';
-import { Video } from '../Video.tsx';
-
-/** What the chunk uses of the app, handed to it: importing these there would split them off the app's start. */
-const kit = {
-  md: (text: string, network: P.Network) => renderMarkdown(text, { network, user: () => null, room: () => null }),
-  name: authorName,
-  plain: plainBody,
-  when: clock,
-  open: openMessage,
-  icon: (name: string, size: number) => <Icon name={name} size={size} />,
-  // The app's video player (Video.tsx), for an embed's video.
-  Video,
-  points: waveformPoints,
-  // A bot's controls (apps.ts, docs/apps.md).
-  canPress,
-  press,
-  pressState,
-  picks: picksOf,
-  words: stateWords,
-  // The app's player (nowplaying.ts): voice messages and sound files play in it, so they go on outside their chat.
-  playFile,
-  playback,
-  playingKey,
-  fileKey,
-  // A file's type and size (files.ts), under a sound file's name until it plays.
-  facts: fileFacts,
-};
-export type Kit = typeof kit;
+import { lazyChunk } from '../lazy.ts';
 
 /** Who did what a bot's message answers, and where a crosspost came from: lines above the text. */
 export function RichHead({ m }: { m: P.MessageView }) {
@@ -126,47 +93,29 @@ export function AltBadge({ alt }: { alt?: string }) {
   );
 }
 
-type Chunk = typeof import('./Rich.tsx');
-let chunk: Chunk | null = null;
-let loading: Promise<Chunk> | null = null;
-const load = () =>
-  (loading ??= import('./Rich.tsx').then(
-    (c) => (chunk = c),
-    (e) => {
-      loading = null;
-      throw e;
-    },
-  ));
-
-function useChunk(want: boolean): Chunk | null {
-  const [c, setC] = useState(chunk);
-  useEffect(() => {
-    if (want && !c) load().then(setC, () => {});
-  }, [want]);
-  return want ? c : null;
-}
+const richChunk = lazyChunk(() => import('./Rich.tsx'));
 
 /** A bot's controls, an activity invite and quotes of the messages it links to, under the message. */
 export function RichFoot({ m }: { m: P.MessageView }) {
   const r = m.rich;
-  const c = useChunk(!!(r?.components?.length || r?.linked?.length || r?.activity));
-  return c && r ? <c.RichFoot m={m} rich={r} kit={kit} /> : null;
+  const { mod: c } = richChunk.use(!!(r?.components?.length || r?.linked?.length || r?.activity));
+  return c && r ? <c.RichFoot m={m} rich={r} /> : null;
 }
 
 /** A voice message's player, with its waveform and length. Until the chunk is in, the plain player. */
 export function Voice({ m, a, index }: { m: P.MessageView; a: P.AttachmentView; index: number }) {
-  const c = useChunk(true);
-  return c ? <c.VoicePlayer m={m} a={a} index={index} kit={kit} /> : <audio class="att-audio" data-att={index} src={a.url} controls preload="metadata" />;
+  const { mod: c } = richChunk.use();
+  return c ? <c.VoicePlayer m={m} a={a} index={index} /> : <audio class="att-audio" data-att={index} src={a.url} controls preload="metadata" />;
 }
 
 /** A sound file's player, with its name and a position bar. Until the chunk is in, the plain player. */
 export function Sound({ m, a, index, onPlay }: { m: P.MessageView; a: P.AttachmentView; index: number; onPlay?: () => void }) {
-  const c = useChunk(true);
-  return c ? <c.SoundPlayer m={m} a={a} index={index} kit={kit} onPlay={onPlay} /> : <audio class="att-audio" data-att={index} src={a.url} controls preload="metadata" onPlay={onPlay} />;
+  const { mod: c } = richChunk.use();
+  return c ? <c.SoundPlayer m={m} a={a} index={index} onPlay={onPlay} /> : <audio class="att-audio" data-att={index} src={a.url} controls preload="metadata" onPlay={onPlay} />;
 }
 
 /** An embed's video: a file played here, or a player page loaded only once clicked. */
 export function EmbedVideo({ e }: { e: P.EmbedView }) {
-  const c = useChunk(!!e.video);
-  return c && e.video ? <c.EmbedVideo e={e} kit={kit} /> : null;
+  const { mod: c } = richChunk.use(!!e.video);
+  return c && e.video ? <c.EmbedVideo e={e} /> : null;
 }

@@ -7,11 +7,11 @@
  * per idle moment, so a first open is drawn at once, as it was when they were in the startup chunk.
  */
 import type { FunctionComponent } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
 import { connectionAllows, schedulePreload } from '../link.ts';
 import { updateReady } from '../pwa.ts';
 import { inTurn } from '../slices.ts';
 import { Empty } from './bits.tsx';
+import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
 
 /** How long after the hub's data is in the other panes begin loading at idle. */
@@ -88,28 +88,24 @@ export function whenTouched(): () => void {
  * loaded `soon` is preloaded as soon as the data is in, the rest a few seconds later.
  */
 export function lazyPane<P extends object>(load: () => Promise<FunctionComponent<P>>, what: string, o: { layer?: boolean; soon?: boolean } = {}): FunctionComponent<P> {
-  let View: FunctionComponent<P> | null = null;
-  let loading: Promise<FunctionComponent<P>> | null = null;
-  const preload = () =>
-    (loading ??= load().then(
-      (v) => (View = v),
-      (e) => {
-        loading = null;
-        throw e;
-      },
-    ));
-  (o.soon ? soon : later).push(preload);
+  const chunk = lazyChunk(load);
+  (o.soon ? soon : later).push(chunk.load);
   return function LazyPane(p: P) {
-    const [V, setV] = useState<FunctionComponent<P> | null>(() => View);
-    const [failed, setFailed] = useState(false);
-    useEffect(() => {
-      if (!V) preload().then((v) => setV(() => v), () => setFailed(true));
-    }, []);
+    const { mod: V, failed, retry } = chunk.use();
     if (V) return <V {...p} />;
     if (o.layer) return null;
     return (
       <section class="pane">
-        {failed ? <Empty icon="alert" title={`Could not load ${what}`}>Check the connection to the hub, then try again.</Empty> : <Loading fill label="Loading…" />}
+        {failed ? (
+          <Empty icon="alert" title={`Could not load ${what}`}>
+            Check the connection to the hub, then try again.{' '}
+            <button class="link-btn" onClick={retry}>
+              Try again
+            </button>
+          </Empty>
+        ) : (
+          <Loading fill label="Loading…" />
+        )}
       </section>
     );
   };

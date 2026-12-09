@@ -50,12 +50,6 @@ function LinkCode({ account, at }: { account: P.AccountView; at: P.Attention }) 
   }, []);
   useLayoutEffect(() => {
     if (!full) return;
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), setFull(false));
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, [full]);
-  useEffect(() => {
-    if (!full) return;
     const id = pushLayer(() => setFull(false));
     return () => dropLayer(id);
   }, [full]);

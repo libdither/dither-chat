@@ -21,31 +21,18 @@ import { Icon } from '../icons.tsx';
 import { undoDiscard } from './discard.ts';
 import { type ComposeOpen, mailCompose, mailDiscarded, openCompose } from './lazy.tsx';
 import { phone } from '../../phone.ts';
+import { lazyChunk } from '../lazy.ts';
 import { Loading } from '../Loader.tsx';
 
-type Card = typeof import('./ComposerCard.tsx');
-let card: Card | null = null;
-let loadingCard: Promise<Card> | null = null;
 /** The composer's card, a chunk of its own (ComposerCard.tsx). */
-function loadCard(): Promise<Card> {
-  return (loadingCard ??= import('./ComposerCard.tsx').then(
-    (m) => (card = m),
-    (e) => {
-      loadingCard = null;
-      throw e;
-    },
-  ));
-}
+const cardChunk = lazyChunk(() => import('./ComposerCard.tsx'));
 // Mail is open: the card comes ahead, when the page is idle, so ✎ and Reply open at once.
-if (typeof window !== 'undefined') (window.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 2000)))(() => void loadCard().catch(() => {}));
+if (typeof window !== 'undefined') (window.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 2000)))(() => void cardChunk.load().catch(() => {}));
 
 export function ComposerLayer() {
   mailRev.value;
   const open = mailCompose.value;
-  const [m, setM] = useState(card);
-  useEffect(() => {
-    if (open && !m) loadCard().then(setM, () => {});
-  }, [open]);
+  const { mod: m } = cardChunk.use(!!open);
   return (
     <>
       {/* One opened in a chat's place is drawn there (InPlaceComposer), on a computer. */}
@@ -57,10 +44,7 @@ export function ComposerLayer() {
 
 /** The composer in a chat, in its box's place (ComposerCard.tsx, the `inthread` layout). */
 export function InPlaceComposer({ open }: { open: ComposeOpen }) {
-  const [m, setM] = useState(card);
-  useEffect(() => {
-    if (!m) loadCard().then(setM, () => {});
-  }, []);
+  const { mod: m } = cardChunk.use();
   return m ? (
     <m.Composer open={open} />
   ) : (
@@ -297,7 +281,7 @@ function newestShown(threadId: string): Pick<P.MailMessageView, 'id' | 'threadId
 // open thread's latest message.
 if (typeof window !== 'undefined')
   window.addEventListener('keydown', (e) => {
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || mailCompose.value) return;
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || mailCompose.value) return;
     const t = e.target as HTMLElement | null;
     if (t && (t.isContentEditable || /^(input|textarea|select)$/i.test(t.tagName))) return;
     const r = route.value;

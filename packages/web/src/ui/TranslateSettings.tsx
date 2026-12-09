@@ -1,11 +1,8 @@
-/** @jsxRuntime classic */
-/** @jsx h */
 /**
  * Settings → Translation (docs/translate.md): whether posts in another language are translated by themselves, into
  * what, shown under the original or in its place, and who translates: the network's own (X) or a translation server
  * the owner runs (LibreTranslate's API: a local model can stand behind it), each the other's fallback.
  */
-import { h } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { languageName, NETWORK_META, TRANSLATE_TARGETS } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
