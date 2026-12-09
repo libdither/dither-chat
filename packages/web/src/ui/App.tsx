@@ -50,6 +50,7 @@ import { fileViewer } from '../files.ts';
 import { PEEK, panel, usePager, type Rest } from './Pager.ts';
 import { Boot } from './Loader.tsx';
 import { applyUpdate, updateReady } from '../pwa.ts';
+import { schedulePreload } from '../link.ts';
 import { noteChannel, readLastChannels, saveLastChannels, withLastChannel } from '../lastchannel.ts';
 import { counting, rendered } from '../perf.ts';
 import { MailComposerLazy } from './mail/lazy.tsx';
@@ -86,10 +87,10 @@ const SurfaceHost = () => (surfaceShown.value ? <Surface /> : null);
 
 /** The reaction picker and who reacted, while one is open. The emoji catalog loads once the app is idle, so even the first picker opens whole rather than filling in. */
 function ReactionLayer() {
-  useEffect(() => {
-    const t = setTimeout(() => void loadEmoji(), 4000);
-    return () => clearTimeout(t);
-  }, []);
+  useEffect(
+    () => schedulePreload(() => void loadEmoji().catch(() => {}), 4000, () => !updateReady.value),
+    [],
+  );
   return pickerFor.value || reactorsFor.value ? <Reactions /> : null;
 }
 

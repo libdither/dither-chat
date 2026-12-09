@@ -190,6 +190,12 @@ const touch = (p: Page) => p.eval(`window.dispatchEvent(new Event('pointerdown')
 try {
   await a.goto(`${base}/#/inbox/c/${conv}`);
   await liveReady(a);
+  // Warm Settings once on r1 so r1's SW runtime asset cache (dither-assets-<r1>) holds Settings-*.js, then reload back
+  // onto the conversation so Settings is NOT in tab `a`'s JS module cache and must come from r1's SW cache after r2 swaps.
+  await a.eval(`location.hash = '#/settings'`);
+  await a.until(`!!document.querySelector('.settings-scroll')`, 10000);
+  await a.goto(`${base}/#/inbox/c/${conv}`);
+  await liveReady(a);
 
   // ------------------------------------------------------------------ web-alone hot-swap via POST /api/web
 

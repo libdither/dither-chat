@@ -58,22 +58,38 @@ test('the build', () => {
   expect(output.some((o) => o.type === 'chunk' && o.isEntry)).toBe(true);
 });
 
-test('the service worker keeps the whole build: every chunk, lazy ones and workers too, and what index.html links to', () => {
+test('the service worker precaches only the critical app shell, leaving heavy lazy chunks on demand', () => {
   const sw = readFileSync(join(out, 'sw.js'), 'utf8');
   const stamped = sw.match(/const PRECACHE = '(.*)';/)?.[1];
+  const lazyStamped = sw.match(/const LAZY = '(.*)';/)?.[1];
   expect(stamped).toBeDefined();
+  expect(lazyStamped).toBeDefined();
   const precache: string[] = JSON.parse(stamped!.replace(/\\'/g, "'"));
+  const lazy: string[] = JSON.parse(lazyStamped!.replace(/\\'/g, "'"));
   const written = readdirSync(join(out, 'assets'))
     .filter((f) => !f.endsWith('.map'))
     .map((f) => `/assets/${f}`);
-  // Every chunk, not only the entry and what it imports itself: lazy screens, and rolldown's runtime (under startup).
-  const chunks = output.filter((o) => o.type === 'chunk').map((o) => `/${o.fileName}`);
-  expect(chunks.length).toBeGreaterThan(20);
-  expect(precache).toEqual(expect.arrayContaining(chunks));
   const html = readFileSync(join(out, 'index.html'), 'utf8');
   const linked = [...html.matchAll(/(?:href|src)="(\/[^"]+)"/g)].map((m) => m[1]);
   expect(linked).toContain('/icon.svg');
-  expect([...precache].sort()).toEqual([...new Set([...written, ...linked, '/index.html'])].sort());
+  // Critical shell: index.html, manifest, icons, entry/startup JS & CSS, and Timeline (reading/replying offline).
+  expect(precache).toEqual(expect.arrayContaining(['/index.html', '/manifest.webmanifest', '/icon-192.png', ...linked]));
+  const timelineChunks = output
+    .filter((o) => o.type === 'chunk' && /[\\/]src[\\/]ui[\\/]Timeline\.tsx$/.test(o.facadeModuleId ?? ''))
+    .map((o) => `/${o.fileName}`);
+  expect(timelineChunks.length).toBeGreaterThan(0);
+  expect(precache).toEqual(expect.arrayContaining(timelineChunks));
+  // Heavy lazy feature chunks and lazy panes/routes must NOT block SW install; they belong in the on-demand LAZY manifest.
+  const heavyLazy = [/pdf\.worker/, /PdfView-/, /MailEditor-/, /\/code-/, /\/rfb-/, /lottie_light/, /jsQR/, /jpegtran/, /\/native-/, /FeedView-/, /GraphView-/, /Settings-/];
+  for (const re of heavyLazy) {
+    expect(written.some((f) => re.test(f))).toBe(true);
+    expect(precache.some((f) => re.test(f))).toBe(false);
+    expect(lazy.some((f) => re.test(f))).toBe(true);
+  }
+  const precacheAssets = precache.filter((f) => f.startsWith('/assets/'));
+  expect([...precacheAssets, ...lazy].sort()).toEqual([...written].sort());
+  expect(precache.length).toBeLessThan(written.length / 3);
+  expect(precache.every((f) => !f.endsWith('.map'))).toBe(true);
   expect(sw).toMatch(/const BUILD = '[0-9a-f]{12}';/);
 });
 

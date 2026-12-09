@@ -139,8 +139,21 @@ async function main() {
 
   const swFile = join(web, 'sw.js');
   const shell: string[] = JSON.parse(readFileSync(swFile, 'utf8').match(/const PRECACHE = '(.*)';/)![1].replace(/\\'/g, "'"));
-  // Every file of the build: what sw.js lists, and every file in assets/ (an older sw.js listed only some).
-  const every = [...new Set([...shell, '/index.html', ...readdirSync(join(web, 'assets')).filter((f) => !f.endsWith('.map')).map((f) => `/assets/${f}`)])];
+  const html = readFileSync(join(web, 'index.html'), 'utf8');
+  const htmlAssets = [
+    ...html.matchAll(/<script type="module"[^>]* src="(\/assets\/[^"]+)"/g),
+    ...html.matchAll(/<link rel="modulepreload"[^>]* href="(\/assets\/[^"]+)"/g),
+    ...html.matchAll(/<link rel="stylesheet"[^>]* href="(\/assets\/[^"]+)"/g),
+  ].map((m) => m[1]);
+  const allAssets = readdirSync(join(web, 'assets')).filter((f) => !f.endsWith('.map')).map((f) => `/assets/${f}`);
+  const timelineAsset = allAssets.find((f) => /\/Timeline-[^/]+\.js$/.test(f));
+  const heavyLazy = allAssets.filter((f) => /\/(pdf\.worker|PdfView-|MailEditor-|code-|rfb-|lottie_light|jsQR)/.test(f));
+  const requiredShell = [...new Set(['/index.html', '/manifest.webmanifest', ...htmlAssets, ...(timelineAsset ? [timelineAsset] : []), ...shell])];
+  check(
+    heavyLazy.length > 0 && heavyLazy.every((f) => !shell.includes(f)),
+    'tiered precache leaves heavy lazy chunks off the install list',
+    { shellCount: shell.length, totalAssets: allAssets.length, heavyExcluded: heavyLazy.length },
+  );
 
   browser = await launch();
   const p = browser.page;
@@ -166,7 +179,16 @@ async function main() {
   check(true, 'online: the snapshot and the conversation are kept');
   const first = await shellCaches(p);
   const firstName = Object.keys(first)[0];
-  check(Object.keys(first).length === 1 && every.every((f) => first[firstName].includes(f)), 'the first install keeps every file of the build', lacking(every, first[firstName]));
+  check(
+    Object.keys(first).length === 1 && requiredShell.every((f) => first[firstName].includes(f)),
+    'the first install keeps the critical app shell',
+    lacking(requiredShell, first[firstName]),
+  );
+  check(
+    heavyLazy.every((f) => !first[firstName]?.includes(f)),
+    'the shell cache does not hold heavy lazy chunks on install',
+    heavyLazy.filter((f) => first[firstName]?.includes(f)),
+  );
 
   // ------------------------------------------------------------------ 2. a deploy, with nothing hashed on the hub
   writeFileSync(swFile, readFileSync(swFile, 'utf8').replace(/const BUILD = '[^']*'/, `const BUILD = 'offline${Date.now().toString(36)}'`));
@@ -185,6 +207,8 @@ async function main() {
         look();
       });
     })()`);
+  // Reset pwa.ts's QUIET_MS idle timer so it does not auto-apply skipWaiting and reload mid-phase under slow CPU load.
+  await p.eval(`window.dispatchEvent(new Event('pointerdown'))`);
   const installed = await update();
   check(installed === 'installed', "a new build installs from the old build's cache, with no hashed file on the hub", installed);
   renameSync(join(web, 'assets-away'), join(web, 'assets'));
@@ -192,16 +216,21 @@ async function main() {
   // is checked all the same.
   if (installed !== 'installed' && (await update()) !== 'installed') throw new Error('the new build did not install with every file on the hub either');
   // As the reload bar does: it takes over, and once activated (the page has it as its controller a moment before), the
-  // old build's cache is gone.
+  // old build's cache is gone. If pwa.ts already promoted the waiting worker while idle, wait for the new worker's cache.
   await p.eval(`navigator.serviceWorker.getRegistration().then((r) => new Promise((res) => {
-    const w = r.waiting;
+    const w = r.waiting ?? r.active;
+    if (!w || (!r.waiting && w.state === 'activated')) return res();
     w.addEventListener('statechange', () => w.state === 'activated' && res());
-    w.postMessage('skipWaiting');
+    if (r.waiting) w.postMessage('skipWaiting');
   }))`);
+  await until("only the new build's cache left", async () => {
+    const ks = Object.keys(await shellCaches(p));
+    return ks.length === 1 && ks[0] !== firstName;
+  });
   const after = await shellCaches(p);
   const name = Object.keys(after).find((k) => k !== firstName) ?? '';
   check(Object.keys(after).length === 1 && !!name, "once it takes over, only the new build's cache is left", Object.keys(after));
-  check(every.every((f) => after[name]?.includes(f)), "the new build's cache holds every file of the build", lacking(every, after[name]));
+  check(requiredShell.every((f) => after[name]?.includes(f)), "the new build's cache holds the critical app shell", lacking(requiredShell, after[name]));
 
   // ------------------------------------------------------------------ 3. the hub gone, the HTTP cache empty
   await stopHub();
@@ -223,7 +252,6 @@ async function main() {
   check(!lost.some((f) => f.startsWith('/assets/') || f === '/'), "every file of the app came from the worker's cache", lost.filter((f) => f.startsWith('/assets/') || f === '/'));
 
   // ------------------------------------------------------------------ 4. a file the cache lost, then the hub back
-  const html = readFileSync(join(web, 'index.html'), 'utf8');
   // A file the app's script imports: index.html preloads them.
   const gone = html.match(/<link rel="modulepreload"[^>]* href="(\/assets\/[^"]+)"/)?.[1] ?? html.match(/<script type="module"[^>]* src="(\/assets\/[^"]+)"/)![1];
   await p.eval(`(async () => { for (const k of await caches.keys()) await (await caches.open(k)).delete(${JSON.stringify(gone)}); })()`);

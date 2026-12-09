@@ -628,8 +628,11 @@ already loaded. A module only lazy chunks use is not in it.
 Coverage of a cold load (the DevTools protocol's precise coverage, mapped back through the source map) found three
 quarters of the startup chunk never ran before the list showed. The biggest share no first screen uses were whole
 pages, and those are now chunks of their own (ui/LazyPane.tsx `lazyPane`): a person's profile, a place's page,
-Settings, the directory and How it sorts. Each loads when it is first opened, and all of them a few seconds after the
-hub's data is in, one per idle moment, so a first open is drawn at once as before. Going to one of Settings' sections
+Settings, the directory and How it sorts. Each loads when it is first opened, and all of them (along with the mail
+chunk in `Rail.tsx` and the emoji catalog in `App.tsx`) preload a few seconds after the hub's data is in, one per idle
+moment, gated on `connectionAllows()` (`link.ts`, skipping Save-Data, cellular, 2G/slow-2g, or offline connections) so
+a first open on fast links is drawn at once while metered or slow links avoid downloading unused chunks on startup.
+Going to one of Settings' sections
 (its nav, Adversarial features, Indexing) waits for the section to be drawn (bits.tsx `showSection`). The list of
 sections, which the nav beside Settings reads, is in ui/settingsSections.ts.
 

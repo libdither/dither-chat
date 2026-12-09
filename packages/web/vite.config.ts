@@ -1,15 +1,44 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import preact from '@preact/preset-vite';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, type Plugin, type Rollup } from 'vite';
 
 /**
- * Stamps sw.js with this build's id and shell, so every deploy is a new worker and a new cache. The shell is the whole
- * build but its source maps: every chunk, lazy ones and workers too, so the app starts and opens any screen with the
- * hub out of reach, the first start after a deploy as well (docs/android.md "Starting fast"). Also index.html, and the
- * files it links to from public/ (the manifest, the icons).
+ * Critical lazy roots that must still work offline immediately after a deploy without waiting on the hub:
+ * - Timeline.tsx: opening, reading, and replying in chats offline;
+ * - prefetch.ts: tiny (~3.5 KB) module unconditionally imported on boot by main.tsx -> startAhead().
+ * Everything else (pdf.worker, TipTap, CodeMirror, noVNC, Lottie, jsQR, lazy panes/routes) loads on demand into the
+ * service worker's runtime asset cache instead of blocking SW install/update.
+ */
+const CRITICAL_LAZY_ROOTS = [/[\\/]src[\\/]ui[\\/]Timeline\.tsx$/, /[\\/]src[\\/]prefetch\.ts$/];
+
+type ChunkWithMeta = Rollup.OutputChunk & { viteMetadata?: { importedCss?: Set<string>; importedAssets?: Set<string> } };
+
+/** Collects `roots` and their transitive static imports, CSS, and directly referenced assets (never dynamic imports). */
+function staticClosure(bundle: Rollup.OutputBundle, roots: string[]): string[] {
+  const seen = new Set<string>();
+  const stack = [...roots];
+  while (stack.length) {
+    const f = stack.pop()!;
+    if (!f || f.endsWith('.map') || seen.has(f)) continue;
+    seen.add(f);
+    const item = bundle[f];
+    if (item?.type !== 'chunk') continue;
+    for (const imp of item.imports) stack.push(imp);
+    const meta = (item as ChunkWithMeta).viteMetadata;
+    if (meta?.importedCss) for (const css of meta.importedCss) seen.add(css);
+    if (meta?.importedAssets) for (const asset of meta.importedAssets) seen.add(asset);
+  }
+  return [...seen];
+}
+
+/**
+ * Stamps sw.js with this build's id and tiered critical app shell, so every deploy gets a new worker and a new cache
+ * without blocking SW install/update on heavy on-demand chunks (pdf.worker, TipTap, CodeMirror, noVNC, Lottie, jsQR,
+ * lazy panes/routes). The critical shell holds index.html, manifest + icons, entry/startup JS & CSS, and the Timeline
+ * closure so booting and reading/replying in chats offline always works (docs/android.md "Starting fast").
  */
 function serviceWorkerBuild(): Plugin {
   return {
@@ -17,14 +46,47 @@ function serviceWorkerBuild(): Plugin {
     apply: 'build',
     writeBundle(opts, bundle) {
       const dir = opts.dir!;
-      const built = Object.keys(bundle).filter((f) => !f.endsWith('.map'));
-      const linked = [...readFileSync(join(dir, 'index.html'), 'utf8').matchAll(/<link [^>]*href="\/([^"]+)"/g)].map((m) => m[1]).filter((f) => !f.startsWith('assets/'));
-      const shell = [...new Set([...built, ...linked])].sort();
-      const hash = createHash('sha256').update(shell.join('\n'));
+      const html = readFileSync(join(dir, 'index.html'), 'utf8');
+      const linked = [...html.matchAll(/<link [^>]*href="\/([^"]+)"/g)].map((m) => m[1]).filter((f) => !f.startsWith('assets/'));
+      const htmlAssets = [
+        ...html.matchAll(/<script[^>]* src="\/(assets\/[^"]+)"/g),
+        ...html.matchAll(/<link[^>]* href="\/(assets\/[^"]+)"/g),
+      ].map((m) => m[1]);
+      const manifestIcons: string[] = [];
+      const manifestPath = join(dir, 'manifest.webmanifest');
+      if (existsSync(manifestPath)) {
+        try {
+          const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { icons?: { src?: string }[] };
+          for (const icon of manifest.icons ?? []) {
+            if (typeof icon?.src === 'string' && icon.src.startsWith('/')) manifestIcons.push(icon.src.slice(1));
+          }
+        } catch {}
+      }
+      const roots: string[] = [...htmlAssets];
+      for (const [fileName, item] of Object.entries(bundle)) {
+        if (item.type !== 'chunk') continue;
+        if (item.isEntry || CRITICAL_LAZY_ROOTS.some((re) => re.test(item.facadeModuleId ?? ''))) roots.push(fileName);
+      }
+      const criticalAssets = staticClosure(bundle, roots).filter((f) => !f.endsWith('.map'));
+      const shell = [...new Set(['index.html', 'manifest.webmanifest', ...linked, ...manifestIcons, ...criticalAssets])].filter((f) => existsSync(join(dir, f))).sort();
+      const shellSet = new Set(shell);
+      const lazy = Object.keys(bundle)
+        .filter((f) => !f.endsWith('.map') && f.startsWith('assets/') && !shellSet.has(f))
+        .sort();
+      // Hash every emitted non-map build file (shell + lazy) plus non-hashed shell bytes so any change produces a new BUILD id.
+      const allBuilt = [...new Set([...shell, ...lazy])].sort();
+      const hash = createHash('sha256').update(allBuilt.join('\n'));
       for (const f of shell.filter((f) => !f.startsWith('assets/'))) hash.update(readFileSync(join(dir, f)));
       const sw = join(dir, 'sw.js');
       const precache = JSON.stringify(shell.map((f) => '/' + f)).replace(/'/g, "\\'");
-      writeFileSync(sw, readFileSync(sw, 'utf8').replace('__BUILD__', hash.digest('hex').slice(0, 12)).replace('__PRECACHE__', precache));
+      const lazyJson = JSON.stringify(lazy.map((f) => '/' + f)).replace(/'/g, "\\'");
+      writeFileSync(
+        sw,
+        readFileSync(sw, 'utf8')
+          .replace('__BUILD__', hash.digest('hex').slice(0, 12))
+          .replace('__PRECACHE__', precache)
+          .replace('__LAZY__', lazyJson),
+      );
     },
   };
 }

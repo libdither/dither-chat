@@ -134,6 +134,18 @@ try {
   await p.goto(`${url}/#/inbox/c/${conv.id}`);
   await p.until(`!!navigator.serviceWorker.controller && document.querySelectorAll('.timeline-scroll .msg').length > 0 && !!document.querySelector('.conv-head-actions')`, 30000);
   check(!(await p.eval<boolean>(`!!document.querySelector('.offline-orb, .typing-off, .older-wait')`)), 'with the hub there, no orb, no line over the box, nothing at the top');
+  // Visit lazy phone pages once while online so the SW populates their on-demand runtime asset cache before the hub goes away.
+  for (const [hash, readySel] of [
+    ['#/search?q=', '.search-pane .search-main'],
+    ['#/settings', '.settings-scroll'],
+    ['#/directory', '.pane header'],
+    ['#/model', '.pane header'],
+  ] as const) {
+    await p.eval(`location.hash = ${JSON.stringify(hash)}`);
+    await p.until(`!!document.querySelector(${JSON.stringify(readySel)})`, 10000);
+  }
+  await p.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${conv.id}`)}`);
+  await p.until(`document.querySelectorAll('.timeline-scroll .msg').length > 0 && !!document.querySelector('.conv-head-actions')`, 15000);
   // What the device keeps to start from, written when the app goes out of sight (snapshot.ts).
   await p.eval(`Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }), document.dispatchEvent(new Event('visibilitychange'))`);
   await p.until(

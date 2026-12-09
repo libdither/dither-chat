@@ -399,15 +399,19 @@ These live in the web app, so the PWA gets them too.
    sight, and after the reload the new worker serves its own cache. A new deploy shows up one start later (or at
    the bar), not on the first start after it.
 
-   The worker keeps the whole build: every file vite writes but the source maps, lazy chunks and workers included
-   (about 4.3 MB, 1.3 MB as zstd, of which the PDF viewer's worker is 1.3 MB, 0.4 MB as zstd), and the icons `index.html` names
-   (`vite.config.ts` lists them in `sw.js`). A new build's worker copies each hashed file (`/assets/`) that the
-   old build's cache holds instead of downloading it, since a hashed name never changes content, so a deploy
-   downloads only the files that changed; `index.html`, the manifest and the icons are fetched fresh. The old cache
-   goes only once the new one is whole: an install that cannot get a file fails, and the build in use stays. Before
-   2026-11-17 it kept only the entry chunk, what it imports itself and the CSS, and old caches went at each deploy, so
-   the first start after one with the hub out of reach and the HTTP cache cold (a WebView's is small) stayed on the
-   logo for good. `scripts/check-offline.ts` checks this in CI ([testing.md](testing.md#startup)).
+   The worker uses tiered precaching (`vite.config.ts` stamps `PRECACHE` in `sw.js`): on `install` it atomically
+   precaches only the **critical app shell** (`index.html`, `manifest.webmanifest`, icons, entry/startup JS and CSS,
+   and the `Timeline` + `prefetch` closures — ~1.4 MB raw, ~424 KB gzip) into `dither-shell-<build>`, so booting the
+   app and reading/replying in chats offline works on the first start after a deploy without blocking SW install or
+   update on heavy lazy chunks (`pdf.worker`, TipTap, CodeMirror, noVNC, Lottie, jsQR, lazy panes/routes). On-demand
+   hashed `/assets/*` chunks load cache-first into a per-build runtime cache (`dither-assets-<build>`) on first fetch;
+   on deploy, already-cached unchanged lazy chunks are carried forward locally (never fetching from the network) while
+   obsolete chunks are dropped when older caches are deleted on activate.
+   A new build's worker copies each unchanged hashed shell file (`/assets/`) from an older build's shell or runtime
+   asset cache instead of downloading it, since a hashed name never changes content; `index.html`, the manifest and the
+   icons are fetched fresh. Older `dither-shell-*` and `dither-assets-*` caches are deleted only once the new worker
+   activates: an install that cannot get a critical shell file fails, and the build in use stays.
+   `scripts/check-offline.ts` checks this in CI ([testing.md](testing.md#startup)).
 
    If the app's script or one it imports still cannot load, `index.html` does not leave the logo up for good: it
    asks the hub (`/api/health`) again when the network comes back and after 1 s, then twice as long each time up to

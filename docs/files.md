@@ -63,9 +63,12 @@ signature, a fetch that failed) says nothing about caching and is not kept.
 
 The service worker (`public/sw.js`) keeps the pictures among them in a cache of its own, `dither-media-v1`, and
 answers from it first: whole images (no range requests, no video or audio) of up to 512 KB, at most 4,000 of them and
-64 MB, the oldest going first. It outlasts deploys, which replace only the shell's cache. After every catch-up with
-the hub the page tells it which accounts there are (pwa.ts), and pictures fetched through one that left (the path's
-`?a=`) go.
+64 MB, least-recently-used going first. A compact JSON index in `dither-media-meta-v1` tracks entry order and sizes
+under a single-flight lock (reconciling lazily on cold start or corrupt/missing metadata), so hits and trimming excess
+entries stay O(1) / O(excess) instead of matching thousands of entries on every trim. Both caches outlast deploys,
+which replace only the shell and runtime asset caches, and are cleared together on sign-out (`login.ts`). After every
+catch-up with the hub the page tells the worker which accounts there are (`pwa.ts`), and pictures fetched through one
+that left (the path's `?a=`) go from both the cache and its index.
 
 ## JPEG XL
 

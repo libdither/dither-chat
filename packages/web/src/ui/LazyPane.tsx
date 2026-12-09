@@ -8,6 +8,7 @@
  */
 import type { FunctionComponent } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
+import { connectionAllows, schedulePreload } from '../link.ts';
 import { updateReady } from '../pwa.ts';
 import { inTurn } from '../slices.ts';
 import { Empty } from './bits.tsx';
@@ -30,16 +31,18 @@ function loadSoon() {
 
 /**
  * Called once the hub's data is in (App.tsx): the conversation's chunk loads at once, the rest a few seconds later,
- * each in an idle moment of its own. A tap or key before then starts the conversation's too (`whenTouched`).
+ * each in an idle moment of its own, when the connection allows background preloads (not Save-Data, cellular, 2G, or
+ * offline). A tap or key before then starts the conversation's too (`whenTouched`).
  */
 export function preloadPanes() {
   if (scheduled || typeof window === 'undefined') return;
   scheduled = true;
   loadSoon();
-  setTimeout(() => {
-    if (updateReady.value) return;
-    later.forEach((p) => inTurn(() => !updateReady.value && void p().catch(() => {})));
-  }, PRELOAD_AFTER_MS);
+  schedulePreload(
+    () => later.forEach((p) => inTurn(() => !updateReady.value && connectionAllows() && void p().catch(() => {}))),
+    PRELOAD_AFTER_MS,
+    () => !updateReady.value,
+  );
 }
 
 /** Until the data is in: the first pointer down or key starts the conversation's chunk (App.tsx, at mount). */
