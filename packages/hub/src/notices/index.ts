@@ -617,6 +617,7 @@ export class Notices implements NoticeSink {
     if (marks.less !== undefined) less = marks.less ? 1 : null;
     const any = alert !== null || less !== null;
     this.st.db.query('UPDATE notice SET alert_mark = ?, less_mark = ?, marked_at = ? WHERE id = ?').run(alert, less, any ? now : null, id);
+    this.o.triage.hindsight?.refit(now);
     return { ...(alert !== null ? { alert: !!alert } : {}), ...(less ? { less: true } : {}) };
   }
 

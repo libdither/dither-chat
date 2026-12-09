@@ -377,18 +377,18 @@ describe('marks', () => {
     expect(w.triage.learned.w).toEqual({ alert: {}, important: {} });
   });
 
-  test('mail has no alert marks: one changes nothing, and says what mark is there', async () => {
+  test('mail supports two-way alert and less marks, and clears them with null/false', async () => {
     const w = await world();
     await w.arrive({ messageId: '<sam-m@x>' });
     const id = w.mid('<sam-m@x>');
-    expect(w.votes.mark(id, { alert: true }).marks).toEqual({});
-    expect(w.row('<sam-m@x>')).toMatchObject({ decision: 'quiet', feedback: null });
+    expect(w.votes.mark(id, { alert: true }).marks).toEqual({ alert: true });
+    expect(w.row('<sam-m@x>')).toMatchObject({ decision: 'quiet', alert_mark: 1, feedback: null });
     w.votes.mark(id, { less: true });
-    expect(w.votes.mark(id, { alert: false }).marks).toEqual({ less: true });
-    expect(w.row('<sam-m@x>')!.feedback).toBe('drop');
-    // null takes "less like this" back, as false does.
-    expect(w.votes.mark(id, { less: null }).marks).toEqual({});
-    expect(w.row('<sam-m@x>')!.feedback).toBeNull();
+    expect(w.votes.mark(id, { alert: false }).marks).toEqual({ alert: false, less: true });
+    expect(w.row('<sam-m@x>')).toMatchObject({ alert_mark: 0, feedback: 'drop' });
+    // null takes marks back cleanly.
+    expect(w.votes.mark(id, { alert: null, less: null }).marks).toEqual({});
+    expect(w.row('<sam-m@x>')).toMatchObject({ alert_mark: null, feedback: null });
     expect(() => w.votes.mark(w.mid('<never@x>'), { less: true })).toThrow('never decided');
   });
 
@@ -510,10 +510,12 @@ describe('marks', () => {
     expect((await board()).items[0].triage).toMatchObject({ decision: 'quiet', marks: { less: true } });
     expect((await vote({ less: false })).json).toMatchObject({ marks: {}, policy: { votes: 0 } });
     expect(w.row('<sam-r@x>')!.feedback).toBeNull();
-    // An app from before the tiers: its vote down is "less like this".
+    // An app from before the tiers: its vote down is "less like this", and alert marks work two-way.
     expect((await vote({ vote: 'down' })).json.marks).toEqual({ less: true });
-    // Anything else is refused: a vote up, a level, an alert mark alone.
-    for (const body of [{ vote: 'up' }, { vote: 'sideways' }, { level: 'push' }, { alert: true }, {}]) expect((await vote(body)).status).toBe(400);
+    expect((await vote({ alert: true })).json.marks).toEqual({ alert: true, less: true });
+    expect((await vote({ alert: null })).json.marks).toEqual({ less: true });
+    // Invalid payloads are still refused.
+    for (const body of [{ vote: 'sideways' }, { level: 'push' }, {}]) expect((await vote(body)).status).toBe(400);
     expect((await route('POST', `/api/mail/triage/${w.mid('<nobody@x>')}/vote`, { less: true }))!.status).toBe(409);
     // A message the server lost keeps its mark (it is learned from); one without a mark goes.
     await w.arrive({ messageId: '<sam-gone@x>' });
