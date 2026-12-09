@@ -766,6 +766,23 @@ async function slowRun(cpu: number): Promise<Metrics> {
     put('cold.stay', Date.now() - cold.origin);
     log(link.reqs, cold.origin);
 
+    // Wait for sw.js's background __LAZY__ fill (started after activate/claim) to settle before relaunching,
+    // otherwise its concurrent precache fetches race into relaunch.toContent / relaunch.toFresh.
+    if (took) {
+      await page
+        .eval(
+          `new Promise((res) => {
+            const c = navigator.serviceWorker.controller;
+            if (!c) return res(null);
+            const ch = new MessageChannel();
+            const timer = setTimeout(() => res('timeout'), 90000);
+            ch.port1.onmessage = (e) => { clearTimeout(timer); res(e.data); };
+            c.postMessage({ t: 'warmLazy', waitOnly: true }, [ch.port2]);
+          })`,
+        )
+        .catch(() => {});
+    }
+
     // Away and back: the page saves its snapshot as it goes out of sight; then the app opened again.
     await page.eval(`Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }), document.dispatchEvent(new Event('visibilitychange'))`);
     await Bun.sleep(1500);
