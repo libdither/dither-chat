@@ -10,6 +10,7 @@ import { CUT_WAITS, HOLD_SECONDS_DEFAULT, HOLD_SECONDS_MAX } from '@dither-chat/
 import { useEffect, useState } from 'preact/hooks';
 import { cutSettings, loadCutSettings, setCutSettings } from '../cutsettings.ts';
 import { api, pref, setPrefs, toast } from '../state.ts';
+import { Picker, Segmented } from './kit/index.ts';
 
 const CHOICES = [0, 5, 10, 15, 20, 30, 60, HOLD_SECONDS_MAX];
 
@@ -43,11 +44,16 @@ export function SendingSettings() {
         <>
           <div class="set-rule">
             <span class="set-rule-label">When the chat moved on while a message waited</span>
-            <select class="select" aria-label="When the chat moved on while a message waited" value={s.holdSeconds} onChange={(e) => save(Number((e.target as HTMLSelectElement).value))}>
-              {choices.map((n) => (
-                <option value={n}>{n === 0 ? 'Wait for me' : `Send after ${n} s`}</option>
-              ))}
-            </select>
+            <Picker
+              aria-label="When the chat moved on while a message waited"
+              title="Held send countdown"
+              value={s.holdSeconds}
+              onChange={save}
+              options={choices.map((n) => ({
+                value: n,
+                label: n === 0 ? 'Wait for me' : `Send after ${n} s`,
+              }))}
+            />
           </div>
           <p class="set-help">
             A message waits when anything came into its chat after what you could see as you pressed Send. It shows Send, Edit
@@ -62,40 +68,34 @@ export function SendingSettings() {
       </p>
       <div class="set-rule">
         <span class="set-rule-label">If the phone stops partway, send what the hub has after</span>
-        <div class="level-picker" role="group" aria-label="Send what the hub has after">
-          {CUT_WAITS.map((ms) => (
-            <button
-              key={String(ms)}
-              class={`chip-btn ${c && c.afterMs === ms ? 'on' : ''}`}
-              aria-pressed={!!c && c.afterMs === ms}
-              data-wait={String(ms)}
-              data-track="settings: cut wait"
-              disabled={!c}
-              onClick={() => void setCutSettings({ afterMs: ms })}
-            >
-              {waitName(ms)}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Send what the hub has after"
+          data-track="settings: cut wait"
+          disabled={!c}
+          value={c?.afterMs}
+          onChange={(ms) => void setCutSettings({ afterMs: ms })}
+          options={CUT_WAITS.map((ms) => ({
+            value: ms,
+            label: waitName(ms),
+            dataAttr: { 'data-wait': String(ms) },
+          }))}
+        />
       </div>
       <div class="set-rule">
         <span class="set-rule-label">Only if each picture is at least</span>
-        <div class="level-picker" role="group" aria-label="Only if each picture is at least">
-          {QUALITY.map(([q, name, what]) => (
-            <button
-              key={q}
-              class={`chip-btn ${c?.atLeast === q ? 'on' : ''}`}
-              aria-pressed={c?.atLeast === q}
-              data-quality={q}
-              title={what}
-              data-track="settings: cut quality"
-              disabled={!c || c.afterMs === null}
-              onClick={() => void setCutSettings({ atLeast: q })}
-            >
-              {name}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Only if each picture is at least"
+          data-track="settings: cut quality"
+          disabled={!c || c.afterMs === null}
+          value={c?.atLeast}
+          onChange={(q) => void setCutSettings({ atLeast: q })}
+          options={QUALITY.map(([q, name, what]) => ({
+            value: q,
+            label: name,
+            title: what,
+            dataAttr: { 'data-quality': q },
+          }))}
+        />
       </div>
       <p class="set-help">
         {c?.afterMs === null
@@ -104,38 +104,32 @@ export function SendingSettings() {
       </p>
       <div class="set-rule">
         <span class="set-rule-label">Strip photo metadata (EXIF) when sending</span>
-        <div class="level-picker" role="group" aria-label="Strip photo metadata when sending">
-          {[true, false].map((v) => (
-            <button
-              key={String(v)}
-              class={`chip-btn ${pref('stripExif') === v ? 'on' : ''}`}
-              aria-pressed={pref('stripExif') === v}
-              data-track="settings: strip exif"
-              onClick={() => setPrefs({ stripExif: v })}
-            >
-              {v ? 'Strip EXIF' : 'Keep EXIF'}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Strip photo metadata when sending"
+          data-track="settings: strip exif"
+          value={pref('stripExif')}
+          onChange={(v) => setPrefs({ stripExif: v })}
+          options={[
+            { value: true, label: 'Strip EXIF' },
+            { value: false, label: 'Keep EXIF' },
+          ]}
+        />
       </div>
       <p class="set-help">
         Removes camera details, timestamps and location from sent JPEGs while keeping their colour profile and rotation. Saved copies in your gallery always keep their original EXIF, and you can flip this per photo before sending.
       </p>
       <div class="set-rule">
         <span class="set-rule-label">Save camera photos and videos to gallery</span>
-        <div class="level-picker" role="group" aria-label="Save camera photos and videos to gallery">
-          {[true, false].map((v) => (
-            <button
-              key={String(v)}
-              class={`chip-btn ${pref('cameraSaveGallery') === v ? 'on' : ''}`}
-              aria-pressed={pref('cameraSaveGallery') === v}
-              data-track="settings: camera save gallery"
-              onClick={() => setPrefs({ cameraSaveGallery: v })}
-            >
-              {v ? 'Save to DCIM/Camera' : 'Do not save'}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Save camera photos and videos to gallery"
+          data-track="settings: camera save gallery"
+          value={pref('cameraSaveGallery')}
+          onChange={(v) => setPrefs({ cameraSaveGallery: v })}
+          options={[
+            { value: true, label: 'Save to DCIM/Camera' },
+            { value: false, label: 'Do not save' },
+          ]}
+        />
       </div>
       <p class="set-help">
         On Android, saves shots from the in-app camera to DCIM/Camera with their full EXIF just like the phone’s own camera app (skipped for View once).

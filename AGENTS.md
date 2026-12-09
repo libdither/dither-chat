@@ -44,3 +44,4 @@ The owner's accounts are real, and a ban or a stray message can't be taken back.
 - Tests and trial hubs use a free port of their own and a temporary data directory (docs/deploy.md, "Demo and test hubs").
 - Models run locally (docs/deploy.md, "Categories and local models"); never send message data to a hosted service.
 - Keep docs/ true: when a change makes a doc wrong, fix the doc in the same PR.
+- UI work in `packages/web` follows `UI_DESIGN_PRINCIPLES.md` (no pills anywhere; use the universal drag-and-click `<Picker>`, `<TimePicker>`, `<DateTimePicker>`, and `<Segmented>` components from `packages/web/src/ui/kit/` instead of native `<select>` or `<input type="time|datetime-local">`).

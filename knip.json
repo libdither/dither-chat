@@ -35,6 +35,7 @@
         "src/ui/SystemChanges.tsx",
         "src/ui/CallWindow.tsx",
         "src/ui/ChipLayer.ts",
+        "src/ui/kit/index.ts",
         "src/ui/MentionPicker.tsx",
         "src/ui/NativeCamera.tsx",
         "src/ui/PalettePages.tsx",

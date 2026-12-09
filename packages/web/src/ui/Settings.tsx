@@ -31,8 +31,9 @@ import { chosenTheme, followsSystem, Swatch, ThemeList } from './Themes.tsx';
 import { themeById } from '../themes.ts';
 import { followsArchive, globalPictures, PICTURE_LABELS, setFollowArchive, setGlobalPictures, setSelfNameMode, setSelfPictureMode } from '../arrange.ts';
 import { SELF_NAME_OPTIONS, selfNameMode, selfPictureMode } from '../selfdisplay.ts';
-import { PICTURE_LAYOUTS, type PictureLayout, type SelfNameMode } from '@dither-chat/protocol';
+import { PICTURE_LAYOUTS, type SelfNameMode } from '@dither-chat/protocol';
 import { applyCallInput, myInput } from '../call.ts';
+import { Picker } from './kit/index.ts';
 import { TranslateSettings } from './TranslateSettings.tsx';
 import { VersionInfo } from './Version.tsx';
 import './Settings.css';
@@ -329,32 +330,31 @@ export function SettingsPane() {
             </label>
             <div class="set-rule">
               <span class="set-rule-label">Pictures in chats</span>
-              <select class="select" data-track="settings: pictures" value={globalPictures()} onChange={(e) => setGlobalPictures((e.target as HTMLSelectElement).value as PictureLayout)}>
-                {PICTURE_LAYOUTS.map((l) => (
-                  <option value={l}>{PICTURE_LABELS[l]}</option>
-                ))}
-              </select>
+              <Picker
+                data-track="settings: pictures"
+                aria-label="Pictures in chats"
+                title="Pictures in chats"
+                value={globalPictures()}
+                onChange={setGlobalPictures}
+                options={PICTURE_LAYOUTS.map((l) => ({ value: l, label: PICTURE_LABELS[l] }))}
+              />
             </div>
             <p class="set-help">One person's pictures sent one after another, in one message or several, show as one block, drawn this way. A chat or a server can have its own: Pictures in its menu.</p>
             <div class="set-rule">
               <span class="set-rule-label">Dates in chats</span>
-              <select
-                class="select"
+              <Picker
                 data-track="settings: day divider"
-                value={pref('dayDivider') ?? 'date'}
-                onChange={(e) => setPrefs({ dayDivider: (e.target as HTMLSelectElement).value as DayDividerStyle })}
-              >
-                {(
-                  [
-                    ['date', `Weekday + date (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'date')})`],
-                    ['relative', `Relative (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'relative')})`],
-                    ['full', `Full date (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'full')})`],
-                    ['iso', `ISO + weekday (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'iso')})`],
-                  ] as const
-                ).map(([k, label]) => (
-                  <option value={k}>{label}</option>
-                ))}
-              </select>
+                aria-label="Dates in chats"
+                title="Dates in chats"
+                value={(pref('dayDivider') ?? 'date') as DayDividerStyle}
+                onChange={(dayDivider) => setPrefs({ dayDivider })}
+                options={[
+                  { value: 'date' as DayDividerStyle, label: `Weekday + date (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'date')})` },
+                  { value: 'relative' as DayDividerStyle, label: `Relative (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'relative')})` },
+                  { value: 'full' as DayDividerStyle, label: `Full date (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'full')})` },
+                  { value: 'iso' as DayDividerStyle, label: `ISO + weekday (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'iso')})` },
+                ]}
+              />
             </div>
             <p class="set-help">Shown on day dividers between messages and on timestamps inside collapsed group activity.</p>
             <div class="set-rule">

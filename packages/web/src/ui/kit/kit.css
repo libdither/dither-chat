@@ -1,0 +1,494 @@
+/**
+ * Design library styles (`UI_DESIGN_PRINCIPLES.md`, `packages/web/src/ui/kit/`).
+ * Strictly scoped to `.kit-*` selectors (check:css compliant) with zero pills (never `border-radius: 999px`).
+ */
+
+.kit-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.25;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.kit-trigger.kit-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+
+.kit-trigger.kit-box:hover:not(:disabled),
+.kit-trigger.kit-box.open {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.kit-trigger.kit-line {
+  min-height: 24px;
+  padding: 2px 5px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: 0;
+}
+
+.kit-trigger.kit-line:hover:not(:disabled),
+.kit-trigger.kit-line.open,
+.kit-trigger.kit-line.scrubbing {
+  border-bottom-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.kit-trigger.scrubbable {
+  touch-action: pan-y;
+}
+
+.kit-trigger.scrubbable.mono:hover:not(:disabled) {
+  cursor: ew-resize;
+}
+
+.kit-trigger.scrubbing {
+  cursor: ew-resize;
+  color: var(--accent);
+}
+
+.kit-trigger.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.kit-trigger.placeholder {
+  color: var(--text-dim);
+}
+
+.kit-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.kit-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.kit-trigger-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kit-caret {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  transition: transform 120ms ease, color 120ms ease;
+}
+
+.kit-trigger.open .kit-caret {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+.kit-scrub-rail {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+/* Floating micro-scrubber HUD above trigger during horizontal drag */
+.kit-hud {
+  position: fixed;
+  transform: translateX(-50%);
+  z-index: calc(var(--z-modal) + 30);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-bottom: 2px solid var(--accent);
+  border-radius: 5px;
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.kit-hud-dim {
+  color: var(--text-faint);
+}
+
+.kit-hud-cur {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Desktop popover */
+.kit-pop {
+  position: fixed;
+  z-index: calc(var(--z-modal) + 20);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.kit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.kit-group {
+  padding: 6px 8px 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.kit-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kit-opt:hover:not(:disabled),
+.kit-opt.active:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.kit-opt.selected {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.kit-opt:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.kit-opt-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.kit-opt-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-opt-detail {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.kit-opt-chk {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+/* Compact grid mode (hours, minutes, days of month) */
+.kit-grid {
+  display: grid;
+  gap: 2px;
+  padding: 2px;
+}
+
+.kit-opt.kit-opt-cell {
+  justify-content: center;
+  text-align: center;
+  padding: 6px 4px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.kit-opt.kit-opt-cell.selected {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+/* Phone bottom sheet */
+.kit-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 12px 16px;
+}
+
+.kit-sheet-head {
+  padding: 4px 4px 8px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.kit-sheet .kit-opt {
+  min-height: 44px;
+  padding: 10px 10px;
+  font-size: 14px;
+}
+
+.kit-sheet .kit-opt.kit-opt-cell {
+  min-height: 40px;
+  font-size: 13.5px;
+}
+
+/* TimePicker & DateTimePicker */
+.kit-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.kit-time.kit-time-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0 3px;
+}
+
+.kit-time.kit-time-box .kit-time-part {
+  border: none;
+  background: transparent;
+  min-height: 26px;
+  padding: 3px 4px;
+}
+
+.kit-time.kit-time-line .kit-time-part {
+  padding: 2px 3px;
+}
+
+.kit-time-sep {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 12px;
+  user-select: none;
+}
+
+.kit-dt {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Calendar month grid inside DateTimePicker popover/sheet */
+.kit-cal {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px;
+  width: 244px;
+}
+
+.kit-sheet .kit-cal {
+  width: 100%;
+}
+
+.kit-cal-quick {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.kit-cal-qbtn {
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border);
+  padding: 5px 4px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.kit-cal-qbtn:last-child {
+  border-right: none;
+}
+
+.kit-cal-qbtn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.kit-cal-qbtn.on {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.kit-cal-qbtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.kit-cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.kit-cal-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.kit-cal-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.kit-cal-nav:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.kit-cal-dow {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.kit-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+
+.kit-cal-day {
+  height: 28px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.kit-sheet .kit-cal-day {
+  height: 38px;
+  font-size: 13.5px;
+}
+
+.kit-cal-day.out {
+  color: var(--text-faint);
+  opacity: 0.6;
+}
+
+.kit-cal-day.today {
+  border-color: var(--border);
+}
+
+.kit-cal-day:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.kit-cal-day.on {
+  background: var(--accent-fill);
+  border-color: transparent;
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.kit-cal-day:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+
+/* Connected hairline Segmented control (zero pills) */
+.kit-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.kit-seg-btn {
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border);
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.kit-seg-btn:last-child {
+  border-right: none;
+}
+
+.kit-seg-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.kit-seg-btn.on {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.kit-seg-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.kit-seg.compact .kit-seg-btn {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
