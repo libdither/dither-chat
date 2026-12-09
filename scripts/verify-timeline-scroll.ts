@@ -9,38 +9,19 @@
  *   lights it up for a moment, a drawn one too.
  * Sends only on the demo adapter, through its hub.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { launch } from './browser.ts';
+import { startDemoHub } from './demo-harness.ts';
 
 const args = process.argv.slice(2);
 const si = args.indexOf('--shots');
-const shots = si >= 0 ? args.splice(si, 2)[1] : null;
+const shots = si >= 0 ? args[si + 1] : null;
 if (shots) mkdirSync(shots, { recursive: true });
+const hubArg = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--shots' && args[i - 1] !== '--web');
 
-async function ownHub() {
-  const data = mkdtempSync(join(tmpdir(), 'dither-scroll-hub-'));
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const port = s.port;
-  s.stop(true);
-  const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
-  const proc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-    cwd: resolve(import.meta.dir, '..'),
-    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0' },
-    stdout: 'ignore',
-    stderr: 'inherit',
-  });
-  const url = `http://127.0.0.1:${port}`;
-  const end = Date.now() + 60_000;
-  while (!(await fetch(`${url}/api/health`).then((r) => r.ok, () => false))) {
-    if (Date.now() > end) throw new Error('the demo hub did not answer');
-    await Bun.sleep(200);
-  }
-  return { url, stop: async () => (proc.kill(), await proc.exited, rmSync(data, { recursive: true, force: true })) };
-}
-const own = args[0] ? null : await ownHub();
-const hub = args[0] ?? own!.url;
+const own = hubArg ? null : await startDemoHub({ prefix: 'dither-scroll-hub-' });
+const hub = hubArg ?? own!.url;
 const api = (p: string, init?: RequestInit) => fetch(hub + p, init).then((r) => r.json() as Promise<any>);
 const boot = await api('/api/bootstrap');
 if (!boot.accounts.every((a: any) => a.demo)) throw new Error('not a demo hub: refusing');

@@ -8,5 +8,5 @@
       "@dither-chat/protocol/*": ["../packages/protocol/src/*"]
     }
   },
-  "include": ["*.ts", "static-demo/*.ts"]
+  "include": ["*.ts", "static-demo/*.ts", "manual/*.ts"]
 }

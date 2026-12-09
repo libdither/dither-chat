@@ -41,7 +41,7 @@ you), and the thread open now, which stays once read; the row stays open on this
 `inbox:<id>`, kept as `false`). A thread under it opens that thread; the row itself opens the channel as the sidebar
 does (`openChannelRow` in `ui/Sidebar.tsx`). Its menu is the channel's, and its Mark As Read reads the channel and
 every thread of it at once, with no confirm. Fetching ahead (`ahead.ts`) loads what the row leads to: the channel's
-messages, or for a forum, which opens on its cards, its latest listed thread's. `scripts/verify-channel-rows.ts`
+messages, or for a forum, which opens on its cards, its latest listed thread's. `scripts/manual/verify-channel-rows.ts`
 checks it in a browser on the demo world's Zulip organization.
 
 What needs you shows on the row, not in a section. A reply you owe that the hub still counts (they wrote last, the

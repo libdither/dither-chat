@@ -13,36 +13,18 @@
  *   bun scripts/verify-back.ts http://127.0.0.1:8881 [/tmp/shots]       # or uses one: a demo hub with its own data dir
  * Only reads, except a draft typed and cleared.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { launch, type Page } from './browser.ts';
+import { startDemoHub } from './demo-harness.ts';
 
-const shots = process.argv[3];
+const rawArgs = process.argv.slice(2);
+const plain = rawArgs.filter((a, i) => !a.startsWith('--') && rawArgs[i - 1] !== '--web');
+const shots = plain[1];
 if (shots) mkdirSync(shots, { recursive: true });
 /** A demo hub of its own, on a free port with a throwaway data dir, when none is given. */
-const own = process.argv[2] ? null : await ownHub();
-const hub = process.argv[2] ?? own!.url;
-async function ownHub() {
-  const data = mkdtempSync(join(tmpdir(), 'dither-back-hub-'));
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const port = s.port;
-  s.stop(true);
-  const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
-  const proc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-    cwd: resolve(import.meta.dir, '..'),
-    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0' },
-    stdout: 'ignore',
-    stderr: 'inherit',
-  });
-  const url = `http://127.0.0.1:${port}`;
-  const end = Date.now() + 60_000;
-  while (!(await fetch(`${url}/api/health`).then((r) => r.ok, () => false))) {
-    if (Date.now() > end) throw new Error('the demo hub did not answer');
-    await Bun.sleep(200);
-  }
-  return { url, stop: async () => (proc.kill(), await proc.exited, rmSync(data, { recursive: true, force: true })) };
-}
+const own = plain[0] ? null : await startDemoHub({ prefix: 'dither-back-hub-' });
+const hub = plain[0] ?? own!.url;
 const boot = (await fetch(`${hub}/api/bootstrap`).then((r) => r.json())) as any;
 if (!boot.accounts.every((a: any) => a.demo)) throw new Error('not a demo hub');
 
@@ -206,8 +188,24 @@ const LAYERS: LayerCase[] = [
       await p.until(`!!document.querySelector('button.msg-edited.link')`, 10000);
       await click('button.msg-edited.link');
     } },
+  { name: 'the picture viewer', file: 'ui/Viewer.tsx', at: `#/inbox/c/${climb.id}`, open: async () => {
+      await p.until(`!!document.querySelector('.msg a.pic')`, 10000);
+      await click('.msg a.pic', 'left', true);
+    } },
   { name: "search's filter chips", file: 'ui/Search.tsx', at: '#/search?q=pizza', open: () => click('.search-chip-main'), noLayer: true },
   { name: 'the theme picker', file: 'ui/Themes.tsx', at: '#/people', open: () => click('button[aria-label="Theme"]'), noLayer: true },
+];
+
+/** Phone-only layers (sheets) and the picture viewer at phone width: close by Escape and by back without leaving an entry. */
+const PHONE_LAYERS: LayerCase[] = [
+  { name: "Settings' sections sheet", file: 'ui/Sheet.tsx', at: '#/settings', open: async () => {
+      await p.until(`!!document.querySelector('button.set-jump')`, 10000);
+      await click('button.set-jump');
+    } },
+  { name: 'the picture viewer on a phone', file: 'ui/Viewer.tsx', at: `#/inbox/c/${climb.id}`, open: async () => {
+      await p.until(`!!document.querySelector('.msg a.pic')`, 10000);
+      await click('.msg a.pic', 'left', true);
+    } },
 ];
 
 /**
@@ -223,14 +221,12 @@ const UNCOVERED: Record<string, string> = {
   'ui/Peek.tsx': 'the box over the chat needs a file picked',
   'ui/ComposerMediaParts.tsx': 'the sticker and GIF pickers: a network that sends them',
   'ui/mail/ComposerCard.tsx': 'mail compose needs a mail account',
-  'ui/NativeCamera.tsx': 'the native CameraX overlay needs the Android app bridge: verify-android-camera.ts',
+  'ui/NativeCamera.tsx': 'the native CameraX overlay needs the Android app bridge: scripts/manual/verify-android-camera.ts',
   'ui/Offline.tsx': 'shown only while the hub is out of reach',
   'ui/panel/Panel.tsx': "the phone's keyboard panel needs the Android app's keyboard",
-  'ui/Sheet.tsx': "a phone's sheets: verify-phone.ts",
   'ui/TheirDay.tsx': "someone's usual day needs an author whose clock is not yours (DITHER_DEMO_SCENARIO=clocks): verify-their-time.ts closes it by Escape and back",
   'ui/Stories.tsx': 'stories: a network that has them',
   'ui/Surface.tsx': "an app's window needs an account whose client is in an app, and a screen to show: verify-surfaces.ts closes it by Escape and back",
-  'ui/Viewer.tsx': 'the demo pictures open in the viewer on a phone: verify-phone.ts',
   'ui/VideoPlayer.tsx': "a video filling the page where the browser has no full screen: verify-video.ts takes it down with back",
 };
 void UNCOVERED;
@@ -311,34 +307,37 @@ try {
   check(norm(await hash()) === norm(`#/inbox/c/${dm.id}`), 'Escape in a half-written message stays on the page', await hash());
   await p.eval(`(() => { const el = document.querySelector(${JSON.stringify(composer)}); el.focus(); document.execCommand('selectAll'); document.execCommand('delete'); })()`);
 
-  for (const c of LAYERS) {
-    for (const how of ['Escape', 'back'] as const) {
-      if (c.noLayer && how === 'back') continue;
-      await start('#/inbox');
-      await nav(c.at);
-      // A chat puts the cursor in its box once drawn (PageCase.cursor): it is moved, and the layer opened, after that.
-      if (c.at.includes('/c/')) await cursorIn(COMPOSER);
-      const before = await hash();
-      await blur();
-      try {
-        await c.open();
-      } catch (err) {
-        check(false, `${c.name} opens`, String(err));
-        continue;
+  const checkLayers = async (cases: LayerCase[], isPhone: boolean) => {
+    for (const c of cases) {
+      for (const how of ['Escape', 'back'] as const) {
+        if (c.noLayer && how === 'back') continue;
+        await start('#/inbox');
+        await nav(c.at);
+        // On a computer, a chat puts the cursor in its box once drawn (PageCase.cursor): wait for it before moving focus.
+        if (!isPhone && c.at.includes('/c/')) await cursorIn(COMPOSER);
+        const before = await hash();
+        await blur();
+        try {
+          await c.open();
+        } catch (err) {
+          check(false, `${c.name} opens`, String(err));
+          continue;
+        }
+        const opened = await wait(`${SHOWN} > 0${c.noLayer ? '' : ' && history.state?.layer !== undefined'}`);
+        check(opened, `${c.name} opens${c.noLayer ? '' : ' as a layer'}`, { shown: await overlays() });
+        if (shots) await p.shot(join(shots, `${c.file.replace(/\W/g, '-')}${isPhone ? '-phone' : ''}.png`));
+        if (how === 'Escape') await key('Escape');
+        else await p.eval('history.back()');
+        check(await wait(`${SHOWN} === 0 && history.state?.layer === undefined`), `${how} closes ${c.name}`, { left: await overlays(), layer: await layerOpen() });
+        await quiet();
+        check((await hash()) === before, `and the page under ${c.name} stays`, await hash());
+        // Its entry went with it: the next back leaves the page.
+        await p.eval('history.back()');
+        check(await wait(`decodeURIComponent(location.hash) !== ${JSON.stringify(before)}`), `then back leaves the page: no entry of ${c.name}'s left over`, await hash());
       }
-      const opened = await wait(`${SHOWN} > 0${c.noLayer ? '' : ' && history.state?.layer !== undefined'}`);
-      check(opened, `${c.name} opens${c.noLayer ? '' : ' as a layer'}`, { shown: await overlays() });
-      if (shots) await p.shot(join(shots, `${c.file.replace(/\W/g, '-')}.png`));
-      if (how === 'Escape') await key('Escape');
-      else await p.eval('history.back()');
-      check(await wait(`${SHOWN} === 0 && history.state?.layer === undefined`), `${how} closes ${c.name}`, { left: await overlays(), layer: await layerOpen() });
-      await quiet();
-      check((await hash()) === before, `and the page under ${c.name} stays`, await hash());
-      // Its entry went with it: the next back leaves the page.
-      await p.eval('history.back()');
-      check(await wait(`decodeURIComponent(location.hash) !== ${JSON.stringify(before)}`), `then back leaves the page: no entry of ${c.name}'s left over`, await hash());
     }
-  }
+  };
+  await checkLayers(LAYERS, false);
 
   // ------------------------------------------------------------------ a phone
   // A page goes over its list on a phone (pages.ts), and an address typed in puts the list under it: back lands there.
@@ -350,6 +349,7 @@ try {
     const left = await wait(`decodeURIComponent(location.hash) !== ${JSON.stringify(norm(c.to))}`);
     check(left && (await hash()).startsWith('#/'), `on a phone, back from ${c.name} leaves it`, await hash());
   }
+  await checkLayers(PHONE_LAYERS, true);
 } catch (err) {
   check(false, 'ran to the end', String(err));
 } finally {

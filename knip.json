@@ -3,10 +3,12 @@
   "workspaces": {
     ".": {
       "entry": [
-        "scripts/**/*.ts"
+        "scripts/**/*.ts",
+        "!scripts/manual/**"
       ],
       "project": [
-        "scripts/**/*.ts"
+        "scripts/**/*.ts",
+        "!scripts/manual/**"
       ]
     },
     "packages/hub": {

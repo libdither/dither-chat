@@ -136,7 +136,7 @@ the stored message itself, since an edit can come back with no extra at all and 
   is nothing on the message to take off; WhatsApp's adapter reads no previews.
 
 The demo world has a message with previews of each kind (libdither's #general, yours and Lev's; yours to Alice on
-Signal), and `bun scripts/verify-previews.ts <demo hub> [screenshot dir]` clicks through all three in headless
+Signal), and `bun scripts/manual/verify-previews.ts <demo hub> [screenshot dir]` clicks through all three in headless
 Chromium. Not run against a live account.
 - **Report on Discord** on someone else's Discord message opens it in Discord's own app, where reporting is done. No
   report request is made from here.

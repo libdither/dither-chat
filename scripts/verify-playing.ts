@@ -11,40 +11,17 @@
  *   bun run web:build && bun scripts/verify-playing.ts            # starts a demo hub of its own
  *   bun scripts/verify-playing.ts http://127.0.0.1:8881 [shots]    # or uses one: a demo hub with its own data dir
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { launch, type Page } from './browser.ts';
+import { startDemoHub } from './demo-harness.ts';
 
-const shots = process.argv[3];
+const rawArgs = process.argv.slice(2);
+const plain = rawArgs.filter((a, i) => !a.startsWith('--') && rawArgs[i - 1] !== '--web');
+const shots = plain[1];
 if (shots) mkdirSync(shots, { recursive: true });
-const own = process.argv[2] ? null : await ownHub();
-// Whatever fails before the browser's own try, the hub goes with it.
-process.on('uncaughtException', async (e) => (console.error(e), await own?.stop(), process.exit(1)));
-process.on('unhandledRejection', async (e) => (console.error(e), await own?.stop(), process.exit(1)));
-const hub = process.argv[2] || own!.url;
-async function ownHub() {
-  const data = mkdtempSync(join(tmpdir(), 'dither-playing-hub-'));
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const port = s.port;
-  s.stop(true);
-  const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
-  const proc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-    cwd: resolve(import.meta.dir, '..'),
-    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0' },
-    stdout: 'ignore',
-    stderr: 'inherit',
-  });
-  const url = `http://127.0.0.1:${port}`;
-  const end = Date.now() + 60_000;
-  while (!(await fetch(`${url}/api/health`).then((r) => r.ok, () => false))) {
-    if (Date.now() > end) throw new Error('the demo hub did not start');
-    await Bun.sleep(200);
-  }
-  // The hub writes its last traces as it exits: its folder goes only after that.
-  const stop = async () => (proc.kill(), await proc.exited, rmSync(data, { recursive: true, force: true }));
-  return { url, stop };
-}
+const own = plain[0] ? null : await startDemoHub({ prefix: 'dither-playing-hub-' });
+const hub = plain[0] || own!.url;
 
 let failures = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {

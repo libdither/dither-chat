@@ -160,5 +160,5 @@ the start, "Proton Mail stopped" (high) and an assignment (normal) arrive live a
 - Android grouping beyond one notification per group.
 
 Checked by `packages/hub/test/notices.test.ts` (the tiers, ingest and reads both ways, a gap, marks, the push, the
-routes, asking once) and `scripts/verify-notices.ts` (the row, the page, a mark, a tap's page, a device's rule, a
+routes, asking once) and `scripts/manual/verify-notices.ts` (the row, the page, a mark, a tap's page, a device's rule, a
 phone's width, on a demo hub).

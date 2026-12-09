@@ -12,25 +12,15 @@
  *   bun run web:build && bun scripts/verify-arrived.ts [--shots <dir>]
  * Starts its own hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { launch } from './browser.ts';
+import { startDemoHub, until as waitUntil } from './demo-harness.ts';
 
-const REPO = resolve(import.meta.dir, '..');
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? resolve(args[args.indexOf('--shots') + 1]) : null;
 if (shots) mkdirSync(shots, { recursive: true });
-const data = mkdtempSync(join(tmpdir(), 'dither-arrived-hub-'));
-const port = await new Promise<number>((done) => {
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const p = s.port;
-  s.stop(true);
-  done(p);
-});
-const url = `http://127.0.0.1:${port}`;
-const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
 
 const t0 = performance.now();
 const at = () => `+${((performance.now() - t0) / 1000).toFixed(1)}s`.padStart(7);
@@ -39,33 +29,11 @@ const check = (ok: unknown, what: string, detail?: unknown) => {
   if (!ok) failed++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${at()} ${what}${detail !== undefined ? `  ${JSON.stringify(detail)}` : ''}`);
 };
-async function until<T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 20_000): Promise<T> {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = await f().catch(() => null);
-    if (v) return v;
-    if (Date.now() > end) throw new Error(`timed out at ${at().trim()} waiting for ${what}`);
-    await Bun.sleep(100);
-  }
-}
+const until = <T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 20_000) =>
+  waitUntil(f, { what: `${what} (at ${at().trim()})`, timeoutMs: ms });
 
-let hub: ReturnType<typeof Bun.spawn> | null = null;
-async function startHub() {
-  hub = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-    cwd: REPO,
-    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0' },
-    stdout: 'ignore',
-    stderr: 'inherit',
-  });
-  await until('the hub to answer', () => fetch(`${url}/api/health`).then((r) => r.ok), 60_000);
-}
-async function stopHub() {
-  hub?.kill('SIGKILL');
-  await hub?.exited;
-  hub = null;
-}
-
-await startHub();
+const hub = await startDemoHub({ prefix: 'dither-arrived-hub-' });
+const { url } = hub;
 const { page: p, close } = await launch();
 const BODY = 'Arrived while you were away';
 try {
@@ -111,7 +79,7 @@ try {
     vantages: conv.vantages.map((v) => ({ ...v, unread: v.unread + 1 })),
   };
   await p.goto('about:blank');
-  await stopHub();
+  await hub.kill('SIGKILL');
   await p.send('ServiceWorker.startWorker', { scopeURL: reg.scopeURL });
   await p.send('ServiceWorker.deliverPushMessage', { origin: url, registrationId: reg.registrationId, data: JSON.stringify({ title: 'Someone', body: BODY, conversationId: conv.id, arrived }) });
   const records = () =>
@@ -150,7 +118,7 @@ try {
   await p.until(shown, 10_000).catch(() => {});
 
   // 4. The hub back: its answer replaces the copy.
-  await startHub();
+  await hub.restart();
   await p.until(`performance.getEntriesByName('dither:fresh').length > 0`, 45_000);
   await p.until(`!document.querySelector('.arrived-sep') && !(${shown})`, 20_000).catch(() => {});
   check(await p.eval<boolean>(`!document.querySelector('.arrived-sep') && !(${shown})`), "the hub back: its answer replaces the copy (it never had this message), and the line goes");
@@ -162,8 +130,7 @@ try {
   check(false, e instanceof Error ? e.message : String(e));
 } finally {
   await close();
-  await stopHub();
-  rmSync(data, { recursive: true, force: true });
+  await hub.stop();
 }
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

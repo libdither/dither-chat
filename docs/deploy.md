@@ -333,7 +333,7 @@ real base → HEAD → code-only rollback → HEAD cycle in CI.
 Check a deployment with a private browser that trusts nothing extra:
 
 ```sh
-bun scripts/verify-pwa.ts https://chat.tn.example.net/
+bun scripts/manual/verify-pwa.ts https://chat.tn.example.net/
 ```
 
 Test through a browser and not only curl. A WebSocket can be refused while `curl /` returns 200.
@@ -423,9 +423,9 @@ own hub on another port with its own data dir.
 `DITHER_DEMO_SCENARIO` adds to the demo world, comma separated (packages/hub/src/demo.ts): `multiaccount` (Kit, one
 person on seven accounts, and Mo on two), `servers` (35 more Discord servers with folders, docs/organize.md) and
 `crowd` (about 120 more people in eight servers and eleven groups, with pairs planted for Same person? to find from
-sure to faint, demo-crowd.ts; `scripts/shots-same-person.ts` screenshots it, docs/same-person.md) and `zulip` (a
+sure to faint, demo-crowd.ts; docs/same-person.md) and `zulip` (a
 made-up Zulip organization whose channels are forums of topics, with unread, muted and resolved topics, a moved message
-and profiles with time zones, demo-zulip.ts; `scripts/shots-zulip.ts` screenshots it, docs/threads.md) and `clocks` (a
+and profiles with time zones, demo-zulip.ts; docs/threads.md) and `clocks` (a
 Discord group of friends abroad with six weeks of messages on their own hours, demo-clocks.ts; docs/profile.md "Their
 time"). Without it the
 world is the one tests and perf baselines expect.

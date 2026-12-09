@@ -374,7 +374,7 @@ DELETE /api/uploads/transforms/:jobId      cancels and kills the process group
   Sending, kept on the hub.
 - `packages/web/test/camera.test.ts`: where a flip goes, what a recording is saved as, names, which picks open the
   send screen.
-- `scripts/verify-attach.ts`: the phone's attaching at 390x844 against a demo hub of its own, with Chromium's fake
+- `scripts/manual/verify-attach.ts`: the phone's attaching at 390x844 against a demo hub of its own, with Chromium's fake
   cameras: + → Photos & videos → the send screen → a caption → send, as exactly one message with the image, its
   upload begun before send; three photos with the strip, pick, remove and × back; a file over the limit; the camera's
   flip, shutter and a held video, each sent; the fallback when the camera is refused or missing. The file chooser is
@@ -395,7 +395,7 @@ DELETE /api/uploads/transforms/:jobId      cancels and kills the process group
     "Cannot be read". It did not happen again in five more tries, with the picker's process killed first or the
     app installed afresh. The send screen says so and the file can be picked again; the cause is not known.
   Not tried on a real phone.
-- `scripts/verify-uploads.ts`: in headless Chromium against a demo hub of its own. Refused files are shown with
+- `scripts/manual/verify-uploads.ts`: in headless Chromium against a demo hub of its own. Refused files are shown with
   their reasons, progress is seen and a cancel leaves nothing behind. A message is sent while a file uploads, and the
   hub is restarted midway. The upload carries on from the offset it reached, with nothing uploaded again, and the
   message goes out with both files. The hub's copies are gone afterwards.

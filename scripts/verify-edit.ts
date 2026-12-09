@@ -8,43 +8,19 @@
  *   bun scripts/verify-edit.ts
  * Starts its own hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import { launch } from './browser.ts';
-
-const REPO = resolve(import.meta.dir, '..');
-const data = mkdtempSync(join(tmpdir(), 'dither-edit-hub-'));
-const port = await new Promise<number>((done) => {
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const p = s.port;
-  s.stop(true);
-  done(p);
-});
-const url = `http://127.0.0.1:${port}`;
-const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
+import { startDemoHub, until as waitUntil } from './demo-harness.ts';
 
 let failed = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {
   if (!ok) failed++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail !== undefined ? `  ${JSON.stringify(detail)}` : ''}`);
 };
-async function until<T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 30_000): Promise<T> {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = await f().catch(() => null);
-    if (v) return v;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(100);
-  }
-}
+const until = <T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 30_000) =>
+  waitUntil(f, { what, timeoutMs: ms });
 
-const hub = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-  cwd: REPO,
-  env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0' },
-  stdout: 'ignore',
-  stderr: 'inherit',
-});
+const hub = await startDemoHub({ prefix: 'dither-edit-hub-' });
+const { url } = hub;
 const { page: p, close } = await launch();
 
 type Msg = { id: string; authorId: string; body: string; editedTs?: number | null };
@@ -184,9 +160,7 @@ try {
   console.log(`FAIL ${(e as Error).message}`);
 } finally {
   await close();
-  hub.kill();
-  await hub.exited;
-  rmSync(data, { recursive: true, force: true });
+  await hub.stop();
 }
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

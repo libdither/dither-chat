@@ -420,7 +420,7 @@ policy, so only a release published under the same repository can be pinned).
 `packages/approvals/test` (the statement, the verifier, the policy check, the review bot against a temp git remote
 and an in-memory hub), `packages/hub/test/approvals.test.ts` (asker tokens, signed and forged answers, the page's
 answers, expiry, long polls, the keys file, and `dither-ask` against a real hub with its exit codes), and
-`scripts/verify-approvals.ts` on a demo hub in headless Chromium (a request as a notice, signing on the demo laptop
+`scripts/manual/verify-approvals.ts` on a demo hub in headless Chromium (a request as a notice, signing on the demo laptop
 with real clicks, `dither-ask` verified, Deny from the page, a phone's width).
 
 ## Not done

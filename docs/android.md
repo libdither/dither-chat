@@ -661,13 +661,13 @@ for an idle screen, and a call's notification redraws its timer every second. It
 `am instrument` restarts the package it targets, which would end the call. Build it with
 `./gradlew :uitest:assembleDebug :uitest:assembleDebugAndroidTest`; the run installs it (`--uitest <outputs dir>`).
 
-`scripts/verify-call-pair.ts` calls between two devices on a hub with real accounts (a lab hub), each a computer
+`scripts/manual/verify-call-pair.ts` calls between two devices on a hub with real accounts (a lab hub), each a computer
 (headless Chromium) or the emulator: the caller presses Call, the other rings (the ring card, or the phone's
 notification, answered from the shade) or joins the voice channel, and it checks both are in, hear each other, the
 ring stopped, and hanging up (from the shade on the phone) ends the call on the hub.
 
 ```sh
-bun scripts/verify-call-pair.ts <hub> --conversation <id> --caller <account>@phone --callee <account>@computer \
+bun scripts/manual/verify-call-pair.ts <hub> --conversation <id> --caller <account>@phone --callee <account>@computer \
   [--mode bridge|direct] [--wav-callee speech.wav] --serial emulator-5584
 ```
 
@@ -688,7 +688,7 @@ at all, so they don't decide it.
   picks from a menu with a headset too; the notification still has one button that cycles.
 - Calls in the app run end to end on the emulator against the demo call room (bridge mode, [Testing
   calls](#testing-calls)), rings included; direct mode and Discord calls between the app and a computer are checked by
-  hand with `verify-call-pair.ts` on a lab hub. Audio routing has only been seen on the emulator, which offers a
+  hand with `scripts/manual/verify-call-pair.ts` on a lab hub. Audio routing has only been seen on the emulator, which offers a
   speaker and nothing else.
 - Not tried on a physical phone.
 - Notifications were checked on Android 15 only: not on 10 and 11, and not on Android 16, whose rules for bundling

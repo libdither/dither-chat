@@ -1826,7 +1826,7 @@ function resync() {
     freshFromHub();
     doneArrived(asked);
     caughtUp(r.events.reduce((n, e) => n + (e.t === 'message' && e.message.ts > catchFrom && !e.message.editedTs && !isSelfIdentity(e.message.authorId) ? 1 : 0), 0));
-    // Which way the catch-up came, for verify-sync.ts.
+    // Which way the catch-up came, for scripts/manual/verify-sync.ts.
     performance.mark('dither:fresh', { detail: { socket: onSocket } });
     for (const h of freshHooks) h();
     release();

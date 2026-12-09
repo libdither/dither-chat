@@ -78,10 +78,11 @@
  * --only=in-thread,composer runs just those parts of the plain run (phone, desktop, classification, filing, html,
  * search, in-thread, composer), in the run's own order: for working on one part. A change is checked with the whole run.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { launch } from './browser.ts';
+import { startDemoHub } from './demo-harness.ts';
 
 const args = process.argv.slice(2);
 const withHtml = args.includes('--html');
@@ -90,35 +91,13 @@ const protonRun = args.includes('--proton');
 const gmailRun = args.includes('--gmail');
 const PARTS = ['phone', 'desktop', 'classification', 'filing', 'html', 'search', 'in-thread', 'composer'] as const;
 const only = args.find((a) => a.startsWith('--only='))?.slice(7).split(',');
-const plain = args.filter((a) => !a.startsWith('--'));
+const plain = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--web');
 for (const o of only ?? []) if (!(PARTS as readonly string[]).includes(o)) throw new Error(`--only: no part "${o}" (${PARTS.join(', ')})`);
 /** A demo hub of its own when no address is given: a free port, a throwaway data dir, the mail the flags ask for. */
-const own = /^https?:/.test(plain[0] ?? '') ? null : await ownHub();
+const seeded = { ...(bigRun && { DITHER_DEMO_MAIL_BIG: '1' }), ...(protonRun && { DITHER_DEMO_MAIL_PROTON: '1' }), ...(gmailRun && { DITHER_DEMO_MAIL_GMAIL: '1' }) };
+const own = /^https?:/.test(plain[0] ?? '') ? null : await startDemoHub({ prefix: 'dither-mail-hub-', env: seeded });
 const base = own?.url ?? plain[0]!;
 const shots = own ? plain[0] : plain[1];
-async function ownHub() {
-  const data = mkdtempSync(join(tmpdir(), 'dither-mail-hub-'));
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const port = s.port;
-  s.stop(true);
-  const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
-  const seeded = { ...(bigRun && { DITHER_DEMO_MAIL_BIG: '1' }), ...(protonRun && { DITHER_DEMO_MAIL_PROTON: '1' }), ...(gmailRun && { DITHER_DEMO_MAIL_GMAIL: '1' }) };
-  const proc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-    cwd: resolve(import.meta.dir, '..'),
-    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0', ...seeded },
-    stdout: 'ignore',
-    stderr: 'inherit',
-  });
-  // A run that throws on its way (the demo mail not as seeded, a page that never gets there) leaves no hub behind.
-  process.on('exit', () => proc.kill());
-  const url = `http://127.0.0.1:${port}`;
-  const end = Date.now() + 60_000;
-  while (!(await fetch(`${url}/api/health`).then((r) => r.ok, () => false))) {
-    if (Date.now() > end || proc.exitCode !== null) throw new Error('the demo hub did not answer');
-    await Bun.sleep(200);
-  }
-  return { url, stop: async () => (proc.kill(), await proc.exited, rmSync(data, { recursive: true, force: true })) };
-}
 /** Whether the plain run does this part: all of them, unless --only names some. */
 const runs = (part: (typeof PARTS)[number]) => !only || only.includes(part);
 if (shots) mkdirSync(shots, { recursive: true });
@@ -267,7 +246,7 @@ async function settles<T>(get: () => Promise<T>, ok: (v: T) => boolean, ms = 150
   }
 }
 
-// ------------------------------------------------------------------ layout (as verify-phone.ts)
+// ------------------------------------------------------------------ layout (as scripts/manual/verify-phone.ts)
 
 // Rows meant to scroll sideways: on a phone the editor's bar is one (its view switch stays at its end).
 const SIDEWAYS = '.level-picker, .ident-chips, .composer-files, .sheet-quick, pre, code, .log-view, .detail-dump, .lv-screen, .mail-chips, .me-bar';
@@ -350,7 +329,7 @@ async function phone(themeName: string, first: boolean) {
   // The rail's Mail entry is gone: mail is in the Inbox, under its Mail filter (docs/mail.md "Mail as chats").
   await page.until(`!!document.querySelector('.sidebar .mail-list-chips') && document.querySelectorAll('.sidebar .row[data-row]').length >= 3`, 15000);
   // The Mail filter's Inbox: Sam's chat (his mail is in it) and the lease thread (more people, a chat of its own), and
-  // none of the newsletters, which Updates holds. Ranking them is the Inbox's (verify-inbox.ts), not mail's. The list
+  // none of the newsletters, which Updates holds. Ranking them is the Inbox's, not mail's. The list
   // fills in as the hub's pages land, so this waits for both rows.
   const bulk = new Set(updateThreads.map((t) => t.id));
   const rows = await settles(inboxRows, (r) => r.includes(`person:${samRoute.personId}`) && r.includes(lease.id));
@@ -1107,7 +1086,7 @@ async function forwardWithPictures(tag: string) {
   await page.until(`!!document.querySelector(${JSON.stringify(`${card} .msg-body`)})`, 5000);
   await openMenuOn(`${card} .msg-body`);
   await click(await menuItem('Forward'));
-  await holds(`!!document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument?.querySelector('img[data-dc-src]')`);
+  await holds(`(() => { const d = document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument; return d?.readyState === 'complete' && !!d.querySelector('img[data-dc-src]'); })()`);
   const isl = await page.eval<{ styled: boolean; pictures: number; trackers: number }>(`(() => { const d = document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument; return { styled: !!d?.querySelector('.card[style*="border"]'), pictures: d?.querySelectorAll('img[data-dc-src]').length ?? 0, trackers: d ? [...d.querySelectorAll('img[data-dc-src]')].filter((i) => /track|\\/o\\//.test(i.dataset.dcSrc)).length : -1 }; })()`);
   check(`${tag}: a forward keeps its layout (style sheets inlined), its pictures, and none of its trackers`, isl.styled && isl.pictures > 60 && isl.trackers === 0, isl);
   // The footer says how its pictures from the web go, in sight however long the forward is; it opens the choice.

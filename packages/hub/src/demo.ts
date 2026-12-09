@@ -3439,7 +3439,7 @@ class DemoAdapter implements InprocAdapter {
           reply(cmd.action === 'ring' ? { call: this.rings.ring(a.conversation, a.caller ?? D.lev.nativeId, !!a.video) } : { stopped: this.rings.giveUp(a.conversation) });
           break;
         }
-        // capabilities: say hello again without these (scripts/verify-add.ts), or with everything when none are given.
+        // capabilities: say hello again without these (scripts/manual/verify-add.ts), or with everything when none are given.
         if (cmd.action === 'capabilities') {
           this.without = new Set(((cmd.args as { without?: P.Capability[] } | undefined)?.without ?? []).filter((c) => typeof c === 'string'));
           this.hello();

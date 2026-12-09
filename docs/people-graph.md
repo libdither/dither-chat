@@ -11,7 +11,7 @@ Code: `packages/hub/src/graph.ts` (`GET /api/graph`), `packages/hub/src/attentio
 worked out on `closeness-worker.ts` alongside `closeness.ts`), `packages/web/src/graph/` (`GraphView.tsx` view and
 hover-live inspector, `timeModel.ts` shared-time weighting, perspective and multi-hop walk, `blobs.ts` smooth-min SDF
 place contours, `force.ts` spatial-hash force layout, `TimeGraphCanvas.ts` 2D canvas renderer and controls),
-`packages/web/src/ui/GraphPane.tsx` (lazy loader). Checked end to end by `scripts/verify-graph.ts`.
+`packages/web/src/ui/GraphPane.tsx` (lazy loader). Checked end to end by `scripts/manual/verify-graph.ts`.
 
 ## Shared attention time
 

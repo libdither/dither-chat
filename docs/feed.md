@@ -719,7 +719,7 @@ count X's own.
   one that left the screen not read, none on a cellular connection, a thread read kept and opened without asking, a
   post shown before its thread.
 - `packages/web/test/links.test.ts`: links in bios.
-- `scripts/verify-x-threads.ts`: in a real browser on a fresh demo hub, desktop and phone: links in bios, a feed card,
+- `scripts/manual/verify-x-threads.ts`: in a real browser on a fresh demo hub, desktop and phone: links in bios, a feed card,
   a profile's post and a search hit opening their threads, the replies as a tree, hidden branches and the next page
   read ahead while scrolling, a ten-turn back-and-forth as one run, folding, the Compact, Flat and Chains styles, a
   reply opened as its own thread and Back to where you were (two deep), a reply with what it answers,
@@ -736,7 +736,7 @@ count X's own.
   one press to both accounts as one entry with a copy, the same press twice posted once, a thread as replies with
   who can reply on the first only, one account refused while the other posts, a delete leaving the other copy;
   drafts, a scheduled post going out at its time as a thread, held when its account was not connected.
-- `scripts/verify-feed-page.ts`: in a real browser on a fresh demo hub, every press real input (and only once
+- `scripts/manual/verify-feed-page.ts`: in a real browser on a fresh demo hub, every press real input (and only once
   nothing moves or covers what it presses): the list, Following merged, a conversation joined, Discover taking turns
   with its reasons, the order swapped from its menu (the same posts, X not asked), Tune (a timeline turned off, put
   back), a feed made, named and deleted, posting as both accounts, a thread with who can reply, a picture,
@@ -748,7 +748,7 @@ count X's own.
   composer open), Activity and its filter, an old link landing on Activity, and a phone (the tabs, the order sheet,
   Tune as a sheet, the composer sheet from the pencil button, the bell, ⋯, a thread in the list's place, Back).
   `--shots <dir>` keeps screenshots.
-- `scripts/verify-x-feed.ts`: against a fresh demo hub in a real browser, on a desktop and a phone, dark and light,
+- `scripts/manual/verify-x-feed.ts`: against a fresh demo hub in a real browser, on a desktop and a phone, dark and light,
   with screenshots (`--shots <dir>`). It checks Activity on the Feed page, the feed by post (your post small, the reply under it, the
   reactions line, the list of who liked and reposted it, the quote, the mention, the follows),
   the bar, nothing sent to X, a profile's posts, counts and that you follow each other, and the decisions.
@@ -773,7 +773,7 @@ count X's own.
   you read comes in read, a Conversation by default and changed by a rule, the gaps doubling to six hours and
   stopping after a quiet week, Follow again starting over, a check waiting while the account is offline, unfollowing
   keeping the chat, nothing sent to X; the routes (follow, state, unfollow, errors, sending refused), on a test clock.
-- `scripts/verify-follow-post.ts`: in a real browser on a fresh demo hub: the bell on a thread from the Feed page,
+- `scripts/manual/verify-follow-post.ts`: in a real browser on a fresh demo hub: the bell on a thread from the Feed page,
   the toast and its View, the chat in the inbox, a reply written later found and unread with its row saying so,
   opening it with the reply marked New and the chat read, Stop Following from the row's menu (no Index there), the
   note, Follow again, and the bell as an icon on a phone. `--shots <dir>` keeps screenshots.
@@ -785,7 +785,7 @@ count X's own.
 - `packages/hub/test/posts.test.ts` "answering": a like once (and counted once), a reply posted once per key and
   logged under its post, a quote, too long or empty refused with nothing sent, who liked ranked with why, someone
   else's post's likers (X: the author's only), without X the notifications' list; the routes refusing bad input.
-- `scripts/verify-x-answer.ts`: in a real browser, desktop and phone: the bar, who liked on hover (ranked, more,
+- `scripts/manual/verify-x-answer.ts`: in a real browser, desktop and phone: the bar, who liked on hover (ranked, more,
   opening a profile), like and repost reaching the demo X once each, Repost asking Repost or Quote, the counter at 100,
   15 left, 6 over (marked), CJK and links, a reply to the top of the tree, a reply to a reply, Escape, a quote with
   Ctrl+Enter, the style pictures, a long press on a phone showing a sheet, and X getting exactly the presses made.
@@ -800,7 +800,7 @@ count X's own.
   quote in its notifications; LessWrong's `p-`/`c-` ids, its article only in a post's thread (and a Substack essay's),
   karma and comment counts, an upvote taken back, repost and a new post refused with nothing sent, comments on a post
   and on a comment, 100,000 characters, no pictures, one press leaving it out; the notifications read-only.
-- `scripts/verify-feed-networks.ts`: in a real browser on a fresh demo hub, desktop and phone: Following mixing the
+- `scripts/manual/verify-feed-networks.ts`: in a real browser on a fresh demo hub, desktop and phone: Following mixing the
   networks, Tune naming each timeline in its network's words, each network's cards (Reddit's title and subreddit,
   Lemmy's community, Substack's publication, Mastodon's warning until Show and a boost) and bar (no Repost on Reddit
   and Lemmy, Favourite and Boost, Restack), an upvote reaching Reddit once, a Reddit thread's tree and Continue this

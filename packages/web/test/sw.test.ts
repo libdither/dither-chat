@@ -1,4 +1,4 @@
-/** public/sw.js against a stand-in for its worker scope: what it shows, sends and closes. Chromium itself: scripts/verify-reply.ts. */
+/** public/sw.js against a stand-in for its worker scope: what it shows, sends and closes. Chromium itself: scripts/manual/verify-reply.ts. */
 import { expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 

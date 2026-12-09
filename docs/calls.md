@@ -168,7 +168,7 @@ per call ahead of any local `coturn` fallback.
 ## Testing
 
 ```sh
-bun scripts/verify-call.ts <hub> <voice conversation id> bridge|direct [seconds] [speech.wav]
+bun scripts/manual/verify-call.ts <hub> <voice conversation id> bridge|direct [seconds] [speech.wav]
 bun scripts/measure-call.ts <hub> <conversation> <account> <data dir> [seconds] [speech.wav] [bridge,direct]
 ```
 
@@ -185,7 +185,7 @@ is live. Without it, a join is refused in words.
 
 ```sh
 bun packages/hub/src/main.ts --demo --data /tmp/x --port 8579 --web packages/web/dist
-bun scripts/verify-calls-demo.ts http://127.0.0.1:8579
+bun scripts/manual/verify-calls-demo.ts http://127.0.0.1:8579
 ```
 
 The script runs two devices as the two demo Discord accounts and the room, each in headless Chromium with fake
@@ -211,7 +211,7 @@ to the audience all work from either device, and a simulated person invited to s
 joins in the audience, and the stage starts over once the last device leaves.
 
 ```sh
-bun scripts/verify-stage-demo.ts http://127.0.0.1:8579 [screenshot dir]
+bun scripts/manual/verify-stage-demo.ts http://127.0.0.1:8579 [screenshot dir]
 ```
 
 It joins the stage from both demo Discord accounts and checks the room beside the channel's chat, the zones, the
@@ -224,7 +224,7 @@ the audience, a call left from Chat opening as a room next time, and Leave quiet
 listening (beside the chat), with a hand up, invited, speaking, as the moderator with requests, the whole audience, and
 at phone width (the room and the chat).
 
-`bun scripts/verify-call-window.ts <hub>` checks the video window the same way ("The video window" below).
+`bun scripts/manual/verify-call-window.ts <hub>` checks the video window the same way ("The video window" below).
 
 A demo account can also be rung: the account action `ring` (`{conversation, caller?, video?}`, the conversation's
 native id) makes the caller ring it there, as a network's ring would, and `ringStop` is the caller giving up
@@ -440,8 +440,8 @@ ringing.ts), the hub's calls that are going on and not ringing (`liveCalls`) and
 (`activeCall`), with names and people from `db` behind `metaRev`. It is made as text first, so a mute, a camera or a
 speaking light changes nothing and no row hears of it; a join or a leave redraws only the icons. The voice channels'
 people come only with the adversarial `voice` setting on ("Voice channels" above): with it off, the icon shows for
-calls alone. The demo has Lev, Mara and Alice in the hangout now; `scripts/shots-in-call.ts` screenshots Alice's
-rows and checks that the icon follows a `voice` frame without a reload.
+calls alone. The demo has Lev, Mara and Alice in the hangout now, where Alice's rows show the icon and follow a `voice`
+frame without a reload.
 
 ## In a call: what each of Discord's call features takes here
 
@@ -700,11 +700,11 @@ Every change moves the same tile elements to their new places with a transition,
 redraws. The choices are kept on the device (`dither-chat:call-window` in localStorage, with the floating window's
 place and size and the docked height); each is absent until you pick it, and Auto takes it out again.
 
-`scripts/verify-call-window.ts` checks it on a demo hub: tiles as people, the menu and its keys, each arrangement and
+`scripts/manual/verify-call-window.ts` checks it on a demo hub: tiles as people, the menu and its keys, each arrangement and
 camera choice moving the tiles, showing a tile big by click and by Enter without keeping it, full screen, moving,
 resizing (by pointer and keys), the menu opening upward, docking into the chat's slot under the header, the divider,
 another chat floating it, Fill, floating again, the choices kept, a call ending mid-drag, and a phone (docked with the
-call's buttons, the bar on another page). `--shots <dir>` saves screenshots of each. `scripts/verify-stage-demo.ts`
+call's buttons, the bar on another page). `--shots <dir>` saves screenshots of each. `scripts/manual/verify-stage-demo.ts`
 checks the room's speakers as the window's tiles.
 
 ### Sounds

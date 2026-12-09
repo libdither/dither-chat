@@ -37,7 +37,7 @@ const MAIL: [string, RegExp][] = [
   ['what a mail chat is drawn in', /^packages\/web\/src\/(styles\.css|routes\.ts|phone\.ts|inboxfilter\.ts|markdown\.ts|themes\.ts|state\.ts|escape\.ts|api\.ts|model\.ts|db\.ts|ws\.ts)$/],
   // The hub HTTP/WebSocket server and SQLite store that mail endpoints and chat state depend on.
   ['the hub core mail runs on', /^packages\/hub\/src\/(server|store)\.ts$/],
-  ['the mail check', /^scripts\/(verify-mail|browser|ci-changes)\.ts$|^\.github\/workflows\/(ci|mail-nightly)\.yml$/],
+  ['the mail check', /^scripts\/(verify-mail|browser|demo-harness|ci-changes)\.ts$|^\.github\/workflows\/(ci|mail-nightly)\.yml$/],
   // A dependency (the editor's, the sanitizer's) or the way the app is built.
   ['what the app is built from', /(^|\/)package\.json$|^bun\.lock$|^packages\/web\/(vite\.config\.ts|index\.html)$/],
 ];
