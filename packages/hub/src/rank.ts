@@ -62,6 +62,8 @@ export const FEATURES = [
   'notInteresting',
   'votedUp',
   'votedDown',
+  // Physical attention-value signal from value.ts (endorsed minutes on the latest unread message).
+  'valueEndorsed',
   // A mail thread's row (MAIL_FEATURES): 0 on every conversation's.
   'mail',
   'mailTo',
@@ -123,6 +125,7 @@ export function rankFeatures(x: ScoreInput, s: Scored, bond = 0): Features {
     notInteresting: x.level === 'drop' ? 1 : 0,
     votedUp: Math.log1p(x.votes?.up ?? 0),
     votedDown: Math.log1p(x.votes?.down ?? 0),
+    valueEndorsed: x.valueEndorsed && x.valueEndorsed > 0 ? Math.min(2, Math.log1p(x.valueEndorsed) / 3) : 0,
     ...NO_MAIL,
   };
 }
@@ -232,7 +235,7 @@ export const LAMBDA: Record<Feature, number> = Object.fromEntries(
  * preserves owed replies, loudness affinity, and the drowning penalty instead of letting collinear click features
  * invert them.
  */
-export const FLOORED: readonly Feature[] = ['formula', 'unread', 'mentions', 'owed', 'live', 'pinged', 'direct', 'noise', 'relationship', 'bond', 'mailTo', 'mailFlagged', 'mailKnown', 'mailBond'];
+export const FLOORED: readonly Feature[] = ['formula', 'unread', 'mentions', 'owed', 'live', 'pinged', 'direct', 'noise', 'relationship', 'bond', 'valueEndorsed', 'mailTo', 'mailFlagged', 'mailKnown', 'mailBond'];
 
 /**
  * What can never count *for* a row: being a group chat, bigger group size, background unaddressed group chatter, high

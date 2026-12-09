@@ -174,10 +174,10 @@ export interface DeviceView {
 export const EXPLORE_REASON = 'Shown higher to learn: not much history with this one yet';
 
 export interface AttentionView {
-  /** A conversation's id, or a mail thread's (`mth_`) when `kind` is 'mail'. */
+  /** A conversation's id, a mail thread's (`mth_`) when `kind` is 'mail', or a notice's (`ntc_`) when `kind` is 'notice'. */
   id: HubId;
-  /** A mail thread in the one-list inbox (docs/mail.md); a conversation without it. */
-  kind?: 'mail';
+  /** A mail thread or notice in the unified inbox (docs/mail.md, docs/notices.md); a conversation without it. */
+  kind?: 'mail' | 'notice';
   /** The inbox's order: higher first. Roughly 0..100; muted places sit below 0. */
   score: number;
   /** It needs you: something to answer or read, or a conversation going on. Not where you were. */

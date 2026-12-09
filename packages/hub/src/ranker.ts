@@ -58,9 +58,9 @@ const SAY_AFTER = 10;
 const KEY = 'inbox_rank';
 const MAIL_KEY = 'inbox_rank_mail';
 /** Bump when the chat order's features, objective or open filter change: a model saved before refits at start. */
-export const RANK_MODEL_VERSION = 4;
+export const RANK_MODEL_VERSION = 5;
 /** Bump when the order with mail's features or rows change meaning: a model saved before is fitted again at start. */
-export const MAIL_MODEL_VERSION = 5;
+export const MAIL_MODEL_VERSION = 6;
 
 export class InboxRanker implements AttentionJudge {
   model: RankModel;
@@ -68,6 +68,7 @@ export class InboxRanker implements AttentionJudge {
   private last = new Map<string, Prediction & { formula: number; sampled: number }>();
   private busy: Promise<RankModel> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private firstTimer: ReturnType<typeof setTimeout> | null = null;
   /** After a refit: score everything again (main.ts broadcasts it). */
   onFit?: () => void;
   /** The inbox's owed table (owed.ts, attention.ts): history is scored with it, as the live rows are. */
@@ -359,12 +360,18 @@ export class InboxRanker implements AttentionJudge {
     const check = () => {
       if (!this.busy && this.due()) this.refit().catch((e) => (console.error('inbox ranking: refit failed', e), jobFailed('inbox ranking: refit', e)));
     };
-    setTimeout(check, 20_000);
+    this.firstTimer = setTimeout(() => {
+      this.firstTimer = null;
+      check();
+    }, 20_000);
+    this.firstTimer.unref?.();
     this.timer = setInterval(check, CHECK_EVERY);
   }
 
   stop() {
+    if (this.firstTimer) clearTimeout(this.firstTimer);
     if (this.timer) clearInterval(this.timer);
+    this.firstTimer = null;
     this.timer = null;
   }
 }

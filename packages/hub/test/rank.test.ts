@@ -129,7 +129,7 @@ describe('the floor and ceiling: sign constraints on open weights', () => {
   const at = (w: ReturnType<typeof fitLogistic>, k: (typeof FEATURES)[number]) => w[k] ?? 0;
 
   test('what is floored and ceiled: positive need/addressing/signal floored, group/chatter/background unread/cc/unknown ceiled', () => {
-    expect([...FLOORED].sort()).toEqual(['bond', 'direct', 'formula', 'live', 'mailBond', 'mailFlagged', 'mailKnown', 'mailTo', 'mentions', 'noise', 'owed', 'pinged', 'relationship', 'unread']);
+    expect([...FLOORED].sort()).toEqual(['bond', 'direct', 'formula', 'live', 'mailBond', 'mailFlagged', 'mailKnown', 'mailTo', 'mentions', 'noise', 'owed', 'pinged', 'relationship', 'unread', 'valueEndorsed']);
     expect([...CEILED].sort()).toEqual(['chatter', 'group', 'groupSize', 'mailCc', 'mailUnknown', 'muted', 'unreadOther']);
     for (const k of [...FLOORED, ...CEILED]) expect(FEATURES).toContain(k);
     // The hub fits with both.
