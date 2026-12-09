@@ -5,7 +5,8 @@
  */
 
 import { Database } from 'bun:sqlite';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { enforcePrivatePermissions, writeFileAtomic } from './files.ts';
 import { Room, type MxEvent } from './rooms.ts';
 
 const SCHEMA = `
@@ -134,14 +135,25 @@ export interface UtdRow {
   session: string;
 }
 
+function parseRowJson<T>(raw: string, label: string, fallback: T): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch (e) {
+    console.log(`[warn] matrix db: ignoring truncated/corrupt JSON in ${label} (${Buffer.byteLength(raw, 'utf8')} bytes): ${(e as Error).message}`);
+    return fallback;
+  }
+}
+
 export class AdapterDb {
   readonly db: Database;
 
   constructor(path: string) {
-    // Message content lives here, decrypted content too: owner-only (SQLite gives the -wal/-shm files the same mode).
-    if (!existsSync(path)) writeFileSync(path, '', { mode: 0o600 });
+    // Message content lives here, decrypted content too: owner-only (0600 on main, -wal, and -shm files).
+    if (!existsSync(path)) writeFileAtomic(path, '', 0o600);
+    enforcePrivatePermissions(path);
     this.db = new Database(path, { create: true, strict: true });
     this.db.exec(SCHEMA);
+    enforcePrivatePermissions(path);
   }
 
   close() {
@@ -169,7 +181,7 @@ export class AdapterDb {
     for (const r of this.db.query('SELECT * FROM room').all() as any[]) {
       const room = new Room(r.id);
       room.membership = r.membership;
-      room.summary = JSON.parse(r.summary || '{}');
+      room.summary = parseRowJson(r.summary || '{}', `room.summary(${r.id})`, {});
       room.backToken = r.back_token;
       room.latestEvent = r.latest_event;
       room.membersLoaded = !!r.members_loaded;
@@ -177,7 +189,8 @@ export class AdapterDb {
       rooms.set(r.id, room);
     }
     for (const s of this.db.query('SELECT room, event FROM state').all() as { room: string; event: string }[]) {
-      rooms.get(s.room)?.setState(JSON.parse(s.event));
+      const ev = parseRowJson<MxEvent | null>(s.event, `state.event(${s.room})`, null);
+      if (ev) rooms.get(s.room)?.setState(ev);
     }
     return [...rooms.values()];
   }
@@ -221,7 +234,7 @@ export class AdapterDb {
 
   eventJson(id: string): MxEvent | null {
     const r = this.event(id);
-    return r?.json ? (JSON.parse(r.json) as MxEvent) : null;
+    return r?.json ? parseRowJson<MxEvent | null>(r.json, `event.json(${id})`, null) : null;
   }
 
   markRedacted(id: string) {
@@ -265,7 +278,8 @@ export class AdapterDb {
     const rows = this.db.query(`SELECT id, room, json FROM event WHERE type = 'm.room.encrypted' AND json IS NOT NULL AND redacted = 0 AND id NOT IN (SELECT id FROM utd)`).all() as { id: string; room: string; json: string }[];
     this.tx(() => {
       for (const r of rows) {
-        const session = JSON.parse(r.json).content?.session_id;
+        const parsed = parseRowJson<any>(r.json, `utd.event(${r.id})`, null);
+        const session = parsed?.content?.session_id;
         if (typeof session === 'string') this.putUtd({ id: r.id, room: r.room, session });
       }
     });

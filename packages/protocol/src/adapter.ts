@@ -25,6 +25,7 @@
 
 import type { AboutChange, AboutTarget, PersonAbout, PersonRelationship } from './about.ts';
 import type { AddAction, AddRef, RelationshipFact, RequestAnswer, RequestFact } from './add.ts';
+import type { NativeId } from './brands.ts';
 import type { AttentionCapability, AttentionCommand } from './attention.ts';
 import type { InteractCapability, InteractCommand, InteractEvent } from './apps.ts';
 import type { PollCapability, PollCommand, PollUpdate } from './poll.ts';
@@ -208,7 +209,7 @@ export type Capability =
 // ---------------------------------------------------------------- facts
 
 export interface IdentityFact {
-  nativeId: string; //      Discord snowflake | Signal ACI uuid | Matrix @user:server
+  nativeId: NativeId; //    Discord snowflake | Signal ACI uuid | Matrix @user:server
   handle?: string; //       username | phone number | @user:server
   displayName?: string;
   avatarUrl?: string; //    https://, mxc://, or file:// (see MediaUrl)
@@ -227,13 +228,13 @@ export interface IdentityFact {
    * Another native id on this network for the same account (Partiful: a chat id, `stream:<id>`, beside the user id it
    * belongs to). The hub puts the two with one person the first time it hears this; a split made after stays.
    */
-  sameAs?: string;
+  sameAs?: NativeId;
 }
 
 /** Someone seen as a member of a space. The identity fact for `who` is emitted first. */
 export interface MemberFact {
   /** Native identity id. */
-  who: string;
+  who: NativeId;
   /** ms epoch: when they joined the space, where the network says. */
   joinedAt?: number;
   /** Role names in the space. */
@@ -243,7 +244,7 @@ export interface MemberFact {
 }
 
 export interface SpaceRef {
-  nativeId: string;
+  nativeId: NativeId;
   /** Sort key within the parent: Discord `position`, Matrix `order`. Compared as strings, so zero-pad numbers. */
   position?: string;
 }
@@ -269,7 +270,7 @@ export interface NativeMute {
 }
 
 export interface SpaceFact {
-  nativeId: string; // Discord guild or category snowflake | Matrix space room id
+  nativeId: NativeId; // Discord guild or category snowflake | Matrix space room id
   kind: SpaceKind;
   name: string;
   topic?: string;
@@ -286,7 +287,7 @@ export interface ConversationFact {
    * Discord channel snowflake | Matrix room id | Matrix thread "<roomId>|<rootEventId>" |
    * Signal group "group:<base64 id>" | Signal 1:1 "dm:<selfAci>:<peerAci>"
    */
-  nativeId: string;
+  nativeId: NativeId;
   shape: Shape;
   variant?: Variant;
   /** Omit for directs: the UI names them after the peer. */
@@ -296,11 +297,11 @@ export interface ConversationFact {
   encrypted?: boolean;
   archived?: boolean;
   /** Threads: the conversation they hang off. */
-  parentConversation?: string;
+  parentConversation?: NativeId;
   /** Containing spaces (a graph: a Matrix room may be in several). */
   spaces?: SpaceRef[];
   /** Identity native IDs. Only for direct, group and self; big channels skip this. */
-  participants?: string[];
+  participants?: NativeId[];
   mute?: NativeMute;
   lastMessageAt?: number;
   /** A thread's own facts: whether you follow it, its tags, who started it (threads.ts). */
@@ -317,16 +318,16 @@ export interface ConversationFact {
  */
 export interface MessageFact {
   /** Discord snowflake | Matrix event id | Signal "<authorAci>:<sentTimestamp>" */
-  nativeId: string;
-  conversation: string;
-  author: string;
+  nativeId: NativeId;
+  conversation: NativeId;
+  author: NativeId;
   ts: number;
   editedTs?: number;
   kind?: MessageKind;
   body: string;
-  replyTo?: string;
+  replyTo?: NativeId;
   /** This message is the root of that thread conversation. */
-  threadRoot?: string;
+  threadRoot?: NativeId;
   mentionsSelf?: boolean;
   /** With mentionsSelf: the mention was @everyone or @here, not you by name. It notifies, but is not addressed to you. */
   mentionsAll?: boolean;
@@ -357,11 +358,11 @@ export interface MessageFact {
  * server but not the author; a Matrix forward from dither-chat names all of it.
  */
 export interface ForwardFact {
-  conversation?: string;
-  message?: string;
+  conversation?: NativeId;
+  message?: NativeId;
   /** The original's community, when the conversation alone does not say (a Discord guild id). */
-  space?: string;
-  author?: string;
+  space?: NativeId;
+  author?: NativeId;
   authorName?: string;
   ts?: number;
 }
@@ -378,7 +379,7 @@ export interface ReactionFact {
   key: string;
   style?: ReactionStyle;
   /** Who reacted, as far as the network says. */
-  authors: string[];
+  authors: NativeId[];
   /** When each of authors reacted, by native id, where the network says (ms). */
   at?: Record<string, number>;
   /** The network's total, when it does not name everyone (Discord). Omit when authors is the full list. */
@@ -411,7 +412,7 @@ export interface ReactionContext {
 export type MediaUrl = string;
 
 export interface AttachmentFact {
-  nativeId?: string;
+  nativeId?: NativeId;
   kind: AttachmentKind;
   mime?: string;
   name?: string;
@@ -468,7 +469,7 @@ export interface ProfileChange {
 /** What openDirect answers. The conversation fact has already been emitted when this arrives. */
 export interface OpenDirectResult {
   /** Native id of the conversation. */
-  conversation: string;
+  conversation: NativeId;
   /** It was there already, and nothing was created. */
   existed: boolean;
   /** Nothing exists on the network until the first message (Signal). */
@@ -526,17 +527,18 @@ export type AdapterEvent =
     }
   /**
    * The adapter may have missed messages from `from` to `to` (ms; absent: until now): a gateway session it could not
-   * resume, a sync the server cut short. `conversations`: only these chats (native ids); absent: any of the account's.
+   * resume, a sync the server cut short, or queued events evicted while disconnected (`dropped`). `conversations`:
+   * only these chats (native ids); absent: any of the account's.
    * The hub checks and fetches what is missing through `history` (docs/catch-up.md). An adapter that fills the hole
    * itself (Matrix pages back after a limited sync) need not say.
    */
-  | { t: 'gap'; from: number; to?: number; conversations?: string[]; note?: string }
+  | { t: 'gap'; from: number; to?: number; conversations?: NativeId[]; note?: string; dropped?: number }
   | { t: 'identity'; identity: IdentityFact }
   | { t: 'space'; space: SpaceFact }
   | { t: 'conversation'; conversation: ConversationFact }
   /** Dynamic per-file upload limit for this account (e.g. Discord Nitro, Matrix homeserver config); null clears it. */
   | { t: 'uploadLimits'; limits: UploadLimits | null }
-  | { t: 'leave'; kind: 'space' | 'conversation'; nativeId: string }
+  | { t: 'leave'; kind: 'space' | 'conversation'; nativeId: NativeId }
   /**
    * Create or replace (edits re-send the whole message). live=false marks backfill: no notifications. `late` (with
    * live=false): a message that concerns you, heard late from the network's own list (Discord's recent mentions,
@@ -544,14 +546,14 @@ export type AdapterEvent =
    */
   | { t: 'message'; message: MessageFact; live?: boolean; late?: boolean }
   /** A message is gone. `reason: 'expired'`: its disappearing timer ran out, rather than someone deleting it. */
-  | { t: 'delete'; conversation: string; nativeId: string; reason?: 'expired' }
+  | { t: 'delete'; conversation: NativeId; nativeId: NativeId; reason?: 'expired' }
   /**
    * One person added or took back one reaction. `ts`: when, as the network says (ms). Leave it out where the network
    * gives no time (Discord): the hub then keeps when it heard, and shows it as "~" that time (docs/reactions.md "When").
    */
-  | { t: 'reaction'; conversation: string; message: string; author: string; key: string; remove?: boolean; style?: ReactionStyle; colors?: string[]; emoji?: CustomEmojiFact; ts?: number }
+  | { t: 'reaction'; conversation: NativeId; message: NativeId; author: NativeId; key: string; remove?: boolean; style?: ReactionStyle; colors?: string[]; emoji?: CustomEmojiFact; ts?: number }
   /** A moderator removed every reaction on a message, or every one with this key. */
-  | { t: 'reactionsCleared'; conversation: string; message: string; key?: string }
+  | { t: 'reactionsCleared'; conversation: NativeId; message: NativeId; key?: string }
   /**
    * Read state as the network reports it. Counts override the hub's own tally when given. `manual`: you marked it
    * unread on the network, so the read point moves back to upToTs (otherwise it only moves forward). `mentions`
@@ -559,27 +561,27 @@ export type AdapterEvent =
    * @everyone, @all, @here or @topic rather than you or a group you are in. Without it the hub counts them from the
    * messages it has.
    */
-  | { t: 'read'; conversation: string; upToTs: number; unread?: number; mentions?: number; wildcards?: number; manual?: boolean }
+  | { t: 'read'; conversation: NativeId; upToTs: number; unread?: number; mentions?: number; wildcards?: number; manual?: boolean }
   /**
    * History the hub keeps (docs/history.md). `by` is who did it and `ts` when, where the network says; else the hub
    * uses the time it heard.
    *
    * A message pinned or unpinned. */
-  | { t: 'pin'; conversation: string; message: string; pinned: boolean; by?: string; ts?: number }
+  | { t: 'pin'; conversation: NativeId; message: NativeId; pinned: boolean; by?: NativeId; ts?: number }
   /** Votes in a poll as they come, or the poll closing (capability 'polls', poll.ts PollUpdate). */
   | ({ t: 'pollUpdate' } & PollUpdate)
   /** Someone given a role or losing one: a Discord role by name, a Matrix power level ("Admin", "Moderator"), admin on Signal or WhatsApp. */
-  | { t: 'role'; target: AboutTarget; member: string; role: string; given: boolean; color?: string; by?: string; ts?: number }
+  | { t: 'role'; target: AboutTarget; member: NativeId; role: string; given: boolean; color?: string; by?: NativeId; ts?: number }
   /**
    * Someone's custom status or About as it is now (no text and no emoji: cleared). Only for people the account follows
    * (friends, contacts, people it has a DM with), never everyone in a big server.
    */
-  | { t: 'customStatus'; who: string; text?: string; emoji?: string; ts?: number }
+  | { t: 'customStatus'; who: NativeId; text?: string; emoji?: string; ts?: number }
   /**
    * Someone's presence as the network reports it now. Only for people the account follows (friends, contacts,
    * people it has a DM with), never everyone in a big server, as for customStatus. `devices`: where they are on.
    */
-  | { t: 'presence'; who: string; state: 'online' | 'idle' | 'dnd' | 'offline'; devices?: ('desktop' | 'mobile' | 'web')[]; ts?: number }
+  | { t: 'presence'; who: NativeId; state: 'online' | 'idle' | 'dnd' | 'offline'; devices?: ('desktop' | 'mobile' | 'web')[]; ts?: number }
   /**
    * People seen as members of a space (a Discord guild's native id).
    * - source 'seen' (passive): members the network's client loaded anyway (the member list in view, message
@@ -590,27 +592,27 @@ export type AdapterEvent =
    * means "all the network shows", not "everyone".
    * Batches: at most 500 members per event. Kept only with the adversarial `members` setting on (docs/history.md).
    */
-  | { t: 'members'; space: string; members: MemberFact[]; source: 'seen' | 'walk'; total?: number; online?: number; complete?: boolean; ts?: number }
+  | { t: 'members'; space: NativeId; members: MemberFact[]; source: 'seen' | 'walk'; total?: number; online?: number; complete?: boolean; ts?: number }
   /** Someone else got, read or played (a voice note, a video) these messages. Matrix: read up to the last of them. */
-  | { t: 'receipt'; conversation: string; messages: string[]; who: string; state: ReceiptState; ts: number }
+  | { t: 'receipt'; conversation: NativeId; messages: NativeId[]; who: NativeId; state: ReceiptState; ts: number }
   /**
    * Someone is typing, or (`stop`) stopped. Of the moment: the hub relays it and keeps nothing (typing.ts).
    * `ttl`: how long a start lasts without another, in ms (default TYPING_TTL); a network whose clients refresh less
    * often than Discord's says how long its own clients wait. `name`: what to call a typer the hub may never have
    * heard of (a stranger in a big channel), so it need not store an identity for them.
    */
-  | { t: 'typing'; conversation: string; author: string; stop?: boolean; ttl?: number; name?: string }
+  | { t: 'typing'; conversation: NativeId; author: NativeId; stop?: boolean; ttl?: number; name?: string }
   /** A call this hub started: bridge signalling for the device, the call's state, or its end. */
-  | { t: 'call'; call: string; signal?: unknown; state?: CallState; ended?: string; effect?: CallEffect }
+  | { t: 'call'; call: string; signal?: unknown; state?: CallState<NativeId>; ended?: string; effect?: CallEffect<NativeId> }
   /** A call ringing you, going on, or over (capability 'callStates', call.ts CallFact): the whole fact each time. */
   | { t: 'callState'; call: CallFact }
   /**
    * Everyone in one voice channel now (capability 'voicePresence'), replacing what the hub had for it; [] is nobody.
    * `space`: its guild. Only what the network's client was sent anyway. Kept only with the adversarial `voice` setting.
    */
-  | { t: 'voice'; conversation: string; space?: string; members: VoiceMember[]; ts?: number }
+  | { t: 'voice'; conversation: NativeId; space?: NativeId; members: VoiceMember[]; ts?: number }
   /** A voice channel's status line ("playing chess"), set by whoever is in it; null clears it. Not about anyone: kept like a topic. */
-  | { t: 'voiceStatus'; conversation: string; text: string | null }
+  | { t: 'voiceStatus'; conversation: NativeId; text: string | null }
   /**
    * Requests waiting on you (capability 'requests', add.ts): the account's whole list, sent after connect. It replaces
    * the hub's; until one comes the hub keeps what it had, so a network that knows its list only later loses nothing.
@@ -619,13 +621,13 @@ export type AdapterEvent =
   /** One request new or changed. */
   | { t: 'request'; request: RequestFact }
   /** A request answered here or elsewhere, withdrawn, or expired. */
-  | { t: 'requestGone'; nativeId: string }
+  | { t: 'requestGone'; nativeId: NativeId }
   /**
    * What the network showed about someone without being asked (X: the people in your notifications, whose profile
    * comes with each one). Their identity fact comes first. The hub keeps it as it keeps an answer to `profile`, unless
    * it holds one newer; `ts` is when it was seen. Never with `posts`.
    */
-  | { t: 'personAbout'; who: string; about: PersonAbout; ts: number }
+  | { t: 'personAbout'; who: NativeId; about: PersonAbout; ts: number }
   /**
    * The account's friends, requests it sent, blocks, contacts and follows (capability 'relationships', add.ts), sent
    * after connect: the whole list, replacing the hub's. Incoming requests are not in it; they are RequestFacts.
@@ -634,13 +636,13 @@ export type AdapterEvent =
   /** One changed; relationship 'stranger': it is gone. */
   | { t: 'relationship'; fact: RelationshipFact }
   /** A space's scheduled events, the whole list (capability 'events'), replacing what the hub kept for this account. */
-  | { t: 'scheduledEvents'; space: string; events: ScheduledEventFact[] }
+  | { t: 'scheduledEvents'; space: NativeId; events: ScheduledEventFact[] }
   /** One scheduled event new or changed. */
   | { t: 'scheduledEvent'; event: ScheduledEventFact }
   /** One gone (deleted; not merely over or cancelled, which are statuses). */
-  | { t: 'scheduledEventGone'; space: string; nativeId: string }
+  | { t: 'scheduledEventGone'; space: NativeId; nativeId: NativeId }
   /** What a space asks of this account now (capability 'gates'); null: nothing (passed, approved, or left). */
-  | { t: 'gate'; space: string; gate: SpaceGate | null }
+  | { t: 'gate'; space: NativeId; gate: SpaceGate | null }
   /** saved, unsaved, reminderDue (sending.ts). */
   | SendEvent
   | { t: 'reply'; id: string; ok: true; result?: unknown }
@@ -735,9 +737,9 @@ export type AdapterCommand =
   | {
       t: 'send';
       id: string;
-      conversation: string;
+      conversation: NativeId;
       body: string;
-      replyTo?: string;
+      replyTo?: NativeId;
       attachments?: OutgoingAttachment[];
       /** capability 'linkPreviews' */
       preview?: LinkPreviewOut;
@@ -755,12 +757,12 @@ export type AdapterCommand =
    * as the network's own client would send one. reply.result: { nativeId } of the forward, or { fallback: reason }
    * when this pair of conversations has no native forward (the hub then sends the content again itself).
    */
-  | { t: 'forward'; id: string; conversation: string; source: { conversation: string; message: string }; note?: string }
+  | { t: 'forward'; id: string; conversation: NativeId; source: { conversation: NativeId; message: NativeId }; note?: string }
   /**
    * Open or find the direct conversation with this person, without sending anything.
    * peer: Discord user id | Matrix @user:server | Signal ACI or +phone. reply.result: OpenDirectResult
    */
-  | { t: 'openDirect'; id: string; peer: string }
+  | { t: 'openDirect'; id: string; peer: NativeId }
   /**
    * Backfill older messages as message facts with live=false; reply.result: HistoryResult. `oldest`, the ts of the
    * page's oldest message, lets the hub's index jobs (jobs.ts) know exactly what a page covered.
@@ -770,14 +772,14 @@ export type AdapterCommand =
    *   adapter that can, fetches the page the way its client's scrolling would (Discord: opens the conversation in its
    *   page and loads older messages there). Others ignore it.
    */
-  | { t: 'history'; id: string; conversation: string; beforeTs?: number; limit: number; cursor?: string; pace?: 'read' }
+  | { t: 'history'; id: string; conversation: NativeId; beforeTs?: number; limit: number; cursor?: string; pace?: 'read' }
   /**
    * Search the network's own servers, one request (capability 'search'): Discord's guild or channel search,
    * Matrix's /search. `scope` is a space (a guild) or a conversation, native ids, or everything the account sees
    * where the network searches that in one request (Matrix). The hits come first as message facts (live=false), with
    * the conversations, threads and authors they need, then reply.result: NetworkSearchResult.
    */
-  | { t: 'search'; id: string; scope: { kind: 'space' | 'conversation'; id: string } | { kind: 'all' }; query: NetworkQuery; offset?: number; limit?: number }
+  | { t: 'search'; id: string; scope: { kind: 'space' | 'conversation'; id: NativeId } | { kind: 'all' }; query: NetworkQuery; offset?: number; limit?: number }
   /**
    * Members of a space, one request (capability 'walkMembers'). A members event with source 'walk' first, then
    * reply.result: WalkResult.
@@ -787,46 +789,46 @@ export type AdapterCommand =
    *   ignored), from `after`, the page before's `next`. An adapter without such a list answers without `next`, and
    *   the hub walks by name.
    */
-  | { t: 'walkMembers'; id: string; space: string; query: string; limit: number; recent?: boolean; after?: string }
-  | { t: 'mentionables'; id: string; conversation: string; query: string; limit: number }
+  | { t: 'walkMembers'; id: string; space: NativeId; query: string; limit: number; recent?: boolean; after?: string }
+  | { t: 'mentionables'; id: string; conversation: NativeId; query: string; limit: number }
   /**
    * A page of a channel's threads, newest activity first (capability 'listThreads'): the active ones, or with `archived`
    * the archived ones. Discord's user route is DiscordChatExporter's: /channels/{id}/threads/search. Conversation
    * facts for the threads first (each with parentConversation), then reply.result: ThreadsResult.
    */
-  | { t: 'threads'; id: string; conversation: string; archived: boolean; offset: number; /** Only private archived threads this account is in (capability 'myThreads'). */ mine?: boolean }
-  | { t: 'markRead'; id: string; conversation: string; upTo: string }
+  | { t: 'threads'; id: string; conversation: NativeId; archived: boolean; offset: number; /** Only private archived threads this account is in (capability 'myThreads'). */ mine?: boolean }
+  | { t: 'markRead'; id: string; conversation: NativeId; upTo: NativeId }
   /**
    * You played a voice note or opened a video in someone else's message (capability 'viewed'): tell them, the way the
    * network's own client would. The adapter sends nothing where its rules say not to (a message request, read receipts
    * off). reply.result: { sent: boolean }
    */
-  | { t: 'viewed'; id: string; conversation: string; message: string }
+  | { t: 'viewed'; id: string; conversation: NativeId; message: NativeId }
   /** Reset the encrypted session in a direct conversation (capability 'resetSession'). reply.result: {} */
-  | { t: 'resetSession'; id: string; conversation: string }
+  | { t: 'resetSession'; id: string; conversation: NativeId }
   /** You are typing here, or (`stop`) no longer: say so on the network, the way its own client would. Best effort. */
-  | { t: 'typing'; id: string; conversation: string; stop?: boolean }
-  | { t: 'react'; id: string; conversation: string; message: string; key: string; remove?: boolean; style?: ReactionStyle; emoji?: CustomEmojiFact }
+  | { t: 'typing'; id: string; conversation: NativeId; stop?: boolean }
+  | { t: 'react'; id: string; conversation: NativeId; message: NativeId; key: string; remove?: boolean; style?: ReactionStyle; emoji?: CustomEmojiFact }
   /** reply.result: ReactionContext */
-  | { t: 'reactionContext'; id: string; conversation: string; message?: string }
+  | { t: 'reactionContext'; id: string; conversation: NativeId; message?: NativeId }
   /** Name the people behind a total: identity facts first, then reply.result: { authors: string[]; at?: Record<string, number> } (at as ReactionFact's). */
-  | { t: 'reactors'; id: string; conversation: string; message: string; key: string; style?: ReactionStyle }
-  | { t: 'edit'; id: string; conversation: string; message: string; body: string }
+  | { t: 'reactors'; id: string; conversation: NativeId; message: NativeId; key: string; style?: ReactionStyle }
+  | { t: 'edit'; id: string; conversation: NativeId; message: NativeId; body: string }
   /**
    * Delete a message for everyone. `moderator` (capability 'moderate'): it is someone else's, deleted as an admin or
    * moderator may (Discord's Manage Messages, Signal's admin delete); the adapter checks it may first.
    */
-  | { t: 'redact'; id: string; conversation: string; message: string; moderator?: true }
+  | { t: 'redact'; id: string; conversation: NativeId; message: NativeId; moderator?: true }
   /**
    * Take reactions off a message as a moderator (capability 'moderate', ReactionContext.moderation.reactions): all of
    * them, one emoji's (`key`), or one person's (`key` and `who`, a native identity id). reply.result: {}
    */
-  | ({ t: 'clearReactions'; id: string; conversation: string; message: string } & ReactionClear)
+  | ({ t: 'clearReactions'; id: string; conversation: NativeId; message: NativeId } & ReactionClear)
   /**
    * One moderating action on a group's or server's members (capability 'moderate', moderation.ts), checked by the hub
    * against a fresh About.moderation. reply.result: the About as it now stands.
    */
-  | { t: 'moderate'; id: string; target: AboutTarget; action: ModAction }
+  | { t: 'moderate'; id: string; target: AboutTarget; action: ModAction<NativeId> }
   /** Who is banned from a server, one read as its own Bans list makes it (capability 'moderate'). Identity facts first, then reply.result: BansResult. */
   | { t: 'bans'; id: string; target: AboutTarget }
   /**
@@ -850,7 +852,7 @@ export type AdapterCommand =
    * to also fetch mutual-follower lists (e.g. X `FollowersYouKnow`); omitted defaults to the adapter's normal behavior.
    * Identity facts for anyone it names first, then reply.result: PersonAbout
    */
-  | { t: 'profile'; id: string; who: string; light?: boolean; mutuals?: boolean }
+  | { t: 'profile'; id: string; who: NativeId; light?: boolean; mutuals?: boolean }
   /**
    * One post's thread (capability 'posts', docs/feed.md "Threads"): `post` is the network's id for the post. `cursor`,
    * from an earlier answer's `more`, asks for more replies. Asked only when someone opens the post; the network is
@@ -936,25 +938,25 @@ export type AdapterCommand =
    * reply.result for join: { direct?: DirectVoiceSession }. One call per account at a time. `ring` (capability
    * 'ringCalls'): in a direct or group conversation, ring the others as the network's own call button does.
    */
-  | { t: 'call'; id: string; call: string; op: 'join'; conversation: string; mode: CallMode; muted?: boolean; deafened?: boolean; ring?: boolean; input?: CallInput }
+  | { t: 'call'; id: string; call: string; op: 'join'; conversation: NativeId; mode: CallMode; muted?: boolean; deafened?: boolean; ring?: boolean; input?: CallInput }
   /** Stop a call ringing for you (capability 'declineCall'): `call` is the CallFact's nativeId. reply.result: {} */
-  | { t: 'declineCall'; id: string; conversation: string; call: string }
+  | { t: 'declineCall'; id: string; conversation: NativeId; call: NativeId }
   | { t: 'call'; id: string; call: string; op: 'leave' }
   | { t: 'call'; id: string; call: string; op: 'mute'; muted: boolean; deafened: boolean }
   | { t: 'call'; id: string; call: string; op: 'signal' | 'note'; data: unknown }
   /** One person's volume (0 to VOLUME_MAX) or mute, for this account only (capability 'callVolume'). `user` native. */
-  | { t: 'call'; id: string; call: string; op: 'local'; user: string; volume?: number; muted?: boolean }
+  | { t: 'call'; id: string; call: string; op: 'local'; user: NativeId; volume?: number; muted?: boolean }
   /** The microphone's handling for the account's own client (capability 'callInput'). */
   | { t: 'call'; id: string; call: string; op: 'input'; input: CallInput }
   /** A stage action (capability 'stage'); `user` native, for invite and audience. */
-  | { t: 'call'; id: string; call: string; op: 'stage'; action: StageAction; user?: string }
+  | { t: 'call'; id: string; call: string; op: 'stage'; action: StageAction; user?: NativeId }
   /** reply.result: { sounds: CallSound[]; reason?: string } (capability 'soundboard'). */
   | { t: 'call'; id: string; call: string; op: 'sounds' }
   | { t: 'call'; id: string; call: string; op: 'sound'; sound: string; guild: string }
   /** Bridge mode (capability 'callVideo'): the device's camera and screen, as the bridge's slots carry them, on or off. */
   | { t: 'call'; id: string; call: string; op: 'video'; camera: boolean; screen: boolean; screenAudio?: boolean }
   /** Bridge mode (capability 'watchStreams'): watch someone's Go Live, or stop. `user` native. */
-  | { t: 'call'; id: string; call: string; op: 'watch'; user: string; on: boolean }
+  | { t: 'call'; id: string; call: string; op: 'watch'; user: NativeId; on: boolean }
   /**
    * What an invite, address, name or handle is, without joining, following or telling anyone (capability 'resolve').
    * Identity facts it names first, then reply.result: AddPreview. Not found or expired: an error sentence.
@@ -973,30 +975,30 @@ export type AdapterCommand =
    * what the owner saw, and the adapter refuses when it is not what the network says now ("That changed; look
    * again"). reply.result: AddResult with the relationship after; a relationship event follows.
    */
-  | { t: 'remove'; id: string; identity: string; relationship: PersonRelationship }
+  | { t: 'remove'; id: string; identity: NativeId; relationship: PersonRelationship }
   /**
    * Add people to a group (capability 'addMembers'): `people` are native identity ids, at most ADD_MEMBERS_MAX, none in
    * it yet. The hub has checked a fresh About's `adding` and paced it. One person refused does not stop the rest.
    * Identity and conversation facts first (its new participants), then reply.result: AddMembersResult.
    */
-  | { t: 'addMembers'; id: string; target: AboutTarget; people: string[] }
+  | { t: 'addMembers'; id: string; target: AboutTarget; people: NativeId[] }
   /**
    * Make a new group (capability 'createGroup'): a Discord group DM, a Signal group, a Matrix room, a Telegram group.
    * `people` are native identity ids; the hub has checked them and `name` against GROUP_RULES and paced it. One person
    * refused does not stop the rest, as long as the group is made; when it is not, an error sentence.
    * Identity facts, then the new conversation's fact (shape 'group', its participants), then reply.result: CreateGroupResult.
    */
-  | { t: 'createGroup'; id: string; name?: string; people: string[] }
+  | { t: 'createGroup'; id: string; name?: string; people: NativeId[] }
   /**
    * A space's scheduled events as the network has them now (capability 'events'): what opening its events list in the
    * network's own client reads, counts and your answers included. reply.result: ScheduledEventsResult.
    */
-  | { t: 'scheduledEvents'; id: string; space: string }
+  | { t: 'scheduledEvents'; id: string; space: NativeId }
   /**
    * Say Interested in a scheduled event, or take it back (capability 'rsvp'); `occurrence`: one occurrence of a repeating
    * event (EventException.nativeId or its original start as a string), else the series. reply.result: ScheduledEventFact.
    */
-  | { t: 'rsvp'; id: string; space: string; event: string; occurrence?: string; interested: boolean }
+  | { t: 'rsvp'; id: string; space: NativeId; event: NativeId; occurrence?: string; interested: boolean }
   /**
    * Leave a conversation or space (capability 'leave'): a Discord server or group DM, a Signal group. The hub has
    * checked a fresh About's `leaving`. `silent`: without telling the others, where the network can. The leave event
@@ -1008,33 +1010,33 @@ export type AdapterCommand =
       target: AboutTarget;
       silent?: boolean;
       /** Native identity ids made admin as you leave (AboutLeaving.needsAdmin; Signal's `--admin`). */
-      admins?: string[];
+      admins?: NativeId[];
       /** Forget the group's data on this device too (AboutLeaving.canForget; Signal's `--delete`). */
       forget?: true;
     }
   /** What a space asks of this account now (capability 'gates'). reply.result: SpaceGate | null. */
-  | { t: 'gate'; id: string; space: string }
+  | { t: 'gate'; id: string; space: NativeId }
   /** The owner's answer to it, checked against gateAnswerProblem (capability 'gates'). reply.result: GateResult. */
-  | { t: 'answerGate'; id: string; space: string; answer: GateAnswer }
+  | { t: 'answerGate'; id: string; space: NativeId; answer: GateAnswer }
   /** Your own nickname in a space, '' to clear it (capability 'nick', checked against nickProblem). reply.result: the About as it now stands. */
-  | { t: 'setNick'; id: string; space: string; nick: string }
+  | { t: 'setNick'; id: string; space: NativeId; nick: string }
   /**
    * Mark your safety number with someone verified (capability 'safetyNumbers'): `safetyNumber` is the one the owner
    * compared, and the adapter refuses when it is not the current one ("It changed; look again"). `clear` takes the
    * mark away. reply.result: PersonAbout of them as it now stands.
    */
-  | { t: 'verify'; id: string; who: string; safetyNumber?: string; clear?: true }
+  | { t: 'verify'; id: string; who: NativeId; safetyNumber?: string; clear?: true }
   /**
    * Block or (`unblock`) unblock a person (kind 'identity') or a group (kind 'conversation'), on the owner's click
    * (capability 'block'). Nothing from them reaches you while blocked. reply.result: { blocked: boolean }; a
    * relationship event follows for a person.
    */
-  | { t: 'block'; id: string; target: { kind: 'identity' | 'conversation'; nativeId: string }; unblock?: true }
+  | { t: 'block'; id: string; target: { kind: 'identity' | 'conversation'; nativeId: NativeId }; unblock?: true }
   /**
    * Your private nickname or note for someone, kept on the network too (capability 'contactNotes'). Only the fields
    * given change; '' clears one. reply.result: {}; an identity fact with what the network now keeps follows.
    */
-  | { t: 'setContact'; id: string; who: string; nickname?: string; note?: string }
+  | { t: 'setContact'; id: string; who: NativeId; nickname?: string; note?: string }
   /** Account-specific actions, e.g. 'relogin', 'startLink', 'resync'. */
   | { t: 'action'; id: string; action: string; args?: unknown }
   | { t: 'shutdown' }

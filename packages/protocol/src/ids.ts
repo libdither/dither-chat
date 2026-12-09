@@ -1,3 +1,4 @@
+import type { HubId, NativeId } from './brands.ts';
 import type { Network } from './ontology.ts';
 
 /** Hub-id prefixes. Network objects get deterministic ids so ingest is idempotent. */
@@ -10,8 +11,8 @@ const enc = new TextEncoder();
 const digest = (s: string) => Buffer.from(new Bun.CryptoHasher('sha256').update(enc.encode(s)).digest().subarray(0, 12)).toString('base64url');
 
 /** 16-char base64url of sha256(network NUL nativeId). Deterministic, so adapters' references resolve without lookups. */
-export function hubId(prefix: IdPrefix, network: Network, nativeId: string): string {
-  return `${prefix}_${digest(`${network}\0${nativeId}`)}`;
+export function hubId(prefix: IdPrefix, network: Network, nativeId: NativeId): HubId {
+  return `${prefix}_${digest(`${network}\0${nativeId}`)}` as HubId;
 }
 
 /**
@@ -19,10 +20,10 @@ export function hubId(prefix: IdPrefix, network: Network, nativeId: string): str
  * `m:<Message-ID>` (so a move keeps it), else `e:<emailId>` (the server's id in every mailbox), else
  * `x:<mailbox native id>/<native id>` (hub mail/store.ts identify).
  */
-export function mailId(prefix: MailIdPrefix, accountId: string, key: string): string {
-  return `${prefix}_${digest(`${accountId}\0${key}`)}`;
+export function mailId(prefix: MailIdPrefix, accountId: HubId, key: string): HubId {
+  return `${prefix}_${digest(`${accountId}\0${key}`)}` as HubId;
 }
 
-export function randomId(prefix: IdPrefix | MailIdPrefix): string {
-  return `${prefix}_${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString('base64url')}`;
+export function randomId(prefix: IdPrefix | MailIdPrefix): HubId {
+  return `${prefix}_${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString('base64url')}` as HubId;
 }

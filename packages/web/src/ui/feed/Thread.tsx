@@ -91,7 +91,7 @@ let markdown: MarkdownChunk | null = null;
  * A long-form post's whole body (`article`: Substack, LessWrong), in place of its preview and cover. The renderer is the file
  * viewer's chunk, loaded the first time an article shows; until then, and if it fails, the post's preview.
  */
-function Article({ p, kit, network }: { p: P.PostFact; kit: Kit; network: P.Network }) {
+function Article({ p, kit, network }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network }) {
   const [m, setM] = useState<MarkdownChunk | null>(markdown);
   useEffect(() => {
     if (m) return;
@@ -195,7 +195,7 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
   const [style, setStyle] = useState<CommentStyle>(readStyle);
   const [failed, setFailed] = useState<ReadonlyMap<string, string>>(new Map());
   // Answering: the post a reply or quote is being written to, and what you posted here (first in the tree).
-  const [answering, setAnswering] = useState<{ mode: 'reply' | 'quote'; post: P.PostFact } | null>(null);
+  const [answering, setAnswering] = useState<{ mode: 'reply' | 'quote'; post: P.PostFact<P.HubId> } | null>(null);
   const [mine, setMine] = useState<P.PostView[]>(() => arrival.kept?.mine ?? []);
   const [acted, setActed] = useState<ReadonlyMap<string, { viewer: P.PostViewer; counts: P.PostFact['counts'] }>>(() => arrival.kept?.acted ?? new Map());
   // Checking the network for new replies, and those it brought (marked new).
@@ -478,7 +478,7 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
     acted,
     onActed: (id, st) => setActed((m) => new Map(m).set(id, st)),
   };
-  const composerFor = (p: P.PostFact) =>
+  const composerFor = (p: P.PostFact<P.HubId>) =>
     answering && answering.post.id === p.id ? (
       <PostComposer
         key={`${answering.mode}:${p.id}`}
@@ -490,7 +490,7 @@ export function ThreadView({ src, kit: base, onBack, top }: { src: Src; kit: Kit
         onPosted={(made) => posted(made, answering.mode)}
       />
     ) : null;
-  const below = (p: P.PostFact) => (
+  const below = (p: P.PostFact<P.HubId>) => (
     <>
       <PostActions p={p} ctx={answer} />
       {composerFor(p)}

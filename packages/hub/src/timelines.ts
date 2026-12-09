@@ -450,7 +450,12 @@ export class Timelines {
       const it = first.it;
       const network = acc.network;
       const why = it.reason ?? all.find((x) => x.it.reason && lines[x.line].accountId === acc.id)?.it.reason;
-      const reason = why ? { ...why, ...(why.who ? { who: hubId('idn', network, why.who) } : {}) } : undefined;
+      const reason: P.HomeReason<P.HubId> | undefined = why
+        ? (() => {
+            const { who, ...whyRest } = why;
+            return { ...whyRest, ...(who ? { who: hubId('idn', network, who) } : {}) };
+          })()
+        : undefined;
       if (reason?.who) named.add(reason.who);
       // What this account did to it, as it last read it (another account's like is not this one's).
       const post = this.view(it.post, network, acc.id, named);

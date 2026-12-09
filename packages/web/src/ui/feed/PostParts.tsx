@@ -166,7 +166,7 @@ const votedRev = signal(0);
  * option with its share, your choice marked, the votes counted and the time left or "Final results". A vote the
  * network refuses says the network's sentence under the poll.
  */
-function PostPoll({ p, kit, network, account }: { p: P.PostFact; kit: Kit; network: P.Network; account?: string }) {
+function PostPoll({ p, kit, network, account }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network; account?: string }) {
   const key = `${network}:${p.id}`;
   votedRev.value;
   const mine0 = voted.get(key);
@@ -273,7 +273,7 @@ function Note({ note, kit }: { note?: P.PostNote; kit: Kit }) {
 }
 
 /** A post the network does not show, in its own words, where the post would be. */
-export function Gone({ p, kit }: { p: P.PostFact; kit: Kit }) {
+export function Gone({ p, kit }: { p: P.PostFact<P.HubId>; kit: Kit }) {
   return (
     <div class="post-gone" data-gone={p.id}>
       <kit.Icon name="eyeOff" size={13} /> <span>{p.unavailable}</span>
@@ -288,7 +288,7 @@ const GATE_SAYS: Partial<Record<P.ReplyGate, string>> = {
 };
 
 /** Who may reply, when the author limited it. */
-export function Gate({ p, kit }: { p: P.PostFact; kit: Kit }) {
+export function Gate({ p, kit }: { p: P.PostFact<P.HubId>; kit: Kit }) {
   const says = p.replies && GATE_SAYS[p.replies];
   if (!says) return null;
   return (
@@ -303,7 +303,7 @@ export function Gate({ p, kit }: { p: P.PostFact; kit: Kit }) {
  * network's words for who may see it, the least that unlocks it, and Unlock on the network. Its `text` (a teaser, or
  * nothing) is drawn under it as any post's words are.
  */
-export function Lock({ p, kit, network }: { p: P.PostFact; kit: Kit; network: P.Network }) {
+export function Lock({ p, kit, network }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network }) {
   const l = p.locked;
   if (!l) return null;
   const price = lockPrice(l);
@@ -361,7 +361,7 @@ function Files({ files, kit }: { files?: P.PostFile[]; kit: Kit }) {
 }
 
 /** Everything under a post's words and pictures: its files, its link card or poll, and a note readers added. */
-export function Extras({ p, kit, network, account }: { p: P.PostFact; kit: Kit; network: P.Network; account?: string }) {
+export function Extras({ p, kit, network, account }: { p: P.PostFact<P.HubId>; kit: Kit; network: P.Network; account?: string }) {
   if (!p.card && !p.poll && !p.note && !p.files?.length) return null;
   return (
     <>

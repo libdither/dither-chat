@@ -1,7 +1,8 @@
 /**
- * Unit tests for packages/protocol/src/adapter-client.ts (linkHub).
- * Runs against a local port-0 Bun.serve WebSocket server and covers env validation, hello handshake,
- * outbound event queuing while disconnected, queue overflow eviction, reconnect flush ordering,
+ * Unit tests for packages/protocol/src/adapter-client.ts (RingQueue & linkHub).
+ * Runs against a local port-0 Bun.serve WebSocket server and covers O(1) circular ring wraparound,
+ * env validation, hello handshake, strict post-hello flush ordering across reconnects,
+ * queue overflow eviction + `{ t: 'gap', dropped }` emission, inbound command validation,
  * command reply/error handling, secret persistence, and clean shutdown.
  */
 import { afterEach, beforeEach, expect, test } from 'bun:test';
@@ -9,7 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PROTOCOL_VERSION, type AdapterEvent } from '../src/adapter.ts';
-import { linkHub, type HubLink } from '../src/adapter-client.ts';
+import { linkHub, RingQueue, type HubLink } from '../src/adapter-client.ts';
 
 interface MockHubServer {
   port: number;
@@ -136,6 +137,48 @@ function configureEnv(port: number, extra: Partial<Record<(typeof ENV_KEYS)[numb
   }
 }
 
+test('RingQueue handles wraparound, O(1) eviction, partial drains, and dropped counters', () => {
+  expect(() => new RingQueue(0)).toThrow(RangeError);
+  const q = new RingQueue<number>(4);
+  expect(q.size).toBe(0);
+  expect(q.shift()).toBeUndefined();
+
+  // Fill to capacity without eviction.
+  expect(q.push(1)).toBe(false);
+  expect(q.push(2)).toBe(false);
+  expect(q.push(3)).toBe(false);
+  expect(q.push(4)).toBe(false);
+  expect(q.size).toBe(4);
+  expect(q.dropped).toBe(0);
+
+  // Advance head and wrap tail around end of backing array.
+  expect(q.shift()).toBe(1);
+  expect(q.shift()).toBe(2);
+  expect(q.push(5)).toBe(false);
+  expect(q.push(6)).toBe(false);
+  expect(q.size).toBe(4);
+  expect(q.dropped).toBe(0);
+
+  // Overflow across multiple full wraps: 3, 4, 5 evicted; 6, 7, 8, 9 survive.
+  expect(q.push(7)).toBe(true);
+  expect(q.push(8)).toBe(true);
+  expect(q.push(9)).toBe(true);
+  expect(q.size).toBe(4);
+  expect(q.dropped).toBe(3);
+  expect(q.takeDropped()).toBe(3);
+  expect(q.dropped).toBe(0);
+
+  const drained: number[] = [];
+  for (let v = q.shift(); v !== undefined; v = q.shift()) drained.push(v);
+  expect(drained).toEqual([6, 7, 8, 9]);
+  expect(q.size).toBe(0);
+  expect(q.shift()).toBeUndefined();
+
+  // Reusable cleanly after full drain.
+  expect(q.push(42)).toBe(false);
+  expect(q.shift()).toBe(42);
+});
+
 test('linkHub validates required environment variables', () => {
   for (const k of ENV_KEYS) delete process.env[k];
   expect(() => linkHub({ onCommand: () => {} })).toThrow('missing DITHER_HUB_URL');
@@ -150,7 +193,7 @@ test('hello handshake populates protocol version, exposes account metadata, and 
   const link = linkHub({
     onConnect: () => {
       connectedCount++;
-      link.emit({ t: 'hello', network: 'discord', capabilities: ['edit'] } as AdapterEvent);
+      link.emit({ t: 'hello', network: 'discord', version: '0.1.0', capabilities: ['edit'] });
     },
     onCommand: () => {},
   });
@@ -173,7 +216,7 @@ test('hello handshake populates protocol version, exposes account metadata, and 
   expect(link.secret<{ session: string }>()).toEqual({ session: 'abc123' });
 });
 
-test('events queued while disconnected flush in FIFO order before onConnect and across reconnects', async () => {
+test('queued events flush strictly AFTER hello/onConnect in FIFO order across reconnects', async () => {
   const srv = startHubServer();
   activeServers.push(srv);
   configureEnv(srv.port);
@@ -198,21 +241,23 @@ test('events queued while disconnected flush in FIFO order before onConnect and 
     const link = linkHub({
       onConnect: () => {
         connectSeq++;
+        link.emit({ t: 'hello', network: 'discord', version: '0.1.0', capabilities: ['edit'] });
         link.emit({ t: 'log', level: 'info', msg: `connected-${connectSeq}` });
       },
       onCommand: () => {},
     });
     activeLinks.push(link);
 
-    // Emit before the initial socket opens -> queued and flushed ahead of onConnect.
+    // Emit before the initial socket opens -> must flush strictly AFTER hello/onConnect in FIFO order.
     link.emit({ t: 'log', level: 'info', msg: 'pre-open-1' });
     link.emit({ t: 'log', level: 'info', msg: 'pre-open-2' });
 
     const ws1 = await srv.waitSocket(0);
-    await srv.waitCount(3);
-    expect(srv.events.slice(0, 3).map((e) => (e as { msg: string }).msg)).toEqual(['pre-open-1', 'pre-open-2', 'connected-1']);
+    await srv.waitCount(4);
+    expect(srv.events[0]!.t).toBe('hello');
+    expect(srv.events.slice(1, 4).map((e) => (e as { msg: string }).msg)).toEqual(['connected-1', 'pre-open-1', 'pre-open-2']);
 
-    // Drop connection -> wait for reconnect timer to be scheduled -> queue events while definitely disconnected -> reconnect.
+    // Drop connection -> wait for reconnect timer -> queue events while disconnected -> reconnect.
     ws1.close();
     await reconnectScheduled;
     expect(link.connected).toBe(false);
@@ -221,15 +266,44 @@ test('events queued while disconnected flush in FIFO order before onConnect and 
     triggerReconnect!();
 
     await srv.waitSocket(1);
-    await srv.waitCount(6);
+    await srv.waitCount(8);
     expect(scheduledDelays[0]).toBe(500);
-    expect(srv.events.slice(3, 6).map((e) => (e as { msg: string }).msg)).toEqual(['offline-1', 'offline-2', 'connected-2']);
+    expect(srv.events[4]!.t).toBe('hello');
+    expect(srv.events.slice(5, 8).map((e) => (e as { msg: string }).msg)).toEqual(['connected-2', 'offline-1', 'offline-2']);
   } finally {
     globalThis.setTimeout = realSetTimeout;
   }
 });
 
-test('outbound queue evicts oldest entries when exceeding MAX_QUEUE while disconnected', async () => {
+test('outbound ring queue evicts oldest entries and emits a post-hello gap frame with dropped count', async () => {
+  const srv = startHubServer();
+  activeServers.push(srv);
+  configureEnv(srv.port);
+
+  const link = linkHub({
+    maxQueue: 5,
+    onConnect: () => {
+      link.emit({ t: 'hello', network: 'matrix', version: '0.1.0', capabilities: [] });
+    },
+    onCommand: () => {},
+  });
+  activeLinks.push(link);
+
+  // Queue 12 events before socket opens with capacity 5: 7 evicted (0..6), 5 survive (7..11).
+  for (let i = 0; i < 12; i++) {
+    link.emit({ t: 'log', level: 'debug', msg: String(i) });
+  }
+
+  await srv.waitSocket(0);
+  // Expect: hello + gap(dropped: 7) + 5 surviving log frames = 7 events.
+  await srv.waitCount(7);
+  expect(srv.events[0]!.t).toBe('hello');
+  expect(srv.events[1]).toMatchObject({ t: 'gap', dropped: 7 });
+  expect(typeof (srv.events[1] as Extract<AdapterEvent, { t: 'gap' }>).from).toBe('number');
+  expect(srv.events.slice(2).map((e) => (e as { msg: string }).msg)).toEqual(['7', '8', '9', '10', '11']);
+});
+
+test('outbound default 100k queue evicts oldest entries in O(1) and emits gap frame', async () => {
   const srv = startHubServer();
   activeServers.push(srv);
   configureEnv(srv.port);
@@ -239,20 +313,21 @@ test('outbound queue evicts oldest entries when exceeding MAX_QUEUE while discon
   });
   activeLinks.push(link);
 
-  // Queue 100_005 events before the socket opens: oldest 5 (0..4) must be evicted, leaving 5..100004.
+  // Queue 100_005 events before the socket opens: oldest 5 (0..4) evicted, gap emitted, then 5..100004.
   const total = 100_005;
   for (let i = 0; i < total; i++) {
     link.emit({ t: 'log', level: 'debug', msg: String(i) });
   }
 
   await srv.waitSocket(0);
-  await srv.waitCount(100_000);
-  expect(srv.events).toHaveLength(100_000);
-  expect((srv.events[0] as { msg: string }).msg).toBe('5');
+  await srv.waitCount(100_001);
+  expect(srv.events).toHaveLength(100_001);
+  expect(srv.events[0]).toMatchObject({ t: 'gap', dropped: 5 });
+  expect((srv.events[1] as { msg: string }).msg).toBe('5');
   expect((srv.events[srv.events.length - 1] as { msg: string }).msg).toBe(String(total - 1));
 });
 
-test('commands send ok/error replies, ignore malformed JSON, and shutdown awaits onShutdown before exit', async () => {
+test('commands validate frames, send ok/error replies, ignore malformed JSON, and shutdown awaits onShutdown before exit', async () => {
   const srv = startHubServer();
   activeServers.push(srv);
   configureEnv(srv.port);
@@ -276,13 +351,19 @@ test('commands send ok/error replies, ignore malformed JSON, and shutdown awaits
   // Malformed JSON is silently ignored.
   ws.send('{not-json');
 
+  // Invalid command frame with an id fails fast with an error reply without invoking onCommand.
+  ws.send(JSON.stringify({ t: 'send', id: 'cmd_bad', body: 'missing conversation' }));
+  const badReply = await srv.waitEvent((e) => e.t === 'reply' && e.id === 'cmd_bad');
+  expect(badReply).toMatchObject({ t: 'reply', id: 'cmd_bad', ok: false });
+  expect((badReply as { error: string }).error).toContain('invalid command');
+
   // Successful command with id replies { ok: true, result }.
-  ws.send(JSON.stringify({ t: 'resolve', id: 'cmd_1', query: 'alice' }));
+  ws.send(JSON.stringify({ t: 'resolve', id: 'cmd_1', ref: { network: 'discord', kind: 'person', value: 'alice' } }));
   const okReply = await srv.waitEvent((e) => e.t === 'reply' && e.id === 'cmd_1');
   expect(okReply).toEqual({ t: 'reply', id: 'cmd_1', ok: true, result: { resolved: true } });
 
   // Throwing command replies { ok: false, error }.
-  ws.send(JSON.stringify({ t: 'send', id: 'cmd_2', conversationId: 'c1', body: 'hi' }));
+  ws.send(JSON.stringify({ t: 'send', id: 'cmd_2', conversation: 'c1', body: 'hi' }));
   const errReply = await srv.waitEvent((e) => e.t === 'reply' && e.id === 'cmd_2');
   expect(errReply).toEqual({ t: 'reply', id: 'cmd_2', ok: false, error: 'network refused' });
 

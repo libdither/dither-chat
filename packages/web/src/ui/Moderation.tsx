@@ -23,7 +23,7 @@ const placeName = (view: P.AboutView) => (view.target.kind === 'space' ? db.spac
 const who = (id: string) => db.persons.get(db.identities.get(id)?.personId ?? '')?.name ?? identityName(id);
 
 /** One action, after the owner's confirm: the About as it now stands, or the network's sentence. */
-async function act(view: P.AboutView, action: P.ModAction, question: string, done: (v: P.AboutView) => void, what: string) {
+async function act(view: P.AboutView, action: P.ModAction<P.HubId>, question: string, done: (v: P.AboutView) => void, what: string) {
   if (!confirm(question)) return;
   try {
     done(await api<P.AboutView>(`${base(view)}/moderate`, { body: { action, ...(view.accountId ? { accountId: view.accountId } : {}) } satisfies P.ModerateRequest }));

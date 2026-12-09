@@ -779,25 +779,32 @@ class MainActivity : Activity() {
         if (HubFiles.isHubFile(u, hub)) HubFiles.open(this, u, name, mime)
     }
 
-    fun registerPush(vapid: String) {
+    fun registerPush(vapid: String, rid: Any? = null) {
         val b = bridge ?: return
         ensureNotifications { granted ->
-            if (!granted) return@ensureNotifications b.send(Push.error("Notifications are off for this app. Allow them in Android's settings, then try again."))
+            if (!granted) return@ensureNotifications b.send(Bridge.withRid(Push.error("Notifications are off for this app. Allow them in Android's settings, then try again."), rid))
             Push.vapid = vapid.ifEmpty { null }
             UnifiedPush.tryUseCurrentOrDefaultDistributor(this) { ok ->
                 runOnUiThread {
-                    if (ok) return@runOnUiThread Push.register(this)
+                    if (ok) {
+                        Push.setPendingRegisterRid(rid)
+                        return@runOnUiThread Push.register(this)
+                    }
                     val all = UnifiedPush.getDistributors(this)
                     when (all.size) {
-                        0 -> b.send(Push.error("No UnifiedPush distributor is installed. Install one, such as ntfy, and try again."))
-                        1 -> UnifiedPush.saveDistributor(this, all[0]).also { Push.register(this) }
+                        0 -> b.send(Bridge.withRid(Push.error("No UnifiedPush distributor is installed. Install one, such as ntfy, and try again."), rid))
+                        1 -> UnifiedPush.saveDistributor(this, all[0]).also {
+                            Push.setPendingRegisterRid(rid)
+                            Push.register(this)
+                        }
                         else -> AlertDialog.Builder(this)
                             .setTitle("Push through")
                             .setItems(all.map(::appLabel).toTypedArray()) { _, i ->
                                 UnifiedPush.saveDistributor(this, all[i])
+                                Push.setPendingRegisterRid(rid)
                                 Push.register(this)
                             }
-                            .setOnCancelListener { b.send(Push.error("No distributor picked.")) }
+                            .setOnCancelListener { b.send(Bridge.withRid(Push.error("No distributor picked."), rid)) }
                             .show()
                     }
                 }

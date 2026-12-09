@@ -20,6 +20,7 @@
     "accounts:check": "bun scripts/accounts-sync.ts --check",
     "check:css": "bun scripts/check-css.ts",
     "check:cycles": "bun scripts/check-cycles.ts",
+    "check:adapters": "bun scripts/check-adapter-contracts.ts",
     "check:escape": "bun scripts/check-escape.ts",
     "check:redraws": "bun scripts/check-redraws.ts",
     "check:schema": "bun scripts/check-schema-compat.ts",

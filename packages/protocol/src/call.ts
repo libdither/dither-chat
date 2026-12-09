@@ -9,6 +9,8 @@
  *   socket and relays its media (TURN), so the network still sees the hub's address.
  */
 
+import type { HubId, NativeId } from './brands.ts';
+
 export type CallMode = 'bridge' | 'direct';
 
 /** Everything a direct-mode device needs to reach the voice server. The account's own login token never leaves the sandbox. */
@@ -25,9 +27,9 @@ export interface DirectVoiceSession {
   sessionId: string;
 }
 
-export interface CallParticipant {
-  /** Native user id. */
-  id: string;
+export interface CallParticipant<Id extends string = NativeId> {
+  /** User id (native from adapter, hub identity id from hub). */
+  id: Id;
   muted: boolean;
   deafened: boolean;
   speaking: boolean;
@@ -105,29 +107,29 @@ export function stageMoveFits(move: StageMove, role: StageRole): boolean {
   return move === 'invite' ? role === 'audience' || role === 'hand' : role === 'speaker' || role === 'invited';
 }
 
-export interface CallState {
-  conversation: string;
-  participants: CallParticipant[];
+export interface CallState<Id extends string = NativeId> {
+  conversation: Id;
+  participants: CallParticipant<Id>[];
   /** Present when the call is a stage. */
   stage?: CallStage;
   /** Bridge mode: whose video each of the bridge's receive slots carries now (BRIDGE_MIDS.video). */
-  video?: CallVideo[];
+  video?: CallVideo<Id>[];
   /** The account's own client in the call, as it stands (bridge mode: the client that sends; direct mode: its gateway flags). */
-  self?: CallSelf;
+  self?: CallSelf<Id>;
 }
 
 /** One remote video on one of the bridge's receive slots. */
-export interface CallVideo {
+export interface CallVideo<Id extends string = NativeId> {
   /** The slot's mid, one of BRIDGE_MIDS.video. */
   slot: string;
   /** Whose: a native user id from the adapter, a hub identity id from the hub. */
-  who: string;
+  who: Id;
   /** Their camera, or their Go Live. */
   source: 'camera' | 'stream';
 }
 
 /** The account's own client in a call. */
-export interface CallSelf {
+export interface CallSelf<Id extends string = NativeId> {
   /** Its voice connection is up: media flows (bridge mode: the client's own connection to the voice server). */
   connected: boolean;
   muted: boolean;
@@ -137,7 +139,7 @@ export interface CallSelf {
   /** Sharing the device's screen (Go Live). */
   streaming?: boolean;
   /** Native user ids (hub identity ids from the hub) whose Go Live it watches. */
-  watching?: string[];
+  watching?: Id[];
 }
 
 /**
@@ -190,9 +192,9 @@ export type StageAction = StageSelfAction | StageMove;
 export const STAGE_ACTIONS: readonly StageAction[] = ['raiseHand', 'lowerHand', 'speak', 'listen', 'invite', 'audience'];
 
 /** A sound someone played or an emoji they sent in the call you are in (Discord's soundboard and voice effects). */
-export interface CallEffect {
+export interface CallEffect<Id extends string = NativeId> {
   /** Who: a native user id from the adapter, a hub identity id from the hub. */
-  who: string;
+  who: Id;
   /** A Unicode emoji, or a custom emoji's name. */
   emoji?: string;
   /** A custom emoji's picture. */
@@ -254,10 +256,10 @@ export type CallServerMessage =
    * `note`: why the call is not in the mode asked for (a direct join that failed and went through the account instead).
    */
   | { t: 'joined'; call: string; mode: CallMode; iceServers: IceServer[]; direct?: { session: DirectVoiceSession; socket: string; relayOnly: boolean }; note?: string }
-  | { t: 'state'; state: CallState }
+  | { t: 'state'; state: CallState<HubId> }
   | { t: 'signal'; data: unknown }
   /** Someone played a sound or sent an emoji in the call (`who` a hub identity id). */
-  | { t: 'effect'; effect: CallEffect }
+  | { t: 'effect'; effect: CallEffect<HubId> }
   /** The answer to `sounds`: what this account may play, or why nothing. */
   | { t: 'sounds'; sounds: CallSound[]; reason?: string }
   | { t: 'ended'; reason: string }
@@ -282,10 +284,10 @@ export type CallOutcome = 'answered' | 'elsewhere' | 'missed' | 'declined' | 'bu
  */
 export interface CallFact {
   /** The call's own id on the network: Discord the id of its call message, Signal the call id. */
-  nativeId: string;
-  conversation: string;
+  nativeId: NativeId;
+  conversation: NativeId;
   /** Who started it, when known. */
-  caller?: string;
+  caller?: NativeId;
   /** ms epoch: when it started, the network's own time. A call that rang long ago never alerts (call.ts RING). */
   startedAt: number;
   state: 'ringing' | 'ongoing' | 'ended';
@@ -295,7 +297,7 @@ export interface CallFact {
   outgoing?: boolean;
   video?: boolean;
   /** Native identity ids of everyone who was in it, as far as the network says. */
-  participants?: string[];
+  participants?: NativeId[];
   /** With state 'ended'. */
   outcome?: CallOutcome;
   /** ms epoch it ended, when known; with startedAt it gives the duration. */
@@ -303,13 +305,13 @@ export interface CallFact {
   /** ms epoch someone answered, when known (a duration counts from here when it is). */
   answeredAt?: number;
   /** Native id of its line in the timeline (Discord's call message, Signal's offer). */
-  message?: string;
+  message?: NativeId;
 }
 
 /** Someone in a voice channel (the adapter's `voice` event). */
 export interface VoiceMember {
   /** Native identity id. */
-  who: string;
+  who: NativeId;
   muted?: boolean;
   deafened?: boolean;
   video?: boolean;
@@ -368,11 +370,11 @@ export function callLine(c: Pick<CallFact, 'state' | 'outcome' | 'video' | 'outg
 
 /** A call as the hub keeps it (GET /api/calls/ringing, the `calls` client event). Hub ids. */
 export interface CallView {
-  id: string;
-  accountId: string;
+  id: HubId;
+  accountId: HubId;
   network: import('./ontology.ts').Network;
-  conversationId: string;
-  callerId: string | null;
+  conversationId: HubId;
+  callerId: HubId | null;
   startedAt: number;
   state: CallFact['state'];
   /** It rings you now: the ring card shows, with Answer and (where the account can) Decline. */
@@ -386,13 +388,13 @@ export interface CallView {
   outgoing: boolean;
   video: boolean;
   /** Identity ids. */
-  participants: string[];
+  participants: HubId[];
   outcome: CallOutcome | null;
   endedAt: number | null;
   /** Seconds, when known. */
   duration: number | null;
   /** Its line in the timeline. */
-  messageId: string | null;
+  messageId: HubId | null;
   /** The account can stop it ringing (capability 'declineCall'). */
   canDecline: boolean;
   /** The account can answer it from here (capability 'calls'); else it is answered in the network's own app. */
@@ -401,9 +403,9 @@ export interface CallView {
 
 /** Who is in one voice channel, as last heard (GET /api/voice, the `voice` client event). Hub ids. */
 export interface VoiceChannelView {
-  conversationId: string;
+  conversationId: HubId;
   /** Empty while the adversarial `voice` setting is off: only the status line is kept then. */
-  members: (Omit<VoiceMember, 'who'> & { identityId: string })[];
+  members: (Omit<VoiceMember, 'who'> & { identityId: HubId })[];
   /** ms epoch the list was last heard. */
   at: number;
   /** The channel's status line ("playing chess"). */

@@ -1,8 +1,11 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CryptoStore, decodeValue, encodeValue } from '../src/cryptostore.ts';
+import { CryptoStore, CryptoStoreCorruptError, decodeValue, encodeValue } from '../src/cryptostore.ts';
+import { AdapterDb } from '../src/db.ts';
+import { readSinceToken, writeFileAtomic, writeSinceToken } from '../src/files.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'dither-cryptostore-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -151,5 +154,142 @@ describe('write-through IndexedDB', () => {
     expect((await m.outgoingRequests()).some((r) => r.type === M.RequestType.KeysUpload)).toBe(false);
     m.close();
     store.close();
+  });
+
+  test('tightens existing looser permissions to 0600 on crypto.sqlite and WAL companions', async () => {
+    const path = join(dir, 'tighten.sqlite');
+    let store = await CryptoStore.open(path);
+    const db = await openDb();
+    const tx = db.transaction(['kv'], 'readwrite');
+    tx.objectStore('kv').put('val', 'k');
+    await txDone(tx);
+    db.close();
+    store.close();
+
+    chmodSync(path, 0o644);
+    expect(statSync(path).mode & 0o777).toBe(0o644);
+
+    store = await CryptoStore.open(path);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    for (const suffix of ['-wal', '-shm']) {
+      if (existsSync(path + suffix)) expect(statSync(path + suffix).mode & 0o777).toBe(0o600);
+    }
+    store.close();
+  });
+
+  test('reports clear diagnostics on truncated or corrupt JSON without leaking secret values or locking the store', async () => {
+    const path = join(dir, 'corrupt-value.sqlite');
+    const store = await CryptoStore.open(path);
+    const db = await openDb();
+    const tx = db.transaction(['kv'], 'readwrite');
+    tx.objectStore('kv').put('secret-value', 'k1');
+    await txDone(tx);
+    db.close();
+    store.close();
+
+    // Corrupt a stored value row with truncated JSON.
+    const raw = new Database(path);
+    raw.query("UPDATE idb_row SET value = '{\"truncated\": \"super-secret-leak' WHERE db = 'test' AND store = 'kv'").run();
+    raw.close();
+
+    let caught: unknown;
+    try {
+      await CryptoStore.open(path);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(CryptoStoreCorruptError);
+    const err = caught as CryptoStoreCorruptError;
+    expect(err.info.dbName).toBe('test');
+    expect(err.info.storeName).toBe('kv');
+    expect(err.info.field).toBe('value');
+    expect(err.message).toContain('corrupt-value.sqlite');
+    expect(err.message).toContain('db=test store=kv');
+    expect(err.message).toContain('field=value');
+    expect(err.message).not.toContain('super-secret-leak');
+
+    // Corrupt schema row also throws CryptoStoreCorruptError with field=schema, and previous failed open closed cleanly.
+    const schemaPath = join(dir, 'corrupt-schema.sqlite');
+    const s2 = await CryptoStore.open(schemaPath);
+    const db2 = await openDb();
+    db2.close();
+    s2.close();
+
+    const raw2 = new Database(schemaPath);
+    raw2.query("UPDATE idb_database SET schema = '[{\"name\":' WHERE name = 'test'").run();
+    raw2.close();
+
+    let caught2: unknown;
+    try {
+      await CryptoStore.open(schemaPath);
+    } catch (e) {
+      caught2 = e;
+    }
+    expect(caught2).toBeInstanceOf(CryptoStoreCorruptError);
+    expect((caught2 as CryptoStoreCorruptError).info.field).toBe('schema');
+
+    // A fresh healthy store can still open after failed corrupt opens (no leaked `active` handle).
+    const healthy = await CryptoStore.open(join(dir, 'healthy-after-corrupt.sqlite'));
+    healthy.close();
+  });
+});
+
+describe('atomic file & since token persistence', () => {
+  test('writes since token atomically with 0600 and cleans up temp files', () => {
+    const sub = mkdtempSync(join(dir, 'since-'));
+    const path = join(sub, 'since.json');
+
+    expect(readSinceToken(path)).toEqual({ ok: true, token: null });
+
+    writeSinceToken(path, 's123_456');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(readSinceToken(path)).toEqual({ ok: true, token: 's123_456' });
+    expect(readdirSync(sub)).toEqual(['since.json']);
+
+    // Overwrite atomically and verify looser permissions are tightened on read.
+    writeSinceToken(path, 's789_000');
+    chmodSync(path, 0o644);
+    expect(readSinceToken(path)).toEqual({ ok: true, token: 's789_000' });
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+
+    // Clearing removes the file.
+    writeSinceToken(path, null);
+    expect(existsSync(path)).toBe(false);
+    expect(readSinceToken(path)).toEqual({ ok: true, token: null });
+  });
+
+  test('reports explicit diagnostics for empty, truncated, or malformed since.json', () => {
+    const sub = mkdtempSync(join(dir, 'since-bad-'));
+    const path = join(sub, 'since.json');
+
+    writeFileSync(path, '', { mode: 0o644 });
+    const empty = readSinceToken(path);
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.error).toContain('empty/truncated');
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+
+    writeFileAtomic(path, '{"since": "s123', 0o600);
+    const trunc = readSinceToken(path);
+    expect(trunc.ok).toBe(false);
+    if (!trunc.ok) expect(trunc.error).toContain('corrupt JSON');
+
+    writeFileAtomic(path, '{"since": 42}', 0o600);
+    const badType = readSinceToken(path);
+    expect(badType.ok).toBe(false);
+    if (!badType.ok) expect(badType.error).toContain('invalid "since"');
+  });
+
+  test('AdapterDb enforces 0600 and survives corrupt stored JSON rows cleanly', () => {
+    const dbPath = join(dir, 'matrix.sqlite');
+    writeFileSync(dbPath, '', { mode: 0o644 });
+    const adb = new AdapterDb(dbPath);
+    expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+    adb.db.query("INSERT INTO room (id, membership, summary) VALUES ('!r:test', 'join', '{bad')").run();
+    adb.db.query("INSERT INTO event (id, room, conv, type, sender, ts, json) VALUES ('$e1', '!r:test', '!r:test', 'm.room.message', '@u:test', 1, '{bad')").run();
+    const rooms = adb.loadRooms();
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0].summary).toEqual({});
+    expect(adb.eventJson('$e1')).toBeNull();
+    adb.close();
   });
 });

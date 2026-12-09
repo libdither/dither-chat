@@ -43,7 +43,12 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-const bridgeVersion = "0.1.0"
+const (
+	bridgeVersion      = "0.1.0"
+	commandWorkers     = 16
+	commandQueueSize   = 128
+	maxThumbnailPixels = 40_000_000
+)
 
 // ------------------------------------------------------------------ output
 
@@ -178,6 +183,7 @@ type bridge struct {
 	qrMu      sync.Mutex
 	qrCancel  context.CancelFunc
 	firstCode chan struct{}
+	bgWG      sync.WaitGroup
 
 	retryMu sync.Mutex
 	retries map[string]chan *events.MediaRetry
@@ -185,6 +191,20 @@ type bridge struct {
 	// Who you blocked: read when a profile is first opened, dropped when WhatsApp says it changed or on a reconnect.
 	blockMu   sync.Mutex
 	blocklist *types.Blocklist
+}
+
+func (b *bridge) shutdown() {
+	b.qrMu.Lock()
+	cancel := b.qrCancel
+	b.qrCancel = nil
+	b.qrMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if b.cli != nil {
+		b.cli.Disconnect()
+	}
+	b.bgWG.Wait()
 }
 
 // alt finds the other address (phone number <-> LID) of a user, if the store knows it.
@@ -601,7 +621,9 @@ func (b *bridge) startQR() error {
 		cancel()
 		return err
 	}
+	b.bgWG.Add(1)
 	go func() {
+		defer b.bgWG.Done()
 		once := sync.Once{}
 		for item := range ch {
 			switch item.Event {
@@ -684,7 +706,9 @@ func (b *bridge) run(op string, raw json.RawMessage) (any, error) {
 		return nil, b.startQR()
 	case "pairPhone":
 		var a struct{ Phone string }
-		_ = json.Unmarshal(raw, &a)
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, fmt.Errorf("invalid pairPhone arguments: %w", err)
+		}
 		code, err := b.pairPhone(a.Phone)
 		return obj{"code": code}, err
 	case "logout":
@@ -756,7 +780,10 @@ func (b *bridge) run(op string, raw json.RawMessage) (any, error) {
 		o := obj{"url": up.URL, "directPath": up.DirectPath, "mediaKey": up.MediaKey, "fileEncSHA256": up.FileEncSHA256, "fileSHA256": up.FileSHA256, "fileLength": up.FileLength}
 		if a.Kind == "image" {
 			if thumb, w, h, err := thumbnail(data); err == nil {
-				o["thumbnail"], o["width"], o["height"] = thumb, w, h
+				o["width"], o["height"] = w, h
+				if len(thumb) > 0 {
+					o["thumbnail"] = thumb
+				}
 			}
 		}
 		return o, nil
@@ -825,7 +852,9 @@ func (b *bridge) run(op string, raw json.RawMessage) (any, error) {
 		return nil, b.cli.SendChatPresence(ctx, chat, types.ChatPresence(a.State), types.ChatPresenceMediaText)
 	case "presence":
 		var a struct{ State string }
-		_ = json.Unmarshal(raw, &a)
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, fmt.Errorf("invalid presence arguments: %w", err)
+		}
 		return nil, b.cli.SendPresence(ctx, types.Presence(a.State))
 	case "groups":
 		gs, err := b.cli.GetJoinedGroups(ctx)
@@ -839,7 +868,9 @@ func (b *bridge) run(op string, raw json.RawMessage) (any, error) {
 		return list, nil
 	case "group":
 		var a struct{ JID string }
-		_ = json.Unmarshal(raw, &a)
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, fmt.Errorf("invalid group arguments: %w", err)
+		}
 		j, err := parseJID(a.JID)
 		if err != nil {
 			return nil, err
@@ -867,7 +898,9 @@ func (b *bridge) run(op string, raw json.RawMessage) (any, error) {
 		return list, nil
 	case "lids":
 		var a struct{ JIDs []string }
-		_ = json.Unmarshal(raw, &a)
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, fmt.Errorf("invalid lids arguments: %w", err)
+		}
 		m := obj{}
 		for _, s := range a.JIDs {
 			if j, err := types.ParseJID(s); err == nil {
@@ -879,7 +912,9 @@ func (b *bridge) run(op string, raw json.RawMessage) (any, error) {
 		return m, nil
 	case "isOnWhatsApp":
 		var a struct{ Phones []string }
-		_ = json.Unmarshal(raw, &a)
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, fmt.Errorf("invalid isOnWhatsApp arguments: %w", err)
+		}
 		res, err := b.cli.IsOnWhatsApp(ctx, a.Phones)
 		if err != nil {
 			return nil, err
@@ -892,7 +927,9 @@ func (b *bridge) run(op string, raw json.RawMessage) (any, error) {
 	case "userInfo":
 		// One person, when you open their profile: the usync query WhatsApp's own apps make then. Never a list.
 		var a struct{ JID string }
-		_ = json.Unmarshal(raw, &a)
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, fmt.Errorf("invalid userInfo arguments: %w", err)
+		}
 		j, err := parseJID(a.JID)
 		if err != nil {
 			return nil, err
@@ -919,7 +956,9 @@ func (b *bridge) run(op string, raw json.RawMessage) (any, error) {
 	case "blocked":
 		// Whether any of one person's addresses is on your blocklist.
 		var a struct{ JIDs []string }
-		_ = json.Unmarshal(raw, &a)
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, fmt.Errorf("invalid blocked arguments: %w", err)
+		}
 		bl, err := b.getBlocklist(ctx)
 		if err != nil {
 			return nil, err
@@ -935,7 +974,9 @@ func (b *bridge) run(op string, raw json.RawMessage) (any, error) {
 			JID       string
 			Community bool
 		}
-		_ = json.Unmarshal(raw, &a)
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, fmt.Errorf("invalid avatar arguments: %w", err)
+		}
 		j, err := parseJID(a.JID)
 		if err != nil {
 			return nil, err
@@ -1126,14 +1167,36 @@ func downloadable(m *waE2E.Message) *mediaRef {
 	return nil
 }
 
+// imageDimensions reads width and height from the image header via image.DecodeConfig
+// without decoding pixel data.
+func imageDimensions(data []byte) (int, int, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0, fmt.Errorf("invalid image dimensions %dx%d", cfg.Width, cfg.Height)
+	}
+	return cfg.Width, cfg.Height, nil
+}
+
 // thumbnail makes the small JPEG preview WhatsApp shows before an image downloads.
+// Dimensions are read cheaply via image.DecodeConfig first; oversized images return
+// dimensions only and skip full pixel decoding.
 func thumbnail(data []byte) ([]byte, int, int, error) {
-	img, _, err := image.Decode(bytes.NewReader(data))
+	w, h, err := imageDimensions(data)
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	if int64(w)*int64(h) > maxThumbnailPixels {
+		return nil, w, h, nil
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, w, h, err
+	}
 	bnd := img.Bounds()
-	w, h := bnd.Dx(), bnd.Dy()
+	w, h = bnd.Dx(), bnd.Dy()
 	scale := 72.0 / float64(max(w, h))
 	if scale > 1 {
 		scale = 1
@@ -1150,6 +1213,72 @@ func thumbnail(data []byte) ([]byte, int, int, error) {
 		return nil, 0, 0, err
 	}
 	return buf.Bytes(), w, h, nil
+}
+
+// ensurePrivateDB creates the SQLite session file if absent and enforces 0600 permissions.
+func ensurePrivateDB(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return hardenPrivateDB(path)
+}
+
+// hardenPrivateDB enforces 0600 permissions on the SQLite session file and any WAL/SHM companions.
+func hardenPrivateDB(path string) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if _, err := os.Stat(p); err == nil {
+			if err := os.Chmod(p, 0o600); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// workPool bounds concurrent command/media work and drains cleanly via sync.WaitGroup on shutdown.
+type workPool struct {
+	jobs chan func()
+	wg   sync.WaitGroup
+}
+
+func newWorkPool(workers, queueSize int) *workPool {
+	if workers < 1 {
+		workers = 1
+	}
+	if queueSize < 0 {
+		queueSize = 0
+	}
+	p := &workPool{jobs: make(chan func(), queueSize)}
+	p.wg.Add(workers)
+	for range workers {
+		go func() {
+			defer p.wg.Done()
+			for job := range p.jobs {
+				job()
+			}
+		}()
+	}
+	return p
+}
+
+func (p *workPool) submit(ctx context.Context, job func()) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case p.jobs <- job:
+		return true
+	}
+}
+
+func (p *workPool) shutdown() {
+	close(p.jobs)
+	p.wg.Wait()
 }
 
 // ------------------------------------------------------------------ main
@@ -1171,8 +1300,10 @@ func main() {
 	}
 	log := &logger{module: "wa", min: levels[strings.ToUpper(*logLevel)]}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	ctx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
 
 	store.SetOSInfo(*osName, [3]uint32{0, 1, 0})
 	if v, ok := waCompanionReg.DeviceProps_PlatformType_value[strings.ToUpper(*platform)]; ok {
@@ -1188,10 +1319,17 @@ func main() {
 	}
 	vcancel()
 
+	if err := ensurePrivateDB(*dbPath); err != nil {
+		emit("fatal", obj{"error": "securing the session store: " + err.Error()})
+		os.Exit(1)
+	}
 	container, err := sqlstore.New(ctx, "sqlite3", "file:"+*dbPath+"?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000", log.Sub("db"))
 	if err != nil {
 		emit("fatal", obj{"error": "opening the session store: " + err.Error()})
 		os.Exit(1)
+	}
+	if err := hardenPrivateDB(*dbPath); err != nil {
+		log.Warnf("could not enforce 0600 on session store companions: %v", err)
 	}
 	device, err := container.GetFirstDevice(ctx)
 	if err != nil {
@@ -1206,6 +1344,13 @@ func main() {
 
 	emit("ready", obj{"version": bridgeVersion, "loggedIn": device.ID != nil})
 
+	pool := newWorkPool(commandWorkers, commandQueueSize)
+	defer func() {
+		cancel()
+		b.shutdown()
+		pool.shutdown()
+	}()
+
 	lines := make(chan []byte)
 	go func() {
 		sc := bufio.NewScanner(os.Stdin)
@@ -1218,28 +1363,32 @@ func main() {
 	for {
 		select {
 		case <-ctx.Done():
-			cli.Disconnect()
 			return
 		case line, ok := <-lines:
 			if !ok { // the adapter went away
-				cli.Disconnect()
 				return
 			}
 			var c command
-			if err := json.Unmarshal(line, &c); err != nil || c.Op == "" {
+			if err := json.Unmarshal(line, &c); err != nil {
+				log.Warnf("ignoring malformed command JSON: %v", err)
 				continue
 			}
-			go func(c command, raw []byte) {
-				res, err := b.run(c.Op, raw)
-				if c.ID == "" {
+			if c.Op == "" {
+				log.Warnf("ignoring command with empty op (id=%q)", c.ID)
+				continue
+			}
+			cmd, raw := c, line
+			pool.submit(ctx, func() {
+				res, err := b.run(cmd.Op, raw)
+				if cmd.ID == "" {
 					return
 				}
 				if err != nil {
-					out.send(obj{"t": "reply", "id": c.ID, "ok": false, "error": err.Error()})
+					out.send(obj{"t": "reply", "id": cmd.ID, "ok": false, "error": err.Error()})
 				} else {
-					out.send(obj{"t": "reply", "id": c.ID, "ok": true, "result": res})
+					out.send(obj{"t": "reply", "id": cmd.ID, "ok": true, "result": res})
 				}
-			}(c, line)
+			})
 		}
 	}
 }

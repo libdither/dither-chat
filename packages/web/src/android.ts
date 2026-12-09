@@ -9,7 +9,7 @@
 import { effect, signal } from '@preact/signals';
 import { activeCall, leaveCall, setMuted, startCall } from './call.ts';
 import { noteOpen } from './activity.ts';
-import { reportAppCrashes } from './errors.ts';
+import { reportAppCrashes, type AppCrash } from './errors.ts';
 import { addArrived, onArrivedDone } from './arrived.ts';
 import { db, go, parseHash, pref, rev, route } from './state.ts';
 import { onceListed } from './versions.ts';
@@ -20,12 +20,12 @@ import type * as P from '@dither-chat/protocol';
 import { onIme, keepKeyboardRoom } from './phone.ts';
 import { control, onNowPlaying } from './nowplaying.ts';
 
-interface Port {
+export interface AndroidPort {
   postMessage(msg: string): void;
   addEventListener(type: 'message', fn: (e: { data: string }) => void): void;
 }
 
-const port: Port | null = (globalThis as any).DitherAndroid ?? null;
+const port: AndroidPort | null = (globalThis as any).DitherAndroid ?? null;
 
 interface NativePush {
   endpoint: string;
@@ -72,77 +72,214 @@ interface AppInfo {
   device?: { media: 'all' | 'partial' | 'none'; files: boolean; token: string };
 }
 
-export const android = port
-  ? {
-      /** What the app reported about itself: version, UnifiedPush distributors, notification permission. */
-      info: signal<AppInfo | null>(null),
-      audio: signal<{ routes: AudioRoute[]; current: number | null } | null>(null),
-      /** This app's push registration, once known. */
-      push: signal<NativePush | null | undefined>(undefined),
-      /** The history upload this app is running or holds paused, if any. */
-      upload: signal<NativeUpload | null>(null),
-      /** True when this app uploads history itself, with the app closed (older builds do not). */
-      uploads: () => !!android!.info.value?.opens.includes('upload'),
-      /** The phone's picker, for files or a whole folder; the app then uploads what was picked. */
-      pickUpload(accountId: string, mode: 'files' | 'folder') {
-        android!.send({ t: 'upload.pick', accountId, mode });
-      },
-      pauseUpload: () => android!.send({ t: 'upload.pause' }),
-      resumeUpload: () => android!.send({ t: 'upload.resume' }),
-      forgetUpload: () => android!.send({ t: 'upload.forget' }),
-      send(msg: Record<string, unknown>) {
-        port.postMessage(JSON.stringify(msg));
-      },
-      /** Resolves with the reply that carries this request's id (the app echoes `rid`), or rejects with its `error`. */
-      request<T>(msg: Record<string, unknown>, ms = 30_000): Promise<T> {
-        const rid = ++rids;
-        return new Promise((resolve, reject) => {
-          const timer = setTimeout(() => (byRid.delete(rid), reject(new Error('The app did not answer.'))), ms);
-          byRid.set(rid, (d) => {
-            clearTimeout(timer);
-            if (d.error) reject(new Error(d.error));
-            else resolve(d as T);
-          });
-          android!.send({ ...msg, rid });
-        });
-      },
-      /** Resolves with the next reply of type `t`, or rejects with a `${t}.error` reply. */
-      ask<T>(msg: Record<string, unknown>, t: string, ms = 60_000): Promise<T> {
-        return new Promise((resolve, reject) => {
-          const timer = setTimeout(() => (waiters.delete(t), reject(new Error('The app did not answer.'))), ms);
-          waiters.set(t, (d) => {
-            clearTimeout(timer);
-            if (d.error) reject(Object.assign(new Error(d.error), { data: d }));
-            else resolve(d as T);
-          });
-          android!.send(msg);
-        });
-      },
-      setAudioRoute(id: number) {
-        android!.send({ t: 'audio.set', id });
-      },
-      changeHub() {
-        android!.send({ t: 'hub.change' });
-      },
-      /** Another app, its App info page (battery use lives there), or this app's notification settings. */
-      open(what: 'app' | 'appInfo' | 'notifications', pkg?: string) {
-        android!.send({ t: 'open', what, pkg });
-      },
-      /** True when this app downloads a hub file and offers it to the phone's apps (older builds do not). */
-      opensFiles: () => !!android!.info.value?.opens.includes('file'),
-      openFile(f: { url: string; name: string | null; mime: string | null }) {
-        android!.send({ t: 'file', url: f.url, name: f.name, mime: f.mime });
-      },
-      /** True when this Android build ships the native CameraX + Extensions camera overlay. */
-      hasCamera: () => !!android!.info.value?.opens.includes('camera'),
-    }
-  : null;
+interface PendingRpc {
+  rid: number;
+  legacyType?: string;
+  settle: (d: any) => void;
+}
 
-const waiters = new Map<string, (d: any) => void>();
-const byRid = new Map<number, (d: any) => void>();
-let rids = 0;
+interface AndroidBridgeDeps {
+  reportCrashes?: (list: AppCrash[], version?: string) => Promise<string[]>;
+}
+
+/**
+ * Creates an Android bridge controller over a WebView message port.
+ *
+ * RPC requests (`request` and `ask`) share a single `rid` correlation map so concurrent requests
+ * never collide; `ask` also registers a legacy fallback by reply type `t` / `${t}.error` for older
+ * APKs that do not echo `rid`. Crash uploads use a two-phase protocol: Android retains persisted
+ * crash files until this side posts them and replies with `{ t: 'crashes.done', ids }`.
+ */
+export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}) {
+  const reportCrashes = deps.reportCrashes ?? reportAppCrashes;
+  const byRid = new Map<number, PendingRpc>();
+  const legacyByType = new Map<string, PendingRpc>();
+  let rids = 0;
+  let connected = false;
+
+  const info = signal<AppInfo | null>(null);
+  const audio = signal<{ routes: AudioRoute[]; current: number | null } | null>(null);
+  const push = signal<NativePush | null | undefined>(undefined);
+  const upload = signal<NativeUpload | null>(null);
+
+  const send = (msg: Record<string, unknown>) => {
+    p.postMessage(JSON.stringify(msg));
+  };
+
+  const cleanup = (entry: PendingRpc) => {
+    byRid.delete(entry.rid);
+    if (entry.legacyType && legacyByType.get(entry.legacyType) === entry) {
+      legacyByType.delete(entry.legacyType);
+    }
+  };
+
+  /** Unified `rid`-correlated RPC (with optional legacy `t`/`${t}.error` fallback for older APKs). */
+  const request = <T>(msg: Record<string, unknown>, ms = 30_000, legacyType?: string): Promise<T> => {
+    const rid = ++rids;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        cleanup(entry);
+        reject(new Error('The app did not answer.'));
+      }, ms);
+      const entry: PendingRpc = {
+        rid,
+        legacyType,
+        settle(d) {
+          clearTimeout(timer);
+          if (d.error) reject(Object.assign(new Error(d.error), { data: d }));
+          else resolve(d as T);
+        },
+      };
+      byRid.set(rid, entry);
+      if (legacyType) legacyByType.set(legacyType, entry);
+      send({ ...msg, rid });
+    });
+  };
+
+  const receive = (d: any) => {
+    const t = String(d?.t ?? '');
+    const ridEntry = typeof d?.rid === 'number' ? byRid.get(d.rid) : undefined;
+    const base = t.endsWith('.error') ? t.slice(0, -6) : t;
+    const legacyEntry = d?.rid === undefined ? legacyByType.get(base) : undefined;
+    const rpcEntry = ridEntry ?? legacyEntry;
+
+    switch (t) {
+      case 'ime':
+        onIme(Number(d.h) || 0, !!d.done);
+        break;
+      case 'info':
+        // This app leaves the keyboard's room to the page, which says it will keep it (phone.ts).
+        if ((d.opens ?? []).includes('keyboard') && !info.value?.opens.includes('keyboard')) {
+          send({ t: 'keyboard', page: true });
+          keepKeyboardRoom();
+        }
+        info.value = {
+          version: d.version,
+          distributors: (d.distributors ?? []).map((x: string | Distributor) => (typeof x === 'string' ? { pkg: x, label: x === 'io.heckel.ntfy' ? 'ntfy' : x } : x)),
+          current: d.current ?? null,
+          notifications: d.notifications,
+          opens: d.opens ?? [],
+          ...(d.device ? { device: d.device } : {}),
+        };
+        break;
+      case 'upload':
+        upload.value =
+          d.state === 'none'
+            ? null
+            : { state: d.state, accountId: d.accountId ?? '', source: d.source, name: d.name, received: d.received ?? 0, size: d.size ?? 0, files: d.files, error: d.error ?? null };
+        for (const fn of uploadListeners) fn(upload.value);
+        break;
+      case 'upload.error':
+        for (const fn of uploadListeners) fn({ state: 'failed', accountId: '', received: 0, size: 0, error: d.error ?? 'Failed' });
+        break;
+      case 'audio':
+        audio.value = { routes: d.routes ?? [], current: d.current ?? null };
+        break;
+      case 'push':
+        push.value = d.endpoint ? { endpoint: d.endpoint, p256dh: d.p256dh, auth: d.auth } : null;
+        break;
+      case 'open':
+        noteOpen(d.hash);
+        go(parseHash(d.hash), false);
+        break;
+      case 'crashes':
+        if (!ridEntry) {
+          void reportCrashes(Array.isArray(d.list) ? d.list : [], info.value?.version).then((ids) => {
+            if (ids.length) send({ t: 'crashes.done', ids });
+          });
+        }
+        break;
+      // What pushes brought while the app was closed (Arrived.kt, arrived.ts).
+      case 'arrived':
+        addArrived(Array.isArray(d.list) ? d.list : []);
+        break;
+      case 'call.answer':
+        void answer(d);
+        break;
+      case 'call.hangup':
+        if (activeCall.value) leaveCall();
+        break;
+      case 'call.mute':
+        if (activeCall.value) setMuted(!!d.muted);
+        break;
+      // The media notification's buttons, the lock screen's, a headset's (apps/android MediaService.kt).
+      case 'media.do':
+        if (['play', 'pause', 'stop', 'seek'].includes(d.action)) control(d.action, typeof d.to === 'number' ? d.to : undefined);
+        break;
+      default:
+        if (t.startsWith('camera.')) for (const fn of cameraListeners) fn(d);
+        break;
+    }
+
+    if (rpcEntry) {
+      cleanup(rpcEntry);
+      rpcEntry.settle(t.endsWith('.error') ? { ...d, error: d.error ?? 'Failed' } : d);
+    }
+  };
+
+  const connect = () => {
+    if (connected) return;
+    connected = true;
+    p.addEventListener('message', (e) => {
+      try {
+        receive(JSON.parse(e.data));
+      } catch (err) {
+        console.error('android bridge', err);
+      }
+    });
+  };
+
+  return {
+    /** What the app reported about itself: version, UnifiedPush distributors, notification permission. */
+    info,
+    audio,
+    /** This app's push registration, once known. */
+    push,
+    /** The history upload this app is running or holds paused, if any. */
+    upload,
+    /** True when this app uploads history itself, with the app closed (older builds do not). */
+    uploads: () => !!info.value?.opens.includes('upload'),
+    /** The phone's picker, for files or a whole folder; the app then uploads what was picked. */
+    pickUpload(accountId: string, mode: 'files' | 'folder') {
+      send({ t: 'upload.pick', accountId, mode });
+    },
+    pauseUpload: () => send({ t: 'upload.pause' }),
+    resumeUpload: () => send({ t: 'upload.resume' }),
+    forgetUpload: () => send({ t: 'upload.forget' }),
+    send,
+    /** Resolves with the reply carrying this request's `rid`, or rejects with its `error` (and `.data`). */
+    request: <T>(msg: Record<string, unknown>, ms = 30_000): Promise<T> => request<T>(msg, ms),
+    /** Sends a `rid`-correlated request, falling back to reply type `t` / `${t}.error` for older APKs. */
+    ask: <T>(msg: Record<string, unknown>, t: string, ms = 60_000): Promise<T> => request<T>(msg, ms, t),
+    /** Acknowledge uploaded crash IDs so Android removes them from disk. */
+    ackCrashes(ids: string[]) {
+      if (ids.length) send({ t: 'crashes.done', ids });
+    },
+    setAudioRoute(id: number) {
+      send({ t: 'audio.set', id });
+    },
+    changeHub() {
+      send({ t: 'hub.change' });
+    },
+    /** Another app, its App info page (battery use lives there), or this app's notification settings. */
+    open(what: 'app' | 'appInfo' | 'notifications', pkg?: string) {
+      send({ t: 'open', what, pkg });
+    },
+    /** True when this app downloads a hub file and offers it to the phone's apps (older builds do not). */
+    opensFiles: () => !!info.value?.opens.includes('file'),
+    openFile(f: { url: string; name: string | null; mime: string | null }) {
+      send({ t: 'file', url: f.url, name: f.name, mime: f.mime });
+    },
+    /** True when this Android build ships the native CameraX + Extensions camera overlay. */
+    hasCamera: () => !!info.value?.opens.includes('camera'),
+    connect,
+  };
+}
+
 const uploadListeners = new Set<(u: NativeUpload | null) => void>();
 const cameraListeners = new Set<(ev: any) => void>();
+
+export const android = port ? createAndroidBridge(port) : null;
 
 /** Hear every upload report, the one-off `done` and `failed` included. Returns the way to stop. */
 export function onNativeUpload(fn: (u: NativeUpload | null) => void): () => void {
@@ -156,84 +293,6 @@ export function onNativeCamera(fn: (ev: any) => void): () => void {
   return () => void cameraListeners.delete(fn);
 }
 
-function receive(d: any) {
-  const t = String(d.t ?? '');
-  if (typeof d.rid === 'number' && byRid.has(d.rid)) {
-    const w = byRid.get(d.rid)!;
-    byRid.delete(d.rid);
-    return w(d);
-  }
-  const base = t.endsWith('.error') ? t.slice(0, -6) : t;
-  const w = waiters.get(base);
-  if (w) {
-    waiters.delete(base);
-    w(t.endsWith('.error') ? { ...d, error: d.error ?? 'Failed' } : d);
-  }
-  switch (t) {
-    case 'ime':
-      onIme(Number(d.h) || 0, !!d.done);
-      break;
-    case 'info':
-      // This app leaves the keyboard's room to the page, which says it will keep it (phone.ts).
-      if ((d.opens ?? []).includes('keyboard') && !android!.info.value?.opens.includes('keyboard')) {
-        android!.send({ t: 'keyboard', page: true });
-        keepKeyboardRoom();
-      }
-      android!.info.value = {
-        version: d.version,
-        distributors: (d.distributors ?? []).map((x: string | Distributor) => (typeof x === 'string' ? { pkg: x, label: x === 'io.heckel.ntfy' ? 'ntfy' : x } : x)),
-        current: d.current ?? null,
-        notifications: d.notifications,
-        opens: d.opens ?? [],
-        ...(d.device ? { device: d.device } : {}),
-      };
-      break;
-    case 'upload':
-      android!.upload.value =
-        d.state === 'none'
-          ? null
-          : { state: d.state, accountId: d.accountId ?? '', source: d.source, name: d.name, received: d.received ?? 0, size: d.size ?? 0, files: d.files, error: d.error ?? null };
-      for (const fn of uploadListeners) fn(android!.upload.value);
-      break;
-    case 'upload.error':
-      for (const fn of uploadListeners) fn({ state: 'failed', accountId: '', received: 0, size: 0, error: d.error ?? 'Failed' });
-      break;
-    case 'audio':
-      android!.audio.value = { routes: d.routes ?? [], current: d.current ?? null };
-      break;
-    case 'push':
-      android!.push.value = d.endpoint ? { endpoint: d.endpoint, p256dh: d.p256dh, auth: d.auth } : null;
-      break;
-    case 'open':
-      noteOpen(d.hash);
-      go(parseHash(d.hash), false);
-      break;
-    case 'crashes':
-      reportAppCrashes(Array.isArray(d.list) ? d.list : [], android!.info.value?.version);
-      break;
-    // What pushes brought while the app was closed (Arrived.kt, arrived.ts).
-    case 'arrived':
-      addArrived(Array.isArray(d.list) ? d.list : []);
-      break;
-    case 'call.answer':
-      answer(d);
-      break;
-    case 'call.hangup':
-      if (activeCall.value) leaveCall();
-      break;
-    case 'call.mute':
-      if (activeCall.value) setMuted(!!d.muted);
-      break;
-    // The media notification's buttons, the lock screen's, a headset's (apps/android MediaService.kt).
-    case 'media.do':
-      if (['play', 'pause', 'stop', 'seek'].includes(d.action)) control(d.action, typeof d.to === 'number' ? d.to : undefined);
-      break;
-    default:
-      if (t.startsWith('camera.')) for (const fn of cameraListeners) fn(d);
-      break;
-  }
-}
-
 /** Startup timing, for docs/android.md: the app logs it and reports the activity fully drawn. */
 export function reportContent(ms: number, source: string) {
   android?.send({ t: 'ready', ms: Math.round(ms), source });
@@ -245,13 +304,7 @@ export function reportFresh(ms: number) {
 
 export function startAndroid() {
   if (!port || !android) return;
-  port.addEventListener('message', (e) => {
-    try {
-      receive(JSON.parse(e.data));
-    } catch (err) {
-      console.error('android bridge', err);
-    }
-  });
+  android.connect();
   android.send({ t: 'hello' });
   onArrivedDone((upTo) => android!.send({ t: 'arrived.done', upTo }));
   // The call keeps going with the screen off only inside a foreground service, which the app starts and stops here.

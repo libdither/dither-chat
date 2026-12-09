@@ -264,7 +264,9 @@ export function reportApiFailure(method: string, path: string, e: unknown, statu
 }
 
 /** What the Android app kept about something that took it down (apps/android Crashes.kt), to send for it. */
-interface AppCrash {
+export interface AppCrash {
+  /** Stable record ID assigned by Crashes.kt for two-phase `crashes.done` acknowledgement. */
+  id?: string;
   where: string;
   name: string;
   message: string;
@@ -274,16 +276,34 @@ interface AppCrash {
   sdk?: number;
 }
 
-/** The Android app's crash reports, as app `android`, outside the page's limits (the app keeps at most 20). Never throws. */
-export function reportAppCrashes(list: AppCrash[], version?: string): void {
+/**
+ * The Android app's crash reports, as app `android`, outside the page's limits (the app keeps at most 20).
+ * Resolves with the IDs of crashes accepted by the hub (`res.ok`) so Android can delete them in phase two
+ * (`crashes.done`). Any crash whose upload fails is omitted so it stays persisted for the next start. Never throws.
+ */
+export async function reportAppCrashes(list: AppCrash[], version?: string): Promise<string[]> {
+  const acked: string[] = [];
+  const pending: Promise<void>[] = [];
   for (const c of list.slice(0, 20)) {
+    const id = typeof c?.id === 'string' && c.id ? c.id : null;
     try {
-      if (typeof c?.where !== 'string' || typeof c.message !== 'string') continue;
+      if (typeof c?.where !== 'string' || typeof c.message !== 'string') {
+        if (id) acked.push(id);
+        continue;
+      }
       const extra = { ...(typeof c.at === 'number' ? { at: c.at } : {}), ...(typeof c.sdk === 'number' ? { sdk: c.sdk } : {}) };
       const body = { app: 'android', name: String(c.name || 'Error'), message: c.message.slice(0, 600), stack: Array.isArray(c.stack) ? c.stack.slice(0, 20) : [], where: c.where, extra, ...(version ? { version } : {}) };
-      void fetch('/api/errors', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, keepalive: true }).catch(() => {});
+      const req = fetch('/api/errors', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, keepalive: true }).then(
+        (res) => {
+          if (res.ok && id) acked.push(id);
+        },
+        () => {},
+      );
+      pending.push(req);
     } catch {}
   }
+  await Promise.all(pending);
+  return acked;
 }
 
 let installed = false;
