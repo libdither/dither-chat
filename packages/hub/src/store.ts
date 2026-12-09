@@ -293,6 +293,16 @@ const MIGRATIONS = 10;
 /** How long a write waits for another connection's lock before it fails (PRAGMA busy_timeout). */
 export const BUSY_MS = 2000;
 
+/**
+ * The filesystem path behind a SQLite handle, or null when it is in-memory (`:memory:`) or unnamed and therefore
+ * cannot be opened by a read-only worker thread.
+ */
+export function dbFilePath(db: Database): string | null {
+  const f = db.filename;
+  if (!f || f === ':memory:' || f.startsWith('file::memory:')) return null;
+  return f;
+}
+
 /** mail/schema*.sql as MailStore runs them (mail/store.ts mailSchemas), read here without importing mail's store. */
 function mailSchemaText(): string {
   const dir = new URL('./mail/', import.meta.url);
@@ -804,9 +814,11 @@ export class Store {
    */
   pruneTriage(now = Date.now(), keepDays = Number(process.env.DITHER_TRIAGE_KEEP_DAYS) || 90, limit = 5000): number {
     const self = [...this.selfIdentities];
-    const marks = self.map(() => '?').join(',');
-    const yours = self.length ? `SELECT DISTINCT conversation_id FROM message WHERE author_id IN (${marks})` : 'SELECT NULL WHERE 0';
-    const r = this.db.query(Store.pruneTriageSql(yours)).run(now - keepDays * 86_400_000, ...self, limit);
+    if (!self.length) {
+      return this.db.query(Store.pruneTriageSql('SELECT NULL WHERE 0')).run(now - keepDays * 86_400_000, limit).changes;
+    }
+    const yours = 'SELECT DISTINCT conversation_id FROM message WHERE author_id IN (SELECT value FROM json_each(?))';
+    const r = this.db.query(Store.pruneTriageSql(yours)).run(now - keepDays * 86_400_000, JSON.stringify(self), limit);
     return r.changes;
   }
 
@@ -3122,8 +3134,8 @@ export class Store {
   memberOf(identityIds: string[]): NonNullable<P.ProfileView['memberOf']> {
     if (!this.recordsMembers() || !identityIds.length) return [];
     const rows = this.db
-      .query(`SELECT space_id, nick, roles, joined_at, last_seen FROM membership WHERE identity_id IN (${identityIds.map(() => '?').join(',')}) ORDER BY last_seen DESC LIMIT 200`)
-      .all(...identityIds) as Row[];
+      .query(`SELECT space_id, nick, roles, joined_at, last_seen FROM membership WHERE identity_id IN (SELECT value FROM json_each(?)) ORDER BY last_seen DESC LIMIT 200`)
+      .all(JSON.stringify(identityIds)) as Row[];
     const out = new Map<string, NonNullable<P.ProfileView['memberOf']>[number]>();
     for (const r of rows) {
       if (out.has(r.space_id)) continue;
@@ -3150,10 +3162,10 @@ export class Store {
         ? [ref.identityId]
         : [];
     if (!ids.length) return ref.personId && this.db.query('SELECT 1 FROM person WHERE id = ?').get(ref.personId) ? { spaces: [] } : null;
-    const ph = ids.map(() => '?').join(',');
+    const idsJson = JSON.stringify(ids);
     const roots = new Map<string, string | null>();
     const bySpace = new Map<string, Map<string, number>>();
-    for (const r of this.db.query(`SELECT conversation_id AS c, COUNT(*) AS n, MIN(ts) AS first FROM message WHERE author_id IN (${ph}) GROUP BY conversation_id`).all(...ids) as Row[]) {
+    for (const r of this.db.query(`SELECT conversation_id AS c, COUNT(*) AS n, MIN(ts) AS first FROM message WHERE author_id IN (SELECT value FROM json_each(?)) GROUP BY conversation_id`).all(idsJson) as Row[]) {
       const sid = this.communityOf(r.c, roots);
       if (!sid || (onlySpace && sid !== onlySpace)) continue;
       const m = bySpace.get(sid) ?? new Map<string, number>();
@@ -3162,7 +3174,7 @@ export class Store {
     }
     if (onlySpace && !bySpace.has(onlySpace) && this.db.query(`SELECT 1 FROM space WHERE id = ? AND kind = 'community'`).get(onlySpace)) bySpace.set(onlySpace, new Map());
     // The earliest they could have posted: when their Discord account was made.
-    const made = (this.db.query(`SELECT native_id FROM identity WHERE id IN (${ph}) AND network = 'discord'`).all(...ids) as Row[])
+    const made = (this.db.query(`SELECT native_id FROM identity WHERE id IN (SELECT value FROM json_each(?)) AND network = 'discord'`).all(idsJson) as Row[])
       .map((r) => snowflakeTime(r.native_id, now))
       .filter((t): t is number => t !== null);
     const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
@@ -3176,7 +3188,7 @@ export class Store {
       let from = made.length ? Math.min(...made) : null;
       // And when they joined, where the members setting kept it: unless they posted before it (they left and came back).
       if (this.recordsMembers()) {
-        const j = this.db.query(`SELECT MIN(joined_at) AS at FROM membership WHERE space_id = ? AND identity_id IN (${ph})`).get(sid, ...ids) as Row;
+        const j = this.db.query(`SELECT MIN(joined_at) AS at FROM membership WHERE space_id = ? AND identity_id IN (SELECT value FROM json_each(?))`).get(sid, idsJson) as Row;
         const first = Math.min(...channels.filter((c) => c.authored && c.oldest !== null).map((c) => c.oldest!));
         if (j.at != null && j.at <= first) from = Math.max(from ?? j.at, j.at);
       }
@@ -3291,19 +3303,24 @@ export class Store {
     // A person's roles and groups given and lost in places (kept against the place), on their own page too, while
     // changes are kept.
     const rolesOf = this.retention().changes ? (pick.rolesOf ?? []) : [];
+    const args: unknown[] = [JSON.stringify(targets.map((t) => [t.kind, t.id]))];
     const where = [
-      ...targets.map(() => '(target_kind = ? AND target_id = ?)'),
-      ...(rolesOf.length ? [`(target_kind IN ('space', 'conversation') AND field = 'role' AND json_extract(coalesce(new, old), '$.identityId') IN (${rolesOf.map(() => '?').join(', ')}))`] : []),
+      `(target_kind, target_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`,
+      ...(rolesOf.length ? [`(target_kind IN ('space', 'conversation') AND field = 'role' AND json_extract(coalesce(new, old), '$.identityId') IN (SELECT value FROM json_each(?)))`] : []),
     ].join(' OR ');
+    if (rolesOf.length) args.push(JSON.stringify(rolesOf));
     // Statuses, presence and voice over time only with adversarial features shown.
     const watched = this.retention().adversarial ? '' : ` AND NOT (target_kind = 'identity' AND field IN ('status', 'presence', 'voice'))`;
-    const only = pick.fields?.length ? ` AND field IN (${pick.fields.map(() => '?').join(', ')})` : '';
-    const not = pick.except?.length ? ` AND field NOT IN (${pick.except.map(() => '?').join(', ')})` : '';
+    const only = pick.fields?.length ? ` AND field IN (SELECT value FROM json_each(?))` : '';
+    if (pick.fields?.length) args.push(JSON.stringify(pick.fields));
+    const not = pick.except?.length ? ` AND field NOT IN (SELECT value FROM json_each(?))` : '';
+    if (pick.except?.length) args.push(JSON.stringify(pick.except));
     // A span of time, both ends kept: the changes a system message ("Sam updated the group.") brought.
     const span = `${pick.from !== undefined ? ' AND at >= ?' : ''}${pick.to !== undefined ? ' AND at <= ?' : ''}`;
-    const rows = this.db
-      .query(`SELECT * FROM change_log WHERE (${where})${watched}${only}${not}${span} ORDER BY at DESC, id DESC LIMIT ?`)
-      .all(...targets.flatMap((t) => [t.kind, t.id]), ...rolesOf, ...(pick.fields ?? []), ...(pick.except ?? []), ...[pick.from, pick.to].filter((x): x is number => x !== undefined), limit) as Row[];
+    if (pick.from !== undefined) args.push(pick.from);
+    if (pick.to !== undefined) args.push(pick.to);
+    args.push(limit);
+    const rows = this.db.query(`SELECT * FROM change_log WHERE (${where})${watched}${only}${not}${span} ORDER BY at DESC, id DESC LIMIT ?`).all(...(args as any[])) as Row[];
     const val = (r: Row, v: string | null): unknown => {
       const x = json<unknown>(v, null);
       return (r.field === 'avatar' || r.field === 'banner') && typeof x === 'string' ? this.media(x, r.account_id) : x;
@@ -3441,11 +3458,14 @@ export class Store {
       this.db.query('UPDATE identity SET status = NULL WHERE status IS NOT NULL').run();
       return pins + this.db.query('DELETE FROM change_log').run().changes;
     }
-    const ids = this.db.query(`SELECT id FROM message WHERE deleted = 1 AND gone_how = ? AND (body != '' OR EXISTS (SELECT 1 FROM attachment a WHERE a.message_id = message.id))`).all(what) as Row[];
-    for (const r of ids) {
-      this.db.query(`UPDATE message SET body = '' WHERE id = ?`).run(r.id);
-      this.db.query('DELETE FROM attachment WHERE message_id = ?').run(r.id);
-      this.dirty.messages.set(r.id, true);
+    const ids = (this.db.query(`SELECT id FROM message WHERE deleted = 1 AND gone_how = ? AND (body != '' OR EXISTS (SELECT 1 FROM attachment a WHERE a.message_id = message.id))`).all(what) as Row[]).map((r) => r.id as string);
+    if (ids.length) {
+      const idsJson = JSON.stringify(ids);
+      this.db.transaction(() => {
+        this.db.query(`UPDATE message SET body = '' WHERE id IN (SELECT value FROM json_each(?))`).run(idsJson);
+        this.db.query('DELETE FROM attachment WHERE message_id IN (SELECT value FROM json_each(?))').run(idsJson);
+      })();
+      for (const id of ids) this.dirty.messages.set(id, true);
     }
     return ids.length;
   }
@@ -3558,13 +3578,9 @@ export class Store {
 
   identitiesByIds(ids: Iterable<string>): P.IdentityView[] {
     const list = [...new Set(ids)].filter(Boolean);
-    const out: P.IdentityView[] = [];
-    for (let i = 0; i < list.length; i += 400) {
-      const chunk = list.slice(i, i + 400);
-      const rows = this.db.query(`SELECT * FROM identity WHERE id IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as Row[];
-      for (const r of rows) out.push(this.identityView(r));
-    }
-    return out;
+    if (!list.length) return [];
+    const rows = this.db.query(`SELECT * FROM identity WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(list)) as Row[];
+    return rows.map((r) => this.identityView(r));
   }
 
   /** `vias`: the accounts that saw each person's accounts, when a caller reads many (bootstrap); else looked up. */
@@ -3977,18 +3993,18 @@ export class Store {
   messageViews(rows: Row[]): P.MessageView[] {
     if (!rows.length) return [];
     const ids = rows.map((r) => r.id);
-    const ph = ids.map(() => '?').join(',');
-    const atts = this.db.query(`SELECT * FROM attachment WHERE message_id IN (${ph}) ORDER BY position`).all(...ids) as Row[];
+    const idsJson = JSON.stringify(ids);
+    const atts = this.db.query(`SELECT * FROM attachment WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(idsJson) as Row[];
     const infos = atts.length ? infoFor(this.db, atts.map((a) => a.url)) : null;
-    const reacts = this.db.query(`SELECT * FROM reaction WHERE message_id IN (${ph})`).all(...ids) as Row[];
-    const tallies = this.db.query(`SELECT * FROM reaction_tally WHERE message_id IN (${ph}) ORDER BY seq`).all(...ids) as Row[];
+    const reacts = this.db.query(`SELECT * FROM reaction WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[];
+    const tallies = this.db.query(`SELECT * FROM reaction_tally WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY seq`).all(idsJson) as Row[];
     const emoji = new Map(
-      (this.db.query(`SELECT * FROM custom_emoji WHERE (network, key) IN (SELECT m.network, t.key FROM reaction_tally t JOIN message m ON m.id = t.message_id WHERE t.message_id IN (${ph}))`).all(...ids) as Row[]).map((e) => [`${e.network}|${e.key}`, e]),
+      (this.db.query(`SELECT * FROM custom_emoji WHERE (network, key) IN (SELECT m.network, t.key FROM reaction_tally t JOIN message m ON m.id = t.message_id WHERE t.message_id IN (SELECT value FROM json_each(?)))`).all(idsJson) as Row[]).map((e) => [`${e.network}|${e.key}`, e]),
     );
-    const seen = this.db.query(`SELECT * FROM message_seen WHERE message_id IN (${ph})`).all(...ids) as Row[];
-    const tri = this.db.query(`SELECT * FROM triage WHERE message_id IN (${ph})`).all(...ids) as Row[];
-    const marks = new Map((this.db.query(`SELECT message_id, mark FROM reply_mark WHERE message_id IN (${ph}) AND undone_at IS NULL`).all(...ids) as Row[]).map((r) => [r.message_id as string, r.mark as P.ReplyMark]));
-    const sentForwards = new Map((this.db.query(`SELECT * FROM forward_sent WHERE message_id IN (${ph})`).all(...ids) as Row[]).map((f) => [f.message_id, json<P.ForwardView | null>(f.data, null)]));
+    const seen = this.db.query(`SELECT * FROM message_seen WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[];
+    const tri = this.db.query(`SELECT * FROM triage WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[];
+    const marks = new Map((this.db.query(`SELECT message_id, mark FROM reply_mark WHERE message_id IN (SELECT value FROM json_each(?)) AND undone_at IS NULL`).all(idsJson) as Row[]).map((r) => [r.message_id as string, r.mark as P.ReplyMark]));
+    const sentForwards = new Map((this.db.query(`SELECT * FROM forward_sent WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[]).map((f) => [f.message_id, json<P.ForwardView | null>(f.data, null)]));
     const by = <T extends Row>(xs: T[]) => {
       const m = new Map<string, T[]>();
       for (const x of xs) (m.get(x.message_id) ?? m.set(x.message_id, []).get(x.message_id)!).push(x);
@@ -3996,7 +4012,7 @@ export class Store {
     };
     const A = by(atts), R = by(reacts), S = by(seen), RT = by(tallies);
     // History kept per message (docs/history.md): edits, other events, the last pin or unpin, receipts of your own.
-    const evRows = this.db.query(`SELECT message_id, kind, COUNT(*) AS n, MAX(at) AS last FROM message_event WHERE message_id IN (${ph}) GROUP BY message_id, kind`).all(...ids) as Row[];
+    const evRows = this.db.query(`SELECT message_id, kind, COUNT(*) AS n, MAX(at) AS last FROM message_event WHERE message_id IN (SELECT value FROM json_each(?)) GROUP BY message_id, kind`).all(idsJson) as Row[];
     const E = new Map<string, number>();
     const EV = new Map<string, number>();
     const PIN = new Map<string, { at: number; pinned: boolean }>();
@@ -4022,7 +4038,7 @@ export class Store {
       }
     }
     const RC = new Map<string, NonNullable<P.MessageView['receipts']>>();
-    for (const r of this.db.query(`SELECT message_id, identity_id, state, at FROM receipt WHERE message_id IN (${ph}) ORDER BY at`).all(...ids) as Row[]) {
+    for (const r of this.db.query(`SELECT message_id, identity_id, state, at FROM receipt WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY at`).all(idsJson) as Row[]) {
       const cur = RC.get(r.message_id) ?? { delivered: 0, read: 0, played: 0, latest: { identityId: r.identity_id, state: r.state, at: r.at } };
       cur[r.state as P.ReceiptState]++;
       cur.latest = { identityId: r.identity_id, state: r.state, at: r.at };
@@ -4254,7 +4270,7 @@ export class Store {
     // Include the messages that replies point at, so quotes render.
     const replyIds = msgs.map((m) => m.replyToId).filter((x): x is string => !!x && !page.some((p) => p.id === x));
     const quoted = replyIds.length
-      ? this.messageViews(this.db.query(`SELECT * FROM message WHERE id IN (${replyIds.map(() => '?').join(',')})`).all(...replyIds) as Row[])
+      ? this.messageViews(this.db.query(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(replyIds)) as Row[])
       : [];
     return { messages: msgs, identities: this.identitiesOf([...msgs, ...quoted]), hasMore, ...(quoted.length ? { quoted } : {}) } as P.MessagePage;
   }
@@ -4307,19 +4323,19 @@ export class Store {
    */
   mergedTimeline(convs: string[], before: { ts: number; id: string | null } | null, limit: number): P.MessagePage & { conversationIds: string[] } {
     if (!convs.length) return { messages: [], identities: [], hasMore: false, conversationIds: [] };
-    const ph = convs.map(() => '?').join(',');
+    const convsJson = JSON.stringify(convs);
     const ts = before?.ts ?? Number.MAX_SAFE_INTEGER;
     const rows = (
       before?.id
-        ? this.db.query(`SELECT * FROM message WHERE conversation_id IN (${ph}) AND (ts < ? OR (ts = ? AND id < ?)) ORDER BY ts DESC, id DESC LIMIT ?`).all(...convs, ts, ts, before.id, limit + 1)
-        : this.db.query(`SELECT * FROM message WHERE conversation_id IN (${ph}) AND ts < ? ORDER BY ts DESC, id DESC LIMIT ?`).all(...convs, ts, limit + 1)
+        ? this.db.query(`SELECT * FROM message WHERE conversation_id IN (SELECT value FROM json_each(?)) AND (ts < ? OR (ts = ? AND id < ?)) ORDER BY ts DESC, id DESC LIMIT ?`).all(convsJson, ts, ts, before.id, limit + 1)
+        : this.db.query(`SELECT * FROM message WHERE conversation_id IN (SELECT value FROM json_each(?)) AND ts < ? ORDER BY ts DESC, id DESC LIMIT ?`).all(convsJson, ts, limit + 1)
     ) as Row[];
     const hasMore = rows.length > limit;
     const page = rows.slice(0, limit).reverse();
     const msgs = this.messageViews(page);
     // The messages replies point at, so quotes render.
     const replyIds = [...new Set(msgs.map((m) => m.replyToId).filter((x): x is string => !!x && !page.some((p) => p.id === x)))];
-    const quoted = replyIds.length ? this.messageViews(this.db.query(`SELECT * FROM message WHERE id IN (${replyIds.map(() => '?').join(',')})`).all(...replyIds) as Row[]) : [];
+    const quoted = replyIds.length ? this.messageViews(this.db.query(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(replyIds)) as Row[]) : [];
     return { messages: msgs, identities: this.identitiesOf([...msgs, ...quoted]), hasMore, conversationIds: convs, ...(quoted.length ? { quoted } : {}) } as P.MessagePage & { conversationIds: string[] };
   }
 
@@ -4332,26 +4348,32 @@ export class Store {
         ? [ref.identityId]
         : [];
     if (!ids.length && !person) return null;
-    const ph = ids.map(() => '?').join(',') || "''";
-    const convs = this.db
-      .query(
-        `SELECT c.id, COALESCE(m.n, 0) AS n, m.last FROM conversation c
-         LEFT JOIN (SELECT conversation_id, COUNT(*) AS n, MAX(ts) AS last FROM message WHERE author_id IN (${ph}) AND deleted = 0 GROUP BY conversation_id) m ON m.conversation_id = c.id
-         WHERE m.n IS NOT NULL OR EXISTS (SELECT 1 FROM participant p WHERE p.conversation_id = c.id AND p.identity_id IN (${ph}))
-         ORDER BY COALESCE(m.last, 0) DESC LIMIT 100`,
-      )
-      .all(...ids, ...ids) as Row[];
+    const idsJson = JSON.stringify(ids);
+    const convs = ids.length
+      ? (this.db
+          .query(
+            `SELECT c.id, COALESCE(m.n, 0) AS n, m.last FROM conversation c
+             LEFT JOIN (SELECT conversation_id, COUNT(*) AS n, MAX(ts) AS last FROM message WHERE author_id IN (SELECT value FROM json_each(?)) AND deleted = 0 GROUP BY conversation_id) m ON m.conversation_id = c.id
+             WHERE m.n IS NOT NULL OR EXISTS (SELECT 1 FROM participant p WHERE p.conversation_id = c.id AND p.identity_id IN (SELECT value FROM json_each(?)))
+             ORDER BY COALESCE(m.last, 0) DESC LIMIT 100`,
+          )
+          .all(idsJson, idsJson) as Row[])
+      : [];
     // Their newest in direct chats and their newest anywhere else, 15 each: someone you DM a lot would otherwise
     // never show what they said in groups and servers.
     const newest = (direct: boolean) =>
-      this.db
-        .query(
-          `SELECT m.* FROM message m JOIN conversation c ON c.id = m.conversation_id
-           WHERE m.author_id IN (${ph}) AND m.deleted = 0 AND c.shape ${direct ? '=' : '!='} 'direct' ORDER BY m.ts DESC LIMIT 15`,
-        )
-        .all(...ids) as Row[];
+      ids.length
+        ? (this.db
+            .query(
+              `SELECT m.* FROM message m JOIN conversation c ON c.id = m.conversation_id
+               WHERE m.author_id IN (SELECT value FROM json_each(?)) AND m.deleted = 0 AND c.shape ${direct ? '=' : '!='} 'direct' ORDER BY m.ts DESC LIMIT 15`,
+            )
+            .all(idsJson) as Row[])
+        : [];
     const recent = this.messageViews([...newest(true), ...newest(false)].sort((a, b) => b.ts - a.ts));
-    const span = this.db.query(`SELECT COUNT(*) AS n, MIN(ts) AS first FROM message WHERE author_id IN (${ph}) AND deleted = 0`).get(...ids) as Row;
+    const span = ids.length
+      ? (this.db.query(`SELECT COUNT(*) AS n, MIN(ts) AS first FROM message WHERE author_id IN (SELECT value FROM json_each(?)) AND deleted = 0`).get(idsJson) as Row)
+      : { n: 0, first: null };
     return {
       personId: person?.id ?? ((this.db.query('SELECT person_id FROM identity WHERE id = ?').get(ids[0] ?? '') as Row | null)?.person_id ?? null),
       note: person?.note ?? null,
@@ -5042,7 +5064,7 @@ export class Store {
    * `conversationEdges` the positions of each conversation's edges to its spaceIds, so no conversation's id is sent
    * again for each place it is in (a tenth of the bootstrap's bytes at full size).
    */
-  bootstrap(opts: { edgesInConversations?: boolean } = {}): P.Bootstrap {
+  bootstrap(opts: { edgesInConversations?: boolean; skipLiveOverlays?: boolean } = {}): P.Bootstrap {
     const db = this.db;
     const convRows = db.query('SELECT * FROM conversation').all() as Row[];
     const edges = (db.query('SELECT * FROM space_edge').all() as Row[]).map(edgeView);
@@ -5051,9 +5073,8 @@ export class Store {
     const vants = db.query('SELECT * FROM vantage').all() as Row[];
     const lastIds = convRows.map((c) => c.last_message_id).filter(Boolean);
     const lasts = new Map<string, Row>();
-    for (let i = 0; i < lastIds.length; i += 400) {
-      const chunk = lastIds.slice(i, i + 400);
-      for (const m of db.query(`SELECT * FROM message WHERE id IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as Row[]) lasts.set(m.id, m);
+    if (lastIds.length) {
+      for (const m of db.query('SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(lastIds)) as Row[]) lasts.set(m.id, m);
     }
     const group = <T>(xs: T[], key: (x: T) => string) => {
       const m = new Map<string, T[]>();
@@ -5111,7 +5132,7 @@ export class Store {
     const self = db.query('SELECT id FROM person WHERE is_self = 1').get() as Row | null;
     return {
       selfPersonId: self?.id ?? null,
-      accounts: this.accounts().map((a) => this.accountView(a)),
+      accounts: opts.skipLiveOverlays ? [] : this.accounts().map((a) => this.accountView(a)),
       persons,
       identities,
       spaces,
@@ -5125,7 +5146,7 @@ export class Store {
       ...(this.accountsManager ? { accountsManager: this.accountsManager } : {}),
       rules: this.rules(),
       reactionUsage: this.reactionUsage(),
-      presence: this.presenceNow.list(),
+      presence: opts.skipLiveOverlays || !this.presenceNow ? [] : this.presenceNow.list(),
       now: Date.now(),
     };
   }
@@ -5162,7 +5183,7 @@ export class Store {
     }
     if (d.messages.size) {
       const ids = [...d.messages.keys()];
-      const rows = this.db.query(`SELECT * FROM message WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids) as Row[];
+      const rows = this.db.query(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as Row[];
       const views = this.messageViews(rows);
       for (const m of views) out.push({ t: 'message', message: m, identities: this.identitiesOf([m]), live: d.messages.get(m.id) ?? false });
     }

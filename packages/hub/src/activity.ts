@@ -539,10 +539,10 @@ export class ActivityStore {
         while (true) {
           const batch = (db.query(selectSql).all(...(args as any[])) as Row[]).map((r) => r.id as string);
           if (!batch.length) break;
-          const ph = batch.map(() => '?').join(',');
+          const batchJson = JSON.stringify(batch);
           const c = db.transaction(() => {
             onDeleted?.(batch);
-            return db.query(delSql.replace('__PH__', ph)).run(...batch).changes;
+            return db.query(delSql).run(batchJson).changes;
           })();
           if (countAsTotal) n += c;
           yield batch.length;
@@ -552,15 +552,15 @@ export class ActivityStore {
     };
 
     const dropNotifChildren = (ids: string[]) => {
-      const ph = ids.map(() => '?').join(',');
-      this.db.query(`DELETE FROM notification_event WHERE notification_id IN (${ph})`).run(...ids);
-      this.db.query(`DELETE FROM notification_device WHERE notification_id IN (${ph})`).run(...ids);
+      const idsJson = JSON.stringify(ids);
+      this.db.query(`DELETE FROM notification_event WHERE notification_id IN (SELECT value FROM json_each(?))`).run(idsJson);
+      this.db.query(`DELETE FROM notification_device WHERE notification_id IN (SELECT value FROM json_each(?))`).run(idsJson);
       deletedNotifications += ids.length;
     };
 
     // 1. Expired visits (uses visit_end index) and expired notifications (with their child rows).
-    yield* drainIds('SELECT id FROM visit WHERE end_at < ? LIMIT ?', 'DELETE FROM visit WHERE id IN (__PH__)', [cutoff, PRUNE_BATCH]);
-    yield* drainIds('SELECT id FROM notification WHERE sent_at < ? LIMIT ?', 'DELETE FROM notification WHERE id IN (__PH__)', [cutoff, PRUNE_BATCH], true, dropNotifChildren);
+    yield* drainIds('SELECT id FROM visit WHERE end_at < ? LIMIT ?', 'DELETE FROM visit WHERE id IN (SELECT value FROM json_each(?))', [cutoff, PRUNE_BATCH]);
+    yield* drainIds('SELECT id FROM notification WHERE sent_at < ? LIMIT ?', 'DELETE FROM notification WHERE id IN (SELECT value FROM json_each(?))', [cutoff, PRUNE_BATCH], true, dropNotifChildren);
 
     // 2. Hard row caps, oldest first.
     const over = (t: string, cap: number) => Math.max(0, ((this.db.query(`SELECT COUNT(*) AS n FROM ${t}`).get() as Row).n as number) - cap);
@@ -580,7 +580,7 @@ export class ActivityStore {
       if (!batch.length) break;
       const c = this.db.transaction(() => {
         dropNotifChildren(batch);
-        return this.db.query(`DELETE FROM notification WHERE id IN (${batch.map(() => '?').join(',')})`).run(...batch).changes;
+        return this.db.query(`DELETE FROM notification WHERE id IN (SELECT value FROM json_each(?))`).run(JSON.stringify(batch)).changes;
       })();
       n += c;
       kOver -= c;
@@ -593,13 +593,13 @@ export class ActivityStore {
       this.sweptOrphans = true;
       yield* drainIds(
         'SELECT DISTINCT e.notification_id AS id FROM notification_event e WHERE NOT EXISTS (SELECT 1 FROM notification n WHERE n.id = e.notification_id) LIMIT ?',
-        'DELETE FROM notification_event WHERE notification_id IN (__PH__)',
+        'DELETE FROM notification_event WHERE notification_id IN (SELECT value FROM json_each(?))',
         [PRUNE_BATCH],
         false,
       );
       yield* drainIds(
         'SELECT DISTINCT d.notification_id AS id FROM notification_device d WHERE NOT EXISTS (SELECT 1 FROM notification n WHERE n.id = d.notification_id) LIMIT ?',
-        'DELETE FROM notification_device WHERE notification_id IN (__PH__)',
+        'DELETE FROM notification_device WHERE notification_id IN (SELECT value FROM json_each(?))',
         [PRUNE_BATCH],
         false,
       );
@@ -609,7 +609,7 @@ export class ActivityStore {
     while (true) {
       const batch = (this.db.query('SELECT id FROM notification WHERE sent_at < ? AND look IS NOT NULL LIMIT ?').all(now - WORDS_KEPT, PRUNE_BATCH) as Row[]).map((r) => r.id as string);
       if (!batch.length) break;
-      this.db.query(`UPDATE notification SET title = NULL, body = NULL, look = NULL WHERE id IN (${batch.map(() => '?').join(',')})`).run(...batch);
+      this.db.query(`UPDATE notification SET title = NULL, body = NULL, look = NULL WHERE id IN (SELECT value FROM json_each(?))`).run(JSON.stringify(batch));
       yield batch.length;
       if (batch.length < PRUNE_BATCH) break;
     }
@@ -621,7 +621,7 @@ export class ActivityStore {
       yield c;
       if (c < PRUNE_BATCH) break;
     }
-    yield* drainIds('SELECT id FROM inbox_action WHERE at < ? LIMIT ?', 'DELETE FROM inbox_action WHERE id IN (__PH__)', [cutoff, PRUNE_BATCH]);
+    yield* drainIds('SELECT id FROM inbox_action WHERE at < ? LIMIT ?', 'DELETE FROM inbox_action WHERE id IN (SELECT value FROM json_each(?))', [cutoff, PRUNE_BATCH]);
     while (true) {
       const c = this.db.query('DELETE FROM push_skip WHERE rowid IN (SELECT rowid FROM push_skip WHERE at < ? LIMIT ?)').run(cutoff, PRUNE_BATCH).changes;
       n += c;
@@ -629,7 +629,7 @@ export class ActivityStore {
       yield c;
       if (c < PRUNE_BATCH) break;
     }
-    yield* drainIds('SELECT id FROM foryou_item WHERE created_at < ? LIMIT ?', 'DELETE FROM foryou_item WHERE id IN (__PH__)', [cutoff, PRUNE_BATCH]);
+    yield* drainIds('SELECT id FROM foryou_item WHERE created_at < ? LIMIT ?', 'DELETE FROM foryou_item WHERE id IN (SELECT value FROM json_each(?))', [cutoff, PRUNE_BATCH]);
     let fOver = over('foryou_item', caps.foryou ?? MAX_FORYOU);
     while (fOver > 0) {
       const take = Math.min(fOver, PRUNE_BATCH);
@@ -702,8 +702,8 @@ export class ActivityStore {
    * them (an IN list is taken sorted), then by time and row: a generator, which triage runs in slices.
    */
   private *gatherSteps(convs: string[], personId: string | null, since: number): Generator<number, FeatureInput> {
-    const ph = convs.map(() => '?').join(',');
-    const pushes = (this.db.query(`SELECT id, sent_at, tapped_at, visit_id FROM notification WHERE kind = 'message' AND conversation_id IN (${ph}) AND sent_at >= ?`).all(...convs, since) as Row[]).map((r) => ({
+    const convsJson = JSON.stringify(convs);
+    const pushes = (this.db.query(`SELECT id, sent_at, tapped_at, visit_id FROM notification WHERE kind = 'message' AND conversation_id IN (SELECT value FROM json_each(?)) AND sent_at >= ?`).all(convsJson, since) as Row[]).map((r) => ({
       id: r.id,
       sentAt: r.sent_at,
       tappedAt: r.tapped_at,
@@ -734,8 +734,8 @@ export class ActivityStore {
     }
     const visits = (
       this.db
-        .query(`SELECT id, start_at, end_at, active FROM visit WHERE (conversation_id IN (${ph}) OR (? IS NOT NULL AND person_id = ?)) AND view IN ('conversation', 'person') AND start_at >= ? ORDER BY start_at`)
-        .all(...convs, personId, personId, since) as Row[]
+        .query(`SELECT id, start_at, end_at, active FROM visit WHERE (conversation_id IN (SELECT value FROM json_each(?)) OR (? IS NOT NULL AND person_id = ?)) AND view IN ('conversation', 'person') AND start_at >= ? ORDER BY start_at`)
+        .all(convsJson, personId, personId, since) as Row[]
     ).map((r) => ({ id: r.id, start: r.start_at, end: r.end_at, active: r.active }));
     yield visits.length + 1;
     return { pushes, incoming, visits, own };

@@ -148,6 +148,8 @@ export class MailStore {
       const schemas = mailSchemas();
       const added = syncSchemaColumns(this.db, schemas);
       for (const sql of schemas) this.db.exec(sql);
+      // Dropped redundant prefix of mail_message_keep(account_id, received_at, id).
+      this.db.exec('DROP INDEX IF EXISTS mail_message_age');
       // Before summary_headers: bulk was only ever stored from summaries, so an account with some had headers there.
       if (added.has('mail_account.headers_seen')) {
         this.run('UPDATE mail_account SET headers_seen = 1 WHERE id IN (SELECT DISTINCT account_id FROM mail_message WHERE bulk IS NOT NULL)');

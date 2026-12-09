@@ -21,8 +21,12 @@ import type { Supervisor } from './supervisor.ts';
 /** An adapter command as the hub sends it, before the supervisor gives it an id. */
 type CommandIn = P.AdapterCommand extends infer C ? (C extends { id: string } ? Omit<C, 'id'> : C) : never;
 
+/** Pre-open voice proxy message queue caps so a stalled voice server cannot grow memory unboundedly. */
+export const VOICE_QUEUE_MAX_MSGS = 128;
+export const VOICE_QUEUE_MAX_BYTES = 1024 * 1024;
+
 export type CallSocketData = { kind: 'call'; call?: string };
-export type VoiceSocketData = { kind: 'voice'; call: string; upstreamUrl: string; ua?: string; upstream?: WebSocket; queue: (string | Uint8Array)[] };
+export type VoiceSocketData = { kind: 'voice'; call: string; upstreamUrl: string; ua?: string; upstream?: WebSocket; queue: (string | Uint8Array)[]; queuedBytes: number };
 
 export interface CloudflareTurnConfig {
   keyId: string;
@@ -435,7 +439,7 @@ export class Calls {
     if (!/^\d{1,2}$/.test(v)) return new Response('bad version', { status: 400 });
     const upstreamUrl = `wss://${call.direct.endpoint.replace(/:443$/, '')}/?v=${v}`;
     // The upstream opens in voiceOpen, once the device's socket exists.
-    const data: VoiceSocketData = { kind: 'voice', call: callId, upstreamUrl, ua: req.headers.get('user-agent') ?? undefined, queue: [] };
+    const data: VoiceSocketData = { kind: 'voice', call: callId, upstreamUrl, ua: req.headers.get('user-agent') ?? undefined, queue: [], queuedBytes: 0 };
     if (!server.upgrade(req, { data })) return new Response('upgrade failed', { status: 400 });
     return undefined;
   }
@@ -450,8 +454,15 @@ export class Calls {
     up.binaryType = 'arraybuffer';
     ws.data.upstream = up;
     up.onopen = () => {
+      if (!call.voice.has(ws)) {
+        try {
+          up.close(1000);
+        } catch {}
+        return;
+      }
       for (const m of ws.data.queue) up.send(m);
       ws.data.queue = [];
+      ws.data.queuedBytes = 0;
     };
     up.onmessage = (e) => {
       const d = typeof e.data === 'string' ? e.data : new Uint8Array(e.data as ArrayBuffer);
@@ -476,14 +487,33 @@ export class Calls {
     const call = this.live.get(ws.data.call);
     if (!call) return;
     const d = typeof msg === 'string' ? msg : new Uint8Array(msg);
-    call.bytes.up += typeof d === 'string' ? Buffer.byteLength(d) : d.byteLength;
+    const bytes = typeof d === 'string' ? Buffer.byteLength(d) : d.byteLength;
+    call.bytes.up += bytes;
     const up = ws.data.upstream;
-    if (up && up.readyState === WebSocket.OPEN) up.send(d);
-    else ws.data.queue.push(d);
+    if (up && up.readyState === WebSocket.OPEN) {
+      up.send(d);
+      return;
+    }
+    if (ws.data.queue.length >= VOICE_QUEUE_MAX_MSGS || ws.data.queuedBytes + bytes > VOICE_QUEUE_MAX_BYTES) {
+      ws.data.queue = [];
+      ws.data.queuedBytes = 0;
+      call.voice.delete(ws);
+      try {
+        up?.close(1008, 'voice proxy queue full');
+      } catch {}
+      try {
+        ws.close(1008, 'voice proxy queue full');
+      } catch {}
+      return;
+    }
+    ws.data.queue.push(d);
+    ws.data.queuedBytes += bytes;
   }
 
   voiceClose(ws: ServerWebSocket<VoiceSocketData>) {
     this.live.get(ws.data.call)?.voice.delete(ws);
+    ws.data.queue = [];
+    ws.data.queuedBytes = 0;
     try {
       ws.data.upstream?.close(1000);
     } catch {}

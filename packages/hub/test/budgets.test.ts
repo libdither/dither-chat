@@ -103,6 +103,10 @@ beforeAll(async () => {
   seedDemoMail(fake, NOW);
   mail.start();
   await mail.sync(DEMO_MAIL_ACCOUNT)!.whenSynced();
+  // Stop background mail prefetch/backfill once the demo mailbox is seeded so async body fetches cannot race into
+  // `sync.missed` while the hub event loop is free during worker-backed bootstrap.
+  mail.sync(DEMO_MAIL_ACCOUNT)!.stop();
+  mail.flush();
   // What attention.start folds in the background, all of it, now.
   while (attention.pump() > 0);
   attention.rescoreAll();

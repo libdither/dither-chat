@@ -15,8 +15,10 @@ import { NETWORK_META } from '@dither-chat/protocol';
 import { ALERT_BAR, backtest, describe, emptyModel, isTier, OLD_VOTE, STOOD, STOOD_PER_PLACE, topWeights, train, validModel, voteWeight, words, features, type Example, type Facts, type Model, type Namer } from './learn.ts';
 import { SHOWN, type Store } from './store.ts';
 import type { Triage } from './triage.ts';
-import { gatherOutcomes, implicitLabel } from './labels.ts';
+import { gatherOutcomes, type Outcome } from './labels.ts';
 import { jobFailed } from './errors.ts';
+import { buildImplicitFromOutcomes } from './retrain-core.ts';
+import { acquireRetrainThread, releaseRetrainThread, RetrainStopped, type RetrainThread } from './retrain.ts';
 
 type Row = Record<string, any>;
 const HOUR = 3_600_000;
@@ -56,9 +58,17 @@ export interface OtherVotes {
 }
 
 export class TriageVotes {
+  readonly retrain: RetrainThread;
+  /** Debounce window for per-click feedback retrains (coalesces rapid clicks before fitting off-main-thread). */
+  debounceMs = 250;
   private state: State;
   private implicitCache: { at: number; examples: Example[] } | null = null;
   private previewCache: { at: number; rows: P.TriagePolicyView['preview'] } | null = null;
+  private debounceTimer: Timer | null = null;
+  private pendingLearn: { reason: string; now: number } | null = null;
+  private learnRunning: Promise<void> | null = null;
+  private learnWaiters: (() => void)[] = [];
+  private stopped = false;
   /** Mail's marks (mail/triage.ts). */
   readonly others: OtherVotes[] = [];
   /** Told of a mark taken by a route of its own (mail's vote), so the loudness scale learns it too (main.ts). */
@@ -68,6 +78,7 @@ export class TriageVotes {
     private store: Store,
     private triage: Triage,
   ) {
+    this.retrain = acquireRetrainThread(store);
     const saved = store.triagePolicy<Partial<State>>() ?? {};
     // A model from before the tiers predicted other chances: it starts over from the marks and the old votes.
     const ok = validModel(saved.model);
@@ -88,17 +99,40 @@ export class TriageVotes {
     this.publish();
   }
 
+  stop() {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    this.pendingLearn = null;
+    this.resolveLearnWaiters();
+    releaseRetrainThread(this.store, this.retrain);
+  }
+
   /** Everything the live model learns from: marks, old votes, what stood, and the newest of what you did in each place. */
-  examples(now = Date.now()): Example[] {
+  examples(now = Date.now(), outcomes?: Map<string, Outcome>): Example[] {
+    return this.examplesFrom(now, this.implicit(now, false, outcomes));
+  }
+
+  private examplesFrom(now: number, implicit: Example[]): Example[] {
     const out = this.marked(now);
     out.push(...this.stood(now));
     const per = new Map<string, number>();
-    for (const e of [...this.implicit(now)].sort((a, b) => b.at - a.at)) {
+    for (const e of [...implicit].sort((a, b) => b.at - a.at)) {
       const n = per.get(e.facts.conversation) ?? 0;
       if (n >= IMPLICIT_PER_PLACE) continue;
       per.set(e.facts.conversation, n + 1);
       out.push(e);
     }
+    for (const o of this.others) out.push(...o.examples(now));
+    return out;
+  }
+
+  /** Marks and older votes only (what `view()` backtests against, avoiding an unnecessary 14-day implicit scan). */
+  private votedExamples(now: number): Example[] {
+    const out = this.marked(now);
     for (const o of this.others) out.push(...o.examples(now));
     return out;
   }
@@ -154,27 +188,34 @@ export class TriageVotes {
   }
 
   /** What you did after the messages of the last two weeks (labels.ts), as examples of importance; marked ones left out. */
-  private implicit(now: number, fresh = false): Example[] {
-    if (!fresh && this.implicitCache && now - this.implicitCache.at <= IMPLICIT_TTL && now >= this.implicitCache.at) return this.implicitCache.examples;
+  private implicit(now: number, fresh = false, outcomes?: Map<string, Outcome>): Example[] {
+    if (!fresh && !outcomes && this.implicitCache && now - this.implicitCache.at <= IMPLICIT_TTL && now >= this.implicitCache.at) return this.implicitCache.examples;
     const s = this.store;
-    const out: Example[] = [];
-    const row = s.db.query('SELECT t.facts, t.feedback, t.marked_at, m.body FROM triage t JOIN message m ON m.id = t.message_id WHERE t.message_id = ?');
-    for (const o of gatherOutcomes(s.db, now - IMPLICIT_WINDOW, now, { now }).values()) {
-      const l = implicitLabel(o);
-      if (!l || l.knownAt > now) continue;
-      const r = row.get(o.id) as Row | null;
-      if (!r?.facts || r.feedback || r.marked_at != null) continue;
-      out.push({ id: o.id, facts: JSON.parse(r.facts), words: words(r.body ?? ''), y: l.y, weight: l.weight, vote: false, at: o.ts });
-    }
+    const map = outcomes ?? gatherOutcomes(s.db, now - IMPLICIT_WINDOW, now, { now });
+    const out = buildImplicitFromOutcomes(s.db, map, now, { votes: true, loud: false }).votesImplicit;
     this.implicitCache = { at: now, examples: out };
     return out;
   }
 
-  /** Mark a decision (null takes a mark back), then learn again. */
-  mark(messageId: string, marks: P.TriageMarks, now = Date.now()): { marks: P.TriageMarks; policy: P.TriagePolicyView } {
-    for (const o of this.others) {
-      const made = o.mark(messageId, marks, now);
+  /** Populates the implicit-outcomes cache from a shared off-main-thread `gatherOutcomes` pass. */
+  setImplicitCache(at: number, examples: Example[]) {
+    this.implicitCache = { at, examples };
+  }
+
+  /** Whether the daily retrain is due. */
+  dailyDue(now = Date.now()): boolean {
+    return !this.state.learnedAt || now - this.state.learnedAt > DAY;
+  }
+
+  /** Mark a decision (null takes a mark back), then learn again (or schedule a debounced off-main-thread fit when `defer` is set). */
+  mark(messageId: string, marks: P.TriageMarks, now = Date.now(), o?: { defer?: boolean }): { marks: P.TriageMarks; policy: P.TriagePolicyView } {
+    for (const other of this.others) {
+      const made = other.mark(messageId, marks, now);
       if (made === undefined) continue;
+      if (o?.defer) {
+        void this.scheduleLearn('a mark', now);
+        return { marks: made, policy: this.view(now, this.votedExamples(now)) };
+      }
       const ex = this.examples(now);
       this.learn('a mark', now, ex);
       return { marks: made, policy: this.view(now, ex) };
@@ -190,23 +231,122 @@ export class TriageVotes {
     s.triageMark(messageId, marks, now);
     this.triage.forgetMarked();
     const r = s.one<Row>('SELECT alert_mark, less_mark FROM triage WHERE message_id = ?', messageId)!;
+    const outMarks: P.TriageMarks = { ...(r.alert_mark != null ? { alert: !!r.alert_mark } : {}), ...(r.less_mark ? { less: true } : {}) };
+    if (o?.defer) {
+      void this.scheduleLearn('a mark', now);
+      return { marks: outMarks, policy: this.view(now, this.votedExamples(now)) };
+    }
     const ex = this.examples(now);
     this.learn('a mark', now, ex);
-    return { marks: { ...(r.alert_mark != null ? { alert: !!r.alert_mark } : {}), ...(r.less_mark ? { less: true } : {}) }, policy: this.view(now, ex) };
+    return { marks: outMarks, policy: this.view(now, ex) };
   }
 
   /** Once a day: marks age, decisions stand and what you did joins in. */
-  daily(now = Date.now()) {
-    if (!this.state.learnedAt || now - this.state.learnedAt > DAY) this.learn('daily', now);
+  daily(now = Date.now(), outcomes?: Map<string, Outcome>) {
+    if (this.dailyDue(now)) this.learn('daily', now, undefined, outcomes);
   }
 
-  learn(reason: string, now = Date.now(), ex?: Example[]) {
+  learn(reason: string, now = Date.now(), ex?: Example[], outcomes?: Map<string, Outcome>) {
     // The daily refit reads what you did again; a mark refits on it as last read.
-    if (reason === 'daily') this.implicit(now, true);
-    ex ??= this.examples(now);
+    if (reason === 'daily') this.implicit(now, true, outcomes);
+    ex ??= this.examples(now, outcomes);
     const model = train(ex, new Set(this.state.rejected));
     this.state = { ...this.state, model, learnedAt: now, lastReason: reason };
     this.save();
+  }
+
+  /** Debounces and coalesces feedback retrains off the main thread so rapid clicks never stall HTTP responses. */
+  scheduleLearn(reason: string, now = Date.now(), o?: { debounceMs?: number }): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    this.pendingLearn = { reason, now };
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    const wait = new Promise<void>((resolve) => this.learnWaiters.push(resolve));
+    if (!this.learnRunning) {
+      const delay = Math.max(0, o?.debounceMs ?? this.debounceMs);
+      this.debounceTimer = setTimeout(() => {
+        this.debounceTimer = null;
+        this.pumpLearn();
+      }, delay);
+      (this.debounceTimer as { unref?: () => void }).unref?.();
+    }
+    return wait;
+  }
+
+  /** Immediately fires any debounced retrain and waits until all pending off-main-thread fits finish. */
+  async flushLearn(): Promise<void> {
+    if (this.stopped) return;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+      this.pumpLearn();
+    }
+    while (this.learnRunning || this.pendingLearn) {
+      if (this.learnRunning) await this.learnRunning;
+      else if (this.pendingLearn) this.pumpLearn();
+    }
+  }
+
+  /** Runs a single off-main-thread retrain immediately (serialized with any in-flight fit). */
+  async learnAsync(reason: string, now = Date.now(), o: { freshImplicit?: boolean; skipImplicitGather?: boolean } = {}): Promise<void> {
+    if (this.stopped) return;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    // Wait for any in-flight fit so models never commit out of order.
+    while (this.learnRunning) await this.learnRunning;
+    if (this.stopped) return;
+    const run = this.runLearnOnce(reason, now, o).finally(() => {
+      if (this.learnRunning === run) this.learnRunning = null;
+      if (!this.stopped && this.pendingLearn && !this.debounceTimer) this.pumpLearn();
+      else if (!this.learnRunning && !this.pendingLearn) this.resolveLearnWaiters();
+    });
+    this.learnRunning = run;
+    await run;
+  }
+
+  private pumpLearn() {
+    if (this.stopped || this.learnRunning || !this.pendingLearn) {
+      if (!this.learnRunning && !this.pendingLearn) this.resolveLearnWaiters();
+      return;
+    }
+    const next = this.pendingLearn;
+    this.pendingLearn = null;
+    const run = this.runLearnOnce(next.reason, next.now, {}).finally(() => {
+      if (this.learnRunning === run) this.learnRunning = null;
+      if (!this.stopped && this.pendingLearn && !this.debounceTimer) this.pumpLearn();
+      else if (!this.learnRunning && !this.pendingLearn) this.resolveLearnWaiters();
+    });
+    this.learnRunning = run;
+  }
+
+  private async runLearnOnce(reason: string, now: number, o: { freshImplicit?: boolean; skipImplicitGather?: boolean }): Promise<void> {
+    try {
+      const stale = !this.implicitCache || now - this.implicitCache.at > IMPLICIT_TTL || now < this.implicitCache.at;
+      if (!o.skipImplicitGather && (o.freshImplicit || reason === 'daily' || stale)) {
+        const gathered = await this.retrain.gatherImplicit(now, { votes: true, loud: false });
+        if (this.stopped) return;
+        this.implicitCache = { at: now, examples: gathered.votesImplicit };
+      }
+      const ex = this.examplesFrom(now, this.implicitCache?.examples ?? []);
+      const model = await this.retrain.trainVotes(ex, this.state.rejected);
+      if (this.stopped) return;
+      this.state = { ...this.state, model, learnedAt: now, lastReason: reason };
+      this.save();
+    } catch (e) {
+      if (e instanceof RetrainStopped || this.stopped || /closed/i.test(String(e))) return;
+      console.error('triage: could not learn', e);
+      jobFailed('triage: learn', e);
+    }
+  }
+
+  private resolveLearnWaiters() {
+    const waiters = this.learnWaiters;
+    this.learnWaiters = [];
+    for (const r of waiters) r();
   }
 
   /**
@@ -263,12 +403,20 @@ export class TriageVotes {
     this.learn(rejected ? 'you had it forget something' : 'you let something be learned again', now);
   }
 
-  view(now = Date.now(), ex = this.examples(now)): P.TriagePolicyView {
+  /** Async off-main-thread variant of `forget()` for HTTP handlers. */
+  async forgetAsync(key: string, rejected: boolean, now = Date.now()): Promise<void> {
+    const st = this.state;
+    st.rejected = rejected ? [...new Set([...st.rejected, key])] : st.rejected.filter((k) => k !== key);
+    await this.learnAsync(rejected ? 'you had it forget something' : 'you let something be learned again', now);
+  }
+
+  view(now = Date.now(), ex?: Example[]): P.TriagePolicyView {
+    const all = ex ?? this.votedExamples(now);
     const n = this.namer();
     const m = this.state.model;
     const t = this.triage.thresholds();
-    const bt = backtest(m, ex, t);
-    const voted = ex.filter((e) => e.vote).map((e) => new Set(features(e.facts, e.words).map(([k]) => k)));
+    const bt = backtest(m, all, t);
+    const voted = all.filter((e) => e.vote).map((e) => new Set(features(e.facts, e.words).map(([k]) => k)));
     return {
       factors: topWeights(m).map((w) => ({ key: w.feature, text: describe(w.feature, n), head: w.head, weight: w.weight, votes: voted.filter((s) => s.has(w.feature)).length })),
       rejected: this.state.rejected.map((key) => ({ key, text: describe(key, n) })),

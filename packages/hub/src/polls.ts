@@ -130,10 +130,10 @@ export function pollViews(db: Database, rows: Row[], isSelf: (identityId: string
   }
   if (!facts.size) return out;
   const ids = [...facts.keys()];
-  const ph = ids.map(() => '?').join(',');
-  const states = new Map((db.query(`SELECT * FROM poll_state WHERE message_id IN (${ph})`).all(...ids) as Row[]).map((s) => [s.message_id as string, s]));
+  const idsJson = JSON.stringify(ids);
+  const states = new Map((db.query(`SELECT * FROM poll_state WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[]).map((s) => [s.message_id as string, s]));
   const votes = new Map<string, Row[]>();
-  for (const v of db.query(`SELECT * FROM poll_vote WHERE message_id IN (${ph}) ORDER BY at`).all(...ids) as Row[]) (votes.get(v.message_id) ?? votes.set(v.message_id, []).get(v.message_id)!).push(v);
+  for (const v of db.query(`SELECT * FROM poll_vote WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY at`).all(idsJson) as Row[]) (votes.get(v.message_id) ?? votes.set(v.message_id, []).get(v.message_id)!).push(v);
   for (const [id, f] of facts) out.set(id, pollView(f, states.get(id) ?? null, votes.get(id) ?? [], isSelf, now));
   return out;
 }
