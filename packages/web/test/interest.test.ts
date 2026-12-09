@@ -32,7 +32,7 @@ describe('interest.ts message interest and context parents', () => {
       messageInterest(msg({ triage: { decision: 'quiet', score: 0.5, loudness: 52, reasons: ['Show'], decidedBy: 'model', feedback: null } })),
     ).toMatchObject({ interesting: true, tone: 'mid', label: 'Show · 52' });
     expect(
-      messageInterest(msg({ reactions: [{ key: '🔥', style: 'unicode', count: 3, identityIds: ['u2', 'u3', 'u4'] }] })),
+      messageInterest(msg({ reactions: [{ key: '🔥', style: 'normal', count: 3, identityIds: ['u2', 'u3', 'u4'] }] })),
     ).toMatchObject({ interesting: true, label: '3 reactions' });
   });
 

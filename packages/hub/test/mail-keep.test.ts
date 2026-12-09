@@ -89,9 +89,9 @@ const bodies = (w: World, id = ACC) => count(w, 'mail_body b JOIN mail_message m
 const mid = (hdr: string, id = ACC) => mailId('mml', id, `m:${hdr}`);
 /** The walk is done and every message has its text. */
 const kept = (w: World, ms = 6 * 3_600_000) => clock.until(() => view(w).walk.complete && view(w).bodies === held(w) && held(w) > 0, ms, 'everything kept');
-const route = (w: World, method: string, path: string, body?: unknown) => {
+const route = async (w: World, method: string, path: string, body?: unknown): Promise<Response> => {
   const url = new URL(`http://hub${path}`);
-  return clock.wait(w.hub.route(new Request(url, { method, ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}) }), url));
+  return (await clock.wait(w.hub.route(new Request(url, { method, ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}) }), url)))!;
 };
 
 /** Mail over five years: Inbox, an Archive mostly older than a year, Sent, Junk, Trash and a folder the hub does not follow. */

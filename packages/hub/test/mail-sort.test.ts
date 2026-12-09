@@ -235,7 +235,7 @@ describe('a sender, over its thread\'s box', () => {
     expect(posts.at(-1)).toEqual({ url: 'https://gardenclub.example/leave?u=1', method: 'POST', body: 'List-Unsubscribe=One-Click', type: 'application/x-www-form-urlencoded' });
     expect(await u.unsubscribe(DEALS.email)).toEqual({ state: 'done', method: 'mailto' });
     const out = w.hub.outbox.views();
-    expect(out.map((o) => [o.to.map((t) => t.email), o.subject])).toEqual([[['leave@dealsdaily.example'], 'stop']]);
+    expect(out.map((o) => [(o.to ?? []).map((t) => t.email), o.subject])).toEqual([[['leave@dealsdaily.example'], 'stop']]);
     expect(await u.unsubscribe(DIGEST.email)).toEqual({ state: 'opened', method: 'link', url: 'https://town.example/prefs' });
     expect(posts).toHaveLength(2);
     expect([NEWS, DEALS, DIGEST].map((s) => u.sender(s.email).chosen?.state)).toEqual(['done', 'done', 'opened']);

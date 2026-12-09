@@ -26,7 +26,7 @@ const jpegtran = async (b: Uint8Array, opts?: PackOpts) => {
 };
 
 /** Inserts a minimal APP1 EXIF segment with the given Orientation (1..8) right after SOI. */
-function withExif(jpg: Uint8Array, orientation: number, bigEndian = false): Uint8Array {
+function withExif(jpg: Uint8Array, orientation: number, bigEndian = false): Uint8Array<ArrayBuffer> {
   const tiff = new Uint8Array(26);
   const view = new DataView(tiff.buffer);
   tiff[0] = bigEndian ? 0x4d : 0x49;

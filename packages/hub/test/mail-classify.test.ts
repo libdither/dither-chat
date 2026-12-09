@@ -229,7 +229,7 @@ describe('in a hub', () => {
   test('"Not a person" sends the thread and the sender to Updates; "This is a person" brings them back; null lets the rules decide', async () => {
     const { hub, route } = await world();
     const t1 = tid(hub, '<t1@x>');
-    const off = await route('PUT', `/api/mail/threads/${t1}/person`, { person: false });
+    const off = (await route('PUT', `/api/mail/threads/${t1}/person`, { person: false }))!;
     expect(off.status).toBe(200);
     expect(((await off.json()) as any).sender).toBe(THEO.email);
     expect(why(hub, '<t1@x>')).toEqual({ class: 'bulk', class_why: 'thread' });

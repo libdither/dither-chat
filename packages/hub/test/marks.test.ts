@@ -57,6 +57,7 @@ function world(before?: (store: Store) => void) {
   const baseClock = new Date();
   baseClock.setDate(baseClock.getDate() - 2);
   baseClock.setHours(12, 0, 0, 0);
+  let clock = baseClock.getTime();
   const w = {
     store,
     triage,
@@ -64,22 +65,27 @@ function world(before?: (store: Store) => void) {
     loud,
     d,
     /** The time of the last message: each comes a minute after the one before. */
-    clock: baseClock.getTime(),
+    get clock() {
+      return clock;
+    },
+    set clock(v: number) {
+      clock = v;
+    },
     conv: (nativeId: string) => store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', nativeId)!.id,
     row: (id: string) => store.one<Record<string, any>>('SELECT * FROM triage WHERE message_id = ?', id)!,
-    mark(id: string, marks: P.TriageMarks, at = w.clock) {
+    mark(id: string, marks: P.TriageMarks, at = clock) {
       const r = votes.mark(id, marks, at);
       loud.fromMark(id, marks, at);
       return r;
     },
     /** A live message, decided as of when it came and kept as main.ts keeps it. */
     async say(conversation: string, author: string, body: string): Promise<{ id: string; dec: Decision }> {
-      w.clock += MIN;
+      clock += MIN;
       const nativeId = `m${++n}`;
-      store.ingest(d, { t: 'message', message: { nativeId, conversation, author, ts: w.clock, body }, live: true });
+      store.ingest(d, { t: 'message', message: { nativeId, conversation, author, ts: clock, body }, live: true });
       const id = store.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', nativeId)!.id;
       if (author === 'me') return { id, dec: null as unknown as Decision };
-      const dec = (await triage.decide(id, w.clock))!;
+      const dec = (await triage.decide(id, clock))!;
       store.setTriage(id, dec, dec.facts);
       return { id, dec };
     },

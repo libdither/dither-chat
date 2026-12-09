@@ -349,9 +349,11 @@ describe('saved on the network, reminders, previews off, its own scheduled messa
     a.command = (cmd: P.AdapterCommand) => {
       seen.push(cmd);
       store.ingest(store.account(MAIN)!, { t: 'message', live: true, message: { ...fact, editedTs: Date.now() } });
-      const p = pending.get(cmd.id);
-      pending.delete(cmd.id);
-      p?.resolve({});
+      if ('id' in cmd) {
+        const p = pending.get(cmd.id);
+        pending.delete(cmd.id);
+        p?.resolve({});
+      }
     };
     try {
       expect((await req('POST', `/api/messages/${mid}/remove-previews`)).status).toBe(200);

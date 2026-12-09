@@ -22,8 +22,8 @@ const adapters = new Map<string, { command: (c: P.AdapterCommand) => void }>();
 const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 
 /** Alice, by her handle on each network. */
-const ALICE: Record<P.Network, string> = { discord: 'alice.chen', signal: '+1 555 0137', whatsapp: '+15550137', matrix: '@alicechen:matrix.org' };
-const identityOf = (net: P.Network) => store.one<{ id: string }>('SELECT id FROM identity WHERE network = ? AND handle = ?', net, ALICE[net])!.id;
+const ALICE: Partial<Record<P.Network, string>> = { discord: 'alice.chen', signal: '+1 555 0137', whatsapp: '+15550137', matrix: '@alicechen:matrix.org' };
+const identityOf = (net: P.Network) => store.one<{ id: string }>('SELECT id FROM identity WHERE network = ? AND handle = ?', net, ALICE[net]!)!.id;
 
 beforeAll(() => {
   store = new Store(join(dir, 'hub.sqlite'), mediaSigner('s'));
@@ -50,12 +50,12 @@ beforeAll(() => {
   people = new People({
     store,
     online: (a) => !offline.has(a),
-    command: <T>(account: string, cmd: { t: 'profile'; who: string } | { t: 'setProfile'; change: { bio?: string } }) =>
+    command: <T>(account: string, cmd: Parameters<ConstructorParameters<typeof People>[0]['command']>[1]) =>
       new Promise<T>((resolve, reject) => {
         const id = crypto.randomUUID();
         asked.push({ account, who: cmd.t === 'profile' ? cmd.who : 'set' });
         pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-        adapters.get(account)!.command({ ...cmd, id });
+        adapters.get(account)!.command({ ...cmd, id } as P.AdapterCommand);
       }),
   });
 });
@@ -165,7 +165,7 @@ test('keepAbout preserves mutualFriends/friends/posts on unasked and light reads
     keepAbout(s, id, acc.id, 'x', {
       bio: 'original bio',
       mutualFriends: ['u2'],
-      posts: [{ id: 'p1', ts: t0, author: 'u1', text: 'hello' }],
+      posts: [{ id: 'p1', url: 'https://x.com/u1/status/p1', ts: t0, author: 'u1', text: 'hello' }],
     }, t0);
 
     // Passive unasked event without mutualFriends/posts keeps them intact.

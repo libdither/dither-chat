@@ -296,7 +296,7 @@ describe('filing', () => {
     // idle() returns once nothing could go within a second: had the archive been held for Undo, it would not have gone.
     await clock.wait(ops.idle());
     const th = threadOnServer(onServer(w, '<s1@x>'));
-    expect(moves(w).map((c) => ({ ...c.input, ids: [...c.input.ids].sort() }))).toEqual([{ ids, threadIds: [th, th], mailboxId: ALL }]);
+    expect<Record<string, unknown>[]>(moves(w).map((c) => ({ ...c.input, ids: [...c.input.ids].sort() }))).toEqual([{ ids, threadIds: [th, th], mailboxId: ALL }]);
     expect(boxesOnServer(w, '<s1@x>')).toEqual([ALL, IMPORTANT, WORK].sort());
     expect(boxesOnServer(w, '<s3@x>')).toEqual([ALL]);
     expect(where(w, '<s1@x>')).toEqual([ALL]);
@@ -306,7 +306,7 @@ describe('filing', () => {
     expect(ops.move({ threadIds: [t], to: 'inbox' })).toEqual({ ok: true, threads: 1, messages: 2 });
     expect(view(w, '<s1@x>').roles).toEqual(expect.arrayContaining(['inbox', 'all']));
     await clock.wait(ops.idle());
-    expect(moves(w).slice(1).map((c) => ({ ...c.input, ids: [...c.input.ids].sort() }))).toEqual([{ ids, threadIds: [th, th], mailboxId: INBOX }]);
+    expect<Record<string, unknown>[]>(moves(w).slice(1).map((c) => ({ ...c.input, ids: [...c.input.ids].sort() }))).toEqual([{ ids, threadIds: [th, th], mailboxId: INBOX }]);
     expect(boxesOnServer(w, '<s1@x>')).toEqual([INBOX, ALL, IMPORTANT, WORK].sort());
     expect(boxesOnServer(w, '<s2@x>')).toEqual([ALL, SENT].sort());
     expect(where(w, '<s1@x>')).toEqual([ALL, INBOX].sort());

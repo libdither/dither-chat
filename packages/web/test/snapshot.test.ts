@@ -7,8 +7,7 @@ const { buildRest, compactEdges, mailRest, MAX_MAIL_BODIES, MAX_MAIL_CHARS, save
 const { applyBootstrapTo, emptyDb } = await import('../src/syncmodel.ts');
 
 const msg = (id: string, ts: number, extra: Record<string, unknown> = {}): any => ({ id, conversationId: 'c', ts, authorId: `idn_${id}`, body: 'x', replyToId: null, reactions: [], attachments: [], embeds: [], ...extra });
-const tl = (key: string, n: number, extra: Record<string, unknown> = {}): any => ({ key, messages: Array.from({ length: n }, (_, i) => msg(`${key}-${i}`, i)), hasMore: true, loading: false, ...extra });
-const ids = new Map([['idn_a-59', { id: 'idn_a-59' }], ['idn_q', { id: 'idn_q' }], ['idn_r', { id: 'idn_r' }], ['idn_unused', { id: 'idn_unused' }]] as any);
+const ids = new Map<string, any>([['idn_a-59', { id: 'idn_a-59' }], ['idn_q', { id: 'idn_q' }], ['idn_r', { id: 'idn_r' }], ['idn_unused', { id: 'idn_unused' }]]);
 
 test('the inbox brings along what its messages quote and who reacted; kept pages are not in the rest', () => {
   const quoted = new Map([['q', msg('q', 0)]]) as any;

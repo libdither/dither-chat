@@ -28,10 +28,6 @@ const settings: Record<string, unknown> = {};
 
 export const stateMock = () => ({
   db,
-  // No hub in a test: what asks one fails, as it does offline.
-  api: async () => {
-    throw new Error('no hub in tests');
-  },
   dataVersion,
   eventHooks: new Set(),
   inbox: { value: [] },
@@ -39,8 +35,6 @@ export const stateMock = () => ({
   pref: (k: string) => settings[k],
   setPrefs: (p: Record<string, unknown>) => void Object.assign(settings, p),
   isSelfIdentity: (id: string | null | undefined) => !!id && selfIds.has(id),
-  api: async () => ({}),
-  toast: () => {},
   changed: () => {},
   patchMessage: () => {},
   loaded: { value: false },

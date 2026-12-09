@@ -5,6 +5,7 @@
 import { expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { namedTags, postProblem, threadNameProblem } from '@dither-chat/protocol';
+import type { MenuEntry } from '../src/ui/ContextMenu.tsx';
 import { db, selfIds, stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
@@ -15,7 +16,7 @@ const account = (id: string, caps: P.Capability[], status = 'online') => ({ id, 
 const conv = (id: string, extra: Partial<P.ConversationView>): P.ConversationView =>
   ({ id, network: 'discord', nativeId: id, shape: 'channel', variant: 'text', name: id, parentId: null, spaceIds: [], participantIds: [], vantages: [{ accountId: 'a1', unread: 0, mentions: 0, lastReadTs: null }], lastMessage: null, lastMessageAt: null, nativeMute: null, ...extra }) as unknown as P.ConversationView;
 const msg = (conversationId: string, extra: Partial<P.MessageView> = {}) => ({ id: 'm1', conversationId, authorId: 'idn_a1', body: 'A long question about lifetimes in async closures that goes on', kind: 'text', deleted: false, threadId: null, ...extra }) as unknown as P.MessageView;
-const labels = (xs: { label?: string }[]) => xs.map((x) => x.label);
+const labels = (xs: MenuEntry[]) => xs.map((x) => ('label' in x ? x.label : undefined));
 
 db.accounts.set('a1', account('a1', ALL));
 db.accounts.set('off', account('off', ALL, 'offline'));
