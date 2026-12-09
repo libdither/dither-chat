@@ -3,6 +3,7 @@
  * the top layer, or with none open leaves the page, but never from where a message is being written.
  */
 import { describe, expect, test } from 'bun:test';
+import { checkEscapeSource } from '../../../scripts/check-escape.ts';
 import { escapeAct } from '../src/escape.ts';
 
 const base = { handled: false, layers: 0, field: 'none' as const, canLeave: true };
@@ -28,5 +29,121 @@ describe('an Escape something took', () => {
   test('goes no further: no layer closed, no page left', () => {
     expect(escapeAct({ ...base, handled: true })).toBe('none');
     expect(escapeAct({ ...base, handled: true, layers: 1 })).toBe('none');
+  });
+});
+
+describe('check-escape static gate', () => {
+  test('checks both single-quoted and double-quoted Escape key checks', () => {
+    const singleBad = `const k = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };`;
+    const doubleBad = `const k = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };`;
+    const doubleGood = `const k = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); close(); } };`;
+    expect(checkEscapeSource('sample.tsx', singleBad)).toHaveLength(1);
+    expect(checkEscapeSource('sample.tsx', doubleBad)).toHaveLength(1);
+    expect(checkEscapeSource('sample.tsx', doubleGood)).toEqual([]);
+  });
+
+  test('requires preventDefault() on the Escape branch itself, not merely in another branch or elsewhere in the file', () => {
+    const otherBranch = `
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submit();
+        } else if (e.key === "Escape") {
+          close();
+        }
+      };
+    `;
+    const earlierIf = `
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Tab') e.preventDefault();
+        if (e.key === 'Escape') close();
+      };
+    `;
+    const switchOtherCase = `
+      const onKey = (e: KeyboardEvent) => {
+        switch (e.key) {
+          case 'Enter':
+            e.preventDefault();
+            return;
+          case "Escape":
+            close();
+            break;
+        }
+      };
+    `;
+    const earlyReturnBeforePrevent = `
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') { close(); return; }
+        e.preventDefault();
+      };
+    `;
+    const conditionalHelper = `
+      const maybeStop = (e: KeyboardEvent) => { if (e.key === 'Enter') e.preventDefault(); };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') { maybeStop(e); close(); }
+      };
+    `;
+    expect(checkEscapeSource('sample.tsx', otherBranch)).toHaveLength(1);
+    expect(checkEscapeSource('sample.tsx', earlierIf)).toHaveLength(1);
+    expect(checkEscapeSource('sample.tsx', switchOtherCase)).toHaveLength(1);
+    expect(checkEscapeSource('sample.tsx', earlyReturnBeforePrevent)).toHaveLength(1);
+    expect(checkEscapeSource('sample.tsx', conditionalHelper)).toHaveLength(1);
+  });
+
+  test('accepts legitimate Escape branches: guard returns, fallthrough preventDefault, logical &&, switch, and unconditional helpers', () => {
+    const guard = `
+      const k = (e: KeyboardEvent) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        close();
+      };
+    `;
+    const fallthrough = `
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === '+') zoom();
+        else if (e.key === 'Escape') clear();
+        else return;
+        e.preventDefault();
+      };
+    `;
+    const logicalAnd = `const k = (e: KeyboardEvent) => e.key === "Escape" && (e.preventDefault(), close());`;
+    const switchGood = `
+      const onKey = (e: KeyboardEvent) => {
+        switch (e.key) {
+          case "Escape":
+            e.preventDefault();
+            close();
+            break;
+        }
+      };
+    `;
+    const helperGood = `
+      const stop = (e: KeyboardEvent) => { e.preventDefault(); e.stopPropagation(); };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') { stop(e); close(); }
+      };
+    `;
+    const annotated = `
+      const onKey = (e: KeyboardEvent) => {
+        // escape: intentionally lets Escape bubble
+        if (e.key === "Escape") note();
+      };
+    `;
+    expect(checkEscapeSource('sample.tsx', guard)).toEqual([]);
+    expect(checkEscapeSource('sample.tsx', fallthrough)).toEqual([]);
+    expect(checkEscapeSource('sample.tsx', logicalAnd)).toEqual([]);
+    expect(checkEscapeSource('sample.tsx', switchGood)).toEqual([]);
+    expect(checkEscapeSource('sample.tsx', helperGood)).toEqual([]);
+    expect(checkEscapeSource('sample.tsx', annotated)).toEqual([]);
+  });
+
+  test('flags Escape listeners registered inside useEffect instead of useLayoutEffect', () => {
+    const inUseEffect = `
+      useEffect(() => {
+        const k = (e: KeyboardEvent) => e.key === "Escape" && (e.preventDefault(), close());
+        window.addEventListener('keydown', k);
+      }, []);
+    `;
+    expect(checkEscapeSource('sample.tsx', inUseEffect).some((p) => p.includes('useEffect'))).toBe(true);
   });
 });

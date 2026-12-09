@@ -1,7 +1,8 @@
 /**
- * Budgets for the web build (docs/perf.md "Budgets"): every chunk's bytes and gzip bytes, and the startup set, what
- * index.html loads before the app runs (its script, modulepreloads and stylesheet). It builds the app with vite.config.ts
- * into a temp dir (packages/web/dist is never touched), about two seconds. Over a budget fails;
+ * Budgets for the web build (docs/perf.md "Budgets"): the startup set (what index.html loads before the app runs),
+ * the total build (all non-map output files, raw and gzip), index.html, and every meaningful lazy/shared chunk
+ * (>= 8 KB raw) so tiny re-export stubs do not cause churn while real regressions are caught. It builds the app with
+ * vite.config.ts into a temp dir (packages/web/dist is never touched), about two seconds. Over a budget fails;
  * `bun scripts/budgets.ts --update` writes new ones (scripts/budgets.ts).
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -77,11 +78,20 @@ test('the service worker keeps the whole build: every chunk, lazy ones and worke
   expect(sw).toMatch(/const BUILD = '[0-9a-f]{12}';/);
 });
 
+/** Non-startup chunks below this raw size (tiny re-export stubs and small helper splits) are covered by `total.*`. */
+const TRACK_MIN_BYTES = 8 * 1024;
+
 test('within budget', () => {
   const measures: Measure[] = [];
   const add = (key: string, s: { bytes: number; gzip: number }) => {
     measures.push({ key: `${key}.bytes`, value: s.bytes, kind: 'bytes' });
     measures.push({ key: `${key}.gzip`, value: s.gzip, kind: 'bytes' });
+  };
+  const cache = new Map<string, { bytes: number; gzip: number }>();
+  const sizeOf = (file: string) => {
+    let s = cache.get(file);
+    if (!s) cache.set(file, (s = sizes(file)));
+    return s;
   };
 
   // The startup set: what index.html has the browser fetch before the app's script runs.
@@ -92,15 +102,26 @@ test('within budget', () => {
     ...html.matchAll(/<link rel="stylesheet"[^>]* href="\/([^"]+)"/g),
   ].map((m) => m[1]);
   const byFile = new Map(output.map((o) => [o.fileName, o]));
-  const set = startup.map((f) => ({ file: f, key: keyOf(byFile.get(f)!) ?? f, ...sizes(f) }));
+  const set = startup.map((f) => ({ file: f, key: keyOf(byFile.get(f)!) ?? f, ...sizeOf(f) }));
+  const startupKeys = new Set(set.map((s) => s.key));
   console.log(['startup set:', ...set.map((s) => `  ${s.key.padEnd(30)} ${s.bytes.toLocaleString('en-US').padStart(10)} ${s.gzip.toLocaleString('en-US').padStart(9)} gzip`)].join('\n'));
   add('startup', { bytes: set.reduce((n, s) => n + s.bytes, 0), gzip: set.reduce((n, s) => n + s.gzip, 0) });
   measures.push({ key: 'startup.files', value: set.length, kind: 'count' });
-  add('html/index.html', sizes('index.html'));
+
+  // Total across every non-map output file (HTML, JS chunks, CSS, workers, WASM), so untracked small chunks cannot grow unseen.
+  const allFiles = output.filter((o) => !o.fileName.endsWith('.map'));
+  add('total', {
+    bytes: allFiles.reduce((n, o) => n + sizeOf(o.fileName).bytes, 0),
+    gzip: allFiles.reduce((n, o) => n + sizeOf(o.fileName).gzip, 0),
+  });
+  add('html/index.html', sizeOf('index.html'));
 
   const keyed = output.map((o) => ({ o, key: keyOf(o) })).filter((x): x is { o: Rollup.OutputChunk | Rollup.OutputAsset; key: string } => !!x.key);
   keyed.sort((a, b) => a.key.localeCompare(b.key));
-  for (const { o, key } of keyed) add(key, sizes(o.fileName));
+  for (const { o, key } of keyed) {
+    const s = sizeOf(o.fileName);
+    if (startupKeys.has(key) || s.bytes >= TRACK_MIN_BYTES) add(key, s);
+  }
 
   const r = checkBudgets('web', measures, { title: 'Budgets: the web build' });
   expect([...r.over, ...r.raisedWithoutReason, ...r.missing]).toEqual([]);

@@ -134,6 +134,7 @@ function placePicture(c: P.ConversationView) {
  * A conversation's picture. Drawn again only when what it shows changes (memoOn): a profile draws its lists again for
  * a name you give someone, and the places' pictures mostly stay (docs/perf.md "Every click").
  */
+// redraws: only rendered by ProfilePane, which reads rev and metaRev so every hub change runs memoOn's look against placePicture(c).
 const PlaceIcon = memoOn(
   'PlaceIcon',
   function PlaceIcon({ c, size = 22 }: { c: P.ConversationView; size?: number }) {

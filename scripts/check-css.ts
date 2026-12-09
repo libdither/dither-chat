@@ -226,10 +226,15 @@ function splitSelectors(s: string): string[] {
   let depth = 0;
   let quote = '';
   let cur = '';
-  for (const ch of s) {
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
     if (quote) {
-      if (ch === quote) quote = '';
-    } else if (ch === '"' || ch === "'") quote = ch;
+      cur += ch;
+      if (ch === '\\' && i + 1 < s.length) cur += s[++i];
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
     else if (ch === '(' || ch === '[') depth++;
     else if (ch === ')' || ch === ']') depth--;
     else if (ch === ',' && depth === 0) {
@@ -243,9 +248,132 @@ function splitSelectors(s: string): string[] {
   return out;
 }
 
+/** Index immediately after the closing `)` matching the `(` at `openIdx`, or -1 if unbalanced. */
+function matchingParenEnd(s: string, openIdx: number): number {
+  let depth = 0;
+  let quote = '';
+  for (let i = openIdx; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < s.length) i++;
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+/** Find the first `:is(...)` or `:where(...)` outside `:not(...)`, attribute selectors `[...]`, and quoted strings. */
+function findDisjunction(s: string): { start: number; innerStart: number; end: number } | null {
+  let bracket = 0;
+  let quote = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < s.length) i++;
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '[') {
+      bracket++;
+      continue;
+    }
+    if (ch === ']') {
+      if (bracket > 0) bracket--;
+      continue;
+    }
+    if (bracket > 0 || ch !== ':' || s[i - 1] === ':') continue;
+    if (s.startsWith(':not(', i)) {
+      const end = matchingParenEnd(s, i + 4);
+      if (end > 0) i = end - 1;
+      continue;
+    }
+    const isMatch = s.startsWith(':is(', i) ? 4 : s.startsWith(':where(', i) ? 7 : 0;
+    if (isMatch) {
+      const end = matchingParenEnd(s, i + isMatch - 1);
+      if (end > 0) return { start: i, innerStart: i + isMatch, end };
+    }
+  }
+  return null;
+}
+
+const MAX_EXPANDED = 256;
+
+/**
+ * Expand `:is(...)` and `:where(...)` disjunctions (outside `:not(...)`, attribute selectors and quoted strings)
+ * into individual selector branches so foreign/global selectors cannot hide beside an own class inside `:is()`/`:where()`.
+ */
+export function expandSelectors(sel: string): string[] {
+  const out: string[] = [];
+  const queue: string[] = [sel.trim()];
+  while (queue.length && out.length < MAX_EXPANDED) {
+    const cur = queue.shift()!;
+    const found = findDisjunction(cur);
+    if (!found) {
+      out.push(cur);
+      continue;
+    }
+    const before = cur.slice(0, found.start);
+    const after = cur.slice(found.end);
+    const parts = splitSelectors(cur.slice(found.innerStart, found.end - 1));
+    if (!parts.length) {
+      out.push(cur);
+      continue;
+    }
+    for (const part of parts) {
+      const left = /[\w-]$/.test(before) && /^[\w-]/.test(part) ? `${before} ${part}` : `${before}${part}`;
+      const next = (/[\w-]$/.test(left) && /^[\w-]/.test(after) ? `${left} ${after}` : `${left}${after}`).trim();
+      if (queue.length + out.length < MAX_EXPANDED) queue.push(next);
+    }
+  }
+  return out;
+}
+
+/** Strip every `:not(...)` (even with nested parens like `:not(:is(.a, .b))`), outside quotes and `[...]`. */
+function stripNot(sel: string): string {
+  let out = '';
+  let bracket = 0;
+  let quote = '';
+  for (let i = 0; i < sel.length; i++) {
+    const ch = sel[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < sel.length) out += sel[++i];
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '[') bracket++;
+    else if (ch === ']' && bracket > 0) bracket--;
+    else if (bracket === 0 && ch === ':' && sel[i - 1] !== ':' && sel.startsWith(':not(', i)) {
+      const end = matchingParenEnd(sel, i + 4);
+      if (end > 0) {
+        i = end - 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
 /** Classes a selector names, outside attribute selectors and strings; :not(.x) excludes rather than names, so it is left out. */
 function classesOf(sel: string): string[] {
-  const plain = sel.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '').replace(/\[[^\]]*\]/g, '').replace(/(["']).*?\1/g, '');
+  const plain = stripNot(sel).replace(/\[[^\]]*\]/g, '').replace(/(["'])(?:[^\\]|\\[\s\S])*?\1/g, '');
   return [...plain.matchAll(/\.(-?[A-Za-z_][\w-]*)/g)].map((m) => m[1]);
 }
 
@@ -253,6 +381,36 @@ function classesOf(sel: string): string[] {
 function topClass(sel: string): string | null {
   const m = /^\.(-?[A-Za-z_][\w-]*)((?::{1,2}[\w-]+(?:\([^)]*\))?)*)$/.exec(sel.trim());
   return m ? m[1] : null;
+}
+
+interface SelectorScopeIssue {
+  kind: 'unscoped' | 'top-clash';
+  selector: string;
+  branch: string;
+  classes: string[];
+  top?: string;
+  others?: string[];
+}
+
+/** Check a single CSS selector (including every branch expanded from `:is()`/`:where()`) for scoping and top-class clashes. */
+export function checkSelectorScope(
+  sel: string,
+  isOwn: (c: string) => boolean,
+  topClasses: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  sheet = '',
+): SelectorScopeIssue[] {
+  const issues: SelectorScopeIssue[] = [];
+  for (const branch of expandSelectors(sel)) {
+    const cs = classesOf(branch);
+    if (!cs.some(isOwn)) {
+      issues.push({ kind: 'unscoped', selector: sel, branch, classes: cs });
+      continue;
+    }
+    const c = topClass(branch);
+    const others = c ? [...(topClasses.get(c) ?? [])].filter((s) => s !== sheet) : [];
+    if (others.length) issues.push({ kind: 'top-clash', selector: sel, branch, classes: cs, top: c!, others });
+  }
+  return issues;
 }
 
 // ------------------------------------------------------------------ the check
@@ -343,10 +501,11 @@ function main() {
   for (const css of sheetTexts.values()) for (const v of declaredVarsInCss(css)) declaredVars.add(v);
   for (const [s, rs] of parsed)
     for (const r of rs)
-      for (const sel of r.selectors) {
-        const c = topClass(sel);
-        if (c) (topClasses.get(c) ?? topClasses.set(c, new Set()).get(c)!).add(s);
-      }
+      for (const sel of r.selectors)
+        for (const branch of expandSelectors(sel)) {
+          const c = topClass(branch);
+          if (c) (topClasses.get(c) ?? topClasses.set(c, new Set()).get(c)!).add(s);
+        }
 
   const scopeProblems: string[] = [];
   const rel = (f: string) => relative(ROOT, f);
@@ -362,18 +521,20 @@ function main() {
     for (const r of parsed.get(sheet)!) {
       if (r.allowed) continue;
       for (const sel of r.selectors) {
-        const cs = classesOf(sel);
-        if (!cs.some(isOwn)) {
-          const shared = cs.length ? `names only classes used outside it (${cs.map((c) => `.${c}`).join(' ')})` : 'names no class';
-          const users = cs.length
-            ? code.filter((f) => !own.has(f) && cs.every((c) => words.get(f)!.has(c))).map(rel).slice(0, 3)
-            : [];
-          scopeProblems.push(`${rel(sheet)}:${r.line}: \`${sel}\` ${shared}${users.length ? `; written in ${users.join(', ')}` : ''}`);
-          continue;
+        for (const issue of checkSelectorScope(sel, isOwn, topClasses, sheet)) {
+          if (issue.kind === 'unscoped') {
+            const cs = issue.classes;
+            const shared = cs.length ? `names only classes used outside it (${cs.map((c) => `.${c}`).join(' ')})` : 'names no class';
+            const users = cs.length
+              ? code.filter((f) => !own.has(f) && cs.every((c) => words.get(f)!.has(c))).map(rel).slice(0, 3)
+              : [];
+            const shown = issue.branch === sel ? `\`${sel}\`` : `\`${sel}\` (branch \`${issue.branch}\`)`;
+            scopeProblems.push(`${rel(sheet)}:${r.line}: ${shown} ${shared}${users.length ? `; written in ${users.join(', ')}` : ''}`);
+          } else {
+            const shown = issue.branch === sel ? `\`.${issue.top}\`` : `\`.${issue.top}\` (via \`${sel}\`)`;
+            scopeProblems.push(`${rel(sheet)}:${r.line}: ${shown} is styled at the top here and in ${issue.others!.map(rel).join(', ')}`);
+          }
         }
-        const c = topClass(sel);
-        const others = c ? [...(topClasses.get(c) ?? [])].filter((s) => s !== sheet) : [];
-        if (others.length) scopeProblems.push(`${rel(sheet)}:${r.line}: \`.${c}\` is styled at the top here and in ${others.map(rel).join(', ')}`);
       }
     }
   }

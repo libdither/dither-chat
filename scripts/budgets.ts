@@ -6,8 +6,9 @@
  *
  * - Over a budget fails. Well under one prints a hint to lower it.
  * - `bun scripts/budgets.ts --update` (or BUDGETS_UPDATE=1 on one of the tests) writes the measured values and new
- *   budgets: bytes get 2% of headroom, counts none. A budget only goes down that way, unless `--reason "why"`
- *   (BUDGETS_REASON) says why it goes up; the reason is written beside it, so it shows in the diff.
+ *   budgets: bytes get 2% of headroom with a minimum floor (512 B raw, 256 B compressed), counts none. A budget only
+ *   goes down that way, unless `--reason "why"` (BUDGETS_REASON) says why it goes up; the reason is written beside it,
+ *   so it shows in the diff.
  * - A budget raised since the base commit (BUDGETS_BASE, else HEAD^1 on GitHub Actions, else the merge base with
  *   origin/main) without a new reason fails. On GitHub Actions, a missing base commit also fails instead of skipping
  *   the raise check.
@@ -26,6 +27,11 @@ const TESTS: Record<string, { cwd: string; file: string }> = {
 const RERUN = 'bun scripts/budgets.ts --update';
 /** Headroom on bytes. Counts get none: the world is the same every run, so any change in a count is a real one. */
 const BYTES_HEADROOM = 0.02;
+/** Minimum byte headroom so tiny shifts (e.g. __BUILD_SUBJECT__ length or mangled import names) do not trip CI. */
+const MIN_BYTES_HEADROOM = 512;
+const MIN_COMPRESSED_HEADROOM = 256;
+
+const byteFloor = (key: string) => (/\.(gzip|zstd)$/.test(key) ? MIN_COMPRESSED_HEADROOM : MIN_BYTES_HEADROOM);
 
 export interface Measure {
   key: string;
@@ -41,10 +47,12 @@ export interface Entry {
 type Section = Record<string, Entry>;
 type File = Record<string, Section | string>;
 
-const allowance = (m: Pick<Measure, 'value' | 'kind'>) => (m.kind === 'bytes' ? Math.ceil(m.value * (1 + BYTES_HEADROOM)) : m.value);
+export const allowance = (m: Pick<Measure, 'key' | 'value' | 'kind'>) =>
+  m.kind === 'bytes' ? Math.max(Math.ceil(m.value * (1 + BYTES_HEADROOM)), m.value + byteFloor(m.key)) : m.value;
 
 /** Well under: below what --update would set by more than the headroom again (bytes), or below at all (counts). */
-const wellUnder = (m: Measure, e: Entry) => (m.kind === 'bytes' ? Math.ceil(m.value * (1 + 2 * BYTES_HEADROOM)) < e.budget : m.value < e.budget);
+export const wellUnder = (m: Measure, e: Entry) =>
+  m.kind === 'bytes' ? m.value + 2 * (allowance(m) - m.value) < e.budget : m.value < e.budget;
 
 function readFile(text: string | null): File {
   return text ? (JSON.parse(text) as File) : {};
@@ -110,6 +118,7 @@ export function checkBudgets(section: string, measures: Measure[], opts: { title
   const file = readFile(text);
   let budgets = sectionOf(file, section);
   const update = process.env.BUDGETS_UPDATE === '1';
+  const applyFloor = process.env.BUDGETS_APPLY_FLOOR === '1';
   const reason = process.env.BUDGETS_REASON?.trim() || undefined;
   const fmt = (n: number) => n.toLocaleString('en-US');
 
@@ -121,8 +130,10 @@ export function checkBudgets(section: string, measures: Measure[], opts: { title
       const fresh = allowance(m);
       if (!old) next[m.key] = { measured: m.value, budget: fresh };
       else if (m.value <= old.budget) {
+        const floored = m.kind === 'bytes' ? m.value + byteFloor(m.key) : m.value;
+        if (applyFloor && reason && old.budget < floored) next[m.key] = { measured: m.value, budget: floored, reason };
         // Down to what the headroom allows, never up while it fits.
-        next[m.key] = fresh < old.budget ? { measured: m.value, budget: fresh } : { ...old, measured: m.value };
+        else next[m.key] = fresh < old.budget ? { measured: m.value, budget: fresh } : { ...old, measured: m.value };
       } else if (reason) next[m.key] = { measured: m.value, budget: fresh, reason };
       else {
         next[m.key] = old;
@@ -202,6 +213,7 @@ if (import.meta.main) {
   const at = args.indexOf('--reason');
   const env: Record<string, string> = { ...(process.env as Record<string, string>) };
   if (args.includes('--update')) env.BUDGETS_UPDATE = '1';
+  if (args.includes('--apply-floor')) env.BUDGETS_APPLY_FLOOR = '1';
   if (at >= 0) env.BUDGETS_REASON = args[at + 1] ?? '';
   let failed = false;
   for (const [name, t] of Object.entries(TESTS)) {

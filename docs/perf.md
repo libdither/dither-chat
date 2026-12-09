@@ -308,7 +308,9 @@ against 539,932).
 
 CI judges counts at 1× on a tenth-size world and never looks at a time, so a slow creep passes every check, and the
 counts at 4× (renders batch differently on a slow CPU) were only ever looked at by hand. So once a night
-`.github/workflows/perf-nightly.yml` runs verify-perf at both throttles and keeps what it measured:
+`.github/workflows/perf-nightly.yml` builds `packages/web/dist` once, runs verify-perf at both throttles (keeping the
+seeded world via `--keep-world`), then runs verify-memory and verify-scroll-up reusing that web build (`--web`) and
+seeded world (`--world`):
 
 ```sh
 bun scripts/verify-perf.ts --scale 1 --runs 5 --warmup 1 --cpu 1,4 --phone-cpu 1,4 --ahead-cpu 1,4 --slow-cpu 4 \
@@ -579,15 +581,19 @@ and time zone. Through the same HTTP and socket paths the web app uses on a cold
 bootstrap's bytes, inside their headroom, but hundreds of fields, and fields have none.
 
 **What the web build weighs** (`packages/web/test/bundle.test.ts`). It runs `vite build` with vite.config.ts into a temp
-dir, then measures bytes and gzip bytes (level 6, as vite prints them) of every chunk, the stylesheet and the workers,
-and of the startup set: what index.html loads before the app runs (its script, its modulepreloads and the stylesheet),
-added up, and how many files that is. Chunks are named by what they stand for, not their hashed file names: `js/entry`,
-a lazy chunk by its module (`js/src/ui/files/PdfView.tsx`, `js/jsqr/dist/jsQR.js`), a shared chunk by the name rolldown
-gave it (`js/shared/startup`).
+dir, then measures bytes and gzip bytes (level 6, as vite prints them) of the startup set (what index.html loads before
+the app runs: its script, its modulepreloads and the stylesheet, added up, and how many files that is), the total build
+(`total.bytes`, `total.gzip`, across every non-map output file), `html/index.html`, every startup-set file, and every
+meaningful lazy/shared chunk (`>= 8 KB` raw). Tiny `< 8 KB` re-export stubs and small helper splits are guarded by
+`total.*` rather than tracked as individual keys so they do not cause churn. Chunks are named by what they stand for,
+not their hashed file names: `js/entry`, a lazy chunk by its module (`js/src/ui/files/PdfView.tsx`,
+`js/jsqr/dist/jsQR.js`), a shared chunk by the name rolldown gave it (`js/shared/startup`).
 
-**Passing.** A value over its budget fails. Bytes have 2% of headroom; counts and fields none. A value well under its
-budget, a measure with no budget yet (a new chunk), or a budget nothing measures any more prints a hint; only the
-new measure fails, until it has a budget.
+**Passing.** A value over its budget fails. Bytes have 2% of headroom with a minimum floor (512 B raw, 256 B compressed
+for `.gzip`/`.zstd`) so tiny shifts (such as `__BUILD_SUBJECT__` length differences or minifier import renames) do not
+trip CI while real regressions fail; counts and fields have no headroom. A value well under its budget, a measure with
+no budget yet (a new chunk), or a budget nothing measures any more prints a hint; only the new measure fails, until it
+has a budget.
 
 ```sh
 bun scripts/budgets.ts                                   # both tests
