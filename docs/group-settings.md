@@ -270,7 +270,7 @@ person picked.
 
 Backing out keeps everything: the picks stay on the people page, and the name with them, so going forward again finds
 both. The rules that need no browser are packages/web/src/groups.ts (tested in packages/web/test/groups.test.ts); the
-pages are packages/web/src/ui/NewGroup.tsx. scripts/verify-groups.ts drives them against a demo hub.
+pages are packages/web/src/ui/NewGroup.tsx. scripts/manual/verify-groups.ts drives them against a demo hub.
 
 The rules the hub keeps:
 
@@ -435,7 +435,7 @@ Checked:
   pins; strangers named; the phone sheet).
 - Adding people: the hub's rules in `packages/hub/test/add-members.test.ts` (who is offered, the fresh look, room,
   pace, Discord's friends-only, Matrix's invites, WhatsApp's line); the picker end to end in
-  `scripts/verify-add-members.ts`; each adapter against its fake (dither-accounts).
+  `scripts/manual/verify-add-members.ts`; each adapter against its fake (dither-accounts).
 
 Not checked against a real network, and worth a look before relying on it:
 

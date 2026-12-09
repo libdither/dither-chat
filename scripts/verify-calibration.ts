@@ -12,49 +12,28 @@
  * Starts its own hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
  */
 import { Database } from 'bun:sqlite';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { launch } from './browser.ts';
+import { startDemoHub, until as waitUntil } from './demo-harness.ts';
 
-const REPO = resolve(import.meta.dir, '..');
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? resolve(args[args.indexOf('--shots') + 1]) : null;
 if (shots) mkdirSync(shots, { recursive: true });
-const data = mkdtempSync(join(tmpdir(), 'dither-calibration-hub-'));
-const port = await new Promise<number>((done) => {
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const p = s.port;
-  s.stop(true);
-  done(p);
-});
-const url = `http://127.0.0.1:${port}`;
-const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
 
 let failed = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {
   if (!ok) failed++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail !== undefined ? `  ${JSON.stringify(detail)}` : ''}`);
 };
-async function until<T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 60_000): Promise<T> {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = await f().catch(() => null);
-    if (v) return v;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(100);
-  }
-}
+const until = <T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 60_000) =>
+  waitUntil(f, { what, timeoutMs: ms });
+
+const hub = await startDemoHub({ prefix: 'dither-calibration-hub-' });
+const { url, dataDir: data } = hub;
 const feed = async () => (await (await fetch(`${url}/api/loudness/feed`)).json()) as P.CalFeedView;
 const pending = async () => ((await (await fetch(`${url}/api/loudness/feed/count`)).json()) as { pending: number }).pending;
-
-const hub = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-  cwd: REPO,
-  env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0' },
-  stdout: 'ignore',
-  stderr: 'inherit',
-});
 const { page: p, close } = await launch();
 /** Where the first visible match is, scrolled into view. */
 const at = async (sel: string) => {
@@ -272,9 +251,7 @@ try {
   console.log(`FAIL ${(e as Error).message}`);
 } finally {
   await close();
-  hub.kill();
-  await hub.exited;
-  rmSync(data, { recursive: true, force: true });
+  await hub.stop();
 }
 console.log(failed ? `${failed} failed` : 'all ok');
 process.exit(failed ? 1 : 0);

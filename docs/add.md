@@ -285,7 +285,7 @@ person get no card, and one message gets at most three. Mail is not covered.
   isn't built for this account yet", or "No connected Discord account here can join this.") and no button.
 
 Code: packages/web/src/invites.ts (which links get a card and what kind they are, tested alone),
-packages/web/src/ui/InviteCard.tsx (the card) and the cache in packages/hub/src/add.ts. scripts/verify-invites.ts tries
+packages/web/src/ui/InviteCard.tsx (the card) and the cache in packages/hub/src/add.ts. scripts/manual/verify-invites.ts tries
 it end to end on a demo hub, where the `addLog` account action says how many lookups each demo account was asked for.
 
 ## Requests on the page (slice B)

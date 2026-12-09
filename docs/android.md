@@ -653,13 +653,13 @@ for an idle screen, and a call's notification redraws its timer every second. It
 `am instrument` restarts the package it targets, which would end the call. Build it with
 `./gradlew :uitest:assembleDebug :uitest:assembleDebugAndroidTest`; the run installs it (`--uitest <outputs dir>`).
 
-`scripts/verify-call-pair.ts` calls between two devices on a hub with real accounts (a lab hub), each a computer
+`scripts/manual/verify-call-pair.ts` calls between two devices on a hub with real accounts (a lab hub), each a computer
 (headless Chromium) or the emulator: the caller presses Call, the other rings (the ring card, or the phone's
 notification, answered from the shade) or joins the voice channel, and it checks both are in, hear each other, the
 ring stopped, and hanging up (from the shade on the phone) ends the call on the hub.
 
 ```sh
-bun scripts/verify-call-pair.ts <hub> --conversation <id> --caller <account>@phone --callee <account>@computer \
+bun scripts/manual/verify-call-pair.ts <hub> --conversation <id> --caller <account>@phone --callee <account>@computer \
   [--mode bridge|direct] [--wav-callee speech.wav] --serial emulator-5584
 ```
 

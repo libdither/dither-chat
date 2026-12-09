@@ -428,19 +428,17 @@ position from before them, and checks each one caught up from where it was kept 
 ## Verifying
 
 - `bun test packages/hub/test/sync.test.ts`
-- `bun scripts/verify-sync.ts <demo hub> [--restart "<command that restarts it>"]`, in a browser: a short drop shows
+- `bun scripts/manual/verify-sync.ts <demo hub> [--restart "<command that restarts it>"]`, in a browser: a short drop shows
   nothing and costs one delta; a message sent meanwhile appears from it; a long drop shows the notice and it goes; a
   send without the hub waits and goes out once; a cold start from the snapshot resumes with a delta; pages opened before
   it are kept, open without the hub at once, and are caught up with a delta when it is back; and a restarted hub is
   caught up from its journal.
-- `bun scripts/verify-sends.ts <demo hub> --stop "<cmd>" --start "<cmd>"`: the hub answers a send with its row at
-  once, and the row names the message; one send is one message, two identical sends stay two; with the answers held
-  back on a slow link, never two on screen; and a send made with the hub stopped survives a reload and goes out once
-  when it is back. `bun test packages/hub/test/sendqueue.test.ts` for [the send queue](#the-send-queue) (order behind a
+- `bun test packages/hub/test/sendqueue.test.ts` for [the send queue](#the-send-queue) (order behind a
   slow send, repeats across a restart, a restart mid-send, blocking heads, holds, the countdown under a fake clock,
   older callers); `bun test packages/hub/test/hardening.test.ts` for each way an outcome is lost (504 `unsure`, never
   sent twice); `bun test packages/web/test/sendrows.test.ts packages/web/test/outbox.test.ts` for the marks, the
-  handover from device copy to hub row, the held line and its countdown, and what a failed POST becomes.
+  handover from device copy to hub row, the held line and its countdown, and what a failed POST becomes; and
+  `bun scripts/verify-offline.ts` / `bun scripts/verify-link.ts` end to end in headless Chromium.
 - `bun scripts/measure-sync.ts <hub> [--open N]` for the table above.
 - `bun scripts/verify-link.ts` for [a bad link](#a-bad-link): starts its own demo hub and proxy, and prints the numbers
   in that section's table. `bun test packages/web/test/hedged.test.ts` for giving up and asking again.

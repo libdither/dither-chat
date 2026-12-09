@@ -94,5 +94,5 @@ box, as it loads) gives it back.
 
 scripts/verify-palette.ts drives it in headless Chromium against a demo hub: each way back, the root's query kept,
 the crumbs, a name to a message, a pasted invite to Join, Add people from the root and from a group's page through to
-an add, keyboard-only runs, a light theme, and a phone. scripts/verify-groups.ts does the same for New group: a group
+an add, keyboard-only runs, a light theme, and a phone. scripts/manual/verify-groups.ts does the same for New group: a group
 on each demo network, Where, the rules before any request, the day's limit, backing out, keys alone, a DM, a phone.

@@ -736,7 +736,7 @@ count X's own.
   one press to both accounts as one entry with a copy, the same press twice posted once, a thread as replies with
   who can reply on the first only, one account refused while the other posts, a delete leaving the other copy;
   drafts, a scheduled post going out at its time as a thread, held when its account was not connected.
-- `scripts/verify-feed-page.ts`: in a real browser on a fresh demo hub, every press real input (and only once
+- `scripts/manual/verify-feed-page.ts`: in a real browser on a fresh demo hub, every press real input (and only once
   nothing moves or covers what it presses): the list, Following merged, a conversation joined, Discover taking turns
   with its reasons, the order swapped from its menu (the same posts, X not asked), Tune (a timeline turned off, put
   back), a feed made, named and deleted, posting as both accounts, a thread with who can reply, a picture,
@@ -748,7 +748,7 @@ count X's own.
   composer open), Activity and its filter, an old link landing on Activity, and a phone (the tabs, the order sheet,
   Tune as a sheet, the composer sheet from the pencil button, the bell, ⋯, a thread in the list's place, Back).
   `--shots <dir>` keeps screenshots.
-- `scripts/verify-x-feed.ts`: against a fresh demo hub in a real browser, on a desktop and a phone, dark and light,
+- `scripts/manual/verify-x-feed.ts`: against a fresh demo hub in a real browser, on a desktop and a phone, dark and light,
   with screenshots (`--shots <dir>`). It checks Activity on the Feed page, the feed by post (your post small, the reply under it, the
   reactions line, the list of who liked and reposted it, the quote, the mention, the follows),
   the bar, nothing sent to X, a profile's posts, counts and that you follow each other, and the decisions.
@@ -773,7 +773,7 @@ count X's own.
   you read comes in read, a Conversation by default and changed by a rule, the gaps doubling to six hours and
   stopping after a quiet week, Follow again starting over, a check waiting while the account is offline, unfollowing
   keeping the chat, nothing sent to X; the routes (follow, state, unfollow, errors, sending refused), on a test clock.
-- `scripts/verify-follow-post.ts`: in a real browser on a fresh demo hub: the bell on a thread from the Feed page,
+- `scripts/manual/verify-follow-post.ts`: in a real browser on a fresh demo hub: the bell on a thread from the Feed page,
   the toast and its View, the chat in the inbox, a reply written later found and unread with its row saying so,
   opening it with the reply marked New and the chat read, Stop Following from the row's menu (no Index there), the
   note, Follow again, and the bell as an icon on a phone. `--shots <dir>` keeps screenshots.
@@ -800,7 +800,7 @@ count X's own.
   quote in its notifications; LessWrong's `p-`/`c-` ids, its article only in a post's thread (and a Substack essay's),
   karma and comment counts, an upvote taken back, repost and a new post refused with nothing sent, comments on a post
   and on a comment, 100,000 characters, no pictures, one press leaving it out; the notifications read-only.
-- `scripts/verify-feed-networks.ts`: in a real browser on a fresh demo hub, desktop and phone: Following mixing the
+- `scripts/manual/verify-feed-networks.ts`: in a real browser on a fresh demo hub, desktop and phone: Following mixing the
   networks, Tune naming each timeline in its network's words, each network's cards (Reddit's title and subreddit,
   Lemmy's community, Substack's publication, Mastodon's warning until Show and a boost) and bar (no Repost on Reddit
   and Lemmy, Favourite and Boost, Restack), an upvote reaching Reddit once, a Reddit thread's tree and Continue this

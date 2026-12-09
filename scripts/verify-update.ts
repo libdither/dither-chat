@@ -17,29 +17,15 @@
  */
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { launch, type Page } from './browser.ts';
+import { resolveWebDist, startDemoHub } from './demo-harness.ts';
 
-const args = process.argv.slice(2);
-const root = resolve(import.meta.dir, '..');
-const webArg = args.includes('--web') ? resolve(args[args.indexOf('--web') + 1]) : null;
 const work = mkdtempSync(join(tmpdir(), 'dither-verify-update-'));
 const data = join(work, 'data');
 mkdirSync(data, { recursive: true, mode: 0o700 });
 
-const srcDist = webArg ?? join(root, 'packages/web/dist');
-if (!webArg) {
-  const b = Bun.spawnSync(['bun', 'run', 'web:build'], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
-  if (b.exitCode !== 0) throw new Error(`web:build failed:\n${b.stderr.toString()}`);
-}
-
-const port = await new Promise<number>((done) => {
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const p = s.port;
-  s.stop(true);
-  done(p);
-});
-const base = `http://127.0.0.1:${port}`;
+const srcDist = await resolveWebDist();
 
 let builds = 0;
 const originalSw = readFileSync(join(srcDist, 'sw.js'), 'utf8');
@@ -53,33 +39,15 @@ function makeWebRelease(): { id: string; dir: string } {
   return { id, dir };
 }
 
-let hub: ReturnType<typeof Bun.spawn> | undefined;
-async function startHub(webDir: string) {
-  hub = Bun.spawn(
-    ['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', '--web', webDir],
-    {
-      cwd: root,
-      env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0', DITHER_CATEGORY_MODEL: 'keyword' },
-      stdout: 'ignore',
-      stderr: 'pipe',
-    },
-  );
-  for (let i = 0; i < 400; i++) {
-    if (await fetch(`${base}/api/health`).then((r) => r.ok, () => false)) return;
-    await Bun.sleep(50);
-  }
-  throw new Error('the demo hub did not start');
-}
-
-async function stopHub() {
-  if (!hub) return;
-  hub.kill('SIGTERM');
-  await hub.exited;
-  hub = undefined;
-}
-
 const r1 = makeWebRelease();
-await startHub(r1.dir);
+const hub = await startDemoHub({
+  workDir: work,
+  dataDir: data,
+  web: r1.dir,
+  env: { DITHER_CATEGORY_MODEL: 'keyword' },
+  stderr: 'pipe',
+});
+const base = hub.url;
 const serviceToken = readFileSync(join(data, 'api.token'), 'utf8').trim();
 
 let failed = 0;
@@ -336,8 +304,8 @@ try {
   if (!(await a.eval<boolean>(`document.querySelector('.composer textarea').value.trim() !== ''`))) await type(a, 'busy in a');
   t = await mark(a);
   const r7 = makeWebRelease();
-  await stopHub();
-  await startHub(r7.dir);
+  await hub.kill('SIGTERM');
+  await hub.restart({ web: r7.dir });
   await a.until(`!!document.querySelector('.update-bar')`, 30000).then(
     () => check('a restarted hub with a new build reconnects and shows the bar', true),
     () => check('a restarted hub with a new build reconnects and shows the bar', false),
@@ -349,7 +317,7 @@ try {
   check('no script errors', !errors.length, errors);
 } finally {
   await close();
-  await stopHub();
+  await hub.stop();
   rmSync(work, { recursive: true, force: true });
 }
 console.log(failed ? `${failed} failed` : 'all passed');

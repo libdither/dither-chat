@@ -7,22 +7,9 @@
  * Starts its own hub behind the login, on a free port with a throwaway data dir (scripts/hub-login.ts).
  * DITHER_WEB_DIST serves another web build.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import { launch } from './browser.ts';
+import { startDemoHub } from './demo-harness.ts';
 import { prepareLogin, THROWAWAY_PASSWORD } from './hub-login.ts';
-
-const REPO = resolve(import.meta.dir, '..');
-const data = mkdtempSync(join(tmpdir(), 'dither-login-hub-'));
-const port = await new Promise<number>((done) => {
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const p = s.port;
-  s.stop(true);
-  done(p);
-});
-const url = `http://127.0.0.1:${port}`;
-const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
 
 let failed = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {
@@ -30,17 +17,12 @@ const check = (ok: unknown, what: string, detail?: unknown) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail !== undefined ? `  ${JSON.stringify(detail)}` : ''}`);
 };
 
-await prepareLogin(data);
-const hub = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-  cwd: REPO,
-  env: { ...process.env, DITHER_CALENDAR_URL: 'off' },
-  stdout: 'ignore',
-  stderr: 'inherit',
+const hub = await startDemoHub({
+  prefix: 'dither-login-hub-',
+  demo: false,
+  beforeStart: ({ dataDir }) => prepareLogin(dataDir),
 });
-for (let i = 0; i < 200; i++) {
-  if (await fetch(`${url}/api/health`).then((r) => r.ok, () => false)) break;
-  await Bun.sleep(50);
-}
+const { url } = hub;
 
 const { page: p, close } = await launch();
 /** The middle of the first visible match, and what the page would hit there. */
@@ -76,9 +58,7 @@ try {
   check(false, 'ran to the end', String(e));
 } finally {
   await close();
-  hub.kill();
-  await hub.exited;
-  rmSync(data, { recursive: true, force: true });
+  await hub.stop();
 }
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

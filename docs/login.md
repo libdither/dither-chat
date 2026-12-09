@@ -79,7 +79,7 @@ Who sends it:
 | the deployer (`packages/deploy`, [deploy.md](deploy.md)) | `/api/health` (`gapRestarts`), `/api/bootstrap`, `/api/notices`, `/api/calls`, from `$DITHER_DEPLOY_HUB_DATA/api.token` |
 | this CLI (`accounts`, `add`, `remove`, `action`, `log`) | from the data dir above |
 | dither-calendar ([calendar.md](calendar.md)) | the bootstrap, the live socket, a conversation's messages; its own `DITHER_CALENDAR_HUB_TOKEN_FILE`, else the usual data dir on its live service |
-| scripts that run a throwaway hub that is not a demo world (`verify-e2ee`, `verify-telegram-approve`, `verify-accounts-matrix`) | `scripts/hub-login.ts`: a password and a token in the throwaway data dir, and the browser signs in |
+| scripts that run a throwaway hub that is not a demo world (`scripts/manual/verify-e2ee.ts`, `scripts/manual/verify-telegram-approve.ts`, `scripts/manual/verify-accounts-matrix.ts`) | `scripts/hub-login.ts`: a password and a token in the throwaway data dir, and the browser signs in |
 | `scripts/clicks.ts`, the call lab (`scripts/call-lab.ts`, its config's `dataDir`) | the token of the hub they read; a browser they drive gets a session from `POST /api/sessions` (the token only), set as its cookie. The lab hub needs a password set |
 
 The Android app's own requests (a reply from a notification, push registration, uploads, a notification's picture)

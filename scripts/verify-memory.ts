@@ -20,10 +20,11 @@
  * Nothing is sent, deleted or changed on the hub: the app's visits (POST /api/usage) are answered in the page, as
  * verify-response.ts does, so the hub's rankings stay where they were and every round meets the same world.
  */
-import { appendFileSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launch, type Page } from './browser.ts';
+import { resolveWebDist, startDemoHub, until as waitUntil } from './demo-harness.ts';
 import { seedWorld } from './perf-world.ts';
 
 const argv = process.argv.slice(2);
@@ -31,7 +32,6 @@ const opt = (name: string, dflt: string) => {
   const i = argv.indexOf(`--${name}`);
   return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
 };
-const root = join(import.meta.dir, '..');
 /** Rounds at a desktop's size; the first `FIRST` are the warm-up, and growth is counted from there to the last. */
 const CYCLES = Number(opt('cycles', '6'));
 const FIRST = Number(opt('first', '2'));
@@ -95,54 +95,30 @@ const known: Record<string, { growth: number; why: string }> = existsSync(KNOWN_
 // ------------------------------------------------------------------ the app, the world, the hub
 
 const work = mkdtempSync(join(tmpdir(), 'dither-memory-'));
-const running: { hub?: ReturnType<typeof Bun.spawn> } = {};
 process.on('exit', () => {
-  running.hub?.kill();
   if (KEEP) console.log(`kept ${work}`);
   else rmSync(work, { recursive: true, force: true });
 });
 const t0 = performance.now();
 const secs = () => ((performance.now() - t0) / 1000).toFixed(1);
 
-let web = opt('web', '');
-const build = web
-  ? Promise.resolve()
-  : (async () => {
-      web = join(work, 'web');
-      const b = Bun.spawn(['bunx', '--bun', 'vite', 'build', '--outDir', web, '--emptyOutDir'], { cwd: join(root, 'packages/web'), stdout: 'ignore', stderr: 'pipe' });
-      const err = await new Response(b.stderr).text();
-      if ((await b.exited) !== 0) throw new Error('web build failed:\n' + err);
-    })();
+const build = resolveWebDist({ web: opt('web', '') || null, argv, build: 'if-missing', outDir: join(work, 'web') });
 build.catch(() => {});
 const data = join(work, 'data');
 const world = seedWorld(data, { scale: SCALE });
 console.log(`seeded in ${(world.ms / 1000).toFixed(1)} s:`, JSON.stringify(world.counts));
 
-// A port of its own: other checks and hubs run beside this one.
-const l = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-const PORT = l.port;
-l.stop(true);
-const base = `http://127.0.0.1:${PORT}`;
-const getJson = async (path: string) => {
-  const r = await fetch(base + path);
-  if (!r.ok) throw new Error(`${path}: ${r.status}`);
-  return r.json() as Promise<any>;
-};
-async function until(fn: () => Promise<boolean>, ms: number, what: string) {
-  const end = Date.now() + ms;
-  while (!(await fn().catch(() => false))) {
-    if (Date.now() > end) throw new Error(what);
-    await Bun.sleep(200);
-  }
-}
-await build;
-const log = openSync(join(work, 'hub.log'), 'a');
-running.hub = Bun.spawn(['bun', join(root, 'packages/hub/src/main.ts'), '--demo', '--data', data, '--port', String(PORT), '--host', '127.0.0.1', '--web', web], {
-  env: { ...process.env, DITHER_DEMO_CHATTER: '0', DITHER_CALENDAR_URL: 'off' },
-  stdout: log,
-  stderr: log,
+const web = await build;
+const hub = await startDemoHub({
+  workDir: work,
+  dataDir: data,
+  web,
+  logFile: join(work, 'hub.log'),
+  readyTimeoutMs: 30_000,
 });
-await until(async () => (await fetch(`${base}/api/health`)).ok, 30_000, 'the hub did not start');
+const base = hub.url;
+const getJson = (path: string) => hub.json(path);
+const until = (fn: () => Promise<boolean>, ms: number, what: string) => waitUntil(fn, { what, timeoutMs: ms, intervalMs: 200 });
 await until(async () => (await getJson('/api/bootstrap')).accounts.every((a: any) => a.status === 'online'), 30_000, 'demo accounts not online');
 // The demo world settles for a few seconds after its accounts come online: until its journal stands still.
 {
@@ -160,7 +136,7 @@ console.log(`hub up on a port of its own at ${secs()} s`);
 
 /** The hub's resident memory, from /proc (MB): it has no endpoint for its heap. Printed only. */
 function hubMemory() {
-  const pid = running.hub?.pid;
+  const pid = hub.pid;
   const s = pid ? (() => {
     try {
       return readFileSync(`/proc/${pid}/status`, 'utf8');
@@ -480,6 +456,7 @@ try {
   console.log(readFileSync(join(work, 'hub.log'), 'utf8').split('\n').slice(-15).join('\n'));
 }
 const hubAfter = hubMemory();
+await hub.stop();
 
 const rows: { pass: string; k: string; first: number; last: number; growth: number; perRound: string; allowed: number | null; verdict: string }[] = [];
 for (const ps of passes) {

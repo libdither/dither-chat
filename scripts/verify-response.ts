@@ -35,6 +35,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { launch, type Page } from './browser.ts';
+import { buildWebDist, cleanDemoEnv, freePort, until as waitUntil } from './demo-harness.ts';
 import { seedWorld } from './perf-world.ts';
 
 const argv = process.argv.slice(2);
@@ -77,11 +78,8 @@ let web = opt('web', '');
 const build = web
   ? Promise.resolve()
   : (async () => {
-      web = join(work, 'web');
       // Not minified, so a component reads as its own name.
-      const b = Bun.spawn(['bunx', '--bun', 'vite', 'build', '--outDir', web, '--emptyOutDir', '--minify', 'false'], { cwd: join(root, 'packages/web'), stdout: 'ignore', stderr: 'pipe' });
-      const err = await new Response(b.stderr).text();
-      if ((await b.exited) !== 0) throw new Error('web build failed:\n' + err);
+      web = await buildWebDist(join(work, 'web'), { minify: false });
     })();
 // The world is seeded once and settled by a first hub; each page then gets a hub of its own on a copy of it, so what
 // one page's clicks change (a chat read, a rule) is not there for the next, and a page reads the same in any part.
@@ -91,25 +89,17 @@ await build;
 let base = '';
 let hubs = 0;
 const getJson = async (path: string) => (await fetch(`${base}${path}`)).json() as Promise<any>;
-async function until(fn: () => Promise<boolean>, ms: number, what: string) {
-  const end = Date.now() + ms;
-  while (!(await fn().catch(() => false))) {
-    if (Date.now() > end) throw new Error(what);
-    await Bun.sleep(200);
-  }
-}
+const until = (fn: () => Promise<boolean>, ms: number, what: string) => waitUntil(fn, { what, timeoutMs: ms, intervalMs: 200 });
 /** A hub on `dir` at a port of its own (a new address, so the page keeps nothing from the last), ready and still. */
 async function startHub(dir: string) {
   if (running.hub) running.hub.kill(), await running.hub.exited;
-  const l = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const port = l.port;
-  l.stop(true);
+  const port = freePort();
   base = `http://127.0.0.1:${port}`;
   const log = openSync(join(work, `hub-${++hubs}.log`), 'a');
   running.hub = Bun.spawn(['bun', join(root, 'packages/hub/src/main.ts'), '--demo', '--data', dir, '--port', String(port), '--host', '127.0.0.1', '--web', web], {
     // The inbox in the same order in every run: sorted by the learned order's mean, not a sample of it that changes
     // with the clock (ranker.ts), so each page clicks the same rows.
-    env: { ...process.env, DITHER_DEMO_CHATTER: '0', DITHER_CALENDAR_URL: 'off', DITHER_INBOX_EXPLORE: '0' },
+    env: cleanDemoEnv({ DITHER_INBOX_EXPLORE: '0' }),
     stdout: log,
     stderr: log,
   });

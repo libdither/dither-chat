@@ -78,10 +78,11 @@
  * --only=in-thread,composer runs just those parts of the plain run (phone, desktop, classification, filing, html,
  * search, in-thread, composer), in the run's own order: for working on one part. A change is checked with the whole run.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { launch } from './browser.ts';
+import { startDemoHub } from './demo-harness.ts';
 
 const args = process.argv.slice(2);
 const withHtml = args.includes('--html');
@@ -90,35 +91,13 @@ const protonRun = args.includes('--proton');
 const gmailRun = args.includes('--gmail');
 const PARTS = ['phone', 'desktop', 'classification', 'filing', 'html', 'search', 'in-thread', 'composer'] as const;
 const only = args.find((a) => a.startsWith('--only='))?.slice(7).split(',');
-const plain = args.filter((a) => !a.startsWith('--'));
+const plain = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--web');
 for (const o of only ?? []) if (!(PARTS as readonly string[]).includes(o)) throw new Error(`--only: no part "${o}" (${PARTS.join(', ')})`);
 /** A demo hub of its own when no address is given: a free port, a throwaway data dir, the mail the flags ask for. */
-const own = /^https?:/.test(plain[0] ?? '') ? null : await ownHub();
+const seeded = { ...(bigRun && { DITHER_DEMO_MAIL_BIG: '1' }), ...(protonRun && { DITHER_DEMO_MAIL_PROTON: '1' }), ...(gmailRun && { DITHER_DEMO_MAIL_GMAIL: '1' }) };
+const own = /^https?:/.test(plain[0] ?? '') ? null : await startDemoHub({ prefix: 'dither-mail-hub-', env: seeded });
 const base = own?.url ?? plain[0]!;
 const shots = own ? plain[0] : plain[1];
-async function ownHub() {
-  const data = mkdtempSync(join(tmpdir(), 'dither-mail-hub-'));
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const port = s.port;
-  s.stop(true);
-  const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
-  const seeded = { ...(bigRun && { DITHER_DEMO_MAIL_BIG: '1' }), ...(protonRun && { DITHER_DEMO_MAIL_PROTON: '1' }), ...(gmailRun && { DITHER_DEMO_MAIL_GMAIL: '1' }) };
-  const proc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-    cwd: resolve(import.meta.dir, '..'),
-    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0', ...seeded },
-    stdout: 'ignore',
-    stderr: 'inherit',
-  });
-  // A run that throws on its way (the demo mail not as seeded, a page that never gets there) leaves no hub behind.
-  process.on('exit', () => proc.kill());
-  const url = `http://127.0.0.1:${port}`;
-  const end = Date.now() + 60_000;
-  while (!(await fetch(`${url}/api/health`).then((r) => r.ok, () => false))) {
-    if (Date.now() > end || proc.exitCode !== null) throw new Error('the demo hub did not answer');
-    await Bun.sleep(200);
-  }
-  return { url, stop: async () => (proc.kill(), await proc.exited, rmSync(data, { recursive: true, force: true })) };
-}
 /** Whether the plain run does this part: all of them, unless --only names some. */
 const runs = (part: (typeof PARTS)[number]) => !only || only.includes(part);
 if (shots) mkdirSync(shots, { recursive: true });

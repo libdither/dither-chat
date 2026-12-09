@@ -171,12 +171,7 @@ installing installs no native binary.
   text file, a gzip bomb, a big PDF), the walk and its cursor, and `/media` serving the found type with the same
   protections.
 - `packages/web/test/files.test.ts`: the guess before the hub has looked, the card's words, CSV parsing, highlighting.
-- `bun scripts/verify-viewers.ts <demo hub> <dir>`: the demo's files (`packages/hub/src/demo.ts`: a text log, a Rust
-  file Discord mislabels, Markdown and JSON sent as octet-stream, a CSV, a ZIP, an SVG with a script in it, the PDF,
-  and a spreadsheet with no viewer), each opened from its card at desktop width and at 390 px, with screenshots; that a
-  card updates by itself; that no viewer loads before a file is opened; that nothing in a Markdown file or an SVG runs
-  or loads by itself; no page errors and nothing wider than a phone's screen.
-- `scripts/verify-desk.ts` covers Open File from the viewer and a click on a file with no viewer.
+- `scripts/manual/verify-desk.ts` covers Open File from the viewer and a click on a file with no viewer.
 - `packages/hub/test/jxl.test.ts`: telling a JPEG XL by its bytes and its size, the packer over a cache (what it packs
   and leaves), JPEGs back byte for byte, `/media` answering a device with and without JPEG XL, and a JPEG XL attached
   going out as a JPEG, and `?as=` (what a picture is, each form, the names, refusals). The parts that run cjxl and djxl

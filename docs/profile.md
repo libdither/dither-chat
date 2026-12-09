@@ -196,7 +196,7 @@ shown. Each has its account's name, network and handle in the bar, and a row of 
 ringed, the one shown ticked. Swipe, click one in the row or use the arrow keys to page through them; **Use this
 picture** shows the one in view (the main account's is `{ picture: null }`), and the tick moves to it once the hub has
 it (viewer.ts `choose`). Helpers in `namechoices.ts`, the hero's name in `ui/HeroName.tsx`; checked end to end, on a
-computer and on a phone, by `scripts/verify-name-picture.ts` on the `multiaccount` demo.
+computer and on a phone, by `scripts/manual/verify-name-picture.ts` on the `multiaccount` demo.
 
 ### Your own bio
 
@@ -360,7 +360,7 @@ phone networks have no direction, so half of it is empty, and it reads heavier t
 card is gone: each connection is a line under the account of theirs it is with, in Accounts, which holds one line per
 account of yours.
 
-Checked by `scripts/verify-profile-relationships.ts` against a fresh demo hub, on a desktop and a phone, and by
+Checked by `scripts/manual/verify-profile-relationships.ts` against a fresh demo hub, on a desktop and a phone, and by
 `packages/web/test/connections.test.ts` and `packages/hub/test/links.test.ts`.
 
 ### Message counts

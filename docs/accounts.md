@@ -68,7 +68,7 @@ page as `accountsManager` in the bootstrap, each sync and a live event of that n
   side reads only its own and the shared layers (`interfaceTrouble`), so a stopped Calendar API neither marks mail
   broken nor holds its calls.
 - **A demo world** has a stand-in manager (`DemoManager`): its mail and notices accounts, a Google account whose mail
-  the hub may not read (to ask for), dither-accounts' kinds, and requests that wait. `scripts/verify-accounts.ts` walks
+  the hub may not read (to ask for), dither-accounts' kinds, and requests that wait. `scripts/manual/verify-accounts.ts` walks
   it in headless Chromium.
 
 ## Adding mail
@@ -184,7 +184,7 @@ docs/telegram.md) through `POST /api/accounts/<id>/action`, and works only while
 
 Refusals (expired, already used, not a sign-in, a session too new to end others) are shown as the extractor words
 them. `hash` is an opaque string: Telegram's 64-bit ids may be negative. On the Android app the WebView asks for the
-camera the way calls do (`MainActivity.onPermissionRequest`). `scripts/verify-telegram-approve.ts` runs all of it
+camera the way calls do (`MainActivity.onPermissionRequest`). `scripts/manual/verify-telegram-approve.ts` runs all of it
 against a throwaway manager with the fake Telegram and a fake camera; never point it at a real account.
 
 ## Accounts the manager holds
@@ -244,7 +244,7 @@ it is. Bump the number when an event or command changes in a way the other side 
 ## Not done
 
 - **Calls, the Discord live view, Signal and WhatsApp linking** go through the same events and commands. They are
-  verified only with the Matrix testbed (`scripts/verify-accounts-matrix.ts`) and the fake chat extractor
+  verified only with the Matrix testbed (`scripts/manual/verify-accounts-matrix.ts`) and the fake chat extractor
   (`test/remote.test.ts`), never on a live account.
 - **The adapters still have a copy here** (`packages/adapter-*`) until dither-accounts is published, so this repo
   runs on its own. The hub prefers dither-accounts' copy when it is next to this checkout; `accounts-sync.ts --check`

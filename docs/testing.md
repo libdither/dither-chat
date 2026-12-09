@@ -374,7 +374,9 @@ knip follows static imports from each package's entry points in knip.json: its m
 Discord lab's scripts (the sandbox reads them by path), and in the web app every module it loads with `import()`. A
 module loaded that way is kept in a variable and read later (`typeof import('./CallPanel.tsx')`, `p?.CallPanel`), which
 knip cannot follow, so its exports would all look unused: a new lazily loaded module goes into the web app's `entry`
-list.
+list. Manual, live-account, and hardware verification scripts live under `scripts/manual/` (`scripts/manual/README.md`)
+and are excluded from `knip.json` so unrun probes do not keep unused exports alive, while still typechecked by
+`scripts/tsconfig.json`.
 
 The compiler reports the rest: tsconfig.base.json has `noUnusedLocals`, so an unused import, variable, function or
 private member fails `bun run typecheck` (the adapters' tsconfigs turn it off, for the same reason as above). An export
@@ -393,6 +395,11 @@ settings from those variables, and a test that starts a hub passes its environme
 demo hub, a lab, a replay) ran the tests on other settings than CI's: with DITHER_MEDIA_ALLOW_PRIVATE=1 three of the
 media fetcher's address-guard tests failed. A test that needs a setting sets it. `DITHER_TEST_KEEP_ENV=1` keeps them,
 to try a test on a setting on purpose.
+
+CI browser verification scripts share `scripts/demo-harness.ts` (`startDemoHub`, `until`, `cleanDemoEnv`), which
+strips stray `DITHER_*` variables in the same way (defaulting `DITHER_DEMO_CHATTER=0` and `DITHER_CALENDAR_URL=off`),
+reuses `--web <dir>` or a prebuilt `packages/web/dist` when present, allocates a free loopback port and temporary data
+directory, and guarantees subprocess and temp-dir cleanup on `stop()`, `exit`, `SIGINT`, and `SIGTERM`.
 
 ## Stylesheets
 
