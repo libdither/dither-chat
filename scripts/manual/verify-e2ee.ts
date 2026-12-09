@@ -2,7 +2,7 @@
  * Encryption through the real hub and PWA, against the local testbed only: a temporary data dir,
  * a temporary zyan device, alice as the other client, headless Chromium as you.
  *   DITHER_TESTBED_PORT=... bun packages/adapter-matrix/testbed/testbed.ts up
- *   bun scripts/verify-e2ee.ts [screenshot-dir]
+ *   bun scripts/manual/verify-e2ee.ts [screenshot-dir]
  * DITHER_WEB_DIST: serve that build of the PWA (e.g. one made with vite build --outDir /tmp/...).
  *
  * The hub reaches the homeserver through a proxy that the script breaks on purpose (testbed/flaky.ts),

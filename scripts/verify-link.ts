@@ -1,6 +1,6 @@
 /**
  * The app over a bad link (docs/sync.md, "A bad link"), in headless Chromium against a demo hub of its own, with a TCP
- * proxy between them that this steers (scripts/link-proxy.ts). verify-sync.ts and verify-offline.ts take the network
+ * proxy between them that this steers (scripts/link-proxy.ts). scripts/manual/verify-sync.ts and verify-offline.ts take the network
  * away and give it back; this covers what a phone meets instead:
  *
  *   1. a stalled socket: the live socket stays open and nothing crosses it (a phone that slept, a NAT that forgot it).

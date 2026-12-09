@@ -374,6 +374,11 @@ DELETE /api/uploads/transforms/:jobId      cancels and kills the process group
   Sending, kept on the hub.
 - `packages/web/test/camera.test.ts`: where a flip goes, what a recording is saved as, names, which picks open the
   send screen.
+- `scripts/manual/verify-attach.ts`: the phone's attaching at 390x844 against a demo hub of its own, with Chromium's fake
+  cameras: + → Photos & videos → the send screen → a caption → send, as exactly one message with the image, its
+  upload begun before send; three photos with the strip, pick, remove and × back; a file over the limit; the camera's
+  flip, shutter and a held video, each sent; the fallback when the camera is refused or missing. The file chooser is
+  answered over DevTools.
 - **In the Android app, on the Android 15 emulator** (AVD `dither35`, run `-read-only`, a debug build installed
   under its own id beside the real one, the page driven over its WebView's DevTools and the system screens with
   `adb input`, against a demo hub through `adb reverse`), 2026-11-10:

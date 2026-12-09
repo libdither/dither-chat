@@ -12,7 +12,7 @@ Code: `packages/hub/src/matches.ts` (the engine), `matches-worker.ts` (runs it o
 `samepeople.ts` (`SameMatches`: the list, decisions, merging, jev; `ProfileCollector`: collecting profiles),
 `packages/protocol/src/matches.ts` (the types), `packages/web/src/same/` (the page, picture hashing, the review's
 merge sets), `packages/web/src/ui/SameBox.tsx` (the profile card). Tests: `packages/hub/test/matches.test.ts`,
-`packages/web/test/same.test.ts`; end to end, `scripts/verify-same-person.ts`.
+`packages/web/test/same.test.ts`; end to end, `scripts/manual/verify-same-person.ts`.
 
 ## A side
 

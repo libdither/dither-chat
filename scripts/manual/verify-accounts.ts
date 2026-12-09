@@ -5,7 +5,7 @@
  * kinds side by side, adds a Proton Mail account (which then asks you to sign in), and asks to add a kind it may not
  * yet; then the list at a phone's width, and in the light theme.
  *
- *   bun scripts/verify-accounts.ts http://127.0.0.1:8497 [/tmp/shots]
+ *   bun scripts/manual/verify-accounts.ts http://127.0.0.1:8497 [/tmp/shots]
  * The hub must be a fresh demo hub (--demo) with its own data dir: this adds an account and asks for access.
  */
 import { mkdirSync } from 'node:fs';

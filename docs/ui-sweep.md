@@ -14,7 +14,7 @@ Screenshots are in `/tmp/dither-sweep/` (not in the repo):
   theme picker, new message, rail sort menu, Organize, an open folder, image viewer, voice channel, focus rings,
   every settings section, hub unreachable, a send while offline, person menu).
 - `before/phone/`, `after/phone/`, `before/menus/`, `after/menus/`, `after/inbox/`: the screenshots
-  `verify-phone.ts`, `verify-menus.ts` and `verify-inbox.ts` save (sheets, the details panel, swipe states).
+  `scripts/manual/verify-phone.ts`, `scripts/manual/verify-menus.ts` and the earlier inbox probe save (sheets, the details panel, swipe states).
 - `before/real-matrix-*.png`: a Matrix account on a throwaway hub without `--demo` (a fake account pointed at a
   closed port), for the error state, the "Needs attention" block and the Encryption section, which demo accounts
   never show; and the empty inbox, people list and directory of a hub with no data.
@@ -70,7 +70,7 @@ No console errors or warnings on any route at any size (the only errors were the
 ## Verified
 
 - `bun test` (602 pass), `bunx tsc --noEmit -p packages/web`.
-- `scripts/verify-phone.ts`, `verify-menus.ts`, `verify-inbox.ts`, `verify-sync.ts`, each on its own fresh demo hub: all
+- `scripts/manual/verify-phone.ts`, `scripts/manual/verify-menus.ts`, `scripts/manual/verify-sync.ts` (and the earlier inbox probe), each on its own fresh demo hub: all
   passed.
 - `themes.test.ts` now also checks the rail's icons on their buttons, on the rail, and hovered or selected, in every
   theme.

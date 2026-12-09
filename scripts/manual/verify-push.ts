@@ -1,7 +1,7 @@
 /**
  * The browser half of Web Push, with no phone: real permission and subscribe if this Chromium can reach a relay,
  * then a push handed to the service worker over DevTools, checked as a real notification.
- *   bun scripts/verify-push.ts https://host:port <ca.crt>
+ *   bun scripts/manual/verify-push.ts https://host:port <ca.crt>
  */
 import { launch } from '../browser.ts';
 

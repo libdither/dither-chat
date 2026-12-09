@@ -6,7 +6,7 @@
  * Stop Following from the row's menu stops the checks, the chat staying with a note; a phone keeps the bell, as an
  * icon.
  *
- *   bun scripts/verify-follow-post.ts [--port <port>] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
+ *   bun scripts/manual/verify-follow-post.ts [--port <port>] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
  *
  * Builds the web app unless --web names a build. Every press is real input (DevTools Input events). The hub's first
  * check comes 1.5 s after following here (DITHER_FOLLOW_FIRST_MS), not five minutes.

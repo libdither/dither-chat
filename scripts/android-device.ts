@@ -1,5 +1,5 @@
 /**
- * Driving the Android app on an emulator for the call scripts (verify-android-call.ts, verify-call-pair.ts): adb, the
+ * Driving the Android app on an emulator for the call scripts (verify-android-call.ts, scripts/manual/verify-call-pair.ts): adb, the
  * app's WebView page over DevTools, Android's permission prompts, the call service and notifications as dumpsys has
  * them, and the shade's buttons pressed by apps/android/uitest. The app under test is a debug build (its WebView can be
  * debugged), pointed at `hub` through `adb reverse`.

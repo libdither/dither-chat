@@ -286,7 +286,7 @@ export class TimeGraphCanvas {
     this.fitTo(list, 64);
   }
 
-  /** Expose layout & hit info for E2E verification (`scripts/verify-graph.ts`). */
+  /** Expose layout & hit info for E2E verification (`scripts/manual/verify-graph.ts`). */
   screenOf(n: TNode): [number, number] {
     return [this.sx(n.x), this.sy(n.y)];
   }

@@ -440,8 +440,8 @@ ringing.ts), the hub's calls that are going on and not ringing (`liveCalls`) and
 (`activeCall`), with names and people from `db` behind `metaRev`. It is made as text first, so a mute, a camera or a
 speaking light changes nothing and no row hears of it; a join or a leave redraws only the icons. The voice channels'
 people come only with the adversarial `voice` setting on ("Voice channels" above): with it off, the icon shows for
-calls alone. The demo has Lev, Mara and Alice in the hangout now; `scripts/shots-in-call.ts` screenshots Alice's
-rows and checks that the icon follows a `voice` frame without a reload.
+calls alone. The demo has Lev, Mara and Alice in the hangout now, where Alice's rows show the icon and follow a `voice`
+frame without a reload.
 
 ## In a call: what each of Discord's call features takes here
 

@@ -176,11 +176,33 @@ rail does its job, and hidden places are under Hidden in All communities.
 
 ## Checked how
 
-Phone layout and navigation are checked in CI against fresh demo hubs in private headless Chromium at phone width (`390×844` / `412×915` with touch emulation):
+**In CI** (against fresh demo hubs in private headless Chromium at phone width):
 
 - `bun scripts/verify-back.ts`: phone back navigation across every route, plus opening and dismissing `Sheet` and `Viewer` layers via Escape and `history.back()`.
 - `bun scripts/check-overflow.ts`: verifies no screen scrolls sideways at phone widths, even with long unbroken strings.
-- `bun scripts/verify-offline.ts`, `bun scripts/verify-mail.ts --html`, `bun scripts/verify-x-kinds.ts`, `bun scripts/verify-video.ts`, `bun scripts/verify-playing.ts`, and `bun scripts/verify-their-time.ts`: exercise phone touch flows for offline mode, mail, X posts, media playback, and time cards.
+- Narrow-viewport passes in feature CI checks (`scripts/verify-offline.ts`, `scripts/verify-mail.ts --html`, `scripts/verify-x-kinds.ts`, `scripts/verify-video.ts`, `scripts/verify-playing.ts`, and `scripts/verify-their-time.ts`) cover their own views at phone width (they do not replace the touch-gesture, pinch-zoom, touch-target, or keyboard-viewport probes below).
+
+**Manual phone probes** (not run in CI; see `scripts/manual/README.md` for current status):
+
+- `bun scripts/manual/verify-phone.ts <demo hub url> [screenshot dir]` drives a private headless Chromium emulating a
+  390x844 phone (mobile metrics, touch emulation, a 47px notch and a 34px home indicator) with real touch input
+  through `Input.dispatchTouchEvent`:
+
+  ```sh
+  bun run web:build
+  bun packages/hub/src/main.ts --demo --data "$(mktemp -d)" --port 8470 --host 127.0.0.1 --web packages/web/dist
+  bun scripts/manual/verify-phone.ts http://127.0.0.1:8470 docs/screenshots
+  ```
+
+  It exercises swiping cards back and forward, opening and closing the details panel by swipe/button/back, swipe to
+  reply, long-press sheets, dragging sheets away, walking back through sheets and stacked routes, pinching/double-tapping
+  and swiping away the image viewer, shrinking the layout (Android) and visual viewport (iOS) under a focused composer,
+  pull to refresh, toast flicks, sideways overflow, and touch-target sizing.
+- `bun scripts/manual/verify-composer.ts [--port 8690]` checks the message box's size on a demo hub of its own: typed,
+  pasted, deleted, sent, restored from a draft and with files attached, with the keyboard imitated for Android (a
+  smaller layout) and iOS (a smaller visual viewport), at 390x844, 360x330 and on a desktop.
+- `bun scripts/manual/verify-attach.ts [--port 8700]` drives the + panel, the camera (Chromium's fake cameras) and the
+  send screen on a demo hub of its own, and the camera's fallback when it is refused or missing.
 
 **What headless cannot show.** It is Chromium on Linux pretending: not iOS Safari, which handles the
 keyboard, the visual viewport, `100%` heights and installed apps in its own way, and was only imitated here by

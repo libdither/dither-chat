@@ -47,7 +47,7 @@ const hub = await startDemoHub({
   port: PORT,
   workDir: work,
   web: opt('web', '') || null,
-  buildWeb: 'if-missing',
+  buildWeb: 'always',
   webOutDir: join(work, 'web'),
   env: { DITHER_DEMO_POSTS: '0' },
   logFile: join(work, 'hub.log'),

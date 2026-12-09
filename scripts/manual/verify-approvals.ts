@@ -5,7 +5,7 @@
  * which signs, and dither-ask exits 0 with the answer verified and the message passed back; Deny from the page exits
  * 77. Then the card at a phone's width.
  *
- *   bun scripts/verify-approvals.ts http://127.0.0.1:8497 <the demo hub's data dir> [/tmp/shots]
+ *   bun scripts/manual/verify-approvals.ts http://127.0.0.1:8497 <the demo hub's data dir> [/tmp/shots]
  * The hub must be a fresh demo hub (--demo) with its own data dir: this adds an asker and answers requests.
  */
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -16,7 +16,7 @@ import { launch, type Page } from '../browser.ts';
 const hub = process.argv[2] ?? 'http://127.0.0.1:8497';
 const data = process.argv[3];
 const shots = process.argv[4];
-if (!data) throw new Error('usage: verify-approvals.ts <hub> <data dir> [shots dir]');
+if (!data) throw new Error('usage: bun scripts/manual/verify-approvals.ts <hub> <data dir> [shots dir]');
 if (shots) mkdirSync(shots, { recursive: true });
 const root = join(import.meta.dir, '../..');
 const tmp = mkdtempSync(join(tmpdir(), 'verify-approvals-'));

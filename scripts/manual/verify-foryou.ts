@@ -14,7 +14,7 @@
  *     tab; Catch up's old address opens it.
  *
  *   bun packages/hub/src/main.ts --demo --data <fresh dir> --port <port> --web <built web>
- *   bun scripts/verify-foryou.ts http://127.0.0.1:<port> [screenshot dir]
+ *   bun scripts/manual/verify-foryou.ts http://127.0.0.1:<port> [screenshot dir]
  *
  * A fresh demo hub only, never a real one: it opens chats (which reads them) and writes to the activity log.
  */
@@ -23,7 +23,7 @@ import { launch } from '../browser.ts';
 
 const base = process.argv[2];
 const shots = process.argv[3];
-if (!base) throw new Error('usage: bun scripts/verify-foryou.ts <hub url> [screenshot dir]');
+if (!base) throw new Error('usage: bun scripts/manual/verify-foryou.ts <hub url> [screenshot dir]');
 if (shots) mkdirSync(shots, { recursive: true });
 
 let failed = 0;

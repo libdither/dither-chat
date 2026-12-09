@@ -1,4 +1,4 @@
-/** Is the deployed hub really an installable PWA? bun scripts/verify-pwa.ts https://host:port <ca.crt> */
+/** Is the deployed hub really an installable PWA? bun scripts/manual/verify-pwa.ts https://host:port <ca.crt> */
 import { launch } from '../browser.ts';
 
 const [url, ca] = process.argv.slice(2);

@@ -5,7 +5,7 @@
  * walking the results with the arrow keys, Ctrl+F in a chat, the inbox box narrowing the inbox in place (fast typing,
  * the newest messages, Full results, a phone), and more results loading on scroll.
  *
- *   bun scripts/verify-search.ts http://127.0.0.1:8791 /tmp/dc-search-shots
+ *   bun scripts/manual/verify-search.ts http://127.0.0.1:8791 /tmp/dc-search-shots
  * Only reads; still, point it at a demo hub (--demo) with its own data dir.
  */
 import { mkdirSync } from 'node:fs';

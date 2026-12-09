@@ -25,7 +25,7 @@ const work = mkdtempSync(join(tmpdir(), 'dither-verify-update-'));
 const data = join(work, 'data');
 mkdirSync(data, { recursive: true, mode: 0o700 });
 
-const srcDist = await resolveWebDist();
+const srcDist = await resolveWebDist({ build: 'always' });
 
 let builds = 0;
 const originalSw = readFileSync(join(srcDist, 'sw.js'), 'utf8');
@@ -45,7 +45,7 @@ const hub = await startDemoHub({
   dataDir: data,
   web: r1.dir,
   env: { DITHER_CATEGORY_MODEL: 'keyword' },
-  stderr: 'pipe',
+  logFile: join(work, 'hub.log'),
 });
 const base = hub.url;
 const serviceToken = readFileSync(join(data, 'api.token'), 'utf8').trim();

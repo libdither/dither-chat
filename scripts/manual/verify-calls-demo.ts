@@ -22,7 +22,7 @@
  * - no page errors.
  *
  *   bun packages/hub/src/main.ts --demo --data /tmp/x --port 8579 --web packages/web/dist
- *   bun scripts/verify-calls-demo.ts http://127.0.0.1:8579
+ *   bun scripts/manual/verify-calls-demo.ts http://127.0.0.1:8579
  *
  * Use a fresh demo world each run (it joins a call; nothing in it changes otherwise).
  */

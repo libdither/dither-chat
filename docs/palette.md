@@ -92,7 +92,7 @@ box, as it loads) gives it back.
 - packages/web/src/ui/MultiPick.tsx: picking several people (rows with a check, chips, the count and the button), for
   any page that picks people. It assumes no single account or network.
 
-scripts/verify-palette.ts drives it in headless Chromium against a demo hub: each way back, the root's query kept,
+scripts/manual/verify-palette.ts drives it in headless Chromium against a demo hub: each way back, the root's query kept,
 the crumbs, a name to a message, a pasted invite to Join, Add people from the root and from a group's page through to
 an add, keyboard-only runs, a light theme, and a phone. scripts/manual/verify-groups.ts does the same for New group: a group
 on each demo network, Where, the rules before any request, the day's limit, backing out, keys alone, a DM, a phone.

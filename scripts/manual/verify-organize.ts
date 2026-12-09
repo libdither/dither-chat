@@ -7,7 +7,7 @@
  * - "By meaning" asks the categorizer about every server, shows how sure it is, filters by the slider, and saves the
  *   question as a category.
  *
- *   bun scripts/verify-organize.ts http://127.0.0.1:8531 [/tmp/shots]
+ *   bun scripts/manual/verify-organize.ts http://127.0.0.1:8531 [/tmp/shots]
  * The hub must be a fresh demo hub with its own data dir: this adds a category. With
  * DITHER_CATEGORY_MODEL=jev on the hub, it asks the machine's reranker; otherwise keywords.
  */

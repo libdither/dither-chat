@@ -69,6 +69,9 @@ accounts keep the typing they are told about for the verify script (`typingLog` 
 ## Verifying
 
 - `bun test packages/hub/test/typing.test.ts packages/web/test/typing.test.ts` and each adapter's tests.
+- `bun scripts/manual/verify-typing.ts <demo hub> [shots dir]`: your typing reaching the sending account and stopping on
+  send, blur and the privacy switch; "Mom is typing…" before her answer, with the row dots, and gone when it
+  arrives; three typers and "Several people"; the timeline not moving; the send-as account; the phone layout.
 - `DITHER_TESTBED_DIR=… bun packages/adapter-matrix/test/integration-typing.ts` against a testbed homeserver.
 
 ## Limits

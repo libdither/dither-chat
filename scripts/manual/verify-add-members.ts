@@ -5,7 +5,7 @@
  * group where only admins add says why, with no button; a Discord group DM offers only friends and says how many fit;
  * a Matrix room invites; a WhatsApp group says why it is left out; and the picker on a phone.
  *
- *   bun scripts/verify-add-members.ts http://127.0.0.1:8497 [/tmp/shots]
+ *   bun scripts/manual/verify-add-members.ts http://127.0.0.1:8497 [/tmp/shots]
  * The hub must be a fresh demo hub (--demo) with its own data dir: this adds people.
  */
 import { mkdirSync } from 'node:fs';

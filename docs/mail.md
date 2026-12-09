@@ -90,7 +90,7 @@ own addresses becoming known, mail from before this slice on a first start) goes
 background. Views work out the person behind each address as they are made (so `mail_thread.person_ids` stays unused),
 and a merge, a split or a new person sends that person's threads again. The profile's card comes with `GET /api/persons/:id/profile` (`ProfileView.mail`), the merge search is
 `GET /api/persons/candidates?q=&except=`. Tests: `hub/test/mail-people.test.ts`, `web/test/mail-people.test.ts`, and
-`scripts/verify-profile.ts` (the mail in Between you on a desktop in the dark theme and a phone in the light one, the reader's
+`scripts/manual/verify-profile.ts` (the mail in Between you on a desktop in the dark theme and a phone in the light one, the reader's
 sender, all mail with them, the hint, the merge search by address, merge and split).
 
 ## Mail as chats
@@ -637,8 +637,7 @@ Opening a thread, from a mail row or the Mail page, is in the activity log as a 
 (`mth_…`; before 2026-11-20 a mail row's was a `conversation` stay with that id, and the Mail page's had none), with
 its row and where the shadow order had it when it came from the inbox. The learned order with mail (slice 10) learns
 from those (inbox.md, "Mail in the learned order").
-Tests: `hub/test/mail-classify.test.ts`, `mail-attention.test.ts`, `web/test/inbox-mail.test.ts`; `verify-inbox.ts`
-(mixed rows) and `verify-mail.ts` (the Updates and Everything chips in the Inbox's sidebar and an old People link on a
+Tests: `hub/test/mail-classify.test.ts`, `mail-attention.test.ts`, `web/test/inbox-mail.test.ts`; `scripts/verify-mail.ts` (the Updates and Everything chips in the Inbox's sidebar and an old People link on a
 phone and a desktop in both themes, Not a person). Ranked: `mail-attention.test.ts` ("Mail's ranked Inbox": every
 scored thread in the window, Inbox paged by date while a score changes), `web/test/mail-model.test.ts` (`rankedThreads`).
 
@@ -798,7 +797,7 @@ new mail and reads live.
 Decisions from before the tiers were converted once, as chat's ([notifications.md](notifications.md#the-migration)):
 Important and Active mail became rows on the list, Digest went below it, each keeping what it was (`was`), and the
 votes on them count half a mark.
-Tests: `hub/test/mail-triage.test.ts`; `verify-notifications.ts`'s mail run.
+Tests: `hub/test/mail-triage.test.ts`.
 
 ## Sorting bulk mail
 
@@ -1263,7 +1262,7 @@ their text · 1.2 GB here", what the account says it uses, the walk ("Walking Ar
 mailboxes listed", or "Every mailbox listed to its end"), Gmail's audits ("312 of 340 months match Gmail"), the search
 measure, why searches still ask the server (or "Searched locally"), the state (Running, Up to date, Paused, Disk guard,
 Stopped, Waiting, Offline, Not kept), and Pause or Resume. It asks the hub every 5 s while an account is running, else
-every 30 s. `PUT /api/mail/keep/:accountId { keep?, paused? }` changes it. `scripts/verify-mail-keep.ts` drives it on a
+every 30 s. `PUT /api/mail/keep/:accountId { keep?, paused? }` changes it. `scripts/manual/verify-mail-keep.ts` drives it on a
 demo hub, on a desktop in the dark theme and a phone in the light one. A demo hub keeps a year unless it is started
 with `DITHER_DEMO_MAIL_KEEP=1` (the other verify scripts count on its receipt being found only on the server).
 
@@ -1394,7 +1393,7 @@ is fetched by id, and the window stays "missed" until it is read.
   CI runs it only for a change that can reach mail, and on main once a night (docs/testing.md "The mail check").
 
   The demo's people answer what you send them 3 s later (`FakeOpts.answer`), so a demo hub notifies about mail.
-  `DITHER_MAIL_HOLD_MS=500` shortens the 10 s Undo for scripts (`verify-notifications.ts` uses it).
+  `DITHER_MAIL_HOLD_MS=500` shortens the 10 s Undo for scripts.
 
   verify-mail drives it in headless Chromium on a phone (390 px, touch) and a desktop, in the dark and light themes:
   no page errors, nothing off the side of the screen; the Inbox's mail list (`#/inbox?mail=…`) with its four chips in

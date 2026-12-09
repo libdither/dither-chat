@@ -11,7 +11,7 @@
  * Following (demo-patreon.ts) with a locked post's lock, a post's audio file played in place and its PDF, a creator's
  * poll, comments only and its notifications' words; and a phone.
  *
- *   bun scripts/verify-feed-networks.ts [--port <port>] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
+ *   bun scripts/manual/verify-feed-networks.ts [--port <port>] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
  *
  * Builds the web app unless --web names a build. Every press is real input (DevTools Input events).
  */

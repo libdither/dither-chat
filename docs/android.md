@@ -680,7 +680,7 @@ at all, so they don't decide it.
   picks from a menu with a headset too; the notification still has one button that cycles.
 - Calls in the app run end to end on the emulator against the demo call room (bridge mode, [Testing
   calls](#testing-calls)), rings included; direct mode and Discord calls between the app and a computer are checked by
-  hand with `verify-call-pair.ts` on a lab hub. Audio routing has only been seen on the emulator, which offers a
+  hand with `scripts/manual/verify-call-pair.ts` on a lab hub. Audio routing has only been seen on the emulator, which offers a
   speaker and nothing else.
 - Not tried on a physical phone.
 - Notifications were checked on Android 15 only: not on 10 and 11, and not on Android 16, whose rules for bundling

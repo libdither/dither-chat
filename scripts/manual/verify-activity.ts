@@ -4,7 +4,7 @@
  * app (its id in the hash, then gone from the address bar) linked to its visit, Settings → Privacy, the features,
  * and both exports without message text.
  *
- *   bun scripts/verify-activity.ts http://127.0.0.1:8491
+ *   bun scripts/manual/verify-activity.ts http://127.0.0.1:8491
  *
  * The hub must be a fresh demo hub (--demo) with its own data dir: this sends a message. Start it with
  * DITHER_ACTIVITY_FEATURES=1 to check that triage keeps what it knew.

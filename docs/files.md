@@ -158,7 +158,7 @@ file for the rest.").
 
 ### Why pdf.js, not the browser's own viewer
 
-Chromium's own viewer does show a `/media` PDF in a frame, `sandbox` CSP and all (`scripts/verify-viewers.ts
+Chromium's own viewer does show a `/media` PDF in a frame, `sandbox` CSP and all (`scripts/manual/verify-viewers.ts
 --probe-pdf` photographs it in a tab and in a frame). But the Android app's WebView has no PDF viewer at all, and
 Chromium's runs a PDF's own script. pdf.js is one viewer everywhere, under the app's own header: it parses in a worker,
 paints to canvases, and runs none of a PDF's own script (the scripting build is not loaded). It costs a 446 KB chunk and a 1.3 MB worker, both loaded only when a PDF is opened. pdf.js lists a native canvas for Node
@@ -171,6 +171,11 @@ installing installs no native binary.
   text file, a gzip bomb, a big PDF), the walk and its cursor, and `/media` serving the found type with the same
   protections.
 - `packages/web/test/files.test.ts`: the guess before the hub has looked, the card's words, CSV parsing, highlighting.
+- `bun scripts/manual/verify-viewers.ts <demo hub> <dir>`: the demo's files (`packages/hub/src/demo.ts`: a text log, a Rust
+  file Discord mislabels, Markdown and JSON sent as octet-stream, a CSV, a ZIP, an SVG with a script in it, the PDF,
+  and a spreadsheet with no viewer), each opened from its card at desktop width and at 390 px, with screenshots; that a
+  card updates by itself; that no viewer loads before a file is opened; that nothing in a Markdown file or an SVG runs
+  or loads by itself; no page errors and nothing wider than a phone's screen.
 - `scripts/manual/verify-desk.ts` covers Open File from the viewer and a click on a file with no viewer.
 - `packages/hub/test/jxl.test.ts`: telling a JPEG XL by its bytes and its size, the packer over a cache (what it packs
   and leaves), JPEGs back byte for byte, `/media` answering a device with and without JPEG XL, and a JPEG XL attached

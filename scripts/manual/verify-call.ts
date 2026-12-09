@@ -3,7 +3,7 @@
  * leaves. Checks that the call goes live, that this account shows up among the participants, and
  * that audio flows; prints the device-side stats it saw.
  *
- *   bun scripts/verify-call.ts <hub url> <conversation id> [bridge|direct] [seconds] [wav file]
+ *   bun scripts/manual/verify-call.ts <hub url> <conversation id> [bridge|direct] [seconds] [wav file]
  *
  * Run it only against a voice channel the test account owns: joining is visible to everyone there. It refuses unless
  * DITHER_CALL_TEST_ACCOUNTS (comma-separated account ids) names an account that sees the conversation, and no
@@ -14,7 +14,7 @@ import { launch } from '../browser.ts';
 import { bearer, hubDataDir, signInWithToken } from '../hub-login.ts';
 
 const [base, conv, mode = 'bridge', secs = '20', wav] = process.argv.slice(2);
-if (!base || !conv) throw new Error('usage: bun scripts/verify-call.ts <hub url> <conversation id> [bridge|direct] [seconds] [wav]');
+if (!base || !conv) throw new Error('usage: bun scripts/manual/verify-call.ts <hub url> <conversation id> [bridge|direct] [seconds] [wav]');
 // A hub behind the login (docs/login.md) answers 401: then its service token, from DITHER_DATA or the usual data dir
 // (hub-login.ts). A demo hub needs none, and is never sent one.
 const dataDir = hubDataDir();

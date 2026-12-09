@@ -5,7 +5,7 @@
  * alert, List only, Mute), the forward dialog, both kinds of forward arriving, and the phone's long-press sheet with
  * the marks under the reasons.
  *
- *   bun scripts/verify-menus.ts http://127.0.0.1:8531 /tmp/shots
+ *   bun scripts/manual/verify-menus.ts http://127.0.0.1:8531 /tmp/shots
  * The hub must be a demo hub (--demo) with its own data dir: this sends messages, marks one and sets a rule.
  */
 import { mkdirSync } from 'node:fs';
@@ -261,7 +261,7 @@ await p.eval(`(() => {
 })()`);
 const markAt = (await center(`#m-${triaged.id} .msg-body`))!;
 /** The marks in the open menu: each entry's words and whether it is ticked. */
-// (Reply marks, "No reply needed" and "Reply needed", are a group of their own before them: verify-reply-marks.ts.)
+// (Reply marks, "No reply needed" and "Reply needed", are a group of their own before them: scripts/manual/verify-reply-marks.ts.)
 const marksShown = () => p.eval<string[]>(`[...document.querySelectorAll('.cm .cm-item[role=menuitemcheckbox]')].map((e) => e.querySelector('.cm-text').textContent + (e.getAttribute('aria-checked') === 'true' ? ' ✓' : '')).filter((t) => !/^(No reply needed|Reply needed)/.test(t))`);
 await rightClick(markAt.x, markAt.y);
 await holds(`[...document.querySelectorAll('.cm .cm-item .cm-text')].some((e) => e.textContent === 'Louder')`);

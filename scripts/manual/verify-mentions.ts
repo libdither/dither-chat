@@ -12,7 +12,7 @@
  * back, a token typed whole becomes one, a copy pastes back as one, the draft keeps the token, and a click on it opens
  * the person's page once the box has the caret.
  *
- *   bun scripts/verify-mentions.ts [--port 8694] [--web <built dist>] [--work <empty dir>] [--shots <dir>]
+ *   bun scripts/manual/verify-mentions.ts [--port 8694] [--web <built dist>] [--work <empty dir>] [--shots <dir>]
  *
  * Builds the web app unless --web names a build.
  */

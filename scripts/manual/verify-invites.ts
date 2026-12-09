@@ -6,7 +6,7 @@
  * link itself opens the New box on it, and its menu still opens it in the browser; a Matrix room by matrix.to link; a
  * network whose account cannot look invites up shows the plain line and no button; and a card on a phone.
  *
- *   bun scripts/verify-invites.ts http://127.0.0.1:8820 [/tmp/shots]
+ *   bun scripts/manual/verify-invites.ts http://127.0.0.1:8820 [/tmp/shots]
  * It posts messages and joins things in the demo world: point it at a fresh demo hub (--demo) with its own data dir.
  */
 import { mkdirSync } from 'node:fs';

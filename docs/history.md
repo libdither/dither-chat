@@ -67,7 +67,7 @@ without their words), an import that added or filled messages, undoing an import
 
 `ui/Adversarial.tsx`, `keeping.ts` (what is kept now, for Message history's note and Forget); `ADVERSARIAL_KEEPS` and
 `KEPT_KINDS` in packages/protocol. A demo hub started with `--adversarial` shows them
-from the start (scripts/verify-history.ts); scripts/verify-adversarial.ts checks the gate.
+from the start (`scripts/manual/verify-history.ts`); `scripts/manual/verify-adversarial.ts` checks the gate.
 
 ## Storage
 

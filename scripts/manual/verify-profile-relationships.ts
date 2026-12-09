@@ -4,7 +4,7 @@
  * both Discord accounts and have her in your Telegram, Signal and WhatsApp contacts; on X you follow each other with
  * Alice and Nora, you follow Quinn, Ravi follows you, a friend request to Mara waits and Owl is blocked.
  *
- *   bun scripts/verify-profile-relationships.ts [--port 8698] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
+ *   bun scripts/manual/verify-profile-relationships.ts [--port 8698] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
  *
  * Checks, on a desktop and a phone: GET /api/people has X's mutual follows among Friends and every follow under
  * Following, from the profiles X showed; a profile's hero has one tag per kind with the networks it is on (Friend

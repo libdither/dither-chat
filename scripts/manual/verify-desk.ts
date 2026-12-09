@@ -4,7 +4,7 @@
  * file's viewer, and a click on a file with no viewer. The helper runs here with a recording stand-in for xdg-open and
  * gio, so nothing is ever opened.
  *
- *   bun scripts/verify-desk.ts http://127.0.0.1:8680 8681 /tmp/desk-verify
+ *   bun scripts/manual/verify-desk.ts http://127.0.0.1:8680 8681 /tmp/desk-verify
  * The hub must be a demo hub (--demo) with its own data dir. Port 8681 must be free.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';

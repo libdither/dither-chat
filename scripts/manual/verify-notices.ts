@@ -6,7 +6,7 @@
  * kept; #/notices/<id> (where a notification's tap goes) opens one and marks it read; and Settings offers Notices
  * among each device's rules. Then the same list at a phone's width.
  *
- *   bun scripts/verify-notices.ts http://127.0.0.1:8497 [/tmp/shots]
+ *   bun scripts/manual/verify-notices.ts http://127.0.0.1:8497 [/tmp/shots]
  * The hub must be a fresh demo hub (--demo) with its own data dir: this marks notices read and marks them.
  */
 import { mkdirSync } from 'node:fs';

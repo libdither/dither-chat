@@ -1,7 +1,8 @@
 /**
  * Shared demo-hub harness for verification scripts (scripts/verify-*.ts):
- * - Strips stray DITHER_* environment variables so a live hub's env never leaks into demo runs,
- *   defaulting DITHER_DEMO_CHATTER=0 and DITHER_CALENDAR_URL=off unless overridden.
+ * - Strips stray DITHER_* environment variables so a live hub's env never leaks into demo runs
+ *   (unless DITHER_TEST_KEEP_ENV=1, matching scripts/test-env.ts), defaulting DITHER_DEMO_CHATTER=0
+ *   and DITHER_CALENDAR_URL=off unless overridden.
  * - Supports --web <dir> and DITHER_WEB_DIST, reusing prebuilt packages/web/dist when present
  *   and building packages/web only when requested or missing.
  * - Allocates a free loopback port and a temporary data directory under os.tmpdir(), guaranteeing
@@ -16,7 +17,7 @@ export const REPO = resolve(import.meta.dir, '..');
 export const DEFAULT_WEB_DIST = join(REPO, 'packages/web/dist');
 
 /** Machine-level tool/checkout paths preserved across env stripping (mirrors scripts/test-env.ts). */
-const KEEP_DITHER_ENV = new Set(['DITHER_CHROMIUM', 'DITHER_DAVE_DIR', 'DITHER_ACCOUNTS_REPO', 'DITHER_JXL_DIR']);
+const KEEP_DITHER_ENV = new Set(['DITHER_CHROMIUM', 'DITHER_DAVE_DIR', 'DITHER_ACCOUNTS_REPO', 'DITHER_JXL_DIR', 'DITHER_TEST_KEEP_ENV']);
 
 export interface UntilOptions {
   /** Human-readable description of what we are waiting for, included in timeout errors. */
@@ -81,18 +82,20 @@ export function freePort(): number {
 
 /**
  * Build a clean environment for a child hub process: strips stray DITHER_* variables from
- * process.env (keeping only machine tool paths), defaults DITHER_CALENDAR_URL=off and
- * DITHER_DEMO_CHATTER=0, and applies any explicit overrides (undefined removes a key).
+ * process.env (keeping only machine tool paths, or keeping all when DITHER_TEST_KEEP_ENV=1),
+ * defaults DITHER_CALENDAR_URL=off and DITHER_DEMO_CHATTER=0, and applies any explicit overrides
+ * (undefined removes a key).
  */
 export function cleanDemoEnv(overrides: Record<string, string | undefined> = {}): Record<string, string> {
+  const keepAll = process.env.DITHER_TEST_KEEP_ENV === '1';
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    if (k.startsWith('DITHER_') && !KEEP_DITHER_ENV.has(k)) continue;
+    if (!keepAll && k.startsWith('DITHER_') && !KEEP_DITHER_ENV.has(k)) continue;
     env[k] = v;
   }
-  env.DITHER_CALENDAR_URL = 'off';
-  env.DITHER_DEMO_CHATTER = '0';
+  env.DITHER_CALENDAR_URL ??= 'off';
+  env.DITHER_DEMO_CHATTER ??= '0';
   for (const [k, v] of Object.entries(overrides)) {
     if (v === undefined) delete env[k];
     else env[k] = v;
@@ -290,22 +293,36 @@ export async function startDemoHub(opts: DemoHubOptions = {}): Promise<DemoHub> 
       rmSync(workDir, { recursive: true, force: true });
     }
   };
-  const cleanupAsync = async () => {
-    if (cleaned) return;
-    const proc = currentProc as ReturnType<typeof Bun.spawn> | null;
-    currentProc = null;
-    if (proc) {
+  const terminate = async (proc: ReturnType<typeof Bun.spawn>, signal: NodeJS.Signals | number = 'SIGTERM') => {
+    try {
+      proc.kill(signal);
+    } catch {}
+    if (signal !== 'SIGKILL' && signal !== 9) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        proc.kill('SIGTERM');
-      } catch {}
-      await Promise.race([proc.exited.catch(() => {}), Bun.sleep(3000)]);
+        await Promise.race([
+          proc.exited.catch(() => {}),
+          new Promise<void>((r) => {
+            timer = setTimeout(r, 3000);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
       if (proc.exitCode === null) {
         try {
           proc.kill('SIGKILL');
         } catch {}
-        await proc.exited.catch(() => {});
       }
     }
+    await proc.exited.catch(() => {});
+  };
+
+  const cleanupAsync = async () => {
+    if (cleaned) return;
+    const proc = currentProc as ReturnType<typeof Bun.spawn> | null;
+    currentProc = null;
+    if (proc) await terminate(proc, 'SIGTERM');
     cleanupSync();
   };
   const cleaner: ActiveCleanup = { cleanupSync, cleanupAsync };
@@ -343,7 +360,9 @@ export async function startDemoHub(opts: DemoHubOptions = {}): Promise<DemoHub> 
           proc.exited.then((code) => ({ exited: code }) as const),
         ]);
         if (r && 'exited' in r) return r;
-        return r?.ok ? { exited: null } : false;
+        if (!r?.ok) return false;
+        if (proc.exitCode !== null) return { exited: proc.exitCode };
+        return { exited: null };
       },
       {
         what: `hub at ${url}${readyPath} to answer`,
@@ -351,8 +370,8 @@ export async function startDemoHub(opts: DemoHubOptions = {}): Promise<DemoHub> 
         intervalMs: 100,
       },
     );
-    if (ready.exited !== null) {
-      throw new Error(`hub at ${url} exited early with code ${ready.exited}`);
+    if (ready.exited !== null || proc.exitCode !== null) {
+      throw new Error(`hub at ${url} exited early with code ${ready.exited ?? proc.exitCode}`);
     }
   };
 
@@ -371,25 +390,17 @@ export async function startDemoHub(opts: DemoHubOptions = {}): Promise<DemoHub> 
   } catch (err) {
     // Wait for any partially-spawned hub to exit before removing temp dir so SQLite/traces don't race rmSync.
     const proc = currentProc as ReturnType<typeof Bun.spawn> | null;
-    if (proc) {
-      try {
-        proc.kill();
-        await proc.exited;
-      } catch {}
-      currentProc = null;
-    }
+    currentProc = null;
+    if (proc) await terminate(proc, 'SIGTERM');
     cleanupSync();
     throw err;
   }
 
-  const kill = async (signal?: NodeJS.Signals | number) => {
+  const kill = async (signal: NodeJS.Signals | number = 'SIGTERM') => {
     const proc = currentProc;
     currentProc = null;
     if (!proc) return;
-    try {
-      proc.kill(signal);
-    } catch {}
-    await proc.exited.catch(() => {});
+    await terminate(proc, signal);
   };
 
   const restart = async (rOpts: { web?: string; env?: Record<string, string | undefined>; readyTimeoutMs?: number } = {}) => {

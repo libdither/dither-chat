@@ -6,7 +6,7 @@
  * the other, a computer hears the far end, the phone hears a computer; the caller hangs up (on the phone from the
  * call notification), the callee leaves, and the hub has the call over.
  *
- *   bun scripts/verify-call-pair.ts <hub> --conversation <cnv> --caller <account>@computer|phone
+ *   bun scripts/manual/verify-call-pair.ts <hub> --conversation <cnv> --caller <account>@computer|phone
  *     --callee <account>@computer|phone [--mode bridge|direct] [--callee-mode bridge|direct] [--seconds 15]
  *     [--login <hub password>] [--token-file <api token> (signs the computers in too, without --login)] [--wav-caller f.wav] [--wav-callee f.wav]
  *     [--serial emulator-5580] [--package org.libdither.chat.verify] [--callee-conversation <cnv>] [--video]
@@ -34,7 +34,7 @@ const conversation = opt('conversation');
 const calleeConversation = opt('callee-conversation', conversation)!;
 const [callerAcc, callerOn] = (opt('caller') ?? '').split('@');
 const [calleeAcc, calleeOn] = (opt('callee') ?? '').split('@');
-if (!hub || !conversation || !callerAcc || !calleeAcc) throw new Error('usage: bun scripts/verify-call-pair.ts <hub> --conversation <cnv> --caller <acc>@computer|phone --callee <acc>@computer|phone');
+if (!hub || !conversation || !callerAcc || !calleeAcc) throw new Error('usage: bun scripts/manual/verify-call-pair.ts <hub> --conversation <cnv> --caller <acc>@computer|phone --callee <acc>@computer|phone');
 if (callerOn === 'phone' && calleeOn === 'phone') throw new Error('one end at most on the phone');
 const modes = { caller: opt('mode', 'bridge')!, callee: opt('callee-mode', opt('mode', 'bridge'))! };
 const SECONDS = Number(opt('seconds', '15'));

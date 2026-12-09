@@ -719,7 +719,7 @@ count X's own.
   one that left the screen not read, none on a cellular connection, a thread read kept and opened without asking, a
   post shown before its thread.
 - `packages/web/test/links.test.ts`: links in bios.
-- `scripts/verify-x-threads.ts`: in a real browser on a fresh demo hub, desktop and phone: links in bios, a feed card,
+- `scripts/manual/verify-x-threads.ts`: in a real browser on a fresh demo hub, desktop and phone: links in bios, a feed card,
   a profile's post and a search hit opening their threads, the replies as a tree, hidden branches and the next page
   read ahead while scrolling, a ten-turn back-and-forth as one run, folding, the Compact, Flat and Chains styles, a
   reply opened as its own thread and Back to where you were (two deep), a reply with what it answers,
@@ -785,7 +785,7 @@ count X's own.
 - `packages/hub/test/posts.test.ts` "answering": a like once (and counted once), a reply posted once per key and
   logged under its post, a quote, too long or empty refused with nothing sent, who liked ranked with why, someone
   else's post's likers (X: the author's only), without X the notifications' list; the routes refusing bad input.
-- `scripts/verify-x-answer.ts`: in a real browser, desktop and phone: the bar, who liked on hover (ranked, more,
+- `scripts/manual/verify-x-answer.ts`: in a real browser, desktop and phone: the bar, who liked on hover (ranked, more,
   opening a profile), like and repost reaching the demo X once each, Repost asking Repost or Quote, the counter at 100,
   15 left, 6 over (marked), CJK and links, a reply to the top of the tree, a reply to a reply, Escape, a quote with
   Ctrl+Enter, the style pictures, a long press on a phone showing a sheet, and X getting exactly the presses made.

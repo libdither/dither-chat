@@ -5,7 +5,7 @@
  * worker draws the sender's picture with the network's badge. Only an alert shows on a page, so the two DMs it
  * writes to are set to Always alert first.
  *
- *   bun scripts/verify-devices.ts http://127.0.0.1:8481 [/tmp/shots]
+ *   bun scripts/manual/verify-devices.ts http://127.0.0.1:8481 [/tmp/shots]
  * The hub must be a fresh demo hub (--demo) with its own data dir: this sends messages and sets rules.
  */
 import { mkdirSync } from 'node:fs';

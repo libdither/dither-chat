@@ -57,6 +57,7 @@ test('what mail is drawn in, the demo world, the check and the build run it too'
     'packages/hub/src/demo-posts.ts',
     'scripts/verify-mail.ts',
     'scripts/browser.ts',
+    'scripts/demo-harness.ts',
     'scripts/ci-changes.ts',
     '.github/workflows/ci.yml',
     'package.json',

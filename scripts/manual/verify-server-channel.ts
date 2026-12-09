@@ -6,7 +6,7 @@
  * - it is still so after a reload (kept on the device);
  * - on a phone the server opens on its list.
  *
- *   bun scripts/verify-server-channel.ts http://127.0.0.1:8531 [/tmp/shots]
+ *   bun scripts/manual/verify-server-channel.ts http://127.0.0.1:8531 [/tmp/shots]
  */
 import { mkdirSync } from 'node:fs';
 import { launch } from '../browser.ts';

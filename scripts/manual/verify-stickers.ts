@@ -3,7 +3,7 @@
  * its own on a fresh data dir. The demo's DM with Jordan holds a friend request accepted (message type 67), a picture
  * sticker and a Lottie one, as the extractor maps them (dither-accounts, extractors/discord/src/map.ts).
  *
- *   bun scripts/verify-stickers.ts [--port 8694] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
+ *   bun scripts/manual/verify-stickers.ts [--port 8694] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
  *
  * Checks: the system line reads as words; a picture sticker shows at 160 px with no frame; a Lottie sticker plays as an
  * SVG; the emoji button opens the picker for writing (no reaction parts), puts a Unicode emoji and a server's custom

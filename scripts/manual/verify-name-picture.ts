@@ -9,7 +9,7 @@
  * on a page of their own. On a phone: the list inside the screen, the pictures swiped through.
  *
  *   DITHER_DEMO_SCENARIO=multiaccount bun run hub -- --demo --data <tmp> --port <port>
- *   bun scripts/verify-name-picture.ts http://127.0.0.1:<port> [/tmp/shots]
+ *   bun scripts/manual/verify-name-picture.ts http://127.0.0.1:<port> [/tmp/shots]
  * The hub must be a fresh demo hub with the multiaccount scenario (Kit, seven accounts, each with a picture).
  */
 import { mkdirSync } from 'node:fs';

@@ -4,7 +4,7 @@
  * (demo-callroom.html, served at /demo/callroom.html), open in any browser, which plays the account's client for every
  * call at once. It answers each device's bridge offer, mixes everyone's microphone for everyone else, carries cameras
  * and shared screens between devices on the bridge's slots, and brings a bot of its own that talks, has its camera on
- * and is live. The integration tests (scripts/verify-calls-demo.ts) open it in a headless browser; a person trying the
+ * and is live. The integration tests (scripts/manual/verify-calls-demo.ts) open it in a headless browser; a person trying the
  * demo opens it in a tab.
  *
  * Only on demo hubs. The room speaks to the hub over /api/demo/callroom: the hub sends it the call commands of demo

@@ -52,7 +52,7 @@ reach what it looks at:
   the hub and the protocol (any path under their `src/` with `mail` in it); the demo world the check reads
   (`packages/hub/src/demo*.ts`); what a mail chat is drawn in and what the check clicks on its way (the timeline and
   its box, menus, sheets, search, the sidebar, Accounts, routes, phone layers, themes, the shared stylesheet); the
-  check itself, `scripts/browser.ts` and the workflow; and what the app is built from (a `package.json`, `bun.lock`,
+  check itself, `scripts/browser.ts`, `scripts/demo-harness.ts` and the workflow; and what the app is built from (a `package.json`, `bun.lock`,
   vite's config). `packages/hub/test/ci-changes.test.ts` holds what runs for which paths.
 - `git diff --name-only origin/main... | bun scripts/ci-changes.ts` says whether a branch will run it, and which path
   made it (`mail=true: packages/web/src/ui/Timeline.tsx is what a mail chat is drawn in: running the mail check`).
@@ -397,8 +397,9 @@ media fetcher's address-guard tests failed. A test that needs a setting sets it.
 to try a test on a setting on purpose.
 
 CI browser verification scripts share `scripts/demo-harness.ts` (`startDemoHub`, `until`, `cleanDemoEnv`), which
-strips stray `DITHER_*` variables in the same way (defaulting `DITHER_DEMO_CHATTER=0` and `DITHER_CALENDAR_URL=off`),
-reuses `--web <dir>` or a prebuilt `packages/web/dist` when present, allocates a free loopback port and temporary data
+strips stray `DITHER_*` variables in the same way (honoring `DITHER_TEST_KEEP_ENV=1` and defaulting
+`DITHER_DEMO_CHATTER=0` and `DITHER_CALENDAR_URL=off`), reuses `--web <dir>` or a prebuilt `packages/web/dist` when
+present (or rebuilds fresh where a script requests `build: 'always'`), allocates a free loopback port and temporary data
 directory, and guarantees subprocess and temp-dir cleanup on `stop()`, `exit`, `SIGINT`, and `SIGTERM`.
 
 ## Stylesheets

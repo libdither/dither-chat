@@ -10,7 +10,7 @@
  *
  *   bun packages/hub/src/main.ts --demo --data <temp dir> --port <port> --web packages/web/dist
  *   (cd apps/android && ./gradlew :app:assembleDebug)
- *   bun scripts/verify-android-camera.ts http://127.0.0.1:<port> [--serial emulator-5554] [--shots <dir>]
+ *   bun scripts/manual/verify-android-camera.ts http://127.0.0.1:<port> [--serial emulator-5554] [--shots <dir>]
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

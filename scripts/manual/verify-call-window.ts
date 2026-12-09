@@ -19,7 +19,7 @@
  *   enough to leave the chat room, and on another page the call bar takes its place.
  *
  *   bun packages/hub/src/main.ts --demo --host 127.0.0.1 --data /tmp/x --port 8579 --web packages/web/dist
- *   bun scripts/verify-call-window.ts http://127.0.0.1:8579 [--shots <dir>]
+ *   bun scripts/manual/verify-call-window.ts http://127.0.0.1:8579 [--shots <dir>]
  *
  * --shots saves screenshots of each layout. Use a fresh demo world each run.
  */

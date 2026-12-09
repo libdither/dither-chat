@@ -246,7 +246,7 @@ async function settles<T>(get: () => Promise<T>, ok: (v: T) => boolean, ms = 150
   }
 }
 
-// ------------------------------------------------------------------ layout (as verify-phone.ts)
+// ------------------------------------------------------------------ layout (as scripts/manual/verify-phone.ts)
 
 // Rows meant to scroll sideways: on a phone the editor's bar is one (its view switch stays at its end).
 const SIDEWAYS = '.level-picker, .ident-chips, .composer-files, .sheet-quick, pre, code, .log-view, .detail-dump, .lv-screen, .mail-chips, .me-bar';
@@ -329,7 +329,7 @@ async function phone(themeName: string, first: boolean) {
   // The rail's Mail entry is gone: mail is in the Inbox, under its Mail filter (docs/mail.md "Mail as chats").
   await page.until(`!!document.querySelector('.sidebar .mail-list-chips') && document.querySelectorAll('.sidebar .row[data-row]').length >= 3`, 15000);
   // The Mail filter's Inbox: Sam's chat (his mail is in it) and the lease thread (more people, a chat of its own), and
-  // none of the newsletters, which Updates holds. Ranking them is the Inbox's (verify-inbox.ts), not mail's. The list
+  // none of the newsletters, which Updates holds. Ranking them is the Inbox's, not mail's. The list
   // fills in as the hub's pages land, so this waits for both rows.
   const bulk = new Set(updateThreads.map((t) => t.id));
   const rows = await settles(inboxRows, (r) => r.includes(`person:${samRoute.personId}`) && r.includes(lease.id));
@@ -1086,7 +1086,7 @@ async function forwardWithPictures(tag: string) {
   await page.until(`!!document.querySelector(${JSON.stringify(`${card} .msg-body`)})`, 5000);
   await openMenuOn(`${card} .msg-body`);
   await click(await menuItem('Forward'));
-  await holds(`!!document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument?.querySelector('img[data-dc-src]')`);
+  await holds(`(() => { const d = document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument; return d?.readyState === 'complete' && !!d.querySelector('img[data-dc-src]'); })()`);
   const isl = await page.eval<{ styled: boolean; pictures: number; trackers: number }>(`(() => { const d = document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument; return { styled: !!d?.querySelector('.card[style*="border"]'), pictures: d?.querySelectorAll('img[data-dc-src]').length ?? 0, trackers: d ? [...d.querySelectorAll('img[data-dc-src]')].filter((i) => /track|\\/o\\//.test(i.dataset.dcSrc)).length : -1 }; })()`);
   check(`${tag}: a forward keeps its layout (style sheets inlined), its pictures, and none of its trackers`, isl.styled && isl.pictures > 60 && isl.trackers === 0, isl);
   // The footer says how its pictures from the web go, in sight however long the forward is; it opens the choice.

@@ -5,7 +5,7 @@
  * switching Time / % Share, decay windows, platform filters, Find, pinning, POV switching, multi-select, Tune, light
  * theme, empty state, and phone layout all work cleanly with zero page errors.
  *
- *   bun scripts/verify-graph.ts http://127.0.0.1:8670 [/tmp/shots]
+ *   bun scripts/manual/verify-graph.ts http://127.0.0.1:8670 [/tmp/shots]
  * The hub must be a demo hub (--demo). It turns server members on (and back off at the end).
  */
 import { mkdirSync } from 'node:fs';

@@ -11,7 +11,7 @@
  * bell, Your posts and Drafts behind ⋯, the composer in a sheet from the pencil button, and a thread in the list's
  * place.
  *
- *   bun scripts/verify-feed-page.ts [--port <port>] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
+ *   bun scripts/manual/verify-feed-page.ts [--port <port>] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
  *
  * Builds the web app unless --web names a build. Every press is real input (DevTools Input events).
  */

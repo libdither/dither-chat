@@ -294,7 +294,7 @@ messages still have their small orb at the top). Out of reach of the hub, none o
 
 ## A bad link
 
-Taking the network away and giving it back (verify-sync.ts, verify-offline.ts) is the easy case: every request fails at
+Taking the network away and giving it back (`scripts/manual/verify-sync.ts`, `scripts/verify-offline.ts`) is the easy case: every request fails at
 once. A phone meets worse: a connection that stays open and carries nothing (it slept, it switched networks, a NAT
 forgot the mapping), requests that hang rather than fail, a link that drops every few seconds, and a slow link full of a
 download. `scripts/verify-link.ts` puts a TCP proxy between the page and a demo hub (`scripts/link-proxy.ts`) that can
@@ -380,7 +380,7 @@ Against 809 KB every time before. Most of a longer delta is the inbox list, whic
 
 In headless Chromium at 4x CPU throttling against the copy: a full bootstrap took 385 ms from request to the data
 being applied, 231 ms of it parsing and applying (and then the whole app rendered again); a resume after a 3.6 s drop
-took 17 ms from the network coming back to the data being current, for a 332-byte answer. In `verify-sync.ts` on a demo
+took 17 ms from the network coming back to the data being current, for a 332-byte answer. In `scripts/manual/verify-sync.ts` on a demo
 hub, a message sent while the browser was offline was on screen 100 ms after the network came back.
 
 ## The snapshot's version
@@ -433,7 +433,10 @@ position from before them, and checks each one caught up from where it was kept 
   send without the hub waits and goes out once; a cold start from the snapshot resumes with a delta; pages opened before
   it are kept, open without the hub at once, and are caught up with a delta when it is back; and a restarted hub is
   caught up from its journal.
-- `bun test packages/hub/test/sendqueue.test.ts` for [the send queue](#the-send-queue) (order behind a
+- `bun scripts/manual/verify-sends.ts <demo hub> --stop "<cmd>" --start "<cmd>"`: the hub answers a send with its row at
+  once, and the row names the message; one send is one message, two identical sends stay two; with the answers held
+  back on a slow link, never two on screen; and a send made with the hub stopped survives a reload and goes out once
+  when it is back. `bun test packages/hub/test/sendqueue.test.ts` for [the send queue](#the-send-queue) (order behind a
   slow send, repeats across a restart, a restart mid-send, blocking heads, holds, the countdown under a fake clock,
   older callers); `bun test packages/hub/test/hardening.test.ts` for each way an outcome is lost (504 `unsure`, never
   sent twice); `bun test packages/web/test/sendrows.test.ts packages/web/test/outbox.test.ts` for the marks, the

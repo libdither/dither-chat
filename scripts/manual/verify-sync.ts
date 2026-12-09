@@ -11,7 +11,7 @@
  *     caught up with a delta when it is back;
  *   - with --restart, a restarted hub (a deploy) is caught up from its journal as well.
  *
- *   bun scripts/verify-sync.ts http://127.0.0.1:8472 [--restart "<command that restarts that hub>"]
+ *   bun scripts/manual/verify-sync.ts http://127.0.0.1:8472 [--restart "<command that restarts that hub>"]
  *
  * Run it against a fresh demo hub, never a real one: it sends messages.
  */
@@ -19,7 +19,7 @@ import { launch } from '../browser.ts';
 
 const args = process.argv.slice(2);
 const base = args.find((a) => /^https?:/.test(a));
-if (!base) throw new Error('usage: bun scripts/verify-sync.ts <hub url> [--restart "<command>"]');
+if (!base) throw new Error('usage: bun scripts/manual/verify-sync.ts <hub url> [--restart "<command>"]');
 const ri = args.indexOf('--restart');
 const restart = ri >= 0 ? args[ri + 1] : null;
 

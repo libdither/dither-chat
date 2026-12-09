@@ -215,7 +215,7 @@ opens its thread; Escape and back come back to the same place). In dither-accoun
 
 covers which menu entries show where; `web/test/nextunread.test.ts` the next-unread order (same channel, next
 channel, next space, muted, a mention, none left, a stream) and what a channel's Mark As Read covers;
-`scripts/verify-next-unread.ts <demo hub>` (with `DITHER_DEMO_SCENARIO=zulip`) presses `n` and clicks the bar on the
+`scripts/manual/verify-next-unread.ts <demo hub>` (with `DITHER_DEMO_SCENARIO=zulip`) presses `n` and clicks the bar on the
 demo's Zulip organization in headless Chromium, and marks a Zulip channel and a Discord text channel read. In dither-accounts, `extractors/discord/test/hook-threads.test.ts` runs hook.js's
 section against a replica of the client, and `test/threads.test.ts` the mapping, the About parts and the refusals.
 

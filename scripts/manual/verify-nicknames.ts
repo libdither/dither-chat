@@ -7,7 +7,7 @@
  * and no page errors.
  *
  *   DITHER_DEMO_SCENARIO=multiaccount bun packages/hub/src/main.ts --demo --data /tmp/x --port 8577 --web <dist>
- *   bun scripts/verify-nicknames.ts http://127.0.0.1:8577 [/tmp/shots]
+ *   bun scripts/manual/verify-nicknames.ts http://127.0.0.1:8577 [/tmp/shots]
  */
 import { mkdirSync } from 'node:fs';
 import { launch } from '../browser.ts';

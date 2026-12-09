@@ -15,7 +15,7 @@
  *   8. at 390 px in the dark and the light theme: no sideways overflow
  *   9. the camera refused (a browser without the fake camera's auto-accept): said so, the paste field still working
  *
- *   bun scripts/verify-telegram-approve.ts [--web packages/web/dist] [--manager-port 8690] [--hub-port 8691] [--keep]
+ *   bun scripts/manual/verify-telegram-approve.ts [--web packages/web/dist] [--manager-port 8690] [--hub-port 8691] [--keep]
  *
  * Build the page first (vite build --outDir <dir>, then --web <dir>). Needs dither-accounts beside this repo, in
  * ~/Projects, or at DITHER_ACCOUNTS_REPO; nothing there is written. Everything else is fresh under /tmp and deleted
@@ -436,7 +436,7 @@ async function browserSend(port: number, method: string, params: unknown): Promi
   }
 }
 
-/** Anything in view that scrolls sideways or runs past the right edge (as verify-phone.ts checks), except what is meant to. */
+/** Anything in view that scrolls sideways or runs past the right edge (as scripts/manual/verify-phone.ts checks), except what is meant to. */
 function overflow(p: Page): Promise<string[]> {
   return p.eval(`(() => {
     const W = innerWidth, out = [], sideways = 'pre, code, .log-view, .detail-dump';

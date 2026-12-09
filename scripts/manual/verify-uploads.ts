@@ -9,7 +9,7 @@
  *     again, and the message goes out with both files;
  *   - once sent, the hub's copies are gone.
  *
- *   bun scripts/verify-uploads.ts [--port 8670] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
+ *   bun scripts/manual/verify-uploads.ts [--port 8670] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
  *
  * Builds the web app unless --web names a build. The hub is this script's own child, so restarting it ends nothing
  * else. Upload speed is throttled in the browser so that progress can be seen.

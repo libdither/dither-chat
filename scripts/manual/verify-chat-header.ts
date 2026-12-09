@@ -10,7 +10,7 @@
  * the light theme; and no page errors.
  *
  *   DITHER_DEMO_SCENARIO=multiaccount bun packages/hub/src/main.ts --demo --data /tmp/x --port 8577 --web <dist>
- *   bun scripts/verify-chat-header.ts http://127.0.0.1:8577 [/tmp/shots] [--before]
+ *   bun scripts/manual/verify-chat-header.ts http://127.0.0.1:8577 [/tmp/shots] [--before]
  *
  * `--before` takes the same pictures of an older build (main) without checking anything, named `before-*.png`.
  */

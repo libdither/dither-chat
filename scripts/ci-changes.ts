@@ -35,7 +35,7 @@ const MAIL: [string, RegExp][] = [
   // its box, menus and sheets, search, the sidebar and Accounts, routes, phone layers, themes and the shared styles.
   ['what a mail chat is drawn in', /^packages\/web\/src\/ui\/(Timeline|ContextMenu|menus|Sheet|Search|SearchBox|Sidebar|Accounts|Toasts)\.tsx$/],
   ['what a mail chat is drawn in', /^packages\/web\/src\/(styles\.css|routes\.ts|phone\.ts|inboxfilter\.ts|markdown\.ts|themes\.ts)$/],
-  ['the mail check', /^scripts\/(verify-mail|browser|ci-changes)\.ts$|^\.github\/workflows\/(ci|mail-nightly)\.yml$/],
+  ['the mail check', /^scripts\/(verify-mail|browser|demo-harness|ci-changes)\.ts$|^\.github\/workflows\/(ci|mail-nightly)\.yml$/],
   // A dependency (the editor's, the sanitizer's) or the way the app is built.
   ['what the app is built from', /(^|\/)package\.json$|^bun\.lock$|^packages\/web\/(vite\.config\.ts|index\.html)$/],
 ];

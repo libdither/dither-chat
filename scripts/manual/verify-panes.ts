@@ -4,7 +4,7 @@
  * conversation keeps its room however far it is dragged; a double-click puts it back; the details panel's edge
  * drags the other way; arrow keys move a focused edge; a phone has no edges.
  *
- *   bun scripts/verify-panes.ts http://127.0.0.1:8881 [/tmp/shots]
+ *   bun scripts/manual/verify-panes.ts http://127.0.0.1:8881 [/tmp/shots]
  */
 import { mkdirSync } from 'node:fs';
 import { launch } from '../browser.ts';

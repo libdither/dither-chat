@@ -5,7 +5,7 @@
  * table under the switch lists them; at phone size they count as phone; off again, nothing more is counted; Forget
  * empties it.
  *
- *   bun scripts/verify-clicks.ts http://127.0.0.1:8881 [/tmp/shots]
+ *   bun scripts/manual/verify-clicks.ts http://127.0.0.1:8881 [/tmp/shots]
  * The hub must be a fresh demo hub with its own data dir: this changes its counts.
  */
 import { mkdirSync } from 'node:fs';

@@ -3,7 +3,7 @@
  * The demo X account's feed: five likes on one post, a repost of it, a reply, a quote, a mention, two follows and two
  * likes on another post, the newest four arriving live; profiles of the people in it, with their posts on asking.
  *
- *   bun scripts/verify-x-feed.ts [--port 8696] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
+ *   bun scripts/manual/verify-x-feed.ts [--port 8696] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
  *
  * Checks, on a desktop and a phone, dark and light: the inbox's row under Requests (how many new, who, what), the feed
  * out of the ranked rows; the feed's cards (likes on one post as one card with five faces, follows as one, a reply,

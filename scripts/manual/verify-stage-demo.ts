@@ -17,7 +17,7 @@
  * - Leave quietly ends the call; no page errors.
  *
  *   bun packages/hub/src/main.ts --demo --host 127.0.0.1 --data /tmp/x --port 8579 --web packages/web/dist
- *   bun scripts/verify-stage-demo.ts http://127.0.0.1:8579 [screenshot dir]
+ *   bun scripts/manual/verify-stage-demo.ts http://127.0.0.1:8579 [screenshot dir]
  *
  * Use a fresh demo world each run. With a screenshot dir it saves the room listening (beside the chat), with a hand up,
  * invited, speaking, as the moderator with requests, the whole audience, and at phone width (the room, the chat).

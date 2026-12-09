@@ -6,7 +6,7 @@
  * status changes are marks above them; without, neither is drawn and a line says where to turn them on, which opens
  * Settings at Adversarial features. On a desktop in the dark theme and a phone in the light one.
  *
- *   bun scripts/verify-activity-chart.ts http://127.0.0.1:8880 [/tmp/shots]
+ *   bun scripts/manual/verify-activity-chart.ts http://127.0.0.1:8880 [/tmp/shots]
  * The hub must be a fresh demo hub (--demo, with or without --adversarial).
  */
 import { mkdirSync } from 'node:fs';

@@ -8,14 +8,14 @@
  *   - the rail's tooltips list the keys.
  *
  *   bun packages/hub/src/main.ts --demo --data <fresh dir> --port <port> --web <built web>
- *   bun scripts/verify-place-keys.ts http://127.0.0.1:<port> [screenshot dir]
+ *   bun scripts/manual/verify-place-keys.ts http://127.0.0.1:<port> [screenshot dir]
  */
 import { mkdirSync } from 'node:fs';
 import { launch } from '../browser.ts';
 
 const base = process.argv[2];
 const shots = process.argv[3];
-if (!base) throw new Error('usage: bun scripts/verify-place-keys.ts <hub url> [screenshot dir]');
+if (!base) throw new Error('usage: bun scripts/manual/verify-place-keys.ts <hub url> [screenshot dir]');
 if (shots) mkdirSync(shots, { recursive: true });
 
 let failed = 0;

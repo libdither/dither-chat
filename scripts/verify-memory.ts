@@ -102,7 +102,7 @@ process.on('exit', () => {
 const t0 = performance.now();
 const secs = () => ((performance.now() - t0) / 1000).toFixed(1);
 
-const build = resolveWebDist({ web: opt('web', '') || null, argv, build: 'if-missing', outDir: join(work, 'web') });
+const build = resolveWebDist({ web: opt('web', '') || null, argv, build: 'always', outDir: join(work, 'web') });
 build.catch(() => {});
 const data = join(work, 'data');
 const world = seedWorld(data, { scale: SCALE });

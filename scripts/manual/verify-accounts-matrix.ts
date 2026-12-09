@@ -8,7 +8,7 @@
  *   4. the hub restarts; a message sent while it was away arrives (the manager held it)
  *   5. rollback: hub and manager stop, the hub starts without DITHER_ACCOUNTS_URL, and runs the account itself again
  *
- *   bun scripts/verify-accounts-matrix.ts [--keep]
+ *   bun scripts/manual/verify-accounts-matrix.ts [--keep]
  *
  * Everything is fresh under /tmp (the testbed on port 6199, the hub on 8494, the manager on 8482) and deleted after
  * unless --keep. Needs dither-accounts beside this repo (or DITHER_ACCOUNTS_REPO). Never touches a real account.

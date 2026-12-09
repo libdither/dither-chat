@@ -1,7 +1,7 @@
 /**
  * Replying from a notification in a real service worker, against a demo hub:
  *   bun packages/hub/src/main.ts --demo --data <temp dir> --port <port>
- *   bun scripts/verify-reply.ts http://127.0.0.1:<port>
+ *   bun scripts/manual/verify-reply.ts http://127.0.0.1:<port>
  *
  * Pushes arrive through DevTools and go through the real push handler. Headless Chromium has no notification UI to type
  * into, so a click is a constructed NotificationEvent dispatched at the worker: everything after the click is real.

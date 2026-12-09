@@ -8,7 +8,7 @@
  * name to Where to the people keeps the picks and the name; a keyboard-only run from Ctrl+K typing "new group"; "New
  * group with <name>" from a DM; and a phone: it fits, a back chevron, the title whole. Screenshots dark, light, phone.
  *
- *   bun scripts/verify-groups.ts http://127.0.0.1:8821 [/tmp/shots]
+ *   bun scripts/manual/verify-groups.ts http://127.0.0.1:8821 [/tmp/shots]
  * It makes groups in the demo world: point it at a fresh demo hub (--demo) with its own data dir.
  */
 import { mkdirSync } from 'node:fs';

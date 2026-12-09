@@ -4,7 +4,7 @@
  * the embeds go once it is clicked; your own Discord message offers Remove Embeds; your own Signal message with a link
  * preview offers Remove Link Preview, asks first that it goes as an edit, and comes back edited without it.
  *
- *   bun scripts/verify-previews.ts http://127.0.0.1:8497 [screenshot dir]
+ *   bun scripts/manual/verify-previews.ts http://127.0.0.1:8497 [screenshot dir]
  * The hub must be a fresh demo hub (--demo) with its own data dir: this takes previews off. With a screenshot dir, each
  * menu is saved there as it opens, beside the message (menu-moderator.png, menu-own-discord.png, menu-own-signal.png),
  * and the Signal message after (signal-after.png).

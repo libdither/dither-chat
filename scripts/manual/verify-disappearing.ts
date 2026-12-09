@@ -5,7 +5,7 @@
  * and a pick reaches the network; a 1:1 chat with no timer has no label until one is turned on, and a press on the
  * label turns it off again; Discord has neither the line nor the label.
  *
- *   bun scripts/verify-disappearing.ts http://127.0.0.1:8497 [/tmp/shots]
+ *   bun scripts/manual/verify-disappearing.ts http://127.0.0.1:8497 [/tmp/shots]
  * The hub must be a fresh demo hub (--demo) with its own data dir: this changes timers and sends demo messages.
  */
 import { mkdirSync } from 'node:fs';
