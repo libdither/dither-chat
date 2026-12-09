@@ -938,9 +938,10 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     return;
   }
   if (t && !older) {
-    if (!o.glance) servedFrom(key, t.glance ? 'glance' : 'memory');
+    if (!o.glance) servedFrom(key, t.glance ? (t.kept ? 'kept' : 'glance') : 'memory');
     if (t.glance && !o.glance) {
       t.glance = false;
+      t.kept = false;
       touchTimeline(key);
       if (key.startsWith('c:')) {
         const id = key.slice(2);
@@ -961,7 +962,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
       for (const m of c.quoted ?? []) if (!quoted.has(m.id)) quoted.set(m.id, m);
     }
-    t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync };
+    t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync, ...(c && o.glance ? { kept: true } : {}) };
     timelines.set(key, t);
     // What pushes brought since, while the hub has not answered (arrived.ts).
     arrivedInto(t);

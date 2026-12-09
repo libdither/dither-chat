@@ -78,6 +78,7 @@ import { openShelves, shelve, toggleShelf } from '../quiet.ts';
 import { inboxSnap, shownInbox } from '../inbox.ts';
 import { linkAccounts, PeopleAccountPicker, PeopleLinks, RequestsRow, usePeopleLinks } from './Requests.tsx';
 import { loudByConv, loudEdge, loudOf } from '../loudness.ts';
+import { noticesPage, readNotice } from '../notices.ts';
 import { NoticesRow } from './Notices.tsx';
 import { CalibrationRow } from './Calibration.tsx';
 import { nameMatches, peopleFilters, type PeopleFilter } from '../requests.ts';
@@ -672,6 +673,59 @@ const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP, estM
   );
 });
 
+/** A notice row in the unified inbox (docs/notices.md): opens the notice in Notices, with Mark read in its menu. */
+const NOTICE_SOURCES: Record<string, string> = { github: 'GitHub', telegram: 'Telegram', approvals: 'Approval' };
+const noticeSourceName = (s: string) => NOTICE_SOURCES[s] ?? s;
+
+function noticeRowMenu(n: P.NoticeView, why?: string[]): MenuSpec {
+  const title = n.context ? `${noticeSourceName(n.source)} · ${n.context}` : noticeSourceName(n.source);
+  return {
+    label: `${title} actions`,
+    head: <div class="cm-sheet-title">{title}</div>,
+    items: groups(
+      why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [],
+      [
+        { label: 'Open in Notices', icon: 'bell', run: () => go({ view: 'notices', notice: n.id }) },
+        ...(n.unread ? [{ label: 'Mark read', icon: 'check', run: () => void readNotice(n.id) }] : []),
+      ],
+    ),
+  };
+}
+
+const NoticeInboxRowView = memo(function NoticeInboxRowView({ n, active, why, estMin }: { n: P.NoticeView; active: boolean; why?: string[]; estMin?: number | null }) {
+  const ctx = useMenu(() => noticeRowMenu(n, why));
+  const title = n.context ? `${noticeSourceName(n.source)} · ${n.context}` : noticeSourceName(n.source);
+  return (
+    <button
+      class={`row conv-row inbox-notice-row ${active ? 'active' : ''} ${n.unread ? 'unread' : ''}`}
+      onClick={opener(`inbox:${n.id}`, () => go({ view: 'notices', notice: n.id }))}
+      title={rowTitle(why, estMin)}
+      data-row={n.id}
+      data-track={rowTrack('notice', !!n.unread, false)}
+      {...ctx}
+    >
+      <span class="row-avatar">
+        <span class="requests-icon">
+          <Icon name="bell" size={18} />
+        </span>
+      </span>
+      <span class="row-main">
+        <span class="row-top">
+          <span class="row-title">{title}</span>
+          <span class="row-time">
+            <Ago ts={n.at} />
+          </span>
+        </span>
+        <span class="row-bottom">
+          <span class="row-preview">{n.title}</span>
+          <Count n={n.unread ? 1 : 0} />
+          {estMin ? estBadge(estMin) : null}
+        </span>
+      </span>
+    </button>
+  );
+});
+
 /**
  * The message "Reply needed" would go on, from a row with no ↩: its newest, when someone else wrote it. None where you
  * wrote last (nothing waits on you), in notes to self, or where the newest is a system line.
@@ -807,6 +861,7 @@ function MailListSearch({ list }: { list: string }) {
 export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?: string }) {
   if (counting) rendered('InboxSidebar');
   rev.value;
+  noticesPage.value;
   // A mail thread the hub listed whose view has not come yet: the mail event that brings it draws the list again.
   if (mailRowsWaiting()) mailRev.value;
   const snap = inboxSnap.value;
@@ -823,7 +878,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   const asking = finding && hasOperators(q);
   const listed = mail || asking ? [] : shownInbox(filter);
   const idsFor = (r: InboxRow): string[] => {
-    if (r.kind === 'mail') return [r.key];
+    if (r.kind !== 'conv') return [r.key];
     const convs = rowConvs(r);
     const loud = r.channel ? convs.filter((c) => !unreadOf(c).muted) : convs;
     return (loud.length ? loud : convs).map((c) => c.id);
@@ -879,6 +934,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
     const estMin = estByKey.get(r.key) ?? null;
     const common = { rowKey: r.key, ids, why: r.reasons, owedSince, needsP, estMin };
     if (r.kind === 'mail') return <InboxRowView key={r.key} {...common} active={r.key === activeConv} />;
+    if (r.kind === 'notice') return <NoticeInboxRowView key={r.key} n={r.notice} active={route.value.view === 'notices' && route.value.notice === r.notice.id} why={r.reasons} estMin={estMin} />;
     if (r.channel) {
       const ch = r.channel;
       const open = activeConv && db.conversations.get(activeConv);

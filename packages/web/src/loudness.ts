@@ -5,8 +5,9 @@
  */
 import { computed, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { api, inbox, patchMessage, toast } from './state.ts';
-import { loadPolicy } from './triage.ts';
+import { api, inbox, toast } from './state.ts';
+import { noticesPage } from './notices.ts';
+import { loadPolicy, setMarks } from './triage.ts';
 
 /** The mode, settings and what it learned, as of the last look (GET /api/loudness/state). */
 export const attnState = signal<P.AttentionStateView | null>(null);
@@ -106,9 +107,12 @@ export function saidOf(t: Pick<P.TriageView, 'decision' | 'marks'> | null | unde
 }
 
 function showMarks(id: string, marks: P.TriageMarks) {
-  const patch = (m: P.MessageView): P.MessageView => (m.triage ? { ...m, triage: { ...m.triage, marks } } : m);
-  inbox.value = inbox.value.map((m) => (m.id === id ? patch(m) : m));
-  patchMessage(id, patch);
+  if (id.startsWith('ntc_')) {
+    const p = noticesPage.value;
+    if (p) noticesPage.value = { ...p, items: p.items.map((n) => (n.id === id && n.triage ? { ...n, triage: { ...n.triage, marks } } : n)) };
+    return;
+  }
+  setMarks(id, marks);
 }
 
 /**

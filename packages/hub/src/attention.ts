@@ -378,6 +378,8 @@ export interface ScoreInput {
   meMin?: number | null;
   /** Learned loudness preference for this chat (and peer in a DM), -1..1 (loudlearn.ts `affinity`). */
   affinity?: number;
+  /** Physical endorsed attention value in minutes from the latest unread message's value engine decision, if any. */
+  valueEndorsed?: number | null;
 }
 
 /** Added to the score of a conversation with an alert you have not seen: above any score the formula or the model gives. */
@@ -1114,13 +1116,20 @@ export class Attention {
     let pinged: string | null = null;
     let alerted = false;
     let importance: number | null = null;
+    let valueEndorsed: number | null = null;
     // Swiped away on the phone since: seen. It stays unread, and counts for nothing more here.
     const seen = pushedUnread && ((db.query('SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?').get(cid) as Row | null)?.at ?? 0) >= state.lastPush!.ts;
     if (pushedUnread && !seen) {
-      const t = db.query('SELECT decision, score, reasons, loud FROM triage WHERE message_id = ?').get(state.lastPush!.id) as Row | null;
+      const t = db.query('SELECT decision, score, reasons, loud, loud_view FROM triage WHERE message_id = ?').get(state.lastPush!.id) as Row | null;
       importance = t?.loud != null ? t.loud / 100 : (t?.score ?? null);
       alerted = t?.decision === 'push' && now - state.lastPush!.ts <= PIN_FOR;
       if (!t || t.decision === 'push' || t.decision === 'quiet') pinged = (t ? (JSON.parse(t.reasons) as string[])[0] : null) ?? 'a message you have not read';
+      if (t?.loud_view) {
+        try {
+          const sv = JSON.parse(t.loud_view)?.shadowVal;
+          if (typeof sv?.endorsedMin === 'number' && sv.endorsedMin > 0) valueEndorsed = sv.endorsedMin;
+        } catch {}
+      }
     }
     const members = (db.query('SELECT COUNT(*) AS n FROM participant WHERE conversation_id = ?').get(cid) as Row).n;
     const nameOf = (identityId: string | null) =>
@@ -1201,6 +1210,7 @@ export class Attention {
       ...(cAns !== null ? { clusterAnswered: cAns } : {}),
       ...(meMin !== null ? { meMin } : {}),
       ...(affinity ? { affinity } : {}),
+      ...(valueEndorsed !== null ? { valueEndorsed } : {}),
     };
   }
 

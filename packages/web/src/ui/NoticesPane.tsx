@@ -14,6 +14,7 @@ import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { accessLine } from './Notices.tsx';
 import { ApprovalCard } from './ApprovalCard.tsx';
+import { WhyLoudLazy } from './LoudnessLazy.tsx';
 import './NoticesPane.css';
 
 const SOURCES: Record<string, string> = { github: 'GitHub', telegram: 'Telegram', approvals: 'Approval' };
@@ -170,6 +171,7 @@ function NoticeRow({ n, open, focused, onToggle }: { n: P.NoticeView; open: bool
               </>
             )}
           </div>
+          {tier && tier !== 'silent' && <WhyLoudLazy m={n} marks />}
         </div>
       )}
     </article>

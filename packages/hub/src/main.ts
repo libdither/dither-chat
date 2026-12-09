@@ -14,6 +14,7 @@ import { mailAttention } from './mail/attention.ts';
 import { mailTriage, type MailNotice } from './mail/triage.ts';
 import { keywordSortJudge, mailSort } from './mail/sort.ts';
 import { APPROVALS_ACCOUNT, Notices, type NoticeDelivery } from './notices/index.ts';
+import { NoticeAttention } from './notices/attention.ts';
 import { Approvals } from './approvals.ts';
 import { clearRead } from './clears.ts';
 import { capped, Delivery } from './delivery.ts';
@@ -554,6 +555,8 @@ if (sorter) {
 const demoNotices = demoRuntime ? new demoRuntime.FakeNoticeSource() : null;
 const noticeLink = demoNotices ?? (sup instanceof RoutedSupervisor ? { call: (a: string, op: string, input: Record<string, unknown>, t: number) => sup.callNotices(a, op, input, t), askAgain: () => sup.askNoticesAgain() } : null);
 const notices = noticeLink ? new Notices({ store, triage, votes, link: noticeLink, deliver: (n) => deliverNotice(n), managerUrl: accountsPage, access: demoNotices ? 'granted' : 'unreachable' }) : null;
+const noticeAttention = notices ? new NoticeAttention(store) : null;
+if (noticeAttention) attention.sources.push(noticeAttention);
 if (notices) noticeChain = (id) => notices.chain(id);
 if (sup instanceof RoutedSupervisor && notices) sup.notices = notices;
 // Approvals (docs/approvals.md): what services ask you, answered on a paired device (through the manager's `approver`
@@ -732,6 +735,13 @@ setTimeout(() => {
 }, 10 * 60_000).unref();
 calendars.start();
 span('attention: first scoring', {}, () => attention.start((events) => server.broadcast(events)));
+if (notices && noticeAttention) {
+  notices.onChange = () => {
+    noticeAttention.touch();
+    const evs = attention.sync([]);
+    if (evs.length) server.broadcast(evs);
+  };
+}
 // People-graph closeness (closeness.ts, worker thread) feeds both chat triage (bondAt) and inbox ranking.
 let bondRun: unknown = null;
 let bondMap: Map<string, number[]> | null = null;

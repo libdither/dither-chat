@@ -26,7 +26,7 @@ const DRIFT_WEEKS = 4;
 
 /** What the report needs from the inbox: the replies owed now (attention.ts). */
 interface ReportDeps {
-  owed(): { id: string; kind?: 'mail'; owedSince: number | null; needsReply?: number }[];
+  owed(): { id: string; kind?: 'mail' | 'notice'; owedSince: number | null; needsReply?: number }[];
   self(): string[];
   hindsight?: Hindsight | null;
 }
@@ -98,7 +98,7 @@ export function attentionReport(db: Database, deps: ReportDeps, now = Date.now()
   const isPeople = db.query(`SELECT 1 FROM conversation c WHERE c.id = ? AND ${PEOPLE_SQL('c')}`);
   const waiting = deps
     .owed()
-    .filter((a) => a.kind !== 'mail' && a.owedSince !== null && a.owedSince >= now - OWED_LOOKBACK && isPeople.get(a.id))
+    .filter((a) => a.kind !== 'mail' && a.kind !== 'notice' && a.owedSince !== null && a.owedSince >= now - OWED_LOOKBACK && isPeople.get(a.id))
     .sort((a, b) => a.owedSince! - b.owedSince!)
     .map((a) => ({ conversationId: a.id, since: a.owedSince!, needs: a.needsReply ?? null }));
 
@@ -134,18 +134,30 @@ function physicalSummary(db: Database, hindsight: Hindsight | null, now: number,
   );
   const activeMinDay = Math.round((activeSec7 / 60 / 7) * 10) / 10;
 
-  // Estimated switch-minutes per day over last 7d from shadowVal on Sound rows (falling back to ~1.5m/sound before shadowVal existed)
-  const swRow = db
-    .query(
-      `SELECT count(*) AS n,
-              COALESCE(sum(COALESCE(json_extract(loud_view, '$.shadowVal.lambda'), 1.2) * COALESCE(json_extract(loud_view, '$.shadowVal.switchMin'), 1.2)), 0) AS sw
-       FROM triage
-       WHERE created_at >= ? AND decision = 'push'`,
-    )
-    .get(since7) as Row | null;
+  // Estimated switch-minutes per day over last 7d from shadowVal on Sound rows across chat, mail, and notices
+  // (falling back to ~1.5m/sound before shadowVal existed).
+  const swQuery = (table: string, tsCol: string) => {
+    try {
+      return db
+        .query(
+          `SELECT count(*) AS n,
+                  COALESCE(sum(COALESCE(json_extract(loud_view, '$.shadowVal.lambda'), 1.2) * COALESCE(json_extract(loud_view, '$.shadowVal.switchMin'), 1.2)), 0) AS sw
+           FROM ${table}
+           WHERE ${tsCol} >= ? AND decision = 'push'`,
+        )
+        .get(since7) as Row | null;
+    } catch {
+      return null;
+    }
+  };
+  const swChat = swQuery('triage', 'created_at');
+  const swMail = swQuery('mail_triage', 'created_at');
+  const swNotice = swQuery('notice', 'decided_at');
+  const swTotalN = Number(swChat?.n ?? 0) + Number(swMail?.n ?? 0) + Number(swNotice?.n ?? 0);
+  const swTotalMin = Number(swChat?.sw ?? 0) + Number(swMail?.sw ?? 0) + Number(swNotice?.sw ?? 0);
   const switchMinDay =
-    swRow && Number(swRow.n) > 0
-      ? Math.round((Number(swRow.sw) / 7) * 10) / 10
+    swTotalN > 0
+      ? Math.round((swTotalMin / 7) * 10) / 10
       : soundsPerDay !== null
         ? Math.round(soundsPerDay * 1.5 * 10) / 10
         : 0;

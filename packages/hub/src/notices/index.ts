@@ -157,6 +157,8 @@ export class Notices implements NoticeSink {
   private clock: Clock;
   /** Each notice's own steps (its local model's answer, then its decision), in order. */
   private steps = new Map<string, Promise<void>>();
+  /** Called whenever a notice is decided or marked read so unified inbox attention updates immediately. */
+  onChange?: () => void;
 
   constructor(private o: NoticesOpts) {
     this.st = o.store;
@@ -314,11 +316,12 @@ export class Notices implements NoticeSink {
       // here in it and was not listed was read there. Not what came here since the listing began.
       const from = whole ? Math.max(since ?? floor, floor) : oldest;
       if (from !== Infinity)
-        await this.run('reads a catch-up found', () =>
-          this.st.db
+        await this.run('reads a catch-up found', () => {
+          const res = this.st.db
             .query(`UPDATE notice SET unread = 0, read_at = ?, shown_ts = NULL WHERE account = ? AND unread = 1 AND at >= ? AND at <= ? AND created_at < ? AND native_id NOT IN (SELECT value FROM json_each(?))`)
-            .run(this.now(), account, from, started, started, JSON.stringify([...listed])),
-        );
+            .run(this.now(), account, from, started, started, JSON.stringify([...listed]));
+          if (res.changes > 0) this.onChange?.();
+        });
       this.prune();
     } catch (e) {
       // Tried again at the next connection, account list after this, or gap.
@@ -468,6 +471,7 @@ export class Notices implements NoticeSink {
     // Delivered only when a notification really went out, and shown as of its time then: what is read of it takes the
     // notification off the phones (readTs), and a later update the notifier held does not.
     if (ok && this.o.deliver?.(this.delivery(r, n, d))) this.st.db.query('UPDATE notice SET delivered = 1, shown_ts = at WHERE id = ?').run(id);
+    this.onChange?.();
     return d;
   }
 
@@ -526,7 +530,8 @@ export class Notices implements NoticeSink {
   private readThere(account: string, ids: unknown[]) {
     const mine = ids.filter((x): x is string => typeof x === 'string').map((x) => noticeId(account, x));
     if (!mine.length) return;
-    this.st.db.query('UPDATE notice SET unread = 0, read_at = ?, shown_ts = NULL WHERE unread = 1 AND id IN (SELECT value FROM json_each(?))').run(this.now(), JSON.stringify(mine));
+    const res = this.st.db.query('UPDATE notice SET unread = 0, read_at = ?, shown_ts = NULL WHERE unread = 1 AND id IN (SELECT value FROM json_each(?))').run(this.now(), JSON.stringify(mine));
+    if (res.changes > 0) this.onChange?.();
   }
 
   /** Read here (opened, or Mark read): and upstream, best effort. Returns false for no such notice. */
@@ -535,6 +540,7 @@ export class Notices implements NoticeSink {
     if (!r) return false;
     if (!r.unread) return true;
     this.st.db.query('UPDATE notice SET unread = 0, read_at = ?, shown_ts = NULL WHERE id = ?').run(this.now(), id);
+    this.onChange?.();
     if (this.accountsById.get(r.account)?.grants.notifications === 'write') {
       this.o.link.call(r.account, 'notify.markRead', { ids: [r.native_id] }, 30_000).catch((e) => (console.warn(`notices: marking read upstream failed: ${(e as Error)?.message ?? e}`), jobFailed('notices: mark read upstream', e, { account: r.account })));
     }

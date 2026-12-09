@@ -40,6 +40,10 @@ export function rowNames(r: InboxRow): string[] {
     const t = r.thread;
     return [threadName(t), ...t.from.filter((f) => !f.self).flatMap((f) => [f.name, f.email]).filter((n): n is string => !!n)];
   }
+  if (r.kind === 'notice') {
+    const n = r.notice;
+    return [n.title, n.context ?? '', n.source, ...n.actors.map((a) => a.name)].filter(Boolean);
+  }
   const out: string[] = [];
   if (r.chat) out.push(r.chat.person.name, ...identityNames(r.chat.person.identityIds));
   for (const c of rowConvs(r)) {
@@ -69,7 +73,7 @@ export function rowStandsFor(rows: readonly InboxRow[]): Set<string> {
   const out = new Set<string>();
   for (const r of rows) {
     out.add(r.key);
-    if (r.kind === 'mail') continue;
+    if (r.kind !== 'conv') continue;
     if (r.chat) out.add(r.chat.person.id);
     for (const c of rowConvs(r)) {
       out.add(c.id);

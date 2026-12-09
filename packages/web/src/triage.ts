@@ -5,8 +5,8 @@
  */
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { isMailId, sendMark, type Markable } from './marks.ts';
-import { api, inbox, mailTriage, patchMessage, toast } from './state.ts';
+import { isMailId, type Markable } from './marks.ts';
+import { api, inbox, mailTriage, patchMessage } from './state.ts';
 import { eventHooks } from './store.ts';
 import { details } from './mail/held.ts';
 import { changed, mailChanged } from './versions.ts';
@@ -21,7 +21,7 @@ eventHooks.add((ev) => {
 });
 
 /** The marks on every copy of a message the page holds: the inbox's, the timelines', mail's board and reader. */
-function setMarks(id: string, marks: P.TriageMarks) {
+export function setMarks(id: string, marks: P.TriageMarks) {
   const put = (t: P.TriageView): P.TriageView => ({ ...t, marks });
   if (isMailId(id)) {
     mailTriage.value = mailTriage.value.map((m) => (m.id === id ? { ...m, triage: put(m.triage) } : m));
@@ -38,15 +38,6 @@ function setMarks(id: string, marks: P.TriageMarks) {
   inbox.value = inbox.value.map((m) => (m.id === id ? patch(m) : m));
   patchMessage(id, patch);
 }
-
-/** Mark a decision, or take a mark back (marks.ts `sendMark`): shown at once, and put back if the hub refuses. */
-export const mark = (m: Markable, change: P.TriageMarks) =>
-  sendMark(m, change, {
-    post: (path, body) => api(path, { body }),
-    apply: setMarks,
-    learned: (p) => (triagePolicy.value = p),
-    failed: (e) => toast({ kind: 'error', title: 'Could not mark it', body: e.message }),
-  });
 
 export async function loadPolicy() {
   try {
