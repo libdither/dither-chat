@@ -5,16 +5,17 @@ import { buildMeta, currentBuildSha, loadBuildMeta, noteVersion, resetBuildMetaF
 const build = (sha: string) => ({ sha, subject: `title ${sha}`, committed: 1 });
 
 let origFetch: typeof globalThis.fetch;
-let origStorage: Storage | undefined;
+let origStorageDesc: PropertyDescriptor | undefined;
 let store: Map<string, string>;
 
 beforeEach(() => {
   resetBuildMetaForTest();
   origFetch = globalThis.fetch;
-  origStorage = globalThis.localStorage;
+  origStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   store = new Map();
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
+    writable: true,
     value: {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => void store.set(k, v),
@@ -26,7 +27,8 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = origFetch;
-  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: origStorage });
+  if (origStorageDesc) Object.defineProperty(globalThis, 'localStorage', origStorageDesc);
+  else delete (globalThis as any).localStorage;
   resetBuildMetaForTest();
 });
 
