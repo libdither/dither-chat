@@ -82,8 +82,16 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
     }
 
     companion object {
-        internal fun acceptOrigin(isMainFrame: Boolean, sourceOrigin: String?, expectedOrigin: String): Boolean =
-            isMainFrame && Hub.sameOriginStrings(expectedOrigin, sourceOrigin)
+        internal fun acceptOrigin(
+            isMainFrame: Boolean,
+            sourceScheme: String?,
+            sourceHost: String?,
+            sourcePort: Int,
+            expectedScheme: String?,
+            expectedHost: String?,
+            expectedPort: Int,
+        ): Boolean =
+            isMainFrame && Hub.sameOrigin(sourceScheme, sourceHost, sourcePort, expectedScheme, expectedHost, expectedPort)
 
         internal fun parseMessage(raw: String?): JSONObject? =
             runCatching { JSONObject(raw ?: return null) }.getOrNull()
@@ -248,7 +256,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
     }
 
     override fun onPostMessage(view: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, replyProxy: JavaScriptReplyProxy) {
-        if (!isMainFrame || !Hub.sameOrigin(sourceOrigin, origin)) return
+        if (!acceptOrigin(isMainFrame, sourceOrigin.scheme, sourceOrigin.host, sourceOrigin.port, origin.scheme, origin.host, origin.port)) return
         val m = parseMessage(message.data) ?: return
         dispatch(m, channel, { channel.attach(replyProxy::postMessage) }, handler, android.os.Build.VERSION.SDK_INT)
     }

@@ -920,10 +920,20 @@ writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ reexec: process.env.DI
     expect(stAfterBuild.failed.chat[shaBuildFail]).toContain('compile failed');
     expect(env.state.notices.slice(noticesBeforeFail).some((n) => n.urgency === 'normal' && n.title.includes('Did not deploy') && n.title.includes(shaBuildFail.slice(0, 7)))).toBe(true);
     // Next run skips the failed commit without re-running its build.
+    const rerunMarker = join(env.root, `build-rerun-${runId}`);
+    const noticesAfterFail = env.state.notices.length;
     const rSkip = await runDeployer(env, [], {
-      DITHER_DEPLOY_CHAT_BUILD: JSON.stringify([[process.execPath, '-e', 'console.error("should not rerun"); process.exit(2)']]),
+      DITHER_DEPLOY_CHAT_BUILD: JSON.stringify([
+        [process.execPath, '-e', `require("node:fs").writeFileSync(${JSON.stringify(rerunMarker)}, "ran"); console.error("should not rerun"); process.exit(2)`],
+      ]),
     });
     expect(rSkip.exitCode).toBe(0);
+    expect(existsSync(rerunMarker)).toBe(false);
+    expect(rSkip.stdout).not.toContain('should not rerun');
+    expect(rSkip.stderr).not.toContain('should not rerun');
     expect(env.state.restarts.length).toBe(restartsBeforeFail);
+    expect(env.state.notices.length).toBe(noticesAfterFail);
+    const stAfterSkip = JSON.parse(readFileSync(stPath, 'utf8'));
+    expect(stAfterSkip.failed.chat[shaBuildFail]).toBe(stAfterBuild.failed.chat[shaBuildFail]);
   });
 });

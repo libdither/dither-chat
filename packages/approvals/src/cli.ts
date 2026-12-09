@@ -36,18 +36,37 @@ const USAGE = `dither-ask: ask for approval on your devices (docs/approvals.md)
   --url (DITHER_ASK_URL) and --token-file (DITHER_ASK_TOKEN_FILE) name the hub and the asker's token.
   Exit: 0 approved/sent, 77 denied, 75 no answer, 76 does not verify, 69 hub unreachable, 64 usage.`;
 
+const COMMANDS = new Set(['request', 'alert', 'status', 'cancel', 'keys', 'verify', 'verify-commit', 'verify-range', 'diff-hash', 'policy', 'card', 'review']);
+
 /** Arguments: positional ones, and --flags (repeatable ones gathered). */
 function parse(argv: string[]) {
   const pos: string[] = [];
   const opts = new Map<string, string[]>();
   const bools = new Set(['json', 'once', 'help']);
+  // Identify the subcommand first so `verify` treats `--json <file>` as taking a value even if placed before `verify`.
+  let cmd: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === '-h') continue;
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const name = eq > 0 ? a.slice(2, eq) : a.slice(2);
+      if (eq < 0 && !bools.has(name)) i++;
+      continue;
+    }
+    if (COMMANDS.has(a)) {
+      cmd = a;
+      break;
+    }
+  }
+  const jsonTakesValue = cmd === 'verify';
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '-h') opts.set('help', ['']);
     else if (a.startsWith('--')) {
       const eq = a.indexOf('=');
       const name = eq > 0 ? a.slice(2, eq) : a.slice(2);
-      if (bools.has(name) && !(name === 'json' && (eq > 0 || pos[0] === 'verify'))) opts.set(name, ['']);
+      if (bools.has(name) && !(name === 'json' && (eq > 0 || jsonTakesValue))) opts.set(name, ['']);
       else {
         const v = eq > 0 ? a.slice(eq + 1) : argv[++i];
         if (v === undefined) throw new Usage(`--${name} needs a value`);

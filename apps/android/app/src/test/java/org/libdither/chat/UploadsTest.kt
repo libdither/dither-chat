@@ -12,6 +12,7 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.Locale
 
 class UploadsTest {
     private lateinit var dir: File
@@ -49,12 +50,13 @@ class UploadsTest {
         assertEquals(60_000L, Uploads.retryBackoffMs(6))
         assertEquals(60_000L, Uploads.retryBackoffMs(12))
 
-        assertEquals("0 B", Uploads.formatBytes(0))
-        assertEquals("512 B", Uploads.formatBytes(512))
-        assertEquals("1.0 KB", Uploads.formatBytes(1024))
-        assertEquals("10 KB", Uploads.formatBytes(10 * 1024))
-        assertEquals("8.0 MB", Uploads.formatBytes(8L * 1024 * 1024))
-        assertEquals("1.5 GB", Uploads.formatBytes((1.5 * 1024 * 1024 * 1024).toLong()))
+        assertEquals("0 B", Uploads.formatBytes(0, Locale.US))
+        assertEquals("512 B", Uploads.formatBytes(512, Locale.US))
+        assertEquals("1.0 KB", Uploads.formatBytes(1024, Locale.US))
+        assertEquals("10 KB", Uploads.formatBytes(10 * 1024, Locale.US))
+        assertEquals("8.0 MB", Uploads.formatBytes(8L * 1024 * 1024, Locale.US))
+        assertEquals("1.5 GB", Uploads.formatBytes((1.5 * 1024 * 1024 * 1024).toLong(), Locale.US))
+        assertEquals("1,5 GB", Uploads.formatBytes((1.5 * 1024 * 1024 * 1024).toLong(), Locale.GERMANY))
     }
 
     @Test

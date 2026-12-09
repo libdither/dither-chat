@@ -62,12 +62,15 @@ class BridgeTest {
 
     @Test
     fun acceptOriginAndParseMessage_gateFrameOriginAndJsonValidity() {
-        assertTrue(Bridge.acceptOrigin(true, "https://chat.example.net", "https://chat.example.net"))
-        assertTrue(Bridge.acceptOrigin(true, "https://CHAT.EXAMPLE.NET:443", "https://chat.example.net"))
-        assertFalse(Bridge.acceptOrigin(false, "https://chat.example.net", "https://chat.example.net"))
-        assertFalse(Bridge.acceptOrigin(true, "https://evil.example.net", "https://chat.example.net"))
-        assertFalse(Bridge.acceptOrigin(true, "http://chat.example.net", "https://chat.example.net"))
-        assertFalse(Bridge.acceptOrigin(true, null, "https://chat.example.net"))
+        assertTrue(Bridge.acceptOrigin(true, "https", "chat.example.net", -1, "https", "chat.example.net", -1))
+        assertTrue(Bridge.acceptOrigin(true, "https", "CHAT.EXAMPLE.NET", 443, "https", "chat.example.net", -1))
+        assertTrue(Bridge.acceptOrigin(true, "https", "my_hub.lan", 8443, "https", "MY_HUB.LAN", 8443))
+        assertFalse(Bridge.acceptOrigin(false, "https", "chat.example.net", -1, "https", "chat.example.net", -1))
+        assertFalse(Bridge.acceptOrigin(true, "https", "evil.example.net", -1, "https", "chat.example.net", -1))
+        assertFalse(Bridge.acceptOrigin(true, "http", "chat.example.net", -1, "https", "chat.example.net", -1))
+        assertFalse(Bridge.acceptOrigin(true, "https", "chat.example.net", 8443, "https", "chat.example.net", -1))
+        assertFalse(Bridge.acceptOrigin(true, null, "chat.example.net", -1, "https", "chat.example.net", -1))
+        assertFalse(Bridge.acceptOrigin(true, "https", null, -1, "https", "chat.example.net", -1))
 
         assertNull(Bridge.parseMessage(null))
         assertNull(Bridge.parseMessage(""))

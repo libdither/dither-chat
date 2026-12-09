@@ -8,7 +8,6 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URI
 import java.net.URL
 
 /** Which hub this app talks to, and the few calls the app makes to it itself (push registration, replies). */
@@ -43,30 +42,30 @@ object Hub {
     /** The configured origin matching `u`, or null if `u` is not one of this app's configured hub origins. */
     fun matchOrigin(c: Context, u: Uri?): Uri? = if (u == null) null else origins(c).firstOrNull { sameOrigin(u, it) }
 
-    internal fun normalizeOriginString(input: String): String? {
+    internal fun prepareNormalizeInput(input: String): String? {
         val s = input.trim().trimEnd('/')
         if (s.isEmpty()) return null
-        val u = runCatching { URI(if ("://" in s) s else "https://$s") }.getOrNull() ?: return null
-        val scheme = u.scheme?.lowercase()
+        return if ("://" in s) s else "https://$s"
+    }
+
+    internal fun normalizeParts(scheme: String?, host: String?, port: Int): Pair<String, String>? {
         if (scheme != "https" && scheme != "http") return null
-        val host = u.host ?: return null
-        return if (u.port > 0) "$scheme://$host:${u.port}" else "$scheme://$host"
+        if (host == null) return null
+        return scheme to (if (port > 0) "$host:$port" else host)
     }
 
     /** What was typed, as an origin: scheme, host, port. https unless it says otherwise. */
-    fun normalize(input: String): Uri? = normalizeOriginString(input)?.let(Uri::parse)
+    fun normalize(input: String): Uri? {
+        val raw = prepareNormalizeInput(input) ?: return null
+        val u = Uri.parse(raw)
+        val (scheme, authority) = normalizeParts(u.scheme, u.host, u.port) ?: return null
+        return Uri.Builder().scheme(scheme).encodedAuthority(authority).build()
+    }
 
     private fun effectivePort(scheme: String?, port: Int) = if (port > 0) port else if (scheme == "https") 443 else 80
 
     internal fun sameOrigin(schemeA: String?, hostA: String?, portA: Int, schemeB: String?, hostB: String?, portB: Int): Boolean =
         schemeA != null && schemeA == schemeB && hostA != null && hostA.equals(hostB, true) && effectivePort(schemeA, portA) == effectivePort(schemeB, portB)
-
-    internal fun sameOriginStrings(a: String, b: String?): Boolean {
-        if (b == null) return false
-        val ua = runCatching { URI(a) }.getOrNull() ?: return false
-        val ub = runCatching { URI(b) }.getOrNull() ?: return false
-        return sameOrigin(ua.scheme, ua.host, ua.port, ub.scheme, ub.host, ub.port)
-    }
 
     fun sameOrigin(a: Uri, b: Uri?): Boolean =
         b != null && sameOrigin(a.scheme, a.host, a.port, b.scheme, b.host, b.port)

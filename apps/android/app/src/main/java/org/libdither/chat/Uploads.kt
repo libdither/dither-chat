@@ -173,15 +173,15 @@ object Uploads {
     internal fun progressPermille(received: Long, size: Long): Int =
         if (size > 0) (received * 1000 / size).toInt().coerceIn(0, 1000) else 0
 
-    internal fun formatBytes(n: Long): String {
+    internal fun formatBytes(bytes: Long, locale: Locale = Locale.getDefault()): String {
         val units = arrayOf("B", "KB", "MB", "GB", "TB")
-        var v = n.toDouble()
+        var v = bytes.toDouble()
         var i = 0
         while (v >= 1024 && i < units.size - 1) {
             v /= 1024
             i++
         }
-        return if (i == 0) "$n B" else String.format(Locale.US, if (v < 10) "%.1f %s" else "%.0f %s", v, units[i])
+        return if (i == 0) "$bytes B" else String.format(locale, if (v < 10) "%.1f %s" else "%.0f %s", v, units[i])
     }
 
     internal fun classifyPieceResponse(code: Int, text: String): PieceResponse = when {

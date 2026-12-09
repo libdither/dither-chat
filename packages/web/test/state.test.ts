@@ -3,8 +3,9 @@
  *
  * Uses a `?real` specifier on dynamic import so it always loads the genuine src/state.ts even when
  * other web test files in the same `bun test` process have mocked `../src/state.ts` via `stateMock`.
- * Connects against a local port-0 Bun.serve HTTP + WebSocket test hub and strictly restores all
- * globals and cancels every timer on teardown.
+ * Connects against a local port-0 Bun.serve HTTP + WebSocket test hub, resets shared store signals/maps
+ * and snapshot module state between tests, restores overridden globals, and clears timers/intervals
+ * captured during setup and each test.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { effect } from '@preact/signals';
@@ -12,6 +13,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
+import { resetSnapshotForTest } from '../src/snapshot.ts';
 import { emptyDb } from '../src/syncmodel.ts';
 import { flush } from '../src/versions.ts';
 import { login } from '../src/login.ts';
@@ -259,6 +261,7 @@ function resetStateStore() {
 }
 
 beforeAll(async () => {
+  await resetSnapshotForTest();
   realFetch = globalThis.fetch;
   realIdbDesc = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
   Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true, writable: true });
@@ -293,6 +296,7 @@ afterAll(async () => {
   // Prevent any pending socket reconnect while shutting down.
   login.value = { setup: false };
   state.connect();
+  await resetSnapshotForTest();
   clearTrackedTimers();
   for (const id of moduleIntervals) realClearInterval(id);
   moduleIntervals.clear();
@@ -359,6 +363,7 @@ afterEach(async () => {
   }
   login.value = { setup: false };
   state.connect();
+  await resetSnapshotForTest();
   clearTrackedTimers();
   globalThis.setTimeout = realSetTimeout;
   globalThis.setInterval = realSetInterval;

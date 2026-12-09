@@ -239,12 +239,24 @@ test('request, alert, status, cancel, keys, and card subcommands format output a
   expect(card.exitCode).toBe(EXIT.ok);
   expect(JSON.parse(card.stdout)).toMatchObject({ kind: 'card', action: 'approve', verified: true });
 
-  // 8. Standalone verify subcommand (valid and invalid).
+  // 8. Standalone verify subcommand (valid, `--json <file>` before `verify`, `--json=<file>`, missing value, and invalid).
   const jsonFile = join(dir, 'answer.json');
   writeFileSync(jsonFile, card.stdout);
   const verified = await runCli(['verify', '--keys', keysFile, '--json', jsonFile]);
   expect(verified.exitCode).toBe(EXIT.ok);
   expect(JSON.parse(verified.stdout).ok).toBe(true);
+
+  const verifiedBefore = await runCli(['--json', jsonFile, '--keys', keysFile, 'verify']);
+  expect(verifiedBefore.exitCode).toBe(EXIT.ok);
+  expect(JSON.parse(verifiedBefore.stdout).ok).toBe(true);
+
+  const verifiedEq = await runCli(['--json=' + jsonFile, 'verify', '--keys', keysFile]);
+  expect(verifiedEq.exitCode).toBe(EXIT.ok);
+  expect(JSON.parse(verifiedEq.stdout).ok).toBe(true);
+
+  const missingJsonVal = await runCli(['verify', '--keys', keysFile, '--json']);
+  expect(missingJsonVal.exitCode).toBe(EXIT.usage);
+  expect(missingJsonVal.stderr).toContain('--json needs a value');
 
   const stmtFile = join(dir, 'stmt.txt');
   writeFileSync(stmtFile, JSON.parse(card.stdout).statement);

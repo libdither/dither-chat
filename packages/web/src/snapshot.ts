@@ -554,6 +554,40 @@ async function patchRest(rest: string) {
   await tx('readwrite', (st) => st.put(r, REST_KEY)).catch(() => {});
 }
 
+/** Reset module-level snapshot state (pending text, timers, in-flight save, open IDB handle) between tests. */
+export async function resetSnapshotForTest(): Promise<void> {
+  clearTimeout(timer);
+  timer = undefined;
+  rerunFull = false;
+  pending = null;
+  askedAt = 0;
+  urgent = false;
+  if (persistInFlight) {
+    try {
+      await persistInFlight;
+    } catch {}
+  }
+  clearTimeout(timer);
+  timer = undefined;
+  pending = null;
+  savedRev = -1;
+  bootstrapAt = 0;
+  askedAt = 0;
+  urgent = false;
+  fromSnapshot = false;
+  copyAt = 0;
+  persistFull = false;
+  rerunFull = false;
+  lastIndex = '';
+  const openDb = dbp;
+  dbp = null;
+  if (openDb) {
+    try {
+      (await openDb).close();
+    } catch {}
+  }
+}
+
 if (typeof document !== 'undefined') {
   // Leaving the app is the moment that matters: the next start shows what was on screen now.
   document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && void persistNow());

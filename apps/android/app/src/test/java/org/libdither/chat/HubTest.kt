@@ -36,36 +36,48 @@ class HubTest {
     }
 
     @Test
-    fun normalizeOriginString_handlesSchemesPortsAndInvalidInputs() {
-        assertEquals("https://chat.example.net", Hub.normalizeOriginString("chat.example.net"))
-        assertEquals("https://chat.example.net", Hub.normalizeOriginString("  chat.example.net///  "))
-        assertEquals("https://chat.example.net", Hub.normalizeOriginString("https://chat.example.net/inbox?tab=1#top"))
-        assertEquals("https://chat.example.net:8443", Hub.normalizeOriginString("chat.example.net:8443/path"))
-        assertEquals("http://127.0.0.1:8080", Hub.normalizeOriginString("http://127.0.0.1:8080/chat/"))
-        assertEquals("http://Example.COM:8080", Hub.normalizeOriginString("HTTP://Example.COM:8080/x"))
-        assertEquals("https://chat.example.net:8443", Hub.normalizeOriginString("https://user:pass@chat.example.net:8443/secret"))
-        assertEquals("http://[::1]:8080", Hub.normalizeOriginString("http://[::1]:8080/a"))
+    fun prepareNormalizeInputAndNormalizeParts_preserveUriParseSemantics() {
+        assertEquals("https://chat.example.net", Hub.prepareNormalizeInput("chat.example.net"))
+        assertEquals("https://chat.example.net", Hub.prepareNormalizeInput("  chat.example.net///  "))
+        assertEquals("https://my_hub.lan:8443", Hub.prepareNormalizeInput("my_hub.lan:8443/"))
+        assertEquals("https://café.example.net", Hub.prepareNormalizeInput("café.example.net"))
+        assertEquals("http://127.0.0.1:8080/chat", Hub.prepareNormalizeInput("http://127.0.0.1:8080/chat/"))
+        assertEquals("ftp://chat.example.net", Hub.prepareNormalizeInput("ftp://chat.example.net"))
+        assertNull(Hub.prepareNormalizeInput(""))
+        assertNull(Hub.prepareNormalizeInput("   "))
+        assertNull(Hub.prepareNormalizeInput("///"))
 
-        assertNull(Hub.normalizeOriginString(""))
-        assertNull(Hub.normalizeOriginString("   "))
-        assertNull(Hub.normalizeOriginString("ftp://chat.example.net"))
-        assertNull(Hub.normalizeOriginString("javascript:alert(1)"))
-        assertNull(Hub.normalizeOriginString("javascript://chat.example.net/%0aalert(1)"))
-        assertNull(Hub.normalizeOriginString("https:///missing-host"))
-        assertNull(Hub.normalizeOriginString("https://has space.example.net"))
+        assertEquals("https" to "chat.example.net", Hub.normalizeParts("https", "chat.example.net", -1))
+        assertEquals("https" to "chat.example.net:8443", Hub.normalizeParts("https", "chat.example.net", 8443))
+        assertEquals("http" to "127.0.0.1:8080", Hub.normalizeParts("http", "127.0.0.1", 8080))
+        assertEquals("https" to "my_hub.lan", Hub.normalizeParts("https", "my_hub.lan", -1))
+        assertEquals("https" to "café.example.net", Hub.normalizeParts("https", "café.example.net", -1))
+        assertEquals("http" to "[::1]:8080", Hub.normalizeParts("http", "[::1]", 8080))
+        assertEquals("https" to "Example.COM", Hub.normalizeParts("https", "Example.COM", 0))
+
+        assertNull(Hub.normalizeParts("HTTP", "chat.example.net", -1))
+        assertNull(Hub.normalizeParts("HTTPS", "chat.example.net", -1))
+        assertNull(Hub.normalizeParts("ftp", "chat.example.net", -1))
+        assertNull(Hub.normalizeParts("javascript", "chat.example.net", -1))
+        assertNull(Hub.normalizeParts(null, "chat.example.net", -1))
+        assertNull(Hub.normalizeParts("https", null, -1))
     }
 
     @Test
-    fun sameOriginStrings_matchesEffectivePortAndCaseInsensitiveHost() {
-        assertTrue(Hub.sameOriginStrings("https://chat.example.net", "https://CHAT.EXAMPLE.NET:443/inbox"))
-        assertTrue(Hub.sameOriginStrings("http://chat.example.net:80", "http://chat.example.net/a"))
-        assertTrue(Hub.sameOriginStrings("https://chat.example.net:8443", "https://chat.example.net:8443/ws"))
+    fun sameOrigin_matchesEffectivePortAndCaseInsensitiveHost() {
+        assertTrue(Hub.sameOrigin("https", "chat.example.net", -1, "https", "CHAT.EXAMPLE.NET", 443))
+        assertTrue(Hub.sameOrigin("http", "chat.example.net", 80, "http", "chat.example.net", -1))
+        assertTrue(Hub.sameOrigin("https", "my_hub.lan", 8443, "https", "MY_HUB.LAN", 8443))
+        assertTrue(Hub.sameOrigin("https", "café.example.net", -1, "https", "café.example.net", 443))
 
-        assertFalse(Hub.sameOriginStrings("https://chat.example.net", "http://chat.example.net"))
-        assertFalse(Hub.sameOriginStrings("https://chat.example.net", "https://chat.example.net:8443"))
-        assertFalse(Hub.sameOriginStrings("https://chat.example.net", "https://other.example.net"))
-        assertFalse(Hub.sameOriginStrings("https://chat.example.net", null))
-        assertFalse(Hub.sameOriginStrings("not a url", "https://chat.example.net"))
+        assertFalse(Hub.sameOrigin("https", "chat.example.net", -1, "http", "chat.example.net", -1))
+        assertFalse(Hub.sameOrigin("https", "chat.example.net", -1, "https", "chat.example.net", 8443))
+        assertFalse(Hub.sameOrigin("https", "chat.example.net", -1, "https", "other.example.net", -1))
+        assertFalse(Hub.sameOrigin("https", "chat.example.net", -1, "HTTPS", "chat.example.net", -1))
+        assertFalse(Hub.sameOrigin("https", "chat.example.net", -1, null, "chat.example.net", -1))
+        assertFalse(Hub.sameOrigin("https", "chat.example.net", -1, "https", null, -1))
+        assertFalse(Hub.sameOrigin(null, "chat.example.net", -1, null, "chat.example.net", -1))
+        assertFalse(Hub.sameOrigin("https", null, -1, "https", null, -1))
     }
 
     @Test
