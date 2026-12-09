@@ -10,13 +10,18 @@
  *   5. interrupted deploy recovery (state.pending left in `checking` rolls back; `restarting` before link move drops).
  */
 import { Database } from 'bun:sqlite';
+import { dlopen, FFIType } from 'bun:ffi';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { hubSchemaSig, MAIL_SCHEMA_FILE } from '../src/plan.ts';
 
 const DEPLOYER = resolve(import.meta.dir, '../src/deployer.ts');
+const PLAN = resolve(import.meta.dir, '../src/plan.ts');
+const LIBC = dlopen(process.platform === 'darwin' ? 'libSystem.B.dylib' : 'libc.so.6', {
+  flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+});
 
 interface Env {
   work: string;
@@ -37,12 +42,19 @@ interface Env {
   state: {
     activeRelease: string;
     webDir: string;
+    hubData: string;
     active: boolean;
     nRestarts: number;
     restarts: { at: number; rel: string; preDeployMtime: number | null }[];
     webSwaps: string[];
     corruptNextWeb: boolean;
     notices: { id: string; title: string; body: string; urgency: string }[];
+    calls: number;
+    noticesStatus: number;
+    healthOnlineAccounts: number | null;
+    bootstrapCalls: number;
+    failRestarts: number;
+    onCalls?: () => Promise<void> | void;
   };
 }
 
@@ -74,7 +86,7 @@ function commitFiles(env: Env, files: Record<string, string>, message: string): 
   return git(env.author, 'rev-parse', 'HEAD');
 }
 
-function setGhChecks(env: Env, checks: Record<string, { check: string; held?: number }>) {
+function setGhChecks(env: Env, checks: Record<string, { check: string; held?: number; pullsError?: boolean }>) {
   writeFileSync(env.ghFile, JSON.stringify(checks));
 }
 
@@ -171,12 +183,18 @@ beforeAll(async () => {
   const state: Env['state'] = {
     activeRelease: '',
     webDir: '',
+    hubData,
     active: true,
     nRestarts: 0,
     restarts: [],
     webSwaps: [],
     corruptNextWeb: false,
     notices: [],
+    calls: 0,
+    noticesStatus: 200,
+    healthOnlineAccounts: null,
+    bootstrapCalls: 0,
+    failRestarts: 0,
   };
 
   const hubServer = Bun.serve({
@@ -186,11 +204,25 @@ beforeAll(async () => {
       const url = new URL(req.url);
       if (url.pathname === '/api/health') {
         if (!state.active) return new Response('down', { status: 503 });
-        return Response.json({ ok: true, gapRestarts: 0 });
+        const authed = req.headers.get('authorization') === `Bearer ${token}`;
+        return Response.json({
+          ok: true,
+          gapRestarts: 0,
+          ...(authed && state.healthOnlineAccounts !== null ? { onlineAccounts: state.healthOnlineAccounts } : {}),
+        });
       }
-      if (url.pathname === '/api/calls') return Response.json([]);
-      if (url.pathname === '/api/bootstrap') return Response.json({ accounts: [{ status: 'online' }] });
-      if (url.pathname === '/api/notices') return Response.json({ access: 'granted', items: state.notices });
+      if (url.pathname === '/api/calls') {
+        await state.onCalls?.();
+        return Response.json(Array.from({ length: state.calls }, (_, i) => ({ id: i })));
+      }
+      if (url.pathname === '/api/bootstrap') {
+        state.bootstrapCalls++;
+        return Response.json({ accounts: [{ status: 'online' }] });
+      }
+      if (url.pathname === '/api/notices') {
+        if (state.noticesStatus !== 200 && url.searchParams.get('limit') === '1') return new Response('status', { status: state.noticesStatus });
+        return Response.json({ access: 'granted', items: state.notices });
+      }
       if (url.pathname === '/api/web' && req.method === 'POST') {
         if (req.headers.get('authorization') !== `Bearer ${token}`) return new Response('unauthorized', { status: 401 });
         const { dir } = (await req.json()) as { dir: string };
@@ -236,10 +268,15 @@ beforeAll(async () => {
         const curLink = join(root, 'chat', 'current');
         const rel = readlinkSync(curLink).split('/').pop()!;
         const relDir = join(root, 'chat', 'releases', rel);
-        const preDeploy = join(hubData, 'backups', 'pre-deploy.sqlite');
+        const preDeploy = join(state.hubData, 'backups', 'pre-deploy.sqlite');
         const preDeployMtime = existsSync(preDeploy) ? statSync(preDeploy).mtimeMs : null;
         state.restarts.push({ at: Date.now(), rel, preDeployMtime });
-        const boot = bootReleaseOnDb(hubData, relDir);
+        if (state.failRestarts > 0) {
+          state.failRestarts--;
+          state.active = false;
+          return new Response('restart failed\n', { status: 500 });
+        }
+        const boot = bootReleaseOnDb(state.hubData, relDir);
         state.active = boot.ok;
         if (boot.ok) {
           state.activeRelease = rel;
@@ -269,6 +306,10 @@ if (m[2] === 'check-runs') {
   else if (entry.check === 'pending') process.stdout.write('in_progress:');
   else process.stdout.write('completed:failure');
 } else {
+  if (entry?.pullsError) {
+    process.stderr.write('gh api: rate limit exceeded\\n');
+    process.exit(1);
+  }
   process.stdout.write(String(entry?.held ?? 0));
 }
 `,
@@ -535,5 +576,286 @@ describe('deployer end-to-end', () => {
     const stAfter = JSON.parse(readFileSync(stPath, 'utf8'));
     expect(stAfter.pending.chat).toBeUndefined();
     expect(stAfter.failed.chat[shaD]).toContain('check did not finish');
+  });
+
+  test('heldOf fails closed on gh api errors and never caches hold-deploy status alongside CI success', async () => {
+    // Clear CRASH left by the broken-release test so subsequent commits boot cleanly.
+    rmSync(join(env.author, 'CRASH'), { force: true });
+    const shaG = commitFiles(env, { 'packages/hub/src/server.ts': 'export const VER = 4;\n' }, 'Hub: heldOf test (#7)');
+    const restartsBefore = env.state.restarts.length;
+
+    // 1. gh api /pulls failure must fail closed (do NOT deploy).
+    setGhChecks(env, { [shaG]: { check: 'success', pullsError: true } });
+    const rErr = await runDeployer(env);
+    expect(rErr.exitCode).toBe(0);
+    expect(env.state.restarts.length).toBe(restartsBefore);
+    expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
+
+    // 2. CI success seen while a call is on (so state.known caches CI success without shipping yet).
+    setGhChecks(env, { [shaG]: { check: 'success', held: 0 } });
+    env.state.calls = 1;
+    const rCall = await runDeployer(env);
+    expect(rCall.exitCode).toBe(0);
+    expect(env.state.restarts.length).toBe(restartsBefore);
+    const stMid = JSON.parse(readFileSync(join(env.root, 'state.json'), 'utf8'));
+    expect(stMid.known[shaG]?.check).toBe('success');
+    expect(stMid.known[shaG]?.held).toBeUndefined();
+
+    // 3. hold-deploy is added to PR #42 after CI was already cached -> must be seen and hold the deploy!
+    env.state.calls = 0;
+    setGhChecks(env, { [shaG]: { check: 'success', held: 42 } });
+    const rHeld = await runDeployer(env);
+    expect(rHeld.exitCode).toBe(0);
+    expect(env.state.restarts.length).toBe(restartsBefore);
+    expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
+    expect(env.state.notices.some((n) => n.title.includes('#42 waits for a deploy by hand'))).toBe(true);
+
+    // 4. hold-deploy is later removed -> deploy proceeds on the next pass.
+    setGhChecks(env, { [shaG]: { check: 'success', held: 0 } });
+    const rGo = await runDeployer(env);
+    expect(rGo.exitCode).toBe(0);
+    expect(env.state.restarts.length).toBe(restartsBefore + 1);
+    expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaG}`);
+    shaE = shaG;
+  });
+
+  test('onlineAccounts prefers /api/health numeric onlineAccounts and falls back to /api/bootstrap when absent', async () => {
+    // 1. /api/health provides numeric onlineAccounts -> /api/bootstrap is never called.
+    const shaH = commitFiles(env, { 'packages/hub/src/server.ts': 'export const VER = 5;\n' }, 'Hub: health onlineAccounts (#8)');
+    setGhChecks(env, { [shaH]: { check: 'success' } });
+    env.state.healthOnlineAccounts = 2;
+    env.state.bootstrapCalls = 0;
+    try {
+      const r1 = await runDeployer(env);
+      expect(r1.exitCode).toBe(0);
+      expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaH}`);
+      expect(env.state.bootstrapCalls).toBe(0);
+    } finally {
+      env.state.healthOnlineAccounts = null;
+    }
+
+    // 2. Older hub without onlineAccounts on /api/health -> falls back to /api/bootstrap.
+    const shaI = commitFiles(env, { 'packages/hub/src/server.ts': 'export const VER = 6;\n' }, 'Hub: fallback bootstrap (#9)');
+    setGhChecks(env, { [shaI]: { check: 'success' } });
+    env.state.bootstrapCalls = 0;
+    const r2 = await runDeployer(env);
+    expect(r2.exitCode).toBe(0);
+    expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaI}`);
+    expect(env.state.bootstrapCalls).toBeGreaterThan(0);
+    shaE = shaI;
+  });
+
+  test('hubLinked fails on 500 from /api/notices and allows 404 and 501', async () => {
+    // 500 on /api/notices -> hubLinked returns false -> times out and rolls back.
+    const sha500 = commitFiles(env, { 'packages/hub/src/server.ts': 'export const VER = 7;\n' }, 'Hub: notices 500 (#10)');
+    setGhChecks(env, { [sha500]: { check: 'success' } });
+    env.state.noticesStatus = 500;
+    try {
+      const r500 = await runDeployer(env);
+      expect(r500.exitCode).toBe(0);
+      expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
+      const st = JSON.parse(readFileSync(join(env.root, 'state.json'), 'utf8'));
+      expect(st.failed.chat[sha500]).toContain('dither-accounts');
+    } finally {
+      env.state.noticesStatus = 200;
+    }
+
+    // 404 and 501 on /api/notices -> notices off -> treated as linked ok.
+    for (const code of [404, 501] as const) {
+      const shaOk = commitFiles(env, { 'packages/hub/src/server.ts': `export const VER = ${code};\n` }, `Hub: notices ${code} (#${code})`);
+      setGhChecks(env, { [shaOk]: { check: 'success' } });
+      env.state.noticesStatus = code;
+      try {
+        const r = await runDeployer(env);
+        expect(r.exitCode).toBe(0);
+        expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaOk}`);
+        shaE = shaOk;
+      } finally {
+        env.state.noticesStatus = 200;
+      }
+    }
+  });
+
+  test('failed systemctl restart triggers immediate rollback; rollback restart failure still clears pending and sends notice', async () => {
+    // Case A: forward restart fails (exit 1), rollback restart succeeds.
+    const shaR1 = commitFiles(env, { 'packages/hub/src/server.ts': 'export const VER = 101;\n' }, 'Hub: forward restart fail (#11)');
+    setGhChecks(env, { [shaR1]: { check: 'success' } });
+    const noticesBefore = env.state.notices.length;
+    env.state.failRestarts = 1;
+    try {
+      const r1 = await runDeployer(env);
+      expect(r1.exitCode).toBe(0);
+      expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
+      expect(env.state.activeRelease).toBe(shaE);
+      const st1 = JSON.parse(readFileSync(join(env.root, 'state.json'), 'utf8'));
+      expect(st1.pending.chat).toBeUndefined();
+      expect(st1.failed.chat[shaR1]).toContain('systemctl');
+      expect(env.state.notices.slice(noticesBefore).some((n) => n.urgency === 'high' && n.title.includes(shaR1.slice(0, 7)))).toBe(true);
+    } finally {
+      env.state.failRestarts = 0;
+      env.state.active = true;
+    }
+
+    // Case B: BOTH forward and rollback restarts fail -> pending still cleared and high-urgency "may be down" notice sent.
+    const shaR2 = commitFiles(env, { 'packages/hub/src/server.ts': 'export const VER = 102;\n' }, 'Hub: both restarts fail (#12)');
+    setGhChecks(env, { [shaR2]: { check: 'success' } });
+    const noticesBefore2 = env.state.notices.length;
+    env.state.failRestarts = 2;
+    try {
+      const r2 = await runDeployer(env);
+      expect(r2.exitCode).toBe(0);
+      expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
+      const st2 = JSON.parse(readFileSync(join(env.root, 'state.json'), 'utf8'));
+      expect(st2.pending.chat).toBeUndefined();
+      expect(st2.failed.chat[shaR2]).toContain('systemctl');
+      expect(env.state.notices.slice(noticesBefore2).some((n) => n.urgency === 'high' && n.body.includes('may be down'))).toBe(true);
+    } finally {
+      env.state.failRestarts = 0;
+      env.state.active = true;
+    }
+  });
+
+  let quotedRun = 0;
+  test("backup creates parent dir and escapes single quotes in HUB_DATA path for VACUUM INTO", async () => {
+    const quotedData = join(env.work, `hub's-data-${++quotedRun}`);
+    rmSync(quotedData, { recursive: true, force: true });
+    mkdirSync(quotedData, { recursive: true });
+    writeFileSync(join(quotedData, 'api.token'), `${env.token}\n`);
+    writeFileSync(join(quotedData, 'hub.log'), '');
+    // Seed hub.sqlite directly (no backups/ dir yet).
+    const db = new Database(join(quotedData, 'hub.sqlite'));
+    db.exec(`CREATE TABLE item (id TEXT PRIMARY KEY, body TEXT); INSERT INTO item VALUES ('k', 'quoted-ok');`);
+    db.close();
+
+    const shaQ = commitFiles(
+      env,
+      { 'packages/hub/src/schema.sql': `CREATE TABLE IF NOT EXISTS item (id TEXT PRIMARY KEY, body TEXT);\nCREATE INDEX IF NOT EXISTS item_q_${quotedRun} ON item(id);\n` },
+      `Hub: quoted backup dir (#13-${quotedRun})`,
+    );
+    setGhChecks(env, { [shaQ]: { check: 'success' } });
+    const prevHubData = env.state.hubData;
+    env.state.hubData = quotedData;
+    try {
+      const r = await runDeployer(env, [], { DITHER_DEPLOY_HUB_DATA: quotedData });
+      expect(r.exitCode).toBe(0);
+      const preDeploy = join(quotedData, 'backups', 'pre-deploy.sqlite');
+      expect(existsSync(preDeploy)).toBe(true);
+      const copy = new Database(preDeploy, { readonly: true });
+      expect((copy.query(`SELECT body FROM item WHERE id = 'k'`).get() as { body: string }).body).toBe('quoted-ok');
+      copy.close();
+      shaE = shaQ;
+    } finally {
+      env.state.hubData = prevHubData;
+      rmSync(quotedData, { recursive: true, force: true });
+    }
+  });
+
+  test('stale lock takeover is atomic under concurrency and reexecFrom waits for lock confirmation', async () => {
+    // 1. Concurrent runs on a stale lockfile: exactly one acquires the lock; the rest exit 1 cleanly.
+    const shaLock = commitFiles(env, { 'packages/hub/src/server.ts': 'export const VER = 200;\n' }, 'Hub: lock race (#14)');
+    setGhChecks(env, { [shaLock]: { check: 'success' } });
+    writeFileSync(join(env.root, 'deploy.lock'), JSON.stringify({ pid: 99999999, start: '1', at: new Date().toISOString() }));
+
+    const N = 4;
+    let inCalls = 0;
+    let exited = 0;
+    let releaseCalls!: () => void;
+    const callsGate = new Promise<void>((r) => {
+      releaseCalls = r;
+    });
+    const maybeRelease = () => {
+      if (inCalls + exited >= N) releaseCalls();
+    };
+    env.state.onCalls = async () => {
+      inCalls++;
+      maybeRelease();
+      await callsGate;
+    };
+    try {
+      const runs = Array.from({ length: N }, () =>
+        runDeployer(env, ['ship', 'chat', shaLock]).then((res) => {
+          exited++;
+          maybeRelease();
+          return res;
+        }),
+      );
+      const results = await Promise.all(runs);
+      expect(inCalls).toBe(1);
+      expect(results.filter((r) => r.exitCode === 0).length).toBe(1);
+      expect(results.filter((r) => r.exitCode === 1).length).toBe(N - 1);
+      expect(results.filter((r) => r.exitCode === 1).every((r) => r.stdout.includes('another deployer run'))).toBe(true);
+      shaE = shaLock;
+    } finally {
+      env.state.onCalls = undefined;
+    }
+
+    // 2. reexecFrom must NOT run while another live deploy holds the lock, and must release the lock before handing off.
+    const isoRoot = mkdtempSync(join(tmpdir(), 'dither-reexec-'));
+    try {
+      const relPrev = '1111111111111111111111111111111111111111';
+      const relCur = '2222222222222222222222222222222222222222';
+      const prevDir = join(isoRoot, 'chat', 'releases', relPrev, 'packages/deploy/src');
+      const curDir = join(isoRoot, 'chat', 'releases', relCur, 'packages/deploy/src');
+      mkdirSync(prevDir, { recursive: true });
+      mkdirSync(curDir, { recursive: true });
+      copyFileSync(DEPLOYER, join(curDir, 'deployer.ts'));
+      copyFileSync(PLAN, join(curDir, 'plan.ts'));
+      const marker = join(isoRoot, 'reexec-ran.json');
+      // Fake previous release deployer: contains "resolvePending" and verifies it can acquire flock on deploy.lock.
+      writeFileSync(
+        join(prevDir, 'deployer.ts'),
+        `// resolvePending
+import { dlopen, FFIType } from 'bun:ffi';
+import { closeSync, constants, openSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const lib = dlopen(process.platform === 'darwin' ? 'libSystem.B.dylib' : 'libc.so.6', { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+const fd = openSync(join(process.env.DITHER_DEPLOY_ROOT!, 'deploy.lock'), constants.O_RDWR | constants.O_CREAT, 0o600);
+const gotLock = lib.symbols.flock(fd, 2 | 4) === 0;
+closeSync(fd);
+writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ reexec: process.env.DITHER_DEPLOY_REEXEC, gotLock }));
+`,
+      );
+      writeFileSync(
+        join(isoRoot, 'state.json'),
+        JSON.stringify({
+          failed: {},
+          branchOf: {},
+          known: {},
+          toldHeld: {},
+          pending: { chat: { rel: relCur, previous: relPrev, target: relCur, at: new Date().toISOString(), phase: 'checking' } },
+        }),
+      );
+
+      const lockPath = join(isoRoot, 'deploy.lock');
+      const fd = openSync(lockPath, constants.O_RDWR | constants.O_CREAT, 0o600);
+      expect(LIBC.symbols.flock(fd, 2 | 4)).toBe(0);
+      writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+
+      const runCur = () => {
+        const proc = Bun.spawn([process.execPath, join(curDir, 'deployer.ts')], {
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: { ...process.env, DITHER_DEPLOY_ROOT: isoRoot, DITHER_DEPLOY_APPS: 'chat' },
+        });
+        return Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]).then(([stdout, stderr, exitCode]) => ({ stdout, stderr, exitCode }));
+      };
+
+      // While live deploy holds flock: must exit immediately and NOT hand off to prevDeployer.
+      const blocked = await runCur();
+      expect(blocked.exitCode).toBe(0);
+      expect(blocked.stdout).toContain('another deployer run');
+      expect(existsSync(marker)).toBe(false);
+
+      // Once lock is released and holder PID is dead (killed run): hands off to prevDeployer, which acquires flock cleanly.
+      writeFileSync(lockPath, JSON.stringify({ pid: 99999999, start: '1', at: new Date().toISOString() }));
+      closeSync(fd);
+      const handed = await runCur();
+      expect(handed.exitCode).toBe(0);
+      expect(handed.stdout).toContain('handing the run to');
+      expect(existsSync(marker)).toBe(true);
+      expect(JSON.parse(readFileSync(marker, 'utf8'))).toEqual({ reexec: '1', gotLock: true });
+    } finally {
+      rmSync(isoRoot, { recursive: true, force: true });
+    }
   });
 });

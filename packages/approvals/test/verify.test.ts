@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { type Ask, approvalTrailers, cardPayload, checkSigned, displayHash, keysLine, mergePayload, newId, parseKeys, parsePayload, parseStatement, policyPayload, readCard, sha256hex, statementText, verifySignature } from '../src/statement.ts';
+import { chmodSync, symlinkSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { type RequestView, verifyAnswer } from '../src/client.ts';
+import { type Ask, askText, approvalTrailers, cardPayload, checkSigned, displayHash, keysLine, mergePayload, newId, parseKeys, parsePayload, parseStatement, policyPayload, readCard, sha256hex, statementText, verifySignature } from '../src/statement.ts';
 import { diffHash, verifyCommit, verifyRange } from '../src/verify.ts';
 import { commitFile, FakeDevice, sh, tempRepo } from './helpers.ts';
 
@@ -45,6 +48,64 @@ describe('statement', () => {
     expect((await checkSigned(statement, signature, [d.key()], { payload: 'q\n' })).reason).toContain('payload');
     expect((await checkSigned(statement, signature, [d.key()], { ask: { ...a, id: newId() } })).reason).toContain('another request');
     expect((await checkSigned(statement, signature, [], {})).reason).toContain('not in the keys');
+  });
+
+  test('checkSigned enforces signed <= expires and rejects signatures backdated before created', async () => {
+    const d = await FakeDevice.make();
+    const base = ask('rebuild', 'p\n');
+    const atExpiry = await d.answer(base, 'approve', null, base.expires);
+    expect((await checkSigned(atExpiry.statement, atExpiry.signature, [d.key()])).ok).toBe(true);
+    const afterExpiry = await d.answer(base, 'approve', null, base.expires + 1);
+    expect((await checkSigned(afterExpiry.statement, afterExpiry.signature, [d.key()])).reason).toContain('expired');
+    const slightSkew = await d.answer(base, 'approve', null, base.created - 5_000);
+    expect((await checkSigned(slightSkew.statement, slightSkew.signature, [d.key()])).ok).toBe(true);
+    const backdated = await d.answer(base, 'approve', null, base.created - 120_000);
+    expect((await checkSigned(backdated.statement, backdated.signature, [d.key()])).reason).toContain('before');
+    const inverted: Ask = { ...base, expires: base.created - 1 };
+    const inv = await d.answer(inverted, 'approve', null, inverted.expires);
+    expect((await checkSigned(inv.statement, inv.signature, [d.key()])).reason).toContain('before');
+  });
+
+  test('verifyAnswer rejects replayed answers for another request id or mismatched payload', async () => {
+    const d = await FakeDevice.make();
+    const payloadA = 'dither-deploy-v1\nhost a\n';
+    const askA = ask('deploy', payloadA);
+    const { statement, signature } = await d.answer(askA, 'approve', null);
+    const viewA: RequestView = {
+      id: askA.id,
+      kind: 'deploy',
+      asker: 'review',
+      title: 'A title',
+      body: 'A body',
+      payload: payloadA,
+      actions: [
+        { id: 'approve', needs: 'signed' },
+        { id: 'deny', needs: 'any' },
+      ],
+      topic: null,
+      created: askA.created,
+      expires: askA.expires,
+      state: 'answered',
+      action: 'approve',
+      message: null,
+      signed: true,
+      device: { id: d.id, name: 'Test phone', kind: 'phone' },
+      via: 'device',
+      statement,
+      signature,
+      cancelReason: null,
+      ask: askText(askA),
+    };
+    const otherId = newId();
+    expect(await verifyAnswer(viewA, [d.key()], { id: askA.id, kind: 'deploy', payload: payloadA })).toEqual({ ok: true });
+    // Hub returns an unrelated request id wholesale.
+    expect((await verifyAnswer(viewA, [d.key()], { id: otherId })).ok).toBe(false);
+    // Hub rewrites outer v.id while keeping statement signed for askA.id.
+    expect((await verifyAnswer({ ...viewA, id: otherId }, [d.key()], { id: otherId })).ok).toBe(false);
+    // Hub returns a replayed deny for another id.
+    expect((await verifyAnswer({ ...viewA, action: 'deny', signed: false, statement: null, signature: null }, [d.key()], { id: otherId })).ok).toBe(false);
+    // Hub mutates outer payload field while keeping valid signature over expected payload.
+    expect((await verifyAnswer({ ...viewA, payload: 'dither-deploy-v1\nhost b\n' }, [d.key()], { id: askA.id, payload: payloadA })).ok).toBe(false);
   });
 
   test('keys files check their fingerprints', async () => {
@@ -95,8 +156,9 @@ describe('verify', () => {
     const head = await commitFile(dir, 'b.txt', 'two\n', 'agent work');
     sh(dir, ['checkout', '-q', 'main']);
     const merge = await approvedMerge(dir, d, base, head);
-    expect(await verifyCommit(dir, merge, { keys, repo: 'sys' })).toMatchObject({ covered: true, by: 'merge', device: d.id });
+    expect(await verifyCommit(dir, merge, { keys, repo: 'sys', target: 'main' })).toMatchObject({ covered: true, by: 'merge', device: d.id });
     expect((await verifyCommit(dir, merge, { keys, repo: 'other' })).covered).toBe(false);
+    expect((await verifyCommit(dir, merge, { keys, repo: 'sys', target: 'release' })).reason).toContain('target');
     expect((await verifyCommit(dir, merge, { keys: [] })).covered).toBe(false);
     const range = await verifyRange(dir, base, merge, { keys });
     expect(range.ok).toBe(true);
@@ -156,7 +218,8 @@ describe('verify', () => {
       return sh(dir, ['rev-parse', 'HEAD']);
     };
     const good = await bump(file('1.1', 'BBBB'));
-    expect(await verifyCommit(dir, good, { keys, repo: 'sys' })).toMatchObject({ covered: true, by: 'policy', policy: 'app-bump' });
+    expect(await verifyCommit(dir, good, { keys, repo: 'sys', target: 'main' })).toMatchObject({ covered: true, by: 'policy', policy: 'app-bump' });
+    expect((await verifyCommit(dir, good, { keys, repo: 'sys', target: 'staging' })).reason).toContain('target');
     const sneaky = await bump(file('1.2', 'CCCC').replace('in {', 'in { inherit (builtins) exec;'));
     expect((await verifyCommit(dir, sneaky, { keys })).reason).toContain('matches none');
     sh(dir, ['reset', '-q', '--hard', good]);
@@ -165,6 +228,73 @@ describe('verify', () => {
     expect((await verifyRange(dir, base, good, { keys })).ok).toBe(true);
     // Expired: no longer covers.
     expect((await verifyCommit(dir, good, { keys, now: Date.now() + 2 * 3_600_000 })).reason).toContain('expired');
+  });
+
+  test('policy enforces per-hunk line balance, full-line regex anchoring, and regular file modes', async () => {
+    const dir = tempRepo();
+    const d = await FakeDevice.make();
+    const keys = [d.key()];
+
+    // 1. Per-hunk minus === plus: deleting one allowed line in hunk 1 and inserting one in hunk 2 is rejected.
+    await commitFile(dir, 'cfg.txt', 'version = "1.0"\nkeep1\nkeep2\nkeep3\n', 'init cfg');
+    await commitFile(dir, 'exec.sh', 'version = "1.0"\n', 'init exec');
+    chmodSync(join(dir, 'exec.sh'), 0o755);
+    sh(dir, ['add', 'exec.sh']);
+    sh(dir, ['commit', '-q', '-m', 'make exec.sh 755']);
+    symlinkSync('version = "1.0"', join(dir, 'link.txt'));
+    sh(dir, ['add', 'link.txt']);
+    sh(dir, ['commit', '-q', '-m', 'add symlink']);
+
+    // Unanchored regex + alternation regex to prove obeys() anchors the entire expression with ^(?:...)$.
+    const payload = policyPayload({
+      name: 'bump',
+      repo: 'sys',
+      target: 'main',
+      paths: ['cfg.txt', 'exec.sh', 'link.txt'],
+      lines: ['version = "[0-9.]+"', '^foo|bar$'],
+      maxLines: 4,
+    });
+    const a = ask('policy', payload);
+    const { statement, signature } = await d.answer(a, 'approve');
+    const trailers = approvalTrailers({ statement, payload, signature, policy: 'bump' });
+    const baseHead = sh(dir, ['rev-parse', 'HEAD']);
+
+    const commitWithTrailers = async (msg: string) => {
+      sh(dir, ['add', '-A']);
+      sh(dir, ['commit', '-q', '-F', '-'], `${msg}\n\n${trailers}`);
+      return sh(dir, ['rev-parse', 'HEAD']);
+    };
+
+    // Unbalanced hunks (delete at top, insert at bottom: total added === removed === 1, but per-hunk unbalanced).
+    await Bun.write(join(dir, 'cfg.txt'), 'keep1\nkeep2\nkeep3\nversion = "2.0"\n');
+    const movedLine = await commitWithTrailers('move line');
+    expect((await verifyCommit(dir, movedLine, { keys })).reason).toContain('hunk');
+    sh(dir, ['reset', '-q', '--hard', baseHead]);
+
+    // Unanchored line regex must NOT allow trailing injected code.
+    await Bun.write(join(dir, 'cfg.txt'), 'version = "2.0"; evil()\nkeep1\nkeep2\nkeep3\n');
+    const injected = await commitWithTrailers('inject trailing');
+    expect((await verifyCommit(dir, injected, { keys })).reason).toContain('matches none');
+    sh(dir, ['reset', '-q', '--hard', baseHead]);
+
+    // Alternation `^foo|bar$` must NOT allow `foo; evil()` or `evil(); bar`.
+    await Bun.write(join(dir, 'cfg.txt'), 'foo; evil()\nkeep1\nkeep2\nkeep3\n');
+    const altInjected = await commitWithTrailers('inject alternation');
+    expect((await verifyCommit(dir, altInjected, { keys })).reason).toContain('matches none');
+    sh(dir, ['reset', '-q', '--hard', baseHead]);
+
+    // Modifying a symlink (mode 120000) must be rejected even if the link target matches the line regex.
+    unlinkSync(join(dir, 'link.txt'));
+    symlinkSync('version = "2.0"', join(dir, 'link.txt'));
+    const symlinkMod = await commitWithTrailers('repoint symlink');
+    expect((await verifyCommit(dir, symlinkMod, { keys })).reason).toContain('not a regular file');
+    sh(dir, ['reset', '-q', '--hard', baseHead]);
+
+    // Modifying a regular 100755 file in-place with an exact full-line match succeeds.
+    await Bun.write(join(dir, 'exec.sh'), 'version = "2.0"\n');
+    chmodSync(join(dir, 'exec.sh'), 0o755);
+    const execMod = await commitWithTrailers('bump exec');
+    expect(await verifyCommit(dir, execMod, { keys, repo: 'sys', target: 'main' })).toMatchObject({ covered: true, by: 'policy' });
   });
 
   test('diff-hash changes with the tree and with untracked files', async () => {

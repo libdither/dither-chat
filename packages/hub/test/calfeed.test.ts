@@ -78,7 +78,7 @@ beforeAll(() => {
   store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'g', shape: 'group', name: 'Club', participants: ['ann', 'bo', 'me'] } });
   triage = new Triage(store);
   triage.judge = async (text) => (/coming|leave/.test(text) ? 0.6 : 0.01);
-  loud = new LoudLearner(store, 'shadow');
+  loud = new LoudLearner(store);
   triage.loud = loud;
   triage.momentOf = () => ({ desk: false, sinceSound: null });
 });
@@ -338,7 +338,7 @@ describe('the feed', () => {
   });
 
   test('"what was it wrong about" routes the answer to that part alone, and the learner uses it', async () => {
-    const base: AttnExample = { facts: { network: 'signal', shape: 'group', conversation: 'g1', spaces: [], author: 'ann', bot: false, urgent: false, media: false, base: 'drop' } as never, words: ['deploy', 'failed'], why: [], importance: 0.5, alert: 0.3, moment: { keys: ['all', 'hour:day'], by: 0 }, weight: 0, at: 0 };
+    const base: AttnExample = { facts: { network: 'signal', shape: 'group', conversation: 'g1', spaces: [], author: 'ann', bot: false, urgent: false, media: false, base: 'drop' } as never, words: ['deploy', 'failed'], alert: 0.3, moment: { keys: ['all', 'hour:day'], by: 0 }, weight: 0, at: 0 };
     const answer = (parts: P.CalPart[] | null) => ({ answer: 'sound', band: 'show', source: 'feed', parts: parts ? JSON.stringify(parts) : null, at: 0 });
     const e = (x: Partial<AttnExample>): AttnExample => ({ ...base, moment: undefined, ...x, weight: 1, at: 0 });
     const fit = (rows: AttnExample[]) => trainAttn(rows, new Set(), 0);
@@ -422,7 +422,7 @@ describe('the next look went', () => {
       expect(s2.one(`SELECT 1 FROM sqlite_master WHERE name = 'next_look'`)).toBeNull();
       expect(s2.metaValue('attention_prefs')).toEqual({ readily: 'less', ask: 'rarely' });
       // The prefs read back hold only what is still a setting.
-      expect(Object.keys(new LoudLearner(s2, 'shadow').prefs()).sort()).toEqual(['ask', 'computerFirst', 'drifting', 'readily']);
+      expect(Object.keys(new LoudLearner(s2).prefs()).sort()).toEqual(['ask', 'computerFirst', 'drifting', 'readily']);
       s2.db.close();
     } finally {
       rmSync(d2, { recursive: true, force: true });
@@ -440,7 +440,6 @@ describe('where you saw it', () => {
     const make = () =>
       new Notifier({
         store: { notifyLook: () => ({ network: 'signal' }), one: () => null },
-        phone: { list: () => ({ send: true }), higher: () => {} } as any,
         activity,
         devices: { addressed: () => false, quietOn: () => [] },
         push: {

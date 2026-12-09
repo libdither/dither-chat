@@ -879,7 +879,7 @@ describe('one hole per trouble, and asking', () => {
       other.exec('ROLLBACK');
       sup.retryHeld();
       await settled;
-      expect(passed).toBe(true);
+      expect<boolean | null>(passed).toBe(true);
       expect(count(store, hub('d1'))).toBe(held + 3);
     } finally {
       [console.warn, console.error] = quiet;

@@ -97,7 +97,7 @@ export class Hub {
   }
 
   get(id: string, wait = 0): Promise<RequestView> {
-    return this.call('GET', `/api/approvals/${id}${wait > 0 ? `?wait=${Math.min(60, Math.ceil(wait))}` : ''}`);
+    return this.call('GET', `/api/approvals/${encodeURIComponent(id)}${wait > 0 ? `?wait=${Math.min(60, Math.ceil(wait))}` : ''}`);
   }
 
   /** Until it is no longer waiting, or `seconds` pass. */
@@ -109,7 +109,7 @@ export class Hub {
   }
 
   cancel(id: string, reason?: string): Promise<RequestView> {
-    return this.call('POST', `/api/approvals/${id}/cancel`, reason ? { reason } : {});
+    return this.call('POST', `/api/approvals/${encodeURIComponent(id)}/cancel`, reason ? { reason } : {});
   }
 
   byTopic(topic: string): Promise<{ items: RequestView[] }> {
@@ -128,16 +128,24 @@ export function readKeys(file: string): DeviceKey[] {
  * by one of those keys, for this id, kind, payload and what was shown, and with the action answered. An unsigned answer
  * holds only for an action the caller itself said needs no signature.
  */
-export async function verifyAnswer(v: RequestView, keys: DeviceKey[], expect: { kind?: Kind; title?: string; body?: string; payload?: string; actions?: ActionSpec[] }): Promise<{ ok: boolean; reason?: string }> {
+export async function verifyAnswer(
+  v: RequestView,
+  keys: DeviceKey[],
+  expect: { id?: string; kind?: Kind; title?: string; body?: string; payload?: string; actions?: ActionSpec[] },
+): Promise<{ ok: boolean; reason?: string }> {
+  if (expect.id !== undefined && v.id !== expect.id) return { ok: false, reason: 'answer is for another request' };
+  if (expect.kind !== undefined && v.kind !== expect.kind) return { ok: false, reason: `answered for a ${v.kind}, not a ${expect.kind}` };
+  if (expect.payload !== undefined && v.payload !== expect.payload) return { ok: false, reason: 'the payload is not the one requested' };
   if (v.state !== 'answered' || !v.action) return { ok: false, reason: `it is ${v.state}` };
   const spec = (expect.actions ?? v.actions).find((a) => a.id === v.action);
   if (v.action === 'deny') return { ok: true };
+  if (expect.actions && !spec) return { ok: false, reason: `unexpected action ${v.action}` };
   if (!v.statement || !v.signature) return spec?.needs === 'any' && expect.actions ? { ok: true } : { ok: false, reason: `${v.action} came without a device's signature` };
   const payload = expect.payload ?? v.payload;
   const c = await checkSigned(v.statement, v.signature, keys, { payload, kind: expect.kind ?? v.kind });
   if (!c.ok) return { ok: false, reason: c.reason };
   const s = c.statement!;
-  if (s.id !== v.id) return { ok: false, reason: 'signed for another request' };
+  if (s.id !== v.id || (expect.id !== undefined && s.id !== expect.id)) return { ok: false, reason: 'signed for another request' };
   if (s.action !== v.action) return { ok: false, reason: 'the signed action is not the answer' };
   if (sha256hex(v.message ?? '') !== s.messageSha256) return { ok: false, reason: 'the message is not the one signed' };
   const title = expect.title !== undefined ? cleanTitle(expect.title) : v.title;

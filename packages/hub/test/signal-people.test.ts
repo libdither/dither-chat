@@ -21,7 +21,7 @@ let people: People;
 let acc: ReturnType<Store['createAccount']>;
 const SELF = '5f2c7a8e-1111-4aaa-8bbb-000000000001';
 const ALICE = 'a11ce000-2222-4ccc-9ddd-000000000002';
-const sent: P.AdapterCommand[] = [];
+const sent: Record<string, unknown>[] = [];
 let answer: (c: any) => unknown = () => ({});
 const alice = () => hubId('idn', 'signal', ALICE);
 const ingest = (ev: P.AdapterEvent) => {

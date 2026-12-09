@@ -29,7 +29,7 @@ test('the message comes from the row, the file from data-att', () => {
 
 const msg = (attachments: Partial<P.AttachmentView>[]): P.MessageView => ({ id: 'msg_1', conversationId: 'cnv_a', authorId: 'idn_ann', attachments }) as any;
 const chat = (id: string) => (id === 'cnv_a' ? 'Book club' : null);
-const sender = (id: string) => (id === 'idn_ann' ? 'Ann' : 'Unknown');
+const sender = (id: string | null) => (id === 'idn_ann' ? 'Ann' : 'Unknown');
 
 test('a voice message is called one, with who sent it and where', () => {
   expect(describePlaying(msg([{ voice: { seconds: 3 } } as any]), 0, false, chat, sender)).toEqual({

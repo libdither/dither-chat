@@ -69,7 +69,7 @@ test("the hub's place settings are only a folder opening when nothing else in th
   // Moved, pinned, a setting added, one missing or one more: a meta change.
   expect(onlyOpens(db, [pref('f1', { open: true, position: 2 }), pref('f2', { pinned: true })])).toBe(false);
   expect(onlyOpens(db, [pref('f1'), pref('f2')])).toBe(false);
-  expect(onlyOpens(db, [pref('f1', { pictures: 'grid' } as Partial<P.PlacePrefView>), pref('f2', { pinned: true })])).toBe(false);
+  expect(onlyOpens(db, [pref('f1', { pictures: 'mosaic' }), pref('f2', { pinned: true })])).toBe(false);
   expect(onlyOpens(db, [pref('f1')])).toBe(false);
   expect(onlyOpens(db, [pref('f1'), pref('f2', { pinned: true }), pref('f3')])).toBe(false);
 });

@@ -1363,6 +1363,8 @@ export class Closeness {
   private priorsAt = 0;
   private closenessWorker: Worker | null = null;
   private timeWorker: Worker | null = null;
+  private stopped = false;
+  private pending = new Set<(err: Error) => void>();
 
   constructor(private d: { store: Store; file: string | null; log?: (line: string) => void }) {
     // Hydrate persisted snapshots immediately so restarts never block on a cold scan.
@@ -1378,16 +1380,33 @@ export class Closeness {
     }
   }
 
+  /** Terminates background worker threads and rejects any in-flight worker requests. */
+  stop() {
+    this.stopped = true;
+    for (const w of [this.closenessWorker, this.timeWorker]) {
+      if (!w) continue;
+      w.onmessage = null;
+      w.onerror = null;
+      w.terminate();
+    }
+    this.closenessWorker = null;
+    this.timeWorker = null;
+    for (const reject of [...this.pending]) reject(new Error('closeness stopped'));
+    this.pending.clear();
+  }
+
   /** Non-blocking read of the latest cached run, kicking off a background compute if missing or stale. */
   peek(): ClosenessRun | null {
-    if (!this.last || Date.now() - this.at >= KEEP_MS) void this.get().catch(() => {});
+    if (!this.stopped && (!this.last || Date.now() - this.at >= KEEP_MS)) void this.get().catch(() => {});
     return this.last;
   }
 
   async get(): Promise<ClosenessRun> {
-    if (this.last && Date.now() - this.at < KEEP_MS) return this.last;
+    if (this.last && (this.stopped || Date.now() - this.at < KEEP_MS)) return this.last;
+    if (this.stopped) throw new Error('closeness stopped');
     this.running ??= this.runWorker<ClosenessRun>('closeness')
       .then(({ run, save }) => {
+        if (this.stopped) return run;
         if (save) writeRollup(this.d.store.db, save.key, save.version, save.watermark, save.data);
         this.last = run;
         this.at = Date.now();
@@ -1404,9 +1423,11 @@ export class Closeness {
   }
 
   async getTimeWithAt(): Promise<{ run: AttentionTimeRun; at: number }> {
-    if (this.lastTime && Date.now() - this.timeAt < KEEP_MS) return { run: this.lastTime, at: this.timeAt };
+    if (this.lastTime && (this.stopped || Date.now() - this.timeAt < KEEP_MS)) return { run: this.lastTime, at: this.timeAt };
+    if (this.stopped) throw new Error('closeness stopped');
     this.runningTime ??= this.runWorker<AttentionTimeRun>('time')
       .then(({ run, save }) => {
+        if (this.stopped) return run;
         if (save) writeRollup(this.d.store.db, save.key, save.version, save.watermark, save.data);
         this.lastTime = run;
         this.timeAt = Date.now();
@@ -1422,7 +1443,7 @@ export class Closeness {
 
   /** Non-blocking read of soft person-graph priors from the cached AttentionTimeRun, refreshing in the background if stale. */
   peekPriors(): GraphPriors | null {
-    if (!this.lastTime || Date.now() - this.timeAt >= KEEP_MS) void this.getTime().catch(() => {});
+    if (!this.stopped && (!this.lastTime || Date.now() - this.timeAt >= KEEP_MS)) void this.getTime().catch(() => {});
     if (!this.lastTime) return null;
     if (!this.lastPriors || this.priorsAt < this.timeAt) {
       const { keyOf, bots } = identityKeyMap(this.d.store.db);
@@ -1433,6 +1454,7 @@ export class Closeness {
   }
 
   private runWorker<T>(kind: 'closeness' | 'time'): Promise<{ run: T; save: RollupSave | null }> {
+    if (this.stopped) return Promise.reject(new Error('closeness stopped'));
     if (!this.d.file) {
       const res = kind === 'time' ? attentionTimeIncremental(this.d.store.db) : closenessIncremental(this.d.store.db);
       return Promise.resolve({ run: res.run as T, save: res.save });
@@ -1442,9 +1464,18 @@ export class Closeness {
         kind === 'time'
           ? (this.timeWorker ??= this.startWorker())
           : (this.closenessWorker ??= this.startWorker());
-      w.onmessage = (e: MessageEvent<{ t: 'done'; run: T; save?: RollupSave | null } | { t: 'failed'; error: string }>) =>
-        e.data.t === 'done' ? resolve({ run: e.data.run, save: e.data.save ?? null }) : reject(new Error(e.data.error));
+      const fail = (err: Error) => {
+        this.pending.delete(fail);
+        reject(err);
+      };
+      this.pending.add(fail);
+      w.onmessage = (e: MessageEvent<{ t: 'done'; run: T; save?: RollupSave | null } | { t: 'failed'; error: string }>) => {
+        this.pending.delete(fail);
+        if (e.data.t === 'done') resolve({ run: e.data.run, save: e.data.save ?? null });
+        else reject(new Error(e.data.error));
+      };
       w.onerror = (e) => {
+        this.pending.delete(fail);
         if (kind === 'time') this.timeWorker = null;
         else this.closenessWorker = null;
         reject(new Error(e.message));

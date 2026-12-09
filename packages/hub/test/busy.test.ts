@@ -10,6 +10,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
+import { hubId } from '@dither-chat/protocol/ids';
+import { Attention } from '../src/attention.ts';
+import { MailHub } from '../src/mail/index.ts';
 import { HubServer } from '../src/server.ts';
 import { BUSY_MS, Store, type AccountRow } from '../src/store.ts';
 import { Supervisor } from '../src/supervisor.ts';
@@ -126,6 +129,92 @@ describe("an adapter's events", () => {
       store.ingest = ingest;
     }
   });
+
+  test('SQLITE_BUSY_SNAPSHOT (and other SQLITE_BUSY_* subtypes) is held and retried instead of dropped', () => {
+    const s = sup();
+    const ingest = store.ingest.bind(store);
+    const order: string[] = [];
+    let locked = true;
+    store.ingest = (a, ev) => {
+      if (ev.t === 'message' && ev.message.nativeId === 'snap2' && locked) {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY_SNAPSHOT' });
+      }
+      if (ev.t === 'message') order.push(ev.message.nativeId);
+      return ingest(a, ev);
+    };
+    try {
+      s.apply(acc.id, [msg('snap1'), msg('snap2'), msg('snap3')]);
+      expect([have('snap1'), have('snap2'), have('snap3')]).toEqual([true, false, false]);
+      expect(s.heldEvents).toBe(2);
+      locked = false;
+      s.retryHeld();
+      expect(s.heldEvents).toBe(0);
+      expect([have('snap1'), have('snap2'), have('snap3')]).toEqual([true, true, true]);
+      expect(order).toEqual(['snap1', 'snap2', 'snap3']);
+    } finally {
+      store.ingest = ingest;
+    }
+  });
+
+  test('applyNow holds BEGIN IMMEDIATE from the start so another process cannot commit mid-batch', () => {
+    const s = sup();
+    const ingest = store.ingest.bind(store);
+    let other = '';
+    store.ingest = (a, ev) => {
+      if (ev.t === 'message' && ev.message.nativeId === 'imm1') {
+        store.db.query('SELECT count(*) FROM message').get();
+        other = writeFromAnotherProcess(join(dir, 'hub.sqlite'));
+      }
+      return ingest(a, ev);
+    };
+    try {
+      s.apply(acc.id, [msg('imm1')]);
+    } finally {
+      store.ingest = ingest;
+    }
+    expect(other).toBe('SQLITE_BUSY');
+    expect(have('imm1')).toBe(true);
+    expect(s.heldEvents).toBe(0);
+  });
+
+  test('onFresh is deferred until commit and never called when the transaction rolls back', () => {
+    const freshCalls: { ids: string[]; inTx: boolean }[] = [];
+    const s = new Supervisor(store, {
+      hubAdapterUrl: '',
+      dataDir: dir,
+      repoRoot: dir,
+      inproc: () => null,
+      onFresh: (ids) => void freshCalls.push({ ids: [...ids], inTx: store.db.inTransaction }),
+    });
+    const liveMsg = (n: string): P.AdapterEvent => ({
+      t: 'message',
+      live: true,
+      message: { nativeId: n, conversation: 'room', author: 'ann', ts: 1_700_000_000_000 + n.length, body: n },
+    });
+    const tx = store.db.transaction.bind(store.db);
+    let rollbackCommit = true;
+    store.db.transaction = ((fn: () => void) =>
+      tx(() => {
+        fn();
+        if (rollbackCommit) throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY_SNAPSHOT' });
+      })) as typeof store.db.transaction;
+    try {
+      s.apply(acc.id, [liveMsg('rb1'), liveMsg('rb2')]);
+      expect([have('rb1'), have('rb2')]).toEqual([false, false]);
+      expect(freshCalls).toEqual([]);
+      expect(s.heldEvents).toBe(2);
+
+      rollbackCommit = false;
+      s.retryHeld();
+      expect(s.heldEvents).toBe(0);
+      expect([have('rb1'), have('rb2')]).toEqual([true, true]);
+      expect(freshCalls).toEqual([
+        { ids: [hubId('msg', 'matrix', 'rb1'), hubId('msg', 'matrix', 'rb2')], inTx: false },
+      ]);
+    } finally {
+      store.db.transaction = tx;
+    }
+  });
 });
 
 test("a flush whose attention part fails still sends what the store gave up", () => {
@@ -195,5 +284,139 @@ describe('a commit from another connection while a flush is under way', () => {
     }
     expect(other).toBe('SQLITE_BUSY');
     expect(failed).toEqual([]);
+  });
+});
+
+describe('idle flush and rule updates', () => {
+  test('an idle flush skips opening a write transaction, while any dirty source still flushes', () => {
+    const subDir = mkdtempSync(join(tmpdir(), 'dither-idle-flush-'));
+    const s = new Store(join(subDir, 'hub.sqlite'), (raw) => raw ?? null);
+    const triage = new Triage(s);
+    const attention = new Attention(s, triage);
+    const mail = new MailHub({ db: s.db, backend: null, log: () => {} });
+    const a = s.createAccount({ network: 'matrix', label: 'm', color: '#000', adapter: 'matrix' });
+    s.ingest(a, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
+    s.ingest(a, { t: 'conversation', conversation: { nativeId: 'c1', shape: 'group', name: 'One' } });
+    s.ingest(a, { t: 'message', message: { nativeId: 'im1', conversation: 'c1', author: 'ann', ts: 1_700_000_000_000, body: 'hi' } });
+    attention.rescoreAll();
+    const hub = new HubServer(s, { authorize: () => null, online: () => false } as any, triage, {
+      port: 0,
+      hostname: '127.0.0.1',
+      dataDir: subDir,
+      webDist: subDir,
+      open: true,
+      secret: 's',
+      attention,
+      mail,
+    });
+    // Drain initial dirty state completely.
+    hub.flush(true);
+    let txCalls = 0;
+    const origTx = s.db.transaction.bind(s.db);
+    s.db.transaction = ((fn: () => unknown) => {
+      txCalls++;
+      return origTx(fn);
+    }) as typeof s.db.transaction;
+    try {
+      for (let i = 0; i < 5; i++) hub.flush();
+      expect(txCalls).toBe(0);
+
+      // Store dirty -> opens transaction.
+      s.ingest(a, { t: 'message', message: { nativeId: 'im2', conversation: 'c1', author: 'ann', ts: 1_700_000_001_000, body: 'two' } });
+      hub.flush();
+      const afterStore = txCalls;
+      expect(afterStore).toBeGreaterThan(0);
+      hub.flush();
+      expect(txCalls).toBe(afterStore);
+
+      // Mail dirty -> opens transaction.
+      mail.store.dirty.access = true;
+      hub.flush();
+      const afterMail = txCalls;
+      expect(afterMail).toBeGreaterThan(afterStore);
+      hub.flush();
+      expect(txCalls).toBe(afterMail);
+
+      // Attention pending (ingested without store.dirty) -> opens transaction.
+      const cid = hubId('cnv', 'matrix', 'c1');
+      s.ingested.set(cid, 1_700_000_002_000);
+      hub.flush();
+      const afterAttn = txCalls;
+      expect(afterAttn).toBeGreaterThan(afterMail);
+      hub.flush();
+      expect(txCalls).toBe(afterAttn);
+
+      // all = true always runs the flush path.
+      hub.flush(true);
+      expect(txCalls).toBeGreaterThan(afterAttn);
+    } finally {
+      s.db.transaction = origTx;
+      mail.stop();
+      s.db.close();
+      rmSync(subDir, { recursive: true, force: true });
+    }
+  });
+
+  test('PUT /api/rules does not dirty or broadcast every conversation, and rescores attention outside the write lock', async () => {
+    const subDir = mkdtempSync(join(tmpdir(), 'dither-rules-flush-'));
+    const s = new Store(join(subDir, 'hub.sqlite'), (raw) => raw ?? null);
+    const triage = new Triage(s);
+    const now = Date.UTC(2026, 0, 5, 12);
+    const attention = new Attention(s, triage, () => now);
+    const a = s.createAccount({ network: 'matrix', label: 'm', color: '#000', adapter: 'matrix' });
+    s.ingest(a, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me', isSelf: true } });
+    for (let i = 0; i < 4; i++) {
+      s.ingest(a, { t: 'conversation', conversation: { nativeId: `r${i}`, shape: 'group', name: `Room ${i}` } });
+      s.ingest(a, { t: 'message', message: { nativeId: `rm${i}`, conversation: `r${i}`, author: 'ann', ts: now - 1000, body: `msg ${i}` } });
+    }
+    attention.rescoreAll();
+    const hub = new HubServer(s, { authorize: () => null, online: () => false } as any, triage, {
+      port: 0,
+      hostname: '127.0.0.1',
+      dataDir: subDir,
+      webDist: subDir,
+      open: true,
+      secret: 's',
+      attention,
+    });
+    const port = hub.start().port!;
+    const sent: P.ClientEvent[][] = [];
+    const inTxDuringRescore: boolean[] = [];
+    let rescoreDone: Promise<P.ClientEvent[]> | null = null;
+    const origSliced = attention.rescoreAllSliced.bind(attention);
+    attention.rescoreAllSliced = ((...args: Parameters<typeof origSliced>) => {
+      inTxDuringRescore.push(s.db.inTransaction);
+      const p = origSliced(...args);
+      rescoreDone = p;
+      return p;
+    }) as typeof attention.rescoreAllSliced;
+    try {
+      hub.flush(true);
+      (hub as unknown as { clients: Set<{ send(f: string): void }> }).clients.add({
+        send: (f) => void sent.push(JSON.parse(f)),
+      });
+      const target = hubId('cnv', 'matrix', 'r0');
+      const res = await fetch(`http://127.0.0.1:${port}/api/rules`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ scope: 'conversation', target, level: 'none' }),
+      });
+      expect(res.status).toBe(200);
+      expect(s.dirty.conversations.size).toBe(0);
+      hub.flush();
+      expect(rescoreDone).not.toBeNull();
+      await rescoreDone;
+      // Flush microtask queue so scheduleRulesRescore's .then(broadcast) runs.
+      await Promise.resolve();
+      const events = sent.flat();
+      expect(events.some((e) => e.t === 'rules')).toBe(true);
+      expect(events.some((e) => e.t === 'conversation')).toBe(false);
+      expect(inTxDuringRescore).toEqual([false]);
+      expect(events.some((e) => e.t === 'attention' && e.items.some((v) => v.id === target))).toBe(true);
+    } finally {
+      hub.stop();
+      s.db.close();
+      rmSync(subDir, { recursive: true, force: true });
+    }
   });
 });

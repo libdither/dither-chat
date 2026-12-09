@@ -24,7 +24,7 @@ test('every block in styles.css closes, and nothing closes twice', () => {
     }
   }
   // Where the first unclosed block opened, to find it fast (comments blanked, keeping their lines).
-  expect({ depth, unclosedFrom: open[0] ?? null }).toEqual({ depth: 0, unclosedFrom: null });
+  expect({ depth, unclosedFrom: open.length ? open[0] : null }).toEqual({ depth: 0, unclosedFrom: null });
 });
 
 test('check-css flags undefined var(--name) without a concrete fallback, including nested fallback vars', () => {

@@ -443,7 +443,7 @@ function fakeService() {
     port: 0,
     hostname: '127.0.0.1',
     fetch(req, srv) {
-      if (new URL(req.url).pathname === CHAT_ADAPTER_PATH && !state.refuse && srv.upgrade(req, { data: {} })) return undefined;
+      if (new URL(req.url).pathname === CHAT_ADAPTER_PATH && !state.refuse && srv.upgrade(req)) return undefined;
       return new Response('no', { status: 404 });
     },
     websocket: {

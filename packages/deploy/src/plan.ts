@@ -42,8 +42,8 @@ export function pick(all: Candidate[], failed: ReadonlySet<string>): Pick {
  */
 export interface Known {
   check: 'success' | 'failure';
-  /** The `hold-deploy` pull request it came from, else 0. */
-  held: number;
+  /** Legacy field from older state files; hold-deploy is always checked live now. */
+  held?: number;
   first?: number;
   asked?: number;
 }

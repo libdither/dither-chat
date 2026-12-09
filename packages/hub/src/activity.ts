@@ -820,13 +820,19 @@ export class ActivityStore {
     const since = now - FEATURE_WINDOW;
     const ids = this.db
       .query(
-        `SELECT cid, SUM(n) AS n FROM (
+        `SELECT a.cid, SUM(a.n) AS n FROM (
            SELECT conversation_id AS cid, COUNT(*) AS n FROM notification WHERE kind = 'message' AND sent_at >= ? AND conversation_id IS NOT NULL GROUP BY conversation_id
-           UNION ALL SELECT conversation_id, COUNT(*) FROM visit WHERE start_at >= ? AND conversation_id IS NOT NULL GROUP BY conversation_id)
-         GROUP BY cid ORDER BY n DESC LIMIT ?`,
+           UNION ALL SELECT conversation_id, COUNT(*) FROM visit WHERE start_at >= ? AND conversation_id IS NOT NULL GROUP BY conversation_id) a
+         JOIN conversation c ON c.id = a.cid
+         GROUP BY a.cid ORDER BY n DESC LIMIT ?`,
       )
       .all(since, since, limit) as Row[];
-    return ids.map((r) => ({ ...this.features(r.cid, now)!.conversation, conversationId: r.cid })).filter((f) => f.id);
+    const out: (P.PlaceActivity & { conversationId: string })[] = [];
+    for (const r of ids) {
+      const f = this.features(r.cid, now);
+      if (f?.conversation.id) out.push({ ...f.conversation, conversationId: r.cid });
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- export

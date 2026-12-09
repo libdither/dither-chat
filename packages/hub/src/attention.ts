@@ -1408,6 +1408,11 @@ export class Attention {
     }
   }
 
+  /** Whether a sliced full rescore (`rescoreAllSliced`) is currently in progress. */
+  get isRescoring(): boolean {
+    return this.rescoring !== null;
+  }
+
   /** Whether conversations (or a source's rows) wait to be scored again: the next sync has them. */
   get busy(): boolean {
     return this.pending.size > 0 || this.sources.some((s) => s.busy);
@@ -1419,7 +1424,7 @@ export class Attention {
    * after a click so the scores the click set off are counted with it.
    */
   get waiting(): boolean {
-    if (this.busy) return true;
+    if (this.busy || this.rescoring) return true;
     const db = this.store.db;
     if (db.query('SELECT 1 FROM conv_feature WHERE stale_at IS NOT NULL LIMIT 1').get()) return true;
     // Behind as pump() sees it, and with a message past the cursor: a conversation whose last message time is later

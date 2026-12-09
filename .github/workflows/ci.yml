@@ -55,9 +55,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with:
-          # HEAD^1 too: the budget tests (scripts/budgets.ts) fail a budget raised since it without a reason.
-          fetch-depth: 2
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
@@ -88,7 +85,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # HEAD^1 too: check-schema-compat.ts tests forward + code-only rollback against the base commit when schema/store files change.
+          # HEAD^1 too: check-schema-compat.ts tests forward + code-only rollback against the base commit when schema/store files change,
+          # and budgets.test.ts (scripts/budgets.ts) fails a budget raised since it without a reason.
           fetch-depth: 2
       - uses: oven-sh/setup-bun@v2
         with:
@@ -122,6 +120,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # HEAD^1 too: packages/web/test/bundle.test.ts (scripts/budgets.ts) fails a budget raised since it without a reason.
+          fetch-depth: 2
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2

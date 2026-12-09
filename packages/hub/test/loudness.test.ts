@@ -585,7 +585,7 @@ describe('what you said in place teaches the scale', () => {
     expect(active).toBeGreaterThan(0.75);
     expect(stale).toBeLessThan(active);
     const f = facts({ shape: 'group', members: 18, known: false, author: 'p2', chatter: 0.7 });
-    const noisy = { msgsPerDay: 40, share: 0, activeSpeakers: 12 };
+    const noisy = { msgsPerDay: 40, share: 0, activeSpeakers: 12, total: 0 };
     const lurking = participationOf('group', 18, null, 0, noisy, active);
     const ignored = participationOf('group', 18, null, 0, noisy, 0);
     expect(wantPrior(f, lurking)).toBeGreaterThan(wantPrior(f, ignored) + 0.15);

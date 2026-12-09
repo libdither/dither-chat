@@ -183,7 +183,7 @@ export function readPolicy(p: Payload): PolicyPayload | string {
   if (p.fields.some(([k]) => !['name', 'repo', 'target', 'path', 'line', 'max-lines'].includes(k))) return 'a policy has only name, repo, target, path, line and max-lines';
   for (const l of lines)
     try {
-      new RegExp(l);
+      new RegExp(`^(?:${l})$`);
     } catch {
       return `a policy line is not a regex: ${l.slice(0, 60)}`;
     }
@@ -371,9 +371,12 @@ export interface Checked {
   reason?: string;
 }
 
+/** Clock skew tolerated between the hub (`created`) and the signing device (`signed`). */
+const SIGNED_SKEW_MS = 60_000;
+
 /**
  * A signed statement checked against `keys`: well formed, signed by the device it names with a key listed for it,
- * and (when given) for the payload and the request the caller expects.
+ * within the request's validity window, and (when given) for the payload and the request the caller expects.
  */
 export async function checkSigned(text: string, signature: string, keys: DeviceKey[], expect: { payload?: string; ask?: Ask; kind?: Kind } = {}): Promise<Checked> {
   const s = parseStatement(text);
@@ -381,6 +384,9 @@ export async function checkSigned(text: string, signature: string, keys: DeviceK
   const device = keys.find((k) => k.id === s.device);
   if (!device) return { ok: false, statement: s, reason: `device ${s.device} is not in the keys` };
   if (!(await verifySignature(device.key, text, signature))) return { ok: false, statement: s, device, reason: 'the signature does not check out' };
+  if (s.expires < s.created) return { ok: false, statement: s, device, reason: 'the request expired before it was created' };
+  if (s.signed > s.expires) return { ok: false, statement: s, device, reason: 'signed after the request expired' };
+  if (s.signed + SIGNED_SKEW_MS < s.created) return { ok: false, statement: s, device, reason: 'signed before the request was created' };
   if (expect.payload !== undefined && sha256hex(expect.payload) !== s.payloadSha256) return { ok: false, statement: s, device, reason: 'the payload is not the one signed' };
   if (expect.kind && s.kind !== expect.kind) return { ok: false, statement: s, device, reason: `signed for a ${s.kind}, not a ${expect.kind}` };
   if (expect.ask && askText(expect.ask) !== askText(s)) return { ok: false, statement: s, device, reason: 'signed for another request' };

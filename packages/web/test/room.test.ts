@@ -12,7 +12,7 @@ const me = (id: string) => id === 'me';
 describe('room zones', () => {
   test('a stage: speakers on top, you first in the audience, then hands, invited, the rest', () => {
     const people = [p('a', 'audience'), p('s1', 'speaker'), p('h1', 'hand'), p('me', 'audience'), p('i1', 'invited'), p('h2', 'hand'), p('s2', 'speaker')];
-    const r = roomOf(people, me, { topic: 'T' });
+    const r = roomOf(people, me, {});
     expect(r.staged).toBe(true);
     expect(r.speakers.map((x) => x.id)).toEqual(['s1', 's2']);
     expect(r.audience.map((x) => x.id)).toEqual(['me', 'h1', 'h2', 'i1', 'a']);
@@ -23,7 +23,7 @@ describe('room zones', () => {
 
   test('hands go oldest first, where they say when they went up', () => {
     const people = [p('late', 'hand', { askedAt: 300 }), p('none', 'hand'), p('early', 'hand', { askedAt: 100 }), p('me', 'hand', { askedAt: 50 })];
-    const r = roomOf(people, me, { topic: null });
+    const r = roomOf(people, me, {});
     expect(r.hands.map((x) => x.id)).toEqual(['me', 'early', 'late', 'none']);
     expect(r.audience.map((x) => x.id)).toEqual(['me', 'early', 'late', 'none']);
     // The requests a moderator answers: never their own hand.
@@ -31,16 +31,16 @@ describe('room zones', () => {
   });
 
   test("a big room's count is its own: a Space sends a sample of its listeners", () => {
-    const r = roomOf([p('s', 'speaker'), p('a', 'audience'), p('b', 'audience')], me, { topic: null, listeners: 4210 });
+    const r = roomOf([p('s', 'speaker'), p('a', 'audience'), p('b', 'audience')], me, { listeners: 4210 });
     expect(r.listening).toBe(4210);
     expect(roomCounts(r)).toBe('1 speaker · 4,210 listening');
     // A count behind the people sent never shows fewer than are here.
-    expect(roomOf([p('a', 'audience'), p('b', 'audience')], me, { topic: null, listeners: 1 }).listening).toBe(2);
+    expect(roomOf([p('a', 'audience'), p('b', 'audience')], me, { listeners: 1 }).listening).toBe(2);
   });
 
   test('your role follows the state; someone without one is in the audience', () => {
-    expect(roomOf([p('me', 'hand')], me, { topic: null }).me).toBe('hand');
-    expect(roomOf([p('x')], () => false, { topic: null }).audience.map((x) => x.id)).toEqual(['x']);
+    expect(roomOf([p('me', 'hand')], me, {}).me).toBe('hand');
+    expect(roomOf([p('x')], () => false, {}).audience.map((x) => x.id)).toEqual(['x']);
   });
 
   test('a stage still on its way is a stage: no flash of a plain call while it connects', () => {

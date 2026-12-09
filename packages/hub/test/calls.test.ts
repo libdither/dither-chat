@@ -178,7 +178,7 @@ describe('calls', () => {
     await tick();
     const id = ws.sent.find((m) => m.t === 'joined').call;
     calls.onAdapterEvent('acc_a', { t: 'call', call: id, effect: { who: '42', emoji: '🎉' } });
-    calls.onAdapterEvent('acc_a', { t: 'call', call: id, state: { conversation: 'c', participants: [{ id: '42', muted: false, deafened: false, speaking: false, stage: 'hand', volume: 50 }], stage: { topic: 'Town hall', moderator: true } } });
+    calls.onAdapterEvent('acc_a', { t: 'call', call: id, state: { conversation: 'c', participants: [{ id: '42', muted: false, deafened: false, speaking: false, stage: 'hand', volume: 50 }], stage: { topic: 'Town hall', moderator: true } as any } });
     expect(ws.sent.find((m) => m.t === 'effect')).toEqual({ t: 'effect', effect: { who: hubId('idn', 'discord', '42'), emoji: '🎉' } });
     const st = ws.sent.find((m) => m.t === 'state').state;
     // An adapter from before `can` says `moderator`: the device gets it as what this account may do to others.

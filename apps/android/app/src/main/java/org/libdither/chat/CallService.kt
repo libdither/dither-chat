@@ -57,6 +57,10 @@ class CallService : Service() {
         fun permissionsChanged() {
             running?.refresh()
         }
+
+        fun stop(c: Context) {
+            runCatching { c.stopService(Intent(c, CallService::class.java)) }
+        }
     }
 
     private var state = JSONObject()
@@ -92,7 +96,10 @@ class CallService : Service() {
                 Audio.next(this)
                 refresh()
             }
-            else -> intent?.getStringExtra("state")?.let { apply(JSONObject(it)) } ?: apply(state)
+            else -> {
+                val parsed = intent?.getStringExtra("state")?.let { runCatching { JSONObject(it) }.getOrNull() }
+                apply(parsed ?: state)
+            }
         }
         return START_NOT_STICKY
     }
@@ -123,12 +130,27 @@ class CallService : Service() {
             } catch (e: Exception) {
                 Log.w(TAG, "foreground as $want refused", e)
                 Crashes.note(this, "/android/call-service", e)
-                // Already in the foreground with what it had: keep that. Not yet: the type that needs no permission,
-                // since a service started for the foreground must get there or Android ends the app.
+                // Already in the foreground with what it had: keep that. Not yet: try the type that needs no runtime
+                // permission if we asked for more, else stop cleanly instead of crashing.
                 if (types == 0) {
-                    startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
-                    types = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-                } else getSystemService(NotificationManager::class.java).notify(ID, n)
+                    val fallback = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                    if (want != fallback) {
+                        try {
+                            startForeground(ID, n, fallback)
+                            types = fallback
+                        } catch (e2: Exception) {
+                            Log.w(TAG, "foreground fallback refused", e2)
+                            Crashes.note(this, "/android/call-service", e2)
+                            stopSelf()
+                            return
+                        }
+                    } else {
+                        stopSelf()
+                        return
+                    }
+                } else {
+                    getSystemService(NotificationManager::class.java).notify(ID, n)
+                }
             }
         } else getSystemService(NotificationManager::class.java).notify(ID, n)
         // Held to the ear on the earpiece: the screen goes off, as in a phone call.

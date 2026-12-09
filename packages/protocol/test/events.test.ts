@@ -59,7 +59,7 @@ test('a list the host does not name loses its guests, also inside a repost or qu
 });
 
 test('a Luma event’s conversation takes nothing; a Partiful one, and Luma chats, do', () => {
-  const conv = (network: 'luma' | 'partiful', nativeId: string) => ({ network, nativeId, encrypted: false, variant: null }) as Parameters<typeof sendBlocker>[0];
+  const conv = (network: 'luma' | 'partiful', nativeId: string): Parameters<typeof sendBlocker>[0] => ({ network, nativeId, encrypted: false, variant: 'text' });
   const acc = (network: 'luma' | 'partiful') => ({ network, label: 'events', status: 'online', capabilities: [] }) as Parameters<typeof sendBlocker>[1];
   expect(sendBlocker(conv('luma', eventConvNativeId('evt-1')), acc('luma'))).toMatch(/Luma/);
   expect(sendBlocker(conv('partiful', eventConvNativeId('e1')), acc('partiful'))).toBeNull();

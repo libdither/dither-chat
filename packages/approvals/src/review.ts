@@ -44,6 +44,7 @@ interface BranchState {
   head: string;
   base?: string;
   id?: string;
+  payload?: string;
   state: 'ci-wait' | 'asked' | 'merged' | 'denied' | 'conflict' | 'failed';
   note?: string;
 }
@@ -305,28 +306,35 @@ export class Reviewer {
       expiresIn: this.cfg.expiresIn ?? 7 * 86_400,
       topic: this.topic(repo, branch),
     });
-    Object.assign(s, { state: 'asked', id: v.id, base });
+    Object.assign(s, { state: 'asked', id: v.id, base, payload });
     this.log(`[${repo.name}] ${branch}: asked ${v.id}`);
   }
 
   private async check(repo: RepoConfig, branch: string, s: BranchState, target: string) {
     const v = await this.hub.get(s.id!);
+    if (v.id !== s.id) {
+      return void Object.assign(
+        s,
+        { state: 'failed', note: 'answer is for another request' },
+        this.log(`[${repo.name}] ${branch}: the hub returned ${v.id} instead of ${s.id}; not merging`),
+      );
+    }
     if (v.state === 'waiting') {
       // The target moved: the approval would cover a tree that is no longer the merge's result. Ask again.
       if (target !== s.base) {
         await this.hub.cancel(v.id, `${repo.target} moved; asking again`).catch(() => {});
-        Object.assign(s, { state: 'ci-wait', id: undefined });
+        Object.assign(s, { state: 'ci-wait', id: undefined, payload: undefined });
       }
       return;
     }
-    if (v.state === 'expired' || v.state === 'cancelled') return void Object.assign(s, { state: 'ci-wait', id: undefined });
+    if (v.state === 'expired' || v.state === 'cancelled') return void Object.assign(s, { state: 'ci-wait', id: undefined, payload: undefined });
     if (v.state !== 'answered') return;
     if (v.action === 'deny') return void Object.assign(s, { state: 'denied', note: v.message ?? undefined }, this.log(`[${repo.name}] ${branch}: sent back${v.message ? `: ${v.message}` : ''}`));
-    const ok = await verifyAnswer(v, this.keys, { kind: 'merge', payload: v.payload, actions: ACTIONS });
+    const ok = await verifyAnswer(v, this.keys, { id: s.id!, kind: 'merge', payload: s.payload ?? v.payload, actions: ACTIONS });
     if (!ok.ok) return void Object.assign(s, { state: 'failed', note: ok.reason }, this.log(`[${repo.name}] ${branch}: the approval does not verify (${ok.reason}); not merging`));
     if (target !== s.base) {
       this.log(`[${repo.name}] ${branch}: approved, but ${repo.target} moved since; asking again`);
-      return void Object.assign(s, { state: 'ci-wait', id: undefined });
+      return void Object.assign(s, { state: 'ci-wait', id: undefined, payload: undefined });
     }
     await this.merge(repo, branch, s, v);
   }
@@ -340,7 +348,7 @@ export class Reviewer {
     const sign = this.cfg.botKey ? ['-c', 'gpg.format=ssh', '-c', `user.signingkey=${expandHome(this.cfg.botKey)}`] : [];
     const commit = run(['git', '--git-dir', this.mirror(repo), ...sign, 'commit-tree', ...(this.cfg.botKey ? ['-S'] : []), tree, '-p', s.base!, '-p', s.head, '-F', '-'], { input: msg, env: who, ok: [0] }).out.trim();
     // The bot checks its own work as the deploy will.
-    const c = await verifyCommit(this.mirror(repo), commit, { keys: this.keys, repo: repo.name });
+    const c = await verifyCommit(this.mirror(repo), commit, { keys: this.keys, repo: repo.name, target: repo.target });
     if (!c.covered) return void Object.assign(s, { state: 'failed', note: c.reason }, this.log(`[${repo.name}] ${branch}: the merge would not verify (${c.reason}); not pushed`));
     const push = this.git(repo, ['push', '-q', repo.remote, `${commit}:refs/heads/${repo.target}`], { ok: [0, 1] });
     if (push.code !== 0) return this.refused(repo, branch, s, push.err);
@@ -360,7 +368,7 @@ export class Reviewer {
     const { target } = this.fetch(repo);
     if (target !== s.base) {
       this.log(`[${repo.name}] ${branch}: the push was refused (${reason}); ${repo.target} moved, asking again on the new ${repo.target}`);
-      return void Object.assign(s, { state: 'ci-wait', id: undefined });
+      return void Object.assign(s, { state: 'ci-wait', id: undefined, payload: undefined });
     }
     // Failed first: an alert the hub won't take must not leave the approval to be pushed again every pass.
     Object.assign(s, { state: 'failed', id: undefined, note: reason });

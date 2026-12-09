@@ -61,8 +61,8 @@ function world() {
     created: async () => {},
   } as any;
   const acc: AccountRow = store.createAccount({ network: 'discord', label: 'x', color: '#000', adapter: 'discord' });
-  store.ingest(acc, { t: 'hello', network: 'discord', version: '1', capabilities: ['send'], self: { nativeId: 'me', name: 'Me' } });
-  store.ingest(acc, { t: 'status', status: 'online' });
+  store.ingest(acc, { t: 'hello', network: 'discord', version: '1', capabilities: ['send'] });
+  store.ingest(acc, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
   store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'c', shape: 'group', name: 'Chat' } });
   const conv = store.one<{ id: string }>(`SELECT id FROM conversation WHERE native_id = 'c'`)!.id;
   /** A message into the chat; its hub id. */

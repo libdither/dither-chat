@@ -18,7 +18,6 @@ import type { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { ActivityStore } from '../src/activity.ts';
 import { Attention } from '../src/attention.ts';
@@ -30,6 +29,7 @@ import { MailHub } from '../src/mail/index.ts';
 import { mailPeople } from '../src/mail/people.ts';
 import { mailPlaces } from '../src/mail/places.ts';
 import { Store } from '../src/store.ts';
+import { Triage } from '../src/triage.ts';
 
 const MIN = 60_000;
 const H = 60 * MIN;
@@ -102,7 +102,7 @@ describe('hub load & query-plan gate', () => {
     store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'chan-ops', shape: 'channel', name: 'ops-status' } });
 
     const msgTs = NOW - 7 * DAY;
-    store.ingest(acc, { t: 'message', message: { nativeId: 'msg-bot-1', conversation: 'chan-ops', author: 'bot-1', ts: msgTs, body: 'status v10000', editedAt: NOW - MIN }, live: true });
+    store.ingest(acc, { t: 'message', message: { nativeId: 'msg-bot-1', conversation: 'chan-ops', author: 'bot-1', ts: msgTs, body: 'status v10000', editedTs: NOW - MIN }, live: true });
     const convId = hubId('cnv', acc.network, 'chan-ops');
     const msgId = hubId('msg', acc.network, 'msg-bot-1');
     const actorId = hubId('idn', acc.network, 'bot-1');
@@ -147,7 +147,7 @@ describe('hub load & query-plan gate', () => {
       // 20 back-to-back live edits must also remain O(1) per read.
       parseCalls = 0;
       for (let k = 1; k <= 20; k++) {
-        store.ingest(acc, { t: 'message', message: { nativeId: 'msg-bot-1', conversation: 'chan-ops', author: 'bot-1', ts: msgTs, body: `status v${EDITS + k}`, editedAt: NOW + k * 1000 }, live: true });
+        store.ingest(acc, { t: 'message', message: { nativeId: 'msg-bot-1', conversation: 'chan-ops', author: 'bot-1', ts: msgTs, body: `status v${EDITS + k}`, editedTs: NOW + k * 1000 }, live: true });
         const updated = store.messageView(msgId);
         expect(updated!.body).toBe(`status v${EDITS + k}`);
       }
@@ -208,7 +208,7 @@ describe('hub load & query-plan gate', () => {
     const seededTid = store.one<{ id: string }>(`SELECT id FROM mail_thread WHERE subject = 'Project note'`)!.id;
 
     // Prime once via boot() (as HubServer bootstrap does), then verify 100 touched() flushes invoke allChats() 0 times.
-    expect(places.boot().chats.length).toBeGreaterThanOrEqual(1);
+    expect(places.boot().chats!.length).toBeGreaterThanOrEqual(1);
     let allChatsCalls = 0;
     const origAllChats = places.allChats.bind(places);
     places.allChats = () => {
@@ -476,7 +476,7 @@ describe('hub load & query-plan gate', () => {
     await hub.sync(accId)!.whenSynced();
 
     const mAttn = mailAttention(hub)!;
-    const attn = new Attention(store, { now: () => NOW });
+    const attn = new Attention(store, new Triage(store), () => NOW);
     mAttn.connect(store, attn, () => NOW);
 
     // Seed 150 personal inbox threads so rescoreSteps yields multiple RESCORE_STEP (64) slices.

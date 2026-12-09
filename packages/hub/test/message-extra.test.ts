@@ -214,7 +214,12 @@ describe('link previews', () => {
       'https://pub.example/file.zip': () => new Response('PK', { headers: { 'content-type': 'application/zip' } }),
       'https://pub.example/untitled': () => new Response('<p>hi</p>', { headers: { 'content-type': 'text/html' } }),
     };
-    const fetch = (async (u: string | URL | Request) => routes[String(u)]?.() ?? new Response('', { status: 404 })) as typeof globalThis.fetch;
+    const fetch = (async (u: string | URL | Request, init?: RequestInit) => {
+      const parsed = new URL(String(u));
+      const host = new Headers(init?.headers).get('host');
+      if (host) parsed.host = host;
+      return routes[parsed.href]?.() ?? new Response('', { status: 404 });
+    }) as typeof globalThis.fetch;
     const d = join(dir, 'unfurl');
     require('node:fs').mkdirSync(d, { recursive: true });
     const p = await unfurl('https://pub.example/page', d, 'one', { lookup, fetch, allowPrivate: false });

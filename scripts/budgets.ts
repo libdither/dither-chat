@@ -9,7 +9,8 @@
  *   budgets: bytes get 2% of headroom, counts none. A budget only goes down that way, unless `--reason "why"`
  *   (BUDGETS_REASON) says why it goes up; the reason is written beside it, so it shows in the diff.
  * - A budget raised since the base commit (BUDGETS_BASE, else HEAD^1 on GitHub Actions, else the merge base with
- *   origin/main) without a new reason fails.
+ *   origin/main) without a new reason fails. On GitHub Actions, a missing base commit also fails instead of skipping
+ *   the raise check.
  * - On GitHub Actions each test adds a table to the job summary ($GITHUB_STEP_SUMMARY).
  */
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
@@ -160,6 +161,8 @@ export function checkBudgets(section: string, measures: Measure[], opts: { title
       if (b && e.budget > b.budget && (!e.reason || e.reason === b.reason))
         report.raisedWithoutReason.push(`${k}: raised from ${fmt(b.budget)} to ${fmt(e.budget)} since ${base.ref.slice(0, 12)} without a new "reason" beside it`);
     }
+  } else if (process.env.GITHUB_ACTIONS) {
+    report.raisedWithoutReason.push(`raises not checked in CI: ${base.why}`);
   } else report.notes.push(`raises not checked: ${base.why}`);
 
   summary(opts.title, measures, budgets, report);

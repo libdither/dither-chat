@@ -35,10 +35,15 @@ function samplePriors() {
 }
 
 const baseFacts = (overrides: Partial<Facts> = {}): Facts => ({
-  conv: 'c1',
+  conversation: 'c1',
+  spaces: [],
   shape: 'direct',
   network: 'signal',
   author: 'alice',
+  bot: false,
+  urgent: false,
+  media: false,
+  base: 'quiet',
   known: true,
   authorBond: 0.7,
   ...overrides,
@@ -196,7 +201,7 @@ describe('value.ts physical interruption engine', () => {
       expect(dec!.loud?.shadowVal?.lambda).toBeGreaterThanOrEqual(1);
       // Client loudViewOf strips raw shadowVal and exposes structured `value` balance sheet for the Why sheet.
       const raw = JSON.stringify(dec!.loud);
-      const clientView = loudViewOf(raw) as Record<string, unknown>;
+      const clientView = loudViewOf(raw) as unknown as Record<string, unknown>;
       expect(clientView.shadowVal).toBeUndefined();
       expect((clientView.value as { estMin?: number })?.estMin).toBeGreaterThan(0);
     } finally {

@@ -1,6 +1,6 @@
 import { unknownOutcome } from './outcome.ts';
 import type { Server, ServerWebSocket, Socket, WebSocketHandler } from 'bun';
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { codeBuild } from './restarts.ts';
@@ -361,6 +361,9 @@ export class HubServer {
   private clients = new Set<ServerWebSocket<ClientData>>();
   private flushTimer?: Timer;
   private pruneTimer?: Timer;
+  private stopped = false;
+  private rescoringRules = false;
+  private rescoreRulesAgain = false;
   private uploads: Uploads;
   /** Raw history sources waiting to be imported (imports/sources.ts, docs/import.md). */
   readonly imports: ImportSources;
@@ -507,7 +510,6 @@ export class HubServer {
     this.events = new Events({ store, posts: this.posts, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t) });
     this.timelines = new Timelines({ store, posts: this.posts, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), files: (ids) => this.postFiles(ids), changed: () => this.flush() });
     this.translator = new Translator({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t) });
-    this.people = new People({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t) });
     this.self = new AccountSelf({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), note: (a, line) => sup.note(a, line), flush: () => this.flush() });
     this.people = new People({ store, online: (a) => sup.online(a), command: (a, c, t) => sup.command(a, c, t), note: (a, line) => sup.note(a, line), posts: (a, ps) => this.posts.log(a, ps) });
     // A note joined from yours and the network's goes back to the network (store.ts networkNotes).
@@ -620,6 +622,7 @@ export class HubServer {
   }
 
   start() {
+    this.stopped = false;
     this.searchThread?.start();
     const self = this;
     const guarded = (handler: (req: Request, server: Server<WsData>) => Promise<Response | undefined> | Response | undefined) =>
@@ -747,6 +750,7 @@ export class HubServer {
   }
 
   stop() {
+    this.stopped = true;
     clearInterval(this.flushTimer);
     clearInterval(this.pruneTimer);
     this.sendExtras.later.stop();
@@ -763,6 +767,7 @@ export class HubServer {
     this.packer?.stop();
     this.imports.stop();
     this.matches.stop();
+    this.closeness.stop();
     this.searchThread?.stop();
     this.collector.stop();
     // The last frame carries presence held for coalescing too, so the journal a clean stop closes has it.
@@ -847,7 +852,81 @@ export class HubServer {
     return null;
   }
 
+  /** Cheap in-memory check before opening a write transaction on the 80 ms flush timer. */
+  private hasFlushWork(): boolean {
+    if (!this.store.dirty.empty || this.store.sizelessPictures) return true;
+    if (this.store.presenceNow.due()) return true;
+    if (this.opts.mail && (this.opts.mail.dirty ?? true)) return true;
+    const a = this.opts.attention;
+    if (a && a.hasScores !== false && (a.busy || this.store.ingested.size > 0 || this.store.selfReacted.size > 0 || a.sources?.some((s) => s.busy !== false))) return true;
+    return false;
+  }
+
+  /** Rescore attention after a rules change, a slice at a time outside flush's write lock. */
+  private scheduleRulesRescore(a: Attention) {
+    if (this.stopped) return;
+    if (typeof a.rescoreAllSliced !== 'function') {
+      try {
+        const evs = a.rescoreAll?.() ?? [];
+        if (evs.length && !this.stopped) this.broadcast(evs);
+      } catch (e) {
+        console.error('flush: attention failed', e);
+        jobFailed('flush: attention', e);
+      }
+      return;
+    }
+    if (this.rescoringRules) {
+      this.rescoreRulesAgain = true;
+      return;
+    }
+    this.rescoringRules = true;
+    const run = () => {
+      void a
+        .rescoreAllSliced()
+        .then((evs) => {
+          if (evs.length && !this.stopped) this.broadcast(evs);
+        })
+        .catch((e) => {
+          if (this.stopped) return;
+          console.error('flush: attention failed', e);
+          jobFailed('flush: attention', e);
+        })
+        .finally(() => {
+          if (this.rescoreRulesAgain && !this.stopped) {
+            this.rescoreRulesAgain = false;
+            run();
+          } else {
+            this.rescoringRules = false;
+          }
+        });
+    };
+    if (a.isRescoring) {
+      // Wait for the in-flight rescore to finish without double-broadcasting its result, then run fresh with the new rules.
+      void a.rescoreAllSliced().then(
+        () => {
+          if (!this.stopped) run();
+          else this.rescoringRules = false;
+        },
+        () => {
+          if (!this.stopped) run();
+          else this.rescoringRules = false;
+        },
+      );
+      return;
+    }
+    run();
+  }
+
   flush(all = false) {
+    // Cheap in-memory guard: an idle hub skips BEGIN IMMEDIATE instead of taking 12.5 write locks/sec.
+    if (!all && !this.hasFlushWork()) {
+      try {
+        this.store.presenceNow.save();
+      } catch (e) {
+        console.error('flush: presence not written; again next time', e);
+      }
+      return;
+    }
     // What a flush writes (attention's folds, one transaction per conversation; the journal) is one transaction: one
     // commit, and each commit waits for the disk on the hub's thread. The frame goes out once it is committed.
     // Every 80 ms: a span only when there was something to send (docs/tracing.md).
@@ -857,13 +936,14 @@ export class HubServer {
     // Begun immediate, it waits for the lock like any write and then reads what is newest.
     const s = startSpan('flush');
     let events: P.ClientEvent[] = [];
+    let rules = false;
     let frame: string | null = null;
     const mark = this.store.journal.mark();
     try {
       frame = timedWrite('flush', () =>
         this.store.db
           .transaction(() => {
-            events = this.gather(all);
+            ({ events, rules } = this.gather(all));
             return this.record(events);
           })
           .immediate(),
@@ -886,6 +966,7 @@ export class HubServer {
     } catch (e) {
       console.error('flush: presence not written; again next time', e);
     }
+    if (rules && this.opts.attention) this.scheduleRulesRescore(this.opts.attention);
     if (!events.length) s.drop();
     else {
       s.set({ events: events.length });
@@ -894,7 +975,7 @@ export class HubServer {
   }
 
   /** What changed since the last flush: the store's, mail's, and the scores they move. */
-  private gather(all = false): P.ClientEvent[] {
+  private gather(all = false): { events: P.ClientEvent[]; rules: boolean } {
     // What the store gives up here is no longer dirty: it goes out even when mail's or attention's part fails (a
     // locked database), or devices would miss it until their next bootstrap.
     const events = this.store.flush(all);
@@ -912,23 +993,23 @@ export class HubServer {
       jobFailed('flush: mail', e);
     }
     const a = this.opts.attention;
+    let rules = false;
     if (a) {
       const changed: string[] = [];
       const removed: string[] = [];
-      let rules = false;
       for (const e of events) {
         if (e.t === 'conversation') changed.push(e.conversation.id);
         else if (e.t === 'conversation.removed') removed.push(e.id);
         else if (e.t === 'rules') rules = true;
       }
       try {
-        events.push(...(rules ? a.rescoreAll() : a.sync(changed, removed)));
+        events.push(...a.sync(changed, removed));
       } catch (e) {
         console.error('flush: attention failed', e);
         jobFailed('flush: attention', e);
       }
     }
-    return events;
+    return { events, rules };
   }
 
   /** Every device drops what it kept and loads again: for changes made behind the journal's back. */
@@ -1321,8 +1402,15 @@ export class HubServer {
 
     // gapRestarts: accounts the hub still has to restart after a gap (remote.ts), which the deployer waits for.
     // droppedTargets: events whose message the hub does not hold, by network and kind, since it started (dropped.ts).
+    // onlineAccounts: accounts currently online, so the deployer can check without polling /api/bootstrap.
     if (path === '/api/health')
-      return ok({ ok: true, now: Date.now(), gapRestarts: (this.sup as { gapRestartsWaiting?: () => number }).gapRestartsWaiting?.() ?? 0, droppedTargets: this.store.droppedTargets() });
+      return ok({
+        ok: true,
+        now: Date.now(),
+        gapRestarts: (this.sup as { gapRestartsWaiting?: () => number }).gapRestartsWaiting?.() ?? 0,
+        droppedTargets: this.store.droppedTargets(),
+        onlineAccounts: this.store.accounts().filter((a) => a.status === 'online').length,
+      });
     if (path === '/api/demo/reset' && method === 'POST') {
       if (!this.opts.onDemoReset) return bad('demo is not enabled', 404);
       await this.opts.onDemoReset();
@@ -1448,7 +1536,7 @@ export class HubServer {
       // false here also means the hub has nothing more to say about it (verify-response.ts settle()).
       if (path === '/api/attention/waiting' && method === 'GET') {
         this.flush();
-        return ok({ waiting: a.waiting });
+        return ok({ waiting: a.waiting || this.rescoringRules });
       }
       // The learned order (ranker.ts): its mode and what it learned, as weights on named features.
       if (path === '/api/attention/model' && method === 'GET') return ok((a.judge as { view?: () => unknown } | undefined)?.view?.() ?? { mode: 'off' });
@@ -2664,7 +2752,13 @@ export class HubServer {
     // The profile's merge box: people by any of their names or handles, and email identities no person holds yet.
     if (path === '/api/persons/candidates' && method === 'GET') return ok(s.mergeCandidates(url.searchParams.get('q') ?? '', url.searchParams.get('except')));
     if (path === '/api/persons/merge' && method === 'POST') {
-      const b = await body<{ into: string; from: string }>();
+      const b = await body<{ into?: unknown; from?: unknown }>();
+      if (typeof b.into !== 'string' || !b.into || typeof b.from !== 'string' || !b.from) return bad('into and from must be person ids', 400);
+      if (b.into === b.from) return bad('cannot merge a person into themselves', 400);
+      const into = s.one<{ id: string }>('SELECT id FROM person WHERE id = ?', b.into);
+      const from = s.one<{ id: string; is_self: number }>('SELECT id, is_self FROM person WHERE id = ?', b.from);
+      if (!into || !from) return bad('no such person', 404);
+      if (from.is_self) return bad('cannot merge your own self person into another person', 409);
       s.mergePersons(b.into, b.from);
       this.flush();
       this.matches.changed();
@@ -2969,8 +3063,6 @@ export class HubServer {
       // Triage reads a person or a keyword only as "always alert": there is nothing else to set on one.
       if ((b.scope === 'person' || b.scope === 'keyword') && b.level != null && b.level !== 'all') return bad('A person or a keyword can only be set to always alert (all); null takes the rule away');
       s.setRule(b.scope, b.target ?? null, b.level ?? null);
-      // Conversations under this rule now explain themselves differently.
-      for (const c of s.raw<{ id: string }>('SELECT id FROM conversation')) s.dirty.conversations.add(c.id);
       return ok();
     }
 
@@ -3521,11 +3613,17 @@ export class HubServer {
     return f && this.uploads.common(f, await this.jxlTools());
   }
 
+  /** Constant-time check of a signed /media/ HMAC (mediasign.ts), safe against unequal lengths. */
+  private validMediaSig(sig: string, raw: string, accountId: string | null): boolean {
+    const want = Buffer.from(createHmac('sha256', this.opts.secret).update(`${raw}|${accountId ?? ''}`).digest('base64url').slice(0, 16));
+    const got = Buffer.from(sig);
+    return got.length === want.length && timingSafeEqual(got, want);
+  }
+
   /** `jxl`: the device shows JPEG XL (jxl.ts takesJxl). `as`: what it is, or a download in a chosen form (mediaAs). */
   private async media(sig: string, b64: string, accountId: string | null, jxl = false, as: string | null = null, name: string | null = null): Promise<Response> {
     const raw = Buffer.from(b64, 'base64url').toString('utf8');
-    const expect = createHmac('sha256', this.opts.secret).update(`${raw}|${accountId ?? ''}`).digest('base64url').slice(0, 16);
-    if (sig !== expect) return new Response('bad signature', { status: 403 });
+    if (!this.validMediaSig(sig, raw, accountId)) return new Response('bad signature', { status: 403 });
     if (as !== null) return this.mediaAs(raw, accountId, as, name, jxl);
     return this.fetchMedia(raw, accountId, undefined, jxl);
   }
@@ -3634,8 +3732,7 @@ export class HubServer {
       if (!m) continue;
       const raw = Buffer.from(m[2], 'base64url').toString('utf8');
       const acc = m[3] ? decodeURIComponent(m[3]) : null;
-      const expect = createHmac('sha256', this.opts.secret).update(`${raw}|${acc ?? ''}`).digest('base64url').slice(0, 16);
-      if (m[1] !== expect) continue;
+      if (!this.validMediaSig(m[1], raw, acc)) continue;
       jobs.push(this.archiveOne(raw, acc).catch(() => false));
     }
     if (!jobs.length) return;

@@ -26,6 +26,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -54,7 +56,7 @@ object Uploads {
         var state: String,
         var error: String?,
         var received: Long,
-        /** What was picked, kept until it's listed: documents, or one folder. */
+        /** What was picked (documents, or one folder), kept so [clear] revokes only this job's persisted permissions. */
         val picked: List<Uri> = emptyList(),
         val tree: Uri? = null,
     ) {
@@ -84,12 +86,22 @@ object Uploads {
         tmp.renameTo(file(c))
     }
 
-    /** Forget the job and give back the read permissions it held. What the hub has stays there. */
+    /** Forget the job and give back only the read permissions belonging to it. What the hub has stays there. */
     @Synchronized
-    fun clear(c: Context) {
+    fun clear(c: Context, job: Job? = null) {
+        val target = job ?: load(c)
         file(c).delete()
+        if (target == null) return
+        val owned = HashSet<Uri>().apply {
+            target.tree?.let(::add)
+            addAll(target.picked)
+            target.parts.forEach { add(it.uri) }
+        }
+        if (owned.isEmpty()) return
         for (p in c.contentResolver.persistedUriPermissions) {
-            runCatching { c.contentResolver.releasePersistableUriPermission(p.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            if (p.uri in owned) {
+                runCatching { c.contentResolver.releasePersistableUriPermission(p.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
         }
     }
 
@@ -98,9 +110,15 @@ object Uploads {
         val o = JSONObject().put("t", "upload")
         if (j == null) return o.put("state", state ?: "none")
         return o.put("state", state ?: j.state).put("source", j.source ?: JSONObject.NULL).put("accountId", j.account).put("name", j.name.ifEmpty { JSONObject.NULL })
-            .put("received", UploadService.live?.received?.get() ?: j.received).put("size", j.size).put("files", j.parts.size)
+            .put("received", UploadService.live?.liveReceived() ?: j.received).put("size", j.size).put("files", j.parts.size)
             .put("error", j.error ?: JSONObject.NULL)
     }
+
+    /** Parses the `received` byte offset from an HTTP 409 JSON body, or null if absent or non-JSON. */
+    internal fun parseConflictReceived(text: String): Long? = runCatching {
+        val o = JSONObject(text)
+        if (o.has("received")) o.getLong("received").takeIf { it >= 0 } else null
+    }.getOrNull()
 
     // ---------------------------------------------------------------- after the pick
 
@@ -124,7 +142,7 @@ object Uploads {
         if (parts.sumOf { it.size } <= 0) throw IOException("Those files are empty.")
         Push.toPage(JSONObject().put("t", "upload").put("state", "listing").put("accountId", j.account).put("name", name).put("files", parts.size))
         val source = findPartial(c, j.account, parts) ?: create(c, j.account, parts)
-        return Job(source, j.account, name, parts, "running", null, 0)
+        return Job(source, j.account, name, parts, "running", null, 0, j.picked, j.tree)
     }
 
     private fun take(c: Context, u: Uri) {
@@ -177,7 +195,14 @@ object Uploads {
                     if (name.isEmpty()) {
                         // nameless: skipped
                     } else if (q.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) dirs.add(childId to "$at/$name")
-                    else parts.add(Part(DocumentsContract.buildDocumentUriUsingTree(tree, childId), "$at/$name", if (q.isNull(3)) 0 else q.getLong(3)))
+                    else {
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, childId)
+                        val sizeIdx = q.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                        var size = if (sizeIdx < 0 || q.isNull(sizeIdx)) -1L else q.getLong(sizeIdx)
+                        if (size < 0) size = runCatching { c.contentResolver.openFileDescriptor(docUri, "r")?.use { it.statSize } }.getOrNull() ?: -1L
+                        if (size < 0) throw IOException("Android doesn't say how large $at/$name is.")
+                        parts.add(Part(docUri, "$at/$name", size))
+                    }
                 }
             }
         }
@@ -241,7 +266,19 @@ class UploadService : Service() {
         var live: UploadService? = null
 
         fun start(c: Context) {
-            c.startForegroundService(Intent(c, UploadService::class.java))
+            try {
+                c.startForegroundService(Intent(c, UploadService::class.java))
+            } catch (e: Exception) {
+                Log.w(TAG, "upload service not started", e)
+                Crashes.note(c, "/android/upload-service", e)
+                Uploads.load(c)?.let { j ->
+                    if (j.state == "running" || j.state == "listing") {
+                        j.state = "paused"
+                        Uploads.save(c, j)
+                        Push.toPage(Uploads.state(c, j))
+                    }
+                }
+            }
         }
 
         fun pause(c: Context) {
@@ -256,13 +293,21 @@ class UploadService : Service() {
         }
     }
 
-    val received = AtomicLong()
-    private var job: Uploads.Job? = null
-    /** Set when the workers should stop sending: a pause, a failure, the end. */
-    @Volatile private var halt = false
-    /** The job's outcome was settled (paused, failed, done); later outcomes are ignored. */
-    private val settled = java.util.concurrent.atomic.AtomicBoolean(false)
-    private var worker: Thread? = null
+    /** Per-run state so an older run's queued cleanup can never interfere with a newer run. */
+    private class Run(val gen: Long, @Volatile var job: Uploads.Job) {
+        val received = AtomicLong(job.received)
+        /** Set when the workers should stop sending: a pause, a failure, the end. */
+        @Volatile var halt = false
+        /** This run's outcome was settled (paused, failed, done); later outcomes are ignored. */
+        val settled = AtomicBoolean(false)
+    }
+
+    /** Serializes upload runs off the main thread so resume never calls `join()` on the UI thread. */
+    private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "dither-upload") }
+    private val genSeq = AtomicLong(0)
+    @Volatile private var current: Run? = null
+    private var foregrounded = false
+    private var lastStartId = 0
     private var cpu: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
     private var lastNote = 0L
@@ -270,40 +315,61 @@ class UploadService : Service() {
     private var lastSave = 0L
     private val main = Handler(Looper.getMainLooper())
 
+    fun liveReceived(): Long? = current?.received?.get()
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        Crashes.install(this)
         live = this
         Notifications.channels(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         val j = Uploads.load(this)
-        foreground(j)
+        if (!foreground(j)) {
+            if (intent?.action == PAUSE) {
+                stop("paused", null)
+            } else {
+                val r = current
+                if (r != null) {
+                    stopRun(r, "paused", "Android refused to run the upload in the background. Open the app to carry on.")
+                } else {
+                    if (j != null && (j.state == "running" || j.state == "listing")) {
+                        j.state = "paused"
+                        Uploads.save(this, j)
+                        Push.toPage(Uploads.state(this, j))
+                    }
+                    stopSelf(startId)
+                }
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == PAUSE) {
             stop("paused", null)
             return START_NOT_STICKY
         }
         if (j == null) {
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (worker?.isAlive == true && !halt) return START_NOT_STICKY
-        // Carried on right after a pause: let the last piece's sender finish first.
-        worker?.join(5000)
+        val existing = current
+        if (existing != null && !existing.halt && !existing.settled.get()) return START_NOT_STICKY
+        // Halt any prior run without blocking the main thread; the single-threaded executor serializes the new run
+        // behind the prior run's unwind, and the new generation prevents any queued finish() from tearing it down.
+        existing?.halt = true
         if (j.source != null) j.state = "running"
         j.error = null
         Uploads.save(this, j)
-        job = j
-        halt = false
-        settled.set(false)
-        received.set(j.received)
+        val run = Run(genSeq.incrementAndGet(), j)
+        current = run
         val pm = getSystemService(PowerManager::class.java)
         if (cpu == null) cpu = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dither:upload").apply { acquire(6 * 3600_000L) }
         @Suppress("DEPRECATION")
         if (wifi == null) wifi = getSystemService(WifiManager::class.java).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "dither:upload").apply { acquire() }
-        worker = Thread({ run(j) }, "dither-upload").also { it.start() }
+        executor.execute { run(run) }
         Push.toPage(Uploads.state(this, j))
         return START_NOT_STICKY
     }
@@ -313,42 +379,77 @@ class UploadService : Service() {
         stop("paused", "Android stopped the upload in the background. Open the app to carry on.")
     }
 
-    private fun foreground(j: Uploads.Job?) {
+    private fun foreground(j: Uploads.Job?): Boolean {
         getSystemService(NotificationManager::class.java).cancel(OUTCOME)
         val n = note(j, "running")
-        if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(ID, n)
+        if (foregrounded) {
+            getSystemService(NotificationManager::class.java).notify(ID, n)
+            return true
+        }
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(ID, n)
+            foregrounded = true
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "upload foreground refused", e)
+            Crashes.note(this, "/android/upload-service", e)
+            false
+        }
     }
 
     /** Pause (or fail) from any thread: the workers stop at their next read, and the job keeps what was sent. */
     fun stop(state: String, error: String?) {
-        halt = true
-        if (!settled.compareAndSet(false, true)) return
-        val j = job ?: Uploads.load(this)
+        val r = current
+        if (r != null) {
+            stopRun(r, state, error)
+            return
+        }
+        val gen = genSeq.get()
+        val j = Uploads.load(this)
         if (j != null) {
             j.state = state
             j.error = error
-            j.received = received.get()
             Uploads.save(this, j)
         }
-        main.post { finish(j, state) }
+        main.post { finish(gen, j, state) }
     }
 
-    private fun finish(j: Uploads.Job?, state: String) {
+    private fun stopRun(run: Run, state: String, error: String?) {
+        run.halt = true
+        if (!run.settled.compareAndSet(false, true)) return
+        if (run.gen != genSeq.get()) return
+        val j = run.job
+        j.state = state
+        j.error = error
+        j.received = run.received.get()
+        Uploads.save(this, j)
+        main.post { finish(run.gen, j, state) }
+    }
+
+    private fun finish(gen: Long, j: Uploads.Job?, state: String) {
+        if (gen != genSeq.get()) return
+        if (current?.gen == gen) current = null
         release()
         if (state != "done" && Uploads.load(this) == null) {
             // Forgotten on the page meanwhile: nothing to show.
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            if (foregrounded) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                foregrounded = false
+            }
             getSystemService(NotificationManager::class.java).cancel(OUTCOME)
             Push.toPage(Uploads.state(this, null))
-            stopSelf()
+            if (lastStartId != 0) stopSelf(lastStartId) else stopSelf()
             return
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (foregrounded) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            foregrounded = false
+        }
         // A notification saying how it ended, or how to carry on.
         if (j != null) getSystemService(NotificationManager::class.java).notify(OUTCOME, note(j, state))
         Push.toPage(if (state == "done") Uploads.state(this, j, "done") else Uploads.state(this, j))
-        if (state == "done") Uploads.clear(this)
-        stopSelf()
+        if (state == "done") Uploads.clear(this, j)
+        if (lastStartId != 0) stopSelf(lastStartId) else stopSelf()
     }
 
     private fun release() {
@@ -360,62 +461,65 @@ class UploadService : Service() {
 
     // ---------------------------------------------------------------- sending
 
-    private fun run(start: Uploads.Job) {
+    private fun run(run: Run) {
         try {
-            var j = start
+            if (run.halt || run.gen != genSeq.get()) return
+            var j = run.job
             if (j.source == null) {
                 j = Uploads.prepare(this, j)
-                if (halt) return
+                if (run.halt || run.gen != genSeq.get()) return
                 Uploads.save(this, j)
-                job = j
+                run.job = j
                 Push.toPage(Uploads.state(this, j))
             }
             val (code, text) = Hub.request(this, "GET", "/api/imports/${j.source}/files", null, 30_000)
-            if (code == 404) return stop("error", "The hub no longer has this upload.")
+            if (run.halt || run.gen != genSeq.get()) return
+            if (code == 404) return stopRun(run, "error", "The hub no longer has this upload.")
             if (code !in 200..299) throw IOException(Hub.errorOf(text))
             val files = JSONObject(text).getJSONArray("files")
             val have = LongArray(j.parts.size) { if (it < files.length()) files.getJSONObject(it).optLong("received") else 0 }
-            received.set(have.sum())
-            progress(j)
+            run.received.set(have.sum())
+            progress(run, j)
             val next = AtomicInteger(0)
+            val failLock = Any()
             var failure: Exception? = null
             val threads = (0 until WORKERS).map {
                 Thread {
                     try {
-                        while (!halt) {
+                        while (!run.halt) {
                             val i = next.getAndIncrement()
                             if (i >= j.parts.size) break
-                            if (have[i] < j.parts[i].size || j.parts[i].size == 0L) send(j, i, have[i])
+                            if (have[i] < j.parts[i].size || j.parts[i].size == 0L) send(run, j, i, have[i])
                         }
                     } catch (e: Exception) {
-                        synchronized(this) { if (failure == null) failure = e }
-                        halt = true
+                        synchronized(failLock) { if (failure == null) failure = e }
+                        run.halt = true
                     }
                 }.also { t -> t.start() }
             }
             threads.forEach { it.join() }
             failure?.let { throw it }
-            stop(if (halt) "paused" else "done", null)
+            stopRun(run, if (run.halt) "paused" else "done", null)
         } catch (e: Fatal) {
-            stop("error", e.message)
+            stopRun(run, "error", e.message)
         } catch (e: Exception) {
             Log.w(TAG, "upload stopped", e)
-            if (job?.source == null) return stop("error", e.message ?: "The picked files could not be listed.")
-            stop("paused", "Lost the hub: ${e.message ?: e.javaClass.simpleName}. Carry on when it's back.")
+            if (run.job.source == null) return stopRun(run, "error", e.message ?: "The picked files could not be listed.")
+            stopRun(run, "paused", "Lost the hub: ${e.message ?: e.javaClass.simpleName}. Carry on when it's back.")
         }
     }
 
     private class Fatal(message: String) : Exception(message)
 
     /** One file, from `from`, a piece at a time. A refused offset is followed; a lost connection is tried again. */
-    private fun send(j: Uploads.Job, index: Int, from: Long) {
+    private fun send(run: Run, j: Uploads.Job, index: Int, from: Long) {
         val part = j.parts[index]
         var offset = from
         var failures = 0
         var input: InputStream? = null
         val buf = ByteArray(64 * 1024)
         try {
-            while (!halt && (offset < part.size || (part.size == 0L && offset == 0L))) {
+            while (!run.halt && (offset < part.size || (part.size == 0L && offset == 0L))) {
                 if (input == null) input = openAt(part.uri, offset)
                 val len = minOf(Uploads.PIECE.toLong(), part.size - offset).toInt()
                 val hub = Hub.origin(this) ?: throw Fatal("No hub is set.")
@@ -423,6 +527,7 @@ class UploadService : Service() {
                 Hub.authorize(conn, hub)
                 var sent = 0
                 try {
+                    conn.instanceFollowRedirects = false
                     conn.requestMethod = "PUT"
                     conn.connectTimeout = 20_000
                     conn.readTimeout = 120_000
@@ -431,7 +536,7 @@ class UploadService : Service() {
                     conn.setRequestProperty("content-type", "application/octet-stream")
                     conn.outputStream.use { out ->
                         while (sent < len) {
-                            if (halt) throw IOException("stopped")
+                            if (run.halt) throw IOException("stopped")
                             val n = input.read(buf, 0, minOf(buf.size, len - sent))
                             if (n < 0) throw Fatal("${part.path} got shorter since it was picked.")
                             out.write(buf, 0, n)
@@ -443,31 +548,42 @@ class UploadService : Service() {
                     when {
                         code in 200..299 -> {
                             offset += len
-                            received.addAndGet(len.toLong())
+                            run.received.addAndGet(len.toLong())
                             failures = 0
-                            progress(j)
+                            progress(run, j)
                             if (part.size == 0L) break
                         }
-                        code == 409 && JSONObject(text).has("received") -> {
-                            // The hub has a different amount (a piece cut off midway): go on from there.
-                            val at = JSONObject(text).getLong("received")
-                            received.addAndGet(at - offset)
-                            offset = at
-                            input.close()
-                            input = null
+                        code == 409 -> {
+                            val at = Uploads.parseConflictReceived(text)
+                            if (at != null) {
+                                // The hub has a different amount (a piece cut off midway): go on from there.
+                                run.received.addAndGet(at - offset)
+                                offset = at
+                                input.close()
+                                input = null
+                            } else {
+                                return // already complete: the hub is checking it
+                            }
                         }
-                        code == 409 -> return // already complete: the hub is checking it
                         code == 404 -> throw Fatal("The hub no longer has this upload.")
                         code in 400..499 -> throw Fatal(Hub.errorOf(text).ifEmpty { "The hub refused a piece ($code)." })
                         else -> throw IOException(Hub.errorOf(text).ifEmpty { "HTTP $code" })
                     }
                 } catch (e: IOException) {
-                    if (halt) return
+                    if (run.halt) return
                     input?.close()
                     input = null
                     if (++failures > TRIES) throw e
                     Log.i(TAG, "piece failed (${e.message}), trying again")
-                    SystemClock.sleep(minOf(60_000L, 1000L shl minOf(failures, 6)))
+                    val waitMs = minOf(60_000L, 1000L shl minOf(failures, 6))
+                    val deadline = SystemClock.elapsedRealtime() + waitMs
+                    while (!run.halt && SystemClock.elapsedRealtime() < deadline) {
+                        try {
+                            Thread.sleep(minOf(250L, deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                    }
                 } finally {
                     conn.disconnect()
                 }
@@ -504,27 +620,28 @@ class UploadService : Service() {
     }
 
     @Synchronized
-    private fun progress(j: Uploads.Job) {
+    private fun progress(run: Run, j: Uploads.Job) {
+        if (run.halt || run.gen != genSeq.get()) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastNote > 1000 && !halt) {
+        if (now - lastNote > 1000) {
             lastNote = now
-            getSystemService(NotificationManager::class.java).notify(ID, note(j, "running"))
+            getSystemService(NotificationManager::class.java).notify(ID, note(j, "running", run.received.get()))
         }
         if (now - lastPage > 500) {
             lastPage = now
             Push.toPage(Uploads.state(this, j))
         }
         // Kept now and then, so the page shows about where a stopped process got to.
-        if (now - lastSave > 10_000 && !halt) {
+        if (now - lastSave > 10_000) {
             lastSave = now
-            j.received = received.get()
+            j.received = run.received.get()
             Uploads.save(this, j)
         }
     }
 
-    private fun note(j: Uploads.Job?, state: String): Notification {
+    private fun note(j: Uploads.Job?, state: String, liveGot: Long? = null): Notification {
         val size = j?.size ?: 0
-        val got = if (state == "running") received.get() else j?.received ?: 0
+        val got = if (state == "running") liveGot ?: current?.received?.get() ?: j?.received ?: 0 else j?.received ?: 0
         val b = Notification.Builder(this, Notifications.UPLOADS)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(getColor(R.color.accent))
@@ -558,8 +675,14 @@ class UploadService : Service() {
     }
 
     override fun onDestroy() {
-        if (worker?.isAlive == true) stop("paused", null)
+        val r = current
+        if (r != null && !r.settled.get()) stopRun(r, "paused", null)
+        executor.shutdownNow()
         release()
+        if (foregrounded) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            foregrounded = false
+        }
         live = null
         super.onDestroy()
     }

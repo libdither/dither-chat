@@ -4,13 +4,17 @@ import android.content.Context
 import android.net.Uri
 import android.webkit.CookieManager
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
 /** Which hub this app talks to, and the few calls the app makes to it itself (push registration, replies). */
 object Hub {
     private const val PREFS = "dither"
+    /** Cap for [bytes] (notification avatars, etc.) so an unexpectedly huge response cannot OOM the process. */
+    internal const val MAX_BYTES = 4 * 1024 * 1024
 
     fun prefs(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -63,28 +67,50 @@ object Hub {
         conn.setRequestProperty("Origin", origin.toString())
     }
 
-    /** A request from the app itself, not the page, with the page's session (authorize). Retries fallback on network error. */
-    fun request(c: Context, method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 15_000): Pair<Int, String> {
+    /** Splits a remaining receiver deadline across remaining origins into `(connectTimeoutMs, readTimeoutMs)`. */
+    internal fun splitTimeout(remainingMs: Int, originsLeft: Int): Pair<Int, Int>? {
+        if (remainingMs <= 100 || originsLeft <= 0) return null
+        val slice = (remainingMs / originsLeft).coerceAtLeast(100)
+        val connect = minOf(slice / 2, 3_000).coerceAtLeast(50)
+        val read = (slice - connect).coerceAtLeast(50)
+        return connect to read
+    }
+
+    /**
+     * A request from the app itself, not the page, with the page's session (authorize). Retries fallback on network
+     * error. When [capTotal] is true (e.g. inside `BroadcastReceiver.goAsync()`), [timeoutMs] caps the total combined
+     * connect + read budget across all configured origins so receivers never hit Android's ANR cutoff.
+     */
+    fun request(c: Context, method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 15_000, capTotal: Boolean = false): Pair<Int, String> {
         val list = origins(c)
         if (list.isEmpty()) return 0 to "no hub"
+        val deadline = if (capTotal) System.nanoTime() + timeoutMs.toLong() * 1_000_000L else 0L
         var lastErr: IOException? = null
-        for (origin in list) {
+        for ((i, origin) in list.withIndex()) {
+            val (connectMs, readMs) = if (capTotal) {
+                val rem = ((deadline - System.nanoTime()) / 1_000_000L).toInt()
+                splitTimeout(rem, list.size - i) ?: break
+            } else {
+                timeoutMs to timeoutMs
+            }
             try {
-                return requestTo(origin, method, path, body, timeoutMs)
+                return requestTo(origin, method, path, body, connectMs, readMs)
             } catch (e: IOException) {
                 lastErr = e
             }
         }
-        throw lastErr!!
+        throw lastErr ?: IOException("timed out")
     }
 
-    private fun requestTo(origin: Uri, method: String, path: String, body: JSONObject?, timeoutMs: Int): Pair<Int, String> {
+    private fun requestTo(origin: Uri, method: String, path: String, body: JSONObject?, connectTimeoutMs: Int, readTimeoutMs: Int): Pair<Int, String> {
         val conn = URL("$origin$path").openConnection() as HttpURLConnection
         authorize(conn, origin)
         try {
+            // Never follow redirects automatically so the hub's session cookie is never forwarded elsewhere.
+            conn.instanceFollowRedirects = false
             conn.requestMethod = method
-            conn.connectTimeout = timeoutMs
-            conn.readTimeout = timeoutMs
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = readTimeoutMs
             if (body != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("content-type", "application/json")
@@ -98,17 +124,34 @@ object Hub {
         }
     }
 
+    /** Reads at most [maxBytes] from [input], returning null if the stream exceeds the cap. */
+    internal fun readCapped(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     /** A GET from the hub as bytes (a notification's picture), or null. `path` is a hub path like /media/... */
-    fun bytes(c: Context, path: String, timeoutMs: Int = 15_000): ByteArray? {
+    fun bytes(c: Context, path: String, timeoutMs: Int = 15_000, maxBytes: Int = MAX_BYTES): ByteArray? {
         if (!path.startsWith("/")) return null
         for (origin in origins(c)) {
             val conn = URL("$origin$path").openConnection() as HttpURLConnection
             authorize(conn, origin)
             try {
+                conn.instanceFollowRedirects = false
                 conn.connectTimeout = timeoutMs
                 conn.readTimeout = timeoutMs
                 if (conn.responseCode !in 200..299) return null
-                return conn.inputStream.use { it.readBytes() }
+                if (conn.contentLengthLong > maxBytes) return null
+                return conn.inputStream.use { readCapped(it, maxBytes) }
             } catch (_: IOException) {
                 // Try fallback origin if configured.
             } finally {

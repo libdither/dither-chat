@@ -12,6 +12,7 @@ function call(id: string, state: P.CallView['state'], startedAt: number): P.Call
     startedAt,
     state,
     ringing: state === 'ringing',
+    alerts: false,
     outgoing: false,
     video: false,
     participants: [],

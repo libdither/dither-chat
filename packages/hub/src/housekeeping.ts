@@ -122,9 +122,30 @@ export class NightlyBackup {
   }
 }
 
-/** A consistent copy of a WAL database from a second, read-only connection in a child process. */
+/**
+ * A consistent copy of a WAL database from a second, read-only connection in a child process.
+ * `VACUUM INTO` may compact implicit rowids on `message`, so `message_fts` (which keys off `message.rowid`)
+ * is rebuilt in the copy before it is handed back.
+ */
 async function vacuumInto(from: string, to: string) {
-  const script = `import { Database } from 'bun:sqlite'; const db = new Database(process.argv[1], { readonly: true }); db.exec("PRAGMA busy_timeout = 10000"); db.exec("VACUUM INTO '" + process.argv[2].replace(/'/g, "''") + "'"); db.close();`;
+  const script = [
+    `import { Database } from 'bun:sqlite';`,
+    `const db = new Database(process.argv[1], { readonly: true });`,
+    `try {`,
+    `  db.exec('PRAGMA busy_timeout = 10000');`,
+    `  db.exec("VACUUM INTO '" + process.argv[2].replace(/'/g, "''") + "'");`,
+    `} finally {`,
+    `  db.close();`,
+    `}`,
+    `const copy = new Database(process.argv[2]);`,
+    `try {`,
+    `  if (copy.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'message_fts'").get()) {`,
+    `    copy.exec("INSERT INTO message_fts(message_fts) VALUES ('rebuild')");`,
+    `  }`,
+    `} finally {`,
+    `  copy.close();`,
+    `}`,
+  ].join(' ');
   const proc = Bun.spawn(['bun', '-e', script, from, to], { stdout: 'ignore', stderr: 'pipe' });
   const code = await proc.exited;
   if (code !== 0) throw new Error(`VACUUM INTO exited ${code}: ${(await new Response(proc.stderr).text()).trim()}`);
