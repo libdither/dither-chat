@@ -177,6 +177,9 @@ const holds = (expr: string, ms = 15000) => page.until(expr, ms).then(
   () => true,
   () => false,
 );
+/** Waits until an iframe's document has finished loading (`readyState === 'complete'`) and `body` holds for it (`d`). */
+const frameReady = (sel: string, body: string, ms = 15000) =>
+  holds(`(() => { const d = document.querySelector(${JSON.stringify(sel)})?.contentDocument; return !!d && d.readyState === 'complete' && (${body}); })()`, ms);
 /**
  * Before going somewhere: a menu, sheet or dialog is a layer with a history entry of its own, and closing it steps back
  * off that entry a moment later (phone.ts pushLayer). Going somewhere before that step lands crosses it: the address
@@ -915,7 +918,7 @@ async function composerDesktop(themeName: string, full: boolean) {
   check(`${tag}: the Markdown view says it as Markdown, drawn as it will look`, md.replace(/\*\*/g, '') === 'Here they are.' && (await page.eval(`document.querySelector('.me-markdown .md-strong')?.textContent.replace(/\\*/g, '') ?? ''`)) === 'they', md);
   await shot(`mail-${tag.replace(/ /g, '-')}-markdown`);
   await click(await at('.me-mode', `el => el.textContent === 'HTML'`));
-  await holds(`document.querySelector('.me-html-preview iframe')?.contentDocument?.querySelector('strong')?.textContent === 'they'`);
+  await frameReady('.me-html-preview iframe', `d.querySelector('strong')?.textContent === 'they'`);
   check(`${tag}: the HTML view shows the HTML and the mail as it arrives`, (await page.eval(`document.querySelector('.me-html .cm-content')?.textContent ?? ''`)).includes('<strong>they</strong>') && (await page.eval(`document.querySelector('.me-html-preview iframe')?.contentDocument?.querySelector('strong')?.textContent ?? ''`)) === 'they');
   check(`${tag}: no sideways overflow: the HTML view`, !(await overflow()).length, await overflow());
   await shot(`mail-${tag.replace(/ /g, '-')}-html`);
@@ -952,7 +955,7 @@ async function composerDesktop(themeName: string, full: boolean) {
   await holds(`!!document.querySelector('.me-rich-doc table')`);
   await page.send('Input.insertText', { text: 'Day' });
   await click(await at('.me-mode', `el => el.textContent === 'HTML'`));
-  await holds(`!!document.querySelector('.me-html-preview iframe')?.contentDocument?.querySelector('th')`);
+  await frameReady('.me-html-preview iframe', `!!d.querySelector('th')`);
   const cell = await page.eval<{ th: string; border: string }>(`(() => { const d = document.querySelector('.me-html-preview iframe')?.contentDocument; const td = d?.querySelector('td'); return { th: d?.querySelector('th')?.textContent ?? '', border: td ? getComputedStyle(td).borderTopWidth + ' ' + getComputedStyle(td).borderTopStyle : '' }; })()`);
   check(`${tag}: a table goes with its lines`, cell.th.trim() === 'Day' && cell.border === '1px solid', cell);
   await shot(`mail-${tag.replace(/ /g, '-')}-table`);
@@ -1086,7 +1089,9 @@ async function forwardWithPictures(tag: string) {
   await page.until(`!!document.querySelector(${JSON.stringify(`${card} .msg-body`)})`, 5000);
   await openMenuOn(`${card} .msg-body`);
   await click(await menuItem('Forward'));
-  await holds(`(() => { const d = document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument; return d?.readyState === 'complete' && !!d.querySelector('img[data-dc-src]'); })()`);
+  // Wait for the srcdoc load to finish (readyState === 'complete'), not just the first <img>: a large forwarded
+  // newsletter streams into the iframe DOM, so querySelector('img[data-dc-src]') can match mid-parse.
+  await frameReady('.me-island[data-kind="forward"] iframe', `!!d.querySelector('img[data-dc-src]')`);
   const isl = await page.eval<{ styled: boolean; pictures: number; trackers: number }>(`(() => { const d = document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument; return { styled: !!d?.querySelector('.card[style*="border"]'), pictures: d?.querySelectorAll('img[data-dc-src]').length ?? 0, trackers: d ? [...d.querySelectorAll('img[data-dc-src]')].filter((i) => /track|\\/o\\//.test(i.dataset.dcSrc)).length : -1 }; })()`);
   check(`${tag}: a forward keeps its layout (style sheets inlined), its pictures, and none of its trackers`, isl.styled && isl.pictures > 60 && isl.trackers === 0, isl);
   // The footer says how its pictures from the web go, in sight however long the forward is; it opens the choice.
@@ -1123,7 +1128,8 @@ async function forwardWithPictures(tag: string) {
   check(`${tag}: the footer button follows the choice and counts what goes`, embedBtn === '69 · Embed · 1 left out', embedBtn);
   await click(await at('.mc-seg-btn', `el => el.textContent === 'Leave out'`));
   const allIn = `document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument?.querySelectorAll('img[data-dc-src]').length ?? -2`;
-  await holds(`${outIn} === ${allIn}`);
+  // The forward was put back above, starting a new srcdoc parse: wait for it to finish before comparing counts.
+  await frameReady('.me-island[data-kind="forward"] iframe', `d.querySelectorAll('img[data-dc-src]').length > 0 && d.querySelectorAll('img.dc-out').length === d.querySelectorAll('img[data-dc-src]').length`);
   const dropBtn = await page.eval<string>(`document.querySelector('.mc-pics-btn')?.textContent ?? ''`);
   const marked = { dropBtn, out: await page.eval<number>(outIn), all: await page.eval<number>(allIn) };
   check(`${tag}: Leave out marks every picture from the web, and the footer counts none going`, dropBtn === '0 · Leave out' && marked.out === marked.all && marked.all > 60, marked);
