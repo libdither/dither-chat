@@ -16,7 +16,7 @@ import type * as P from '@dither-chat/protocol';
 import { callInput, NETWORK_META, STAGE_ACTIONS, VOLUME_MAX } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { Store } from './store.ts';
-import type { Supervisor } from './supervisor.ts';
+import type { AdapterSupervisor } from './supervisor.ts';
 
 /** An adapter command as the hub sends it, before the supervisor gives it an id. */
 type CommandIn = P.AdapterCommand extends infer C ? (C extends { id: string } ? Omit<C, 'id'> : C) : never;
@@ -94,7 +94,7 @@ export class Calls {
 
   constructor(
     private store: Store,
-    private sup: Supervisor,
+    private sup: AdapterSupervisor,
     private opts: {
       turn?: TurnConfig;
       /** The account to use for a conversation: the requested one if it can see it. */

@@ -22,6 +22,7 @@
  * chat's examples (votes.ts `others`).
  */
 import type * as P from '@dither-chat/protocol';
+import { Router } from '../router.ts';
 import { fit, type Grouped, type Line } from '../delivery.ts';
 import { ALERT_BAR, voteWeight, type Example, type Facts } from '../learn.ts';
 import { realClock, type Clock } from '../clock.ts';
@@ -623,30 +624,31 @@ export class Notices implements NoticeSink {
 
   // ---------------------------------------------------------- routes (server.ts)
 
-  /** /api/notices…; null when the path is not one of these. */
-  async route(req: Request, url: URL): Promise<Response | null> {
-    const ok = (x: unknown = { ok: true }) => Response.json(x);
-    const bad = (error: string, status = 400) => Response.json({ error }, { status });
-    const path = url.pathname;
-    let m: RegExpMatchArray | null;
-    if (path === '/api/notices' && req.method === 'GET') return ok(this.page());
-    if ((m = path.match(/^\/api\/notices\/(ntc_[\w-]+)$/)) && req.method === 'GET') {
-      const v = this.view(m[1]);
+  private readonly router = (() => {
+    const r = new Router<Notices>();
+    r.get('/api/notices', ({ ctx, ok }) => ok(ctx.page()));
+    r.get(/^\/api\/notices\/(ntc_[\w-]+)$/, ({ match, ctx, ok, bad }) => {
+      const v = ctx.view(match[1]!);
       return v ? ok(v) : bad('No such notice', 404);
-    }
-    if ((m = path.match(/^\/api\/notices\/(ntc_[\w-]+)\/read$/)) && req.method === 'POST') {
-      if (!this.markRead(m[1])) return bad('No such notice', 404);
-      return ok(this.view(m[1]));
-    }
-    if (path === '/api/notices/access/ask' && req.method === 'POST') {
+    });
+    r.post(/^\/api\/notices\/(ntc_[\w-]+)\/read$/, ({ match, ctx, ok, bad }) => {
+      if (!ctx.markRead(match[1]!)) return bad('No such notice', 404);
+      return ok(ctx.view(match[1]!));
+    });
+    r.post('/api/notices/access/ask', async ({ ctx, ok, bad }) => {
       try {
-        await this.askAgain();
-        return ok({ access: this.state });
+        await ctx.askAgain();
+        return ok({ access: ctx.state });
       } catch (e) {
         return bad((e as Error).message, 503);
       }
-    }
-    return null;
+    });
+    return r;
+  })();
+
+  /** /api/notices…; null when the path is not one of these. */
+  async route(req: Request, url: URL): Promise<Response | null> {
+    return this.router.dispatch(req, url, this);
   }
 }
 

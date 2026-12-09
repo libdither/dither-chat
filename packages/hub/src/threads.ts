@@ -12,6 +12,7 @@
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, postProblem, threadNameProblem, MUTE_TIMERS } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -393,7 +394,7 @@ export class Threads {
   async route(req: Request, url: URL, path: string): Promise<Response | null> {
     if (!Threads.handles(path)) return null;
     const method = req.method;
-    const body = async <T>() => (await req.json().catch(() => ({}))) as T;
+    const body = <T>() => readJsonBody<T>(req);
     // A write is the owner's click on the hub's own page: a browser sends Origin, and the server has refused any other site's.
     const fromPage = () => {
       if (!req.headers.get('origin')) throw new ThreadsError('This is done from the app itself', 403);

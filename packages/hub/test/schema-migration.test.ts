@@ -336,8 +336,8 @@ describe('syncSchemaColumns and centralized hub.sqlite DDL', () => {
       const rel = relative(srcRoot, file).replace(/\\/g, '/');
       if (separateDbs.has(rel) || rel.startsWith('imports/')) continue;
       const code = stripComments(readFileSync(file, 'utf8'));
-      // store.ts may only run legacy table-rebuild renames (ALTER TABLE ... RENAME TO), never CREATE/ADD COLUMN DDL.
-      if (rel === 'store.ts') {
+      // store.ts / store/sync.ts may only run legacy table-rebuild renames (ALTER TABLE ... RENAME TO), never CREATE/ADD COLUMN DDL.
+      if (rel === 'store.ts' || rel === 'store/sync.ts') {
         const forbiddenInStore = /\b(?:CREATE\s+(?:TEMP\s+|TEMPORARY\s+|VIRTUAL\s+)?TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX|CREATE\s+TRIGGER|ALTER\s+TABLE\s+\S+\s+ADD\s+COLUMN)\b/i;
         if (forbiddenInStore.test(code)) offenders.push(rel);
         continue;
