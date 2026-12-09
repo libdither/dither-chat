@@ -42,6 +42,7 @@ import { peopleExtras } from './peopleExtras.ts';
 import { Stories } from './StoriesLazy.tsx';
 import { usePictureEditor } from './PictureEditorLazy.tsx';
 import type { PictureStart, PictureTarget } from './PictureEditor.tsx';
+import './Profile.css';
 
 import { signal } from '@preact/signals';
 

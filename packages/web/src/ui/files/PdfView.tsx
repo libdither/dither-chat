@@ -13,6 +13,7 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { FileViewProps } from '../Viewer.tsx';
 import { Failed, Waiting } from './load.tsx';
+import './files.css';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 

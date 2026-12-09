@@ -3,28 +3,66 @@
  * after it quietly lands inside the unclosed one and stops applying.
  */
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import ts from 'typescript';
 import { checkSelectorScope, declaredVarsInCss, declaredVarsInHtml, declaredVarsInTs, expandSelectors, undefinedCssVars } from '../../../scripts/check-css.ts';
 
-test('every block in styles.css closes, and nothing closes twice', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ''))
-    .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
-  let depth = 0;
-  let line = 1;
-  const open: number[] = [];
-  for (const ch of css) {
-    if (ch === '\n') line++;
-    else if (ch === '{') (depth++, open.push(line));
-    else if (ch === '}') {
-      depth--;
-      open.pop();
-      expect(depth).toBeGreaterThanOrEqual(0);
-    }
+function walkCss(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) walkCss(p, out);
+    else if (name.endsWith('.css')) out.push(p);
   }
-  // Where the first unclosed block opened, to find it fast (comments blanked, keeping their lines).
-  expect({ depth, unclosedFrom: open.length ? open[0] : null }).toEqual({ depth: 0, unclosedFrom: null });
+  return out;
+}
+
+test('every block in every web stylesheet closes, and nothing closes twice', () => {
+  const srcDir = join(import.meta.dir, '../src');
+  for (const file of walkCss(srcDir)) {
+    const css = readFileSync(file, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ''))
+      .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+    let depth = 0;
+    let line = 1;
+    const open: number[] = [];
+    for (const ch of css) {
+      if (ch === '\n') line++;
+      else if (ch === '{') (depth++, open.push(line));
+      else if (ch === '}') {
+        depth--;
+        open.pop();
+        expect({ file: relative(srcDir, file), depth }).toEqual({ file: relative(srcDir, file), depth: Math.max(0, depth) });
+      }
+    }
+    // Where the first unclosed block opened, to find it fast (comments blanked, keeping their lines).
+    expect({ file: relative(srcDir, file), depth, unclosedFrom: open.length ? open[0] : null }).toEqual({
+      file: relative(srcDir, file),
+      depth: 0,
+      unclosedFrom: null,
+    });
+  }
+});
+
+test('styles.css declares cascade layers, 6-step --z-* scale, and standardized breakpoints', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  expect(clean).toContain('@layer tokens, base, layout, components, overlays, utilities;');
+  for (const layer of ['tokens', 'base', 'layout', 'components', 'overlays', 'utilities']) {
+    expect(clean).toMatch(new RegExp(`@layer\\s+${layer}\\s*\\{`));
+  }
+  const declared = declaredVarsInCss(css);
+  for (const tok of ['--z-base', '--z-sticky', '--z-dropdown', '--z-overlay', '--z-modal', '--z-toast']) {
+    expect(declared.has(tok)).toBe(true);
+  }
+  // No positive hardcoded z-index literals in styles.css (only negative backdrop / auto / var(--z-*)).
+  const hardcodedZ = [...clean.matchAll(/z-index\s*:\s*([^;}\n]+)/g)]
+    .map((m) => m[1].trim())
+    .filter((v) => !v.includes('var(--z-') && v !== '-1' && v !== 'auto');
+  expect(hardcodedZ).toEqual([]);
+  // All @media width breakpoints in styles.css use the three documented thresholds (600, 820/821, 1100/1101).
+  const widths = [...clean.matchAll(/@media[^{]*\((?:min|max)-width:\s*(\d+)px\)/g)].map((m) => Number(m[1]));
+  expect(widths.every((w) => [600, 820, 821, 1100, 1101].includes(w))).toBe(true);
 });
 
 test('check-css flags undefined var(--name) without a concrete fallback, including nested fallback vars', () => {

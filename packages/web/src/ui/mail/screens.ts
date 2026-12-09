@@ -1,3 +1,4 @@
+import './mail.css';
 /** Mail's screens, as one chunk loaded the first time mail is drawn in a chat or a mail list opens (lazy.tsx). */
 export { MailSidebar } from './MailSidebar.tsx';
 export { MailSearchGroup } from './MailSearch.tsx';

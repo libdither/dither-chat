@@ -12,6 +12,7 @@ import { api, db, metaRev, toast } from '../state.ts';
 import type { MenuEntry } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
 import { Card, Tag } from './ProfileShell.tsx';
+import './QrCodes.css';
 
 /** Some account on this network can do it. */
 const can = (network: P.Network, cap: P.Capability) => [...db.accounts.values()].some((a) => a.network === network && a.capabilities.includes(cap));

@@ -295,7 +295,7 @@
 }
 .tx-pop {
   position: fixed;
-  z-index: 200;
+  z-index: calc(var(--z-toast) + 10);
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--bg-raised);

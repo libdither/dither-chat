@@ -35,6 +35,7 @@ import { PICTURE_LAYOUTS, type PictureLayout, type SelfNameMode } from '@dither-
 import { applyCallInput, myInput } from '../call.ts';
 import { TranslateSettings } from './TranslateSettings.tsx';
 import { VersionInfo } from './Version.tsx';
+import './Settings.css';
 
 /** Settings → Catching up (CatchUp.tsx): a chunk of its own, loaded when Settings draws it, so the first load does not carry it. */
 function CatchUpLazy() {

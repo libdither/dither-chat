@@ -14,6 +14,7 @@ import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { accessLine } from './Notices.tsx';
 import { ApprovalCard } from './ApprovalCard.tsx';
+import './NoticesPane.css';
 
 const SOURCES: Record<string, string> = { github: 'GitHub', telegram: 'Telegram', approvals: 'Approval' };
 const sourceName = (s: string) => SOURCES[s] ?? s;

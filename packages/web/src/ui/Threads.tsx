@@ -16,6 +16,7 @@ import { Count, Empty, Modal } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { Card } from './ProfileShell.tsx';
 import { openConv } from '../opening.ts';
+import './Threads.css';
 
 // ---------------------------------------------------------------- posts
 

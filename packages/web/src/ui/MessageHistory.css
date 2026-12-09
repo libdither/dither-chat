@@ -3,7 +3,7 @@
 .mh-layer {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--z-modal);
 }
 .mh-pop {
   position: fixed;
@@ -22,7 +22,7 @@
 .mh-page {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--z-modal);
   display: flex;
   flex-direction: column;
   background: var(--bg-sidebar);

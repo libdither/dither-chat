@@ -1,0 +1,1161 @@
+/* Person and place profile pages (ui/Profile.tsx, ui/PlaceProfile.tsx). */
+
+@layer components {
+  .merge-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pf-accounts .merge-box {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-soft);
+  }
+  .pf-merge-field {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .pf-merge-field > svg {
+    position: absolute;
+    left: 9px;
+    color: var(--text-faint);
+    pointer-events: none;
+  }
+  .pf-merge-field .input {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 8px 5px 27px;
+    font-size: 12.5px;
+  }
+  .pf-merge-sugs {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 2px;
+  }
+  .pf-merge-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+    padding: 2px 4px;
+  }
+  .pf-merge-item {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .pf-merge-row {
+    flex: 1;
+    min-width: 0;
+  }
+  .pf-merge-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    line-height: 1.25;
+  }
+  .pf-merge-text small {
+    font-size: 11.5px;
+    color: var(--text-faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pf-merge-name {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .pf-merge-name > b,
+  .pf-merge-name > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pf-merge-sub {
+    font-size: 11.5px;
+    color: var(--text-faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pf-merge-pct {
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-faint);
+    flex-shrink: 0;
+  }
+  .pf-merge-pct.strong {
+    color: var(--good);
+  }
+  .pf-merge-pct.mid {
+    color: var(--warn);
+  }
+  .pf-merge-no {
+    flex-shrink: 0;
+    color: var(--text-faint);
+  }
+  .pf-merge-more {
+    align-self: flex-start;
+    font-size: 12px;
+    padding: 2px 6px;
+  }
+  .about-as {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .about-as .chip-btn {
+    padding: 2px 6px;
+  }
+  .pf-handles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pf-handle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 20px;
+    background: var(--bg-raised);
+    border: 1px solid var(--border-soft);
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .pf-handle:hover {
+    color: var(--text);
+    border-color: var(--border);
+  }
+  .pf-fact-who {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    cursor: pointer;
+  }
+  .pf-fact-who:hover {
+    text-decoration: underline;
+  }
+  .pf-banner-note {
+    max-width: 1080px;
+    margin: 8px auto 0 !important;
+    padding: 0 32px;
+  }
+  /* The Activity section (ActivityCard.tsx, ActivityChart.tsx): status and presence now, a chart of when they're
+     around, and the logged history in sections that open. Presence colours are the chart's own status steps, the same in
+     light and dark; the bars take the theme's accent, your side a quiet grey. */
+  .pf-activity-card {
+    --act-them: var(--accent);
+    --act-you: color-mix(in srgb, var(--text-faint) 80%, var(--bg-raised));
+    --act-online: #0ca30c;
+    --act-idle: #fab219;
+    --act-dnd: #d03b3b;
+    --act-offline: color-mix(in srgb, var(--text-faint) 60%, var(--bg-raised));
+  }
+  .pf-status-now {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pf-status-now .pf-status {
+    margin: 0;
+    flex-wrap: wrap;
+  }
+  /* Rows stay on one line: the words wrap, the time stays at the end. */
+  .pf-activity-card .hist-item {
+    flex-wrap: nowrap;
+  }
+  .pf-activity-card .hist-item > span:not([class]) {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  /* Fetching another range: the last one stays, dimmed, so nothing jumps. */
+  .act-loading .act-timeline,
+  .act-loading .act-week,
+  .act-loading .act-summary {
+    opacity: 0.5;
+    transition: opacity 0.15s;
+  }
+  .act-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .act-range .chip-btn,
+  .act-week-head .chip-btn {
+    padding: 3px 9px;
+    font-size: 11.5px;
+  }
+  .act-summary {
+    margin: 0;
+    color: var(--text-dim);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .act-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    font-size: 11.5px;
+    color: var(--text-dim);
+    margin-bottom: 4px;
+  }
+  .act-legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .act-key {
+    display: inline-block;
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+  }
+  .act-key.them {
+    background: var(--act-them);
+  }
+  .act-key.you {
+    background: var(--act-you);
+  }
+  .act-key.band {
+    width: 12px;
+    border-radius: 1px;
+  }
+  .act-key.band.online {
+    height: 10px;
+    background: var(--act-online);
+  }
+  .act-key.band.dnd {
+    height: 10px;
+    background: linear-gradient(var(--act-dnd) 0 4px, var(--bg-raised) 4px 6px, var(--act-dnd) 6px);
+  }
+  .act-key.band.idle {
+    height: 6px;
+    background: var(--act-idle);
+  }
+  .act-key.band.offline {
+    height: 2px;
+    background: var(--act-offline);
+  }
+  .act-key.mark {
+    width: 7px;
+    height: 7px;
+    border-radius: 1px;
+    transform: rotate(45deg);
+    background: var(--text-dim);
+  }
+  .act-plot {
+    position: relative;
+  }
+  .act-ymax {
+    text-align: right;
+    font-size: 10.5px;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+    margin-bottom: -4px;
+  }
+  .act-plot svg {
+    display: block;
+    overflow: visible;
+    touch-action: pan-y;
+    outline: none;
+  }
+  .act-plot svg:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  .act-bar.them {
+    fill: var(--act-them);
+  }
+  .act-bar.you {
+    fill: var(--act-you);
+  }
+  .act-grid,
+  .act-track {
+    stroke: var(--border-soft);
+    stroke-width: 1;
+  }
+  .act-axis {
+    stroke: var(--border);
+    stroke-width: 1;
+  }
+  .act-hover {
+    fill: color-mix(in srgb, var(--text-faint) 16%, transparent);
+  }
+  .act-pres.online {
+    fill: var(--act-online);
+  }
+  .act-pres.idle {
+    fill: var(--act-idle);
+  }
+  .act-pres.dnd {
+    fill: var(--act-dnd);
+  }
+  .act-pres.offline {
+    fill: var(--act-offline);
+  }
+  .act-notch {
+    fill: var(--bg-raised);
+  }
+  .act-mark-dot {
+    fill: var(--text-dim);
+    stroke: var(--bg-raised);
+    stroke-width: 2;
+    paint-order: stroke;
+  }
+  .act-mark.on .act-mark-dot {
+    fill: var(--text);
+  }
+  .act-mark-line {
+    stroke: var(--text-faint);
+    stroke-width: 1;
+  }
+  .act-mark-hit {
+    fill: transparent;
+    cursor: pointer;
+  }
+  .act-tick {
+    fill: var(--text-faint);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .act-tip {
+    position: absolute;
+    z-index: calc(var(--z-base) + 2);
+    width: 200px;
+    padding: 7px 9px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-center);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+    font-size: 12px;
+    color: var(--text-dim);
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .act-tip-when {
+    color: var(--text-faint);
+    font-size: 11px;
+  }
+  .act-tip-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .act-tip-row b {
+    color: var(--text);
+    font-weight: 650;
+  }
+  .act-tip-row .act-key {
+    width: 10px;
+    height: 2px;
+    border-radius: 1px;
+  }
+  .act-tip-row .act-key.mark {
+    width: 6px;
+    height: 6px;
+  }
+  .act-tip-sub {
+    font-size: 11.5px;
+    color: var(--text-faint);
+  }
+  .act-gate {
+    display: flex;
+    gap: 7px;
+    align-items: flex-start;
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-faint);
+    line-height: 1.45;
+  }
+  .act-gate > svg {
+    flex: none;
+    margin-top: 2px;
+  }
+  .act-gate .link-btn {
+    font-size: inherit;
+    padding: 0;
+    display: inline;
+  }
+  .act-week-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 10px 0 6px;
+  }
+  .act-week-head .hist-sub {
+    margin: 0;
+  }
+  .act-cell {
+    fill: color-mix(in srgb, var(--text-faint) 13%, var(--bg-raised));
+  }
+  /* Nothing logged then: an outline, not a value. */
+  .act-cell.none {
+    fill: none;
+    stroke: color-mix(in srgb, var(--text-faint) 22%, var(--bg-raised));
+    stroke-width: 1;
+  }
+  .act-heat .act-cell.l1,
+  .act-heat .act-cell.l2,
+  .act-heat .act-cell.l3,
+  .act-heat .act-cell.l4,
+  .act-heat .act-cell.l5 {
+    fill: color-mix(in srgb, var(--heat) var(--p), var(--bg-raised));
+  }
+  .act-heat.sent,
+  .act-week:has(.act-heat.sent) .act-scale {
+    --heat: var(--act-them);
+  }
+  .act-heat.mine,
+  .act-week:has(.act-heat.mine) .act-scale {
+    --heat: var(--text-dim);
+  }
+  .act-heat.online,
+  .act-week:has(.act-heat.online) .act-scale {
+    --heat: var(--act-online);
+  }
+  .pf-activity-card .l1 {
+    --p: 24%;
+  }
+  .pf-activity-card .l2 {
+    --p: 42%;
+  }
+  .pf-activity-card .l3 {
+    --p: 60%;
+  }
+  .pf-activity-card .l4 {
+    --p: 80%;
+  }
+  .pf-activity-card .l5 {
+    --p: 100%;
+  }
+  .act-cell.on {
+    stroke: var(--text);
+    stroke-width: 1.5;
+  }
+  .act-scale {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 3px;
+    margin-top: 4px;
+    font-size: 10.5px;
+    color: var(--text-faint);
+  }
+  .act-scale span {
+    margin: 0 3px;
+  }
+  .act-cell-key {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--heat) var(--p), var(--bg-raised));
+  }
+  .act-sub > summary {
+    list-style: none;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-faint);
+    padding: 4px 0;
+  }
+  .act-sub > summary::-webkit-details-marker {
+    display: none;
+  }
+  .act-sub-chevron {
+    transition: transform 0.15s;
+  }
+  .act-sub[open] > summary .act-sub-chevron {
+    transform: rotate(90deg);
+  }
+  .act-table-wrap {
+    max-height: 320px;
+    overflow: auto;
+  }
+  .act-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .act-table th {
+    text-align: right;
+    font-weight: 600;
+    color: var(--text-faint);
+    position: sticky;
+    top: 0;
+    background: var(--bg-raised);
+    padding: 3px 6px;
+  }
+  .act-table td {
+    text-align: right;
+    padding: 3px 6px;
+    border-top: 1px solid var(--border-soft);
+    color: var(--text-dim);
+  }
+  .act-table th:first-child,
+  .act-table td:first-child {
+    text-align: left;
+  }
+  .pf-asking {
+    color: var(--text-faint);
+    animation: pf-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes pf-pulse {
+    50% {
+      opacity: 0.4;
+    }
+  }
+  /* The About panel's own sections, inside a card: their heading becomes the card's. */
+  .pf-embed > .about-section {
+    border: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pf-embed > .about-section > h3 {
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    margin: 0;
+  }
+  .pf-settings .about-row {
+    border-top: 1px solid var(--border-soft);
+  }
+  .pf-settings .about-row:first-of-type {
+    border-top: 0;
+  }
+  .pf-voice-h {
+    margin: 10px 0 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-dim);
+  }
+  .pf-bio {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .pf-bio p {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--text);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .pf-bio-net {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+  .pf-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pf-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    background: var(--bg-hover);
+    font-size: 12.5px;
+    color: var(--text-dim);
+    text-decoration: none;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pf-link b {
+    color: var(--text);
+    font-weight: 600;
+  }
+  a.pf-link:hover {
+    background: var(--bg-active);
+  }
+  .pf-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-dim);
+    max-width: 100%;
+  }
+  .pf-copy code {
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pf-row-time {
+    flex: none;
+    font-size: 11px;
+    color: var(--text-faint);
+    align-self: flex-start;
+    margin-top: 2px;
+  }
+  /* A mail thread in Between you (mail/people.ts): its subject bold only while unread. */
+  .pf-mail-row:not(.unread) .pf-row-text b {
+    font-weight: 500;
+  }
+  .pf-mail-all {
+    align-self: flex-start;
+  }
+  .pf-msg-body {
+    font-size: 13px;
+    color: var(--text);
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
+  }
+  .pf-people {
+    display: flex;
+    flex-direction: column;
+    margin: 0 -6px;
+    max-height: 340px;
+    overflow-y: auto;
+  }
+  .pf-person {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 5px 6px;
+    border-radius: 9px;
+    font-size: 13px;
+    text-align: left;
+    min-width: 0;
+  }
+  .pf-person span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pf-person:hover {
+    background: var(--bg-hover);
+  }
+  /* A person's several accounts (Profile.tsx AccountRow): a row each, its picture, name, handle, and Main or Picture
+     when it speaks for them; Edit opens its menu's choices as buttons under it. */
+  .pf-acct-list {
+    display: flex;
+    flex-direction: column;
+    margin: 0 -6px;
+  }
+  .pf-acct {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+    padding: 8px 6px;
+    border-radius: var(--radius);
+  }
+  .pf-acct + .pf-acct {
+    border-top: 1px solid var(--border-soft);
+  }
+  .pf-acct.editing {
+    background: var(--bg-center);
+  }
+  .pf-acct-mark {
+    flex: none;
+    font-size: 11px;
+    padding: 0 7px;
+    margin: 0 4px;
+    border-radius: 10px;
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  }
+  .pf-acct-edit-btn {
+    flex: none;
+  }
+  .pf-acct-edit {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 6px;
+  }
+  .pf-acct-edit .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .pf-acct-edit .btn.on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .pf-acct-note {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .pf-acct-note .net-glyph {
+    display: inline-block;
+    vertical-align: -1px;
+  }
+  /* Friends (Profile.tsx FriendsCard): which network each is from, a chip per network that shows only its own. */
+  .pf-friend-nets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pf-friend-nets .chip-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .pf-friend-net {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    color: var(--text-dim);
+  }
+  .pf-person-nets {
+    margin-left: auto;
+    display: inline-flex;
+    gap: 4px;
+    flex: none;
+    color: var(--text-faint);
+  }
+  .pf-acct-text {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+  .pf-acct-top {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+  .pf-acct-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+  }
+  .pf-acct-nick-input {
+    flex: 1;
+    min-width: 0;
+    width: auto;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  /* The account's own name, under your nickname for it. */
+  .pf-acct-own {
+    margin-top: -2px;
+    font-size: 11.5px;
+    color: var(--text-faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pf-acct-handle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    min-width: 0;
+  }
+  .pf-acct-handle .pf-handle {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: var(--bg-raised);
+  }
+  .pf-acct-handle small {
+    font-size: 11.5px;
+    color: var(--text-faint);
+  }
+  .pf-acct-sum {
+    cursor: pointer;
+  }
+  .pf-note {
+    width: 100%;
+    resize: vertical;
+    min-height: 60px;
+  }
+  /* Your own bio's editor on your profile: how much the network still takes, and why it refused. */
+  .pf-own-bio .about-text p {
+    font-size: 14px;
+    color: var(--text);
+  }
+  .pf-follow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 2px 0 10px;
+  }
+  .pf-follow-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+    color: var(--text-dim);
+    font-size: 13px;
+  }
+  .pf-follow-line b {
+    color: var(--text);
+    font-weight: 650;
+  }
+  /* A profile's Same person? box (ui/SameBox.tsx). */
+  .pf-same-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 10px;
+    align-items: center;
+    padding: 6px 0;
+  }
+  .pf-same-row + .pf-same-row {
+    border-top: 1px solid var(--border-soft);
+  }
+  .pf-same-row .sp-evs,
+  .pf-same-row .sp-actions {
+    grid-column: 1 / -1;
+  }
+  .pf-same-row .sp-odds {
+    width: 40px;
+    height: 40px;
+    font-size: 12px;
+  }
+  /* A person's name in their profile's hero (ui/HeroName.tsx): a click copies it, "×2" where more than one of their
+     accounts has it, a pencil that turns it into a field with their names listed under it, and their other names on a
+     line under it, a click copying each. */
+  .pf-name-line {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .pf-name-copy,
+  .pf-also-name {
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: copy;
+    border-radius: 6px;
+  }
+  .pf-name-copy {
+    margin: 0 -4px;
+    padding: 0 4px;
+    overflow-wrap: anywhere;
+  }
+  .pf-name-copy:hover,
+  .pf-also-name:hover {
+    background: var(--bg-hover);
+  }
+  .pf-name-shared {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-faint);
+    margin-left: 2px;
+    font-variant-numeric: tabular-nums;
+    cursor: help;
+  }
+  .pf-name-btn {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    color: var(--text-dim);
+  }
+  .pf-name-btn:hover,
+  .pf-name-btn:focus-visible {
+    color: var(--text);
+    background: var(--bg-hover);
+  }
+  .pf-name-btn.pen {
+    margin-left: -4px;
+    opacity: 0.6;
+  }
+  .pf-name-btn.pen:hover,
+  .pf-name-btn.pen:focus-visible {
+    opacity: 1;
+  }
+  .pf-name-btn.ok {
+    color: var(--accent);
+  }
+  .pf-name-edit {
+    position: relative;
+  }
+  .pf-name-fieldline {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 29px;
+  }
+  .pf-name-field {
+    /* From nothing up to 320px: its own width would make the name's column wider than a phone. */
+    flex: 1 1 0;
+    width: 0;
+    min-width: 0;
+    max-width: 320px;
+    padding: 0;
+    font: inherit;
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--text);
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid var(--accent);
+    border-radius: 0;
+    outline: none;
+  }
+  .pf-name-list {
+    position: absolute;
+    z-index: var(--z-dropdown);
+    top: calc(100% + 6px);
+    left: -6px;
+    width: min(340px, calc(100vw - 24px));
+    max-height: min(420px, 60vh);
+    overflow-y: auto;
+    padding: 6px;
+    border-radius: var(--radius-lg);
+    background: var(--bg-elev, var(--bg-raised));
+    border: 1px solid var(--border);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  }
+  .pf-name-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 34px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    font-size: 14px;
+    text-align: left;
+    color: var(--text);
+  }
+  .pf-name-row.hi {
+    background: var(--accent-soft);
+  }
+  .pf-name-row.new .pf-name-text {
+    color: var(--accent);
+  }
+  .pf-name-tick {
+    flex: none;
+    width: 16px;
+    display: inline-grid;
+    place-items: center;
+    color: var(--accent);
+  }
+  .pf-name-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .pf-name-from {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .pf-name-from:not(:empty) {
+    margin-left: 6px;
+  }
+  .pf-name-hint {
+    padding: 6px 8px 2px;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .pf-also {
+    font-size: 13.5px;
+    line-height: 1.7;
+    color: var(--text-dim);
+  }
+  .pf-also-label {
+    color: var(--text-faint);
+    margin-right: 2px;
+  }
+  .pf-also-it {
+    white-space: nowrap;
+  }
+  .pf-also-name {
+    margin: 0 -3px;
+    padding: 0 3px;
+  }
+  .pf-also-dot {
+    color: var(--text-faint);
+  }
+  .pf-sub-h {
+    margin: 4px 0 0;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .pf-people-sum {
+    margin: 0;
+    display: flex;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .pf-people-sum b {
+    color: var(--text);
+  }
+  .pf-tie .pf-row-text small {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .pf-meter {
+    width: 42px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--bg-hover);
+    flex: none;
+    overflow: hidden;
+  }
+  .pf-meter i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
+  .pf-more {
+    align-self: flex-start;
+    font-size: 12px;
+  }
+  .pf-ties {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pf-between-foot {
+    display: flex;
+    gap: 14px;
+    font-size: 12px;
+  }
+  .pf-between-foot:empty {
+    display: none;
+  }
+  .pf-between {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .pf-between .pf-msg-body b {
+    font-weight: 600;
+  }
+  .pf-glance {
+    margin: 0;
+    padding: 10px 14px;
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--accent) 9%, var(--bg-raised));
+    border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--text-dim);
+  }
+  .pf-glance b {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .pf-acct-item .pf-acct {
+    padding: 4px 6px;
+    align-items: center;
+  }
+  /* An account named as the person: its handle leads, on the line with its buttons, which keep the right; the network,
+     since when and their own name go on the line under it. */
+  .pf-acct-top > .pf-handle {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-right: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: var(--bg-raised);
+  }
+  .pf-acct-sub {
+    font-size: 11.5px;
+    color: var(--text-faint);
+    overflow-wrap: anywhere;
+  }
+  /* How yours stand with it, a line each under it, its button small. */
+  .pf-acct-item .pf-conn-list {
+    margin: 0;
+    padding: 0;
+  }
+  .pf-acct-item .pf-conn-title,
+  .pf-acct-item .pf-link-row > :first-child {
+    display: none;
+  }
+  .pf-acct-item .pf-links-list {
+    margin: -2px 6px 6px 52px;
+  }
+  .pf-acct-item .pf-link-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0;
+  }
+  .pf-acct-item .pf-link-what {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 6px;
+    flex: 1;
+    min-width: 0;
+  }
+  .pf-acct-item .pf-link-what b {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent-text, var(--accent));
+  }
+  .pf-acct-item .pf-link-row .btn {
+    flex: none;
+    padding: 1px 6px;
+    font-size: 11px;
+    min-height: 0;
+    color: var(--text-faint);
+  }
+  /* Add friend, Accept and the like on a stranger's account: the one thing to do there, so it reads as a button. */
+  .pf-acct-item .pf-offers .pf-link-what b {
+    color: var(--text-dim);
+  }
+  .pf-acct-item .pf-offers .btn.primary {
+    padding: 2px 9px;
+    color: var(--on-accent);
+  }
+}

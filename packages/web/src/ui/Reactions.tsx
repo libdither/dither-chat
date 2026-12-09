@@ -16,6 +16,7 @@ import { Sheet } from './Sheet.tsx';
 import { useLongPress } from './longpress.ts';
 import { Loading } from './Loader.tsx';
 import { tipProps } from './Tooltip.tsx';
+import './Reactions.css';
 
 const isSheet = () => matchMedia('(max-width: 820px), (pointer: coarse)').matches;
 
