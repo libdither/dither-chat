@@ -495,14 +495,31 @@ test('a page out of sight lets a new build in only while no window of the app is
 });
 
 /** A cache as the Cache API keeps one: entries in the order they went in, a put of the same URL going last. */
-function fakeCache() {
+function fakeCache(opts: { failPut?: boolean } = {}) {
   const m = new Map<string, any>();
+  const stats = { matches: 0, puts: 0, deletes: 0, keys: 0 };
   return {
     m,
-    match: async (r: any) => m.get(typeof r === 'string' ? r : r.url),
-    put: async (r: any, res: any) => void (m.delete(r.url), m.set(r.url, res)),
-    delete: async (r: any) => m.delete(typeof r === 'string' ? r : r.url),
-    keys: async () => [...m.keys()].map((url) => ({ url })),
+    stats,
+    match: async (r: any) => {
+      stats.matches++;
+      return m.get(typeof r === 'string' ? r : r.url);
+    },
+    put: async (r: any, res: any) => {
+      stats.puts++;
+      if (opts.failPut) throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      const key = typeof r === 'string' ? r : r.url;
+      m.delete(key);
+      m.set(key, res);
+    },
+    delete: async (r: any) => {
+      stats.deletes++;
+      return m.delete(typeof r === 'string' ? r : r.url);
+    },
+    keys: async () => {
+      stats.keys++;
+      return [...m.keys()].map((url) => ({ url }));
+    },
   };
 }
 
@@ -514,16 +531,71 @@ function served(type: string, size: number, status = 200) {
 }
 
 /** The fetch and message handlers, with pictures served from `net` and kept in a cache of their own. */
-function pictures(net: (url: string) => Response = () => served('image/png', 2000)) {
+function pictures(
+  net: (url: string) => Response = () => served('image/png', 2000),
+  opts: { media?: ReturnType<typeof fakeCache>; meta?: ReturnType<typeof fakeCache> } = {},
+) {
   const on: Record<string, (e: any) => void> = {};
   const self: any = { addEventListener: (t: string, fn: (e: any) => void) => (on[t] = fn), location: { origin: 'https://hub.example' } };
   const fetched: string[] = [];
-  const media = fakeCache();
-  const caches = { open: async (name: string) => (name.startsWith('dither-media-') ? media : fakeCache()) };
-  new Function('self', 'fetch', 'NotificationEvent', 'caches', 'location', src)(self, async (r: any) => (fetched.push(r.url), net(r.url)), function () {}, caches, self.location);
+  const media = opts.media ?? fakeCache();
+  const meta = opts.meta ?? fakeCache();
+  const present = new Set<string>();
+  if (media.m.size > 0) present.add('dither-media-v1');
+  if (meta.m.size > 0) present.add('dither-media-meta-v1');
+  const extra = new Map<string, ReturnType<typeof fakeCache>>();
+  const caches = {
+    has: async (name: string) =>
+      present.has(name) ||
+      (name === 'dither-media-v1' && media.m.size > 0) ||
+      (name === 'dither-media-meta-v1' && meta.m.size > 0),
+    delete: async (name: string) => {
+      present.delete(name);
+      if (name === 'dither-media-v1') media.m.clear();
+      else if (name === 'dither-media-meta-v1') meta.m.clear();
+      else extra.delete(name);
+      return true;
+    },
+    open: async (name: string) => {
+      present.add(name);
+      if (name === 'dither-media-v1') return media;
+      if (name === 'dither-media-meta-v1') return meta;
+      if (!extra.has(name)) extra.set(name, fakeCache());
+      return extra.get(name)!;
+    },
+  };
+  let nextTimer = 1;
+  const timers = new Map<number, () => void>();
+  const fakeSetTimeout = (fn: () => void) => {
+    const id = nextTimer++;
+    timers.set(id, fn);
+    return id;
+  };
+  const fakeClearTimeout = (id: number) => void timers.delete(id);
+  new Function('self', 'fetch', 'NotificationEvent', 'caches', 'location', 'setTimeout', 'clearTimeout', src)(
+    self,
+    async (r: any) => (fetched.push(r.url), net(r.url)),
+    function () {},
+    caches,
+    self.location,
+    fakeSetTimeout,
+    fakeClearTimeout,
+  );
   return {
     fetched,
     media,
+    meta,
+    caches,
+    deleteCache: (name: string) => caches.delete(name),
+    pendingTimers: () => timers.size,
+    async flushTimers() {
+      for (const [id, fn] of [...timers.entries()]) {
+        timers.delete(id);
+        fn();
+      }
+      // Let queued microtasks / withMediaLock settle.
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    },
     /** null: the worker left it to the network. */
     async get(path: string, o: { destination?: string; range?: boolean } = {}): Promise<Response | null> {
       let res: Promise<Response> | null = null;
@@ -629,13 +701,22 @@ test('a call ringing you (docs/calls.md): one per call, kept up, Answer opens th
  * install and activate, with Cache Storage holding `stored` (cache name → path → body) and the network answering `net`.
  * The worker is stamped as the build stamps it (vite.config.ts): build `new`, shell `precache`.
  */
-function lifecycle(precache: string[], stored: Record<string, Record<string, string>>, net: (path: string) => Response | Promise<Response> = (p) => new Response(`net ${p}`)) {
+function lifecycle(
+  precache: string[],
+  stored: Record<string, Record<string, string>>,
+  net: (path: string) => Response | Promise<Response> = (p) => new Response(`net ${p}`),
+  lazy: string[] = [],
+) {
   const on: Record<string, (e: any) => void> = {};
-  const self: any = { addEventListener: (t: string, fn: (e: any) => void) => (on[t] = fn), clients: { claim: async () => {} } };
+  const self: any = { addEventListener: (t: string, fn: (e: any) => void) => (on[t] = fn), clients: { claim: async () => {} }, location: { origin: 'https://hub.example' } };
   const store = new Map(Object.entries(stored).map(([k, v]) => [k, new Map(Object.entries(v))]));
-  const path = (r: any) => (typeof r === 'string' ? r : r.url);
+  const path = (r: any) => {
+    const u = typeof r === 'string' ? r : r.url;
+    return u.startsWith('http') ? new URL(u).pathname : u;
+  };
   const caches = {
     keys: async () => [...store.keys()],
+    has: async (name: string) => store.has(name),
     delete: async (name: string) => store.delete(name),
     open: async (name: string) => {
       if (!store.has(name)) store.set(name, new Map());
@@ -643,6 +724,8 @@ function lifecycle(precache: string[], stored: Record<string, Record<string, str
       return {
         match: async (r: any) => (m.has(path(r)) ? new Response(m.get(path(r))) : undefined),
         put: async (r: any, res: Response) => void m.set(path(r), await res.text()),
+        delete: async (r: any) => m.delete(path(r)),
+        keys: async () => [...m.keys()].map((url) => ({ url })),
       };
     },
   };
@@ -654,16 +737,47 @@ function lifecycle(precache: string[], stored: Record<string, Record<string, str
       public init: { cache?: string } = {},
     ) {}
   }
-  const fetchStub = async (r: Req) => (fetched.push({ path: r.url, cache: r.init.cache ?? 'default' }), net(r.url));
-  const stamped = src.replace("'__BUILD__'", "'new'").replace("'__PRECACHE__'", `'${JSON.stringify(precache)}'`);
-  new Function('self', 'fetch', 'NotificationEvent', 'caches', 'Request', stamped)(self, fetchStub, function () {}, caches, Req);
+  const fetchStub = async (r: any) => {
+    const p = path(r);
+    fetched.push({ path: p, cache: r.init?.cache ?? 'default' });
+    return net(p);
+  };
+  const stamped = src
+    .replace("'__BUILD__'", "'new'")
+    .replace("'__PRECACHE__'", `'${JSON.stringify(precache)}'`)
+    .replace("'__LAZY__'", `'${JSON.stringify(lazy)}'`);
+  new Function('self', 'fetch', 'NotificationEvent', 'caches', 'Request', 'location', stamped)(self, fetchStub, function () {}, caches, Req, self.location);
   const run = async (type: string) => {
     let done: Promise<unknown> = Promise.resolve();
     on[type]({ waitUntil: (p: Promise<unknown>) => (done = p) });
     await done;
   };
+  const get = async (p: string, mode = 'cors'): Promise<Response | null> => {
+    let res: Promise<Response> | null = null;
+    const later: Promise<unknown>[] = [];
+    on.fetch({
+      request: { method: 'GET', url: 'https://hub.example' + p, mode, destination: '', headers: new Headers() },
+      respondWith: (r: Promise<Response>) => (res = r),
+      waitUntil: (w: Promise<unknown>) => void later.push(w),
+    });
+    const out = res ? await (res as Promise<Response>) : null;
+    await Promise.all(later);
+    return out;
+  };
+  const message = async (data: unknown): Promise<any[]> => {
+    const replies: any[] = [];
+    let done: Promise<unknown> = Promise.resolve();
+    on.message({
+      data,
+      source: { postMessage: (m: unknown) => void replies.push(m) },
+      ports: [],
+      waitUntil: (p: Promise<unknown>) => (done = p),
+    });
+    await done;
+    return replies;
+  };
   const contents = (name: string) => Object.fromEntries(store.get(name) ?? []);
-  return { fetched, store, contents, install: () => run('install'), activate: () => run('activate') };
+  return { fetched, store, contents, install: () => run('install'), activate: () => run('activate'), get, message };
 }
 
 const SHELL = ['/assets/entry-new1.js', '/assets/runtime-same.js', '/assets/emoji-same.js', '/assets/lazy-new2.js', '/assets/style-same.css', '/icon.svg', '/index.html', '/manifest.webmanifest'];
@@ -856,4 +970,378 @@ test('a stale delayed push checks /api/push/still-unread and suppresses chats al
   await fresh.push({ title: 'Reminder', body: 'dentist', conversationId: 'cnv_5', tier: 'push', alert: true, keep: true, lines: line(staleTs) });
   await fresh.push({ title: 'Synthetic', body: 'hi', conversationId: 'cnv_6', tier: 'push', alert: true, lines: line(5) });
   expect(fresh.fetched.some((f) => f.url.startsWith('/api/push/still-unread'))).toBe(false);
+});
+
+test('tiered precache: install keeps only the critical shell, carries forward unchanged cached lazy assets locally, populates dither-assets on demand cache-first, and activate cleans old caches', async () => {
+  const critical = ['/assets/entry-1.js', '/assets/startup-1.js', '/assets/Timeline-1.js', '/icon.svg', '/index.html', '/manifest.webmanifest'];
+  const lazyManifest = ['/assets/Poll-same.js', '/assets/pdf.worker.min-abc.mjs'];
+  let lazyFails = true;
+  const w = lifecycle(
+    critical,
+    {
+      'dither-shell-old': { '/index.html': 'old', '/assets/entry-0.js': 'old' },
+      'dither-assets-old': {
+        '/assets/Timeline-1.js': 'timeline-from-old-assets',
+        '/assets/Poll-same.js': 'poll-kept-from-old',
+        '/assets/PdfView-obsolete.js': 'obsolete-pdf',
+      },
+      'dither-media-v1': { '/media/s/pic': 'pic' },
+      'dither-media-meta-v1': { '/__media_index__': '{"v":1,"entries":[]}' },
+    },
+    (p) => {
+      if (p.includes('pdf.worker') && lazyFails) return new Response('unavailable', { status: 503 });
+      if (p === '/assets/broken-404.js') return new Response('missing', { status: 404 });
+      return new Response(`net ${p}`);
+    },
+    lazyManifest,
+  );
+  // Install succeeds even when heavy lazy chunks are unavailable, copies unchanged shell files from old caches, and
+  // carries forward ONLY already-cached unchanged lazy assets locally (zero network fetches for lazy chunks!).
+  await w.install();
+  expect(Object.keys(w.contents('dither-shell-new')).sort()).toEqual([...critical].sort());
+  expect(w.contents('dither-shell-new')['/assets/Timeline-1.js']).toBe('timeline-from-old-assets');
+  expect(w.fetched.some((f) => lazyManifest.includes(f.path))).toBe(false);
+  expect(w.contents('dither-assets-new')).toEqual({ '/assets/Poll-same.js': 'poll-kept-from-old' });
+  // Old caches stay untouched until activation.
+  expect([...w.store.keys()].sort()).toEqual(['dither-assets-new', 'dither-assets-old', 'dither-media-meta-v1', 'dither-media-v1', 'dither-shell-new', 'dither-shell-old']);
+
+  // On-demand lazy hashed asset: first fetch misses, populates dither-assets-new; second fetch comes from cache without hitting network.
+  lazyFails = false;
+  w.fetched.length = 0;
+  expect(await (await w.get('/assets/pdf.worker.min-abc.mjs'))?.text()).toBe('net /assets/pdf.worker.min-abc.mjs');
+  expect(await (await w.get('/assets/pdf.worker.min-abc.mjs'))?.text()).toBe('net /assets/pdf.worker.min-abc.mjs');
+  expect(await (await w.get('/assets/Poll-same.js'))?.text()).toBe('poll-kept-from-old');
+  expect(w.fetched.map((f) => f.path)).toEqual(['/assets/pdf.worker.min-abc.mjs']);
+  expect(w.contents('dither-assets-new')).toEqual({
+    '/assets/Poll-same.js': 'poll-kept-from-old',
+    '/assets/pdf.worker.min-abc.mjs': 'net /assets/pdf.worker.min-abc.mjs',
+  });
+  expect(w.contents('dither-shell-new')['/assets/pdf.worker.min-abc.mjs']).toBeUndefined();
+
+  // Error responses for lazy assets are not cached.
+  expect((await w.get('/assets/broken-404.js'))?.status).toBe(404);
+  expect(w.contents('dither-assets-new')['/assets/broken-404.js']).toBeUndefined();
+
+  // Evicted critical shell asset self-heals back into dither-shell-new, not dither-assets-new.
+  w.store.get('dither-shell-new')!.delete('/assets/startup-1.js');
+  expect(await (await w.get('/assets/startup-1.js'))?.text()).toBe('net /assets/startup-1.js');
+  expect(w.contents('dither-shell-new')['/assets/startup-1.js']).toBe('net /assets/startup-1.js');
+  expect(w.contents('dither-assets-new')['/assets/startup-1.js']).toBeUndefined();
+
+  // Activate deletes old shell & asset caches (dropping obsolete lazy chunks) while keeping the new build's caches and media + media-meta caches.
+  await w.activate();
+  expect([...w.store.keys()].sort()).toEqual(['dither-assets-new', 'dither-media-meta-v1', 'dither-media-v1', 'dither-shell-new']);
+  expect(w.contents('dither-assets-new')['/assets/PdfView-obsolete.js']).toBeUndefined();
+});
+
+test('bounded trimMedia evicts O(excess) using the persisted index without cache.match()ing untouched entries, and promotes LRU hits', async () => {
+  const media = fakeCache();
+  const meta = fakeCache();
+  const entries: [string, number][] = [];
+  for (let i = 0; i < 4000; i++) {
+    const u = `https://hub.example/media/s/old${i}`;
+    media.m.set(u, served('image/png', 100));
+    entries.push([u, 100]);
+  }
+  meta.m.set('https://hub.example/__media_index__', new Response(JSON.stringify({ v: 1, entries }), { headers: { 'content-type': 'application/json' } }));
+
+  const w = pictures(() => served('image/png', 100), { media, meta });
+  // Hit old0 first: LRU promotion moves old0 to the newest end so it survives eviction while old1..old25 go.
+  expect((await w.get('/media/s/old0'))?.status).toBe(200);
+  expect(w.fetched).toEqual([]);
+  media.stats.matches = 0;
+
+  // Insert 25 new images: only 25 cache-miss lookups on the incoming requests, ZERO matches on the 4000 existing entries.
+  for (let i = 0; i < 25; i++) await w.get(`/media/s/new${i}`);
+  expect(media.m.size).toBe(4000);
+  expect(media.stats.matches).toBe(25);
+  expect(media.m.has('https://hub.example/media/s/old0')).toBe(true);
+  expect(media.m.has('https://hub.example/media/s/old1')).toBe(false);
+  expect(media.m.has('https://hub.example/media/s/old25')).toBe(false);
+  expect(media.m.has('https://hub.example/media/s/old26')).toBe(true);
+  expect(media.m.has('https://hub.example/media/s/new24')).toBe(true);
+
+  // Subsequent batch while warm also matches zero existing entries.
+  media.stats.matches = 0;
+  for (let i = 0; i < 25; i++) await w.get(`/media/s/more${i}`);
+  expect(media.m.size).toBe(4000);
+  expect(media.stats.matches).toBe(25);
+  expect(media.m.has('https://hub.example/media/s/old50')).toBe(false);
+  expect(media.m.has('https://hub.example/media/s/old51')).toBe(true);
+});
+
+test('media index degrades gracefully on corrupt metadata, cold-start drift, concurrent writes, quota errors, and account removal', async () => {
+  // 1. Corrupt JSON in metadata cache: rebuilds cleanly and evicts oldest without failing serving.
+  const corruptMedia = fakeCache();
+  const corruptMeta = fakeCache();
+  for (let i = 0; i < 4000; i++) corruptMedia.m.set(`https://hub.example/media/s/c${i}`, served('image/png', 100));
+  corruptMeta.m.set('https://hub.example/__media_index__', new Response('{not valid json', { headers: { 'content-type': 'application/json' } }));
+  const wCorrupt = pictures(() => served('image/png', 100), { media: corruptMedia, meta: corruptMeta });
+  expect((await wCorrupt.get('/media/s/fresh0'))?.status).toBe(200);
+  expect(corruptMedia.m.size).toBe(4000);
+  expect(corruptMedia.m.has('https://hub.example/media/s/c0')).toBe(false);
+  expect(corruptMedia.m.has('https://hub.example/media/s/fresh0')).toBe(true);
+  // Persisted index is now valid JSON again; next insert does not rebuild.
+  const repaired = await (corruptMeta.m.get('https://hub.example/__media_index__') as Response).clone().json();
+  expect(repaired.v).toBe(1);
+  expect(repaired.entries.length).toBe(4000);
+  corruptMedia.stats.matches = 0;
+  expect((await wCorrupt.get('/media/s/fresh1'))?.status).toBe(200);
+  expect(corruptMedia.stats.matches).toBe(1);
+
+  // 2. Partial cold-start drift: only entries missing from persisted index are matched, not the whole cache.
+  const driftMedia = fakeCache();
+  const driftMeta = fakeCache();
+  const indexed: [string, number][] = [];
+  for (let i = 0; i < 100; i++) {
+    const u = `https://hub.example/media/s/k${i}`;
+    if (i !== 0) driftMedia.m.set(u, served('image/png', 100)); // k0 externally evicted
+    indexed.push([u, 100]);
+  }
+  // Two unindexed entries left over from before an abrupt worker kill.
+  driftMedia.m.set('https://hub.example/media/s/unflushed1', served('image/png', 100));
+  driftMedia.m.set('https://hub.example/media/s/unflushed2', served('image/png', 100));
+  driftMeta.m.set('https://hub.example/__media_index__', new Response(JSON.stringify({ v: 1, entries: indexed }), { headers: { 'content-type': 'application/json' } }));
+  const wDrift = pictures(() => served('image/png', 100), { media: driftMedia, meta: driftMeta });
+  expect((await wDrift.get('/media/s/after-restart'))?.status).toBe(200);
+  // 1 miss match for /after-restart + 2 matches for unflushed1 & unflushed2 = 3 (NOT 102).
+  expect(driftMedia.stats.matches).toBe(3);
+
+  // 3. Concurrent writes serialized cleanly under the single-flight lock.
+  const concMedia = fakeCache();
+  const concMeta = fakeCache();
+  const concEntries: [string, number][] = [];
+  for (let i = 0; i < 3995; i++) {
+    const u = `https://hub.example/media/s/p${i}`;
+    concMedia.m.set(u, served('image/png', 100));
+    concEntries.push([u, 100]);
+  }
+  concMeta.m.set('https://hub.example/__media_index__', new Response(JSON.stringify({ v: 1, entries: concEntries }), { headers: { 'content-type': 'application/json' } }));
+  const wConc = pictures(() => served('image/png', 100), { media: concMedia, meta: concMeta });
+  const results = await Promise.all(Array.from({ length: 20 }, (_, i) => wConc.get(`/media/s/par${i}`)));
+  expect(results.every((r) => r?.status === 200)).toBe(true);
+  expect(concMedia.m.size).toBe(4000);
+  expect(concMedia.m.has('https://hub.example/media/s/p14')).toBe(false);
+  expect(concMedia.m.has('https://hub.example/media/s/p15')).toBe(true);
+
+  // 4. Quota errors on meta cache or media cache never break serving.
+  const quotaMedia = fakeCache();
+  const quotaMeta = fakeCache({ failPut: true });
+  for (let i = 0; i < 4000; i++) quotaMedia.m.set(`https://hub.example/media/s/q${i}`, served('image/png', 100));
+  const wQuotaMeta = pictures(() => served('image/png', 100), { media: quotaMedia, meta: quotaMeta });
+  expect((await wQuotaMeta.get('/media/s/qnew0'))?.status).toBe(200);
+  expect(quotaMedia.m.size).toBe(4000);
+
+  const fullMedia = fakeCache({ failPut: true });
+  const wFull = pictures(() => served('image/png', 100), { media: fullMedia });
+  expect((await wFull.get('/media/s/still-serves'))?.status).toBe(200);
+
+  // 5. keepAccounts removes deleted accounts from both media cache and persisted index.
+  const accW = pictures(() => served('image/png', 100));
+  for (const p of ['/media/s/a?a=acc_1', '/media/s/b?a=acc_2', '/media/s/c']) await accW.get(p);
+  await accW.message({ t: 'keepAccounts', ids: ['acc_1'] });
+  const savedIdx = await (accW.meta.m.get('https://hub.example/__media_index__') as Response).clone().json();
+  expect(savedIdx.entries.map(([u]: [string]) => u)).toEqual(['https://hub.example/media/s/a?a=acc_1', 'https://hub.example/media/s/c']);
+});
+
+test('background lazy fill populates __LAZY__ after activate without blocking install or activate, tolerates partial failures, and retries missing entries', async () => {
+  const critical = ['/assets/entry-1.js', '/index.html', '/manifest.webmanifest'];
+  const lazyManifest = Array.from({ length: 8 }, (_, i) => `/assets/Lazy${i}-1.js`);
+  let failSecond = true;
+  let releaseSlow!: () => void;
+  const slowGate = new Promise<void>((r) => (releaseSlow = r));
+  let inFlight = 0;
+  let maxInFlight = 0;
+
+  const w = lifecycle(
+    critical,
+    {},
+    async (p) => {
+      if (p === '/assets/Lazy0-1.js') {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await slowGate;
+        inFlight--;
+        return new Response(`net ${p}`);
+      }
+      if (p.startsWith('/assets/Lazy')) {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await Promise.resolve();
+        inFlight--;
+      }
+      if (failSecond && p === '/assets/Lazy1-1.js') return new Response('unavailable', { status: 503 });
+      if (failSecond && p === '/assets/Lazy2-1.js') throw new TypeError('offline');
+      return new Response(`net ${p}`);
+    },
+    lazyManifest,
+  );
+
+  // Install stays strictly atomic on critical shell only: zero lazy fetches, succeeds even with failing/hanging lazy chunks.
+  await w.install();
+  expect(Object.keys(w.contents('dither-shell-new')).sort()).toEqual([...critical].sort());
+  expect(w.fetched.some((f) => lazyManifest.includes(f.path))).toBe(false);
+
+  // Activate resolves immediately even while Lazy0 is still hanging in background warmLazy().
+  await w.activate();
+  expect(w.contents('dither-assets-new')['/assets/Lazy0-1.js']).toBeUndefined();
+
+  // Release the hanging fetch and wait for the background fill via waitOnly warmLazy query.
+  releaseSlow();
+  const [firstPass] = await w.message({ t: 'warmLazy', waitOnly: true });
+  expect(firstPass).toEqual({ t: 'warmLazyDone', ok: false, cached: 6, total: 8, failed: 2 });
+  expect(maxInFlight).toBeLessThanOrEqual(4);
+  expect(w.contents('dither-assets-new')['/assets/Lazy0-1.js']).toBe('net /assets/Lazy0-1.js');
+  expect(w.contents('dither-assets-new')['/assets/Lazy1-1.js']).toBeUndefined();
+  expect(w.contents('dither-assets-new')['/assets/Lazy2-1.js']).toBeUndefined();
+
+  // Once the network recovers, a retry (or keepAccounts) fetches ONLY the 2 missing lazy chunks and skips the 6 already cached.
+  failSecond = false;
+  w.fetched.length = 0;
+  const [secondPass] = await w.message({ t: 'warmLazy' });
+  expect(secondPass).toEqual({ t: 'warmLazyDone', ok: true, cached: 8, total: 8, failed: 0 });
+  expect(w.fetched.map((f) => f.path).sort()).toEqual(['/assets/Lazy1-1.js', '/assets/Lazy2-1.js']);
+  expect(Object.keys(w.contents('dither-assets-new')).sort()).toEqual([...lazyManifest].sort());
+});
+
+test('carryLazy pulls unchanged lazy assets from both old dither-shell-* and dither-assets-* caches and carries late-fetched chunks on activate', async () => {
+  const critical = ['/assets/entry-2.js', '/index.html', '/manifest.webmanifest'];
+  const lazyManifest = ['/assets/FromOldShell-same.js', '/assets/FromOldAssets-same.js', '/assets/FetchedWhileWaiting-same.js'];
+  const w = lifecycle(
+    critical,
+    {
+      // Upgrading from an older pre-tiered build where lazy chunks lived inside dither-shell-old:
+      'dither-shell-old': {
+        '/index.html': 'old',
+        '/assets/FromOldShell-same.js': 'from-old-shell',
+        '/assets/ObsoleteShell-old.js': 'drop-me',
+      },
+      'dither-assets-old': {
+        '/assets/FromOldAssets-same.js': 'from-old-assets',
+        '/assets/ObsoleteLazy-old.js': 'drop-me-too',
+      },
+    },
+    (p) => new Response(`net ${p}`),
+    lazyManifest,
+  );
+
+  await w.install();
+  expect(w.contents('dither-assets-new')).toEqual({
+    '/assets/FromOldShell-same.js': 'from-old-shell',
+    '/assets/FromOldAssets-same.js': 'from-old-assets',
+  });
+
+  // Simulate an old tab fetching a lazy chunk into dither-assets-old while the new worker was waiting.
+  w.store.get('dither-assets-old')!.set('/assets/FetchedWhileWaiting-same.js', 'late-tab-fetch');
+  w.fetched.length = 0;
+
+  // Activate carries FetchedWhileWaiting-same.js BEFORE deleting older caches, so zero network fetch is needed!
+  await w.activate();
+  const [status] = await w.message({ t: 'warmLazy', waitOnly: true });
+  expect(status).toEqual({ t: 'warmLazyDone', ok: true, cached: 3, total: 3, failed: 0 });
+  expect(w.fetched).toEqual([]);
+  expect(w.contents('dither-assets-new')).toEqual({
+    '/assets/FromOldShell-same.js': 'from-old-shell',
+    '/assets/FromOldAssets-same.js': 'from-old-assets',
+    '/assets/FetchedWhileWaiting-same.js': 'late-tab-fetch',
+  });
+  expect([...w.store.keys()].sort()).toEqual(['dither-assets-new', 'dither-shell-new']);
+});
+
+test('sign-out clears in-memory mediaIndex via mediaCleared and external cache deletion without ever resurrecting stale signed URLs', async () => {
+  // 1. mediaCleared message cancels pending debounced flush and wipes in-memory mediaIndex.
+  const w1 = pictures(() => served('image/png', 1000));
+  await w1.get('/media/s/secret1?a=acc_old');
+  await w1.get('/media/s/secret2?a=acc_old');
+  // Read hit schedules a debounced flush.
+  await w1.get('/media/s/secret1?a=acc_old');
+  expect(w1.pendingTimers()).toBe(1);
+
+  await w1.deleteCache('dither-media-v1');
+  await w1.deleteCache('dither-media-meta-v1');
+  await w1.message({ t: 'mediaCleared' });
+  expect(w1.pendingTimers()).toBe(0);
+  await w1.flushTimers();
+  expect(await w1.caches.has('dither-media-meta-v1')).toBe(false);
+
+  // New session caches a fresh image: persisted index holds ONLY the new session's URL, never acc_old.
+  await w1.get('/media/s/fresh?a=acc_new');
+  const idx1 = await (w1.meta.m.get('https://hub.example/__media_index__') as Response).clone().json();
+  expect(idx1.entries.map(([u]: [string]) => u)).toEqual(['https://hub.example/media/s/fresh?a=acc_new']);
+
+  // 2. External cache deletion WITHOUT mediaCleared (e.g. Clear-Site-Data or another tab signing out):
+  const w2 = pictures(() => served('image/png', 1000));
+  await w2.get('/media/s/old-session?a=acc_secret');
+  // Trigger a read hit so a debounced flush timer is pending in memory.
+  await w2.get('/media/s/old-session?a=acc_secret');
+  expect(w2.pendingTimers()).toBe(1);
+
+  await w2.deleteCache('dither-media-v1');
+  await w2.deleteCache('dither-media-meta-v1');
+
+  // Pending debounced flush fires after caches were deleted: must NOT recreate MEDIA_META or write stale URLs.
+  await w2.flushTimers();
+  expect(await w2.caches.has('dither-media-meta-v1')).toBe(false);
+  expect(w2.meta.m.size).toBe(0);
+
+  // Even if MEDIA was reopened externally before ensureMediaIndex runs, deleted MEDIA_META invalidates in-memory index.
+  const w3 = pictures(() => served('image/png', 1000));
+  await w3.get('/media/s/stale?a=acc_prev');
+  await w3.deleteCache('dither-media-v1');
+  await w3.deleteCache('dither-media-meta-v1');
+  // Simulate MEDIA being recreated before the next request reaches ensureMediaIndex.
+  await w3.caches.open('dither-media-v1');
+  await w3.get('/media/s/next?a=acc_curr');
+  const idx3 = await (w3.meta.m.get('https://hub.example/__media_index__') as Response).clone().json();
+  expect(idx3.entries.map(([u]: [string]) => u)).toEqual(['https://hub.example/media/s/next?a=acc_curr']);
+});
+
+test('touchMedia avoids write amplification on read hits, debounces order-only flushes, and trims when an unindexed entry pushes total over limit', async () => {
+  const media = fakeCache();
+  const meta = fakeCache();
+  const entries: [string, number][] = [];
+  for (let i = 0; i < 10; i++) {
+    const u = `https://hub.example/media/s/img${i}`;
+    media.m.set(u, served('image/png', 1000));
+    entries.push([u, 1000]);
+  }
+  meta.m.set('https://hub.example/__media_index__', new Response(JSON.stringify({ v: 1, entries }), { headers: { 'content-type': 'application/json' } }));
+
+  const w = pictures(() => served('image/png', 1000), { media, meta });
+  meta.stats.puts = 0;
+
+  // 60 cached read hits (well past old TRIM_EVERY=25): ZERO full-index rewrites during scrolling!
+  for (let i = 0; i < 60; i++) {
+    expect((await w.get(`/media/s/img${i % 10}`))?.status).toBe(200);
+  }
+  expect(meta.stats.puts).toBe(0);
+  expect(w.pendingTimers()).toBe(1);
+
+  // Once the debounce fires, it writes the updated LRU order ONCE.
+  await w.flushTimers();
+  expect(meta.stats.puts).toBe(1);
+  const flushed = await (meta.m.get('https://hub.example/__media_index__') as Response).clone().json();
+  expect(flushed.entries.at(-1)[0]).toBe('https://hub.example/media/s/img9');
+
+  // Unindexed entry discovered by touchMedia pushes total bytes past 64 MB -> trims immediately!
+  const bigMedia = fakeCache();
+  const bigMeta = fakeCache();
+  const bigEntries: [string, number][] = [];
+  // 128 * 512 KB = exactly 64 MB (MEDIA_BYTES).
+  for (let i = 0; i < 128; i++) {
+    const u = `https://hub.example/media/s/b${i}`;
+    bigMedia.m.set(u, served('image/png', 512 * 1024));
+    bigEntries.push([u, 512 * 1024]);
+  }
+  bigMeta.m.set('https://hub.example/__media_index__', new Response(JSON.stringify({ v: 1, entries: bigEntries }), { headers: { 'content-type': 'application/json' } }));
+  const wBig = pictures(() => served('image/png', 512 * 1024), { media: bigMedia, meta: bigMeta });
+  // Load index into memory first via a normal hit on b1.
+  await wBig.get('/media/s/b1');
+  // Inject an unindexed 512 KB image directly into MEDIA, then hit it via touchMedia.
+  bigMedia.m.set('https://hub.example/media/s/unindexed', served('image/png', 512 * 1024));
+  expect((await wBig.get('/media/s/unindexed'))?.status).toBe(200);
+  // Total exceeded 64 MB, so oldest (b0) must have been evicted immediately!
+  expect(bigMedia.m.size).toBe(128);
+  expect(bigMedia.m.has('https://hub.example/media/s/b0')).toBe(false);
+  expect(bigMedia.m.has('https://hub.example/media/s/unindexed')).toBe(true);
 });

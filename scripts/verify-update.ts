@@ -190,6 +190,17 @@ const touch = (p: Page) => p.eval(`window.dispatchEvent(new Event('pointerdown')
 try {
   await a.goto(`${base}/#/inbox/c/${conv}`);
   await liveReady(a);
+  // Wait for r1's automatic non-blocking background fill of __LAZY__ into dither-assets-<r1> without visiting Settings.
+  const r1Lazy: string[] = JSON.parse(originalSw.match(/const LAZY = '(.*)';/)![1].replace(/\\'/g, "'"));
+  await a
+    .until(
+      `caches.open(${JSON.stringify(`dither-assets-${r1.id}`)}).then(async (c) => { const ks = new Set((await c.keys()).map((r) => new URL(r.url).pathname)); return ${JSON.stringify(r1Lazy)}.every((f) => ks.has(f)); })`,
+      20000,
+    )
+    .then(
+      () => check('non-blocking background lazy fill populates dither-assets for r1 without visiting lazy routes', true),
+      async () => check('non-blocking background lazy fill populates dither-assets for r1 without visiting lazy routes', false, await swDiag(a)),
+    );
 
   // ------------------------------------------------------------------ web-alone hot-swap via POST /api/web
 

@@ -83,13 +83,17 @@ but those, as CI splits the hub. The hub in one process, as before: `cd packages
   it. The browser is the first of `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable` on PATH, or
   `$DITHER_CHROMIUM` (scripts/browser.ts).
 - Then, in the same job, `check:offline` (scripts/check-offline.ts, 10-20 s) at a phone's size against a demo hub: it
-  loads the app twice and opens a conversation, waits for the snapshot and that conversation's kept page, then deploys a
-  new build (a new id in `sw.js`) while every hashed file is gone from the hub and the HTTP cache is empty, so the new
-  worker can only install from the old build's cache. It then stops the hub, empties the HTTP cache again and reloads:
-  the conversation must show from the snapshot with every file from the worker's cache. Last, it deletes a file the
-  app's script imports from that cache and reloads with the hub still gone: the start must fail and say so
-  (`dither:boot-failed`), and come back by itself once the hub is started again. Before the whole build was precached,
-  that offline start stayed on the logo (docs/android.md, "Starting fast").
+  loads the app twice and opens a conversation, waits for the snapshot and that conversation's kept page, verifies the
+  service worker precached the critical app shell (entry/startup, `Timeline` + its non-heavy dynamic imports, picture
+  packing `pack*`/`jpegtran*.wasm`, manifest/icons) without install-blocking heavy optional chunks, and verifies all
+  remaining built assets live in `__LAZY__` and fill via non-blocking background fill into `dither-assets-*`. It then
+  deploys a new build (a new id in `sw.js`) while every hashed file is gone from the hub and the HTTP cache is empty,
+  so the new worker can only install and carry forward lazy assets from the old build's caches. It then stops the hub,
+  empties the HTTP cache again and reloads: the conversation and an unvisited lazy screen (`Settings`) must show from
+  the worker's caches with zero failed app asset requests. Last, it deletes a file the app's script imports from that
+  cache and reloads with the hub still gone: the start must fail and say so (`dither:boot-failed`), and come back by
+  itself once the hub is started again. Before the critical shell was precached, that offline start stayed on the logo
+  (docs/android.md, "Starting fast").
 - `perf`, beside it: `verify-perf --ci`, a warm-up and one run on a tenth-size world, judging renders, layouts, DOM
   nodes and bytes against `scripts/perf-baseline-ci.json` and printing the times without judging them (docs/perf.md,
   "In CI"). A change that moves a count on purpose updates that baseline with `--ci --update --runs 5` and says why.
