@@ -123,9 +123,9 @@ ran: it is just forgotten. A killed check of dither-chat is the release the depl
 `chat/current`'s), so the next run hands itself to the release before's deployer to resolve it. If you raise or lower
 the unit's `TimeoutStartSec`, keep it at least 8 minutes above `RUN_BUDGET_MS`.
 
-**One run at a time.** `<root>/deploy.lock` names the run under way (pid and start time), made whole beside it and
-linked into place, so two runs never both take it; a second one, the timer's or a `ship` by hand, says so in the log
-and goes (a `ship` exits with 1). A lock whose run has ended is taken over. A `--dry` run takes none.
+**One run at a time.** `<root>/deploy.lock` is held under kernel `flock` (never unlinked, so there is no stale-lock
+takeover race; the kernel releases it if a run is killed) and records the holder's pid and start time. A second run,
+the timer's or a `ship` by hand, says so in the log and goes (a `ship` exits with 1). A `--dry` run takes none.
 
 Either way the manager's notices say what happened (dither-accounts `POST /api/notices/local`), so it reaches the
 inbox and the phone: "Deployed dither-chat a14daa9" with the pull requests it brought (low), "Rolled back …" (high),

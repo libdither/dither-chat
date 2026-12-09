@@ -8,9 +8,10 @@ import { beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EXIT, main as cliMain } from '../src/cli.ts';
 import type { ActionSpec, Hub, RequestView } from '../src/client.ts';
 import { formatMergeAsk, hostsFromFiles, parseReviewCommits, pushRefusal, type ReviewHub, Reviewer, reviewCommand } from '../src/review.ts';
-import { type Ask, askText, cleanTitle, displayHash, keysLine, newId, sha256hex, type Kind } from '../src/statement.ts';
+import { type Ask, askText, cleanTitle, displayHash, keysLine, mergePayload, newId, sha256hex, type Kind } from '../src/statement.ts';
 import { verifyCommit } from '../src/verify.ts';
 import { FakeDevice, sh } from './helpers.ts';
 
@@ -284,5 +285,79 @@ describe('review', () => {
     expect(body).toContain('• backups: switch to restic (abc1234)');
     expect(body).toContain('  - Add nightly timer');
     expect(body).not.toContain('Signed-off-by');
+  });
+
+  test('a compromised hub replaying another approved request is refused and never merged', async () => {
+    const h1 = await pushReview('first', 'b.txt', '1\n');
+    const h2 = await pushReview('second', 'c.txt', '2\n');
+    ciPasses(h1);
+    ciPasses(h2);
+    await bot.tick();
+    const req1 = [...hub.items.values()].find((v) => v.topic === 'sys:review/first')!;
+    const req2 = [...hub.items.values()].find((v) => v.topic === 'sys:review/second')!;
+    await hub.answer(req1.id, phone, 'approve');
+    // Compromised hub answers get(req2.id) with req1's already-approved RequestView.
+    const origGet = hub.get.bind(hub);
+    hub.get = async (id: string) => (id === req2.id ? origGet(req1.id) : origGet(id));
+    await bot.tick();
+    expect(bot.snapshot().sys!['review/first']!.state).toBe('merged');
+    expect(bot.snapshot().sys!['review/second']!.state).toBe('failed');
+    expect(remoteRef('refs/heads/review/second')).toBe(h2);
+  });
+
+  test('a merge approval signed for a different target branch is refused', async () => {
+    const head = await pushReview('wrong-target', 'b.txt', '2\n');
+    ciPasses(head);
+    await bot.tick();
+    const req = hub.waiting()[0]!;
+    const base = remoteRef('refs/heads/main')!;
+    const tree = /^tree ([0-9a-f]{40})$/m.exec(req.payload)![1]!;
+    const wrongPayload = mergePayload({ repo: 'sys', target: 'staging', branch: 'review/wrong-target', base, head, tree });
+    const fakeAsk: Ask = { ...req.askObj, payloadSha256: sha256hex(wrongPayload) };
+    const { statement, signature } = await phone.answer(fakeAsk, 'approve');
+    Object.assign(req, { state: 'answered', action: 'approve', signed: true, payload: wrongPayload, statement, signature, device: { id: phone.id, name: 'Test phone', kind: 'phone' }, via: 'device' });
+    const before = remoteRef('refs/heads/main');
+    await bot.tick();
+    expect(remoteRef('refs/heads/main')).toBe(before);
+    expect(bot.snapshot().sys!['review/wrong-target']!.state).toBe('failed');
+  });
+
+  test('dither-ask status rejects a replayed approval for another id and verify-commit enforces --target', async () => {
+    const payload = 'dither-deploy-v1\nhost box\n';
+    const otherReq = await hub.create({ kind: 'deploy', title: 'Other', body: 'ok', payload, actions: [{ id: 'approve', needs: 'signed' }, { id: 'deny', needs: 'any' }] });
+    await hub.answer(otherReq.id, phone, 'approve');
+    const wantedId = newId();
+    const tokenFile = join(root, 'tok');
+    writeFileSync(tokenFile, 'test-token');
+    const srv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch() {
+        // Compromised hub replays otherReq regardless of which id was requested.
+        return Response.json(otherReq);
+      },
+    });
+    const logSpy = spyOn(console, 'log').mockImplementation(() => {});
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const code = await cliMain(['status', wantedId, '--keys', join(root, 'keys'), '--url', `http://127.0.0.1:${srv.port}`, '--token-file', tokenFile]);
+      expect(code).toBe(EXIT.unverified);
+      const okCode = await cliMain(['status', otherReq.id, '--keys', join(root, 'keys'), '--url', `http://127.0.0.1:${srv.port}`, '--token-file', tokenFile]);
+      expect(okCode).toBe(EXIT.ok);
+
+      // verify-commit --target check via CLI.
+      const head = await pushReview('cli-target', 'b.txt', 'ok\n');
+      ciPasses(head);
+      await bot.tick();
+      await hub.answer(hub.waiting()[0]!.id, phone, 'approve');
+      await bot.tick();
+      const merged = remoteRef('refs/heads/main')!;
+      expect(await cliMain(['verify-commit', merged, '--keys', join(root, 'keys'), '--repo', 'sys', '--target', 'main', '--git-dir', remote])).toBe(EXIT.ok);
+      expect(await cliMain(['verify-commit', merged, '--keys', join(root, 'keys'), '--repo', 'sys', '--target', 'staging', '--git-dir', remote])).toBe(EXIT.notCovered);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+      srv.stop(true);
+    }
   });
 });

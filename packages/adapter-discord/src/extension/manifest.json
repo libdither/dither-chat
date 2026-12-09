@@ -20,6 +20,5 @@
       "run_at": "document_start",
       "world": "ISOLATED"
     }
-  ],
-  "web_accessible_resources": [{ "resources": ["config.json"], "matches": ["https://discord.com/*"] }]
+  ]
 }
