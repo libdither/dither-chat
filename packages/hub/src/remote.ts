@@ -194,7 +194,7 @@ export class RoutedSupervisor implements AdapterSupervisor, ManagerLink {
     opts: SupervisorOpts,
     private remoteOpts: RemoteOpts,
   ) {
-    this.local = new Supervisor(store, opts);
+    this.local = new Supervisor(store, { ...opts, onRestart: (id) => this.start(id) });
     this.rpc = new ManagerRpcClient({ url: remoteOpts.url, dataDir: remoteOpts.dataDir, repoRoot: remoteOpts.repoRoot });
     this.storeRef = store;
     this.firstList = new Promise((r) => (this.gotFirstList = r));

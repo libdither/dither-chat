@@ -155,7 +155,7 @@ interface CompiledPattern {
   test(path: string): { params: Record<string, string>; match: RegExpMatchArray } | null;
 }
 
-function safeDecode(s: string): string {
+export function safeDecode(s: string): string {
   try {
     return decodeURIComponent(s);
   } catch {

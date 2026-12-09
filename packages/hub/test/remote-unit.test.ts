@@ -5,14 +5,16 @@
  * ../dither-accounts checkout.
  */
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ASKED_KINDS, asksOf, kindsToAsk, noticesAccessOf, noticesToAsk, RoutedSupervisor } from '../src/remote.ts';
+import { Supervisor } from '../src/supervisor.ts';
 import { Store } from '../src/store.ts';
 import type { MailSink } from '../src/mail/backend.ts';
 import type { NoticeSink } from '../src/notices/index.ts';
 import type { Approvals, DeviceAnswer } from '../src/approvals.ts';
+import { FakeClock } from './fixtures/clock.ts';
 import { clearClientWaiters, type MockAccountView, waitClientEvent } from './fixtures/mock-accounts-client.ts';
 
 const MOCK_CLIENT = resolve(import.meta.dir, './fixtures/mock-accounts-client.ts');
@@ -508,4 +510,130 @@ test('command forwarding, admin actions, approvalLink, 401 re-registration, and 
   await Promise.all([mgr.waitSocket(2), pUp]);
   expect(s.online('acc_cmd_1')).toBe(true);
   expect(s.view().reachable).toBe(true);
+});
+
+function writeCrashingAdapter(rootDir: string, kind: string): void {
+  const srcDir = join(rootDir, 'packages', `adapter-${kind}`, 'src');
+  mkdirSync(srcDir, { recursive: true });
+  writeFileSync(
+    join(srcDir, 'main.ts'),
+    `import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.DITHER_ACCOUNT_DIR + '/spawns.log', '1\\n');\nprocess.exit(1);\n`,
+  );
+}
+
+function makeObservedClock() {
+  const clock = new FakeClock();
+  const waiters: (() => void)[] = [];
+  const orig = clock.setTimeout;
+  clock.setTimeout = (fn, ms) => {
+    const t = orig(fn, ms);
+    for (const w of waiters.splice(0)) w();
+    return t;
+  };
+  return {
+    clock,
+    waitScheduled: () => (clock.pending > 0 ? Promise.resolve() : new Promise<void>((r) => waiters.push(r))),
+  };
+}
+
+function spawnCount(dataDir: string, accountId: string): number {
+  const p = join(dataDir, 'accounts', accountId, 'spawns.log');
+  if (!existsSync(p)) return 0;
+  return readFileSync(p, 'utf8').trim().split('\n').filter(Boolean).length;
+}
+
+test('Supervisor.stop cancels pending crash-restart timer and onRestart intercepts crash restarts', async () => {
+  const kind = 'crash-probe';
+  writeCrashingAdapter(dir, kind);
+
+  const { clock, waitScheduled } = makeObservedClock();
+  const restarted: string[] = [];
+  const local = new Supervisor(store, {
+    hubAdapterUrl: 'ws://127.0.0.1:1/adapter',
+    dataDir: dir,
+    repoRoot: dir,
+    inproc: () => null,
+    onFresh: () => {},
+    onRestart: (id) => restarted.push(id),
+    clock,
+  });
+
+  // 1. Crash schedules a backoff retry timer; stop() must cancel it and release the lock.
+  store.createAccount({ id: 'acc_crash_stop', network: 'discord', label: 'Crash 1', color: '#5CC8FF', adapter: kind });
+  const pScheduled1 = waitScheduled();
+  local.start('acc_crash_stop');
+  await pScheduled1;
+  expect(spawnCount(dir, 'acc_crash_stop')).toBe(1);
+  expect(clock.pending).toBe(1);
+
+  await local.stop('acc_crash_stop');
+  expect(clock.pending).toBe(0);
+  expect(existsSync(join(dir, 'accounts', 'acc_crash_stop', 'extractor.lock'))).toBe(false);
+
+  await clock.advance(120_000);
+  expect(restarted).toEqual([]);
+  expect(spawnCount(dir, 'acc_crash_stop')).toBe(1);
+
+  // 2. When not stopped, the crash-restart timer routes through onRestart rather than respawning directly.
+  store.createAccount({ id: 'acc_crash_hook', network: 'discord', label: 'Crash 2', color: '#FF8C61', adapter: kind });
+  const pScheduled2 = waitScheduled();
+  local.start('acc_crash_hook');
+  await pScheduled2;
+  expect(spawnCount(dir, 'acc_crash_hook')).toBe(1);
+  expect(clock.pending).toBe(1);
+
+  await clock.advance(1_000);
+  expect(restarted).toEqual(['acc_crash_hook']);
+  expect(spawnCount(dir, 'acc_crash_hook')).toBe(1);
+  await local.stopAll();
+});
+
+test('RoutedSupervisor cancels pending local crash-restart timer on manager takeover and never spawns a duplicate local adapter', async () => {
+  const kind = 'crash-takeover';
+  writeCrashingAdapter(dir, kind);
+
+  const { clock, waitScheduled } = makeObservedClock();
+  const s = new RoutedSupervisor(
+    store,
+    {
+      hubAdapterUrl: 'ws://127.0.0.1:1/adapter',
+      dataDir: dir,
+      repoRoot: dir,
+      inproc: () => null,
+      onFresh: () => {},
+      clock,
+    },
+    { url: mgr.url, dataDir: dir, repoRoot: dir, firstListMs: 10, publicUrl: 'https://accounts.example.test' },
+  );
+  sup = s;
+
+  const pConnected = waitClientEvent((e) => e.t === 'connection' && e.connected);
+  await s.connect();
+  await Promise.all([mgr.waitSocket(1), pConnected]);
+
+  // Account starts locally and crashes, arming Supervisor's crash-restart backoff timer.
+  store.createAccount({ id: 'acc_takeover', network: 'discord', label: 'Takeover', color: '#5CC8FF', adapter: kind });
+  const pScheduled = waitScheduled();
+  s.start('acc_takeover');
+  await pScheduled;
+  expect(spawnCount(dir, 'acc_takeover')).toBe(1);
+  expect(clock.pending).toBe(1);
+
+  // Manager takes over the account before the crash-restart timer fires.
+  const pAcc = waitClientEvent((e) => e.t === 'accounts');
+  mgr.push({ t: 'accounts', accounts: [makeAccount('acc_takeover', { kind: 'discord', online: false })] });
+  await pAcc;
+
+  expect(s.isRemote('acc_takeover')).toBe(true);
+  expect(clock.pending).toBe(0);
+  expect(existsSync(join(dir, 'accounts', 'acc_takeover', 'extractor.lock'))).toBe(false);
+
+  // Advancing past all backoff delays must never respawn the local adapter.
+  await clock.advance(120_000);
+  expect(spawnCount(dir, 'acc_takeover')).toBe(1);
+
+  // Calling RoutedSupervisor.start() on the taken-over account routes to the manager, not local spawn.
+  s.start('acc_takeover');
+  await mgr.waitAdmin((a) => a.do === 'update' && a.account === 'acc_takeover' && a.enabled === true);
+  expect(spawnCount(dir, 'acc_takeover')).toBe(1);
 });

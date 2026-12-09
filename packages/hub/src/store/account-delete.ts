@@ -1,9 +1,13 @@
 /**
- * Transactional account deletion across every account-scoped table in both `schema.sql` and `mail/schema*.sql`.
+ * Transactional account deletion for chat (`Store.deleteAccount`) and mail (`MailStore.deleteAccount`).
  *
- * Guarantees that deleting an account leaves zero rows referencing that account in any table (FK-cascaded or not),
- * cleans up orphan conversations/spaces/persons, preserves frozen `place_archive` rows with `last_account_id = NULL`,
- * and keeps in-memory state (`selfIdentities`, `presenceNow`, `dirty`) consistent even if the transaction rolls back.
+ * Keeps chat and mail account deletion cleanly separated:
+ * - `Store.deleteAccount` cleans every chat account-owned table in `schema.sql` (FK-cascaded or not), deletes
+ *   orphaned spaces/conversations/persons, reconciles shared observation tables (`membership`, `message_event`,
+ *   `change_log`, `profile_version`, `post_group`) by reassigning surviving rows to another surviving vantage
+ *   (or `NULL` where nullable on frozen archives) and removing only orphaned rows, preserves frozen `place_archive`
+ *   rows with `last_account_id = NULL`, and keeps in-memory state consistent if the transaction rolls back.
+ * - `MailStore.deleteAccount` cleans every mail table via `deleteMailAccountRows`.
  */
 import type { Database } from 'bun:sqlite';
 import type { Row, StoreHost } from './shared.ts';
@@ -16,7 +20,7 @@ function existingTables(db: Database): Set<string> {
 
 /**
  * Delete all mail rows belonging to `accountId` inside the caller's active transaction.
- * Shared by both `Store.deleteAccount` (when mail tables exist in the DB) and `MailStore.deleteAccount`.
+ * Used by `MailStore.deleteAccount` so mail lifecycle stays owned by `MailHub` / `MailStore`.
  */
 export function deleteMailAccountRows(db: Database, accountId: string): void {
   const tables = existingTables(db);
@@ -71,25 +75,21 @@ export function deleteMailAccountRows(db: Database, accountId: string): void {
 }
 
 /**
- * Clean all non-FK tables scoped to an account in `schema.sql` (`account_id` tables without FK cascade, plus
- * account-referencing columns/rules).
+ * Clean all non-FK account-owned tables in `schema.sql` (`account_id` tables without FK cascade, plus
+ * account-referencing columns/rules). Shared observation tables (`membership`, `message_event`, `change_log`,
+ * `profile_version`, `post_group`) are intentionally NOT deleted here; they are reconciled after orphan cleanup.
  */
 function deleteNonFkAccountRows(db: Database, id: string): void {
-  // Tables with `account_id` that do not carry ON DELETE CASCADE from `account`:
+  // Account-owned tables with `account_id` that do not carry ON DELETE CASCADE from `account`:
   // catchup_task precedes catchup_hole; job_task is independent of job deletion.
   for (const t of [
     'about',
     'catchup_task',
     'catchup_hole',
-    'change_log',
     'chat_route',
     'gap_fill',
     'import_run',
     'job_task',
-    'membership',
-    'message_event',
-    'post_group',
-    'profile_version',
     'send_queue',
   ]) {
     db.query(`DELETE FROM ${t} WHERE account_id = ?`).run(id);
@@ -120,6 +120,7 @@ function deleteOrphanConversation(db: Database, cid: string): void {
   // Message-scoped non-FK tables must be removed before deleting conversation cascades `message`.
   db.query('DELETE FROM forward_sent WHERE message_id IN (SELECT id FROM message WHERE conversation_id = ?)').run(cid);
   db.query('DELETE FROM triage_input WHERE message_id IN (SELECT id FROM message WHERE conversation_id = ?)').run(cid);
+  db.query('DELETE FROM post_group WHERE message_id IN (SELECT id FROM message WHERE conversation_id = ?)').run(cid);
   db.query(`DELETE FROM reply_mark WHERE target_kind = 'message' AND conversation_id = ?`).run(cid);
   db.query('DELETE FROM session_feedback WHERE conversation_id = ?').run(cid);
 
@@ -178,6 +179,148 @@ function deleteOrphanPerson(db: Database, pid: string): string[] {
   return attached;
 }
 
+/**
+ * Reconcile shared observation tables (`membership`, `message_event`, `change_log`, `profile_version`, `post_group`)
+ * after orphaned conversations and spaces have been removed.
+ *
+ * In these tables `account_id` records which account observed a shared space, conversation, message, or identity.
+ * Surviving rows are reassigned to another surviving account that still holds a vantage (or `NULL` on nullable
+ * columns when only a frozen `place_archive` remains); rows are deleted only when their target no longer has
+ * any surviving vantage (or parent).
+ */
+function reconcileSharedObservations(db: Database, id: string): void {
+  // 1. membership (account_id TEXT, nullable): orphan spaces were already deleted above.
+  db.query('DELETE FROM membership WHERE account_id = ? AND NOT EXISTS (SELECT 1 FROM space s WHERE s.id = membership.space_id)').run(id);
+  db.query(
+    `UPDATE membership
+        SET account_id = (
+          SELECT v.account_id FROM vantage v
+           WHERE v.target_kind = 'space' AND v.target_id = membership.space_id
+           ORDER BY v.account_id LIMIT 1
+        )
+      WHERE account_id = ?`,
+  ).run(id);
+
+  // 2. message_event (account_id TEXT, nullable; FK ON DELETE CASCADE from message): orphan conversations cascaded above.
+  db.query(
+    `UPDATE message_event
+        SET account_id = COALESCE(
+          (SELECT ms.account_id FROM message_seen ms WHERE ms.message_id = message_event.message_id ORDER BY ms.account_id LIMIT 1),
+          (SELECT v.account_id FROM message m
+             JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = m.conversation_id
+            WHERE m.id = message_event.message_id ORDER BY v.account_id LIMIT 1)
+        )
+      WHERE account_id = ?`,
+  ).run(id);
+
+  // 3. post_group (account_id TEXT NOT NULL): reassign to a surviving account seeing the post/message, else delete.
+  const postRows = db.query('SELECT message_id FROM post_group WHERE account_id = ?').all(id) as { message_id: string }[];
+  if (postRows.length) {
+    const findPostAccount = db.query(
+      `SELECT COALESCE(
+         (SELECT ms.account_id FROM message_seen ms WHERE ms.message_id = ?1 ORDER BY ms.account_id LIMIT 1),
+         (SELECT v.account_id FROM message m
+            JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = m.conversation_id
+           WHERE m.id = ?1 ORDER BY v.account_id LIMIT 1),
+         (SELECT fi.account_id FROM feed_item fi WHERE fi.message_id = ?1 ORDER BY fi.account_id LIMIT 1)
+       ) AS account_id`,
+    );
+    const updatePostGroup = db.query('UPDATE post_group SET account_id = ? WHERE message_id = ?');
+    const deletePostGroup = db.query('DELETE FROM post_group WHERE message_id = ?');
+    for (const { message_id } of postRows) {
+      const alt = (findPostAccount.get(message_id) as { account_id: string | null } | null)?.account_id ?? null;
+      if (alt) updatePostGroup.run(alt, message_id);
+      else deletePostGroup.run(message_id);
+    }
+  }
+
+  // 4. change_log (account_id TEXT, nullable): conversation & space rows first, then identity rows.
+  db.query(
+    `DELETE FROM change_log
+      WHERE target_kind = 'conversation' AND account_id = ?
+        AND NOT EXISTS (SELECT 1 FROM conversation c WHERE c.id = change_log.target_id)`,
+  ).run(id);
+  db.query(
+    `UPDATE change_log
+        SET account_id = (
+          SELECT v.account_id FROM vantage v
+           WHERE v.target_kind = 'conversation' AND v.target_id = change_log.target_id
+           ORDER BY v.account_id LIMIT 1
+        )
+      WHERE target_kind = 'conversation' AND account_id = ?`,
+  ).run(id);
+
+  db.query(
+    `DELETE FROM change_log
+      WHERE target_kind = 'space' AND account_id = ?
+        AND NOT EXISTS (SELECT 1 FROM space s WHERE s.id = change_log.target_id)`,
+  ).run(id);
+  db.query(
+    `UPDATE change_log
+        SET account_id = (
+          SELECT v.account_id FROM vantage v
+           WHERE v.target_kind = 'space' AND v.target_id = change_log.target_id
+           ORDER BY v.account_id LIMIT 1
+        )
+      WHERE target_kind = 'space' AND account_id = ?`,
+  ).run(id);
+
+  const changeIdentities = db
+    .query(`SELECT DISTINCT target_id FROM change_log WHERE target_kind = 'identity' AND account_id = ?`)
+    .all(id) as { target_id: string }[];
+  const profileIdentities = db
+    .query('SELECT DISTINCT identity_id FROM profile_version WHERE account_id = ?')
+    .all(id) as { identity_id: string }[];
+
+  if (changeIdentities.length || profileIdentities.length) {
+    const findIdentityAccount = db.query(
+      `SELECT COALESCE(
+         (SELECT a.account_id FROM about a JOIN account acc ON acc.id = a.account_id WHERE a.target_id = ?1 ORDER BY a.account_id LIMIT 1),
+         (SELECT i.seen_via FROM identity i JOIN account acc ON acc.id = i.seen_via WHERE i.id = ?1 LIMIT 1),
+         (SELECT v.account_id FROM participant p
+            JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = p.conversation_id
+           WHERE p.identity_id = ?1 ORDER BY v.account_id LIMIT 1),
+         (SELECT v.account_id FROM membership m
+            JOIN vantage v ON v.target_kind = 'space' AND v.target_id = m.space_id
+           WHERE m.identity_id = ?1 ORDER BY v.account_id LIMIT 1),
+         (SELECT ms.account_id FROM message m
+            JOIN message_seen ms ON ms.message_id = m.id
+           WHERE m.author_id = ?1 ORDER BY ms.account_id LIMIT 1),
+         (SELECT v.account_id FROM message m
+            JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = m.conversation_id
+           WHERE m.author_id = ?1 ORDER BY v.account_id LIMIT 1),
+         (SELECT pl.account_id FROM person_link pl WHERE pl.identity_id = ?1 ORDER BY pl.account_id LIMIT 1),
+         (SELECT pi.account_id FROM person_ignore pi WHERE pi.identity_id = ?1 ORDER BY pi.account_id LIMIT 1),
+         (SELECT vm.account_id FROM voice_member vm WHERE vm.identity_id = ?1 ORDER BY vm.account_id LIMIT 1),
+         (SELECT a.id FROM account a WHERE a.self_identity = ?1 ORDER BY a.id LIMIT 1)
+       ) AS account_id`,
+    );
+    const hasSurvivingIdentityPlace = db.query(
+      `SELECT 1 WHERE EXISTS (SELECT 1 FROM participant WHERE identity_id = ?1)
+          OR EXISTS (SELECT 1 FROM membership WHERE identity_id = ?1)
+          OR EXISTS (SELECT 1 FROM message WHERE author_id = ?1)`,
+    );
+
+    const updateIdentityChange = db.query(`UPDATE change_log SET account_id = ? WHERE target_kind = 'identity' AND target_id = ? AND account_id = ?`);
+    const deleteIdentityChange = db.query(`DELETE FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND account_id = ?`);
+    for (const { target_id } of changeIdentities) {
+      const alt = (findIdentityAccount.get(target_id) as { account_id: string | null } | null)?.account_id ?? null;
+      if (alt) updateIdentityChange.run(alt, target_id, id);
+      else if (hasSurvivingIdentityPlace.get(target_id)) updateIdentityChange.run(null, target_id, id);
+      else deleteIdentityChange.run(target_id, id);
+    }
+
+    // 5. profile_version (account_id TEXT NOT NULL): reassign to a surviving vantage on the identity, else delete.
+    const updateProfileVersion = db.query('UPDATE profile_version SET account_id = ? WHERE identity_id = ? AND account_id = ?');
+    const deleteProfileVersion = db.query('DELETE FROM profile_version WHERE identity_id = ? AND account_id = ?');
+    for (const { identity_id } of profileIdentities) {
+      const alt = (findIdentityAccount.get(identity_id) as { account_id: string | null } | null)?.account_id ?? null;
+      if (alt) updateProfileVersion.run(alt, identity_id, id);
+      else deleteProfileVersion.run(identity_id, id);
+    }
+  }
+}
+
 /** Remove an account and everything that only it could see, inside a single immediate transaction. */
 export function deleteAccountImpl(host: StoreHost, id: string): void {
   const db = host.db;
@@ -196,10 +339,8 @@ export function deleteAccountImpl(host: StoreHost, id: string): void {
 
       // Delete account row first (cascades all 22 FK-cascading account_id tables under PRAGMA foreign_keys = ON).
       db.query('DELETE FROM account WHERE id = ?').run(id);
-      // Clean every non-FK account_id table and secondary account references in schema.sql.
+      // Clean every non-FK account-owned table and secondary account reference in schema.sql (leaving mail tables to MailStore).
       deleteNonFkAccountRows(db, id);
-      // Clean every mail_* table referencing this account if mail tables exist in the same database.
-      deleteMailAccountRows(db, id);
 
       // Frozen archives survive account removal; drop the removed account as their rejoin hint and notify clients.
       thawedHint.push(...(db.query('SELECT kind, id FROM place_archive WHERE last_account_id = ?').all(id) as Row[]));
@@ -228,6 +369,9 @@ export function deleteAccountImpl(host: StoreHost, id: string): void {
         deleteOrphanSpace(db, s.id as string);
         removedSpaces.push(s.id as string);
       }
+
+      // Reconcile shared observation tables after orphan places are gone so shared history survives with a live vantage.
+      reconcileSharedObservations(db, id);
 
       // People known by their mail have no chat to keep them: mail/people.ts lets them go with their mail.
       const orphanPersons = db

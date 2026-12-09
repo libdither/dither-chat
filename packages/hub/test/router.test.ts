@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Approvals, type ApprovalLink } from '../src/approvals.ts';
 import { TOKEN_FILE } from '../src/auth.ts';
+import { MAIL_JSON_MAX_BYTES, MailHub } from '../src/mail/index.ts';
 import { DEFAULT_JSON_MAX_BYTES, HttpError, readJsonBody, Router } from '../src/router.ts';
 import { HubServer, mediaSigner } from '../src/server.ts';
 import { Store } from '../src/store.ts';
@@ -210,5 +211,68 @@ describe('HubServer + Approvals live router guards', () => {
       body: streamed,
     });
     expect(appStreamBig.status).toBe(413);
+  });
+
+  test('returns 400 (never 500) on malformed percent-encoding in /api/chats/:id routes', async () => {
+    for (const [method, suffix] of [
+      ['GET', ''],
+      ['PATCH', ''],
+      ['GET', '/messages'],
+      ['POST', '/messages'],
+      ['POST', '/read'],
+    ] as const) {
+      const res = await fetch(`${base}/api/chats/bad%ZZid${suffix}`, {
+        method,
+        headers: { authorization: `Bearer ${serviceToken}` },
+      });
+      expect(res.status, `${method} /api/chats/bad%ZZid${suffix}`).toBe(400);
+      expect(((await res.json()) as any).error).toBe('Invalid URL encoding');
+    }
+  });
+
+  test('MailHub allows >8 MiB JSON payloads (base64 inline photos) and rejects >40 MiB with 413', async () => {
+    expect(MAIL_JSON_MAX_BYTES).toBe(40 * 1024 * 1024);
+    const mailStore = new Store(':memory:', (u) => u ?? null);
+    const mail = new MailHub({ db: mailStore.db, backend: null });
+    try {
+      // >8 MiB JSON payload must NOT be rejected with 413 (reaches send handler validation instead).
+      const nineMiB = JSON.stringify({ accountId: 'acc_missing', html: 'a'.repeat(9 * 1024 * 1024) });
+      const okSizeRes = await mail.route(
+        new Request('http://local/api/mail/send', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: nineMiB,
+        }),
+        new URL('http://local/api/mail/send'),
+      );
+      expect(okSizeRes).not.toBeNull();
+      expect(okSizeRes!.status).not.toBe(413);
+
+      // >40 MiB via Content-Length is rejected with 413.
+      const overHeaderRes = await mail.route(
+        new Request('http://local/api/mail/send', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'content-length': String(MAIL_JSON_MAX_BYTES + 1) },
+          body: '{}',
+        }),
+        new URL('http://local/api/mail/send'),
+      );
+      expect(overHeaderRes?.status).toBe(413);
+
+      // >40 MiB via streamed body without Content-Length is also rejected with 413 (reuse one 1 MiB chunk).
+      const oneMiB = new Uint8Array(1024 * 1024).fill(97); // 'a'
+      const enc = new TextEncoder();
+      const chunks: Uint8Array[] = [enc.encode('{"html":"')];
+      for (let i = 0; i < 41; i++) chunks.push(oneMiB);
+      chunks.push(enc.encode('"}'));
+      const overStreamRes = await mail.route(
+        streamReq('http://local/api/mail/send', chunks),
+        new URL('http://local/api/mail/send'),
+      );
+      expect(overStreamRes?.status).toBe(413);
+    } finally {
+      mail.stop();
+      mailStore.db.close();
+    }
   });
 });

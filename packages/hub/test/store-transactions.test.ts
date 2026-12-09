@@ -132,6 +132,16 @@ describe('Store multi-step transaction atomicity', () => {
     store.db.close();
   });
 
+  test('setRetention compares against stored JSON so undefined keys do not override defaults or log false changes', () => {
+    const { store } = makeStore();
+    const before = store.retention();
+    store.setRetention({ ...before, voice: undefined, profiles: undefined } as unknown as typeof before, 'test');
+    expect(store.retention().voice).toBe(before.voice);
+    expect(store.retention().profiles).toBe(before.profiles);
+    expect(store.retentionLog()).toEqual([]);
+    store.db.close();
+  });
+
   test('restoreMergeSnapshot rolls back recreated persons if updating identities fails', () => {
     const { store, acc } = makeStore();
     store.ingest(acc, { t: 'identity', identity: { nativeId: 'u1', displayName: 'One' } });

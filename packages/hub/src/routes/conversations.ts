@@ -23,7 +23,7 @@ import { chatElsewhere } from '../elsewhere.ts';
 import { personPage } from '../mail/chatpage.ts';
 import { mailPlaces } from '../mail/places.ts';
 import { setNativeMute } from '../nativemute.ts';
-import { HttpError, type Router } from '../router.ts';
+import { HttpError, safeDecode, type Router } from '../router.ts';
 import { isRung, setPlaceRung } from '../rungs.ts';
 import type { HubRouteContext, SendBody } from './context.ts';
 
@@ -42,14 +42,14 @@ function importFail(e: unknown): Response {
 export function registerConversationRoutes(router: Router<HubRouteContext>): void {
   // Chats (unified person/conversation views & routes)
   router.get(/^\/api\/chats\/([\w:%-]+)$/, ({ match, ctx, ok, bad }) => {
-    const ref = chatRef(ctx.store, decodeURIComponent(match[1]!));
+    const ref = chatRef(ctx.store, safeDecode(match[1]!));
     if (!ref) return bad('no such chat', 404);
     return ok(chatView(ctx.store, ref));
   });
 
   router.patch(/^\/api\/chats\/([\w:%-]+)$/, async ({ match, ctx, json, ok, bad }) => {
     const s = ctx.store;
-    const ref = chatRef(s, decodeURIComponent(match[1]!));
+    const ref = chatRef(s, safeDecode(match[1]!));
     if (!ref) return bad('no such chat', 404);
     const b = await json<{ route?: { conversationId?: unknown; accountId?: unknown } | null; name?: unknown }>();
     if (b.name !== undefined) return bad(NICKNAME_MOVED);
@@ -62,7 +62,7 @@ export function registerConversationRoutes(router: Router<HubRouteContext>): voi
 
   router.get(/^\/api\/chats\/([\w:%-]+)\/messages$/, ({ match, url, num, ctx, ok, bad }) => {
     const s = ctx.store;
-    const ref = chatRef(s, decodeURIComponent(match[1]!));
+    const ref = chatRef(s, safeDecode(match[1]!));
     if (!ref) return bad('no such chat', 404);
     const before = parseCursor(url.searchParams.get('before'));
     const limit = Math.min(num('limit') ?? 60, 200);
@@ -79,7 +79,7 @@ export function registerConversationRoutes(router: Router<HubRouteContext>): voi
 
   router.post(/^\/api\/chats\/([\w:%-]+)\/messages$/, async ({ match, ctx, json, bad }) => {
     const s = ctx.store;
-    const ref = chatRef(s, decodeURIComponent(match[1]!));
+    const ref = chatRef(s, safeDecode(match[1]!));
     if (!ref) return bad('no such chat', 404);
     const id = chatIdOf(ref);
     const b = await json<SendBody & { route?: { conversationId?: string; accountId?: string } }>();
@@ -91,7 +91,7 @@ export function registerConversationRoutes(router: Router<HubRouteContext>): voi
 
   router.post(/^\/api\/chats\/([\w:%-]+)\/read$/, async ({ match, ctx, json, ok, bad }) => {
     const s = ctx.store;
-    const ref = chatRef(s, decodeURIComponent(match[1]!));
+    const ref = chatRef(s, safeDecode(match[1]!));
     if (!ref) return bad('no such chat', 404);
     const convs = [...new Set(chatRoutes(s, ref).filter((r) => !isEmailRoute(r)).map((r) => r.conversationId))];
     const b = await json<{ upToTs?: number }>();

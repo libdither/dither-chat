@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { writeSecretFile } from '@dither-chat/protocol/secret-file';
 import type { AccountRow, Store } from './store.ts';
+import { realClock, type Clock } from './clock.ts';
 import { acquireLock, releaseLock } from './lock.ts';
 import { sliced, type SliceOptions } from './slices.ts';
 import { timedWrite } from './stalls.ts';
@@ -60,7 +61,7 @@ export interface AdapterSocketData {
 }
 
 interface Running {
-  retry?: Timer;
+  retry?: unknown;
   proc?: Subprocess;
   inproc?: InprocAdapter;
   ws?: ServerWebSocket<AdapterSocketData>;
@@ -140,6 +141,10 @@ export interface SupervisorOpts {
   inproc: InprocFactory;
   /** Called after each ingested batch with ids of new live messages. */
   onFresh: (messageIds: string[]) => void;
+  /** Optional hook for scheduled restarts (crash backoff / lock retry) so RoutedSupervisor routes them. */
+  onRestart?: (accountId: string) => void;
+  /** Clock for restart backoff and lock-retry timers (default: realClock; tests may inject FakeClock). */
+  clock?: Clock;
 }
 
 /** Public supervisor contract shared by local `Supervisor` and composed `RoutedSupervisor`. */
@@ -184,10 +189,31 @@ export class Supervisor implements AdapterSupervisor {
   /** Where call events go (the server's Calls). */
   calls?: CallSink;
 
+  private readonly clock: Clock;
+
   constructor(
     private store: Store,
     private opts: SupervisorOpts,
-  ) {}
+  ) {
+    this.clock = opts.clock ?? realClock;
+  }
+
+  private clearRetry(r: Running) {
+    if (r.retry !== undefined) {
+      this.clock.clearTimeout(r.retry);
+      r.retry = undefined;
+    }
+  }
+
+  private scheduleRestart(id: string, r: Running, delayMs: number) {
+    this.clearRetry(r);
+    r.retry = this.clock.setTimeout(() => {
+      r.retry = undefined;
+      if (r.stopping || this.running.get(id) !== r) return;
+      if (this.opts.onRestart) this.opts.onRestart(id);
+      else this.start(id);
+    }, delayMs);
+  }
 
   accountDir(id: string): string {
     const dir = join(this.opts.dataDir, 'accounts', id);
@@ -243,9 +269,9 @@ export class Supervisor implements AdapterSupervisor {
     const cur = this.running.get(id);
     if (cur && !cur.stopping && (cur.proc || cur.inproc)) return;
     const r: Running = cur ?? { restarts: 0, stopping: false, lastStart: 0 };
-    clearTimeout(r.retry);
+    this.clearRetry(r);
     r.stopping = false;
-    r.lastStart = Date.now();
+    r.lastStart = this.clock.now();
     this.running.set(id, r);
     const dir = this.accountDir(id);
 
@@ -268,7 +294,7 @@ export class Supervisor implements AdapterSupervisor {
     // again later, so an orphan's account comes back once it is gone.
     const held = acquireLock(dir, 'dither-chat', id);
     if (held) {
-      r.retry = setTimeout(() => this.start(id), LOCK_RETRY_MS);
+      this.scheduleRestart(id, r, LOCK_RETRY_MS);
       // An adapter from before a crash that found its way back to this hub: it is the account's session; leave it be.
       if (r.ws) return;
       this.store.updateAccount(id, { status: 'error', attention: JSON.stringify({ kind: 'unknown', message: `Not started here: ${held}`, since: Date.now() }) });
@@ -320,18 +346,18 @@ export class Supervisor implements AdapterSupervisor {
       return;
     }
     // A process that ran for a while gets a fresh backoff.
-    if (Date.now() - r.lastStart > 120_000) r.restarts = 0;
+    if (this.clock.now() - r.lastStart > 120_000) r.restarts = 0;
     const delay = BACKOFF[Math.min(r.restarts, BACKOFF.length - 1)];
     r.restarts++;
     if (acc.status !== 'attention') this.store.updateAccount(id, { status: 'error' });
-    setTimeout(() => this.start(id), delay * 1000);
+    this.scheduleRestart(id, r, delay * 1000);
   }
 
   async stop(id: string) {
     const r = this.running.get(id);
     if (!r) return;
     r.stopping = true;
-    clearTimeout(r.retry);
+    this.clearRetry(r);
     if (r.inproc) {
       r.inproc.stop();
       r.inproc = undefined;
@@ -347,8 +373,8 @@ export class Supervisor implements AdapterSupervisor {
       p.kill('SIGTERM');
       await p.exited.catch(() => {});
       clearTimeout(killer);
-      releaseLock(this.accountDir(id));
     }
+    releaseLock(join(this.opts.dataDir, 'accounts', id));
     this.running.delete(id);
   }
 

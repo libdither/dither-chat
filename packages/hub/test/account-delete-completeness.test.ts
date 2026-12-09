@@ -1,15 +1,29 @@
 /**
- * Schema-introspection completeness test for `Store.deleteAccount()` and `MailStore.deleteAccount()`.
+ * Schema-introspection completeness tests for `Store.deleteAccount()` and `MailStore.deleteAccount()`.
  *
  * Queries `sqlite_master` + `PRAGMA table_info(...)` for EVERY table with an `account_id` column across both
- * `schema.sql` and `mail/schema*.sql`, populates rows for both a target account and a control account in every one
- * of them (plus secondary account-referencing columns/tables), calls `deleteAccount()`, and asserts ZERO rows remain
- * for the deleted account while the control account is untouched.
+ * `schema.sql` and `mail/schema*.sql`, distinguishing:
+ * - Chat account-owned tables (must have 0 rows for deleted account)
+ * - Shared observation tables (`membership`, `message_event`, `change_log`, `profile_version`, `post_group`):
+ *   must have 0 rows referencing the deleted account, MUST SURVIVE when another account shares the
+ *   space/conversation/message/identity (reassigned to a surviving vantage), and MUST be deleted when the
+ *   deleted account was the only vantage.
+ * - Mail tables (`mail_*` / `mailbox`): owned by `MailStore.deleteAccount()`, untouched by `Store.deleteAccount()`.
  */
 import { describe, expect, test } from 'bun:test';
 import type { Database } from 'bun:sqlite';
 import { MailStore } from '../src/mail/store.ts';
 import { Store } from '../src/store.ts';
+
+const SHARED_OBSERVATION_TABLES = new Set([
+  'membership',
+  'message_event',
+  'change_log',
+  'profile_version',
+  'post_group',
+]);
+
+const isMailTable = (t: string) => t === 'mailbox' || t.startsWith('mail_');
 
 function tablesWithAccountId(db: Database): string[] {
   const tables = db
@@ -348,13 +362,21 @@ function seedAccountWorld(store: Store, db: Database, tag: string, accountId: st
 }
 
 describe('deleteAccount completeness across sqlite_master', () => {
-  test('Store.deleteAccount removes every account_id row and secondary account reference while preserving other accounts', () => {
+  test('Store.deleteAccount cleans every chat account_id table (solo account), preserves other accounts, and leaves mail tables to MailStore', () => {
     const store = new Store(':memory:', (u) => u ?? null);
     new MailStore(store.db);
     const db = store.db;
 
     const allTables = tablesWithAccountId(db);
+    const mailTables = allTables.filter(isMailTable);
+    const chatTables = allTables.filter((t) => !isMailTable(t));
+    const chatOwnedTables = chatTables.filter((t) => !SHARED_OBSERVATION_TABLES.has(t));
+    const sharedTables = chatTables.filter((t) => SHARED_OBSERVATION_TABLES.has(t));
+
     expect(allTables.length).toBeGreaterThanOrEqual(45);
+    expect(sharedTables.sort()).toEqual([...SHARED_OBSERVATION_TABLES].sort());
+    expect(chatOwnedTables.length).toBeGreaterThanOrEqual(25);
+    expect(mailTables.length).toBeGreaterThanOrEqual(13);
 
     const tgt = seedAccountWorld(store, db, 'tgt', 'acc_tgt');
     const keep = seedAccountWorld(store, db, 'keep', 'acc_keep');
@@ -385,20 +407,44 @@ describe('deleteAccount completeness across sqlite_master', () => {
 
     store.deleteAccount(tgt.accountId);
 
-    // Post-check: ZERO rows remain for acc_tgt in EVERY SINGLE account_id table in sqlite_master; acc_keep stays intact.
-    const leftover: string[] = [];
-    for (const t of allTables) {
+    // Post-check 1: ZERO rows remain for acc_tgt in every chat account-owned table; acc_keep stays intact.
+    const ownedLeftover: string[] = [];
+    for (const t of chatOwnedTables) {
       const nTgt = (db.query(`SELECT COUNT(*) AS n FROM ${t} WHERE account_id = ?`).get(tgt.accountId) as { n: number }).n;
-      if (nTgt !== 0) leftover.push(`${t}:${nTgt}`);
+      if (nTgt !== 0) ownedLeftover.push(`${t}:${nTgt}`);
       const nKeep = (db.query(`SELECT COUNT(*) AS n FROM ${t} WHERE account_id = ?`).get(keep.accountId) as { n: number }).n;
-      expect(nKeep, `post-delete ${t} for keep`).toBeGreaterThanOrEqual(1);
+      expect(nKeep, `post-delete owned ${t} for keep`).toBeGreaterThanOrEqual(1);
     }
-    expect(leftover).toEqual([]);
+    expect(ownedLeftover).toEqual([]);
 
-    // Verify secondary account-referencing tables/columns.
+    // Post-check 2: Because acc_tgt was the ONLY account seeing its space/conv/msg/identity, all 5 shared
+    // observation tables have 0 rows referencing acc_tgt AND its solo rows were cleaned via orphan cleanup.
+    const sharedLeftover: string[] = [];
+    for (const t of sharedTables) {
+      const nTgt = (db.query(`SELECT COUNT(*) AS n FROM ${t} WHERE account_id = ?`).get(tgt.accountId) as { n: number }).n;
+      if (nTgt !== 0) sharedLeftover.push(`${t}:${nTgt}`);
+      const nKeep = (db.query(`SELECT COUNT(*) AS n FROM ${t} WHERE account_id = ?`).get(keep.accountId) as { n: number }).n;
+      expect(nKeep, `post-delete shared ${t} for keep`).toBeGreaterThanOrEqual(1);
+    }
+    expect(sharedLeftover).toEqual([]);
+    expect(db.query('SELECT COUNT(*) AS n FROM membership WHERE space_id = ?').get(tgt.spaceId)).toEqual({ n: 0 });
+    expect(db.query('SELECT COUNT(*) AS n FROM message_event WHERE message_id = ?').get(tgt.msgId)).toEqual({ n: 0 });
+    expect(db.query('SELECT COUNT(*) AS n FROM change_log WHERE target_id = ?').get(tgt.identId)).toEqual({ n: 0 });
+    expect(db.query('SELECT COUNT(*) AS n FROM profile_version WHERE identity_id = ?').get(tgt.identId)).toEqual({ n: 0 });
+    expect(db.query('SELECT COUNT(*) AS n FROM post_group WHERE message_id = ?').get(tgt.msgId)).toEqual({ n: 0 });
+
+    // Post-check 3: Chat Store.deleteAccount does NOT touch mail tables (mail lifecycle stays owned by MailStore/MailHub).
+    for (const t of mailTables) {
+      const nTgt = (db.query(`SELECT COUNT(*) AS n FROM ${t} WHERE account_id = ?`).get(tgt.accountId) as { n: number }).n;
+      expect(nTgt, `mail table ${t} untouched by Store.deleteAccount`).toBeGreaterThanOrEqual(1);
+    }
+    expect(db.query('SELECT COUNT(*) AS n FROM mail_account WHERE id = ?').get(tgt.accountId)).toEqual({ n: 1 });
+    expect(db.query('SELECT COUNT(*) AS n FROM mail_sort WHERE thread_id = ?').get(tgt.threadId)).toEqual({ n: 1 });
+    expect(db.query(`SELECT COUNT(*) AS n FROM mail_override WHERE scope = 'thread' AND key = ?`).get(tgt.threadId)).toEqual({ n: 1 });
+    expect(db.query(`SELECT COUNT(*) AS n FROM reply_mark WHERE target_kind = 'mail' AND conversation_id = ?`).get(tgt.threadId)).toEqual({ n: 1 });
+
+    // Verify secondary chat account-referencing tables/columns.
     expect(db.query('SELECT COUNT(*) AS n FROM account WHERE id = ?').get(tgt.accountId)).toEqual({ n: 0 });
-    expect(db.query('SELECT COUNT(*) AS n FROM mail_account WHERE id = ?').get(tgt.accountId)).toEqual({ n: 0 });
-    expect(db.query('SELECT COUNT(*) AS n FROM mail_account WHERE id = ?').get(keep.accountId)).toEqual({ n: 1 });
     expect(db.query('SELECT COUNT(*) AS n FROM notice WHERE account = ?').get(tgt.accountId)).toEqual({ n: 0 });
     expect(db.query('SELECT COUNT(*) AS n FROM notice WHERE account = ?').get(keep.accountId)).toEqual({ n: 1 });
     expect(db.query(`SELECT COUNT(*) AS n FROM notify_rule WHERE scope = 'account' AND target = ?`).get(tgt.accountId)).toEqual({ n: 0 });
@@ -414,17 +460,125 @@ describe('deleteAccount completeness across sqlite_master', () => {
     expect(db.query(`SELECT sent_by FROM send_queue WHERE client_id = 'sq_cross'`).get()).toEqual({ sent_by: null });
     expect(db.query('SELECT * FROM presence_now WHERE identity_id = ?').get(tgt.identId)).toBeNull();
     expect(db.query('SELECT accounts FROM presence_now WHERE identity_id = ?').get(keep.identId)).toEqual({ accounts: keep.accountId });
-    expect(db.query('SELECT COUNT(*) AS n FROM mail_sort WHERE thread_id = ?').get(tgt.threadId)).toEqual({ n: 0 });
-    expect(db.query('SELECT COUNT(*) AS n FROM mail_sort WHERE thread_id = ?').get(keep.threadId)).toEqual({ n: 1 });
-    expect(db.query(`SELECT COUNT(*) AS n FROM mail_override WHERE scope = 'thread' AND key = ?`).get(tgt.threadId)).toEqual({ n: 0 });
-    expect(db.query(`SELECT COUNT(*) AS n FROM mail_override WHERE scope = 'thread' AND key = ?`).get(keep.threadId)).toEqual({ n: 1 });
-    expect(db.query(`SELECT COUNT(*) AS n FROM reply_mark WHERE target_kind = 'mail' AND conversation_id = ?`).get(tgt.threadId)).toEqual({ n: 0 });
-    expect(db.query(`SELECT COUNT(*) AS n FROM reply_mark WHERE target_kind = 'mail' AND conversation_id = ?`).get(keep.threadId)).toEqual({ n: 1 });
 
     store.db.close();
   });
 
-  test('MailStore.deleteAccount removes every mail account_id table atomically', () => {
+  test('two-account shared server/channel/message/identity preserves shared observation rows on deleteAccount(acc_a)', () => {
+    const store = new Store(':memory:', (u) => u ?? null);
+    const db = store.db;
+    const now = 1_760_000_000_000;
+
+    store.createAccount({ id: 'acc_a', network: 'discord', label: 'A', color: '#5CC8FF', adapter: 'demo' });
+    store.createAccount({ id: 'acc_b', network: 'discord', label: 'B', color: '#FF8C61', adapter: 'demo' });
+
+    // Shared server, channel, peer identity, and message visible through BOTH acc_a and acc_b.
+    db.query(`INSERT INTO space (id, network, native_id, kind, name, updated_at) VALUES ('spc_shared', 'discord', 's_sh', 'community', 'Shared Guild', ?)`).run(now);
+    db.query(`INSERT INTO conversation (id, network, native_id, shape, name, updated_at) VALUES ('cnv_shared', 'discord', 'c_sh', 'channel', 'general', ?)`).run(now);
+    db.query(`INSERT INTO identity (id, network, native_id, display_name, seen_via, updated_at) VALUES ('idn_peer', 'discord', 'u_peer', 'Peer', 'acc_a', ?)`).run(now);
+    db.query(`INSERT INTO participant (conversation_id, identity_id) VALUES ('cnv_shared', 'idn_peer')`).run();
+    db.query(
+      `INSERT INTO message (id, network, native_id, conversation_id, author_id, ts, kind, body)
+       VALUES ('msg_shared', 'discord', 'm_sh', 'cnv_shared', 'idn_peer', ?, 'text', 'shared message')`,
+    ).run(now);
+    for (const acc of ['acc_a', 'acc_b']) {
+      db.query(`INSERT INTO vantage (account_id, target_kind, target_id) VALUES (?, 'space', 'spc_shared')`).run(acc);
+      db.query(`INSERT INTO vantage (account_id, target_kind, target_id) VALUES (?, 'conversation', 'cnv_shared')`).run(acc);
+      db.query(`INSERT INTO message_seen (message_id, account_id) VALUES ('msg_shared', ?)`).run(acc);
+    }
+
+    // All 5 shared observation tables recorded with account_id = 'acc_a' (acc_a happened to observe them).
+    db.query(`INSERT INTO membership (space_id, identity_id, source, first_seen, last_seen, account_id) VALUES ('spc_shared', 'idn_peer', 'seen', ?, ?, 'acc_a')`).run(now, now);
+    db.query(`INSERT INTO message_event (message_id, kind, data, at, account_id) VALUES ('msg_shared', 'edit', '{"body":"v1"}', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO message_event (message_id, kind, at, account_id) VALUES ('msg_shared', 'pin', ?, 'acc_a')`).run(now + 1);
+    db.query(`INSERT INTO change_log (target_kind, target_id, field, old, new, at, account_id) VALUES ('space', 'spc_shared', 'name', '"Old"', '"Shared Guild"', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO change_log (target_kind, target_id, field, old, new, at, account_id) VALUES ('conversation', 'cnv_shared', 'topic', '"a"', '"b"', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO change_log (target_kind, target_id, field, old, new, at, account_id) VALUES ('identity', 'idn_peer', 'displayName', '"OldPeer"', '"Peer"', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO profile_version (identity_id, account_id, data, at) VALUES ('idn_peer', 'acc_a', '{"bio":"hi"}', ?)`).run(now);
+    db.query(`INSERT INTO post_group (message_id, grp, account_id, at) VALUES ('msg_shared', 'grp_shared', 'acc_a', ?)`).run(now);
+
+    // Solo space, channel, identity, and message seen ONLY by acc_a (must be cleaned up).
+    db.query(`INSERT INTO space (id, network, native_id, kind, name, updated_at) VALUES ('spc_solo', 'discord', 's_so', 'community', 'Solo Guild', ?)`).run(now);
+    db.query(`INSERT INTO conversation (id, network, native_id, shape, name, updated_at) VALUES ('cnv_solo', 'discord', 'c_so', 'channel', 'solo', ?)`).run(now);
+    db.query(`INSERT INTO identity (id, network, native_id, display_name, seen_via, updated_at) VALUES ('idn_solo', 'discord', 'u_solo', 'Solo', 'acc_a', ?)`).run(now);
+    db.query(
+      `INSERT INTO message (id, network, native_id, conversation_id, author_id, ts, kind, body)
+       VALUES ('msg_solo', 'discord', 'm_so', 'cnv_solo', 'idn_solo', ?, 'text', 'solo message')`,
+    ).run(now);
+    db.query(`INSERT INTO vantage (account_id, target_kind, target_id) VALUES ('acc_a', 'space', 'spc_solo')`).run();
+    db.query(`INSERT INTO vantage (account_id, target_kind, target_id) VALUES ('acc_a', 'conversation', 'cnv_solo')`).run();
+    db.query(`INSERT INTO message_seen (message_id, account_id) VALUES ('msg_solo', 'acc_a')`).run();
+    db.query(`INSERT INTO membership (space_id, identity_id, source, first_seen, last_seen, account_id) VALUES ('spc_solo', 'idn_solo', 'seen', ?, ?, 'acc_a')`).run(now, now);
+    db.query(`INSERT INTO message_event (message_id, kind, at, account_id) VALUES ('msg_solo', 'pin', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO change_log (target_kind, target_id, field, old, new, at, account_id) VALUES ('space', 'spc_solo', 'name', '"a"', '"b"', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO change_log (target_kind, target_id, field, old, new, at, account_id) VALUES ('conversation', 'cnv_solo', 'topic', '"a"', '"b"', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO change_log (target_kind, target_id, field, old, new, at, account_id) VALUES ('identity', 'idn_solo', 'displayName', '"a"', '"b"', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO profile_version (identity_id, account_id, data, at) VALUES ('idn_solo', 'acc_a', '{"bio":"solo"}', ?)`).run(now);
+    db.query(`INSERT INTO post_group (message_id, grp, account_id, at) VALUES ('msg_solo', 'grp_solo', 'acc_a', ?)`).run(now);
+
+    // Frozen archived space & conversation with no live vantages after acc_a goes (nullable shared history stays with account_id = NULL).
+    db.query(`INSERT INTO space (id, network, native_id, kind, name, updated_at) VALUES ('spc_arch', 'discord', 's_ar', 'community', 'Archived Guild', ?)`).run(now);
+    db.query(`INSERT INTO conversation (id, network, native_id, shape, name, updated_at) VALUES ('cnv_arch', 'discord', 'c_ar', 'channel', 'archived', ?)`).run(now);
+    db.query(`INSERT INTO identity (id, network, native_id, display_name, seen_via, updated_at) VALUES ('idn_arch', 'discord', 'u_arch', 'Arch', 'acc_a', ?)`).run(now);
+    db.query(
+      `INSERT INTO message (id, network, native_id, conversation_id, author_id, ts, kind, body)
+       VALUES ('msg_arch', 'discord', 'm_ar', 'cnv_arch', 'idn_arch', ?, 'text', 'archived message')`,
+    ).run(now);
+    db.query(`INSERT INTO place_archive (kind, id, archived_at, reason, last_account_id) VALUES ('space', 'spc_arch', ?, 'left', 'acc_a')`).run(now);
+    db.query(`INSERT INTO place_archive (kind, id, archived_at, reason, last_account_id) VALUES ('conversation', 'cnv_arch', ?, 'left', 'acc_a')`).run(now);
+    db.query(`INSERT INTO membership (space_id, identity_id, source, first_seen, last_seen, account_id) VALUES ('spc_arch', 'idn_arch', 'seen', ?, ?, 'acc_a')`).run(now, now);
+    db.query(`INSERT INTO message_event (message_id, kind, at, account_id) VALUES ('msg_arch', 'pin', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO change_log (target_kind, target_id, field, old, new, at, account_id) VALUES ('space', 'spc_arch', 'name', '"x"', '"y"', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO change_log (target_kind, target_id, field, old, new, at, account_id) VALUES ('conversation', 'cnv_arch', 'topic', '"x"', '"y"', ?, 'acc_a')`).run(now);
+    db.query(`INSERT INTO change_log (target_kind, target_id, field, old, new, at, account_id) VALUES ('identity', 'idn_arch', 'displayName', '"x"', '"y"', ?, 'acc_a')`).run(now);
+
+    store.deleteAccount('acc_a');
+
+    // ZERO rows reference acc_a in ANY of the 5 shared observation tables.
+    for (const t of SHARED_OBSERVATION_TABLES) {
+      expect(db.query(`SELECT COUNT(*) AS n FROM ${t} WHERE account_id = 'acc_a'`).get(), `${t} refs acc_a`).toEqual({ n: 0 });
+    }
+
+    // Shared rows MUST SURVIVE and be reassigned to acc_b.
+    expect(db.query(`SELECT account_id FROM membership WHERE space_id = 'spc_shared' AND identity_id = 'idn_peer'`).get()).toEqual({ account_id: 'acc_b' });
+    expect(db.query(`SELECT kind, account_id FROM message_event WHERE message_id = 'msg_shared' ORDER BY at`).all()).toEqual([
+      { kind: 'edit', account_id: 'acc_b' },
+      { kind: 'pin', account_id: 'acc_b' },
+    ]);
+    expect(db.query(`SELECT target_kind, account_id FROM change_log WHERE target_id IN ('spc_shared', 'cnv_shared', 'idn_peer') ORDER BY target_kind`).all()).toEqual([
+      { target_kind: 'conversation', account_id: 'acc_b' },
+      { target_kind: 'identity', account_id: 'acc_b' },
+      { target_kind: 'space', account_id: 'acc_b' },
+    ]);
+    expect(db.query(`SELECT account_id, data FROM profile_version WHERE identity_id = 'idn_peer'`).get()).toEqual({
+      account_id: 'acc_b',
+      data: '{"bio":"hi"}',
+    });
+    expect(db.query(`SELECT grp, account_id FROM post_group WHERE message_id = 'msg_shared'`).get()).toEqual({
+      grp: 'grp_shared',
+      account_id: 'acc_b',
+    });
+
+    // Solo rows (acc_a only) MUST be deleted.
+    expect(db.query(`SELECT COUNT(*) AS n FROM membership WHERE space_id = 'spc_solo'`).get()).toEqual({ n: 0 });
+    expect(db.query(`SELECT COUNT(*) AS n FROM message_event WHERE message_id = 'msg_solo'`).get()).toEqual({ n: 0 });
+    expect(db.query(`SELECT COUNT(*) AS n FROM change_log WHERE target_id IN ('spc_solo', 'cnv_solo', 'idn_solo')`).get()).toEqual({ n: 0 });
+    expect(db.query(`SELECT COUNT(*) AS n FROM profile_version WHERE identity_id = 'idn_solo'`).get()).toEqual({ n: 0 });
+    expect(db.query(`SELECT COUNT(*) AS n FROM post_group WHERE message_id = 'msg_solo'`).get()).toEqual({ n: 0 });
+
+    // Frozen archive nullable shared history survives with account_id = NULL.
+    expect(db.query(`SELECT account_id FROM membership WHERE space_id = 'spc_arch' AND identity_id = 'idn_arch'`).get()).toEqual({ account_id: null });
+    expect(db.query(`SELECT account_id FROM message_event WHERE message_id = 'msg_arch'`).get()).toEqual({ account_id: null });
+    expect(db.query(`SELECT target_kind, account_id FROM change_log WHERE target_id IN ('spc_arch', 'cnv_arch', 'idn_arch') ORDER BY target_kind`).all()).toEqual([
+      { target_kind: 'conversation', account_id: null },
+      { target_kind: 'identity', account_id: null },
+      { target_kind: 'space', account_id: null },
+    ]);
+
+    store.db.close();
+  });
+
+  test('MailStore.deleteAccount removes every mail account_id table atomically without touching chat tables', () => {
     const store = new Store(':memory:', (u) => u ?? null);
     const mail = new MailStore(store.db);
     const db = store.db;
@@ -432,7 +586,7 @@ describe('deleteAccount completeness across sqlite_master', () => {
     const tgt = seedAccountWorld(store, db, 'tgt', 'acc_tgt');
     const keep = seedAccountWorld(store, db, 'keep', 'acc_keep');
 
-    const mailAccountIdTables = tablesWithAccountId(db).filter((t) => t === 'mailbox' || t.startsWith('mail_'));
+    const mailAccountIdTables = tablesWithAccountId(db).filter(isMailTable);
     expect(mailAccountIdTables.length).toBeGreaterThanOrEqual(13);
 
     mail.deleteAccount(tgt.accountId);
@@ -444,6 +598,11 @@ describe('deleteAccount completeness across sqlite_master', () => {
     expect(db.query('SELECT COUNT(*) AS n FROM mail_account WHERE id = ?').get(tgt.accountId)).toEqual({ n: 0 });
     expect(db.query('SELECT COUNT(*) AS n FROM mail_sort WHERE thread_id = ?').get(tgt.threadId)).toEqual({ n: 0 });
     expect(db.query(`SELECT COUNT(*) AS n FROM mail_override WHERE scope = 'thread' AND key = ?`).get(tgt.threadId)).toEqual({ n: 0 });
+    expect(db.query(`SELECT COUNT(*) AS n FROM reply_mark WHERE target_kind = 'mail' AND conversation_id = ?`).get(tgt.threadId)).toEqual({ n: 0 });
+
+    // Chat tables remain untouched by MailStore.deleteAccount.
+    expect(db.query('SELECT COUNT(*) AS n FROM account WHERE id = ?').get(tgt.accountId)).toEqual({ n: 1 });
+    expect(db.query('SELECT COUNT(*) AS n FROM vantage WHERE account_id = ?').get(tgt.accountId)).toEqual({ n: 2 });
 
     store.db.close();
   });

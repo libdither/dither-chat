@@ -3,8 +3,7 @@
  * domain module extracted from `Store`.
  */
 import type { Database } from 'bun:sqlite';
-import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey } from '@dither-chat/protocol';
@@ -13,16 +12,6 @@ import { syncSchemaColumns } from '../schemasync.ts';
 import { edgeView, json, shownName, writeTx, type Row, type StoreHost } from './shared.ts';
 
 const PRE_DEPLOY_FRESH_MS = 15 * 60_000;
-const MIGRATIONS = 10;
-
-function mailSchemaText(): string {
-  const dir = new URL('../mail/', import.meta.url);
-  return readdirSync(dir)
-    .filter((f) => /^schema(?:-[\w-]+)?\.sql$/.test(f))
-    .sort()
-    .map((f) => readFileSync(new URL(f, dir), 'utf8'))
-    .join('\n');
-}
 
 function schemaSig(db: Database): string | null {
   if (!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'message'`).get()) return null;
@@ -279,10 +268,8 @@ export function showResolvedTopics(db: Database): void {
   });
 }
 
-export function runStartupMigrations(host: StoreHost, path: string, step: (name: string) => void): void {
+export function runStartupMigrations(host: StoreHost, path: string, schema: string, sig: string, step: (name: string) => void): void {
   const db = host.db;
-  const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-  const sig = createHash('sha256').update(`${MIGRATIONS}\n${schema}\n${mailSchemaText()}`).digest('hex').slice(0, 16);
   const known = schemaSig(db);
   if (known !== null && known !== sig) {
     snapshotBeforeMigrating(db, path);

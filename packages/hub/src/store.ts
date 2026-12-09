@@ -1,4 +1,6 @@
 import { Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
 import { hubId, randomId } from '@dither-chat/protocol/ids';
 import type * as P from '@dither-chat/protocol';
 import {
@@ -72,6 +74,23 @@ export {
   type SearchOptions,
   type StoredLoud,
 };
+
+/**
+ * Bump when a migration step changes without schema.sql changing, so the database is copied before it runs. Mail's
+ * migration steps (mail/store.ts) count here too, when no mail schema file changes with them.
+ * Kept here with `mailSchemaText()` so `packages/deploy`'s `hubSchemaSig` stays in sync with `Store`.
+ */
+const MIGRATIONS = 10;
+
+/** mail/schema*.sql as MailStore runs them (mail/store.ts mailSchemas), read here without importing mail's store. */
+function mailSchemaText(): string {
+  const dir = new URL('./mail/', import.meta.url);
+  return readdirSync(dir)
+    .filter((f) => /^schema(?:-[\w-]+)?\.sql$/.test(f))
+    .sort()
+    .map((f) => readFileSync(new URL(f, dir), 'utf8'))
+    .join('\n');
+}
 
 export class Store {
   readonly db: Database;
@@ -157,7 +176,9 @@ export class Store {
     this.db.exec('PRAGMA cache_size = -65536');
     timer.step('db open');
 
-    syncMod.runStartupMigrations(this.host, path, (name) => timer.step(name));
+    const schema = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
+    const sig = createHash('sha256').update(`${MIGRATIONS}\n${schema}\n${mailSchemaText()}`).digest('hex').slice(0, 16);
+    syncMod.runStartupMigrations(this.host, path, schema, sig, (name) => timer.step(name));
 
     this.journal = new Journal(this.db);
     timer.step('journal');
@@ -671,13 +692,14 @@ export class Store {
 
   setRetention(r: P.RetentionSettings, by?: string) {
     const before = this.retention();
-    const after = this.normalizeRetention(r);
-    const changed: Record<string, [unknown, unknown]> = {};
-    for (const k of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof P.RetentionSettings>)
-      if (JSON.stringify(before[k]) !== JSON.stringify(after[k])) changed[k] = [before[k], after[k]];
+    let changed: Record<string, [unknown, unknown]> = {};
     this.db
       .transaction(() => {
         this.setMetaJson('retention', r);
+        const after = this.normalizeRetention(this.metaJson<Partial<P.RetentionSettings>>('retention'));
+        changed = {};
+        for (const k of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof P.RetentionSettings>)
+          if (JSON.stringify(before[k]) !== JSON.stringify(after[k])) changed[k] = [before[k], after[k]];
         if (Object.keys(changed).length) {
           const log = [...(this.metaJson<P.RetentionChange[]>('retention_log') ?? []), { at: Date.now(), by: by ?? null, changed }].slice(-200);
           this.setMetaJson('retention_log', log);

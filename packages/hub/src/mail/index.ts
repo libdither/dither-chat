@@ -28,10 +28,14 @@ import { mountRouters, type MailRoute } from './routes.ts';
 import { MailStore } from './store.ts';
 import { AccountSync } from './sync.ts';
 import { jobFailed } from '../errors.ts';
-import { HttpError, jsonErr, methodNotAllowed, readJsonBody } from '../router.ts';
+import { HttpError, jsonErr, methodNotAllowed, readJsonBody, safeDecode } from '../router.ts';
 
-/** Mail drafts and sends allow up to 2 MB text + HTML, so cap JSON bodies at 8 MiB. */
-const MAIL_JSON_MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * Mail sends allow up to a 25 MB provider send cap, and MailEditor.tsx embeds pasted inline photos
+ * (`INLINE_MAX` = 5 MiB each) as base64 data URIs (~33% expansion) inside JSON send/draft payloads,
+ * so cap mail JSON bodies at 40 MiB.
+ */
+export const MAIL_JSON_MAX_BYTES = 40 * 1024 * 1024;
 
 export interface MailHubEvents {
   ingested: { accountId: string; messageIds: string[]; live: boolean };
@@ -363,7 +367,7 @@ export class MailHub {
         return await r.handle({
           req,
           url,
-          params: m.slice(1).map((x) => (x === undefined ? '' : decodeURIComponent(x))),
+          params: m.slice(1).map((x) => (x === undefined ? '' : safeDecode(x))),
           body: () => readJsonBody(req, MAIL_JSON_MAX_BYTES),
         });
       } catch (e) {

@@ -4,7 +4,7 @@
 import type * as P from '@dither-chat/protocol';
 import { attentionReport } from '../attnreport.ts';
 import { SAFE_HEADERS } from '../mediaheaders.ts';
-import { HttpError, type Router } from '../router.ts';
+import { HttpError, safeDecode, type Router } from '../router.ts';
 import { selfIds } from '../scorecard.ts';
 import { loudViewOf } from '../store.ts';
 import type { HubRouteContext } from './context.ts';
@@ -209,7 +209,7 @@ export function registerTriageRoutes(router: Router<HubRouteContext>): void {
     if (!ctx.opts.votes) return bad('not found', 404);
     const b = await json<{ rejected?: boolean }>();
     if (typeof b.rejected !== 'boolean') return bad('Say rejected: true or false');
-    await ctx.opts.votes.forgetAsync(decodeURIComponent(match[1]!), b.rejected);
+    await ctx.opts.votes.forgetAsync(safeDecode(match[1]!), b.rejected);
     return ok(ctx.opts.votes.view());
   });
 
