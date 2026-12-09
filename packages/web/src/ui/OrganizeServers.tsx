@@ -17,6 +17,7 @@ import { Avatar, Modal } from './bits.tsx';
 import { copy, openMenu, type MenuEntry } from './ContextMenu.tsx';
 import { loadFrozenParts } from './FrozenPartsLazy.tsx';
 import { Icon } from './icons.tsx';
+import { Segmented } from './kit/index.ts';
 import { pct, Sensitivity } from './Sensitivity.tsx';
 import { SuggestedLayout } from './SuggestedLayout.tsx';
 import { HELP, MODES } from './Reorganize.tsx';
@@ -476,12 +477,14 @@ export function Organize({ onClose }: { onClose: () => void }) {
               <Icon name="sparkles" size={13} /> By meaning
             </button>
           </div>
-          <div class="level-picker" role="radiogroup" aria-label="Rail order">
-            {MODES.rail.map((m) => (
-              <button role="radio" aria-checked={mode === m} class={`chip-btn ${mode === m ? 'on' : ''}`} title={HELP[m]} onClick={() => setSort('rail', m)}>
-                {SORT_LABELS[m]}
-              </button>
-            ))}
+          <div class="btn-row">
+            <Segmented
+              role="radiogroup"
+              aria-label="Rail order"
+              value={mode}
+              onChange={(m) => setSort('rail', m)}
+              options={MODES.rail.map((m) => ({ value: m, label: SORT_LABELS[m], title: HELP[m] }))}
+            />
             {mode !== 'manual' && (
               <button class="chip-btn" title="Make this order your manual order" onClick={() => freezeOrder()}>
                 <Icon name="lock" size={12} /> Freeze
@@ -491,17 +494,31 @@ export function Organize({ onClose }: { onClose: () => void }) {
         </div>
 
         <div class="org-frz-strip">
-          <div class="level-picker" role="tablist" aria-label="Server view">
-            <button role="tab" aria-selected={tab === 'active'} class={`chip-btn ${tab === 'active' ? 'on' : ''}`} onClick={() => (setTab('active'), clear())}>
-              All active
-            </button>
-            <button role="tab" aria-selected={tab === 'lowuse'} class={`chip-btn ${tab === 'lowuse' ? 'on' : ''}`} onClick={() => (setTab('lowuse'), clear())}>
-              <Icon name="moon" size={12} /> Quiet & low use
-            </button>
-            <button role="tab" aria-selected={tab === 'frozen'} class={`chip-btn ${tab === 'frozen' ? 'on' : ''}`} onClick={() => (setTab('frozen'), clear())}>
-              <Icon name="snowflake" size={12} /> Frozen archives{frozenSpaces.length > 0 ? ` (${frozenSpaces.length})` : ''}
-            </button>
-          </div>
+          <Segmented
+            role="tablist"
+            aria-label="Server view"
+            value={tab}
+            onChange={(t) => (setTab(t), clear())}
+            options={[
+              { value: 'active' as const, label: 'All active' },
+              {
+                value: 'lowuse' as const,
+                label: (
+                  <>
+                    <Icon name="moon" size={12} /> Quiet & low use
+                  </>
+                ),
+              },
+              {
+                value: 'frozen' as const,
+                label: (
+                  <>
+                    <Icon name="snowflake" size={12} /> Frozen archives{frozenSpaces.length > 0 ? ` (${frozenSpaces.length})` : ''}
+                  </>
+                ),
+              },
+            ]}
+          />
           {cappedAccounts.length > 0 && (
             <div class="org-frz-caps" aria-label="Server limits">
               {cappedAccounts.map((a) => {

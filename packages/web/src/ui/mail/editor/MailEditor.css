@@ -453,7 +453,7 @@
     display: inline-block;
     padding: 2px 10px;
     border: 1px solid var(--border-soft);
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: var(--bg-raised);
     color: var(--text-dim);
     font-size: 12px;

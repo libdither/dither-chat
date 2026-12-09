@@ -19,6 +19,7 @@
     "check:tests": "bun scripts/check-tests.ts",
     "accounts:check": "bun scripts/accounts-sync.ts --check",
     "check:css": "bun scripts/check-css.ts",
+    "check:ui": "bun scripts/check-ui.ts",
     "check:cycles": "bun scripts/check-cycles.ts",
     "check:adapters": "bun scripts/check-adapter-contracts.ts",
     "check:escape": "bun scripts/check-escape.ts",

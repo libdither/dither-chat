@@ -395,7 +395,7 @@
   align-items: center;
   gap: 6px;
   padding: 5px 12px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   color: var(--text-dim);
   font-weight: 600;
   font-size: 13px;
@@ -474,7 +474,7 @@
   font-size: 11px;
   font-weight: 700;
   padding: 0 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   color: var(--text-faint);
 }
@@ -929,7 +929,7 @@
   gap: 5px;
   min-width: 44px;
   padding: 5px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   color: inherit;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
@@ -1196,12 +1196,12 @@
   position: absolute;
 }
 .compose-send {
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   padding: 6px 16px;
   font-weight: 700;
 }
 .compose-cancel {
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
 }
 .compose-closed {
   display: flex;
@@ -1223,7 +1223,7 @@
 }
 .compose-closed-btn {
   padding: 4px 14px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--accent) 45%, transparent);
   color: var(--text);
   font-weight: 700;
@@ -2199,7 +2199,7 @@
   display: inline-flex;
   flex: none;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--text) 7%, transparent);
 }
 .look-thumb {
@@ -2208,7 +2208,7 @@
   left: 2px;
   width: 32px;
   height: 26px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--accent) 30%, var(--bg-raised));
   box-shadow:
     0 1px 3px rgb(0 0 0 / 0.3),
@@ -2223,7 +2223,7 @@
   width: 32px;
   height: 26px;
   padding: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
   transition: color 0.15s;
 }
@@ -2531,7 +2531,7 @@
   gap: 6px;
   padding: 0 11px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
@@ -2627,7 +2627,7 @@
 .post-veil-show {
   padding: 3px 12px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
 }
 .post-veil:hover .post-veil-show {
@@ -2692,7 +2692,7 @@
   align-items: center;
   gap: 4px;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--bg-hover);
   color: var(--text-dim);
   font-weight: 600;
@@ -2737,7 +2737,7 @@
   min-height: 34px;
   padding: 5px 12px;
   border: 1px solid var(--accent);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   color: var(--accent);
   font-size: 13.5px;

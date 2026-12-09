@@ -15,6 +15,7 @@ import { phone } from '../phone.ts';
 import { addableGroups } from './AddMembers.tsx';
 import { AccountChip, Avatar, NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { Segmented } from './kit/index.ts';
 import { actOn, AddCard, openAdded, type Card } from './NewMessage.tsx';
 import { accountsTo, backPage, closePalette, lookUp, pushPage, scanned } from './Palette.tsx';
 import { Frame, type Row } from './PaletteFrame.tsx';
@@ -267,13 +268,16 @@ export function MessagePage({ e }: { e: Entry & { kind: 'message' } }) {
           {from.length > 1 && (
             <div class="new-message-from">
               <span>Send as</span>
-              <div class="level-picker">
-                {from.map((a) => (
-                  <button class={`chip-btn ${(accountId ?? from[0].id) === a.id ? 'on' : ''}`} onClick={() => setAccountId(a.id)}>
-                    <AccountChip account={a} small />
-                  </button>
-                ))}
-              </div>
+              <Segmented
+                aria-label="Send as"
+                wrap
+                value={accountId ?? from[0].id}
+                onChange={setAccountId}
+                options={from.map((a) => ({
+                  value: a.id,
+                  label: <AccountChip account={a} small />,
+                }))}
+              />
             </div>
           )}
           <p class="set-help">{directNote(e.network, e.name)}</p>

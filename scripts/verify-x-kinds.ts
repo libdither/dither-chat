@@ -244,7 +244,13 @@ try {
   await typeText('Which day suits the plot?');
   await tap('.feed-composer .feed-poll-add');
   await page.until(`document.querySelectorAll('.feed-composer [data-poll-form] .compose-poll-row input').length === 2`, 5000);
-  const formAt = await page.eval<any>(`({ limit: document.querySelector('.compose-poll-limit').textContent.trim(), lengths: [...document.querySelectorAll('.compose-poll-length option')].map((o) => o.textContent), length: document.querySelector('.compose-poll-length select').selectedOptions[0].textContent, pics: document.querySelector('.feed-composer button[aria-label="Add pictures"]').disabled, sched: document.querySelector('.feed-composer button[aria-label="Schedule"]').disabled, max: document.querySelector('.compose-poll-row input').maxLength, send: document.querySelector('.feed-composer .compose-send').disabled })`);
+  await tap('.compose-poll-length .kit-trigger');
+  await page.until(`document.querySelectorAll('.kit-pop .kit-opt').length === 7`, 5000);
+  const lengths = await page.eval<string[]>(`[...document.querySelectorAll('.kit-pop .kit-opt-lbl')].map((o) => o.textContent.trim())`);
+  await tap('.compose-poll-length .kit-trigger');
+  await page.until(`!document.querySelector('.kit-pop')`, 5000);
+  const formAt = await page.eval<any>(`({ limit: document.querySelector('.compose-poll-limit').textContent.trim(), length: document.querySelector('.compose-poll-length .kit-trigger-lbl').textContent.trim(), pics: document.querySelector('.feed-composer button[aria-label="Add pictures"]').disabled, sched: document.querySelector('.feed-composer button[aria-label="Schedule"]').disabled, max: document.querySelector('.compose-poll-row input').maxLength, send: document.querySelector('.feed-composer .compose-send').disabled })`);
+  formAt.lengths = lengths;
   check('the poll form: two choices to start, 2 to 4 said, 25 characters each, a length to pick starting at a day', formAt.limit === '2 to 4 choices' && formAt.max === 25 && formAt.length === '1 day' && formAt.lengths.join() === '5 minutes,30 minutes,1 hour,6 hours,1 day,3 days,7 days', formAt);
   check('…with it open, no picture can be added and it cannot be scheduled, and it cannot go with no choices', formAt.pics && formAt.sched && formAt.send, formAt);
   const row = (n: number) => `.feed-composer .compose-poll-row:nth-of-type(${n + 1}) input`;
@@ -260,8 +266,10 @@ try {
   check('two choices the same: said, and it cannot be posted', (await text('.feed-composer [data-poll-problem]')).trim() === 'Two choices say the same.' && (await page.eval<boolean>(`document.querySelector('.feed-composer .compose-send').disabled`)));
   await tap('.feed-composer button[aria-label="Remove choice 3"]');
   await page.until(`!document.querySelector('.feed-composer [data-poll-problem]') && !document.querySelector('.feed-composer .compose-send').disabled`, 5000);
-  await page.eval(`(() => { const s = document.querySelector('.compose-poll-length select'); s.value = '60'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-  await page.until(`document.querySelector('.compose-poll-length select').selectedOptions[0].textContent === '1 hour'`, 5000);
+  await tap('.compose-poll-length .kit-trigger');
+  await page.until(`document.querySelectorAll('.kit-pop .kit-opt').length === 7`, 5000);
+  await page.eval(`[...document.querySelectorAll('.kit-pop .kit-opt')].find((o) => o.textContent.trim() === '1 hour').click()`);
+  await page.until(`document.querySelector('.compose-poll-length .kit-trigger-lbl').textContent.trim() === '1 hour'`, 5000);
   await shot('composer-poll-desktop');
   await tap('.feed-composer .compose-send');
   const mine = () => json('/api/feed/entries?source=mine');

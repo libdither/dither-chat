@@ -262,7 +262,7 @@
   display: block;
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: 50%;
   margin-left: -1.5px;
   opacity: 0.78;
 }
@@ -309,7 +309,7 @@
   top: 3px;
   bottom: 3px;
   width: 2px;
-  border-radius: 999px;
+  border-radius: 2px;
   background: transparent;
   transition: background 140ms ease;
 }

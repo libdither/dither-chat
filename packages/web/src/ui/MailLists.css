@@ -13,7 +13,7 @@
   flex: none;
   padding-left: 8px;
   padding-right: 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
 }
 /* The list open: filled, so it reads stronger than the rest in both themes (the title says Inbox throughout). */
 .mail-list-chips .chip-btn.on {

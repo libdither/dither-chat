@@ -7,6 +7,7 @@
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { api, toast } from '../../state.ts';
+import { Segmented } from '../kit/index.ts';
 
 export function MailReadSetting() {
   const [s, setS] = useState<P.MailSettings | null>(null);
@@ -27,18 +28,15 @@ export function MailReadSetting() {
     <>
       <div class="set-rule mail-read-set">
         <span class="set-rule-label">Mark read on the server</span>
-        <div class="level-picker">
-          {(
-            [
-              ['view', 'After a second in view'],
-              ['manual', 'Only when I mark it'],
-            ] as const
-          ).map(([m, label]) => (
-            <button class={`chip-btn ${s.markRead === m ? 'on' : ''}`} aria-pressed={s.markRead === m} onClick={() => pick(m)}>
-              {label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Mark read on the server"
+          value={s.markRead}
+          onChange={pick}
+          options={[
+            { value: 'view' as const, label: 'After a second in view' },
+            { value: 'manual' as const, label: 'Only when I mark it' },
+          ]}
+        />
       </div>
       <p class="set-help">
         {s.markRead === 'view'
@@ -47,19 +45,16 @@ export function MailReadSetting() {
       </p>
       <div class="set-rule mail-pictures-set">
         <span class="set-rule-label">Load pictures</span>
-        <div class="level-picker">
-          {(
-            [
-              ['none', 'None'],
-              ['shared', 'Ones unlikely to tell'],
-              ['all', 'All'],
-            ] as const
-          ).map(([v, label]) => (
-            <button class={`chip-btn ${(s.pictures ?? 'shared') === v ? 'on' : ''}`} aria-pressed={(s.pictures ?? 'shared') === v} onClick={() => save({ pictures: v })}>
-              {label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Load pictures"
+          value={s.pictures ?? 'shared'}
+          onChange={(pictures) => save({ pictures })}
+          options={[
+            { value: 'none' as const, label: 'None' },
+            { value: 'shared' as const, label: 'Ones unlikely to tell' },
+            { value: 'all' as const, label: 'All' },
+          ]}
+        />
       </div>
       <p class="set-help">
         {(s.pictures ?? 'shared') === 'none'
@@ -71,18 +66,15 @@ export function MailReadSetting() {
       </p>
       <div class="set-rule mail-trackers-set">
         <span class="set-rule-label">Trackers</span>
-        <div class="level-picker">
-          {(
-            [
-              ['remove', 'Remove'],
-              ['keep', 'Keep'],
-            ] as const
-          ).map(([v, label]) => (
-            <button class={`chip-btn ${(s.trackers ?? 'remove') === v ? 'on' : ''}`} aria-pressed={(s.trackers ?? 'remove') === v} onClick={() => save({ trackers: v })}>
-              {label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Trackers"
+          value={s.trackers ?? 'remove'}
+          onChange={(trackers) => save({ trackers })}
+          options={[
+            { value: 'remove' as const, label: 'Remove' },
+            { value: 'keep' as const, label: 'Keep' },
+          ]}
+        />
       </div>
       <p class="set-help">
         {(s.trackers ?? 'remove') === 'remove'

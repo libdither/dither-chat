@@ -14,6 +14,7 @@ import { api, db, go, patchPlaces, rev, route, toast } from '../state.ts';
 import { Avatar, Modal } from './bits.tsx';
 import { copy } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
+import { Segmented } from './kit/index.ts';
 import { Loading } from './Loader.tsx';
 import { openPalette } from './Palette.tsx';
 import { Card } from './ProfileShell.tsx';
@@ -319,14 +320,30 @@ export function LeaveSpaceModal({ spaceId, accountId, onClose }: { spaceId: stri
               {lastAccount && keep && (
                 <div class="frz-row">
                   <span class="frz-hint">After leaving:</span>
-                  <div class="level-picker" role="radiogroup" aria-label="Archive placement">
-                    <button type="button" role="radio" aria-checked={!hideAfter} class={`chip-btn ${!hideAfter ? 'on' : ''}`} onClick={() => setHideAfter(false)}>
-                      <Icon name="snowflake" size={12} /> Frozen shelf
-                    </button>
-                    <button type="button" role="radio" aria-checked={hideAfter} class={`chip-btn ${hideAfter ? 'on' : ''}`} onClick={() => setHideAfter(true)}>
-                      <Icon name="eyeOff" size={12} /> Hidden
-                    </button>
-                  </div>
+                  <Segmented
+                    role="radiogroup"
+                    aria-label="Archive placement"
+                    value={hideAfter}
+                    onChange={setHideAfter}
+                    options={[
+                      {
+                        value: false,
+                        label: (
+                          <>
+                            <Icon name="snowflake" size={12} /> Frozen shelf
+                          </>
+                        ),
+                      },
+                      {
+                        value: true,
+                        label: (
+                          <>
+                            <Icon name="eyeOff" size={12} /> Hidden
+                          </>
+                        ),
+                      },
+                    ]}
+                  />
                 </div>
               )}
 

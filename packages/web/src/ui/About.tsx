@@ -13,6 +13,7 @@ import { Avatar } from './bits.tsx';
 import { groups, Menuable, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
 import { noteTimer } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
+import { Picker } from './kit/index.ts';
 import { identityMenu } from './menus.tsx';
 import { QrImage } from './QrCodes.tsx';
 import './About.css';
@@ -236,11 +237,20 @@ export function SettingRow({ network, k, s, busy, onChange }: { network: P.Netwo
   else if (s.writeOnly && BOOLEAN.includes(k)) {
     // It can be set but not read back (Signal's join approval): a choice, never a switch that pretends to know.
     control = (
-      <select id={id} class="select about-select" disabled={busy} value="" onChange={(e) => onChange((e.target as HTMLSelectElement).value === 'on')}>
-        <option value="">Unknown: set it…</option>
-        <option value="on">{valueText(k, true)}</option>
-        <option value="off">{valueText(k, false)}</option>
-      </select>
+      <Picker
+        id={id}
+        class="about-select"
+        disabled={busy}
+        scrub={false}
+        aria-label={ABOUT_LABEL[k]}
+        placeholder="Unknown: set it…"
+        value=""
+        onChange={(v) => onChange(v === 'on')}
+        options={[
+          { value: 'on', label: valueText(k, true) },
+          { value: 'off', label: valueText(k, false) },
+        ]}
+      />
     );
   } else if (BOOLEAN.includes(k)) {
     const on = !!s.value;
@@ -265,12 +275,16 @@ export function SettingRow({ network, k, s, busy, onChange }: { network: P.Netwo
   } else {
     const opts = choices(network, k, s.value, s.options);
     control = (
-      <select id={id} class="select about-select" disabled={busy} value={s.value === null ? '' : String(s.value)} onChange={(e) => onChange(NUMERIC.includes(k) ? Number((e.target as HTMLSelectElement).value) : (e.target as HTMLSelectElement).value)}>
-        {s.value === null && <option value="">Unknown</option>}
-        {opts.map((o) => (
-          <option value={o.value}>{o.label}</option>
-        ))}
-      </select>
+      <Picker
+        id={id}
+        class="about-select"
+        disabled={busy}
+        aria-label={ABOUT_LABEL[k]}
+        placeholder={s.value === null ? 'Unknown' : undefined}
+        value={s.value === null ? '' : String(s.value)}
+        onChange={(v) => onChange(NUMERIC.includes(k) ? Number(v) : v)}
+        options={opts.map((o) => ({ value: String(o.value), label: o.label }))}
+      />
     );
   }
   return (

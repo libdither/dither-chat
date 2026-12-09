@@ -71,7 +71,7 @@ html.native-cam-open #app {
   align-items: center;
   gap: 8px;
   padding: 6px 12px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: rgb(255 255 255 / 0.14);
   font-size: 13px;
   font-weight: 600;
@@ -120,13 +120,13 @@ html.native-cam-open #app {
 .ncam-seg {
   display: inline-flex;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: rgb(255 255 255 / 0.12);
 }
 
 .ncam-seg button {
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   font-weight: 600;
   color: rgb(255 255 255 / 0.78);
@@ -234,7 +234,7 @@ html.native-cam-open #app {
   align-items: center;
   gap: 8px;
   padding: 10px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: rgb(0 0 0 / 0.55);
 }
 
@@ -252,7 +252,7 @@ html.native-cam-open #app {
   left: 50%;
   transform: translateX(-50%);
   padding: 4px 12px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: rgb(0 0 0 / 0.6);
   font-size: 13px;
   font-weight: 600;
@@ -269,7 +269,7 @@ html.native-cam-open #app {
   align-items: center;
   gap: 6px;
   padding: 4px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: rgb(0 0 0 / 0.45);
 }
 
@@ -277,7 +277,7 @@ html.native-cam-open #app {
   min-width: 34px;
   height: 28px;
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -387,7 +387,7 @@ html.native-cam-open #app {
 
 .ncam-review-btn {
   padding: 8px 12px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: rgb(255 255 255 / 0.16);
   color: #fff;
   font-size: 13px;
@@ -411,7 +411,7 @@ html.native-cam-open #app {
 
 .ncam-mode {
   padding: 5px 12px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 600;
   color: rgb(255 255 255 / 0.65);

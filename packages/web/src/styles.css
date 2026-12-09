@@ -562,6 +562,7 @@
     width: 48px;
     height: 48px;
     padding: 0;
+    /* ui-check: 48x48 circular server rail icon */
     border-radius: 26px;
     background: var(--rail-btn);
     color: var(--rail-ink);
@@ -1054,7 +1055,7 @@
   .inbox-chips .chip-btn {
     position: relative;
     flex: none;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
   }
   @media (pointer: coarse) {
     /* A finger-sized target without a taller row of chips. */
@@ -1089,7 +1090,7 @@
     padding: 2px 7px;
     font-size: 11px;
     line-height: 1.25;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
   }
   .row-est {
     flex: none;
@@ -1357,7 +1358,7 @@
     align-items: center;
     padding: 0 5px;
     height: 16px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     border: none;
     font-size: 10px;
     font-weight: 600;
@@ -1459,7 +1460,7 @@
     gap: 5px;
     background: var(--bg-raised);
     padding: 1px 8px 1px 6px;
-    border-radius: 20px;
+    border-radius: var(--radius-sm);
     font-size: 12px;
     color: var(--text-dim);
     border: 1px solid var(--border-soft);
@@ -1486,7 +1487,7 @@
     color: color-mix(in oklab, var(--net) var(--net-ink, 100%), var(--text));
     background: color-mix(in oklab, var(--net) 14%, transparent);
     padding: 2px 8px;
-    border-radius: 20px;
+    border-radius: var(--radius-sm);
   }
   .source-acc {
     display: inline-flex;
@@ -1559,7 +1560,7 @@
     font-size: 11px;
     font-weight: 600;
     padding: 2px 8px;
-    border-radius: 99px;
+    border-radius: var(--radius-sm);
     background: color-mix(in oklab, #0ea5e9 14%, transparent);
     border: 1px solid color-mix(in oklab, #0ea5e9 34%, transparent);
     color: color-mix(in oklab, #0ea5e9 75%, var(--text));
@@ -1885,7 +1886,7 @@
     flex: none;
     margin-left: 2px;
     padding: 1px 8px;
-    border-radius: 99px;
+    border-radius: var(--radius-sm);
     font-size: 11.5px;
     font-weight: 550;
     color: var(--text-dim);
@@ -2682,7 +2683,7 @@
     bottom: 8px;
     transform: translateX(-50%);
     padding: 2px 9px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: rgb(0 0 0 / 0.65);
     color: #fff;
     font-size: 11.5px;
@@ -3069,7 +3070,7 @@
   .pics-unfold {
     padding: 2px 8px;
     border: 0;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: none;
     color: var(--text-faint);
     font: inherit;
@@ -3203,7 +3204,7 @@
     flex: 1 1 auto;
     width: 1.5px;
     min-height: 8px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: color-mix(in oklab, var(--text) 18%, transparent);
     transition: background 120ms ease;
   }
@@ -3305,7 +3306,7 @@
     min-height: 24px;
     background: var(--bg-raised);
     border: 1px solid var(--border);
-    border-radius: 20px;
+    border-radius: var(--radius-sm);
     padding: 1px 9px;
     font-size: 13px;
     line-height: 1;
@@ -3966,7 +3967,7 @@
     margin: 0 0 6px;
     padding: 3px 10px;
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: var(--bg-raised);
     color: var(--text-dim);
     font-size: 12px;
@@ -4186,7 +4187,7 @@
   .gif-chip {
     font-size: 12.5px;
     padding: 3px 10px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     border: 1px solid var(--border);
     color: var(--text-dim);
   }
@@ -4288,7 +4289,7 @@
     min-height: 32px;
     padding: 0 14px;
     border: 0;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: none;
     color: var(--text-dim);
     font: inherit;
@@ -4387,7 +4388,7 @@
   .forum-tag {
     font-size: 11.5px;
     padding: 1px 7px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: var(--bg-hover, var(--border-soft));
     color: var(--text-dim);
   }
@@ -5489,7 +5490,7 @@
   .job-pill {
     margin-left: auto;
     padding: 1px 8px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: var(--bg-raised);
     color: var(--text-dim);
     font-size: 11.5px;
@@ -5862,7 +5863,7 @@
         min-width: 0;
         gap: 2px;
         padding: 2px 2px 2px 14px;
-        border-radius: 22px;
+        border-radius: 10px;
       }
     .composer-row .composer-box textarea {
         padding: 8px 0;
@@ -6251,7 +6252,7 @@
     align-items: center;
     gap: 6px;
     padding: 6px 12px;
-    border-radius: 999px;
+    border-radius: var(--radius);
     background: var(--bg-raised);
     border: 1px solid var(--border-soft);
     font-size: 12px;
@@ -6267,7 +6268,7 @@
     align-items: center;
     gap: 8px;
     padding: 8px 14px;
-    border-radius: 999px;
+    border-radius: var(--radius);
     background: var(--accent-fill);
     color: var(--on-accent);
     font-weight: 600;
@@ -6392,7 +6393,7 @@
     max-width: 100%;
     padding: 4px 10px 4px 6px;
     border: 1px solid var(--border);
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     color: inherit;
   }
   /* The box's list of operators, values and recent searches (SearchBox.tsx). */
@@ -6489,7 +6490,7 @@
     gap: 6px;
     margin: 8px auto;
     padding: 6px 12px;
-    border-radius: 999px;
+    border-radius: var(--radius);
     background: var(--accent-soft);
     color: var(--text);
     font-size: 13px;
@@ -7313,7 +7314,7 @@
     align-items: center;
     gap: 5px;
     padding: 3px 8px;
-    border-radius: 99px;
+    border-radius: var(--radius-sm);
     background: var(--accent-soft);
     color: var(--text);
     font-size: 12.5px;
@@ -7561,7 +7562,7 @@
     z-index: var(--z-base);
     display: inline-flex;
     padding: 3px 4px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: var(--bg-raised);
     box-shadow: 0 0 0 2px var(--bg-sidebar);
     color: var(--text-dim);
@@ -7867,6 +7868,7 @@
     box-shadow: 0 2px 10px rgb(0 0 0 / 0.18);
   }
   .pf-avatar.square {
+    /* ui-check: large profile avatar squircle */
     border-radius: 32px;
   }
   .pf-avatar .avatar-net {
@@ -7912,6 +7914,7 @@
     transition: opacity 0.12s;
   }
   .pf-avatar-edit.square .pf-avatar-over {
+    /* ui-check: large profile avatar edit overlay */
     border-radius: 27px;
   }
   .pf-avatar-edit:focus-visible .pf-avatar-over {
@@ -7975,7 +7978,7 @@
     font-size: 11.5px;
     font-weight: 600;
     padding: 2px 8px;
-    border-radius: 20px;
+    border-radius: var(--radius-sm);
     color: var(--text-dim);
     background: var(--bg-hover);
   }
@@ -9376,7 +9379,7 @@
     display: flex;
     padding: 1px 16px;
     border: 1px solid var(--border);
-    border-radius: 22px;
+    border-radius: var(--radius-sm);
     background: var(--bg-input);
     color: var(--text);
   }
@@ -10049,7 +10052,7 @@
     inset: 50% auto auto 50%;
     transform: translate(-50%, -50%);
     padding: 4px 10px;
-    border-radius: 999px;
+    border-radius: var(--radius-sm);
     background: rgb(0 0 0 / 0.6);
     color: #fff;
     font-size: 12px;

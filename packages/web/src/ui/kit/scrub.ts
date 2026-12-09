@@ -143,6 +143,25 @@ export function startOfLocalDay(ts: number): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
+/** Parse `"YYYY-MM-DD"` into local midnight epoch ms, or null if empty/invalid. */
+export function parseLocalISODate(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const d = new Date(y, mo, day);
+  if (d.getFullYear() !== y || d.getMonth() !== mo || d.getDate() !== day) return null;
+  return d.getTime();
+}
+
+/** Format local day timestamp into `"YYYY-MM-DD"`. */
+export function formatLocalISODate(dayStartMs: number): string {
+  const d = new Date(dayStartMs);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
 export function addLocalDays(dayStartMs: number, days: number): number {
   const d = new Date(dayStartMs);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime();
