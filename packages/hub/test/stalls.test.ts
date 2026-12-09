@@ -330,7 +330,7 @@ describe('the identities that are you', () => {
         expect(steps).toContain('SEARCH i USING INDEX identity_person (person_id=?)');
         expect(steps.some((d) => /^SCAN i\b/.test(d))).toBe(false);
       }
-      expect([...selfIdentities(store.db)]).toEqual([store.accounts()[0].self_identity]);
+      expect([...selfIdentities(store.db)]).toEqual([store.accounts()[0].self_identity!]);
     } finally {
       store.db.close();
       rmSync(dir, { recursive: true, force: true });

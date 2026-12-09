@@ -54,7 +54,7 @@ describe('pickAccount', () => {
     expect(pickAccount(store, on, both)).toBe(a.id);
     expect(reads.some((s) => s.includes('FROM message'))).toBe(false);
     online.clear();
-    expect([a.id, b.id]).toContain(pickAccount(store, on, both));
+    expect([a.id, b.id]).toContain(pickAccount(store, on, both)!);
     expect(pickAccount(store, on, 'cnv_nowhere')).toBeNull();
   });
 });

@@ -151,7 +151,7 @@ test('join and ask need join, friend follow and contact need connect, message ne
 });
 
 test("a list holds every relationship but the two that are not one: someone asking you, and nobody", () => {
-  expect([...LINK_RELATIONSHIPS].sort()).toEqual(Object.keys(RELATIONSHIP_LABEL).filter((r) => r !== 'requesting' && r !== 'stranger').sort());
+  expect<string[]>([...LINK_RELATIONSHIPS].sort()).toEqual(Object.keys(RELATIONSHIP_LABEL).filter((r) => r !== 'requesting' && r !== 'stranger').sort());
   expect(LINK_RELATIONSHIPS.map((r) => REMOVE_LABEL[r])).toEqual(['Remove friend', 'Cancel request', 'Unblock', 'Remove contact', 'Unfollow']);
 });
 

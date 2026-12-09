@@ -10,7 +10,7 @@ import { db, stateMock } from './fixtures/state.ts';
 // The page's address, as a signal: a view shown for one visit ends when it moves away. One for the whole process: a
 // rerun of this file keeps the stream.ts it loaded first, which watches the first run's.
 const g = globalThis as { streamTestRoute?: Signal<{ view: string; conv?: string }> };
-const route = (g.streamTestRoute ??= signal({ view: 'inbox' }));
+const route = (g.streamTestRoute ??= signal<{ view: string; conv?: string }>({ view: 'inbox' }));
 mock.module('../src/state.ts', () => ({ ...stateMock(), route }));
 const { channelView, channelViews, chipDefault, headBefore, setChannelView, showCardsOnce, streamConvIds, viewLabel } = await import('../src/stream.ts');
 

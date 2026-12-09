@@ -7,7 +7,7 @@ export interface StubState {
   /** What `self` answers; null: the manager does not know this app (401). */
   self: { grants?: { interface: string; kinds: string[] | null }[]; requests?: { interface: string; kinds?: string[] | null; state?: string }[] } | null;
   registered: { requests: { interface: string }[] }[];
-  asked: { interface: string }[][];
+  asked: Record<string, unknown>[][];
   client: AccountsClient | null;
   calls: { account: string; op: string; input: Record<string, unknown> }[];
   /** The manager's administration the hub asked for (a restart after a gap). */
@@ -54,7 +54,7 @@ export async function self() {
   return stub.self;
 }
 
-export async function requestAccess(_url: string, _app: string, _token: string, requests: { interface: string }[]) {
+export async function requestAccess(_url: string, _app: string, _token: string, requests: Record<string, unknown>[]) {
   stub.asked.push(requests);
   return {};
 }

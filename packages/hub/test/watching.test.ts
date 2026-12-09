@@ -237,7 +237,7 @@ describe('the notifier holds a push back', () => {
       delivery: { listDue: () => true, conversationDue: () => true, plan: () => planOut, inUse: () => true },
       server: { notify: (ev) => live.push(ev), warm: async () => {}, watched: (cid) => cid === 'mth_open', watchedOnPhone: () => false },
     });
-    n.mail({ threadId: 'mth_open', messageId: 'mml_1', title: 'Sub', body: 'hi', reasons: [], level: 'digest', importance: 0.8, addressed: false, look: {} });
+    n.mail({ accountId: 'acc_mail', threadId: 'mth_open', messageId: 'mml_1', title: 'Sub', body: 'hi', reasons: [], level: 'digest', importance: 0.8, addressed: false, look: { network: 'email' } });
     await n.last;
     expect(calls).toHaveLength(0);
     expect(skips()).toEqual([{ message_id: 'mml_1', conversation_id: 'mth_open', why: 'watched' }]);

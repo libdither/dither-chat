@@ -20,24 +20,22 @@ import {
 
 function fixture(): { graph: P.PeopleGraph; time: P.GraphTime } {
   const graph: P.PeopleGraph = {
-    accounts: [
-      { id: 'acc-d', network: 'discord', label: 'd', color: '#5865F2' },
-      { id: 'acc-s', network: 'signal', label: 's', color: '#3A76F0' },
-    ],
+    members: true,
+    accounts: ['acc-d', 'acc-s'],
     me: { name: 'You' },
     people: [
-      { id: 'p-alice', name: 'Alice', networks: ['discord', 'signal'], dm: [0, 1], friend: [0], places: 2 },
-      { id: 'p-bob', name: 'Bob', networks: ['discord'], dm: [0], friend: [], places: 1 },
-      { id: 'p-cara', name: 'Cara', networks: ['discord'], dm: [], friend: [], places: 1 },
-      { id: 'p-dan', name: 'Dan', networks: ['signal'], dm: [1], friend: [1], places: 1 },
-      { id: 'p-erin', name: 'Erin', networks: ['discord'], dm: [], friend: [], places: 1 },
-      { id: 'p-oneway', name: 'OneWay', networks: ['discord'], dm: [0], friend: [], places: 0 },
+      { id: 'p-alice', name: 'Alice', networks: ['discord', 'signal'], dm: [0, 1], friend: [0] },
+      { id: 'p-bob', name: 'Bob', networks: ['discord'], dm: [0], friend: [] },
+      { id: 'p-cara', name: 'Cara', networks: ['discord'], dm: [], friend: [] },
+      { id: 'p-dan', name: 'Dan', networks: ['signal'], dm: [1], friend: [1] },
+      { id: 'p-erin', name: 'Erin', networks: ['discord'], dm: [], friend: [] },
+      { id: 'p-oneway', name: 'OneWay', networks: ['discord'], dm: [0], friend: [] },
     ],
     places: [
-      { id: 'pl-guild', kind: 'space', name: 'Guild', network: 'discord', accounts: [0], members: 4 },
-      { id: 'pl-crew', kind: 'group', name: 'Crew', network: 'signal', accounts: [1], members: 3 },
+      { id: 'pl-guild', kind: 'space', name: 'Guild', network: 'discord', accounts: [0] },
+      { id: 'pl-crew', kind: 'group', name: 'Crew', network: 'signal', accounts: [1] },
     ],
-    edges: [0, 0, 1, 0, 2, 0, 4, 0, 0, 1, 3, 1],
+    links: [0, 0, 1, 1, 0, 1, 2, 0, 1, 4, 0, 1, 0, 1, 1, 3, 1, 1],
   };
 
   // Helper to pack 12 tenths-of-minutes: [direct, group, resp, voice] x 3 windows (all, 1yr, 2mo)

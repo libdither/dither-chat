@@ -37,7 +37,7 @@ function start(db: Database, fake: FakeMailBackend) {
   const ops = mailOps(hub);
   ops.coalesceMs = 0;
   ops.pollMs = 20;
-  const filed: { action: string; threadIds: string[]; undone?: boolean }[] = [];
+  const filed: { accountId: string; action: string; threadIds: string[]; undone?: boolean }[] = [];
   hub.on('filed', (e) => filed.push(e));
   hub.start();
   return { hub, ops, filed, st: hub.store };
@@ -189,7 +189,7 @@ describe('shown at once, pending until the server answers', () => {
   });
 
   test('a server that does not say the new id: the next changes pass finds it, and the message is kept', async () => {
-    const { fake, st, ops } = await world({ seed, opts: { moveIds: 'null' } });
+    const { st, ops } = await world({ seed, opts: { moveIds: 'null' } });
     const before = msg(st, '<n1@x>');
     ops.move({ threadIds: [before.thread_id], to: 'archive' });
     await clock.wait(ops.idle());

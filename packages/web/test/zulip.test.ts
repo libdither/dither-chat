@@ -67,9 +67,9 @@ test('a resolved topic shows its name without the ✔, and Zulip says topics and
 });
 
 test("a Zulip channel's and topic's menus say topics", () => {
-  expect(threadConvEntries(design).map((e) => e.label)).toEqual(['New Topic', 'Resolved Topics']);
+  expect(threadConvEntries(design).map((e) => ('label' in e ? e.label : undefined))).toEqual(['New Topic', 'Resolved Topics']);
   const followed = { ...topic('Color Tokens', 'color%20tokens'), thread: { following: ['z1'], notFollowing: [], notify: 'all' } as unknown as P.ThreadView };
-  expect(threadConvEntries(followed).map((e) => e.label)).toEqual(['Unfollow Topic', 'Topic Notifications']);
+  expect(threadConvEntries(followed).map((e) => ('label' in e ? e.label : undefined))).toEqual(['Unfollow Topic', 'Topic Notifications']);
 });
 
 test("local time: in their zone, with how far it is from yours; nothing for a zone the browser does not know", () => {

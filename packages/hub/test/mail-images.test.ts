@@ -117,7 +117,7 @@ describe('the proxy', () => {
     const proxy = new ImageProxy({ dir: dir(), lookup, fetch: up.fetch });
     const r = await proxy.serve('https://img.example/logo.png');
     expect(r.status).toBe(200);
-    expect(new Uint8Array(await r.arrayBuffer())).toEqual(PNG);
+    expect<Uint8Array>(new Uint8Array(await r.arrayBuffer())).toEqual(PNG);
     expect(r.headers.get('content-type')).toBe('image/png');
     expect(r.headers.get('x-content-type-options')).toBe('nosniff');
     expect(r.headers.get('content-security-policy')).toStartWith('sandbox;');

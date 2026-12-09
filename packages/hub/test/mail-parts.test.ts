@@ -195,7 +195,7 @@ describe('parts and files', () => {
     expect(r.status).toBe(200);
     expect(r.headers.get('content-type')).toBe('image/png');
     expect(r.headers.get('content-security-policy')).toStartWith('sandbox;');
-    expect(new Uint8Array(await r.arrayBuffer())).toEqual(PNG);
+    expect<Uint8Array>(new Uint8Array(await r.arrayBuffer())).toEqual(PNG);
     // Kept: the second time does not ask the server.
     const asked = fake.calls.filter((c) => c.op === 'mail.attachment').length;
     await get(`/api/mail/messages/${id}/cid/sketch%40x`);
