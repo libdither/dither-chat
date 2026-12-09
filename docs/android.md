@@ -399,19 +399,23 @@ These live in the web app, so the PWA gets them too.
    sight, and after the reload the new worker serves its own cache. A new deploy shows up one start later (or at
    the bar), not on the first start after it.
 
-   The worker uses tiered precaching (`vite.config.ts` stamps `PRECACHE` in `sw.js`): on `install` it atomically
-   precaches only the **critical app shell** (`index.html`, `manifest.webmanifest`, icons, entry/startup JS and CSS,
-   and the `Timeline` + `prefetch` closures — ~1.4 MB raw, ~424 KB gzip) into `dither-shell-<build>`, so booting the
-   app and reading/replying in chats offline works on the first start after a deploy without blocking SW install or
-   update on heavy lazy chunks (`pdf.worker`, TipTap, CodeMirror, noVNC, Lottie, jsQR, lazy panes/routes). On-demand
-   hashed `/assets/*` chunks load cache-first into a per-build runtime cache (`dither-assets-<build>`) on first fetch;
-   on deploy, already-cached unchanged lazy chunks are carried forward locally (never fetching from the network) while
-   obsolete chunks are dropped when older caches are deleted on activate.
-   A new build's worker copies each unchanged hashed shell file (`/assets/`) from an older build's shell or runtime
-   asset cache instead of downloading it, since a hashed name never changes content; `index.html`, the manifest and the
-   icons are fetched fresh. Older `dither-shell-*` and `dither-assets-*` caches are deleted only once the new worker
-   activates: an install that cannot get a critical shell file fails, and the build in use stays.
-   `scripts/check-offline.ts` checks this in CI ([testing.md](testing.md#startup)).
+   The worker uses two-tier precaching (`vite.config.ts` stamps `PRECACHE` and `LAZY` in `sw.js`): on `install` it
+   atomically precaches only the **critical app shell** (`index.html`, `manifest.webmanifest`, icons, entry/startup JS
+   and CSS, `Timeline` plus its non-heavy dynamic imports for reading/replying in chats, `prefetch`, and the
+   picture-send path `pack*`/`pack.worker*`/`jpegtran*.wasm` — ~1.8 MB raw, ~547 KB gzip) into `dither-shell-<build>`,
+   so booting the app and reading, replying, or queuing photos offline works immediately on the first start after a
+   deploy without blocking SW install or update on heavy optional libraries (`pdf.worker`, `PdfView`, TipTap,
+   CodeMirror, noVNC, Lottie, jsQR, emoji catalog) or lazy panes/routes. Remaining built assets (`__LAZY__`) load
+   cache-first into a per-build runtime cache (`dither-assets-<build>`) on demand AND fill via a non-blocking
+   background pass after `activate` in bounded batches (concurrency 4, skipping already-cached entries and silently
+   ignoring offline/network failures to retry on reconnect or demand). Once online briefly after activation, the SW
+   holds the full build so unvisited lazy screens work offline and on stale tabs after a later deploy.
+   On deploy, unchanged hashed shell files are copied locally from older `dither-shell-*` or `dither-assets-*` caches
+   while `index.html`, the manifest and icons are fetched fresh; already-cached unchanged lazy chunks are carried
+   forward locally from both older `dither-assets-*` and `dither-shell-*` caches on `install` and once more on
+   `activate` (preserving lazy chunks fetched while the new worker was waiting) before older caches are deleted. An
+   install that cannot get a critical shell file fails and keeps the build in use; `scripts/check-offline.ts` checks
+   both tiers in CI ([testing.md](testing.md#startup)).
 
    If the app's script or one it imports still cannot load, `index.html` does not leave the logo up for good: it
    asks the hub (`/api/health`) again when the network comes back and after 1 s, then twice as long each time up to

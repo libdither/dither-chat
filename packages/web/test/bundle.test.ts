@@ -58,7 +58,7 @@ test('the build', () => {
   expect(output.some((o) => o.type === 'chunk' && o.isEntry)).toBe(true);
 });
 
-test('the service worker precaches only the critical app shell, leaving heavy lazy chunks on demand', () => {
+test('the service worker precaches only the critical app shell, leaving heavy lazy chunks in LAZY', () => {
   const sw = readFileSync(join(out, 'sw.js'), 'utf8');
   const stamped = sw.match(/const PRECACHE = '(.*)';/)?.[1];
   const lazyStamped = sw.match(/const LAZY = '(.*)';/)?.[1];
@@ -72,15 +72,34 @@ test('the service worker precaches only the critical app shell, leaving heavy la
   const html = readFileSync(join(out, 'index.html'), 'utf8');
   const linked = [...html.matchAll(/(?:href|src)="(\/[^"]+)"/g)].map((m) => m[1]);
   expect(linked).toContain('/icon.svg');
-  // Critical shell: index.html, manifest, icons, entry/startup JS & CSS, and Timeline (reading/replying offline).
+  // Critical shell: index.html, manifest, icons, entry/startup JS & CSS, Timeline + its non-heavy dynamic imports,
+  // prefetch, and the picture-send path (pack*, pack.worker*, jpegtran*.wasm).
   expect(precache).toEqual(expect.arrayContaining(['/index.html', '/manifest.webmanifest', '/icon-192.png', ...linked]));
   const timelineChunks = output
     .filter((o) => o.type === 'chunk' && /[\\/]src[\\/]ui[\\/]Timeline\.tsx$/.test(o.facadeModuleId ?? ''))
     .map((o) => `/${o.fileName}`);
   expect(timelineChunks.length).toBeGreaterThan(0);
   expect(precache).toEqual(expect.arrayContaining(timelineChunks));
-  // Heavy lazy feature chunks and lazy panes/routes must NOT block SW install; they belong in the on-demand LAZY manifest.
-  const heavyLazy = [/pdf\.worker/, /PdfView-/, /MailEditor-/, /\/code-/, /\/rfb-/, /lottie_light/, /jsQR/, /jpegtran/, /\/native-/, /FeedView-/, /GraphView-/, /Settings-/];
+  const criticalOffline = [
+    /\/Stream-.*\.js$/,
+    /\/Panel-.*\.js$/,
+    /\/Poll-.*\.js$/,
+    /\/Rich-.*\.js$/,
+    /\/SystemChanges-.*\.js$/,
+    /\/MentionPicker-.*\.js$/,
+    /\/ChipLayer-.*\.js$/,
+    /\/HistoryCard-.*\.js$/,
+    /\/pack-.*\.js$/,
+    /\/pack\.worker-.*\.js$/,
+    /\/jpegtran-.*\.wasm$/,
+  ];
+  for (const re of criticalOffline) {
+    expect(written.some((f) => re.test(f))).toBe(true);
+    expect(precache.some((f) => re.test(f))).toBe(true);
+    expect(lazy.some((f) => re.test(f))).toBe(false);
+  }
+  // Heavy optional chunks and lazy panes/routes must NOT block SW install; they belong in the background LAZY manifest.
+  const heavyLazy = [/pdf\.worker/, /PdfView-/, /MailEditor-/, /\/code-/, /\/rfb-/, /lottie_light/, /jsQR/, /\/native-/, /FeedView-/, /GraphView-/, /Settings-/];
   for (const re of heavyLazy) {
     expect(written.some((f) => re.test(f))).toBe(true);
     expect(precache.some((f) => re.test(f))).toBe(false);
@@ -88,7 +107,7 @@ test('the service worker precaches only the critical app shell, leaving heavy la
   }
   const precacheAssets = precache.filter((f) => f.startsWith('/assets/'));
   expect([...precacheAssets, ...lazy].sort()).toEqual([...written].sort());
-  expect(precache.length).toBeLessThan(written.length / 3);
+  expect(precacheAssets.length).toBeLessThan(written.length / 2);
   expect(precache.every((f) => !f.endsWith('.map'))).toBe(true);
   expect(sw).toMatch(/const BUILD = '[0-9a-f]{12}';/);
 });

@@ -395,7 +395,9 @@ function AppInner() {
   // The panes left out of the first load (LazyPane.tsx): a conversation's at once, the rest at idle a little later; a
   // tap or key before the data is in starts a conversation's.
   useEffect(() => {
-    if (loaded.value) (adoptOpened(), preloadPanes());
+    if (!loaded.value) return;
+    adoptOpened();
+    return preloadPanes();
   }, [loaded.value]);
   useEffect(whenTouched, []);
 

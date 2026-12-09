@@ -1,8 +1,8 @@
-// Offline shell, updates and push. The critical app shell is precached on install into this build's shell cache, so
-// starting the app and reading/replying in chats never waits on the network; heavy lazy chunks load on demand into a
-// per-build runtime asset cache. Live data is the page's business (its snapshot, then the hub). Each build gets its own
-// caches, and a new build reaches the page through the update flow in pwa.ts. The build fills in the two placeholders
-// (vite.config.ts).
+// Offline shell, updates and push. On install, the critical app shell is precached atomically into this build's shell
+// cache so starting the app and reading/replying/sending photos in chats never waits on the network; after activate,
+// remaining lazy chunks fill into a per-build runtime asset cache in the background without blocking startup or updates.
+// Live data is the page's business (its snapshot, then the hub). Each build gets its own caches, and a new build reaches
+// the page through the update flow in pwa.ts. The build fills in the three placeholders (vite.config.ts).
 const BUILD = '__BUILD__';
 const PRECACHE = '__PRECACHE__';
 const LAZY = '__LAZY__';
@@ -10,7 +10,10 @@ const CACHE = `dither-shell-${BUILD}`;
 const ASSETS = `dither-assets-${BUILD}`;
 const SHELL_URLS = PRECACHE.startsWith('[') ? [...new Set(['/index.html', '/manifest.webmanifest', ...JSON.parse(PRECACHE)])] : ['/index.html', '/manifest.webmanifest'];
 const SHELL_SET = new Set(SHELL_URLS);
-const LAZY_SET = new Set(LAZY.startsWith('[') ? JSON.parse(LAZY) : []);
+const LAZY_URLS = LAZY.startsWith('[') ? JSON.parse(LAZY) : [];
+const LAZY_SET = new Set(LAZY_URLS);
+/** Bounded concurrency for best-effort background fill of __LAZY__ after activate. */
+const LAZY_CONCURRENCY = 4;
 
 // Pictures the hub serves (/media/, /emoji/), kept across builds in a cache of their own and served from it first. A
 // signed media path stands for one stored URL for good, and the hub keeps that URL's bytes (server.ts mediaSigner,
@@ -23,8 +26,8 @@ const MEDIA_INDEX_PATH = '/__media_index__';
 const MEDIA_ITEM = 512 * 1024;
 const MEDIA_BYTES = 64 * 1024 * 1024;
 const MEDIA_COUNT = 4000;
-/** Flush the persisted media index after this many updates. */
-const TRIM_EVERY = 25;
+/** Debounce delay before persisting order-only read-hit LRU updates (avoids rewriting the index while scrolling). */
+const MEDIA_FLUSH_MS = 10_000;
 /** Bounded batch size for one-time index rebuild or cold-start reconciliation. */
 const REBUILD_BATCH = 64;
 
@@ -52,13 +55,23 @@ self.addEventListener('install', (e) => {
   // No skipWaiting: the page asks for it (pwa.ts), since old pages may still load old chunks.
 });
 // Only once this build's shell cache is whole (an install that could not fill it fails, and the build in use stays) do
-// the older builds' shell and runtime asset caches go.
+// the older builds' shell and runtime asset caches go. Run a final local carryLazy pass first so any lazy chunk fetched
+// by an old tab while this worker was waiting is preserved, then kick off a non-blocking background fill of __LAZY__.
 self.addEventListener('activate', (e) => {
   const old = (k) =>
     (k.startsWith('dither-shell-') && k !== CACHE) ||
     (k.startsWith('dither-assets-') && k !== ASSETS) ||
     (k.startsWith('dither-media-') && k !== MEDIA && k !== MEDIA_META);
-  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter(old).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(
+    carryLazy()
+      .then(() => caches.keys())
+      .then((ks) => Promise.all(ks.filter(old).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+      .then(() => {
+        // Do not return warmLazy() to waitUntil: background lazy fill must never stall activate or startup.
+        void warmLazy();
+      }),
+  );
 });
 
 /**
@@ -97,14 +110,16 @@ async function fillShell(urls) {
 }
 
 /**
- * Copies already-cached unchanged lazy hashed assets from older builds' runtime caches into this build's ASSETS cache,
- * strictly locally (never hitting the network and never failing install). Obsolete lazy chunks from older builds are
- * omitted and dropped when activate deletes the older caches.
+ * Copies already-cached unchanged lazy hashed assets from older builds' runtime and shell caches into this build's
+ * ASSETS cache, strictly locally (never hitting the network and never failing install or activate). Obsolete lazy chunks
+ * from older builds are omitted and dropped when activate deletes the older caches.
  */
 async function carryLazy() {
   if (!LAZY_SET.size) return;
   try {
-    const olderKeys = (await caches.keys()).filter((k) => k.startsWith('dither-assets-') && k !== ASSETS);
+    const olderKeys = (await caches.keys()).filter(
+      (k) => (k.startsWith('dither-assets-') && k !== ASSETS) || (k.startsWith('dither-shell-') && k !== CACHE),
+    );
     if (!olderKeys.length) return;
     let dst = null;
     const copied = new Set();
@@ -114,14 +129,70 @@ async function carryLazy() {
       for (const req of await o.keys()) {
         const p = req.url.startsWith('http') ? new URL(req.url).pathname : req.url;
         if (!LAZY_SET.has(p) || copied.has(p)) continue;
+        dst ??= await caches.open(ASSETS);
+        if (await dst.match(p)) {
+          copied.add(p);
+          continue;
+        }
         const hit = await o.match(req);
         if (!hit) continue;
-        dst ??= await caches.open(ASSETS);
-        if (!(await dst.match(p))) await dst.put(p, hit);
+        await dst.put(p, hit);
         copied.add(p);
       }
     }
   } catch {}
+}
+
+let lazyFill = null;
+let lazyDone = false;
+
+/**
+ * Best-effort background fill of missing `__LAZY__` entries into `ASSETS` in bounded batches. Never blocks `install` or
+ * `activate`, skips anything already cached (or carried from an older build), and silently ignores offline/network
+ * failures so a later trigger or on-demand fetch can fill what was missed.
+ */
+function warmLazy() {
+  if (lazyDone || !LAZY_URLS.length) {
+    lazyDone = true;
+    return Promise.resolve({ ok: true, cached: LAZY_URLS.length, total: LAZY_URLS.length, failed: 0 });
+  }
+  if (lazyFill) return lazyFill;
+  lazyFill = (async () => {
+    let cached = 0;
+    let failed = 0;
+    try {
+      const c = await caches.open(ASSETS);
+      let idx = 0;
+      const worker = async () => {
+        while (idx < LAZY_URLS.length) {
+          const u = LAZY_URLS[idx++];
+          try {
+            if (await c.match(u)) {
+              cached++;
+              continue;
+            }
+            const res = await fetch(new Request(u, { cache: 'default' }));
+            if (res.ok && res.status === 200) {
+              await c.put(u, res);
+              cached++;
+            } else {
+              failed++;
+            }
+          } catch {
+            failed++;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(LAZY_CONCURRENCY, LAZY_URLS.length) }, worker));
+      if (failed === 0) lazyDone = true;
+    } catch {
+      failed = LAZY_URLS.length - cached;
+    } finally {
+      lazyFill = null;
+    }
+    return { ok: failed === 0, cached, total: LAZY_URLS.length, failed };
+  })();
+  return lazyFill;
 }
 // Typing into a notification is a Chromium extension, not in the Notifications standard. Elsewhere there is no way to
 // read what was typed, so it is not offered there at all and the notification opens the conversation as usual.
@@ -142,7 +213,25 @@ self.addEventListener('message', (e) => {
   // An open page without push hands its notifications here, so they look the same as pushed ones.
   if (e.data?.t === 'notify' && e.data.d) e.waitUntil(show(e.data.d));
   // The hub's accounts, after each catch-up (pwa.ts): pictures fetched through one that left go from this device too.
-  if (e.data?.t === 'keepAccounts' && Array.isArray(e.data.ids)) e.waitUntil(keepAccounts(e.data.ids));
+  // If background lazy fill previously missed entries while offline, resume it non-blockingly once online again.
+  if (e.data?.t === 'keepAccounts' && Array.isArray(e.data.ids)) {
+    e.waitUntil(keepAccounts(e.data.ids));
+    if (!lazyDone && LAZY_URLS.length) void warmLazy();
+  }
+  // Sign-out / 401 (login.ts): drop the in-memory media LRU index and cancel any pending flush so stale URLs cannot be written back.
+  if (e.data?.t === 'mediaCleared') {
+    mediaEpoch++;
+    cancelMediaFlush();
+    e.waitUntil(withMediaLock(() => resetMediaState()));
+  }
+  // Wait for or trigger background fill of __LAZY__ (e.g. from tests); `waitOnly: true` joins an active fill without starting one.
+  if (e.data?.t === 'warmLazy') {
+    const port = e.ports?.[0] ?? e.source;
+    const done = e.data.waitOnly
+      ? (lazyFill ?? Promise.resolve({ ok: lazyDone || !LAZY_URLS.length, cached: lazyDone ? LAZY_URLS.length : 0, total: LAZY_URLS.length, failed: 0 }))
+      : warmLazy();
+    e.waitUntil(done.then((status) => port?.postMessage({ t: 'warmLazyDone', ...status })));
+  }
 });
 
 self.addEventListener('fetch', (e) => {
@@ -214,8 +303,28 @@ function keepable(res) {
 // trims stay O(1) / O(excess) instead of matching thousands of entries on every trim. All mutations run single-flight.
 let mediaIndex = null;
 let mediaBytes = 0;
-let mediaDirty = 0;
+let mediaPersisted = false;
+let mediaNeedsSave = false;
+let mediaEpoch = 0;
+let mediaFlushTimer = null;
 let mediaLock = Promise.resolve();
+let kept = '';
+
+function cancelMediaFlush() {
+  if (mediaFlushTimer !== null) {
+    clearTimeout(mediaFlushTimer);
+    mediaFlushTimer = null;
+  }
+}
+
+function resetMediaState() {
+  cancelMediaFlush();
+  mediaIndex = null;
+  mediaBytes = 0;
+  mediaPersisted = false;
+  mediaNeedsSave = false;
+  kept = '';
+}
 
 function withMediaLock(fn) {
   const run = mediaLock.then(fn, fn);
@@ -245,32 +354,77 @@ async function matchMediaSizes(c, urls) {
   return out;
 }
 
+/**
+ * Persists `idx` to MEDIA_META. Verifies MEDIA (and MEDIA_META, if previously persisted) still exist before writing
+ * so a sign-out or Clear-Site-Data deletion can never have stale previous-session URLs written back from memory.
+ */
 async function saveMediaIndex(idx) {
+  cancelMediaFlush();
   try {
+    if (typeof caches.has === 'function') {
+      if (!(await caches.has(MEDIA))) {
+        resetMediaState();
+        return;
+      }
+      if (mediaPersisted && !(await caches.has(MEDIA_META))) {
+        resetMediaState();
+        return;
+      }
+    }
     const meta = await caches.open(MEDIA_META);
     await meta.put(
       mediaMetaRequest(),
       new Response(JSON.stringify({ v: 1, entries: [...idx.entries()] }), { headers: { 'content-type': 'application/json' } }),
     );
+    mediaPersisted = true;
+    mediaNeedsSave = false;
   } catch {}
+}
+
+/** Debounces order-only LRU updates from read hits so scrolling cached images does not rewrite MEDIA_META repeatedly. */
+function scheduleMediaFlush(epoch) {
+  cancelMediaFlush();
+  mediaFlushTimer = setTimeout(() => {
+    mediaFlushTimer = null;
+    void withMediaLock(async () => {
+      if (epoch !== mediaEpoch || !mediaIndex) return;
+      await saveMediaIndex(mediaIndex);
+    });
+  }, MEDIA_FLUSH_MS);
 }
 
 /**
  * Loads the persisted LRU index once per worker lifetime and lazily reconciles any drift against `c.keys()` (e.g., an
  * abrupt kill before the last batch flushed, browser eviction, or a first upgrade from an unindexed media cache).
+ * Verifies the backing caches still exist before trusting an in-memory index across sign-out / external clears.
  * `skipUrl` avoids redundantly matching an entry whose size the caller is about to record.
  */
 async function ensureMediaIndex(c, skipUrl) {
-  if (mediaIndex) return mediaIndex;
+  if (mediaIndex) {
+    if (typeof caches.has === 'function') {
+      const hasMedia = await caches.has(MEDIA);
+      const hasMeta = mediaPersisted ? await caches.has(MEDIA_META) : true;
+      if (!hasMedia || !hasMeta) resetMediaState();
+      else return mediaIndex;
+    } else {
+      return mediaIndex;
+    }
+  }
   const idx = new Map();
   let total = 0;
   let parsed = null;
   try {
-    const meta = await caches.open(MEDIA_META);
-    const stored = await meta.match(mediaMetaRequest());
-    if (stored) {
-      const data = await stored.clone().json();
-      if (data && data.v === 1 && Array.isArray(data.entries)) parsed = data.entries;
+    const hasMeta = typeof caches.has === 'function' ? await caches.has(MEDIA_META) : true;
+    if (hasMeta) {
+      const meta = await caches.open(MEDIA_META);
+      const stored = await meta.match(mediaMetaRequest());
+      if (stored) {
+        const data = await stored.clone().json();
+        if (data && data.v === 1 && Array.isArray(data.entries)) {
+          parsed = data.entries;
+          mediaPersisted = true;
+        }
+      }
     }
   } catch {}
 
@@ -302,7 +456,7 @@ async function ensureMediaIndex(c, skipUrl) {
         total += sz;
       }
     }
-    if (drifted) mediaDirty = TRIM_EVERY;
+    if (drifted) mediaNeedsSave = true;
   } else {
     const toScan = [];
     for (const k of keys) if (k.url !== skipUrl) toScan.push(k.url);
@@ -310,7 +464,7 @@ async function ensureMediaIndex(c, skipUrl) {
       idx.set(u, sz);
       total += sz;
     }
-    if (keys.length) mediaDirty = TRIM_EVERY;
+    if (keys.length) mediaNeedsSave = true;
   }
 
   mediaIndex = idx;
@@ -320,78 +474,111 @@ async function ensureMediaIndex(c, skipUrl) {
 
 /** Evicts least-recently-used entries until within both MEDIA_COUNT and MEDIA_BYTES: O(excess), zero cache.match(). */
 async function trimMedia(c, idx, forceSave = false) {
+  let evicted = false;
   while (idx.size > MEDIA_COUNT || mediaBytes > MEDIA_BYTES) {
     const oldest = idx.keys().next().value;
     if (oldest === undefined) break;
     const sz = idx.get(oldest) ?? 0;
     idx.delete(oldest);
     mediaBytes = Math.max(0, mediaBytes - sz);
+    evicted = true;
     await c.delete(oldest).catch(() => {});
   }
-  if (forceSave || mediaDirty >= TRIM_EVERY) {
-    mediaDirty = 0;
+  if (forceSave || evicted || mediaNeedsSave) {
     await saveMediaIndex(idx);
   }
 }
 
-async function recordMedia(url, size) {
+async function recordMedia(url, size, epoch) {
   return withMediaLock(async () => {
+    if (epoch !== mediaEpoch) return;
+    if (typeof caches.has === 'function' && !(await caches.has(MEDIA))) {
+      resetMediaState();
+      return;
+    }
     const c = await caches.open(MEDIA);
     const idx = await ensureMediaIndex(c, url);
+    if (epoch !== mediaEpoch) return;
     if (idx.has(url)) {
       mediaBytes = Math.max(0, mediaBytes - idx.get(url));
       idx.delete(url);
     }
     idx.set(url, size);
     mediaBytes += size;
-    mediaDirty++;
-    await trimMedia(c, idx, false);
+    await trimMedia(c, idx, true);
   });
 }
 
-async function touchMedia(url, res) {
+async function touchMedia(url, res, epoch) {
   const fallbackSize = Number(res?.headers.get('content-length') ?? 0) || 0;
   return withMediaLock(async () => {
+    if (epoch !== mediaEpoch) return;
+    if (typeof caches.has === 'function' && !(await caches.has(MEDIA))) {
+      resetMediaState();
+      return;
+    }
     const c = await caches.open(MEDIA);
     const idx = await ensureMediaIndex(c);
-    const sz = idx.has(url) ? idx.get(url) : fallbackSize;
-    if (idx.has(url)) idx.delete(url);
+    if (epoch !== mediaEpoch) return;
+    const existed = idx.has(url);
+    const sz = existed ? idx.get(url) : fallbackSize;
+    if (existed) idx.delete(url);
     else mediaBytes += sz;
     idx.set(url, sz);
-    if (++mediaDirty >= TRIM_EVERY) {
-      mediaDirty = 0;
-      await saveMediaIndex(idx);
+    // If an unindexed entry was discovered (or cold-start reconciliation repaired drift), trim if over limit and save.
+    if (!existed || mediaNeedsSave) {
+      if (idx.size > MEDIA_COUNT || mediaBytes > MEDIA_BYTES) await trimMedia(c, idx, true);
+      else await saveMediaIndex(idx);
+      return;
     }
+    // Order-only read hit: debounce persistence instead of rewriting the full JSON index every N reads.
+    scheduleMediaFlush(epoch);
   });
 }
 
 async function media(e) {
-  const c = await caches.open(MEDIA);
-  const hit = await c.match(e.request);
-  if (hit) {
-    const touch = touchMedia(e.request.url, hit).catch(() => {});
-    if (typeof e.waitUntil === 'function') e.waitUntil(touch);
-    return hit;
+  const epoch = mediaEpoch;
+  const hasMedia = typeof caches.has === 'function' ? await caches.has(MEDIA) : true;
+  let c = null;
+  if (hasMedia) {
+    c = await caches.open(MEDIA);
+    const hit = await c.match(e.request);
+    if (hit) {
+      const touch = touchMedia(e.request.url, hit, epoch).catch(() => {});
+      if (typeof e.waitUntil === 'function') e.waitUntil(touch);
+      return hit;
+    }
+  } else if (mediaIndex) {
+    void withMediaLock(() => {
+      if (epoch === mediaEpoch) resetMediaState();
+    });
   }
   const res = await fetch(e.request);
-  if (keepable(res)) {
+  if (keepable(res) && epoch === mediaEpoch) {
     const size = Number(res.headers.get('content-length') ?? 0) || 0;
-    const keep = c
-      .put(e.request, res.clone())
-      .then(() => recordMedia(e.request.url, size))
-      .catch(() => {});
+    const keep = (async () => {
+      if (epoch !== mediaEpoch) return;
+      const dst = c ?? (await caches.open(MEDIA));
+      if (epoch !== mediaEpoch) return;
+      await dst.put(e.request, res.clone());
+      await recordMedia(e.request.url, size, epoch);
+    })().catch(() => {});
     if (typeof e.waitUntil === 'function') e.waitUntil(keep);
   }
   return res;
 }
 
-let kept = '';
 /** Drops every kept picture fetched through an account (the signed path's `?a=`) that is not one of `ids`. */
 async function keepAccounts(ids) {
   const key = [...ids].sort().join(',');
   if (key === kept) return;
   const live = new Set(ids);
   await withMediaLock(async () => {
+    if (typeof caches.has === 'function' && !(await caches.has(MEDIA))) {
+      resetMediaState();
+      kept = key;
+      return;
+    }
     const c = await caches.open(MEDIA);
     const idx = await ensureMediaIndex(c).catch(() => null);
     let removed = 0;
@@ -406,8 +593,7 @@ async function keepAccounts(ids) {
         }
       }
     }
-    if (removed && idx) {
-      mediaDirty = 0;
+    if ((removed || mediaNeedsSave) && idx) {
       await saveMediaIndex(idx);
     }
     kept = key;

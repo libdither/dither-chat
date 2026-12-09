@@ -19,7 +19,9 @@ const PRELOAD_AFTER_MS = 3000;
 
 const soon: (() => Promise<unknown>)[] = [];
 const later: (() => Promise<unknown>)[] = [];
+const laterStarted = new Set<() => Promise<unknown>>();
 let scheduled = false;
+let stopLater: (() => void) | null = null;
 
 let soonStarted = false;
 /** Starts loading the panes wanted soon (a conversation), at once: the data is in, or a first tap or key came first. */
@@ -29,20 +31,45 @@ function loadSoon() {
   for (const p of soon) void p().catch(() => {});
 }
 
+function pumpLater() {
+  const remaining = later.filter((p) => !laterStarted.has(p));
+  if (!remaining.length) return;
+  let deferred = false;
+  for (const p of remaining) {
+    inTurn(() => {
+      if (!scheduled || updateReady.value || laterStarted.has(p)) return;
+      if (!connectionAllows()) {
+        if (!deferred) {
+          deferred = true;
+          stopLater?.();
+          stopLater = schedulePreload(pumpLater, PRELOAD_AFTER_MS, () => scheduled && !updateReady.value);
+        }
+        return;
+      }
+      laterStarted.add(p);
+      void p().catch(() => {
+        laterStarted.delete(p);
+      });
+    });
+  }
+}
+
 /**
  * Called once the hub's data is in (App.tsx): the conversation's chunk loads at once, the rest a few seconds later,
- * each in an idle moment of its own, when the connection allows background preloads (not Save-Data, cellular, 2G, or
- * offline). A tap or key before then starts the conversation's too (`whenTouched`).
+ * each in an idle moment of its own, when the connection allows background preloads (online, not Save-Data, not 2G).
+ * If deferred while offline or on 2G/Save-Data, re-arms automatically when connectivity recovers. Returns a dispose
+ * function for unmount cleanup. A tap or key before then starts the conversation's too (`whenTouched`).
  */
-export function preloadPanes() {
-  if (scheduled || typeof window === 'undefined') return;
+export function preloadPanes(): () => void {
+  if (scheduled || typeof window === 'undefined') return () => {};
   scheduled = true;
   loadSoon();
-  schedulePreload(
-    () => later.forEach((p) => inTurn(() => !updateReady.value && connectionAllows() && void p().catch(() => {}))),
-    PRELOAD_AFTER_MS,
-    () => !updateReady.value,
-  );
+  stopLater = schedulePreload(pumpLater, PRELOAD_AFTER_MS, () => scheduled && !updateReady.value);
+  return () => {
+    scheduled = false;
+    stopLater?.();
+    stopLater = null;
+  };
 }
 
 /** Until the data is in: the first pointer down or key starts the conversation's chunk (App.tsx, at mount). */

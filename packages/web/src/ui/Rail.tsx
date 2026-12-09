@@ -317,15 +317,33 @@ export function inboxMenu(): MenuSpec {
  */
 function useMailChunk() {
   useEffect(() => {
-    let cancel = () => {};
-    const stop = schedulePreload(
-      () => (cancel = whenIdle(() => !updateReady.value && connectionAllows() && db.mail.access.state !== 'off' && void preloadMail().catch(() => {}), 3000)),
-      3000,
-      () => !updateReady.value && db.mail.access.state !== 'off',
-    );
-    return () => {
+    let cancelIdle = () => {};
+    let stop = () => {};
+    let disposed = false;
+    const may = () => !disposed && !updateReady.value && db.mail.access.state !== 'off';
+    const arm = () => {
       stop();
-      cancel();
+      stop = schedulePreload(
+        () => {
+          cancelIdle();
+          cancelIdle = whenIdle(() => {
+            if (!may()) return;
+            if (!connectionAllows()) {
+              arm();
+              return;
+            }
+            void preloadMail().catch(() => {});
+          }, 3000);
+        },
+        3000,
+        may,
+      );
+    };
+    arm();
+    return () => {
+      disposed = true;
+      stop();
+      cancelIdle();
     };
   }, []);
 }

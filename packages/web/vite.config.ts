@@ -7,38 +7,87 @@ import { defineConfig, type Plugin, type Rollup } from 'vite';
 
 /**
  * Critical lazy roots that must still work offline immediately after a deploy without waiting on the hub:
- * - Timeline.tsx: opening, reading, and replying in chats offline;
- * - prefetch.ts: tiny (~3.5 KB) module unconditionally imported on boot by main.tsx -> startAhead().
- * Everything else (pdf.worker, TipTap, CodeMirror, noVNC, Lottie, jsQR, lazy panes/routes) loads on demand into the
- * service worker's runtime asset cache instead of blocking SW install/update.
+ * - Timeline.tsx: opening, reading, and replying in chats offline (plus its non-heavy dynamic imports);
+ * - prefetch.ts: tiny (~3.5 KB) module unconditionally imported on boot by main.tsx -> startAhead();
+ * - progressive/pack.ts: picture-send path (pack*, pack.worker*, jpegtran*.wasm) so queuing a photo offline works.
  */
-const CRITICAL_LAZY_ROOTS = [/[\\/]src[\\/]ui[\\/]Timeline\.tsx$/, /[\\/]src[\\/]prefetch\.ts$/];
+const CRITICAL_STATIC_ROOTS = [/[\\/]src[\\/]prefetch\.ts$/, /[\\/]src[\\/]progressive[\\/]pack\.ts$/];
+const CRITICAL_DYNAMIC_ROOTS = [/[\\/]src[\\/]ui[\\/]Timeline\.tsx$/];
+
+/**
+ * Heavy optional chunks/libraries that must never block SW install/update even if reachable via dynamic import
+ * (e.g. Timeline -> SystemChanges -> HistoryCard -> qrscan -> jsQR). They still fill in the background via __LAZY__.
+ */
+const HEAVY_OPTIONAL_EXCLUDES = [
+  /pdf\.worker/i,
+  /PdfView-/,
+  /MailEditor-/,
+  /(?:^|[\\/])code-/,
+  /(?:^|[\\/])rfb-/,
+  /lottie_light/,
+  /jsQR/,
+  /@emoji-mart[\\/]data/,
+  /(?:^|[\\/])native-/,
+];
 
 type ChunkWithMeta = Rollup.OutputChunk & { viteMetadata?: { importedCss?: Set<string>; importedAssets?: Set<string> } };
 
-/** Collects `roots` and their transitive static imports, CSS, and directly referenced assets (never dynamic imports). */
-function staticClosure(bundle: Rollup.OutputBundle, roots: string[]): string[] {
+function isHeavyOptional(fileName: string, item: Rollup.OutputChunk | Rollup.OutputAsset | undefined): boolean {
+  const facade = item?.type === 'chunk' ? (item.facadeModuleId ?? '') : '';
+  return HEAVY_OPTIONAL_EXCLUDES.some((re) => re.test(fileName) || (facade && re.test(facade)));
+}
+
+/** Collects referenced assets inside an emitted worker JS asset (e.g. pack.worker-*.js -> jpegtran-*.wasm). */
+function workerAssetRefs(bundle: Rollup.OutputBundle, fileName: string, item: Rollup.OutputChunk | Rollup.OutputAsset | undefined): string[] {
+  if (item?.type !== 'asset' || !/\.m?js$/.test(fileName) || typeof item.source !== 'string') return [];
+  const refs: string[] = [];
+  for (const m of item.source.matchAll(/\/assets\/([^'"`\s)]+)/g)) {
+    const ref = `assets/${m[1]}`;
+    if (ref in bundle && !ref.endsWith('.map')) refs.push(ref);
+  }
+  return refs;
+}
+
+/**
+ * Collects `roots` and their transitive imports, CSS, and directly referenced assets (including assets fetched by
+ * critical worker scripts such as pack.worker -> jpegtran.wasm). When `followDynamic` is set, also walks
+ * `dynamicImports` except across `stopDynamicAt` (e.g. the startup chunk) and skips `HEAVY_OPTIONAL_EXCLUDES`.
+ */
+function assetClosure(
+  bundle: Rollup.OutputBundle,
+  roots: string[],
+  opts: { followDynamic?: boolean; stopDynamicAt?: Set<string> } = {},
+): string[] {
   const seen = new Set<string>();
   const stack = [...roots];
   while (stack.length) {
     const f = stack.pop()!;
     if (!f || f.endsWith('.map') || seen.has(f)) continue;
-    seen.add(f);
     const item = bundle[f];
-    if (item?.type !== 'chunk') continue;
+    if (opts.followDynamic && isHeavyOptional(f, item)) continue;
+    seen.add(f);
+    if (!item) continue;
+    if (item.type === 'asset') {
+      for (const ref of workerAssetRefs(bundle, f, item)) stack.push(ref);
+      continue;
+    }
     for (const imp of item.imports) stack.push(imp);
+    if (opts.followDynamic && !opts.stopDynamicAt?.has(f)) {
+      for (const dyn of item.dynamicImports) stack.push(dyn);
+    }
     const meta = (item as ChunkWithMeta).viteMetadata;
     if (meta?.importedCss) for (const css of meta.importedCss) seen.add(css);
-    if (meta?.importedAssets) for (const asset of meta.importedAssets) seen.add(asset);
+    if (meta?.importedAssets) for (const asset of meta.importedAssets) stack.push(asset);
   }
   return [...seen];
 }
 
 /**
- * Stamps sw.js with this build's id and tiered critical app shell, so every deploy gets a new worker and a new cache
- * without blocking SW install/update on heavy on-demand chunks (pdf.worker, TipTap, CodeMirror, noVNC, Lottie, jsQR,
- * lazy panes/routes). The critical shell holds index.html, manifest + icons, entry/startup JS & CSS, and the Timeline
- * closure so booting and reading/replying in chats offline always works (docs/android.md "Starting fast").
+ * Stamps sw.js with this build's id, tiered critical app shell (__PRECACHE__), and remaining built assets (__LAZY__).
+ * On install, the SW atomically precaches only the critical shell (index.html, manifest + icons, entry/startup JS & CSS,
+ * Timeline + its non-heavy dynamic imports, prefetch, and the picture-send path) so booting and reading/replying/sending
+ * photos offline works immediately after a deploy without blocking SW install/update on heavy optional chunks. After
+ * activate, sw.js fills __LAZY__ in the background without blocking startup (docs/android.md "Starting fast").
  */
 function serviceWorkerBuild(): Plugin {
   return {
@@ -62,12 +111,17 @@ function serviceWorkerBuild(): Plugin {
           }
         } catch {}
       }
-      const roots: string[] = [...htmlAssets];
+      const staticRoots: string[] = [...htmlAssets];
+      const dynamicRoots: string[] = [];
       for (const [fileName, item] of Object.entries(bundle)) {
         if (item.type !== 'chunk') continue;
-        if (item.isEntry || CRITICAL_LAZY_ROOTS.some((re) => re.test(item.facadeModuleId ?? ''))) roots.push(fileName);
+        const facade = item.facadeModuleId ?? '';
+        if (item.isEntry || CRITICAL_STATIC_ROOTS.some((re) => re.test(facade))) staticRoots.push(fileName);
+        if (CRITICAL_DYNAMIC_ROOTS.some((re) => re.test(facade))) dynamicRoots.push(fileName);
       }
-      const criticalAssets = staticClosure(bundle, roots).filter((f) => !f.endsWith('.map'));
+      const entryStatic = assetClosure(bundle, staticRoots);
+      const timelineCritical = assetClosure(bundle, dynamicRoots, { followDynamic: true, stopDynamicAt: new Set(entryStatic) });
+      const criticalAssets = [...new Set([...entryStatic, ...timelineCritical])].filter((f) => !f.endsWith('.map'));
       const shell = [...new Set(['index.html', 'manifest.webmanifest', ...linked, ...manifestIcons, ...criticalAssets])].filter((f) => existsSync(join(dir, f))).sort();
       const shellSet = new Set(shell);
       const lazy = Object.keys(bundle)
