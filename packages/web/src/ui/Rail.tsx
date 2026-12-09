@@ -4,6 +4,7 @@ import { Fragment } from 'preact';
 import { accountsNeedingYou, convTitle, directsOf, folderConvs, folderLeaves, people, inboxBadge, placePref, spaceUnread, sumUnread, netName, unreadOf, visibleConv, type RailEntry } from '../model.ts';
 import { db, go, markAllRead, patchPlaces, pref, rev, route, type Route } from '../state.ts';
 import { memo } from './memo.ts';
+import { updateReady } from '../pwa.ts';
 import { preloadMail } from './mail/lazy.tsx';
 import { preloadFeed } from './feed/lazy.tsx';
 import { calendarLink, calendarOn } from '../plans.ts';
@@ -316,7 +317,7 @@ export function inboxMenu(): MenuSpec {
 function useMailChunk() {
   useEffect(() => {
     let cancel = () => {};
-    const t = setTimeout(() => (cancel = whenIdle(() => db.mail.access.state !== 'off' && void preloadMail().catch(() => {}), 3000)), 3000);
+    const t = setTimeout(() => (cancel = whenIdle(() => !updateReady.value && db.mail.access.state !== 'off' && void preloadMail().catch(() => {}), 3000)), 3000);
     return () => {
       clearTimeout(t);
       cancel();

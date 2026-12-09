@@ -8,6 +8,7 @@
  */
 import type { FunctionComponent } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
+import { updateReady } from '../pwa.ts';
 import { inTurn } from '../slices.ts';
 import { Empty } from './bits.tsx';
 import { Loading } from './Loader.tsx';
@@ -35,7 +36,10 @@ export function preloadPanes() {
   if (scheduled || typeof window === 'undefined') return;
   scheduled = true;
   loadSoon();
-  setTimeout(() => later.forEach((p) => inTurn(() => void p().catch(() => {}))), PRELOAD_AFTER_MS);
+  setTimeout(() => {
+    if (updateReady.value) return;
+    later.forEach((p) => inTurn(() => !updateReady.value && void p().catch(() => {})));
+  }, PRELOAD_AFTER_MS);
 }
 
 /** Until the data is in: the first pointer down or key starts the conversation's chunk (App.tsx, at mount). */

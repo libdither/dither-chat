@@ -19,7 +19,26 @@ const TRIM_EVERY = 25;
 
 self.addEventListener('install', (e) => {
   const listed = PRECACHE.startsWith('[') ? JSON.parse(PRECACHE) : [];
-  e.waitUntil(fillShell([...new Set(['/index.html', '/manifest.webmanifest', ...listed])]));
+  const tasks = [fillShell([...new Set(['/index.html', '/manifest.webmanifest', ...listed])])];
+  // Static Routing API (Chromium 123+): send hub-owned API/control paths directly to the network without waking the
+  // worker. Besides skipping SW startup latency on API calls, this prevents background /api/sync or /api/usage
+  // requests from waking a stopping active worker during skipWaiting() activation.
+  if (typeof e.addRoutes === 'function') {
+    tasks.push(
+      Promise.resolve(
+        e.addRoutes([
+          { condition: { urlPattern: '/api/*' }, source: 'network' },
+          { condition: { urlPattern: '/voice/*' }, source: 'network' },
+          { condition: { urlPattern: '/demo/*' }, source: 'network' },
+          { condition: { urlPattern: '/calendar/*' }, source: 'network' },
+          { condition: { urlPattern: '/__device/*' }, source: 'network' },
+          { condition: { urlPattern: '/sw.js' }, source: 'network' },
+          { condition: { urlPattern: '/ca.crt' }, source: 'network' },
+        ]),
+      ).catch(() => {}),
+    );
+  }
+  e.waitUntil(Promise.all(tasks));
   // No skipWaiting: the page asks for it (pwa.ts), since old pages may still load old chunks.
 });
 // Only once this build's cache is whole (an install that could not fill it fails, and the build in use stays) do the
@@ -63,10 +82,16 @@ async function fillShell(urls) {
 const CAN_REPLY = typeof NotificationEvent !== 'undefined' && 'reply' in NotificationEvent.prototype;
 
 self.addEventListener('message', (e) => {
-  if (e.data === 'skipWaiting') e.waitUntil(self.skipWaiting());
+  // Do not pass skipWaiting()'s promise to e.waitUntil(): skipWaiting() resolves only after activation, while
+  // Chromium can defer activation while the waiting worker still has an in-flight extendable message event.
+  if (e.data === 'skipWaiting') void self.skipWaiting();
   // From a page out of sight (pwa.ts): only while no window of the app is in sight, so none is left on the old build.
   if (e.data?.t === 'skipWaiting' && e.data.unlessSeen)
-    e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => cs.some((c) => c.visibilityState === 'visible') || self.skipWaiting()));
+    e.waitUntil(
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+        if (!cs.some((c) => c.visibilityState === 'visible')) void self.skipWaiting();
+      }),
+    );
   if (e.data === 'canReply') e.source?.postMessage({ t: 'canReply', value: CAN_REPLY });
   // An open page without push hands its notifications here, so they look the same as pushed ones.
   if (e.data?.t === 'notify' && e.data.d) e.waitUntil(show(e.data.d));

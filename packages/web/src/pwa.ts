@@ -68,9 +68,9 @@ function step() {
   const quiet = !hidden && performance.now() - touched >= QUIET_MS;
   const s = nextStep({ waiting, stale, asked, hidden, quiet, busy: !asked && busy().length > 0 });
   updateReady.value = waiting || stale;
-  // Waiting for the page to be idle (a send on its way, a menu open, a hand on it), or for a tapped bar's skipWaiting
-  // to take effect: look again now and then.
-  if (s === 'offer' || (s === 'apply' && asked)) idleCheck ??= setInterval(step, 2000);
+  // Waiting for the page to be idle (a send on its way, a menu open, a hand on it), or for skipWaiting
+  // (including unlessSeen while another window is finishing hiding) to take effect: look again now and then.
+  if (s === 'offer' || s === 'apply') idleCheck ??= setInterval(step, 2000);
   else if (idleCheck) (clearInterval(idleCheck), (idleCheck = undefined));
   if (s === 'apply') {
     // From the bar or in sight, at once: the other windows of the app take it by the same rule once they are idle.
