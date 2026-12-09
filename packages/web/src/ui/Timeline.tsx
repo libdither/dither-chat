@@ -118,6 +118,7 @@ import { DisappearsMark, TimerLabel } from './Disappearing.tsx';
 import { useGrow } from './grow.ts';
 import { CameraView, SendScreen } from './Attach.tsx';
 import type { PanelTab } from './panel/Panel.tsx';
+import { captureFile } from '../device.ts';
 import { GifPicker, gifSend, mediaOffer, preloadStickers, StickerPicker, stickerInstaller, ViewOnceChip, VoiceButton } from './ComposerMedia.tsx';
 import type { GifPick } from './ComposerMediaParts.tsx';
 import { CAPTURE_ACCEPT, MEDIA_ACCEPT, opensSendScreen } from '../camera.ts';
@@ -134,7 +135,7 @@ import { AttachmentNote, ContactCards, MissingFiles, played, QuoteFallback, Repl
 import { attachmentMenu, conversationMenu, identityMenu, imageMenu, linkMenu, messageMenu, openAttachment, personMenu } from './menus.tsx';
 import { fileFacts, fileIcon, fileKind, openFileViewer, VIEWABLE } from '../files.ts';
 import { desk } from '../desk.ts';
-import { android } from '../android.ts';
+import { android, onNativeCamera } from '../android.ts';
 import { counting, markPainted, rendered } from '../perf.ts';
 import { memo } from './memo.ts';
 import { heldRequest } from '../requests.ts';
@@ -2158,6 +2159,17 @@ const loadPanels = () =>
       throw e;
     },
   ));
+type NativeCamMod = typeof import('./NativeCamera.tsx');
+let nativeCamMod: NativeCamMod | null = null;
+let loadingNativeCam: Promise<NativeCamMod> | null = null;
+const loadNativeCam = () =>
+  (loadingNativeCam ??= import('./NativeCamera.tsx').then(
+    (m) => (nativeCamMod = m),
+    (e) => {
+      loadingNativeCam = null;
+      throw e;
+    },
+  ));
 
 export function Composer({ targets, placeholder, reply, clearReply, disabledReason, routed, draft, post, also, full }: {
   targets: { convId: string; accountId?: string };
@@ -2195,8 +2207,10 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const capture = useRef<HTMLInputElement>(null);
   const [panelTab, setPanelTab] = useState<PanelTab>('photos');
   const [panelMod, setPanelMod] = useState(panels);
+  const [camMod, setCamMod] = useState(nativeCamMod);
   const panelUp = onPhone && !!panelMod && (panelOpen.value || panelShown.value > 0);
   const [camera, setCamera] = useState(false);
+  const useNativeCam = !!android?.hasCamera();
   const [review, setReview] = useState(false);
   // The tile tapped in the row, for the send screen to open at.
   const [reviewAt, setReviewAt] = useState<number | undefined>();
@@ -2481,7 +2495,25 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       openPanel();
     });
   };
+  useEffect(() => {
+    if (!useNativeCam) return;
+    return onNativeCamera((ev) => {
+      if (ev.t !== 'camera.systemResult' || !Array.isArray(ev.items) || !ev.items.length) return;
+      void Promise.all(ev.items.map((it: any) => captureFile(it).catch(() => null))).then((got) => {
+        const list = got.filter((f): f is File => !!f);
+        if (list.length) void addMedia(list);
+      });
+    });
+  }, [useNativeCam, place]);
   const openCamera = () => {
+    if (useNativeCam) {
+      closePanel(true);
+      void loadNativeCam().then((m) => {
+        setCamMod(m);
+        setCamera(true);
+      });
+      return;
+    }
     // No camera API at all: the system's camera, from this tap.
     if (!navigator.mediaDevices?.getUserMedia) return capture.current?.click();
     setCamera(true);
@@ -2809,17 +2841,33 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           }}
         />
       )}
-      {camera && (
-        <CameraView
-          onClose={() => setCamera(false)}
-          onFallback={() => capture.current?.click()}
-          onGallery={() => photos.current?.click()}
-          onShot={(f) => {
-            setCamera(false);
-            void addMedia([f]);
-          }}
-        />
-      )}
+      {camera &&
+        (useNativeCam && camMod ? (
+          <camMod.NativeCamera
+            files={att.files}
+            onAdd={(fs) => void addFiles(fs)}
+            onRemove={att.remove}
+            onReview={(k) => {
+              setReviewAt(k);
+              setReview(true);
+            }}
+            onSend={submit}
+            canSend={canSend}
+            onGallery={() => photos.current?.click()}
+            onClose={() => setCamera(false)}
+            viewOnce={viewOnce}
+          />
+        ) : (
+          <CameraView
+            onClose={() => setCamera(false)}
+            onFallback={() => capture.current?.click()}
+            onGallery={() => photos.current?.click()}
+            onShot={(f) => {
+              setCamera(false);
+              void addMedia([f]);
+            }}
+          />
+        ))}
       {review && onPhone && (
         <SendScreen
           files={att.files}
@@ -2839,6 +2887,16 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           network={conv?.network}
           start={reviewAt}
           actions={att.actions}
+          onStripExif={att.setStripExif}
+          onAddCamera={
+            useNativeCam
+              ? () => {
+                  setReview(false);
+                  setReviewAt(undefined);
+                  openCamera();
+                }
+              : undefined
+          }
         />
       )}
     </div>

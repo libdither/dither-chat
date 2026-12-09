@@ -1,8 +1,8 @@
 # The Android app
 
 `apps/android` is a small native shell around the same web app the hub serves. It exists for what a browser tab
-does badly on Android: starting fast, asking for permissions, keeping a call alive with the screen off, and push.
-The release APK is about 250 KB.
+does badly on Android: starting fast, asking for permissions, keeping a call alive with the screen off, native CameraX
+capture, and push. The release APK is about 2.3 MB.
 
 ## Design
 
@@ -18,6 +18,7 @@ Around the WebView:
 | Need | How |
 |---|---|
 | Microphone, camera | `WebChromeClient.onPermissionRequest`, only for the hub's origin, mapped to `RECORD_AUDIO` / `CAMERA` runtime permissions, asked when the page asks |
+| Native camera | `Camera.kt`: CameraX + CameraX Extensions (`PreviewView` in `TextureView` mode) mounted behind the transparent WebView, controlled over the bridge (`camera.*`, lazy `ui/NativeCamera.tsx`). Full-res stills, hardware video with pause/snapshot, zoom/lenses, tap-to-focus/exposure, Night/Portrait/HDR/Auto extensions, Ultra HDR where supported, volume-key shutter, saves full-EXIF `IMG_*`/`VID_*` to `DCIM/Camera`, plus one-tap jump to the system camera app with auto-attach on return ([uploads.md](uploads.md#on-a-phone)) |
 | Attachments | `onShowFileChooser` with the system picker, several files where the page allows it. Photos and videos open the system photo picker (Android 13+), and `capture` the camera app writing to a file of the app's own when the camera is allowed ([uploads.md](uploads.md#on-a-phone)) |
 | Links | Anything that is not the app's own page (other sites, downloads from elsewhere) opens in the system browser |
 | Photos and files | The message box's panel shows the phone's gallery and folders itself (`Device.kt`; [uploads.md](uploads.md), "The panel"): lists over the bridge, bytes at a private path under the hub's origin that the WebView answers before the network |

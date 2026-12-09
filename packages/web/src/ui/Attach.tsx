@@ -11,6 +11,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { baseType, clockOf, HOLD_MS, nextCamera, photoName, recorderType, videoName, type Cam } from '../camera.ts';
 import { bytes } from '../format.ts';
 import { useLayer } from '../phone.ts';
+import { isJpegFile } from '../upload.ts';
 import { viewer } from '../viewer.ts';
 import { displayNameOf, inspect, isAttachedVideo, splitNote, statusOf, Thumb, TransformBar, type Attached, type TransformActions } from './ComposerFiles.tsx';
 import { useGrow } from './grow.ts';
@@ -264,6 +265,10 @@ export function SendScreen(props: {
   start?: number;
   /** Hub-side shrink actions for oversized attachments. */
   actions?: TransformActions;
+  /** Toggle EXIF stripping for one JPEG attachment before sending. */
+  onStripExif?: (key: number, strip: boolean) => void;
+  /** Jump back to the camera to take another photo/video into this batch. */
+  onAddCamera?: () => void;
 }) {
   const { files, remove, text, onText, onSend, onClose } = props;
   const [at, setAt] = useState(() => Math.max(0, files.findIndex((f) => f.key === props.start)));
@@ -293,6 +298,7 @@ export function SendScreen(props: {
   const { status, why, pct } = statusOf(cur);
   const name = displayNameOf(cur);
   const isVideo = isAttachedVideo(cur);
+  const canToggleExif = !isVideo && !cur.transform && !cur.refused && isJpegFile(cur.file) && !!props.onStripExif;
   const canCompare = !isVideo && !!cur.localUrl && !!props.actions && (!!cur.transform || cur.file.size > 250 * 1024);
   // The picture viewer lives in the app, under this portal: while it is open from the photo, this steps aside.
   return createPortal(
@@ -302,6 +308,17 @@ export function SendScreen(props: {
           <Icon name="x" size={22} />
         </button>
         <span class="ss-title">{files.length > 1 ? `${i + 1} of ${files.length}` : name}</span>
+        {canToggleExif && (
+          <button
+            class={`btn ${cur.stripExif ? '' : 'ghost'} small`}
+            data-track="exif"
+            aria-pressed={!!cur.stripExif}
+            title={cur.stripExif ? 'Metadata (EXIF) will be stripped on send — tap to keep it' : 'Original metadata (EXIF) will be kept on send — tap to strip it'}
+            onClick={() => props.onStripExif!(cur.key, !cur.stripExif)}
+          >
+            {cur.stripExif ? 'EXIF off' : 'Keep EXIF'}
+          </button>
+        )}
         {canCompare && (
           <button class={`btn ${compare ? '' : 'ghost'} small`} data-track="compare quality" onClick={toggleCompare}>
             <Icon name="search" size={14} /> {compare ? 'Preview' : 'Loupe'}
@@ -371,6 +388,11 @@ export function SendScreen(props: {
           <button class="ss-add" data-track="add more" onClick={props.onAddMore} aria-label="Add photos or videos">
             <Icon name="plus" size={20} />
           </button>
+          {props.onAddCamera && (
+            <button class="ss-add" data-track="take more" onClick={props.onAddCamera} aria-label="Take another photo or video">
+              <Icon name="camera" size={20} />
+            </button>
+          )}
           {status === 'uploading' && files.length === 1 && (
             <span class="upload-bar ss-one-bar" role="progressbar" aria-label={`Uploading ${name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
               <span style={{ width: `${pct}%` }} />

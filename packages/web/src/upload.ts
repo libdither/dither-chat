@@ -235,9 +235,13 @@ async function turn(job: object, tier: number, signal: AbortSignal) {
   }
 }
 
-/** Makes a photo progressive before it uploads (progressive/pack.ts), loaded the first time a photo needs it. */
+/** Whether this file is a JPEG that the progressive packer / EXIF stripper acts on. */
+export const isJpegFile = (f: { name: string; type: string }) => f.type === 'image/jpeg' || /\.jpe?g$/i.test(f.name);
+
+/** Makes a photo progressive (and optionally strips EXIF) before it uploads (progressive/pack.ts), loaded on first use. */
 export type Packer = (file: Blob) => Promise<Packed | null>;
-const loadPacker: Packer = (f) => import('./progressive/pack.ts').then((m) => m.pack(f));
+export const packerFor = (stripExif: boolean): Packer => (f) => import('./progressive/pack.ts').then((m) => m.pack(f, undefined, { stripExif }));
+const loadPacker: Packer = packerFor(false);
 
 /**
  * One file's upload, as the composer and the outbox see it: progress as a signal, and a result that a send waits on.

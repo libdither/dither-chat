@@ -40,6 +40,33 @@ object Device {
     val token: String = ByteArray(18).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     private val work = Executors.newFixedThreadPool(2)
 
+    private sealed class CaptureEntry(val mime: String) {
+        class Content(val uri: Uri, mime: String) : CaptureEntry(mime)
+        class Local(val file: File, mime: String) : CaptureEntry(mime)
+    }
+
+    private val captures = object : LinkedHashMap<String, CaptureEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CaptureEntry>?) = size > 100
+    }
+    private var captureSeq = 0
+
+    @Synchronized
+    fun registerCapturedUri(uri: Uri, mime: String): String {
+        val id = "c${++captureSeq}"
+        captures[id] = CaptureEntry.Content(uri, mime)
+        return id
+    }
+
+    @Synchronized
+    fun registerCapturedFile(file: File, mime: String): String {
+        val id = "c${++captureSeq}"
+        captures[id] = CaptureEntry.Local(file, mime)
+        return id
+    }
+
+    @Synchronized
+    private fun getCaptured(id: String): CaptureEntry? = captures[id]
+
     /** Off the main thread; `done` gets the answer back on it. */
     fun run(activity: MainActivity, job: () -> JSONObject, done: (JSONObject) -> Unit) {
         work.execute {
@@ -233,6 +260,27 @@ object Device {
                         val mime = c.contentResolver.getType(uri) ?: "application/octet-stream"
                         val size = c.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1
                         ok(mime, c.contentResolver.openInputStream(uri) ?: return deny(404, "Not found"), size)
+                    }
+                }
+                "capture" -> {
+                    val cid = rest.getOrNull(2) ?: return deny(404, "Not found")
+                    val entry = getCaptured(cid) ?: return deny(404, "Not found")
+                    when (entry) {
+                        is CaptureEntry.Content -> {
+                            if (rest.getOrNull(3) == "thumb") {
+                                val b = c.contentResolver.loadThumbnail(entry.uri, Size(360, 360), null)
+                                val bytes = ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 82, it) }.toByteArray()
+                                ok("image/jpeg", ByteArrayInputStream(bytes), bytes.size.toLong(), cache = true)
+                            } else {
+                                val mime = c.contentResolver.getType(entry.uri) ?: entry.mime
+                                val size = c.contentResolver.openAssetFileDescriptor(entry.uri, "r")?.use { it.length } ?: -1
+                                ok(mime, c.contentResolver.openInputStream(entry.uri) ?: return deny(404, "Not found"), size)
+                            }
+                        }
+                        is CaptureEntry.Local -> {
+                            if (!entry.file.isFile) return deny(404, "Not found")
+                            ok(entry.mime, FileInputStream(entry.file), entry.file.length())
+                        }
                     }
                 }
                 "file" -> {

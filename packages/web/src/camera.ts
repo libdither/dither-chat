@@ -58,3 +58,25 @@ export const clockOf = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
+
+export type FlashMode = 'auto' | 'on' | 'off';
+export type TimerSec = 0 | 3 | 10;
+
+const MODE_LABELS: Record<string, string> = {
+  night: 'Night',
+  portrait: 'Portrait',
+  photo: 'Photo',
+  video: 'Video',
+  hdr: 'HDR',
+  auto: 'Auto',
+};
+
+export const modeLabel = (m: string) => MODE_LABELS[m] ?? m;
+
+export const zoomLabel = (ratio: number) => {
+  const r = Math.round(ratio * 10) / 10;
+  return `${Number.isInteger(r) ? r.toFixed(0) : r.toFixed(1)}×`;
+};
+
+export const nextFlash = (cur: FlashMode): FlashMode => (cur === 'auto' ? 'on' : cur === 'on' ? 'off' : 'auto');
+export const nextTimer = (cur: TimerSec): TimerSec => (cur === 0 ? 3 : cur === 3 ? 10 : 0);

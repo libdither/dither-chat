@@ -162,10 +162,14 @@ interface Prefs {
   unreadBadges?: 'dots' | 'counts' | 'off';
   /** Per-conversation toggle to collapse quieter messages into foldable runs (groups/channels). */
   collapseQuiet?: Record<string, boolean>;
+  /** Strip EXIF/XMP/comment metadata (keeping ICC colour profile and baking orientation) from JPEGs when sending (default on). */
+  stripExif: boolean;
+  /** Save photos and videos taken with the Android in-app camera to DCIM/Camera with full EXIF (default on). */
+  cameraSaveGallery: boolean;
 }
 export type { InboxFilter };
 const PREFS_KEY = 'dither-chat:prefs';
-const defaults: Prefs = { theme: 'dither-dark', themeDark: 'dither-dark', themeLight: 'dither-light', details: false, collapsed: {}, sendAs: {}, via: {}, notifications: false, skinTone: 0, directorySort: 'recency', pushEnabled: false, callMode: 'bridge', inboxFilter: 'all' };
+const defaults: Prefs = { theme: 'dither-dark', themeDark: 'dither-dark', themeLight: 'dither-light', details: false, collapsed: {}, sendAs: {}, via: {}, notifications: false, skinTone: 0, directorySort: 'recency', pushEnabled: false, callMode: 'bridge', inboxFilter: 'all', stripExif: true, cameraSaveGallery: true };
 function storedPrefs(): Prefs {
   const p = { ...defaults, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') };
   // The chips before the filter menu: People became Direct messages, and Unread is the New section, under All.

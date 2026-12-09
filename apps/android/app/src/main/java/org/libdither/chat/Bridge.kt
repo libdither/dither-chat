@@ -28,6 +28,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
                 // whether it keeps the keyboard's room itself.
                 proxy = replyProxy
                 activity.pageKeyboard = false
+                activity.nativeCamera?.close()
                 // What the old page played went with it.
                 activity.onMedia(JSONObject().put("state", "none"))
                 send(info())
@@ -89,6 +90,24 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
                 }
             }
             "locus" -> activity.onLocus(m.optString("conversationId").ifEmpty { null })
+            // Native CameraX + Extensions overlay behind the transparent WebView (Camera.kt).
+            "camera.open" -> activity.nativeCamera?.open(m)
+            "camera.close" -> activity.nativeCamera?.close()
+            "camera.rect" -> activity.nativeCamera?.setRect(m.optDouble("x"), m.optDouble("y"), m.optDouble("w"), m.optDouble("h"))
+            "camera.mode" -> activity.nativeCamera?.setMode(m.optString("mode"))
+            "camera.flip" -> activity.nativeCamera?.flip()
+            "camera.flash" -> activity.nativeCamera?.setFlash(m.optString("flash"))
+            "camera.torch" -> activity.nativeCamera?.setTorch(m.optBoolean("on"))
+            "camera.zoom" -> activity.nativeCamera?.setZoom(m.optDouble("ratio", 1.0).toFloat())
+            "camera.exposure" -> activity.nativeCamera?.setExposure(m.optInt("index", 0))
+            "camera.focus" -> activity.nativeCamera?.focus(m.optDouble("x", -1.0).toFloat(), m.optDouble("y", -1.0).toFloat(), m.optBoolean("lock", false))
+            "camera.settings" -> activity.nativeCamera?.updateSettings(m)
+            "camera.shoot" -> activity.nativeCamera?.shoot(m)
+            "camera.recordStart" -> activity.nativeCamera?.startRecording(m)
+            "camera.recordPause" -> activity.nativeCamera?.pauseRecording()
+            "camera.recordResume" -> activity.nativeCamera?.resumeRecording()
+            "camera.recordStop" -> activity.nativeCamera?.stopRecording()
+            "camera.system" -> activity.nativeCamera?.openSystemCamera()
         }
     }
 
@@ -113,7 +132,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             .put("distributors", distributors)
             .put("current", UnifiedPush.getAckDistributor(activity) ?: UnifiedPush.getSavedDistributor(activity) ?: JSONObject.NULL)
             .put("notifications", activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
-            .put("opens", JSONArray(listOf("app", "appInfo", "notifications", "notifications.clear", "file", "upload", "device") + (if (android.os.Build.VERSION.SDK_INT >= 30) listOf("keyboard") else emptyList())))
+            .put("opens", JSONArray(listOf("app", "appInfo", "notifications", "notifications.clear", "file", "upload", "device", "camera") + (if (android.os.Build.VERSION.SDK_INT >= 30) listOf("keyboard") else emptyList())))
             .put("device", Device.access(activity))
     }
 

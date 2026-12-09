@@ -9,7 +9,7 @@ import type * as P from '@dither-chat/protocol';
 import { CUT_WAITS, HOLD_SECONDS_DEFAULT, HOLD_SECONDS_MAX } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { cutSettings, loadCutSettings, setCutSettings } from '../cutsettings.ts';
-import { api, toast } from '../state.ts';
+import { api, pref, setPrefs, toast } from '../state.ts';
 
 const CHOICES = [0, 5, 10, 15, 20, 30, 60, HOLD_SECONDS_MAX];
 
@@ -101,6 +101,44 @@ export function SendingSettings() {
         {c?.afterMs === null
           ? 'Never: a message whose photos stopped partway waits for this phone, however long.'
           : `${QUALITY.find(([q]) => q === (c?.atLeast ?? 'fair'))![1]}: ${QUALITY.find(([q]) => q === (c?.atLeast ?? 'fair'))![2]}. Videos and other files never go half done: a message with one waits for the phone.`}
+      </p>
+      <div class="set-rule">
+        <span class="set-rule-label">Strip photo metadata (EXIF) when sending</span>
+        <div class="level-picker" role="group" aria-label="Strip photo metadata when sending">
+          {[true, false].map((v) => (
+            <button
+              key={String(v)}
+              class={`chip-btn ${pref('stripExif') === v ? 'on' : ''}`}
+              aria-pressed={pref('stripExif') === v}
+              data-track="settings: strip exif"
+              onClick={() => setPrefs({ stripExif: v })}
+            >
+              {v ? 'Strip EXIF' : 'Keep EXIF'}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p class="set-help">
+        Removes camera details, timestamps and location from sent JPEGs while keeping their colour profile and rotation. Saved copies in your gallery always keep their original EXIF, and you can flip this per photo before sending.
+      </p>
+      <div class="set-rule">
+        <span class="set-rule-label">Save camera photos and videos to gallery</span>
+        <div class="level-picker" role="group" aria-label="Save camera photos and videos to gallery">
+          {[true, false].map((v) => (
+            <button
+              key={String(v)}
+              class={`chip-btn ${pref('cameraSaveGallery') === v ? 'on' : ''}`}
+              aria-pressed={pref('cameraSaveGallery') === v}
+              data-track="settings: camera save gallery"
+              onClick={() => setPrefs({ cameraSaveGallery: v })}
+            >
+              {v ? 'Save to DCIM/Camera' : 'Do not save'}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p class="set-help">
+        On Android, saves shots from the in-app camera to DCIM/Camera with their full EXIF just like the phone’s own camera app (skipped for View once).
       </p>
     </section>
   );

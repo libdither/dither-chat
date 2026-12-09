@@ -133,6 +133,8 @@ export const android = port
       openFile(f: { url: string; name: string | null; mime: string | null }) {
         android!.send({ t: 'file', url: f.url, name: f.name, mime: f.mime });
       },
+      /** True when this Android build ships the native CameraX + Extensions camera overlay. */
+      hasCamera: () => !!android!.info.value?.opens.includes('camera'),
     }
   : null;
 
@@ -140,11 +142,18 @@ const waiters = new Map<string, (d: any) => void>();
 const byRid = new Map<number, (d: any) => void>();
 let rids = 0;
 const uploadListeners = new Set<(u: NativeUpload | null) => void>();
+const cameraListeners = new Set<(ev: any) => void>();
 
 /** Hear every upload report, the one-off `done` and `failed` included. Returns the way to stop. */
 export function onNativeUpload(fn: (u: NativeUpload | null) => void): () => void {
   uploadListeners.add(fn);
   return () => void uploadListeners.delete(fn);
+}
+
+/** Hear native CameraX bridge messages (`camera.state`, `camera.shot`, `camera.rec`, `camera.error`, `camera.key`, `camera.systemResult`). */
+export function onNativeCamera(fn: (ev: any) => void): () => void {
+  cameraListeners.add(fn);
+  return () => void cameraListeners.delete(fn);
 }
 
 function receive(d: any) {
@@ -218,6 +227,9 @@ function receive(d: any) {
     // The media notification's buttons, the lock screen's, a headset's (apps/android MediaService.kt).
     case 'media.do':
       if (['play', 'pause', 'stop', 'seek'].includes(d.action)) control(d.action, typeof d.to === 'number' ? d.to : undefined);
+      break;
+    default:
+      if (t.startsWith('camera.')) for (const fn of cameraListeners) fn(d);
       break;
   }
 }

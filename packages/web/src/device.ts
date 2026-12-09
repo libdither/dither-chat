@@ -47,6 +47,7 @@ export function device() {
 const base = () => `/__device/${device()?.token}`;
 export const thumbUrl = (id: string) => `${base()}/media/${id}/thumb`;
 const mediaUrl = (id: string) => `${base()}/media/${id}`;
+const captureUrl = (captureId: string) => `${base()}/capture/${captureId}`;
 const fileUrl = (path: string) => `${base()}/file?path=${encodeURIComponent(path)}`;
 
 export function listMedia(o: { album?: string | null; before?: string | null; limit?: number }) {
@@ -71,4 +72,5 @@ export async function asFile(url: string, name: string, mime?: string | null): P
 }
 
 export const mediaFile = (m: DeviceMedia) => asFile(mediaUrl(m.id), m.name, m.mime);
+export const captureFile = (c: { captureId: string; name: string; mime?: string | null }) => asFile(captureUrl(c.captureId), c.name, c.mime);
 export const deviceFile = (f: DeviceFile) => asFile(fileUrl(f.path), f.name, f.mime);
