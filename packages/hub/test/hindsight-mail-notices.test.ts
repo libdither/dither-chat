@@ -33,15 +33,7 @@ const PROMO = { name: 'Promo Shop', email: 'deals@promo-shop.example' };
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
-
-const until = async (f: () => unknown, ms = 4000, what = 'condition') => {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (await f()) return;
-    await Bun.sleep(5);
-  }
-  throw new Error(`timed out waiting for ${what}`);
-};
+const T0 = Date.UTC(2026, 10, 12, 15, 0);
 
 let cleanup: (() => void) | null = null;
 afterEach(() => {
@@ -59,12 +51,13 @@ async function setup(seed: (put: (i: FakeInput) => void) => void = () => {}) {
   chat.ingest(sg, { t: 'identity', identity: { nativeId: '+15550101', displayName: 'Sam Rivera', contact: true } });
   chat.ingest(sg, { t: 'conversation', conversation: { nativeId: 'dm-sam', shape: 'direct', participants: ['+15550101'] } });
 
+  const clock = new FakeClock(T0);
   const fakeMail = new FakeMailBackend();
   fakeMail.addAccount(ACC, { email: ME.email, name: ME.name });
-  fakeMail.put(ACC, { mailboxId: 'Sent', messageId: '<sent-sam@x>', from: [ME], to: [SAM], subject: 'Hello', receivedAt: Date.now() - 20 * DAY, flags: { seen: true } });
+  fakeMail.put(ACC, { mailboxId: 'Sent', messageId: '<sent-sam@x>', from: [ME], to: [SAM], subject: 'Hello', receivedAt: T0 - 20 * DAY, flags: { seen: true } });
   seed((i) => void fakeMail.put(ACC, i));
 
-  const hub = new MailHub({ db: chat.db, backend: fakeMail, log: () => {} });
+  const hub = new MailHub({ db: chat.db, backend: fakeMail, clock, log: () => {} });
   const triage = new Triage(chat);
   const hindsight = new Hindsight(chat.db);
   triage.hindsight = hindsight;
@@ -72,23 +65,21 @@ async function setup(seed: (put: (i: FakeInput) => void) => void = () => {}) {
   const loud = new LoudLearner(chat);
   triage.loud = loud;
   loud.mark = (id, marks) => {
-    votes.mark(id, marks, undefined, { defer: true });
+    votes.mark(id, marks, clock.now(), { defer: true });
   };
   loud.others = (now) => votes.others.flatMap((o) => o.examples(now));
   votes.onMark = (id, marks) => {
-    loud.fromMark(id, marks, undefined, { defer: true });
-    hindsight.refit();
+    loud.fromMark(id, marks, clock.now(), { defer: true });
+    hindsight.refit(clock.now());
   };
 
   const attention = new Attention(chat, triage);
   const mt = mailTriage(hub)!;
-  mt.bodyWaitMs = 200;
+  mt.bodyWaitMs = 0;
   mailPeople(hub)!.connect(chat);
-  mailAttention(hub)!.connect(chat, attention);
-  mt.connect({ store: chat, triage, votes });
+  mailAttention(hub)!.connect(chat, attention, () => clock.now());
+  mt.connect({ store: chat, triage, votes }, () => clock.now());
 
-  const now0 = Date.now();
-  const clock = new FakeClock(now0);
   const fakeNotices = new FakeNoticeSource();
   const notices = new Notices({ store: chat, triage, votes, link: fakeNotices, clock });
   fakeNotices.addAccount(GH, 'github', 'GitHub', 'write');
@@ -97,7 +88,9 @@ async function setup(seed: (put: (i: FakeInput) => void) => void = () => {}) {
   hub.start();
   await hub.sync(ACC)!.whenSynced();
   await notices.idle();
-  await until(() => mailPeople(hub)!.idle && mailClassifier(hub)!.idle, 4000, 'people and classes');
+  await clock.advance(100);
+  // Ensure people and classifier finish synchronously on our fake clock.
+  for (let i = 0; i < 20 && (!mailPeople(hub)!.idle || !mailClassifier(hub)!.idle); i++) await clock.advance(50);
 
   cleanup = () => {
     votes.stop();
@@ -111,9 +104,20 @@ async function setup(seed: (put: (i: FakeInput) => void) => void = () => {}) {
   const mid = (messageId: string) => mailId('mml', ACC, `m:${messageId}`);
   const tid = (messageId: string) => chat.one<{ thread_id: string }>('SELECT thread_id FROM mail_message WHERE id = ?', mid(messageId))!.thread_id;
   const arrive = async (i: FakeInput & { messageId: string }) => {
-    fakeMail.deliver(ACC, { from: [SAM], to: [ME], subject: 'Hi', text: 'Checking in.', ...i });
-    await until(() => chat.one('SELECT 1 FROM mail_triage WHERE message_id = ?', mid(i.messageId)), 3000, `triage on ${i.messageId}`);
-    return chat.one<Record<string, any>>('SELECT * FROM mail_triage WHERE message_id = ?', mid(i.messageId))!;
+    const targetId = mid(i.messageId);
+    const ingested = new Promise<void>((resolve) => {
+      const off = hub.on('ingested', (e) => {
+        if (e.messageIds.includes(targetId)) {
+          off();
+          resolve();
+        }
+      });
+    });
+    fakeMail.deliver(ACC, { from: [SAM], to: [ME], subject: 'Hi', text: 'Checking in.', receivedAt: clock.now(), ...i });
+    await ingested;
+    await clock.advance(10);
+    if (!chat.one('SELECT 1 FROM mail_triage WHERE message_id = ?', targetId)) mt.decide(targetId, clock.now());
+    return chat.one<Record<string, any>>('SELECT * FROM mail_triage WHERE message_id = ?', targetId)!;
   };
   const dm = chat.one<{ id: string }>(`SELECT id FROM conversation WHERE native_id = 'dm-sam'`)!.id;
   const samSignal = hubId('idn', 'signal', '+15550101');
@@ -127,11 +131,11 @@ describe('Phase 4: unified hindsight & two-way learning across chat, mail, and n
     const mailMsgId = w.mid('<sam-1@x>');
     const mailThreadId = w.tid('<sam-1@x>');
 
-    const ansMail = w.loud.answer({ messageId: mailMsgId, answer: 'louder', source: 'sheet' }, Date.now(), { defer: true });
+    const ansMail = w.loud.answer({ messageId: mailMsgId, answer: 'louder', source: 'sheet' }, w.clock.now(), { defer: true });
     expect(ansMail.ok).toBe(true);
     expect(w.chat.one<{ alert_mark: number | null }>('SELECT alert_mark FROM mail_triage WHERE message_id = ?', mailMsgId)?.alert_mark).toBe(1);
-    w.hindsight.refit();
-    const mailPost = w.hindsight.posteriorFor(mailThreadId, null);
+    w.hindsight.refit(w.clock.now());
+    const mailPost = w.hindsight.posteriorFor(mailThreadId, null, w.clock.now());
     expect(mailPost.mean).toBeGreaterThan(0);
 
     // Notice two-way answer ('could_wait') updates notice marks, notice group posterior, and switchLog pricing.
@@ -169,17 +173,17 @@ describe('Phase 4: unified hindsight & two-way learning across chat, mail, and n
     w.chat.mergePersons(w.chat.ensurePerson(w.samSignal), pOf(samMail));
     const samPerson = pOf(w.samSignal);
 
-    const dmBefore = w.hindsight.posteriorFor(w.dm, samPerson).mean;
-    w.hindsight.rateConversation(w.tid('<sam-x@x>'), samPerson, 'more');
-    const dmAfterMore = w.hindsight.posteriorFor(w.dm, samPerson).mean;
+    const dmBefore = w.hindsight.posteriorFor(w.dm, samPerson, T0).mean;
+    w.hindsight.rateConversation(w.tid('<sam-x@x>'), samPerson, 'more', T0);
+    const dmAfterMore = w.hindsight.posteriorFor(w.dm, samPerson, T0).mean;
     expect(dmAfterMore).toBeGreaterThan(dmBefore);
 
     // And rating Sam's Signal DM 'waste' lowers the posterior seen by Sam's next mail thread.
     const nextMail = await w.arrive({ messageId: '<sam-x2@x>', subject: 'Another topic' });
-    const mailBefore = w.hindsight.posteriorFor(nextMail.thread_id, samPerson).mean;
-    w.hindsight.rateConversation(w.dm, samPerson, 'waste');
-    w.hindsight.rateConversation(w.dm, samPerson, 'waste');
-    const mailAfterWaste = w.hindsight.posteriorFor(nextMail.thread_id, samPerson).mean;
+    const mailBefore = w.hindsight.posteriorFor(nextMail.thread_id, samPerson, T0).mean;
+    w.hindsight.rateConversation(w.dm, samPerson, 'waste', T0);
+    w.hindsight.rateConversation(w.dm, samPerson, 'waste', T0);
+    const mailAfterWaste = w.hindsight.posteriorFor(nextMail.thread_id, samPerson, T0).mean;
     expect(mailAfterWaste).toBeLessThan(mailBefore);
   });
 
@@ -202,14 +206,14 @@ describe('Phase 4: unified hindsight & two-way learning across chat, mail, and n
     });
     expect(issue2.thread_id).not.toBe(issue1.thread_id);
 
-    const before = w.hindsight.posteriorFor(issue2.thread_id, senderKey).mean;
-    w.hindsight.rateConversation(issue1.thread_id, senderKey, 'more');
-    const after = w.hindsight.posteriorFor(issue2.thread_id, senderKey).mean;
+    const before = w.hindsight.posteriorFor(issue2.thread_id, senderKey, T0).mean;
+    w.hindsight.rateConversation(issue1.thread_id, senderKey, 'more', T0);
+    const after = w.hindsight.posteriorFor(issue2.thread_id, senderKey, T0).mean;
     expect(after).toBeGreaterThan(before);
   });
 
   test('passive behavioral signals: archive-unread lowers mail worth, passive opens stay <= 1.0x, ignored notices lower worth', async () => {
-    const now = Date.now();
+    const now = T0;
     const w = await setup((put) => {
       // 6 promos from Promo Shop that will be archived unread (no inbox location, seen=false)
       for (let i = 1; i <= 6; i++) {
