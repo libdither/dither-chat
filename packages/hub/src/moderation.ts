@@ -9,6 +9,7 @@ import type * as P from '@dither-chat/protocol';
 import { memberLabelProblem, modActionProblem, modRefusal, modVerb, NETWORK_META, reactionClearProblem, spanLabel, VOICE_MOD_OPS } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { dropPreviews } from './sendextras.ts';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Kind = P.AboutTarget['kind'];
@@ -282,7 +283,7 @@ export class Moderation {
   async route(req: Request, url: URL, path: string): Promise<Response | null> {
     if (!Moderation.handles(path)) return null;
     const method = req.method;
-    const body = async <T>() => (await req.json().catch(() => ({}))) as T;
+    const body = <T>() => readJsonBody<T>(req);
     // A write is the owner's click on the hub's own page: a browser sends Origin, and the server has refused any other site's.
     const fromPage = () => {
       if (!req.headers.get('origin')) throw new ModerationError('This is done from the app itself', 403);

@@ -14,6 +14,7 @@ import { interfaceTrouble, mailPlatform, mailPreview, parseMailList, parseWithLi
 import { mailId } from '@dither-chat/protocol/ids';
 import type * as M from '@dither-chat/protocol/mail-iface';
 import { ACCOUNT_COLORS } from '../store.ts';
+import { deleteMailAccountRows } from '../store/account-delete.ts';
 import { syncSchemaColumns } from '../schemasync.ts';
 import { MAIL_LIMITS } from './limits.ts';
 import { normalizeSubject, placeMessage, type ThreadInfo, type ThreadLookup } from './thread.ts';
@@ -425,19 +426,10 @@ export class MailStore {
     })();
   }
 
-  /** Everything of an account: its mail, mailboxes, threads. */
+  /** Everything of an account: its mail, mailboxes, threads, drafts, outbox, triage, ops, and refs. */
   deleteAccount(id: string) {
     const threads = this.all<{ id: string }>('SELECT id FROM mail_thread WHERE account_id = ?', id).map((r) => r.id);
-    this.db.transaction(() => {
-      this.run('DELETE FROM mail_body WHERE message_id IN (SELECT id FROM mail_message WHERE account_id = ?)', id);
-      this.run('DELETE FROM mail_location WHERE message_id IN (SELECT id FROM mail_message WHERE account_id = ?)', id);
-      this.run('DELETE FROM mail_message WHERE account_id = ?', id);
-      this.run('DELETE FROM mail_ref WHERE account_id = ?', id);
-      this.run('DELETE FROM mail_thread WHERE account_id = ?', id);
-      this.run('DELETE FROM mailbox WHERE account_id = ?', id);
-      for (const t of ['mail_keep', 'mail_search_measure', 'mail_audit']) this.run(`DELETE FROM ${t} WHERE account_id = ?`, id);
-      this.run('DELETE FROM mail_account WHERE id = ?', id);
-    })();
+    this.db.transaction(() => deleteMailAccountRows(this.db, id)).immediate();
     this.selfCache.delete(id);
     for (const t of threads) {
       this.dirty.threads.delete(t);

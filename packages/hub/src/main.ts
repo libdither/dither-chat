@@ -7,17 +7,14 @@ import { ForYou } from './foryou.ts';
 import { Attention } from './attention.ts';
 import { exploreOn, InboxRanker, mailRankMode, rankMode } from './ranker.ts';
 import { DemoManager, type ManagerLink } from './accounts-manager.ts';
-import { applyDemoOverlay, createDemoAccounts, DEMO_MAIL_ACCOUNT, demoFactory, seedDemoMail } from './demo.ts';
-import { demoMailImages } from './mail/demo-html.ts';
-import { FakeMailBackend, MailHub, ManagerMailBackend } from './mail/index.ts';
+import { loadDemoRuntime } from './demo-loader.ts';
+import { MailHub, ManagerMailBackend } from './mail/index.ts';
 import { mailPeople } from './mail/people.ts';
 import { mailAttention } from './mail/attention.ts';
 import { mailTriage, type MailNotice } from './mail/triage.ts';
 import { keywordSortJudge, mailSort } from './mail/sort.ts';
 import { APPROVALS_ACCOUNT, Notices, type NoticeDelivery } from './notices/index.ts';
 import { Approvals } from './approvals.ts';
-import { DemoApprovalLink } from './approvals-demo.ts';
-import { FakeNoticeSource, seedDemoNotices } from './notices/fake.ts';
 import { clearRead } from './clears.ts';
 import { capped, Delivery } from './delivery.ts';
 import { Notifier } from './notify.ts';
@@ -38,7 +35,6 @@ import { mergeBonds } from './bonds.ts';
 import { TriageVotes } from './votes.ts';
 import { dailyRetrain } from './retrain.ts';
 import { Scorecard, seedDemoScores } from './scorecard.ts';
-import { seedDemoCalibration } from './demo-calibration.ts';
 import { loadVapidKeys } from './webpush.ts';
 import { NightlyBackup, pruneMediaCacheSteps, rotateAdapterLogs, tightenPermissions } from './housekeeping.ts';
 import { StartupTrace } from './startup.ts';
@@ -80,6 +76,7 @@ const opt = (n: string, d: string) => {
 const repoRoot = resolve(import.meta.dir, '../../..');
 // A demo world is its own hub with its own data dir (.data-demo unless told otherwise), never mixed into a real one.
 const demo = flag('demo');
+const demoRuntime = demo ? await loadDemoRuntime() : null;
 const dataDir = resolve(opt('data', join(repoRoot, demo ? '.data-demo' : '.data')));
 const port = Number(opt('port', '8460'));
 const hostname = opt('host', '0.0.0.0');
@@ -159,10 +156,10 @@ const foryou = new ForYou(store, {
 const scorecard = new Scorecard(store.db);
 if (demo) seedDemoScores(store.db, Date.now());
 // A demo world's calibration feed (demo-calibration.ts): once its accounts have brought messages in.
-if (demo) {
+if (demoRuntime) {
   const seedCalibration = setInterval(() => {
     try {
-      if (seedDemoCalibration(store.db, loud, loud.prefs())) clearInterval(seedCalibration);
+      if (demoRuntime.seedDemoCalibration(store.db, loud, loud.prefs())) clearInterval(seedCalibration);
     } catch (e) {
       clearInterval(seedCalibration);
       console.error('demo calibration', e);
@@ -488,7 +485,7 @@ const supOpts = {
   hubAdapterUrl: `ws://127.0.0.1:${tls ? plainPort : port}/adapter`,
   dataDir,
   repoRoot,
-  inproc: (acc: Parameters<typeof demoFactory>[0], dir: string) => calendars.factory(acc) ?? demoFactory(acc, dir),
+  inproc: (acc: import('./store.ts').AccountRow, dir: string) => calendars.factory(acc) ?? demoRuntime?.demoFactory(acc, dir) ?? null,
   onFresh: triageLater,
 };
 // dither-accounts (docs/accounts.md): the accounts its manager runs come through it; the rest run here as always.
@@ -501,7 +498,7 @@ if (sup instanceof RoutedSupervisor) {
 }
 
 // Mail (docs/mail.md): through dither-accounts' mail interface, or a fake account in a demo world; off otherwise.
-const demoMail = demo ? new FakeMailBackend() : null;
+const demoMail = demoRuntime ? new demoRuntime.FakeMailBackend() : null;
 const mailBackend = demoMail ?? (sup instanceof RoutedSupervisor ? new ManagerMailBackend({ callRaw: (a, op, input, t) => sup.callMail(a, op, input, t), askMailAgain: () => sup.askMailAgain() }) : null);
 if (sup instanceof RoutedSupervisor && mailBackend instanceof ManagerMailBackend) sup.mail = mailBackend;
 // A manager on this machine reads attachments from the outbox's folder; one elsewhere gets their bytes.
@@ -509,7 +506,7 @@ if (mailBackend instanceof ManagerMailBackend) mailBackend.localFiles = /^(?:htt
 // Every mail account keeps all of its mail unless it is turned off for it (mail/keep.ts, docs/mail.md "Keeping all mail").
 // A demo world keeps a year, as the verify scripts expect (its receipt only the server finds), unless DITHER_DEMO_MAIL_KEEP.
 const keepAll = !demo || !!process.env.DITHER_DEMO_MAIL_KEEP;
-const mail = new MailHub({ db: store.db, backend: mailBackend, managerUrl: accountsPage, dataDir, keepAll, media: { dir: join(dataDir, 'media-cache'), key: secret, ...(demoMail ? demoMailImages : {}) } });
+const mail = new MailHub({ db: store.db, backend: mailBackend, managerUrl: accountsPage, dataDir, keepAll, media: { dir: join(dataDir, 'media-cache'), key: secret, ...(demoMail && demoRuntime ? demoRuntime.demoMailImages : {}) } });
 // Correspondents become identities and persons (mail/people.ts).
 mailPeople(mail)?.connect(store);
 // Mail from people in the one-list inbox, scored with the chats (mail/attention.ts).
@@ -538,14 +535,14 @@ if (sorter) {
   sorter.start();
 }
 // Notices (docs/notices.md): dither-accounts' notifications interface, or a fake source in a demo world; off otherwise.
-const demoNotices = demo ? new FakeNoticeSource() : null;
+const demoNotices = demoRuntime ? new demoRuntime.FakeNoticeSource() : null;
 const noticeLink = demoNotices ?? (sup instanceof RoutedSupervisor ? { call: (a: string, op: string, input: Record<string, unknown>, t: number) => sup.callNotices(a, op, input, t), askAgain: () => sup.askNoticesAgain() } : null);
 const notices = noticeLink ? new Notices({ store, triage, votes, link: noticeLink, deliver: (n) => deliverNotice(n), managerUrl: accountsPage, access: demoNotices ? 'granted' : 'unreachable' }) : null;
 if (notices) noticeChain = (id) => notices.chain(id);
 if (sup instanceof RoutedSupervisor && notices) sup.notices = notices;
 // Approvals (docs/approvals.md): what services ask you, answered on a paired device (through the manager's `approver`
 // account) or on the page; each request is a notice too, so it notifies. A demo world has invented devices.
-const demoApprovals = demo ? new DemoApprovalLink() : null;
+const demoApprovals = demoRuntime ? new demoRuntime.DemoApprovalLink() : null;
 const approvals = new Approvals({
   dataDir,
   link: demoApprovals ?? (sup instanceof RoutedSupervisor ? sup.approvalLink() : null),
@@ -632,18 +629,19 @@ const server = new HubServer(store, sup, triage, {
     if (!(urls?.length && secret) && !cloudflare) return undefined;
     return { ...(urls?.length && secret ? { urls, secret } : {}), ...(cloudflare ? { cloudflare } : {}) };
   })(),
-  onDemoReset: !demo ? undefined : async () => {
+  demoCallRoom: demoRuntime?.demoCallRoom,
+  onDemoReset: !demoRuntime ? undefined : async () => {
     for (const a of store.accounts().filter((a) => a.demo)) {
       await sup.stop(a.id);
       store.deleteAccount(a.id);
     }
     store.db.query(`DELETE FROM meta WHERE key = 'demo_overlay'`).run();
-    for (const a of createDemoAccounts(store)) sup.start(a.id);
-    applyDemoOverlay(store);
+    for (const a of demoRuntime.createDemoAccounts(store)) sup.start(a.id);
+    demoRuntime.applyDemoOverlay(store);
     if (demoMail) {
-      demoMail.removeAccount(DEMO_MAIL_ACCOUNT);
-      mail.deleteNow(DEMO_MAIL_ACCOUNT);
-      seedDemoMail(demoMail);
+      demoMail.removeAccount(demoRuntime.DEMO_MAIL_ACCOUNT);
+      mail.deleteNow(demoRuntime.DEMO_MAIL_ACCOUNT);
+      demoRuntime.seedDemoMail(demoMail);
     }
   },
 });
@@ -670,16 +668,16 @@ if (!demo && realAccounts.some((a) => a.network !== 'calendar')) {
 }
 // A demo world showing adversarial features from the start (scripts/manual/verify-history.ts): before its history is seeded.
 if (demo && flag('adversarial') && !store.retention().adversarial) store.setRetention({ ...store.retention(), adversarial: true, deleted: true, disappearing: true, statuses: true, presence: true, members: true, voice: true });
-if (demo && !store.accounts().some((a) => a.demo)) createDemoAccounts(store);
+if (demoRuntime && !store.accounts().some((a) => a.demo)) demoRuntime.createDemoAccounts(store);
 // The first start with calendar accounts: the calendar this hub had by DITHER_CALENDAR_URL (or its default) becomes
 // one, once (calendar-account.ts). Removing it later sticks.
 const seededCalendar = seedCalendarAccount(store, process.env, demo);
 calendars.sync();
 if (seededCalendar) console.log(`calendar: added a calendar account for ${calendars.url()} (once; remove it under Accounts to turn the calendar off)`);
-if (demoMail && !mail.store.account(DEMO_MAIL_ACCOUNT)) seedDemoMail(demoMail);
-else if (demoMail) seedDemoMail(demoMail, mail.store.account(DEMO_MAIL_ACCOUNT)!.created_at);
-if (demoNotices && notices) {
-  seedDemoNotices(demoNotices);
+if (demoMail && demoRuntime && !mail.store.account(demoRuntime.DEMO_MAIL_ACCOUNT)) demoRuntime.seedDemoMail(demoMail);
+else if (demoMail && demoRuntime) demoRuntime.seedDemoMail(demoMail, mail.store.account(demoRuntime.DEMO_MAIL_ACCOUNT)!.created_at);
+if (demoNotices && demoRuntime && notices) {
+  demoRuntime.seedDemoNotices(demoNotices);
   demoNotices.attach(notices);
 }
 if (manager instanceof DemoManager) manager.publish();
@@ -695,7 +693,7 @@ if (sup instanceof RoutedSupervisor) {
   startup.mark('accounts manager');
 }
 sup.startAll();
-if (store.accounts().some((a) => a.demo)) applyDemoOverlay(store);
+if (demoRuntime && store.accounts().some((a) => a.demo)) demoRuntime.applyDemoOverlay(store);
 startup.mark('adapters');
 server.start();
 startup.mark('http listen');

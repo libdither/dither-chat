@@ -131,22 +131,62 @@ function summary(batches: Batch[]): string {
 }
 const count = (batches: Batch[]) => batches.reduce((n, b) => n + b.events.length, 0);
 
-export class Supervisor {
-  protected running = new Map<string, Running>();
+export type AdapterCommandInput = P.AdapterCommand extends infer C ? (C extends { id: string } ? Omit<C, 'id'> : C) : never;
+
+export interface SupervisorOpts {
+  hubAdapterUrl: string;
+  dataDir: string;
+  repoRoot: string;
+  inproc: InprocFactory;
+  /** Called after each ingested batch with ids of new live messages. */
+  onFresh: (messageIds: string[]) => void;
+}
+
+/** Public supervisor contract shared by local `Supervisor` and composed `RoutedSupervisor`. */
+export interface AdapterSupervisor {
+  calls?: CallSink;
+  watch?: EventWatch;
+  slices: SliceOptions;
+  onApplied?: (events: number) => void;
+  readonly backlog: number;
+  readonly heldEvents: number;
+  accountDir(id: string): string;
+  writeSecret(id: string, secret: unknown): void;
+  created(acc: AccountRow, secret: unknown): Promise<void>;
+  forget(id: string, purge?: boolean): Promise<void>;
+  renamed(id: string, label: string): Promise<void>;
+  note(id: string, line: string): void;
+  log(id: string): Promise<string>;
+  liveViewUrl(id: string): string | null;
+  startAll(): void;
+  start(id: string): void;
+  stop(id: string): Promise<void>;
+  stopAll(): Promise<void>;
+  restart(id: string): Promise<void>;
+  authorize(accountId: string | null, token: string | null): string | null;
+  attach(ws: ServerWebSocket<AdapterSocketData>): void;
+  detach(ws: ServerWebSocket<AdapterSocketData>): void;
+  receive(ws: ServerWebSocket<AdapterSocketData>, raw: string | Buffer): void;
+  apply(accountId: string, events: P.AdapterEvent[]): void;
+  settled(accountId: string, timeoutMs?: number): Promise<boolean>;
+  drained(): Promise<void>;
+  retryHeld(): void;
+  settle(untilMs: number, now?: () => number): { applied: number; carried: number; lost: number };
+  resume(untilMs?: number, now?: () => number): number;
+  online(id: string): boolean;
+  command<T = unknown>(accountId: string, cmd: AdapterCommandInput, timeoutMs?: number): Promise<T>;
+  gapRestartsWaiting?(): number;
+}
+
+export class Supervisor implements AdapterSupervisor {
+  private running = new Map<string, Running>();
   private pending = new Map<string, Pending>();
   /** Where call events go (the server's Calls). */
   calls?: CallSink;
 
   constructor(
     private store: Store,
-    private opts: {
-      hubAdapterUrl: string;
-      dataDir: string;
-      repoRoot: string;
-      inproc: InprocFactory;
-      /** Called after each ingested batch with ids of new live messages. */
-      onFresh: (messageIds: string[]) => void;
-    },
+    private opts: SupervisorOpts,
   ) {}
 
   accountDir(id: string): string {
@@ -748,7 +788,7 @@ export class Supervisor {
   }
 
   /** One event. `held`: the database could not take it for now (locked, disk full) and nothing of it was applied. `fresh`: new live message ids to pass to onFresh once committed. */
-  protected handle(accountId: string, ev: P.AdapterEvent): { held: string } | { fresh: string[] } | void {
+  private handle(accountId: string, ev: P.AdapterEvent): { held: string } | { fresh: string[] } | void {
     // A barrier (`settled`): passed once its transaction commits, in applyNow.
     if ((ev as { t: string }).t === BARRIER) return;
     if (ev.t === 'reply') {
@@ -797,7 +837,7 @@ export class Supervisor {
     return !!(r?.ws || r?.inproc);
   }
 
-  command<T = unknown>(accountId: string, cmd: P.AdapterCommand extends infer C ? (C extends { id: string } ? Omit<C, 'id'> : C) : never, timeoutMs = 30_000): Promise<T> {
+  command<T = unknown>(accountId: string, cmd: AdapterCommandInput, timeoutMs = 30_000): Promise<T> {
     const r = this.running.get(accountId);
     const id = crypto.randomUUID();
     const full = { ...cmd, id } as P.AdapterCommand;

@@ -9,6 +9,7 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { bioLength, NETWORK_META, OWN_PRESENCE_STATES, SELF_LIMITS } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -281,7 +282,7 @@ export class AccountSelf {
   async route(req: Request, _url: URL, path: string): Promise<Response | null> {
     if (!path.startsWith('/api/self/')) return null;
     const method = req.method;
-    const body = async <T>() => (method === 'GET' ? ({} as T) : ((await req.json().catch(() => ({}))) as T));
+    const body = <T>() => readJsonBody<T>(req);
     let m: RegExpMatchArray | null;
     try {
       // Every write is a click on the hub's own page: a browser sends Origin, and the server refused other sites'.
