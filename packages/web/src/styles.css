@@ -6615,6 +6615,10 @@
     box-shadow: 0 -6px 18px rgb(0 0 0 / 0.25);
     color: var(--text);
   }
+  /* Open over a floating or full-screen call window (var(--z-overlay) + 1). */
+  .call-dock.open {
+    z-index: calc(var(--z-overlay) + 3);
+  }
   /* Expanded from the call bar on a computer: the dock stands on the bar, over the list or the page, until folded. */
   .call-dock.over-bar {
     bottom: var(--call-bar-h);

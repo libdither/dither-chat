@@ -33,6 +33,9 @@ export function nextCamera(cams: Cam[], current: string | undefined): string | u
   return cams[(at + 1) % cams.length].id;
 }
 
+/** Whether a self-view camera should mirror horizontally: front cameras and desktop webcams (unknown facing) yes, rear cameras no. */
+export const shouldMirrorCamera = (facing: string | undefined): boolean => facing !== 'environment';
+
 /** The type a held shutter records as: MP4 where the browser can (every network plays it), else WebM. */
 export function recorderType(supported: (type: string) => boolean): string | undefined {
   return ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'].find(supported);

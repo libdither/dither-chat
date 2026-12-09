@@ -14,6 +14,7 @@ import type * as P from '@dither-chat/protocol';
 import { type ActiveCall, activeCall, callControls, callName, callStatus, featuredSpeaker } from '../call.ts';
 import { barKinds, barShows, idleFaces } from '../callbar.ts';
 import { communitiesOf, convTitle, faceOf, inboxKeyOf } from '../model.ts';
+import { convById } from '../mail/chats.ts';
 import { PANE_DEFAULT, paneWidths } from '../panes.ts';
 import { useLayer } from '../phone.ts';
 import { callIn } from '../ringing.ts';
@@ -35,15 +36,22 @@ export const callBarOn = signal(false);
 const callConv = computed(() => activeCall.value?.conversationId ?? null);
 const listWidth = computed(() => paneWidths.value.sidebar ?? PANE_DEFAULT.sidebar);
 
+/** Is `personId` (a person's page on screen, e.g. #/people/<id>) the person this call is with? */
+export function isCallPerson(personId: string | null | undefined, conv: string): boolean {
+  if (!personId) return false;
+  const c = db.conversations.get(conv);
+  return c?.shape === 'direct' && c.peerPersonId === personId;
+}
+
 /** Is `shown` (the conversation on screen) the call's chat? Any route of the same chat counts (docs/chats.md). */
 export function isCallChat(shown: string | null, conv: string): boolean {
-  return !!shown && (shown === conv || inboxKeyOf(shown) === inboxKeyOf(conv));
+  return !!shown && (shown === conv || inboxKeyOf(shown) === inboxKeyOf(conv) || isCallPerson(convById(shown)?.peerPersonId, conv));
 }
 
 /** Does the bar show (callbar.ts barShows)? App.tsx gives it a row of the layout when it does. */
-export function barShown(shown: string | null, phone: boolean, listHidden: boolean): boolean {
+export function barShown(shown: string | null, phone: boolean, listHidden: boolean, shownPerson?: string | null): boolean {
   const conv = callConv.value;
-  return barShows({ inCall: !!conv, phone, here: !!conv && isCallChat(shown, conv), listHidden, listWidth: listWidth.value });
+  return barShows({ inCall: !!conv, phone, here: !!conv && (isCallChat(shown, conv) || isCallPerson(shownPerson, conv)), listHidden, listWidth: listWidth.value });
 }
 
 /** The call's own picture, as its row in the list shows it: the person, the group, or the server. */
