@@ -919,12 +919,13 @@ class MailTriage {
   /** §14 Q4: the thread's newest decision (from someone else) is on the list or above, and not marked "less like this". */
   rated(threadId: string): boolean {
     const r = this.hub.store.one<Row>(
-      `SELECT t.feedback, t.level, t.decision FROM mail_triage t JOIN mail_message m ON m.id = t.message_id WHERE m.thread_id = ? ORDER BY m.received_at DESC, m.id DESC LIMIT 1`,
+      `SELECT t.feedback, t.alert_mark, t.level, t.decision FROM mail_triage t JOIN mail_message m ON m.id = t.message_id WHERE m.thread_id = ? ORDER BY m.received_at DESC, m.id DESC LIMIT 1`,
       threadId,
     );
     if (!r) return false;
-    // A mark, or a vote from before the tiers: up to Important or Active lets it in, down keeps it out.
+    // A mark, or a vote from before the tiers: up to Important or Active (or an explicit louder/alert mark) lets it in, down keeps it out.
     if (r.feedback) return r.feedback === 'push' || r.feedback === 'quiet';
+    if (r.alert_mark === 1) return true;
     const at = r.level ?? r.decision;
     return at === 'push' || at === 'quiet' || at === 'digest';
   }
@@ -1018,22 +1019,24 @@ class MailTriage {
   // ---------------------------------------------------------- votes
 
   /**
-   * A mark on a mail message: only "less like this" means anything here (kept as the feedback 'drop'; false or null
-   * takes it back). Undefined: not a mail message.
+   * Two-way marks on a mail message: `alert` (true: louder / should alert, false: quieter / alert wrong, null: clear)
+   * and `less` (true: less like this / drop, false or null: clear). Undefined: not a mail message.
    */
   mark(id: string, marks: P.TriageMarks, now = this.now()): P.TriageMarks | undefined {
     if (!id.startsWith('mml_')) return undefined;
     const st = this.hub.store;
-    const t = st.one<Row>('SELECT t.decision, t.feedback, m.thread_id FROM mail_triage t LEFT JOIN mail_message m ON m.id = t.message_id WHERE t.message_id = ?', id);
+    const t = st.one<Row>('SELECT t.decision, t.feedback, t.alert_mark, m.thread_id FROM mail_triage t LEFT JOIN mail_message m ON m.id = t.message_id WHERE t.message_id = ?', id);
     if (!t) throw new Error('Triage never decided on this message');
     if (!isTier(t.decision)) throw new Error('This thread is muted: unmute it instead');
-    if (marks.less !== undefined) {
-      const less = !!marks.less;
-      st.db.query('UPDATE mail_triage SET feedback = ?, feedback_at = ? WHERE message_id = ?').run(less ? 'drop' : null, less ? now : null, id);
-      if (t.thread_id) st.recompute(t.thread_id);
-      return less ? { less: true } : {};
-    }
-    return t.feedback === 'drop' ? { less: true } : {};
+    let feedback: string | null = t.feedback ?? null;
+    let alert: number | null = t.alert_mark ?? null;
+    if (marks.less !== undefined) feedback = marks.less ? 'drop' : null;
+    if (marks.alert !== undefined) alert = marks.alert === null ? null : marks.alert ? 1 : 0;
+    const any = feedback !== null || alert !== null;
+    st.db.query('UPDATE mail_triage SET feedback = ?, alert_mark = ?, feedback_at = ? WHERE message_id = ?').run(feedback, alert, any ? now : null, id);
+    if (t.thread_id) st.recompute(t.thread_id);
+    this.deps?.triage.hindsight?.refit(now);
+    return { ...(alert !== null ? { alert: !!alert } : {}), ...(feedback === 'drop' ? { less: true } : {}) };
   }
 
   /** Every mark and older vote on mail (votes.ts examples). A notification left alone says nothing: only what you did counts. */
@@ -1049,10 +1052,29 @@ class MailTriage {
       const a = authors.get(address);
       return a && a !== f.author ? { ...f, author: a } : f;
     };
-    for (const r of st.all<Row>(`SELECT address, facts, words, feedback, feedback_at FROM mail_triage WHERE feedback IS NOT NULL AND facts IS NOT NULL ORDER BY feedback_at DESC LIMIT 5000`)) {
-      // A vote from before the tiers answered another question: half a mark.
-      const old = (r.feedback_at ?? 0) < tiersAt ? OLD_VOTE : 1;
-      out.push({ facts: author(r.address, JSON.parse(r.facts)), words: json<string[]>(r.words, []), label: r.feedback, weight: old * voteWeight(r.feedback_at ?? now, now), vote: true, at: r.feedback_at ?? 0 });
+    for (const r of st.all<Row>(
+      `SELECT message_id, address, facts, words, feedback, alert_mark, feedback_at FROM mail_triage WHERE (feedback IS NOT NULL OR alert_mark IS NOT NULL) AND facts IS NOT NULL ORDER BY feedback_at DESC LIMIT 5000`,
+    )) {
+      const at = r.feedback_at ?? 0;
+      const isOldVote = r.feedback != null && at < tiersAt && r.alert_mark == null;
+      const w = (isOldVote ? OLD_VOTE : 1) * voteWeight(at || now, now);
+      if (isOldVote) {
+        out.push({ id: r.message_id, facts: author(r.address, JSON.parse(r.facts)), words: json<string[]>(r.words, []), label: r.feedback, weight: w, vote: true, at });
+      } else {
+        const y: Example['y'] = {};
+        if (r.alert_mark != null) y.alert = r.alert_mark ? 1 : 0;
+        if (r.feedback === 'drop') y.important = 0;
+        if (!Object.keys(y).length) continue;
+        out.push({
+          id: r.message_id,
+          facts: author(r.address, JSON.parse(r.facts)),
+          words: json<string[]>(r.words, []),
+          ...(r.feedback === 'drop' && r.alert_mark == null ? { label: 'drop' as Level } : { y }),
+          weight: w,
+          vote: true,
+          at,
+        });
+      }
     }
     return out;
   }
@@ -1108,13 +1130,13 @@ class MailTriage {
       const t = this.waiting.get(id);
       if (t) clearTimeout(t), this.waiting.delete(id);
     }
-    this.hub.store.db.query('DELETE FROM mail_triage WHERE feedback IS NULL AND message_id IN (SELECT value FROM json_each(?))').run(JSON.stringify(ids));
+    this.hub.store.db.query('DELETE FROM mail_triage WHERE feedback IS NULL AND alert_mark IS NULL AND message_id IN (SELECT value FROM json_each(?))').run(JSON.stringify(ids));
   }
 
   /** An account's mail went (§14 Q6): its decisions too; a vote keeps its facts, not its words. */
   private forgetAccount(accountId: string) {
     const db = this.hub.store.db;
-    db.query('DELETE FROM mail_triage WHERE account_id = ? AND feedback IS NULL').run(accountId);
+    db.query('DELETE FROM mail_triage WHERE account_id = ? AND feedback IS NULL AND alert_mark IS NULL').run(accountId);
     db.query('UPDATE mail_triage SET words = NULL WHERE account_id = ?').run(accountId);
   }
 }
@@ -1174,6 +1196,8 @@ function authorOf(s: Pick<MailSender, 'personId' | 'identityId'> | null, address
 function view(t: Row, tiersAt: number): P.TriageView {
   const probs = json<Partial<P.TriageProbs> | null>(t.probs, null);
   const less = t.feedback === 'drop' && (t.feedback_at ?? 0) >= tiersAt;
+  const alert = t.alert_mark != null ? !!t.alert_mark : undefined;
+  const marks: P.TriageMarks = { ...(alert !== undefined ? { alert } : {}), ...(less ? { less: true } : {}) };
   const loud = t.loud_view ? loudViewOf(t.loud_view) : null;
   return {
     decision: t.decision,
@@ -1184,7 +1208,7 @@ function view(t: Row, tiersAt: number): P.TriageView {
     // Chances from before the tiers were three others.
     probs: probs && typeof probs.important === 'number' && typeof probs.alert === 'number' ? { alert: probs.alert, important: probs.important } : null,
     ...(loud ? { loudness: loud.loudness } : {}),
-    ...(less ? { marks: { less: true } } : {}),
+    ...(Object.keys(marks).length ? { marks } : {}),
   };
 }
 
@@ -1229,21 +1253,27 @@ export const triageRoutes: MailRouter = (hub) => {
       },
     },
     {
-      // { less: true | false }, as /api/messages/:id/feedback takes; { vote: 'down' } from an app before the tiers.
+      // { alert: true | false | null, less: true | false | null }, as /api/messages/:id/feedback takes; { vote: 'down' | 'up' } legacy.
       method: 'POST',
       path: /^\/api\/mail\/triage\/([\w-]+)\/vote$/,
       handle: async ({ params, body }) => {
-        const b = await body<{ less?: unknown; vote?: unknown }>();
-        const less = typeof b.less === 'boolean' ? b.less : b.less === null ? false : b.vote === 'down' ? true : undefined;
-        if (less === undefined) return bad('Say less: true or false');
+        const b = await body<{ alert?: unknown; less?: unknown; vote?: unknown }>();
+        const marks: P.TriageMarks = {};
+        if (typeof b.alert === 'boolean' || b.alert === null) marks.alert = b.alert;
+        if (typeof b.less === 'boolean' || b.less === null) marks.less = b.less === null ? false : b.less;
+        if (marks.alert === undefined && marks.less === undefined) {
+          if (b.vote === 'down') marks.less = true;
+          else if (b.vote === 'up') marks.alert = true;
+        }
+        if (marks.alert === undefined && marks.less === undefined) return bad('Say alert: true, false or null, or less: true or false');
         const votes = t.votes;
         try {
           if (votes) {
-            const r = votes.mark(params[0], { less }, undefined, { defer: true });
-            votes.onMark?.(params[0], { less });
+            const r = votes.mark(params[0], marks, undefined, { defer: true });
+            votes.onMark?.(params[0], marks);
             return ok(r);
           }
-          return ok({ marks: t.mark(params[0], { less }) ?? {} });
+          return ok({ marks: t.mark(params[0], marks) ?? {} });
         } catch (e) {
           return bad((e as Error).message, 409);
         }

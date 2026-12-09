@@ -1,0 +1,273 @@
+/**
+ * Phase 4 tests: unified hindsight & two-way feedback loop across chat, mail (`mth_*`/`mml_*`), and notices (`ntg_*`/`ntc_*`).
+ * Verifies two-way marks, `LoudLearner.answer()` on mail & notices, cross-network person transfer, newsletter sender learning
+ * across thread IDs, archive-without-reading, notice dismissals, and the anti-Goodhart passive reading cap (<= 1.0x).
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { hubId, mailId } from '@dither-chat/protocol/ids';
+import { Attention } from '../src/attention.ts';
+import { Hindsight } from '../src/hindsight.ts';
+import { LoudLearner } from '../src/loudlearn.ts';
+import { mailAttention } from '../src/mail/attention.ts';
+import { mailClassifier } from '../src/mail/classify.ts';
+import { FakeMailBackend, type FakeInput } from '../src/mail/fake.ts';
+import { MailHub } from '../src/mail/index.ts';
+import { mailPeople } from '../src/mail/people.ts';
+import { mailTriage } from '../src/mail/triage.ts';
+import { FakeNoticeSource } from '../src/notices/fake.ts';
+import { groupId, noticeId, Notices } from '../src/notices/index.ts';
+import { Store, type AccountRow } from '../src/store.ts';
+import { Triage } from '../src/triage.ts';
+import { TriageVotes } from '../src/votes.ts';
+import { FakeClock } from './fixtures/clock.ts';
+
+const ACC = 'acc_hindsightMail';
+const GH = 'acc_hindsightGh';
+const ME = { name: 'Me', email: 'me@example.com' };
+const SAM = { name: 'Sam Rivera', email: 'sam@rivera.example' };
+const NEWS = { name: 'Systems Weekly', email: 'digest@systems-weekly.example' };
+const PROMO = { name: 'Promo Shop', email: 'deals@promo-shop.example' };
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+const until = async (f: () => unknown, ms = 4000, what = 'condition') => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await f()) return;
+    await Bun.sleep(5);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+};
+
+let cleanup: (() => void) | null = null;
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+});
+
+async function setup(seed: (put: (i: FakeInput) => void) => void = () => {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'dither-hindsight-unify-'));
+  const chat = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
+  chat.db.exec('PRAGMA synchronous = OFF');
+  let sg: AccountRow = chat.createAccount({ network: 'signal', label: 'phone', color: '#000', adapter: 'signal' });
+  chat.ingest(sg, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
+  sg = chat.accounts().find((a) => a.id === sg.id)!;
+  chat.ingest(sg, { t: 'identity', identity: { nativeId: '+15550101', displayName: 'Sam Rivera', contact: true } });
+  chat.ingest(sg, { t: 'conversation', conversation: { nativeId: 'dm-sam', shape: 'direct', participants: ['+15550101'] } });
+
+  const fakeMail = new FakeMailBackend();
+  fakeMail.addAccount(ACC, { email: ME.email, name: ME.name });
+  fakeMail.put(ACC, { mailboxId: 'Sent', messageId: '<sent-sam@x>', from: [ME], to: [SAM], subject: 'Hello', receivedAt: Date.now() - 20 * DAY, flags: { seen: true } });
+  seed((i) => void fakeMail.put(ACC, i));
+
+  const hub = new MailHub({ db: chat.db, backend: fakeMail, log: () => {} });
+  const triage = new Triage(chat);
+  const hindsight = new Hindsight(chat.db);
+  triage.hindsight = hindsight;
+  const votes = new TriageVotes(chat, triage);
+  const loud = new LoudLearner(chat);
+  triage.loud = loud;
+  loud.mark = (id, marks) => {
+    votes.mark(id, marks, undefined, { defer: true });
+  };
+  loud.others = (now) => votes.others.flatMap((o) => o.examples(now));
+  votes.onMark = (id, marks) => {
+    loud.fromMark(id, marks, undefined, { defer: true });
+    hindsight.refit();
+  };
+
+  const attention = new Attention(chat, triage);
+  const mt = mailTriage(hub)!;
+  mt.bodyWaitMs = 200;
+  mailPeople(hub)!.connect(chat);
+  mailAttention(hub)!.connect(chat, attention);
+  mt.connect({ store: chat, triage, votes });
+
+  const now0 = Date.now();
+  const clock = new FakeClock(now0);
+  const fakeNotices = new FakeNoticeSource();
+  const notices = new Notices({ store: chat, triage, votes, link: fakeNotices, clock });
+  fakeNotices.addAccount(GH, 'github', 'GitHub', 'write');
+  fakeNotices.attach(notices);
+
+  hub.start();
+  await hub.sync(ACC)!.whenSynced();
+  await notices.idle();
+  await until(() => mailPeople(hub)!.idle && mailClassifier(hub)!.idle, 4000, 'people and classes');
+
+  cleanup = () => {
+    votes.stop();
+    loud.stop();
+    mailPeople(hub)?.stop();
+    hub.stop();
+    chat.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  };
+
+  const mid = (messageId: string) => mailId('mml', ACC, `m:${messageId}`);
+  const tid = (messageId: string) => chat.one<{ thread_id: string }>('SELECT thread_id FROM mail_message WHERE id = ?', mid(messageId))!.thread_id;
+  const arrive = async (i: FakeInput & { messageId: string }) => {
+    fakeMail.deliver(ACC, { from: [SAM], to: [ME], subject: 'Hi', text: 'Checking in.', ...i });
+    await until(() => chat.one('SELECT 1 FROM mail_triage WHERE message_id = ?', mid(i.messageId)), 3000, `triage on ${i.messageId}`);
+    return chat.one<Record<string, any>>('SELECT * FROM mail_triage WHERE message_id = ?', mid(i.messageId))!;
+  };
+  const dm = chat.one<{ id: string }>(`SELECT id FROM conversation WHERE native_id = 'dm-sam'`)!.id;
+  const samSignal = hubId('idn', 'signal', '+15550101');
+  return { chat, fakeMail, hub, triage, hindsight, votes, loud, mt, notices, fakeNotices, clock, mid, tid, arrive, dm, samSignal };
+}
+
+describe('Phase 4: unified hindsight & two-way learning across chat, mail, and notices', () => {
+  test('two-way LoudLearner.answer() works on mail and notices and feeds hindsight posteriors + pricing', async () => {
+    const w = await setup();
+    await w.arrive({ messageId: '<sam-1@x>', subject: 'Quick sync' });
+    const mailMsgId = w.mid('<sam-1@x>');
+    const mailThreadId = w.tid('<sam-1@x>');
+
+    const ansMail = w.loud.answer({ messageId: mailMsgId, answer: 'louder', source: 'sheet' }, Date.now(), { defer: true });
+    expect(ansMail.ok).toBe(true);
+    expect(w.chat.one<{ alert_mark: number | null }>('SELECT alert_mark FROM mail_triage WHERE message_id = ?', mailMsgId)?.alert_mark).toBe(1);
+    w.hindsight.refit();
+    const mailPost = w.hindsight.posteriorFor(mailThreadId, null);
+    expect(mailPost.mean).toBeGreaterThan(0);
+
+    // Notice two-way answer ('could_wait') updates notice marks, notice group posterior, and switchLog pricing.
+    w.fakeNotices.emit(GH, {
+      id: 'n1',
+      source: 'github',
+      title: 'Security alert',
+      body: 'Check token',
+      url: 'https://github.com/acme/repo/security/1',
+      reason: 'security_alert',
+      context: 'acme/repo',
+      subject: null,
+      actors: [{ name: 'alice', url: 'https://github.com/alice', avatar: null }],
+      at: w.clock.now(),
+      unread: true,
+      urgency: 'high',
+    });
+    await w.notices.idle();
+    const ntcId = noticeId(GH, 'n1');
+    const ntgId = groupId(GH, 'acme/repo');
+    const swBefore = w.hindsight.priceParams.switchLog;
+    const ansNotice = w.loud.answer({ messageId: ntcId, answer: 'could_wait', source: 'notification' }, w.clock.now(), { defer: true });
+    expect(ansNotice.ok).toBe(true);
+    expect(w.chat.one<{ alert_mark: number | null }>('SELECT alert_mark FROM notice WHERE id = ?', ntcId)?.alert_mark).toBe(0);
+    w.hindsight.refit(w.clock.now());
+    expect(w.hindsight.posteriorFor(ntgId, null, w.clock.now()).mean).toBeLessThan(0);
+    expect(w.hindsight.priceParams.switchLog).toBeGreaterThan(swBefore);
+  });
+
+  test('cross-network person transfer: rating Sam in mail moves Sam in Signal, and vice versa', async () => {
+    const w = await setup();
+    await w.arrive({ messageId: '<sam-x@x>', subject: 'Trip plan' });
+    const samMail = w.chat.emailIdentity(SAM.email, SAM.name);
+    const pOf = (id: string) => w.chat.one<{ person_id: string }>('SELECT person_id FROM identity WHERE id = ?', id)!.person_id;
+    w.chat.mergePersons(w.chat.ensurePerson(w.samSignal), pOf(samMail));
+    const samPerson = pOf(w.samSignal);
+
+    const dmBefore = w.hindsight.posteriorFor(w.dm, samPerson).mean;
+    w.hindsight.rateConversation(w.tid('<sam-x@x>'), samPerson, 'more');
+    const dmAfterMore = w.hindsight.posteriorFor(w.dm, samPerson).mean;
+    expect(dmAfterMore).toBeGreaterThan(dmBefore);
+
+    // And rating Sam's Signal DM 'waste' lowers the posterior seen by Sam's next mail thread.
+    const nextMail = await w.arrive({ messageId: '<sam-x2@x>', subject: 'Another topic' });
+    const mailBefore = w.hindsight.posteriorFor(nextMail.thread_id, samPerson).mean;
+    w.hindsight.rateConversation(w.dm, samPerson, 'waste');
+    w.hindsight.rateConversation(w.dm, samPerson, 'waste');
+    const mailAfterWaste = w.hindsight.posteriorFor(nextMail.thread_id, samPerson).mean;
+    expect(mailAfterWaste).toBeLessThan(mailBefore);
+  });
+
+  test('newsletter rating transfers across brand-new thread IDs via sender key', async () => {
+    const w = await setup();
+    const issue1 = await w.arrive({
+      messageId: '<news-1@x>',
+      from: [NEWS],
+      subject: 'Issue 1: Kernel tracing',
+      text: 'Deep dive into tracing overhead.',
+      bulk: { listId: '<digest.systems-weekly.example>', unsubscribe: '<mailto:unsub@systems-weekly.example>', precedence: 'list', autoSubmitted: null },
+    });
+    const senderKey = hubId('idn', 'email', NEWS.email);
+    const issue2 = await w.arrive({
+      messageId: '<news-2@x>',
+      from: [NEWS],
+      subject: 'Issue 2: Memory allocators',
+      text: 'Comparing slab and arena allocators.',
+      bulk: { listId: '<digest.systems-weekly.example>', unsubscribe: '<mailto:unsub@systems-weekly.example>', precedence: 'list', autoSubmitted: null },
+    });
+    expect(issue2.thread_id).not.toBe(issue1.thread_id);
+
+    const before = w.hindsight.posteriorFor(issue2.thread_id, senderKey).mean;
+    w.hindsight.rateConversation(issue1.thread_id, senderKey, 'more');
+    const after = w.hindsight.posteriorFor(issue2.thread_id, senderKey).mean;
+    expect(after).toBeGreaterThan(before);
+  });
+
+  test('passive behavioral signals: archive-unread lowers mail worth, passive opens stay <= 1.0x, ignored notices lower worth', async () => {
+    const now = Date.now();
+    const w = await setup((put) => {
+      // 6 promos from Promo Shop that will be archived unread (no inbox location, seen=false)
+      for (let i = 1; i <= 6; i++) {
+        put({
+          messageId: `<promo-${i}@x>`,
+          mailboxId: 'INBOX',
+          from: [PROMO],
+          to: [ME],
+          subject: `Deal ${i}`,
+          text: 'Limited time offer.',
+          receivedAt: now - i * 2 * DAY,
+          flags: { seen: false },
+          bulk: { listId: '<deals.promo-shop.example>', unsubscribe: '<mailto:unsub@promo-shop.example>', precedence: 'bulk', autoSubmitted: null },
+        });
+      }
+      // 6 proactively opened issues of Systems Weekly (no replies -> anti-Goodhart cap <= 1.0x)
+      for (let i = 1; i <= 6; i++) {
+        put({
+          messageId: `<read-news-${i}@x>`,
+          mailboxId: 'INBOX',
+          from: [NEWS],
+          to: [ME],
+          subject: `Edition ${i}`,
+          text: 'Detailed engineering essay.',
+          receivedAt: now - i * 3 * DAY,
+          flags: { seen: true },
+          bulk: { listId: '<digest.systems-weekly.example>', unsubscribe: '<mailto:unsub@systems-weekly.example>', precedence: 'list', autoSubmitted: null },
+        });
+      }
+    });
+
+    // Archive all 6 Promo Shop messages without opening/reading them
+    for (let i = 1; i <= 6; i++) {
+      w.chat.db.query('DELETE FROM mail_location WHERE message_id = ?').run(w.mid(`<promo-${i}@x>`));
+    }
+
+    const promoWorth = w.hindsight.worthDetail(w.tid('<promo-1@x>'), null, now);
+    expect(promoWorth.multiplier).toBeLessThan(0.5);
+    expect(promoWorth.factors.some((f) => f.label === 'Archived unread')).toBe(true);
+
+    const newsWorth = w.hindsight.worthDetail(w.tid('<read-news-1@x>'), null, now);
+    expect(newsWorth.factors.some((f) => f.label === 'Regularly read sender')).toBe(true);
+    expect(newsWorth.multiplier).toBeGreaterThan(promoWorth.multiplier);
+    // Anti-Goodhart safeguard: passive reading alone never inflates multiplier above 1.0x
+    expect(newsWorth.multiplier).toBeLessThanOrEqual(1.0);
+
+    // Ignored notices lower a notice group's worth passively
+    const noisyGrp = groupId(GH, 'acme/noisy');
+    for (let i = 1; i <= 8; i++) {
+      w.chat.db
+        .query(
+          `INSERT INTO notice (id, account, native_id, grp, source, title, urgency, at, unread, created_at)
+           VALUES (?, ?, ?, ?, 'github', ?, 'normal', ?, 1, ?)`,
+        )
+        .run(noticeId(GH, `ign-${i}`), GH, `ign-${i}`, noisyGrp, `CI status ${i}`, now - i * DAY, now - i * DAY);
+    }
+    const noticeWorth = w.hindsight.worthDetail(noisyGrp, null, now);
+    expect(noticeWorth.multiplier).toBeLessThan(0.55);
+    expect(noticeWorth.factors.some((f) => f.label === 'Ignored notices')).toBe(true);
+  });
+});

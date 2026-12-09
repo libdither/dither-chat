@@ -27,7 +27,8 @@ import { OLD_VOTE, type Example, type Namer } from './learn.ts';
 import { answerWeight, ATTN_WEIGHTS, emptyAttnModel, learnedList, loudness, negativeAnswerWeight, partPoints, trainAttn, validAttnModel, type AttnExample, type AttnModel, type LoudInput } from './loudness.ts';
 import { CalibrationFeed, IN_PLACE, ipsWeight, lateWeight, newId } from './calfeed.ts';
 import { gatherOutcomes, type Outcome } from './labels.ts';
-import { previewText, type Store } from './store.ts';
+import { hubId } from '@dither-chat/protocol/ids';
+import { previewText, loudViewOf, type Store } from './store.ts';
 import { jobFailed } from './errors.ts';
 import { attnBaseOf, behaviourLabel, buildImplicitFromOutcomes, RETRAIN_IMPLICIT_WINDOW } from './retrain-core.ts';
 import { acquireRetrainThread, isClosedDbError, releaseRetrainThread, RetrainStopped, type RetrainThread } from './retrain.ts';
@@ -230,6 +231,22 @@ export class LoudLearner {
   /** A message's title and one line, who wrote it and where, for the calibration feed. */
   private describe(messageId: string): { title: string; preview: string; conversationId: string | null; network: string | null; shape: string | null; author: string | null; chat: string | null } | null {
     const s = this.store;
+    if (messageId.startsWith('mml_')) {
+      try {
+        const m = s.one<Row>(`SELECT thread_id, from_name, from_addr, subject, preview FROM mail_message WHERE id = ?`, messageId);
+        if (!m) return null;
+        const author = m.from_name ?? m.from_addr ?? 'Someone';
+        return { title: `${author} · ${m.subject ?? '(no subject)'}`, preview: (m.preview ?? m.subject ?? '').slice(0, 160), conversationId: m.thread_id, network: 'email', shape: 'mail', author, chat: m.subject ?? null };
+      } catch {
+        return null;
+      }
+    }
+    if (messageId.startsWith('ntc_')) {
+      const n = s.one<Row>(`SELECT grp, source, context, title, body FROM notice WHERE id = ?`, messageId);
+      if (!n) return null;
+      const where = n.context ? `${n.source} · ${n.context}` : n.source;
+      return { title: where, preview: `${n.title}${n.body ? ` — ${n.body}` : ''}`.slice(0, 160), conversationId: n.grp, network: `notice:${n.source}`, shape: 'notice', author: n.source, chat: where };
+    }
     const m = s.one<Row>(
       `SELECT m.body, m.kind, m.conversation_id, c.name, c.shape, c.network, COALESCE(p.name, i.display_name, i.handle) AS author
        FROM message m JOIN conversation c ON c.id = m.conversation_id LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN person p ON p.id = i.person_id WHERE m.id = ?`,
@@ -243,17 +260,64 @@ export class LoudLearner {
   // ------------------------------------------------------------ answers
 
   /**
-   * An answer about a message (the Why sheet, a notification's action). Says whether to ask why: at most one a chat
-   * a day, and never twice in a row for the same answer.
+   * An answer about a message (the Why sheet, a notification's action) across chat, mail (`mml_`) and notices (`ntc_`).
+   * Says whether to ask why: at most one a chat a day, and never twice in a row for the same answer.
    */
   answer(b: P.AttnAnswerBody, now = Date.now(), o?: { defer?: boolean }): P.AttnAnswerResult {
     const s = this.store;
-    const t = s.one<Row>(
-      `SELECT t.decision, t.loud, m.conversation_id, COALESCE(i.person_id, m.author_id) AS author,
-         EXISTS (SELECT 1 FROM notification n WHERE n.message_id = m.id AND n.alert = 1) AS sounded
-       FROM message m LEFT JOIN triage t ON t.message_id = m.id LEFT JOIN identity i ON i.id = m.author_id WHERE m.id = ?`,
-      b.messageId,
-    );
+    let t: Row | null = null;
+    if (b.messageId.startsWith('mml_')) {
+      try {
+        const r = s.one<Row>(
+          `SELECT mt.decision, mt.loud_view, m.thread_id AS conversation_id, lower(m.from_addr) AS from_addr,
+             COALESCE(i.person_id, i.id) AS author,
+             EXISTS (SELECT 1 FROM notification n WHERE n.message_id = m.id AND n.alert = 1) AS sounded
+           FROM mail_message m LEFT JOIN mail_triage mt ON mt.message_id = m.id
+           LEFT JOIN identity i ON i.network = 'email' AND i.native_id = lower(m.from_addr)
+           WHERE m.id = ?`,
+          b.messageId,
+        );
+        if (r) {
+          const lv = r.loud_view ? loudViewOf(r.loud_view) : null;
+          t = {
+            decision: r.decision,
+            loud: lv?.loudness ?? null,
+            conversation_id: r.conversation_id,
+            author: r.author ?? (r.from_addr ? hubId('idn', 'email', r.from_addr) : null),
+            sounded: r.sounded,
+          };
+        }
+      } catch {}
+    } else if (b.messageId.startsWith('ntc_')) {
+      const r = s.one<Row>(
+        `SELECT decision, loud_view, grp AS conversation_id, source, actors,
+           EXISTS (SELECT 1 FROM notification n WHERE n.message_id = notice.id AND n.alert = 1) AS sounded
+         FROM notice WHERE id = ?`,
+        b.messageId,
+      );
+      if (r) {
+        const lv = r.loud_view ? loudViewOf(r.loud_view) : null;
+        let actorKey: string | null = null;
+        try {
+          const actors = JSON.parse(r.actors ?? '[]') as { name?: string; url?: string | null }[];
+          if (actors[0]) actorKey = actors[0].url ?? actors[0].name ?? null;
+        } catch {}
+        t = {
+          decision: r.decision,
+          loud: lv?.loudness ?? null,
+          conversation_id: r.conversation_id,
+          author: actorKey ?? `notice:${r.source}`,
+          sounded: r.sounded,
+        };
+      }
+    } else {
+      t = s.one<Row>(
+        `SELECT t.decision, t.loud, m.conversation_id, COALESCE(i.person_id, m.author_id) AS author,
+           EXISTS (SELECT 1 FROM notification n WHERE n.message_id = m.id AND n.alert = 1) AS sounded
+         FROM message m LEFT JOIN triage t ON t.message_id = m.id LEFT JOIN identity i ON i.id = m.author_id WHERE m.id = ?`,
+        b.messageId,
+      );
+    }
     if (!t) throw new Error('No such message');
     const id = newId('ans');
     const side = WHY_SIDE[b.answer];

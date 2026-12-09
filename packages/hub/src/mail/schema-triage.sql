@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS mail_triage (
   quiet       INTEGER NOT NULL DEFAULT 0,       -- rated after a sync found it, not as it arrived: never notifies, never a line
   feedback    TEXT,                             -- 'drop': less like this; before the tiers, the level you voted it to
   feedback_at INTEGER,
+  alert_mark  INTEGER,                          -- 1 should have alerted / louder, 0 alert was wrong / quieter
   created_at  INTEGER NOT NULL,
   was         TEXT,                             -- before the tiers: what it was rated (triage.ts toTiers); NULL after
   loud_view   TEXT                              -- JSON StoredLoud: physical value breakdown for the Why sheet
