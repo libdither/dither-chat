@@ -73,7 +73,7 @@ async function harness(o: { loggedIn?: boolean; opts?: Partial<AdapterOptions> }
   const events: P.AdapterEvent[] = [];
   const adapter = new WhatsAppAdapter(
     { emit: (e) => events.push(e), log: () => {}, accountDir: dir, config: {} },
-    { bridge: async () => ['bun', FAKE], restartBackoffMs: [50, 100], historyTimeoutMs: 400, expirySweepMs: 60_000, fetch: (async () => new Response('png', { headers: { 'content-type': 'image/png' } })) as any, ...o.opts },
+    { bridge: async () => ['bun', FAKE], restartBackoffMs: [50, 100], expirySweepMs: 60_000, fetch: (async () => new Response('png', { headers: { 'content-type': 'image/png' } })) as any, ...o.opts },
   );
   const waitFor = async <T>(fn: () => T | undefined | null | false, ms = 5000): Promise<T> => {
     const until = Date.now() + ms;
@@ -458,7 +458,8 @@ test('forward natively: same media, marked forwarded, the note after it', async 
 
 test('older history comes from the phone on request', async () => {
   const h = await harness();
-  await h.emit(fx('text'));
+  await h.ctl({ emit: fx('text') });
+  await h.waitFor(() => ofType(h.events, 'message').some((m) => m.message.nativeId === msgId(ALICE, 'A1')));
   const pending = h.adapter.command({ t: 'history', id: '1', conversation: ALICE, beforeTs: FIX.get('text').info.ts, limit: 50 });
   await h.waitFor(() => h.cmd('historyRequest'));
   expect(h.cmd('historyRequest')).toMatchObject({ chat: ALICE, msgId: 'A1', fromMe: false, count: 50 });
@@ -466,14 +467,25 @@ test('older history comes from the phone on request', async () => {
   old.info.id = 'OLD1';
   old.info.ts -= 86_400_000;
   old.history = true;
-  await h.emit({ t: 'history', syncType: 'ON_DEMAND', conversations: [{ ID: ALICE }], pushnames: [], lidMappings: [] });
-  await h.emit(old);
-  await h.emit({ t: 'history_done', syncType: 'ON_DEMAND', count: 1 });
+  await h.ctl({
+    emit: [
+      { t: 'history', syncType: 'ON_DEMAND', conversations: [{ ID: ALICE }], pushnames: [], lidMappings: [] },
+      old,
+      { t: 'history_done', syncType: 'ON_DEMAND', count: 1 },
+    ],
+  });
   expect(await pending).toEqual({ count: 1, done: false });
-  // the phone does not answer: nothing more
-  expect(await h.adapter.command({ t: 'history', id: '2', conversation: ALICE, limit: 50 })).toEqual({ count: 0, done: true });
+  expect(ofType(h.events, 'message').some((m) => m.message.nativeId === msgId(ALICE, 'OLD1') && m.live === false)).toBe(true);
   // nothing to anchor a request on
   expect(await h.adapter.command({ t: 'history', id: '3', conversation: GROUP, limit: 50 })).toEqual({ count: 0, done: true });
+});
+
+test('older history: when the phone does not answer, nothing more', async () => {
+  const h = await harness({ opts: { historyTimeoutMs: 50 } });
+  await h.ctl({ emit: fx('text') });
+  await h.waitFor(() => ofType(h.events, 'message').some((m) => m.message.nativeId === msgId(ALICE, 'A1')));
+  expect(await h.adapter.command({ t: 'history', id: '1', conversation: ALICE, limit: 50 })).toEqual({ count: 0, done: true });
+  expect(await h.waitFor(() => h.cmd('historyRequest'))).toMatchObject({ chat: ALICE, msgId: 'A1', fromMe: false, count: 50 });
 });
 
 test('openDirect checks the number and opens the chat, nothing sent', async () => {

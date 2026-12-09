@@ -156,6 +156,7 @@ export class WhatsAppAdapter {
     clearTimeout(this.restartTimer);
     clearTimeout(this.banTimer);
     clearInterval(this.expiryTimer);
+    this.clearHistoryWaiters();
     await this.bridge?.stop();
     this.state.close();
   }
@@ -177,11 +178,15 @@ export class WhatsAppAdapter {
     this.host.log('info', `WhatsApp bridge started (pid ${b.pid})`);
   }
 
+  private clearHistoryWaiters() {
+    for (const w of [...this.historyWaiters.values()]) w(0);
+    this.historyWaiters.clear();
+  }
+
   private onBridgeExit(b: Bridge, code: number | null) {
     if (this.bridge !== b) return;
     this.bridge = null;
-    for (const [, w] of this.historyWaiters) w(0);
-    this.historyWaiters.clear();
+    this.clearHistoryWaiters();
     if (this.phase === 'stopped' || this.phase === 'banned' || this.phase === 'replaced' || this.phase === 'broken') return;
     if (Date.now() - this.bridgeStarted > (this.opts.stableAfterMs ?? 120_000)) this.restarts = 0;
     const backoff = this.opts.restartBackoffMs ?? BACKOFF;
@@ -945,14 +950,26 @@ export class WhatsAppAdapter {
     if (!oldest || (beforeTs !== undefined && oldest.ts > beforeTs + 60_000)) return { count: 0, done: true };
     const prev = this.historyWaiters.get(conversation);
     if (prev) prev(0);
+    let settled = false;
+    let timer: Timer | undefined;
+    let finish!: (count: number) => void;
     const got = new Promise<number>((resolve) => {
-      this.historyWaiters.set(conversation, resolve);
-      setTimeout(() => {
-        if (this.historyWaiters.get(conversation) === resolve) this.historyWaiters.delete(conversation);
-        resolve(0);
-      }, this.opts.historyTimeoutMs ?? 40_000);
+      finish = (count: number) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (this.historyWaiters.get(conversation) === finish) this.historyWaiters.delete(conversation);
+        resolve(count);
+      };
+      this.historyWaiters.set(conversation, finish);
     });
-    await this.rpc.call('historyRequest', { chat: oldest.chat, msgId: oldest.wid, fromMe: oldest.fromMe, ts: oldest.ts, sender: oldest.sender, count: Math.min(Math.max(limit, 1), 50) });
+    try {
+      await this.rpc.call('historyRequest', { chat: oldest.chat, msgId: oldest.wid, fromMe: oldest.fromMe, ts: oldest.ts, sender: oldest.sender, count: Math.min(Math.max(limit, 1), 50) });
+    } catch (e) {
+      finish(0);
+      throw e;
+    }
+    if (!settled) timer = setTimeout(() => finish(0), this.opts.historyTimeoutMs ?? 40_000);
     const count = await got;
     return { count, done: count === 0 };
   }
