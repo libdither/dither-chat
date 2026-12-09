@@ -60,7 +60,7 @@ class MediaService : Service() {
         }
 
         fun stop(c: Context) {
-            if (running != null) c.stopService(Intent(c, MediaService::class.java))
+            runCatching { c.stopService(Intent(c, MediaService::class.java)) }
         }
     }
 
@@ -106,7 +106,10 @@ class MediaService : Service() {
         when (intent?.action) {
             PLAY, PAUSE -> toPage(intent.action!!)
             STOP -> close()
-            else -> intent?.getStringExtra("state")?.let { apply(JSONObject(it)) } ?: apply(state)
+            else -> {
+                val parsed = intent?.getStringExtra("state")?.let { runCatching { JSONObject(it) }.getOrNull() }
+                apply(parsed ?: state)
+            }
         }
         return START_NOT_STICKY
     }
@@ -142,8 +145,15 @@ class MediaService : Service() {
         )
         val n = build(playing)
         if (!foreground) {
-            startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-            foreground = true
+            try {
+                startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                foreground = true
+            } catch (e: Exception) {
+                Log.w(TAG, "media foreground refused", e)
+                Crashes.note(this, "/android/media-service", e)
+                stopSelf()
+                return
+            }
         } else getSystemService(android.app.NotificationManager::class.java).notify(ID, n)
         // The CPU and Wi-Fi stay up while it plays (a file streams from the hub), not while it waits paused.
         if (playing) {

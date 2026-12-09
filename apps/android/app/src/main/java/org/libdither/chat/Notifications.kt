@@ -41,6 +41,11 @@ import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
@@ -95,6 +100,61 @@ object Notifications {
     private const val SETTLE_MS = 5_000L
     /** A time in milliseconds is taken from this for the sort key, so that the newer comes first; fourteen digits. */
     private const val MAX_TS = 99_999_999_999_999L
+    /** Total HTTP budget inside `BroadcastReceiver.goAsync()`, safely below Android's ~10s ANR cutoff. */
+    internal const val RECEIVER_TIMEOUT_MS = 7_500
+
+    /** Bounded executor for `BroadcastReceiver.goAsync()` calls so bursts never spawn unbounded threads. */
+    private val receiverWork: ExecutorService by lazy {
+        ThreadPoolExecutor(
+            4,
+            4,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(32),
+            { r -> Thread(r, "dither-notify-rx") },
+        ).apply { allowCoreThreadTimeOut(true) }
+    }
+
+    /** Runs [block] on [receiverWork] under a [BroadcastReceiver.goAsync] lease, guaranteeing `finish()`. */
+    internal fun runAsync(receiver: BroadcastReceiver, block: () -> Unit) {
+        val done = receiver.goAsync()
+        try {
+            receiverWork.execute {
+                try {
+                    block()
+                } finally {
+                    done.finish()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            done.finish()
+        }
+    }
+
+    /**
+     * Validates and RFC 3986 percent-encodes a single URL path segment (`conv`, `call`, `message`) so crafted
+     * push fields or intent extras cannot inject path separators, query strings, fragments, or `..` traversal.
+     * Pure JVM (no Android `Uri` dependency) so unit tests exercise it directly.
+     */
+    internal fun encodePathSegment(raw: String?): String? {
+        if (raw.isNullOrEmpty() || raw == "." || raw == "..") return null
+        if (raw.any { it.code < 0x20 || it.code == 0x7F }) return null
+        val bytes = raw.toByteArray(Charsets.UTF_8)
+        val out = StringBuilder(bytes.size)
+        val hex = "0123456789ABCDEF"
+        for (b in bytes) {
+            val c = b.toInt() and 0xFF
+            val unreserved = (c in 'A'.code..'Z'.code) || (c in 'a'.code..'z'.code) || (c in '0'.code..'9'.code) ||
+                c == '-'.code || c == '_'.code || c == '.'.code || c == '~'.code
+            if (unreserved) out.append(c.toChar())
+            else out.append('%').append(hex[c ushr 4]).append(hex[c and 0x0F])
+        }
+        return out.toString()
+    }
+
+    internal fun replyPath(conv: String?): String? = encodePathSegment(conv)?.let { "/api/conversations/$it/send" }
+
+    internal fun declinePath(call: String?): String? = encodePathSegment(call)?.let { "/api/calls/$it/decline" }
 
     private fun nm(c: Context) = c.getSystemService(NotificationManager::class.java)
 
@@ -253,11 +313,11 @@ object Notifications {
         /** An answer to the scale (POST /api/loudness/answers), or a mark (the routes below). */
         val answer: Boolean get() = this == WORTH || this == COULD_WAIT || this == LOUDER || this == QUIETER
 
-        /** Where it goes: the answers' route, mail's vote, or a message's feedback. */
-        fun path(message: String, mail: Boolean): String = when {
-            answer -> "/api/loudness/answers"
-            mail -> "/api/mail/triage/$message/vote"
-            else -> "/api/messages/$message/feedback"
+        /** Where it goes: the answers' route, mail's vote, or a message's feedback; null if [message] is invalid. */
+        fun path(message: String, mail: Boolean): String? {
+            if (answer) return "/api/loudness/answers"
+            val encoded = encodePathSegment(message) ?: return null
+            return if (mail) "/api/mail/triage/$encoded/vote" else "/api/messages/$encoded/feedback"
         }
 
         /** What the hub is told. */
@@ -416,7 +476,7 @@ object Notifications {
         foldShade(c, added = conv.takeIf { tier == "quiet" }, removed = conv.takeIf { tier != "quiet" }, title = chat.name)
     }
 
-    /** This app's own latest changes to SHADE_GROUP, by tag (title or null when cancelled); lock for foldShade. */
+    /** This app's own latest changes to SHADE_GROUP, by tag (title or null when cancelled); guarded by [changes]. */
     private val shadeChanges = HashMap<String, Pair<CharSequence?, Long>>()
 
     /**
@@ -444,10 +504,11 @@ object Notifications {
     /**
      * The Show conversations' summary, which folds them into one row of the shade: how many chats, and their names.
      * It never sounds. Cancelling a summary cancels its children, so it goes only once none is left. The system adds
-     * and removes notifications asynchronously, so recent local adds/removals are tracked in `shadeChanges`.
+     * and removes notifications asynchronously, so recent local adds/removals are tracked in `shadeChanges` under the
+     * shared [changes] lock (matching [listRow] and [unlist]).
      */
     private fun foldShade(c: Context, added: String? = null, removed: String? = null, title: CharSequence? = null) {
-        synchronized(shadeChanges) {
+        synchronized(changes) {
             val active = LinkedHashMap<String, CharSequence>()
             for (s in nm(c).activeNotifications) {
                 val n = s.notification
@@ -555,7 +616,10 @@ object Notifications {
             val shown = tag !in over
             if (shown) {
                 // A chat shows once: its conversation notification goes.
+                val inShade = shadeChanges[key]?.first != null ||
+                    nm(c).activeNotifications.any { it.tag == key && it.id == ID && it.notification.group == SHADE_GROUP }
                 nm(c).cancel(key, ID)
+                if (inShade) foldShade(c, removed = key)
                 nm(c).notify(tag, ID, b.build())
                 note(tag, row)
             }
@@ -734,7 +798,7 @@ object Notifications {
         val shown = active.firstOrNull { it.tag == chat && it.id == ID }?.notification
         if (shown == null || (!shown.extras.getBoolean(KEEP) && !trim(c, chat, shown, upTo))) {
             nm(c).cancel(chat, ID)
-            if (shown?.group == SHADE_GROUP || synchronized(shadeChanges) { shadeChanges[chat]?.first != null }) foldShade(c, removed = chat)
+            if (shown?.group == SHADE_GROUP || synchronized(changes) { shadeChanges[chat]?.first != null }) foldShade(c, removed = chat)
         }
         val row = active.firstOrNull { it.tag == "list:$chat" && it.id == ID }?.notification
         if (row == null || !trimRow(c, "list:$chat", row, upTo)) unlist(c, chat)
@@ -850,7 +914,7 @@ object Notifications {
     /** One notification closed by its own button. */
     fun cancel(c: Context, tag: String) {
         val inShade = nm(c).activeNotifications.any { it.tag == tag && it.id == ID && it.notification.group == SHADE_GROUP } ||
-            synchronized(shadeChanges) { shadeChanges[tag]?.first != null }
+            synchronized(changes) { shadeChanges[tag]?.first != null }
         nm(c).cancel(tag, ID)
         dismissed(c, tag, shade = inShade)
     }
@@ -882,6 +946,7 @@ object Looks {
         "whatsapp" to (R.drawable.ic_net_whatsapp to 0xFF1DAA61.toInt()),
     )
     private const val SIZE = 192
+    private const val AVATAR_TARGET = 216
     private const val GREY = 0xFF5C6370.toInt()
 
     fun of(c: Context, network: String, icon: String?, title: String): Look? {
@@ -899,20 +964,75 @@ object Looks {
     fun badge(c: Context, network: String): Pair<Int, Int> = NETWORKS[network] ?: (R.drawable.ic_notification to c.getColor(R.color.accent))
 
     /**
+     * Largest power-of-two `inSampleSize` keeping both dimensions at least [reqSize] (or 1 if already small), while
+     * also capping total decoded pixels to [maxPixels] so extreme aspect ratios cannot OOM the process.
+     */
+    internal fun calculateInSampleSize(width: Int, height: Int, reqSize: Int, maxPixels: Long = 1_048_576L): Int {
+        if (width <= 0 || height <= 0 || reqSize <= 0) return 1
+        var sample = 1
+        while (width / (sample * 2) >= reqSize && height / (sample * 2) >= reqSize) {
+            sample *= 2
+        }
+        while ((width / sample).toLong() * (height / sample).toLong() > maxPixels) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private fun decodeDownsampled(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, AVATAR_TARGET)
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun decodeDownsampled(path: String): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, AVATAR_TARGET)
+        }
+        return BitmapFactory.decodeFile(path, opts)
+    }
+
+    /** Writes [bytes] to a temp file in [dir] and renames it over [target] so concurrent readers never see partial files. */
+    internal fun writeAtomic(dir: File, target: File, bytes: ByteArray) {
+        val tmp = File.createTempFile("pic-", ".tmp", dir)
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) tmp.delete()
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    /**
      * A picture by its hub path, kept on disk: the same people and servers come back, and the hub can be slow to
      * fetch one it has not seen (it warms the push's pictures first, but waits for them only so long).
      */
     fun picture(c: Context, src: String): Bitmap? {
-        if (src.startsWith("data:")) return Base64.decode(src.substringAfter(","), Base64.DEFAULT).let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        if (src.startsWith("data:")) {
+            val raw = Base64.decode(src.substringAfter(","), Base64.DEFAULT)
+            return decodeDownsampled(raw)
+        }
         val dir = File(c.cacheDir, "pictures").apply { mkdirs() }
         val file = File(dir, MessageDigest.getInstance("SHA-256").digest(src.toByteArray()).joinToString("") { "%02x".format(it) })
-        if (file.isFile) BitmapFactory.decodeFile(file.path)?.let { file.setLastModified(System.currentTimeMillis()); return it }
+        if (file.isFile) decodeDownsampled(file.path)?.let { file.setLastModified(System.currentTimeMillis()); return it }
         val bytes = Hub.bytes(c, src, 8_000) ?: return null
-        val pic = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val pic = decodeDownsampled(bytes) ?: return null
         runCatching {
-            file.writeBytes(bytes)
-            // Keeps the newest 300.
-            dir.listFiles()?.takeIf { it.size > 300 }?.sortedByDescending { it.lastModified() }?.drop(300)?.forEach { it.delete() }
+            writeAtomic(dir, file, bytes)
+            // Keeps the newest 300 (skipping in-flight temp files).
+            dir.listFiles { f -> !f.name.endsWith(".tmp") }
+                ?.takeIf { it.size > 300 }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(300)
+                ?.forEach { it.delete() }
         }
         return pic
     }
@@ -1024,34 +1144,37 @@ object Looks {
 class ReplyReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         val conv = intent.getStringExtra("conversation") ?: return
+        val encodedConv = Notifications.encodePathSegment(conv) ?: return
+        val path = Notifications.replyPath(conv) ?: return
         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifications.REPLY)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) return
         val replyTo = intent.getStringExtra("replyTo")
-        val done = goAsync()
-        Thread {
-            try {
-                val body = JSONObject().put("body", text)
-                if (replyTo != null) body.put("replyTo", replyTo)
-                intent.getStringExtra("seen")?.let { body.put("seenUpTo", JSONObject().put("id", it)) }
-                val (code, res) = runCatching { Hub.request(c, "POST", "/api/conversations/$conv/send", body, 60_000) }.getOrElse { 0 to "" }
-                // 202: the hub has it and it waits for you, held itself or behind an earlier send of the chat that is.
-                if (code == 202) {
-                    val held = runCatching { JSONObject(res).optJSONObject("row") }.getOrNull()
-                    Notifications.outcome(c, intent.getStringExtra("nid"), intent.getStringExtra("device"), "replied")
-                    val n = held?.optJSONObject("hold")?.optInt("count") ?: 0
-                    val why = if (held?.optString("state") == "held") "$n new message${if (n == 1) "" else "s"} came in" else "It waits behind an earlier message of yours that is held or may not have gone out"
-                    Notifications.post(c, conv, "Reply waiting", "$why. Open the chat to send it, edit it or cancel it. You wrote: $text".take(1000), "/inbox/c/$conv", sticky = true, keep = true)
-                } else if (code in 200..299) {
-                    Notifications.outcome(c, intent.getStringExtra("nid"), intent.getStringExtra("device"), "replied")
-                    Notifications.replied(c, conv, text)
-                } else {
-                    val why = if (code == 0) "Could not reach the hub" else Hub.errorOf(res).ifEmpty { "The hub answered $code" }
-                    Notifications.post(c, conv, "Reply not sent", "$why. You wrote: $text".take(1000), "/inbox/c/$conv", sticky = true, keep = true)
-                }
-            } finally {
-                done.finish()
+        val seen = intent.getStringExtra("seen")
+        val nid = intent.getStringExtra("nid")
+        val device = intent.getStringExtra("device")
+        val app = c.applicationContext
+        Notifications.runAsync(this) {
+            val body = JSONObject().put("body", text)
+            if (replyTo != null) body.put("replyTo", replyTo)
+            seen?.let { body.put("seenUpTo", JSONObject().put("id", it)) }
+            val (code, res) = runCatching {
+                Hub.request(app, "POST", path, body, timeoutMs = Notifications.RECEIVER_TIMEOUT_MS, capTotal = true)
+            }.getOrElse { 0 to "" }
+            // 202: the hub has it and it waits for you, held itself or behind an earlier send of the chat that is.
+            if (code == 202) {
+                val held = runCatching { JSONObject(res).optJSONObject("row") }.getOrNull()
+                Notifications.outcome(app, nid, device, "replied")
+                val n = held?.optJSONObject("hold")?.optInt("count") ?: 0
+                val why = if (held?.optString("state") == "held") "$n new message${if (n == 1) "" else "s"} came in" else "It waits behind an earlier message of yours that is held or may not have gone out"
+                Notifications.post(app, conv, "Reply waiting", "$why. Open the chat to send it, edit it or cancel it. You wrote: $text".take(1000), "/inbox/c/$encodedConv", sticky = true, keep = true)
+            } else if (code in 200..299) {
+                Notifications.outcome(app, nid, device, "replied")
+                Notifications.replied(app, conv, text)
+            } else {
+                val why = if (code == 0) "Could not reach the hub" else Hub.errorOf(res).ifEmpty { "The hub answered $code" }
+                Notifications.post(app, conv, "Reply not sent", "$why. You wrote: $text".take(1000), "/inbox/c/$encodedConv", sticky = true, keep = true)
             }
-        }.start()
+        }
     }
 }
 
@@ -1059,21 +1182,20 @@ class ReplyReceiver : BroadcastReceiver() {
 class RingReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         val call = intent.getStringExtra("call") ?: return
+        val path = Notifications.declinePath(call) ?: return
         val tag = intent.getStringExtra("tag") ?: "call:$call"
         // Silent at once: the hub's answer can take a moment, and a ring that goes on after Decline is wrong.
         Notifications.cancel(c, tag)
-        val done = goAsync()
-        Thread {
-            try {
-                val (code, res) = runCatching { Hub.request(c, "POST", "/api/calls/$call/decline", JSONObject(), 30_000) }.getOrElse { 0 to "" }
-                if (code !in 200..299) {
-                    val why = if (code == 0) "Could not reach the hub" else Hub.errorOf(res).ifEmpty { "The hub answered $code" }
-                    Notifications.post(c, tag, "Call not declined", "$why. It may still be ringing on your other devices.", null)
-                }
-            } finally {
-                done.finish()
+        val app = c.applicationContext
+        Notifications.runAsync(this) {
+            val (code, res) = runCatching {
+                Hub.request(app, "POST", path, JSONObject(), timeoutMs = Notifications.RECEIVER_TIMEOUT_MS, capTotal = true)
+            }.getOrElse { 0 to "" }
+            if (code !in 200..299) {
+                val why = if (code == 0) "Could not reach the hub" else Hub.errorOf(res).ifEmpty { "The hub answered $code" }
+                Notifications.post(app, tag, "Call not declined", "$why. It may still be ringing on your other devices.", null)
             }
-        }.start()
+        }
     }
 }
 
@@ -1094,17 +1216,15 @@ class VoteReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         val message = intent.getStringExtra("message") ?: return
         val mark = Notifications.Mark.of(intent.getStringExtra("mark")) ?: return
+        val path = mark.path(message, intent.getBooleanExtra("mail", false)) ?: return
         val tag = intent.getStringExtra("tag")
         if (mark.closes && tag != null) Notifications.cancel(c, tag)
-        val path = mark.path(message, intent.getBooleanExtra("mail", false))
-        val done = goAsync()
-        Thread {
-            try {
-                val code = runCatching { Hub.request(c, "POST", path, mark.body(message)).first }.getOrDefault(0)
-                if (code in 200..299 && !mark.closes && tag != null) Notifications.marked(c, tag, mark)
-            } finally {
-                done.finish()
-            }
-        }.start()
+        val app = c.applicationContext
+        Notifications.runAsync(this) {
+            val code = runCatching {
+                Hub.request(app, "POST", path, mark.body(message), timeoutMs = Notifications.RECEIVER_TIMEOUT_MS, capTotal = true).first
+            }.getOrDefault(0)
+            if (code in 200..299 && !mark.closes && tag != null) Notifications.marked(app, tag, mark)
+        }
     }
 }
