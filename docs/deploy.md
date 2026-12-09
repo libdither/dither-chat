@@ -270,9 +270,14 @@ a tab another one updated keeps running its build, with the bar, until it is idl
 Settings, About, shows the commit the app here was built from; a click on it lists the versions this device ran
 before, when it switched to each, and a link to what changed (`packages/web/src/buildhistory.ts`).
 `bun scripts/verify-update.ts --web packages/web/dist` checks all of this in a browser (including `POST /api/web` hot-swaps, stale-tab lazy chunks and a hub restart; runs in CI's `boot` job).
-The new worker keeps every file of the new build, taking those the old build's cache already holds from there, so
-the first start after a deploy works with the hub out of reach too (docs/android.md, "Starting fast";
-`bun run check:offline`).
+The new worker atomically precaches the critical app shell on `install` (`dither-shell-<build>`, including entry/startup,
+`Timeline` and its non-heavy dynamic imports, `prefetch`, and the picture-send path `pack*`/`jpegtran*.wasm`), taking
+unchanged hashed files from older caches so the first start after a deploy boots and reads/replies/queues photos offline
+without blocking install on heavy optional chunks. Already-cached unchanged lazy assets are carried forward locally on
+`install` and again on `activate` (from both older `dither-assets-*` and `dither-shell-*` caches) before older caches
+are deleted, and after `activate` a non-blocking background fill populates remaining `__LAZY__` assets into
+`dither-assets-<build>` in bounded batches so unvisited screens work offline and on stale tabs once the device has been
+online briefly (docs/android.md, "Starting fast"; `bun run check:offline`).
 
 ### How long a start takes
 

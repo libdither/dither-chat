@@ -93,6 +93,14 @@ const shellCaches = (p: Page) =>
     return out;
   })()`);
 
+/** The runtime lazy asset caches the page sees: name → paths. */
+const assetCaches = (p: Page) =>
+  p.eval<Record<string, string[]>>(`(async () => {
+    const out = {};
+    for (const k of await caches.keys()) if (k.startsWith('dither-assets-')) out[k] = (await (await caches.open(k)).keys()).map((r) => new URL(r.url).pathname);
+    return out;
+  })()`);
+
 /** What IndexedDB holds for a start: whether a snapshot is kept, and the kept pages' keys. */
 const kept = (p: Page) =>
   p.eval<{ snapshot: boolean; pages: string[] } | null>(`new Promise((res) => {
@@ -138,9 +146,53 @@ async function main() {
   if (!conv) throw new Error('the demo world has no conversation with messages');
 
   const swFile = join(web, 'sw.js');
-  const shell: string[] = JSON.parse(readFileSync(swFile, 'utf8').match(/const PRECACHE = '(.*)';/)![1].replace(/\\'/g, "'"));
-  // Every file of the build: what sw.js lists, and every file in assets/ (an older sw.js listed only some).
-  const every = [...new Set([...shell, '/index.html', ...readdirSync(join(web, 'assets')).filter((f) => !f.endsWith('.map')).map((f) => `/assets/${f}`)])];
+  const swText = readFileSync(swFile, 'utf8');
+  const shell: string[] = JSON.parse(swText.match(/const PRECACHE = '(.*)';/)![1].replace(/\\'/g, "'"));
+  const lazy: string[] = JSON.parse(swText.match(/const LAZY = '(.*)';/)![1].replace(/\\'/g, "'"));
+  const html = readFileSync(join(web, 'index.html'), 'utf8');
+  const htmlAssets = [
+    ...html.matchAll(/<script type="module"[^>]* src="(\/assets\/[^"]+)"/g),
+    ...html.matchAll(/<link rel="modulepreload"[^>]* href="(\/assets\/[^"]+)"/g),
+    ...html.matchAll(/<link rel="stylesheet"[^>]* href="(\/assets\/[^"]+)"/g),
+  ].map((m) => m[1]);
+  const allAssets = readdirSync(join(web, 'assets')).filter((f) => !f.endsWith('.map')).map((f) => `/assets/${f}`).sort();
+  const shellAssets = shell.filter((f) => f.startsWith('/assets/'));
+  const requiredChatAndPhoto = [
+    /\/Timeline-[^/]+\.js$/,
+    /\/Stream-[^/]+\.js$/,
+    /\/Panel-[^/]+\.js$/,
+    /\/Poll-[^/]+\.js$/,
+    /\/Rich-[^/]+\.js$/,
+    /\/SystemChanges-[^/]+\.js$/,
+    /\/MentionPicker-[^/]+\.js$/,
+    /\/ChipLayer-[^/]+\.js$/,
+    /\/HistoryCard-[^/]+\.js$/,
+    /\/pack-[^/]+\.js$/,
+    /\/pack\.worker-[^/]+\.js$/,
+    /\/jpegtran-[^/]+\.wasm$/,
+  ];
+  const criticalChatAndPhoto = requiredChatAndPhoto.flatMap((re) => allAssets.filter((f) => re.test(f)));
+  const heavyLazy = allAssets.filter((f) => /\/(pdf\.worker|PdfView-|MailEditor-|code-|rfb-|lottie_light|jsQR|native-)/.test(f));
+  const requiredShell = [...new Set(['/index.html', '/manifest.webmanifest', ...htmlAssets, ...criticalChatAndPhoto, ...shell])];
+  const missingCriticalPatterns = requiredChatAndPhoto.filter((re) => !shell.some((f) => re.test(f))).map(String);
+  check(
+    missingCriticalPatterns.length === 0,
+    'critical shell includes Timeline dynamic imports and picture-send path',
+    missingCriticalPatterns.length ? missingCriticalPatterns : undefined,
+  );
+  check(
+    heavyLazy.length > 0 && heavyLazy.every((f) => !shell.includes(f) && lazy.includes(f)),
+    'tiered precache keeps heavy optional chunks out of __PRECACHE__ and in __LAZY__',
+    { shellCount: shell.length, lazyCount: lazy.length, totalAssets: allAssets.length, heavyExcluded: heavyLazy.length },
+  );
+  const covered = [...shellAssets, ...lazy].sort();
+  const dropped = allAssets.filter((f) => !covered.includes(f));
+  const overlap = shellAssets.filter((f) => lazy.includes(f));
+  check(
+    dropped.length === 0 && overlap.length === 0 && covered.length === allAssets.length,
+    'every built asset is covered by __PRECACHE__ or __LAZY__ (no asset dropped)',
+    dropped.length || overlap.length ? { dropped, overlap } : undefined,
+  );
 
   browser = await launch();
   const p = browser.page;
@@ -166,7 +218,27 @@ async function main() {
   check(true, 'online: the snapshot and the conversation are kept');
   const first = await shellCaches(p);
   const firstName = Object.keys(first)[0];
-  check(Object.keys(first).length === 1 && every.every((f) => first[firstName].includes(f)), 'the first install keeps every file of the build', lacking(every, first[firstName]));
+  check(
+    Object.keys(first).length === 1 && requiredShell.every((f) => first[firstName].includes(f)),
+    'the first install keeps the critical app shell',
+    lacking(requiredShell, first[firstName]),
+  );
+  check(
+    heavyLazy.every((f) => !first[firstName]?.includes(f)),
+    'the shell cache does not hold heavy lazy chunks on install',
+    heavyLazy.filter((f) => first[firstName]?.includes(f)),
+  );
+  const firstAssetsName = firstName.replace(/^dither-shell-/, 'dither-assets-');
+  await until('non-blocking background lazy fill to populate dither-assets', async () => {
+    const ac = await assetCaches(p);
+    return lazy.every((f) => ac[firstAssetsName]?.includes(f));
+  });
+  const firstAssets = await assetCaches(p);
+  check(
+    Object.keys(firstAssets).length === 1 && lazy.every((f) => firstAssets[firstAssetsName]?.includes(f)),
+    'after activate, non-blocking background lazy fill populates all __LAZY__ assets',
+    lacking(lazy, firstAssets[firstAssetsName]),
+  );
 
   // ------------------------------------------------------------------ 2. a deploy, with nothing hashed on the hub
   writeFileSync(swFile, readFileSync(swFile, 'utf8').replace(/const BUILD = '[^']*'/, `const BUILD = 'offline${Date.now().toString(36)}'`));
@@ -185,6 +257,8 @@ async function main() {
         look();
       });
     })()`);
+  // Reset pwa.ts's QUIET_MS idle timer so it does not auto-apply skipWaiting and reload mid-phase under slow CPU load.
+  await p.eval(`window.dispatchEvent(new Event('pointerdown'))`);
   const installed = await update();
   check(installed === 'installed', "a new build installs from the old build's cache, with no hashed file on the hub", installed);
   renameSync(join(web, 'assets-away'), join(web, 'assets'));
@@ -192,16 +266,29 @@ async function main() {
   // is checked all the same.
   if (installed !== 'installed' && (await update()) !== 'installed') throw new Error('the new build did not install with every file on the hub either');
   // As the reload bar does: it takes over, and once activated (the page has it as its controller a moment before), the
-  // old build's cache is gone.
+  // old build's cache is gone. If pwa.ts already promoted the waiting worker while idle, wait for the new worker's cache.
   await p.eval(`navigator.serviceWorker.getRegistration().then((r) => new Promise((res) => {
-    const w = r.waiting;
+    const w = r.waiting ?? r.active;
+    if (!w || (!r.waiting && w.state === 'activated')) return res();
     w.addEventListener('statechange', () => w.state === 'activated' && res());
-    w.postMessage('skipWaiting');
+    if (r.waiting) w.postMessage('skipWaiting');
   }))`);
+  await until("only the new build's caches left", async () => {
+    const ks = Object.keys(await shellCaches(p));
+    const aks = Object.keys(await assetCaches(p));
+    return ks.length === 1 && ks[0] !== firstName && aks.length === 1 && aks[0] !== firstAssetsName;
+  });
   const after = await shellCaches(p);
   const name = Object.keys(after).find((k) => k !== firstName) ?? '';
-  check(Object.keys(after).length === 1 && !!name, "once it takes over, only the new build's cache is left", Object.keys(after));
-  check(every.every((f) => after[name]?.includes(f)), "the new build's cache holds every file of the build", lacking(every, after[name]));
+  const afterAssets = await assetCaches(p);
+  const assetsName = name.replace(/^dither-shell-/, 'dither-assets-');
+  check(Object.keys(after).length === 1 && !!name, "once it takes over, only the new build's shell cache is left", Object.keys(after));
+  check(requiredShell.every((f) => after[name]?.includes(f)), "the new build's cache holds the critical app shell", lacking(requiredShell, after[name]));
+  check(
+    Object.keys(afterAssets).length === 1 && lazy.every((f) => afterAssets[assetsName]?.includes(f)),
+    "the new build's runtime asset cache carries forward all __LAZY__ assets",
+    lacking(lazy, afterAssets[assetsName]),
+  );
 
   // ------------------------------------------------------------------ 3. the hub gone, the HTTP cache empty
   await stopHub();
@@ -220,10 +307,19 @@ async function main() {
     const state = await p.eval(`({ logo: !!document.getElementById('boot-static'), app: !!document.querySelector('.app'), failed: performance.getEntriesByName('dither:boot-failed').length > 0 })`).catch(() => null);
     check(false, 'offline after the deploy: the conversation shows, from the snapshot', { state, lost: lost.filter((f) => f.startsWith('/assets/')) });
   }
+  // An unvisited lazy screen (Settings) must also load cleanly offline from dither-assets after background fill / carry.
+  await p.eval(`location.hash = '#/settings'`);
+  try {
+    await p.until(`!!document.querySelector('.settings-scroll')`, 10_000);
+    check(true, 'offline after the deploy: unvisited lazy Settings screen renders from dither-assets');
+  } catch {
+    check(false, 'offline after the deploy: unvisited lazy Settings screen renders from dither-assets', lost.filter((f) => f.startsWith('/assets/')));
+  }
+  await p.eval(`location.hash = '#/inbox/c/${conv}'`);
+  await p.until(`document.querySelectorAll('.timeline-scroll .msg').length > 0`, 10_000);
   check(!lost.some((f) => f.startsWith('/assets/') || f === '/'), "every file of the app came from the worker's cache", lost.filter((f) => f.startsWith('/assets/') || f === '/'));
 
   // ------------------------------------------------------------------ 4. a file the cache lost, then the hub back
-  const html = readFileSync(join(web, 'index.html'), 'utf8');
   // A file the app's script imports: index.html preloads them.
   const gone = html.match(/<link rel="modulepreload"[^>]* href="(\/assets\/[^"]+)"/)?.[1] ?? html.match(/<script type="module"[^>]* src="(\/assets\/[^"]+)"/)![1];
   await p.eval(`(async () => { for (const k of await caches.keys()) await (await caches.open(k)).delete(${JSON.stringify(gone)}); })()`);

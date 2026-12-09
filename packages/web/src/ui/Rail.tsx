@@ -5,6 +5,7 @@ import { accountsNeedingYou, convTitle, directsOf, folderConvs, folderLeaves, pe
 import { db, go, markAllRead, patchPlaces, pref, rev, route, type Route } from '../state.ts';
 import { memo } from './memo.ts';
 import { updateReady } from '../pwa.ts';
+import { connectionAllows, schedulePreload } from '../link.ts';
 import { preloadMail } from './mail/lazy.tsx';
 import { preloadFeed } from './feed/lazy.tsx';
 import { calendarLink, calendarOn } from '../plans.ts';
@@ -316,11 +317,33 @@ export function inboxMenu(): MenuSpec {
  */
 function useMailChunk() {
   useEffect(() => {
-    let cancel = () => {};
-    const t = setTimeout(() => (cancel = whenIdle(() => !updateReady.value && db.mail.access.state !== 'off' && void preloadMail().catch(() => {}), 3000)), 3000);
+    let cancelIdle = () => {};
+    let stop = () => {};
+    let disposed = false;
+    const may = () => !disposed && !updateReady.value && db.mail.access.state !== 'off';
+    const arm = () => {
+      stop();
+      stop = schedulePreload(
+        () => {
+          cancelIdle();
+          cancelIdle = whenIdle(() => {
+            if (!may()) return;
+            if (!connectionAllows()) {
+              arm();
+              return;
+            }
+            void preloadMail().catch(() => {});
+          }, 3000);
+        },
+        3000,
+        may,
+      );
+    };
+    arm();
     return () => {
-      clearTimeout(t);
-      cancel();
+      disposed = true;
+      stop();
+      cancelIdle();
     };
   }, []);
 }
