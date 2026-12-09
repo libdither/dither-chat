@@ -7,7 +7,7 @@ import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey, NETWORK_META, REACTION_RULES } from '@dither-chat/protocol';
 import { fullTime, stamp } from './format.ts';
 import { api, db, isSelfIdentity, patchMessage, pref, recordReactionUsage, toast } from './state.ts';
-import { reactionScopeChanged, reactionScopeRev, reactionUsageRev } from './versions.ts';
+import { accountsRev, reactionScopeChanged, reactionScopeRev, reactionUsageRev } from './versions.ts';
 
 export interface Picked {
   key: string;
@@ -84,6 +84,7 @@ export function knownReactionContext(conversationId: string): P.ReactionContextV
 
 /** What the row over a message may offer: everything, only reactions already there, or nothing. Until we know, assume everything. */
 export function reactionScope(conversationId: string): 'all' | 'existing' | 'none' {
+  accountsRev.value;
   reactionScopeRev(conversationId).value;
   return scopeOf(knownReactionContext(conversationId));
 }

@@ -6,9 +6,11 @@
  * drawing a component again when its parent does and its props are all the same, if the component read a signal while
  * it rendered or keeps state of its own (useState, useReducer, useComputed, useSignal). Components wrapped in `memo()`
  * or `memoOn()` also skip redraws when their props or `look` string stay the same. Such a component that reads `db`
- * and none of the change signals (versions.ts: `rev`, `metaRev`, `mailRev`, `presenceRev`, a `timelineRev`) shows what
- * it read the last time something else made it draw. The server sidebar's channel tree read unread counts from `db` and
- * one setting, so a read made on another device never reached it.
+ * without a matching change signal (versions.ts: `rev`, `metaRev`, `placesRev`, `mailRev`, `presenceRev`, scoped
+ * domain/entity signals, or `timelineRev`) shows what it read the last time something else made it draw. Key `db.*`
+ * domains (`spaces`, `rules`, `accounts`, `identities`) must match one of their own domain/coarse signals, not an
+ * unrelated scoped signal. The server sidebar's channel tree read unread counts from `db` and one setting, so a read
+ * made on another device never reached it.
  *
  * A component Preact never skips draws whenever its parent does: what it reads counts as its parent's. What a
  * component reads while it renders counts, through any number of calls in packages/web/src (including a `memoOn`
@@ -56,6 +58,16 @@ const VERSIONS: Record<string, Set<string>> = {
 const VERSION_FNS: Record<string, Set<string>> = {
   'versions.ts': new Set(['timelineRev', 'convRev', 'reactionScopeRev']),
 };
+/**
+ * Key `db.*` domains and the signals that move when they change. A skippable component reading one of these domains
+ * while rendering must subscribe to at least one matching signal, not an unrelated scoped signal.
+ */
+const DOMAIN_SIGNALS: Record<string, ReadonlySet<string>> = {
+  spaces: new Set(['spacesRev', 'placesRev', 'metaRev', 'rev']),
+  rules: new Set(['rulesRev', 'globalRulesRev', 'metaRev', 'rev']),
+  accounts: new Set(['accountsRev', 'metaRev', 'rev']),
+  identities: new Set(['identitiesRev', 'metaRev', 'rev']),
+};
 
 type Fn = ts.FunctionLikeDeclaration;
 const isFn = (n: ts.Node): n is Fn =>
@@ -88,6 +100,11 @@ const LATER = new Set([
   'onceListed',
   'idle',
   'later',
+  'useMenu',
+  'onMenu',
+  'useLongPress',
+  'opener',
+  'treeOpener',
 ]);
 /** Calls whose first argument is a value only read on the first render: `useState(db.x.get(id))`. */
 const FIRST_ONLY = new Set(['useState', 'useRef']);
@@ -97,12 +114,16 @@ const STATEFUL = new Set(['useState', 'useReducer', 'useComputed', 'useSignal'])
 interface Reads {
   /** A chain of calls that ends at the data, if it reads it. */
   data: string[] | null;
+  /** Key `db.<domain>` fields read, mapped to a call chain ending at `db.<domain>`. */
+  domains: Map<string, string[]>;
   /** It reads a change signal. */
   version: boolean;
+  /** Specific change signals read (declared names in versions.ts). */
+  signals: Set<string>;
   /** It reads some signal, or keeps state, or is wrapped in memo/memoOn: Preact may skip it when its props stay the same. */
   skippable: boolean;
 }
-const NONE: Reads = { data: null, version: false, skippable: false };
+const NONE: Reads = { data: null, domains: new Map(), version: false, signals: new Set(), skippable: false };
 
 interface RedrawAnalysis {
   checked: number;
@@ -219,11 +240,15 @@ export function analyzeRedraws(
     const seen = summaries.get(fn);
     if (seen) return seen;
     summaries.set(fn, NONE); // a call back into it, while working it out, adds nothing new
-    const out: Reads = { data: null, version: false, skippable: false };
+    const out: Reads = { data: null, domains: new Map(), version: false, signals: new Set(), skippable: false };
     const take = (r: Reads, via: string, own: boolean) => {
       if (r.data && !out.data) out.data = [via, ...r.data];
-      if (own && r.version) out.version = true;
-      if (own && r.skippable) out.skippable = true;
+      for (const [dom, chain] of r.domains) if (!out.domains.has(dom)) out.domains.set(dom, [via, ...chain]);
+      if (own) {
+        if (r.version) out.version = true;
+        for (const sig of r.signals) out.signals.add(sig);
+        if (r.skippable) out.skippable = true;
+      }
     };
     // memo(function Row(…) {…}) and memoOn('Row', function Row(…) {…}, look) compare props / look themselves.
     const memo = memoized.get(fn);
@@ -258,16 +283,53 @@ export function analyzeRedraws(
       if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
         const d = declOf(n);
         const data = named(d, DATA);
-        if (data && !out.data) out.data = [data];
+        if (data) {
+          if (!out.data) out.data = [data];
+          if (data === 'db') {
+            if (ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n) {
+              const prop = n.parent.name.text;
+              if (prop in DOMAIN_SIGNALS && !out.domains.has(prop)) out.domains.set(prop, [`db.${prop}`]);
+            } else if (
+              ts.isElementAccessExpression(n.parent) &&
+              n.parent.expression === n &&
+              ts.isStringLiteral(n.parent.argumentExpression)
+            ) {
+              const prop = n.parent.argumentExpression.text;
+              if (prop in DOMAIN_SIGNALS && !out.domains.has(prop)) out.domains.set(prop, [`db.${prop}`]);
+            } else if (
+              ts.isVariableDeclaration(n.parent) &&
+              n.parent.initializer === n &&
+              ts.isObjectBindingPattern(n.parent.name)
+            ) {
+              for (const el of n.parent.name.elements) {
+                const prop = el.propertyName
+                  ? ts.isIdentifier(el.propertyName)
+                    ? el.propertyName.text
+                    : null
+                  : ts.isIdentifier(el.name)
+                    ? el.name.text
+                    : null;
+                if (prop && prop in DOMAIN_SIGNALS && !out.domains.has(prop)) out.domains.set(prop, [`db.${prop}`]);
+              }
+            }
+          }
+        }
       }
       if (ts.isPropertyAccessExpression(n) && n.name.text === 'value' && isSignal(n.expression)) {
         out.skippable = true;
         const e = n.expression;
-        if (named(declOf(ts.isCallExpression(e) ? e.expression : e), ts.isCallExpression(e) ? VERSION_FNS : VERSIONS))
+        const sig = named(declOf(ts.isCallExpression(e) ? e.expression : e), ts.isCallExpression(e) ? VERSION_FNS : VERSIONS);
+        if (sig) {
           out.version = true;
+          out.signals.add(sig);
+        }
         // A computed of ours that reads a change signal moves when it does, and only when its value changes with it.
         const f = followed(e);
-        if (f && readsOf(f).version) out.version = true;
+        if (f) {
+          const fr = readsOf(f);
+          if (fr.version) out.version = true;
+          for (const s of fr.signals) out.signals.add(s);
+        }
       }
       // <Child …/>: one Preact never skips draws when this one does, so what it reads is this one's to watch.
       if (ts.isJsxSelfClosingElement(n) || ts.isJsxOpeningElement(n)) {
@@ -317,15 +379,33 @@ export function analyzeRedraws(
     for (const c of components(sf)) {
       checked++;
       const r = readsOf(c);
-      if (!r.data || r.version || !r.skippable) continue;
+      if (!r.data || !r.skippable) continue;
+      const missingDomains: [string, string[]][] = [];
+      if (r.version) {
+        for (const [dom, chain] of r.domains) {
+          const allowed = DOMAIN_SIGNALS[dom];
+          if (![...r.signals].some((s) => allowed.has(s))) missingDomains.push([dom, chain]);
+        }
+        if (!missingDomains.length) continue;
+      }
       const memo = memoized.get(c);
       if (hasRedrawsComment(c) || (memo && hasRedrawsComment(memo.call))) continue;
       const key = `${relative(srcDir, sf.fileName)} ${label(c).split(' ')[0]}`;
       found.push(key);
       if (known.has(key) && !why) continue;
-      problems.push(
-        `  ${label(c)} reads ${r.data.at(-1)} while it renders, and no change signal${known.has(key) ? ' (known)' : ''}${why && r.data.length > 1 ? `\n      via ${r.data.slice(0, -1).join(' → ')}` : ''}`,
-      );
+      if (!r.version) {
+        problems.push(
+          `  ${label(c)} reads ${r.data.at(-1)} while it renders, and no change signal${known.has(key) ? ' (known)' : ''}${why && r.data.length > 1 ? `\n      via ${r.data.slice(0, -1).join(' → ')}` : ''}`,
+        );
+      } else {
+        for (const [dom, chain] of missingDomains) {
+          const allowed = [...DOMAIN_SIGNALS[dom]].join('/');
+          const subscribed = [...r.signals].sort().join(', ');
+          problems.push(
+            `  ${label(c)} reads db.${dom} while it renders, without ${allowed} (subscribes only to ${subscribed})${known.has(key) ? ' (known)' : ''}${why && chain.length > 1 ? `\n      via ${chain.slice(0, -1).join(' → ')}` : ''}`,
+          );
+        }
+      }
     }
   }
   return { checked, found, problems };

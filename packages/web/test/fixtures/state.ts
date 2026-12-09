@@ -16,6 +16,7 @@ import {
   recordReactionUsageInto,
   removeMailOutboxInto,
   replaceMailOutboxInto,
+  setMailListLocalInto,
   type AbsorbIdentitiesOptions,
   type Timeline,
 } from '../../src/store.ts';
@@ -219,6 +220,7 @@ export const stateMock = () => ({
   putMailOutbox: (item: P.MailOutboxView, opts?: { onlyExisting?: boolean }) => putMailOutboxInto(db, item, opts),
   removeMailOutbox: (id: string) => removeMailOutboxInto(db, id),
   replaceMailOutbox: (items: readonly P.MailOutboxView[]) => replaceMailOutboxInto(db, items),
+  setMailListLocal: (key: string, patch: Parameters<typeof setMailListLocalInto>[2]) => setMailListLocalInto(db, key, patch),
   recordReactionUsage: (network: P.Network, key: string, emoji?: P.CustomEmojiView) => recordReactionUsageInto(db, network, key, emoji),
   applyBootstrap: () => {},
   applyEvents: () => {},

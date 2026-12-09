@@ -37,7 +37,7 @@ export const globalRulesRev = signal(0);
 export const requestsRev = signal(0);
 /** Conversation names and membership, for `<#id>` room links and fallback creation watches. */
 export const convNamesRev = signal(0);
-/** Spaces, folders, conversations, accounts, and people — everything `rev` moves for except pure `attention` rescores, `unasked` strangers, and `devices`. */
+/** Spaces, folders, conversations, accounts, and people — moves with `placesDataVersion` except pure `attention` rescores (leaves `identity`, `unasked`, `inbox`, and `devices` still). */
 export const placesRev = signal(0);
 /** Reaction usage ordering (quick reactions bar). */
 export const reactionUsageRev = signal(0);
@@ -121,8 +121,20 @@ export const reactionScopeRevsSize = () => reactionScopeRevs.size;
 
 /** Remove scoped signals for conversations no longer present in `live` (called on full bootstrap). */
 export function pruneConvRevs(live: ReadonlyMap<string, unknown>) {
-  for (const id of convRevs.keys()) if (!live.has(id)) convRevs.delete(id);
-  for (const id of reactionScopeRevs.keys()) if (!live.has(id)) reactionScopeRevs.delete(id);
+  batch(() => {
+    for (const [id, s] of convRevs) {
+      if (!live.has(id)) {
+        s.value++;
+        convRevs.delete(id);
+      }
+    }
+    for (const [id, s] of reactionScopeRevs) {
+      if (!live.has(id)) {
+        s.value++;
+        reactionScopeRevs.delete(id);
+      }
+    }
+  });
 }
 
 /** Fine-grained domain/entity dirty flags accompanying a `changed()` call. */
@@ -169,6 +181,7 @@ let scheduled = false;
  */
 export function evictConv(id: string) {
   dirty.convs.add(id);
+  dirty.reactionScopes.add(id);
   dirty.evictConvs.add(id);
   schedule();
 }
@@ -197,9 +210,9 @@ export function changed(
     placesVersion++;
     placesLog.set(placesVersion, kind === 'list' && convs && convs.size <= SCOPED_MAX ? convs : null);
     placesLog.delete(placesVersion - LOG_KEPT);
+    if (!scope?.attentionOnly) dirty.places = true;
   }
   dirty.list = true;
-  if (kind !== 'devices' && kind !== 'unasked' && !scope?.attentionOnly) dirty.places = true;
   if (kind === 'meta' || kind === 'shown' || kind === 'identity') dirty.meta = true;
   if (kind === 'meta' || kind === 'open') metaVersion++;
 
@@ -352,6 +365,10 @@ export function flush() {
       const s = reactionScopeRevs.get(id);
       if (s) s.value++;
     }
+    for (const id of evictConvs) {
+      convRevs.delete(id);
+      reactionScopeRevs.delete(id);
+    }
     if (all) for (const s of timelineRevs.values()) s.value++;
     else
       for (const k of keys) {
@@ -359,10 +376,6 @@ export function flush() {
         if (s) s.value++;
       }
   });
-  for (const id of evictConvs) {
-    convRevs.delete(id);
-    reactionScopeRevs.delete(id);
-  }
 }
 
 /**

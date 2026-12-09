@@ -177,6 +177,8 @@ import { postMessageKey } from '../feed.ts';
 function Crumbs({ c }: { c: P.ConversationView }) {
   spacesRev.value;
   convNamesRev.value;
+  identitiesRev.value;
+  accountsRev.value;
   convRev(c.id).value;
   if (c.parentId) convRev(c.parentId).value;
   const r = route.value;
@@ -2136,6 +2138,8 @@ function pickFrom(e: MouseEvent, byId: (id: string) => P.MessageView | undefined
 const ThreadHead = memo(function ThreadHead({ conv, onOpen }: { conv: P.ConversationView | undefined; onOpen: (convId: string) => void }) {
   if (conv) convRev(conv.id).value;
   convNamesRev.value; // the thread's or room's name
+  identitiesRev.value;
+  accountsRev.value;
   if (counting) rendered('ThreadHead');
   if (!conv) return <div class="stream-head" />;
   if (conv.shape !== 'thread')
@@ -2206,8 +2210,11 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   disabledReason?: string | null;
 }) {
   accountsRev.value; // which accounts are connected, and what they can send
+  spacesRev.value; // space upload limits and parent chain for attachmentLimitFor
+  identitiesRev.value; // reply banner author name and self-identity check
   convRev(targets.convId).value;
   const conv = db.conversations.get(targets.convId);
+  if (conv?.parentId) convRev(conv.parentId).value;
   const accs = (conv?.vantages ?? []).map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a);
   const sender = accs.find((a) => a.id === targets.accountId) ?? accs.find((a) => a.status === 'online') ?? accs[0];
   const canAttach = !!conv && !!sender?.capabilities.includes('sendMedia') && !(conv.network === 'matrix' && conv.encrypted && !sender.capabilities.includes('e2ee'));

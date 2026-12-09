@@ -41,7 +41,7 @@ import {
   type RailEntry,
 } from '../model.ts';
 import { convPresence } from './PresenceDot.tsx';
-import { accountsRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, placesRev, pref, readMinute, rev, route, setPrefs, spacesRev, type InboxFilter } from '../state.ts';
+import { accountsRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, placesRev, pref, readMinute, rev, route, rulesRev, setPrefs, spacesRev, type InboxFilter } from '../state.ts';
 import { openPalette } from './Palette.tsx';
 import { INBOX_FILTERS } from '../ordering.ts';
 import { isGroupThread, listName, listSearch, searchIn, threadName, threadSnippet } from '../mail/model.ts';
@@ -329,9 +329,10 @@ function openChannelRow(channelId: string) {
 
 /** A thread under an open channel row: its name, its own unread count (red where it mentions you), and it opens the thread. */
 const ThreadSubRow = memo(function ThreadSubRow({ t, rowKey, active }: { t: P.ConversationView; rowKey: string; active: boolean }) {
-  // Scoped subscriptions: names, accounts, broad rules, and this thread/parent.
+  // Scoped subscriptions: names, accounts, spaces, broad rules, and this thread/parent.
   identitiesRev.value;
   accountsRev.value;
+  spacesRev.value;
   globalRulesRev.value;
   convRev(t.id).value;
   if (t.parentId) convRev(t.parentId).value;
@@ -503,7 +504,9 @@ const InboxRowView = memo(
   function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, estMin, latest, mailThreads = [], loud }: InboxRowProps) {
     if (conv && channel) {
       // Whether a thread is muted follows its own conversation/rule scope (`sameChannel` sees no change).
+      identitiesRev.value;
       accountsRev.value;
+      spacesRev.value;
       globalRulesRev.value;
       convRev(conv.id).value;
       for (const t of channel.unread) convRev(t.id).value;
@@ -928,6 +931,7 @@ function walkFound(e: KeyboardEvent, list: HTMLElement | null) {
 const PersonRow = memo(function PersonRow({ person, directs, active, onClick }: { person: P.PersonView; directs: P.ConversationView[]; active: boolean; onClick: () => void }) {
   identitiesRev.value;
   accountsRev.value;
+  spacesRev.value;
   globalRulesRev.value;
   for (const d of directs) convRev(d.id).value;
   const last = directs.reduce<P.ConversationView | null>((a, c) => (!a || (c.lastMessageAt ?? 0) > (a.lastMessageAt ?? 0) ? c : a), null);
@@ -1040,6 +1044,7 @@ const FIND: Record<PeopleFilter, string> = { chats: 'Filter people', friend: 'Fi
 
 export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
   placesRev.value;
+  accountsRev.value;
   // Friends, contacts and follows, where an account keeps such a list (docs/add.md "Relationships").
   const chips = peopleFilters(db.accounts.values());
   const filter = chips.find((f) => f.id === pref('peopleFilter'))?.id ?? 'chats';
@@ -1092,6 +1097,7 @@ function treeOpener(key: string, open: (c: P.ConversationView) => void) {
 const ThreadRow = memo(function ThreadRow({ t, active, depth, onOpen }: { t: P.ConversationView; active: boolean; depth: number; onOpen: (c: P.ConversationView) => void }) {
   identitiesRev.value;
   accountsRev.value;
+  spacesRev.value;
   globalRulesRev.value;
   convRev(t.id).value;
   if (t.parentId) convRev(t.parentId).value;
@@ -1211,6 +1217,9 @@ const ChannelRow = memo(function ChannelRow({ c, shownThreads, more = 0, folded,
  */
 function SpaceTree({ spaceId, active, onOpen, depth = 0, seen = new Set<string>(), dots }: { spaceId: string; active?: string; onOpen: (c: P.ConversationView) => void; depth?: number; seen?: Set<string>; dots?: boolean }) {
   placesRev.value;
+  accountsRev.value;
+  rulesRev.value;
+  identitiesRev.value;
   if (seen.has(spaceId)) return null;
   const nextSeen = new Set(seen).add(spaceId);
   const kids = spaceChildren(spaceId);
@@ -1297,6 +1306,7 @@ function SpaceHeader({ space }: { space: P.SpaceView }) {
 
 export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeConv?: string }) {
   placesRev.value;
+  accountsRev.value;
   const space = db.spaces.get(spaceId);
   if (!space) return <div class="sidebar-inner" />;
   return (
@@ -1313,6 +1323,7 @@ export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeC
 
 export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId: string; activeConv?: string; activePerson?: string }) {
   placesRev.value;
+  accountsRev.value;
   const found = db.folders.find((x) => x.id === folderId);
   if (!found) return <div class="sidebar-inner" />;
   const f = found;
@@ -1446,6 +1457,9 @@ function ShelfRow({ list, n, open, frozen }: { list: string; n: number; open: bo
 const spacesDrop = arrangeDrop(dropPlace);
 function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean }) {
   placesRev.value; // its count changes with each message and read, not `e` or `attention` rescores
+  accountsRev.value;
+  rulesRev.value;
+  identitiesRev.value;
   const label = placeLabel(e.key);
   const folderId = e.kind === 'folder' ? e.folder.id : undefined;
   const props = dragProps({
@@ -1503,6 +1517,7 @@ function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean 
 
 export function SpacesSidebar() {
   placesRev.value;
+  accountsRev.value;
   const hidden = railEntries('hidden');
   const scroll = useRef<HTMLDivElement>(null);
   useFlip(scroll, snapshot.value.v);

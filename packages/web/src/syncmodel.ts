@@ -11,8 +11,8 @@ import { applyPresence } from './presence.ts';
 
 /**
  * People by id, remembering who was asked for while not held. Only those can be drawn somewhere as nobody (a bare
- * id, "Unknown", initials), so only their arriving has something already on screen to draw again: state.ts
- * `putIdentity`, docs/perf.md "People nobody asked about".
+ * id, "Unknown", initials), so only their arriving has something already on screen to draw again: store.ts
+ * `absorbIdentities` / syncmodel.ts `putIdentity`, docs/perf.md "People nobody asked about".
  */
 class Identities extends Map<string, P.IdentityView> {
   /** Asked for by id and not held, since they last arrived. */
@@ -500,4 +500,23 @@ export function applyUsageEvent(s: P.UsageState, ev: P.ClientEvent): P.UsageStat
   }
   if (ev.t === 'arrange') return { ...s, arrange: ev.arrange };
   return s;
+}
+
+/** Remove space IDs from `localVisited` when a hub `usage` event drops or replaces them, so reset spaces can become quiet again. */
+export function pruneLocalVisitedSpaces(localVisited: Set<string>, ev: Extract<P.ClientEvent, { t: 'usage' }>): boolean {
+  let dropped = false;
+  if (ev.replace) {
+    const keep = new Set<string>();
+    for (const u of ev.places) if (u.kind === 'space' && u.lastVisit) keep.add(u.id);
+    for (const id of [...localVisited]) {
+      if (!keep.has(id)) {
+        localVisited.delete(id);
+        dropped = true;
+      }
+    }
+  } else {
+    for (const r of ev.removed) if (r.kind === 'space' && localVisited.delete(r.id)) dropped = true;
+    for (const u of ev.places) if (u.kind === 'space' && !u.lastVisit && localVisited.delete(u.id)) dropped = true;
+  }
+  return dropped;
 }

@@ -15,7 +15,7 @@ import { dayLabel } from '../format.ts';
 import { type BlockLetter, type BlockLine, inlineText, type Letter, letter, letterBlocks, shortLink } from '../mail/letter.ts';
 import { askLink, linkMismatch } from './mail/linkOut.tsx';
 import { linkify } from '../mail/text.ts';
-import { db, go, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
+import { db, go, identitiesRev, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
 import { bodies, details } from '../mail/held.ts';
 import { Icon } from './icons.tsx';
@@ -964,6 +964,7 @@ const PEOPLE_MENU = 'People on this thread';
 /** Under a thread's name: up to two of the people on it, then "+3"; a hover names everyone, a click or tap lists them. */
 function ThreadPeople({ c }: { c: P.ConversationView }) {
   timelineRev(timelineKey('c', c.id)).value;
+  identitiesRev.value;
   const people = threadPeopleOf(c);
   const t = mailThread(c.id);
   // The thread's count has you in it; the people the page has not seen yet still count.
@@ -1037,6 +1038,7 @@ export function MailThreadHeader({ c, onBack }: { c: P.ConversationView; onBack?
 export function MailThreadLead({ c, tkey }: { c: P.ConversationView; tkey: string }) {
   onlyTo.value;
   timelineRev(tkey).value;
+  identitiesRev.value;
   const msgs = timelines.get(tkey)?.messages ?? [];
   const btn = useRef<HTMLButtonElement>(null);
   const open = !!btn.current && contextMenu.value?.from === btn.current;

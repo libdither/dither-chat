@@ -11,7 +11,7 @@ import { dotFor, dotLooks, whose as whoseDot, type PresenceOf } from './Presence
 import { memo } from './memo.ts';
 import { keeping, loadChanges, presenceText, retention } from '../history.ts';
 import { netName } from '../model.ts';
-import { db, readMinute } from '../state.ts';
+import { db, identitiesRev, readMinute } from '../state.ts';
 import { ActivityChart } from './ActivityChart.tsx';
 import { NetGlyph } from './bits.tsx';
 import { Change } from './HistoryCard.tsx';
@@ -53,6 +53,7 @@ export const ActivityCard = memo(
 function ActivityCardBody({ path, chartPath, self, chart, status, at, presence: whose }: CardProps) {
   // "since …" moves with the clock; the dot with presence frames (dotLooks reads them).
   readMinute();
+  identitiesRev.value;
   const dot = whose && dotLooks(whose) ? dotFor(whose) : null;
   const r = retention.value;
   const [statuses, setStatuses] = useState<P.ChangeView[]>([]);

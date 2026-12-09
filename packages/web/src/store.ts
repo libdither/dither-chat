@@ -123,6 +123,22 @@ export function markMailThreadReadLocal(id: string): boolean {
   return markMailThreadReadInto(db, id);
 }
 
+type MailListEntry = NonNullable<ReturnType<Db['mail']['lists']['get']>>;
+
+/** Patch a loaded mail list entry locally and notify mail subscribers. */
+export function setMailListLocalInto(target: Db, key: string, patch: Partial<MailListEntry>): boolean {
+  const cur = target.mail.lists.get(key);
+  if (!cur) return false;
+  target.mail.lists.set(key, { ...cur, ...patch });
+  mailChanged();
+  return true;
+}
+
+/** Patch a loaded mail list entry locally. */
+export function setMailListLocal(key: string, patch: Partial<MailListEntry>): boolean {
+  return setMailListLocalInto(db, key, patch);
+}
+
 /** Update or insert a single mail outbox item locally. */
 export function putMailOutboxInto(target: Db, item: P.MailOutboxView, opts: { onlyExisting?: boolean } = {}): boolean {
   if (opts.onlyExisting && !target.mail.outbox.has(item.id)) return false;

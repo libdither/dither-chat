@@ -15,7 +15,7 @@ import { SYNC_VERSION } from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { resetSnapshotForTest } from '../src/snapshot.ts';
 import { emptyDb } from '../src/syncmodel.ts';
-import { flush } from '../src/versions.ts';
+import { flush, reactionUsageRev } from '../src/versions.ts';
 import { login } from '../src/login.ts';
 
 type StateMod = typeof import('../src/state.ts');
@@ -642,4 +642,161 @@ test('applyEvents isolates scoped signals: usage stays off rev, conv/rule update
   );
   expect(removedSeen).toEqual({ revA: 0, revB: 1 });
   expect(state.db.conversations.has('cnv_b')).toBe(false);
+});
+
+test('applyEvents space re-parenting wakes child conversations (or globalRulesRev when >256), and default/categories wake expected domains', () => {
+  const count = (fn: () => void, signals: Record<string, { value: number }>) => {
+    const seen: Record<string, number> = {};
+    const stops = Object.entries(signals).map(([k, s]) => {
+      seen[k] = -1;
+      return effect(() => void (s.value, seen[k]++));
+    });
+    fn();
+    flush();
+    stops.forEach((stop) => stop());
+    return seen;
+  };
+
+  const makeSpace = (id: string, name: string): P.SpaceView =>
+    ({
+      id,
+      network: 'discord',
+      nativeId: id,
+      kind: 'section',
+      name,
+      topic: null,
+      icon: null,
+      accountIds: ['acc_1'],
+      nativeMute: null,
+    }) as unknown as P.SpaceView;
+
+  state.applyBootstrap({
+    ...makeBootstrap(1),
+    spaces: [makeSpace('sp_ruled', 'Ruled'), makeSpace('sp_child', 'Child')],
+    edges: [{ parentId: 'sp_child', childKind: 'conversation', childId: 'cnv_in', position: null }],
+    rules: [{ id: 'r_sp', scope: 'space', target: 'sp_ruled', level: 'none' } as P.RuleView],
+    conversations: [
+      { ...makeConv('cnv_in', 1), shape: 'channel', spaceIds: ['sp_child'] } as unknown as P.ConversationView,
+      { ...makeConv('cnv_in_t', 1), shape: 'thread', parentId: 'cnv_in', spaceIds: [] } as unknown as P.ConversationView,
+      makeConv('cnv_out', 0),
+    ],
+  });
+  flush();
+
+  const revIn = state.convRev('cnv_in');
+  const revThread = state.convRev('cnv_in_t');
+  const revOut = state.convRev('cnv_out');
+
+  // 1. Renaming sp_child without changing parent edges or nativeMute wakes spacesRev only, not convRev.
+  const renameSeen = count(
+    () => {
+      state.applyEvents([
+        {
+          t: 'space',
+          space: makeSpace('sp_child', 'Child Renamed'),
+          edges: [{ parentId: 'sp_child', childKind: 'conversation', childId: 'cnv_in', position: null }],
+        },
+      ]);
+    },
+    { spacesRev: state.spacesRev, revIn, revThread, revOut, globalRulesRev: state.globalRulesRev },
+  );
+  expect(renameSeen).toEqual({ spacesRev: 1, revIn: 0, revThread: 0, revOut: 0, globalRulesRev: 0 });
+
+  // 2. Moving sp_child under sp_ruled wakes convRev for conversations (and threads) under sp_child, not unrelated convs.
+  const reparentSeen = count(
+    () => {
+      state.applyEvents([
+        {
+          t: 'space',
+          space: makeSpace('sp_child', 'Child Renamed'),
+          edges: [
+            { parentId: 'sp_ruled', childKind: 'space', childId: 'sp_child', position: null },
+            { parentId: 'sp_child', childKind: 'conversation', childId: 'cnv_in', position: null },
+          ],
+        },
+      ]);
+    },
+    { spacesRev: state.spacesRev, revIn, revThread, revOut, globalRulesRev: state.globalRulesRev },
+  );
+  expect(reparentSeen).toEqual({ spacesRev: 1, revIn: 1, revThread: 1, revOut: 0, globalRulesRev: 0 });
+
+  // 3. Re-parenting a large space (>256 conversations) falls back to bumping globalRulesRev.
+  const manyConvs = Array.from({ length: 260 }, (_, i) => ({
+    ...makeConv(`cnv_big_${i}`, 0),
+    shape: 'channel',
+    spaceIds: ['sp_big'],
+  })) as unknown as P.ConversationView[];
+  state.applyBootstrap({
+    ...makeBootstrap(2),
+    spaces: [makeSpace('sp_ruled', 'Ruled'), makeSpace('sp_big', 'Big')],
+    edges: manyConvs.map((c) => ({ parentId: 'sp_big', childKind: 'conversation' as const, childId: c.id, position: null })),
+    conversations: [makeConv('cnv_out', 0), ...manyConvs],
+  });
+  flush();
+  const bigReparentSeen = count(
+    () => {
+      state.applyEvents([
+        {
+          t: 'space',
+          space: makeSpace('sp_big', 'Big'),
+          edges: [{ parentId: 'sp_ruled', childKind: 'space', childId: 'sp_big', position: null }],
+        },
+      ]);
+    },
+    { spacesRev: state.spacesRev, globalRulesRev: state.globalRulesRev },
+  );
+  expect(bigReparentSeen).toEqual({ spacesRev: 1, globalRulesRev: 1 });
+
+  // 4. categories event wakes rev/metaRev/placesRev/spacesRev without waking unrelated domains.
+  const revWatch = state.convRev('cnv_out');
+  const catSeen = count(
+    () => {
+      state.applyEvents([{ t: 'categories', categories: [], placeCategories: [] }]);
+    },
+    {
+      rev: state.rev,
+      metaRev: state.metaRev,
+      placesRev: state.placesRev,
+      spacesRev: state.spacesRev,
+      identitiesRev: state.identitiesRev,
+      rulesRev: state.rulesRev,
+      revWatch,
+    },
+  );
+  expect(catSeen).toEqual({ rev: 1, metaRev: 1, placesRev: 1, spacesRev: 1, identitiesRev: 0, rulesRev: 0, revWatch: 0 });
+
+  // 5. Unknown/unhandled event hitting `default:` conservatively wakes all scoped domains and convRevs.
+  const unknownSeen = count(
+    () => {
+      state.applyEvents([{ t: 'future.unknown' } as unknown as P.ClientEvent]);
+    },
+    {
+      rev: state.rev,
+      metaRev: state.metaRev,
+      placesRev: state.placesRev,
+      revWatch,
+      identitiesRev: state.identitiesRev,
+      accountsRev: state.accountsRev,
+      spacesRev: state.spacesRev,
+      rulesRev: state.rulesRev,
+      globalRulesRev: state.globalRulesRev,
+      requestsRev: state.requestsRev,
+      convNamesRev: state.convNamesRev,
+      reactionUsageRev,
+    },
+  );
+  expect(unknownSeen).toEqual({
+    rev: 1,
+    metaRev: 1,
+    placesRev: 1,
+    revWatch: 1,
+    identitiesRev: 1,
+    accountsRev: 1,
+    spacesRev: 1,
+    rulesRev: 1,
+    globalRulesRev: 1,
+    requestsRev: 1,
+    convNamesRev: 1,
+    reactionUsageRev: 1,
+  });
 });

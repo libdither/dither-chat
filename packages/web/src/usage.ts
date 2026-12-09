@@ -3,12 +3,12 @@
  * sorts the same way (docs/organize.md). Counted only while the app is in front, focused and in use, and
  * only for the place that is open. Ids, seconds and times: never what was said.
  */
-import { computed, effect, signal } from '@preact/signals';
+import { batch, computed, effect, signal } from '@preact/signals';
 import { addDecayed, type UsageDelta, type UsageKind, type UsageState, type UsageView } from '@dither-chat/protocol';
 import { IDLE_AFTER, NEW_VISIT_AFTER, Tracker, type Acc } from './tracker.ts';
 import { placeConv, rootCommunity } from './model.ts';
 import { afterSync, api, db, eventHooks, route, type Route } from './state.ts';
-import { applyUsageEvent } from './syncmodel.ts';
+import { applyUsageEvent, pruneLocalVisitedSpaces } from './syncmodel.ts';
 
 /** The usage keys a conversation counts for: the person for a DM; else the conversation and its community. */
 function keysOfConv(convId: string): string[] {
@@ -39,9 +39,22 @@ const PENDING_KEY = 'dither-chat:usage-pending';
 export const usageState = signal<UsageState | null>(null);
 export const usageLoaded = signal(false);
 
+const localVisitedSpaces = new Set<string>();
+const localSpaceVisitRev = signal(0);
+
 eventHooks.add((ev) => {
   const s = usageState.value;
-  if (s && (ev.t === 'usage' || ev.t === 'arrange')) usageState.value = applyUsageEvent(s, ev);
+  if (ev.t === 'usage') {
+    const dropped = pruneLocalVisitedSpaces(localVisitedSpaces, ev);
+    if (s || dropped) {
+      batch(() => {
+        if (s) usageState.value = applyUsageEvent(s, ev);
+        if (dropped) localSpaceVisitRev.value++;
+      });
+    }
+    return;
+  }
+  if (s && ev.t === 'arrange') usageState.value = applyUsageEvent(s, ev);
 });
 
 type Batch = { batch: string; deltas: UsageDelta[] };
@@ -61,8 +74,6 @@ export function usageOf(kind: UsageKind, id: string): Pick<UsageView, 'score' | 
   return local().get(k) ?? null;
 }
 
-const localVisitedSpaces = new Set<string>();
-const localSpaceVisitRev = signal(0);
 function syncLocalVisitedSpaces() {
   let added = false;
   for (const b of outbox)

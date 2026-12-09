@@ -4,7 +4,7 @@ import type { ComponentType } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
 import { authorName, communitiesOf, convLabel, faceOf, convTitle, netName, plainBody, plainMarkdown, resolveTokens, visibleConv } from '../model.ts';
-import { absorbIdentities, api, back, db, go, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
+import { absorbIdentities, accountsRev, api, back, db, go, identitiesRev, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -434,6 +434,8 @@ function NetPlace({ p, jev }: { p: P.NetSearchPlace; jev: boolean }) {
  */
 function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few: boolean }) {
   placesRev.value;
+  accountsRev.value;
+  identitiesRev.value;
   const nets = searchableNetworks();
   const [view, setView] = useState<P.NetSearchView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -573,6 +575,8 @@ const INBOX_HITS = 3;
  */
 export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; onFull: () => void }) {
   placesRev.value;
+  accountsRev.value;
+  identitiesRev.value;
   const targets = useMemo(jumpTargets, []);
   const words = typedWords(q);
   const text = words.join(' ');
@@ -655,6 +659,8 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
 /** `onBack` when searching is a page (one conversation's): App knows where that goes back to. */
 export default function SearchPane({ q, onBack }: { q: string; onBack?: () => void }) {
   placesRev.value;
+  accountsRev.value;
+  identitiesRev.value;
   const [page, setPage] = useState<P.SearchPage | null>(null);
   const [hits, setHits] = useState<P.SearchHit[]>([]);
   const [loading, setLoading] = useState(false);

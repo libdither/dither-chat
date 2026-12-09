@@ -10,8 +10,15 @@ import { join, relative } from 'node:path';
 import { effect } from '@preact/signals';
 import ts from 'typescript';
 import type * as P from '@dither-chat/protocol';
-import { absorbIdentitiesInto, absorbMailThreadsInto, markMailThreadReadInto, patchPlacePrefsLocal, recordReactionUsageInto } from '../src/store.ts';
-import { emptyDb, NOT_DB } from '../src/syncmodel.ts';
+import {
+  absorbIdentitiesInto,
+  absorbMailThreadsInto,
+  markMailThreadReadInto,
+  patchPlacePrefsLocal,
+  recordReactionUsageInto,
+  setMailListLocalInto,
+} from '../src/store.ts';
+import { emptyDb, NOT_DB, pruneLocalVisitedSpaces } from '../src/syncmodel.ts';
 import {
   accountsRev,
   changed,
@@ -54,6 +61,8 @@ const MUTATING_METHODS = new Set([
   'copyWithin',
 ]);
 
+const LIVE_ACCESSORS = new Set(['get', 'peek', 'find', 'at', 'values', 'entries']);
+
 function walkSourceFiles(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -64,46 +73,154 @@ function walkSourceFiles(dir: string): string[] {
   return out.sort();
 }
 
-/** True when `node` is `db` or a property/element chain rooted at identifier `db` (e.g. `db.identities`, `db.mail.threads`). */
-function isDbRooted(node: ts.Expression): boolean {
-  let cur: ts.Expression = node;
-  while (ts.isParenthesizedExpression(cur) || ts.isNonNullExpression(cur) || ts.isAsExpression(cur)) cur = cur.expression;
-  if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) {
-    let base: ts.Expression = cur.expression;
-    while (ts.isParenthesizedExpression(base) || ts.isNonNullExpression(base) || ts.isAsExpression(base)) base = base.expression;
-    if (ts.isIdentifier(base)) return base.text === 'db';
-    return isDbRooted(base);
+function unwrap(node: ts.Expression): ts.Expression {
+  let cur = node;
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isNonNullExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isSatisfiesExpression(cur) ||
+    ts.isTypeAssertionExpression(cur)
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function boundNames(name: ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) return [name.text];
+  const out: string[] = [];
+  for (const el of name.elements) {
+    if (ts.isBindingElement(el)) out.push(...boundNames(el.name));
+  }
+  return out;
+}
+
+/** True when `node` evaluates to `db`, a nested `db.*` object/collection, a live element via `.get()`/`.find()`/etc., or a local alias of one. */
+function isDbRef(node: ts.Expression, aliases: ReadonlySet<string>): boolean {
+  const cur = unwrap(node);
+  if (ts.isIdentifier(cur)) return cur.text === 'db' || aliases.has(cur.text);
+  if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) return isDbRef(cur.expression, aliases);
+  if (ts.isCallExpression(cur)) {
+    const callee = unwrap(cur.expression);
+    if (ts.isPropertyAccessExpression(callee) && LIVE_ACCESSORS.has(callee.name.text)) {
+      return isDbRef(callee.expression, aliases);
+    }
+    return false;
+  }
+  if (ts.isBinaryExpression(cur)) {
+    const k = cur.operatorToken.kind;
+    if (k === ts.SyntaxKind.QuestionQuestionToken || k === ts.SyntaxKind.BarBarToken) {
+      return isDbRef(cur.left, aliases) || isDbRef(cur.right, aliases);
+    }
+    if (k === ts.SyntaxKind.AmpersandAmpersandToken) return isDbRef(cur.right, aliases);
+  }
+  if (ts.isConditionalExpression(cur)) {
+    return isDbRef(cur.whenTrue, aliases) || isDbRef(cur.whenFalse, aliases);
   }
   return false;
+}
+
+/** True when `node` is a property/element target whose container is a live `db` ref (e.g. `db.x = …`, `s.f = …`, `db.x.get(id)!.f = …`). */
+function isDbPropertyTarget(node: ts.Expression, aliases: ReadonlySet<string>): boolean {
+  const cur = unwrap(node);
+  return (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) && isDbRef(cur.expression, aliases);
 }
 
 function isAssignOp(kind: ts.SyntaxKind): boolean {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
 }
 
-function findDirectDbWrites(filePath: string): string[] {
-  const text = readFileSync(filePath, 'utf8');
-  const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+function findDirectDbWritesInSource(labelPath: string, text: string): string[] {
+  const sf = ts.createSourceFile(labelPath, text, ts.ScriptTarget.Latest, true, labelPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const violations: string[] = [];
   const report = (node: ts.Node, reason: string) => {
     const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-    violations.push(`${relative(UI_DIR, filePath)}:${line + 1}: ${reason}: ${node.getText(sf)}`);
+    violations.push(`${labelPath}:${line + 1}: ${reason}: ${node.getText(sf)}`);
   };
 
-  function visit(node: ts.Node) {
-    if (ts.isBinaryExpression(node) && isAssignOp(node.operatorToken.kind) && isDbRooted(node.left)) {
-      report(node, 'direct db assignment');
+  function visit(node: ts.Node, aliases: Set<string>) {
+    if (
+      ts.isBlock(node) ||
+      ts.isCaseClause(node) ||
+      ts.isDefaultClause(node) ||
+      ts.isForStatement(node) ||
+      ts.isForInStatement(node)
+    ) {
+      const child = new Set(aliases);
+      ts.forEachChild(node, (n) => visit(n, child));
+      return;
+    }
+    if (ts.isForOfStatement(node)) {
+      visit(node.expression, aliases);
+      const child = new Set(aliases);
+      if (ts.isVariableDeclarationList(node.initializer)) {
+        const fromDb = isDbRef(node.expression, aliases);
+        for (const decl of node.initializer.declarations) {
+          for (const id of boundNames(decl.name)) {
+            if (fromDb) child.add(id);
+            else child.delete(id);
+          }
+        }
+      } else {
+        visit(node.initializer, child);
+      }
+      visit(node.statement, child);
+      return;
+    }
+    if (ts.isCatchClause(node)) {
+      const child = new Set(aliases);
+      if (node.variableDeclaration) {
+        for (const id of boundNames(node.variableDeclaration.name)) child.delete(id);
+      }
+      visit(node.block, child);
+      return;
+    }
+    if (
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node)
+    ) {
+      const child = new Set(aliases);
+      for (const p of node.parameters) {
+        for (const id of boundNames(p.name)) child.delete(id);
+        if (p.initializer) visit(p.initializer, child);
+      }
+      if (node.body) visit(node.body, child);
+      return;
+    }
+    if (ts.isVariableDeclaration(node)) {
+      if (node.initializer) visit(node.initializer, aliases);
+      const isAlias = !!node.initializer && isDbRef(node.initializer, aliases);
+      for (const id of boundNames(node.name)) {
+        if (isAlias) aliases.add(id);
+        else aliases.delete(id);
+      }
+      return;
+    }
+    if (ts.isBinaryExpression(node) && isAssignOp(node.operatorToken.kind)) {
+      if (isDbPropertyTarget(node.left, aliases)) {
+        report(node, 'direct db assignment');
+      } else if (node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const lhs = unwrap(node.left);
+        if (ts.isIdentifier(lhs) && lhs.text !== 'db' && isDbRef(node.right, aliases)) {
+          aliases.add(lhs.text);
+        }
+      }
     } else if (
       (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
       (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
-      isDbRooted(node.operand)
+      isDbPropertyTarget(node.operand, aliases)
     ) {
       report(node, 'direct db increment/decrement');
-    } else if (ts.isDeleteExpression(node) && isDbRooted(node.expression)) {
+    } else if (ts.isDeleteExpression(node) && isDbPropertyTarget(node.expression, aliases)) {
       report(node, 'direct db delete');
     } else if (ts.isCallExpression(node)) {
-      const expr = node.expression;
-      if (ts.isPropertyAccessExpression(expr) && MUTATING_METHODS.has(expr.name.text) && isDbRooted(expr.expression)) {
+      const expr = unwrap(node.expression);
+      if (ts.isPropertyAccessExpression(expr) && MUTATING_METHODS.has(expr.name.text) && isDbRef(expr.expression, aliases)) {
         report(node, `direct db.${expr.name.text}() mutation`);
       } else if (
         ts.isPropertyAccessExpression(expr) &&
@@ -111,15 +228,19 @@ function findDirectDbWrites(filePath: string): string[] {
         expr.expression.text === 'Object' &&
         expr.name.text === 'assign' &&
         node.arguments.length > 0 &&
-        isDbRooted(node.arguments[0]!)
+        isDbRef(node.arguments[0]!, aliases)
       ) {
         report(node, 'direct Object.assign onto db');
       }
     }
-    ts.forEachChild(node, visit);
+    ts.forEachChild(node, (n) => visit(n, aliases));
   }
-  visit(sf);
+  visit(sf, new Set());
   return violations;
+}
+
+function findDirectDbWrites(filePath: string): string[] {
+  return findDirectDbWritesInSource(relative(UI_DIR, filePath), readFileSync(filePath, 'utf8'));
 }
 
 /** Count how many times each watched signal moves while `fn` runs and flushes. */
@@ -171,6 +292,42 @@ describe('UI store encapsulation guard', () => {
     expect(files.length).toBeGreaterThan(50);
     const violations = files.flatMap(findDirectDbWrites);
     expect(violations).toEqual([]);
+  });
+
+  test('AST guard catches local variable aliases, destructuring, .get() writes, and loop mutations while allowing copies', () => {
+    const bad = findDirectDbWritesInSource(
+      'Synthetic.tsx',
+      `
+        const s = db.mail;
+        s.lists.set('inbox', {} as any);
+        const { lists } = db.mail;
+        lists.delete('inbox');
+        db.conversations.get('c1')!.name = 'oops';
+        const c = db.conversations.get('c1');
+        if (c) c.name = 'alias-oops';
+        for (const sp of db.spaces.values()) sp.name = 'loop-oops';
+        let late;
+        late = db.mail;
+        late.lists.clear();
+      `,
+    );
+    expect(bad).toHaveLength(6);
+
+    const safe = findDirectDbWritesInSource(
+      'Safe.tsx',
+      `
+        const s = db.mail;
+        const copy = [...db.rules];
+        copy.sort();
+        const filtered = db.rules.filter(() => true);
+        filtered.push({} as any);
+        const shadowed = (s: Map<string, number>) => s.set('ok', 1);
+        let rebound = db.conversations.get('c1');
+        rebound = undefined;
+        void [s, shadowed, rebound];
+      `,
+    );
+    expect(safe).toEqual([]);
   });
 });
 
@@ -255,6 +412,26 @@ describe('store mutators (absorbIdentities, mail, reactionUsage)', () => {
     expect(m3).toEqual({ rev: 0, metaRev: 0, mailRev: 1 });
     expect(target.mail.threads.get('m_1')?.unread).toBe(0);
 
+    // Patching a mail list entry locally bumps only mailRev; missing key is a no-op.
+    target.mail.lists.set('v:inbox:*', {
+      key: 'v:inbox:*',
+      ids: ['m_1'],
+      next: null,
+      complete: false,
+      loaded: true,
+      loading: false,
+      error: null,
+      pending: false,
+      stale: false,
+      dry: true,
+    });
+    const m4 = moves(() => {
+      expect(setMailListLocalInto(target, 'v:inbox:*', { dry: false })).toBe(true);
+      expect(setMailListLocalInto(target, 'v:missing', { dry: false })).toBe(false);
+    }, { rev, metaRev, mailRev });
+    expect(m4).toEqual({ rev: 0, metaRev: 0, mailRev: 1 });
+    expect(target.mail.lists.get('v:inbox:*')?.dry).toBe(false);
+
     // Recording reaction usage bumps only reactionUsageRev — never rev or metaRev.
     const r1 = moves(() => {
       recordReactionUsageInto(target, 'discord', '👍');
@@ -319,6 +496,96 @@ describe('scoped revision signals & eviction', () => {
     pruneConvRevs(new Map([['other', true]]));
     expect(convRevsSize()).toBe(0);
     expect(reactionScopeRevsSize()).toBe(0);
+  });
+
+  test('pruneConvRevs notifies mounted subscribers so they re-subscribe to live signals', () => {
+    pruneConvRevs(new Map());
+    const id = 'encap_prune_live';
+    let convRuns = 0;
+    let scopeRuns = 0;
+    const stopConv = effect(() => {
+      convRev(id).value;
+      convRuns++;
+    });
+    const stopScope = effect(() => {
+      reactionScopeRev(id).value;
+      scopeRuns++;
+    });
+    expect(convRuns).toBe(1);
+    expect(scopeRuns).toBe(1);
+
+    // Pruning bumps and removes the old signals in one batch so active effects re-run and re-subscribe to fresh entries.
+    pruneConvRevs(new Map());
+    expect(convRuns).toBe(2);
+    expect(scopeRuns).toBe(2);
+    expect(convRevsSize()).toBe(1);
+    expect(reactionScopeRevsSize()).toBe(1);
+
+    // Subsequent updates reach the re-subscribed effects instead of being lost on a dead signal.
+    changed('list', new Set([id]), { convs: new Set([id]) });
+    flush();
+    expect(convRuns).toBe(3);
+
+    reactionScopeChanged(id);
+    flush();
+    expect(scopeRuns).toBe(3);
+
+    stopConv();
+    stopScope();
+    pruneConvRevs(new Map());
+    expect(convRevsSize()).toBe(0);
+    expect(reactionScopeRevsSize()).toBe(0);
+  });
+
+  test('identity and inbox changes do not move placesRev', () => {
+    const idSeen = moves(() => changed('identity', undefined, { identities: true }), {
+      rev,
+      metaRev,
+      identitiesRev,
+      placesRev,
+    });
+    expect(idSeen).toEqual({ rev: 1, metaRev: 1, identitiesRev: 1, placesRev: 0 });
+
+    const inboxSeen = moves(() => changed('inbox'), {
+      rev,
+      metaRev,
+      placesRev,
+    });
+    expect(inboxSeen).toEqual({ rev: 1, metaRev: 0, placesRev: 0 });
+  });
+
+  test('pruneLocalVisitedSpaces clears removed and replaced space entries so spaces can count as quiet again', () => {
+    const visited = new Set(['sp_a', 'sp_b', 'sp_c']);
+    // Removing sp_a drops only sp_a.
+    expect(
+      pruneLocalVisitedSpaces(visited, {
+        t: 'usage',
+        places: [],
+        removed: [{ kind: 'space', id: 'sp_a' }],
+      }),
+    ).toBe(true);
+    expect([...visited].sort()).toEqual(['sp_b', 'sp_c']);
+
+    // Replacing sp_b with lastVisit: null drops sp_b.
+    expect(
+      pruneLocalVisitedSpaces(visited, {
+        t: 'usage',
+        places: [{ kind: 'space', id: 'sp_b', score: 0, visitScore: 0, seconds: 0, visits: 0, at: 10, lastVisit: null }],
+        removed: [],
+      }),
+    ).toBe(true);
+    expect([...visited]).toEqual(['sp_c']);
+
+    // Full replace (e.g. usage reset from another device) drops entries not present with lastVisit.
+    expect(
+      pruneLocalVisitedSpaces(visited, {
+        t: 'usage',
+        places: [],
+        removed: [],
+        replace: true,
+      }),
+    ).toBe(true);
+    expect(visited.size).toBe(0);
   });
 
   test('patchPlacePrefsLocal scopes folder opens and single-conversation pref toggles off spacesRev', () => {

@@ -73,6 +73,7 @@ export {
   recordReactionUsage,
   removeMailOutbox,
   replaceMailOutbox,
+  setMailListLocal,
   timelines,
 } from './store.ts';
 export const connected = signal(false);
@@ -410,12 +411,18 @@ export function applyEvents(events: P.ClientEvent[]) {
   let devices = false;
   const touchedConvs = new Set<string>();
   const scope: ScopedChanges = { convs: touchedConvs };
+  const touchSpace = (spaceId: string) => {
+    const under = spaceConvIds(spaceId, 256);
+    if (under) for (const id of under) touchedConvs.add(id);
+    else scope.globalRules = true;
+  };
   /**
    * The conversations whose last message, counts or inbox score changed, while that is all that changed (versions.ts
    * `convsChangedSince`); null once anything else did.
    */
   let scoped: Set<string> | null = new Set();
   for (const ev of events) {
+    let spaceCheck: { id: string; prevParents: string[]; prevChildSpaces: string[]; muteChanged: boolean } | null = null;
     // Mail has its own signal: chat's lists do not draw again for it.
     if (ev.t.startsWith('mail.') || ev.t === 'rung') {
       mail = true;
@@ -526,11 +533,11 @@ export function applyEvents(events: P.ClientEvent[]) {
           meta = true;
           scoped = null;
           scope.spaces = true;
-          if (!prev || JSON.stringify(prev.nativeMute ?? null) !== JSON.stringify(ev.space.nativeMute ?? null)) {
-            const under = spaceConvIds(ev.space.id, 256);
-            if (under) for (const id of under) touchedConvs.add(id);
-            else scope.globalRules = true;
-          }
+          const prevParents = (db.parents.get(ev.space.id) ?? []).map((e) => e.parentId);
+          const prevChildSpaces = (db.children.get(ev.space.id) ?? []).filter((e) => e.childKind === 'space').map((e) => e.childId);
+          const muteChanged = !prev || JSON.stringify(prev.nativeMute ?? null) !== JSON.stringify(ev.space.nativeMute ?? null);
+          spaceCheck = { id: ev.space.id, prevParents, prevChildSpaces, muteChanged };
+          if (muteChanged) touchSpace(ev.space.id);
           break;
         }
         case 'space.removed':
@@ -576,6 +583,7 @@ export function applyEvents(events: P.ClientEvent[]) {
           list = true;
           meta = true;
           scoped = null;
+          scope.spaces = true;
           break;
         case 'rules': {
           const diff = diffRules(db.rules, ev.rules);
@@ -588,11 +596,7 @@ export function applyEvents(events: P.ClientEvent[]) {
               touchedConvs.add(cid);
               for (const tid of db.threads.get(cid) ?? []) touchedConvs.add(tid);
             }
-            for (const sid of diff.spaces) {
-              const under = spaceConvIds(sid, 256);
-              if (under) for (const id of under) touchedConvs.add(id);
-              else scope.globalRules = true;
-            }
+            for (const sid of diff.spaces) touchSpace(sid);
             if (diff.broad) scope.globalRules = true;
           }
           break;
@@ -620,10 +624,29 @@ export function applyEvents(events: P.ClientEvent[]) {
           list = true;
           meta = true;
           scoped = null;
+          scope.allConvs = true;
+          scope.identities = true;
+          scope.accounts = true;
+          scope.spaces = true;
+          scope.rules = true;
+          scope.globalRules = true;
+          scope.requests = true;
+          scope.convNames = true;
+          scope.reactionUsage = true;
           break;
       }
     }
     threadsDirty = applyEventTo(db, ev) || threadsDirty;
+    if (spaceCheck) {
+      const nextParents = (db.parents.get(spaceCheck.id) ?? []).map((e) => e.parentId);
+      const parentsChanged =
+        spaceCheck.prevParents.length !== nextParents.length ||
+        nextParents.some((id, i) => spaceCheck!.prevParents[i] !== id);
+      if (parentsChanged || spaceCheck.muteChanged) touchSpace(spaceCheck.id);
+      const nextChildSpaces = (db.children.get(spaceCheck.id) ?? []).filter((e) => e.childKind === 'space').map((e) => e.childId);
+      for (const cid of spaceCheck.prevChildSpaces) if (!nextChildSpaces.includes(cid)) touchSpace(cid);
+      for (const cid of nextChildSpaces) if (!spaceCheck.prevChildSpaces.includes(cid)) touchSpace(cid);
+    }
     switch (ev.t) {
       case 'person':
       case 'person.removed': {
