@@ -1,6 +1,6 @@
 /** src/camera.ts: where a flip goes, what a recording is saved as, names, and which picks open the send screen. */
 import { expect, test } from 'bun:test';
-import { baseType, clockOf, isMedia, modeLabel, nextCamera, nextFlash, nextTimer, opensSendScreen, photoName, recorderType, videoName, zoomLabel } from '../src/camera.ts';
+import { baseType, clockOf, isMedia, modeLabel, nextCamera, nextFlash, nextTimer, opensSendScreen, photoName, recorderType, shouldMirrorCamera, videoName, zoomLabel } from '../src/camera.ts';
 
 test('a flip goes to a camera facing the other way, not the next one on the same side', () => {
   const phone = [
@@ -24,6 +24,12 @@ test('without facings it is the next in the list, round again; one camera has no
   expect(nextCamera(laptop, undefined)).toBe('a');
   expect(nextCamera([{ id: 'only', facing: ['user'] }], 'only')).toBeUndefined();
   expect(nextCamera([], undefined)).toBeUndefined();
+});
+
+test('self-view mirrors front and desktop cameras, never a rear camera', () => {
+  expect(shouldMirrorCamera('user')).toBe(true);
+  expect(shouldMirrorCamera(undefined)).toBe(true);
+  expect(shouldMirrorCamera('environment')).toBe(false);
 });
 
 test('a recording is MP4 where the browser can, else WebM, else none', () => {

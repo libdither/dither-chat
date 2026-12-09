@@ -12,6 +12,7 @@ import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { BRIDGE_MIDS, CALL_INPUT_DEFAULT, callInput, NETWORK_META } from '@dither-chat/protocol';
 import { AUTO_GATE_DB, type CallControl, type CallStatus, controlsFor, featuredPicker, levelShown, smoothLevel, speakingHold, stageCan, statusFor, talkGate } from './callmarks.ts';
+import { type Cam, nextCamera } from './camera.ts';
 import { requestsOf } from './room.ts';
 import { playCallSound, preloadCallSounds, soundLog } from './callsounds.ts';
 import { selfName } from './model.ts';
@@ -67,6 +68,8 @@ export interface ActiveCall {
 
 /** The media that goes with the call: this device's own camera and screen, and the bridge's video slots (mid -> stream). */
 export const callMedia = signal<{ camera: MediaStream | null; screen: MediaStream | null; slots: Map<string, MediaStream> }>({ camera: null, screen: null, slots: new Map() });
+/** True while this device's camera is on and another camera exists to switch to (front/rear on a phone, or a second webcam). */
+export const canFlipCamera = signal(false);
 /** This device's microphone loudness, 0 to 1, about ten times a second while a call is on. */
 export const micLevel = signal(0);
 /**
@@ -784,6 +787,26 @@ function sameCall(t: Transport): boolean {
   return transport === t && activeCall.value?.phase !== 'ended';
 }
 
+const VIDEO_BASE: MediaTrackConstraints = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+let cameraSwitching = false;
+
+async function listCameras(current?: MediaStreamTrack): Promise<Cam[]> {
+  if (!navigator.mediaDevices?.enumerateDevices) return [];
+  const curSettings = current?.getSettings?.() ?? {};
+  const devs = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter((d) => d.kind === 'videoinput' && d.deviceId);
+  return devs.map((d) => {
+    const caps = ((d as any).getCapabilities?.()?.facingMode as string[] | undefined) ?? [];
+    const facing = caps.length ? caps : curSettings.deviceId === d.deviceId && curSettings.facingMode ? [curSettings.facingMode] : [];
+    return { id: d.deviceId, facing };
+  });
+}
+
+async function refreshFlip(cam: MediaStream, seq: number) {
+  const track = cam.getVideoTracks()[0];
+  const cams = await listCameras(track);
+  if (seq === callSeq && callMedia.value.camera === cam) canFlipCamera.value = !!nextCamera(cams, track?.getSettings?.().deviceId);
+}
+
 /** This device's camera into the call, as the account's camera; or off. In a direct call, turning it on switches to bridge mode. */
 export async function setCamera(on: boolean) {
   const a = activeCall.value;
@@ -793,7 +816,7 @@ export async function setCamera(on: boolean) {
     let cam: MediaStream;
     try {
       const id = pref('callCameraId');
-      cam = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, ...(id ? { deviceId: { ideal: id } } : {}) }, audio: false });
+      cam = await navigator.mediaDevices.getUserMedia({ video: { ...VIDEO_BASE, ...(id ? { deviceId: { ideal: id } } : { facingMode: { ideal: 'user' } }) }, audio: false });
     } catch (e: any) {
       toast({ kind: 'error', title: 'No camera', body: String(e?.message ?? e) });
       return;
@@ -803,19 +826,98 @@ export async function setCamera(on: boolean) {
     if (!t?.setCamera) return cam.getTracks().forEach((x) => x.stop());
     const track = cam.getVideoTracks()[0]!;
     track.contentHint = 'motion';
-    track.addEventListener('ended', () => void setCamera(false));
+    track.addEventListener('ended', () => {
+      if (callMedia.value.camera === cam) void setCamera(false);
+    });
     await t.setCamera(track);
     callMedia.value = { ...callMedia.value, camera: cam };
     patch({ camera: true });
     sound('camera_on');
+    void refreshFlip(cam, seq);
   } else {
     callMedia.value.camera?.getTracks().forEach((x) => x.stop());
     await transport?.setCamera?.(null);
     callMedia.value = { ...callMedia.value, camera: null };
+    canFlipCamera.value = false;
     if (a.camera) sound('camera_off');
     patch({ camera: false });
   }
   sendVideo();
+}
+
+/** Swap the live call's camera to `deviceId` (or the default front camera when undefined). */
+async function switchCameraTo(target: { deviceId?: string; facingMode?: string }) {
+  const a = activeCall.value;
+  const old = callMedia.value.camera;
+  const seq = callSeq;
+  if (!a?.camera || !old || !transport?.setCamera || cameraSwitching) return;
+  cameraSwitching = true;
+  try {
+    const prevTrack = old.getVideoTracks()[0];
+    const prevSettings = prevTrack?.getSettings?.() ?? {};
+    // Stop the old camera first: mobile hardware often refuses a second camera while the first is still open.
+    callMedia.value = { ...callMedia.value, camera: null };
+    old.getTracks().forEach((x) => x.stop());
+    const open = (video: MediaTrackConstraints) => navigator.mediaDevices.getUserMedia({ video: { ...VIDEO_BASE, ...video }, audio: false });
+    let cam: MediaStream;
+    try {
+      if (target.deviceId) {
+        cam = await open({ deviceId: { exact: target.deviceId } }).catch(() => (target.facingMode ? open({ facingMode: { ideal: target.facingMode } }) : Promise.reject(new Error('Could not switch camera'))));
+      } else {
+        cam = await open({ facingMode: { ideal: target.facingMode ?? 'user' } });
+      }
+    } catch (e: any) {
+      // Reopen the previous camera if the new one failed, else turn the camera off honestly.
+      const prev = prevSettings.deviceId ? await open({ deviceId: { ideal: prevSettings.deviceId } }).catch(() => null) : null;
+      if (!prev) {
+        toast({ kind: 'error', title: 'Could not switch camera', body: String(e?.message ?? e) });
+        if (seq === callSeq && activeCall.value?.camera) {
+          await transport?.setCamera?.(null);
+          canFlipCamera.value = false;
+          patch({ camera: false });
+          sendVideo();
+        }
+        return;
+      }
+      cam = prev;
+    }
+    if (seq !== callSeq || !activeCall.value?.camera || !transport?.setCamera) {
+      cam.getTracks().forEach((x) => x.stop());
+      return;
+    }
+    const track = cam.getVideoTracks()[0]!;
+    track.contentHint = 'motion';
+    track.addEventListener('ended', () => {
+      if (callMedia.value.camera === cam) void setCamera(false);
+    });
+    await transport.setCamera(track);
+    callMedia.value = { ...callMedia.value, camera: cam };
+    void refreshFlip(cam, seq);
+  } finally {
+    cameraSwitching = false;
+  }
+}
+
+/** Flip to the other camera (front ↔ rear on a phone, or the next camera on a computer). */
+export async function flipCamera() {
+  const old = callMedia.value.camera;
+  if (!activeCall.value?.camera || !old || cameraSwitching) return;
+  const track = old.getVideoTracks()[0];
+  const settings = track?.getSettings?.() ?? {};
+  const cams = await listCameras(track);
+  const nextId = nextCamera(cams, settings.deviceId);
+  if (!nextId) {
+    canFlipCamera.value = false;
+    return;
+  }
+  const wantFacing = settings.facingMode === 'environment' ? 'user' : settings.facingMode === 'user' ? 'environment' : undefined;
+  await switchCameraTo({ deviceId: nextId, facingMode: wantFacing });
+}
+
+/** The camera choice changed in Settings: if a call's camera is on, swap it live. */
+export function applyCallCamera(deviceId: string | undefined) {
+  if (!activeCall.value?.camera || activeCall.value.phase === 'ended') return;
+  void switchCameraTo(deviceId ? { deviceId } : { facingMode: 'user' });
 }
 
 /** Can this browser share a screen or a window at all (phones' browsers cannot). */
@@ -982,6 +1084,7 @@ function end(reason: string) {
   callMedia.value.camera?.getTracks().forEach((t) => t.stop());
   callMedia.value.screen?.getTracks().forEach((t) => t.stop());
   callMedia.value = { camera: null, screen: null, slots: new Map() };
+  canFlipCamera.value = false;
   if (speaker) speaker.srcObject = null;
   speaker = null;
   // A moment for the hang-up sound to finish.

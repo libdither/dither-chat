@@ -303,6 +303,10 @@ jobs:
       # (docs/surfaces.md).
       - if: matrix.shard == 3
         run: bun scripts/verify-surfaces.ts
+      # In-call camera and video window on a phone: multi-route DM (PersonChat), #/people/<id>, layout menu, camera flip,
+      # page full-screen fallback, and inset drag without pager conflict (docs/calls.md "The video window").
+      - if: matrix.shard == 3
+        run: bun scripts/verify-call-phone.ts --web packages/web/dist
 
   # Back from every kind of page and layer, by Escape and the browser's back, on a computer and a phone, against a demo
   # hub of its own (scripts/verify-back.ts, docs/desktop.md "Escape and back").

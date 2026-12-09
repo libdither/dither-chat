@@ -453,10 +453,11 @@ function AppInner() {
   const tabs = p && (tabRoot || rest === 'peek' || rest === 'away');
   // While a page is open or peeking, the list beside it leaves room for its edge.
   const narrow = p && (detailRoute || rest === 'peek');
-  // The call bar is a row of the layout where it shows (CallBar.tsx). The conversation on screen: on a phone, none while
-  // the lists show, so a call there is the bar.
-  const onScreen = (p && tabs) || !('conv' in r) ? null : (r.conv ?? null);
-  const bar = barShown(onScreen, p, !p && full);
+  // The call bar is a row of the layout where it shows (CallBar.tsx). The conversation (or person chat) on screen: on a
+  // phone, none while the lists show, so a call there is the bar.
+  const onScreen = (p && tabs) || r.view === 'profile' || !('conv' in r) ? null : (r.conv ?? null);
+  const onScreenPerson = (p && tabs) || r.view === 'profile' || !('person' in r) ? null : (r.person ?? null);
+  const bar = barShown(onScreen, p, !p && full, onScreenPerson);
   // A phone's bar means the call's chat is not the page (it may still peek): the call window leaves its slot.
   useLayoutEffect(() => void (callBarOn.value = bar), [bar]);
   // What the app's player plays, away from its chat, takes the same row (PlayingBar.tsx); a call's bar comes first.

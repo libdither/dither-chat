@@ -217,6 +217,7 @@ const UNCOVERED: Record<string, string> = {
   'ui/AccountPane.tsx': "the live view full screen needs a sandboxed browser account's live view",
   'ui/Accounts.tsx': 'Add account: a dialog as Forward to is',
   'ui/CallBar.tsx': "a phone's call expanded from the bar needs a call going on, which the demo world has none of",
+  'ui/CallWindow.tsx': "page full screen where the browser has no full screen: verify-call-phone.ts takes it down with back",
   'ui/Attach.tsx': 'needs a file picked',
   'ui/Peek.tsx': 'the box over the chat needs a file picked',
   'ui/ComposerMediaParts.tsx': 'the sticker and GIF pickers: a network that sends them',

@@ -660,8 +660,11 @@ the same speaking ring and badge), and a tile for each screen being shared. A ca
 (`.call-video.speak-ring`); its badge sits in the caption. Your own tile and your own screen are yours (`mine`), so
 neither is ever the big tile by itself.
 
-It has no title bar. Its buttons sit at its top right, shown on hover (always on a touch screen): Move (a grip that
-takes the arrow keys), Full screen, and the layout menu, which opens upward when there is no room below it. The menu
+It has no title bar. Its buttons sit at its top right, shown on hover (always on a touch screen): Switch camera (when
+your camera is on and the device has more than one, flipping between front and rear without tearing down the window;
+front and desktop cameras mirror your self-view, rear cameras do not), Move (a grip that
+takes the arrow keys), Full screen (falling back to a page full-screen layer in Android WebView, where native full
+screen shows nothing), and the layout menu, which opens upward when there is no room below it. The menu
 has three rows of radios (one tab stop a row, the arrow keys move through it):
 
 - **Arrange**: Auto, Grid (everyone the same size, each between 4:3 and 16:9, in the columns that make them largest,
@@ -700,7 +703,10 @@ Every change moves the same tile elements to their new places with a transition,
 redraws. The choices are kept on the device (`dither-chat:call-window` in localStorage, with the floating window's
 place and size and the docked height); each is absent until you pick it, and Auto takes it out again.
 
-`scripts/manual/verify-call-window.ts` checks it on a demo hub: tiles as people, the menu and its keys, each arrangement and
+`scripts/verify-call-phone.ts` runs in CI on a demo hub against `/demo/callroom.html` with two fake cameras at phone
+width: a multi-route DM (`PersonChat`) and `#/people/<id>`, self-view and remote video, the layout menu (Grid/Tile/Fill
+and back), camera flip, page full-screen fallback and back, and dragging the corner inset without triggering swipe-back.
+`scripts/manual/verify-call-window.ts` checks the desktop and phone layouts more broadly: tiles as people, the menu and its keys, each arrangement and
 camera choice moving the tiles, showing a tile big by click and by Enter without keeping it, full screen, moving,
 resizing (by pointer and keys), the menu opening upward, docking into the chat's slot under the header, the divider,
 another chat floating it, Fill, floating again, the choices kept, a call ending mid-drag, and a phone (docked with the

@@ -32,7 +32,7 @@ import { themeById } from '../themes.ts';
 import { followsArchive, globalPictures, PICTURE_LABELS, setFollowArchive, setGlobalPictures, setSelfNameMode, setSelfPictureMode } from '../arrange.ts';
 import { SELF_NAME_OPTIONS, selfNameMode, selfPictureMode } from '../selfdisplay.ts';
 import { PICTURE_LAYOUTS, type SelfNameMode } from '@dither-chat/protocol';
-import { applyCallInput, myInput } from '../call.ts';
+import { applyCallCamera, applyCallInput, myInput } from '../call.ts';
 import { Picker, Segmented } from './kit/index.ts';
 import { TranslateSettings } from './TranslateSettings.tsx';
 import { VersionInfo } from './Version.tsx';
@@ -576,6 +576,7 @@ function CallInputSettings() {
   );
 }
 
+// redraws: only reads browser media devices and prefs; applyCallCamera runs on pick, never while rendering.
 /** Which microphone and camera this device uses in calls, and a meter to see the microphone works. */
 function CallDevices() {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -639,7 +640,10 @@ function CallDevices() {
   return (
     <>
       {pick('audioinput', 'Microphone', pref('callMicId'), (id) => setPrefs({ callMicId: id }))}
-      {pick('videoinput', 'Camera', pref('callCameraId'), (id) => setPrefs({ callCameraId: id }))}
+      {pick('videoinput', 'Camera', pref('callCameraId'), (id) => {
+        setPrefs({ callCameraId: id });
+        applyCallCamera(id);
+      })}
       <div class="set-rule">
         <span class="set-rule-label">Test the microphone</span>
         {level === null ? (

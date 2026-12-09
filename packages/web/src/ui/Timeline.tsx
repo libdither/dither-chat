@@ -3555,9 +3555,8 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
   const held = heldRequest(db.requests, focus.id);
   const frozenPlace = frozenPlaceOf(focus);
   const fp = useFrozenParts(!!frozenPlace);
-  return (
-    <section class="pane">
-      <ConvHeader c={focus} onBack={onBack} chat={{ person, directs, all: view === 'all', onView }} />
+  const body = (
+    <>
       {!held && shown.filter((d) => d.pending).map((d) => <LinkBanner key={d.id} c={d} />)}
       <NotStartedNote c={focus} />
       <Timeline
@@ -3607,6 +3606,14 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
           post={isMailPlace(focus.id) ? mailPost(focus.id, tkey, reply) : undefined}
         />
       )}
+    </>
+  );
+  // The call's own chat: the call window's slot under the header (docked, or the whole page for Fill).
+  return (
+    <section class="pane">
+      <ConvHeader c={focus} onBack={onBack} chat={{ person, directs, all: view === 'all', onView }} />
+      <CallSlot c={focus} />
+      {!fillsPage(focus) && body}
     </section>
   );
 }
