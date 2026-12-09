@@ -17,8 +17,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { bytes } from '../format.ts';
 import { netName } from '../model.ts';
 import { phone } from '../phone.ts';
-import { connected, filesOf, startUpload, uploadsOf } from '../state.ts';
-import { canShrinkSize, readable, refusalOf, UploadJob } from '../upload.ts';
+import { connected, filesOf, pref, startUpload, uploadsOf } from '../state.ts';
+import { canShrinkSize, isJpegFile, packerFor, readable, refusalOf, UploadJob } from '../upload.ts';
 import {
   bunchChoicesFor,
   cancelUploadTransform,
@@ -91,6 +91,8 @@ export interface Attached {
   refused?: string;
   /** Present when the file exceeds the target budget and is handled by hub-side shrinking/zipping. */
   transform?: AttachedTransform;
+  /** For JPEGs: whether EXIF metadata is stripped before upload (initialized from Settings → Sending, toggleable per image). */
+  stripExif?: boolean;
 }
 
 export interface TransformActions {
@@ -458,6 +460,17 @@ export function useAttached(
   const setBunches = (b: number) => applyBatchBudget(Math.max(1, b), scaleRef.current);
   const setBatchScale = (s: number) => applyBatchBudget(bunchesRef.current, s);
 
+  const startFileUpload = (file: File, strip?: boolean) =>
+    isJpegFile(file) ? startUpload(file, { packer: packerFor(!!strip) }) : startUpload(file);
+
+  const setStripExif = (key: number, next: boolean) => {
+    const f = cur.current.find((x) => x.key === key);
+    if (!f || !isJpegFile(f.file) || f.refused || f.transform || f.stripExif === next) return;
+    f.job?.cancel();
+    const job = startFileUpload(f.file, next);
+    updateItem(key, (item) => ({ ...item, stripExif: next, job }));
+  };
+
   /** Returns what was added, refused ones too (the panel numbers and takes back its picks by key). */
   const add = async (list: File[]): Promise<Attached[]> => {
     if (!network || !list.length) return [];
@@ -521,7 +534,8 @@ export function useAttached(
         return { key, file, url: null, refused: overRaw };
       }
       n++;
-      return { key, file, url: localUrl, localUrl, job: startUpload(file) };
+      const stripExif = isJpegFile(file) ? pref('stripExif') : undefined;
+      return { key, file, url: localUrl, localUrl, stripExif, job: startFileUpload(file, stripExif) };
     });
     setFiles((c) => [...c, ...added]);
     cur.current = [...cur.current, ...added];
@@ -696,7 +710,8 @@ export function useAttached(
           if (!refused) {
             accepted++;
             const localUrl = isMedia(f.file) ? URL.createObjectURL(f.file) : null;
-            next.push({ key: f.key, file: f.file, url: localUrl, localUrl, job: startUpload(f.file) });
+            const stripExif = isJpegFile(f.file) ? (f.stripExif ?? pref('stripExif')) : undefined;
+            next.push({ key: f.key, file: f.file, url: localUrl, localUrl, stripExif, job: startFileUpload(f.file, stripExif) });
             changed = true;
           } else if (isReadable && canShrinkSize(f.file.size, net.bytes) && (splits || accepted < net.files) && transformKindOf(f.file, tools)) {
             const kind = transformKindOf(f.file, tools)!;
@@ -787,7 +802,7 @@ export function useAttached(
     batchScale,
     limitBytes: limBytes,
   };
-  return { files, add, remove, clear, sendable, failed, blocker, preparing, filesPerMessage, actions };
+  return { files, add, remove, clear, setStripExif, sendable, failed, blocker, preparing, filesPerMessage, actions };
 }
 
 function applyDone(f: Attached, result: P.UploadTransformResult, optionId: string, jobId: string): Attached {

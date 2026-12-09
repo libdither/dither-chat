@@ -58,19 +58,32 @@ right, and send (`ui/Attach.tsx`, pure parts in `camera.ts`). The desktop keeps 
 
 - **+** opens the panel in the keyboard's place (below, "The panel").
 - **The camera button** (in the box while it is empty; once you type, the text has its width, as in Signal and
-  WhatsApp, and the panel's camera tile is still there) opens a full-screen camera in the app (`getUserMedia`), the rear camera first: tap the
-  shutter for a photo (a JPEG from the preview's frame, 1920×1080 where the camera gives it), hold it for a video
-  (`MediaRecorder`, MP4 where the browser records it, else WebM; with sound once the microphone is allowed, asked
-  the first time you hold), flip where there is another camera (to the one facing the other way, not the next one
-  on the same side), the torch where the camera has one, the gallery beside the shutter, and close.
-  Where the browser has no camera API (plain HTTP, an old browser), or the camera is refused, it falls back to
-  `<input type="file" accept="image/*" capture="environment">`, the system's camera: at once while the tap that
-  opened it still counts as one, else from a button on the camera screen.
+  WhatsApp, and the panel's camera tile is still there):
+  - **In the Android app** (`Camera.kt`, lazy `ui/NativeCamera.tsx`): opens a native **CameraX + CameraX Extensions**
+    viewfinder behind the transparent WebView, with Preact controls and a live strip of taken photos underneath it so
+    you can snap several shots while seeing them upload in place (and tap **Review** or **Send**). Has **Photo** and
+    **Video** tabs plus hardware extension modes where the phone supports them (**Night**, **Portrait**, **HDR**,
+    **Auto**), pinch-to-zoom and lens presets (`0.5×`/`1×`/`2×`/`5×`), tap-to-focus with exposure slider and long-press
+    AE/AF lock, flash/torch, timer, `3×3` grid, volume-key shutter, pause/resume and snapshot-while-recording in Video,
+    Ultra HDR where supported, and a quick button to jump to the phone's default camera app (auto-attaching new shots
+    from `MediaStore` on return). Saves full-EXIF `IMG_yyyyMMdd_HHmmss.jpg` / `VID_yyyyMMdd_HHmmss.mp4` files straight
+    to `DCIM/Camera` by default (configurable in **Settings → Sending** and in the camera's drawer; skipped for View
+    once), served back to the page through `Device.kt`'s `/__device/<token>/capture/` endpoint even without gallery
+    permission.
+  - **In a browser** (`ui/Attach.tsx`): opens a full-screen `getUserMedia` camera, the rear camera first: tap the
+    shutter for a photo (a JPEG from the preview's frame, 1920×1080 where the camera gives it), hold it for a video
+    (`MediaRecorder`, MP4 where the browser records it, else WebM; with sound once the microphone is allowed, asked
+    the first time you hold), flip where there is another camera (to the one facing the other way, not the next one
+    on the same side), the torch where the camera has one, the gallery beside the shutter, and close.
+    Where the browser has no camera API (plain HTTP, an old browser), or the camera is refused, it falls back to
+    `<input type="file" accept="image/*" capture="environment">`, the system's camera: at once while the tap that
+    opened it still counts as one, else from a button on the camera screen.
 - **The send screen.** A photo or video taken, or photos and videos picked, open a full-screen preview: the media
-  large, a strip of thumbnails when there are several (tap one to see it, × on each to remove it, + to add more), a
-  caption box, which is the message's text, and send. × goes back to the composer with the files and the text still
-  there. A tap on the photo opens it in the picture viewer, to pinch and look closer; back or × returns to the send
-  screen. A picked file that is not a photo or video goes to the composer's row as on a desktop.
+  large, a strip of thumbnails when there are several (tap one to see it, × on each to remove it, + to add more, and a
+  camera button on Android to take another), a per-photo **EXIF off / Keep EXIF** toggle on JPEGs, a caption box (the
+  message's text), and send. × goes back to the composer with the files and the text still there. A tap on the photo
+  opens it in the picture viewer, to pinch and look closer; back or × returns to the send screen. A picked file that is
+  not a photo or video goes to the composer's row as on a desktop.
 - **The files are the composer's own.** Each starts uploading as soon as it is attached, before the send screen
   shows, so send is quick. A refused file says why on the send screen as it does in the row (`refusalOf`); a failed
   upload has Retry, and send waits for it.
@@ -141,12 +154,17 @@ fine: first the whole picture at 1:8 detail, then scans that each sharpen all of
 end marker after it, it is a JPEG every decoder takes. So whatever part of it the hub has is the whole picture, only
 blurrier, and the hub can send that if the phone goes away.
 
-- **Lossless.** jpegtran (libjpeg-turbo 3.1, `-progressive -copy all`) reorders the coefficients already in the file:
-  the same pixels and the same metadata, often a little smaller. It runs as WebAssembly (`jpegtran.wasm`, 366 KB,
-  80 KB as the hub sends it) in a worker, through a small WASI shim (`wasi.ts`) with stdin in and stdout out. The
-  worker is loaded on the first photo only. About 0.5 s for a 12 MP photo on a desktop. Rebuild it with
+- **Lossless + optional EXIF stripping.** jpegtran (libjpeg-turbo 3.1) reorders the coefficients already in the file
+  as WebAssembly (`jpegtran.wasm`, 366 KB, 80 KB as the hub sends it) in a worker, through a small WASI shim (`wasi.ts`)
+  with stdin in and stdout out. When **Strip photo metadata (EXIF) when sending** is on (the default in **Settings →
+  Sending**, also toggleable per photo on the send screen; saved copies in `DCIM/Camera` keep their full EXIF), the
+  worker reads the EXIF Orientation tag (`progressive/exif.ts`), applies the matching lossless `-rotate`/`-flip` flag,
+  and runs `-progressive -copy icc` (keeping colour profiles such as Display P3 while dropping EXIF, GPS, XMP and
+  comments, even on JPEGs that are already progressive). When keeping EXIF it runs `-progressive -copy all`. The worker
+  is loaded on the first photo only. About 0.5 s for a 12 MP photo on a desktop. Rebuild it with
   `scripts/jpegtran-wasm.sh` (nix, `pkgsCross.wasi32`; only the `jpegtran-static` target, without SIMD or TurboJPEG,
-  which need setjmp). `packages/web/test/progressive.test.ts` checks its output is byte for byte jpegtran's.
+  which need setjmp). `packages/web/test/progressive.test.ts` checks its output is byte for byte jpegtran's and checks
+  EXIF stripping and lossless orientation rotation.
 - **Left as they are:** a JPEG already progressive, a PNG, HEIC, video or any other file, and a JPEG the worker cannot
   read or takes over 30 s on. Those upload as before.
 - **The layers** (`jpegLayers` in `protocol/src/jpegscans.ts`): each scan ends at the next marker that is not a

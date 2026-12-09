@@ -63,6 +63,7 @@ class MainActivity : Activity() {
         private const val REQ_FILES = 1
         private const val REQ_ASK = 2
         private const val REQ_UPLOAD = 4
+        private const val REQ_SYSTEM_CAM = 5
 
         /** The activity on screen, if any: a push for what the page is showing needs no notification. */
         @Volatile
@@ -93,6 +94,9 @@ class MainActivity : Activity() {
     private var web: WebView? = null
     var bridge: Bridge? = null
         private set
+    var nativeCamera: NativeCamera? = null
+        private set
+    private var systemCamCallback: ((Boolean) -> Unit)? = null
     private var hub: Uri? = null
     private var fallbackHub: Uri? = null
     private var usingFallback = false
@@ -130,6 +134,7 @@ class MainActivity : Activity() {
         registerBack()
         holdSplash()
         hub = Hub.origin(this)
+        nativeCamera = NativeCamera(this)
         fallbackHub = Hub.fallback(this)?.takeUnless { Hub.sameOrigin(it, hub) }
         usingFallback = false
         val h = hub
@@ -250,8 +255,52 @@ class MainActivity : Activity() {
         Hub.prefs(this).edit().putInt("bg", c).apply()
         window.setBackgroundDrawable(ColorDrawable(c))
         root.setBackgroundColor(c)
-        web?.setBackgroundColor(c)
+        if (nativeCamera?.isOpen != true) web?.setBackgroundColor(c)
         lightBars(isLight(c))
+    }
+
+    /** Places the CameraX PreviewView behind the WebView and makes the WebView transparent so web controls render around it. */
+    fun attachCameraBackdrop(v: View) {
+        if (v.parent == null) root.addView(v, 0, FrameLayout.LayoutParams(-1, -1))
+        web?.setBackgroundColor(Color.TRANSPARENT)
+    }
+
+    fun detachCameraBackdrop(v: View) {
+        root.removeView(v)
+        web?.setBackgroundColor(bg)
+    }
+
+    fun askForCamera(then: (Boolean) -> Unit) {
+        val granted = { checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED }
+        if (granted()) return then(true)
+        ask(arrayOf(Manifest.permission.CAMERA)) { then(granted()) }
+    }
+
+    fun askForMic(then: (Boolean) -> Unit) {
+        val granted = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
+        if (granted()) return then(true)
+        ask(arrayOf(Manifest.permission.RECORD_AUDIO)) { then(granted()) }
+    }
+
+    fun launchSystemCameraForResult(intent: Intent, then: (Boolean) -> Unit) {
+        systemCamCallback = then
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_SYSTEM_CAM)
+        } catch (e: ActivityNotFoundException) {
+            systemCamCallback = null
+            then(false)
+        }
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (nativeCamera?.isOpen == true && (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                bridge?.send(JSONObject().put("t", "camera.key").put("key", "shutter"))
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     /** Tells the system which conversation is on screen (API 30+), including people views without `/c/<id>` in the URL. */
@@ -527,6 +576,12 @@ class MainActivity : Activity() {
     @Deprecated("Activity result API", level = DeprecationLevel.WARNING)
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == REQ_UPLOAD) return onUploadPicked(resultCode, data)
+        if (requestCode == REQ_SYSTEM_CAM) {
+            val cb = systemCamCallback
+            systemCamCallback = null
+            cb?.invoke(resultCode == RESULT_OK)
+            return
+        }
         if (requestCode != REQ_FILES) return super.onActivityResult(requestCode, resultCode, data)
         val cb = files ?: return
         files = null
@@ -588,6 +643,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = this
         web?.onResume()
+        nativeCamera?.onHostResume()
         bridge?.resumed()
         UploadService.resumeIfStopped(this)
     }
@@ -595,6 +651,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         resumed = null
+        nativeCamera?.onHostPause()
         // The hub's session cookie to disk now, so the app's own requests (Hub.authorize) and the next start have it.
         runCatching { CookieManager.getInstance().flush() }
         // A call, or something playing, keeps the page running. Otherwise pause what can be (animations, sensors); JS
@@ -604,6 +661,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (current == this) current = null
+        nativeCamera?.close()
         // The page that played is gone with this activity (swiped from Recents): so is its notification.
         MediaService.stop(this)
         dropWeb()
@@ -628,6 +686,8 @@ class MainActivity : Activity() {
         if (!drawnReported) {
             drawnReported = true
             reportFullyDrawn()
+            // Warm CameraX + Extensions after first content frame so opening the camera is instant without hurting cold start.
+            NativeCamera.warmUp(this)
         }
     }
 
