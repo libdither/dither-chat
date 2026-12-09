@@ -377,9 +377,10 @@ test('event routing ingests chat events, isolates mail/notices sink errors, rout
     await Promise.all([mgr.waitSocket(1), pConnected]);
 
     const pAcc = waitClientEvent((e) => e.t === 'accounts');
-    mgr.push({ t: 'accounts', accounts: [makeAccount('acc_chat_1', { online: false })] });
+    mgr.push({ t: 'accounts', accounts: [makeAccount('acc_chat_1', { online: false }), makeAccount('acc_ml1', { online: false })] });
     await pAcc;
     expect(s.isRemote('acc_chat_1')).toBe(true);
+    expect(s.isRemote('acc_ml1')).toBe(true);
     expect(store.account('acc_chat_1')).toBeTruthy();
 
     // Even though mail & notices sinks throw, chat events still ingest into SQLite!
