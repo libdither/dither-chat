@@ -732,6 +732,8 @@
     padding-left: 6px;
   }
   .inbox-status {
+    position: relative;
+    overflow: hidden;
     display: flex;
     align-items: center;
     gap: 7px;
@@ -762,11 +764,28 @@
     width: 14px;
     height: 14px;
   }
-  .inbox-status .status-orb {
+  .inbox-status .status-orb,
+  .inbox-status.done .inbox-status-icon,
+  .inbox-status.accent .inbox-status-icon {
     color: var(--accent);
   }
-  .inbox-status.done .inbox-status-icon {
-    color: var(--accent);
+  .inbox-status-bar {
+    position: absolute;
+    left: 2px;
+    right: 6px;
+    bottom: 0;
+    height: 2px;
+    border-radius: 1px;
+    background: color-mix(in oklab, var(--accent) 22%, transparent);
+    overflow: hidden;
+  }
+  .inbox-status-bar-fill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--accent);
+    transform-origin: left;
+    transition: transform 0.14s linear;
   }
   .inbox-status-text {
     display: flex;
@@ -6169,6 +6188,35 @@
   .rail .offline-orb {
     color: #f2b84e;
   }
+  .update-orb,
+  .head-orb.update {
+    color: var(--accent);
+  }
+  .rail .update-orb {
+    color: #c4a8ff;
+  }
+  .update-progress {
+    height: 4px;
+    margin: 8px 0 6px;
+    border-radius: 2px;
+    background: color-mix(in oklab, var(--accent) 20%, transparent);
+    overflow: hidden;
+  }
+  .update-progress-fill {
+    width: 100%;
+    height: 100%;
+    background: var(--accent);
+    transform-origin: left;
+    transition: transform 0.14s linear;
+  }
+  .update-pop-meta {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .update-pop-warn {
+    margin-top: 6px !important;
+    color: var(--warn) !important;
+  }
   /* The row over the message box (ui/Typing.tsx): what happens to a send, at its end. The route keeps its room (its name
      says where the send goes); short of room, the rest of the note goes whole, onto a second line that is never shown,
      and the orb and "Offline" always stay. */
@@ -6242,7 +6290,6 @@
   .link-row-go {
     color: var(--text-faint);
   }
-  /* ---- update bar ---- */
   .read-progress {
     position: fixed;
     bottom: max(72px, calc(env(safe-area-inset-bottom) + 72px));
@@ -6256,22 +6303,6 @@
     background: var(--bg-raised);
     border: 1px solid var(--border-soft);
     font-size: 12px;
-    box-shadow: var(--shadow);
-  }
-  .update-bar {
-    position: fixed;
-    top: max(8px, env(safe-area-inset-top));
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: calc(var(--z-overlay) + 20);
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 14px;
-    border-radius: var(--radius);
-    background: var(--accent-fill);
-    color: var(--on-accent);
-    font-weight: 600;
     box-shadow: var(--shadow);
   }
   /* ---- arranging the sidebar ---- */
@@ -7066,11 +7097,6 @@
     position: relative;
     app-region: no-drag;
     -webkit-app-region: no-drag;
-  }
-  @media (min-width: 821px) {
-    .update-bar {
-        top: calc(var(--titlebar-h) + 8px);
-      }
   }
   /* ---- the theme picker ---- */
   .theme-list {

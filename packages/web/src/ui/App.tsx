@@ -49,7 +49,7 @@ import { viewer } from '../viewer.ts';
 import { fileViewer } from '../files.ts';
 import { PEEK, panel, usePager, type Rest } from './Pager.ts';
 import { Boot } from './Loader.tsx';
-import { applyUpdate, updateReady } from '../pwa.ts';
+import { updateReady } from '../pwa.ts';
 import { schedulePreload } from '../link.ts';
 import { noteChannel, readLastChannels, saveLastChannels, withLastChannel } from '../lastchannel.ts';
 import { counting, rendered } from '../perf.ts';
@@ -468,11 +468,6 @@ function AppInner() {
       class={`app ${p ? `phone rest-${rest}` : ''} ${!p && details ? 'with-details' : ''} ${full ? 'full' : ''} ${tabs ? 'tabs' : ''} ${tabRoot ? 'tab-root' : ''} ${narrow ? 'narrow' : ''} ${bar || playingBar ? 'with-bar' : ''}`}
       style={{ '--peek': `${PEEK}px` } as any}
     >
-      {updateReady.value && (
-        <button class="update-bar" onClick={applyUpdate}>
-          <Icon name="refresh" size={14} /> A new version is ready. Tap to reload.
-        </button>
-      )}
       {(readProgress.value.pending > 0 || readProgress.value.failed > 0) && (
         <div class="read-progress" role="status" onClick={() => (readProgress.value = { ...readProgress.value, failed: 0 })}>
           <Icon name="check" size={13} />

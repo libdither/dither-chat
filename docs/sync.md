@@ -270,7 +270,7 @@ What the app is doing with the hub goes in the room the "Inbox" title leaves (`u
 | A catch-up taking longer than 180 ms (on a relaunch it rarely does) | a small turning orb, "Catching up…", then "14 new · up to date" or "Up to date" for 1.6 s |
 | The hub out of reach (the notice above) | the logo's amber orb, "Offline", "since 6:01 PM · next try 3 s" (or "saved 6:01 PM" before this page ever reached the hub); a tap tries at once. Short of room (a phone's list beside a page) "since" goes, and the rail's orb still tells it |
 | The hub restarting ([above](#the-client-packageswebsrcstatets)) | "Hub restarting", "back in about 9 s" (or the seconds so far, before it knows a usual time), then "Hub updated" or "Hub restarted · up to date" |
-| A new version of the app, reloaded from its pill | "New version · up to date" once caught up |
+| A new version of the app waiting or switching (`update.ts`, `Offline.tsx`) | "New version · ~3.2 s" (or "ready" before the first timed switch, tapping opens the update popover in the same slots as the offline indicator); while switching, a turning orb and thin progress line ("Switching version…", "Reloading…", "Finishing update…"), then "New version · 1.2 s · up to date" once caught up |
 
 A first start with nothing kept is the loading screen: its orb fills from the bottom as the bootstrap's bytes come
 (the hub says the unpacked size in `x-uncompressed-length`, `compress.ts`), "Downloading your inbox · 1.2 of 4.0 MB",
