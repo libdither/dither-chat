@@ -92,6 +92,14 @@ function mailSchemaText(): string {
     .join('\n');
 }
 
+/** A reply mark change on one message, passed from ReplyMarks to Attention for in-place folding. */
+export interface ReplyMarkChange {
+  messageId: string;
+  mark: P.ReplyMark | null;
+  prevMark: P.ReplyMark | null;
+  at: number;
+}
+
 export class Store {
   readonly db: Database;
   readonly dirty = new Dirty();
@@ -111,8 +119,10 @@ export class Store {
 
   /** Conversation -> the oldest new message stored since attention.ts last looked, so it can tell appends from backfill. */
   readonly ingested = new Map<string, number>();
-  /** Conversations where your own reactions or reply marks changed since attention.ts last looked. */
+  /** Conversations where your own reactions changed since attention.ts last looked. */
   readonly selfReacted = new Set<string>();
+  /** Reply marks changed since attention.ts last looked, by conversation: applied in place where possible, else refolded at once. */
+  readonly replyMarked = new Map<string, ReplyMarkChange[]>();
   /** History pages being read (historypage.ts). */
   private readonly taps = new Set<PageTap>();
   /** What changed at which position, for clients that come back (journal.ts, docs/sync.md). */
