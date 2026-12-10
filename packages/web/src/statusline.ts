@@ -1,8 +1,9 @@
 /**
- * The words beside "Inbox" (ui/InboxStatus.tsx, docs/sync.md "What the inbox says"), worked out from the connection's
- * state at one moment: pure, for statusline.test.ts.
+ * The words beside "Inbox" (ui/InboxStatus.tsx, docs/sync.md "What the inbox says"), worked out from the connection
+ * and update state at one moment: pure, for statusline.test.ts.
  */
 import { clock } from './format.ts';
+import { formatSwitchEta, formatSwitchTook, switchProgress, UPDATE_DONE_MS, type UpdatePhase } from './update.ts';
 
 /** A wait shorter than this shows nothing (as Loader.tsx's LOADING_DELAY_MS). */
 const QUIET_MS = 180;
@@ -11,14 +12,29 @@ const DONE_MS = 1600;
 const DONE_AFTER_MS = 3200;
 
 export interface StatusLine {
-  icon: 'turn' | 'offline' | 'done';
+  icon: 'turn' | 'offline' | 'done' | 'update';
   title: string;
   more?: string;
   /** Said before `more` where there is room: since when (styles.css drops it in a narrow header). */
   aside?: string;
-  /** A tap tries the hub now. */
+  /** A tap acts on this line (tries the hub while offline, or opens the update popover). */
   tap?: boolean;
+  /** Which action a tap runs; defaults to trying the hub when `tap` is true. */
+  action?: 'offline' | 'update';
   amber?: boolean;
+  accent?: boolean;
+  /** 0..1 progress bar along the bottom edge while switching versions. */
+  progress?: number;
+}
+
+export interface UpdateStatusInput {
+  phase: UpdatePhase;
+  usualMs: number | null;
+  startedAt: number | null;
+  stalled: boolean;
+  waitingBusy: boolean;
+  lastDurationMs: number | null;
+  doneAt: number | null;
 }
 
 export interface StatusInput {
@@ -30,9 +46,12 @@ export interface StatusInput {
   restarting: { at: number; usualMs?: number } | null;
   nextTry: number | null;
   from: { at: number; saved: boolean } | null;
+  update?: UpdateStatusInput | null;
 }
 
 const secs = (ms: number) => `${Math.max(1, Math.round(ms / 1000))} s`;
+const isSwitching = (u: UpdateStatusInput | null | undefined): boolean =>
+  !!u && (u.phase === 'activating' || u.phase === 'reloading' || u.phase === 'finishing');
 
 /** The line for this moment, or null for none. */
 export function statusLine(s: StatusInput): StatusLine | null {
@@ -47,9 +66,47 @@ export function statusLine(s: StatusInput): StatusLine | null {
   if (s.offline) {
     const aside = s.from ? `${s.from.saved ? 'saved' : 'since'} ${clock(s.from.at)}` : undefined;
     const more = s.nextTry !== null ? `next try ${secs(s.nextTry - s.now)}` : 'trying…';
-    return { icon: 'offline', title: 'Offline', aside, more, tap: true, amber: true };
+    return { icon: 'offline', title: 'Offline', aside, more, tap: true, action: 'offline', amber: true };
+  }
+  const u = s.update;
+  if (u && isSwitching(u)) {
+    const elapsed = u.startedAt !== null ? Math.max(0, s.now - u.startedAt) : 0;
+    const eta = formatSwitchEta(u.usualMs);
+    const title =
+      u.phase === 'reloading'
+        ? 'Reloading…'
+        : u.phase === 'finishing'
+          ? 'Finishing update…'
+          : u.stalled
+            ? 'Update taking longer'
+            : 'Switching version…';
+    let more: string | undefined;
+    if (u.stalled) more = `${secs(elapsed)} · tap to reload`;
+    else if (u.usualMs !== null && elapsed > u.usualMs + 1000) more = `${secs(elapsed)} · usually ${eta}`;
+    else if (eta) more = eta;
+    else if (elapsed >= 1000) more = secs(elapsed);
+    return {
+      icon: 'turn',
+      title,
+      more,
+      tap: true,
+      action: 'update',
+      accent: !u.stalled,
+      amber: u.stalled,
+      progress: switchProgress(elapsed, u.usualMs, u.phase),
+    };
   }
   if (s.catching !== null && s.now - s.catching >= QUIET_MS) return { icon: 'turn', title: 'Catching up…' };
+  if (u?.phase === 'ready') {
+    const eta = formatSwitchEta(u.usualMs);
+    const more = eta ? (u.waitingBusy ? `${eta} · waiting` : eta) : u.waitingBusy ? 'waiting' : 'ready';
+    return { icon: 'update', title: 'New version', more, tap: true, action: 'update', accent: true };
+  }
+  if (u?.phase === 'done' && u.doneAt !== null && s.now - u.doneAt < UPDATE_DONE_MS) {
+    const took = u.lastDurationMs !== null ? formatSwitchTook(u.lastDurationMs) : null;
+    const more = took ? (s.catching === null ? `${took} · up to date` : took) : 'up to date';
+    return { icon: 'done', title: 'New version', more };
+  }
   const c = s.caught;
   if (c && (c.took >= QUIET_MS || c.after) && s.now - c.at < (c.after ? DONE_AFTER_MS : DONE_MS)) {
     if (c.after === 'updated') return { icon: 'done', title: 'Hub updated', more: 'up to date' };
@@ -61,5 +118,10 @@ export function statusLine(s: StatusInput): StatusLine | null {
 }
 
 /** Whether a line can show now or soon, so the clock keeps ticking: no timer at all while all is well. */
-export const statusLive = (s: StatusInput) => s.restarting !== null || s.offline || s.catching !== null || (s.caught !== null && s.now - s.caught.at < DONE_AFTER_MS);
-
+export const statusLive = (s: StatusInput) =>
+  s.restarting !== null ||
+  s.offline ||
+  isSwitching(s.update) ||
+  (s.update?.phase === 'done' && s.update.doneAt !== null && s.now - s.update.doneAt < UPDATE_DONE_MS) ||
+  s.catching !== null ||
+  (s.caught !== null && s.now - s.caught.at < DONE_AFTER_MS);

@@ -14,7 +14,7 @@ import { startDevices } from './devices.ts';
 import { installDeskLinks } from './desk.ts';
 import { trackViewport } from './phone.ts';
 import { startAhead } from './ahead.ts';
-import { registerServiceWorker } from './pwa.ts';
+import { finishUpdateSwitch, initUpdateRecovery, registerServiceWorker } from './pwa.ts';
 import { noteVersion } from './buildhistory.ts';
 import { noteJxl } from './jxl.ts';
 import { dropPages, dropSnapshot, readSnapshot, restore } from './snapshot.ts';
@@ -53,6 +53,9 @@ beforeSync.wait = restored;
 // Painting the loading screen first would only flash it: the snapshot is a few tens of milliseconds away.
 await Promise.race([restored, new Promise((r) => setTimeout(r, 400))]);
 
+// Continue progress across a version-switch reload before the first render.
+initUpdateRecovery();
+
 // Time to the first screen with conversations on it, for docs/android.md (and the Android app's "fully drawn").
 let marked = false;
 effect(() => {
@@ -62,6 +65,7 @@ effect(() => {
     setTimeout(() => {
       const ms = performance.now();
       performance.mark('dither:content', { detail: { source } });
+      finishUpdateSwitch();
       console.info(`[dither] content after ${ms.toFixed(0)} ms, from the ${source} (script ran at ${scriptAt.toFixed(0)} ms, snapshot read took ${readMs.toFixed(0)} ms)`);
       reportContent(ms, source);
     }),

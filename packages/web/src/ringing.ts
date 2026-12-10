@@ -58,6 +58,12 @@ export function ringingCalls(): P.CallView[] {
   return [...calls.value.values()].filter((c) => c.ringing).sort((a, b) => b.startedAt - a.startedAt);
 }
 
+/** Whether any incoming call is ringing right now, without subscribing a signal reader (pwa.ts). */
+export function hasRingingCall(): boolean {
+  for (const c of calls.peek().values()) if (c.ringing) return true;
+  return false;
+}
+
 /** Every call the page knows of that has not ended (voicenow.ts: who is in a call now). */
 export function liveCalls(): P.CallView[] {
   return [...calls.value.values()].filter((c) => c.state !== 'ended');

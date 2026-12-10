@@ -243,6 +243,10 @@ export type Packer = (file: Blob) => Promise<Packed | null>;
 export const packerFor = (stripExif: boolean): Packer => (f) => import('./progressive/pack.ts').then((m) => m.pack(f, undefined, { stripExif }));
 const loadPacker: Packer = packerFor(false);
 
+/** Jobs currently packing or uploading, so update.ts will not auto-reload under an upload in flight. */
+const activeJobs = new Set<UploadJob>();
+export const activeUploadCount = () => activeJobs.size;
+
 /**
  * One file's upload, as the composer and the outbox see it: progress as a signal, and a result that a send waits on.
  * A failed one can be tried again, carrying on where it stopped. A photo is packed first (progressive), and `file` is
@@ -321,6 +325,7 @@ export class UploadJob {
   }
 
   private run() {
+    activeJobs.add(this);
     if (this.progress.value.status !== 'packing') this.progress.value = { sent: this.progress.value.sent, status: 'uploading' };
     const signal = this.ctl.signal;
     this.current = this.ready
@@ -345,12 +350,14 @@ export class UploadJob {
       })
       .then(
         (v) => {
+          activeJobs.delete(this);
           setTier(this, null);
           this.result = v;
           this.progress.value = { sent: v.sent ? this.progress.value.sent : this.size, status: 'done', ...(v.sent ? { cut: true } : {}) };
           return v;
         },
         (e: any) => {
+          activeJobs.delete(this);
           setTier(this, null);
           // Stopped because the hub sent it already: that is how it ended.
           if (this.stopped && this.id) return { id: this.id, name: this.name, mime: this.type, size: this.size, sent: true as const };
@@ -382,6 +389,7 @@ export class UploadJob {
   /** Stop it, and have the hub forget what it has of it. */
   cancel() {
     if (this.progress.value.status === 'cancelled') return;
+    activeJobs.delete(this);
     this.progress.value = { ...this.progress.value, status: 'cancelled' };
     this.ctl.abort();
     setTier(this, null);
@@ -391,6 +399,7 @@ export class UploadJob {
   /** Stop uploading without a word to the hub: it sent the message already (sendqueue.ts, a send whose files were still coming). */
   stop() {
     if (this.progress.value.status !== 'uploading' && this.progress.value.status !== 'packing') return;
+    activeJobs.delete(this);
     this.stopped = true;
     this.progress.value = { ...this.progress.value, status: 'done', cut: true };
     this.ctl.abort();

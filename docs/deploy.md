@@ -260,16 +260,23 @@ Before, every commit waited for an fsync on the hub's one thread, about four for
 was most of what still held the hub (docs/perf.md, "synchronous = NORMAL (2026-11-13)").
 
 To deploy a new version: `git pull && bun install && bun run web:build && systemctl --user restart dither-chat`.
-Installed apps notice the new service worker when reopened, when the hub comes back after the restart, or within an
-hour. A new build goes in by itself once nothing would be lost (`packages/web/src/update.ts`): no text typed, no
-call, no open sheet, menu, dialog or picture, no old message jumped to or scrolled back to, no message not yet through
-to the hub, and, while the app is in sight, no touch, click, key or wheel for a few seconds. Until then a reload bar
-offers it, and a tap on the bar takes it at once. Every tab follows the same rule. A tab out of sight lets the new
-worker in only while no other window of the app is in sight (`sw.js`); a tab in sight lets it in once it is idle; and
-a tab another one updated keeps running its build, with the bar, until it is idle too, and then reloads.
+Installed apps notice the new service worker when reopened, when the hub comes back after the restart, on a web-only
+hot-swap (`POST /api/web`), or within an hour. Foreground switches are timed on each device (from switch start to
+`dither:content`, median of recent foreground runs in `localStorage`). A new build goes in by itself only when past
+switches on this device typically finish under 2 s (`packages/web/src/update.ts`), the hub is reachable, nothing would
+be interrupted or lost (no active or ringing call, no playing media, no upload in progress, no text typed, no open
+sheet, menu, dialog or picture, no old message jumped to or scrolled back to, no message sending), and, while the app
+is in sight, no touch, click, key or wheel for a few seconds. Before the first measured switch, or on devices where
+switches take 2 s or more, it waits rather than auto-reloading (even when hidden). Until it switches, a quiet update
+indicator sits in the same slots as the offline indicator (the rail logo, the phone header orb, and the Inbox status
+line, never a floating bar over the page); tapping it opens a popover showing the usual switch duration, why it waited,
+and a Switch now button with live progress feedback (`activating` → `reloading` → `finishing` and a "Reload anyway"
+fallback if activation stalls). Every tab follows the same rule: a tab out of sight lets the new worker in only while no
+other window of the app is in sight (`sw.js`), and a busy tab another one updated keeps running its build with the quiet
+indicator until it is idle or switched.
 Settings, About, shows the commit the app here was built from; a click on it lists the versions this device ran
 before, when it switched to each, and a link to what changed (`packages/web/src/buildhistory.ts`).
-`bun scripts/verify-update.ts --web packages/web/dist` checks all of this in a browser (including `POST /api/web` hot-swaps, stale-tab lazy chunks and a hub restart; runs in CI's `boot` job).
+`bun scripts/verify-update.ts --web packages/web/dist` checks all of this in a browser (including `POST /api/web` hot-swaps, first-switch waiting, timing capture, `< 2 s` vs `>= 2 s` gating, ringing/active call and media-playback guards, live progress and stalled activation recovery, phone `HeadOrb` and offline precedence, stale-tab lazy chunks, multi-window rules and a hub restart; runs in CI's `boot` job).
 The new worker atomically precaches the critical app shell on `install` (`dither-shell-<build>`, including entry/startup,
 `Timeline` and its non-heavy dynamic imports, `prefetch`, and the picture-send path `pack*`/`jpegtran*.wasm`), taking
 unchanged hashed files from older caches so the first start after a deploy boots and reads/replies/queues photos offline
