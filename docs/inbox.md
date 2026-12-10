@@ -311,7 +311,7 @@ On a row, No reply needed marks the newest message from them in each route's ope
 all. Where the open turn was not meant for you (a group's chatter, so the row API has nothing to mark), Reply needed goes
 on the row's newest message through the message endpoint, which makes a turn of its own. Reply needed is offered only
 where someone else wrote last and not in notes to self: where you wrote last nothing waits on you. The ↩ goes, or
-comes, at once; the hub folds the conversation again a few seconds later, as for your reactions. A toast offers Undo for
+comes, at once, and the hub updates the fold on the same request instead of waiting to refold the whole conversation. A toast offers Undo for
 10 s. Mail threads in the inbox have both marks the same way: No reply needed on the thread's newest message from them
 since the reply you owe began, and Reply needed, where nothing is owed, on the thread's newest message when it is someone
 else's (the hub finds it: `targetKind: 'mail'`). A person's row that holds mail (docs/mail.md "Mail as chats") marks its

@@ -564,9 +564,14 @@ describe('incremental features in the hub', () => {
     expect(att.list().find((v) => v.id === cid('dm'))?.owedSince ?? null).toBeNull();
     // Taking the reaction back owes it again.
     store.ingest(acc, { t: 'reaction', conversation: 'dm', message: m, author: 'me', key: '👍', remove: true });
-    flush();
+    // While waiting out QUIET, sync does not emit a stale view from the invalidated fold.
+    clock += HOUR;
+    store.flush();
+    const staleEvs = att.sync([]);
+    expect(staleEvs.find((e): e is Extract<P.ClientEvent, { t: 'attention' }> => e.t === 'attention')?.items.find((v) => v.id === cid('dm'))).toBeUndefined();
     clock += 10_000;
     while (att.pump() > 0);
+    flush();
     expect(state('dm').turn?.addressed).toBe(owed);
   });
 

@@ -12,7 +12,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { decayed, EXPLORE_REASON, USAGE_HALF_LIFE } from '@dither-chat/protocol';
-import type { Store } from './store.ts';
+import type { ReplyMarkChange, Store } from './store.ts';
 import type { Triage } from './triage.ts';
 import type { ActivityStore } from './activity.ts';
 import type { MailSide } from './rank.ts';
@@ -752,6 +752,8 @@ export class Attention {
   }
   private selfPerson: string | null = null;
   private timers: ReturnType<typeof setInterval>[] = [];
+  /** Wakes the background pump without waiting for its 2 s interval when a sync hits a >500-message refold. */
+  private wakePump?: () => void;
   /** Answers from an AttentionJudge, by conversation (follow-up). */
   readonly judged = new Map<string, Judged>();
   /** A model's say in the order: the learned one (ranker.ts). */
@@ -1017,25 +1019,139 @@ export class Attention {
     else for (const id of ids) this.store.db.query('UPDATE conv_feature SET stale_at = ? WHERE conversation_id = ?').run(now, id);
   }
 
+  /** Whether this conversation still has messages past its fold cursor. */
+  private hasMore(cid: string): boolean {
+    return !!this.store.db
+      .query(
+        `SELECT 1 FROM message m JOIN conv_feature f ON f.conversation_id = m.conversation_id
+         WHERE m.conversation_id = ? AND (m.ts > f.cursor_ts OR (m.ts = f.cursor_ts AND m.rowid > f.cursor_rid))
+         LIMIT 1`,
+      )
+      .get(cid);
+  }
+
+  /**
+   * Apply a reply mark change directly to an up-to-date fold when it touches the latest non-ignored message, avoiding a
+   * full-history reset and refold. Returns true when handled in place (so the caller just rescores), or false when the
+   * conversation needs a full refold from message 1.
+   */
+  private tryApplyMarks(cid: string, changes: ReplyMarkChange[]): boolean {
+    if (changes.length !== 1) return false;
+    const [ch] = changes;
+    if (ch.mark === ch.prevMark) return true;
+    const db = this.store.db;
+    if (db.query(`SELECT 1 FROM conversation WHERE id = ? AND variant IN ${QUIET_VARIANTS_SQL}`).get(cid)) return true;
+    let row = db.query('SELECT * FROM conv_feature WHERE conversation_id = ?').get(cid) as Row | null;
+    if (!row || row.stale_at !== null) return false;
+    const m = db
+      .query(
+        `SELECT m.id, m.rowid AS rid, m.ts, m.author_id, m.deleted, m.kind, i.is_bot, i.person_id,
+                EXISTS (SELECT 1 FROM reaction x JOIN identity xi ON xi.id = x.identity_id LEFT JOIN person xp ON xp.id = xi.person_id
+                        WHERE x.message_id = m.id AND (xp.is_self = 1 OR xi.id IN (SELECT self_identity FROM account))) AS reacted
+         FROM message m
+         LEFT JOIN identity i ON i.id = m.author_id
+         WHERE m.id = ?`,
+      )
+      .get(ch.messageId) as Row | null;
+    if (!m) return false;
+    // Not folded yet: folding reads the new mark directly from reply_mark.
+    if (m.ts > row.cursor_ts || (m.ts === row.cursor_ts && m.rid > row.cursor_rid)) {
+      return this.fold(cid, 500) < 500 || !this.hasMore(cid);
+    }
+    if (m.deleted || m.kind === 'system' || m.reacted) return false;
+    // Any non-ignored message after m could open or settle a turn after this mark: refold to stay exact.
+    if (db.query(`SELECT 1 FROM message WHERE conversation_id = ? AND (ts > ? OR (ts = ? AND rowid > ?)) AND deleted = 0 AND kind != 'system' LIMIT 1`).get(cid, m.ts, m.ts, m.rid)) return false;
+    // Advance cursor past any trailing deleted/system lines first.
+    if (this.fold(cid, 500) === 500 && this.hasMore(cid)) return false;
+    row = db.query('SELECT * FROM conv_feature WHERE conversation_id = ?').get(cid) as Row | null;
+    if (!row || row.stale_at !== null) return false;
+    const place = this.place(cid);
+    if (!place || place.shape === 'self') return false;
+    const s: ConvState = JSON.parse(row.state);
+
+    // "No reply needed" on an open turn (not one opened solely by a "Reply needed" mark on this very message).
+    if (ch.mark === 'none' && (ch.prevMark === null || (ch.prevMark === 'needs' && s.turn?.kind !== 'marked'))) {
+      if (s.turn?.addressed == null || m.ts < s.turn.addressed) return false;
+      const closed: Settled[] = [];
+      const authors = new Map<string, Tally>();
+      const tallyOf = (key: string) => {
+        let t = authors.get(key);
+        if (!t) {
+          const r = db.query('SELECT tally FROM conv_author_feature WHERE conversation_id = ? AND author_key = ?').get(cid, key) as Row | null;
+          authors.set(key, (t = r ? JSON.parse(r.tally) : emptyTally()));
+        }
+        return t!;
+      };
+      dismiss(s, tallyOf, { ts: m.ts } as FoldMessage, (t) => closed.push(t));
+      db.transaction(() => {
+        db.query('UPDATE conv_feature SET state = ? WHERE conversation_id = ?').run(JSON.stringify(s), cid);
+        for (const [key, t] of authors) db.query('INSERT OR REPLACE INTO conv_author_feature (conversation_id, author_key, tally) VALUES (?, ?, ?)').run(cid, key, JSON.stringify(t));
+        const put = db.query('INSERT OR REPLACE INTO owed_turn (conversation_id, addressed, shape, author_key, answered_at, timed, dismissed) VALUES (?, ?, ?, ?, ?, ?, ?)');
+        for (const t of closed) put.run(cid, t.addressed, place.shape, t.authorKey, t.answeredAt, +t.timed, +!!t.dismissed);
+      })();
+      return true;
+    }
+
+    // "Reply needed" on an unmarked message at the end of the conversation.
+    if (ch.mark === 'needs' && ch.prevMark === null) {
+      if (m.is_bot || this.mine(m.author_id, m.person_id)) return false;
+      if (!s.turn || m.ts < s.turn.since) return false;
+      if (s.turn.addressed !== null && m.ts - s.turn.addressed > (place.window ?? REPLY_WINDOW)) return false;
+      if (s.turn.addressed === null) Object.assign(s.turn, { addressed: m.ts, kind: 'marked', author: m.author_id, authorKey: m.person_id ?? m.author_id });
+      s.turn.held = Math.max(s.turn.held ?? 0, ch.at);
+      db.query('UPDATE conv_feature SET state = ? WHERE conversation_id = ?').run(JSON.stringify(s), cid);
+      return true;
+    }
+
+    // Undoing "Reply needed" (or releasing a hold that created a 'marked' turn).
+    if ((ch.mark === null || ch.mark === 'none') && ch.prevMark === 'needs') {
+      if (!s.turn || m.ts < s.turn.since) return false;
+      const otherNeeds = db.query(`SELECT 1 FROM reply_mark rm JOIN message m ON m.id = rm.message_id WHERE rm.conversation_id = ? AND rm.mark = 'needs' AND rm.undone_at IS NULL AND m.ts >= ? LIMIT 1`).get(cid, s.turn.since);
+      if (otherNeeds) return false;
+      if (s.turn.kind === 'marked' && s.turn.addressed === m.ts) {
+        Object.assign(s.turn, { addressed: null, kind: null, author: null, authorKey: null });
+        delete s.turn.held;
+        db.query('UPDATE conv_feature SET state = ? WHERE conversation_id = ?').run(JSON.stringify(s), cid);
+        return true;
+      }
+      if (ch.mark === null && s.turn.addressed != null && s.turn.kind !== 'marked') {
+        delete s.turn.held;
+        db.query('UPDATE conv_feature SET state = ? WHERE conversation_id = ?').run(JSON.stringify(s), cid);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   /** Messages the store took in since last time: appends fold now, anything older than a cursor means starting over. */
   private noteIngested() {
-    // Your reactions answer what you owed where they are, so those conversations fold again from the start.
+    const ing = this.store.ingested;
+    if (ing.size) {
+      const now = this.now();
+      for (const [cid, ts] of ing) {
+        // A feed or logged posts is never scored (input() above): nothing to fold again.
+        if (this.store.db.query(`SELECT 1 FROM conversation WHERE id = ? AND variant IN ${QUIET_VARIANTS_SQL}`).get(cid)) continue;
+        const row = this.store.db.query('SELECT cursor_ts FROM conv_feature WHERE conversation_id = ?').get(cid) as Row | null;
+        if (row && ts < row.cursor_ts) this.store.db.query('UPDATE conv_feature SET stale_at = ? WHERE conversation_id = ?').run(now, cid);
+        this.pending.add(cid);
+      }
+      ing.clear();
+    }
+    // Your reactions answer what you owed where they are, so those conversations fold again from the start once quiet.
     if (this.store.selfReacted.size) {
       this.invalidate([...this.store.selfReacted]);
-      for (const cid of this.store.selfReacted) this.pending.add(cid);
       this.store.selfReacted.clear();
     }
-    const ing = this.store.ingested;
-    if (!ing.size) return;
-    const now = this.now();
-    for (const [cid, ts] of ing) {
-      // A feed or logged posts is never scored (input() above): nothing to fold again.
-      if (this.store.db.query(`SELECT 1 FROM conversation WHERE id = ? AND variant IN ${QUIET_VARIANTS_SQL}`).get(cid)) continue;
-      const row = this.store.db.query('SELECT cursor_ts FROM conv_feature WHERE conversation_id = ?').get(cid) as Row | null;
-      if (row && ts < row.cursor_ts) this.store.db.query('UPDATE conv_feature SET stale_at = ? WHERE conversation_id = ?').run(now, cid);
-      this.pending.add(cid);
+    // Reply marks are explicit user clicks: update in place when exact, else reset and refold at once without QUIET.
+    if (this.store.replyMarked.size) {
+      this.refreshSelf();
+      for (const [cid, changes] of this.store.replyMarked) {
+        if (!this.tryApplyMarks(cid, changes)) this.reset(cid);
+        this.pending.add(cid);
+      }
+      this.store.replyMarked.clear();
     }
-    ing.clear();
   }
 
   /**
@@ -1048,6 +1164,7 @@ export class Attention {
     const db = this.store.db;
     const now = this.now();
     this.refreshSelf();
+    this.noteIngested();
     for (const r of db.query('SELECT conversation_id FROM conv_feature WHERE stale_at IS NOT NULL AND stale_at <= ? LIMIT 100').all(now - QUIET) as Row[]) this.reset(r.conversation_id);
     const behind = db
       .query(
@@ -1061,9 +1178,11 @@ export class Attention {
     for (const r of behind) {
       // At least one each call, however slow the machine: 0 says there was nothing to fold.
       if (spent >= budget || (folded > 0 && this.budgetClock() - start > maxMs)) break;
-      spent += this.fold(r.id, Math.min(500, budget - spent));
+      const chunk = Math.min(500, budget - spent);
+      const n = this.fold(r.id, chunk);
+      spent += n;
       folded++;
-      this.pending.add(r.id);
+      if (n < chunk || !this.hasMore(r.id)) this.pending.add(r.id);
     }
     return spent;
   }
@@ -1496,8 +1615,13 @@ export class Attention {
       if (steps++ > 0 && this.budgetClock() - start > budgetMs) break;
       this.pending.delete(id);
       const stale = this.store.db.query('SELECT stale_at FROM conv_feature WHERE conversation_id = ?').get(id) as Row | null;
-      // More than this is a backlog: the pump has it.
-      if (!stale?.stale_at) this.fold(id, 500);
+      // Waiting out QUIET before a full refold: do not emit a stale view in the meantime.
+      if (stale?.stale_at) continue;
+      // More than this is a backlog: let the pump finish it before emitting a view, so mid-history folds never go out.
+      if (this.fold(id, 500) === 500 && this.hasMore(id)) {
+        this.wakePump?.();
+        continue;
+      }
       const r = this.rescore(id, now);
       if (r === 'removed') gone.push(id);
       else if (r) items.push(r);
@@ -1544,6 +1668,9 @@ export class Attention {
       };
       step();
     };
+    this.wakePump = () => {
+      if (!busy) setTimeout(pumpSoon, 0);
+    };
     pumpSoon();
     this.timers.push(setInterval(pumpSoon, 2000));
     this.timers.push(
@@ -1567,6 +1694,7 @@ export class Attention {
   }
 
   stop() {
+    this.wakePump = undefined;
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
   }

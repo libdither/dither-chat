@@ -895,7 +895,7 @@ export class HubServer {
     if (this.store.presenceNow.due()) return true;
     if (this.opts.mail && (this.opts.mail.dirty ?? true)) return true;
     const a = this.opts.attention;
-    if (a && a.hasScores !== false && (a.busy || this.store.ingested.size > 0 || this.store.selfReacted.size > 0 || a.sources?.some((s) => s.busy !== false))) return true;
+    if (a && a.hasScores !== false && (a.busy || this.store.ingested.size > 0 || this.store.selfReacted.size > 0 || this.store.replyMarked.size > 0 || a.sources?.some((s) => s.busy !== false))) return true;
     return false;
   }
 
