@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
-import { WATCH_EVERY } from '@dither-chat/protocol';
+import { PRESENT_STALE_MS, WATCH_EVERY } from '@dither-chat/protocol';
 import { ActivityStore } from '../src/activity.ts';
 import { Notifier, type Hold, type Tier } from '../src/notify.ts';
 import { HubServer, mediaSigner } from '../src/server.ts';
@@ -84,6 +84,24 @@ describe('a page says what it watches', () => {
     await say(desk, { device: 'dev-desk', label: 'Firefox on Linux', active: false, conversationIds: [] });
     await say(phone, { device: 'dev-phone', label: 'Android app', active: false, conversationIds: [] });
     expect(hub.presence(Date.now() + 2 * WATCH_EVERY + 1000)).toEqual({ desktops: 0, phones: 0 });
+  });
+
+  test('desktop present keeps computer presence alive when unfocused/background without suppressing watched chats', async () => {
+    const desk = await page();
+    const phone = await page();
+    const t0 = Date.now();
+    const basePhones = hub.presence(t0).phones;
+    await say(desk, { device: 'dev-bg', label: 'Chrome on Linux', active: false, present: true, conversationIds: ['c-unfocused'] });
+    await say(phone, { device: 'dev-ph', label: 'Android app', active: false, present: true, conversationIds: [] });
+    // Desktop present counts toward computer presence, survives background timer throttling (> 2 * WATCH_EVERY), and expires past PRESENT_STALE_MS.
+    expect(hub.presence(t0)).toEqual({ desktops: 1, phones: basePhones });
+    expect(hub.presence(t0 + 2 * WATCH_EVERY + 10_000)).toEqual({ desktops: 1, phones: 0 });
+    expect(hub.presence(t0 + PRESENT_STALE_MS + 10_000)).toEqual({ desktops: 0, phones: 0 });
+    // Unfocused desktop tab never suppresses chat notifications via watched().
+    expect(hub.watched('c-unfocused', t0)).toBe(false);
+    // Explicit present: false (e.g. screen locked / OS idle / grace expired) clears immediately.
+    await say(desk, { device: 'dev-bg', label: 'Chrome on Linux', active: false, present: false, conversationIds: [] });
+    expect(hub.presence().desktops).toBe(0);
   });
 
   test('hasDevice stays true while a socket is open even when blurred, and clears when it closes', async () => {
@@ -254,6 +272,16 @@ describe('the notifier holds a push back', () => {
     expect(calls.at(-1)!.extra.desktopAlert).toBeUndefined();
     // Held alert while computer is in use: phones receive quietPhones: true.
     n.message('Reminder', 'call back', 'c-rem', 'm-rem', ['why'], {}, 'held', 'push');
+    await n.last;
+    expect(calls.at(-1)!.opts).toEqual({ quietPhones: true });
+    // Mail alert (e.g. a sign-in code) while computer is in use: desktopAlert keeps desktop sounding and phone silent.
+    n.mail({ accountId: 'acc_mail', threadId: 'mth_code', messageId: 'mml_code', title: 'Service', body: 'Verification code', reasons: ['A sign-in code'], level: 'push', importance: 1, addressed: true, look: { network: 'email' } });
+    await n.last;
+    expect(calls.at(-1)!.opts).toEqual({ desktopAlert: true });
+    expect(calls.at(-1)!.extra.alert).toBe(false);
+    // Even if delivery.plan returns null while computer is in use, mail push still silences phones.
+    planOut = null;
+    n.mail({ accountId: 'acc_mail', threadId: 'mth_code2', messageId: 'mml_code2', title: 'Service', body: 'Verification code', reasons: ['A sign-in code'], level: 'push', importance: 1, addressed: true, look: { network: 'email' } });
     await n.last;
     expect(calls.at(-1)!.opts).toEqual({ quietPhones: true });
   });

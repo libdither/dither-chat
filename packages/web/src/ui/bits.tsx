@@ -326,12 +326,13 @@ export function Linked({ text, network, markdown = true }: { text: string; netwo
   );
 }
 
-export function Empty({ icon, title, children }: { icon: string; title: string; children?: ComponentChildren }) {
+export function Empty({ icon, title, children, actions }: { icon: string; title: string; children?: ComponentChildren; actions?: ComponentChildren }) {
   return (
     <div class="empty">
       <Icon name={icon} size={30} />
       <h3>{title}</h3>
       {children && <p>{children}</p>}
+      {actions && <div class="empty-actions">{actions}</div>}
     </div>
   );
 }

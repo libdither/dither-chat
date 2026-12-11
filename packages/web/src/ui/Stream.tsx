@@ -15,7 +15,7 @@ import { LinkBanner } from './Requests.tsx';
 import { TopicChip } from './TopicChip.tsx';
 import { TypingBar } from './Typing.tsx';
 import './Stream.css';
-import { Composer, composerBlocker, ConvHeader, firstUnread, Timeline, ViewSwitch, type StreamOpts } from './Timeline.tsx';
+import { Composer, composerBlocker, ConvHeader, DropPane, firstUnread, Timeline, ViewSwitch, type StreamOpts } from './Timeline.tsx';
 
 /**
  * A channel's stream (stream.ts, docs/threads.md "The channel stream"): every thread's messages together by time, with
@@ -129,7 +129,7 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
         : `Pick a ${words.one}${canNew ? ' or name a new one' : ''} on the line above`;
   const where = newName ?? (to && to.id !== c.id ? convTitle(to) : null);
   return (
-    <section class="pane stream-pane">
+    <DropPane class="stream-pane">
       <ConvHeader c={c} onBack={onBack} />
       <ViewSwitch c={c} shows="stream" />
       {c.pending && <LinkBanner c={c} />}
@@ -145,6 +145,6 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
         disabledReason={blocked}
         post={newName !== null ? post : undefined}
       />
-    </section>
+    </DropPane>
   );
 }

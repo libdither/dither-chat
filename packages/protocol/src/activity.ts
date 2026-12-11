@@ -54,9 +54,11 @@ export const VISIT_SOURCES: readonly VisitSource[] = ['notification', 'toast', '
 
 /**
  * What a page tells the hub over its socket (not an HTTP call) whenever it changes, and again every `WATCH_EVERY`
- * while it is in use: whether the page is active (visible, focused, used in the last five minutes), and the chats it
- * shows at their newest message. The hub uses this for live device presence (`desk` moment, `delivery.inUse`) and to
- * suppress redundant pushes for chats already being read (docs/notifications.md, "Read here, not pushed there").
+ * while it is active or present: whether the page is active (visible, focused, used in the last five minutes), whether
+ * someone is at this computer (`present`, desktop only: active, visible unfocused, recently hidden, or reported active
+ * & unlocked by OS idle detection), and the chats it shows at their newest message. The hub uses `present` for live
+ * desktop presence (`desk` moment, `delivery.inUse`) and `active` + `conversationIds` to suppress redundant pushes for
+ * chats already being read (docs/notifications.md, "Read here, not pushed there").
  */
 export interface ClientWatching {
   t: 'watching';
@@ -66,10 +68,21 @@ export interface ClientWatching {
   label: string;
   /** Whether the page is currently in use (visible, focused, recent input). Older clients omit it. */
   active?: boolean;
+  /**
+   * Whether someone is at this computer (desktop only): active in this page, visible on screen (even unfocused),
+   * within the post-hide grace window, or reported active and unlocked by OS idle detection. Older clients omit it and
+   * fall back to `active`.
+   */
+  present?: boolean;
   conversationIds: string[];
 }
-/** A page says what it watches again this often while it watches something; the hub forgets it after twice that. */
+/** A page says what it watches again this often while active or present; the hub forgets active watches after twice that. */
 export const WATCH_EVERY = 30_000;
+/**
+ * How long a background desktop `present` heartbeat stays fresh before the hub treats the computer as asleep/away.
+ * Longer than `2 * WATCH_EVERY` so Chromium/Firefox 60 s background timer throttling does not flicker presence.
+ */
+export const PRESENT_STALE_MS = 150_000;
 
 /** One stay, as the device sends it. Sent again while it lasts, with the same id: the hub keeps the latest. */
 export interface VisitRecord {

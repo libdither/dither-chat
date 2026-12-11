@@ -161,8 +161,8 @@ export class Notifier {
     if (arrived) extra.arrived = arrived;
     const sounds = sounded(level, extra);
     if (nid) this.compose(nid, title, body, lookOf(extra, tier));
-    const quietHeldPhones = kind === 'held' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
-    const pushOpts = desktopAlert ? { desktopAlert: true } : quietHeldPhones ? { quietPhones: true } : undefined;
+    const quietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
+    const pushOpts = desktopAlert ? { desktopAlert: true } : quietPhones ? { quietPhones: true } : undefined;
     this.last = server
       .warm(pictures(look, grouped))
       .then(() => (pushOpts ? push.notify(title, body, conversationId, extra, skip, level, pushOpts) : push.notify(title, body, conversationId, extra, skip, level)))
@@ -216,9 +216,11 @@ export class Notifier {
     const skip = n.level === 'push' ? quiet : [...quiet, ...push.desktops()];
     const extra = { ...n.look, ...mail, messageId: n.messageId, level, tier: n.level, ...(n.importance !== null ? { importance: n.importance } : {}), ...grouped, ...(nid ? { nid } : {}) };
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, n.level));
+    const mailQuietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
+    const mailPushOpts = desktopAlert ? { desktopAlert: true } : mailQuietPhones ? { quietPhones: true } : undefined;
     this.last = server
       .warm(pictures(n.look, grouped))
-      .then(() => (desktopAlert ? push.notify(n.title, n.body, n.threadId, extra, skip, level, { desktopAlert: true }) : push.notify(n.title, n.body, n.threadId, extra, skip, level)))
+      .then(() => (mailPushOpts ? push.notify(n.title, n.body, n.threadId, extra, skip, level, mailPushOpts) : push.notify(n.title, n.body, n.threadId, extra, skip, level)))
       .then((r) => nid && activity.sent(nid, r, sounded(level, extra)))
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
     return true;
@@ -259,7 +261,9 @@ export class Notifier {
     const skip = n.level === 'push' ? quiet : [...quiet, ...push.desktops()];
     const extra = { ...n.look, noticeId: n.id, ...(n.approvalChat ? { approvalChat: n.approvalChat } : {}), messageId: n.id, level, tier: n.level, ...(n.importance !== null ? { importance: n.importance } : {}), ...grouped, ...(nid ? { nid } : {}) };
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, n.level));
-    this.last = (desktopAlert ? push.notify(n.title, n.body, n.group, extra, skip, level, { desktopAlert: true }) : push.notify(n.title, n.body, n.group, extra, skip, level))
+    const noticeQuietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
+    const noticePushOpts = desktopAlert ? { desktopAlert: true } : noticeQuietPhones ? { quietPhones: true } : undefined;
+    this.last = (noticePushOpts ? push.notify(n.title, n.body, n.group, extra, skip, level, noticePushOpts) : push.notify(n.title, n.body, n.group, extra, skip, level))
       .then((r) => nid && activity.sent(nid, r, sounded(level, extra)))
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
     return true;
