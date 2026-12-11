@@ -7,6 +7,7 @@ import type { JSX } from 'preact';
 import { useMemo } from 'preact/hooks';
 import { shownInbox } from '../inbox.ts';
 import { db, go, noticesBoot, type Route } from '../state.ts';
+import { requestSummary } from '../requestfeed.ts';
 import { describeAddRef, joinsSomething, mailboxList, parseAdd, viewList } from '@dither-chat/protocol';
 import { holdsOnlyMailboxes, MAIL_LISTS } from '../mail/model.ts';
 import { calendarOn } from '../plans.ts';
@@ -55,6 +56,7 @@ function items(): Item[] {
     view('v:accounts', 'Accounts', 'power', { view: 'accounts' }),
   ];
   if (noticesBoot.value) out.push(view('v:notices', 'Notices', 'bell', { view: 'notices' }));
+  if (db.requests.length || (requestSummary.value?.total ?? 0) > 0) out.push(view('v:requests', 'Requests', 'userPlus', { view: 'requests' }));
   // dither-calendar beside the hub (docs/calendar.md), and its days.
   if (calendarOn) {
     out.push(view('v:calendar', 'Calendar', 'calendar', { view: 'calendar' }));

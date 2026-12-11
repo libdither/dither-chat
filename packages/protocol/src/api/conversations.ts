@@ -379,7 +379,11 @@ export interface AddResultView {
   managerUrl: string | null;
 }
 
-/** A request waiting on you (GET /api/requests, the bootstrap's `requests`, the `requests` event). */
+/** How a closed request ended: answered here (`accepted`, `declined`, `blocked`) or no longer open on the network (`gone`). */
+export const REQUEST_RESOLUTIONS = ['accepted', 'declined', 'blocked', 'gone'] as const;
+export type RequestResolution = (typeof REQUEST_RESOLUTIONS)[number];
+
+/** A request waiting on you (GET /api/requests, bootstrap `requests`, `requests` event) or in history (GET /api/requests/history). */
 export interface RequestView {
   /** `req_`, per account. */
   id: HubId;
@@ -395,12 +399,30 @@ export interface RequestView {
   answers: RequestAnswer[];
   /** The network flagged it, in its words: possible spam, or someone you share nothing with. */
   warning: string | null;
-  /** The network filed it as spam: it never notifies, and sits last. */
+  /** The network filed it as spam: it never notifies, and sits quiet. */
   spam?: boolean;
-  /** Someone else answers it (a room's moderators): shown in a group of its own, never counted or notified. */
+  /** Someone else answers it (a room's moderators): shown muted, never counted or notified. */
   forOthers?: boolean;
   /** Other people who can also answer this request (identity ids), when the network says (`[]` when only you). */
   otherApprovers?: HubId[];
   /** Total other approvers when `otherApprovers` is capped (`> otherApprovers.length`). */
   otherApproverCount?: number;
+  /** How a closed request ended; absent while still waiting. */
+  resolution?: RequestResolution;
+  /** When a closed request ended (epoch ms); absent while still waiting. */
+  resolvedAt?: number;
+  /** Saved message snippet for a message request (stays readable in history even if the chat is gone). */
+  preview?: string;
+}
+
+/** GET /api/requests/history: paginated request feed (open and resolved), newest first within the page, plus referenced identities. */
+export interface RequestHistoryView {
+  requests: RequestView[];
+  identities: IdentityView[];
+  /** Pass as `?before=` to load older requests; null when at the beginning. */
+  nextBefore: number | null;
+  /** Most recent activity timestamp across all stored requests (open or closed), for ranking the inbox row. */
+  lastAt: number | null;
+  /** Total stored requests (open + closed). */
+  total: number;
 }

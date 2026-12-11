@@ -60,10 +60,20 @@ const requestId = (accountId: string, nativeId: string) =>
  * sender on Signal, Instagram, Messenger and X.
  */
 export function requestHeld(db: Database, conversationId: string): boolean {
-  return !!db.query(`SELECT 1 FROM add_request WHERE kind = 'message' AND target_kind = 'conversation' AND target_id = ? LIMIT 1`).get(conversationId);
+  return !!db.query(`SELECT 1 FROM add_request WHERE kind = 'message' AND target_kind = 'conversation' AND target_id = ? AND resolved_at IS NULL LIMIT 1`).get(conversationId);
 }
 
 const MAX_OTHER_APPROVERS = 20;
+const REQUEST_HISTORY_DEFAULT = 50;
+const REQUEST_HISTORY_MAX = 200;
+
+function messagePreview(db: Database, targetKind: string | null, targetId: string | null): string | null {
+  if (targetKind !== 'conversation' || !targetId) return null;
+  const row = db.query(`SELECT body FROM message WHERE conversation_id = ? AND deleted = 0 AND body != '' ORDER BY ts DESC LIMIT 1`).get(targetId) as Row | null;
+  const text = typeof row?.body === 'string' ? row.body.trim() : '';
+  if (!text) return null;
+  return text.length > 280 ? `${text.slice(0, 280)}…` : text;
+}
 
 function parseOtherApprovers(raw: unknown): { otherApprovers: string[]; otherApproverCount?: number } | null {
   if (typeof raw !== 'string' || !raw) return null;
@@ -78,33 +88,66 @@ function parseOtherApprovers(raw: unknown): { otherApprovers: string[]; otherApp
   }
 }
 
+function toRequestView(db: Database, r: Row, has: (kind: string, id: string) => boolean, includePreview: boolean): P.RequestView {
+  const targetPresent = r.target_kind && r.target_id ? has(r.target_kind, r.target_id) : false;
+  const fromPlace =
+    r.kind === 'join' && targetPresent
+      ? placeOtherApprovers(db, r.target_kind as 'space' | 'conversation', r.target_id as string, r.self_identity ?? null)
+      : null;
+  const others = fromPlace ?? parseOtherApprovers(r.other_approvers);
+  const preview = includePreview ? ((typeof r.preview === 'string' && r.preview) || (r.kind === 'message' && targetPresent ? messagePreview(db, r.target_kind, r.target_id) : null)) : null;
+  return {
+    id: r.id,
+    accountId: r.account_id,
+    network: r.network,
+    nativeId: r.native_id,
+    kind: r.kind,
+    from: r.from_id,
+    target: r.target_kind ? { kind: r.target_kind, id: targetPresent ? r.target_id : null, name: r.target_name, members: r.target_members } : null,
+    ts: r.ts,
+    answers: JSON.parse(r.answers),
+    warning: r.warning ?? null,
+    ...(r.spam ? { spam: true } : {}),
+    ...(r.for_others ? { forOthers: true } : {}),
+    ...(others ?? {}),
+    ...(r.resolution ? { resolution: r.resolution as P.RequestResolution } : {}),
+    ...(typeof r.resolved_at === 'number' ? { resolvedAt: r.resolved_at } : {}),
+    ...(preview ? { preview } : {}),
+  };
+}
+
 export function requestViews(store: Store): P.RequestView[] {
   const db = store.db;
-  const rows = db.query('SELECT r.*, a.network, a.self_identity FROM add_request r JOIN account a ON a.id = r.account_id ORDER BY r.ts DESC').all() as Row[];
+  const rows = db.query('SELECT r.*, a.network, a.self_identity FROM add_request r JOIN account a ON a.id = r.account_id WHERE r.resolved_at IS NULL ORDER BY r.ts DESC').all() as Row[];
   const has = (kind: string, id: string) => !!db.query(`SELECT 1 FROM ${kind === 'space' ? 'space' : 'conversation'} WHERE id = ?`).get(id);
-  return rows.map((r) => {
-    const targetPresent = r.target_kind && r.target_id ? has(r.target_kind, r.target_id) : false;
-    const fromPlace =
-      r.kind === 'join' && targetPresent
-        ? placeOtherApprovers(db, r.target_kind as 'space' | 'conversation', r.target_id as string, r.self_identity ?? null)
-        : null;
-    const others = fromPlace ?? parseOtherApprovers(r.other_approvers);
-    return {
-      id: r.id,
-      accountId: r.account_id,
-      network: r.network,
-      nativeId: r.native_id,
-      kind: r.kind,
-      from: r.from_id,
-      target: r.target_kind ? { kind: r.target_kind, id: targetPresent ? r.target_id : null, name: r.target_name, members: r.target_members } : null,
-      ts: r.ts,
-      answers: JSON.parse(r.answers),
-      warning: r.warning ?? null,
-      ...(r.spam ? { spam: true } : {}),
-      ...(r.for_others ? { forOthers: true } : {}),
-      ...(others ?? {}),
-    };
-  });
+  return rows.map((r) => toRequestView(db, r, has, false));
+}
+
+/** GET /api/requests/history: paginated request feed (open and resolved), newest first within the page, plus referenced identities. */
+function requestHistory(store: Store, opts: { before?: number | null; limit?: number } = {}): P.RequestHistoryView {
+  const db = store.db;
+  const limit = Math.max(1, Math.min(REQUEST_HISTORY_MAX, Math.floor(opts.limit ?? REQUEST_HISTORY_DEFAULT)));
+  const before = typeof opts.before === 'number' && Number.isFinite(opts.before) ? opts.before : null;
+  const rows = db
+    .query('SELECT r.*, a.network, a.self_identity FROM add_request r JOIN account a ON a.id = r.account_id WHERE (?1 IS NULL OR r.ts < ?1) ORDER BY r.ts DESC, r.id DESC LIMIT ?2')
+    .all(before, limit + 1) as Row[];
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  const has = (kind: string, id: string) => !!db.query(`SELECT 1 FROM ${kind === 'space' ? 'space' : 'conversation'} WHERE id = ?`).get(id);
+  const requests = page.map((r) => toRequestView(db, r, has, true));
+  const identityIds = new Set<string>();
+  for (const r of requests) {
+    if (r.from) identityIds.add(r.from);
+    for (const id of r.otherApprovers ?? []) identityIds.add(id);
+  }
+  const stats = db.query('SELECT COUNT(*) AS total, MAX(COALESCE(resolved_at, ts)) AS last_at FROM add_request').get() as Row | null;
+  return {
+    requests,
+    identities: identityIds.size ? store.identitiesByIds([...identityIds]) : [],
+    nextBefore: hasMore && page.length ? (page[page.length - 1]!.ts as number) : null,
+    lastAt: typeof stats?.last_at === 'number' ? stats.last_at : null,
+    total: typeof stats?.total === 'number' ? stats.total : 0,
+  };
 }
 
 /** The requests list changed: one `requests` event goes with the next flush, and the places they hold are scored again. */
@@ -117,10 +160,10 @@ function requestsChanged(store: Store, held: Iterable<string>, accountId: string
 
 /** Who asked this account to be friends or to follow it, for the DMs that show it. */
 const askersOf = (db: Database, accountId: string, nativeId?: string): string[] =>
-  (db.query(`SELECT from_id FROM add_request WHERE account_id = ? AND (? IS NULL OR native_id = ?) AND kind IN ('friend', 'follow') AND from_id IS NOT NULL`).all(accountId, nativeId ?? null, nativeId ?? null) as Row[]).map((r) => r.from_id);
+  (db.query(`SELECT from_id FROM add_request WHERE account_id = ? AND (? IS NULL OR native_id = ?) AND kind IN ('friend', 'follow') AND from_id IS NOT NULL AND resolved_at IS NULL`).all(accountId, nativeId ?? null, nativeId ?? null) as Row[]).map((r) => r.from_id);
 
 const heldBy = (db: Database, accountId: string, nativeId?: string): string[] =>
-  (db.query(`SELECT target_id FROM add_request WHERE account_id = ? AND (? IS NULL OR native_id = ?) AND kind = 'message' AND target_kind = 'conversation'`).all(accountId, nativeId ?? null, nativeId ?? null) as Row[]).map((r) => r.target_id);
+  (db.query(`SELECT target_id FROM add_request WHERE account_id = ? AND (? IS NULL OR native_id = ?) AND kind = 'message' AND target_kind = 'conversation' AND resolved_at IS NULL`).all(accountId, nativeId ?? null, nativeId ?? null) as Row[]).map((r) => r.target_id);
 
 /** A fact the adapter sent, if it is one: anything else is dropped. */
 function validRequest(f: unknown): f is P.RequestFact {
@@ -146,16 +189,18 @@ function serializeOtherApprovers(store: Store, acc: AccountRow, f: P.RequestFact
   return JSON.stringify({ ids, total });
 }
 
-function putRequest(store: Store, acc: AccountRow, f: P.RequestFact) {
+function putRequest(store: Store, acc: AccountRow, f: P.RequestFact, closed?: { resolution: P.RequestResolution; resolvedAt: number; preview?: string | null }) {
   const t = f.target;
   const targetId = t ? hubId(t.kind === 'space' ? 'spc' : 'cnv', acc.network, t.nativeId) : null;
+  const preview = closed?.preview ?? (f.kind === 'message' && targetId ? messagePreview(store.db, t?.kind ?? null, targetId) : null);
   store.db
     .query(
-      `INSERT INTO add_request (id, account_id, native_id, kind, from_id, target_kind, target_native, target_id, target_name, target_members, ts, answers, warning, spam, for_others, other_approvers)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO add_request (id, account_id, native_id, kind, from_id, target_kind, target_native, target_id, target_name, target_members, ts, answers, warning, spam, for_others, other_approvers, resolution, resolved_at, preview)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, from_id = excluded.from_id, target_kind = excluded.target_kind, target_native = excluded.target_native,
          target_id = excluded.target_id, target_name = excluded.target_name, target_members = excluded.target_members, ts = excluded.ts, answers = excluded.answers,
-         warning = excluded.warning, spam = excluded.spam, for_others = excluded.for_others, other_approvers = excluded.other_approvers`,
+         warning = excluded.warning, spam = excluded.spam, for_others = excluded.for_others, other_approvers = excluded.other_approvers,
+         resolution = excluded.resolution, resolved_at = excluded.resolved_at, preview = COALESCE(excluded.preview, add_request.preview)`,
     )
     .run(
       requestId(acc.id, f.nativeId),
@@ -174,12 +219,42 @@ function putRequest(store: Store, acc: AccountRow, f: P.RequestFact) {
       f.spam === true ? 1 : 0,
       f.forOthers === true ? 1 : 0,
       serializeOtherApprovers(store, acc, f),
+      closed?.resolution ?? null,
+      closed?.resolvedAt ?? null,
+      preview,
     );
   return targetId;
 }
 
-/** The requests events, inside the store's ingest. The list stays as it is until the adapter sends one of these. */
-export function ingestRequests(store: Store, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'requests' | 'request' | 'requestGone' }>) {
+/** Seed a resolved historical request directly (used by demo world seeding). */
+export function seedClosedRequest(store: Store, acc: AccountRow, f: P.RequestFact, resolution: P.RequestResolution, resolvedAt: number, preview?: string | null) {
+  putRequest(store, acc, f, { resolution, resolvedAt, preview: preview ?? null });
+}
+
+/** Soft-close one request with its resolution, preserving its row for history. Explicit answers also upgrade a 'gone' emitted by the adapter mid-command. */
+function resolveRequest(store: Store, acc: AccountRow, nativeId: string, resolution: P.RequestResolution, at = Date.now()): boolean {
+  const db = store.db;
+  const row = db
+    .query(`SELECT id, kind, target_kind, target_id, from_id, preview, resolution, resolved_at FROM add_request WHERE account_id = ? AND native_id = ?`)
+    .get(acc.id, nativeId) as Row | null;
+  if (!row) return false;
+  const wasOpen = row.resolved_at == null;
+  if (!wasOpen && (resolution === 'gone' || row.resolution !== 'gone')) return false;
+  const preview = row.preview ?? (row.kind === 'message' ? messagePreview(db, row.target_kind, row.target_id) : null);
+  const changed = db
+    .query(`UPDATE add_request SET resolution = ?, resolved_at = COALESCE(resolved_at, ?), preview = COALESCE(preview, ?) WHERE id = ?`)
+    .run(resolution, at, preview, row.id).changes;
+  if (!changed) return false;
+  if (wasOpen) {
+    const held = row.kind === 'message' && row.target_kind === 'conversation' && row.target_id ? [row.target_id as string] : [];
+    const people = (row.kind === 'friend' || row.kind === 'follow') && row.from_id ? [row.from_id as string] : [];
+    requestsChanged(store, held, acc.id, people);
+  }
+  return true;
+}
+
+/** The requests events, inside the store's ingest. Closed requests stay in add_request for history. */
+export function ingestRequests(store: Store, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'requests' | 'request' | 'requestGone' }>, now = Date.now()) {
   const db = store.db;
   const held = new Set<string>();
   const people = new Set<string>();
@@ -188,11 +263,20 @@ export function ingestRequests(store: Store, acc: AccountRow, ev: Extract<P.Adap
     if (!Array.isArray(ev.requests)) return;
     for (const id of heldBy(db, acc.id)) held.add(id);
     for (const id of askersOf(db, acc.id)) people.add(id);
-    db.query('DELETE FROM add_request WHERE account_id = ?').run(acc.id);
+    const seen = new Set<string>();
     for (const f of ev.requests) {
       if (!validRequest(f)) continue;
+      seen.add(f.nativeId);
       held.add(putRequest(store, acc, f) ?? '');
       heard.push(f.nativeId);
+    }
+    const stillOpen = db
+      .query(`SELECT id, native_id, kind, target_kind, target_id, preview FROM add_request WHERE account_id = ? AND resolved_at IS NULL`)
+      .all(acc.id) as Row[];
+    for (const row of stillOpen) {
+      if (seen.has(row.native_id)) continue;
+      const preview = row.preview ?? (row.kind === 'message' ? messagePreview(db, row.target_kind, row.target_id) : null);
+      db.query(`UPDATE add_request SET resolution = 'gone', resolved_at = ?, preview = COALESCE(preview, ?) WHERE id = ? AND resolved_at IS NULL`).run(now, preview, row.id);
     }
     for (const id of askersOf(db, acc.id)) people.add(id);
   } else if (ev.t === 'request') {
@@ -203,9 +287,8 @@ export function ingestRequests(store: Store, acc: AccountRow, ev: Extract<P.Adap
     for (const id of askersOf(db, acc.id, ev.request.nativeId)) people.add(id);
     heard.push(ev.request.nativeId);
   } else {
-    for (const id of heldBy(db, acc.id, ev.nativeId)) held.add(id);
-    for (const id of askersOf(db, acc.id, ev.nativeId)) people.add(id);
-    if (!db.query('DELETE FROM add_request WHERE account_id = ? AND native_id = ?').run(acc.id, ev.nativeId).changes) return;
+    resolveRequest(store, acc, ev.nativeId, 'gone', now);
+    return;
   }
   held.delete('');
   requestsChanged(store, held, acc.id, people);
@@ -298,7 +381,7 @@ export function pendingLinks(db: Database, identityIds?: string[]): Map<string, 
   const only = identityIds ? JSON.stringify(identityIds) : null;
   const outgoing = db.query(`SELECT account_id, identity_id FROM person_link WHERE relationship = 'requested' AND (?1 IS NULL OR identity_id IN (SELECT value FROM json_each(?1)))`).all(only) as Row[];
   for (const r of outgoing) out.set(`${r.account_id}\0${r.identity_id}`, { accountId: r.account_id, identityId: r.identity_id, incoming: false, requestId: null });
-  const incoming = db.query(`SELECT id, account_id, from_id FROM add_request WHERE kind IN ('friend', 'follow') AND from_id IS NOT NULL AND (?1 IS NULL OR from_id IN (SELECT value FROM json_each(?1))) ORDER BY ts`).all(only) as Row[];
+  const incoming = db.query(`SELECT id, account_id, from_id FROM add_request WHERE kind IN ('friend', 'follow') AND from_id IS NOT NULL AND resolved_at IS NULL AND (?1 IS NULL OR from_id IN (SELECT value FROM json_each(?1))) ORDER BY ts`).all(only) as Row[];
   for (const r of incoming) out.set(`${r.account_id}\0${r.from_id}`, { accountId: r.account_id, identityId: r.from_id, incoming: true, requestId: r.id });
   return out;
 }
@@ -463,6 +546,13 @@ export class Adding {
       if (path === '/api/add/cached' && method === 'POST') return Response.json(this.cachedPreviews(await body()));
       if (path === '/api/add' && method === 'POST') return Response.json(await this.add(await body()));
       if (path === '/api/requests' && method === 'GET') return Response.json({ requests: requestViews(this.d.store) });
+      if (path === '/api/requests/history' && method === 'GET') {
+        const beforeRaw = url.searchParams.get('before');
+        const limitRaw = url.searchParams.get('limit');
+        const before = beforeRaw !== null && beforeRaw !== '' ? Number(beforeRaw) : null;
+        const limit = limitRaw !== null && limitRaw !== '' ? Number(limitRaw) : undefined;
+        return Response.json(requestHistory(this.d.store, { before: before !== null && Number.isFinite(before) ? before : null, limit: limit !== undefined && Number.isFinite(limit) ? limit : undefined }));
+      }
       if ((m = path.match(/^\/api\/requests\/([\w-]+)$/)) && method === 'POST') return Response.json(await this.answer(m[1], await body()));
       if (path === '/api/people' && method === 'GET') {
         const rel = url.searchParams.get('relationship');
@@ -663,7 +753,7 @@ export class Adding {
 
   async answer(id: string, b: { answer?: unknown; confirm?: unknown }): Promise<P.AddResultView> {
     const db = this.d.store.db;
-    const row = db.query('SELECT r.*, a.network FROM add_request r JOIN account a ON a.id = r.account_id WHERE r.id = ?').get(id) as Row | null;
+    const row = db.query('SELECT r.*, a.network FROM add_request r JOIN account a ON a.id = r.account_id WHERE r.id = ? AND r.resolved_at IS NULL').get(id) as Row | null;
     if (!row) throw new AddError('That request is not waiting any more', 404);
     const answer = b.answer as P.RequestAnswer;
     if (!REQUEST_ANSWERS.includes(answer) || !(JSON.parse(row.answers) as P.RequestAnswer[]).includes(answer)) throw new AddError(`This request can be answered with ${(JSON.parse(row.answers) as string[]).join(', ') || 'nothing here'}`, 400);
@@ -674,8 +764,8 @@ export class Adding {
     const confirm = b.confirm === true;
     const r = (await this.ask<P.AddResult>(acc, { t: 'answer', request: row.native_id, answer, ...(confirm ? { confirm: true as const } : {}) }, ADD_TIMEOUTS.answer, true)) ?? {};
     this.d.note(acc.id, `[add] ${answer === 'accept' ? 'accepted' : answer === 'decline' ? 'declined' : 'blocked'} the ${row.kind} request${row.target_name ? ` (${row.target_name})` : ''}${confirm ? ', confirmed' : ''}${outcome(r)}`);
-    // Answered: gone here now, whether or not the adapter says so too. A check or a confirm did nothing, so it stays.
-    if (!r.check && !str(r.confirm)) ingestRequests(this.d.store, acc, { t: 'requestGone', nativeId: row.native_id });
+    // Answered: closed here now with its resolution, whether or not the adapter says so too. A check or a confirm leaves it waiting.
+    if (!r.check && !str(r.confirm)) resolveRequest(this.d.store, acc, row.native_id, answer === 'accept' ? 'accepted' : answer === 'decline' ? 'declined' : 'blocked', this.now());
     return this.result(acc, { ...r, identity: r.identity ?? (row.from_id ? (this.d.store.nativeOf('identity', row.from_id)?.nativeId ?? undefined) : undefined) });
   }
 

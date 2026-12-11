@@ -106,7 +106,7 @@ export function judgeRequest(store: Store, accountId: string, nativeId: string, 
     .query(
       `SELECT r.*, a.network, a.label, i.display_name, i.handle, i.avatar_url, i.seen_via, i.person_id, p.name AS person_name
        FROM add_request r JOIN account a ON a.id = r.account_id LEFT JOIN identity i ON i.id = r.from_id LEFT JOIN person p ON p.id = i.person_id
-       WHERE r.account_id = ? AND r.native_id = ?`,
+       WHERE r.account_id = ? AND r.native_id = ? AND r.resolved_at IS NULL`,
     )
     .get(accountId, nativeId) as Row | null;
   if (!r) return null;
@@ -165,7 +165,7 @@ export class RequestNotifier {
     if (now - this.pruned > DAY) {
       this.pruned = now;
       this.store.db
-        .query('DELETE FROM add_request_seen WHERE at < ? AND NOT EXISTS (SELECT 1 FROM add_request r WHERE r.account_id = add_request_seen.account_id AND r.native_id = add_request_seen.native_id)')
+        .query('DELETE FROM add_request_seen WHERE at < ? AND NOT EXISTS (SELECT 1 FROM add_request r WHERE r.account_id = add_request_seen.account_id AND r.native_id = add_request_seen.native_id AND r.resolved_at IS NULL)')
         .run(now - REQUEST_NOTICE.keepMs);
     }
     return out;

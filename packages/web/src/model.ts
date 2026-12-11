@@ -16,6 +16,8 @@ import { accountName, chatKey, groupChats } from './chatroutes.ts';
 import { channelKey, groupChannels } from './channelrows.ts';
 import { isQuietConv } from './feed.ts';
 import { approvalChats, type ApprovalChatSummary } from './approvals.ts';
+import { requestSummary } from './requestfeed.ts';
+import { requestsChatSummary, type RequestsChatSummary } from './requests.ts';
 import { loadNotices, noticesPage } from './notices.ts';
 import { selfNameMode, selfPictureMode } from './selfdisplay.ts';
 
@@ -1392,8 +1394,8 @@ interface InboxScore {
   reasons: string[];
   owedSince: number | null;
 }
-/** One row of the inbox: a conversation, a thread of mail, an unread notice, or an approval chat. */
-export type InboxRow = ConvInboxRow | MailInboxRow | NoticeInboxRow | ApprovalInboxRow;
+/** One row of the inbox: a conversation, a thread of mail, an unread notice, an approval chat, or Requests. */
+export type InboxRow = ConvInboxRow | MailInboxRow | NoticeInboxRow | ApprovalInboxRow | RequestsInboxRow;
 export interface ConvInboxRow extends InboxScore {
   kind: 'conv';
   /** The conversation; for a chat of several routes, the one with the latest message (what a click opens). */
@@ -1424,15 +1426,27 @@ export interface ApprovalInboxRow extends InboxScore {
   kind: 'approval';
   approvalChat: ApprovalChatSummary;
 }
+export interface RequestsInboxRow extends InboxScore {
+  kind: 'requests';
+  summary: RequestsChatSummary;
+}
 
 /** A conversation row's conversations: its one, every route of a chat, or a channel's and its threads'. */
 export const rowConvs = (r: ConvInboxRow) => r.chat?.routes ?? r.channel?.parts ?? [r.conv];
 /** The latest message of a row, anyone's (a channel's row: of its threads that are not muted, while there are some). */
 export const rowLast = (r: InboxRow) =>
-  r.kind === 'conv' ? (r.channel?.last ?? r.conv.lastMessageAt ?? 0) : r.kind === 'mail' ? r.thread.lastAt : r.kind === 'approval' ? r.approvalChat.lastAt : r.notice.at;
-/** One other person: a DM, a mail thread between you and one other, or an approval chat (e.g. Alerts, Accounts). */
+  r.kind === 'conv'
+    ? (r.channel?.last ?? r.conv.lastMessageAt ?? 0)
+    : r.kind === 'mail'
+      ? r.thread.lastAt
+      : r.kind === 'approval'
+        ? r.approvalChat.lastAt
+        : r.kind === 'requests'
+          ? r.summary.lastAt
+          : r.notice.at;
+/** One other person: a DM, a mail thread between you and one other, an approval chat (Alerts, Accounts), or Requests. */
 export const rowDirect = (r: InboxRow) =>
-  r.kind === 'conv' ? r.conv.shape === 'direct' : r.kind === 'mail' ? r.thread.participants <= 2 : r.kind === 'approval';
+  r.kind === 'conv' ? r.conv.shape === 'direct' : r.kind === 'mail' ? r.thread.participants <= 2 : r.kind === 'approval' || r.kind === 'requests';
 /** Muted here or on its network: below everything else. Notes to self notify nobody, which is not the same. */
 export const rowMuted = (r: InboxRow) => (r.kind === 'conv' ? r.conv.shape !== 'self' && rowConvs(r).every((c) => unreadOf(c).muted) : r.kind === 'mail' ? r.thread.muted : false);
 
@@ -1646,6 +1660,29 @@ function approvalRows(): ApprovalInboxRow[] {
   });
 }
 
+function requestsInboxRows(): RequestsInboxRow[] {
+  const summary = requestsChatSummary(db.requests, requestSummary.peek(), (id) => (id ? identityName(id) : 'Someone'));
+  if (!summary) return [];
+  const ageDays = Math.max(0, (Date.now() - summary.lastAt) / 86_400_000);
+  const decay = 2 ** (-ageDays / 3);
+  const score = summary.waiting > 0 ? 68 + Math.min(8, summary.waiting * 2) : 14 * decay;
+  const reasons =
+    summary.waiting > 0
+      ? [`${summary.waiting} request${summary.waiting === 1 ? '' : 's'} waiting`]
+      : [summary.spam > 0 ? `${summary.spam} filed as spam` : 'Recent requests'];
+  return [
+    {
+      kind: 'requests',
+      key: 'requests',
+      summary,
+      score: Math.round(score * 10) / 10,
+      needs: summary.waiting > 0,
+      reasons,
+      owedSince: summary.lastWaitingAt,
+    },
+  ];
+}
+
 let mailMemo: { places: number; mail: number; rows: InboxRow[]; waiting: boolean } | null = null;
 /** Every inbox row, in no particular order: arrange it with inbox.ts. A hidden group only shows while it needs you. */
 export function inboxRows(): InboxRow[] {
@@ -1665,8 +1702,9 @@ export function inboxRows(): InboxRow[] {
   }
   const notices = noticeRows();
   const approvals = approvalRows();
-  if (!notices.length && !approvals.length) return base;
-  return [...base, ...notices, ...approvals];
+  const reqs = requestsInboxRows();
+  if (!notices.length && !approvals.length && !reqs.length) return base;
+  return [...base, ...notices, ...approvals, ...reqs];
 }
 
 /**
