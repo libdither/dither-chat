@@ -37,7 +37,7 @@
   },
   "web": {
     "startup.bytes": { "measured": 1019209, "budget": 1022000, "reason": "Shared themed Confirm/Prompt modal queue and lazy loader (confirm.ts, ConfirmLazy.tsx, Confirm.tsx, Confirm.css) replacing native window.confirm/prompt across web UI" },
-    "startup.gzip": { "measured": 318500, "budget": 321000, "reason": "Sends: pending send Edit/Cancel & cancel-race guards, in-flight saving/deleting/posting states, SendExtras upload error toast, and diffRules-scoped optimistic setRule" },
+    "startup.gzip": { "measured": 321114, "budget": 322500, "reason": "Shared themed Confirm/Prompt modal queue and lazy loader (confirm.ts, ConfirmLazy.tsx, Confirm.tsx, Confirm.css) replacing native window.confirm/prompt across web UI" },
     "startup.files": { "measured": 4, "budget": 4 },
     "total.bytes": { "measured": 7004749, "budget": 7015000, "reason": "Shared themed Confirm/Prompt modal queue and lazy loader (confirm.ts, ConfirmLazy.tsx, Confirm.tsx, Confirm.css) replacing native window.confirm/prompt across web UI" },
     "total.gzip": { "measured": 2160000, "budget": 2165000, "reason": "People graph Key toggle, Filters popover with Picker/useOverlay, Reset filters, and Finder combobox (GraphView.tsx, graph.css, timeModel.ts)" },
