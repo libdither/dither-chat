@@ -12,6 +12,7 @@ import type { HubServer } from './server.ts';
 import type { Store } from './store.ts';
 import { arrivedCopy, fitArrived } from './arrived.ts';
 import { jobFailed } from './errors.ts';
+import { isFreshLive } from './latenews.ts';
 import { pushPayload } from './webpush.ts';
 import type { ComposedLook } from './activity.ts';
 
@@ -21,10 +22,14 @@ interface NotifierDeps {
   activity: Pick<ActivityStore, 'notification' | 'sent' | 'skipped'> & Partial<Pick<ActivityStore, 'composed'>>;
   devices: Pick<Devices, 'addressed' | 'quietOn'>;
   push: Pick<PushService, 'desktops' | 'notify'>;
-  delivery: Pick<Delivery, 'listDue' | 'conversationDue' | 'plan'> & Partial<Pick<Delivery, 'inUse'>>;
+  delivery: Pick<Delivery, 'listDue' | 'conversationDue' | 'plan'> & Partial<Pick<Delivery, 'inUse' | 'readTs'>>;
   server: Pick<HubServer, 'notify' | 'warm' | 'watched'> & Partial<Pick<HubServer, 'watchedOnPhone'>>;
   /** The computer comes first (Settings): a chat being read on a computer gets no push. Absent: it does. */
   computerFirst?: () => boolean;
+  /** Skip live notifications for messages older than this (ms) when their timestamp is a real epoch time. */
+  maxAgeMs?: number;
+  /** Clock for `maxAgeMs`; defaults to `Date.now`. */
+  now?: () => number;
 }
 
 export type Tier = 'push' | 'quiet' | 'digest';
@@ -102,14 +107,20 @@ export class Notifier {
    * capped silent show (`hold.capped`) and its chat had a push in the last ten minutes. Its line goes with the chat's
    * next push.
    */
-  message(title: string, body: string, conversationId: string, messageId: string, reasons: string[], pushExtra: Record<string, unknown> = {}, kind: 'message' | 'held' = 'held', tier: Tier = 'push', importance: number | null = null, hold: Hold = {}) {
+  message(title: string, body: string, conversationId: string, messageId: string, reasons: string[], pushExtra: Record<string, unknown> = {}, kind: 'message' | 'held' = 'held', tier: Tier = 'push', importance: number | null = null, hold: Hold = {}): boolean {
     const { store, activity, devices, push, delivery, server } = this.d;
     // A chat's row in the list is brought up to date now and then, not with every message.
-    if (tier === 'digest' && !delivery.listDue(conversationId)) return;
+    if (tier === 'digest' && !delivery.listDue(conversationId)) return false;
     if (kind === 'message') {
+      const msgTs = store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ?', messageId)?.ts;
+      const alreadyRead = typeof msgTs === 'number' && delivery.readTs ? delivery.readTs(conversationId) >= msgTs : false;
+      const stale = this.d.maxAgeMs != null && this.d.maxAgeMs > 0 && typeof msgTs === 'number' && !isFreshLive(msgTs, (this.d.now ?? Date.now)(), this.d.maxAgeMs);
       const watchedHere = ((this.d.computerFirst?.() ?? true) && server.watched(conversationId)) || !!server.watchedOnPhone?.(conversationId);
-      const skip = !hold.rule && watchedHere ? 'watched' : hold.capped && !delivery.conversationDue(conversationId) ? 'capped' : null;
-      if (skip) return activity.skipped({ messageId, conversationId, why: skip });
+      const skip = alreadyRead ? 'read' : stale ? 'stale' : !hold.rule && watchedHere ? 'watched' : hold.capped && !delivery.conversationDue(conversationId) ? 'capped' : null;
+      if (skip) {
+        activity.skipped({ messageId, conversationId, why: skip });
+        return false;
+      }
     }
     const nid = activity.notification({ kind, messageId, conversationId });
     // Devices whose own rules keep this off them: their push is not sent, and their open pages show no toast.
@@ -157,6 +168,7 @@ export class Notifier {
       .then(() => (pushOpts ? push.notify(title, body, conversationId, extra, skip, level, pushOpts) : push.notify(title, body, conversationId, extra, skip, level)))
       .then((r) => nid && activity.sent(nid, r, sounds))
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
+    return true;
   }
 
   /**
@@ -165,11 +177,18 @@ export class Notifier {
    * rules keep Email or that account off left out (devices.ts), marks from the notification itself. The push's
    * conversation is the thread, which the app and the worker open beside the inbox.
    */
-  mail(n: MailNotice) {
+  mail(n: MailNotice): boolean {
     const { activity, devices, push, delivery, server } = this.d;
-    if (n.level === 'digest' && !delivery.listDue(n.threadId)) return;
+    if (n.level === 'digest' && !delivery.listDue(n.threadId)) return false;
+    if (typeof n.ts === 'number' && delivery.readTs && delivery.readTs(n.threadId) >= n.ts) {
+      activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'read' });
+      return false;
+    }
     const watchedHere = ((this.d.computerFirst?.() ?? true) && server.watched(n.threadId)) || !!server.watchedOnPhone?.(n.threadId);
-    if (n.level !== 'push' && watchedHere) return activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'watched' });
+    if (n.level !== 'push' && watchedHere) {
+      activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'watched' });
+      return false;
+    }
     const nid = activity.notification({ kind: 'message', messageId: n.messageId, conversationId: n.threadId });
     const quiet = devices.quietOn(n.threadId, n.addressed);
     const level = n.level === 'push' ? 'push' : 'quiet';
@@ -202,6 +221,7 @@ export class Notifier {
       .then(() => (desktopAlert ? push.notify(n.title, n.body, n.threadId, extra, skip, level, { desktopAlert: true }) : push.notify(n.title, n.body, n.threadId, extra, skip, level)))
       .then((r) => nid && activity.sent(nid, r, sounded(level, extra)))
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
+    return true;
   }
 
   /**
@@ -226,6 +246,7 @@ export class Notifier {
       messageId: n.id,
       conversationId: n.group,
       noticeId: n.id,
+      ...(n.approvalChat ? { approvalChat: n.approvalChat } : {}),
       title: n.title,
       body: n.body,
       reasons: n.reasons,
@@ -236,7 +257,7 @@ export class Notifier {
       ...(pageAlert === false ? { alert: false } : {}),
     });
     const skip = n.level === 'push' ? quiet : [...quiet, ...push.desktops()];
-    const extra = { ...n.look, noticeId: n.id, messageId: n.id, level, tier: n.level, ...(n.importance !== null ? { importance: n.importance } : {}), ...grouped, ...(nid ? { nid } : {}) };
+    const extra = { ...n.look, noticeId: n.id, ...(n.approvalChat ? { approvalChat: n.approvalChat } : {}), messageId: n.id, level, tier: n.level, ...(n.importance !== null ? { importance: n.importance } : {}), ...grouped, ...(nid ? { nid } : {}) };
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, n.level));
     this.last = (desktopAlert ? push.notify(n.title, n.body, n.group, extra, skip, level, { desktopAlert: true }) : push.notify(n.title, n.body, n.group, extra, skip, level))
       .then((r) => nid && activity.sent(nid, r, sounded(level, extra)))

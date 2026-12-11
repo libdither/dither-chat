@@ -38,12 +38,11 @@
  *                                      its day or the code that seeds it differ from this run's
  */
 import { Database } from 'bun:sqlite';
-import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { findBrowser, launch, type Page } from './browser.ts';
-import { seedWorld, worldAnchor, type World, type WorldConv } from './perf-world.ts';
+import { keepDir, keepWorld, reuseWorld, seedWorld, stampWorld, type KeptWorld, type Scores, type World, type WorldConv } from './perf-world.ts';
 import { REQ_KINDS, slowLink, type Req } from './slowlink.ts';
 
 const args = process.argv.slice(2);
@@ -161,7 +160,7 @@ async function main() {
   const secs = () => ((performance.now() - t0) / 1000).toFixed(1);
   mkdirSync(work, { recursive: true });
   // ------------------------------------------------------------------ the app, the world, the hub
-  let web = opt('web', '');
+  let web = opt('web', '') ? resolve(opt('web', '')) : '';
   let built = Promise.resolve('');
   if (!web && !AB.length) {
     web = join(work, 'web');
@@ -177,14 +176,14 @@ async function main() {
   }
   const data = join(work, 'data');
   let world: World;
-  let kept: (Kept & { ms: number }) | null = null;
+  let kept: (KeptWorld & { ms: number }) | null = null;
   if (WORLD) {
-    kept = reuseWorld(WORLD, data);
+    kept = reuseWorld(WORLD, data, SCALE);
     world = { ...kept.world, ms: kept.ms };
   } else {
     world = seedWorld(data, { scale: SCALE });
     console.log(`seeded in ${(world.ms / 1000).toFixed(1)} s:`, JSON.stringify(world.counts));
-    if (KEEP_WORLD) keepWorld(KEEP_WORLD, data, world);
+    if (KEEP_WORLD) keepWorld(KEEP_WORLD, data, world, SCALE);
   }
   // Which passes run before the ahead pass, and so make the hub what it finds: an aged world is for it and the slow pass after it.
   if (kept?.aged && (CPUS.length || PHONE_CPUS.length || !AHEAD_CPUS.length)) throw new Error(`${WORLD} is aged for the ahead pass (${kept.aged.before}): run it with --only ahead or --only ahead,slow`);
@@ -767,6 +766,23 @@ async function slowRun(cpu: number): Promise<Metrics> {
     put('cold.stay', Date.now() - cold.origin);
     log(link.reqs, cold.origin);
 
+    // Wait for sw.js's background __LAZY__ fill (started after activate/claim) to settle before relaunching,
+    // otherwise its concurrent precache fetches race into relaunch.toContent / relaunch.toFresh.
+    if (took) {
+      await page
+        .eval(
+          `new Promise((res) => {
+            const c = navigator.serviceWorker.controller;
+            if (!c) return res(null);
+            const ch = new MessageChannel();
+            const timer = setTimeout(() => res('timeout'), 90000);
+            ch.port1.onmessage = (e) => { clearTimeout(timer); res(e.data); };
+            c.postMessage({ t: 'warmLazy', waitOnly: true }, [ch.port2]);
+          })`,
+        )
+        .catch(() => {});
+    }
+
     // Away and back: the page saves its snapshot as it goes out of sight; then the app opened again.
     await page.eval(`Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }), document.dispatchEvent(new Event('visibilitychange'))`);
     await Bun.sleep(1500);
@@ -1120,56 +1136,9 @@ function mannWhitneyP(a: number[], b: number[]): number {
 
 // ------------------------------------------------------------------ worlds kept to reuse (--keep-world, --age, --world)
 
-/** A kept world's world.json. Its data dir beside it is the hub's, as seeded (or aged): each run works on a copy. */
-interface Kept {
-  format: number;
-  scale: number;
-  /** perf-world.ts's anchor: the last midnight less a minute, the day it was seeded. */
-  anchor: number;
-  /** A hash of each file that seeds it or lays out its database. */
-  code: Record<string, string>;
-  seededAt: number;
-  world: Omit<World, 'ms'>;
-  /** Kept as the ahead pass first found the hub (--age): after what, and the rows that pass then saw. */
-  aged?: { before: string; at: number; rows?: string[]; scores?: Scores; atRows?: Scores };
-}
-const KEPT_FORMAT = 1;
-/** The hub's inbox scores (bootstrap `attention`), the 40 best: what a changed order is explained by. */
-type Scores = { id: string; score: number; reasons: string[] }[];
 async function scores(): Promise<Scores> {
   const boot = await getJson('/api/bootstrap');
   return ((boot.attention ?? []) as Scores).sort((a, b) => b.score - a.score).slice(0, 40).map(({ id, score, reasons }) => ({ id, score: Math.round(score * 10) / 10, reasons }));
-}
-/** What seeds the world and what its database looks like: one changed, a kept world may not be what a seed gives now. */
-const WORLD_CODE = ['scripts/perf-world.ts', 'packages/hub/src/demo.ts', 'packages/hub/src/store.ts', 'packages/hub/src/schema.sql', 'packages/protocol/src/ids.ts'];
-function worldCode(): Record<string, string> {
-  const mail = readdirSync(join(root, 'packages/hub/src/mail')).filter((f) => /^schema(?:-[\w-]+)?\.sql$/.test(f)).sort().map((f) => `packages/hub/src/mail/${f}`);
-  return Object.fromEntries([...WORLD_CODE, ...mail].map((f) => [f, createHash('sha256').update(readFileSync(join(root, f))).digest('hex').slice(0, 16)]));
-}
-
-/** A dir for a kept world: new, empty, or one kept before (replaced). Never anything else. */
-function keepDir(dir: string) {
-  if (existsSync(dir) && readdirSync(dir).length && !existsSync(join(dir, 'world.json'))) throw new Error(`${dir} is not empty and holds no kept world: not overwriting it`);
-  rmSync(join(dir, 'world.json'), { force: true });
-  rmSync(join(dir, 'data'), { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-}
-function stamp(world: World, aged?: Kept['aged']): Kept {
-  const { ms: _, ...w } = world;
-  return { format: KEPT_FORMAT, scale: SCALE, anchor: worldAnchor(), code: worldCode(), seededAt: Date.now(), world: w, ...(aged ? { aged } : {}) };
-}
-function copyDir(from: string, to: string) {
-  // A reflink where the disk has them: a full-size world is about a gigabyte.
-  const r = Bun.spawnSync(['cp', '-a', '--reflink=auto', from, to], { stderr: 'pipe' });
-  if (r.exitCode !== 0) throw new Error(`copying ${from}: ${r.stderr.toString()}`);
-}
-
-/** The world as seeded, before the hub ever ran on it. */
-function keepWorld(dir: string, data: string, world: World) {
-  keepDir(dir);
-  copyDir(data, join(dir, 'data'));
-  writeFileSync(join(dir, 'world.json'), JSON.stringify(stamp(world), null, 1));
-  console.log(`kept the world in ${dir}: reuse it with --world ${dir}`);
 }
 
 /**
@@ -1202,18 +1171,18 @@ async function ageWorld(dir: string, data: string, world: World, before: string)
     }
   }
   renameSync(tmp, join(dir, 'data'));
-  writeFileSync(join(dir, 'world.json'), JSON.stringify(stamp(world, { before, at, scores: scored }), null, 1));
+  writeFileSync(join(dir, 'world.json'), JSON.stringify(stampWorld(world, SCALE, { before, at, scores: scored }), null, 1));
   console.log(`aged the world in ${dir} after ${before}, in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
 }
 function keepAheadRows(dir: string, rows: string[], atRows: Scores) {
-  const k = JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8')) as Kept;
+  const k = JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8')) as KeptWorld;
   k.aged!.rows = rows;
   k.aged!.atRows = atRows;
   writeFileSync(join(dir, 'world.json'), JSON.stringify(k, null, 1));
   console.log(`the ahead pass's first rows, kept with the aged world: ${rows.join(' ')}`);
 }
 /** The aged world must give the ahead pass the inbox the run that aged it saw: else it measures another order. */
-function checkAheadRows(k: Kept, rows: string[], scoresNow: Scores) {
+function checkAheadRows(k: KeptWorld, rows: string[], scoresNow: Scores) {
   if (JSON.stringify(rows) === JSON.stringify(k.aged!.rows)) return console.log(`the ahead pass's first rows are the ones the run that aged this world saw (${rows.length})`);
   // The hub's scores then and now, for every row in either list: which moved, and the reasons it gives.
   const then = new Map((k.aged!.atRows ?? k.aged!.scores ?? []).map((x) => [x.id, x]));
@@ -1233,7 +1202,7 @@ function checkAheadRows(k: Kept, rows: string[], scoresNow: Scores) {
  * …/read): up to the aged read point, or, where the aged world had nothing unread, up to its newest message. Then the
  * hub's 40 best scores are compared with the aging run's.
  */
-async function restoreReads(k: Kept, agedDb: string, liveDb: string) {
+async function restoreReads(k: KeptWorld, agedDb: string, liveDb: string) {
   type V = { id: string; at: number | null; unread: number; mentions: number; newest: number | null };
   const read = (file: string) => {
     const db = new Database(file, { readonly: true });
@@ -1271,43 +1240,6 @@ async function restoreReads(k: Kept, agedDb: string, liveDb: string) {
   const is = await scores();
   const off = is.filter((x) => !was.has(x.id) || Math.abs(was.get(x.id)! - x.score) > 1).map((x) => `${x.id} ${was.get(x.id) ?? 'not among them'} → ${x.score}`);
   console.log(off.length ? `the hub's 40 best scores differ from the aging run's: ${off.join(', ')}` : `the hub's 40 best scores are the aging run's, each within a point`);
-}
-
-/**
- * A copy of a kept world in `data`, or an error saying why it is stale: another scale, another day (the seed is
- * anchored at the last midnight), or a change to what seeds it. A world kept as seeded is dated as a fresh one
- * would be (the demo accounts' epoch, which dates their own messages, is when it was seeded); an aged one cannot be,
- * and its ahead pass's first rows are checked instead (checkAheadRows).
- */
-function reuseWorld(dir: string, data: string): Kept & { ms: number } {
-  const t0 = performance.now();
-  const file = join(dir, 'world.json');
-  if (!existsSync(file)) throw new Error(`--world: no ${file}; keep a world with --keep-world <dir> or --age <dir>`);
-  const k = JSON.parse(readFileSync(file, 'utf8')) as Kept;
-  const why: string[] = [];
-  const day = (t: number) => new Date(t).toISOString().slice(0, 10);
-  if (k.format !== KEPT_FORMAT) why.push(`it was kept by another version of this script (format ${k.format}, now ${KEPT_FORMAT})`);
-  if (k.scale !== SCALE) why.push(`its scale is ${k.scale}, this run's ${SCALE}`);
-  if (k.anchor !== worldAnchor()) why.push(`it was seeded for ${day(k.anchor + 60_000)}, anchored at that day's midnight: today's world would be a day newer`);
-  const code = worldCode();
-  const changed = [...new Set([...Object.keys(code), ...Object.keys(k.code ?? {})])].filter((f) => code[f] !== k.code?.[f]);
-  if (changed.length) why.push(`what seeds it has changed since: ${changed.join(', ')}`);
-  if (k.aged && !k.aged.rows) why.push('the run that aged it stopped before its first ahead run');
-  if (why.length) throw new Error(`--world ${dir} is stale, so it is not used: ${why.join('; ')}. Keep a new one (--keep-world or --age).`);
-  copyDir(join(dir, 'data'), data);
-  if (!k.aged) {
-    const db = new Database(join(data, 'hub.sqlite'));
-    try {
-      const now = Date.now();
-      db.query(`UPDATE account SET config = json_set(config, '$.epoch', ?), created_at = ? WHERE demo = 1`).run(now, now);
-    } finally {
-      db.close();
-    }
-  }
-  const ms = Math.round(performance.now() - t0);
-  const ago = (t: number) => `${Math.round((Date.now() - t) / 60_000)} min ago`;
-  console.log(`a copy of the world kept ${ago(k.seededAt)} in ${dir}${k.aged ? `, aged ${ago(k.aged.at)} after ${k.aged.before}` : ''}, in ${(ms / 1000).toFixed(1)} s:`, JSON.stringify(k.world.counts));
-  return { ...k, ms };
 }
 
 // ------------------------------------------------------------------ helpers

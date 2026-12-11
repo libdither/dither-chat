@@ -159,7 +159,6 @@ function everyoneRows(network: P.Network): P.MentionRow[] {
 
 const byRank = (a: Candidate, b: Candidate) => b.tier - a.tier || a.order - b.order || b.talk - a.talk || b.lastSpoke - a.lastSpoke || a.row.name.localeCompare(b.row.name);
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => '\\' + c);
-const inList = (n: number) => Array.from({ length: n }, () => '?').join(',');
 
 /**
  * The picker's rows for a conversation, or null when there is no such conversation. `params`: q (what follows the @),
@@ -227,14 +226,12 @@ export async function mentionables(d: MentionDeps, conversationId: string, param
   const tallies = new Map<string, Tally[]>();
   const loadTallies = (keys: string[]) => {
     const want = keys.filter((k) => !tallies.has(k));
+    if (!want.length) return;
     for (const k of want) tallies.set(k, []);
-    for (let i = 0; i < want.length; i += 400) {
-      const chunk = want.slice(i, i + 400);
-      for (const r of db.query(`SELECT author_key, tally FROM conv_author_feature WHERE author_key IN (${inList(chunk.length)})`).all(...chunk) as { author_key: string; tally: string }[]) {
-        try {
-          tallies.get(r.author_key)!.push(JSON.parse(r.tally));
-        } catch {}
-      }
+    for (const r of db.query(`SELECT author_key, tally FROM conv_author_feature WHERE author_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(want)) as { author_key: string; tally: string }[]) {
+      try {
+        tallies.get(r.author_key)!.push(JSON.parse(r.tally));
+      } catch {}
     }
   };
   const talkOf = (key: string) => {
@@ -248,7 +245,7 @@ export async function mentionables(d: MentionDeps, conversationId: string, param
   const personNames = new Map(
     (() => {
       const ids = [...new Set([...people.values()].map((x) => x.identity?.personId).filter((x): x is string => !!x))];
-      return ids.length ? (db.query(`SELECT id, name FROM person WHERE is_self = 0 AND id IN (${inList(ids.length)})`).all(...ids) as { id: string; name: string }[]).map((r) => [r.id, r.name] as const) : [];
+      return ids.length ? (db.query(`SELECT id, name FROM person WHERE is_self = 0 AND id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as { id: string; name: string }[]).map((r) => [r.id, r.name] as const) : [];
     })(),
   );
 
@@ -299,9 +296,8 @@ export async function mentionables(d: MentionDeps, conversationId: string, param
   // Someone here who is one person on other networks too: their accounts, so the picker can name one of those.
   const persons = [...new Set(rows.map((r) => r.personId).filter((x): x is string => !!x))];
   const theirs = new Map<string, Row[]>();
-  for (let i = 0; i < persons.length; i += 400) {
-    const chunk = persons.slice(i, i + 400);
-    for (const r of db.query(`SELECT * FROM identity WHERE person_id IN (${inList(chunk.length)}) ORDER BY updated_at DESC`).all(...chunk) as Row[])
+  if (persons.length) {
+    for (const r of db.query(`SELECT * FROM identity WHERE person_id IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC`).all(JSON.stringify(persons)) as Row[])
       if (!self.has(r.id)) (theirs.get(r.person_id) ?? theirs.set(r.person_id, []).get(r.person_id)!).push(r);
   }
   const views = new Map(s.identitiesByIds([...theirs.values()].filter((l) => l.length > 1).flat().map((r) => r.id)).map((v) => [v.id, v]));
@@ -388,16 +384,14 @@ function personSections(
 
   const persons = new Map<string, Row>();
   const accounts = new Map<string, Row[]>();
-  for (let i = 0; i < ids.length; i += 400) {
-    const chunk = ids.slice(i, i + 400);
-    for (const r of db.query(`SELECT id, name, avatar_url, is_self FROM person WHERE id IN (${inList(chunk.length)})`).all(...chunk) as Row[]) if (!r.is_self) persons.set(r.id, r);
-    for (const r of db.query(`SELECT * FROM identity WHERE person_id IN (${inList(chunk.length)}) ORDER BY updated_at DESC`).all(...chunk) as Row[]) {
-      if (o.self.has(r.id)) {
-        persons.delete(r.person_id);
-        continue;
-      }
-      (accounts.get(r.person_id) ?? accounts.set(r.person_id, []).get(r.person_id)!).push(r);
+  const idsJson = JSON.stringify(ids);
+  for (const r of db.query(`SELECT id, name, avatar_url, is_self FROM person WHERE id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[]) if (!r.is_self) persons.set(r.id, r);
+  for (const r of db.query(`SELECT * FROM identity WHERE person_id IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC`).all(idsJson) as Row[]) {
+    if (o.self.has(r.id)) {
+      persons.delete(r.person_id);
+      continue;
     }
+    (accounts.get(r.person_id) ?? accounts.set(r.person_id, []).get(r.person_id)!).push(r);
   }
   // Who matches, by section, ranked; then rows for the ones shown.
   const matched: Record<'friends' | 'everyone', { pid: string; list: Row[]; here: Row[]; tier: number }[]> = { friends: [], everyone: [] };

@@ -570,8 +570,8 @@ function Panel({
 }
 
 function DesktopMenu({ spec, onClose }: { spec: MenuSpec & { x: number; y: number; from?: Element }; onClose: () => void }) {
-  useLayer(onClose);
   const root = useRef<HTMLDivElement>(null);
+  useLayer(onClose, root);
   // Capture before Panel's useLayoutEffect moves focus onto the menu itself.
   const before = useRef<HTMLElement | null>(document.activeElement as HTMLElement | null);
   useEffect(() => {
@@ -596,7 +596,7 @@ function DesktopMenu({ spec, onClose }: { spec: MenuSpec & { x: number; y: numbe
     };
   }, []);
   return (
-    <div class="cm-root" ref={root} aria-label={spec.label} data-track-area={spec.track}>
+    <div class="cm-root" data-overlay="" ref={root} aria-label={spec.label} data-track-area={spec.track}>
       <Panel items={spec.items} x={spec.x} y={spec.y} flipY={spec.flipY} depth={0} onClose={onClose} autoFocus="none" track={spec.track} layout={spec.layout} paletteHead={spec.paletteHead} />
     </div>
   );

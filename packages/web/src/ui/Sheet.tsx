@@ -18,19 +18,14 @@ export function Sheet({ onClose, label, class: cls, tall, children }: { onClose:
     // opened within 200 ms of a pick in the one before closed itself.
     slideAway(panel.current, () => mounted.current && onClose());
   };
-  useLayer(dismiss);
+  useLayer(dismiss, panel);
   useSheetDrag(panel, () => {
     gone.current = true;
     onClose();
   });
-  useLayoutEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), dismiss());
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, []);
   // On the body, so nothing it sits in (a message, a sliding card) can clip it or pin it.
   return createPortal(
-    <div class="sheet-layer" onClick={(e) => e.target === e.currentTarget && performance.now() - opened.current > 450 && dismiss()}>
+    <div class="sheet-layer" data-overlay="" onClick={(e) => e.target === e.currentTarget && performance.now() - opened.current > 450 && dismiss()}>
       <div class={`sheet ${tall ? 'tall' : ''} ${cls ?? ''}`} ref={panel} role="dialog" aria-modal="true" aria-label={label}>
         <div class="sheet-grip" aria-hidden="true" />
         {children}

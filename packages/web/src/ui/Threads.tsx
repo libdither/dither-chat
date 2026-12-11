@@ -14,8 +14,10 @@ import { ableAccount, followThread, threadDialog, threadMuteChoices, threadNotif
 import { uploadFile } from '../upload.ts';
 import { Count, Empty, Modal } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { Picker } from './kit/index.ts';
 import { Card } from './ProfileShell.tsx';
 import { openConv } from '../opening.ts';
+import './Threads.css';
 
 // ---------------------------------------------------------------- posts
 
@@ -130,10 +132,16 @@ export function ForumView({ c }: { c: P.ConversationView }) {
           </button>
         )}
         {sorts && (
-          <select class="select small" value={sort} aria-label="Order" onChange={(e) => setSort((e.target as HTMLSelectElement).value as 'activity' | 'created')}>
-            <option value="activity">Latest activity</option>
-            <option value="created">Newest first</option>
-          </select>
+          <Picker
+            aria-label="Order"
+            title="Order"
+            value={sort}
+            onChange={(v) => setSort(v as 'activity' | 'created')}
+            options={[
+              { value: 'activity', label: 'Latest activity' },
+              { value: 'created', label: 'Newest first' },
+            ]}
+          />
         )}
         <label class="forum-check">
           <input type="checkbox" checked={archived} onChange={(e) => setArchived((e.target as HTMLInputElement).checked)} /> Show {words.archived.toLowerCase()}
@@ -402,46 +410,46 @@ export function ThreadCard({ c, view, onDone }: { c: P.ConversationView; view: P
             </button>
           </div>
           {joined && (
-            <label class="pf-level">
-              <select class="select" value={c.thread?.notify ?? t.notify ?? ''} onChange={(e) => void threadNotify(c, { notify: (e.target as HTMLSelectElement).value as P.ThreadNotify })}>
-                <option value="" disabled>
-                  As its channel
-                </option>
-                {(['all', 'mentions', 'none'] as const).map((n) => (
-                  <option value={n}>{THREAD_NOTIFY_LABEL[n]}</option>
-                ))}
-              </select>
-            </label>
+            <div class="pf-level">
+              <Picker
+                aria-label="Thread notifications"
+                title="Thread notifications"
+                value={c.thread?.notify ?? t.notify ?? ''}
+                placeholder="As its channel"
+                onChange={(v) => void threadNotify(c, { notify: v as P.ThreadNotify })}
+                options={(['all', 'mentions', 'none'] as const).map((n) => ({ value: n, label: THREAD_NOTIFY_LABEL[n] }))}
+              />
+            </div>
           )}
           {(joined || zulip) && (
-            <label class="pf-level">
-              <select
-                class="select"
-                value={muted ? 'on' : ''}
+            <div class="pf-level">
+              <Picker
                 aria-label={`Mute the ${words.one} on ${net}`}
-                onChange={(e) => {
-                  const v = (e.target as HTMLSelectElement).value;
-                  void threadNotify(c, v === '' ? { muted: false } : { muted: true, minutes: v === 'forever' || v === 'on' ? null : Number(v) });
-                }}
-              >
-                <option value="">Not muted on {net}</option>
-                {zulip ? (
-                  <option value="on">Muted on {net}</option>
-                ) : (
-                  <>
-                    {muted && (
-                      <option value="on" disabled>
-                        Muted on {net}
-                        {c.thread?.mutedUntil ? ` until ${new Date(c.thread.mutedUntil).toLocaleString()}` : ''}
-                      </option>
-                    )}
-                    {threadMuteChoices().map(([v, label]) => (
-                      <option value={v}>{label}</option>
-                    ))}
-                  </>
-                )}
-              </select>
-            </label>
+                title={`Mute on ${net}`}
+                value={muted ? 'on' : ''}
+                onChange={(v) => void threadNotify(c, v === '' ? { muted: false } : { muted: true, minutes: v === 'forever' || v === 'on' ? null : Number(v) })}
+                options={
+                  zulip
+                    ? [
+                        { value: '', label: `Not muted on ${net}` },
+                        { value: 'on', label: `Muted on ${net}` },
+                      ]
+                    : [
+                        { value: '', label: `Not muted on ${net}` },
+                        ...(muted
+                          ? [
+                              {
+                                value: 'on',
+                                label: `Muted on ${net}${c.thread?.mutedUntil ? ` until ${new Date(c.thread.mutedUntil).toLocaleString()}` : ''}`,
+                                disabled: true,
+                              },
+                            ]
+                          : []),
+                        ...threadMuteChoices().map(([v, label]) => ({ value: v, label })),
+                      ]
+                }
+              />
+            </div>
           )}
         </>
       )}

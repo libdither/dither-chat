@@ -6,7 +6,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { signal, type Signal } from '@preact/signals';
-import { api, db } from '../../state.ts';
+import { absorbIdentities, api, db } from '../../state.ts';
 
 export const sources = signal<P.FeedSourcesView | null>(null);
 let sourcesAsked: Promise<void> | null = null;
@@ -61,7 +61,7 @@ export function line(source: string): Signal<Line> {
 
 /** The people a view names go into the app's identities, so names and pictures draw. */
 function take(v: P.FeedEntriesView) {
-  for (const i of v.identities) if (!db.identities.has(i.id)) db.identities.set(i.id, i);
+  absorbIdentities(v.identities, { overwrite: false, quietUnasked: true });
 }
 
 /** Entries by key: on top, new ones first; below, a later page's copy of one shown takes its place (its counts are

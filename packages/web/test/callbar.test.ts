@@ -34,7 +34,7 @@ describe('barKinds', () => {
 
   test('no role ever gets leave on the bar', () => {
     for (const role of [null, 'speaker', 'audience', 'hand', 'invited'] as const) {
-      const stage = role ? { ...call, stage: { canOn: ['invite', 'audience'] as const } } : call;
+      const stage: Parameters<typeof controlsFor>[0] = role ? { ...call, stage: { canOn: ['invite', 'audience'] } } : call;
       expect(bar(stage, { ...can, role })).not.toContain('leave');
     }
   });

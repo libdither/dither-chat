@@ -1,7 +1,7 @@
-# The hub's suite many times over on parallel workers, once a day, to find the tests that fail now and then
+# Every package's test suite many times over on parallel workers, once a day, to find the tests that fail now and then
 # (docs/testing.md "Flaky tests"). Any failure fails the job, and its summary lists each failing test with how many
 # of its runs failed. Nothing else: no issue, no notification beyond GitHub's own. The same locally:
-# bun scripts/stress.ts (--rerun-each=N --parallel=N).
+# bun scripts/stress.ts (--packages=all|hub|web|protocol|deploy|approvals|desk|adapters --rerun-each=N --parallel=N).
 name: Stress
 
 on:
@@ -10,8 +10,11 @@ on:
   workflow_dispatch:
     inputs:
       runs:
-        description: Runs of each hub test file
+        description: Runs of each test file
         default: '15'
+      packages:
+        description: Packages to stress (all, hub, web, protocol, deploy, approvals, desk, adapters, or comma-separated)
+        default: 'all'
 
 permissions:
   contents: read
@@ -23,14 +26,21 @@ concurrency:
 jobs:
   stress:
     runs-on: ubuntu-latest
-    # A pass of the hub's suite is about 40 s on 4 workers, so 15 are about 10 min. Past 25 it is a hang, and fails.
-    timeout-minutes: 25
+    # 15 runs of hub (~10 min) plus all other packages (~10 min; ~20 min total) on 4 workers; past 30 min it is a hang, and fails.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - env:
           RUNS: ${{ inputs.runs || '15' }}
-        run: bun scripts/stress.ts --rerun-each="$RUNS" --parallel=4
+          PACKAGES: ${{ inputs.packages || 'all' }}
+        run: bun scripts/stress.ts --packages="$PACKAGES" --rerun-each="$RUNS" --parallel=4

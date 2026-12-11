@@ -13,7 +13,7 @@ import { activeCall, callMedia } from '../call.ts';
 import { type Place, placeFor, type SlotKind, type WindowChoices } from '../callLayout.ts';
 import { phone } from '../phone.ts';
 import { metaRev } from '../state.ts';
-import { callBarOn, isCallChat } from './CallBar.tsx';
+import { callBarOn, isCallChat, isCallPerson } from './CallBar.tsx';
 import type { MenuEntry } from './ContextMenu.tsx';
 
 const KEY = 'dither-chat:call-window';
@@ -52,7 +52,7 @@ export const callHasVideo = computed(() => {
   const call = activeCall.value;
   const m = callMedia.value;
   if (!call || call.phase === 'ended') return false;
-  return !!m.camera || !!m.screen || call.video.some((v) => m.slots.has(v.slot));
+  return !!m.camera || !!m.screen || call.camera || call.screen || call.video.some((v) => m.slots.has(v.slot));
 });
 
 /** The slot on the page on screen, if it has one. */
@@ -86,7 +86,7 @@ function useWinSlot(kind: SlotKind) {
  */
 function windowHere(c: P.ConversationView): boolean {
   const call = activeCall.value;
-  return !!call && call.phase !== 'ended' && isCallChat(c.id, call.conversationId) && callHasVideo.value && !(phone.value && callBarOn.value);
+  return !!call && call.phase !== 'ended' && (isCallChat(c.id, call.conversationId) || isCallPerson(c.peerPersonId, call.conversationId)) && callHasVideo.value && !(phone.value && callBarOn.value);
 }
 
 /** The window fills this chat's page (Fill): the page shows only its header and the window. */

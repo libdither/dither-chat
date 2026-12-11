@@ -41,7 +41,7 @@ describe('cuts', () => {
     const got = prog.subarray(0, L.ends[4] + 100);
     const c = jpegCut(got, prog.length)!;
     expect(c.keep).toBe(L.ends[4]);
-    expect(c.quality).toBe(cutQuality(L.ends[4], prog.length, L));
+    expect(cutQuality(L.ends[4], prog.length, L)).toBe(c.quality);
     const file = cutJpeg(got, c.keep);
     expect(file.length).toBe(L.ends[4] + 2);
     expect([...file.subarray(-2)]).toEqual([0xff, 0xd9]);

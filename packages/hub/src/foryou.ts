@@ -434,10 +434,10 @@ export class ForYou {
   }
 
   private serve(snap: Snapshot, slice: Placed[], now: number): Pick<P.ForYouPage, 'items' | 'quoted' | 'identities'> {
-    const rows = slice.length ? (this.db.query(`SELECT * FROM message WHERE id IN (${slice.map(() => '?').join(',')})`).all(...slice.map((p) => p.c.id)) as Row[]) : [];
+    const rows = slice.length ? (this.db.query(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(slice.map((p) => p.c.id))) as Row[]) : [];
     const views = new Map(this.store.messageViews(rows).map((m) => [m.id, m]));
     const replies = slice.map((p) => p.c.replyTo).filter((x): x is string => !!x);
-    const qrows = replies.length ? (this.db.query(`SELECT * FROM message WHERE id IN (${replies.map(() => '?').join(',')})`).all(...replies) as Row[]) : [];
+    const qrows = replies.length ? (this.db.query(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(replies)) as Row[]) : [];
     const quoted = this.store.messageViews(qrows);
     const count = this.db.query(`SELECT COUNT(*) AS n FROM message WHERE conversation_id = ? AND ts >= ? AND ts <= ? AND deleted = 0 AND (author_id IS NULL OR author_id NOT IN ${SELF_SQL})`);
     const items: P.ForYouItem[] = [];

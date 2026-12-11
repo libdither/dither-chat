@@ -108,6 +108,29 @@ describe('pairing', () => {
   test('no pairing without a pending code', async () => {
     expect((await call('/pair', { body: { code: 'ABCD-EFGH' } })).status).toBe(403);
   });
+
+  test('concurrent wrong /pair attempts are serialized and cannot bypass the five-try limit', async () => {
+    const code = startPairing(config);
+    const responses = await Promise.all(Array.from({ length: 10 }, () => call('/pair', { body: { code: 'AAAA-AAAA' } })));
+    const bodies = await Promise.all(responses.map(async (r) => ({ status: r.status, body: (await r.json()) as { error?: string; triesLeft?: number } })));
+    expect(bodies.every((x) => x.status === 403)).toBe(true);
+    const wrongTries = bodies.filter((x) => x.body.error === 'wrong code').map((x) => x.body.triesLeft).sort((a, b) => a! - b!);
+    expect(wrongTries).toEqual([0, 1, 2, 3, 4]);
+    expect(bodies.filter((x) => x.body.error === 'not allowed').length).toBe(5);
+    // Code is now void even with the real value.
+    expect((await call('/pair', { body: { code } })).status).toBe(403);
+    expect(readPaired(config)).toBeNull();
+    expect(readdirSync(config.configDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  test('concurrent valid /pair attempts succeed only once', async () => {
+    const code = startPairing(config);
+    const responses = await Promise.all(Array.from({ length: 8 }, () => call('/pair', { body: { code } })));
+    const statuses = responses.map((r) => r.status).sort();
+    expect(statuses.filter((s) => s === 200).length).toBe(1);
+    expect(statuses.filter((s) => s === 403).length).toBe(7);
+    expect(readdirSync(config.configDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+  });
 });
 
 describe('who may use it', () => {
@@ -181,6 +204,53 @@ describe('opening links', () => {
     const r = await call('/open', { body: { url: 'https://example.com/' }, token });
     expect(r.status).toBe(502);
   });
+
+  test('a long-running opener writing > 64 KB to stderr after startup never deadlocks or gets SIGPIPE', async () => {
+    const token = await pair();
+    let releaseFlood!: () => void;
+    const waitGate = new Promise<void>((r) => {
+      releaseFlood = r;
+    });
+    let markDone!: (bytes: number) => void;
+    const done = new Promise<number>((r) => {
+      markDone = r;
+    });
+    const gate = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === '/wait') {
+          await waitGate;
+          return new Response('go');
+        }
+        if (u.pathname === '/done') {
+          markDone(Number(u.searchParams.get('bytes') ?? 0));
+          return new Response('ok');
+        }
+        return new Response('404', { status: 404 });
+      },
+    });
+    try {
+      const script = [
+        `await fetch('http://127.0.0.1:${gate.port}/wait');`,
+        `const chunk = 'x'.repeat(1024) + '\\n';`,
+        `let total = 0;`,
+        `for (let i = 0; i < 128; i++) { process.stderr.write(chunk); total += chunk.length; }`,
+        `await fetch('http://127.0.0.1:${gate.port}/done?bytes=' + total);`,
+      ].join(' ');
+      config.openWaitMs = 20;
+      config.openCmd = [process.execPath, '-e', script];
+      const r = await call('/open', { body: { url: 'https://example.com/' }, token });
+      expect(r.status).toBe(200);
+      expect(await r.json()).toEqual({ ok: true });
+      // Release the child after the startup check returned: all 128 KB must drain cleanly.
+      releaseFlood();
+      expect(await done).toBe(128 * 1025);
+    } finally {
+      gate.stop(true);
+    }
+  });
 });
 
 describe('apps for a type', () => {
@@ -202,6 +272,15 @@ describe('apps for a type', () => {
     });
     expect((await call('/apps?mime=not a type', { token })).status).toBe(400);
     expect((await call('/apps?mime=text/plain;rm', { token })).status).toBe(400);
+  });
+
+  test('a hanging gio mime subprocess times out and returns an empty list', async () => {
+    const token = await pair();
+    config.gioTimeoutMs = 50;
+    config.gioCmd = [process.execPath, '-e', 'await new Promise(() => {})'];
+    const r = await call('/apps?mime=text/plain', { token });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ apps: [] });
   });
 });
 

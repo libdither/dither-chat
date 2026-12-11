@@ -9,6 +9,7 @@ import './self.css';
 import { api, toast } from '../state.ts';
 import { CLEAR_AFTER, clearsAt } from '../selfparts.ts';
 import { Loading } from './Loader.tsx';
+import { Picker } from './kit/index.ts';
 
 // The app's model and format modules stay out of this chunk (they would split from the startup chunk they sit in).
 const netName = (n: P.Network) => NETWORK_META[n].name;
@@ -84,11 +85,13 @@ function PresenceSection({ a }: { a: P.AccountView }) {
       <div class="self-status">
         <input class="input self-emoji" value={emoji} placeholder="🙂" aria-label="Status emoji" onInput={(e) => setEmoji((e.target as HTMLInputElement).value)} />
         <input class="input" value={text} placeholder="What are you up to?" aria-label="Status text" aria-invalid={over} onInput={(e) => setText((e.target as HTMLInputElement).value)} onKeyDown={(e) => e.key === 'Enter' && !over && saveStatus()} />
-        <select class="input" value={clear} aria-label="Clear after" onChange={(e) => setClear(Number((e.target as HTMLSelectElement).value))}>
-          {CLEAR_AFTER.map(([label], i) => (
-            <option value={i}>{label}</option>
-          ))}
-        </select>
+        <Picker
+          aria-label="Clear after"
+          title="Clear after"
+          value={clear}
+          onChange={setClear}
+          options={CLEAR_AFTER.map(([label], i) => ({ value: i, label }))}
+        />
       </div>
       <div class="btn-row">
         <button class="btn small primary" disabled={busy || over} onClick={saveStatus}>

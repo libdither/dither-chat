@@ -10,13 +10,14 @@
  *   bun scripts/verify-scroll-up.ts --profiles desktop,laptop,phone,lowend --runs 3 --scale 1
  *   bun scripts/verify-scroll-up.ts --ab /tmp/ab/base,/tmp/ab/cand --runs 3
  *   bun scripts/verify-scroll-up.ts --ci                            # structural/count checks only, no timing gates
+ *   bun scripts/verify-scroll-up.ts --web packages/web/dist --world <kept dir>  # reuse built dist and/or seeded world
  *   bun scripts/verify-scroll-up.ts --out out/scroll-up.json        # perf-trend.ts compatible output
  */
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { launch, type Page } from './browser.ts';
-import { seedWorld, type World, type WorldConv } from './perf-world.ts';
+import { keepWorld, reuseWorld, seedWorld, type World, type WorldConv } from './perf-world.ts';
 import { slowLink } from './slowlink.ts';
 
 const args = process.argv.slice(2);
@@ -32,6 +33,9 @@ const SCALE = Number(opt('scale', '0.1'));
 const RUNS = Number(opt('runs', CI ? '1' : '1'));
 const GESTURES = Number(opt('gestures', CI ? '6' : '8'));
 const OUT = opt('out', '');
+const WORLD = opt('world', '');
+const KEEP_WORLD = opt('keep-world', '');
+if (WORLD && KEEP_WORLD) throw new Error('--world reuses a world, --keep-world keeps a freshly seeded one: not both');
 const AB = opt('ab', '').split(',').filter(Boolean).map((d) => resolve(d));
 if (AB.length === 1) throw new Error('--ab wants two builds or more, separated by commas');
 for (const d of AB) if (!existsSync(join(d, 'index.html'))) throw new Error(`--ab: ${d} is not a built web app (no index.html)`);
@@ -411,7 +415,7 @@ async function runProfile(hubPort: number, conv: WorldConv, prof: Profile): Prom
 
 async function main() {
   mkdirSync(work, { recursive: true });
-  let web = opt('web', '');
+  let web = opt('web', '') ? resolve(opt('web', '')) : '';
   if (!web && !AB.length) {
     web = join(work, 'web');
     console.log('building the web app…');
@@ -419,8 +423,16 @@ async function main() {
     if (b.exitCode !== 0) throw new Error('web build failed:\n' + b.stderr.toString());
   }
   const data = join(work, 'data');
-  const world: World = seedWorld(data, { scale: SCALE });
-  console.log(`seeded world (scale=${SCALE}, big=${world.open[0].messages} msgs) in ${(world.ms / 1000).toFixed(1)}s`);
+  let world: World;
+  if (WORLD) {
+    const kept = reuseWorld(WORLD, data, SCALE, { allowRecentAnchorMs: 2 * 3600_000 });
+    if (kept.aged) throw new Error(`${WORLD} is an aged world: verify-scroll-up wants a freshly seeded --keep-world`);
+    world = { ...kept.world, ms: kept.ms };
+  } else {
+    world = seedWorld(data, { scale: SCALE });
+    console.log(`seeded world (scale=${SCALE}, big=${world.open[0].messages} msgs) in ${(world.ms / 1000).toFixed(1)}s`);
+    if (KEEP_WORLD) keepWorld(KEEP_WORLD, data, world, SCALE);
+  }
 
   if (AB.length) {
     web = join(work, 'web-ab');

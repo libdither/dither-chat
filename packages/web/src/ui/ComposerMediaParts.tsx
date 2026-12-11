@@ -330,14 +330,9 @@ export function GifPicker({ conversationId, anchor, onPick, onClose, inline }: {
 }
 
 function Layer({ box, onClose, label, children, kind = 'sticker-picker' }: { box: { current: HTMLDivElement | null }; onClose: () => void; label: string; children: any; kind?: string }) {
-  useLayer(onClose);
-  useLayoutEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), onClose());
-    document.addEventListener('keydown', h);
-    return () => document.removeEventListener('keydown', h);
-  }, []);
+  useLayer(onClose, box);
   return (
-    <div class="ep-layer" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class="ep-layer" data-overlay="" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div class={kind} ref={box} role="dialog" aria-label={label}>
         {children}
       </div>

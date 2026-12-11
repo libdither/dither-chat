@@ -46,13 +46,13 @@ export const whereFrom = (e: NameEntry) => e.refs.map((r) => [NETWORK_META[r.i.n
  * (`faceName`), following it as it changes, with the accounts that share it; then each other name. The tick is on your
  * nickname, else the name chosen, else the main account's (also when the account chosen lacks that name now).
  */
-export function nameRows(entries: NameEntry[], person: P.PersonView, faceName: string, several: boolean): NameRow[] {
+export function nameRows(entries: NameEntry[], person: P.PersonView, faceName: string, several: boolean, self = false): NameRow[] {
   const nick = person.nickname;
   const chosen = nick ? undefined : person.nameFrom;
   const has = (e: NameEntry) => !!chosen && e.refs.some((r) => r.i.id === chosen.identityId && r.field === chosen.field);
   const hit = entries.find(has);
   const label = (e: NameEntry) => (e.refs.every((r) => r.field === 'nickname') ? 'Account nickname' : e.refs.every((r) => r.field === 'handle') ? 'Handle' : '');
-  const rows: NameRow[] = nick ? [{ text: nick, refs: [], detail: 'Your nickname', from: null, on: true, nick: true }] : [];
+  const rows: NameRow[] = nick ? [{ text: nick, refs: [], detail: self ? 'Your default name' : 'Your nickname', from: null, on: true, nick: true }] : [];
   rows.push({ text: faceName, refs: entries.find((e) => e.text === faceName)?.refs ?? [], detail: several ? "Main account's" : '', from: null, on: !nick && (!hit || hit.text === faceName) });
   for (const e of entries) {
     if (e.text === faceName) continue;

@@ -5,7 +5,7 @@
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_RETENTION } from '@dither-chat/protocol';
-import { api, changed, connected, db, eventHooks, toast } from './state.ts';
+import { absorbIdentities, api, connected, eventHooks, toast } from './state.ts';
 
 export const retention = signal<P.RetentionSettings>(DEFAULT_RETENTION);
 /** The load in flight, or the last one that worked; null after one that failed, so the next call asks again. */
@@ -133,7 +133,6 @@ export function presenceText(p: P.PresenceView | null | undefined): string {
 
 export async function loadChanges(path: string): Promise<P.ChangeView[]> {
   const r = await api<{ changes: P.ChangeView[]; identities: P.IdentityView[] }>(path);
-  for (const i of r.identities) if (!db.identities.has(i.id)) db.identities.set(i.id, i);
-  if (r.identities.length) changed('identity');
+  absorbIdentities(r.identities, { overwrite: false, quietUnasked: true });
   return r.changes;
 }

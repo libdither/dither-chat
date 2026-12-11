@@ -7,32 +7,34 @@
 | Job | What it runs | The same locally |
 |---|---|---|
 | `changes` | decides what the pull request needs (scripts/ci-changes.ts) | `git diff --name-only origin/main... \| bun scripts/ci-changes.ts` |
-| `typecheck` | tsc on every project at once (scripts/typecheck.ts), then the checks below: test hygiene, stylesheets, import cycles, unused code, Escape handlers, redraws | `bun run typecheck`, `bun run check:tests`, `bun run check:css`, `bun run check:cycles`, `bun run knip`, `bun run check:escape`, `bun run check:redraws` |
+| `typecheck` | tsc on every package's `src/` and `test/` (with `packages/web/tsconfig.test.json` keeping `src/` free of Bun globals) and `scripts/` at once (scripts/typecheck.ts), then the checks below: test hygiene, stylesheets, UI design-system guard, import cycles, unused code, Escape handlers, redraws | `bun run typecheck`, `bun run check:tests`, `bun run check:css`, `bun run check:ui`, `bun run check:cycles`, `bun run knip`, `bun run check:escape`, `bun run check:redraws` |
 | `test-hub` | the hub's tests but mail-load's, its files on 4 workers (`bun test --parallel=4`) | `bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts` |
 | `test-hub-mail` | the hub's mail-load tests (60k messages; 20 to 30 s, as long as the rest of the hub's) | `bun scripts/test-all.ts hub -- test/mail-load.test.ts` |
 | `test-packages` | every other package's tests, all at once | `bun scripts/test-all.ts --except hub` |
-| `web` | the web app's vite build | `bun run web:build` |
-| `boot` | the built web app in Chrome against a demo hub (scripts/check-boot.ts), then the sign-in screen against a hub behind the login, clicked and typed into (scripts/verify-login.ts), then notifications closing once their chat is read, pushed to the service worker over DevTools (scripts/verify-clear.ts), then the start with the hub out of reach right after a deploy (scripts/check-offline.ts), then the hub out of reach and back, tapped and clicked (scripts/verify-offline.ts), then what the app says while it loads: a chat opening slowly, the hub restarting and gone, a first start (scripts/verify-loading.ts, docs/sync.md "What the inbox says"), then the app over a bad link through a proxy it steers: a silent socket, a hanging catch-up, a flapping link, a slow link filled by a download (scripts/verify-link.ts, docs/sync.md "A bad link"), then a push's copy of its message shown offline and replaced once the hub answers (scripts/verify-arrived.ts), then status dots on each place in both themes (scripts/verify-presence.ts), then a server's sidebar following a read and a Mark Unread made on another device (scripts/verify-sidebar-counts.ts), then a voice message and a sound file playing on after you leave their chat, with the playing bar (scripts/verify-playing.ts, docs/media-kinds.md "Playing on after leaving a chat"), then a photo sharpening as it uploads, a send waiting on the hub for its file, and the hub sending it cut after the link is lost (scripts/verify-pictures.ts, docs/uploads.md), then a message shown in the account's own app and an app inside that client played through the part of its screen the page cuts out (scripts/verify-surfaces.ts, docs/surfaces.md), then every kind of thing a post can hold, the composer's poll and a group chat on X with shared posts, calls and notices (scripts/verify-x-kinds.ts, docs/feed.md "What a post can hold") | `bun run check:boot`, `bun run web:build && bun scripts/verify-login.ts`, `bun scripts/verify-clear.ts`, `bun run web:build && bun scripts/check-offline.ts --web packages/web/dist`, `bun run web:build && bun scripts/verify-offline.ts`, `bun run web:build && bun scripts/verify-loading.ts`, `bun run web:build && bun scripts/verify-link.ts`, `bun run web:build && bun scripts/verify-arrived.ts`, `bun run web:build && bun scripts/verify-presence.ts`, `bun run web:build && bun scripts/verify-sidebar-counts.ts`, `bun run web:build && bun scripts/verify-playing.ts`, `bun run web:build && bun scripts/verify-pictures.ts`, `bun run web:build && bun scripts/verify-surfaces.ts`, `bun run web:build && bun scripts/verify-x-kinds.ts --web packages/web/dist` |
-| `back` | back from every kind of page and layer, by Escape and the browser's back, on a computer and a phone, against a demo hub of its own (scripts/verify-back.ts, docs/desktop.md "Escape and back") | `bun run web:build && bun scripts/verify-back.ts` |
-| `response` | every control on each kind of page clicked, in four parts side by side: a click that draws most of a list again (every message, every row) fails unless scripts/response-known.json has it (scripts/verify-response.ts, docs/perf.md "Every click") | `bun scripts/verify-response.ts` (`--shard 1/4` for a part) |
-| `memory` | the same round of pages again and again on a tenth-size world, a computer's and a phone's side by side: DOM nodes, listeners, intervals, object URLs, sockets, observers, marks and the app's caches may not keep growing; the heap and the hub's memory printed (scripts/verify-memory.ts, docs/perf.md "Memory") | `bun scripts/verify-memory.ts` |
-| `perf` | load and chat switching on a tenth-size world, a warm-up and one run, then a cold start and a relaunch over a slow phone link, its counts against a baseline; then upward scroll smoothness and render counts on desktop and phone (docs/perf.md) | `bun scripts/verify-perf.ts --ci`, `bun scripts/verify-scroll-up.ts --ci` |
-| `mail` | only for a change to what mail is made of ([below](#the-mail-check)): mail as chats clicked and typed through on a phone and a computer in both themes, against a demo hub of its own: reading, filing, search, the full editor in a chat's place, sending, a designed mail's frame (scripts/verify-mail.ts, docs/mail.md "Running it locally") | `bun run web:build && bun scripts/verify-mail.ts --html` |
+| `web` | the web app's vite build, uploaded as `web-dist` and shared by `boot`, `back`, `memory` and `mail` | `bun run web:build` |
+| `boot` | three balanced parallel shards (`shard: [1, 2, 3]`) using the shared `web-dist` build in Chrome against demo hubs: shard 1 runs boot, login, notification clears, offline start, live PWA updates, offline mode, bad-link proxy and push copies (`check-boot.ts`, `verify-login.ts`, `verify-clear.ts`, `check-offline.ts`, `verify-update.ts`, `verify-offline.ts`, `verify-link.ts`, `verify-arrived.ts`); shard 2 runs sideways overflow, loading states, timeline scroll, presence dots, calibration, message edits and X post kinds (`check-overflow.ts`, `verify-loading.ts`, `verify-timeline-scroll.ts`, `verify-presence.ts`, `verify-calibration.ts`, `verify-edit.ts`, `verify-x-kinds.ts`); shard 3 runs progressive pictures, video player, background audio bar, their time, server sidebar counts, surfaces and phone in-call camera (`verify-pictures.ts`, `verify-video.ts`, `verify-playing.ts`, `verify-their-time.ts`, `verify-sidebar-counts.ts`, `verify-surfaces.ts`, `verify-call-phone.ts`) | `bun run web:build`, then each `scripts/check-*.ts` / `scripts/verify-*.ts` (passing `--web packages/web/dist` where supported) |
+| `back` | back from every kind of page and layer, by Escape and the browser's back, on a computer and a phone, against a demo hub of its own using the shared `web-dist` build (scripts/verify-back.ts, docs/desktop.md "Escape and back") | `bun run web:build && bun scripts/verify-back.ts` |
+| `response` | every control on each kind of page clicked, in four parts side by side (built unminified inside the script in parallel with seeding so component names survive): a click that draws most of a list again (every message, every row) fails unless scripts/response-known.json has it (scripts/verify-response.ts, docs/perf.md "Every click") | `bun scripts/verify-response.ts` (`--shard 1/4` for a part) |
+| `memory` | the same round of pages again and again on a tenth-size world, a computer's and a phone's side by side using the shared `web-dist` build: DOM nodes, listeners, intervals, object URLs, sockets, observers, marks and the app's caches may not keep growing; the heap and the hub's memory printed (scripts/verify-memory.ts, docs/perf.md "Memory") | `bun scripts/verify-memory.ts` |
+| `perf` | builds `packages/web/dist` once, runs load and chat switching on a tenth-size world (`verify-perf.ts --ci --keep-world`), then upward scroll smoothness and render counts on desktop and phone reusing that build and world (`verify-scroll-up.ts --ci --web --world`; docs/perf.md) | `bun scripts/verify-perf.ts --ci`, `bun scripts/verify-scroll-up.ts --ci` |
+| `mail` | on pull requests, only for a change to what mail is made of ([below](#the-mail-check)); always on pushes to `main` and manual runs: mail as chats clicked and typed through on a phone and a computer in both themes, against a demo hub of its own using the shared `web-dist` build (scripts/verify-mail.ts, docs/mail.md "Running it locally") | `bun run web:build && bun scripts/verify-mail.ts --html` |
 | `check` | passes only when each job above passed, or was skipped because `changes` said so | |
 
 - `check` is the one check branch protection requires, and what auto-merge waits on. A new job goes into its `needs`.
-- A pull request that only changes docs (any `*.md`, anything under `docs/`) or the Android app (`apps/android/`)
-  skips everything but `changes` and `check`. Anything else, or a diff that can't be read, runs everything. A push to
-  main and a manual run (Actions > CI > Run workflow) always run everything.
-- `mail` runs only when `changes` says the change can reach mail ([below](#the-mail-check)), on a pull request and on
-  a push to main alike; a manual run always runs it. Skipped that way, it counts as passed in `check`.
-- `perf`, the longest of the other jobs, does not wait for `changes`: it starts at once, runs the same script itself, and skips its
-  steps when `changes` would skip it, so on such a pull request it passes rather than reads as skipped.
+- A pull request that only changes docs (any `*.md`, anything under `docs/`) or the Android app (`apps/android/`,
+  `.github/workflows/android.yml`, `.github/workflows/android-device.yml`) skips everything but `changes` and `check`.
+  Anything else, or a diff that can't be read, runs everything. A push to main and a manual run (Actions > CI > Run
+  workflow) always run everything, including `mail`.
+- On a pull request, `mail` runs only when `changes` says the change can reach mail ([below](#the-mail-check)). Skipped
+  that way, it counts as passed in `check`. On a push to main, `mail` always runs so main validates mail before
+  auto-deploy.
+- `perf` does not wait for `changes` or `web`: it starts at once, runs `ci-changes.ts` itself, skips its steps when
+  `changes` would skip it, and shares one web build and seeded world between `verify-perf.ts` and `verify-scroll-up.ts`.
 - A new push to a pull request cancels its older run. Runs on main never cancel each other.
 - The Android app has workflows of its own, outside `check`: android.yml (unit tests and the APK, when apps/android
   changes) and android-device.yml (the app on an emulator; [below](#android-on-an-emulator)).
-- Three workflows run once a night on main, outside `check`, and never block a merge: stress.yml (the hub's suite many
-  times over; [below](#the-stress-run)), perf-nightly.yml (verify-perf at 1× and 4× CPU, five runs each, its
+- Three workflows run once a night on main, outside `check`, and never block a merge: stress.yml (all packages' test
+  suites many times over; [below](#the-stress-run)), perf-nightly.yml (verify-perf at 1× and 4× CPU, five runs each, its
   numbers kept on the `perf-history` branch and charted; [below](#the-nightly-perf-run)) and mail-nightly.yml (the
   mail check whatever changed, and on its three other worlds; [below](#the-mail-check)).
 - The run takes as long as its slowest job, and every job sets up in a few seconds, so a long step gets a job of its
@@ -50,10 +52,12 @@ reach what it looks at:
 
 - `scripts/ci-changes.ts` holds the list (`MAIL`), each kind of path with its reason: mail's own code in the web app,
   the hub and the protocol (any path under their `src/` with `mail` in it); the demo world the check reads
-  (`packages/hub/src/demo*.ts`); what a mail chat is drawn in and what the check clicks on its way (the timeline and
-  its box, menus, sheets, search, the sidebar, Accounts, routes, phone layers, themes, the shared stylesheet); the
-  check itself, `scripts/browser.ts` and the workflow; and what the app is built from (a `package.json`, `bun.lock`,
-  vite's config). `packages/hub/test/ci-changes.test.ts` holds what runs for which paths.
+  (`packages/hub/src/demo*.ts`); what a mail chat is drawn in and what the check clicks on its way (`App.tsx`, the
+  timeline and its stylesheet/box, menus, sheets, search, the sidebar, Accounts, routes, phone layers, themes, the
+  shared stylesheet, client `state.ts`, `escape.ts`, `api.ts`, `model.ts`, `db.ts`, `ws.ts`); the hub server and store
+  (`packages/hub/src/server.ts`, `store.ts`); the check itself, `scripts/browser.ts`, `scripts/demo-harness.ts` and the
+  workflow; and what the app is built from (a `package.json`, `bun.lock`, vite's config). Pushes to `main` and manual
+  runs always run `mail`. `packages/hub/test/ci-changes.test.ts` holds what runs for which paths and events.
 - `git diff --name-only origin/main... | bun scripts/ci-changes.ts` says whether a branch will run it, and which path
   made it (`mail=true: packages/web/src/ui/Timeline.tsx is what a mail chat is drawn in: running the mail check`).
 - A new file that mail is drawn in or written from goes on the list in the pull request that makes it.
@@ -79,20 +83,34 @@ but those, as CI splits the hub. The hub in one process, as before: `cd packages
   it. The browser is the first of `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable` on PATH, or
   `$DITHER_CHROMIUM` (scripts/browser.ts).
 - Then, in the same job, `check:offline` (scripts/check-offline.ts, 10-20 s) at a phone's size against a demo hub: it
-  loads the app twice and opens a conversation, waits for the snapshot and that conversation's kept page, then deploys a
-  new build (a new id in `sw.js`) while every hashed file is gone from the hub and the HTTP cache is empty, so the new
-  worker can only install from the old build's cache. It then stops the hub, empties the HTTP cache again and reloads:
-  the conversation must show from the snapshot with every file from the worker's cache. Last, it deletes a file the
-  app's script imports from that cache and reloads with the hub still gone: the start must fail and say so
-  (`dither:boot-failed`), and come back by itself once the hub is started again. Before the whole build was precached,
-  that offline start stayed on the logo (docs/android.md, "Starting fast").
+  loads the app twice and opens a conversation, waits for the snapshot and that conversation's kept page, verifies the
+  service worker precached the critical app shell (entry/startup, `Timeline` + its non-heavy dynamic imports, picture
+  packing `pack*`/`jpegtran*.wasm`, manifest/icons) without install-blocking heavy optional chunks, and verifies all
+  remaining built assets live in `__LAZY__` and fill via non-blocking background fill into `dither-assets-*`. It then
+  deploys a new build (a new id in `sw.js`) while every hashed file is gone from the hub and the HTTP cache is empty,
+  so the new worker can only install and carry forward lazy assets from the old build's caches. It then stops the hub,
+  empties the HTTP cache again and reloads: the conversation and an unvisited lazy screen (`Settings`) must show from
+  the worker's caches with zero failed app asset requests. Last, it deletes a file the app's script imports from that
+  cache and reloads with the hub still gone: the start must fail and say so (`dither:boot-failed`), and come back by
+  itself once the hub is started again. Before the critical shell was precached, that offline start stayed on the logo
+  (docs/android.md, "Starting fast").
 - `perf`, beside it: `verify-perf --ci`, a warm-up and one run on a tenth-size world, judging renders, layouts, DOM
   nodes and bytes against `scripts/perf-baseline-ci.json` and printing the times without judging them (docs/perf.md,
   "In CI"). A change that moves a count on purpose updates that baseline with `--ci --update --runs 5` and says why.
-- The hub's tests start the hub on databases older hubs left (`packages/hub/test/old-database.test.ts`): it must copy
-  the database aside, migrate, log `startup: ready` and read back what the old hub stored. `bun scripts/old-db-fixture.ts
-  <commit> <name>` adds a fixture from another commit's demo hub (demo data only; it checks), for a migration that
-  should be tried from a new schema era. docs/deploy.md has the startup line.
+- The hub's tests start the hub on databases older hubs left (`packages/hub/test/old-database.test.ts`,
+  `schema-migration.test.ts`): it must copy the database aside, migrate cleanly to match a fresh database's full schema
+  and integrity checks, survive code-only rollbacks onto a forward-migrated DB, roll back atomically on migration
+  failure, log `startup: ready` and read back what the old hub stored. `schema-migration.test.ts` also asserts that all
+  `hub.sqlite` DDL lives exclusively in `packages/hub/src/schema.sql` and `packages/hub/src/mail/schema*.sql` (no
+  scattered `CREATE TABLE` / `ALTER TABLE` / `CREATE INDEX` in feature modules), with additive columns synced
+  automatically by `syncSchemaColumns`. When any schema or store file changes, `bun run check:schema`
+  (`scripts/check-schema-compat.ts`, in `test-hub`) checks out the base commit and runs a real 4-stage demo-hub cycle:
+  base → forward upgrade to HEAD → code-only rollback to base → re-upgrade to HEAD, verifying search, writes, schema
+  convergence, and SQLite integrity/foreign-key checks at every stage. `bun scripts/old-db-fixture.ts <commit> <name>`
+  adds a fixture from another commit's demo hub (demo data only; it checks), for a migration that should be tried from
+  a new schema era. `packages/deploy/test/deployer.test.ts` runs the deployer end-to-end across web-alone hot-swaps,
+  routine and schema-changing restarts, broken-release rollbacks, and interrupted-deploy recovery. docs/deploy.md has
+  the startup line.
 
 ## Android on an emulator
 
@@ -111,7 +129,9 @@ The Android app is tested in three layers, outside the required `check`:
   docs/notifications.md, "A copy in the push"). The debug build, an API 35 x86_64 emulator with KVM on a standard
   runner, its booted snapshot cached between runs. About 4 minutes of tests on a local emulator, plus the builds and
   the boot. It runs on pull requests that change `apps/android/`, the web files that talk to the app
-  (`packages/web/src/android.ts`, `arrived.ts`, `nowplaying.ts`) or these scripts, on main for the same, and every night on main.
+  (`packages/web/src/android.ts`, `arrived.ts`, `nowplaying.ts`), the Android scripts or workflows
+  (`scripts/android-device.ts`, `android-release.ts`, `android-testpush.ts`, `verify-android*.ts`, `android.yml`,
+  `android-device.yml`), on main for the same, and every night on main.
   The push test's pushes reach the app through the debug build's `DebugPushReceiver`, which takes the same path as a
   UnifiedPush message (`Push.arrived`). The calls test's rings come through real push: the hub's Web Push request,
   the app's UnifiedPush connector registering, decrypting and handing it on. Where the device has no distributor
@@ -267,13 +287,17 @@ in the mail tests' `until` helpers and the adapters' tests.
 
 ### The stress run
 
-`.github/workflows/stress.yml` runs `bun scripts/stress.ts --rerun-each=15 --parallel=4` once a day (07:17 UTC), and
-by hand from Actions > Stress > Run workflow, which asks how many runs. That is every hub test file 15 times, about
-10 minutes. Any failure fails the job, and the job's summary lists each failing test with how many of its runs
-failed. Nothing else happens: no issue, no message beyond GitHub's own.
+`.github/workflows/stress.yml` runs `bun scripts/stress.ts --packages=all --rerun-each=15 --parallel=4` once a day
+(07:17 UTC), and by hand from Actions > Stress > Run workflow, which asks how many runs and which packages (`all`,
+`hub`, `web`, `protocol`, `deploy`, `approvals`, `desk`, `adapters`, or a comma-separated list). That stresses every
+package's suite 15 times (~10 min for hub plus ~10 min for the rest, ~20 min total). Any failure fails the job, and the job's summary
+lists each failing test with how many of its runs failed. Nothing else happens: no issue, no message beyond GitHub's
+own.
 
-The same locally: `bun scripts/stress.ts --rerun-each=3`, and after `--`, files or `-t` for bun test. What it finds
-gets fixed. If that can't happen at once, the test is quarantined with a note naming the issue.
+The same locally: `bun scripts/stress.ts --rerun-each=3` (defaults to `hub`), `--packages=all` or
+`--packages=web,protocol,deploy,approvals,desk,adapters` (or positional package names), and after `--` (when targeting a
+single package), files or `-t` for bun test. What it finds gets fixed. If that can't happen at once, the test is
+quarantined with a note naming the issue.
 
 ### The nightly perf run
 
@@ -336,7 +360,8 @@ build only.
 ### Escape and back
 
 `bun run check:escape` (scripts/check-escape.ts, about a second) holds two things (docs/desktop.md "Escape and back"):
-every handler in the web app that acts on Escape calls `preventDefault()`, or says why not in a comment starting
+every handler in the web app that acts on `'Escape'` or `"Escape"` calls `preventDefault()` on the Escape-handling
+branch itself (not merely in another branch or elsewhere in the function), or says why not in a comment starting
 `escape:` just before it, and listens from a `useLayoutEffect` (one added in a `useEffect` starts after the next paint,
 so an Escape the moment its popover is drawn would go past it and leave the page); and scripts/verify-back.ts covers
 every route view in routes.ts and every component that opens a layer (`pushLayer` or `useLayer`), or names it in its
@@ -346,9 +371,10 @@ cannot be is written down.
 ### Redraws
 
 `bun run check:redraws` (scripts/check-redraws.ts, a few seconds) finds a component that may show stale data: one
-Preact may skip drawing again, that reads the hub's data while it renders and none of the signals that move when it
-changes (docs/perf.md "What redraws"). It follows calls through the web app with TypeScript's checker, so a helper in
-model.ts that reads `db` counts for the component that calls it. `--why` prints how each reaches the data.
+Preact may skip drawing again (including components wrapped in `memo()` or `memoOn()`), that reads the hub's data
+while it renders (in its body or in `memoOn`'s `look` callback) and none of the signals that move when it changes
+(docs/perf.md "What redraws"). It follows calls through the web app with TypeScript's checker, so a helper in model.ts
+that reads `db` counts for the component that calls it. `--why` prints how each reaches the data.
 scripts/redraws-known.json lists the ones found when it began; it should only shrink.
 
 ### Unused code
@@ -364,7 +390,9 @@ knip follows static imports from each package's entry points in knip.json: its m
 Discord lab's scripts (the sandbox reads them by path), and in the web app every module it loads with `import()`. A
 module loaded that way is kept in a variable and read later (`typeof import('./CallPanel.tsx')`, `p?.CallPanel`), which
 knip cannot follow, so its exports would all look unused: a new lazily loaded module goes into the web app's `entry`
-list.
+list. Manual, live-account, and hardware verification scripts live under `scripts/manual/` (`scripts/manual/README.md`)
+and are excluded from `knip.json` so unrun probes do not keep unused exports alive, while still typechecked by
+`scripts/tsconfig.json`.
 
 The compiler reports the rest: tsconfig.base.json has `noUnusedLocals`, so an unused import, variable, function or
 private member fails `bun run typecheck` (the adapters' tsconfigs turn it off, for the same reason as above). An export
@@ -384,6 +412,12 @@ demo hub, a lab, a replay) ran the tests on other settings than CI's: with DITHE
 media fetcher's address-guard tests failed. A test that needs a setting sets it. `DITHER_TEST_KEEP_ENV=1` keeps them,
 to try a test on a setting on purpose.
 
+CI browser verification scripts share `scripts/demo-harness.ts` (`startDemoHub`, `until`, `cleanDemoEnv`), which
+strips stray `DITHER_*` variables in the same way (honoring `DITHER_TEST_KEEP_ENV=1` and defaulting
+`DITHER_DEMO_CHATTER=0` and `DITHER_CALENDAR_URL=off`), reuses `--web <dir>` or a prebuilt `packages/web/dist` when
+present (or rebuilds fresh where a script requests `build: 'always'`), allocates a free loopback port and temporary data
+directory, and guarantees subprocess and temp-dir cleanup on `stop()`, `exit`, `SIGINT`, and `SIGTERM`.
+
 ## Stylesheets
 
 A component's own stylesheet (any `.css` under packages/web/src but styles.css, imported by the component: ui/feed/feed.css,
@@ -398,10 +432,13 @@ is owned by the files that import it and the files only they import; one in a di
 file in that directory. A class is the sheet's own when it is written in those files and in no other (as a word in a
 string or template literal whose words could all be classes). Then:
 
-- every selector in it names at least one class of its own (`.thread-focal .post-composer`, not `.composer`, `.on`,
-  `button` or `textarea:focus` alone);
-- a class it styles as a whole selector (`.x`, `.x:hover`) is not styled that way in styles.css or another
-  component's sheet too.
+- every selector in it — including every branch expanded from `:is(...)` and `:where(...)` — names at least one class
+  of its own (`.thread-focal .post-composer`, not `.composer`, `:is(.my-own, .composer)`, `.on`, `button` or
+  `textarea:focus` alone);
+- a class it styles as a whole selector (`.x`, `.x:hover`, or via `:is(.x)`/`:where(.x)`) is not styled that way in
+  styles.css or another component's sheet too;
+- every `var(--name)` without a concrete fallback (including inside another `var()`'s fallback), across `styles.css` and
+  component stylesheets alike, references a custom property declared in CSS, `themes.ts`, `index.html`, or JS/TSX.
 
 The fix is a class of the component's own: rename the shared one, prefix it (`post-`, `mp-`), or put the component's
 root class in front. A box the rest of the app draws for the component (the feed's `.feed-pane`) is styled in
@@ -463,6 +500,7 @@ builds an in-browser-only static before/after comparison bundle with no hub behi
 bun scripts/pr-demo.ts build --out /tmp/demo --pr 123           # builds before + after, harvests demo data, verifies in Chromium
 bun scripts/pr-demo.ts publish /tmp/demo --slug pr-123          # uploads with demo-pub and prints PR Markdown
 bun scripts/pr-demo.ts build --out /tmp/demo --publish --slug pr-123  # build, verify and publish in one step
+bun scripts/pr-demo.ts refresh-wrapper /tmp/demo                # updates an existing bundle's index.html wrapper in place
 ```
 
 - **How it works.** For each side (`before` at the merge base with `--base`, in a temporary worktree, and `after` from
@@ -473,9 +511,16 @@ bun scripts/pr-demo.ts build --out /tmp/demo --publish --slug pr-123  # build, v
   `fetch`/`WebSocket`/`XMLHttpRequest`, and supports local in-memory sending, reading, reactions, edits/deletes, mail
   actions and search. Production `packages/web/src/` code and byte budgets stay untouched.
 - **Comparison wrapper.** The bundle's root `index.html` (`scripts/static-demo/wrapper.html`) hosts `./before/` and
-  `./after/` in iframes with Side-by-Side, Flip (`Space` / `1` / `2`), Before-only and After-only layouts, Desktop and
-  Phone (`390×844`) viewports, synced hash navigation, Dark/Light theme switching, preset route buttons (`--routes`),
-  and Reset. Initial state can be linked via `?mode=split|flip|before|after&viewport=desktop|phone&route=...&theme=...`.
+  `./after/` in iframes with Side-by-Side, Flip (`Space` / `1` / `2`), Before-only and After-only layouts, scaled
+  desktop monitor presets (**Full** `1440×900`, `1920×1080`, `2560×1440`; **Half** `960×1020`, `1280×1380`, `1280×800`;
+  **Phone** `390×844`; and **Fill** native 1:1 pane), automatic `ResizeObserver` fit-to-pane scaling with a `Fit` / `100%`
+  toggle so Side-by-Side renders true desktop layouts rather than collapsing into mobile width, synced hash navigation
+  (with a route divergence guard so a route unique to one side never bounces the other side back), semantic action and
+  scroll synchronization (`Sync actions`: mirrors clicks, scrolling, typing, toggles, and overlay Escape across matching
+  controls by `data-track`/row label/ARIA role while safely skipping controls that only exist on one side),
+  Dark/Light theme switching, preset route buttons (`--routes`), and Reset. Initial state can be linked via
+  `?mode=split|flip|before|after&viewport=full|1080p|1440p|half|half-1440p|phone|fill|WxH&scale=1&syncActions=0&route=...&theme=...`.
+  Existing bundles keep their `before/` and `after/` builds untouched and can be updated in place with `refresh-wrapper`.
 - **Verification.** Unless `--no-verify` is passed, `build` serves the bundle from a plain static HTTP server (no hub)
   and opens `before/`, `after/` and the wrapper in headless Chromium (`scripts/browser.ts`), failing on any page error,
   `console.error` or failed HTTP request.

@@ -25,13 +25,16 @@
  */
 import { Database } from 'bun:sqlite';
 import { resolve } from 'node:path';
+import { attentionTime } from '../packages/hub/src/attention-time.ts';
+import { buildGraphPriors, clusterAnswered, identityKeyMap, smoothOverNeighbors, type GraphPriors, type NeighborObservation } from '../packages/hub/src/graph-priors.ts';
 import { foldMessage, freshState, emptyTally, type ConvState, type FoldMessage, type Tally } from '../packages/hub/src/attention.ts';
 import { fitOwedTable, owedChance, owedShape, turnRate, type OwedShape, type OwedTable, type OwedTurn } from '../packages/hub/src/owed.ts';
 import { record, tallyAt } from '../packages/hub/src/tally.ts';
 import { SELF_SQL } from '../packages/hub/src/rankhistory.ts';
 import { foldMark } from '../packages/hub/src/replymarks.ts';
-import { CALIBRATE_FOR, FACTS_SQL, factsOf, fitLogistic, predict, needsFeatures, NEEDS_FEATURES, NEEDS_HALF_LIFE, platt, applyPlatt, type MessageFacts, type TurnFacts } from '../packages/hub/src/needsreply.ts';
+import { CALIBRATE_FOR, FACTS_SQL, factsOf, fitLogistic, lateRate, predict, needsFeatures, NEEDS_FEATURES, NEEDS_HALF_LIFE, platt, applyPlatt, turnMessagesQuery, type MessageFacts, type TurnFacts } from '../packages/hub/src/needsreply.ts';
 import { auc, logLoss, brier, reliability } from '../packages/hub/src/calibration.ts';
+import { findLatestSnapshot, openReadOnlyDb } from './notif-status.ts';
 
 type Row = Record<string, any>;
 const MIN = 60_000;
@@ -42,12 +45,19 @@ const WINDOW = 3 * DAY;
 const argv = process.argv.slice(2);
 const opt = (name: string, dflt?: string) => {
   const i = argv.indexOf(`--${name}`);
-  return i >= 0 ? argv[i + 1] : dflt;
+  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt;
 };
-const path = resolve(opt('db', '')!);
+const useSnapshot = argv.includes('--snapshot');
+const path = opt('db') ? resolve(opt('db')!) : useSnapshot ? findLatestSnapshot(opt('snapshot')) : '';
+if (!path) {
+  console.error('usage: bun scripts/needs-reply-backtest.ts (--db <copy>.sqlite | --snapshot) [--from-owed] [--graph] [--jev] [--json out.json]');
+  process.exit(2);
+}
 const HUB_ERA = Date.parse(`${opt('hub-era', '2026-10-29')}T00:00:00Z`);
 const NOW = Date.now();
 const useJev = argv.includes('--jev');
+const useGraph = argv.includes('--graph');
+const fromOwed = argv.includes('--from-owed');
 const JEV = opt('jev-url', 'http://127.0.0.1:7862')!;
 // Message text goes to the model on this machine only.
 if (useJev && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(JEV).hostname)) throw new Error(`refusing to send message text to ${JEV}: not this machine`);
@@ -141,6 +151,43 @@ function collect(db: Database): Turn[] {
   return out;
 }
 
+/** Fast path: load already-folded turns from `owed_turn` and read message facts only for turns since 2021. */
+function collectFromOwed(db: Database): Turn[] {
+  const self = new Set((db.query(`SELECT * FROM ${SELF_SQL}`).all() as Row[]).map((r) => Object.values(r)[0] as string));
+  const selfPerson = (db.query('SELECT id FROM person WHERE is_self = 1').get() as Row | null)?.id ?? null;
+  const mine = (id: string | null, person?: string | null) => (!!id && self.has(id)) || (!!person && person === selfPerson);
+  const readMsgs = turnMessagesQuery(db, mine);
+  const rows = db
+    .query(`SELECT conversation_id, shape, author_key, addressed, answered_at, timed, dismissed FROM owed_turn ORDER BY addressed`)
+    .all() as Row[];
+  const minMsgTs = Date.UTC(2021, 0, 1);
+  const out: Turn[] = [];
+  for (const r of rows) {
+    const timed = !!r.timed;
+    const dismissed = !!r.dismissed;
+    let kind: string | null = r.shape === 'direct' ? 'direct' : null;
+    let msgs: Msg[] = [];
+    if (timed && !dismissed && (r.addressed as number) >= minMsgTs) {
+      const tm = readMsgs(r.conversation_id as string, r.shape as any, r.addressed as number, (r.addressed as number) + 2 * DAY);
+      kind = tm.kind;
+      msgs = tm.messages.map((m, idx) => ({ id: `${r.conversation_id}:${r.addressed}:${idx}`, ...m }));
+    }
+    out.push({
+      conversationId: r.conversation_id as string,
+      shape: r.shape as any,
+      members: r.shape === 'direct' ? 2 : 6,
+      authorKey: (r.author_key as string | null) ?? null,
+      addressed: r.addressed as number,
+      answeredAt: (r.answered_at as number | null) ?? null,
+      timed,
+      kind,
+      ...(dismissed ? { dismissed: true } : {}),
+      msgs,
+    });
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------ examples: a turn still open at an age
 
 interface Example {
@@ -184,7 +231,7 @@ const logit = (p: number) => Math.log(Math.min(0.995, Math.max(0.005, p)) / (1 -
  * Every (turn, age) with the turn still open, its features as of then: tallies built from the turns that were over by
  * that time, as the hub's are. `tables`: the owed table for each period, fitted before it.
  */
-function examples(turns: Turn[], tableFor: (at: number) => OwedTable): Example[] {
+function examples(turns: Turn[], tableFor: (at: number) => OwedTable, priorsFor?: (at: number) => GraphPriors | null): Example[] {
   const usable = turns.filter((t) => t.timed && !t.dismissed);
   const events: { t: Turn; age: number; at: number; i: number }[] = [];
   for (const t of usable) TRAIN_AGES.forEach((age, i) => openAt(t, age) && t.addressed + age < NOW && events.push({ t, age, at: t.addressed + age, i }));
@@ -193,6 +240,7 @@ function examples(turns: Turn[], tableFor: (at: number) => OwedTable): Example[]
   const over = turns.filter((t) => !t.dismissed).map((t) => ({ t, at: t.answeredAt !== null && t.answeredAt - t.addressed <= WINDOW ? t.answeredAt : t.addressed + WINDOW })).sort((a, b) => a.at - b.at);
   const conv = new Map<string, Tally>();
   const person = new Map<string, Tally>();
+  const personObsByAge = TRAIN_AGES.map(() => new Map<string, NeighborObservation>());
   const get = (m: Map<string, Tally>, k: string) => m.get(k) ?? m.set(k, emptyTally()).get(k)!;
   const shapeC = new Counts();
   const personC = new Counts();
@@ -204,7 +252,17 @@ function examples(turns: Turn[], tableFor: (at: number) => OwedTable): Example[]
       const d = over[j].t;
       const latency = d.answeredAt === null ? null : d.answeredAt - d.addressed;
       record(get(conv, d.conversationId), over[j].at, latency, d.timed);
-      if (d.authorKey) record(get(person, d.authorKey), over[j].at, latency, d.timed);
+      if (d.authorKey) {
+        const ptNew = get(person, d.authorKey);
+        record(ptNew, over[j].at, latency, d.timed);
+        // Keep per-age late-rate observations fresh for graph-neighborhood smoothing.
+        if (priorsFor) {
+          for (let ai = 0; ai < TRAIN_AGES.length; ai++) {
+            const lr = lateRate(ptNew, TRAIN_AGES[ai], 0.5, 2);
+            personObsByAge[ai].set(d.authorKey, { mean: lr, weight: ptNew.addressed });
+          }
+        }
+      }
       if (d.timed) {
         shapeC.add(owedShape(d.shape), d);
         if (d.authorKey) personC.add(d.authorKey, d);
@@ -219,6 +277,7 @@ function examples(turns: Turn[], tableFor: (at: number) => OwedTable): Example[]
     const table = tableFor(e.at);
     const rate = turnRate(ct, pt);
     const chance = owedChance(table, t.shape, rate, e.age);
+    const visibleMsgs = t.msgs.filter((m) => m.ts <= e.at);
     const facts: TurnFacts = {
       shape: t.shape,
       kind: t.kind,
@@ -226,10 +285,20 @@ function examples(turns: Turn[], tableFor: (at: number) => OwedTable): Example[]
       tableChance: chance,
       conv: ct,
       person: pt,
-      messages: t.msgs.filter((m) => m.ts <= e.at),
+      messages: visibleMsgs,
       authorKey: t.authorKey,
     };
     const hub = needsFeatures(facts);
+    const logAge = Math.log1p(e.age / HOUR);
+    const pLate = lateRate(pt, e.age, chance);
+    const interact = [logit(chance) * logAge, logit(pLate) * logAge];
+    // Causal graph-aware features: neighborhood late-reply prior, cluster explaining-away, reciprocal attention minutes.
+    const gp = priorsFor?.(e.at) ?? null;
+    const nbr = gp && t.authorKey ? smoothOverNeighbors(gp, t.authorKey, personObsByAge[e.i], chance, 1.5) : { value: chance, effectiveN: 0 };
+    const laterPeers = t.shape === 'direct' ? [] : visibleMsgs.slice(1).map((m) => m.authorKey);
+    const cAns = t.shape === 'direct' ? 0 : clusterAnswered(gp, t.authorKey, laterPeers);
+    const meMin = gp && t.authorKey ? (gp.meMin.get(t.authorKey) ?? 0) : 0;
+    const hubGraph = needsFeatures({ ...facts, nbrLate: nbr.value, clusterAnswered: cAns, meMin });
     const [sr] = shapeC.rate(owedShape(t.shape), e.i, chance, 1);
     const [pr, pn] = t.authorKey ? personC.rate(t.authorKey, e.i, sr, 5) : [sr, 0];
     const [cr, cn] = convC.rate(t.conversationId, e.i, pr, 5);
@@ -244,10 +313,13 @@ function examples(turns: Turn[], tableFor: (at: number) => OwedTable): Example[]
       y1: answeredWithin(t, DAY),
       table: chance,
       x: {
-        platt: [logit(chance), Math.log1p(e.age / HOUR)],
+        platt: [logit(chance), logAge],
         rates: [...hub.slice(0, rateCount), ...beta],
         message: [...hub, ...beta, ...extraMessage(facts)],
         hub,
+        'hub+interact': [...hub, ...interact],
+        'hub+graph': hubGraph,
+        'hub+graph+interact': [...hubGraph, ...interact],
       },
     });
   }
@@ -350,10 +422,10 @@ function score(period: string, shape: OwedShape, target: string, ages: number[],
 
 // ------------------------------------------------------------------ run
 
-const db = new Database(path, { readonly: true });
+const db = openReadOnlyDb(path);
 let t0 = performance.now();
-const turns = collect(db);
-console.log(`folded: ${turns.length} turns in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+const turns = fromOwed ? collectFromOwed(db) : collect(db);
+console.log(`loaded (${fromOwed ? 'owed_turn' : 'folded'}): ${turns.length} turns in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
 const tables = new Map<number, OwedTable>();
 for (const p of PERIODS) tables.set(p.from, fitOwedTable(turns, { now: p.from, until: p.from }));
 const tableFor = (at: number) => {
@@ -361,8 +433,19 @@ const tableFor = (at: number) => {
   for (const p of PERIODS) if (p.from <= at) best = p.from;
   return tables.get(best)!;
 };
+let priorsFor: ((at: number) => GraphPriors | null) | undefined;
+if (useGraph) {
+  t0 = performance.now();
+  const { keyOf, bots } = identityKeyMap(db);
+  // Build causal graph snapshots at 2025-01-01 and hub-era start (strictly before each test window).
+  const cutoffs = [Date.UTC(2025, 0, 1), HUB_ERA];
+  const byCut = new Map<number, GraphPriors>();
+  for (const cut of cutoffs) byCut.set(cut, buildGraphPriors(attentionTime(db, new Date(cut), cut), { keyOf, bots }));
+  console.log(`causal graphs (${cutoffs.length} cutoffs) in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+  priorsFor = (at: number) => (at >= HUB_ERA ? byCut.get(HUB_ERA)! : at >= Date.UTC(2025, 0, 1) ? byCut.get(Date.UTC(2025, 0, 1))! : null);
+}
 t0 = performance.now();
-const exs = examples(turns, tableFor);
+const exs = examples(turns, tableFor, priorsFor);
 console.log(`examples: ${exs.length} (turn, age) pairs in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
 const visited = addVisits(db, exs);
 console.log(`visit log covers ${visited} of them`);
@@ -388,6 +471,11 @@ for (const shape of ['direct', 'group'] as OwedShape[]) {
       models.push({ name: 'hub, no calibration', pred: fitFor(tr, 'hub', y, undefined, NEEDS_HALF_LIFE) });
       // As the hub fits it (needsreply.ts fitShapeSteps): recent turns count more, then the calibration step.
       models.push({ name: 'hub', pred: fitFor(tr, 'hub', y, p.from - CALIBRATE_FOR, NEEDS_HALF_LIFE) });
+      models.push({ name: 'hub+interact', pred: fitFor(tr, 'hub+interact', y, p.from - CALIBRATE_FOR, NEEDS_HALF_LIFE) });
+      if (useGraph) {
+        models.push({ name: 'hub+graph', pred: fitFor(tr, 'hub+graph', y, p.from - CALIBRATE_FOR, NEEDS_HALF_LIFE) });
+        models.push({ name: 'hub+graph+interact', pred: fitFor(tr, 'hub+graph+interact', y, p.from - CALIBRATE_FOR, NEEDS_HALF_LIFE) });
+      }
       score(p.name, shape, target, ages as unknown as number[], test, models, y);
     }
   }
@@ -395,7 +483,7 @@ for (const shape of ['direct', 'group'] as OwedShape[]) {
 
 // ------------------------------------------------------------------ print
 
-const MODELS = ['table', 'platt', 'rates', 'message', 'hub, no calibration', 'hub'];
+const MODELS = ['table', 'platt', 'rates', 'message', 'hub, no calibration', 'hub', 'hub+interact', ...(useGraph ? ['hub+graph', 'hub+graph+interact'] : [])];
 const ageName = (a: number | 'all') => (a === 'all' ? 'all ages' : a < HOUR ? `${a / MIN} min` : a < DAY ? `${a / HOUR} h` : `${a / DAY} d`);
 for (const target of ['3 d', '1 d']) {
   for (const shape of ['direct', 'group'] as OwedShape[]) {
@@ -415,9 +503,17 @@ for (const r of results.filter((r) => r.target === '3 d' && r.age !== 'all' && [
 }
 
 // Pooled over every period: Brier and calibration tables.
+console.log('\n### Pooled Brier / AUC / logLoss (answered within 3 d)\n');
+console.log('| era | shape | model | n | AUC | logLoss | Brier |');
+console.log('|---|---|---|---|---|---|---|');
 for (const [k, ps] of pooled) {
   const [target, shape, model, era] = k.split('|');
-  if (target !== '3 d' || !['table', 'hub'].includes(model)) continue;
+  if (target !== '3 d') continue;
+  console.log(`| ${era} | ${shape} | ${model} | ${ps.length} | ${f3(auc(ps))} | ${f3(logLoss(ps))} | ${f3(brier(ps))} |`);
+}
+for (const [k, ps] of pooled) {
+  const [target, shape, model, era] = k.split('|');
+  if (target !== '3 d' || !['table', 'hub', 'hub+graph+interact'].includes(model)) continue;
   const rel = reliability(ps, 10);
   console.log(`\n#### Calibration, answered within 3 d, ${shape === 'direct' ? 'DMs' : 'groups'}, ${model}, ${era}: n ${ps.length}, Brier ${f3(brier(ps))}, AUC ${f3(auc(ps))}`);
   console.log(`| predicted | n | mean predicted | answered |\n|---|---|---|---|`);

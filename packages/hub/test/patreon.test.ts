@@ -136,7 +136,7 @@ describe('threads, likes, polls and comments', () => {
     expect(c.replyTo?.id).toBe(ep.id);
     const r = await posts.publish('patreon', { text: 'Same here.', replyTo: 'c-5501', key: 'p3' });
     expect(r.root).toBe(ep.id);
-    await expect(posts.publish('patreon', { text: 'with a picture', replyTo: ep.id, key: 'p4', media: [{ kind: 'image', mime: 'image/png', path: 'nowhere.png', name: 'p.png' }] })).rejects.toMatchObject({ status: 422 });
+    await expect(posts.publish('patreon', { text: 'with a picture', replyTo: ep.id, key: 'p4', media: [{ kind: 'image', mime: 'image/png', path: 'nowhere.png', name: 'p.png', size: 1 }] })).rejects.toMatchObject({ status: 422 });
   });
 });
 

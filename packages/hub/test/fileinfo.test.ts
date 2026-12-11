@@ -82,7 +82,7 @@ const opus = (seconds: number) => {
 };
 
 /** A ustar archive; entries over 100 bytes of name get a GNU long-name entry first. */
-function tar(entries: [name: string, body: string, dir?: boolean][], end = true): Uint8Array {
+function tar(entries: [name: string, body: string, dir?: boolean][], end = true): Uint8Array<ArrayBuffer> {
   const blocks: Uint8Array[] = [];
   const header = (name: string, size: number, type: string) => {
     const h = new Uint8Array(512);

@@ -36,7 +36,7 @@ export function infoFor(db: Database, urls: string[]): Map<string, P.FileInfo> {
   const out = new Map<string, P.FileInfo>();
   if (!keyed.size) return out;
   const keys = [...new Set(keyed.values())];
-  const rows = db.query(`SELECT * FROM media_info WHERE key IN (${keys.map(() => '?').join(',')})`).all(...keys) as Row[];
+  const rows = db.query(`SELECT * FROM media_info WHERE key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(keys)) as Row[];
   const byKey = new Map(rows.map((r) => [r.key as string, view(r)]));
   for (const [u, k] of keyed) {
     const v = byKey.get(k);

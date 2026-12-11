@@ -5,9 +5,12 @@
  * a new snapshot at once ('activity'), so the inbox stays as current as a chat app's while you are not touching it.
  */
 import { effect, signal } from '@preact/signals';
-import { isInteracting } from './arrange.ts';
+import { beforeOrderChange, isInteracting } from './arrange.ts';
 import { inboxKeyOf, inboxRows, mailRowsWaiting, rowConvs, rowDirect, rowLast, rowMuted, type InboxRow } from './model.ts';
 import { filterKeeps, inboxChanged, inboxSnapshot, inboxView, sameInbox, shouldResort, type Hold, type InboxSnapshot, type Ranked, type ResortReason } from './ordering.ts';
+import { approvalRev, loadApprovalChats } from './approvals.ts';
+import { loadRequestSummary, requestFeedRev } from './requestfeed.ts';
+import { noticesPage } from './notices.ts';
 import { loaded, mailRev, rev, route, type InboxFilter } from './state.ts';
 import { onForeground } from './usage.ts';
 
@@ -52,6 +55,7 @@ function resortInbox(reason: ResortReason) {
   const snap = inboxSnapshot(ranked(inboxRows()), hold());
   const prev = inboxSnap.value;
   const same = sameInbox(prev.snap, snap);
+  if (!same) for (const fn of beforeOrderChange) fn();
   inboxSnap.value = { v: same ? prev.v : prev.v + 1, at: now, snap };
   try {
     localStorage.setItem(KEY, JSON.stringify(snap));
@@ -65,7 +69,11 @@ export function shownInbox(filter: InboxFilter): InboxRow[] {
   const snap = inboxSnap.value.snap;
   const keep = (id: string) => {
     const r = byId.get(id)!;
-    return filterKeeps(filter, { mail: r.kind === 'mail' || rowConvs(r).some((c) => c.network === 'email'), direct: rowDirect(r) });
+    return filterKeeps(filter, {
+      mail: r.kind === 'mail' || (r.kind === 'conv' && rowConvs(r).some((c) => c.network === 'email')),
+      direct: rowDirect(r),
+      notice: r.kind === 'notice',
+    });
   };
   return inboxView(snap, ranked(rows), keep).map((k) => byId.get(k)!);
 }
@@ -79,11 +87,36 @@ export function startInbox() {
   onForeground.add(() => resortInbox('foreground'));
   // A new score, a new conversation, a read one: take the order again once nothing is in use.
   let soon: ReturnType<typeof setTimeout> | undefined;
+  let loadedApprovals = false;
+  let sortedApprovals = false;
+  let loadedRequests = false;
+  let sortedRequests = false;
   effect(() => {
     rev.value;
+    noticesPage.value;
+    const apv = approvalRev.value;
+    const reqRev = requestFeedRev.value;
     // A listed mail thread whose view has not come yet: the mail event that brings it is a change of order.
     if (mailRowsWaiting()) mailRev.value;
     if (!loaded.value) return;
+    if (!loadedApprovals) {
+      loadedApprovals = true;
+      void loadApprovalChats();
+    }
+    if (!loadedRequests) {
+      loadedRequests = true;
+      void loadRequestSummary();
+    }
+    if (apv > 0 && !sortedApprovals) {
+      sortedApprovals = true;
+      resortInbox('start');
+      return;
+    }
+    if (reqRev > 0 && !sortedRequests) {
+      sortedRequests = true;
+      resortInbox('start');
+      return;
+    }
     clearTimeout(soon);
     soon = setTimeout(() => inboxChanged(inboxSnap.value.snap, ranked(inboxRows()), hold()) && resortInbox('activity'), 600);
   });

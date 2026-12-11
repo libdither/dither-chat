@@ -16,7 +16,7 @@ function cache(now = { t: 1000 }) {
 }
 
 test('a page keeps its newest messages, the people they name and what replies quote', () => {
-  const ids = new Map([['idn_a-59', { id: 'idn_a-59' }], ['idn_q', { id: 'idn_q' }], ['idn_r', { id: 'idn_r' }], ['idn_unused', { id: 'idn_unused' }]] as any);
+  const ids = new Map<string, any>([['idn_a-59', { id: 'idn_a-59' }], ['idn_q', { id: 'idn_q' }], ['idn_r', { id: 'idn_r' }], ['idn_unused', { id: 'idn_unused' }]]);
   const t = tl('a', 60);
   t.messages[59] = msg('a-59', 59, { replyToId: 'q', reactions: [{ identityIds: ['idn_r'] }] });
   const p = JSON.parse(pageText('c:a', t, ids, new Map([['q', msg('q', -1)]]) as any));

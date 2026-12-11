@@ -13,6 +13,7 @@ import type * as P from '@dither-chat/protocol';
 import { commandProblem, MODAL_TEXT_MAX, MODAL_TTL_MS, modalProblem, NETWORK_META } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { StoredExtra } from './rich.ts';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -448,7 +449,7 @@ export class Apps {
     if (!m) return null;
     const [, id, what] = m;
     const method = req.method;
-    const body = async () => (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = () => readJsonBody<Record<string, unknown>>(req);
     try {
       if (what === 'commands' && method === 'GET') {
         const kind = url.searchParams.get('kind') ?? 'chat';

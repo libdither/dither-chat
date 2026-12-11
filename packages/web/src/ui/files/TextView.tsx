@@ -6,6 +6,7 @@ import { useMemo, useState } from 'preact/hooks';
 import type { FileViewProps } from '../Viewer.tsx';
 import { highlight, toLines, type Token } from './highlight.ts';
 import { Failed, Partial, useText, Waiting } from './load.tsx';
+import './files.css';
 
 const PAGE = 3000;
 /** Highlighting a bigger text than this is left out: plain lines are quicker. */

@@ -1,6 +1,3 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-/** @jsxFrag Fragment */
 /**
  * A few ways of drawing something, as small pictures side by side (docs/feed.md "Looks"), as the pictures' rail in a
  * chat has them: each a drawing of what it does, the one chosen raised, the raise sliding to the next when another is
@@ -9,7 +6,7 @@
  * And the move itself (`flip`): what is on the screen before the change slides to where it is after it, so a reader
  * sees where each post went instead of a page that jumps. Not with reduced motion.
  */
-import { Fragment, h, type JSX } from 'preact';
+import type { JSX } from 'preact';
 import { useRef } from 'preact/hooks';
 
 interface SegOption<T extends string> {

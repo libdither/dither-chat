@@ -129,7 +129,7 @@ describe('the floor and ceiling: sign constraints on open weights', () => {
   const at = (w: ReturnType<typeof fitLogistic>, k: (typeof FEATURES)[number]) => w[k] ?? 0;
 
   test('what is floored and ceiled: positive need/addressing/signal floored, group/chatter/background unread/cc/unknown ceiled', () => {
-    expect([...FLOORED].sort()).toEqual(['bond', 'direct', 'formula', 'live', 'mailBond', 'mailFlagged', 'mailKnown', 'mailTo', 'mentions', 'noise', 'owed', 'pinged', 'relationship', 'unread']);
+    expect([...FLOORED].sort()).toEqual(['bond', 'direct', 'formula', 'live', 'mailBond', 'mailFlagged', 'mailKnown', 'mailTo', 'mentions', 'noise', 'owed', 'pinged', 'relationship', 'unread', 'valueEndorsed']);
     expect([...CEILED].sort()).toEqual(['chatter', 'group', 'groupSize', 'mailCc', 'mailUnknown', 'muted', 'unreadOther']);
     for (const k of [...FLOORED, ...CEILED]) expect(FEATURES).toContain(k);
     // The hub fits with both.
@@ -329,10 +329,11 @@ describe('what triage knows, as features', () => {
       lastMessageAt: T0 - 10 * MIN,
       lastOwn: T0 - 2 * HOUR,
       incoming: [
-        { ts: T0 - 30 * MIN, mention: false, pushed: true, level: 'push', vote: null, votedAt: null },
-        { ts: T0 - 20 * MIN, mention: false, pushed: true, level: 'quiet', vote: 'digest', votedAt: T0 + HOUR },
-        { ts: T0 - 10 * MIN, mention: false, pushed: false, level: null, vote: null, votedAt: null },
+        { ts: T0 - 30 * MIN, mention: false, pushed: true, level: 'push', score: null, vote: null, votedAt: null },
+        { ts: T0 - 20 * MIN, mention: false, pushed: true, level: 'quiet', score: null, vote: 'digest', votedAt: T0 + HOUR },
+        { ts: T0 - 10 * MIN, mention: false, pushed: false, level: null, score: null, vote: null, votedAt: null },
       ],
+      turnFacts: [],
     };
     const world: World = { convs: new Map([['c1', conv]]), stays: [], logStart: 0, tallies: new Map(), self: new Set(), selfPerson: null, votes: new Map([['c1', [{ at: T0 + HOUR, dir: -1 }]]]) };
     const now = seenAt(world, T0)[0].input;
@@ -542,7 +543,7 @@ describe('the hub learns from your opens', () => {
     for (const [i, g] of ['work', 'news', 'band', 'film'].entries()) say(g, 'kim', now - (6 - i) * HOUR);
     store.flush();
     while (att.pump() > 0);
-    const before = att.explain(cid('climb'))!;
+    const before = att.explain(cid('climb')) as { score: number; learned: any };
     let fits = 0;
     r.onFit = () => fits++;
     const m = await r.refit({ stepMs: 1, pauseMs: 0 });
@@ -550,11 +551,12 @@ describe('the hub learns from your opens', () => {
     expect(m.moments).toBeGreaterThan(10);
     expect(r.due()).toBe(false);
     att.rescoreAll(now);
+    const explainOf = (a: Attention, id: string) => a.explain(id) as { score: number; learned: any };
     const rankOf = (score: (id: string) => number) => ['climb', 'work', 'news', 'band', 'film'].sort((a, b) => score(cid(b)) - score(cid(a))).indexOf('climb');
-    const formula = rankOf((id) => att.explain(id)!.score);
+    const formula = rankOf((id) => explainOf(att, id).score);
     const learned = rankOf((id) => att.view(id)!.score);
     expect(learned).toBeLessThanOrEqual(formula);
-    expect((att.explain(cid('climb'))!.learned as any).open).toBeGreaterThan((before.learned as any).open);
+    expect(explainOf(att, cid('climb')).learned.open).toBeGreaterThan(before.learned.open);
     // Saved: a new ranker starts from what was learned.
     expect(new InboxRanker(store, triage, 'model', undefined, () => now, true, 'off').model).toEqual(m);
   });
@@ -573,7 +575,7 @@ describe('the hub learns from your opens', () => {
     // A minute later, the same draws: only what the features did moves a row.
     ids.forEach((id, i) => expect(Math.abs(att.view(id)!.score - once[i])).toBeLessThan(2));
     for (const id of ids) {
-      const e = att.explain(id)!.learned as any;
+      const e = (att.explain(id) as { learned: any }).learned;
       expect(e.explore).toBe(true);
       expect(att.view(id)!.score).toBe(e.sampled);
     }
@@ -581,7 +583,7 @@ describe('the hub learns from your opens', () => {
     const off = new Attention(store, triage, () => NOW);
     off.judge = new InboxRanker(store, triage, 'model', undefined, () => NOW, false, 'off');
     off.rescoreAll(NOW);
-    for (const id of ids) expect(off.view(id)!.score).toBe((off.explain(id)!.learned as any).points);
+    for (const id of ids) expect(off.view(id)!.score).toBe((off.explain(id) as { learned: any }).learned.points);
     expect(r.view().explore).toMatchObject({ on: true, sampling: true, epochMinutes: 30, zClip: Z_CLIP, floor: EXPLORE_FLOOR });
     // A model saved before the curve and the covariance: due at once, so the first check after start fits them.
     const soon = new InboxRanker(store, triage, 'model', undefined, () => saved.fitAt! + MIN, true, 'off');
@@ -612,8 +614,9 @@ describe('the hub learns from your opens', () => {
       att.judge = new InboxRanker(store, triage, mode, undefined, () => NOW, true, 'off');
       att.rescoreAll(NOW);
       const id = cid('climb');
-      expect(att.view(id)!.score).toBeCloseTo(att.explain(id)!.score, 1);
-      expect(att.explain(id)!.learned).toEqual(mode === 'shadow' ? expect.objectContaining({ mode: 'shadow' }) : null);
+      const exp = att.explain(id) as { score: number; learned: unknown };
+      expect(att.view(id)!.score).toBeCloseTo(exp.score, 1);
+      expect(exp.learned).toEqual(mode === 'shadow' ? expect.objectContaining({ mode: 'shadow' }) : null);
     }
   });
 

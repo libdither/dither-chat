@@ -67,7 +67,7 @@ without their words), an import that added or filled messages, undoing an import
 
 `ui/Adversarial.tsx`, `keeping.ts` (what is kept now, for Message history's note and Forget); `ADVERSARIAL_KEEPS` and
 `KEPT_KINDS` in packages/protocol. A demo hub started with `--adversarial` shows them
-from the start (scripts/verify-history.ts); scripts/verify-adversarial.ts checks the gate.
+from the start (`scripts/manual/verify-history.ts`); `scripts/manual/verify-adversarial.ts` checks the gate.
 
 ## Storage
 
@@ -94,6 +94,14 @@ Three tables, by what they hang off:
   given. Coverage is seen / total, honest about how little that may be: Discord lists a big server's online members
   at most. Both go with the space when no account sees it any more. Written only while `adversarial` and `members`
   are on; at most 500 members per event.
+- **`place_role`**, **`place_member`** and **`place_member_state`** (key place kind + place id, covering both spaces
+  and group conversations): role catalogs (`{ t: 'roles' }`: id, name, color, position, icon/emoji, hoist, managed,
+  normalized capabilities) and per-place member metadata (`nick`, `avatar_url`, `role_ids`, `rank`, `capabilities`,
+  Signal/Telegram `label`, `joined_at`, `timed_out_until`, `boosting_since`, `flags`, `extra`, plus `complete` and
+  `admins_known` state). Authoritative rosters (`source: 'roster'`), role catalogs and `About` answers (`source: 'about'`)
+  are always kept; passive big-space tracking (`source: 'seen'`) stays behind the `adversarial` + `members` gate and
+  is cleared by Forget's "Members". Join requests read `place_member` + `place_role` to show which other admins or
+  moderators can also accept.
 - **`profile_version`** (identity, account): each distinct answer to a profile request (`data`, the `about` row's JSON
   without posts), written when it differs from the last one kept, and the answer before the first change too. Written
   only while `adversarial` and `profiles` are on; Forget's "Profile versions" erases them. The last answer itself stays
@@ -199,11 +207,15 @@ press on a reaction does. "All history" goes from either part to all of it. On a
 there is no room), and is placed again whenever it grows, as its rows load or a "Whole text" opens; on a phone it is a page of its own, which back closes. It is a chunk of its own, loaded the first
 time one opens.
 
-**In the chat**, the words a message's last edit put in are underlined, quietly, and a click on them opens its edits.
-The hub sends the version before (`MessageView.prevBody`, the body the last edit event kept), and the web app
-compares the two as rendered text, so markdown's marks are not words (`markChanged`). A right-click on them opens the
-edits too; elsewhere on the message it is the message's menu. Nothing is underlined when the edit only took words out,
-or when no word of the old text is left; "(edited)" is there either way.
+**In the chat**, the words a message's edits put in are underlined, quietly, and a click on them opens its edits.
+The hub sends the version before the last edit (`MessageView.prevBody`) and, when a message has been edited more than
+once, up to the last four replaced bodies oldest first (`MessageView.prevBodies`). The web app compares them as rendered
+text, so markdown's marks are not words (`markChanged`). On a multi-edit message, the latest edit keeps the accent
+dotted underline while earlier edits cool into neutral grey, words replacing an earlier edit carry a faint double dot,
+and matching recency pips sit beside "(edited)" — hovering a pip or an underlined phrase spotlights that pass and shows
+its order (`1/2`, `2/2`). A right-click on them opens the edits too; elsewhere on the message it is the message's menu.
+Nothing is underlined when an edit only took words out, or when no word of the old text is left; "(edited)" is there
+either way.
 
 ## Not logged
 

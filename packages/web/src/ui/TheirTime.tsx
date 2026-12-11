@@ -10,6 +10,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { clock, fullTime } from '../format.ts';
 import { clockOf, clockRev, fullWallClock, theirTimeAt } from '../theirclock.ts';
 import { Icon } from './icons.tsx';
+import { lazyChunk } from './lazy.ts';
 
 export interface DayCard {
   el: HTMLElement;
@@ -22,25 +23,15 @@ export interface DayCard {
 }
 
 const dayCard = signal<DayCard | null>(null);
-
-type Parts = typeof import('./TheirDay.tsx');
-let parts: Parts | null = null;
-let loading: Promise<Parts> | null = null;
-const load = () =>
-  (loading ??= import('./TheirDay.tsx').then(
-    (m) => (parts = m),
-    (e) => {
-      loading = null;
-      throw e;
-    },
-  ));
+const dayChunk = lazyChunk(() => import('./TheirDay.tsx'));
 
 /** Opens the card for a time, or closes it when it is already open for that time. */
 function open(e: MouseEvent, card: Omit<DayCard, 'el'>) {
   e.stopPropagation();
   const el = e.currentTarget as HTMLElement;
   if (dayCard.value?.el === el) return void (dayCard.value = null);
-  void load()
+  void dayChunk
+    .load()
     .then(() => (dayCard.value = { ...card, el }))
     .catch(() => {});
 }
@@ -107,10 +98,7 @@ export function TheirDayHost() {
   // Read always, so a host left after the drawing one goes takes over at the next card.
   const card = dayCard.value;
   const c = (owner ??= me) === me ? card : null;
-  const [m, setM] = useState(parts);
-  useEffect(() => {
-    if (c && !m) load().then(setM, () => {});
-  }, [c]);
+  const { mod: m } = dayChunk.use(!!c);
   // A card whose time scrolled away or left the page goes with it.
   useEffect(() => {
     if (!c) return;

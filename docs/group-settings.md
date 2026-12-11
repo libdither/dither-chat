@@ -7,7 +7,7 @@ whether **your account** may change it there, and why not when it may not. Notif
 they are the hub's own, set from the menus and the details panel (docs/notifications.md, docs/devices.md).
 
 The protocol is in `packages/protocol/src/about.ts`; the hub side in `packages/hub/src/about.ts`; the panel in
-`packages/web/src/ui/About.tsx`. The headless check is `scripts/verify-about.ts`.
+`packages/web/src/ui/About.tsx`.
 
 ## What each network has
 
@@ -270,7 +270,7 @@ person picked.
 
 Backing out keeps everything: the picks stay on the people page, and the name with them, so going forward again finds
 both. The rules that need no browser are packages/web/src/groups.ts (tested in packages/web/test/groups.test.ts); the
-pages are packages/web/src/ui/NewGroup.tsx. scripts/verify-groups.ts drives them against a demo hub.
+pages are packages/web/src/ui/NewGroup.tsx. scripts/manual/verify-groups.ts drives them against a demo hub.
 
 The rules the hub keeps:
 
@@ -430,12 +430,9 @@ Checked:
   the guard), WhatsApp against its fake bridge (the Go side builds and passes `go vet`), Matrix with unit tests
   and once against the local testbed homeserver (every state write accepted on a room v12, a member refused by the
   server as the panel predicts), Discord against the fake page in `hook.test.ts`.
-- The panel, end to end on a demo hub: `scripts/verify-about.ts` (opening it from the header, the menu and a
-  space; renaming; changing a timer; a member's locked view with reasons; two accounts' views of one server;
-  pins; strangers named; the phone sheet).
 - Adding people: the hub's rules in `packages/hub/test/add-members.test.ts` (who is offered, the fresh look, room,
   pace, Discord's friends-only, Matrix's invites, WhatsApp's line); the picker end to end in
-  `scripts/verify-add-members.ts`; each adapter against its fake (dither-accounts).
+  `scripts/manual/verify-add-members.ts`; each adapter against its fake (dither-accounts).
 
 Not checked against a real network, and worth a look before relying on it:
 

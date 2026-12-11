@@ -1,15 +1,13 @@
-/** @jsxRuntime classic */
-/** @jsx h */
 /**
  * Settings → Translation (docs/translate.md): whether posts in another language are translated by themselves, into
  * what, shown under the original or in its place, and who translates: the network's own (X) or a translation server
  * the owner runs (LibreTranslate's API: a local model can stand behind it), each the other's fallback.
  */
-import { h } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { languageName, NETWORK_META, TRANSLATE_TARGETS } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { api, loadTranslation, setTranslation, translation } from '../state.ts';
+import { Picker, Segmented } from './kit/index.ts';
 
 export function TranslateSettings() {
   useEffect(() => void loadTranslation(true), []);
@@ -65,42 +63,44 @@ export function TranslateSettings() {
         <label class="set-rule-label" for="tr-to">
           Into
         </label>
-        <select id="tr-to" class="select" value={s.to} onChange={(e) => change({ to: (e.target as HTMLSelectElement).value })}>
-          {((TRANSLATE_TARGETS as readonly string[]).includes(s.to) ? TRANSLATE_TARGETS : [s.to, ...TRANSLATE_TARGETS]).map((l) => (
-            <option value={l}>{languageName(l)}</option>
-          ))}
-        </select>
+        <Picker
+          id="tr-to"
+          aria-label="Translate into"
+          title="Translate into"
+          value={s.to}
+          onChange={(to) => change({ to })}
+          options={((TRANSLATE_TARGETS as readonly string[]).includes(s.to) ? TRANSLATE_TARGETS : [s.to, ...TRANSLATE_TARGETS]).map((l) => ({
+            value: l,
+            label: languageName(l),
+          }))}
+        />
       </div>
       <div class="set-rule">
         <span class="set-rule-label">Show a translation</span>
-        <div class="level-picker" role="radiogroup" aria-label="Show a translation">
-          {(
-            [
-              ['below', 'Under the original'],
-              ['replace', 'In its place'],
-            ] as const
-          ).map(([m, label]) => (
-            <button role="radio" aria-checked={s.show === m} class={`chip-btn ${s.show === m ? 'on' : ''}`} onClick={() => change({ show: m })}>
-              {label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          role="radiogroup"
+          aria-label="Show a translation"
+          value={s.show}
+          onChange={(show) => change({ show })}
+          options={[
+            { value: 'below' as const, label: 'Under the original' },
+            { value: 'replace' as const, label: 'In its place' },
+          ]}
+        />
       </div>
       <p class="set-help">{s.show === 'below' ? 'The original stays, and the translation follows it, with Hide.' : 'The translation stands in for the text, with Show original to go back.'}</p>
       <div class="set-rule">
         <span class="set-rule-label">Who translates first</span>
-        <div class="level-picker" role="radiogroup" aria-label="Who translates first">
-          {(
-            [
-              ['network', "The network's own"],
-              ['server', 'Your server'],
-            ] as const
-          ).map(([m, label]) => (
-            <button role="radio" aria-checked={s.provider === m} class={`chip-btn ${s.provider === m ? 'on' : ''}`} onClick={() => change({ provider: m })}>
-              {label}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          role="radiogroup"
+          aria-label="Who translates first"
+          value={s.provider}
+          onChange={(provider) => change({ provider })}
+          options={[
+            { value: 'network' as const, label: "The network's own" },
+            { value: 'server' as const, label: 'Your server' },
+          ]}
+        />
       </div>
       <p class="set-help">
         {nets.length ? `${nets.join(' and ')} can translate ${nets.length > 1 ? 'their' : 'its'} own posts.` : 'No connected network translates its own posts right now.'} Each falls back on the

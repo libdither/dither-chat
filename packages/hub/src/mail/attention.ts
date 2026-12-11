@@ -23,7 +23,8 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { decayed, EXPLORE_REASON } from '@dither-chat/protocol';
-import { ALERT_PIN, emptyTally, foldMessage, freshState, PIN_FOR, sameView, scoreConversation, sumTallies, type Attention, type AttentionSource, type ConvState, type FoldMessage, type Place, type ScoreInput, type Scored, type Settled, type Tally } from '../attention.ts';
+import { ALERT_PIN, emptyTally, foldMessage, freshState, PIN_FOR, RESCORE_STEP, sameView, scoreConversation, sumTallies, type Attention, type AttentionSource, type ConvState, type FoldMessage, type Place, type ScoreInput, type Scored, type Settled, type Tally } from '../attention.ts';
+import { whole } from '../slices.ts';
 import type { Store } from '../store.ts';
 import type { MailSide } from '../rank.ts';
 import { foldMark } from '../replymarks.ts';
@@ -104,6 +105,8 @@ class MailAttention implements AttentionSource {
   private tallies = false;
   /** The background fold's next step. */
   private timer: Timer | null = null;
+  /** Cached check for whether mail_triage exists (only cached once true). */
+  private hasTriage = false;
   /** The clock a flush's time budget is kept by, in ms (a test's stands in for it). */
   budgetClock: () => number = () => performance.now();
 
@@ -363,18 +366,65 @@ class MailAttention implements AttentionSource {
 
   // ---------------------------------------------------------- listing and the score
 
+  private hasTriageTable(): boolean {
+    if (!this.hasTriage) {
+      this.hasTriage = !!this.hub.store.one(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_triage'`);
+    }
+    return this.hasTriage;
+  }
+
+  private latestTriage(threadId: string): {
+    messageId: string;
+    decision: string;
+    level: string | null;
+    score: number | null;
+    reasons: string[];
+    receivedAt: number;
+    loudView: { band?: string; reasons?: { text: string; by: number }[]; shadowVal?: { estMin?: number; endorsedMin?: number; band?: string } } | null;
+  } | null {
+    if (!this.hasTriageTable()) return null;
+    const r = this.hub.store.one<Row>(
+      `SELECT t.message_id, t.decision, t.level, t.score, t.reasons, t.loud_view, m.received_at
+       FROM mail_triage t
+       JOIN mail_message m ON m.id = t.message_id
+       WHERE t.thread_id = ?
+       ORDER BY m.received_at DESC, m.id DESC LIMIT 1`,
+      threadId,
+    );
+    if (!r) return null;
+    return {
+      messageId: r.message_id,
+      decision: r.decision,
+      level: r.level ?? null,
+      score: typeof r.score === 'number' ? r.score : null,
+      reasons: json<string[]>(r.reasons, []),
+      receivedAt: r.received_at,
+      loudView: r.loud_view ? json(r.loud_view, null) : null,
+    };
+  }
+
   /** Whether the one-list inbox lists it (§10), as of `now`. */
   isListed(t: Row, owedSince: number | null, unknown: boolean, now: number): boolean {
-    if (t.class !== 'personal' || t.muted || !has(t.roles, 'inbox')) return false;
-    if (unknown && !this.triage(t.id)) return false;
+    if (t.muted || !has(t.roles, 'inbox')) return false;
+    const bulk = t.class === 'bulk';
+    if (t.class === 'personal') {
+      if (unknown && !this.triage(t.id)) return false;
+    } else if (bulk) {
+      // Automated invites and regularly-read newsletters join the unified inbox when the physical value engine
+      // rates them inbox/show/sound (`this.triage(t.id)`). Low-value bulk stays in Mail -> Updates.
+      if (!this.triage(t.id)) return false;
+    } else {
+      return false;
+    }
     const acc = this.hub.store.account(t.account_id);
     if (!acc || acc.hidden) return false;
     const W = MAIL_INBOX;
+    if (bulk) return (t.unread > 0 && now - t.last_at <= W.unread) || (!!t.opened_at && now - t.opened_at <= W.opened);
     return (t.unread > 0 && now - t.last_at <= W.unread) || (owedSince !== null && now - owedSince <= W.owed) || now - t.last_at <= W.recent || (!!t.opened_at && now - t.opened_at <= W.opened);
   }
 
   /** The formula's input for a thread, or null when it is not listed. */
-  input(threadId: string, now: number): (ScoreInput & { listed: true; thread: Row }) | null {
+  input(threadId: string, now: number): (ScoreInput & { listed: true; thread: Row; latest: ReturnType<MailAttention['latestTriage']> }) | null {
     const t = this.hub.store.thread(threadId);
     if (!t) return null;
     let f = this.hub.store.one<{ state: string | null; owed_since: number | null; unknown: number }>('SELECT state, owed_since, unknown FROM mail_feature WHERE thread_id = ?', threadId);
@@ -388,13 +438,31 @@ class MailAttention implements AttentionSource {
     const unread = this.hub.store.all<{ addressed: string; id: string; to_count: number | null }>(`SELECT id, addressed, json_array_length(to_json) AS to_count FROM mail_message WHERE thread_id = ? AND seen = 0 AND seen_local = 0 AND draft = 0 AND addressed != 'self'`, threadId);
     const turn = state.turn?.addressed != null ? state.turn : null;
     const other = turn?.author ?? this.lastOther(threadId);
+    const latest = this.latestTriage(threadId);
+    const latestUnread = !!latest && unread.some((m) => m.id === latest.messageId);
+    const sv = latestUnread ? latest?.loudView?.shadowVal : undefined;
+    const valueEndorsed = typeof sv?.endorsedMin === 'number' && sv.endorsedMin > 0 ? sv.endorsedMin : null;
     // Triage notified you about a message you have not read (slice 9), and you have not swiped that away since.
     const told = state.lastPush && unread.some((m) => m.id === state.lastPush!.id) ? this.triageFacts([state.lastPush.id]).get(state.lastPush.id) : null;
-    const seen = !!told?.pushed && (this.hub.store.one<{ at: number | null }>('SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?', threadId)?.at ?? 0) >= state.lastPush!.ts;
-    const push = seen ? null : told;
+    const dismissedAt = this.hub.store.one<{ at: number | null }>('SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?', threadId)?.at ?? 0;
+    const seen = !!told?.pushed && dismissedAt >= state.lastPush!.ts;
+    let push = seen ? null : told;
+    let pushTs = state.lastPush?.ts ?? 0;
+    // Bulk threads are not folded into state.lastPush; read their latest unread triage decision directly.
+    if (!push && t.class === 'bulk' && latestUnread && latest && ['push', 'quiet', 'digest'].includes(latest.decision) && dismissedAt < latest.receivedAt) {
+      push = {
+        pushed: true,
+        alert: latest.decision === 'push',
+        importance: latest.score,
+        question: false,
+        reason: latest.loudView?.reasons?.[0]?.text ?? latest.reasons[0] ?? null,
+      };
+      pushTs = latest.receivedAt;
+    }
     return {
       listed: true,
       thread: t,
+      latest,
       now,
       shape: place.shape,
       members: place.members,
@@ -404,9 +472,8 @@ class MailAttention implements AttentionSource {
       authorName: this.nameOf(other, t),
       unread: unread.length,
       mentions: unread.filter((m) => m.addressed === 'to' && (place.shape === 'direct' || (m.to_count ?? 1) <= MAIL_DIRECT_TO_MAX)).length,
-      // Mail has no Conversation tier: only an alert is pinned, and a list row counts by its importance.
       pinged: push?.pushed && push.alert ? (push.reason ?? 'a message you have not read') : null,
-      alerted: !!push?.pushed && !!push.alert && now - state.lastPush!.ts <= PIN_FOR,
+      alerted: !!push?.pushed && !!push.alert && now - pushTs <= PIN_FOR,
       importance: push?.pushed ? (push.importance ?? null) : null,
       muted: null,
       // You were here: opened_at (MailStore.opened), and the time spent there once something counts it.
@@ -414,6 +481,7 @@ class MailAttention implements AttentionSource {
       judged: null,
       // Mail's own: two weeks, its own reply rates (MAIL_WINDOW).
       owedTable: this.owedTable,
+      ...(valueEndorsed !== null ? { valueEndorsed } : {}),
     };
   }
 
@@ -429,7 +497,29 @@ class MailAttention implements AttentionSource {
     );
     const unknown = !!this.hub.store.one<{ u: number }>('SELECT unknown AS u FROM mail_feature WHERE thread_id = ?', t.id)?.u;
     const addressed = last ? (last.addressed === 'to' || last.addressed === 'cc' ? last.addressed : 'hidden') : null;
-    return { addressed, unknown, flagged: !!t.flagged, account: this.hub.store.account(t.account_id)?.kind ?? 'imap', person: last?.a ? this.who(lc(last.a)).personId : null };
+    const persons = this.chat
+      ? [
+          ...new Set(
+            this.hub.store
+              .all<{ k: string }>(
+                `SELECT COALESCE(i.person_id, i.id) AS k
+                 FROM mail_party p
+                 JOIN identity i ON i.network = 'email' AND i.native_id = p.address
+                 WHERE p.thread_id = ? AND (i.person_id IS NOT NULL OR p.sent > 0)`,
+                t.id,
+              )
+              .map((r) => r.k),
+          ),
+        ]
+      : [];
+    return {
+      addressed,
+      unknown,
+      flagged: !!t.flagged,
+      account: this.hub.store.account(t.account_id)?.kind ?? 'imap',
+      person: last?.a ? this.who(lc(last.a)).personId : null,
+      ...(persons.length ? { persons } : {}),
+    };
   }
 
   private compute(threadId: string, now: number): P.AttentionView | null {
@@ -441,19 +531,45 @@ class MailAttention implements AttentionSource {
     const side = judge?.rank || judge?.shadow ? this.mailSide(x.thread) : null;
     const r = side ? (judge?.rank?.(threadId, x, s, side) ?? null) : null;
     const shadow = side ? (judge?.shadow?.(threadId, x, s, side) ?? null) : null;
-    const reasons = r?.reason ? (r.reason === EXPLORE_REASON ? [r.reason, ...s.reasons.slice(0, 3)] : [...s.reasons.slice(0, 3), r.reason]) : s.reasons;
+    let baseScore = r ? r.score : s.score;
+    let needs = s.needs;
+    const reasons = r?.reason ? (r.reason === EXPLORE_REASON ? [r.reason, ...s.reasons.slice(0, 3)] : [...s.reasons.slice(0, 3), r.reason]) : [...s.reasons];
+    const sv = x.latest?.loudView?.shadowVal;
+    const band = sv?.band ?? (x.latest?.decision === 'push' ? 'sound' : x.latest?.decision === 'quiet' ? 'show' : x.latest?.decision === 'digest' ? 'inbox' : null);
+    if (x.unread > 0 && x.thread.class === 'bulk' && band && band !== 'unread') {
+      const endorsed = Math.max(0, sv?.endorsedMin ?? 0);
+      const decay = 2 ** (-Math.max(0, now - x.thread.last_at) / (5 * DAY));
+      const phys =
+        (band === 'sound' ? 75 + Math.min(20, endorsed * 3) : band === 'show' ? 42 + Math.min(24, endorsed * 6) : 18 + Math.min(24, endorsed * 8)) *
+        (0.35 + 0.65 * decay);
+      baseScore = Math.max(baseScore, Math.round(phys * 10) / 10);
+      needs = true;
+      const why = x.latest?.loudView?.reasons?.[0]?.text ?? x.latest?.reasons?.[0];
+      if (why && !reasons.includes(why)) reasons.unshift(why);
+    }
+    let estMin: number | null = null;
+    if (needs || x.unread > 0) {
+      if (typeof sv?.estMin === 'number' && sv.estMin > 0) {
+        estMin = Math.max(0.1, Math.round(sv.estMin * 10) / 10);
+      } else if (this.attention?.hasScores) {
+        const pReply = s.owed?.held ? 1 : s.needsReply !== null ? s.needsReply : s.owedSince !== null ? (s.owed?.chance ?? 0.5) : 0;
+        const est = this.attention.estimateTime(threadId, 'mail', x.state.turn?.authorKey ?? null, { unread: x.unread, owed: s.owedSince !== null, pReply }, now);
+        estMin = Math.max(0.1, Math.round(est.expectedMin * 10) / 10);
+      }
+    }
     // An alert you have not seen comes before everything (attention.ts).
     // Mail's chance is the owed table's alone: its turns are not in the chat model (needsreply.ts).
     return {
       id: threadId,
       kind: 'mail',
-      score: (r ? r.score : s.score) + (x.alerted ? ALERT_PIN : 0),
+      score: baseScore + (x.alerted ? ALERT_PIN : 0),
       ...(shadow !== null ? { shadow: shadow + (x.alerted ? ALERT_PIN : 0) } : {}),
-      needs: s.needs,
-      reasons,
+      needs,
+      reasons: reasons.slice(0, 4),
       owedSince: s.owedSince,
       ...(s.owed?.held ? { replyMark: 'needs' as const } : {}),
       ...(s.needsReply !== null ? { needsReply: s.needsReply } : {}),
+      ...(estMin !== null ? { estMin } : {}),
       at: now,
     };
   }
@@ -461,26 +577,48 @@ class MailAttention implements AttentionSource {
   /** Threads that may be listed now: the SQL side of isListed, so a year of mail is not read every few minutes. */
   candidates(now: number): string[] {
     const W = MAIL_INBOX;
-    return this.hub.store
-      .all<{ id: string }>(
-        `SELECT t.id FROM mail_thread t LEFT JOIN mail_feature f ON f.thread_id = t.id
-         WHERE t.class = 'personal' AND t.muted = 0 AND ((t.unread > 0 AND t.last_at >= ?) OR t.last_at >= ? OR t.opened_at >= ? OR f.owed_since >= ?)
-           AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')`,
-        now - W.unread,
-        now - W.recent,
-        now - W.opened,
-        now - W.owed,
-      )
-      .map((r) => r.id);
+    const minLast = Math.min(now - W.unread, now - W.recent);
+    // UNION ALL + JS dedup lets SQLite use each arm's partial index instead of sort-merging full scans of mail_thread.
+    const bulkArm = this.hasTriageTable()
+      ? `UNION ALL
+       SELECT t.id FROM mail_thread t
+       WHERE t.class = 'bulk' AND t.muted = 0
+         AND ((t.unread > 0 AND t.last_at >= ?2) OR t.opened_at >= ?4)
+         AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')
+         AND EXISTS (SELECT 1 FROM mail_triage mt WHERE mt.thread_id = t.id AND mt.decision IN ('push', 'quiet', 'digest'))`
+      : '';
+    const rows = this.hub.store.all<{ id: string }>(
+      `SELECT t.id FROM mail_thread t
+       WHERE t.class = 'personal' AND t.muted = 0 AND t.last_at >= ?1
+         AND ((t.unread > 0 AND t.last_at >= ?2) OR t.last_at >= ?3)
+         AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')
+       UNION ALL
+       SELECT t.id FROM mail_thread t
+       WHERE t.class = 'personal' AND t.muted = 0 AND t.opened_at >= ?4
+         AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')
+       UNION ALL
+       SELECT f.thread_id AS id FROM mail_feature f
+       JOIN mail_thread t ON t.id = f.thread_id
+       WHERE f.owed_since >= ?5 AND t.class = 'personal' AND t.muted = 0
+         AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')
+       ${bulkArm}`,
+      minLast,
+      now - W.unread,
+      now - W.recent,
+      now - W.opened,
+      now - W.owed,
+    );
+    return [...new Set(rows.map((r) => r.id))];
   }
 
   // ---------------------------------------------------------- AttentionSource
 
-  rescore(now: number, all: boolean): { items: P.AttentionView[]; removed: string[] } {
+  *rescoreSteps(now: number, all: boolean): Generator<number, { items: P.AttentionView[]; removed: string[] }> {
     const items: P.AttentionView[] = [];
     const removed: string[] = [];
     if (!all && !this.pending.size && !this.refold.size) return { items, removed };
     const ids = all ? new Set([...this.views.keys(), ...this.candidates(now), ...this.pending, ...this.refold]) : new Set([...this.pending, ...this.refold]);
+    if (all) yield 1;
     const start = this.budgetClock();
     // Out of time: the rest waits for the next flush. At least one step each, however slow the machine is.
     let steps = 0;
@@ -495,6 +633,7 @@ class MailAttention implements AttentionSource {
       this.fold(id);
       refolded = true;
       steps++;
+      if (all && steps % RESCORE_STEP === 0) yield RESCORE_STEP;
     }
     for (const id of ids) {
       if (this.refold.has(id)) continue;
@@ -509,11 +648,11 @@ class MailAttention implements AttentionSource {
           this.views.delete(id);
           removed.push(id);
         }
-        continue;
+      } else if (!prev || !sameView(prev, v)) {
+        this.views.set(id, v);
+        items.push(v);
       }
-      if (prev && sameView(prev, v)) continue;
-      this.views.set(id, v);
-      items.push(v);
+      if (all && steps % RESCORE_STEP === 0) yield RESCORE_STEP;
     }
     // A thread merged into another goes without a recompute of its own.
     if (refolded && this.views.size) {
@@ -522,6 +661,10 @@ class MailAttention implements AttentionSource {
     }
     this.keepListed(listed);
     return { items, removed };
+  }
+
+  rescore(now: number, all: boolean): { items: P.AttentionView[]; removed: string[] } {
+    return whole(this.rescoreSteps(now, all));
   }
 
   /** mail_thread.listed follows, so the bootstrap's window carries every listed thread. */

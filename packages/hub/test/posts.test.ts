@@ -296,12 +296,12 @@ describe('answering (docs/feed.md "Answering")', () => {
     let mode: 'refuse' | 'ok' | 'timeout' = 'refuse';
     const flaky = new Posts({
       ...deps(),
-      command: async <T,>(a: string, cmd: object, t?: number) => {
-        if ((cmd as { t: string }).t !== 'publish') return deps().command<T>(a, cmd, t);
+      command: async <T,>(a: string, cmd: object) => {
+        if ((cmd as { t: string }).t !== 'publish') return deps().command<T>(a, cmd);
         calls++;
         if (mode === 'refuse') throw new Error('You already said that');
         if (mode === 'timeout') throw new Error('adapter timed out on publish');
-        return deps().command<T>(a, cmd, t);
+        return deps().command<T>(a, cmd);
       },
     });
     await expect(flaky.publish('x', { text: 'Retry me.', key: 'k3' })).rejects.toMatchObject({ status: 502 });

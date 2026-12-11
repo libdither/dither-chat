@@ -41,7 +41,7 @@ you), and the thread open now, which stays once read; the row stays open on this
 `inbox:<id>`, kept as `false`). A thread under it opens that thread; the row itself opens the channel as the sidebar
 does (`openChannelRow` in `ui/Sidebar.tsx`). Its menu is the channel's, and its Mark As Read reads the channel and
 every thread of it at once, with no confirm. Fetching ahead (`ahead.ts`) loads what the row leads to: the channel's
-messages, or for a forum, which opens on its cards, its latest listed thread's. `scripts/verify-channel-rows.ts`
+messages, or for a forum, which opens on its cards, its latest listed thread's. `scripts/manual/verify-channel-rows.ts`
 checks it in a browser on the demo world's Zulip organization.
 
 What needs you shows on the row, not in a section. A reply you owe that the hub still counts (they wrote last, the
@@ -219,6 +219,10 @@ model per shape (DMs, and everything else) over:
 - how you answer this person (everywhere) and this conversation **once a turn is that old**: from the latency
   histogram of the tallies the fold keeps, the share of turns still open at that age that you answered, pulled
   toward the table's chance and then the person's (`lateRate`), and how many turns each has;
+- **person-graph neighborhood priors** (`graph-priors.ts`, fed by `attention-time.ts` via `Closeness.peekPriors`):
+  the graph-smoothed late reply rate across the asker's soft 1–2 hop peer neighborhood (`nbr:late`), reciprocal mutual
+  attention minutes with the asker (`cluster:meMin`), and in groups/threads **cluster explaining-away**
+  (`cluster:answered`: strongest cluster tie between the asker and any peer who wrote after them);
 - for a group, how the turn came to be owed: a mention, a reply, or a small group's question;
 - the turn's messages so far, as flags and counts worked out in SQLite (`FACTS_SQL`): whether the newest asks a
   question (a "?") and whether any did, whether any mentions or replies to you, the newest's length, whether it is a
@@ -239,6 +243,12 @@ arrives). "Reply needed" holds the chance at 1, "No reply needed" settles the tu
 the age, and as the ↩'s tooltip, "Likely needs a reply: 70%" (from 50%) or "May need a reply: 30%". The owed reason
 ends with the same words, so the row's tooltip and its menu's "Why it's here" say it too. A held "Reply needed" shows
 no percentage.
+
+**Expected time (`timecost.ts`).** Every inbox row that needs you also carries `estMin` — the Empirical-Bayes expected
+attention duration (read time plus `needsReply` times extra reply time, hierarchically shrunk from shape → person-graph
+neighborhood → person → conversation over the last 90 days of visits). Rows show a faint `~20s` / `~2m` tag beside the
+unread count, and the inbox shows a compact total-time bar with a `≤2m` quick filter when both quick and longer chats
+are waiting.
 
 **Calibration over time.** The chance shown is kept once per open turn at 15 minutes, 1 hour, 6 hours and 1 day of age
 (`needs_prediction`, with the table's chance beside it; a year), and checked against what you did once the 3 days are
@@ -301,7 +311,7 @@ On a row, No reply needed marks the newest message from them in each route's ope
 all. Where the open turn was not meant for you (a group's chatter, so the row API has nothing to mark), Reply needed goes
 on the row's newest message through the message endpoint, which makes a turn of its own. Reply needed is offered only
 where someone else wrote last and not in notes to self: where you wrote last nothing waits on you. The ↩ goes, or
-comes, at once; the hub folds the conversation again a few seconds later, as for your reactions. A toast offers Undo for
+comes, at once, and the hub updates the fold on the same request instead of waiting to refold the whole conversation. A toast offers Undo for
 10 s. Mail threads in the inbox have both marks the same way: No reply needed on the thread's newest message from them
 since the reply you owe began, and Reply needed, where nothing is owed, on the thread's newest message when it is someone
 else's (the hub finds it: `targetKind: 'mail'`). A person's row that holds mail (docs/mail.md "Mail as chats") marks its
@@ -697,11 +707,17 @@ from the opens of chats and mail threads alike, so chats and mail compete in one
 ### The floor and ceiling
 
 Some things can only count for a row, never against it (`FLOORED` in `rank.ts`: `formula`, `unread`, `mentions`,
-`owed`, `live`, `pinged`, `direct`, `noise`, `relationship`, `bond`, `mailTo`, `mailFlagged`, `mailKnown`, `mailBond`),
-and some can never count *for* a row (`CEILED` in `rank.ts`: `group`, `groupSize`, `chatter`, `muted`, `unreadOther`,
-`mailCc`, `mailUnknown`). When the open chance is fitted, floored weights cannot fall below the prior's and ceiled
-weights cannot rise above it (`fitSteps`, part of `FIT`). This preserves owed replies, loudness affinity, and the
-drowning penalty instead of letting collinear click features invert them. The send chance has no floor or ceiling.
+`owed`, `live`, `pinged`, `direct`, `noise`, `relationship`, `bond`, `valueEndorsed`, `mailTo`, `mailFlagged`,
+`mailKnown`, `mailBond`), and some can never count *for* a row (`CEILED` in `rank.ts`: `group`, `groupSize`,
+`chatter`, `muted`, `unreadOther`, `mailCc`, `mailUnknown`). When the open chance is fitted, floored weights cannot
+fall below the prior's and ceiled weights cannot rise above it (`fitSteps`, part of `FIT`). `valueEndorsed` feeds the
+physical attention engine's endorsed minutes directly into the ranker without unpinning legacy `TRIAGE_FEATURES`.
+This preserves owed replies, loudness affinity, and the drowning penalty instead of letting collinear click features
+invert them. The send chance has no floor or ceiling.
+
+Unread notices rated `inbox`, `show`, or `sound` also join the unified inbox (`notices/attention.ts`,
+`AttentionView.kind = 'notice'`) under the `All` filter, alongside chats, personal mail, and triaged bulk mail
+(automated invites and regularly-read newsletters).
 
 **Why.** A week of opens once taught the model that unread DMs you owe a reply in are opened less. They were at the
 top of the list anyway, so every open of something else counted against them, and a fresh DM sank to row 14.

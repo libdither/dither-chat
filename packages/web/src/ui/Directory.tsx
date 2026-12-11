@@ -1,7 +1,7 @@
 /** Every community and group in one place, full screen, in whatever order suits the moment. */
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, NETWORKS } from '@dither-chat/protocol';
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ago } from '../format.ts';
 import { activityOfSpace, allCommunities, categoriesOf, convsUnder, convTitle, folderConvs, kindLabel, memberOf, netName, placePref, railEntries, spaceUnread, sumUnread, unreadOf, visibleConv, type RailEntry } from '../model.ts';
 import { api, db, go, metaRev, pref, rev, setPrefs, toast, type DirectorySort } from '../state.ts';
@@ -9,11 +9,13 @@ import { memo, sameProps } from './memo.ts';
 import { AccountChip, Avatar, Count, Empty, Modal, NetBadge } from './bits.tsx';
 import { dragProps, dropClass } from './dnd.tsx';
 import { Icon } from './icons.tsx';
+import { Segmented } from './kit/index.ts';
 import { HeadOrb } from './Offline.tsx';
 import { dropPlace } from './Organize.tsx';
 import { openPlaceMenu } from './menus.tsx';
 import { saveThreshold, thresholdOf } from './OrganizeServers.tsx';
 import { pct, Sensitivity } from './Sensitivity.tsx';
+import './Directory.css';
 
 interface Place {
   key: string;
@@ -172,11 +174,17 @@ function PlaceCategories({ place: p, onClose }: { place: Place; onClose: () => v
                 {r?.override != null && ' · your choice'}
               </small>
             </span>
-            <span class="level-picker">
-              <button class={`chip-btn ${r?.override === true ? 'on' : ''}`} onClick={() => set(c.id, true)}>Yes</button>
-              <button class={`chip-btn ${r?.override === false ? 'on' : ''}`} onClick={() => set(c.id, false)}>No</button>
-              <button class={`chip-btn ${r?.override == null ? 'on' : ''}`} onClick={() => set(c.id, null)}>Auto{r?.override == null && yes ? ' (yes)' : ''}</button>
-            </span>
+            <Segmented
+              compact
+              aria-label={`Include in ${c.name}`}
+              value={r?.override ?? null}
+              onChange={(v) => set(c.id, v)}
+              options={[
+                { value: true as boolean | null, label: 'Yes' },
+                { value: false as boolean | null, label: 'No' },
+                { value: null as boolean | null, label: `Auto${r?.override == null && yes ? ' (yes)' : ''}` },
+              ]}
+            />
           </div>
         );
       })}
@@ -224,6 +232,9 @@ function ManageCategories({ onClose }: { onClose: () => void }) {
   );
 }
 
+const INITIAL_PLACES = 60;
+const PLACE_STEP = 60;
+
 export function DirectoryPane({ onBack }: { onBack: () => void }) {
   rev.value;
   const sort = pref('directorySort');
@@ -234,14 +245,21 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
   const [stats, setStats] = useState<P.PlaceStats>({ week: {}, mine: {} });
   const [editing, setEditing] = useState<Place | null>(null);
   const [managing, setManaging] = useState(false);
+  const [shownCount, setShownCount] = useState(INITIAL_PLACES);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     api<P.PlaceStats>('/api/directory/stats').then(setStats).catch(() => {});
   }, []);
+  useEffect(() => {
+    setShownCount(INITIAL_PLACES);
+  }, [sort, q, net, showHidden, showFrozen]);
   const week = (p: Place) => p.convs.reduce((n, c) => n + (stats.week[c.id] ?? 0), 0);
 
   const manual = sort === 'manual' && !showFrozen;
-  const base = manual ? railEntries(showHidden ? 'hidden' : 'shown').map(fromEntry) : allPlaces();
-  const frozenCount = allPlaces().filter((p) => !!p.frozen).length;
+  const placesAll = useMemo(() => allPlaces(), [rev.value]);
+  const base = manual ? railEntries(showHidden ? 'hidden' : 'shown').map(fromEntry) : placesAll;
+  const frozenCount = placesAll.filter((p) => !!p.frozen).length;
   const needle = q.trim().toLowerCase();
   const shown = base.filter((p) => {
     if (showFrozen) {
@@ -270,6 +288,30 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
     if (none.length) sections.push({ title: 'Uncategorised', places: none });
   } else sections = [{ title: null, places: sorted }];
 
+  let totalCards = 0;
+  for (const s of sections) totalCards += s.places.length;
+  const hasMore = totalCards > shownCount;
+  const visibleSections: (typeof sections[number] & { total: number })[] = [];
+  let rem = shownCount;
+  for (const s of sections) {
+    if (rem <= 0) break;
+    const slice = s.places.length <= rem ? s.places : s.places.slice(0, rem);
+    rem -= slice.length;
+    visibleSections.push({ ...s, places: slice, total: s.places.length });
+  }
+  useEffect(() => {
+    const el = moreRef.current;
+    if (!hasMore || !el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setShownCount((n) => n + PLACE_STEP);
+      },
+      { root: scrollRef.current, rootMargin: '500px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, shownCount]);
+
   return (
     <section class="pane directory">
       <header class="board-head dir-head">
@@ -287,19 +329,28 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
           <Icon name="search" size={15} />
           <input placeholder="Filter by name, topic or category" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
         </div>
-        <div class="level-picker" role="group" aria-label="Order">
-          {SORTS.map((s) => (
-            <button class={`chip-btn ${sort === s.id ? 'on' : ''}`} onClick={() => setPrefs({ directorySort: s.id })}>
-              {s.label}
-            </button>
-          ))}
-        </div>
-        <div class="level-picker" role="group" aria-label="Network">
-          {NETWORKS.map((n) => (
-            <button class={`chip-btn ${net === n ? 'on' : ''}`} onClick={() => setNet(net === n ? null : n)}>
-              <NetBadge network={n} size={14} /> {netName(n)}
-            </button>
-          ))}
+        <Segmented
+          aria-label="Order"
+          wrap
+          value={sort}
+          onChange={(s) => setPrefs({ directorySort: s })}
+          options={SORTS.map((s) => ({ value: s.id, label: s.label }))}
+        />
+        <div class="btn-row" role="group" aria-label="Network">
+          <Segmented
+            aria-label="Network filter"
+            wrap
+            value={net}
+            onChange={(n) => setNet(net === n ? null : n)}
+            options={NETWORKS.map((n) => ({
+              value: n,
+              label: (
+                <>
+                  <NetBadge network={n} size={14} /> {netName(n)}
+                </>
+              ),
+            }))}
+          />
           <button class={`chip-btn ${showHidden ? 'on' : ''}`} onClick={() => setShowHidden(!showHidden)}>
             <Icon name="eye" size={13} /> Hidden
           </button>
@@ -311,14 +362,14 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
           </button>
         </div>
       </div>
-      <div class="dir-scroll">
+      <div class="dir-scroll" ref={scrollRef}>
         {manual && <p class="set-help dir-note">Your sidebar, in order. Drag to rearrange, or hold on a phone. Add a group to it from its arrange menu.</p>}
         {!shown.length && (base.length ? <Empty icon="grid" title="Nothing matches" /> : <Empty icon="grid" title="Nothing here yet">Servers, spaces and groups show up once an account has synced them.</Empty>)}
-        {sections.map((s) => (
+        {visibleSections.map((s) => (
           <section>
             {s.title && (
               <h3 class="dir-section" style={{ '--cat': s.color ?? 'transparent' } as any}>
-                {s.network && <NetBadge network={s.network} size={16} />} {s.title} <small>{s.places.length}</small>
+                {s.network && <NetBadge network={s.network} size={16} />} {s.title} <small>{s.total}</small>
               </h3>
             )}
             <div class="dir-grid">
@@ -328,6 +379,13 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
             </div>
           </section>
         ))}
+        {hasMore && (
+          <div class="dir-more" ref={moreRef}>
+            <button class="btn small ghost" onClick={() => setShownCount((n) => n + PLACE_STEP)}>
+              Show more ({(totalCards - shownCount).toLocaleString()} left)
+            </button>
+          </div>
+        )}
       </div>
       {editing && <PlaceCategories place={editing} onClose={() => setEditing(null)} />}
       {managing && <ManageCategories onClose={() => setManaging(false)} />}

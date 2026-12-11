@@ -16,20 +16,36 @@ import type * as P from '@dither-chat/protocol';
 import { callInput, NETWORK_META, STAGE_ACTIONS, VOLUME_MAX } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { Store } from './store.ts';
-import type { Supervisor } from './supervisor.ts';
+import type { AdapterSupervisor } from './supervisor.ts';
 
 /** An adapter command as the hub sends it, before the supervisor gives it an id. */
 type CommandIn = P.AdapterCommand extends infer C ? (C extends { id: string } ? Omit<C, 'id'> : C) : never;
 
+/** Pre-open voice proxy message queue caps so a stalled voice server cannot grow memory unboundedly. */
+export const VOICE_QUEUE_MAX_MSGS = 128;
+export const VOICE_QUEUE_MAX_BYTES = 1024 * 1024;
+
 export type CallSocketData = { kind: 'call'; call?: string };
-export type VoiceSocketData = { kind: 'voice'; call: string; upstreamUrl: string; ua?: string; upstream?: WebSocket; queue: (string | Uint8Array)[] };
+export type VoiceSocketData = { kind: 'voice'; call: string; upstreamUrl: string; ua?: string; upstream?: WebSocket; queue: (string | Uint8Array)[]; queuedBytes: number };
+
+export interface CloudflareTurnConfig {
+  keyId: string;
+  apiToken: string;
+  ttlSeconds?: number;
+  /** Override base URL (tests). */
+  endpoint?: string;
+  /** Override fetch implementation (tests). */
+  fetch?: typeof fetch;
+}
 
 export interface TurnConfig {
   /** e.g. ['turn:100.64.0.10:3478?transport=udp', 'turn:100.64.0.10:3478?transport=tcp'] */
-  urls: string[];
+  urls?: string[];
   /** coturn's static-auth-secret. */
-  secret: string;
+  secret?: string;
   ttlSeconds?: number;
+  /** Cloudflare Realtime TURN (public anycast relay for devices off the tailnet). */
+  cloudflare?: CloudflareTurnConfig;
 }
 
 /** Only the network's own voice hosts. */
@@ -78,7 +94,7 @@ export class Calls {
 
   constructor(
     private store: Store,
-    private sup: Supervisor,
+    private sup: AdapterSupervisor,
     private opts: {
       turn?: TurnConfig;
       /** The account to use for a conversation: the requested one if it can see it. */
@@ -259,7 +275,8 @@ export class Calls {
       if (failed !== null) return this.rejoin(call, 'bridge', o, `Couldn't connect from this device (${failed}), so the account's connection carries the call.`);
       call.direct = s;
     }
-    const iceServers = this.iceServers(id);
+    const iceServers = await this.iceServers(id);
+    if (this.live.get(id) !== call) return; // ended while fetching TURN credentials
     // In again: the device's messages from here on are about this call.
     call.switching = false;
     send(call.ws, {
@@ -315,13 +332,44 @@ export class Calls {
     await this.connect(call, o, note);
   }
 
-  /** coturn's REST-API credentials: username "<expiry>:<call>", password base64(HMAC-SHA1(secret, username)). */
-  private iceServers(callId: string): P.IceServer[] {
+  /** Short-lived TURN credentials: Cloudflare Realtime TURN when configured, plus coturn static-auth-secret if set. */
+  private async iceServers(callId: string): Promise<P.IceServer[]> {
     const t = this.opts.turn;
-    if (!t?.urls.length || !t.secret) return [];
-    const username = `${Math.floor(Date.now() / 1000) + (t.ttlSeconds ?? 12 * 3600)}:${callId}`;
-    const credential = createHmac('sha1', t.secret).update(username).digest('base64');
-    return [{ urls: t.urls, username, credential }];
+    const out: P.IceServer[] = [];
+    if (t?.cloudflare?.keyId && t.cloudflare.apiToken) {
+      const cf = t.cloudflare;
+      const base = (cf.endpoint ?? 'https://rtc.live.cloudflare.com').replace(/\/+$/, '');
+      const ttl = cf.ttlSeconds ?? t.ttlSeconds ?? 12 * 3600;
+      const doFetch = cf.fetch ?? fetch;
+      try {
+        const res = await doFetch(`${base}/v1/turn/keys/${encodeURIComponent(cf.keyId)}/credentials/generate-ice-servers`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${cf.apiToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ ttl }),
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = (await res.json()) as { iceServers?: P.IceServer | P.IceServer[] };
+        const list = Array.isArray(data.iceServers) ? data.iceServers : data.iceServers ? [data.iceServers] : [];
+        for (const s of list) {
+          const urls = Array.isArray(s.urls) ? s.urls.filter((u): u is string => typeof u === 'string' && u.length > 0) : typeof s.urls === 'string' && s.urls ? [s.urls] : [];
+          if (!urls.length) continue;
+          out.push({
+            urls,
+            ...(typeof s.username === 'string' ? { username: s.username } : {}),
+            ...(typeof s.credential === 'string' ? { credential: s.credential } : {}),
+          });
+        }
+      } catch (e) {
+        console.warn(`calls: Cloudflare TURN credential fetch failed; falling back to local TURN if configured: ${(e as Error)?.message ?? e}`);
+      }
+    }
+    if (t?.urls?.length && t.secret) {
+      const username = `${Math.floor(Date.now() / 1000) + (t.ttlSeconds ?? 12 * 3600)}:${callId}`;
+      const credential = createHmac('sha1', t.secret).update(username).digest('base64');
+      out.push({ urls: t.urls, username, credential });
+    }
+    return out;
   }
 
   private end(call: Live, reason: string, tellAdapter: boolean) {
@@ -366,11 +414,16 @@ export class Calls {
   }
 
   /** Native user ids become hub identity ids, with the identities alongside so the device can draw them. */
-  private hubState(call: Live, st: P.CallState): P.CallState & { identities: P.IdentityView[] } {
-    const idn = (native: string) => hubId('idn', call.network, native);
+  private hubState(call: Live, st: P.CallState): P.CallState<P.HubId> & { identities: P.IdentityView[] } {
+    const idn = (native: P.NativeId) => hubId('idn', call.network, native);
     const participants = st.participants.map((p) => ({ ...p, id: idn(p.id) }));
     const video = Array.isArray(st.video) ? st.video.filter((v) => typeof v?.who === 'string' && typeof v.slot === 'string').map((v) => ({ slot: v.slot, who: idn(v.who), source: v.source === 'stream' ? ('stream' as const) : ('camera' as const) })) : undefined;
-    const self = st.self ? { ...st.self, ...(Array.isArray(st.self.watching) ? { watching: st.self.watching.filter((w) => typeof w === 'string').map(idn) } : {}) } : undefined;
+    const self = st.self
+      ? (() => {
+          const { watching, ...selfRest } = st.self;
+          return { ...selfRest, ...(Array.isArray(watching) ? { watching: watching.filter((w) => typeof w === 'string').map(idn) } : {}) };
+        })()
+      : undefined;
     return {
       conversation: call.conversation,
       participants,
@@ -391,7 +444,7 @@ export class Calls {
     if (!/^\d{1,2}$/.test(v)) return new Response('bad version', { status: 400 });
     const upstreamUrl = `wss://${call.direct.endpoint.replace(/:443$/, '')}/?v=${v}`;
     // The upstream opens in voiceOpen, once the device's socket exists.
-    const data: VoiceSocketData = { kind: 'voice', call: callId, upstreamUrl, ua: req.headers.get('user-agent') ?? undefined, queue: [] };
+    const data: VoiceSocketData = { kind: 'voice', call: callId, upstreamUrl, ua: req.headers.get('user-agent') ?? undefined, queue: [], queuedBytes: 0 };
     if (!server.upgrade(req, { data })) return new Response('upgrade failed', { status: 400 });
     return undefined;
   }
@@ -406,8 +459,15 @@ export class Calls {
     up.binaryType = 'arraybuffer';
     ws.data.upstream = up;
     up.onopen = () => {
+      if (!call.voice.has(ws)) {
+        try {
+          up.close(1000);
+        } catch {}
+        return;
+      }
       for (const m of ws.data.queue) up.send(m);
       ws.data.queue = [];
+      ws.data.queuedBytes = 0;
     };
     up.onmessage = (e) => {
       const d = typeof e.data === 'string' ? e.data : new Uint8Array(e.data as ArrayBuffer);
@@ -432,14 +492,33 @@ export class Calls {
     const call = this.live.get(ws.data.call);
     if (!call) return;
     const d = typeof msg === 'string' ? msg : new Uint8Array(msg);
-    call.bytes.up += typeof d === 'string' ? Buffer.byteLength(d) : d.byteLength;
+    const bytes = typeof d === 'string' ? Buffer.byteLength(d) : d.byteLength;
+    call.bytes.up += bytes;
     const up = ws.data.upstream;
-    if (up && up.readyState === WebSocket.OPEN) up.send(d);
-    else ws.data.queue.push(d);
+    if (up && up.readyState === WebSocket.OPEN) {
+      up.send(d);
+      return;
+    }
+    if (ws.data.queue.length >= VOICE_QUEUE_MAX_MSGS || ws.data.queuedBytes + bytes > VOICE_QUEUE_MAX_BYTES) {
+      ws.data.queue = [];
+      ws.data.queuedBytes = 0;
+      call.voice.delete(ws);
+      try {
+        up?.close(1008, 'voice proxy queue full');
+      } catch {}
+      try {
+        ws.close(1008, 'voice proxy queue full');
+      } catch {}
+      return;
+    }
+    ws.data.queue.push(d);
+    ws.data.queuedBytes += bytes;
   }
 
   voiceClose(ws: ServerWebSocket<VoiceSocketData>) {
     this.live.get(ws.data.call)?.voice.delete(ws);
+    ws.data.queue = [];
+    ws.data.queuedBytes = 0;
     try {
       ws.data.upstream?.close(1000);
     } catch {}

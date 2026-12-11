@@ -5,31 +5,20 @@
  * The rules that need no browser are in palette.ts. This is the way in and the box; a page's frame is PaletteFrame.tsx,
  * and the pages (Switcher.tsx, NewPages.tsx, AddMembers.tsx) are a chunk of their own, loaded once the app is idle.
  */
-import { signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { addRows, isLink } from '../add.ts';
 import { openersTo } from '../direct.ts';
 import { convTitle, identityName, netName } from '../model.ts';
 import { backTo, entry, paletteHeld, paletteStack, pop, push, toRoot, update, type Entry, type PageRef } from '../palette.ts';
-import { dropLayer, phone, pushLayer, slideAway, useSheetDrag } from '../phone.ts';
+import { dropLayer, isTopLayer, phone, pushLayer, slideAway, useSheetDrag } from '../phone.ts';
 import { countKey } from '../clicklog.ts';
 import { db } from '../state.ts';
+import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
 
-type Pages = typeof import('./PalettePages.tsx');
-const pages = signal<Pages | null>(null);
-let loading: Promise<Pages> | null = null;
 /** The pages' chunk: once the app is idle after it starts, or at once when the palette opens first. */
-function preloadPalette(): Promise<Pages> {
-  return (loading ??= import('./PalettePages.tsx').then(
-    (m) => (pages.value = m),
-    (e) => {
-      loading = null;
-      throw e;
-    },
-  ));
-}
+const pagesChunk = lazyChunk(() => import('./PalettePages.tsx'));
 
 const NEW_TITLE = { message: 'New message', join: 'Join a server or group', add: 'Add someone' } as const;
 
@@ -193,7 +182,7 @@ export function Palette() {
     window.addEventListener('keydown', k);
     // Ready before the first Ctrl+K, without slowing the start: once the browser has nothing else to do.
     const idle = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
-    const later = () => void preloadPalette().catch(() => {});
+    const later = () => void pagesChunk.load().catch(() => {});
     const t = idle ? idle(later, { timeout: 4000 }) : setTimeout(later, 2000);
     return () => {
       window.removeEventListener('keydown', k);
@@ -204,28 +193,34 @@ export function Palette() {
   return stack ? <PaletteBox stack={stack} /> : null;
 }
 
+let paletteLayerId = 0;
+export const isPaletteTop = () => paletteLayerId !== 0 && isTopLayer(paletteLayerId);
+
 /**
  * One history entry for the whole palette: the back button takes one page off, and the entry is made again while
  * pages are left. A navigation that takes the entry over (go()) closes it whole.
  */
-function usePaletteLayer() {
+function usePaletteLayer(box: { current: HTMLElement | null }) {
   useLayoutEffect(() => {
     let id = 0;
     let gone = false;
+    const opts = { contains: (el: Element | null) => !!el && !!box.current?.contains(el) };
+    const register = () => (paletteLayerId = id = pushLayer(onBack, opts));
     const onBack = () => {
       if (gone) return;
       const s = paletteStack.value;
       if (history.state?.layer === id || !s) return void (paletteStack.value = null);
       // A page that must not be left: the back button is taken back, the page stays.
-      if (paletteHeld.value) return void queueMicrotask(() => !gone && (id = pushLayer(onBack)));
+      if (paletteHeld.value) return void queueMicrotask(() => !gone && register());
       const next = pop(s);
       paletteStack.value = next;
       // After the popstate handler that called this has finished going through the layers.
-      if (next) queueMicrotask(() => !gone && (id = pushLayer(onBack)));
+      if (next) queueMicrotask(() => !gone && register());
     };
-    id = pushLayer(onBack);
+    register();
     return () => {
       gone = true;
+      if (paletteLayerId === id) paletteLayerId = 0;
       dropLayer(id);
     };
   }, []);
@@ -234,19 +229,18 @@ function usePaletteLayer() {
 function PaletteBox({ stack }: { stack: Entry[] }) {
   const box = useRef<HTMLDivElement>(null);
   const top = stack[stack.length - 1];
-  usePaletteLayer();
+  usePaletteLayer(box);
   // Dragged away while a page holds it: it springs back.
   useSheetDrag(box, () => (paletteHeld.value ? box.current && (box.current.style.transform = '') : closePalette()), phone.value);
   const dismiss = () => (phone.value ? slideAway(box.current, closePalette) : closePalette());
-  const m = pages.value;
-  useEffect(() => void (m || preloadPalette().catch(() => {})), []);
+  const { mod: m } = pagesChunk.use();
   // The keys are the palette's while it is open: a page behind it that takes the focus as it loads (a conversation's
   // message box) gives it back. Toasts, menus and other layers keep theirs.
   useEffect(() => {
     const f = (ev: FocusEvent) => {
       const b = box.current;
       const t = ev.target as Element | null;
-      if (!b || !t || b.contains(t) || t.closest?.('.toast, .toasts, .cm, .sheet-layer, .viewer, .fviewer, .modal-backdrop:not(.palette-back)')) return;
+      if (!b || !t || b.contains(t) || !isPaletteTop() || t.closest?.('[data-overlay]:not(.palette-back), .toast, .toasts, .cm, .sheet-layer, .viewer, .fviewer, .modal-backdrop:not(.palette-back)')) return;
       // On a phone the box itself: no keyboard unasked.
       ((!phone.value && b.querySelector<HTMLElement>('.palette-input:not(:disabled)')) || b).focus({ preventScroll: true });
     };
@@ -254,7 +248,7 @@ function PaletteBox({ stack }: { stack: Entry[] }) {
     return () => document.removeEventListener('focusin', f);
   }, []);
   return (
-    <div class="modal-backdrop switcher-back palette-back" onClick={(e) => e.target === e.currentTarget && dismiss()}>
+    <div class="modal-backdrop switcher-back palette-back" data-overlay="" onClick={(e) => e.target === e.currentTarget && dismiss()}>
       <div ref={box} class={`switcher palette ${paletteHeld.value ? 'held' : ''}`} role="dialog" aria-modal="true" aria-label={top.title} data-page={top.kind} data-depth={stack.length} data-track-area="palette" tabIndex={-1}>
         <div class="sheet-grip" aria-hidden="true" />
         {m ? <m.PageOf key={top.id} e={top} /> : <Loading inline label="Loading…" />}

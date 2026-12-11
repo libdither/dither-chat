@@ -233,7 +233,8 @@ export class Journal {
 
   /** Drop what is too old or too much. Everything before the newest dropped row is then out of reach. */
   prune(now = Date.now(), keepMs = KEEP_MS, keepRows = KEEP_ROWS) {
-    const byAge = (this.db.query('SELECT MAX(seq) AS s FROM sync_change WHERE at < ?').get(now - keepMs) as { s: number | null }).s;
+    // `+seq` disables SQLite's reverse-scan of sync_change_seq for MAX(seq) so it uses sync_change_at (at < ?).
+    const byAge = (this.db.query('SELECT MAX(+seq) AS s FROM sync_change WHERE at < ?').get(now - keepMs) as { s: number | null }).s;
     const n = (this.db.query('SELECT COUNT(*) AS n FROM sync_change').get() as { n: number }).n;
     const byCount = n > keepRows ? (this.db.query('SELECT seq AS s FROM sync_change ORDER BY seq LIMIT 1 OFFSET ?').get(n - keepRows - 1) as { s: number }).s : null;
     const cut = Math.max(byAge ?? 0, byCount ?? 0);

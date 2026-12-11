@@ -148,7 +148,7 @@ describe('the suggested layout', () => {
     const inner = alt.items.filter((i) => i.kind === 'folder').map((i) => after.find((f) => f.id === i.id)!.name);
     expect(inner).toEqual(expect.arrayContaining(['Lakeside', 'Ashford']));
     // Folders first, then its loose servers; nothing deeper than one level.
-    expect(alt.items.findIndex((i) => i.kind === 'space')).toBeGreaterThan(alt.items.findLastIndex((i) => i.kind === 'folder'));
+    expect(alt.items.findIndex((i) => i.kind === 'space')).toBeGreaterThan(alt.items.map((i) => i.kind).lastIndexOf('folder'));
     for (const f of after) if (alt.items.some((i) => i.kind === 'folder' && i.id === f.id)) expect(f.items.every((i) => i.kind !== 'folder')).toBe(true);
   });
 

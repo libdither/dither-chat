@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keysLine, mergePayload, parseKeys } from '@dither-chat/approvals';
+import { keysLine, mergePayload, parseKeys, policyPayload } from '@dither-chat/approvals';
 import { verifyAnswer, type RequestView } from '../../approvals/src/client.ts';
 import { FakeDevice } from '../../approvals/test/helpers.ts';
 import { type ApprovalDevice, type ApprovalLink, Approvals, type DeviceAnswer } from '../src/approvals.ts';
@@ -219,6 +219,16 @@ describe('answers', () => {
     const items = ((await (await call(tokenB, 'GET', '/api/approvals?topic=r%3Areview%2Fx')).json()) as any).items;
     expect(items.map((x: any) => x.id)).toEqual([r.id]);
   });
+
+  test('a standing policy may last up to a year while other requests cap at a week', () => {
+    const payload = policyPayload({ name: 'app-bump', repo: 'r', target: 'main', paths: ['pkgs/app.nix'], lines: ['^version = .*$'], maxLines: 4 });
+    const policy = approvals.create({ asker: 'policy-asker', kinds: ['policy'] }, { kind: 'policy', title: 'Standing policy', payload, expiresIn: 365 * 86_400 });
+    expect(policy.expires - policy.created).toBe(365 * 86_400 * 1000);
+    const over = approvals.create({ asker: 'policy-asker', kinds: ['policy'] }, { kind: 'policy', title: 'Standing policy', payload, expiresIn: 500 * 86_400 });
+    expect(over.expires - over.created).toBe(365 * 86_400 * 1000);
+    const oneOff = approvals.create({ asker: 'policy-asker', kinds: ['deploy'] }, { kind: 'deploy', title: 'Deploy', expiresIn: 365 * 86_400 });
+    expect(oneOff.expires - oneOff.created).toBe(7 * 86_400 * 1000);
+  });
 });
 
 describe('dither-ask', () => {
@@ -257,5 +267,136 @@ describe('dither-ask', () => {
     expect(await r.exited).toBe(76);
     const bad = ask(['request', '--kind', 'merge', '--title', 'x']);
     expect(await bad.exited).toBe(64);
+  });
+
+  test('dither-ask card requests phone approval and verifies the signed payload', async () => {
+    const cardTokenFile = join(dir, 'card.token');
+    writeFileSync(cardTokenFile, approvals.askers.add('card-cli', ['card']));
+    const n = link.asked.length;
+    const p = Bun.spawn(
+      [
+        'bun',
+        CLI,
+        'card',
+        '--account',
+        'acc_demo1234',
+        '--op',
+        'create',
+        '--memo',
+        'Acme Storage',
+        '--type',
+        'MERCHANT_LOCKED',
+        '--limit',
+        '5',
+        '--duration',
+        'MONTHLY',
+        '--reason',
+        'Off-site backup',
+        '--wait',
+        '30',
+        '--keys',
+        keysFile,
+        '--url',
+        base,
+        '--token-file',
+        cardTokenFile,
+      ],
+      { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, DITHER_ASK_URL: '', DITHER_ASK_TOKEN_FILE: '' } },
+    );
+    const id = await next(n);
+    await phoneAnswers(id, 'approve');
+    expect(await p.exited).toBe(0);
+    const j = JSON.parse(await new Response(p.stdout).text());
+    expect(j).toMatchObject({ id, kind: 'card', state: 'answered', action: 'approve', signed: true, verified: true });
+    expect(j.payload).toContain('dither-card-v1');
+    expect(j.payload).toContain('limit-cents 500');
+  });
+});
+
+describe('approval chats & mirroring', () => {
+  test('groups approvals by source chat (alerts as Alerts, mirrored accounts asks as Accounts), enforces requirePhone, and marks alerts read', async () => {
+    // 1. Alert lands in the Alerts chat (`apv_chat:alerts`) as unread until read.
+    const alertRes = await call(tokenA, 'POST', '/api/approvals', { kind: 'alert', title: 'Disk at 85%', body: 'Clean caches soon', urgency: 'normal' });
+    expect(alertRes.status).toBe(201);
+    const alert = (await alertRes.json()) as any;
+    expect(alert.chatId).toBe('apv_chat:alerts');
+    expect(alert.chatName).toBe('Alerts');
+
+    // 2. Manager-originated mirrored ask (e.g. guarded button press with screenshot preview) lands in Accounts chat.
+    const now = Date.now();
+    const pressId = `apv_${Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('base64url')}`;
+    const pressAsk = `dither-approval-v1\nid ${pressId}\nkind press\nasker accounts\ncreated ${now}\nexpires ${now + 60_000}\npayload-sha256 ${'a'.repeat(64)}\ndisplay-sha256 ${'b'.repeat(64)}\n`;
+    const mirrored = approvals.mirrored({
+      id: pressId,
+      ask: pressAsk,
+      display: {
+        kind: 'press',
+        asker: 'accounts',
+        title: 'Press Create on dash.example.com',
+        body: 'Create relay app',
+        payload: '',
+        urgency: 'high',
+        actions: [
+          { id: 'approve', label: 'Press button', needs: 'signed' },
+          { id: 'deny', label: 'Deny', needs: 'any' },
+        ],
+        image: { mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' },
+      },
+      expiresAt: now + 60_000,
+    });
+    expect(mirrored).toMatchObject({ id: pressId, chatId: 'apv_chat:accounts', chatName: 'Accounts', external: true, requirePhone: false });
+    expect(mirrored?.image?.mime).toBe('image/png');
+
+    // 3. Phone-only mirrored ask rejects laptop intent with 409.
+    const cardId = `apv_${Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('base64url')}`;
+    const cardAsk = `dither-approval-v1\nid ${cardId}\nkind fillcard\nasker accounts\ncreated ${now}\nexpires ${now + 60_000}\npayload-sha256 ${'a'.repeat(64)}\ndisplay-sha256 ${'b'.repeat(64)}\n`;
+    approvals.mirrored({
+      id: cardId,
+      ask: cardAsk,
+      display: {
+        kind: 'fillcard',
+        asker: 'accounts',
+        title: 'Fill card on billing.example.com',
+        body: 'Fill virtual card',
+        payload: '',
+        urgency: 'high',
+        actions: [
+          { id: 'approve', label: 'Fill card', needs: 'signed' },
+          { id: 'deny', label: 'Deny', needs: 'any' },
+        ],
+      },
+      expiresAt: now + 60_000,
+      requirePhone: true,
+    });
+    link.desk = true;
+    await expect(approvals.pageAnswer(cardId, 'approve', null)).rejects.toThrow('requires your phone');
+    // Denying from page still works on a phone-only ask.
+    expect(await approvals.pageAnswer(cardId, 'deny', 'not now')).toEqual({ answered: true, signing: false });
+    expect(approvals.get(cardId)).toMatchObject({ state: 'answered', action: 'deny', message: 'not now' });
+    link.desk = false;
+
+    // 4. GET /api/approvals/chats lists grouped chats; GET /api/approvals/chats/:slug returns chronological messages.
+    const chatsRes = await call(serviceToken, 'GET', '/api/approvals/chats');
+    expect(chatsRes.status).toBe(200);
+    const chatsBody = (await chatsRes.json()) as any;
+    expect(chatsBody.chats.some((c: any) => c.id === 'apv_chat:alerts' && c.unread >= 1)).toBe(true);
+    expect(chatsBody.chats.some((c: any) => c.id === 'apv_chat:accounts' && c.waiting === 1)).toBe(true);
+
+    const accItemsRes = await call(serviceToken, 'GET', '/api/approvals/chats/accounts');
+    expect(accItemsRes.status).toBe(200);
+    const accItems = (await accItemsRes.json()) as any;
+    expect(accItems.items.map((x: any) => x.id)).toContain(pressId);
+
+    // 5. Marking Alerts read clears unread count and triggers notices.read.
+    const readRes = await call(serviceToken, 'POST', '/api/approvals/chats/alerts/read');
+    expect(readRes.status).toBe(200);
+    expect(((await readRes.json()) as any).read).toBeGreaterThanOrEqual(1);
+    expect(read).toContain(alert.id);
+    const chatsAfter = (await (await call(serviceToken, 'GET', '/api/approvals/chats')).json()) as any;
+    expect(chatsAfter.chats.find((c: any) => c.id === 'apv_chat:alerts')?.unread).toBe(0);
+
+    // 6. Mirrored ended event closes waiting ask cleanly.
+    expect(approvals.ended({ id: pressId, outcome: 'expired' })).toBe(true);
+    expect(approvals.get(pressId)?.state).toBe('expired');
   });
 });

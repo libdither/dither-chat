@@ -1,15 +1,19 @@
 /**
- * The hub out of reach for a while (docs/sync.md, "Quiet"): never a bar over what is under it. The logo's own sphere
- * turns in amber where the rail's logo is, or, on a phone page that covers the rail, at the start of its header's
- * buttons; the row over the message box ends with what happens to a send; a tap on the orb says since when, and tries
- * again at once. All of it goes the moment the hub answers.
+ * Quiet status indicators in the rail logo and phone headers (docs/sync.md, "Quiet"): never a bar over what is under
+ * it. Out of reach, the logo's own sphere turns in amber; when a new version is waiting or switching, an accent
+ * indicator appears in the exact same places. A tap opens an anchored popover: for offline, since when and Try now;
+ * for an update, how long switches usually take on this device, why it waited, a Switch now button, and a live progress
+ * bar while switching.
  */
 import { computed, signal } from '@preact/signals';
-import { createPortal } from 'preact';
+import { createPortal, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { stamp } from '../format.ts';
-import { phone, useLayer } from '../phone.ts';
+import { phone, useLayer, useOverlay } from '../phone.ts';
+import { applyUpdate, forceReload, setUpdatePopoverOpen, updateUi } from '../pwa.ts';
 import { connected, offlineSince, pending, restarting, tryNow, unreachable } from '../state.ts';
+import { AUTO_MAX_MS, formatSwitchEta, formatSwitchTook, switchProgress } from '../update.ts';
+import { Icon } from './icons.tsx';
 import { DitherOrb } from './Loader.tsx';
 
 /**
@@ -18,12 +22,34 @@ import { DitherOrb } from './Loader.tsx';
  */
 export const offline = computed(() => !restarting.value && (unreachable.value || (!connected.value && pending.value.some((x) => x.queued))));
 
-/** The orb whose popover is open, which it hangs from. */
-const popFrom = signal<HTMLElement | null>(null);
+/** A new version is waiting or mid-switch, and offline/restarting is not taking the slot. */
+export const updateNotice = computed(() => {
+  if (offline.value || restarting.value) return false;
+  const p = updateUi.value.phase;
+  return p === 'ready' || p === 'activating' || p === 'reloading' || p === 'finishing';
+});
 
-/** A click on an orb: its popover, or closed again. */
+/** True while an update switch is actively in flight (activating, reloading, or finishing after reload). */
+export const updateSwitching = computed(() => {
+  const p = updateUi.value.phase;
+  return p === 'activating' || p === 'reloading' || p === 'finishing';
+});
+
+/** The orb whose offline popover is open, which it hangs from. */
+const popFrom = signal<HTMLElement | null>(null);
+/** The button/orb whose update popover is open, which it hangs from. */
+const updatePopFrom = signal<HTMLElement | null>(null);
+
+/** A click on an offline orb: its popover, or closed again. */
 export function toggleOfflinePop(from: HTMLElement) {
+  updatePopFrom.value = null;
   popFrom.value = popFrom.value === from ? null : from;
+}
+
+/** A click on an update indicator (rail logo, phone header orb, or inbox status): its popover, or closed again. */
+export function toggleUpdatePop(from: HTMLElement) {
+  popFrom.value = null;
+  updatePopFrom.value = updatePopFrom.value === from ? null : from;
 }
 
 /** The loader's turning sphere (Loader.tsx), slower and in amber: a state, not a wait. Still under reduced motion. */
@@ -31,21 +57,45 @@ export function OfflineOrb({ size }: { size: number }) {
   return <DitherOrb size={size} appear={false} class="offline-orb" />;
 }
 
-/** On a phone page that covers the rail: the orb, first of its header's buttons. Nothing anywhere else. */
+/** The loader's turning sphere in accent while switching versions. */
+export function UpdateOrb({ size }: { size: number }) {
+  return <DitherOrb size={size} appear={false} class="update-orb" />;
+}
+
+/** On a phone page that covers the rail: the offline or update indicator, first of its header's buttons. */
 export function HeadOrb() {
   const self = useRef<HTMLButtonElement>(null);
-  if (!offline.value || !phone.value) return null;
+  if (!phone.value) return null;
+  if (offline.value) {
+    return (
+      <button
+        ref={self}
+        class="head-orb"
+        data-track="offline orb"
+        aria-label="Can't reach the hub"
+        aria-haspopup="dialog"
+        aria-expanded={!!popFrom.value && popFrom.value === self.current}
+        onClick={(e) => toggleOfflinePop(e.currentTarget)}
+      >
+        <OfflineOrb size={18} />
+      </button>
+    );
+  }
+  if (!updateNotice.value) return null;
+  const switching = updateSwitching.value;
+  const eta = formatSwitchEta(updateUi.value.usualMs);
   return (
     <button
       ref={self}
-      class="head-orb"
-      data-track="offline orb"
-      aria-label="Can't reach the hub"
+      class={`head-orb update ${switching ? 'switching' : ''}`}
+      data-track="update orb"
+      data-update-trigger=""
+      aria-label={switching ? 'Switching to new version' : eta ? `New version ready (${eta})` : 'New version ready'}
       aria-haspopup="dialog"
-      aria-expanded={!!popFrom.value && popFrom.value === self.current}
-      onClick={(e) => toggleOfflinePop(e.currentTarget)}
+      aria-expanded={!!updatePopFrom.value && updatePopFrom.value === self.current}
+      onClick={(e) => toggleUpdatePop(e.currentTarget)}
     >
-      <OfflineOrb size={18} />
+      {switching ? <UpdateOrb size={18} /> : <Icon name="refresh" size={16} />}
     </button>
   );
 }
@@ -64,60 +114,95 @@ export function OfflineNote() {
   );
 }
 
-/** The popover, for App: drawn on the body, so no sliding card can clip or carry it. */
+/** The status popovers, for App: drawn on the body, so no sliding card can clip or carry them. */
 export function OfflineLayer() {
-  const from = popFrom.value;
-  const shown = offline.value && !!from?.isConnected;
+  const offFrom = popFrom.value;
+  const offShown = offline.value && !!offFrom?.isConnected;
+  const updFrom = updatePopFrom.value;
+  const updShown = !offline.value && !restarting.value && updateUi.value.phase !== 'idle' && !!updFrom?.isConnected;
   useEffect(() => {
-    if (!shown && from) popFrom.value = null;
+    if (!offShown && offFrom) popFrom.value = null;
+    if (!updShown && updFrom) updatePopFrom.value = null;
   });
-  if (!shown) return null;
-  return <OfflinePop from={from!} onClose={() => (popFrom.value = null)} />;
+  if (offShown) return <OfflinePop from={offFrom!} onClose={() => (popFrom.value = null)} />;
+  if (updShown) return <UpdatePop from={updFrom!} onClose={() => (updatePopFrom.value = null)} />;
+  return null;
+}
+
+/** Anchor a status popover beside a rail button, under an inbox status button, or under a right-aligned header orb. */
+function placeAnchor(from: HTMLElement): { left: number; top: number; width: number } {
+  const b = from.getBoundingClientRect();
+  const width = Math.min(272, innerWidth - 24);
+  const clamp = (v: number, max: number) => Math.max(12, Math.min(v, max));
+  if (from.closest('.rail')) return { left: b.right + 8, top: clamp(b.top, innerHeight - 180), width };
+  if (from.closest('.inbox-head')) return { left: clamp(b.left, innerWidth - width - 12), top: b.bottom + 6, width };
+  return { left: clamp(b.right - width, innerWidth - width - 12), top: b.bottom + 6, width };
+}
+
+/** Shared anchored popover shell for offline and update dialogs (Escape, click-outside, phone back). */
+function StatusPop({
+  from,
+  onClose,
+  labelledBy,
+  class: cls,
+  attrs,
+  children,
+}: {
+  from: HTMLElement;
+  onClose: () => void;
+  labelledBy: string;
+  class?: string;
+  attrs?: Record<string, string | undefined>;
+  children: ComponentChildren;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: 12, top: 12, width: 272 });
+  const close = () => {
+    if (box.current?.contains(document.activeElement)) from.focus({ preventScroll: true });
+    onClose();
+  };
+  const onPhone = phone.value;
+  useOverlay(close, box, !onPhone);
+  useLayoutEffect(() => {
+    const place = () => setPos(placeAnchor(from));
+    const down = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!box.current?.contains(t) && !from.contains(t)) onClose();
+    };
+    place();
+    document.addEventListener('pointerdown', down, true);
+    window.addEventListener('resize', place);
+    return () => {
+      document.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('resize', place);
+    };
+  }, [from]);
+  return createPortal(
+    <div
+      class={cls ? `offline-pop ${cls}` : 'offline-pop'}
+      data-overlay=""
+      {...attrs}
+      ref={box}
+      role="dialog"
+      aria-labelledby={labelledBy}
+      style={{ left: `${pos.left}px`, top: `${pos.top}px`, width: `${pos.width}px` }}
+    >
+      {onPhone && <BackCloses onClose={close} box={box} />}
+      {children}
+    </div>,
+    document.body,
+  );
 }
 
 /** What an hour a time was, as a sentence goes on: "6:01 PM", "yesterday 6:01 PM", "Tue 6:01 PM". */
 const sinceLabel = (t: number) => stamp(t).replace(/^Yesterday/, 'yesterday');
 
 function OfflinePop({ from, onClose }: { from: HTMLElement; onClose: () => void }) {
-  const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const [trying, setTrying] = useState(false);
   const [missed, setMissed] = useState(false);
-  const [, relayout] = useState(0);
-  const close = () => {
-    if (box.current?.contains(document.activeElement)) from.focus({ preventScroll: true });
-    onClose();
-  };
-  // Esc, a click anywhere else, and on a phone its back button close it. A click on the orb itself toggles it. Listening
-  // from the moment it is drawn (a layout effect, not one after the next paint), so an Esc right away is not missed.
-  useLayoutEffect(() => {
-    const down = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if (!box.current?.contains(t) && !from.contains(t)) onClose();
-    };
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      close();
-    };
-    const resize = () => relayout((n) => n + 1);
-    document.addEventListener('pointerdown', down, true);
-    window.addEventListener('keydown', key, true);
-    window.addEventListener('resize', resize);
-    return () => {
-      document.removeEventListener('pointerdown', down, true);
-      window.removeEventListener('keydown', key, true);
-      window.removeEventListener('resize', resize);
-    };
-  }, [from]);
   useLayoutEffect(() => button.current?.focus({ preventScroll: true }), []);
   const since = offlineSince();
-  const b = from.getBoundingClientRect();
-  const width = Math.min(272, innerWidth - 24);
-  const clamp = (v: number, max: number) => Math.max(12, Math.min(v, max));
-  // Beside the rail's orb; under a header's, its right edge on the orb's.
-  const [left, top] = from.closest('.rail') ? [b.right + 8, clamp(b.top, innerHeight - 160)] : [clamp(b.right - width, innerWidth - width - 12), b.bottom + 6];
   const again = async () => {
     setTrying(true);
     setMissed(false);
@@ -126,9 +211,8 @@ function OfflinePop({ from, onClose }: { from: HTMLElement; onClose: () => void 
     // The hub did not answer this try either; the app goes on trying by itself. (One that answered closes all this.)
     setMissed(!answered);
   };
-  return createPortal(
-    <div class="offline-pop" ref={box} role="dialog" aria-labelledby="offline-pop-title" style={{ left: `${left}px`, top: `${top}px`, width: `${width}px` }}>
-      {phone.value && <BackCloses onClose={onClose} />}
+  return (
+    <StatusPop from={from} onClose={onClose} labelledBy="offline-pop-title">
       <b id="offline-pop-title">Can't reach the hub</b>
       <p>
         {since !== null && `Since ${sinceLabel(since)}. `}Showing what this device kept; messages you send go out when it's back.
@@ -139,13 +223,95 @@ function OfflinePop({ from, onClose }: { from: HTMLElement; onClose: () => void 
         </button>
         {missed && !trying && <span class="offline-pop-missed">No answer yet</span>}
       </div>
-    </div>,
-    document.body,
+    </StatusPop>
+  );
+}
+
+function UpdatePop({ from, onClose }: { from: HTMLElement; onClose: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [now, setNow] = useState(Date.now);
+  const u = updateUi.value;
+  const switching = u.phase === 'activating' || u.phase === 'reloading' || u.phase === 'finishing';
+  useEffect(() => {
+    setUpdatePopoverOpen(true);
+    return () => setUpdatePopoverOpen(false);
+  }, []);
+  useEffect(() => {
+    if (!switching) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 100);
+    return () => clearInterval(t);
+  }, [switching]);
+  useLayoutEffect(() => button.current?.focus({ preventScroll: true }), []);
+
+  const eta = formatSwitchEta(u.usualMs);
+  const elapsed = u.startedAt !== null ? Math.max(0, now - u.startedAt) : 0;
+  const prog = switchProgress(elapsed, u.usualMs, u.phase);
+  const callWarn = u.inCall ? "You're in a call — switching now will interrupt it." : u.ringing ? 'A call is ringing — switching now will interrupt it.' : null;
+  const title =
+    u.phase === 'activating'
+      ? u.stalled
+        ? 'Taking longer than usual'
+        : 'Switching version…'
+      : u.phase === 'reloading'
+        ? 'Reloading…'
+        : u.phase === 'finishing'
+          ? 'Finishing update…'
+          : u.phase === 'done'
+            ? 'New version active'
+            : 'New version ready';
+
+  return (
+    <StatusPop from={from} onClose={onClose} labelledBy="update-pop-title" class="update-pop" attrs={{ 'data-update-pop': '', 'data-update-phase': u.phase }}>
+      <b id="update-pop-title">{title}</b>
+      {u.phase === 'ready' && (
+        <>
+          <p>
+            {eta ? `Usually takes ${eta} on this device.` : "First switch on this device — we'll time it for next time."}
+            {u.usualMs !== null && u.usualMs >= AUTO_MAX_MS
+              ? ' Waits for you when switches take 2 s or more.'
+              : u.waitReasons.length > 0
+                ? ` Waiting while: ${u.waitReasons.join(', ')}.`
+                : ''}
+          </p>
+          {callWarn && <p class="update-pop-warn">{callWarn}</p>}
+          <div class="offline-pop-foot">
+            <button class="btn primary small" ref={button} data-track="update: switch now" data-update-switch="" onClick={applyUpdate}>
+              {callWarn ? 'Switch anyway' : 'Switch now'}
+            </button>
+          </div>
+        </>
+      )}
+      {switching && (
+        <>
+          <div class="update-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(prog * 100)}>
+            <div class="update-progress-fill" style={{ transform: `scaleX(${prog})` }} />
+          </div>
+          <p class="update-pop-meta">
+            {formatSwitchTook(elapsed)}
+            {eta ? ` · usually ${eta}` : ''}
+          </p>
+          {u.stalled && <p class="update-pop-warn">The update is taking longer than usual to activate.</p>}
+          <div class="offline-pop-foot">
+            {u.stalled ? (
+              <button class="btn primary small" ref={button} data-track="update: reload anyway" data-update-reload-anyway="" onClick={forceReload}>
+                Reload anyway
+              </button>
+            ) : (
+              <button class="btn primary small" disabled>
+                Switching…
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {u.phase === 'done' && <p>{u.lastDurationMs !== null ? `Switched in ${formatSwitchTook(u.lastDurationMs)}.` : 'Up to date.'}</p>}
+    </StatusPop>
   );
 }
 
 /** A phone's back button closes the popover before it leaves the page (phone.ts layers). */
-function BackCloses({ onClose }: { onClose: () => void }) {
-  useLayer(onClose);
+function BackCloses({ onClose, box }: { onClose: () => void; box: { current: HTMLElement | null } }) {
+  useLayer(onClose, box);
   return null;
 }

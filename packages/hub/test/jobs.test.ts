@@ -202,7 +202,7 @@ describe('index jobs', () => {
     guild(store, acc, 'g1', 'One', ['a'], 0);
     guild(store, acc, 'g2', 'Two', ['b', 'c'], 0);
     store.ingest(acc, { t: 'conversation', conversation: { nativeId: 't1', shape: 'thread', name: 'a thread', parentConversation: 'a' } });
-    store.setFolders([{ id: 'fld_x', name: 'Work', items: [{ kind: 'space', id: hub(store, 'discord', 'space', 'g1') }, { kind: 'space', id: hub(store, 'discord', 'space', 'g2') }] }]);
+    store.setFolders([{ id: 'fld_x', name: 'Work', icon: null, color: null, items: [{ kind: 'space', id: hub(store, 'discord', 'space', 'g1') }, { kind: 'space', id: hub(store, 'discord', 'space', 'g2') }] }]);
     const jobs = new Jobs(store, { online: () => false, command: async () => null });
     const places = jobs.places('folder', 'fld_x');
     expect(places.conversations.length).toBe(4);

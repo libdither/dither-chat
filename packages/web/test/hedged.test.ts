@@ -3,7 +3,7 @@
  * another connection while none answers (docs/sync.md, "A bad link"). The browser run is scripts/verify-link.ts.
  */
 import { expect, test } from 'bun:test';
-import { hedged, hubFetch } from '../src/api.ts';
+import { api, hedged, hubFetch } from '../src/api.ts';
 
 /** An ask whose tries are held until the test answers them; each fails when its signal aborts, as fetch does. */
 function asks() {
@@ -122,6 +122,38 @@ test("hubFetch: a request asked for already (index.html's bootstrap) is read, no
     expect(quiet).toBeInstanceOf(TypeError);
     expect(quiet.message).toMatch(/did not answer/);
     expect(aborted).toBe(1);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test('api: truncated or invalid JSON with application/json content-type throws a clean error instead of raw SyntaxError', async () => {
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === '/bad-200') return new Response('{"truncated":', { status: 200, headers: { 'content-type': 'application/json' } });
+      if (path === '/bad-502') return new Response('<html>502 Bad Gateway</html>', { status: 502, headers: { 'content-type': 'application/json' } });
+      if (path === '/empty-json') return new Response('', { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response('plain log output', { status: 200, headers: { 'content-type': 'text/plain' } });
+    },
+  });
+  try {
+    const base = `http://127.0.0.1:${server.port}`;
+    const err200 = await api(`${base}/bad-200`).catch((e) => e);
+    expect(err200).toBeInstanceOf(Error);
+    expect(err200.message).toMatch(/invalid JSON.*200/);
+    expect(err200.status).toBe(200);
+    expect(err200.cause).toBeInstanceOf(SyntaxError);
+
+    const err502 = await api(`${base}/bad-502`).catch((e) => e);
+    expect(err502).toBeInstanceOf(Error);
+    expect(err502.message).toMatch(/invalid JSON.*502/);
+    expect(err502.status).toBe(502);
+
+    expect(await api(`${base}/empty-json`)).toBeNull();
+    expect(await api(`${base}/plain`)).toBe('plain log output');
   } finally {
     server.stop(true);
   }

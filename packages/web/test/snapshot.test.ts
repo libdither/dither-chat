@@ -1,14 +1,16 @@
 /** src/snapshot.ts: what the start-up snapshot keeps, and its caps. Kept message pages: keptpages.test.ts. IndexedDB itself: docs/android.md's measurements. */
 import { expect, mock, test } from 'bun:test';
+import { IDBFactory } from 'fake-indexeddb';
 import { stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
-const { buildRest, compactEdges, mailRest, MAX_MAIL_BODIES, MAX_MAIL_CHARS, saveDelay, SAVE_WITHIN_MS } = await import('../src/snapshot.ts');
+const { buildRest, compactEdges, dropPages, dropSnapshot, mailRest, MAX_MAIL_BODIES, MAX_MAIL_CHARS, persistNow, readSnapshot, resetSnapshotForTest, saveDelay, SAVE_WITHIN_MS } = await import('../src/snapshot.ts');
+const { db: storeDb, loaded } = await import('../src/store.ts');
+const { changed } = await import('../src/versions.ts');
 const { applyBootstrapTo, emptyDb } = await import('../src/syncmodel.ts');
 
 const msg = (id: string, ts: number, extra: Record<string, unknown> = {}): any => ({ id, conversationId: 'c', ts, authorId: `idn_${id}`, body: 'x', replyToId: null, reactions: [], attachments: [], embeds: [], ...extra });
-const tl = (key: string, n: number, extra: Record<string, unknown> = {}): any => ({ key, messages: Array.from({ length: n }, (_, i) => msg(`${key}-${i}`, i)), hasMore: true, loading: false, ...extra });
-const ids = new Map([['idn_a-59', { id: 'idn_a-59' }], ['idn_q', { id: 'idn_q' }], ['idn_r', { id: 'idn_r' }], ['idn_unused', { id: 'idn_unused' }]] as any);
+const ids = new Map<string, any>([['idn_a-59', { id: 'idn_a-59' }], ['idn_q', { id: 'idn_q' }], ['idn_r', { id: 'idn_r' }], ['idn_unused', { id: 'idn_unused' }]]);
 
 test('the inbox brings along what its messages quote and who reacted; kept pages are not in the rest', () => {
   const quoted = new Map([['q', msg('q', 0)]]) as any;
@@ -68,4 +70,44 @@ test("the bootstrap written again keeps the hub's compact edges, and reads back 
   const sorted = (m: Map<string, any[]>) => [...m].map(([k, es]) => [k, es.map((e) => JSON.stringify(e)).sort()]).sort();
   expect(sorted(after.children)).toEqual(sorted(before.children));
   expect(sorted(after.parents)).toEqual(sorted(before.parents));
+});
+
+test('persistNow single-flight guard prevents back-to-back visibilitychange + pagehide from duplicating bootstrap serialization', async () => {
+  await resetSnapshotForTest();
+  if (!globalThis.indexedDB) (globalThis as any).indexedDB = new IDBFactory();
+  await dropSnapshot();
+  await dropPages();
+  Object.assign(storeDb, emptyDb());
+  loaded.value = true;
+  changed('meta');
+
+  const realStringify = JSON.stringify;
+  let bootstrapSerializations = 0;
+  JSON.stringify = ((v: unknown, ...rest: unknown[]) => {
+    if (v && typeof v === 'object' && 'conversations' in v && 'spaces' in v) bootstrapSerializations++;
+    return (realStringify as (...a: unknown[]) => string)(v, ...rest);
+  }) as typeof JSON.stringify;
+
+  try {
+    const p1 = persistNow(true);
+    const p2 = persistNow(true);
+    expect(p2).toBe(p1);
+    await p1;
+    expect(bootstrapSerializations).toBe(1);
+    const saved = await readSnapshot();
+    expect(saved).not.toBeNull();
+
+    // Once the in-flight save settles, a later change can persist again.
+    changed('meta');
+    const p3 = persistNow(true);
+    expect(p3).not.toBe(p1);
+    await p3;
+    expect(bootstrapSerializations).toBe(2);
+  } finally {
+    JSON.stringify = realStringify;
+    loaded.value = false;
+    await dropSnapshot();
+    await dropPages();
+    await resetSnapshotForTest();
+  }
 });

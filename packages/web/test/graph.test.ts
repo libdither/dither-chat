@@ -20,24 +20,22 @@ import {
 
 function fixture(): { graph: P.PeopleGraph; time: P.GraphTime } {
   const graph: P.PeopleGraph = {
-    accounts: [
-      { id: 'acc-d', network: 'discord', label: 'd', color: '#5865F2' },
-      { id: 'acc-s', network: 'signal', label: 's', color: '#3A76F0' },
-    ],
+    members: true,
+    accounts: ['acc-d', 'acc-s'],
     me: { name: 'You' },
     people: [
-      { id: 'p-alice', name: 'Alice', networks: ['discord', 'signal'], dm: [0, 1], friend: [0], places: 2 },
-      { id: 'p-bob', name: 'Bob', networks: ['discord'], dm: [0], friend: [], places: 1 },
-      { id: 'p-cara', name: 'Cara', networks: ['discord'], dm: [], friend: [], places: 1 },
-      { id: 'p-dan', name: 'Dan', networks: ['signal'], dm: [1], friend: [1], places: 1 },
-      { id: 'p-erin', name: 'Erin', networks: ['discord'], dm: [], friend: [], places: 1 },
-      { id: 'p-oneway', name: 'OneWay', networks: ['discord'], dm: [0], friend: [], places: 0 },
+      { id: 'p-alice', name: 'Alice', networks: ['discord', 'signal'], dm: [0, 1], friend: [0] },
+      { id: 'p-bob', name: 'Bob', networks: ['discord'], dm: [0], friend: [] },
+      { id: 'p-cara', name: 'Cara', networks: ['discord'], dm: [], friend: [] },
+      { id: 'p-dan', name: 'Dan', networks: ['signal'], dm: [1], friend: [1] },
+      { id: 'p-erin', name: 'Erin', networks: ['discord'], dm: [], friend: [] },
+      { id: 'p-oneway', name: 'OneWay', networks: ['discord'], dm: [0], friend: [] },
     ],
     places: [
-      { id: 'pl-guild', kind: 'space', name: 'Guild', network: 'discord', accounts: [0], members: 4 },
-      { id: 'pl-crew', kind: 'group', name: 'Crew', network: 'signal', accounts: [1], members: 3 },
+      { id: 'pl-guild', kind: 'space', name: 'Guild', network: 'discord', accounts: [0] },
+      { id: 'pl-crew', kind: 'group', name: 'Crew', network: 'signal', accounts: [1] },
     ],
-    edges: [0, 0, 1, 0, 2, 0, 4, 0, 0, 1, 3, 1],
+    links: [0, 0, 1, 1, 0, 1, 2, 0, 1, 4, 0, 1, 0, 1, 1, 3, 1, 1],
   };
 
   // Helper to pack 12 tenths-of-minutes: [direct, group, resp, voice] x 3 windows (all, 1yr, 2mo)
@@ -121,6 +119,25 @@ test('weighTimeGraph ranks by reciprocal mutual minutes and discounts one-way ti
   // Cara has no direct link to You, so she appears in indirectRanked (2-hop via Alice & Bob)
   expect(cara.rank).toBe(-1);
   expect(cara.indirectRank).toBeGreaterThanOrEqual(0);
+});
+
+test('buildTimeGraph works without /api/graph when inline peopleMeta and me are present', () => {
+  const { graph, time } = fixture();
+  const inlineTime: P.GraphTime = {
+    ...time,
+    me: graph.me,
+    members: false,
+    peopleMeta: graph.people.map(({ id, name, networks, dm, pic, identity }) => ({ id, name, networks, dm, pic, identity })),
+    places: time.places.map((pl) => ({ ...pl, pic: pl.id === 'pl-guild' ? '/media/guild.png' : undefined })),
+  };
+  const state = buildTimeGraph(null, inlineTime);
+  weighTimeGraph(state, DEFAULT_SETTINGS, ALL_NETS, 'shared');
+  expect(state.nodes[0].name).toBe('You');
+  const alice = state.nodes.find((n) => n.id === 'p-alice')!;
+  expect(alice.name).toBe('Alice');
+  expect(alice.nets).toEqual(['discord', 'signal']);
+  expect(alice.rank).toBe(0);
+  expect(state.places.find((p) => p.id === 'pl-guild')?.pic).toBe('/media/guild.png');
 });
 
 test('Time vs % Share metric and platform filter update pair weights cleanly', () => {
@@ -234,4 +251,29 @@ test('ForceEngine settles with finite positions and keeps closer people nearer t
   const cara = state.nodes.find((n) => n.id === 'p-cara')!;
   // Direct closest person Alice settles nearer to You than indirect 2-hop Cara
   expect(Math.hypot(alice.x, alice.y)).toBeLessThan(Math.hypot(cara.x, cara.y));
+});
+
+test('ForceEngine time-sliced stepSettle matches synchronous settle exactly', () => {
+  const f1 = fixture();
+  const st1 = buildTimeGraph(f1.graph, f1.time);
+  weighTimeGraph(st1, DEFAULT_SETTINGS, ALL_NETS, 'shared');
+  new ForceEngine(st1).settle(DEFAULT_SETTINGS, false);
+
+  const f2 = fixture();
+  const st2 = buildTimeGraph(f2.graph, f2.time);
+  weighTimeGraph(st2, DEFAULT_SETTINGS, ALL_NETS, 'shared');
+  const sliced = new ForceEngine(st2);
+  sliced.startSettle(DEFAULT_SETTINGS, false);
+  expect(sliced.settling).toBe(true);
+  let steps = 0;
+  while (!sliced.stepSettle(DEFAULT_SETTINGS, 0, 15)) {
+    steps++;
+    expect(steps).toBeLessThan(100);
+  }
+  expect(sliced.settling).toBe(false);
+  expect(steps).toBeGreaterThan(5);
+  for (let i = 0; i < st1.nodes.length; i++) {
+    expect(st2.nodes[i].x).toBe(st1.nodes[i].x);
+    expect(st2.nodes[i].y).toBe(st1.nodes[i].y);
+  }
 });

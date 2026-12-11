@@ -9,11 +9,12 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { POLL_RULES, pollDraftProblem, pollHoursLabel } from '@dither-chat/protocol';
 import { renderMarkdown } from '../markdown.ts';
-import { heldByRequest, identityName } from '../model.ts';
+import { authorName, heldByRequest } from '../model.ts';
 import { canEndPoll, endPoll, makePoll, vote, voter } from '../polls.ts';
 import { metaRev, rev } from '../state.ts';
 import { SourceChip } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { Picker } from './kit/index.ts';
 import './Poll.css';
 
 /** An option's emoji: a custom one (`<:name:id>`) as its picture. Questions and options are plain text. */
@@ -78,7 +79,7 @@ export function PollCard({ m }: { m: P.MessageView }) {
         {p.options.map((o) => {
           const on = choosing.includes(o.id);
           const share = votes ? Math.round((o.count / votes) * 100) : 0;
-          const names = o.voters?.map(identityName) ?? [];
+          const names = o.voters?.map(authorName) ?? [];
           return (
             <li>
               <button
@@ -220,14 +221,17 @@ export function PollMaker({ conversationId, network, accountId, question: initia
             </>
           )}
           {rules.hours && (
-            <label class="poll-pill poll-pill-select" title="How long it stays open">
+            <div class="poll-pill poll-pill-select" title="How long it stays open">
               <Icon name="clock" size={12} />
-              <select value={hours} onChange={(e) => setHours(Number(e.currentTarget.value))} aria-label="Open for">
-                {rules.hours.map((h) => (
-                  <option value={h}>Open {pollHoursLabel(h)}</option>
-                ))}
-              </select>
-            </label>
+              <Picker
+                variant="line"
+                aria-label="Open for"
+                title="How long it stays open"
+                value={hours}
+                onChange={setHours}
+                options={rules.hours.map((h) => ({ value: h, label: `Open ${pollHoursLabel(h)}` }))}
+              />
+            </div>
           )}
         </div>
         {problem && <span class="poll-draft-problem">{problem}</span>}

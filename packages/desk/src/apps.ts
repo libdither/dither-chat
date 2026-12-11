@@ -59,11 +59,35 @@ function desktopName(text: string): string | null {
   return name;
 }
 
-export async function listApps(mime: string, gio: string[], dirs: string[]): Promise<App[]> {
+const GIO_TIMEOUT_MS = 10_000;
+
+export async function listApps(mime: string, gio: string[], dirs: string[], timeoutMs = GIO_TIMEOUT_MS): Promise<App[]> {
   if (!validMime(mime)) return [];
-  const proc = Bun.spawn([...gio, 'mime', mime], { stdout: 'pipe', stderr: 'ignore', stdin: 'ignore', env: { ...process.env, LC_ALL: 'C' } });
-  const out = await new Response(proc.stdout).text();
-  await proc.exited;
+  let proc;
+  try {
+    proc = Bun.spawn([...gio, 'mime', mime], { stdout: 'pipe', stderr: 'ignore', stdin: 'ignore', env: { ...process.env, LC_ALL: 'C' } });
+  } catch {
+    return [];
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => {
+      try {
+        proc.kill('SIGKILL');
+      } catch {}
+      resolve('timeout');
+    }, timeoutMs);
+  });
+  const readDone = Promise.all([new Response(proc.stdout).text(), proc.exited]).then(([text]) => text);
+  readDone.catch(() => {});
+  let out: string;
+  try {
+    const res = await Promise.race([readDone, timeout]);
+    if (res === 'timeout') return [];
+    out = res;
+  } finally {
+    clearTimeout(timer);
+  }
   const apps: App[] = [];
   for (const id of parseGioMime(out)) {
     const file = desktopFile(id, dirs);

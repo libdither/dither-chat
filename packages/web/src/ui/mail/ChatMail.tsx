@@ -19,7 +19,6 @@ import { Loading } from '../Loader.tsx';
 import { MailFiles } from './MailFiles.tsx';
 import { BODY_RENDERERS, MESSAGE_ACTIONS, THREAD_ACTIONS } from './slots.tsx';
 import { TextBody } from './TextBody.tsx';
-import './ChatMail.css';
 
 /** The mail view a chat message stands for, for the reader's renderers. */
 function asMailMessage(m: P.MessageView): P.MailMessageView {

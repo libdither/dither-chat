@@ -7,7 +7,7 @@
  * The write happens inside the transaction's `complete` event, synchronously, before the
  * library's continuation runs. So by the time it acts on a commit (say, a ratchet advance
  * that is about to leave as a to-device message), that commit is on disk. Olm sessions must
- * never go backwards, which is also why this file syncs harder than matrix.sqlite does.
+ * never go backwards, which is why this file uses `PRAGMA synchronous = FULL`.
  *
  * Only the public IndexedDB surface is wrapped (put, add, delete, clear, cursor update and
  * delete), and fake-indexeddb is pinned to an exact version. The values are already encrypted
@@ -15,9 +15,40 @@
  */
 
 import { Database } from 'bun:sqlite';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { basename } from 'node:path';
 import 'fake-indexeddb/auto';
 import { IDBCursor, IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
+import { enforcePrivatePermissions, writeFileAtomic } from './files.ts';
+
+export interface CryptoStoreCorruptInfo {
+  path: string;
+  dbName: string;
+  storeName?: string;
+  field: 'schema' | 'key' | 'value';
+  bytes: number;
+}
+
+/** Thrown when persisted JSON inside crypto.sqlite is truncated or malformed; never includes raw values. */
+export class CryptoStoreCorruptError extends Error {
+  readonly info: CryptoStoreCorruptInfo;
+  constructor(info: CryptoStoreCorruptInfo, reason: string, options?: { cause?: unknown }) {
+    const where = info.storeName ? `db=${info.dbName} store=${info.storeName}` : `db=${info.dbName}`;
+    super(`crypto store corrupt (${basename(info.path)}, ${where}, field=${info.field}, ${info.bytes} bytes): ${reason}`, options);
+    this.name = 'CryptoStoreCorruptError';
+    this.info = info;
+  }
+}
+
+function parseStoredJson(raw: string, ctx: Omit<CryptoStoreCorruptInfo, 'bytes'>): unknown {
+  const bytes = Buffer.byteLength(raw, 'utf8');
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    throw new CryptoStoreCorruptError({ ...ctx, bytes }, `truncated or invalid JSON (${reason})`, { cause: e });
+  }
+}
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -208,21 +239,31 @@ const done = (target: any, ok: string) =>
   });
 
 export class CryptoStore {
-  private constructor(private readonly db: Database) {}
+  private constructor(
+    private readonly db: Database,
+    private readonly path: string,
+  ) {}
 
   /** Open the file, install a fresh in-memory IndexedDB as the global one, and replay the file into it. */
   static async open(path: string): Promise<CryptoStore> {
     if (active) throw new Error('a crypto store is already open in this process');
-    if (!existsSync(path)) writeFileSync(path, '', { mode: 0o600 });
+    if (!existsSync(path)) writeFileAtomic(path, '', 0o600);
+    enforcePrivatePermissions(path);
     const db = new Database(path, { create: true, strict: true });
-    db.exec(SCHEMA);
-    const store = new CryptoStore(db);
-    const factory = new IDBFactory();
-    (globalThis as any).indexedDB = factory;
-    patchOnce();
-    await store.replay(factory);
-    active = store;
-    return store;
+    try {
+      db.exec(SCHEMA);
+      enforcePrivatePermissions(path);
+      const store = new CryptoStore(db, path);
+      const factory = new IDBFactory();
+      (globalThis as any).indexedDB = factory;
+      patchOnce();
+      await store.replay(factory);
+      active = store;
+      return store;
+    } catch (e) {
+      db.close();
+      throw e;
+    }
   }
 
   close() {
@@ -232,7 +273,14 @@ export class CryptoStore {
 
   private async replay(factory: any) {
     for (const row of this.db.query('SELECT name, version, schema FROM idb_database').all() as { name: string; version: number; schema: string }[]) {
-      const schema = JSON.parse(row.schema) as StoreSchema[];
+      const parsedSchema = parseStoredJson(row.schema, { path: this.path, dbName: row.name, field: 'schema' });
+      if (!Array.isArray(parsedSchema) || parsedSchema.some((s) => !s || typeof s !== 'object' || typeof (s as any).name !== 'string' || !Array.isArray((s as any).indexes))) {
+        throw new CryptoStoreCorruptError(
+          { path: this.path, dbName: row.name, field: 'schema', bytes: Buffer.byteLength(row.schema, 'utf8') },
+          'schema is not an array of object store descriptors',
+        );
+      }
+      const schema = parsedSchema as StoreSchema[];
       const open = factory.open(row.name, row.version);
       open.addEventListener('upgradeneeded', () => {
         const idb = open.result;
@@ -243,24 +291,47 @@ export class CryptoStore {
       });
       await done(open, 'success');
       const idb = open.result;
-      for (const s of schema) {
-        const rows = this.db.query('SELECT key, value FROM idb_row WHERE db = ? AND store = ?').all(row.name, s.name) as { key: string; value: string }[];
-        if (!rows.length) continue;
-        const tx = idb.transaction([s.name], 'readwrite');
-        const objectStore = tx.objectStore(s.name);
-        for (const r of rows) {
-          const key = decodeValue(JSON.parse(r.key));
-          const value = decodeValue(JSON.parse(r.value));
-          if (s.keyPath === null) objectStore.put(value, key);
-          else {
-            // A generated key is not in the value as it was written.
-            if (s.autoIncrement && typeof s.keyPath === 'string') value[s.keyPath] = key;
-            objectStore.put(value);
+      try {
+        for (const s of schema) {
+          const rows = this.db.query('SELECT key, value FROM idb_row WHERE db = ? AND store = ?').all(row.name, s.name) as { key: string; value: string }[];
+          if (!rows.length) continue;
+          const tx = idb.transaction([s.name], 'readwrite');
+          const objectStore = tx.objectStore(s.name);
+          for (const r of rows) {
+            const rawKey = parseStoredJson(r.key, { path: this.path, dbName: row.name, storeName: s.name, field: 'key' });
+            const rawValue = parseStoredJson(r.value, { path: this.path, dbName: row.name, storeName: s.name, field: 'value' });
+            let key: any;
+            let value: any;
+            try {
+              key = decodeValue(rawKey);
+            } catch (e) {
+              throw new CryptoStoreCorruptError(
+                { path: this.path, dbName: row.name, storeName: s.name, field: 'key', bytes: Buffer.byteLength(r.key, 'utf8') },
+                `invalid encoded key (${(e as Error).message})`,
+                { cause: e },
+              );
+            }
+            try {
+              value = decodeValue(rawValue);
+            } catch (e) {
+              throw new CryptoStoreCorruptError(
+                { path: this.path, dbName: row.name, storeName: s.name, field: 'value', bytes: Buffer.byteLength(r.value, 'utf8') },
+                `invalid encoded value (${(e as Error).message})`,
+                { cause: e },
+              );
+            }
+            if (s.keyPath === null) objectStore.put(value, key);
+            else {
+              // A generated key is not in the value as it was written.
+              if (s.autoIncrement && typeof s.keyPath === 'string') value[s.keyPath] = key;
+              objectStore.put(value);
+            }
           }
+          await done(tx, 'complete');
         }
-        await done(tx, 'complete');
+      } finally {
+        idb.close();
       }
-      idb.close();
     }
   }
 

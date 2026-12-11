@@ -69,7 +69,7 @@ test("the hub's place settings are only a folder opening when nothing else in th
   // Moved, pinned, a setting added, one missing or one more: a meta change.
   expect(onlyOpens(db, [pref('f1', { open: true, position: 2 }), pref('f2', { pinned: true })])).toBe(false);
   expect(onlyOpens(db, [pref('f1'), pref('f2')])).toBe(false);
-  expect(onlyOpens(db, [pref('f1', { pictures: 'grid' } as Partial<P.PlacePrefView>), pref('f2', { pinned: true })])).toBe(false);
+  expect(onlyOpens(db, [pref('f1', { pictures: 'mosaic' }), pref('f2', { pinned: true })])).toBe(false);
   expect(onlyOpens(db, [pref('f1')])).toBe(false);
   expect(onlyOpens(db, [pref('f1'), pref('f2', { pinned: true }), pref('f3')])).toBe(false);
 });
@@ -138,7 +138,7 @@ test('someone arriving may be drawn already only when held, asked for, or an acc
 
 test('what has signals of its own is no change to the lists', () => {
   // Each of these comes often and shows in one place: a status dot, who is typing, the apps running in a channel.
-  for (const t of ['typing', 'presence', 'readProgress', 'activities'] as const) expect(NOT_DB.has(t)).toBe(true);
+  for (const t of ['typing', 'presence', 'readProgress', 'activities', 'triagePolicy'] as const) expect(NOT_DB.has(t)).toBe(true);
   // What a row or a count shows is one.
   for (const t of ['conversation', 'message', 'person', 'account'] as const) expect(NOT_DB.has(t)).toBe(false);
 });

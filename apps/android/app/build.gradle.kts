@@ -55,6 +55,13 @@ android {
 dependencies {
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("org.unifiedpush.android:connector:3.3.5")
+    val camerax = "1.7.0"
+    implementation("androidx.camera:camera-core:$camerax")
+    implementation("androidx.camera:camera-camera2:$camerax")
+    implementation("androidx.camera:camera-lifecycle:$camerax")
+    implementation("androidx.camera:camera-video:$camerax")
+    implementation("androidx.camera:camera-view:$camerax")
+    implementation("androidx.camera:camera-extensions:$camerax")
 
     // Unit tests on the JVM (src/test, `./gradlew :app:testDebugUnitTest`): the app's logic that needs no device.
     // org.json is the real library here: android.jar's copy is stubs that throw off a device.

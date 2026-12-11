@@ -15,7 +15,7 @@ import { layerCount, phone, touchOnly } from '../phone.ts';
 import { route } from '../state.ts';
 import { contextMenu, openHoverMenu, openMenu, peekMenu, type MenuEntry } from './ContextMenu.tsx';
 
-const COVERS = '.cm, .sheet-layer, .modal-backdrop, .switcher-back, .viewer, .emoji-picker';
+const COVERS = '[data-overlay]:not([data-overlay="passive"])';
 
 function isTyping(el: Element | null): boolean {
   return !!el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');

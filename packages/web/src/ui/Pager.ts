@@ -7,7 +7,7 @@
 import { signal } from '@preact/signals';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { clampDrag, commits, lockAxis, rubber, settleEase, settleMs, velocity } from '../gesture.ts';
-import { haptic, layerCount, phone, reducedMotion } from '../phone.ts';
+import { blockingLayerCount, haptic, layerCount, phone, reducedMotion } from '../phone.ts';
 import { pref, setPrefs } from '../state.ts';
 import { drag } from './dnd.tsx';
 import { countKey } from '../clicklog.ts';
@@ -88,12 +88,23 @@ export function forwardTouches(frame: HTMLIFrameElement): () => void {
   };
 }
 
-const OVERLAYS = '.ep-layer, .modal-backdrop, .place-menu-back, .viewer, .lv-full, .qr-full, .sheet-layer, .switcher-back, .toasts';
+/**
+ * Transient non-layer overlays (toasts, popovers outside `useLayer`) and non-page-covering layers
+ * (`blocksPager: false`, such as the keyboard panel, expanded call bar, TheirDay card, and phone mail composer)
+ * mark their own containers with `data-overlay` so `Pager` never starts a swipe over them while still allowing
+ * touches on the chat behind them; full-page overlays block globally via `blockingLayerCount() > 0`.
+ */
+export const OVERLAY_SELECTOR = '[data-overlay]';
 const PULLABLE = '.side-scroll, .board-scroll';
 /** Pages a finger drags about (the people graph pans and zooms): no swipe goes back from them, only their back button. */
 const DRAGGED = '.pg-pane';
 const REPLY_AT = 56;
 const PULL_AT = 64;
+
+/** Whether a touch starting at `target` must not begin a Pager/reply/pull gesture because an overlay is active. */
+export function isBlockedByOverlay(target: Element | null): boolean {
+  return blockingLayerCount() > 0 || !!target?.closest(OVERLAY_SELECTOR);
+}
 
 function restX(rest: Rest, w: number): number {
   return rest === 'open' ? 0 : rest === 'details' ? -(w - PEEK) : rest === 'peek' ? w - PEEK : w + 40;
@@ -249,7 +260,7 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
     const begin = (x: number, y: number, count: number, target: HTMLElement, sideways?: (dx: number) => boolean) => {
       g = null;
       if (!phone.value || count !== 1 || drag.value || document.body.classList.contains('dragging')) return;
-      if (target.closest(OVERLAYS) || target.closest(DRAGGED)) return;
+      if (isBlockedByOverlay(target) || target.closest(DRAGGED)) return;
       if (target === document.activeElement && target.matches('input, textarea')) return;
       g = { x0: x, y0: y, target, sideways, mode: null, layers: layerCount(), samples: [{ x, t: performance.now() }] };
     };

@@ -90,5 +90,26 @@ export function fromLocalInput(v: string): number | null {
 }
 
 
-/** What waits to go out in one conversation: not sent, not the network's. */
-export const waitingIn = (list: P.ScheduledSendView[] | null, conversationId: string) => (list ?? []).filter((x) => x.conversationId === conversationId && x.state !== 'sent');
+/** Active scheduled/auto sends (not sent or finished). */
+export const activeScheduled = (list: P.ScheduledSendView[] | null) => (list ?? []).filter((x) => x.state !== 'sent' && x.state !== 'done');
+
+/** What waits to go out in one conversation: not sent or finished. */
+export const waitingIn = (list: P.ScheduledSendView[] | null, conversationId: string) => activeScheduled(list).filter((x) => x.conversationId === conversationId);
+
+/** Short composer-strip line for active scheduled/auto sends in one conversation. */
+export function stripLine(here: readonly P.ScheduledSendView[], now: number): string {
+  const trouble = here.find((x) => x.state === 'held' || x.state === 'failed');
+  if (trouble) return trouble.state === 'held' ? 'A scheduled message waits for you to send it or cancel it' : 'A scheduled message failed';
+  if (here.length === 1) {
+    const x = here[0];
+    if (x.state === 'paused') return '1 scheduled message is paused';
+    const trig = x.trigger?.kind ?? 'time';
+    if (trig === 'online') return '1 auto-send waits for them to come online';
+    if (trig === 'message') return x.trigger?.kind === 'message' && x.trigger.match ? `Auto-reply on “${x.trigger.match}”` : 'Auto-reply armed here';
+    if (trig === 'quiet') return '1 auto-send waits for the chat to go quiet';
+    if (x.repeat) return `1 repeating send · next ${whenWords(x.dueAt, now)}`;
+    return x.conditions?.length ? `1 conditional send ${whenWords(x.dueAt, now)}` : `1 message goes out ${whenWords(x.dueAt, now)}`;
+  }
+  const timed = here.find((x) => x.state === 'waiting' && (!x.trigger || x.trigger.kind === 'time'));
+  return timed ? `${here.length} scheduled / auto-sends · next ${whenWords(timed.dueAt, now)}` : `${here.length} scheduled / auto-sends here`;
+}

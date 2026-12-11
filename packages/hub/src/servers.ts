@@ -4,11 +4,11 @@
  * rules, an application, onboarding). Each passes on only what the network's rules and a fresh read say this account
  * may do, and a write only from a click on the hub's own page.
  */
-import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { gateAnswerProblem, NETWORK_META, NETWORK_SPACE_CAP, nickProblem, normalizePlaceInvite } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { recordAboutInvite } from './about.ts';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Cmd =
@@ -43,30 +43,6 @@ export class ServersError extends Error {
   }
 }
 
-const made = new WeakSet<Database>();
-
-/** The tables: each account's events and gates as it last said them. */
-function serverTables(db: Database) {
-  if (made.has(db)) return;
-  db.exec(`CREATE TABLE IF NOT EXISTS scheduled_event (
-    id          TEXT NOT NULL,
-    account_id  TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    space_id    TEXT NOT NULL,
-    data        TEXT NOT NULL,
-    updated_at  INTEGER NOT NULL,
-    PRIMARY KEY (id, account_id)
-  )`);
-  db.exec('CREATE INDEX IF NOT EXISTS scheduled_event_space ON scheduled_event(space_id)');
-  db.exec(`CREATE TABLE IF NOT EXISTS space_gate (
-    space_id    TEXT NOT NULL,
-    account_id  TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    data        TEXT NOT NULL,
-    updated_at  INTEGER NOT NULL,
-    PRIMARY KEY (space_id, account_id)
-  )`);
-  made.add(db);
-}
-
 const caps = (store: Store, accountId: string): P.Capability[] => JSON.parse(store.account(accountId)?.capabilities ?? '[]');
 
 /** Is this a well formed event fact? Anything else is dropped, never kept half. */
@@ -84,7 +60,6 @@ function putEvent(store: Store, acc: AccountRow, e: P.ScheduledEventFact, at: nu
 
 /** An adapter's scheduledEvents, scheduledEvent, scheduledEventGone and gate events (store.ts ingest). */
 export function ingestServers(store: Store, acc: AccountRow, ev: P.AdapterEvent, now = Date.now()) {
-  serverTables(store.db);
   const db = store.db;
   switch (ev.t) {
     case 'scheduledEvents': {
@@ -185,9 +160,7 @@ function calendarEntry(store: Store, v: P.ScheduledEventView): P.NetworkEventEnt
 }
 
 export class Servers {
-  constructor(private d: ServersDeps) {
-    serverTables(d.store.db);
-  }
+  constructor(private d: ServersDeps) {}
 
   private get now() {
     return this.d.now?.() ?? Date.now();
@@ -569,7 +542,7 @@ export class Servers {
   async route(req: Request, url: URL, path: string): Promise<Response | null> {
     if (!Servers.handles(path)) return null;
     const method = req.method;
-    const body = async <T>() => (await req.json().catch(() => ({}))) as T;
+    const body = <T>() => readJsonBody<T>(req);
     const num = (k: string) => (url.searchParams.get(k) ? Number(url.searchParams.get(k)) : null);
     // A write is the owner's click on the hub's own page: a browser sends Origin, and the server has refused any other site's.
     const fromPage = () => {

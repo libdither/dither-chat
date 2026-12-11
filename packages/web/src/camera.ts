@@ -33,6 +33,9 @@ export function nextCamera(cams: Cam[], current: string | undefined): string | u
   return cams[(at + 1) % cams.length].id;
 }
 
+/** Whether a self-view camera should mirror horizontally: front cameras and desktop webcams (unknown facing) yes, rear cameras no. */
+export const shouldMirrorCamera = (facing: string | undefined): boolean => facing !== 'environment';
+
 /** The type a held shutter records as: MP4 where the browser can (every network plays it), else WebM. */
 export function recorderType(supported: (type: string) => boolean): string | undefined {
   return ['video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'].find(supported);
@@ -58,3 +61,25 @@ export const clockOf = (ms: number) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
+
+export type FlashMode = 'auto' | 'on' | 'off';
+export type TimerSec = 0 | 3 | 10;
+
+const MODE_LABELS: Record<string, string> = {
+  night: 'Night',
+  portrait: 'Portrait',
+  photo: 'Photo',
+  video: 'Video',
+  hdr: 'HDR',
+  auto: 'Auto',
+};
+
+export const modeLabel = (m: string) => MODE_LABELS[m] ?? m;
+
+export const zoomLabel = (ratio: number) => {
+  const r = Math.round(ratio * 10) / 10;
+  return `${Number.isInteger(r) ? r.toFixed(0) : r.toFixed(1)}×`;
+};
+
+export const nextFlash = (cur: FlashMode): FlashMode => (cur === 'auto' ? 'on' : cur === 'on' ? 'off' : 'auto');
+export const nextTimer = (cur: TimerSec): TimerSec => (cur === 0 ? 3 : cur === 3 ? 10 : 0);

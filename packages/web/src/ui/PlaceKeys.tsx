@@ -9,7 +9,8 @@ import { POST_NETWORKS } from '@dither-chat/protocol';
 import { countKey } from '../clicklog.ts';
 import { calendarOn } from '../plans.ts';
 import { G_WAIT_MS, PLACES, readKey, type Place } from '../placekeys.ts';
-import { db, go, metaRev, type Route } from '../state.ts';
+import { layerCount } from '../phone.ts';
+import { accountsRev, convNamesRev, db, go, type Route } from '../state.ts';
 
 /** Whether the Feed is offered: an account with posts (X, Mastodon, Reddit, Lemmy, Substack, Bluesky, LessWrong), or its notifications already held. */
 export const feedOn = () => [...db.accounts.values()].some((a) => POST_NETWORKS.includes(a.network)) || [...db.conversations.values()].some((c) => c.variant === 'feed');
@@ -42,7 +43,7 @@ const waiting = signal(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 const stopWaiting = () => (clearTimeout(timer), (waiting.value = false));
 
-const COVERS = '.cm, .sheet-layer, .modal-backdrop, .switcher-back, .viewer';
+const COVERS = '[data-overlay]:not([data-overlay="passive"])';
 
 function onKey(e: KeyboardEvent) {
   if (e.defaultPrevented) return;
@@ -50,7 +51,7 @@ function onKey(e: KeyboardEvent) {
   const el = typeof (e.target as Element | null)?.closest === 'function' ? (e.target as Element) : null;
   const typing = !!el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
   const out = readKey(
-    { key: e.key, code: e.code, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey, repeat: e.repeat, composing: e.isComposing, typing, covered: !!document.querySelector(COVERS) },
+    { key: e.key, code: e.code, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey, shift: e.shiftKey, repeat: e.repeat, composing: e.isComposing, typing, covered: layerCount() > 0 || !!document.querySelector(COVERS) },
     waiting.value,
     offered,
   );
@@ -79,7 +80,8 @@ export function listenPlaceKeys(win: Window): () => void {
 
 /** The listener on the app's window, and the card a G brings up. */
 export function PlaceKeys() {
-  metaRev.value; // whether the Feed is offered follows the accounts
+  accountsRev.value;
+  convNamesRev.value; // whether the Feed is offered follows the accounts and feed conversations
   useEffect(() => listenPlaceKeys(window), []);
   if (!waiting.value) return null;
   return (

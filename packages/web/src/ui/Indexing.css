@@ -1,0 +1,35 @@
+/* History indexing dialog and controls (ui/Indexing.tsx). */
+
+@layer components {
+  .job-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 120px;
+    color: var(--text-faint);
+    font-size: 11.5px;
+  }
+  .index-why {
+    margin: 0 0 6px;
+  }
+  .index-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin: 8px 0 4px;
+  }
+  .index-fields .job-field {
+    width: 150px;
+  }
+  .index-actions {
+    justify-content: flex-end;
+    margin-top: 14px;
+  }
+  @media (max-width: 600px) {
+    .job-field,
+    .index-fields .job-field {
+      flex: 1;
+      min-width: 120px;
+    }
+  }
+}

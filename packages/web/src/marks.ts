@@ -15,7 +15,7 @@ export interface Markable {
   triage?: P.TriageView | null;
 }
 
-/** Mail has no alert marks: only "Less like this" (docs/mail.md). */
+/** A mail message id (`mml_`). */
 export const isMailId = (id: string) => id.startsWith('mml_');
 
 const LESS_LABEL = 'Less like this';
@@ -64,18 +64,17 @@ export interface MarkDeps {
 
 /**
  * Marks a decision, or takes a mark back: `{ alert: true | false | null }` or `{ less: true | false }`. Shown at once;
- * the marks in the hub's answer are what stays, and a refusal puts the old ones back. Mail takes only `less`, on its
+ * the marks in the hub's answer are what stays, and a refusal puts the old ones back. Mail posts the same marks on its
  * own route.
  */
 export async function sendMark(m: Markable, change: P.TriageMarks, d: MarkDeps): Promise<void> {
   const t = m.triage;
   if (!t || !isTier(t.decision)) return;
   const mail = isMailId(m.id);
-  if (mail && change.less === undefined) return;
   const before = withMarks(t.marks, {});
   d.apply(m.id, withMarks(before, change));
   try {
-    const r = mail ? await d.post(`/api/mail/triage/${m.id}/vote`, { less: !!change.less }) : await d.post(`/api/messages/${m.id}/feedback`, change);
+    const r = mail ? await d.post(`/api/mail/triage/${m.id}/vote`, change) : await d.post(`/api/messages/${m.id}/feedback`, change);
     if (r?.marks) d.apply(m.id, withMarks(r.marks, {}));
     if (r?.policy) d.learned(r.policy);
   } catch (e) {

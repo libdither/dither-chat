@@ -3,15 +3,19 @@
  * same metadata, reordered so any first part of the file is the whole picture, coarse to fine. The module is
  * compiled once, at the first photo.
  */
+import { jpegExifOrientation, jpegtranTransformArgs } from './exif.ts';
 import { runWasi } from './wasi.ts';
 
 let mod: Promise<WebAssembly.Module> | null = null;
 
-self.onmessage = async (e: MessageEvent<{ id: number; bytes: Uint8Array }>) => {
-  const { id, bytes } = e.data;
+self.onmessage = async (e: MessageEvent<{ id: number; bytes: Uint8Array; stripExif?: boolean }>) => {
+  const { id, bytes, stripExif } = e.data;
   try {
     mod ??= WebAssembly.compileStreaming(fetch(new URL('./jpegtran.wasm', import.meta.url)));
-    const r = runWasi(await mod, ['jpegtran', '-progressive', '-copy', 'all'], bytes);
+    const args = stripExif
+      ? ['jpegtran', '-progressive', '-copy', 'icc', ...jpegtranTransformArgs(jpegExifOrientation(bytes))]
+      : ['jpegtran', '-progressive', '-copy', 'all'];
+    const r = runWasi(await mod, args, bytes);
     if (r.code !== 0 || !r.stdout.length) throw new Error(r.stderr.trim() || `jpegtran exited ${r.code}`);
     (self as unknown as Worker).postMessage({ id, bytes: r.stdout }, [r.stdout.buffer]);
   } catch (err) {

@@ -42,22 +42,47 @@ function fieldOf(el: Element | null): Field {
   return 'none';
 }
 
+interface EscapeApp {
+  layers: () => number;
+  /** Closes ONLY the topmost layer/overlay on the LIFO stack; defaults to `history.back()`. */
+  closeLayer?: () => void;
+  /**
+   * Whether the Escape event's target is inside the topmost overlay's registered DOM subtree (`true`),
+   * strictly outside that registered subtree (`false`), or `null` when the topmost overlay is rootless.
+   * Capture-phase Escape interception runs ONLY when this explicitly returns `false`; rootless layers
+   * fall back to the deferred bubble-phase handler so inner controls can consume Escape with `preventDefault()`.
+   */
+  targetInTopLayer?: (target: EventTarget | null) => boolean | null;
+  canLeave: () => boolean;
+  leave: () => void;
+}
+
 /**
- * Listens for Escape on the whole app. It looks before anything else sees the key and decides once the key has gone by
- * everything (a task later), so the order handlers were added in does not matter. `app` says how many layers are open
- * (phone.ts layerCount), whether the page has somewhere to go back to, and goes there.
+ * Listens for Escape on the whole app. It looks before anything else sees the key: when the topmost overlay has a
+ * registered DOM root and focus is outside that root, it closes ONLY the topmost LIFO overlay immediately so nothing
+ * underneath can intercept it. Otherwise (including all rootless layers) it decides once the key has gone by inner
+ * controls (a task later), so the order handlers were added in does not matter. `app` says how many layers are open
+ * (phone.ts layerCount), closes the top layer (phone.ts closeTopLayer), whether the page has somewhere to go back to,
+ * and goes there.
  */
-export function installEscape(app: { layers: () => number; canLeave: () => boolean; leave: () => void }): () => void {
+export function installEscape(app: EscapeApp): () => void {
+  const closeTop = () => (app.closeLayer ? app.closeLayer() : history.back());
   const key = (e: KeyboardEvent) => {
-    // escape: this is where what nothing took goes; it looks, and acts a task later.
-    if (e.key !== 'Escape' || e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    // escape: this is where what nothing took goes; it looks, and acts immediately for out-of-subtree rooted top overlays or a task later otherwise.
+    if (e.key !== 'Escape' || e.repeat || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     const layers = app.layers();
+    if (layers > 0 && app.targetInTopLayer?.(e.target) === false) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeTop();
+      return;
+    }
     const page = pageOf(location.hash);
     const field = fieldOf(document.activeElement);
     setTimeout(() => {
       const handled = e.defaultPrevented || app.layers() !== layers || pageOf(location.hash) !== page;
       const act = escapeAct({ handled, layers, field, canLeave: app.canLeave() });
-      if (act === 'layer') history.back();
+      if (act === 'layer') closeTop();
       else if (act === 'page') app.leave();
     }, 0);
   };

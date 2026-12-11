@@ -14,6 +14,7 @@ import { valueText } from './About.tsx';
 import { Avatar, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { Card } from './ProfileShell.tsx';
+import './HistoryCard.css';
 
 const FIELD: Record<string, string> = {
   name: 'Name',

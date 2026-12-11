@@ -10,43 +10,13 @@
  * Who is in an app is what other people do: kept only with the adversarial `voice` setting, like who is in a voice
  * channel (callstate.ts). That an app runs in a channel is the channel's, and kept either way.
  */
-import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, screenRect } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
-
-const made = new WeakSet<Database>();
-
-function surfaceTables(db: Database) {
-  if (made.has(db)) return;
-  // The apps running in a conversation, as each account that sees it last said.
-  db.exec(`CREATE TABLE IF NOT EXISTS activity_now (
-    conversation_id TEXT NOT NULL,
-    account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    app             TEXT NOT NULL,
-    name            TEXT,
-    icon            TEXT,
-    participants    TEXT NOT NULL DEFAULT '[]',
-    at              INTEGER NOT NULL,
-    PRIMARY KEY (conversation_id, account_id, app)
-  )`);
-  db.exec('CREATE INDEX IF NOT EXISTS activity_now_account ON activity_now(account_id)');
-  // The app each account's own client has open, and where on its screen.
-  db.exec(`CREATE TABLE IF NOT EXISTS activity_surface (
-    account_id      TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
-    conversation_id TEXT NOT NULL,
-    app             TEXT NOT NULL,
-    name            TEXT,
-    rect            TEXT,
-    screen          TEXT,
-    covered         INTEGER NOT NULL DEFAULT 0,
-    at              INTEGER NOT NULL
-  )`);
-  made.add(db);
-}
 
 /** An app's id on its network: a short token, never anything a path or a query could be made of. */
 const APP_ID = /^[\w.:-]{1,64}$/;
@@ -92,7 +62,6 @@ const UP = `acc.status = 'online' AND acc.enabled = 1`;
 /** The apps running in one conversation, from every connected account that sees it. */
 export function activityChannel(store: Store, conversationId: string): P.ActivityChannelView {
   const db = store.db;
-  surfaceTables(db);
   const rows = db.query(`SELECT a.* FROM activity_now a JOIN account acc ON acc.id = a.account_id WHERE a.conversation_id = ? AND ${UP} ORDER BY a.app, a.account_id`).all(conversationId) as Row[];
   const people = logsPeople(store);
   const by = new Map<string, P.RunningActivityView>();
@@ -114,7 +83,6 @@ function surfaceOf(r: Row): P.ActivitySurfaceView {
 
 /** The app a connected account's own client has open, or null. */
 export function activitySurface(store: Store, accountId: string): P.ActivitySurfaceView | null {
-  surfaceTables(store.db);
   const r = store.db.query(`SELECT s.* FROM activity_surface s JOIN account acc ON acc.id = s.account_id WHERE s.account_id = ? AND ${UP}`).get(accountId) as Row | null;
   return r ? surfaceOf(r) : null;
 }
@@ -122,7 +90,6 @@ export function activitySurface(store: Store, accountId: string): P.ActivitySurf
 /** GET /api/surfaces: every conversation with an app running, and every app a client of yours is in. */
 export function activitiesView(store: Store): P.ActivitiesView {
   const db = store.db;
-  surfaceTables(db);
   const ids = (db.query(`SELECT DISTINCT a.conversation_id FROM activity_now a JOIN account acc ON acc.id = a.account_id WHERE ${UP}`).all() as Row[]).map((r) => r.conversation_id as string);
   const surfaces = (db.query(`SELECT s.* FROM activity_surface s JOIN account acc ON acc.id = s.account_id WHERE ${UP}`).all() as Row[]).map(surfaceOf);
   return { channels: ids.map((c) => activityChannel(store, c)), surfaces };
@@ -139,7 +106,6 @@ function say(store: Store, conversations: Iterable<string>, accounts: Iterable<s
 function ingestActivities(store: Store, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'activities' }>, now = Date.now()) {
   if (!Array.isArray(ev.channels)) return;
   const db = store.db;
-  surfaceTables(db);
   const people = logsPeople(store);
   const changed = new Set<string>();
   const named = new Set<string>();
@@ -178,7 +144,6 @@ function ingestActivities(store: Store, acc: AccountRow, ev: Extract<P.AdapterEv
 
 function ingestSurface(store: Store, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'activitySurface' }>, now = Date.now()) {
   const db = store.db;
-  surfaceTables(db);
   const was = db.query('SELECT conversation_id, app, name, rect, screen, covered FROM activity_surface WHERE account_id = ?').get(acc.id) as Row | null;
   const s = ev.surface;
   if (!s) {
@@ -210,7 +175,6 @@ export function ingestSurfaceEvent(store: Store, acc: AccountRow, ev: Extract<P.
 /** An account went up or down (store.ts updateAccount): what it said shows again, or stops showing. */
 export function surfaceAccountChanged(store: Store, accountId: string) {
   const db = store.db;
-  surfaceTables(db);
   const convs = (db.query('SELECT DISTINCT conversation_id FROM activity_now WHERE account_id = ?').all(accountId) as Row[]).map((r) => r.conversation_id as string);
   const has = !!db.query('SELECT 1 FROM activity_surface WHERE account_id = ?').get(accountId);
   say(store, convs, has ? [accountId] : []);
@@ -218,13 +182,11 @@ export function surfaceAccountChanged(store: Store, accountId: string) {
 
 /** Whether anyone in an app is kept (Forget, store.ts keptKinds: part of `voice`). */
 export function activityPeopleKept(store: Store): boolean {
-  surfaceTables(store.db);
   return !!store.db.query(`SELECT 1 FROM activity_now WHERE participants != '[]' LIMIT 1`).get();
 }
 
 /** Forget who is in the apps running now. */
 export function eraseActivityPeople(store: Store): number {
-  surfaceTables(store.db);
   const convs = (store.db.query(`SELECT DISTINCT conversation_id FROM activity_now WHERE participants != '[]'`).all() as Row[]).map((r) => r.conversation_id as string);
   const n = store.db.query(`UPDATE activity_now SET participants = '[]' WHERE participants != '[]'`).run().changes;
   say(store, convs);
@@ -270,7 +232,7 @@ export async function surfaceRoute(d: SurfaceRouteDeps, req: Request, path: stri
   const s = d.store;
   if (path === '/api/surfaces' && req.method === 'GET') return ok(activitiesView(s));
   if (req.method !== 'POST') return null;
-  const body = async () => ((await req.json().catch(() => ({}))) ?? {}) as { accountId?: unknown; messageId?: unknown; confirm?: unknown };
+  const body = () => readJsonBody<{ accountId?: unknown; messageId?: unknown; confirm?: unknown }>(req);
 
   const join = path.match(/^\/api\/conversations\/([\w-]+)\/activities\/([^/]+)\/join$/);
   if (join) {
@@ -279,7 +241,6 @@ export async function surfaceRoute(d: SurfaceRouteDeps, req: Request, path: stri
     const conv = s.nativeOf('conversation', conversationId);
     if (!conv) return bad('No such conversation.', 404);
     const b = await body();
-    surfaceTables(s.db);
     const said = (s.db.query('SELECT account_id FROM activity_now WHERE conversation_id = ? AND app = ?').all(conversationId, app) as Row[]).map((r) => r.account_id as string);
     const able = said.filter((a) => d.online(a) && caps(s.account(a)).includes('activities'));
     if (!able.length) return bad(said.length ? 'The account that sees it is not connected.' : 'That is not running there any more.', 409);

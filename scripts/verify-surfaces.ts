@@ -15,26 +15,16 @@
  *   bun scripts/verify-surfaces.ts [--shots /tmp/shots]
  * Starts its own hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { DEMO_ALLOW, DEMO_SCREEN, type DemoSurfaceLog } from '../packages/hub/src/demosurface.ts';
 import { launch } from './browser.ts';
+import { startDemoHub, until as waitUntil } from './demo-harness.ts';
 
-const REPO = resolve(import.meta.dir, '..');
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? resolve(args[args.indexOf('--shots') + 1]) : null;
 if (shots) mkdirSync(shots, { recursive: true });
-const data = mkdtempSync(join(tmpdir(), 'dither-surfaces-hub-'));
-const port = await new Promise<number>((done) => {
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const p = s.port;
-  s.stop(true);
-  done(p);
-});
-const url = `http://127.0.0.1:${port}`;
-const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
 
 let failed = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {
@@ -42,16 +32,11 @@ const check = (ok: unknown, what: string, detail?: unknown) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail !== undefined ? `  ${JSON.stringify(detail)}` : ''}`);
 };
 /** Waits for the exact thing asked for; throws when it never comes. */
-async function until<T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 30_000): Promise<T> {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = await f().catch(() => null);
-    if (v) return v;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(100);
-  }
-}
+const until = <T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 30_000) =>
+  waitUntil(f, { what, timeoutMs: ms });
 
+const hub = await startDemoHub({ prefix: 'dither-surfaces-hub-' });
+const { url } = hub;
 /** What a demo account's stand-in screen shows and was sent (demosurface.ts DemoSurfaceLog). */
 type Log = DemoSurfaceLog;
 const action = async <T>(accountId: string, name: string, a?: unknown): Promise<T> => {
@@ -61,15 +46,8 @@ const action = async <T>(accountId: string, name: string, a?: unknown): Promise<
 };
 const log = (accountId: string) => action<Log>(accountId, 'surfaceLog');
 
-const hub = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-  cwd: REPO,
-  env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0' },
-  stdout: 'ignore',
-  stderr: 'inherit',
-});
 const { page: p, close } = await launch();
 try {
-  await until('the hub to answer', () => fetch(`${url}/api/health`).then((r) => r.ok));
   const boot = await until('the demo world', async () => {
     const b = (await (await fetch(`${url}/api/bootstrap`)).json()) as P.Bootstrap;
     return b.conversations.length > 10 && b.accounts.every((a) => a.status === 'online') ? b : null;
@@ -440,9 +418,7 @@ try {
   check(errors.length === 0, 'no page errors', errors.slice(0, 3));
 } finally {
   await close();
-  hub.kill('SIGKILL');
-  await hub.exited;
-  rmSync(data, { recursive: true, force: true });
+  await hub.stop();
 }
 console.log(failed ? `${failed} failed` : 'all ok');
 process.exit(failed ? 1 : 0);

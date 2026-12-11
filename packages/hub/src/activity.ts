@@ -35,13 +35,14 @@ const REPLY_AFTER = 10 * MIN;
 const BURST_GAP = 30 * MIN;
 /** Features look back this far. */
 const FEATURE_WINDOW = 90 * DAY;
-/** Features are worked out again after this long. */
-const FEATURE_TTL = 5 * MIN;
+/** Features are worked out again after this long (the lookback window is 90 days). */
+const FEATURE_TTL = 30 * MIN;
 /** Hard caps, whatever the retention: the oldest rows go first. */
 const MAX_VISITS = 200_000;
 const MAX_NOTIFICATIONS = 100_000;
 const MAX_FORYOU = 200_000;
 const PRUNE_EVERY = 10 * MIN;
+const PRUNE_BATCH = 500;
 /**
  * How long a notification's words (its title, body and lines) are kept beside it, for the Notification calibration
  * page to draw it again: a little longer than a question waits there (checkin.ts EXPIRE_AFTER). Then they are cleared.
@@ -276,7 +277,7 @@ export function describeActivity(f: P.PlaceActivity): string | null {
 /** `reminder`: a calendar reminder from before calendar accounts, with no message or conversation (old rows; now a reminder is a message). */
 type NotificationKind = 'message' | 'held' | 'digest' | 'request' | 'reminder' | 'ring';
 /** Why a push was not sent (`push_skip`). */
-type PushSkip = 'watched' | 'capped';
+type PushSkip = 'watched' | 'capped' | 'read' | 'stale';
 
 export interface Features {
   conversation: P.PlaceActivity;
@@ -288,7 +289,12 @@ export interface Features {
 
 export class ActivityStore {
   private lastPrune = 0;
+  private pruning: Promise<number> | null = null;
+  private sweptOrphans = false;
+  /** How `pruneSliced` shares the hub's thread (slices.ts); a test's clock and pauses. */
+  pruneSlices: SliceOptions = {};
   private cache = new Map<string, { at: number; v: Features | null }>();
+  private inflight = new Map<string, Promise<Features | null>>();
   /** DITHER_ACTIVITY_FEATURES: triage adds the features to its reasons and keeps them with each decision. */
   featuresInTriage: boolean;
   /** Told each new word from a device about a notification: a tap or a swipe ends a phone list row (phonelist.ts). */
@@ -449,7 +455,7 @@ export class ActivityStore {
         if (v.pushId && (v.source === 'notification' || v.source === 'toast')) this.link(v);
         // A person's stay counts for each of their DMs.
         if (v.conversationId) this.changed(v.conversationId);
-        else if (v.personId) this.cache.clear();
+        else if (v.personId) this.changedPerson(v.personId);
         n++;
       }
     })();
@@ -481,44 +487,179 @@ export class ActivityStore {
 
   /** Features worked out before this change are stale. */
   private changed(cid: string | null | undefined) {
-    if (cid) this.cache.delete(cid);
+    if (!cid) return;
+    this.cache.delete(cid);
+    this.inflight.delete(cid);
+  }
+
+  /** Evict only a person's direct conversations instead of wiping the whole feature cache. */
+  private changedPerson(personId: string) {
+    const rows = this.db
+      .query(`SELECT DISTINCT c.id FROM conversation c JOIN participant pa ON pa.conversation_id = c.id JOIN identity i ON i.id = pa.identity_id WHERE c.shape = 'direct' AND i.person_id = ?`)
+      .all(personId) as Row[];
+    for (const r of rows) this.changed(r.id as string);
+  }
+
+  private clearCache() {
+    this.cache.clear();
+    this.inflight.clear();
   }
 
   // ---------------------------------------------------------------- keeping it bounded
 
   private maybePrune(now: number) {
-    if (now - this.lastPrune >= PRUNE_EVERY) this.prune(now);
+    if (now - this.lastPrune < PRUNE_EVERY || this.pruning) return;
+    this.lastPrune = now;
+    const t = setImmediate(() => {
+      this.pruning = this.pruneSliced(now, true)
+        .catch(() => 0)
+        .finally(() => {
+          this.pruning = null;
+        });
+    });
+    t.unref?.();
   }
 
-  /** Drops what is past retention, then the oldest past the row caps. Returns how many rows went. */
-  prune(now = Date.now(), force = false, caps: { visits: number; notifications: number; foryou?: number } = { visits: MAX_VISITS, notifications: MAX_NOTIFICATIONS }): number {
+  /** Drops what is past retention and row caps in bounded batches, yielding between slices so visits never stall. */
+  pruneSliced(now = Date.now(), force = false, caps: { visits: number; notifications: number; foryou?: number } = { visits: MAX_VISITS, notifications: MAX_NOTIFICATIONS }, o: SliceOptions = this.pruneSlices): Promise<number> {
+    return sliced('activity: prune', this.pruneSteps(now, force, caps), o);
+  }
+
+  /** Generator behind `prune` and `pruneSliced`: deletes at most `PRUNE_BATCH` rows per slice. */
+  *pruneSteps(now = Date.now(), force = false, caps: { visits: number; notifications: number; foryou?: number } = { visits: MAX_VISITS, notifications: MAX_NOTIFICATIONS }): Generator<number, number> {
     if (!force && now - this.lastPrune < PRUNE_EVERY) return 0;
     this.lastPrune = now;
     const cutoff = now - this.settings().retentionDays * DAY;
     let n = 0;
-    this.db.transaction(() => {
-      n += this.db.query('DELETE FROM visit WHERE end_at < ?').run(cutoff).changes;
-      n += this.db.query('DELETE FROM notification WHERE sent_at < ?').run(cutoff).changes;
-      const over = (t: string, cap: number) => Math.max(0, ((this.db.query(`SELECT COUNT(*) AS n FROM ${t}`).get() as Row).n as number) - cap);
-      const v = over('visit', caps.visits);
-      if (v) n += this.db.query('DELETE FROM visit WHERE id IN (SELECT id FROM visit ORDER BY start_at LIMIT ?)').run(v).changes;
-      const k = over('notification', caps.notifications);
-      if (k) n += this.db.query('DELETE FROM notification WHERE id IN (SELECT id FROM notification ORDER BY sent_at LIMIT ?)').run(k).changes;
-      this.db.query('DELETE FROM notification_event WHERE notification_id NOT IN (SELECT id FROM notification)').run();
-      this.db.query('DELETE FROM notification_device WHERE notification_id NOT IN (SELECT id FROM notification)').run();
-      // The words go after WORDS_KEPT: the row and its times stay for their retention.
-      this.db.query('UPDATE notification SET title = NULL, body = NULL, look = NULL WHERE sent_at < ? AND look IS NOT NULL').run(now - WORDS_KEPT);
-      this.db.query('DELETE FROM triage_input WHERE at < ?').run(cutoff);
-      n += this.db.query('DELETE FROM inbox_action WHERE at < ?').run(cutoff).changes;
-      n += this.db.query('DELETE FROM push_skip WHERE at < ?').run(cutoff).changes;
-      // For you's served items and what devices said of them (foryou.ts).
-      n += this.db.query('DELETE FROM foryou_item WHERE created_at < ?').run(cutoff).changes;
-      const f = over('foryou_item', caps.foryou ?? MAX_FORYOU);
-      if (f) n += this.db.query('DELETE FROM foryou_item WHERE id IN (SELECT id FROM foryou_item ORDER BY created_at LIMIT ?)').run(f).changes;
-      n += this.db.query('DELETE FROM foryou_event WHERE at < ?').run(cutoff).changes;
-    })();
-    if (n) this.cache.clear();
+    let deletedNotifications = 0;
+
+    const drainIds = (selectSql: string, delSql: string, args: unknown[], countAsTotal = true, onDeleted?: (ids: string[]) => void): Generator<number, void> => {
+      const db = this.db;
+      return (function* () {
+        while (true) {
+          const batch = (db.query(selectSql).all(...(args as any[])) as Row[]).map((r) => r.id as string);
+          if (!batch.length) break;
+          const batchJson = JSON.stringify(batch);
+          const c = db.transaction(() => {
+            onDeleted?.(batch);
+            return db.query(delSql).run(batchJson).changes;
+          })();
+          if (countAsTotal) n += c;
+          yield batch.length;
+          if (batch.length < PRUNE_BATCH) break;
+        }
+      })();
+    };
+
+    const dropNotifChildren = (ids: string[]) => {
+      const idsJson = JSON.stringify(ids);
+      this.db.query(`DELETE FROM notification_event WHERE notification_id IN (SELECT value FROM json_each(?))`).run(idsJson);
+      this.db.query(`DELETE FROM notification_device WHERE notification_id IN (SELECT value FROM json_each(?))`).run(idsJson);
+      deletedNotifications += ids.length;
+    };
+
+    // 1. Expired visits (uses visit_end index) and expired notifications (with their child rows).
+    yield* drainIds('SELECT id FROM visit WHERE end_at < ? LIMIT ?', 'DELETE FROM visit WHERE id IN (SELECT value FROM json_each(?))', [cutoff, PRUNE_BATCH]);
+    yield* drainIds('SELECT id FROM notification WHERE sent_at < ? LIMIT ?', 'DELETE FROM notification WHERE id IN (SELECT value FROM json_each(?))', [cutoff, PRUNE_BATCH], true, dropNotifChildren);
+
+    // 2. Hard row caps, oldest first.
+    const over = (t: string, cap: number) => Math.max(0, ((this.db.query(`SELECT COUNT(*) AS n FROM ${t}`).get() as Row).n as number) - cap);
+    let vOver = over('visit', caps.visits);
+    while (vOver > 0) {
+      const take = Math.min(vOver, PRUNE_BATCH);
+      const c = this.db.query('DELETE FROM visit WHERE id IN (SELECT id FROM visit ORDER BY start_at LIMIT ?)').run(take).changes;
+      n += c;
+      vOver -= c;
+      yield Math.max(1, c);
+      if (c < take) break;
+    }
+    let kOver = over('notification', caps.notifications);
+    while (kOver > 0) {
+      const take = Math.min(kOver, PRUNE_BATCH);
+      const batch = (this.db.query('SELECT id FROM notification ORDER BY sent_at LIMIT ?').all(take) as Row[]).map((r) => r.id as string);
+      if (!batch.length) break;
+      const c = this.db.transaction(() => {
+        dropNotifChildren(batch);
+        return this.db.query(`DELETE FROM notification WHERE id IN (SELECT value FROM json_each(?))`).run(JSON.stringify(batch)).changes;
+      })();
+      n += c;
+      kOver -= c;
+      yield Math.max(1, batch.length);
+      if (batch.length < take) break;
+    }
+
+    // 3. One-time orphan cleanup on boot (or after a notification deletion), bounded per batch.
+    if (!this.sweptOrphans || deletedNotifications > 0) {
+      this.sweptOrphans = true;
+      yield* drainIds(
+        'SELECT DISTINCT e.notification_id AS id FROM notification_event e WHERE NOT EXISTS (SELECT 1 FROM notification n WHERE n.id = e.notification_id) LIMIT ?',
+        'DELETE FROM notification_event WHERE notification_id IN (SELECT value FROM json_each(?))',
+        [PRUNE_BATCH],
+        false,
+      );
+      yield* drainIds(
+        'SELECT DISTINCT d.notification_id AS id FROM notification_device d WHERE NOT EXISTS (SELECT 1 FROM notification n WHERE n.id = d.notification_id) LIMIT ?',
+        'DELETE FROM notification_device WHERE notification_id IN (SELECT value FROM json_each(?))',
+        [PRUNE_BATCH],
+        false,
+      );
+    }
+
+    // 4. Scrub notification words past WORDS_KEPT (uses partial index notification_look_sent).
+    while (true) {
+      const batch = (this.db.query('SELECT id FROM notification WHERE sent_at < ? AND look IS NOT NULL LIMIT ?').all(now - WORDS_KEPT, PRUNE_BATCH) as Row[]).map((r) => r.id as string);
+      if (!batch.length) break;
+      this.db.query(`UPDATE notification SET title = NULL, body = NULL, look = NULL WHERE id IN (SELECT value FROM json_each(?))`).run(JSON.stringify(batch));
+      yield batch.length;
+      if (batch.length < PRUNE_BATCH) break;
+    }
+
+    // 5. Remaining log tables, bounded per batch.
+    while (true) {
+      const c = this.db.query('DELETE FROM triage_input WHERE rowid IN (SELECT rowid FROM triage_input WHERE at < ? LIMIT ?)').run(cutoff, PRUNE_BATCH).changes;
+      if (!c) break;
+      yield c;
+      if (c < PRUNE_BATCH) break;
+    }
+    yield* drainIds('SELECT id FROM inbox_action WHERE at < ? LIMIT ?', 'DELETE FROM inbox_action WHERE id IN (SELECT value FROM json_each(?))', [cutoff, PRUNE_BATCH]);
+    while (true) {
+      const c = this.db.query('DELETE FROM push_skip WHERE rowid IN (SELECT rowid FROM push_skip WHERE at < ? LIMIT ?)').run(cutoff, PRUNE_BATCH).changes;
+      n += c;
+      if (!c) break;
+      yield c;
+      if (c < PRUNE_BATCH) break;
+    }
+    yield* drainIds('SELECT id FROM foryou_item WHERE created_at < ? LIMIT ?', 'DELETE FROM foryou_item WHERE id IN (SELECT value FROM json_each(?))', [cutoff, PRUNE_BATCH]);
+    let fOver = over('foryou_item', caps.foryou ?? MAX_FORYOU);
+    while (fOver > 0) {
+      const take = Math.min(fOver, PRUNE_BATCH);
+      const c = this.db.query('DELETE FROM foryou_item WHERE id IN (SELECT id FROM foryou_item ORDER BY created_at LIMIT ?)').run(take).changes;
+      n += c;
+      fOver -= c;
+      yield Math.max(1, c);
+      if (c < take) break;
+    }
+    const delForyouEv = this.db.query('DELETE FROM foryou_event WHERE item_id = ? AND device = ? AND kind = ?');
+    while (true) {
+      const batch = this.db.query('SELECT item_id, device, kind FROM foryou_event WHERE at < ? LIMIT ?').all(cutoff, PRUNE_BATCH) as Row[];
+      if (!batch.length) break;
+      const c = this.db.transaction(() => {
+        let ch = 0;
+        for (const r of batch) ch += delForyouEv.run(r.item_id, r.device, r.kind).changes;
+        return ch;
+      })();
+      n += c;
+      yield batch.length;
+      if (batch.length < PRUNE_BATCH) break;
+    }
+
+    if (n) this.clearCache();
     return n;
+  }
+
+  /** Drops what is past retention, then the oldest past the row caps. Returns how many rows went. */
+  prune(now = Date.now(), force = false, caps: { visits: number; notifications: number; foryou?: number } = { visits: MAX_VISITS, notifications: MAX_NOTIFICATIONS }): number {
+    return whole(this.pruneSteps(now, force, caps));
   }
 
   /** Inbox actions from a device (Mark As Read on a row you owed a reply on); a resent one is kept once. */
@@ -539,7 +680,7 @@ export class ActivityStore {
   /** Everything in the log. Usage totals (place_usage) are separate and stay. */
   clear() {
     this.db.exec('DELETE FROM visit; DELETE FROM notification; DELETE FROM notification_event; DELETE FROM notification_device; DELETE FROM triage_input; DELETE FROM inbox_action; DELETE FROM push_skip; DELETE FROM foryou_item; DELETE FROM foryou_event;');
-    this.cache.clear();
+    this.clearCache();
   }
 
   // ---------------------------------------------------------------- features
@@ -561,8 +702,8 @@ export class ActivityStore {
    * them (an IN list is taken sorted), then by time and row: a generator, which triage runs in slices.
    */
   private *gatherSteps(convs: string[], personId: string | null, since: number): Generator<number, FeatureInput> {
-    const ph = convs.map(() => '?').join(',');
-    const pushes = (this.db.query(`SELECT id, sent_at, tapped_at, visit_id FROM notification WHERE kind = 'message' AND conversation_id IN (${ph}) AND sent_at >= ?`).all(...convs, since) as Row[]).map((r) => ({
+    const convsJson = JSON.stringify(convs);
+    const pushes = (this.db.query(`SELECT id, sent_at, tapped_at, visit_id FROM notification WHERE kind = 'message' AND conversation_id IN (SELECT value FROM json_each(?)) AND sent_at >= ?`).all(convsJson, since) as Row[]).map((r) => ({
       id: r.id,
       sentAt: r.sent_at,
       tappedAt: r.tapped_at,
@@ -593,8 +734,8 @@ export class ActivityStore {
     }
     const visits = (
       this.db
-        .query(`SELECT id, start_at, end_at, active FROM visit WHERE (conversation_id IN (${ph}) OR (? IS NOT NULL AND person_id = ?)) AND view IN ('conversation', 'person') AND start_at >= ? ORDER BY start_at`)
-        .all(...convs, personId, personId, since) as Row[]
+        .query(`SELECT id, start_at, end_at, active FROM visit WHERE (conversation_id IN (SELECT value FROM json_each(?)) OR (? IS NOT NULL AND person_id = ?)) AND view IN ('conversation', 'person') AND start_at >= ? ORDER BY start_at`)
+        .all(convsJson, personId, personId, since) as Row[]
     ).map((r) => ({ id: r.id, start: r.start_at, end: r.end_at, active: r.active }));
     yield visits.length + 1;
     return { pushes, incoming, visits, own };
@@ -620,11 +761,60 @@ export class ActivityStore {
   async featuresSliced(cid: string, now = Date.now(), o: SliceOptions = this.slices): Promise<Features | null> {
     const hit = this.cache.get(cid);
     if (hit && now - hit.at < FEATURE_TTL) return hit.v;
-    return this.keepFeatures(cid, now, await sliced('activity features', this.featuresSteps(cid, now), o));
+    const pending = this.inflight.get(cid);
+    if (pending) return pending;
+    const p = sliced('activity features', this.featuresSteps(cid, now), o).then(
+      (v) => {
+        if (this.inflight.get(cid) === p) {
+          this.inflight.delete(cid);
+          return this.keepFeatures(cid, now, v);
+        }
+        return v;
+      },
+      (err) => {
+        if (this.inflight.get(cid) === p) this.inflight.delete(cid);
+        throw err;
+      },
+    );
+    this.inflight.set(cid, p);
+    return p;
+  }
+
+  /**
+   * Like `featuresSliced`, but caps how long triage waits on a cold cache: if `cid` is already warming in the
+   * background, returns null immediately so bursts don't stall behind it; otherwise waits up to `timeoutMs` while
+   * letting the warm finish into the cache for subsequent messages.
+   */
+  async featuresInBudget(cid: string, now = Date.now(), timeoutMs?: number | null, o: SliceOptions = this.slices): Promise<Features | null> {
+    const hit = this.cache.get(cid);
+    if (hit && now - hit.at < FEATURE_TTL) return hit.v;
+    const alreadyWarming = this.inflight.has(cid);
+    const p = this.featuresSliced(cid, now, o);
+    if (timeoutMs == null) return p;
+    if (alreadyWarming) {
+      p.catch(() => {});
+      return null;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    });
+    const res = await Promise.race([p, timeout]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (res === 'timeout') {
+      p.catch(() => {});
+      return null;
+    }
+    return res;
   }
 
   private keepFeatures(cid: string, now: number, v: Features | null): Features | null {
-    if (this.cache.size > 2000) this.cache.clear();
+    // Refresh LRU order and evict only the oldest entry when full instead of clearing all 2,000 cached places.
+    this.cache.delete(cid);
+    if (this.cache.size >= 2000) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
     this.cache.set(cid, { at: now, v });
     return v;
   }
@@ -658,13 +848,19 @@ export class ActivityStore {
     const since = now - FEATURE_WINDOW;
     const ids = this.db
       .query(
-        `SELECT cid, SUM(n) AS n FROM (
+        `SELECT a.cid, SUM(a.n) AS n FROM (
            SELECT conversation_id AS cid, COUNT(*) AS n FROM notification WHERE kind = 'message' AND sent_at >= ? AND conversation_id IS NOT NULL GROUP BY conversation_id
-           UNION ALL SELECT conversation_id, COUNT(*) FROM visit WHERE start_at >= ? AND conversation_id IS NOT NULL GROUP BY conversation_id)
-         GROUP BY cid ORDER BY n DESC LIMIT ?`,
+           UNION ALL SELECT conversation_id, COUNT(*) FROM visit WHERE start_at >= ? AND conversation_id IS NOT NULL GROUP BY conversation_id) a
+         JOIN conversation c ON c.id = a.cid
+         GROUP BY a.cid ORDER BY n DESC LIMIT ?`,
       )
       .all(since, since, limit) as Row[];
-    return ids.map((r) => ({ ...this.features(r.cid, now)!.conversation, conversationId: r.cid })).filter((f) => f.id);
+    const out: (P.PlaceActivity & { conversationId: string })[] = [];
+    for (const r of ids) {
+      const f = this.features(r.cid, now);
+      if (f?.conversation.id) out.push({ ...f.conversation, conversationId: r.cid });
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- export

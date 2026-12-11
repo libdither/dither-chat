@@ -14,6 +14,8 @@ import { interfaceTrouble, mailPlatform, mailPreview, parseMailList, parseWithLi
 import { mailId } from '@dither-chat/protocol/ids';
 import type * as M from '@dither-chat/protocol/mail-iface';
 import { ACCOUNT_COLORS } from '../store.ts';
+import { deleteMailAccountRows } from '../store/account-delete.ts';
+import { syncSchemaColumns } from '../schemasync.ts';
 import { MAIL_LIMITS } from './limits.ts';
 import { normalizeSubject, placeMessage, type ThreadInfo, type ThreadLookup } from './thread.ts';
 
@@ -141,34 +143,22 @@ export class MailStore {
     private now: () => number = Date.now,
   ) {
     this.db.transaction(() => {
-      // Columns added since a table was first made go onto a database from before them FIRST: the schema files' indexes
-      // and triggers may name them, and running those against the old table fails (#95's index on mail_text.cut
-      // stopped the live hub's start). A table not made yet gets them from its CREATE TABLE in the schema files.
-      // A new column goes here, in MAIL_COLUMNS, as well as in its CREATE TABLE (test/mail-migrate.test.ts checks both).
-      const added = new Set<string>();
-      for (const [table, cols] of Object.entries(MAIL_COLUMNS)) for (const c of this.addColumns(table, cols)) added.add(`${table}.${c}`);
-      for (const sql of mailSchemas()) this.db.exec(sql);
+      // Columns added since a table was first made go onto an older database FIRST: the schema files' indexes and
+      // triggers may name them, and running those against the old table fails (#95's index on mail_text.cut stopped
+      // the live hub's start). A table not made yet gets them from its CREATE TABLE in the schema files.
+      const schemas = mailSchemas();
+      const added = syncSchemaColumns(this.db, schemas);
+      for (const sql of schemas) this.db.exec(sql);
+      // Dropped redundant prefix of mail_message_keep(account_id, received_at, id).
+      this.db.exec('DROP INDEX IF EXISTS mail_message_age');
       // Before summary_headers: bulk was only ever stored from summaries, so an account with some had headers there.
       if (added.has('mail_account.headers_seen')) {
         this.run('UPDATE mail_account SET headers_seen = 1 WHERE id IN (SELECT DISTINCT account_id FROM mail_message WHERE bulk IS NOT NULL)');
       }
-      this.db.exec('CREATE INDEX IF NOT EXISTS mail_message_email ON mail_message(account_id, email_id) WHERE email_id IS NOT NULL');
       // Search text from before `cut`: what was as long as the cap then was cut to it.
       if (added.has('mail_text.cut')) this.run('UPDATE mail_text SET cut = ?1 WHERE length(text) >= ?1', MAIL_LIMITS.textBytes);
-      searchFiles(this);
+      if (added.has('mail_search.files')) rebuildSearchFiles(this);
     })();
-  }
-
-  /**
-   * Columns added since a table was first made (new databases have them from the schema). Returns those it added; none
-   * to a table that is not there yet (its CREATE TABLE will have them).
-   */
-  addColumns(table: string, cols: Record<string, string>): string[] {
-    const have = this.all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
-    if (!have.length) return [];
-    const added = Object.keys(cols).filter((c) => !have.includes(c));
-    for (const c of added) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${c} ${cols[c]}`);
-    return added;
   }
 
   one<T = Row>(sql: string, ...args: any[]): T | null {
@@ -436,19 +426,10 @@ export class MailStore {
     })();
   }
 
-  /** Everything of an account: its mail, mailboxes, threads. */
+  /** Everything of an account: its mail, mailboxes, threads, drafts, outbox, triage, ops, and refs. */
   deleteAccount(id: string) {
     const threads = this.all<{ id: string }>('SELECT id FROM mail_thread WHERE account_id = ?', id).map((r) => r.id);
-    this.db.transaction(() => {
-      this.run('DELETE FROM mail_body WHERE message_id IN (SELECT id FROM mail_message WHERE account_id = ?)', id);
-      this.run('DELETE FROM mail_location WHERE message_id IN (SELECT id FROM mail_message WHERE account_id = ?)', id);
-      this.run('DELETE FROM mail_message WHERE account_id = ?', id);
-      this.run('DELETE FROM mail_ref WHERE account_id = ?', id);
-      this.run('DELETE FROM mail_thread WHERE account_id = ?', id);
-      this.run('DELETE FROM mailbox WHERE account_id = ?', id);
-      for (const t of ['mail_keep', 'mail_search_measure', 'mail_audit']) this.run(`DELETE FROM ${t} WHERE account_id = ?`, id);
-      this.run('DELETE FROM mail_account WHERE id = ?', id);
-    })();
+    this.db.transaction(() => deleteMailAccountRows(this.db, id)).immediate();
     this.selfCache.delete(id);
     for (const t of threads) {
       this.dirty.threads.delete(t);
@@ -1428,14 +1409,11 @@ function storageOf(details: Record<string, unknown>): string | null {
 }
 
 /**
- * A database from before attachments' names were searchable: mail_search gets `files`, filled from the bodies held,
- * and the full-text index is made again with it (its triggers too). Once; a few seconds on a big mailbox.
+ * A database from before attachments' names were searchable: once syncSchemaColumns adds `mail_search.files`,
+ * fill it from the bodies held and rebuild the full-text index and its triggers with it. Once; a few seconds on a big mailbox.
  */
-function searchFiles(store: MailStore) {
-  const cols = store.all<{ name: string }>('PRAGMA table_info(mail_search)').map((c) => c.name);
-  if (!cols.length || cols.includes('files')) return;
+function rebuildSearchFiles(store: MailStore) {
   const db = store.db;
-  db.exec(`ALTER TABLE mail_search ADD COLUMN files TEXT NOT NULL DEFAULT ''`);
   for (const t of ['mail_search_insert', 'mail_search_delete', 'mail_search_update']) db.exec(`DROP TRIGGER IF EXISTS ${t}`);
   db.exec('DROP TABLE IF EXISTS mail_fts_vocab');
   db.exec('DROP TABLE IF EXISTS mail_fts');
@@ -1444,43 +1422,8 @@ function searchFiles(store: MailStore) {
   db.exec(`INSERT INTO mail_fts (mail_fts) VALUES ('rebuild')`);
 }
 
-/**
- * Every column added to a mail table after the table was first made, by table: MailStore adds them to a database from
- * before them, before the schema files run (their indexes and triggers may name them). Each is also in its table's
- * CREATE TABLE, for a new database (test/mail-migrate.test.ts checks that the two agree). mail_search's `files` is not
- * here: it rebuilds the full-text index (searchFiles).
- */
-export const MAIL_COLUMNS: Record<string, Record<string, string>> = {
-  // summary_headers, headers_seen: what the status says of summaries' headers, and whether any summary had some.
-  // id_per_message … provider: what the extractor's status says of the account (setStatus).
-  // background_lane … storage: keeping all mail (keep.ts), what the status says of background reads and storage.
-  // writes: what the status says the account writes now (ops.ts); contacts: whether mail.contacts answers (outbox.ts);
-  // inline_parts: whether mail.send takes pictures inside the HTML (island.ts).
-  mail_account: {
-    summary_headers: 'INTEGER',
-    headers_seen: 'INTEGER',
-    id_per_message: 'INTEGER',
-    send_cap: 'INTEGER',
-    max_recipients: 'INTEGER',
-    provider: 'TEXT',
-    background_lane: 'INTEGER',
-    search_ids: 'INTEGER',
-    background_stopped: 'TEXT',
-    storage: 'TEXT',
-    writes: 'TEXT',
-    contacts: 'INTEGER',
-    inline_parts: 'INTEGER',
-  },
-  // The server's emailId (Gmail's X-GM-MSGID): empty on rows from before it, and on Proton's, which have none.
-  mail_message: { email_id: 'TEXT' },
-  // Where a kept account's search text was cut (keep.ts); the store sets it on rows from before it.
-  mail_text: { cut: 'INTEGER NOT NULL DEFAULT 0' },
-  // Triage (triage.ts): rated after a sync found it, and what it was before a change.
-  mail_triage: { quiet: 'INTEGER NOT NULL DEFAULT 0', was: 'TEXT' },
-};
-
 /** schema.sql, then each slice's schema-*.sql in name order. */
-export function mailSchemas(): string[] {
+function mailSchemas(): string[] {
   const dir = new URL('.', import.meta.url).pathname;
   const extra = readdirSync(dir)
     .filter((f) => /^schema-[\w-]+\.sql$/.test(f))

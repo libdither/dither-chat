@@ -13,6 +13,7 @@ import { api, applyEvents, db, go, metaRev, openDirect, toast } from '../state.t
 import { LiveView } from './Accounts.tsx';
 import { AccountChip, Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { LazySegmented } from './kit/lazy.tsx';
 import { homeRoute } from '../opening.ts';
 import { Loading } from './Loader.tsx';
 
@@ -90,13 +91,17 @@ export function AddCard({ card, live, setLive, onAccount, onAct, onOpen, onBack,
       {accounts.length > 1 && (
         <div class="new-message-from">
           <span>As</span>
-          <div class="level-picker">
-            {accounts.map((a) => (
-              <button class={`chip-btn ${card.accountId === a.id ? 'on' : ''}`} disabled={card.loading || !!card.acting} onClick={() => card.accountId !== a.id && onAccount(a.id)}>
-                <AccountChip account={a} small />
-              </button>
-            ))}
-          </div>
+          <LazySegmented
+            value={card.accountId}
+            aria-label="Account"
+            disabled={card.loading || !!card.acting}
+            wrap
+            onChange={(id) => card.accountId !== id && onAccount(id)}
+            options={accounts.map((a) => ({
+              value: a.id,
+              label: <AccountChip account={a} small />,
+            }))}
+          />
         </div>
       )}
       {card.loading && <Loading inline label={`Asking ${netName(net)}…`} />}

@@ -9,6 +9,7 @@ import { MENTION_SCOPES } from '@dither-chat/protocol';
 import { convTitle, netName, placePref, placesAbove } from '../model.ts';
 import { db, patchPlaces } from '../state.ts';
 import { Card } from './ProfileShell.tsx';
+import { LazyPicker } from './kit/lazy.tsx';
 
 export const FINDS_LABEL: Record<P.MentionScope, string> = { here: 'People here', friends: 'Here and friends', everyone: 'Everyone you know' };
 const LABEL = FINDS_LABEL;
@@ -32,14 +33,18 @@ export function MentionFinds({ kind, id, network, refs }: { kind: P.PlaceKind; i
   const where = kind === 'conversation' ? 'here' : 'in its chats';
   return (
     <Card title="@ finds" icon="users" class="pf-mentions">
-      <label class="pf-level">
-        <select class="select" value={own.mentionScope ?? ''} onChange={(e) => void patchPlaces([{ kind, id, mentionScope: ((e.target as HTMLSelectElement).value || null) as P.MentionScope | null }])}>
-          <option value="">{inherit}</option>
-          {MENTION_SCOPES.map((s) => (
-            <option value={s}>{LABEL[s]}</option>
-          ))}
-        </select>
-      </label>
+      <div class="pf-level">
+        <LazyPicker
+          aria-label="@ finds scope"
+          title="@ finds"
+          value={own.mentionScope ?? ''}
+          onChange={(v) => void patchPlaces([{ kind, id, mentionScope: (v || null) as P.MentionScope | null }])}
+          options={[
+            { value: '', label: inherit },
+            ...MENTION_SCOPES.map((s) => ({ value: s, label: LABEL[s] })),
+          ]}
+        />
+      </div>
       {network && !refs && (
         <label class="toggle-row">
           <input

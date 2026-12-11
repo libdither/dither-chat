@@ -47,7 +47,8 @@ const newAdding = (s: Store) => new Adding({ store: s, online: (a) => !offline.h
 
 async function call(method: string, path: string, body?: unknown, a = adding): Promise<{ status: number; json: any }> {
   const req = new Request(`http://hub${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
-  const res = (await a.route(req, new URL(req.url), path))!;
+  const url = new URL(req.url);
+  const res = (await a.route(req, url, url.pathname))!;
   return { status: res.status, json: await res.json() };
 }
 const resolve = (accountId: string, r: unknown, a?: Adding) => call('POST', '/api/add/resolve', { accountId, ref: r }, a);
@@ -333,34 +334,61 @@ describe('pacing', () => {
 describe('requests', () => {
   const ids = () => requestViews(store).map((r) => `${r.accountId}:${r.kind}`).sort();
 
-  test('the demo says what waits after connect: friends, a room invite, a message request, a knock for the moderators', async () => {
-    expect(ids()).toEqual([`${MX}:invite`, `${MX}:join`, `${SIG}:message`, `${MAIN}:friend`, `${ALT}:friend`, `${ALT}:friend`].sort());
+  test('the demo says what waits after connect: friends, a room invite, a message request, a group join and a knock for the moderators', async () => {
+    expect(ids()).toEqual([`${MX}:invite`, `${MX}:join`, `${SIG}:join`, `${SIG}:message`, `${MAIN}:friend`, `${ALT}:friend`, `${ALT}:friend`].sort());
     const list = (await call('GET', '/api/requests')).json.requests as P.RequestView[];
     const friend = list.find((r) => r.kind === 'friend' && r.accountId === MAIN)!;
     expect(friend.id).toStartWith('req_');
     expect(friend.from).toBe(store.one<{ id: string }>(`SELECT id FROM identity WHERE handle = 'nova.wav'`)!.id);
     expect(friend.warning).toBeNull();
+    expect(friend.otherApprovers).toBeUndefined();
     // Discord's flags, in its words: on the alt account.
     expect(list.filter((r) => r.accountId === ALT).map((r) => r.warning).sort()).toEqual(['Discord filed this request as possible spam', 'Discord says you share no server or friend with them']);
     const invite = list.find((r) => r.kind === 'invite')!;
     expect(invite.target).toEqual({ kind: 'conversation', id: null, name: 'Nix Hackathon 2026', members: 23 });
     const msg = list.find((r) => r.kind === 'message')!;
     expect(msg.target!.id).toStartWith('cnv_');
+    const sigJoin = list.find((r) => r.kind === 'join' && r.accountId === SIG)!;
+    expect(sigJoin.target).toMatchObject({ kind: 'conversation', name: 'Climbing crew 🧗', members: 5 });
+    expect(sigJoin.target!.id).toStartWith('cnv_');
+    expect(sigJoin.otherApprovers).toHaveLength(2);
+    expect(sigJoin.otherApproverCount).toBeUndefined();
     const knock = list.find((r) => r.kind === 'join' && r.accountId === MX)!;
     expect([knock.forOthers, knock.answers]).toEqual([true, []]);
+    expect(knock.otherApprovers).toHaveLength(2);
   });
 
   test('one new, one gone, and a snapshot replaces only its own account', () => {
     const acc = store.account(WA)!;
     store.ingest(acc, { t: 'identity', identity: { nativeId: '15550142@s.whatsapp.net', handle: '+15550142' } });
-    store.ingest(acc, { t: 'request', request: { nativeId: 'w1', kind: 'join', from: '15550142@s.whatsapp.net', target: { kind: 'conversation', nativeId: '120363000000000001@g.us', name: 'Book club' }, ts: 1, answers: ['accept', 'decline'] } });
+    store.ingest(acc, { t: 'request', request: { nativeId: 'w1', kind: 'join', from: '15550142@s.whatsapp.net', target: { kind: 'conversation', nativeId: '120363000000000001@g.us', name: 'Book club' }, ts: 1, answers: ['accept', 'decline'], otherApprovers: [] } });
     store.ingest(acc, { t: 'request', request: { nativeId: 'w2', kind: 'friend', ts: 2, answers: ['accept', 'bogus' as never] } });
     expect(ids().filter((x) => x.startsWith(WA))).toEqual([`${WA}:friend`, `${WA}:join`]);
+    expect(requestViews(store).find((r) => r.nativeId === 'w1')!.otherApprovers).toEqual([]);
     expect(requestViews(store).find((r) => r.nativeId === 'w2')!.answers).toEqual(['accept']);
+    // Self is excluded, duplicates collapsed, and overflow count kept when capped or supplied.
+    const selfNative = store.one<{ native_id: string }>('SELECT native_id FROM identity WHERE id = ?', acc.self_identity!)!.native_id;
+    store.ingest(acc, {
+      t: 'request',
+      request: {
+        nativeId: 'w1',
+        kind: 'join',
+        from: '15550142@s.whatsapp.net',
+        target: { kind: 'conversation', nativeId: '120363000000000001@g.us', name: 'Book club' },
+        ts: 1,
+        answers: ['accept', 'decline'],
+        otherApprovers: [selfNative, '15550143@s.whatsapp.net', '15550143@s.whatsapp.net', '15550144@s.whatsapp.net'],
+        otherApproverCount: 12,
+      },
+    });
+    const updated = requestViews(store).find((r) => r.nativeId === 'w1')!;
+    expect(updated.otherApprovers).toHaveLength(2);
+    expect(updated.otherApproverCount).toBe(12);
+    expect(updated.otherApprovers).not.toContain(acc.self_identity);
     store.ingest(acc, { t: 'requestGone', nativeId: 'w2' });
     expect(ids().filter((x) => x.startsWith(WA))).toEqual([`${WA}:join`]);
     store.ingest(acc, { t: 'requests', requests: [] });
-    expect(ids()).toEqual([`${MX}:invite`, `${MX}:join`, `${SIG}:message`, `${MAIN}:friend`, `${ALT}:friend`, `${ALT}:friend`].sort());
+    expect(ids()).toEqual([`${MX}:invite`, `${MX}:join`, `${SIG}:join`, `${SIG}:message`, `${MAIN}:friend`, `${ALT}:friend`, `${ALT}:friend`].sort());
     const events = store.flush();
     expect(events.filter((e) => e.t === 'requests')).toHaveLength(1);
   });
@@ -426,6 +454,59 @@ describe('requests', () => {
     store.updateAccount(MAIN, { capabilities: acc.capabilities });
     expect(r.status).toBe(409);
     expect(r.json.error).toBe("Answering Discord requests isn't built for this account yet");
+  });
+
+  test('history: soft-closes answered and gone requests, preserves resolution and preview, paginates, and reopens', async () => {
+    // Previously accepted invite from the test above stays in history as 'accepted', even if adapter echoes requestGone.
+    const accMx = store.account(MX)!;
+    const h0 = (await call('GET', '/api/requests/history?limit=50')).json as P.RequestHistoryView;
+    const accepted = h0.requests.find((r) => r.kind === 'invite' && r.accountId === MX)!;
+    expect(accepted.resolution).toBe('accepted');
+    expect(typeof accepted.resolvedAt).toBe('number');
+    expect(h0.total).toBeGreaterThanOrEqual(h0.requests.length);
+    expect(h0.lastAt).toBeGreaterThan(0);
+
+    // Adapter echoing requestGone or an empty snapshot must NOT overwrite 'accepted' with 'gone'.
+    store.ingest(accMx, { t: 'requestGone', nativeId: accepted.nativeId });
+    const h1 = (await call('GET', '/api/requests/history?limit=50')).json as P.RequestHistoryView;
+    expect(h1.requests.find((r) => r.id === accepted.id)!.resolution).toBe('accepted');
+
+    // Declining a message request captures its snippet and releases the held conversation.
+    const msgReq = requestViews(store).find((r) => r.kind === 'message' && r.accountId === SIG)!;
+    expect(requestHeld(store.db, msgReq.target!.id!)).toBe(true);
+    const dec = await call('POST', `/api/requests/${msgReq.id}`, { answer: 'decline' });
+    expect(dec.status).toBe(200);
+    expect(requestHeld(store.db, msgReq.target!.id!)).toBe(false);
+    // Answering a closed request again returns 404.
+    expect((await call('POST', `/api/requests/${msgReq.id}`, { answer: 'accept' })).status).toBe(404);
+
+    const h2 = (await call('GET', '/api/requests/history?limit=50')).json as P.RequestHistoryView;
+    const declined = h2.requests.find((r) => r.id === msgReq.id)!;
+    expect(declined.resolution).toBe('declined');
+    expect(declined.preview).toBeTruthy();
+
+    // A request dropped from a snapshot closes as 'gone', and re-emitting it re-opens it.
+    const accWa = store.account(WA)!;
+    store.ingest(accWa, { t: 'request', request: { nativeId: 'w-hist', kind: 'join', ts: 5000, target: { kind: 'conversation', nativeId: 'g-hist', name: 'Trail club' }, answers: ['accept', 'decline'] } });
+    store.ingest(accWa, { t: 'requests', requests: [] });
+    const h3 = (await call('GET', '/api/requests/history?limit=50')).json as P.RequestHistoryView;
+    const gone = h3.requests.find((r) => r.nativeId === 'w-hist')!;
+    expect(gone.resolution).toBe('gone');
+    store.ingest(accWa, { t: 'request', request: { nativeId: 'w-hist', kind: 'join', ts: 5000, target: { kind: 'conversation', nativeId: 'g-hist', name: 'Trail club' }, answers: ['accept', 'decline'] } });
+    expect(requestViews(store).some((r) => r.nativeId === 'w-hist')).toBe(true);
+    const h4 = (await call('GET', '/api/requests/history?limit=50')).json as P.RequestHistoryView;
+    expect(h4.requests.find((r) => r.nativeId === 'w-hist')!.resolution).toBeUndefined();
+
+    // Pagination returns non-overlapping pages and terminates with nextBefore: null.
+    const p1 = (await call('GET', '/api/requests/history?limit=3')).json as P.RequestHistoryView;
+    expect(p1.requests).toHaveLength(3);
+    expect(typeof p1.nextBefore).toBe('number');
+    expect(p1.identities.length).toBeGreaterThan(0);
+    const p2 = (await call('GET', `/api/requests/history?limit=50&before=${p1.nextBefore}`)).json as P.RequestHistoryView;
+    expect(p2.requests.length).toBeGreaterThan(0);
+    const ids1 = new Set(p1.requests.map((r) => r.id));
+    expect(p2.requests.some((r) => ids1.has(r.id))).toBe(false);
+    expect(p2.nextBefore).toBeNull();
   });
 
   test('forgotten with the account', () => {

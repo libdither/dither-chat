@@ -20,12 +20,13 @@
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { isEventNetwork, MATCH_FAINT, MATCH_SHOWN, NETWORK_META } from '@dither-chat/protocol';
-import { personInteractionTies } from './closeness.ts';
+import { personInteractionTiesIncremental } from './closeness.ts';
 import { type ClusterEdge, solveComponent } from './match-cluster.ts';
 import { type BridgeSeed, crowdStrangerPenalty, type GraphSide, moderateLogOdds, normPlace, placeOverlapLLR, type PropagatedFriends, propagateBridges } from './match-graph.ts';
-import { type ChatClaim, type DiurnalProfile, diurnalLLR, mineHistory, type SharedUrlHit } from './match-history.ts';
+import { type ChatClaim, type DiurnalProfile, diurnalLLR, mineHistoryIncremental, type SharedUrlHit } from './match-history.ts';
 import { CharLM, channelEditCost, nullFreq, priorLogOdds, SOFT_TAU, softMatchLLR } from './match-info.ts';
 import { centerVisionEmbeddings, dequantizeVision, VISION_MODEL, visionCosine, visionLLR, visionSimHashBands } from './match-vision.ts';
+import type { RollupSave } from './rollup-cache.ts';
 
 type Row = Record<string, any>;
 type Network = P.Network;
@@ -511,7 +512,7 @@ interface Loaded {
 }
 
 /** Everything the run needs, read in a few queries. */
-function load(db: Database, now = Date.now(), evalOpts?: MatchEvalOpts): Loaded {
+function load(db: Database, now = Date.now(), evalOpts?: MatchEvalOpts, saves?: RollupSave[]): Loaded {
   const self = new Set<string>();
   for (const r of db.query('SELECT self_identity FROM account WHERE self_identity IS NOT NULL').all() as Row[]) self.add(r.self_identity);
   for (const r of db.query('SELECT i.id FROM identity i JOIN person p ON p.id = i.person_id WHERE p.is_self = 1').all() as Row[]) self.add(r.id);
@@ -691,7 +692,9 @@ function load(db: Database, now = Date.now(), evalOpts?: MatchEvalOpts): Loaded 
 
   // Real interaction ties between other people (replies, reactions, third-party @mentions, voice time, small events):
   // uncovers actual friendships even inside large servers that static group-size caps skip.
-  for (const [sa, neighbors] of personInteractionTies(db, sideOf, self, bots)) {
+  const tiesRes = personInteractionTiesIncremental(db, sideOf, self, bots, { useCache: !!saves && !evalOpts });
+  if (saves && tiesRes.save) saves.push(tiesRes.save);
+  for (const [sa, neighbors] of tiesRes.ties) {
     const s = sides.get(sa);
     if (!s) continue;
     for (const [sb, w] of neighbors) {
@@ -718,7 +721,9 @@ function load(db: Database, now = Date.now(), evalOpts?: MatchEvalOpts): Loaded 
   // Chat-history mining: explicit first-person self-claims in messages, cross-posted rare URLs, and 24h UTC profiles.
   const sideNets = new Map<string, ReadonlySet<Network>>();
   for (const [id, s] of sides) sideNets.set(id, s.networks);
-  const history = mineHistory(db, sideOf, sideNets, self, bots, phoneKey, domainKey);
+  const histRes = mineHistoryIncremental(db, sideOf, sideNets, self, bots, phoneKey, domainKey, { useCache: !!saves && !evalOpts });
+  if (saves && histRes.save) saves.push(histRes.save);
+  const history = histRes.signals;
   for (const [sid, list] of history.claimsBySide) {
     const s = sides.get(sid);
     if (s) s.chatClaims = list;
@@ -1633,13 +1638,23 @@ function sideView(s: Side, sharedPlaces?: Set<string>): P.MatchSide {
 /** A side seen only on Luma or Partiful, with no chat or group of yours around them: a guest at someone's party. */
 const eventStranger = (s: Side) => !s.direct && !s.around.size && s.idents.every((i) => isEventNetwork(i.network));
 
+export function runWithRollups(db: Database, opts: { now?: number; limit?: number } = {}): { run: MatchRun; saves: RollupSave[] } {
+  const saves: RollupSave[] = [];
+  const res = runInternal(db, opts, saves);
+  return { run: res, saves };
+}
+
 export function run(db: Database, opts: { now?: number; limit?: number; eval?: MatchEvalOpts } = {}): MatchRun {
+  return runInternal(db, opts);
+}
+
+function runInternal(db: Database, opts: { now?: number; limit?: number; eval?: MatchEvalOpts } = {}, saves?: RollupSave[]): MatchRun {
   const t0 = performance.now();
   const now = opts.now ?? Date.now();
   const evalOpts = opts.eval;
   const disable = evalOpts?.disableKinds;
   const snap = evalOpts?.preloaded;
-  const L = snap ? snap._L : load(db, now, evalOpts);
+  const L = snap ? snap._L : load(db, now, evalOpts, saves);
   const tLoad = performance.now();
   const stats = snap ? snap._stats : buildStats(L);
   const tStats = performance.now();

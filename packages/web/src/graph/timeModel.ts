@@ -304,7 +304,7 @@ function makePlace(q: number, p: P.GraphTimePlace, graphPlace?: P.GraphPlace): T
     isDM: p.kind === 'dm',
     net: String(p.network || '').toLowerCase(),
     total: p.total ?? graphPlace?.total,
-    pic: graphPlace?.pic,
+    pic: p.pic ?? graphPlace?.pic,
     on: true,
     hue: 210,
     rank: q,
@@ -339,21 +339,25 @@ function makePlace(q: number, p: P.GraphTimePlace, graphPlace?: P.GraphPlace): T
   };
 }
 
-/** Combine `/api/graph` metadata (names, avatars, networks) with `/api/graph/time` shared attention minutes. */
-export function buildTimeGraph(graph: P.PeopleGraph, time: P.GraphTime): TimeGraphState {
-  const gPerson = new Map(graph.people.map((p) => [p.id, p]));
-  const gPlace = new Map(graph.places.map((p) => [p.id, p]));
+/**
+ * Build the graph state from `/api/graph/time` (using its inline `me` / `peopleMeta` / place icons when present,
+ * or falling back to a separate `/api/graph` payload for older responses and unit tests).
+ */
+export function buildTimeGraph(graph: P.PeopleGraph | null, time: P.GraphTime): TimeGraphState {
+  const gPerson = new Map((time.peopleMeta ?? graph?.people ?? []).map((p) => [p.id, p]));
+  const gPlace = new Map((graph?.places ?? []).map((p) => [p.id, p]));
+  const me = time.me ?? graph?.me;
   const allMeNets = new Set<string>();
 
   const nodes: TNode[] = [
     makeNode(0, {
       id: 'me',
-      name: graph.me?.name || 'You',
+      name: me?.name || 'You',
       ini: 'You',
       you: true,
       net: '',
       nets: [],
-      pic: graph.me?.pic,
+      pic: me?.pic,
       dm: [],
     }),
   ];

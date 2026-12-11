@@ -120,28 +120,127 @@ export function previewsRemovable(network: Network, sentAt: number, place: { sha
   return now - sentAt < window;
 }
 
-// ------------------------------------------------------------------ the hub's Send later
+// ------------------------------------------------------------------ the hub's Send later & auto-sends
 
 /**
- * Where a message sent later stands (docs/sending.md "Send later"):
- * - waiting: its time has not come, or it has and the account is not connected yet (`note` says which);
+ * Where a scheduled or auto-sent message stands (docs/sending.md "Send later, repeating and conditional sends"):
+ * - waiting: armed and waiting for its time, repeat slot, trigger, or condition (`note` says if waiting for its account or condition);
+ * - paused: turned off by you; keeps its files and rule until resumed;
  * - sending: going out now;
- * - held: its time passed more than SEND_LATER_LATE_MS ago and it did not go: it waits for you to send it or cancel it;
- * - failed: the network or the hub refused it (`note` says why); edit and try again, or cancel;
- * - sent: it went out (kept a little while, then gone from the list).
+ * - held: waits for you to say Send now or Cancel (a one-shot missed its time by > SEND_LATER_LATE_MS, or `confirm` is on and its trigger fired);
+ * - failed: the network or the hub refused it (`note` says why); edit/resume and try again, or cancel;
+ * - sent: a one-shot went out (kept a little while, then gone from the list);
+ * - done: a repeating or conditional send finished cleanly (hit its limit/expiry, or auto-stopped on its condition).
  */
-export type ScheduledState = 'waiting' | 'sending' | 'held' | 'failed' | 'sent';
+export type ScheduledState = 'waiting' | 'paused' | 'sending' | 'held' | 'failed' | 'sent' | 'done';
 
-/** Never sent more than this late without asking: past it, a message waiting for its account is held. */
+/** What initiates a scheduled/auto send. Omitted means `{ kind: 'time' }`. */
+export type ScheduledTrigger =
+  /** Send at `dueAt` (classic Send later, optionally repeating and/or guarded by conditions). */
+  | { kind: 'time' }
+  /** Send when the target person/identity is online (networks that report presence). */
+  | { kind: 'online'; identityId?: string; personId?: string }
+  /** Send when someone else posts a live message in this conversation (auto-reply; always ignores self and bots). */
+  | {
+      kind: 'message';
+      /** Optional text filter: case-insensitive substring (default) or regex pattern. */
+      match?: string;
+      matchMode?: 'contains' | 'regex';
+      /** Optional sender filter. */
+      fromIdentityId?: string;
+      fromPersonId?: string;
+      /** Reply directly to the triggering message. */
+      replyToTrigger?: boolean;
+      /** Minimum ms between automatic sends when repeating (default 1 hour, floor 1 minute). */
+      cooldownMs?: number;
+    }
+  /** Send once this conversation has had no messages for `quietMs`. */
+  | { kind: 'quiet'; quietMs: number };
+
+/** Calendar or interval cadence, or 'each' for repeating event-triggered sends. */
+export type RepeatUnit = 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'interval' | 'each';
+
+/** Repeating schedule attached to a timed or event-triggered send. */
+export interface ScheduledRepeat {
+  unit: RepeatUnit;
+  /** For 'interval': ms between sends (>= 5 min). For 'daily'/'weekly'/'monthly': every N units (default 1). */
+  every?: number;
+  /** For 'weekly': days of week 0 (Sun) .. 6 (Sat). */
+  days?: number[];
+  /** For 'monthly': day of month 1..31 (clamped to month length). */
+  dayOfMonth?: number;
+  /** Local wall-clock "HH:MM" in `tz` for calendar repeats. */
+  time?: string;
+  /** IANA time zone (e.g. "America/Los_Angeles"); omitted uses hub local time. */
+  tz?: string;
+  /** Stop after this many sends (1..1000). */
+  maxSends?: number;
+  /** Stop after this ms epoch. */
+  until?: number;
+}
+
+/** Guard evaluated before sending. */
+export type ScheduledCondition =
+  /** Only send if nobody else has sent a message here since creation (or the last send). */
+  | { kind: 'noReply' }
+  /** Only send if none of your own accounts have sent a message here since creation (or the last send). */
+  | { kind: 'noSelfMessage' }
+  /** Only send if the conversation has been quiet for at least `quietMs`. */
+  | { kind: 'quiet'; quietMs: number }
+  /** Only send if the target (DM peer or named person/identity) is currently online. */
+  | { kind: 'online'; identityId?: string; personId?: string }
+  /** Only send during this local wall-clock window ("HH:MM"–"HH:MM" in `tz`, optional days 0..6). */
+  | { kind: 'window'; start: string; end: string; tz?: string; days?: number[] };
+
+/**
+ * Custom ending rule (`stopOn[]`): any matching ending permanently stops a repeating or waiting send (`state = 'done'`).
+ * Multiple endings compose with OR semantics (whichever happens first stops the rule).
+ */
+export type ScheduledStop =
+  /** Stop when someone else (or a specific person/identity) replies in this conversation. */
+  | { kind: 'reply'; fromIdentityId?: string; fromPersonId?: string }
+  /** Stop when you send a message in this conversation. */
+  | { kind: 'selfMessage' }
+  /** Stop when a message matching `match` (case-insensitive substring or regex) arrives here. */
+  | { kind: 'keyword'; match: string; matchMode?: 'contains' | 'regex'; who?: 'others' | 'any' | 'self' }
+  /** Stop when someone reacts (with `emoji`, or any reaction) to the last sent message (or any message here). */
+  | { kind: 'reaction'; emoji?: string; on?: 'lastSent' | 'any'; who?: 'others' | 'any' | 'self' }
+  /** Stop when the target person/identity becomes online or offline (presence-capable networks). */
+  | { kind: 'presence'; state: 'online' | 'offline'; identityId?: string; personId?: string }
+  /** Stop when a calendar event starts or ends (`at`: ms epoch). */
+  | { kind: 'calendar'; eventKey?: string; title?: string; when: 'start' | 'end'; at: number };
+
+/**
+ * What happens when a condition is not met at fire time:
+ * - 'skip': skip this occurrence (one-shot finishes as 'done'; repeat advances to next slot);
+ * - 'stop': permanently stop the schedule (state 'done'), e.g. "nudge daily until they reply";
+ * - 'defer': keep waiting until the condition becomes true (up to `expiresAt` or the late window).
+ */
+export type ConditionMiss = 'skip' | 'stop' | 'defer';
+
+/** Never sent more than this late without asking: past it, a one-shot message waiting for its account is held. */
 export const SEND_LATER_LATE_MS = 30 * 60_000;
-/** At least this far ahead, so a time picked by mistake in the past is caught. */
+/** At least this far ahead for timed sends, so a time picked by mistake in the past is caught. */
 export const SEND_LATER_MIN_MS = 60_000;
 /** At most this far ahead. */
 export const SEND_LATER_MAX_MS = 366 * 24 * 3_600_000;
-/** At most this many waiting at once. */
+/** At most this many active (not sent/done) scheduled/auto sends at once. */
 export const SEND_LATER_MAX = 200;
+/** Minimum ms between interval repeats. */
+export const SEND_LATER_REPEAT_MIN_MS = 5 * 60_000;
+/** Default cooldown between repeating message-triggered auto-replies (1 hour). */
+export const SEND_LATER_COOLDOWN_DEFAULT_MS = 60 * 60_000;
+/** Minimum cooldown between repeating message-triggered auto-replies (1 minute). */
+export const SEND_LATER_COOLDOWN_MIN_MS = 60_000;
+/** Quiet-chat duration bounds (1 minute to 7 days). */
+export const SEND_LATER_QUIET_MIN_MS = 60_000;
+export const SEND_LATER_QUIET_MAX_MS = 7 * 24 * 3_600_000;
+/** Maximum sends allowed on a repeating schedule's cap. */
+export const SEND_LATER_MAX_SENDS = 1000;
+/** Networks whose adapters report live presence (used for online triggers/conditions). */
+export const PRESENCE_NETWORKS: readonly Network[] = ['discord', 'matrix', 'telegram', 'zulip'];
 
-/** A message to send later, as the app shows it. */
+/** A scheduled, repeating, or conditional/auto send, as the app shows it. */
 export interface ScheduledSendView {
   id: string;
   /** 'hub': the hub sends it. 'network': scheduled with the network's own Send later (Discord); cancel only. */
@@ -149,10 +248,10 @@ export interface ScheduledSendView {
   conversationId: string;
   accountId: string;
   body: string;
-  /** ms epoch. */
+  /** ms epoch it next goes out at (or earliest start time for event triggers). */
   dueAt: number;
   state: ScheduledState;
-  /** Why it waits, is held or failed, in words. */
+  /** Why it waits, is held, paused, failed, or done, in words. */
   note: string | null;
   replyTo: string | null;
   /** Files going with it: their names. */
@@ -161,10 +260,28 @@ export interface ScheduledSendView {
   /** For a reply: whether it pings the author; null, the network's default. */
   mentionReplied: boolean | null;
   createdAt: number;
-  /** The message it became, once sent. */
+  /** The message it last became, once sent. */
   messageId: string | null;
   /** For where 'network': the network's own id, to cancel it by. */
   nativeId?: string;
+  /** Omitted for classic time-only Send later. */
+  trigger?: ScheduledTrigger;
+  /** Repeating schedule, if any. */
+  repeat?: ScheduledRepeat | null;
+  /** Guards evaluated before sending, if any. */
+  conditions?: ScheduledCondition[];
+  /** Custom stop/ending rules (OR-combined: first match permanently stops the schedule). */
+  stopOn?: ScheduledStop[];
+  /** What to do when a condition is not met. */
+  onMiss?: ConditionMiss;
+  /** Ask before sending: moves to 'held' and notifies when ready instead of sending automatically. */
+  confirm?: boolean;
+  /** Optional deadline (ms epoch) after which an event-triggered or deferred send expires cleanly. */
+  expiresAt?: number | null;
+  /** How many times this rule has sent so far. */
+  sentCount?: number;
+  /** ms epoch of the most recent send. */
+  lastSentAt?: number | null;
 }
 
 /** POST /api/scheduled. Where it goes is said as for a send: `chatId` (and `route`) or `conversationId` (and `accountId`). */
@@ -175,11 +292,33 @@ export interface ScheduleBody {
   accountId?: string;
   body?: string;
   replyTo?: string;
-  /** Upload ids (docs/uploads.md): the hub keeps them until it sends. */
+  /** Upload ids (docs/uploads.md): the hub keeps them until it sends (or until a repeating send finishes). */
   attachments?: string[];
   silent?: boolean;
   mentionReplied?: boolean;
-  dueAt: number;
+  /** ms epoch. Required for one-shot timed sends; optional for event triggers (defaults to now) or calendar repeats (computed from repeat). */
+  dueAt?: number;
+  trigger?: ScheduledTrigger;
+  repeat?: ScheduledRepeat | null;
+  conditions?: ScheduledCondition[];
+  stopOn?: ScheduledStop[];
+  onMiss?: ConditionMiss;
+  confirm?: boolean;
+  expiresAt?: number | null;
+}
+
+/** PATCH /api/scheduled/:id. */
+export interface ScheduleEditBody {
+  body?: string;
+  dueAt?: number;
+  trigger?: ScheduledTrigger;
+  repeat?: ScheduledRepeat | null;
+  conditions?: ScheduledCondition[];
+  stopOn?: ScheduledStop[];
+  onMiss?: ConditionMiss | null;
+  confirm?: boolean;
+  expiresAt?: number | null;
+  paused?: boolean;
 }
 
 /** Why a time cannot be picked, or null. */

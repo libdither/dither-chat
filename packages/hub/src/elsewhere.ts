@@ -157,7 +157,6 @@ export function scoreElsewhere(i: ElsewhereScoreInput): ElsewhereScore {
 // ------------------------------------------------------------------ hub queries
 
 const ids = (store: Store, sql: string, ...args: unknown[]) => (store.db.query(sql).all(...(args as any[])) as Row[]).map((r) => r.id as string);
-const ph = (xs: unknown[]) => xs.map(() => '?').join(',');
 
 function parseJson(raw: unknown): Record<string, unknown> | null {
   if (typeof raw !== 'string' || !raw) return null;
@@ -243,6 +242,45 @@ interface ElsewhereOpts {
   limit?: number;
 }
 
+interface SharedOwnCache {
+  at: number;
+  maxRowid: number;
+  mineKey: string;
+  byConv: Map<string, number>;
+}
+const SHARED_OWN_CACHE = new WeakMap<Store, SharedOwnCache>();
+
+/**
+ * Latest self-authored message timestamp per conversation over the last 90 days, incrementally maintained past
+ * `maxRowid` so repeated DM loads avoid full-scanning 90 days of self-authored messages and per-message `wroteAfter` queries.
+ */
+function ownLastByConv(store: Store, mine: string[], now: number): Map<string, number> {
+  if (!mine.length) return new Map();
+  const mineJson = JSON.stringify(mine);
+  const curMax = Number(((store.db.query('SELECT COALESCE(MAX(rowid), 0) AS r FROM message').get() as Row | null)?.r) ?? 0);
+  const cached = SHARED_OWN_CACHE.get(store);
+  if (cached && cached.mineKey === mineJson && curMax >= cached.maxRowid && Math.abs(now - cached.at) <= 60 * 60_000) {
+    if (curMax > cached.maxRowid) {
+      const delta = store.db
+        .query(`SELECT conversation_id AS id, MAX(ts) AS ts FROM message WHERE rowid > ? AND author_id IN (SELECT value FROM json_each(?)) GROUP BY conversation_id`)
+        .all(cached.maxRowid, mineJson) as Row[];
+      for (const r of delta) {
+        const prev = cached.byConv.get(r.id as string);
+        if (prev === undefined || (r.ts as number) > prev) cached.byConv.set(r.id as string, r.ts as number);
+      }
+      cached.maxRowid = curMax;
+    }
+    return cached.byConv;
+  }
+  const byConv = new Map<string, number>();
+  const rows = store.db
+    .query(`SELECT conversation_id AS id, MAX(ts) AS ts FROM message WHERE author_id IN (SELECT value FROM json_each(?)) AND ts >= ? GROUP BY conversation_id`)
+    .all(mineJson, now - SHARED_MS) as Row[];
+  for (const r of rows) byConv.set(r.id as string, r.ts as number);
+  SHARED_OWN_CACHE.set(store, { at: now, maxRowid: curMax, mineKey: mineJson, byConv });
+  return byConv;
+}
+
 /**
  * Everything a person wrote in groups, channels, threads and public feed networks in [lo, hi), scored on the unified
  * relevance scale (`scoreElsewhere`), oldest first. Returns all items up to `limit` (default `MAX_PAGE`) so the DM
@@ -261,27 +299,37 @@ export function chatElsewhere(store: Store, personId: string, lo: number, hi: nu
               c.shape, c.variant, c.network, c.name,
               (SELECT r.author_id FROM message r WHERE r.id = m.reply_to_id) AS reply_author
        FROM message m JOIN conversation c ON c.id = m.conversation_id
-       WHERE m.author_id IN (${ph(their)}) AND m.deleted = 0 AND m.kind != 'system' AND c.shape NOT IN ('direct', 'self')
+       WHERE m.author_id IN (SELECT value FROM json_each(?)) AND m.deleted = 0 AND m.kind != 'system' AND c.shape NOT IN ('direct', 'self')
          AND m.ts >= ? AND m.ts < ?
        ORDER BY m.ts DESC, m.id DESC LIMIT ?`,
     )
-    .all(...their, lo, hi, limit * 3) as Row[];
+    .all(JSON.stringify(their), lo, hi, limit * 3) as Row[];
   if (!rows.length) return [];
 
   const self = new Set(mine);
   const log = opts.triage?.interactionLog() ?? null;
-  const shared = new Set(
-    mine.length
-      ? (store.db.query(`SELECT DISTINCT conversation_id AS id FROM message WHERE author_id IN (${ph(mine)}) AND ts >= ?`).all(...mine, now - SHARED_MS) as Row[]).map((r) => r.id as string)
-      : [],
-  );
+  const ownLast = ownLastByConv(store, mine, now);
 
-  // Per-conversation metadata cached for this query.
-  const memberQ = store.db.query('SELECT COUNT(*) AS n FROM participant WHERE conversation_id = ?');
-  const usageQ = store.db.query(`SELECT score, visit_score, score_at FROM place_usage WHERE kind = 'conversation' AND id = ?`);
-  const unreadQ = store.db.query(`SELECT MAX(last_read_ts) AS at FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`);
-  const wroteAfterQ = mine.length ? store.db.query(`SELECT 1 FROM message WHERE conversation_id = ? AND author_id IN (${ph(mine)}) AND ts > ? LIMIT 1`) : null;
-  const wroteNearQ = mine.length ? store.db.query(`SELECT 1 FROM message WHERE conversation_id = ? AND author_id IN (${ph(mine)}) AND ts >= ? AND ts <= ? LIMIT 1`) : null;
+  // Batch per-conversation metadata across all distinct conversations in this page.
+  const convIds = [...new Set(rows.map((r) => r.conversation_id as string))];
+  const convIdsJson = JSON.stringify(convIds);
+  const groupIds = [...new Set(rows.filter((r) => r.shape === 'group').map((r) => r.conversation_id as string))];
+  const memberMap = new Map<string, number>();
+  if (groupIds.length) {
+    for (const r of store.db.query(`SELECT conversation_id AS id, COUNT(*) AS n FROM participant WHERE conversation_id IN (SELECT value FROM json_each(?)) GROUP BY conversation_id`).all(JSON.stringify(groupIds)) as Row[]) {
+      memberMap.set(r.id as string, r.n as number);
+    }
+  }
+  const usageMap = new Map<string, { score: number; visitScore: number; at: number }>();
+  for (const r of store.db.query(`SELECT id, score, visit_score, score_at FROM place_usage WHERE kind = 'conversation' AND id IN (SELECT value FROM json_each(?))`).all(convIdsJson) as Row[]) {
+    usageMap.set(r.id as string, { score: r.score, visitScore: r.visit_score, at: r.score_at });
+  }
+  const readToMap = new Map<string, number>();
+  for (const r of store.db.query(`SELECT target_id AS id, MAX(last_read_ts) AS at FROM vantage WHERE target_kind = 'conversation' AND target_id IN (SELECT value FROM json_each(?)) GROUP BY target_id`).all(convIdsJson) as Row[]) {
+    if (r.at != null) readToMap.set(r.id as string, r.at as number);
+  }
+  const mineJson = mine.length ? JSON.stringify(mine) : null;
+  const wroteNearQ = mineJson ? store.db.query(`SELECT 1 FROM message WHERE conversation_id = ? AND author_id IN (SELECT value FROM json_each(?)) AND ts >= ? AND ts <= ? LIMIT 1`) : null;
 
   interface PlaceCache {
     title: string;
@@ -302,16 +350,15 @@ export function chatElsewhere(store: Store, personId: string, lo: number, hi: nu
       const at = label.lastIndexOf(' · ');
       const title = at > 0 ? label.slice(0, at) : label;
       const space = at > 0 ? label.slice(at + 3) : undefined;
-      const readTo = ((unreadQ.get(r.conversation_id) as Row | null)?.at as number | null) ?? 0;
-      const u = usageQ.get(r.conversation_id) as Row | null;
-      const readAffinity = readAffinityOf(u ? { score: u.score, visitScore: u.visit_score, at: u.score_at } : null, now);
-      const members = r.shape === 'group' ? ((memberQ.get(r.conversation_id) as Row | null)?.n as number | undefined) : undefined;
+      const readTo = readToMap.get(r.conversation_id) ?? 0;
+      const readAffinity = readAffinityOf(usageMap.get(r.conversation_id) ?? null, now);
+      const members = r.shape === 'group' ? memberMap.get(r.conversation_id) : undefined;
       const chatter = log && !QUIET_VARIANTS.has(r.variant) ? log.fold.chatter(r.conversation_id, now) : undefined;
       const answerRate = log && !QUIET_VARIANTS.has(r.variant) ? log.fold.answerRate(r.conversation_id, now) : 0;
       const eff = opts.triage?.effectiveLevel(r.conversation_id);
       const rule: PlaceCache['rule'] = eff?.level === 'none' ? 'mute' : eff?.level === 'all' ? 'all' : eff?.level === 'digest' ? 'list' : null;
-      const lastOwn = log?.fold.lastOwn(r.conversation_id) ?? null;
-      const wroteRecently = shared.has(r.conversation_id) || (lastOwn !== null && now - lastOwn <= SHARED_MS);
+      const lastOwn = Math.max(ownLast.get(r.conversation_id) ?? -Infinity, log?.fold.lastOwn(r.conversation_id) ?? -Infinity);
+      const wroteRecently = lastOwn >= now - SHARED_MS;
       p = { title, ...(space ? { space } : {}), members, readTo, readAffinity, chatter, answerRate, rule, wroteRecently };
       places.set(r.conversation_id, p);
     }
@@ -337,7 +384,7 @@ export function chatElsewhere(store: Store, personId: string, lo: number, hi: nu
     let map = histCont.get(r.conversation_id);
     if (!map) {
       const sp = spanByConv.get(r.conversation_id)!;
-      const hasMine = wroteNearQ?.get(r.conversation_id, ...mine, Math.max(0, sp.min - CONTINUATION_HORIZON), sp.max);
+      const hasMine = wroteNearQ?.get(r.conversation_id, mineJson!, Math.max(0, sp.min - CONTINUATION_HORIZON), sp.max);
       map = hasMine ? historicalContinuations(store, r.conversation_id, self, sp.min, sp.max) : new Map();
       histCont.set(r.conversation_id, map);
     }
@@ -408,7 +455,8 @@ export function chatElsewhere(store: Store, personId: string, lo: number, hi: nu
       rule: p.rule,
     });
     const toYou = replyToMe || mentionsMe || (contScore !== null && contScore >= AWAITS_CONT && !replyElsewhere);
-    const awaits = toYou && now - r.ts < AWAITS_MS && p.rule !== 'mute' && !wroteAfterQ?.get(r.conversation_id, ...mine, r.ts);
+    const wroteAfter = (ownLast.get(r.conversation_id) ?? -Infinity) > r.ts;
+    const awaits = toYou && now - r.ts < AWAITS_MS && p.rule !== 'mute' && !wroteAfter;
     const excerpt = excerptOf(r.body);
     scored.push({
       place: r.conversation_id,
