@@ -12,6 +12,8 @@ import { type ComponentChild, options, render } from 'preact';
 const WINDOW_KEYS = [
   'document',
   'HTMLElement',
+  'HTMLInputElement',
+  'HTMLTextAreaElement',
   'SVGElement',
   'Element',
   'Node',

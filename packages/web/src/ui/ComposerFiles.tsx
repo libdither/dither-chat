@@ -17,8 +17,31 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { bytes } from '../format.ts';
 import { netName } from '../model.ts';
 import { phone } from '../phone.ts';
-import { connected, filesOf, pref, startUpload, uploadsOf } from '../state.ts';
+import { connected, filesOf, pref, startUpload, toast, uploadsOf } from '../state.ts';
 import { canShrinkSize, isJpegFile, packerFor, readable, refusalOf, UploadJob } from '../upload.ts';
+import {
+  allDraftFiles,
+  bumpFileGen,
+  clearFileGen,
+  commitDraftFiles,
+  configureDraftRuntime,
+  disposeAttached,
+  draftFilesRev,
+  findDraftFile,
+  getDraftBatch,
+  getDraftFiles,
+  getDraftPlaceRev,
+  isFileGen,
+  pruneExpiredDrafts,
+  refusedNotice,
+  revalidateDraftFiles,
+  revokeAttachedBlob,
+  setDraftBatch,
+  setDraftFiles,
+  touchDraftFiles,
+  updateDraftFile,
+  type Attached,
+} from '../composerDrafts.ts';
 import {
   bunchChoicesFor,
   cancelUploadTransform,
@@ -47,53 +70,12 @@ import { Sheet } from './Sheet.tsx';
 import { fileState, UploadSize, UploadTile } from './UploadTile.tsx';
 import './uploads.css';
 
+export type { Attached };
+
+configureDraftRuntime({ cancelTransform: (jobId) => void cancelUploadTransform(jobId) });
+
 type PeekBox = typeof import('./Peek.tsx').Peek;
 let peekBox: PeekBox | null = null;
-
-export interface AttachedTransform {
-  /** Effective target limit in bytes this item is being fitted to (bunch/batch/custom aware). */
-  targetBytes: number;
-  /** Network/account per-file ceiling in bytes (for slider max & honest error messages). */
-  limitBytes: number;
-  /** Local family ('image' | 'video' | 'audio' | 'zip'). */
-  kind: TransformKind;
-  phase: 'probe' | 'confirm' | 'uploading' | 'inspecting' | 'options' | 'running' | 'ready' | 'unfit' | 'error';
-  /** Short local pre-probe summary shown for >50 MB files before uploading bytes. */
-  localSummary?: string;
-  /** Auto-start the recommended option right after hub inspection finishes. */
-  autoStart?: boolean;
-  /** Explicit per-file byte budget chosen via Peek/SendScreen loupe slider (null/undefined = automatic). */
-  customBudget?: number | null;
-  /** Hub inspection result once raw upload completed. */
-  options?: P.UploadOptionsView;
-  /** Active or last hub transform job id. */
-  jobId?: string;
-  /** Selected option id. */
-  optionId?: string;
-  /** Verified derived upload produced by the hub transform. */
-  result?: P.UploadTransformResult;
-  /** Error text when inspection or transform failed, or hub restarted mid-job. */
-  error?: string;
-  /** Original raw upload kept so the user can change preset, re-budget, or revert without re-uploading. */
-  origJob?: UploadJob;
-}
-
-export interface Attached {
-  key: number;
-  file: File;
-  /** Display URL: derived hub preview URL once shrunk, else local object URL for media. */
-  url: string | null;
-  /** Owned local object URL (revoked on remove/clear); kept so Peek's loupe can compare Original vs Compressed. */
-  localUrl?: string | null;
-  /** Active upload job that will be sent: original when it fits, or ready derived job once shrunk. */
-  job?: UploadJob;
-  /** Hard refusal when the file cannot be sent or shrunk. */
-  refused?: string;
-  /** Present when the file exceeds the target budget and is handled by hub-side shrinking/zipping. */
-  transform?: AttachedTransform;
-  /** For JPEGs: whether EXIF metadata is stripped before upload (initialized from Settings → Sending, toggleable per image). */
-  stripExif?: boolean;
-}
 
 export interface TransformActions {
   uploadAndShrink(key: number): void;
@@ -136,22 +118,29 @@ export function sendFileOf(f: Attached): File {
   return new File([f.file], res.name, { type: res.mime });
 }
 
-/** The composer's files for one conversation: cancelled when you leave it, handed to the send when you send. */
+/**
+ * The composer's files for one place: kept across navigation and route switches in composerDrafts.ts, cancelled only
+ * when removed, discarded, or evicted by LRU/TTL, and handed to the send when sent.
+ */
 export function useAttached(
   network: P.Network | undefined,
   convId: string,
   limit?: P.ResolvedAttachmentLimit | null,
   target?: { conversationId?: string; accountId?: string },
+  unsupported?: string | null,
 ) {
-  const [files, setFiles] = useState<Attached[]>([]);
-  const [bunches, setBunchesState] = useState<number>(1);
-  const [batchScale, setBatchScaleState] = useState<number>(1);
-  const cur = useRef(files);
-  cur.current = files;
+  draftFilesRev.value;
+  const files = getDraftFiles(convId);
+  const { bunches, batchScale } = getDraftBatch(convId);
   const bunchesRef = useRef(bunches);
   bunchesRef.current = bunches;
   const scaleRef = useRef(batchScale);
   scaleRef.current = batchScale;
+
+  useEffect(() => {
+    pruneExpiredDrafts();
+    touchDraftFiles(convId);
+  }, [convId]);
 
   const limBytes = limit?.bytes ?? (network ? ATTACHMENT_LIMITS[network].bytes : 0);
   const limFiles = limit?.files ?? (network ? ATTACHMENT_LIMITS[network].files : 0);
@@ -159,32 +148,19 @@ export function useAttached(
   netRef.current = { bytes: limBytes, files: limFiles };
   const targetRef = useRef(target);
   targetRef.current = target;
-  // Track in-flight inspect/probe promises so stale results after remove or limit change are ignored.
-  const genRef = useRef(new Map<number, number>());
-
-  const bumpGen = (key: number) => {
-    const g = (genRef.current.get(key) ?? 0) + 1;
-    genRef.current.set(key, g);
-    return g;
-  };
-  const isGen = (key: number, g: number) => genRef.current.get(key) === g;
 
   const updateItem = (key: number, fn: (f: Attached) => Attached) => {
-    setFiles((list) => {
-      const next = list.map((f) => (f.key === key ? fn(f) : f));
-      cur.current = next;
-      return next;
-    });
+    updateDraftFile(key, fn);
   };
 
-  const targetParams = (targetBytes: number) => ({
-    ...(targetRef.current?.conversationId ? { conversationId: targetRef.current.conversationId } : {}),
-    ...(targetRef.current?.accountId ? { accountId: targetRef.current.accountId } : {}),
+  const targetParams = (targetBytes: number, tp = targetRef.current) => ({
+    ...(tp?.conversationId ? { conversationId: tp.conversationId } : {}),
+    ...(tp?.accountId ? { accountId: tp.accountId } : {}),
     targetBytes,
   });
 
-  const runTransform = (key: number, optionId?: string, overrideTarget?: number) => {
-    const f = cur.current.find((x) => x.key === key);
+  const runTransform = (key: number, optionId?: string, overrideTarget?: number, tp = targetRef.current) => {
+    const f = findDraftFile(key);
     const tx = f?.transform;
     const origId = tx?.origJob?.id;
     if (!f || !tx || !origId) return;
@@ -192,7 +168,7 @@ export function useAttached(
     if (!chosenId) return;
     const targetB = overrideTarget ?? tx.targetBytes;
     if (tx.jobId && tx.phase === 'running') void cancelUploadTransform(tx.jobId);
-    const g = bumpGen(key);
+    const g = bumpFileGen(key);
     updateItem(key, (item) => {
       if (!item.transform) return item;
       return {
@@ -201,9 +177,9 @@ export function useAttached(
         transform: { ...item.transform, targetBytes: targetB, phase: 'running', optionId: chosenId, jobId: undefined, error: undefined, autoStart: false },
       };
     });
-    void startUploadTransform(origId, chosenId, targetParams(targetB)).then(
+    void startUploadTransform(origId, chosenId, targetParams(targetB, tp)).then(
       (job) => {
-        if (!isGen(key, g)) return;
+        if (!isFileGen(key, g)) return;
         updateItem(key, (item) => {
           if (!item.transform) return item;
           if (job.state === 'done' && job.result) return applyDone(item, job.result, chosenId, job.jobId);
@@ -217,7 +193,7 @@ export function useAttached(
         });
       },
       (e: any) => {
-        if (!isGen(key, g)) return;
+        if (!isFileGen(key, g)) return;
         updateItem(key, (item) =>
           item.transform ? { ...item, transform: { ...item.transform, phase: 'error', error: String(e?.message ?? e) } } : item,
         );
@@ -226,16 +202,17 @@ export function useAttached(
   };
 
   const inspectUploaded = (key: number, origJob: UploadJob, targetBytes: number, autoStart = true) => {
-    const g = bumpGen(key);
+    const g = bumpFileGen(key);
+    const tp = targetRef.current;
     updateItem(key, (item) =>
       item.transform ? { ...item, transform: { ...item.transform, targetBytes, phase: 'inspecting', error: undefined, autoStart } } : item,
     );
     void origJob.settle().then(
       async (uploaded) => {
-        if (!isGen(key, g)) return;
+        if (!isFileGen(key, g)) return;
         try {
-          const view = await fetchUploadOptions(uploaded.id, targetParams(targetBytes));
-          if (!isGen(key, g)) return;
+          const view = await fetchUploadOptions(uploaded.id, targetParams(targetBytes, tp));
+          if (!isFileGen(key, g)) return;
           if (view.fits) {
             updateItem(key, (item) => ({
               ...item,
@@ -259,16 +236,16 @@ export function useAttached(
               ? { ...item, transform: { ...item.transform, phase: 'options', options: view, optionId: rec.id, error: undefined } }
               : item,
           );
-          if (autoStart) runTransform(key, rec.id, targetBytes);
+          if (autoStart) runTransform(key, rec.id, targetBytes, tp);
         } catch (e: any) {
-          if (!isGen(key, g)) return;
+          if (!isFileGen(key, g)) return;
           updateItem(key, (item) =>
             item.transform ? { ...item, transform: { ...item.transform, phase: 'error', error: String(e?.message ?? e) } } : item,
           );
         }
       },
       (e: any) => {
-        if (!isGen(key, g)) return;
+        if (!isFileGen(key, g)) return;
         if (e?.name === 'AbortError') return;
         updateItem(key, (item) =>
           item.transform ? { ...item, transform: { ...item.transform, phase: 'uploading', error: String(e?.message ?? e) } } : item,
@@ -288,10 +265,10 @@ export function useAttached(
   };
 
   const runLocalProbe = (key: number, file: File, kind: TransformKind, targetBytes: number) => {
-    const g = bumpGen(key);
+    const g = bumpFileGen(key);
     const probeP = kind === 'video' || kind === 'audio' ? probeLocalMedia(file, kind) : Promise.resolve({});
     void probeP.then((meta) => {
-      if (!isGen(key, g)) return;
+      if (!isFileGen(key, g)) return;
       const est = estimateLocalFit(kind, file.size, targetBytes, meta);
       updateItem(key, (item) => {
         if (!item.transform) return item;
@@ -304,7 +281,7 @@ export function useAttached(
   };
 
   const uploadAndShrink = (key: number) => {
-    const f = cur.current.find((x) => x.key === key);
+    const f = findDraftFile(key);
     if (!f?.transform) return;
     if (f.transform.origJob) {
       if (f.transform.origJob.progress.value.status === 'failed') {
@@ -321,9 +298,9 @@ export function useAttached(
   };
 
   const cancelTransform = (key: number) => {
-    const f = cur.current.find((x) => x.key === key);
+    const f = findDraftFile(key);
     if (!f?.transform) return;
-    bumpGen(key);
+    bumpFileGen(key);
     if (f.transform.jobId) void cancelUploadTransform(f.transform.jobId);
     updateItem(key, (item) => {
       if (!item.transform) return item;
@@ -336,9 +313,9 @@ export function useAttached(
   };
 
   const revertTransform = (key: number) => {
-    const f = cur.current.find((x) => x.key === key);
+    const f = findDraftFile(key);
     if (!f?.transform) return;
-    bumpGen(key);
+    bumpFileGen(key);
     if (f.job?.derived) f.job.cancel();
     updateItem(key, (item) => {
       if (!item.transform) return item;
@@ -360,7 +337,7 @@ export function useAttached(
   };
 
   const retryTransform = (key: number) => {
-    const f = cur.current.find((x) => x.key === key);
+    const f = findDraftFile(key);
     if (!f?.transform) return;
     const tx = f.transform;
     if (tx.origJob && tx.origJob.progress.value.status === 'failed') {
@@ -387,10 +364,11 @@ export function useAttached(
 
   /** Applies a custom per-file byte budget chosen in Peek/SendScreen loupe (or null to return to auto-fit). */
   const setCustomBudget = (key: number, customBytes: number | null) => {
-    const f = cur.current.find((x) => x.key === key);
+    const list = getDraftFiles(convId);
+    const f = list.find((x) => x.key === key) ?? findDraftFile(key);
     if (!f) return;
     const lim = netRef.current.bytes;
-    const nonRefusedCount = cur.current.filter((x) => !x.refused).length;
+    const nonRefusedCount = list.filter((x) => !x.refused).length;
     const kind = f.transform?.kind ?? transformKindOf(f.file, null) ?? 'image';
     const nextTarget = customBytes !== null ? Math.max(150 * 1024, Math.min(lim, Math.round(customBytes))) : computeAutoTarget(kind, nonRefusedCount, bunchesRef.current, scaleRef.current);
 
@@ -427,12 +405,12 @@ export function useAttached(
   const applyBatchBudget = (nextBunches: number, nextScale: number) => {
     bunchesRef.current = nextBunches;
     scaleRef.current = nextScale;
-    setBunchesState(nextBunches);
-    setBatchScaleState(nextScale);
+    setDraftBatch(convId, nextBunches, nextScale);
     const lim = netRef.current.bytes;
-    const count = cur.current.filter((x) => !x.refused).length;
+    const list = getDraftFiles(convId);
+    const count = list.filter((x) => !x.refused).length;
     const imgTarget = targetBytesForBunch(network, lim, count, nextBunches, nextScale);
-    for (const f of cur.current) {
+    for (const f of list) {
       if (f.refused) continue;
       if (f.transform) {
         if (f.transform.kind === 'zip' || f.transform.customBudget != null) continue;
@@ -464,7 +442,7 @@ export function useAttached(
     isJpegFile(file) ? startUpload(file, { packer: packerFor(!!strip) }) : startUpload(file);
 
   const setStripExif = (key: number, next: boolean) => {
-    const f = cur.current.find((x) => x.key === key);
+    const f = findDraftFile(key);
     if (!f || !isJpegFile(f.file) || f.refused || f.transform || f.stripExif === next) return;
     f.job?.cancel();
     const job = startFileUpload(f.file, next);
@@ -474,19 +452,22 @@ export function useAttached(
   /** Returns what was added, refused ones too (the panel numbers and takes back its picks by key). */
   const add = async (list: File[]): Promise<Attached[]> => {
     if (!network || !list.length) return [];
+    const place = convId;
     const net = { name: netName(network), ...netRef.current };
     const checked = await Promise.all(list.map(async (file) => ({ file, readable: file.size === 0 || (await readable(file)) })));
     const anyOver = checked.some(({ file }) => canShrinkSize(file.size, net.bytes));
     const tools = anyOver ? await ensureTransformTools() : null;
     const splits = splitsFiles(network);
-    const existingCount = cur.current.filter((f) => !f.refused).length;
+    const cur = getDraftFiles(place);
+    const curBatch = getDraftBatch(place);
+    const existingCount = cur.filter((f) => !f.refused).length;
     const totalAfter = existingCount + checked.length;
     // Keep bunches valid for the new file count (default to min messages needed).
     const minMsgs = splits && net.files > 0 ? Math.max(1, Math.ceil(totalAfter / net.files)) : 1;
-    const effBunches = Math.max(minMsgs, Math.min(totalAfter, bunchesRef.current));
-    if (effBunches !== bunchesRef.current) {
-      bunchesRef.current = effBunches;
-      setBunchesState(effBunches);
+    const effBunches = Math.max(minMsgs, Math.min(totalAfter, curBatch.bunches));
+    if (effBunches !== curBatch.bunches) {
+      if (place === convId) bunchesRef.current = effBunches;
+      setDraftBatch(place, effBunches, curBatch.batchScale);
     }
 
     let n = existingCount;
@@ -499,7 +480,7 @@ export function useAttached(
         const kind = transformKindOf(file, tools);
         if (kind) {
           n++;
-          const targetBytes = kind === 'zip' ? net.bytes : targetBytesForBunch(network, net.bytes, totalAfter, effBunches, scaleRef.current);
+          const targetBytes = kind === 'zip' ? net.bytes : targetBytesForBunch(network, net.bytes, totalAfter, effBunches, curBatch.batchScale);
           if (file.size > PRE_PROBE_BYTES) {
             toProbe.push({ key, file, kind, targetBytes });
             return {
@@ -537,50 +518,42 @@ export function useAttached(
       const stripExif = isJpegFile(file) ? pref('stripExif') : undefined;
       return { key, file, url: localUrl, localUrl, stripExif, job: startFileUpload(file, stripExif) };
     });
-    setFiles((c) => [...c, ...added]);
-    cur.current = [...cur.current, ...added];
+    setDraftFiles(place, [...cur, ...added]);
     for (const p of toProbe) runLocalProbe(p.key, p.file, p.kind, p.targetBytes);
     // Auto-start recommended transform for ≤50 MiB oversized files!
     for (const u of toUpload) inspectUploaded(u.key, u.origJob, u.targetBytes, true);
     return added;
   };
 
-  // Subscribe to live transform job socket updates for any running transform items.
+  // Subscribe to live transform job socket updates for any running transform items across drafts.
   const jobsMap = transformJobs.value;
   useEffect(() => {
-    const running = cur.current.filter((f) => f.transform?.phase === 'running' && f.transform.jobId);
-    if (!running.length) return;
-    let changed = false;
-    const next = cur.current.map((f) => {
+    for (const f of allDraftFiles()) {
       const tx = f.transform;
-      if (!tx || tx.phase !== 'running' || !tx.jobId) return f;
+      if (!tx || tx.phase !== 'running' || !tx.jobId) continue;
       const live = jobsMap.get(tx.jobId);
-      if (!live) return f;
+      if (!live) continue;
       if (live.state === 'done' && live.result) {
-        changed = true;
-        return applyDone(f, live.result, tx.optionId ?? live.optionId, live.jobId);
+        updateDraftFile(f.key, (item) => applyDone(item, live.result!, item.transform?.optionId ?? live.optionId, live.jobId));
+      } else if (live.state === 'failed') {
+        updateDraftFile(f.key, (item) =>
+          item.transform ? { ...item, transform: { ...item.transform, phase: 'error', error: live.error || 'Shrink failed' } } : item,
+        );
+      } else if (live.state === 'cancelled') {
+        updateDraftFile(f.key, (item) =>
+          item.transform
+            ? { ...item, transform: { ...item.transform, phase: item.transform.options?.options.length ? 'options' : 'confirm', autoStart: false, jobId: undefined } }
+            : item,
+        );
       }
-      if (live.state === 'failed') {
-        changed = true;
-        return { ...f, transform: { ...tx, phase: 'error' as const, error: live.error || 'Shrink failed' } };
-      }
-      if (live.state === 'cancelled') {
-        changed = true;
-        return { ...f, transform: { ...tx, phase: tx.options?.options.length ? ('options' as const) : ('confirm' as const), autoStart: false, jobId: undefined } };
-      }
-      return f;
-    });
-    if (changed) {
-      cur.current = next;
-      setFiles(next);
     }
-  }, [jobsMap]);
+  }, [convId, jobsMap]);
 
-  // Recover from hub restart / reconnect while a transform is running.
+  // Recover from hub restart / reconnect while uploads or transforms are active across drafts.
   const online = connected.value;
   useEffect(() => {
     if (!online) return;
-    for (const f of cur.current) {
+    for (const f of allDraftFiles()) {
       if (f.job?.progress.value.offline) f.job.retry();
       if (f.transform?.origJob?.progress.value.offline) f.transform.origJob.retry();
       const tx = f.transform;
@@ -603,185 +576,205 @@ export function useAttached(
     }
   }, [online]);
 
-  // Re-check attached files when the sending account or space upload limit changes.
+  // Re-check attached files when switching places/routes or when the sending account or space upload limit changes.
   useEffect(() => {
-    if (!network || !cur.current.length) return;
+    if (!network || !getDraftFiles(convId).length) return;
+    let cancelled = false;
     const net = { name: netName(network), bytes: limBytes, files: limFiles };
     const splits = splitsFiles(network);
-    let cancelled = false;
     void (async () => {
-      const anyOver = cur.current.some((f) => canShrinkSize(f.file.size, net.bytes));
-      const tools = anyOver ? await ensureTransformTools() : null;
-      if (cancelled) return;
-      let changed = false;
-      let accepted = 0;
-      const toInspect: { key: number; origJob: UploadJob; targetBytes: number }[] = [];
-      const toProbe: { key: number; file: File; kind: TransformKind; targetBytes: number }[] = [];
-      const count = cur.current.filter((x) => !x.refused).length;
-      const next: Attached[] = [];
-      for (const f of cur.current) {
-        if (f.transform) {
-          if (f.file.size <= net.bytes && f.transform.customBudget == null && scaleRef.current >= 1) {
-            bumpGen(f.key);
-            if (f.transform.jobId && f.transform.phase === 'running') void cancelUploadTransform(f.transform.jobId);
-            if (f.job?.derived) f.job.cancel();
-            const job = f.transform.origJob ?? startUpload(f.file);
-            accepted++;
-            next.push({ key: f.key, file: f.file, url: f.localUrl ?? null, localUrl: f.localUrl, job });
-            changed = true;
-            continue;
-          }
-          const newTarget = f.transform.customBudget != null
-            ? Math.min(net.bytes, f.transform.customBudget)
-            : f.transform.kind === 'zip'
-              ? net.bytes
-              : targetBytesForBunch(network, net.bytes, count, bunchesRef.current, scaleRef.current);
-          if (f.transform.limitBytes !== net.bytes || Math.abs(f.transform.targetBytes - newTarget) >= 64 * 1024) {
-            if (f.transform.phase === 'ready' && f.transform.result && f.transform.result.size <= newTarget) {
-              accepted++;
-              next.push({
-                ...f,
-                transform: { ...f.transform, limitBytes: net.bytes, targetBytes: newTarget, result: { ...f.transform.result, fitsLimit: true } },
-              });
-              changed = true;
-              continue;
+      for (let attempt = 0; attempt < 4 && !cancelled; attempt++) {
+        const current = getDraftFiles(convId);
+        if (!current.length) return;
+        const startRev = getDraftPlaceRev(convId);
+        const anyOver = !unsupported && current.some((f) => canShrinkSize(f.file.size, net.bytes));
+        const tools = anyOver ? await ensureTransformTools() : null;
+        if (cancelled) return;
+        if (getDraftPlaceRev(convId) !== startRev) continue;
+        const toInspect: { key: number; origJob: UploadJob; targetBytes: number }[] = [];
+        const toProbe: { key: number; file: File; kind: TransformKind; targetBytes: number }[] = [];
+        const count = current.filter((x) => !x.refused).length;
+        const res = await revalidateDraftFiles(current, {
+          network,
+          netName: net.name,
+          bytes: limBytes,
+          files: limFiles,
+          unsupported,
+          readable,
+          resolveStripExif: (f) => (isJpegFile(f.file) ? (f.stripExif ?? pref('stripExif')) : undefined),
+          startUpload: (file, strip) => startFileUpload(file, strip),
+          makeUrl: (file) => (isMedia(file) ? URL.createObjectURL(file) : null),
+          revokeUrl: (url) => {
+            if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+          },
+          isCancelled: () => cancelled || getDraftPlaceRev(convId) !== startRev,
+          onTransform: (f, accepted) => {
+            const tx = f.transform!;
+            const hardRefused = unsupported ?? (!splits && accepted >= limFiles ? refusalOf({ size: f.file.size, readable: true }, accepted, net) : null);
+            if (hardRefused) {
+              clearFileGen(f.key);
+              if (tx.jobId && tx.phase === 'running') void cancelUploadTransform(tx.jobId);
+              f.job?.cancel();
+              tx.origJob?.cancel();
+              revokeAttachedBlob(f);
+              return {
+                item: {
+                  key: f.key,
+                  file: f.file,
+                  url: null,
+                  ...(f.stripExif !== undefined ? { stripExif: f.stripExif } : {}),
+                  refused: hardRefused,
+                },
+                changed: true,
+                accepted: false,
+                newlyRefused: true,
+              };
             }
-            bumpGen(f.key);
-            if (f.transform.jobId && f.transform.phase === 'running') void cancelUploadTransform(f.transform.jobId);
-            if (f.job?.derived) f.job.cancel();
-            if (f.transform.origJob) {
-              toInspect.push({ key: f.key, origJob: f.transform.origJob, targetBytes: newTarget });
-              accepted++;
-              next.push({
-                ...f,
-                url: f.localUrl ?? null,
-                job: undefined,
-                transform: { ...f.transform, limitBytes: net.bytes, targetBytes: newTarget, phase: 'inspecting', options: undefined, result: undefined, jobId: undefined, error: undefined, autoStart: true },
-              });
-            } else {
-              toProbe.push({ key: f.key, file: f.file, kind: f.transform.kind, targetBytes: newTarget });
-              accepted++;
-              next.push({
-                ...f,
-                url: f.localUrl ?? null,
-                job: undefined,
-                transform: { ...f.transform, limitBytes: net.bytes, targetBytes: newTarget, phase: 'probe', options: undefined, result: undefined, jobId: undefined, error: undefined },
-              });
+            if (f.file.size <= net.bytes && tx.customBudget == null && scaleRef.current >= 1) {
+              bumpFileGen(f.key);
+              if (tx.jobId && tx.phase === 'running') void cancelUploadTransform(tx.jobId);
+              if (f.job?.derived) f.job.cancel();
+              const stripExif = isJpegFile(f.file) ? (f.stripExif ?? pref('stripExif')) : undefined;
+              const job = tx.origJob ?? startFileUpload(f.file, stripExif);
+              return {
+                item: {
+                  key: f.key,
+                  file: f.file,
+                  url: f.localUrl ?? null,
+                  localUrl: f.localUrl,
+                  ...(stripExif !== undefined ? { stripExif } : {}),
+                  job,
+                },
+                changed: true,
+                accepted: true,
+              };
             }
-            changed = true;
-            continue;
-          }
-          accepted++;
-          next.push(f);
-          continue;
-        }
-
-        if (f.job) {
-          const refused = refusalOf({ size: f.file.size, readable: true }, splits ? 0 : accepted, net);
-          if (refused) {
+            const newTarget =
+              tx.customBudget != null
+                ? Math.min(net.bytes, tx.customBudget)
+                : tx.kind === 'zip'
+                  ? net.bytes
+                  : targetBytesForBunch(network, net.bytes, count, bunchesRef.current, scaleRef.current);
+            if (tx.limitBytes !== net.bytes || Math.abs(tx.targetBytes - newTarget) >= 64 * 1024) {
+              if (tx.phase === 'ready' && tx.result && tx.result.size <= newTarget) {
+                return {
+                  item: { ...f, transform: { ...tx, limitBytes: net.bytes, targetBytes: newTarget, result: { ...tx.result, fitsLimit: true } } },
+                  changed: true,
+                  accepted: true,
+                };
+              }
+              bumpFileGen(f.key);
+              if (tx.jobId && tx.phase === 'running') void cancelUploadTransform(tx.jobId);
+              if (f.job?.derived) f.job.cancel();
+              if (tx.origJob) {
+                toInspect.push({ key: f.key, origJob: tx.origJob, targetBytes: newTarget });
+                return {
+                  item: {
+                    ...f,
+                    url: f.localUrl ?? null,
+                    job: undefined,
+                    transform: { ...tx, limitBytes: net.bytes, targetBytes: newTarget, phase: 'inspecting', options: undefined, result: undefined, jobId: undefined, error: undefined, autoStart: true },
+                  },
+                  changed: true,
+                  accepted: true,
+                };
+              }
+              toProbe.push({ key: f.key, file: f.file, kind: tx.kind, targetBytes: newTarget });
+              return {
+                item: {
+                  ...f,
+                  url: f.localUrl ?? null,
+                  job: undefined,
+                  transform: { ...tx, limitBytes: net.bytes, targetBytes: newTarget, phase: 'probe', options: undefined, result: undefined, jobId: undefined, error: undefined },
+                },
+                changed: true,
+                accepted: true,
+              };
+            }
+            return { item: f, changed: false, accepted: true };
+          },
+          tryTransformJob: (f, accepted) => {
             const kind = canShrinkSize(f.file.size, net.bytes) ? transformKindOf(f.file, tools) : null;
-            if (kind && (splits || accepted < net.files)) {
-              const newTarget = kind === 'zip' ? net.bytes : targetBytesForBunch(network, net.bytes, count, bunchesRef.current, scaleRef.current);
-              toInspect.push({ key: f.key, origJob: f.job, targetBytes: newTarget });
-              accepted++;
-              next.push({
-                key: f.key,
-                file: f.file,
-                url: f.localUrl ?? f.url,
-                localUrl: f.localUrl ?? f.url,
-                transform: { targetBytes: newTarget, limitBytes: net.bytes, kind, phase: 'inspecting', origJob: f.job, autoStart: true },
-              });
-              changed = true;
-              continue;
-            }
-            f.job.cancel();
-            if (f.localUrl) URL.revokeObjectURL(f.localUrl);
-            else if (f.url) URL.revokeObjectURL(f.url);
-            next.push({ key: f.key, file: f.file, url: null, refused });
-            changed = true;
-          } else {
-            accepted++;
-            next.push(f);
-          }
-        } else {
-          const isReadable = f.file.size === 0 || (await readable(f.file));
-          if (cancelled) return;
-          const refused = refusalOf({ size: f.file.size, readable: isReadable }, splits ? 0 : accepted, net);
-          if (!refused) {
-            accepted++;
-            const localUrl = isMedia(f.file) ? URL.createObjectURL(f.file) : null;
-            const stripExif = isJpegFile(f.file) ? (f.stripExif ?? pref('stripExif')) : undefined;
-            next.push({ key: f.key, file: f.file, url: localUrl, localUrl, stripExif, job: startFileUpload(f.file, stripExif) });
-            changed = true;
-          } else if (isReadable && canShrinkSize(f.file.size, net.bytes) && (splits || accepted < net.files) && transformKindOf(f.file, tools)) {
-            const kind = transformKindOf(f.file, tools)!;
+            if (!kind || (!splits && accepted >= net.files)) return null;
+            const newTarget = kind === 'zip' ? net.bytes : targetBytesForBunch(network, net.bytes, count, bunchesRef.current, scaleRef.current);
+            toInspect.push({ key: f.key, origJob: f.job!, targetBytes: newTarget });
+            return {
+              key: f.key,
+              file: f.file,
+              url: f.localUrl ?? f.url,
+              localUrl: f.localUrl ?? f.url,
+              ...(f.stripExif !== undefined ? { stripExif: f.stripExif } : {}),
+              transform: { targetBytes: newTarget, limitBytes: net.bytes, kind, phase: 'inspecting', origJob: f.job, autoStart: true },
+            };
+          },
+          tryTransformRefused: (f, accepted) => {
+            const kind = canShrinkSize(f.file.size, net.bytes) ? transformKindOf(f.file, tools) : null;
+            if (!kind || (!splits && accepted >= net.files)) return null;
             const localUrl = isMedia(f.file) ? URL.createObjectURL(f.file) : null;
             const newTarget = kind === 'zip' ? net.bytes : targetBytesForBunch(network, net.bytes, count, bunchesRef.current, scaleRef.current);
-            accepted++;
             if (f.file.size > PRE_PROBE_BYTES) {
               toProbe.push({ key: f.key, file: f.file, kind, targetBytes: newTarget });
-              next.push({ key: f.key, file: f.file, url: localUrl, localUrl, transform: { targetBytes: newTarget, limitBytes: net.bytes, kind, phase: 'probe' } });
-            } else {
-              const origJob = startUpload(f.file, { packer: null });
-              toInspect.push({ key: f.key, origJob, targetBytes: newTarget });
-              next.push({ key: f.key, file: f.file, url: localUrl, localUrl, transform: { targetBytes: newTarget, limitBytes: net.bytes, kind, phase: 'uploading', origJob, autoStart: true } });
+              return {
+                key: f.key,
+                file: f.file,
+                url: localUrl,
+                localUrl,
+                ...(f.stripExif !== undefined ? { stripExif: f.stripExif } : {}),
+                transform: { targetBytes: newTarget, limitBytes: net.bytes, kind, phase: 'probe' },
+              };
             }
-            changed = true;
-          } else if (refused !== f.refused) {
-            next.push({ ...f, refused });
-            changed = true;
-          } else {
-            next.push(f);
-          }
+            const origJob = startUpload(f.file, { packer: null });
+            toInspect.push({ key: f.key, origJob, targetBytes: newTarget });
+            return {
+              key: f.key,
+              file: f.file,
+              url: localUrl,
+              localUrl,
+              ...(f.stripExif !== undefined ? { stripExif: f.stripExif } : {}),
+              transform: { targetBytes: newTarget, limitBytes: net.bytes, kind, phase: 'uploading', origJob, autoStart: true },
+            };
+          },
+        });
+        if (cancelled) return;
+        if (!res) {
+          if (getDraftPlaceRev(convId) !== startRev) continue;
+          return;
         }
-      }
-      if (changed && !cancelled) {
-        cur.current = next;
-        setFiles(next);
+        if (!res.changed) return;
+        if (!commitDraftFiles(convId, startRev, res.next)) continue;
+        const notice = refusedNotice(res.newlyRefused, net.name);
+        if (notice) toast({ kind: 'info', ...notice });
         for (const p of toProbe) runLocalProbe(p.key, p.file, p.kind, p.targetBytes);
         for (const u of toInspect) inspectUploaded(u.key, u.origJob, u.targetBytes, true);
+        return;
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [network, limBytes, limFiles]);
-
-  const dispose = (f: Attached, sent: boolean) => {
-    bumpGen(f.key);
-    if (!sent) {
-      if (f.transform?.jobId && f.transform.phase === 'running') void cancelUploadTransform(f.transform.jobId);
-      f.job?.cancel();
-      f.transform?.origJob?.cancel();
-    }
-    const local = f.localUrl ?? (f.url?.startsWith('blob:') ? f.url : null);
-    if (local) URL.revokeObjectURL(local);
-  };
+  }, [convId, network, limBytes, limFiles, unsupported]);
 
   const remove = (key: number) => {
-    const f = cur.current.find((x) => x.key === key);
-    if (f) dispose(f, false);
-    const next = cur.current.filter((x) => x.key !== key);
-    cur.current = next;
-    setFiles(next);
+    const cur = getDraftFiles(convId);
+    const f = cur.find((x) => x.key === key);
+    if (f) disposeAttached(f, false);
+    const next = cur.filter((x) => x.key !== key);
+    setDraftFiles(convId, next);
     const remaining = next.filter((x) => !x.refused).length;
     const clamped = Math.max(1, Math.min(bunchesRef.current, remaining || 1));
     if (clamped !== bunchesRef.current) {
       bunchesRef.current = clamped;
-      setBunchesState(clamped);
+      setDraftBatch(convId, clamped, scaleRef.current);
     }
   };
 
+  /** `sent`: they went with a send, which has their uploads now. Otherwise the uploads are cancelled. */
   const clear = (sent: boolean) => {
-    for (const f of cur.current) dispose(f, sent);
-    setFiles([]);
+    for (const f of getDraftFiles(convId)) disposeAttached(f, sent);
+    setDraftFiles(convId, []);
     bunchesRef.current = 1;
     scaleRef.current = 1;
-    setBunchesState(1);
-    setBatchScaleState(1);
   };
-
-  useEffect(() => () => clear(false), [convId]);
 
   const sendable = files.filter((f) => f.job && (!f.transform || f.transform.result?.fitsLimit));
   const failed = sendable.some((f) => f.job!.status.value === 'failed' && !f.job!.progress.peek().offline);

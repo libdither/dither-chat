@@ -117,6 +117,15 @@ import { heldByPictures, PictureChip } from './PictureSwitch.tsx';
 import { isPicture, onlyPictures, pictureRuns, picturesOf } from '../pictures.ts';
 import { pictureLayout } from '../arrange.ts';
 import { AttachedFiles, PendingFiles, sendFileOf, useAttached } from './ComposerFiles.tsx';
+import {
+  draftRepliesRev,
+  getDraftReply,
+  latestEditableMessage,
+  pruneExpiredDrafts,
+  routeShowsConversation,
+  setDraftReply,
+  touchDraftReply,
+} from '../composerDrafts.ts';
 import { PendingNote } from './PendingNote.tsx';
 import { shownSends } from '../sendrows.ts';
 import { TypingBar } from './Typing.tsx';
@@ -1077,7 +1086,7 @@ function TriageNote({ m }: { m: P.MessageView }) {
  * draws them; `run`, the messages whose pictures this one draws after its own, when it ends a run of them; `absorbed`,
  * a message of a run whose pictures the run's last message draws.
  */
-const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean }) {
+const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean }) {
   if (counting) rendered('MessageItem');
   identitiesRev.value;
   accountsRev.value;
@@ -1109,10 +1118,10 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
       const owner = (att.dataset.msg && run?.find((x) => x.id === att.dataset.msg)) || m;
       const a = owner.attachments[Number(att.dataset.att)];
       const pics = (run ?? [m]).flatMap(picturesOf).map(({ a: x }) => ({ url: x.url, name: x.name, width: x.width, height: x.height }));
-      if (a) return attachmentMenu(a, owner, pics, owner === m ? reply : () => onReply(owner));
+      if (a) return attachmentMenu(a, owner, pics, owner === m ? reply : () => onReply(owner), onQuote);
     }
     const img = el?.closest<HTMLImageElement>('img.embed-image');
-    if (img) return imageMenu(img.src, null, m, reply);
+    if (img) return imageMenu(img.src, null, m, reply, onQuote);
     const user = el?.closest<HTMLElement>('[data-user], [data-identity]');
     if (user) {
       const id = user.dataset.identity ?? db.identityByNative.get(`${m.network}:${user.dataset.user}`);
@@ -1120,7 +1129,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
       if (spec) return spec;
     }
     const link = el?.closest<HTMLAnchorElement>('a[href]');
-    if (link && /^https?:/i.test(link.href)) return linkMenu(link.href, m, reply);
+    if (link && /^https?:/i.test(link.href)) return linkMenu(link.href, m, reply, onQuote);
     return mail ? mailMessageMenu(m, reply) : messageMenu(m, reply, onQuote);
   };
   const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, menuAt(e.target)));
@@ -1178,7 +1187,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
       : undefined;
   return (
     <div
-      class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''}`}
+      class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${isEditing ? 'editing' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''}`}
       id={`m-${m.id}`}
       ref={(el) => void (el && swipeReply.set(el, () => onReply(m)))}
       onClick={onMsgClick}
@@ -1549,6 +1558,54 @@ function JumpLatestPill({
   );
 }
 
+/** Mounted timelines' jump handlers, so the composer's edit bar can scroll/reveal its message in place. */
+const timelineJumps = new Set<{ has: (convId: string) => boolean; jump: (id: string, convId?: string) => void }>();
+function revealMessage(convId: string, id: string) {
+  for (const t of timelineJumps) if (t.has(convId)) return t.jump(id, convId);
+  document.getElementById(`m-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+/**
+ * Reads a place's persisted draft reply anchor without subscribing parent panes to `timelineRev`.
+ * Live edits to the replied-to message are observed narrowly inside `ReplyBanner`.
+ */
+export function useDraftReply(place: string): P.MessageView | null {
+  draftRepliesRev.value;
+  useEffect(() => {
+    pruneExpiredDrafts();
+    touchDraftReply(place);
+  }, [place]);
+  return getDraftReply(place);
+}
+
+/** Scoped leaf for the composer's reply bar so only this row observes live timeline updates to the replied message. */
+function ReplyBanner({
+  reply,
+  tkey,
+  replyToggle,
+  clearReply,
+}: {
+  reply: P.MessageView;
+  tkey: string;
+  replyToggle: ComponentChildren;
+  clearReply: () => void;
+}) {
+  identitiesRev.value;
+  accountsRev.value;
+  timelineRev(tkey).value;
+  const live = timelines.get(tkey)?.messages.find((m) => m.id === reply.id) ?? quoted.get(reply.id) ?? reply;
+  return (
+    <div class="composer-reply">
+      <Icon name="reply" size={13} /> Replying to <b>{isSelfIdentity(live.authorId) ? 'yourself' : authorName(live.authorId)}</b>
+      <span>{plainBody(live.body, live.network).slice(0, 80)}</span>
+      {replyToggle}
+      <button class="icon-btn small" data-track="cancel reply" onClick={clearReply} aria-label="Cancel reply">
+        <Icon name="x" size={13} />
+      </button>
+    </div>
+  );
+}
+
 /**
  * `chat`: a person's chat over several routes (PersonChat): messages name each account by its own name and picture
  * (Pairs.tsx headNames, over the routes shown); `badge`, whether pictures
@@ -1559,6 +1616,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   useShiftWatcher();
   if (counting) rendered('Timeline');
   const tRev = timelineRev(tkey).value;
+  const editingId = editing.value?.id;
   const scroller = useRef<HTMLDivElement>(null);
   const t = timelines.get(tkey);
   const placeKeys = convIds.length ? [...convIds, tkey] : [tkey];
@@ -2043,8 +2101,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   // A reply's quote shows the message it quotes: drawn first if it is held but not drawn. One further back than the
   // timeline holds is fetched with the page around it, in place, as a link to a message is (jumpTo, jumpInChat); one
   // in another chat, or too far back in a person's chat, opens its own chat at it.
-  const quote = useRef((_: string) => {});
-  quote.current = (id: string) => {
+  const quote = useRef((_: string, __?: string) => {});
+  quote.current = (id: string, convId?: string) => {
     const el = document.getElementById(`m-${id}`);
     following.current = false;
     const i = at.get(id);
@@ -2056,15 +2114,23 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     if (!edge && jumpVirtual('r', id)) return;
     if (i !== undefined) return draw(...around(i));
     const q = quoted.get(id);
+    const targetConv = q?.conversationId ?? convId;
     const away = () => {
       if (revealing.current === id) revealing.current = null;
-      if (q) openMessage(q.conversationId, id);
+      if (targetConv) openMessage(targetConv, id);
     };
     if (tkey.startsWith('p:') || tkey.startsWith('k:')) void jumpInChat(tkey, id).then((found) => !found && away());
-    else if (q?.conversationId === convIds[0]) void jumpTo(convIds[0], id);
+    else if ((targetConv ?? convIds[0]) === convIds[0]) void jumpTo(convIds[0], id);
     else away();
   };
   const onQuote = useMemo(() => (id: string) => quote.current(id), []);
+  const convIdsRef = useRef(convIds);
+  convIdsRef.current = convIds;
+  useEffect(() => {
+    const entry = { has: (cid: string) => convIdsRef.current.includes(cid), jump: (id: string, cid?: string) => quote.current(id, cid) };
+    timelineJumps.add(entry);
+    return () => void timelineJumps.delete(entry);
+  }, []);
   // The same function from one render to the next, so a message is not drawn again for a new one (memo.ts).
   const tagTo = useRef(chat?.onFocus);
   tagTo.current = chat?.onFocus;
@@ -2445,6 +2511,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         onReply={onReply}
         onQuote={onQuote}
         highlight={flash === m.id}
+        editing={m.id === editingId}
         referenced={!!refShaded?.has(m.id)}
         onUnshade={refShaded?.has(m.id) ? onUnshade : undefined}
         target={target}
@@ -2695,10 +2762,12 @@ const loadNativeCam = () =>
     },
   ));
 
-export function Composer({ targets, placeholder, reply, clearReply, disabledReason, routed, draft, post, also, full }: {
+export function Composer({ targets, placeholder, reply, clearReply, disabledReason, routed, draft, post, also, full, timeline }: {
   targets: { convId: string; accountId?: string };
   /** The other chats shown above the box (a person's routes, a stream's threads): Edit on a held send of one of them puts its text here. */
   also?: string[];
+  /** Timeline key holding the messages shown above the box, for ArrowUp quick-edit and live reply snippets. */
+  timeline?: string;
   placeholder: string;
   /** Where the half-written message is kept, when not by its conversation: a stream's, whichever thread it goes to. */
   draft?: string;
@@ -2725,7 +2794,13 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // A stream's box (draft) stays one box whichever thread its chip says: what is attached and open stays with it.
   const place = draft ?? targets.convId;
   const attLimit = attachmentLimitFor(conv, sender);
-  const att = useAttached(conv?.network, place, attLimit, { conversationId: targets.convId, accountId: targets.accountId ?? sender?.id });
+  const unsupportedAttach =
+    !canAttach && conv
+      ? conv.network === 'matrix' && conv.encrypted
+        ? 'Set up encryption on the account’s page to send files here'
+        : `Cannot send files on ${netName(conv.network)} here`
+      : null;
+  const att = useAttached(conv?.network, place, attLimit, { conversationId: targets.convId, accountId: targets.accountId ?? sender?.id }, unsupportedAttach);
   const picker = useRef<HTMLInputElement>(null);
   // A phone's attaching: the + panel in the keyboard's place (ui/panel/), the camera and the send screen
   // (ui/Attach.tsx), and the system pickers' inputs.
@@ -2804,9 +2879,23 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   useEffect(() => {
     if (edit) {
       // An edit the hub refused comes back with what you wrote.
-      setText(editDrafts.get(edit.id) ?? edit.body);
+      const initial = editDrafts.get(edit.id) ?? edit.body;
+      setText(initial);
       editShown.current = edit.id;
-      ta.current?.focus();
+      setReview(false);
+      setCamera(false);
+      setStickerAt(null);
+      setGifAt(null);
+      setPolling(false);
+      setQueuedSend(false);
+      closePanel(true);
+      const el = ta.current;
+      if (el) {
+        el.focus();
+        requestAnimationFrame(() => {
+          if (ta.current === el) el.setSelectionRange(el.value.length, el.value.length);
+        });
+      }
     } else if (editShown.current) {
       editShown.current = null;
       setText(localStorage.getItem(draftKey) ?? '');
@@ -2826,10 +2915,35 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     type(back.append && textNow.current.trim() ? `${textNow.current}\n${back.text}` : back.text);
     ta.current?.focus();
   }, [back?.seq]);
-  const cancelEdit = () => {
-    if (edit) editDrafts.delete(edit.id);
+  const cancelEdit = (saving = false) => {
+    const m = edit;
+    const drafted = textNow.current;
+    if (m) editDrafts.delete(m.id);
     editing.value = null;
     setText(localStorage.getItem(draftKey) ?? '');
+    if (!saving && m && drafted !== m.body) {
+      toast(
+        {
+          kind: 'info',
+          title: 'Edit cancelled',
+          body: 'Your changes were discarded.',
+          actionLabel: 'Undo',
+          action: () => {
+            editDrafts.set(m.id, drafted);
+            const restored = { ...m };
+            const onSameView = routeShowsConversation(route.peek(), m.conversationId, {
+              convById,
+              directsOfPerson: directsOf,
+              personOfConv: (c) => chatPersonOf(c)?.id,
+              isStream: (c) => channelView(c) === 'stream',
+            });
+            if (onSameView) editing.value = restored;
+            else startEditing(restored);
+          },
+        },
+        8000,
+      );
+    }
   };
   useGrow(ta, text);
   useEffect(() => {
@@ -2839,10 +2953,11 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     // A slash command picked over the box runs instead of the text being sent (ui/apps, docs/apps.md).
     if (!edit && claimSend(targets.convId)) return;
     const body = text.trim();
-    if ((!body && !files.length && !att.preparing) || disabledReason || (att.blocker && !edit)) return;
+    const hasContent = edit ? !!body : !!body || files.length > 0 || att.preparing;
+    if (!hasContent || disabledReason || (att.blocker && !edit)) return;
     if (edit) {
       const m = edit;
-      cancelEdit();
+      cancelEdit(true);
       if (body !== m.body) void editMessage(m, body);
       return;
     }
@@ -2889,12 +3004,12 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   };
   useEffect(() => {
     if (!queuedSend) return;
-    if (att.blocker || disabledReason || !att.files.length) {
+    if (edit || att.blocker || disabledReason || !att.files.length) {
       setQueuedSend(false);
       return;
     }
     if (!att.preparing) submit();
-  }, [queuedSend, att.preparing, att.blocker, att.files.length, disabledReason]);
+  }, [queuedSend, edit, att.preparing, att.blocker, att.files.length, disabledReason]);
   /** A sticker or a recording goes at once, on its own, as a reply when one is open. */
   const sendMedia = (opts: { files?: File[]; media?: { sticker?: string; voice?: P.VoiceOut; gif?: boolean } }) => {
     send(targets.convId, '', { accountId: targets.accountId, replyTo: reply?.id, ...opts });
@@ -2913,7 +3028,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       toast({ kind: 'error', title: 'The GIF did not go', body: (e as Error).message });
     }
   };
-  const canSend = !((!text.trim() && !files.length && !att.preparing) || !!disabledReason || (!!att.blocker && !edit));
+  const canSend = !((edit ? !text.trim() : !text.trim() && !files.length && !att.preparing) || !!disabledReason || (!!att.blocker && !edit));
   const sendTitle = !edit && att.blocker ? att.blocker : !edit && att.preparing ? 'Send when ready — sends automatically once files finish fitting' : undefined;
   // Reply without a ping, send silently, send later (SendExtras.tsx, docs/sending.md).
   const extras = useSendExtras({
@@ -3069,7 +3184,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       }}
       onPaste={(e) => {
         const pasted = [...(e.clipboardData?.files ?? [])];
-        if (!pasted.length) return void chips.onPaste(e);
+        if (!pasted.length || edit) return void chips.onPaste(e);
         e.preventDefault();
         void addFiles(pasted);
       }}
@@ -3079,11 +3194,11 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         // an input method's word: Safari sends it with isComposing false, but keyCode 229.
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && (!touchKeyboard() || e.ctrlKey || e.metaKey)) {
           e.preventDefault();
-          if (extras.shelfOpen) {
+          if (extras.shelfOpen && !edit) {
             countKey('composer: schedule (Enter)');
             extras.submitShelf();
           } else {
-            countKey('composer: send (Enter)');
+            countKey(edit ? 'composer: save edit (Enter)' : 'composer: send (Enter)');
             submit();
           }
         } else if (e.key === 'Escape' && !layerCount() && (edit || reply)) {
@@ -3095,6 +3210,31 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           e.preventDefault();
           countKey('composer: leave box (Esc)');
           (e.currentTarget as HTMLTextAreaElement).blur();
+        } else if (
+          e.key === 'ArrowUp' &&
+          !edit &&
+          !disabledReason &&
+          !e.shiftKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.isComposing &&
+          e.keyCode !== 229 &&
+          !e.defaultPrevented &&
+          !layerCount()
+        ) {
+          const el = e.currentTarget as HTMLTextAreaElement;
+          if (!text && el.value === '' && el.selectionStart === 0 && el.selectionEnd === 0 && !el.closest('.composer')?.querySelector('.ec-pop, [role="listbox"]')) {
+            const tl = timeline ?? timelineKey('c', targets.convId);
+            const msgs = timelines.get(tl)?.messages ?? timelines.get(timelineKey('c', targets.convId))?.messages ?? [];
+            const allowed = new Set([targets.convId, ...(also ?? [])]);
+            const latest = latestEditableMessage(msgs, canEdit, allowed);
+            if (latest) {
+              e.preventDefault();
+              countKey('composer: edit latest (ArrowUp)');
+              editing.value = latest;
+            }
+          }
         }
       }}
     />
@@ -3146,17 +3286,20 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // The chat's disappearing timer is on: a stopwatch on whatever sits in send's place (Disappearing.tsx).
   // Send never takes the focus from the box: on a phone that would drop the keyboard after every message.
   const keepFocus = (e: MouseEvent) => e.preventDefault();
-  const primaryAct = extras.shelfOpen ? extras.submitShelf : submit;
-  const primaryDisabled = extras.shelfOpen ? !canSend || !extras.shelfAction || extras.shelfAction.disabled : !canSend;
-  const primaryIcon = extras.shelfOpen ? (extras.shelfAction?.icon ?? 'clock') : 'send';
-  const primaryLabel = extras.shelfOpen ? (extras.shelfAction?.label ?? 'Schedule') : 'Send';
-  const primaryTitle = extras.shelfOpen
-    ? `${primaryLabel} (Enter)`
-    : `${sendTitle ?? 'Send'}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''}`;
+  const primaryAct = edit ? submit : extras.shelfOpen ? extras.submitShelf : submit;
+  const primaryDisabled = edit ? !canSend : extras.shelfOpen ? !canSend || !extras.shelfAction || extras.shelfAction.disabled : !canSend;
+  const primaryIcon = edit ? 'check' : extras.shelfOpen ? (extras.shelfAction?.icon ?? 'clock') : 'send';
+  const primaryLabel = edit ? 'Save edit' : extras.shelfOpen ? (extras.shelfAction?.label ?? 'Schedule') : 'Send';
+  const primaryTrack = edit ? 'save edit' : extras.shelfOpen ? 'send later (composer)' : 'send';
+  const primaryTitle = edit
+    ? 'Save edit'
+    : extras.shelfOpen
+      ? `${primaryLabel} (Enter)`
+      : `${sendTitle ?? 'Send'}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''}`;
   const sendBtn = recording ? (
       <VoiceButton conversationId={targets.convId} onPhone={onPhone} voice={offer.voice} onSend={(f, voice) => sendMedia({ files: [f], ...(voice ? { media: { voice } } : {}) })} />
   ) : (
-    <button class={"send-btn"} data-track={extras.shelfOpen ? 'send later (composer)' : 'send'} disabled={primaryDisabled} onMouseDown={keepFocus} onClick={primaryAct} aria-label={primaryLabel} title={primaryTitle}>
+    <button class={`send-btn ${edit ? 'editing' : ''}`} data-track={primaryTrack} disabled={primaryDisabled} onMouseDown={keepFocus} onClick={primaryAct} aria-label={primaryLabel} title={primaryTitle}>
       <Icon name={primaryIcon} size={17} />
     </button>
   );
@@ -3167,8 +3310,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     sendMenuOpen.current = toggle;
     return (
       <button
-        class={`send-btn ${extras.silent ? 'silent' : ''}`}
-        data-track={extras.shelfOpen ? 'send later (composer)' : 'send'}
+        class={`send-btn ${edit ? 'editing' : ''} ${extras.silent ? 'silent' : ''}`}
+        data-track={primaryTrack}
         disabled={primaryDisabled}
         onMouseDown={keepFocus}
         onClick={primaryAct}
@@ -3179,52 +3322,57 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         }}
         aria-label={primaryLabel}
         aria-haspopup="menu"
-        title={extras.shelfOpen ? `${primaryLabel} (hold for more ways to send)` : `${sendTitle ?? 'Send'}${extras.silent ? ', silently' : ''}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''} (hold for more ways to send)`}
+        title={edit ? 'Save edit' : extras.shelfOpen ? `${primaryLabel} (hold for more ways to send)` : `${sendTitle ?? 'Send'}${extras.silent ? ', silently' : ''}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''} (hold for more ways to send)`}
       >
         <Icon name={primaryIcon} size={17} />
-        {extras.silent && <Icon name="bellOff" size={10} class="send-badge" />}
+        {!edit && extras.silent && <Icon name="bellOff" size={10} class="send-badge" />}
         </button>
     );
   };
   const viewOnceChip = offer.viewOnce && files.length > 0 && !edit && <ViewOnceChip on={viewOnce} set={setViewOnce} />;
+  const editSnippet = edit ? plainBody(edit.body, edit.network).slice(0, 80) || (edit.attachments.length ? (edit.attachments.length === 1 ? 'Attachment' : `${edit.attachments.length} attachments`) : '') : '';
+  const replyTimeline = timeline ?? timelineKey('c', targets.convId);
   return (
     <div class="composer" data-track-area="composer">
       <ScheduledStrip conversationId={targets.convId} />
       {extras.shelf}
       {edit && (
-        <div class="composer-reply">
-          <Icon name="pencil" size={13} /> Editing your message
-          <button class="icon-btn small" data-track="cancel edit" onClick={cancelEdit} aria-label="Cancel editing">
+        <div class="composer-reply composer-edit">
+          <button
+            type="button"
+            class="composer-edit-jump"
+            data-track="jump to edited message"
+            title="Jump to the message you are editing"
+            onClick={() => revealMessage(edit.conversationId, edit.id)}
+          >
+            <Icon name="pencil" size={13} />
+            <b>Editing your message</b>
+            {editSnippet && <span>{editSnippet}</span>}
+          </button>
+          <button class="icon-btn small" data-track="cancel edit" onClick={() => cancelEdit()} aria-label="Cancel editing">
             <Icon name="x" size={13} />
           </button>
         </div>
       )}
-      {reply && (
-        <div class="composer-reply">
-          <Icon name="reply" size={13} /> Replying to <b>{isSelfIdentity(reply.authorId) ? 'yourself' : authorName(reply.authorId)}</b>
-          <span>{plainBody(reply.body, reply.network).slice(0, 80)}</span>
-          {extras.replyToggle}
-          <button class="icon-btn small" data-track="cancel reply" onClick={clearReply} aria-label="Cancel reply">
-            <Icon name="x" size={13} />
-          </button>
-        </div>
+      {!edit && reply && <ReplyBanner reply={reply} tkey={replyTimeline} replyToggle={extras.replyToggle} clearReply={clearReply} />}
+      {!edit && (
+        <AttachedFiles
+          files={att.files}
+          remove={att.remove}
+          network={conv?.network}
+          actions={att.actions}
+          queuedSend={queuedSend}
+          onCancelQueuedSend={() => setQueuedSend(false)}
+          open={
+            onPhone
+              ? (f) => {
+                  setReviewAt(f.key);
+                  setReview(true);
+                }
+              : undefined
+          }
+        />
       )}
-      <AttachedFiles
-        files={att.files}
-        remove={att.remove}
-        network={conv?.network}
-        actions={att.actions}
-        queuedSend={queuedSend}
-        onCancelQueuedSend={() => setQueuedSend(false)}
-        open={
-          onPhone
-            ? (f) => {
-                setReviewAt(f.key);
-                setReview(true);
-              }
-            : undefined
-        }
-      />
       {viewOnceChip}
       <EmojiComplete ta={ta} el={taEl} convId={targets.convId} network={conv?.network} />
       {!edit && <SlashCommandsLazy ta={ta} convId={targets.convId} accountId={sender?.id} text={text} />}
@@ -3289,7 +3437,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         />
       ) : onPhone ? (
         <div class="composer-row">
-          {!!conv && !disabledReason && (
+          {!!conv && !disabledReason && !edit && (
             <button
               ref={plusRef}
               class={`icon-btn composer-plus ${onPlusTab ? 'on' : ''}`}
@@ -3401,7 +3549,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
             }}
           />
         ))}
-      {review && onPhone && (
+      {review && onPhone && !edit && (
         <SendScreen
           files={att.files}
           remove={att.remove}
@@ -3602,9 +3750,10 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   accountsRev.value;
   requestsRev.value;
   identitiesRev.value;
-  const [reply, setReply] = useState<P.MessageView | null>(null);
+  const tkey = timelineKey('c', convId);
+  const reply = useDraftReply(convId);
+  const setReply = useCallback((m: P.MessageView | null) => setDraftReply(convId, m), [convId]);
   const unreadAt = useMemo(() => (c ? firstUnread([c]) : null), [convId]);
-  useEffect(() => setReply(null), [convId]);
   useEffect(() => void (!isMailPlace(convId) && reactionContext(convId)), [convId]);
   const frozenPlace = c ? frozenPlaceOf(c) : null;
   const fp = useFrozenParts(!!frozenPlace);
@@ -3615,20 +3764,20 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
       <DropPane class="mail-thread-pane">
         <MailThreadHeader c={c} onBack={onBack} />
         <BackBar place={c.id} />
-        <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
+        <Timeline tkey={tkey} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
         <TypingBar
           convIds={[c.id]}
-          tkey={timelineKey('c', c.id)}
+          tkey={tkey}
           lead={
             !editorIn(c.id) && (
               <>
-                <MailThreadLead c={c} tkey={timelineKey('c', c.id)} />
+                <MailThreadLead c={c} tkey={tkey} />
                 <MailDraftPillLazy place={c.id} threads={[c.id]} Draw={DraftPillButton} />
               </>
             )
           }
         />
-        <MailBox tkey={timelineKey('c', c.id)} targets={{ convId: c.id }} placeholder={threadPlaceholder(c.id)} reply={reply} clearReply={() => setReply(null)} disabledReason={composerBlocker(c)} post={mailPost(c.id, timelineKey('c', c.id), reply)} />
+        <MailBox tkey={tkey} timeline={tkey} targets={{ convId: c.id }} placeholder={threadPlaceholder(c.id)} reply={reply} clearReply={() => setReply(null)} disabledReason={composerBlocker(c)} post={mailPost(c.id, tkey, reply)} />
       </DropPane>
     );
   // A network's notifications about you: cards, and no composer (docs/feed.md).
@@ -3711,6 +3860,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
       ) : shows === 'cards' ? null : (
         <Composer
           targets={{ convId: c.id, accountId: sendAsValue }}
+          timeline={tkey}
           placeholder={`Message ${c.shape === 'direct' ? convTitle(c) : convLabel(c)}`}
           reply={reply}
           clearReply={() => setReply(null)}
@@ -3842,20 +3992,27 @@ export function PersonPane({ personId, onBack }: { personId: string; onBack?: ()
 // redraws: it reads only these chats, requests and accounts, and directsOf gives a new `directs` when any of those
 // changes (model.ts placesMemo).
 function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView; directs: P.ConversationView[]; at?: P.ConversationView; onBack?: () => void; msg?: string }) {
-  const [reply, setReply] = useState<P.MessageView | null>(null);
   const unreadAt = useMemo(() => firstUnread(directs), [person.id]);
-  useEffect(() => setReply(null), [person.id]);
   useEffect(() => void loadChat(person.id), [person.id]);
-  // Where a message goes: the route of the message you are editing or replying to, else the route in use (Pairs.tsx).
+  // Where a message goes: the route of the message you are editing, else the route in use (Pairs.tsx).
   const ed = editing.value;
-  const focus = (ed && directs.find((d) => d.id === ed.conversationId)) || (reply && directs.find((d) => d.id === reply.conversationId)) || focusedPair(person.id, directs, at?.id);
+  const focus = (ed && directs.find((d) => d.id === ed.conversationId)) || focusedPair(person.id, directs, at?.id);
   useEffect(() => void (!isMailPlace(focus.id) && reactionContext(focus.id)), [focus.id]);
   // Showing one route's history follows the route you send through, so switching it in the message box switches both.
   const view = viewOf(person.id, directs) !== 'all' ? focus.id : 'all';
   const shown = view === 'all' ? directs : [focus];
   const tkey = view === 'all' ? timelineKey('p', person.id) : timelineKey('c', view);
+  const reply = useDraftReply(focus.id);
+  const focusRef = useRef(focus.id);
+  focusRef.current = focus.id;
+  const onReply = useCallback(
+    (m: P.MessageView) => {
+      setDraftReply(m.conversationId, m);
+      if (m.conversationId !== focusRef.current) focusPair(person.id, focusRef.current, m.conversationId, at?.id);
+    },
+    [person.id, at?.id],
+  );
   const onFocus = (id: string) => {
-    if (reply && reply.conversationId !== id) setReply(null);
     focusPair(person.id, focus.id, id, at?.id);
   };
   const onView = (v: string) => {
@@ -3875,7 +4032,7 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
         key={view}
         tkey={tkey}
         convIds={shown.map((d) => d.id)}
-        onReply={setReply}
+        onReply={onReply}
         firstUnreadTs={unreadAt}
         focus={msg}
         chat={{ badge: view === 'all' && badgeShows(directs), onFocus, onMissing }}
@@ -3908,11 +4065,12 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
       ) : (
         <MailBox
           tkey={isMailPlace(focus.id) ? tkey : null}
+          timeline={tkey}
           targets={{ convId: focus.id }}
           also={shown.map((d) => d.id)}
           placeholder={focus.network === 'email' ? `Email ${person.name}` : `Message ${person.name}`}
           reply={reply}
-          clearReply={() => setReply(null)}
+          clearReply={() => setDraftReply(focus.id, null)}
           disabledReason={composerBlocker(focus)}
           routed
           post={isMailPlace(focus.id) ? mailPost(focus.id, tkey, reply) : undefined}
