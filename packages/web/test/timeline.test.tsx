@@ -4,16 +4,18 @@
  * edited markers, day/unread separators, start-of-history banner, and detached jump-to-latest UI.
  */
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import type * as P from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { db, loadedTimelines, resetStateMock, selfIds, stateMock, timelines } from './fixtures/state.ts';
+import { db, deletingIds, loadedTimelines, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
 
 const { changed, flush } = await import('../src/versions.ts');
-const { Timeline } = await import('../src/ui/Timeline.tsx');
+const { Composer, Timeline } = await import('../src/ui/Timeline.tsx');
+const { useSendExtras } = await import('../src/ui/SendExtras.tsx');
 
 let dom: DomEnv;
 
@@ -160,5 +162,235 @@ test('Timeline shows detached jump-to-latest banner when viewing older context',
 
   const jumpBtn = dom.container.querySelector('button.jump-latest') as HTMLButtonElement | null;
   expect(jumpBtn).not.toBeNull();
-  expect(jumpBtn?.textContent).toContain('Jump to the latest');
+  expect(jumpBtn?.getAttribute('data-detached')).toBe('1');
+  expect(jumpBtn?.textContent).toContain('Older messages · Jump to latest');
+});
+
+test('PendingBody renders Markdown and mentions, and file-only pending sends omit Edit', async () => {
+  db.identityByNative.set('discord:u_alice', 'idn_alice');
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [], hasMore: false, loading: false });
+  pending.value = [
+    { tempId: 'p_md', conversationId: 'cnv_1', body: 'Hello **world** <@u_alice>', ts: 1_700_000_001_000, queued: true },
+    { tempId: 'p_file', conversationId: 'cnv_1', body: '', files: ['photo.png'], ts: 1_700_000_002_000, queued: true },
+  ];
+
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+
+  const mdRow = dom.container.querySelector('[data-temp-id="p_md"]')!;
+  expect(mdRow.querySelector('.msg-body strong')?.textContent).toBe('world');
+  expect(mdRow.querySelector('.msg-body .mention')?.textContent).toBe('@Alice Rivera');
+  expect([...mdRow.querySelectorAll('.pending-actions button')].map((b) => b.textContent)).toEqual(['Edit', 'Cancel']);
+
+  const fileRow = dom.container.querySelector('[data-temp-id="p_file"]')!;
+  expect(fileRow.querySelector('.msg-body')).toBeNull();
+  expect([...fileRow.querySelectorAll('.pending-actions button')].map((b) => b.textContent)).toEqual(['Cancel']);
+});
+
+test('Timeline displays Saving/Deleting inline indicators and disables actions across regular, system, and call messages', async () => {
+  const baseTs = 1_700_000_000_000;
+  const mText = makeMsg('m_save', 'idn_self', 'Editing this', baseTs);
+  const mSys = makeMsg('m_sys', 'idn_self', 'Channel updated', baseTs + 10_000, { kind: 'system' });
+  const mCall = makeMsg('m_call', 'idn_self', 'Call · 2m', baseTs + 20_000, { kind: 'call' });
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [mText, mSys, mCall], hasMore: false, loading: false });
+
+  savingIds.value = new Set(['m_save']);
+  deletingIds.value = new Set(['m_sys', 'm_call']);
+
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+
+  const elText = dom.container.querySelector('#m-m_save')!;
+  expect(elText.querySelector('.msg-inflight')?.textContent).toBe('Saving…');
+  expect((elText.querySelector('button[title="Edit"]') as HTMLButtonElement).disabled).toBe(true);
+  expect((elText.querySelector('button[title^="Delete"]') as HTMLButtonElement).disabled).toBe(false);
+
+  const elSys = dom.container.querySelector('#m-m_sys')!;
+  expect(elSys.className).toContain('deleting');
+  expect(elSys.querySelector('.msg-inflight')?.textContent).toBe('Deleting…');
+
+  const elCall = dom.container.querySelector('#m-m_call')!;
+  expect(elCall.className).toContain('deleting');
+  expect(elCall.querySelector('.msg-inflight')?.textContent).toBe('Deleting…');
+});
+
+test('Composer posting guard prevents duplicate submits and clears original draft (not new conversation draft) on mid-send switch', async () => {
+  db.conversations.set('cnv_2', {
+    ...db.conversations.get('cnv_1')!,
+    id: 'cnv_2',
+    name: 'random',
+  });
+  changed('meta');
+  flush();
+
+  localStorage.setItem('dither-chat:draft:cnv_1', 'Draft in A');
+  localStorage.setItem('dither-chat:draft:cnv_2', 'Draft in B');
+
+  let resolvePost!: (ok: boolean) => void;
+  const calls: string[] = [];
+  const post = (body: string) => {
+    calls.push(body);
+    return new Promise<boolean>((r) => {
+      resolvePost = r;
+    });
+  };
+
+  await dom.mount(
+    <Composer targets={{ convId: 'cnv_1' }} placeholder="Message" reply={null} clearReply={() => {}} post={post} />,
+  );
+
+  const ta = dom.container.querySelector('textarea') as HTMLTextAreaElement;
+  expect(ta.value).toBe('Draft in A');
+
+  // Press Enter twice quickly: only one post() call should fire, and Send button enters posting state.
+  ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await dom.flush();
+  expect(calls).toEqual(['Draft in A']);
+  const sendBtn = dom.container.querySelector('button.send-btn') as HTMLButtonElement;
+  expect(sendBtn.disabled).toBe(true);
+  expect(sendBtn.getAttribute('aria-busy')).toBe('true');
+  expect(dom.container.querySelector('.composer-posting')?.textContent).toContain('Sending…');
+
+  ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await dom.flush();
+  expect(calls).toEqual(['Draft in A']);
+
+  // Switch conversation mid-send to cnv_2 on the same mounted Composer before post() resolves.
+  await dom.rerender(
+    <Composer targets={{ convId: 'cnv_2' }} placeholder="Message" reply={null} clearReply={() => {}} post={post} />,
+  );
+  const ta2 = dom.container.querySelector('textarea') as HTMLTextAreaElement;
+  expect(ta2.value).toBe('Draft in B');
+
+  // Resolve the original post() from cnv_1.
+  resolvePost(true);
+  await dom.flush();
+
+  // Original conversation draft is cleared; newly opened conversation's draft and box stay untouched.
+  expect(localStorage.getItem('dither-chat:draft:cnv_1')).toBeNull();
+  expect(localStorage.getItem('dither-chat:draft:cnv_2')).toBe('Draft in B');
+  expect((dom.container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('Draft in B');
+});
+
+test('SendExtras surfaces o.draft() upload errors via toast without closing or clearing composer', async () => {
+  // Ensure lazy SendLists module is already compiled before measuring shelf mount.
+  await import('../src/ui/SendLists.tsx');
+  let cleared = false;
+  let submitShelf: (() => void) | null = null;
+  let shelfReady!: () => void;
+  const ready = new Promise<void>((r) => (shelfReady = r));
+  function Harness() {
+    const conv = db.conversations.get('cnv_1');
+    const sender = db.accounts.get('acc_1');
+    const extras = useSendExtras({
+      conv,
+      sender,
+      reply: null,
+      canSend: true,
+      blocked: false,
+      draft: async () => {
+        throw new Error('upload timed out');
+      },
+      done: () => {
+        cleared = true;
+      },
+    });
+    submitShelf = extras.submitShelf;
+    if (extras.shelfAction) shelfReady();
+    return (
+      <div>
+        {extras.button}
+        {extras.shelf}
+      </div>
+    );
+  }
+  await dom.mount(<Harness />);
+  const moreBtn = dom.container.querySelector('button[data-track="send options"]') as HTMLButtonElement | null;
+  expect(moreBtn).not.toBeNull();
+  moreBtn!.click();
+  await dom.flush();
+  const laterItem = dom.container.querySelector('button[data-track="send later"]') as HTMLButtonElement | null;
+  expect(laterItem).not.toBeNull();
+  laterItem!.click();
+  await dom.flush();
+  await ready;
+  await dom.flush();
+
+  submitShelf!();
+  await dom.flush();
+  await Promise.resolve();
+  await dom.flush();
+  expect(toasted.some((t) => t.title === 'A file did not upload' && t.body.includes('upload timed out'))).toBe(true);
+  expect(cleared).toBe(false);
+});
+
+test('Timeline keeps message actions keyboard-accessible with roving tabindex and accessible labels without Tab-order bloat', async () => {
+  const baseTs = 1_700_000_000_000;
+  const m1 = makeMsg('m1', 'idn_self', 'First own message', baseTs);
+  const m2 = makeMsg('m2', 'idn_self', 'Grouped follow-up without author header', baseTs + 30_000);
+  const m3 = makeMsg('m3', 'idn_alice', 'Alice replies', baseTs + 60_000);
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [m1, m2, m3], hasMore: false, loading: false });
+
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+
+  const rows = [...dom.container.querySelectorAll<HTMLElement>('.msg[id^="m-"]')];
+  expect(rows.length).toBe(3);
+
+  // Only one message row is in Tab order at a time (roving tabindex defaults to the newest message).
+  expect(rows.map((r) => r.getAttribute('tabindex'))).toEqual(['-1', '-1', '0']);
+
+  // Edit, Delete, Reply, Forward, and More expose accessible labels inside role="toolbar".
+  const ownBar = dom.container.querySelector('#m-m1 > .msg-actions') as HTMLElement;
+  expect(ownBar.getAttribute('role')).toBe('toolbar');
+  expect(ownBar.getAttribute('aria-label')).toBe('Message actions');
+  expect(ownBar.querySelector('[data-track="edit"]')?.getAttribute('aria-label')).toBe('Edit');
+  expect(ownBar.querySelector('[data-track="delete"]')?.getAttribute('aria-label')).toBe('Delete');
+  expect(ownBar.querySelector('[data-track="reply"]')?.getAttribute('aria-label')).toBe('Reply');
+  expect(ownBar.querySelector('[data-track="forward"]')?.getAttribute('aria-label')).toBe('Forward');
+  expect(ownBar.querySelector('[data-track="more"]')?.getAttribute('aria-label')).toBe('More');
+
+  // ArrowUp from the active message moves focus and roving tabindex to the grouped message (m2) and then m1.
+  rows[2].focus();
+  rows[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+  expect(dom.document.activeElement).toBe(rows[1]);
+  expect(rows.map((r) => r.getAttribute('tabindex'))).toEqual(['-1', '0', '-1']);
+
+  // Focusing m2 sets data-msg-focus (keeping .msg-actions mounted across Tab transitions), initializes its
+  // .msg-actions toolbar to a single Tab stop, and supports ArrowRight/ArrowLeft/Home/End.
+  expect(rows[1].hasAttribute('data-msg-focus')).toBe(true);
+  expect(rows[2].hasAttribute('data-msg-focus')).toBe(false);
+  const m2Bar = dom.container.querySelector('#m-m2 > .msg-actions') as HTMLElement;
+  const m2Btns = [...m2Bar.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  expect(m2Btns.length).toBeGreaterThanOrEqual(4);
+  expect(m2Btns.filter((b) => b.getAttribute('tabindex') === '0')).toHaveLength(1);
+  expect(m2Btns[0].getAttribute('tabindex')).toBe('0');
+
+  m2Btns[0].focus();
+  expect(rows[1].hasAttribute('data-msg-focus')).toBe(true);
+  m2Btns[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+  expect(dom.document.activeElement).toBe(m2Btns[1]);
+  expect(m2Btns.filter((b) => b.getAttribute('tabindex') === '0')).toEqual([m2Btns[1]]);
+
+  const lastBtn = m2Btns.at(-1)!;
+  m2Btns[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+  expect(dom.document.activeElement).toBe(lastBtn);
+  lastBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+  expect(dom.document.activeElement).toBe(m2Btns[0]);
+  m2Btns[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+  expect(dom.document.activeElement).toBe(lastBtn);
+
+  // Leaving the message clears data-msg-focus so .msg-actions returns to display: none.
+  const outside = dom.document.createElement('button');
+  dom.document.body.append(outside);
+  outside.focus();
+  expect(rows[1].hasAttribute('data-msg-focus')).toBe(false);
+
+  // Stylesheet keeps .msg-actions display: none when unfocused (0 Tab stops across 300+ messages), preserves z-index token,
+  // and reveals on hover, keyboard focus-visible, or focus-within.
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const baseRule = css.match(/^\s*\.msg-actions\s*\{([^}]*)\}/m)?.[1] ?? '';
+  expect(baseRule).toContain('display: none');
+  expect(baseRule).toContain('z-index: calc(var(--z-base) + 1)');
+  expect(css).toContain('.msg[data-msg-focus] > .msg-actions');
+  expect(css).toContain('.msg:focus-visible > .msg-actions');
+  expect(css).toContain('.msg:has(:focus-visible) > .msg-actions');
+  expect(css).toContain('.menu-item:focus-visible');
 });

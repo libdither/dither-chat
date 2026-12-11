@@ -52,6 +52,19 @@
     overflow-x: auto;
     scrollbar-width: none;
   }
+  :is(.search-tabs, .search-chip-row)[data-fade-start],
+  :is(.search-tabs, .search-chip-row)[data-fade-end] {
+    --fade-l: 0px;
+    --fade-r: 0px;
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+  }
+  :is(.search-tabs, .search-chip-row)[data-fade-start] {
+    --fade-l: 24px;
+  }
+  :is(.search-tabs, .search-chip-row)[data-fade-end] {
+    --fade-r: 24px;
+  }
   .search-chip {
     display: inline-flex;
     flex: none;

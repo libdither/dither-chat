@@ -44,19 +44,14 @@ const PICKER = 'Mail accounts';
 
 const KIND_NAME: Record<string, string> = { imap: 'Email', proton: 'Proton Mail', google: 'Gmail' };
 
-/**
- * The account menu: All accounts and each account with the colour of the dot its threads carry in the lists, its Inbox
- * unread count, and a second line saying what it is or, in the warning colour, what is wrong with it. An account that is
- * not working also gets a way to it in dither-accounts.
- */
-function openAccountMenu(from: HTMLElement, accounts: P.MailAccountView[], scoped: string, trouble: Map<string, string>, pick: (account: string) => void) {
+/** Menu entries for the mail account picker (used by openAccountMenu and unit tests). */
+export function accountMenuItems(accounts: P.MailAccountView[], scoped: string, trouble: Map<string, string>, pick: (account: string) => void): MenuEntry[] {
   const s = db.mail;
   const current = accounts.find((a) => a.id === scoped) ?? null;
-  const r = from.getBoundingClientRect();
   const total = accounts.reduce((n, a) => n + (inboxUnread(s, a.id) ?? 0), 0);
   const broken = accounts.filter((a) => trouble.has(a.id) && managerLink(s, a));
   const items: MenuEntry[] = [
-    { label: 'All accounts', dot: allDot(accounts), count: total, checked: !current, radio: true, run: () => pick('*') },
+    { label: 'All accounts', dot: allDot(accounts), count: total, checked: scoped === '*', radio: true, run: () => pick('*') },
     ...accounts.map(
       (a): MenuEntry => ({
         label: a.address ?? a.label,
@@ -75,6 +70,17 @@ function openAccountMenu(from: HTMLElement, accounts: P.MailAccountView[], scope
     for (const a of broken) items.push({ label: broken.length === 1 ? 'Open it in dither-accounts' : `Open ${a.address ?? a.label} in dither-accounts`, icon: 'external', run: () => window.open(managerLink(s, a)!, '_blank', 'noopener') });
   }
   items.push({ kind: 'sep' }, { kind: 'row', render: () => <p class="mail-acc-note">With all accounts showing, a dot in the account's colour comes before each sender's name.</p> });
+  return items;
+}
+
+/**
+ * The account menu: All accounts and each account with the colour of the dot its threads carry in the lists, its Inbox
+ * unread count, and a second line saying what it is or, in the warning colour, what is wrong with it. An account that is
+ * not working also gets a way to it in dither-accounts.
+ */
+function openAccountMenu(from: HTMLElement, accounts: P.MailAccountView[], scoped: string, trouble: Map<string, string>, pick: (account: string) => void) {
+  const r = from.getBoundingClientRect();
+  const items = accountMenuItems(accounts, scoped, trouble, pick);
   openMenu({ x: r.left, y: r.bottom + 4 }, { label: PICKER, head: <div class="cm-sheet-title">Show mail from</div>, items }, from);
 }
 

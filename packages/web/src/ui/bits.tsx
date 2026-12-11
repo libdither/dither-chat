@@ -1,14 +1,15 @@
-import { createPortal, type ComponentChildren } from 'preact';
+import { cloneElement, createPortal, isValidElement, type ComponentChildren } from 'preact';
 import { computed } from '@preact/signals';
 import { memo } from './memo.ts';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { GLYPH } from '../brand.ts';
 import { linkParts } from '../links.ts';
 import { hueOf, initials } from '../format.ts';
 import { annotateAccounts, netColor, netName, usualAccount } from '../model.ts';
-import { accountsRev, convNamesRev, db, go, pref } from '../state.ts';
-import { phone, slideAway, useLayer, useOverlay, useSheetDrag } from '../phone.ts';
+import { accountsRev, convNamesRev, db, go, pref, route } from '../state.ts';
+import { isTopLayer, phone, slideAway, useLayer, useOverlay, useSheetDrag } from '../phone.ts';
+import { nextMenuIndex } from '../menuKeys.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
 import { onMenu } from './ContextMenu.tsx';
@@ -213,23 +214,62 @@ export function Modal({ title, onClose, children, wide }: { title: ComponentChil
   );
 }
 
-/** Scrolls Settings to one of its sections (`set-adversarial`). */
-export function showSection(id: string, behavior: ScrollBehavior = 'smooth') {
-  const to = () => document.getElementById(id)?.scrollIntoView({ behavior, block: 'start' });
-  // Parts of the page drawn later (Later.tsx) are drawn first, the section's own or those below it, and it is gone to
-  // once they are.
-  if (drawLater()) return void requestAnimationFrame(to);
-  if (document.getElementById(id)) return void to();
-  // Settings is a chunk of its own (LazyPane.tsx): opened a moment ago, it may not be drawn yet. Once it is, the same.
-  const mo = new MutationObserver(() => {
-    const later = drawLater();
-    if (!later && !document.getElementById(id)) return;
+let cancelShowSection: (() => void) | null = null;
+
+/** Scrolls Settings to one of its sections (`set-adversarial`), navigating to Settings first if elsewhere. */
+export function showSection(id: string, behavior?: ScrollBehavior) {
+  cancelShowSection?.();
+  cancelShowSection = null;
+  const nav = route.value.view !== 'settings';
+  const how = behavior ?? (nav ? 'auto' : 'smooth');
+  if (nav) go({ view: 'settings' });
+  const scroll = () => {
+    const el = document.getElementById(id);
+    if (!el) return false;
+    el.scrollIntoView({ behavior: how, block: 'start' });
+    return true;
+  };
+  // Already on Settings with every deferred block drawn and the target in the DOM: scroll at once.
+  if (!nav && !drawLater() && scroll()) return;
+  // Settings is mounting (route switch or lazy chunk), or deferred parts (Later.tsx, SessionSettings) have not
+  // painted yet: draw any waiting Later blocks and wait until the target section exists, then scroll to it.
+  let raf = 0;
+  const stop = () => {
     mo.disconnect();
     clearTimeout(t);
-    requestAnimationFrame(to);
-  });
-  const t = setTimeout(() => mo.disconnect(), 10_000);
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    if (cancelShowSection === stop) cancelShowSection = null;
+  };
+  const check = () => {
+    if (drawLater()) {
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          check();
+        });
+      }
+      return;
+    }
+    if (document.getElementById(id)) {
+      mo.disconnect();
+      clearTimeout(t);
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (cancelShowSection === stop) cancelShowSection = null;
+        scroll();
+      });
+    }
+  };
+  const mo = new MutationObserver(check);
+  const t = setTimeout(stop, 10_000);
+  cancelShowSection = stop;
   mo.observe(document.body, { childList: true, subtree: true });
+  raf = requestAnimationFrame(() => {
+    raf = 0;
+    check();
+  });
 }
 
 /** Opens Settings at Adversarial features. */
@@ -238,29 +278,71 @@ export function openAdversarial() {
   setTimeout(() => showSection('set-adversarial', 'auto'), 120);
 }
 
-/** Small anchored menu that closes on outside click. */
+/** Small anchored menu that closes on outside click or Escape, with arrow/Home/End keyboard navigation. */
 export function Menu({ trigger, children, align = 'left', up }: { trigger: (open: () => void) => ComponentChildren; children: (close: () => void) => ComponentChildren; align?: 'left' | 'right'; up?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  useOverlay(() => setOpen(false), ref, open && !phone.value);
-  useEffect(() => {
+  const pop = useRef<HTMLDivElement>(null);
+  const desktop = open && !phone.value;
+  const overlayId = useOverlay(
+    () => {
+      const triggerEl =
+        [...(ref.current?.querySelectorAll<HTMLElement>('button, [role="button"]') ?? [])].find((el) => !pop.current?.contains(el)) ?? null;
+      setOpen(false);
+      triggerEl?.focus();
+    },
+    ref,
+    desktop,
+  );
+  useLayoutEffect(() => {
     // A phone's menu is a sheet on the body, outside this anchor, and closes itself on a tap past it (Sheet.tsx); a
     // press inside it, or the one a finger lifting from a long-press makes, must not close it here.
-    if (!open || phone.value) return;
-    const h = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, [open]);
+    if (!desktop) return;
+    const tagItems = () => {
+      for (const b of pop.current?.querySelectorAll<HTMLButtonElement>('button:not([role])') ?? []) {
+        b.setAttribute('role', 'menuitem');
+      }
+    };
+    tagItems();
+    const mo = pop.current && typeof MutationObserver === 'function' ? new MutationObserver(tagItems) : null;
+    if (mo && pop.current) mo.observe(pop.current, { childList: true, subtree: true });
+    const down = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || !isTopLayer(overlayId.current)) return;
+      const items = [...(pop.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])].filter((b) => !b.hidden);
+      const next = nextMenuIndex(e.key, items.indexOf(document.activeElement as HTMLButtonElement), items.length);
+      if (next === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      items[next].focus();
+    };
+    document.addEventListener('mousedown', down);
+    window.addEventListener('keydown', key, true);
+    return () => {
+      mo?.disconnect();
+      document.removeEventListener('mousedown', down);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, [desktop]);
+  const el = trigger(() => setOpen((o) => !o));
+  const btn = isValidElement(el)
+    ? cloneElement(el, {
+        'aria-haspopup': (el.props as Record<string, unknown>)['aria-haspopup'] ?? 'menu',
+        'aria-expanded': open,
+      })
+    : el;
   return (
     <div class="menu-anchor" ref={ref}>
-      {trigger(() => setOpen(!open))}
+      {btn}
       {open &&
         (phone.value ? (
           <Sheet onClose={() => setOpen(false)} label="Menu">
             <div class="sheet-menu">{children(() => setOpen(false))}</div>
           </Sheet>
         ) : (
-          <div class={`menu ${align} ${up ? 'up' : ''}`} data-overlay="">{children(() => setOpen(false))}</div>
+          <div ref={pop} class={`menu ${align} ${up ? 'up' : ''}`} data-overlay="" role="menu">
+            {children(() => setOpen(false))}
+          </div>
         ))}
     </div>
   );
@@ -287,12 +369,13 @@ export function Linked({ text, network, markdown = true }: { text: string; netwo
   );
 }
 
-export function Empty({ icon, title, children }: { icon: string; title: string; children?: ComponentChildren }) {
+export function Empty({ icon, title, children, actions }: { icon: string; title: string; children?: ComponentChildren; actions?: ComponentChildren }) {
   return (
     <div class="empty">
       <Icon name={icon} size={30} />
       <h3>{title}</h3>
       {children && <p>{children}</p>}
+      {actions && <div class="empty-actions">{actions}</div>}
     </div>
   );
 }

@@ -134,3 +134,52 @@ export class ScrollStream {
     return { draw, fetch };
   }
 }
+
+/** Distance (px) above the newest end at which the floating "Jump to latest" pill appears. */
+export const JUMP_SHOW_PX = 200;
+
+/**
+ * Count messages newly appended after `prevLastId` at the newest end of `all`.
+ * Ignores initial load (`prevLastId === null`), prepended older pages, edits, and detached jumps.
+ */
+export function countArrivedAfter(all: readonly { id: string }[], prevLastId: string | null): number {
+  if (!prevLastId || !all.length) return 0;
+  if (all[all.length - 1].id === prevLastId) return 0;
+  for (let i = all.length - 2; i >= 0; i--) {
+    if (all[i].id === prevLastId) return all.length - 1 - i;
+  }
+  return 0;
+}
+
+/** Label for the floating jump-to-latest pill. */
+export function jumpPillLabel(detached: boolean, newCount: number): string {
+  if (detached) return 'Older messages · Jump to latest';
+  if (newCount === 1) return '1 new message';
+  if (newCount > 1) return `${newCount} new messages`;
+  return 'Jump to latest';
+}
+
+/**
+ * Nested dragenter/dragleave tracker for pane-wide file drop: prevents flicker across child
+ * elements while resetting cleanly when the drag leaves the pane or drops.
+ */
+export class DropDepth {
+  depth = 0;
+
+  enter(hasFiles: boolean): boolean {
+    if (!hasFiles) return this.depth > 0;
+    this.depth++;
+    return true;
+  }
+
+  leave(stillInside: boolean): boolean {
+    if (this.depth <= 0) return false;
+    this.depth = stillInside ? Math.max(1, this.depth - 1) : 0;
+    return this.depth > 0;
+  }
+
+  reset(): boolean {
+    this.depth = 0;
+    return false;
+  }
+}

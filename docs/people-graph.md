@@ -85,7 +85,7 @@ probabilities (`needsreply.ts`) and Empirical-Bayes visit duration estimation (`
 ## Using it
 
 - **Compact top bar & hideable sidebar**: all navigation, perspective pill, **Find**, **Time / % Share**, decay window,
-  **Select +**, **Tune**, **Same person?**, reload, and sidebar toggle live in one compact bar. The right-hand
+  **Filters**, **Select +**, **Tune**, **Same person?**, reload, and sidebar toggle live in one compact bar. The right-hand
   hover-live inspector (a collapsible bottom sheet on narrow screens) updates live as you hover any person or place,
   showing their shared time breakdown by channel, reciprocity, top people, top places, and direct links to open their
   **Profile**, **Chat**, or **Space**. Toggle the sidebar at any time with the panel button or `I` (remembered in
@@ -102,8 +102,13 @@ probabilities (`needsreply.ts`) and Empirical-Bayes visit duration estimation (`
 - **Multi-select and bridges**: toggle **Select +** or **Shift+click** up to 6 people or places to compare them in
   **Shared** (mutual connections and shortest bridges) or **Union** mode, or center the whole layout around the
   selected group as a multi-person perspective.
-- **Find and filter**: search any person or place in **Find**, switch **Time / % Share** or **All / 1 yr / 2 mo**, and
-  filter by **platform** (Discord, Signal, Matrix, etc.) in the slim platform strip.
+- **Find and filter**: search any person or place in **Find** (with arrow keys, `Enter`, `Escape`, and a **No matches**
+  state); if active filters hide the match or disconnect it from the active perspective, they widen automatically with a
+  **Restore filters** toast. Switch **Time / % Share** or **All / 1 yr / 2 mo**, filter by **platform** in the slim
+  platform strip, or open the **Filters** popover (with active count badge) to focus on one server or group, toggle
+  **Groups**, **Servers**, **Reciprocal**, and display options, or clear everything with **Reset filters**.
+- **Key**: a compact **? Key** button (bottom left above the minimap, collapsed by default) expands to explain node
+  sizes, server and group contours, 2-hop dots, ties, and perspective rings.
 - **Tune**: opens controls inside the right-hand panel (unhiding it automatically if collapsed) for channel weights
   (direct, group co-presence, responses, voice), reciprocity toggle, indirect multi-hop reach, smooth-min blend radius,
   non-member carving, place toggles, and scroll wheel behavior.
