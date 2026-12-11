@@ -160,5 +160,6 @@ test('Timeline shows detached jump-to-latest banner when viewing older context',
 
   const jumpBtn = dom.container.querySelector('button.jump-latest') as HTMLButtonElement | null;
   expect(jumpBtn).not.toBeNull();
-  expect(jumpBtn?.textContent).toContain('Jump to the latest');
+  expect(jumpBtn?.getAttribute('data-detached')).toBe('1');
+  expect(jumpBtn?.textContent).toContain('Older messages · Jump to latest');
 });
