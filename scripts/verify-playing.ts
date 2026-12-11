@@ -14,7 +14,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { launch, type Page } from './browser.ts';
-import { startDemoHub } from './demo-harness.ts';
+import { startDemoHub, until } from './demo-harness.ts';
 
 const rawArgs = process.argv.slice(2);
 const plain = rawArgs.filter((a, i) => !a.startsWith('--') && rawArgs[i - 1] !== '--web');
@@ -127,6 +127,18 @@ const playing = (n: number) => `(() => { const a = document.getElementById('app-
 const shot = async (name: string) => shots && (await p.shot(join(shots, `${name}.png`)));
 
 try {
+  // Demo group sends get a delayed 👍 reaction ~2.5s later (packages/hub/src/demo.ts), which appends a reactions row
+  // underneath the newest message and shifts its Play button up in the column-reverse timeline if it arrives mid-click.
+  // Wait for both reactions to land before opening the chat so layout is settled before any Play click.
+  await until(
+    async () => {
+      const page = (await fetch(`${hub}/api/conversations/${group.id}/messages?limit=10`).then((x) => x.json())) as any;
+      const msgs: any[] = Array.isArray(page) ? page : (page.messages ?? []);
+      return [voiceId, soundId].every((id) => (msgs.find((x) => x.id === id)?.reactions?.length ?? 0) > 0);
+    },
+    { what: 'demo reactions on sent audio messages', timeoutMs: 15_000, intervalMs: 100 },
+  );
+
   // ---------------------------------------------------------------- computer
   await p.size(1280, 800);
   await p.goto(`${hub}/#/inbox/c/${group.id}`);
