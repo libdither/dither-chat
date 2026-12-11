@@ -10,13 +10,7 @@ import { resetStateMock, stateMock } from './fixtures/state.ts';
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
 
-// Filing.tsx (imported transitively by ThreadList) reads globalThis.innerWidth at module load time.
-const hadInnerWidth = Object.prototype.hasOwnProperty.call(globalThis, 'innerWidth');
-const prevInnerWidth = Object.getOwnPropertyDescriptor(globalThis, 'innerWidth');
-if (!hadInnerWidth) Object.defineProperty(globalThis, 'innerWidth', { value: 1280, configurable: true, writable: true });
 const { accountMenuItems } = await import('../src/ui/mail/MailSidebar.tsx');
-if (!hadInnerWidth) delete (globalThis as Record<string, unknown>).innerWidth;
-else if (prevInnerWidth) Object.defineProperty(globalThis, 'innerWidth', prevInnerWidth);
 
 const ACCOUNTS: P.MailAccountView[] = [
   {
