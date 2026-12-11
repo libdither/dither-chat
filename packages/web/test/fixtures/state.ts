@@ -54,7 +54,7 @@ export const answers = new Map<string, () => unknown>();
 /** Each path api() was called with, in order. */
 export const asked: string[] = [];
 /** What `api` answers for any path, for a test that asks the hub (threadcache.test.ts); `answers` comes first. */
-export const hub: { answer: ((path: string) => Promise<unknown>) | null } = { answer: null };
+export const hub: { answer: ((path: string, opts?: { method?: string; body?: unknown }) => Promise<unknown>) | null } = { answer: null };
 
 /** Routes passed to go() in tests. */
 export const navigated: Route[] = [];
@@ -134,11 +134,11 @@ export function resetStateMock() {
   settings.value = { ...DEFAULT_PREFS };
 }
 
-const mockApi = async (path: string) => {
+const mockApi = async (path: string, opts?: { method?: string; body?: unknown }) => {
   asked.push(path);
   const answer = answers.get(path);
   if (answer) return answer();
-  if (hub.answer) return hub.answer(path);
+  if (hub.answer) return hub.answer(path, opts);
   throw new TypeError('Failed to fetch');
 };
 
