@@ -50,11 +50,11 @@ export const selfIds = new Set<string>();
 /** Whether the live socket is open, as state.ts says it. */
 export const connected = signal(false);
 /** What api() answers, by path; a path with no answer fails as an unreachable hub does (a TypeError). */
-export const answers = new Map<string, () => unknown>();
+export const answers = new Map<string, (opts?: unknown) => unknown>();
 /** Each path api() was called with, in order. */
 export const asked: string[] = [];
 /** What `api` answers for any path, for a test that asks the hub (threadcache.test.ts); `answers` comes first. */
-export const hub: { answer: ((path: string) => Promise<unknown>) | null } = { answer: null };
+export const hub: { answer: ((path: string, opts?: unknown) => Promise<unknown>) | null } = { answer: null };
 
 /** Routes passed to go() in tests. */
 export const navigated: Route[] = [];
@@ -138,11 +138,11 @@ export function resetStateMock() {
   settings.value = { ...DEFAULT_PREFS };
 }
 
-const mockApi = async (path: string) => {
+const mockApi = async (path: string, opts?: unknown) => {
   asked.push(path);
   const answer = answers.get(path);
-  if (answer) return answer();
-  if (hub.answer) return hub.answer(path);
+  if (answer) return answer(opts);
+  if (hub.answer) return hub.answer(path, opts);
   throw new TypeError('Failed to fetch');
 };
 
@@ -159,7 +159,14 @@ export const stateMock = () => ({
   setPrefs: (p: Record<string, unknown>) => void (settings.value = { ...settings.value, ...p }),
   isSelfIdentity,
   changed: () => {},
-  patchMessage: () => {},
+  patchMessage: (id: string, patch: (m: P.MessageView) => P.MessageView) => {
+    for (const t of timelines.values()) {
+      const i = t.messages.findIndex((x) => x.id === id);
+      if (i >= 0) t.messages[i] = patch(t.messages[i]);
+    }
+    const q = quoted.get(id);
+    if (q) quoted.set(id, patch(q));
+  },
   loaded,
   quoted,
   rev,
