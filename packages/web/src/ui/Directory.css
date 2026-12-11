@@ -1,6 +1,19 @@
 /* All communities directory and server management (ui/Directory.tsx). */
 
 @layer components {
+  .dir-toolbar {
+    align-items: center;
+  }
+  .dir-bar {
+    display: flex;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+  }
+  .dir-manage {
+    margin-left: auto;
+  }
   .dir-scroll {
     flex: 1;
     min-height: 0;
@@ -141,10 +154,16 @@
     gap: 6px;
     margin-bottom: 10px;
   }
+  .cat-edit.busy {
+    opacity: 0.6;
+  }
   .cat-edit .sensitivity {
     grid-column: 1 / -1;
   }
   @media (max-width: 820px) {
+    .dir-manage {
+      margin-left: 0;
+    }
     .dir-scroll {
       padding: 12px 12px 90px;
     }

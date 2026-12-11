@@ -1,7 +1,7 @@
 /** src/sendrows.ts: what a chat shows of the sends not yet in it, from this device's copies and the hub's queue. */
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { countdownLeft, seenUpTo, sendNote, SENT_SHOWN_MS, shownSends, type DeviceCopy } from '../src/sendrows.ts';
+import { countdownLeft, pendingActions, seenUpTo, sendNote, SENT_SHOWN_MS, shownSends, type DeviceCopy } from '../src/sendrows.ts';
 
 const copy = (tempId: string, x: Partial<DeviceCopy> = {}): DeviceCopy => ({ tempId, conversationId: 'cnv_a', body: 'hi', ts: 1000, ...x });
 let seq = 0;
@@ -124,4 +124,57 @@ test('one waiting for its files says so, holds the sends behind it, and one sent
   expect(sendNote(shown[1], 5000)).toBe('The hub has it · waiting on the message above');
   const [cut] = shownSends(['cnv_a'], [], [row('p1', { state: 'sent', messageId: 'msg_1', files: ['a.jpg'], cut: 'fair' })], nothingHere, 5000);
   expect(sendNote(cut, 5000)).toBe('Sent as far as it had come (fair)');
+});
+
+test('pendingActions offers Edit and Cancel on queued/uploading device and hub rows, and Edit on failed/unsure rows', () => {
+  const [devQueued] = shownSends(['cnv_a'], [copy('d1', { queued: true })], [], nothingHere, 5000);
+  const [devUploading] = shownSends(['cnv_a'], [copy('d2', { uploading: true })], [], nothingHere, 5000);
+  const [devPosting] = shownSends(['cnv_a'], [copy('d3')], [], nothingHere, 5000);
+  const [devFailed] = shownSends(['cnv_a'], [copy('d4', { failed: 'no' })], [], nothingHere, 5000);
+  expect(pendingActions(devQueued)).toEqual(['edit', 'cancel']);
+  expect(pendingActions(devUploading)).toEqual(['edit', 'cancel']);
+  expect(pendingActions(devPosting)).toEqual([]);
+  expect(pendingActions(devFailed)).toEqual(['send', 'edit', 'discard']);
+
+  const [hubFiles, hubBehind] = shownSends(['cnv_a'], [], [row('h1', { files: ['a.jpg'], filesComing: true }), row('h2')], nothingHere, 5000);
+  const [hubSending] = shownSends(['cnv_a'], [], [row('h3', { state: 'sending' })], nothingHere, 5000);
+  const [hubHeld, hubBehindHeld] = shownSends(['cnv_a'], [], [row('h4', { state: 'held', hold: { count: 1, ids: ['m1'] } }), row('h5')], nothingHere, 5000);
+  const [hubUnsure] = shownSends(['cnv_a'], [], [row('h6', { state: 'unsure' })], nothingHere, 5000);
+  const [hubFailed] = shownSends(['cnv_a'], [], [row('h7', { state: 'failed', error: 'refused' })], nothingHere, 5000);
+  const [hubSent] = shownSends(['cnv_a'], [], [row('h8', { state: 'sent', messageId: 'msg_1' })], nothingHere, 5000);
+
+  expect(pendingActions(hubFiles)).toEqual(['edit', 'cancel']);
+  expect(pendingActions(hubBehind)).toEqual(['edit', 'cancel']);
+  expect(pendingActions(hubSending)).toEqual([]);
+  expect(pendingActions(hubHeld)).toEqual(['send', 'edit', 'cancel']);
+  expect(pendingActions(hubBehindHeld)).toEqual(['edit', 'cancel']);
+  expect(pendingActions(hubUnsure)).toEqual(['send', 'edit', 'discard']);
+  expect(pendingActions(hubFailed)).toEqual(['send', 'edit', 'discard']);
+  expect(pendingActions(hubSent)).toEqual([]);
+});
+
+test('pendingActions omits Edit on file-only pending sends so attachments cannot be silently discarded', () => {
+  const [devQueued] = shownSends(['cnv_a'], [copy('d1', { body: '', files: ['photo.jpg'], queued: true })], [], nothingHere, 5000);
+  const [devUploading] = shownSends(['cnv_a'], [copy('d2', { body: '   ', files: ['photo.jpg'], uploading: true })], [], nothingHere, 5000);
+  const [devFailed] = shownSends(['cnv_a'], [copy('d3', { body: '', files: ['photo.jpg'], failed: 'too big' })], [], nothingHere, 5000);
+  expect(pendingActions(devQueued)).toEqual(['cancel']);
+  expect(pendingActions(devUploading)).toEqual(['cancel']);
+  expect(pendingActions(devFailed)).toEqual(['send', 'discard']);
+
+  const [hubFiles, hubBehind] = shownSends(
+    ['cnv_a'],
+    [],
+    [row('h1', { body: '', files: ['a.jpg'], filesComing: true }), row('h2', { body: '', files: ['b.jpg'] })],
+    nothingHere,
+    5000,
+  );
+  const [hubHeld] = shownSends(['cnv_a'], [], [row('h3', { body: '', files: ['c.jpg'], state: 'held', hold: { count: 1, ids: ['m1'] } })], nothingHere, 5000);
+  const [hubUnsure] = shownSends(['cnv_a'], [], [row('h4', { body: '  ', files: ['d.jpg'], state: 'unsure' })], nothingHere, 5000);
+  const [hubFailed] = shownSends(['cnv_a'], [], [row('h5', { body: '', files: ['e.jpg'], state: 'failed', error: 'refused' })], nothingHere, 5000);
+
+  expect(pendingActions(hubFiles)).toEqual(['cancel']);
+  expect(pendingActions(hubBehind)).toEqual(['cancel']);
+  expect(pendingActions(hubHeld)).toEqual(['send', 'cancel']);
+  expect(pendingActions(hubUnsure)).toEqual(['send', 'discard']);
+  expect(pendingActions(hubFailed)).toEqual(['send', 'discard']);
 });
