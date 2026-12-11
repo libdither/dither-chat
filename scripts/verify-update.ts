@@ -279,6 +279,23 @@ try {
     'first-switch popover explains it will time the switch and offers Switch now',
     await a.eval<boolean>(`(() => { const p = document.querySelector('[data-update-pop]'); return !!p && /First switch/i.test(p.textContent || '') && !!p.querySelector('[data-update-switch]'); })()`),
   );
+  // Record the activating -> reloading DOM handoff in-page: `pwa.ts` schedules `location.reload()` in a 0 ms timer
+  // right after setting `phase = 'reloading'`, which is too short for a CDP poll to catch reliably, while a
+  // MutationObserver runs on the microtask before that reload commits and also catches any blink-closed frame.
+  await a.eval(`(() => {
+    const KEY = '__verifyUpdateHandoff';
+    const state = { sawActivating: false, sawReloading: false, closedDuringHandoff: false };
+    const record = () => {
+      const pop = document.querySelector('[data-update-pop]');
+      const phase = pop?.getAttribute('data-update-phase') ?? null;
+      if (phase === 'activating') state.sawActivating = true;
+      if (phase === 'reloading') state.sawReloading = true;
+      if (state.sawActivating && !state.sawReloading && !pop) state.closedDuringHandoff = true;
+      try { sessionStorage.setItem(KEY, JSON.stringify(state)); } catch {}
+    };
+    record();
+    new MutationObserver(record).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-update-phase'] });
+  })()`);
   await a.eval(`document.querySelector('[data-update-switch]').click()`);
   // Because r2 has a 900 ms activate delay, pre-reload progress UI is deterministically observable before reload commits.
   const sawProgress = await a
@@ -296,14 +313,16 @@ try {
     )
     .then(() => true, () => false);
   check('clicking Switch now immediately shows progress bar, switching orb, inbox progress line, and disabled button', sawProgress);
-  const stayedOpenInReloading = await a
-    .until(`document.querySelector('[data-update-pop]')?.getAttribute('data-update-phase') === 'reloading'`, 5000)
-    .then(() => true, () => false);
-  check('update popover stays open across the activating -> reloading SW handoff', stayedOpenInReloading);
   await a.until(`window.__verifyMark !== ${t}`, 15000).then(
     () => check('…then reloads into the new build', true),
     async () => check('…then reloads into the new build', false, await swDiag(a)),
   );
+  const handoff = await a.eval<{ sawActivating: boolean; sawReloading: boolean; closedDuringHandoff: boolean } | null>(`(() => {
+    const raw = sessionStorage.getItem('__verifyUpdateHandoff');
+    sessionStorage.removeItem('__verifyUpdateHandoff');
+    return raw ? JSON.parse(raw) : null;
+  })()`);
+  check('update popover stays open across the activating -> reloading SW handoff', !!handoff?.sawReloading && !handoff.closedDuringHandoff, handoff);
   await liveReady(a);
   check('…now running r2', (await activeBuild(a)) === `dither-shell-${r2.id}`, await activeBuild(a));
   const recorded = await readHistory(a);
