@@ -538,7 +538,14 @@ async function phoneRun(cpu: number, world: World): Promise<Metrics> {
     await step('home', hash('#/inbox'), ['nodes', 'sidebarRenders', 'longest', 'busy']);
     await step('forYou', tab('For you'), ['nodes', 'renders', 'longest', 'busy']);
     await step('search', tab('Search'), ['nodes', 'renders', 'longest', 'busy']);
-    await step('you', tab('You'), ['nodes', 'renders', 'longest', 'busy']);
+    await step(
+      'you',
+      async () => {
+        await tab('You')();
+        await page.until(`!!document.getElementById('set-about')`, 5000);
+      },
+      ['nodes', 'renders', 'longest', 'busy'],
+    );
     // The Home tab brings back the conversation that was open, under the list: its messages are drawn again.
     await step('homeTab', tab('Home'), ['nodes', 'sidebarRenders', 'messageRenders', 'longest', 'busy']);
     await step('people', async () => void (await page.eval(`document.querySelector('.rail-btn[data-track="people"]').click()`)), ['nodes', 'longest', 'busy']);
@@ -903,14 +910,15 @@ async function metrics(page: Page) {
 const renders = (page: Page) => page.eval<Record<string, number>>('({ ...window.__ditherPerf.renders })');
 const diff = (a: Record<string, number>, b: Record<string, number>) => Object.fromEntries(Object.keys(b).map((k) => [k, b[k] - (a[k] ?? 0)]));
 
-/** Until nothing has rendered for half a second (or five seconds have gone). */
+/** Until neither tracked renders nor DOM node count has changed for half a second (or five seconds have gone). */
 async function settle(page: Page) {
-  let last = JSON.stringify(await renders(page));
+  const snap = async () => `${JSON.stringify(await renders(page))}:${await page.eval<number>(`document.getElementsByTagName('*').length`)}`;
+  let last = await snap();
   let still = Date.now();
   const end = Date.now() + 5000;
   while (Date.now() < end && Date.now() - still < 500) {
     await Bun.sleep(100);
-    const now = JSON.stringify(await renders(page));
+    const now = await snap();
     if (now !== last) (last = now), (still = Date.now());
   }
 }
