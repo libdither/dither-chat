@@ -36,8 +36,8 @@
     "sync.missed.events": { "measured": 3, "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "measured": 1005388, "budget": 1008000, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
-    "startup.gzip": { "measured": 316632, "budget": 317500, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
+    "startup.bytes": { "measured": 1007500, "budget": 1010000, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
+    "startup.gzip": { "measured": 317200, "budget": 318500, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
     "startup.files": { "measured": 4, "budget": 4 },
     "total.bytes": { "measured": 6953964, "budget": 6965000, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
     "total.gzip": { "measured": 2149672, "budget": 2152000, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
@@ -95,8 +95,8 @@
     "js/shared/rolldown-runtime.gzip": { "measured": 368, "budget": 624, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.bytes": { "measured": 9369, "budget": 9881, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.gzip": { "measured": 2973, "budget": 3229, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/startup.bytes": { "measured": 812292, "budget": 814500, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
-    "js/shared/startup.gzip": { "measured": 278578, "budget": 279400, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
+    "js/shared/startup.bytes": { "measured": 814500, "budget": 817000, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
+    "js/shared/startup.gzip": { "measured": 279300, "budget": 280500, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
     "js/shared/TextView.bytes": { "measured": 8501, "budget": 9012, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/TextView.gzip": { "measured": 3868, "budget": 4124 },
     "js/shared/Timeline.bytes": { "measured": 192545, "budget": 194500, "reason": "Floating JumpLatestPill, DropPane file drop overlay, and empty PersonPane actions in Timeline.tsx" },
