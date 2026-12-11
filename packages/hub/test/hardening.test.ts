@@ -39,14 +39,48 @@ describe('the names the hub answers to', () => {
 describe('fetching media someone else named', () => {
   const lookup = async (h: string) => ({ 'cdn.example': ['203.0.113.5'], 'inside.example': ['10.0.0.8'], 'moves.example': ['203.0.113.9'] })[h] ?? [];
   const body = (n: number) => new Uint8Array(n).fill(7);
-  const fake = (routes: Record<string, () => Response>) => (async (url: string | URL | Request) => routes[String(url)]?.() ?? new Response('nope', { status: 404 })) as typeof fetch;
+  const fake = (routes: Record<string, () => Response>, seen?: { url: string; headers: Headers; init: RequestInit }[]) =>
+    (async (input: string | URL | Request, init: RequestInit = {}) => {
+      const raw = String(input);
+      const headers = new Headers(init.headers);
+      seen?.push({ url: raw, headers, init });
+      const u = new URL(raw);
+      const host = headers.get('host');
+      if (host) u.host = host;
+      return routes[u.href]?.() ?? new Response('nope', { status: 404 });
+    }) as typeof fetch;
   const file = (name: string) => join(dir, name);
 
-  test('a public URL lands in the file whole', async () => {
-    const r = await fetchPublicToFile('https://cdn.example/a.png', file('a'), { lookup, fetch: fake({ 'https://cdn.example/a.png': () => new Response(body(1000), { headers: { 'content-type': 'image/png' } }) }) });
+  test('a public URL lands in the file whole, pinned to its resolved IP without proxy or cookies', async () => {
+    const seen: { url: string; headers: Headers; init: RequestInit }[] = [];
+    const r = await fetchPublicToFile('https://cdn.example/a.png', file('a'), {
+      lookup,
+      fetch: fake({ 'https://cdn.example/a.png': () => new Response(body(1000), { headers: { 'content-type': 'image/png' } }) }, seen),
+    });
     expect(r).toEqual({ ok: true, mime: 'image/png', bytes: 1000 });
     expect(readFileSync(file('a')).length).toBe(1000);
     expect(statSync(file('a')).mode & 0o077).toBe(0);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].url).toBe('https://203.0.113.5/a.png');
+    expect(seen[0].headers.get('host')).toBe('cdn.example');
+    expect((seen[0].init as any).tls).toEqual({ serverName: 'cdn.example' });
+    expect((seen[0].init as any).proxy).toBe(false);
+    expect(seen[0].init.credentials).toBe('omit');
+    expect(seen[0].init.redirect).toBe('manual');
+  });
+
+  test('DNS rebinding after lookup cannot redirect the fetch to a private address', async () => {
+    let calls = 0;
+    const flip = async () => (calls++ === 0 ? ['203.0.113.5'] : ['127.0.0.1']);
+    const seen: { url: string; headers: Headers; init: RequestInit }[] = [];
+    const r = await fetchPublicToFile('https://rebind.example/a.png', file('rebind'), {
+      lookup: flip,
+      fetch: fake({ 'https://rebind.example/a.png': () => new Response(body(16), { headers: { 'content-type': 'image/png' } }) }, seen),
+    });
+    expect(r).toEqual({ ok: true, mime: 'image/png', bytes: 16 });
+    expect(calls).toBe(1);
+    expect(seen[0].url).toBe('https://203.0.113.5/a.png');
+    expect(seen[0].headers.get('host')).toBe('rebind.example');
   });
 
   test('loopback, the LAN, the tailnet and names that do not resolve are refused, before any request', async () => {
@@ -58,14 +92,18 @@ describe('fetching media someone else named', () => {
     expect(existsSync(file('b'))).toBe(false);
   });
 
-  test('a redirect is checked like the first address', async () => {
+  test('a redirect is checked like the first address, and a malformed Location returns 502 instead of throwing', async () => {
     const routes = {
       'https://moves.example/x': () => new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:8460/api/accounts' } }),
       'https://moves.example/y': () => new Response(null, { status: 301, headers: { location: '/z' } }),
       'https://moves.example/z': () => new Response(body(10), { headers: { 'content-type': 'image/gif' } }),
+      'https://moves.example/bad-loc': () => new Response(null, { status: 302, headers: { location: 'http://[::1' } }),
+      'https://moves.example/bad-port': () => new Response(null, { status: 302, headers: { location: 'http://bad:port/x' } }),
     };
     expect(await fetchPublicToFile('https://moves.example/x', file('c'), { lookup, fetch: fake(routes) })).toMatchObject({ ok: false, status: 403 });
     expect(await fetchPublicToFile('https://moves.example/y', file('c'), { lookup, fetch: fake(routes) })).toMatchObject({ ok: true, bytes: 10 });
+    expect(await fetchPublicToFile('https://moves.example/bad-loc', file('c-bad'), { lookup, fetch: fake(routes) })).toEqual({ ok: false, status: 502, error: 'bad redirect' });
+    expect(await fetchPublicToFile('https://moves.example/bad-port', file('c-bad'), { lookup, fetch: fake(routes) })).toEqual({ ok: false, status: 502, error: 'bad redirect' });
   });
 
   test('past the size limit nothing is kept, declared or streamed', async () => {
@@ -430,9 +468,38 @@ describe('the server', () => {
     expect((await res.json()).code).toBe('unsure');
   });
 
-  test('media from a private address is refused', async () => {
+  test('media from a private address is refused, and forged or unequal-length signatures return 403', async () => {
     const path = mediaSigner('s')(`http://127.0.0.1:${port}/api/accounts`, null)!;
     expect((await fetch(`${url}${path}`)).status).toBe(403);
+    const b64 = Buffer.from('https://cdn.example/a.png').toString('base64url');
+    expect((await fetch(`${url}/media/short/${b64}`)).status).toBe(403);
+    expect((await fetch(`${url}/media/0123456789abcdef012345/${b64}`)).status).toBe(403);
+    expect((await fetch(`${url}/media/0000000000000000/${b64}`)).status).toBe(403);
+  });
+
+  let mergeRun = 0;
+  test('Store.mergePersons and POST /api/persons/merge reject merging is_self as from and invalid payloads', async () => {
+    const tag = ++mergeRun;
+    const acc = store.accounts()[0];
+    store.ingest(acc, { t: 'status', status: 'online', self: { nativeId: 'me-merge', displayName: 'Me', isSelf: true } });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: `ann-merge-${tag}`, displayName: 'Ann' } });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: `ben-merge-${tag}`, displayName: 'Ben' } });
+    const selfPid = store.one<{ id: string }>('SELECT id FROM person WHERE is_self = 1')!.id;
+    const annPid = store.ensurePerson(store.one<{ id: string }>('SELECT id FROM identity WHERE native_id = ?', `ann-merge-${tag}`)!.id);
+    const benPid = store.ensurePerson(store.one<{ id: string }>('SELECT id FROM identity WHERE native_id = ?', `ben-merge-${tag}`)!.id);
+
+    expect(() => store.mergePersons(annPid, selfPid)).toThrow();
+    expect(store.one<{ is_self: number }>('SELECT is_self FROM person WHERE id = ?', selfPid)).toEqual({ is_self: 1 });
+
+    const merge = (body: unknown) => fetch(`${url}/api/persons/merge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    expect((await merge({ into: annPid, from: selfPid })).status).toBe(409);
+    expect(store.one<{ is_self: number }>('SELECT is_self FROM person WHERE id = ?', selfPid)).toEqual({ is_self: 1 });
+    expect((await merge({})).status).toBe(400);
+    expect((await merge({ into: annPid, from: annPid })).status).toBe(400);
+    expect((await merge({ into: 'per_missing', from: annPid })).status).toBe(404);
+    expect((await merge({ into: annPid, from: 'per_missing' })).status).toBe(404);
+    expect((await merge({ into: annPid, from: benPid })).status).toBe(200);
+    expect(store.one('SELECT 1 FROM person WHERE id = ?', benPid)).toBeNull();
   });
 });
 
@@ -499,6 +566,35 @@ describe('upkeep', () => {
     expect((copy.query(`SELECT value FROM meta WHERE key = 'probe'`).get() as { value: string }).value).toBe('yes');
     copy.close();
     expect(statSync(to!).mode & 0o077).toBe(0);
+  });
+
+  test('a nightly copy keeps message_fts intact after deletions and rebuilds drifted FTS entries', async () => {
+    const d = join(dir, 'fts-backup');
+    mkdirSync(d);
+    const s = new Store(join(d, 'hub.sqlite'), mediaSigner('s'));
+    const acc = s.createAccount({ network: 'matrix', label: 'm', color: '#000', adapter: 'matrix' });
+    s.ingest(acc, { t: 'conversation', conversation: { nativeId: 'room', shape: 'group', name: 'Room' } });
+    s.ingest(acc, { t: 'message', message: { nativeId: 'm1', conversation: 'room', author: 'ann', ts: 1_700_000_001_000, body: 'deleted alpha token' } });
+    s.ingest(acc, { t: 'message', message: { nativeId: 'm2', conversation: 'room', author: 'ann', ts: 1_700_000_002_000, body: 'kept beta token' } });
+    s.ingest(acc, { t: 'message', message: { nativeId: 'm3', conversation: 'room', author: 'ann', ts: 1_700_000_003_000, body: 'kept gamma token' } });
+    s.db.exec(`DELETE FROM message WHERE native_id = 'm1'`);
+    // Simulate drifted FTS state (as from compacted message.rowid) to prove vacuumInto rebuilds message_fts in the copy.
+    s.db.exec(`INSERT INTO message_fts(message_fts) VALUES ('delete-all')`);
+    const to = await new NightlyBackup({ dataDir: d, db: join(d, 'hub.sqlite') }).tick(true);
+    s.db.close();
+    expect(to).not.toBeNull();
+    const copy = new Database(to!);
+    try {
+      expect(() => copy.exec(`INSERT INTO message_fts(message_fts) VALUES ('integrity-check')`)).not.toThrow();
+      const hits = (q: string) =>
+        (copy.query(`SELECT m.native_id FROM message_fts JOIN message m ON m.rowid = message_fts.rowid WHERE message_fts MATCH ? ORDER BY m.native_id`).all(q) as { native_id: string }[]).map((r) => r.native_id);
+      expect(hits('alpha')).toEqual([]);
+      expect(hits('beta')).toEqual(['m2']);
+      expect(hits('gamma')).toEqual(['m3']);
+      expect(hits('token')).toEqual(['m2', 'm3']);
+    } finally {
+      copy.close();
+    }
   });
 
   test('an adapter log past its size is rotated', () => {

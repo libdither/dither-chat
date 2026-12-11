@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CLICK_BATCH_MAX, CLICK_BODY_MAX, CLICK_KEY_MAX, cleanClick, localDay, type ClicksView } from '@dither-chat/protocol';
+import { CLICK_BATCH_MAX, CLICK_BODY_MAX, CLICK_KEY_MAX, cleanClick, localDay, type ClickCount, type ClicksView } from '@dither-chat/protocol';
 import { ClickCounts } from '../src/clicks.ts';
 import { HubServer, mediaSigner } from '../src/server.ts';
 import { Store } from '../src/store.ts';
@@ -15,7 +15,7 @@ const DAY = 86_400_000;
 const NOW = new Date(2026, 10, 9, 12).getTime();
 const today = localDay(NOW);
 const ago = (d: number) => localDay(NOW - d * DAY);
-const c = (key: string, n = 1, extra: Record<string, unknown> = {}) => ({ day: today, key, page: 'inbox', device: 'desktop', n, ...extra });
+const c = (key: string, n = 1, extra: Record<string, unknown> = {}) => ({ day: today, key, page: 'inbox', device: 'desktop', n, ...extra }) as Partial<ClickCount>;
 
 describe('what the hub accepts', () => {
   test('a key and page from code, a known device, a day near today, a count of one or more', () => {

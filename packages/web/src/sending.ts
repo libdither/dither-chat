@@ -57,7 +57,22 @@ export function watchScheduled() {
 export async function scheduleSend(b: P.ScheduleBody): Promise<P.ScheduledSendView | null> {
   try {
     const v = await api<P.ScheduledSendView>('/api/scheduled', { body: b });
-    toast({ kind: 'info', title: 'Scheduled', body: `It goes out ${whenWords(v.dueAt, Date.now())}.` });
+    const trig = v.trigger;
+    const triggerBody = (t: P.ScheduledTrigger) =>
+      t.kind === 'online'
+        ? 'Waits for them to come online.'
+        : t.kind === 'quiet'
+          ? 'Waits for the chat to go quiet.'
+          : t.kind === 'message' && t.match
+            ? `Replies when they write “${t.match}”.`
+            : 'Replies on their next message.';
+    const body =
+      trig && trig.kind !== 'time'
+        ? triggerBody(trig)
+        : v.repeat
+          ? `Repeating send saved; next ${whenWords(v.dueAt, Date.now())}.`
+          : `It goes out ${whenWords(v.dueAt, Date.now())}.`;
+    toast({ kind: 'info', title: trig && trig.kind !== 'time' ? 'Auto-send armed' : 'Scheduled', body });
     return v;
   } catch (e) {
     toast({ kind: 'error', title: 'Not scheduled', body: (e as Error).message });
@@ -65,7 +80,7 @@ export async function scheduleSend(b: P.ScheduleBody): Promise<P.ScheduledSendVi
   }
 }
 
-export async function editScheduled(id: string, patch: { body?: string; dueAt?: number }): Promise<boolean> {
+export async function editScheduled(id: string, patch: P.ScheduleEditBody): Promise<boolean> {
   try {
     await api(`/api/scheduled/${id}`, { method: 'PATCH', body: patch });
     return true;

@@ -7,8 +7,7 @@
  * minute. Reporting never throws.
  */
 
-declare const __BUILD_SHA__: string;
-const VERSION = typeof __BUILD_SHA__ === 'string' ? __BUILD_SHA__ : undefined;
+import { currentBuildSha } from './buildhistory.ts';
 
 /** The words of the app's addresses (routes.ts); every other segment is an id, a name or something typed. */
 const WORDS = new Set(['inbox', 'c', 'people', 'graph', 'p', 'i', 'about', 's', 'groups', 'spaces', 'f', 'accounts', 'settings', 'triage', 'foryou', 'model', 'attention', 'directory', 'search', 'requests', 'notices', 'calibration', 'mail', 'l', 't', 'calendar']);
@@ -73,7 +72,8 @@ function reportPageError(e: PageError, error?: unknown): void {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const where = routeTemplate(location.hash);
     if (!limiter.allow(`${e.name}\u0000${e.message}\u0000${where}`, Date.now())) return;
-    const body = { name: e.name, message: String(e.message).slice(0, 600), stack: (e.stack ?? '').slice(0, 4000), where, ...(e.status ? { status: e.status } : {}), ...(e.extra ? { extra: e.extra } : {}), ...(VERSION ? { version: VERSION } : {}) };
+    const version = currentBuildSha();
+    const body = { name: e.name, message: String(e.message).slice(0, 600), stack: (e.stack ?? '').slice(0, 4000), where, ...(e.status ? { status: e.status } : {}), ...(e.extra ? { extra: e.extra } : {}), ...(version ? { version } : {}) };
     void fetch('/api/errors', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, keepalive: true }).catch(() => {});
   } catch {}
 }
@@ -227,17 +227,29 @@ const loss = new HubLoss({
   online: () => typeof navigator === 'undefined' || navigator.onLine !== false,
   leaving: () => leaving,
   probe: () =>
-    fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(10_000) }).then(
-      () => true,
-      () => false,
-    ),
-  later: (f, ms) => setTimeout(f, ms),
+    typeof location === 'undefined'
+      ? Promise.resolve(false)
+      : fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(10_000) }).then(
+          () => true,
+          () => false,
+        ),
+  later: (f, ms) => {
+    const t = setTimeout(f, ms);
+    if (typeof window === 'undefined') (t as { unref?: () => void }).unref?.();
+    return t;
+  },
   send: ({ ms, ago, calls, stack }) =>
     reportPageError({ name: 'FetchError', message: lossMessage(ms), stack, extra: { lostMs: Math.round(ms), lostAgo: Math.round(ago), calls: calls.join(', ') } }),
   judged: (v, l, ms) => {
     if (v !== 'leaving') console.info(`[dither] the hub was not reached for ${Math.round(ms / 100) / 10} s (${l.calls.length} calls): ${v === 'report' ? 'reported' : `not reported, ${v}`}`);
   },
 });
+
+/** Report an error caught by an ErrorBoundary, through the page's rate limiter. Never throws. */
+export function reportCaughtError(e: unknown, extra?: Record<string, string | number | boolean>): void {
+  const r = pageError(e);
+  if (r) reportPageError(extra ? { ...r, extra: { ...r.extra, ...extra } } : r, e);
+}
 
 /**
  * api()'s failures: a fetch that did not reach the hub joins the current loss (above). An answer with a status is not
@@ -252,7 +264,9 @@ export function reportApiFailure(method: string, path: string, e: unknown, statu
 }
 
 /** What the Android app kept about something that took it down (apps/android Crashes.kt), to send for it. */
-interface AppCrash {
+export interface AppCrash {
+  /** Stable record ID assigned by Crashes.kt for two-phase `crashes.done` acknowledgement. */
+  id?: string;
   where: string;
   name: string;
   message: string;
@@ -262,16 +276,35 @@ interface AppCrash {
   sdk?: number;
 }
 
-/** The Android app's crash reports, as app `android`, outside the page's limits (the app keeps at most 20). Never throws. */
-export function reportAppCrashes(list: AppCrash[], version?: string): void {
+/**
+ * The Android app's crash reports, as app `android`, outside the page's limits (the app keeps at most 20).
+ * Resolves with the IDs of crashes accepted by the hub (`res.ok`) or permanently rejected (`4xx` except `429`)
+ * so Android can delete them in phase two (`crashes.done`). Network errors, `5xx`, and `429` responses are
+ * omitted so they stay persisted for retry on the next start. Never throws.
+ */
+export async function reportAppCrashes(list: AppCrash[], version?: string): Promise<string[]> {
+  const acked: string[] = [];
+  const pending: Promise<void>[] = [];
   for (const c of list.slice(0, 20)) {
+    const id = typeof c?.id === 'string' && c.id ? c.id : null;
     try {
-      if (typeof c?.where !== 'string' || typeof c.message !== 'string') continue;
+      if (typeof c?.where !== 'string' || typeof c.message !== 'string') {
+        if (id) acked.push(id);
+        continue;
+      }
       const extra = { ...(typeof c.at === 'number' ? { at: c.at } : {}), ...(typeof c.sdk === 'number' ? { sdk: c.sdk } : {}) };
       const body = { app: 'android', name: String(c.name || 'Error'), message: c.message.slice(0, 600), stack: Array.isArray(c.stack) ? c.stack.slice(0, 20) : [], where: c.where, extra, ...(version ? { version } : {}) };
-      void fetch('/api/errors', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, keepalive: true }).catch(() => {});
+      const req = fetch('/api/errors', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' }, keepalive: true }).then(
+        (res) => {
+          if (id && (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429))) acked.push(id);
+        },
+        () => {},
+      );
+      pending.push(req);
     } catch {}
   }
+  await Promise.all(pending);
+  return acked;
 }
 
 let installed = false;

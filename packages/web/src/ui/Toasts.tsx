@@ -57,8 +57,12 @@ function useFlick(id: number) {
         resumeToast(id, 'touch');
       }
     },
-    onTouchCancel: () => {
+    onTouchCancel: (e: TouchEvent) => {
       g.current = null;
+      const box = el(e);
+      box.style.transition = '';
+      box.style.transform = '';
+      box.style.opacity = '';
       resumeToast(id, 'touch');
     },
     // A flick is not a tap.
@@ -178,7 +182,7 @@ export function Toasts() {
   const list = toasts.value;
   const lift = useClearOfComposer(list.length > 0, route.value);
   return (
-    <div class="toasts" aria-live="polite" aria-atomic="false" style={lift ? { '--toast-lift': `${lift}px` } : undefined}>
+    <div class="toasts" data-overlay="passive" aria-live="polite" aria-atomic="false" style={lift ? { '--toast-lift': `${lift}px` } : undefined}>
       {list.map((t) => (
         <ToastItem key={t.id} t={t} />
       ))}

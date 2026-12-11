@@ -558,3 +558,73 @@ test('a chosen name follows its account, gives way to the face’s while the acc
     rmSync(d2, { recursive: true, force: true });
   }
 });
+
+test('your own person: default name, chosen account name, main account, picture, and arrange self display settings', async () => {
+  const d2 = mkdtempSync(join(tmpdir(), 'dither-self-'));
+  let hub: HubServer | null = null;
+  try {
+    const store = new Store(join(d2, 'hub.sqlite'), mediaSigner('s'));
+    const a1 = store.createAccount({ network: 'discord', label: 'dc', color: '#5865f2', adapter: 'discord' });
+    const a2 = store.createAccount({ network: 'signal', label: 'sg', color: '#3a76f0', adapter: 'signal' });
+    store.ingest(store.account(a1.id)!, { t: 'status', status: 'online', self: { nativeId: 'self-dc', handle: 'robin.dc', displayName: 'Robin DC', avatarUrl: 'https://cdn.example/self-dc.png', isSelf: true } });
+    store.ingest(store.account(a2.id)!, { t: 'status', status: 'online', self: { nativeId: 'self-sg', handle: '+15550199', displayName: 'Robin SG', avatarUrl: 'https://cdn.example/self-sg.png', isSelf: true } });
+    const selfId = store.one<{ id: string }>('SELECT id FROM person WHERE is_self = 1')!.id;
+    const dcId = hubId('idn', 'discord', 'self-dc');
+    const sgId = hubId('idn', 'signal', 'self-sg');
+    const row = () => store.one<{ name: string; avatar_url: string | null; face_id: string | null; face_pinned: number; nickname: string | null }>('SELECT name, avatar_url, face_id, face_pinned, nickname FROM person WHERE id = ?', selfId)!;
+    // Initial face and picture are populated from your own identities.
+    expect(row().face_id).toBe(dcId);
+    expect(row().avatar_url).toBe('https://cdn.example/self-dc.png');
+
+    const sup = { authorize: () => null, online: () => true, command: async () => ({}) } as any;
+    hub = new HubServer(store, sup, new Triage(store), { port: 0, hostname: '127.0.0.1', dataDir: d2, webDist: d2, open: true, secret: 's' });
+    const base = `http://127.0.0.1:${hub.start().port}`;
+    const patch = (path: string, body: unknown) => fetch(`${base}${path}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+    // Custom default name overrides account names without touching individual identities.
+    expect((await patch(`/api/persons/${selfId}`, { nickname: '  Robin  ' })).status).toBe(200);
+    expect(row()).toMatchObject({ name: 'Robin', nickname: 'Robin', face_id: dcId });
+    expect(store.one('SELECT nickname FROM identity WHERE id = ?', dcId)).toEqual({ nickname: null });
+
+    // Choosing an account's name replaces the custom default name and follows that account.
+    expect((await patch(`/api/persons/${selfId}`, { nameFrom: { identityId: sgId, field: 'display' } })).status).toBe(200);
+    expect(row()).toMatchObject({ name: 'Robin SG', nickname: null });
+
+    // Choosing main account and picture works on your own profile.
+    expect((await patch(`/api/persons/${selfId}`, { face: sgId })).status).toBe(200);
+    expect(row()).toMatchObject({ face_id: sgId, face_pinned: 1, avatar_url: 'https://cdn.example/self-sg.png' });
+    expect((await patch(`/api/persons/${selfId}`, { picture: dcId })).status).toBe(200);
+    expect(row().avatar_url).toBe('https://cdn.example/self-dc.png');
+
+    // Resetting custom default name returns to the face's name.
+    expect((await patch(`/api/persons/${selfId}`, { nickname: 'Custom Self' })).status).toBe(200);
+    expect(row().name).toBe('Custom Self');
+    expect((await patch(`/api/persons/${selfId}`, { nickname: null })).status).toBe(200);
+    expect(row().name).toBe('Robin SG');
+
+    // ArrangeSettings persists selfName and selfPicture, ignoring invalid values.
+    const aRes = await patch('/api/arrange', { selfName: 'both', selfPicture: 'platform' });
+    expect(aRes.status).toBe(200);
+    expect(await aRes.json()).toMatchObject({ selfName: 'both', selfPicture: 'platform' });
+    const badRes = await patch('/api/arrange', { selfName: 'bogus', selfPicture: 'nope' });
+    expect(badRes.status).toBe(200);
+    expect(await badRes.json()).toMatchObject({ selfName: 'both', selfPicture: 'platform' });
+
+    // Existing DB backfill (selfFaceOnce): picks the account matching per_self.name and fills avatar_url.
+    store.db.query(`UPDATE person SET name = 'Robin SG', avatar_url = NULL, face_id = NULL, face_pinned = 0, picture_identity_id = NULL, name_identity_id = NULL, name_field = NULL, nickname = NULL WHERE id = ?`).run(selfId);
+    store.db.query(`DELETE FROM meta WHERE key = 'self_person_face'`).run();
+    hub.stop();
+    hub = null;
+    store.db.close();
+    const s2 = new Store(join(d2, 'hub.sqlite'), mediaSigner('s'));
+    expect(s2.one('SELECT name, avatar_url, face_id FROM person WHERE id = ?', selfId)).toEqual({
+      name: 'Robin SG',
+      avatar_url: 'https://cdn.example/self-sg.png',
+      face_id: sgId,
+    });
+    s2.db.close();
+  } finally {
+    hub?.stop();
+    rmSync(d2, { recursive: true, force: true });
+  }
+});

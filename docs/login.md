@@ -12,7 +12,7 @@ addresses, so "it came from here" says nothing about who sent it. Every request 
 | Needs a session (or the service token) | Does not |
 |---|---|
 | every `/api/*` route, including the live socket (`/api/live`), calls (`/api/call`, `/api/call/:id/voice`), the live view (`/api/liveview/:id`), `/api/errors` and `/api/sessions` | `GET /api/login`, `POST /api/login`, `POST /api/logout` |
-| `/media/*` and `/emoji/*` (pictures and files), `/voice/*`, `/calendar/*` (dither-calendar through the hub), `/demo/*` | `GET /api/health`: only `{ ok, now }` without a session (with one, also `gapRestarts`) |
+| `/media/*` and `/emoji/*` (pictures and files), `/voice/*`, `/calendar/*` (dither-calendar through the hub), `/demo/*` | `GET /api/health`: only `{ ok, now }` without a session (with one, also `gapRestarts`, `droppedTargets` and `onlineAccounts`) |
 | | the web app's own files: anything else is a file of the build or its `index.html` (`static()`), whatever the path |
 | | `/voice/dave/<id>/libdave.mjs` and `libdave.wasm`: Discord's public DAVE library (docs/calls.md), which direct mode's worker fetches with no cookie |
 | | `/adapter` (local adapters, with their own per-account token, from loopback only, as before), `/ca.crt` |
@@ -79,7 +79,7 @@ Who sends it:
 | the deployer (`packages/deploy`, [deploy.md](deploy.md)) | `/api/health` (`gapRestarts`), `/api/bootstrap`, `/api/notices`, `/api/calls`, from `$DITHER_DEPLOY_HUB_DATA/api.token` |
 | this CLI (`accounts`, `add`, `remove`, `action`, `log`) | from the data dir above |
 | dither-calendar ([calendar.md](calendar.md)) | the bootstrap, the live socket, a conversation's messages; its own `DITHER_CALENDAR_HUB_TOKEN_FILE`, else the usual data dir on its live service |
-| scripts that run a throwaway hub that is not a demo world (`verify-e2ee`, `verify-telegram-approve`, `verify-accounts-matrix`) | `scripts/hub-login.ts`: a password and a token in the throwaway data dir, and the browser signs in |
+| scripts that run a throwaway hub that is not a demo world (`scripts/manual/verify-e2ee.ts`, `scripts/manual/verify-telegram-approve.ts`, `scripts/manual/verify-accounts-matrix.ts`) | `scripts/hub-login.ts`: a password and a token in the throwaway data dir, and the browser signs in |
 | `scripts/clicks.ts`, the call lab (`scripts/call-lab.ts`, its config's `dataDir`) | the token of the hub they read; a browser they drive gets a session from `POST /api/sessions` (the token only), set as its cookie. The lab hub needs a password set |
 
 The Android app's own requests (a reply from a notification, push registration, uploads, a notification's picture)

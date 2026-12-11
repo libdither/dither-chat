@@ -77,9 +77,19 @@ const FILE_CAP = 25 * MB;
 const mbText = (n: number) => `${Number.isInteger(n / MB) ? n / MB : (n / MB).toFixed(1)} MB`;
 /** A sent item stays in the list this long. */
 const SHOW_SENT_MS = 10 * 60_000;
+/** Settled (`sent` / `undone`) outbox rows older than this are pruned periodically so `mail_outbox` stays bounded. */
+const PRUNE_SENT_MS = 7 * 86_400_000;
 /** Waiting for the account is given up after this long. */
 const GIVE_UP_MS = 24 * 3_600_000;
 export const RETRY_MS = [2_000, 5_000, 15_000, 60_000, 300_000, 900_000];
+
+/** Small metadata projection for `views()` / `item()` so multi-MB draft/outgoing HTML bodies are never loaded or parsed. */
+const OUTBOX_VIEW_COLS = `id, client_id, account_id, kind, thread_id, draft_key, state, hold_until, error, unsure, sent_message_id, dry_run, created_at,
+  CASE WHEN json_valid(outgoing) THEN json_extract(outgoing, '$.subject') END AS out_subject,
+  CASE WHEN json_valid(outgoing) THEN json_extract(outgoing, '$.pictures') END AS out_pictures,
+  CASE WHEN json_valid(draft) THEN json_extract(draft, '$.subject') END AS draft_subject,
+  CASE WHEN json_valid(draft) THEN json_extract(draft, '$.to') END AS draft_to,
+  CASE WHEN json_valid(draft) THEN json_extract(draft, '$.cc') END AS draft_cc`;
 
 export const READ_ONLY = 'dither-accounts lets dither-chat read this account, not send from it.';
 export const FROM_REFUSED = "That From is not one of this account's addresses.";
@@ -212,9 +222,17 @@ export class MailOutbox {
     this.started = true;
     // Sends the hub stopped in the middle of: they may have gone.
     for (const r of this.store.all('SELECT * FROM mail_outbox WHERE state = ?', 'sending')) this.fail(r, STOPPED_SENDING, { unsure: true });
+    this.prune();
     this.hub.backend?.onConnection((up) => up && this.kick());
     this.hub.on('account', (e) => (e.state === 'deleted' ? this.forget(e.accountId) : this.kick()));
     this.pump();
+  }
+
+  /** Deletes old settled (`sent` / `undone`) outbox rows using `mail_outbox_state` so the table stays bounded. */
+  prune(now = this.now(), keepMs = PRUNE_SENT_MS): number {
+    const cutoff = now - keepMs;
+    for (const r of this.store.all<{ id: string }>(`SELECT id FROM mail_outbox WHERE state IN ('sent', 'undone') AND updated_at < ?`, cutoff)) this.clean(r.id);
+    return this.run(`DELETE FROM mail_outbox WHERE state IN ('sent', 'undone') AND updated_at < ?`, cutoff).changes;
   }
 
   stop() {
@@ -637,11 +655,18 @@ export class MailOutbox {
 
   private sent(r: Row, res: { messageId?: string; sentId?: string | null; dryRun?: boolean }) {
     const dry = !!res.dryRun;
+    // Strip multi-MB raw HTML/text bodies once sent; only view metadata is needed during SHOW_SENT_MS.
+    const d = json<Partial<P.MailDraft>>(r.draft, {});
+    const o = json<{ subject?: string; pictures?: P.MailOutboxPictures }>(r.outgoing, {});
+    const compactDraft = JSON.stringify({ subject: d.subject ?? '', to: Array.isArray(d.to) ? d.to.slice(0, 20) : [], cc: Array.isArray(d.cc) ? d.cc.slice(0, 20) : [] });
+    const compactOut = JSON.stringify({ ...(o.subject !== undefined ? { subject: o.subject } : {}), ...(o.pictures ? { pictures: o.pictures } : {}) });
     this.run(
-      `UPDATE mail_outbox SET state = 'sent', error = NULL, dry_run = ?, sent_message_id = ?, sent_native = ?, files = '[]', updated_at = ? WHERE id = ?`,
+      `UPDATE mail_outbox SET state = 'sent', error = NULL, dry_run = ?, sent_message_id = ?, sent_native = ?, draft = ?, outgoing = ?, files = '[]', updated_at = ? WHERE id = ?`,
       dry ? 1 : 0,
       res.messageId ?? null,
       res.sentId ?? null,
+      compactDraft,
+      compactOut,
       this.now(),
       r.id,
     );
@@ -734,19 +759,33 @@ export class MailOutbox {
   // ---------------------------------------------------------- views
 
   view(r: Row): P.MailOutboxView {
-    const d = json<P.MailDraft>(r.draft, cleanDraft({}));
-    const { subject, pictures } = json<{ subject?: string; pictures?: P.MailOutboxPictures }>(r.outgoing, {});
+    let subject: string;
+    let to: M.MailAddress[];
+    let pictures: P.MailOutboxPictures | undefined;
+    if ('out_subject' in r || 'draft_subject' in r) {
+      const toList = json<M.MailAddress[]>(r.draft_to, []);
+      const ccList = json<M.MailAddress[]>(r.draft_cc, []);
+      subject = (typeof r.out_subject === 'string' ? r.out_subject : typeof r.draft_subject === 'string' ? r.draft_subject : '');
+      to = [...(Array.isArray(toList) ? toList : []), ...(Array.isArray(ccList) ? ccList : [])].slice(0, 20);
+      pictures = json<P.MailOutboxPictures | undefined>(r.out_pictures, undefined);
+    } else {
+      const d = json<P.MailDraft>(r.draft, cleanDraft({}));
+      const out = json<{ subject?: string; pictures?: P.MailOutboxPictures }>(r.outgoing, {});
+      subject = out.subject ?? d.subject;
+      to = [...d.to, ...d.cc].slice(0, 20);
+      pictures = out.pictures;
+    }
     return {
       id: r.id,
       clientId: r.client_id,
       accountId: r.account_id,
-      subject: subject ?? d.subject,
+      subject,
       state: r.state,
       holdUntil: r.state === 'held' ? r.hold_until : null,
       error: r.error ?? null,
       kind: r.kind,
       threadId: r.thread_id ?? null,
-      to: [...d.to, ...d.cc].slice(0, 20),
+      to,
       draftKey: r.draft_key ?? null,
       unsure: !!r.unsure,
       sentMessageId: r.sent_message_id ?? null,
@@ -759,13 +798,18 @@ export class MailOutbox {
   /** What the outbox still shows: on its way, failed, or sent a little while ago. */
   views(): P.MailOutboxView[] {
     return this.store
-      .all(`SELECT * FROM mail_outbox WHERE dismissed = 0 AND (state IN ('held', 'queued', 'sending', 'failed') OR (state = 'sent' AND updated_at > ?)) ORDER BY created_at`, this.now() - SHOW_SENT_MS)
+      .all(`SELECT ${OUTBOX_VIEW_COLS} FROM mail_outbox WHERE dismissed = 0 AND (state IN ('held', 'queued', 'sending', 'failed') OR (state = 'sent' AND updated_at > ?)) ORDER BY created_at`, this.now() - SHOW_SENT_MS)
       .map((r) => this.view(r));
   }
 
   item(id: string): P.MailOutboxView | null {
-    const r = this.row(id);
+    const r = this.store.one(`SELECT ${OUTBOX_VIEW_COLS} FROM mail_outbox WHERE id = ?`, id);
     return r ? this.view(r) : null;
+  }
+
+  /** Whether the outbox has changes waiting for the next flush (mail/index.ts). */
+  get hasDirty(): boolean {
+    return this.dirty;
   }
 
   flush(): P.ClientEvent[] {

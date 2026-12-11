@@ -6,30 +6,77 @@ import { cachedTimeline, copyAt, freshFromHub, persistSoon, touchTimeline } from
 import { waitDone, waitOn } from './waits.ts';
 import { LoadsUnderWay } from './underway.ts';
 import { arrivedInto, carryArrived, doneArrived, dropArrived, heldEnds, isArrivedCopy, stripArrived } from './arrived.ts';
-import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, identityShown, identityVersion, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, NOT_DB, streamChannelOf, prefKey, putIdentity as put, upsertInto } from './syncmodel.ts';
-import { changed, mailChanged, presenceRev, timelineChanged, timelineRev } from './versions.ts';
+import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, NOT_DB, streamChannelOf, prefKey, upsertInto } from './syncmodel.ts';
+import { changed, convRevsSize, evictConv, mailChanged, presenceRev, pruneConvRevs, reactionScopeRevsSize, reactionUsageChanged, timelineChanged, timelineRev, type ScopedChanges } from './versions.ts';
 import { applyTyping, type TypingState } from './typers.ts';
 import { afterFailure, openOutbox, restoredState, type OutboxEntry, type OutboxFile, type SendMedia } from './outbox.ts';
 import { seenUpTo } from './sendrows.ts';
 import { keepSent, keptFiles, noteSends } from './sentcopies.ts';
 import { hubTransport, UploadJob, type Packer } from './upload.ts';
 import { href, parseHash, type Route } from './routes.ts';
-import { inboxFilterOf, type InboxFilter } from './ordering.ts';
+import type { InboxFilter } from './ordering.ts';
+import { newTempId, parseStoredPrefs, type DirectorySort, type Prefs } from './prefs.ts';
 import { applyPlanEvent, calendarAt, calendarFromBootstrap, loadPlans } from './plans.ts';
 import { api, hedged, hubFetch } from './api.ts';
 import { isLoginRefusal, login, needLogin } from './login.ts';
-import { db, eventHooks, inbox, loaded, mailTriage, quoted, timelines, type Timeline } from './store.ts';
+import {
+  absorbIdentities,
+  advanceSyncSeq,
+  db,
+  eventHooks,
+  inbox,
+  loaded,
+  mailTriage,
+  patchPlacePrefsLocal,
+  quoted,
+  setFoldersLocal,
+  timelines,
+  type Timeline,
+} from './store.ts';
 import { convById, holdsMail, isMailPlace, isMailThread, mailPageUrl } from './mail/chats.ts';
 import { applyCalls, applyVoice, loadCalls } from './ringing.ts';
 import { closeCleared, closeNotifications, readIn, tidyNotifications, trackNotification } from './shade.ts';
 import { sized } from './perf.ts';
-import { dismissToastsWhere, toast } from './toasts.ts';
+import { dismissToastsWhere, toast, toasts, type Toast } from './toasts.ts';
 
 // ------------------------------------------------------------------ data
 
-/** What components read to re-render: `rev` for the lists, `metaRev` for names and settings, one per timeline (versions.ts). */
-export { changed, dataVersion, mailRev, metaRev, readMinute, rev, timelineRev } from './versions.ts';
-export { db, eventHooks, inbox, loaded, mailTriage, quoted, timelines,  } from './store.ts';
+/** What components read to re-render: scoped domain/entity signals, `rev`/`metaRev`, and one per timeline (versions.ts). */
+export {
+  accountsRev,
+  changed,
+  convNamesRev,
+  convRev,
+  globalRulesRev,
+  identitiesRev,
+  mailRev,
+  metaRev,
+  placesRev,
+  reactionScopeRev,
+  readMinute,
+  requestsRev,
+  rev,
+  rulesRev,
+  spacesRev,
+  timelineRev,
+} from './versions.ts';
+export {
+  absorbIdentities,
+  absorbMailThreads,
+  db,
+  eventHooks,
+  inbox,
+  loaded,
+  mailTriage,
+  markMailThreadReadLocal,
+  putMailOutbox,
+  quoted,
+  recordReactionUsage,
+  removeMailOutbox,
+  replaceMailOutbox,
+  setMailListLocal,
+  timelines,
+} from './store.ts';
 export const connected = signal(false);
 /** Notices on this hub (docs/notices.md): whether it may read them; null when it has none. */
 export const noticesBoot = signal<P.NoticesBoot | null>(null);
@@ -84,66 +131,18 @@ export const sentHere = new Set<string>();
 /** Who is typing where, live only (typing.ts). */
 export const typing = signal<TypingState>({});
 
-export { toast };
+export { toast, toasts, type Toast };
 
 // ------------------------------------------------------------------ prefs
 
-export type DirectorySort = 'recency' | 'activity' | 'unread' | 'name' | 'network' | 'manual' | 'category';
-
-interface Prefs {
-  /** A theme id from themes.ts, or 'system' to follow the device with themeDark and themeLight. ('dark' and 'light' are older names for the Dither ones.) */
-  theme: string;
-  themeDark: string;
-  themeLight: string;
-  details: boolean;
-  collapsed: Record<string, boolean>;
-  sendAs: Record<string, string>;
-  /** Person -> conversation: the route this browser kept before the hub kept routes (chats.ts); moved there once, then gone. */
-  via: Record<string, string>;
-  notifications: boolean;
-  /** Index into the emoji catalog's skins; 0 is the default yellow. */
-  skinTone: number;
-  directorySort: DirectorySort;
-  /** This device gets Web Push, so the live socket need not raise its own notification. */
-  pushEnabled: boolean;
-  /** How this device carries calls: through the account's own client (bridge), or by itself (direct). */
-  callMode: 'bridge' | 'direct';
-  /** This device's microphone in calls: noise suppression and sensitivity (Settings → Calls). Absent: CALL_INPUT_DEFAULT. */
-  callInput?: import('@dither-chat/protocol').CallInput;
-  /** This device's microphone and camera for calls (a deviceId; absent: the browser's default). */
-  callMicId?: string;
-  callCameraId?: string;
-  /** Call sounds on this device: someone joins or leaves, you mute (default on). */
-  callSounds?: boolean;
-  /** The inbox's filter (its menu beside the search box). */
-  inboxFilter: InboxFilter;
-  /** How Mail's Inbox sorts on this device (docs/mail.md "Ranked"): absent is ranked. */
-  mailOrder?: 'ranked' | 'newest';
-  /** People's filter chip: chats, or one kind of list (docs/add.md "Relationships"). */
-  peopleFilter?: 'chats' | 'friend' | 'contact' | 'following';
-  /** How People's friends, contacts and follows sort: when you last talked (the default), or by name. */
-  peopleLinkSort?: 'recent' | 'az';
-  /** This device counts which buttons are pressed (clicklog.ts, docs/button-counts.md). Off unless switched on here. */
-  countClicks?: boolean;
-  /**
-   * GIFs drawn as just the GIF (docs/media-kinds.md "GIFs"): a Discord GIF link with no link text or card, and the
-   * networks' GIF videos looping with no player. On unless switched off.
-   */
-  plainGifs?: boolean;
-  /** What a channel with threads shows on this device: its stream, its thread cards, or its own messages (stream.ts). */
-  channelViews?: Record<string, import('./stream.ts').ChannelView>;
-  /** Modifier held while clicking a collapsed group or message in a DM to jump straight there instead of folding. */
-  elsewhereJumpKey?: 'shift' | 'ctrl' | 'alt';
-  /** How day dividers in chat timelines (and timestamps in collapsed group activity) show dates. */
-  dayDivider?: import('./format.ts').DayDividerStyle;
-}
-export type { InboxFilter };
+export type { DirectorySort, InboxFilter };
 const PREFS_KEY = 'dither-chat:prefs';
-const defaults: Prefs = { theme: 'dither-dark', themeDark: 'dither-dark', themeLight: 'dither-light', details: false, collapsed: {}, sendAs: {}, via: {}, notifications: false, skinTone: 0, directorySort: 'recency', pushEnabled: false, callMode: 'bridge', inboxFilter: 'all' };
 function storedPrefs(): Prefs {
-  const p = { ...defaults, ...JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') };
-  // The chips before the filter menu: People became Direct messages, and Unread is the New section, under All.
-  return { ...p, inboxFilter: inboxFilterOf(p.inboxFilter) };
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(PREFS_KEY);
+  } catch {}
+  return parseStoredPrefs(raw);
 }
 /**
  * Every setting in one signal, kept to this file: a component that read it whole would render again on every
@@ -160,7 +159,9 @@ export function pref<K extends keyof Prefs>(k: K): Prefs[K] {
 }
 export function setPrefs(p: Partial<Prefs>) {
   prefs.value = { ...prefs.value, ...p };
-  localStorage.setItem(PREFS_KEY, JSON.stringify(prefs.value));
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs.value));
+  } catch {}
 }
 
 // ------------------------------------------------------------------ routing
@@ -260,22 +261,9 @@ export { api, apiHooks } from './api.ts';
 
 // ------------------------------------------------------------------ applying hub data
 
-/**
- * Someone a page, a sync or the inbox brought. One the page holds, one of a person's accounts, or one it asked for and
- * did not have (syncmodel.ts `identityShown`) may be drawn somewhere, as a name, a picture or nobody: names are drawn
- * again (`changed('identity')`). One nothing asked for is drawn nowhere, and what came with them (a page of messages, a
- * row's newer last message) draws itself with them held: the rows and messages already there stay as they are, and
- * opening a channel full of strangers does not draw every row of the list again (docs/perf.md).
- */
-function putIdentity(i: P.IdentityView) {
-  const shown = identityShown(db, i);
-  if (put(db, i)) changed(shown ? 'identity' : 'unasked');
-}
-/** People a page brought that the client may not know yet (For you's items). */
-export const adoptIdentities = (list: P.IdentityView[]) => list.forEach(putIdentity);
-
 export function applyBootstrap(b: P.Bootstrap) {
   applyBootstrapTo(db, b);
+  pruneConvRevs(db.conversations);
   presenceRev.value++;
   // A calendar account on the hub (plans.ts, docs/calendar.md): its plans once the socket is up (now, if it is).
   if (calendarFromBootstrap(b) && ws?.readyState === WebSocket.OPEN) void loadPlans();
@@ -304,52 +292,338 @@ export function patchMessage(id: string, patch: (m: P.MessageView) => P.MessageV
   }
 }
 
-/** Events that change what lists show but no names or settings: `metaRev` stays. */
-const LIST_ONLY = new Set<P.ClientEvent['t']>(['message', 'message.deleted', 'identity', 'attention', 'usage', 'arrange', 'requests', 'accountsManager']);
-/** Events that change names (`metaRev` moves) but not what is where (versions.ts `changed('shown')`): people. */
-const SHOWN_ONLY = new Set<P.ClientEvent['t']>(['person', 'person.removed']);
+/** Walk conversations and threads under a space up to `max`; returns null if the space holds more than `max`. */
+function spaceConvIds(spaceId: string, max: number): string[] | null {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const walk = (sid: string): boolean => {
+    if (seen.has(sid)) return true;
+    seen.add(sid);
+    for (const e of db.children.get(sid) ?? []) {
+      if (e.childKind === 'space') {
+        if (!walk(e.childId)) return false;
+      } else {
+        out.push(e.childId);
+        if (out.length > max) return false;
+        for (const tid of db.threads.get(e.childId) ?? []) {
+          out.push(tid);
+          if (out.length > max) return false;
+        }
+      }
+    }
+    return true;
+  };
+  return walk(spaceId) ? out : null;
+}
+
+/** Diff rule lists to determine which narrow conversation/space targets or broad scopes changed. */
+function diffRules(prev: readonly P.RuleView[], next: readonly P.RuleView[]) {
+  const toMap = (rs: readonly P.RuleView[]) => {
+    const m = new Map<string, P.RuleView>();
+    for (const r of rs) if (r.level !== 'smart') m.set(`${r.scope}|${r.target ?? ''}`, r);
+    return m;
+  };
+  const a = toMap(prev);
+  const b = toMap(next);
+  const convs: string[] = [];
+  const spaces: string[] = [];
+  let broad = false;
+  let any = prev.length !== next.length;
+  const record = (r: P.RuleView) => {
+    any = true;
+    if (r.scope === 'conversation' && r.target) convs.push(r.target);
+    else if (r.scope === 'space' && r.target) spaces.push(r.target);
+    else if (r.scope === 'account' || r.scope === 'network' || r.scope === 'global') broad = true;
+  };
+  for (const [k, r] of a) {
+    const o = b.get(k);
+    if (!o || o.level !== r.level) record(r);
+  }
+  for (const [k, r] of b) {
+    const o = a.get(k);
+    if (!o || o.level !== r.level) record(r);
+  }
+  if (!any && prev.some((r, i) => next[i]?.id !== r.id || next[i]?.level !== r.level || next[i]?.scope !== r.scope || next[i]?.target !== r.target)) any = true;
+  return { any, convs, spaces, broad };
+}
+
+/** Message-request target conversation ids, for diffing which conversations gained or lost a held request. */
+function requestConvIds(list: readonly P.RequestView[]): Set<string> {
+  const out = new Set<string>();
+  for (const r of list) if (r.kind === 'message' && r.target?.kind === 'conversation' && r.target.id) out.add(r.target.id);
+  return out;
+}
+
+/** Direct conversations belonging to a peer person, for notifying sibling directs when a route is added/removed. */
+function touchPeerDirects(personId: string | null | undefined, into: Set<string>) {
+  if (!personId) return;
+  for (const c of db.conversations.values()) if (c.shape === 'direct' && c.peerPersonId === personId) into.add(c.id);
+}
+
+/** Classify identities about to be stored via `applyEventTo`: skips unchanged ones and checks `identityShown`. */
+function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; unasked: boolean } {
+  let shown = false;
+  let unasked = false;
+  for (const i of list) {
+    const old = db.identities.peek(i.id);
+    if (old && (old === i || JSON.stringify(old) === JSON.stringify(i))) continue;
+    if (identityShown(db, i)) shown = true;
+    else unasked = true;
+  }
+  return { shown, unasked };
+}
 
 export function applyEvents(events: P.ClientEvent[]) {
   let threadsDirty = false;
   /** Timelines a newer message may be missing from, and that message's id. */
   const behind = new Map<string, string>();
   const regrouped = new Set<string>();
-  const ids = identityVersion();
   let list = false;
+  let attention = false;
   let meta = false;
   let shown = false;
+  let unaskedId = false;
   let mail = false;
   let opened = false;
   let devices = false;
+  const touchedConvs = new Set<string>();
+  const scope: ScopedChanges = { convs: touchedConvs };
+  const touchSpace = (spaceId: string) => {
+    const under = spaceConvIds(spaceId, 256);
+    if (under) for (const id of under) touchedConvs.add(id);
+    else scope.globalRules = true;
+  };
   /**
    * The conversations whose last message, counts or inbox score changed, while that is all that changed (versions.ts
    * `convsChangedSince`); null once anything else did.
    */
   let scoped: Set<string> | null = new Set();
   for (const ev of events) {
+    let spaceCheck: { id: string; prevParents: string[]; prevChildSpaces: string[]; muteChanged: boolean } | null = null;
     // Mail has its own signal: chat's lists do not draw again for it.
-    if (ev.t.startsWith('mail.')) mail = true;
-    // The hub's list of devices, sent at every start: Settings shows it, and nothing a place, a count or a name reads.
-    else if (ev.t === 'devices') devices = true;
-    else if (!NOT_DB.has(ev.t)) {
-      list = true;
-      // What only moves a conversation's last message and counts, or the inbox's order, leaves names alone. An
-      // identity that changed moves them (identityVersion, below).
-      if (ev.t === 'conversation') meta ||= conversationMetaChanged(db.conversations.get(ev.conversation.id), ev.conversation);
-      // An account already here changing its status or name: the set of accounts, which decides what is shown, stays.
-      else if (SHOWN_ONLY.has(ev.t) || (ev.t === 'account' && db.accounts.has(ev.account.id))) shown = true;
-      // A folder opened or closed (here or on another device): nothing a message or a row shows.
-      else if (ev.t === 'placePrefs' && onlyOpens(db, ev.prefs)) opened = true;
-      else if (!LIST_ONLY.has(ev.t)) meta = true;
-    }
-    // A message's own place is its timeline and the inbox, which no count reads; its conversation comes with it, and who
-    // wrote it, if new, moves `identityVersion` (below). Reactions' usage is only what the reaction picker offers.
-    if (scoped && !NOT_DB.has(ev.t) && ev.t !== 'devices' && !ev.t.startsWith('mail.')) {
-      if (ev.t === 'conversation') scoped.add(ev.conversation.id);
-      else if (ev.t === 'attention' && !ev.replace) for (const id of [...ev.items.map((a) => a.id), ...ev.removed]) scoped.add(id);
-      else if (ev.t !== 'message' && ev.t !== 'usage') scoped = null;
+    if (ev.t.startsWith('mail.') || ev.t === 'rung') {
+      mail = true;
+    } else if (ev.t === 'devices') {
+      // The hub's list of devices, sent at every start: Settings shows it, and nothing a place, a count or a name reads.
+      devices = true;
+    } else if (!NOT_DB.has(ev.t)) {
+      switch (ev.t) {
+        case 'conversation': {
+          const c = ev.conversation;
+          const prev = db.conversations.get(c.id);
+          if (!prev || JSON.stringify(prev) !== JSON.stringify(c)) {
+            list = true;
+            if (conversationMetaChanged(prev, c)) meta = true;
+            if (scoped) scoped.add(c.id);
+            touchedConvs.add(c.id);
+            if (!prev || prev.name !== c.name || prev.vantages.length !== c.vantages.length || prev.vantages.some((v, idx) => v.accountId !== c.vantages[idx]?.accountId))
+              scope.convNames = true;
+            if (c.shape === 'thread' && c.parentId && (!prev || prev.parentId !== c.parentId || prev.archived !== c.archived)) {
+              touchedConvs.add(c.parentId);
+              if (prev?.parentId && prev.parentId !== c.parentId) touchedConvs.add(prev.parentId);
+            }
+            if (c.shape === 'direct' && (!prev || prev.peerPersonId !== c.peerPersonId)) {
+              scope.convNames = true;
+              touchPeerDirects(c.peerPersonId, touchedConvs);
+              if (prev?.peerPersonId && prev.peerPersonId !== c.peerPersonId) touchPeerDirects(prev.peerPersonId, touchedConvs);
+            }
+          }
+          break;
+        }
+        case 'conversation.removed': {
+          const prev = db.conversations.get(ev.id);
+          list = true;
+          meta = true;
+          scoped = null;
+          scope.convNames = true;
+          touchedConvs.add(ev.id);
+          evictConv(ev.id);
+          if (prev?.parentId) touchedConvs.add(prev.parentId);
+          if (prev?.shape === 'direct') touchPeerDirects(prev.peerPersonId, touchedConvs);
+          break;
+        }
+        case 'account': {
+          const prev = db.accounts.get(ev.account.id);
+          if (!prev || JSON.stringify(prev) !== JSON.stringify(ev.account)) {
+            list = true;
+            scoped = null;
+            scope.accounts = true;
+            if (prev) shown = true;
+            else meta = true;
+          }
+          break;
+        }
+        case 'account.removed':
+          list = true;
+          meta = true;
+          scoped = null;
+          scope.accounts = true;
+          if (db.requests.some((r) => r.accountId === ev.id)) scope.requests = true;
+          break;
+        case 'accountsManager':
+          if (JSON.stringify(db.accountsManager ?? null) !== JSON.stringify(ev.manager ?? null)) {
+            list = true;
+            scoped = null;
+            scope.accounts = true;
+          }
+          break;
+        case 'person':
+        case 'person.removed':
+          list = true;
+          shown = true;
+          scoped = null;
+          scope.identities = true;
+          break;
+        case 'identity': {
+          const r = classifyIdentities([ev.identity]);
+          if (r.shown) {
+            list = true;
+            shown = true;
+            scoped = null;
+            scope.identities = true;
+          } else if (r.unasked) {
+            unaskedId = true;
+          }
+          break;
+        }
+        case 'message': {
+          list = true;
+          if (ev.identities.length) {
+            const r = classifyIdentities(ev.identities);
+            if (r.shown) {
+              shown = true;
+              scope.identities = true;
+            } else if (r.unasked) {
+              unaskedId = true;
+            }
+          }
+          break;
+        }
+        case 'message.deleted':
+          list = true;
+          scoped = null;
+          touchedConvs.add(ev.conversationId);
+          break;
+        case 'space': {
+          const prev = db.spaces.get(ev.space.id);
+          list = true;
+          meta = true;
+          scoped = null;
+          scope.spaces = true;
+          const prevParents = (db.parents.get(ev.space.id) ?? []).map((e) => e.parentId);
+          const prevChildSpaces = (db.children.get(ev.space.id) ?? []).filter((e) => e.childKind === 'space').map((e) => e.childId);
+          const muteChanged = !prev || JSON.stringify(prev.nativeMute ?? null) !== JSON.stringify(ev.space.nativeMute ?? null);
+          spaceCheck = { id: ev.space.id, prevParents, prevChildSpaces, muteChanged };
+          if (muteChanged) touchSpace(ev.space.id);
+          break;
+        }
+        case 'space.removed':
+          list = true;
+          meta = true;
+          scoped = null;
+          scope.spaces = true;
+          scope.globalRules = true;
+          break;
+        case 'folders':
+          list = true;
+          meta = true;
+          scoped = null;
+          scope.spaces = true;
+          break;
+        case 'placePrefs': {
+          list = true;
+          scoped = null;
+          if (onlyOpens(db, ev.prefs)) {
+            opened = true;
+          } else {
+            meta = true;
+            const nextKeys = new Set<string>();
+            for (const p of ev.prefs) {
+              const k = prefKey(p.kind, p.id);
+              nextKeys.add(k);
+              const prev = db.placePrefs.get(k);
+              if (!prev || JSON.stringify(prev) !== JSON.stringify(p)) {
+                if (p.kind === 'conversation') touchedConvs.add(p.id);
+                else scope.spaces = true;
+              }
+            }
+            for (const [k, prev] of db.placePrefs) {
+              if (!nextKeys.has(k)) {
+                if (prev.kind === 'conversation') touchedConvs.add(prev.id);
+                else scope.spaces = true;
+              }
+            }
+          }
+          break;
+        }
+        case 'categories':
+          list = true;
+          meta = true;
+          scoped = null;
+          scope.spaces = true;
+          break;
+        case 'rules': {
+          const diff = diffRules(db.rules, ev.rules);
+          if (diff.any) {
+            list = true;
+            meta = true;
+            scoped = null;
+            scope.rules = true;
+            for (const cid of diff.convs) {
+              touchedConvs.add(cid);
+              for (const tid of db.threads.get(cid) ?? []) touchedConvs.add(tid);
+            }
+            for (const sid of diff.spaces) touchSpace(sid);
+            if (diff.broad) scope.globalRules = true;
+          }
+          break;
+        }
+        case 'requests': {
+          list = true;
+          scoped = null;
+          scope.requests = true;
+          const prevReqs = requestConvIds(db.requests);
+          const nextReqs = requestConvIds(ev.requests);
+          for (const id of prevReqs) if (!nextReqs.has(id)) touchedConvs.add(id);
+          for (const id of nextReqs) if (!prevReqs.has(id)) touchedConvs.add(id);
+          break;
+        }
+        case 'attention':
+          attention = true;
+          if (!ev.replace) {
+            for (const a of ev.items) scoped?.add(a.id);
+            for (const id of ev.removed) scoped?.add(id);
+          } else {
+            scoped = null;
+          }
+          break;
+        default:
+          list = true;
+          meta = true;
+          scoped = null;
+          scope.allConvs = true;
+          scope.identities = true;
+          scope.accounts = true;
+          scope.spaces = true;
+          scope.rules = true;
+          scope.globalRules = true;
+          scope.requests = true;
+          scope.convNames = true;
+          scope.reactionUsage = true;
+          break;
+      }
     }
     threadsDirty = applyEventTo(db, ev) || threadsDirty;
+    if (spaceCheck) {
+      const nextParents = (db.parents.get(spaceCheck.id) ?? []).map((e) => e.parentId);
+      const parentsChanged =
+        spaceCheck.prevParents.length !== nextParents.length ||
+        nextParents.some((id, i) => spaceCheck!.prevParents[i] !== id);
+      if (parentsChanged || spaceCheck.muteChanged) touchSpace(spaceCheck.id);
+      const nextChildSpaces = (db.children.get(spaceCheck.id) ?? []).filter((e) => e.childKind === 'space').map((e) => e.childId);
+      for (const cid of spaceCheck.prevChildSpaces) if (!nextChildSpaces.includes(cid)) touchSpace(cid);
+      for (const cid of nextChildSpaces) if (!spaceCheck.prevChildSpaces.includes(cid)) touchSpace(cid);
+    }
     switch (ev.t) {
       case 'person':
       case 'person.removed': {
@@ -428,6 +702,11 @@ export function applyEvents(events: P.ClientEvent[]) {
         // Who has an email route moves people's directs and the inbox's rows (model.ts), as a conversation does.
         list = true;
         scoped = null;
+        for (const c of ev.chats) {
+          touchedConvs.add(c.id);
+          touchPeerDirects(c.personId, touchedConvs);
+        }
+        for (const id of ev.removed) touchedConvs.add(id);
         mailMoved(ev.chats.flatMap((c) => [`c:${c.id}`, `p:${c.personId}`]));
         break;
       case 'typing':
@@ -469,12 +748,14 @@ export function applyEvents(events: P.ClientEvent[]) {
     if (t && !t.loading && !t.messages.some((m) => m.id === last)) void catchUp(key);
   }
   for (const key of regrouped) if (!timelines.get(key)?.loading) void catchUp(key);
-  if (meta) changed('meta');
+  if (meta) changed('meta', undefined, scope);
   else {
-    if (opened) changed('open');
-    if (shown || identityVersion() !== ids) changed('shown');
-    else if (list) changed('list', scoped ?? undefined);
-    else if (devices) changed('devices');
+    if (opened) changed('open', undefined, {});
+    if (shown) changed('shown', undefined, scope);
+    else if (list) changed('list', scoped ?? undefined, scope);
+    else if (attention) changed('list', scoped ?? undefined, { ...scope, attentionOnly: true });
+    else if (unaskedId) changed('unasked', undefined, {});
+    else if (devices) changed('devices', undefined, {});
   }
   if (mail) mailChanged();
 }
@@ -508,10 +789,16 @@ function quietHere(ev: { quiet?: string[] }): boolean {
  * Only an alert shows on a page, as a toast or a system notification. A Conversation or a list row is a silent
  * notification on a phone (the hub sends it there): here its message only moves the lists and the badges.
  */
-export const showsHere = (ev: Extract<P.ClientEvent, { t: 'notify' }>) => (!ev.level || ev.level === 'push') && !quietHere(ev);
-
 /** Whether the page holds what a notification shows as read (shade.ts). */
 const readHere = readIn(db);
+
+function alreadyReadHere(ev: Extract<P.ClientEvent, { t: 'notify' }>): boolean {
+  if (ev.keep || ev.calendar || ev.noticeId || ev.ts === undefined) return false;
+  const tag = ev.mailThreadId ?? ev.conversationId;
+  return !!tag && readHere(tag, ev.ts, {}) === true;
+}
+
+export const showsHere = (ev: Extract<P.ClientEvent, { t: 'notify' }>) => (!ev.level || ev.level === 'push') && !quietHere(ev) && !alreadyReadHere(ev);
 
 /**
  * After each catch-up with the hub (a start, a reconnect): notices.ts checks its own. Notifications of what was read
@@ -520,9 +807,10 @@ const readHere = readIn(db);
  */
 export const freshHooks = new Set<() => void>([() => void tidyNotifications(readHere).then(() => performance.mark('dither:tidied'))]);
 
-/** Whether `r` already shows the conversation, person, thread, mail route, or notices page `ev` is about. */
-function viewingNotify(r: Route, ev: Pick<Extract<P.ClientEvent, { t: 'notify' }>, 'conversationId' | 'mailThreadId' | 'noticeId'>): boolean {
-  if (ev.noticeId && r.view === 'notices') return true;
+/** Whether `r` already shows the conversation, person, thread, mail route, approval chat, or notices page `ev` is about. */
+function viewingNotify(r: Route, ev: Pick<Extract<P.ClientEvent, { t: 'notify' }>, 'conversationId' | 'mailThreadId' | 'noticeId' | 'approvalChat'>): boolean {
+  if (ev.approvalChat && r.view === 'inbox' && r.conv === ev.approvalChat) return true;
+  if (ev.noticeId && !ev.approvalChat && r.view === 'notices') return true;
   if (r.view === 'profile') return false;
   const openConv = 'conv' in r ? r.conv : undefined;
   if (openConv) {
@@ -548,9 +836,16 @@ function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
   if (viewing) return;
   // A calendar reminder (docs/calendar.md) opens the calendar where it is.
   const cal = ev.calendar;
-  // A notice (docs/notices.md) opens under Notices; its conversation is its group, not a chat.
+  // A notice (docs/notices.md) opens under Notices; approval notices open their own approval chat in the inbox.
   const notice = ev.noticeId;
-  const open = cal ? () => go({ view: 'calendar', at: calendarAt(cal.open) }) : notice ? () => go({ view: 'notices', notice }) : undefined;
+  const approvalChat = ev.approvalChat;
+  const open = cal
+    ? () => go({ view: 'calendar', at: calendarAt(cal.open) })
+    : approvalChat
+      ? () => go({ view: 'inbox', conv: approvalChat })
+      : notice
+        ? () => go({ view: 'notices', notice })
+        : undefined;
   const conversationId = notice ? undefined : ev.conversationId;
   toast({ kind: 'notify', title: ev.title, body: ev.body, conversationId, reasons: ev.reasons, icon: ev.icon, network: ev.network, ...(open ? { action: open } : {}) }, 8000);
   if (!pref('pushEnabled') && pref('notifications') && 'Notification' in window && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
@@ -562,9 +857,9 @@ function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
     const show = (reg?: ServiceWorkerRegistration) => {
       // The worker draws the picture and the network's badge, as it does for a push (sw.js).
       // `keep`: a reminder or a held summary, which no read closes (shade.ts).
-      if (reg?.active) return reg.active.postMessage({ t: 'notify', d: { title: ev.title, body: ev.body, conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, icon: ev.icon, network: ev.network, nid: ev.nid, ...(ts !== undefined ? { ts } : {}), ...(silent ? { alert: false } : {}), ...(conv ? { conv } : {}), ...(cal ? { calendar: cal } : {}), ...(notice ? { noticeId: notice } : {}), ...(ev.keep ? { keep: true } : {}) } });
+      if (reg?.active) return reg.active.postMessage({ t: 'notify', d: { title: ev.title, body: ev.body, conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, icon: ev.icon, network: ev.network, nid: ev.nid, ...(ts !== undefined ? { ts } : {}), ...(silent ? { alert: false } : {}), ...(conv ? { conv } : {}), ...(cal ? { calendar: cal } : {}), ...(notice ? { noticeId: notice } : {}), ...(approvalChat ? { approvalChat } : {}), ...(ev.keep ? { keep: true } : {}) } });
       const tag = cal ? `calendar:${cal.eventKey}` : (ev.conversationId ?? 'dither-inbox');
-      const data = { conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, calendar: cal, notice, ...(ts !== undefined ? { ts } : {}), ...(ev.keep ? { keep: true } : {}) };
+      const data = { conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, calendar: cal, notice, ...(approvalChat ? { approvalChat } : {}), ...(ts !== undefined ? { ts } : {}), ...(ev.keep ? { keep: true } : {}) };
       const opts = { body: ev.body, tag, icon: conv?.icon ?? ev.icon, silent, data };
       if (reg) reg.showNotification(ev.title, opts);
       else {
@@ -628,9 +923,10 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     return;
   }
   if (t && !older) {
-    if (!o.glance) servedFrom(key, t.glance ? 'glance' : 'memory');
+    if (!o.glance) servedFrom(key, t.glance ? (t.kept ? 'kept' : 'glance') : 'memory');
     if (t.glance && !o.glance) {
       t.glance = false;
+      t.kept = false;
       touchTimeline(key);
       if (key.startsWith('c:')) {
         const id = key.slice(2);
@@ -648,10 +944,10 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     const c = cachedTimeline(key);
     stale = c ? new Set(c.messages.map((m) => m.id)) : null;
     if (c) {
-      for (const i of c.identities ?? []) if (!db.identities.has(i.id)) put(db, i);
+      absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
       for (const m of c.quoted ?? []) if (!quoted.has(m.id)) quoted.set(m.id, m);
     }
-    t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync };
+    t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync, ...(c && o.glance ? { kept: true } : {}) };
     timelines.set(key, t);
     // What pushes brought since, while the hub has not answered (arrived.ts).
     arrivedInto(t);
@@ -706,7 +1002,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       // A glance or an older page: people the client did not know yet go in without moving `metaRev`, which would
       // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
       const quietIds = t.glance || older;
-      page.identities.forEach(quietIds ? (i) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i)) : putIdentity);
+      absorbIdentities(page.identities, quietIds ? { quietUnasked: true } : undefined);
       if (page.quoted?.length) {
         let updated = false;
         for (const m of page.quoted) {
@@ -782,7 +1078,7 @@ async function fromNetwork(t: Timeline, conversationId: string, beforeTs?: numbe
   const r = await api<{ count?: number; done?: boolean }>(`/api/conversations/${conversationId}/history`, { body: { beforeTs, limit: 50 } }).catch(() => null);
   if (!r?.count) return false;
   const page = await api<P.MessagePage>(`/api/conversations/${conversationId}/messages?limit=60${beforeTs ? `&before=${beforeTs}` : ''}`).catch(() => null);
-  page?.identities.forEach(beforeTs !== undefined ? (i) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i)) : putIdentity);
+  if (page) absorbIdentities(page.identities, beforeTs !== undefined ? { quietUnasked: true } : undefined);
   if (page?.messages.length) mergeMessages(t.messages, page.messages);
   return !r.done;
 }
@@ -796,7 +1092,7 @@ async function streamFromNetwork(t: Timeline, channelId: string, before?: P.Mess
   if (!r?.count) return false;
   const cursor = before ? `&before=${before.ts}:${encodeURIComponent(before.id)}` : '';
   const page = await api<P.MessagePage>(`/api/conversations/${channelId}/stream?limit=60${cursor}`).catch(() => null);
-  page?.identities.forEach(before ? (i) => (db.identities.has(i.id) ? putIdentity(i) : void put(db, i)) : putIdentity);
+  if (page) absorbIdentities(page.identities, before ? { quietUnasked: true } : undefined);
   if (page?.messages.length) mergeMessages(t.messages, page.messages);
   return !r.done || !!page?.hasMore;
 }
@@ -812,7 +1108,7 @@ export async function jumpTo(conversationId: string, messageId: string) {
   }
   const page = await api<P.MessageContext>(`/api/messages/${messageId}/context`).catch(() => null);
   if (!page) return toast({ kind: 'error', title: 'Message not found', body: 'It may have been deleted.' });
-  page.identities.forEach(putIdentity);
+  absorbIdentities(page.identities);
   timelines.set(key, { key, messages: page.messages, hasMore: page.hasMore, loading: false, detached: page.hasNewer });
   timelineChanged(key);
 }
@@ -859,7 +1155,7 @@ export async function loadNewer(key: string) {
   const id = key.slice(2);
   try {
     const page = await api<P.MessagePage>(`/api/conversations/${id}/messages?after=${lastTs}&limit=60`);
-    page.identities.forEach(putIdentity);
+    absorbIdentities(page.identities);
     for (const m of page.messages) upsertInto(t.messages, m);
     t.detached = page.hasMore;
   } finally {
@@ -907,7 +1203,7 @@ async function refreshMail(key: string) {
   const url = kind === 'p' ? `/api/chats/person:${id}/messages` : isMailPlace(id) ? mailPageUrl(id) : `/api/conversations/${id}/messages`;
   const page = await api<P.MessagePage>(`${url}?limit=60`).catch(() => null);
   if (!page || timelines.get(key) !== t) return;
-  page.identities.forEach(putIdentity);
+  absorbIdentities(page.identities);
   for (const m of page.messages) upsertInto(t.messages, m);
   if (page.elsewhere) t.elsewhere = mergeElsewhere(t.elsewhere, page.elsewhere);
   timelineChanged(key);
@@ -991,7 +1287,7 @@ function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest {
 
 /** What a sync answer says about timelines: new and changed messages, or a fresh page where the held one was too far behind. */
 function applyTimelines(r: Extract<P.SyncResponse, { sync: unknown }>) {
-  r.identities.forEach(putIdentity);
+  absorbIdentities(r.identities);
   r.quoted.forEach((m) => quoted.set(m.id, m));
   if (r.quoted.length) timelineChanged();
   for (const tl of r.timelines) {
@@ -1031,7 +1327,7 @@ async function syncTimelines(list: Timeline[], posOf: (t: Timeline) => P.SyncPos
 
 async function loadInbox() {
   const [page] = await Promise.all([api<P.InboxPage>('/api/inbox'), loadMailTriage()]);
-  page.identities.forEach(putIdentity);
+  absorbIdentities(page.identities);
   inbox.value = page.items.map((i) => i.message);
   // The inbox button's count is counted from the inbox (model.ts `board`); the rail's places and the badge are not.
   changed('inbox');
@@ -1134,7 +1430,7 @@ async function sendOne(conversationId: string, body: string, opts: SendOpts, ts:
 
 /** Kept and shown as on this device; the tempId to deliver now, or null when it waits for the hub. */
 async function queueSend(conversationId: string, body: string, opts: SendOpts, ts: number, seen?: P.SeenUpTo): Promise<string | null> {
-  const tempId = 'tmp-' + Math.random().toString(36).slice(2);
+  const tempId = newTempId();
   sentHere.add(tempId);
   const e: OutboxEntry = { tempId, conversationId, body, ts, accountId: opts.accountId, replyTo: opts.replyTo, files: opts.files?.map((f) => ({ name: f.name, type: f.type, blob: f })), ...(opts.media ? { media: opts.media } : {}), ...(opts.silent ? { silent: true } : {}), ...(opts.mentionReplied === false ? { mentionReplied: false } : {}), ...(seen ? { seenUpTo: seen } : {}) };
   // Sends that wait for the hub in this chat go first, when it is back: this one waits behind them.
@@ -1493,40 +1789,28 @@ export function markRead(conversationId: string) {
   const c = convById(conversationId);
   if (!c || !c.vantages.some((v) => v.unread || v.mentions)) return;
   clearTimeout(readTimers.get(conversationId));
-  readTimers.set(
-    conversationId,
-    setTimeout(() => {
-      // Mail as chats: an email route reads its threads, a thread itself (mail/chats.ts).
-      if (isMailPlace(conversationId)) {
-        const threadIds = isMailThread(conversationId) ? [conversationId] : (db.mail.chats.get(conversationId)?.threadIds ?? []);
-        if (threadIds.length) api('/api/mail/flag', { body: { threadIds, seen: true, clientId: `read-${conversationId}-${Date.now()}` } }).catch(() => {});
-        return;
-      }
-      api(`/api/conversations/${conversationId}/read`, { body: {} }).catch(() => {});
-    }, 600),
-  );
+  const t = setTimeout(() => {
+    if (readTimers.get(conversationId) === t) readTimers.delete(conversationId);
+    // Mail as chats: an email route reads its threads, a thread itself (mail/chats.ts).
+    if (isMailPlace(conversationId)) {
+      const threadIds = isMailThread(conversationId) ? [conversationId] : (db.mail.chats.get(conversationId)?.threadIds ?? []);
+      if (threadIds.length) api('/api/mail/flag', { body: { threadIds, seen: true, clientId: `read-${conversationId}-${Date.now()}` } }).catch(() => {});
+      return;
+    }
+    api(`/api/conversations/${conversationId}/read`, { body: {} }).catch(() => {});
+  }, 600);
+  readTimers.set(conversationId, t);
 }
 
 /** A rule on a place, a person or a keyword: Always alert, List only or Mute; null takes it away (Automatic). */
 export const setRule = (scope: P.NotifyScope, target: string | null, level: P.RuleLevel | null) => api('/api/rules', { method: 'PUT', body: { scope, target, level } });
 /** Shown at once; the hub's event confirms it, and a failure resyncs. */
 export function saveFolders(folders: P.FolderView[]) {
-  db.folders = folders;
-  changed('meta');
+  setFoldersLocal(folders);
   return api('/api/folders', { method: 'PUT', body: { folders } }).catch(placeFailed);
 }
 export function patchPlaces(items: P.PlacePrefPatch[]) {
-  for (const i of items) {
-    const k = prefKey(i.kind, i.id);
-    const cur = db.placePrefs.get(k) ?? { kind: i.kind, id: i.id, position: null, pinned: false, hidden: false, open: false, railed: false };
-    const next: P.PlacePrefView = { ...cur, ...(i as Partial<P.PlacePrefView>) };
-    // null takes a mention or pictures setting away: inherited again.
-    if (i.mentionScope === null) delete next.mentionScope;
-    if (i.mentionSameNetwork === null) delete next.mentionSameNetwork;
-    if (i.pictures === null) delete next.pictures;
-    db.placePrefs.set(k, next);
-  }
-  changed(items.every((i) => Object.keys(i).every((k) => k === 'kind' || k === 'id' || k === 'open')) ? 'open' : 'meta');
+  patchPlacePrefsLocal(items);
   return api('/api/place-prefs', { method: 'PATCH', body: { items } }).catch(placeFailed);
 }
 function placeFailed(e: Error) {
@@ -1671,13 +1955,30 @@ const frameSeq = (f: P.ClientEvent[]) => {
 function applyFrame(f: P.ClientEvent[]) {
   applyEvents(f);
   const seq = frameSeq(f);
-  if (seq !== null && synced && db.sync && seq > db.sync.seq) db.sync = { ...db.sync, seq };
+  if (seq !== null && synced) advanceSyncSeq(seq);
+}
+
+let frameResync = false;
+function resyncAfterFrameError() {
+  if (frameResync) return;
+  frameResync = true;
+  synced = false;
+  void resync().finally(() => (frameResync = false));
 }
 
 function release() {
   const h = held ?? [];
   held = null;
-  for (const f of h) applyFrame(f);
+  let failed = false;
+  for (const f of h) {
+    try {
+      applyFrame(f);
+    } catch (err) {
+      console.error('held frame failed; resyncing', err);
+      failed = true;
+    }
+  }
+  if (failed && ws) resyncAfterFrameError();
 }
 
 function bootstrap() {
@@ -1817,14 +2118,15 @@ function resync() {
     applyTimelines(r);
     for (const t of tls) t.from = undefined;
     for (const t of mine) if (!tls.includes(t)) void reload(t.key);
-    const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage), ids: identityVersion() };
-    applySyncTo(db, { ...r, events: [] });
-    // Only what the sync's own fields changed (its identities through putIdentity, its events below): most change
+    const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
+    applySyncTo(db, { ...r, events: [], identities: [] });
+    // Only what the sync's own fields changed (its identities via absorbIdentities, its events below): most change
     // nothing, and a 'meta' for every sync walked every server and worked out every level again (docs/perf.md).
-    if (db.selfPersonId !== was.self || db.categoryProvider !== was.provider) changed('meta');
-    if (JSON.stringify(db.reactionUsage) !== was.usage) changed('shown');
-    if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list');
-    if (identityVersion() !== was.ids) changed('identity');
+    if (db.selfPersonId !== was.self || db.categoryProvider !== was.provider)
+      changed('meta', undefined, { identities: db.selfPersonId !== was.self });
+    if (JSON.stringify(db.reactionUsage) !== was.usage) reactionUsageChanged();
+    if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
+    absorbIdentities(r.identities);
     applyEvents(r.events);
     if (r.inbox) mergeInbox(r.inbox);
     synced = ws?.readyState === WebSocket.OPEN && gen === socketGen;
@@ -1832,7 +2134,7 @@ function resync() {
     freshFromHub();
     doneArrived(asked);
     caughtUp(r.events.reduce((n, e) => n + (e.t === 'message' && e.message.ts > catchFrom && !e.message.editedTs && !isSelfIdentity(e.message.authorId) ? 1 : 0), 0));
-    // Which way the catch-up came, for verify-sync.ts.
+    // Which way the catch-up came, for scripts/manual/verify-sync.ts.
     performance.mark('dither:fresh', { detail: { socket: onSocket } });
     for (const h of freshHooks) h();
     release();
@@ -2069,7 +2371,8 @@ function use(sock: WebSocket, startedAt: number, e?: Early, from: P.SyncPosition
       if (held) held.push(f);
       else applyFrame(f);
     } catch (err) {
-      console.error(err);
+      console.error('live frame failed; resyncing', err);
+      if (ws === sock) resyncAfterFrameError();
     }
   };
   sock.onclose = () => {
@@ -2245,3 +2548,5 @@ sized('loadsUnderWay', () => underWay.size);
 sized('outgoing', () => outgoing.size);
 sized('sendUploads', () => sendUploads.size);
 sized('editDrafts', () => editDrafts.size);
+sized('convRevs', convRevsSize);
+sized('reactionScopeRevs', reactionScopeRevsSize);

@@ -3,23 +3,12 @@
  * mount at the bottom of a timeline. The rest (where next is, the bar) is a chunk of its own, NextUnread.tsx, loaded
  * the first time the bar could show or `n` is pressed.
  */
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect } from 'preact/hooks';
 import { layerCount } from '../phone.ts';
 import { db, metaRev, route } from '../state.ts';
+import { lazyChunk } from './lazy.ts';
 
-type Parts = typeof import('./NextUnread.tsx');
-let parts: Parts | null = null;
-let loading: Promise<Parts> | null = null;
-
-function load(): Promise<Parts> {
-  return (loading ??= import('./NextUnread.tsx').then(
-    (m) => (parts = m),
-    (e) => {
-      loading = null;
-      throw e;
-    },
-  ));
-}
+const chunk = lazyChunk(() => import('./NextUnread.tsx'));
 
 /** Set by a go to the next unread: that chat, as it opens, does not put the caret in its message box, so `n` goes on working. */
 let quietFor: string | null = null;
@@ -35,7 +24,7 @@ export function takeQuietOpen(convId: string): boolean {
 let streamOf: string | null = null;
 export const streamShown = () => streamOf;
 
-const COVERS = '.cm, .sheet-layer, .modal-backdrop, .switcher-back, .viewer';
+const COVERS = '[data-overlay]:not([data-overlay="passive"])';
 
 /** The open conversation, on a page that shows one beside its list. */
 function openConvId(): string | null {
@@ -55,7 +44,7 @@ function onKey(e: KeyboardEvent) {
   const at = openConvId();
   if (!at) return;
   e.preventDefault();
-  load().then((m) => m.goNext(at), () => {});
+  chunk.load().then((m) => m.goNext(at), () => {});
 }
 
 /** The `n` key, on the app's window. */
@@ -74,7 +63,6 @@ export function NextUnreadKey() {
  */
 export function NextUnreadBar(p: { at: string; stream?: boolean; bottom: boolean }) {
   metaRev.value; // the conversation may come after the bar first draws
-  const [m, setM] = useState(parts);
   useEffect(() => {
     if (!p.stream) return;
     streamOf = p.at;
@@ -83,8 +71,6 @@ export function NextUnreadBar(p: { at: string; stream?: boolean; bottom: boolean
     };
   }, [p.at, p.stream]);
   const wanted = p.bottom && (!!p.stream || db.conversations.get(p.at)?.shape === 'thread');
-  useEffect(() => {
-    if (wanted && !m) load().then(setM, () => {});
-  }, [wanted]);
+  const { mod: m } = chunk.use(wanted);
   return m && wanted ? <m.NextUnreadBar {...p} /> : null;
 }

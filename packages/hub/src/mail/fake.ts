@@ -137,7 +137,7 @@ export interface FakeMessage extends Omit<M.MailMessage, 'mailboxId' | 'id'> {
 interface FakeSent {
   account: string;
   mail: M.OutgoingMail;
-  files: { filename: string; mime: string; bytes: Uint8Array; by: 'path' | 'base64' }[];
+  files: { filename: string; mime: string; bytes: Uint8Array; by: 'path' | 'base64'; contentId?: string | null }[];
   messageId: string;
 }
 
@@ -463,7 +463,7 @@ export class FakeMailBackend implements MailBackend {
   }
 
   /** `op` fails once with this error (or each time `when` says so, once per call it matches). */
-  fail(op: string, e: MailCallError, when: Failure = () => e) {
+  fail(op: string, e: MailCallError, when: (input: Record<string, any>) => unknown = () => true) {
     const list = this.failures.get(op) ?? [];
     list.push((input) => (when(input) ? e : null));
     this.failures.set(op, list);

@@ -88,8 +88,9 @@ describe('edits', () => {
     const id = hubId('msg', 'signal', 'e1');
     expect(store.messageHistory(id)!.versions.map((v) => v.body)).toEqual(['see you at 6', 'see you at 7', 'see you at 7:30']);
     expect(msg(id).edits).toBe(2);
-    // The version before, for the chat to mark what the last edit put in.
+    // The version before, and up to the last four replaced bodies oldest first, for marking multi-edits in the chat.
     expect(msg(id).prevBody).toBe('see you at 7');
+    expect(msg(id).prevBodies).toEqual(['see you at 6', 'see you at 7']);
   });
 
   test('not kept where edits are off for the source', () => {
@@ -426,5 +427,29 @@ describe('adversarial features', () => {
     expect(presence()).toEqual([]);
     expect(store.keptKinds().presence).toBe(false);
     store.setRetention(ADV);
+  });
+
+  test('prevBody returns the newest replaced body even when edits share a timestamp', () => {
+    say(dc, 'g1', 'v0', 'ann', 'e-tie');
+    store.ingest(dc, { t: 'message', message: { nativeId: 'e-tie', conversation: 'g1', author: 'ann', ts: 1, editedTs: 5000, body: 'v1' } });
+    store.ingest(dc, { t: 'message', message: { nativeId: 'e-tie', conversation: 'g1', author: 'ann', ts: 1, editedTs: 5000, body: 'v2' } });
+    const id = hubId('msg', 'discord', 'e-tie');
+    expect(msg(id).edits).toBe(2);
+    expect(msg(id).prevBody).toBe('v1');
+    expect(msg(id).prevBodies).toEqual(['v0', 'v1']);
+  });
+
+  test('prevBodies is omitted for a single edit and capped to the last four replaced bodies oldest first', () => {
+    say(sig, 'g1', 'v0', 'ann', 'e-cap');
+    store.ingest(sig, { t: 'message', message: { nativeId: 'e-cap', conversation: 'g1', author: 'ann', ts: 1, editedTs: 1000, body: 'v1' } });
+    const id = hubId('msg', 'signal', 'e-cap');
+    expect(msg(id).prevBody).toBe('v0');
+    expect(msg(id).prevBodies).toBeUndefined();
+    for (let i = 2; i <= 5; i++) {
+      store.ingest(sig, { t: 'message', message: { nativeId: 'e-cap', conversation: 'g1', author: 'ann', ts: 1, editedTs: i * 1000, body: `v${i}` } });
+    }
+    expect(msg(id).edits).toBe(5);
+    expect(msg(id).prevBody).toBe('v4');
+    expect(msg(id).prevBodies).toEqual(['v1', 'v2', 'v3', 'v4']);
   });
 });

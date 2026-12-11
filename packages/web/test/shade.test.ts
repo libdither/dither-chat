@@ -41,26 +41,26 @@ const read = readIn(db);
 beforeEach(() => showing());
 
 test('read as the page holds it: a chat read past what the notification shows; a mail thread with nothing unread; nothing else', () => {
-  expect(read('cnv_read', 400)).toBe(true);
-  expect(read('cnv_read', 500)).toBe(true);
+  expect(read('cnv_read', 400, {})).toBe(true);
+  expect(read('cnv_read', 500, {})).toBe(true);
   // Unread again since: only a notification of what came before the read point is read.
-  expect(read('cnv_past', 300)).toBe(true);
-  expect(read('cnv_past', 301)).toBe(false);
-  expect(read('cnv_past', undefined)).toBe(false);
-  expect(read('cnv_mention', 900)).toBe(false);
-  expect(read('mth_read', 50)).toBe(true);
-  expect(read('mth_new', 1)).toBe(false);
+  expect(read('cnv_past', 300, {})).toBe(true);
+  expect(read('cnv_past', 301, {})).toBe(false);
+  expect(read('cnv_past', undefined, {})).toBe(false);
+  expect(read('cnv_mention', 900, {})).toBe(false);
+  expect(read('mth_read', 50, {})).toBe(true);
+  expect(read('mth_new', 1, {})).toBe(false);
   // A group of notices, a chat the page does not hold, a calendar reminder: it cannot tell.
-  for (const tag of ['ntg_1', 'cnv_unknown', 'calendar:evt_1']) expect(read(tag, 1)).toBeUndefined();
+  for (const tag of ['ntg_1', 'cnv_unknown', 'calendar:evt_1']) expect(read(tag, 1, {})).toBeUndefined();
 });
 
 test('nothing unread is not enough: a notification of no message, or newer than the read, cannot be told about', () => {
   // A reminder, a held summary, "Reply not sent", a page's own: no time. It stays.
-  expect(read('cnv_read', undefined)).toBeUndefined();
-  expect(read('mth_read', undefined)).toBeUndefined();
+  expect(read('cnv_read', undefined, {})).toBeUndefined();
+  expect(read('mth_read', undefined, {})).toBeUndefined();
   // An alert that came after the page caught up: the page has not heard of its message yet.
-  expect(read('cnv_read', 501)).toBeUndefined();
-  expect(read('mth_read', 51)).toBeUndefined();
+  expect(read('cnv_read', 501, {})).toBeUndefined();
+  expect(read('mth_read', 51, {})).toBeUndefined();
 });
 
 test('the start-up tidy closes what is read and leaves the unread and the unknown', async () => {

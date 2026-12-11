@@ -101,7 +101,7 @@ export function Panel({ ctx, tab, setTab }: { ctx: PanelCtx; tab: PanelTab; setT
   const picks = usePicks(ctx);
   const [full, setFull] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useLayer(() => closePanel());
+  useLayer(() => closePanel(), { blocksPager: false });
   // A tap on the chat above closes it (it is a place to read), as it does in Telegram.
   useEffect(() => {
     const h = (e: PointerEvent) => {
@@ -152,7 +152,7 @@ export function Panel({ ctx, tab, setTab }: { ctx: PanelCtx; tab: PanelTab; setT
       ? { top: 'var(--app-top, 0px)', bottom: '0px', height: 'auto' }
       : { height: `${h}px`, transform: shown < 1 ? `translateY(${Math.round((1 - shown) * h)}px)` : undefined };
   return createPortal(
-    <div class={`kp ${full ? 'full' : ''} ${up ? 'lifted' : ''}`} ref={box} style={style} data-track-area="panel" data-open={panelOpen.value ? '' : undefined} onFocusIn={focusIn} onFocusOut={focusOut}>
+    <div class={`kp ${full ? 'full' : ''} ${up ? 'lifted' : ''}`} ref={box} style={style} data-overlay="" data-track-area="panel" data-open={panelOpen.value ? '' : undefined} onFocusIn={focusIn} onFocusOut={focusOut}>
       <div class={`kp-body kp-${tab}`}>
         {tab === 'photos' && ctx.canAttach && <PhotosTab ctx={ctx} picks={picks} full={full} setFull={setFull} />}
         {tab === 'files' && ctx.canAttach && <FilesTab ctx={ctx} picks={picks} full={full} setFull={setFull} />}

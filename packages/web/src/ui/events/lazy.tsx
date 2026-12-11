@@ -4,42 +4,37 @@
  */
 import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
-import type { Kit } from '../feed/lazy.tsx';
+import { Empty } from '../bits.tsx';
+import { lazyChunk } from '../lazy.ts';
+import { Loading } from '../Loader.tsx';
 
-type Chunk = typeof import('./Event.tsx');
-let chunk: Chunk | null = null;
-let loading: Promise<Chunk> | null = null;
-
-function load(): Promise<Chunk> {
-  return (loading ??= import('./Event.tsx').then(
-    (m) => (chunk = m),
-    (e) => {
-      loading = null;
-      throw e;
-    },
-  ));
-}
-
-function useChunk(): { m: Chunk | null; failed: boolean } {
-  const [m, setM] = useState(chunk);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (!m) load().then(setM, () => setFailed(true));
-  }, []);
-  return { m, failed };
-}
+const chunk = lazyChunk(() => import('./Event.tsx'));
 
 /** An event in a feed; until its chunk comes, a plain row with its title, so the list keeps its place. */
-export function EventCardLazy(props: { e: P.FeedEntryView; kit: Kit; reason?: ComponentChildren; onOpen: () => void }) {
-  const { m } = useChunk();
-  if (m) return <m.EventCard {...props} />;
-  return <props.kit.Loading inline label={props.e.post.title || 'An event'} />;
+export function EventCardLazy(props: { e: P.FeedEntryView; reason?: ComponentChildren; onOpen: () => void }) {
+  const { mod } = chunk.use();
+  if (mod) return <mod.EventCard {...props} />;
+  return <Loading inline label={props.e.post.title || 'An event'} />;
 }
 
 /** An event's page, opened from its card. */
-export function EventViewLazy(props: { network: P.Network; event: string; kit: Kit; onBack: () => void }) {
-  const { m, failed } = useChunk();
-  if (m) return <m.EventView {...props} />;
-  return <section class="pane">{failed ? <props.kit.Empty icon="alert" title="Could not load the event">Check the connection to the hub, then try again.</props.kit.Empty> : <props.kit.Loading fill />}</section>;
+export function EventViewLazy(props: { network: P.Network; event: string; onBack: () => void }) {
+  const { mod, failed, retry } = chunk.use();
+  if (mod) return <mod.EventView {...props} />;
+  return (
+    <section class="pane">
+      {failed ? (
+        <Empty icon="alert" title="Could not load the event">
+          Check the connection to the hub, then try again.
+          <div style="margin-top: 12px">
+            <button class="btn" onClick={retry}>
+              Try again
+            </button>
+          </div>
+        </Empty>
+      ) : (
+        <Loading fill />
+      )}
+    </section>
+  );
 }

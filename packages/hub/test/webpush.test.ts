@@ -195,8 +195,8 @@ describe('push servers, allowed from the app', () => {
   /** Fake DNS: public names resolve to a public address, *.ts.net and tailnet names to Tailscale's range. */
   const dns: Record<string, string[]> = { 'ntfy.example.net': ['203.0.113.7'], 'ntfy.sh': ['159.203.148.75'], 'ntfy.tail.ts.net': ['100.101.102.103'], 'moves.example.net': ['203.0.113.8'] };
   const lookup = async (h: string) => dns[h] ?? [];
-  const sent: string[] = [];
-  const transport = (async (url: string) => (sent.push(url), new Response('', { status: 201 }))) as unknown as typeof fetch;
+  const sent: { url: string; headers: Headers; init: RequestInit }[] = [];
+  const transport = (async (url: string, init: RequestInit = {}) => (sent.push({ url, headers: new Headers(init.headers), init }), new Response('', { status: 201 }))) as unknown as typeof fetch;
   const make = (env: Record<string, string> = {}) => {
     const svc = new PushService(store, keys, 's', env);
     svc.lookup = lookup;
@@ -260,7 +260,16 @@ describe('push servers, allowed from the app', () => {
     // Allowed means that origin only: not another port, scheme or subdomain.
     for (const other of ['https://ntfy.example.net:8443/up', 'http://ntfy.example.net/up', 'https://x.ntfy.example.net/up']) expect(svc.subscribe(sub(other))).toBeNull();
     expect(await svc.test({ endpoint: e })).toEqual({ ok: true });
-    expect(sent.at(-1)).toBe(e);
+    // Pinned to the checked IP with original Host, TLS SNI, and VAPID aud for the original origin.
+    const last = sent.at(-1)!;
+    expect(last.url).toBe('https://203.0.113.7/upCCC?up=1');
+    expect(last.headers.get('host')).toBe('ntfy.example.net');
+    expect((last.init as any).tls).toEqual({ serverName: 'ntfy.example.net' });
+    expect((last.init as any).proxy).toBe(false);
+    expect(last.init.credentials).toBe('omit');
+    expect(last.init.redirect).toBe('manual');
+    const jwtPayload = JSON.parse(Buffer.from(last.headers.get('authorization')!.split('.')[1], 'base64url').toString());
+    expect(jwtPayload.aud).toBe('https://ntfy.example.net');
     // Removing it stops sending and forgets the devices on it.
     expect(svc.revoke('https://ntfy.example.net')).toEqual({ ok: true, removed: 1 });
     expect(svc.subscribe(sub(e))).toBeNull();
@@ -288,6 +297,7 @@ describe('push servers, allowed from the app', () => {
 
   test('an allowed public name that later points at a private address is refused at send time', async () => {
     const svc = make();
+    dns['moves.example.net'] = ['203.0.113.8'];
     await svc.approve('https://moves.example.net');
     const e = 'https://moves.example.net/upFFF?up=1';
     svc.subscribe(sub(e), 'Phone');
@@ -298,6 +308,26 @@ describe('push servers, allowed from the app', () => {
     expect(r.error).toContain('private address');
     expect(sent.length).toBe(n);
     svc.revoke('https://moves.example.net');
+    dns['moves.example.net'] = ['203.0.113.8'];
+  });
+
+  test('send pins to the single resolved IP so DNS rebinding between guard and connect cannot hit localhost', async () => {
+    let calls = 0;
+    const svc = make();
+    svc.lookup = async () => (calls++ < 2 ? ['203.0.113.9'] : ['127.0.0.1']);
+    await svc.approve('https://rebind.example.net');
+    const e = 'https://rebind.example.net/upREB?up=1';
+    svc.subscribe(sub(e), 'Phone');
+    const before = sent.length;
+    expect(await svc.test({ endpoint: e })).toEqual({ ok: true });
+    expect(calls).toBe(2); // once in approve(), once in guard()
+    expect(sent.length).toBe(before + 1);
+    expect(sent.at(-1)!.url).toBe('https://203.0.113.9/upREB?up=1');
+    expect(sent.at(-1)!.headers.get('host')).toBe('rebind.example.net');
+    // Subsequent push after DNS rebinds is refused.
+    expect((await svc.test({ endpoint: e })).ok).toBe(false);
+    expect(sent.length).toBe(before + 1);
+    svc.revoke('https://rebind.example.net');
   });
 
   test('DITHER_PUSH_RELAYS servers are listed and cannot be removed from the app', () => {

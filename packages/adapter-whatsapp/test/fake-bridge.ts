@@ -2,7 +2,7 @@
  * Stands in for bridge/main.go in the adapter tests: same JSON lines on stdin/stdout, no WhatsApp.
  *
  * The test drives it over a Unix socket ($FAKE_WA_SOCK): every command the adapter sends is copied
- * there as {cmd}, and the test can send {emit: event}, {result: {op, value}} (the answer to an op),
+ * there as {cmd}, and the test can send {emit: event | event[]}, {result: {op, value}} (the answer to an op),
  * {error: {op, message}} or {exit: code}. A message with an ack number is answered {ack} once it has taken effect.
  *
  * Built-in behaviour: prints ready; `connect` prints connected when $FAKE_WA_LOGGED_IN=1, else a QR
@@ -39,7 +39,7 @@ await Bun.connect({
       while ((nl = ctlBuf.indexOf('\n')) >= 0) {
         const msg = JSON.parse(ctlBuf.slice(0, nl));
         ctlBuf = ctlBuf.slice(nl + 1);
-        if (msg.emit) out(msg.emit);
+        if (msg.emit) for (const ev of Array.isArray(msg.emit) ? msg.emit : [msg.emit]) out(ev);
         if (msg.result) results[msg.result.op] = msg.result.value;
         if (msg.error) errors[msg.error.op] = msg.error.message;
         if (msg.exit !== undefined) process.exit(msg.exit);

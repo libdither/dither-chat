@@ -106,7 +106,8 @@ stays unread, and its alert, its boost and its importance stop counting there
 
 A push the hub decided against for a message triage sent on (`activity.skipped` in `notify.ts`,
 [notifications.md](notifications.md#one-notification-per-conversation)): `watched`, its chat was open at its newest
-message on a computer in use; `capped`, a silent Conversation within its chat's ten minutes. The message, the
+message on a computer in use; `capped`, a silent Conversation within its chat's ten minutes; `read`, the conversation
+was already read past the message before delivery ran; `stale`, the message was older than 24 hours by its own time. The message, the
 conversation, `why` and when: count them with `SELECT why, COUNT(*) FROM push_skip WHERE at >= ? GROUP BY why`. Kept
 for the log's retention and deleted with it; nothing is kept while the log is off.
 

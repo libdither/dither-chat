@@ -16,6 +16,148 @@
   font-weight: 700;
   color: var(--text);
 }
+.approval-structured {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--text-faint) 7%, var(--bg));
+}
+.approval-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.approval-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  font-weight: 600;
+  background: color-mix(in oklab, var(--text-faint) 16%, transparent);
+  color: var(--text);
+}
+.approval-pill.mono {
+  font-family: var(--mono);
+  font-weight: 500;
+}
+.approval-pill.repo {
+  font-family: var(--mono);
+  font-weight: 500;
+  color: var(--text-dim);
+}
+.approval-pill.host {
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+.approval-pill.ci-ok {
+  background: color-mix(in oklab, #2e9e5b 18%, transparent);
+  color: #2e9e5b;
+}
+.approval-pill.ci-failed {
+  background: color-mix(in oklab, var(--danger) 18%, transparent);
+  color: var(--danger);
+}
+.approval-pill.ci-pending {
+  background: color-mix(in oklab, #c98a1a 18%, transparent);
+  color: #c98a1a;
+}
+.approval-pill.vc-op {
+  background: color-mix(in oklab, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.approval-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.approval-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.approval-commits {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.approval-commit-subject {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.approval-sha {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-dim);
+}
+.approval-commit-details {
+  margin: 3px 0 0;
+  padding-left: 14px;
+  color: var(--text-dim);
+  line-height: 1.4;
+}
+.approval-files-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+.approval-files {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: 12px/1.4 var(--mono);
+}
+.approval-files li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.approval-file-path {
+  overflow-wrap: anywhere;
+}
+.approval-file-stat {
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+.approval-vc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.approval-vc-memo {
+  font-size: 14px;
+  font-weight: 700;
+}
+.approval-vc-limit {
+  margin-left: auto;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.approval-virtual-card.is-sensitive {
+  border-color: color-mix(in oklab, var(--danger) 40%, var(--border));
+}
+.approval-vc-reason {
+  color: var(--text);
+  line-height: 1.4;
+}
 .approval-body,
 .approval-payload pre {
   margin: 0;
@@ -31,6 +173,7 @@
 .approval-payload summary {
   cursor: pointer;
   color: var(--text-dim);
+  font-size: 12px;
 }
 .approval-payload pre {
   margin-top: 6px;

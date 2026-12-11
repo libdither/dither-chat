@@ -270,7 +270,7 @@ What the app is doing with the hub goes in the room the "Inbox" title leaves (`u
 | A catch-up taking longer than 180 ms (on a relaunch it rarely does) | a small turning orb, "Catching up…", then "14 new · up to date" or "Up to date" for 1.6 s |
 | The hub out of reach (the notice above) | the logo's amber orb, "Offline", "since 6:01 PM · next try 3 s" (or "saved 6:01 PM" before this page ever reached the hub); a tap tries at once. Short of room (a phone's list beside a page) "since" goes, and the rail's orb still tells it |
 | The hub restarting ([above](#the-client-packageswebsrcstatets)) | "Hub restarting", "back in about 9 s" (or the seconds so far, before it knows a usual time), then "Hub updated" or "Hub restarted · up to date" |
-| A new version of the app, reloaded from its pill | "New version · up to date" once caught up |
+| A new version of the app waiting or switching (`update.ts`, `Offline.tsx`) | "New version · ~3.2 s" (or "ready" before the first timed switch, tapping opens the update popover in the same slots as the offline indicator); while switching, a turning orb and thin progress line ("Switching version…", "Reloading…", "Finishing update…"), then "New version · 1.2 s · up to date" once caught up |
 
 A first start with nothing kept is the loading screen: its orb fills from the bottom as the bootstrap's bytes come
 (the hub says the unpacked size in `x-uncompressed-length`, `compress.ts`), "Downloading your inbox · 1.2 of 4.0 MB",
@@ -294,7 +294,7 @@ messages still have their small orb at the top). Out of reach of the hub, none o
 
 ## A bad link
 
-Taking the network away and giving it back (verify-sync.ts, verify-offline.ts) is the easy case: every request fails at
+Taking the network away and giving it back (`scripts/manual/verify-sync.ts`, `scripts/verify-offline.ts`) is the easy case: every request fails at
 once. A phone meets worse: a connection that stays open and carries nothing (it slept, it switched networks, a NAT
 forgot the mapping), requests that hang rather than fail, a link that drops every few seconds, and a slow link full of a
 download. `scripts/verify-link.ts` puts a TCP proxy between the page and a demo hub (`scripts/link-proxy.ts`) that can
@@ -380,7 +380,7 @@ Against 809 KB every time before. Most of a longer delta is the inbox list, whic
 
 In headless Chromium at 4x CPU throttling against the copy: a full bootstrap took 385 ms from request to the data
 being applied, 231 ms of it parsing and applying (and then the whole app rendered again); a resume after a 3.6 s drop
-took 17 ms from the network coming back to the data being current, for a 332-byte answer. In `verify-sync.ts` on a demo
+took 17 ms from the network coming back to the data being current, for a 332-byte answer. In `scripts/manual/verify-sync.ts` on a demo
 hub, a message sent while the browser was offline was on screen 100 ms after the network came back.
 
 ## The snapshot's version
@@ -428,19 +428,20 @@ position from before them, and checks each one caught up from where it was kept 
 ## Verifying
 
 - `bun test packages/hub/test/sync.test.ts`
-- `bun scripts/verify-sync.ts <demo hub> [--restart "<command that restarts it>"]`, in a browser: a short drop shows
+- `bun scripts/manual/verify-sync.ts <demo hub> [--restart "<command that restarts it>"]`, in a browser: a short drop shows
   nothing and costs one delta; a message sent meanwhile appears from it; a long drop shows the notice and it goes; a
   send without the hub waits and goes out once; a cold start from the snapshot resumes with a delta; pages opened before
   it are kept, open without the hub at once, and are caught up with a delta when it is back; and a restarted hub is
   caught up from its journal.
-- `bun scripts/verify-sends.ts <demo hub> --stop "<cmd>" --start "<cmd>"`: the hub answers a send with its row at
+- `bun scripts/manual/verify-sends.ts <demo hub> --stop "<cmd>" --start "<cmd>"`: the hub answers a send with its row at
   once, and the row names the message; one send is one message, two identical sends stay two; with the answers held
   back on a slow link, never two on screen; and a send made with the hub stopped survives a reload and goes out once
   when it is back. `bun test packages/hub/test/sendqueue.test.ts` for [the send queue](#the-send-queue) (order behind a
   slow send, repeats across a restart, a restart mid-send, blocking heads, holds, the countdown under a fake clock,
   older callers); `bun test packages/hub/test/hardening.test.ts` for each way an outcome is lost (504 `unsure`, never
   sent twice); `bun test packages/web/test/sendrows.test.ts packages/web/test/outbox.test.ts` for the marks, the
-  handover from device copy to hub row, the held line and its countdown, and what a failed POST becomes.
+  handover from device copy to hub row, the held line and its countdown, and what a failed POST becomes; and
+  `bun scripts/verify-offline.ts` / `bun scripts/verify-link.ts` end to end in headless Chromium.
 - `bun scripts/measure-sync.ts <hub> [--open N]` for the table above.
 - `bun scripts/verify-link.ts` for [a bad link](#a-bad-link): starts its own demo hub and proxy, and prints the numbers
   in that section's table. `bun test packages/web/test/hedged.test.ts` for giving up and asking again.

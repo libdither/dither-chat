@@ -1,4 +1,4 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["src", "../protocol/src"]
+  "include": ["src", "test", "../protocol/src"]
 }

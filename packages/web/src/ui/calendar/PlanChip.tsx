@@ -1,13 +1,9 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-/** @jsxFrag Fragment */
 /**
  * The card for a plan under the message that named its time (docs/calendar.md): a suggestion to add, what is on your
  * calendar, a move or a cancellation the chat made since. Its buttons answer the calendar through the hub
  * (/calendar/api/proposals/:id/accept|dismiss), show the answer at once, and the `plans` event that follows settles it.
  */
-// Classic JSX (the pragmas above): preact's own `h`, so this chunk needs no jsx-runtime chunk split off the app's start.
-import { Fragment, h, type ComponentChildren } from 'preact';
+import type { ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import { calendarAt, patchPlan, planWhen, type Chip } from '../../plans.ts';

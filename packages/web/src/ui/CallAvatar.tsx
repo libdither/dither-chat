@@ -30,7 +30,7 @@ interface CallMarkProps {
 }
 
 /** Someone a mark can be worked out for: a call's participant, or a voice channel's member (no speaking known). */
-type MarkPerson = Pick<P.CallParticipant, 'id'> & Partial<Pick<P.CallParticipant, 'muted' | 'deafened' | 'speaking' | 'serverMuted' | 'serverDeafened' | 'stage' | 'localMute'>>;
+type MarkPerson = Pick<P.CallParticipant<P.HubId>, 'id'> & Partial<Pick<P.CallParticipant<P.HubId>, 'muted' | 'deafened' | 'speaking' | 'serverMuted' | 'serverDeafened' | 'stage' | 'localMute'>>;
 
 /** The marks for a person: in `call` (the call you're in) when given, else from what a voice channel says of them. */
 export function callMarks(call: ActiveCall | null, p: MarkPerson): CallMarkProps {

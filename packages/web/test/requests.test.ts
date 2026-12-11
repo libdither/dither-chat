@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { accountLine, canRemove, peopleFilters, confirmNext, groupRequests, heldRequest, identityRef, linkRows, linkSinceLine, messageRequestNote, nameMatches, profileLinks, relation, removeQuestion, requestLine, requestsRow, sentence, sortLinkRows, talkedLine, targetMembers } from '../src/requests.ts';
+import { accountLine, approverNotice, approverNoticeText, canRemove, peopleFilters, confirmNext, groupRequests, heldRequest, identityRef, isCollapsedRequest, linkRows, linkSinceLine, mergeRequestFeed, messageRequestNote, nameMatches, profileLinks, relation, removeQuestion, requestLine, requestPastLine, requestsChatSummary, requestsRow, resolutionLabel, sentence, sortLinkRows, talkedLine, targetMembers } from '../src/requests.ts';
 import { identityPeer } from '../src/direct.ts';
 
 const req = (id: string, kind: P.RequestView['kind'], ts: number, x: Partial<P.RequestView> = {}): P.RequestView => ({
@@ -97,6 +97,38 @@ test('which account it came to, plainly', () => {
   // A label that only names the network says nothing more.
   expect(accountLine('telegram', 'Telegram')).toBe('to your Telegram account');
   expect(accountLine('signal', null)).toBe('to your Signal account');
+  expect(accountLine('signal', 'personal', 'on')).toBe('on your Signal account personal');
+});
+
+test('who else can accept or decline a group join request', () => {
+  const names: Record<string, string> = { a: 'Alice', b: 'Priya', c: 'Sam', d: 'Theo' };
+  const nameOf = (id: string) => names[id] ?? id;
+  const join = (x: Partial<P.RequestView> = {}) => req('j', 'join', 1, { network: 'signal', answers: ['accept', 'decline'], ...x });
+
+  // Omitted (network did not say) or non-join request: nothing shown.
+  expect(approverNotice(join())).toBeNull();
+  expect(approverNotice(req('f', 'friend', 1, { otherApprovers: ['a'] }))).toBeNull();
+
+  // Only you can answer.
+  expect(approverNoticeText(join({ otherApprovers: [] }), nameOf)).toBe('You’re the only admin here.');
+  expect(approverNoticeText(join({ network: 'matrix', otherApprovers: [] }), nameOf)).toBe('You’re the only moderator here.');
+
+  // Named other admins (1, 2, 3, and capped with overflow).
+  expect(approverNoticeText(join({ otherApprovers: ['a'] }), nameOf)).toBe('Alice can also accept or decline.');
+  expect(approverNoticeText(join({ otherApprovers: ['a', 'b'] }), nameOf)).toBe('Alice and Priya can also accept or decline.');
+  expect(approverNoticeText(join({ otherApprovers: ['a', 'b', 'c'] }), nameOf)).toBe('Alice, Priya and Sam can also accept or decline.');
+  expect(approverNoticeText(join({ otherApprovers: ['a', 'b', 'c', 'd'] }), nameOf)).toBe('Alice, Priya, Sam and 1 other admin can also accept or decline.');
+  expect(approverNoticeText(join({ otherApprovers: ['a', 'b', 'c'], otherApproverCount: 8 }), nameOf)).toBe('Alice, Priya, Sam and 5 other admins can also accept or decline.');
+
+  // Count-only (no named identities) and accept-only answers.
+  expect(approverNoticeText(join({ otherApprovers: [], otherApproverCount: 1 }), nameOf)).toBe('1 other admin can also accept or decline.');
+  expect(approverNoticeText(join({ otherApprovers: [], otherApproverCount: 4 }), nameOf)).toBe('4 other admins can also accept or decline.');
+  expect(approverNoticeText(join({ answers: ['accept'], otherApprovers: ['a'] }), nameOf)).toBe('Alice can also accept.');
+
+  // Matrix knocks for rooms you do not moderate (forOthers): no "also", and silent if none known.
+  expect(approverNotice(join({ network: 'matrix', forOthers: true, answers: [], otherApprovers: [] }))).toBeNull();
+  expect(approverNoticeText(join({ network: 'matrix', forOthers: true, answers: [], otherApprovers: ['a', 'b'] }), nameOf)).toBe('Alice and Priya can accept or decline.');
+  expect(approverNoticeText(join({ network: 'matrix', forOthers: true, answers: [], otherApprovers: [], otherApproverCount: 3 }), nameOf)).toBe('3 moderators can accept or decline.');
 });
 
 test("the confirm step reads right after either of Discord's warnings and after its confirm sentence", () => {
@@ -204,4 +236,62 @@ test("People's chips: chats, and each kind of list an account here keeps", () =>
   expect(ids(peopleFilters([acc('x', 'x', ['profile'])]))).toEqual(['chats', 'friend', 'following']);
   // No account keeps a list: no chips at all.
   expect(peopleFilters([acc('d', 'discord', ['connect']), acc('m', 'matrix', ['relationships'])])).toEqual([]);
+});
+
+test('chat-style request feed: summary, collapsed rows, past lines, and chronological merge', () => {
+  const names: Record<string, string> = { idn_a: 'Alice', idn_b: 'Bob', idn_c: 'Cara' };
+  const nameOf = (id: string | null) => (id ? (names[id] ?? 'Someone') : 'Someone');
+
+  // Empty open + empty history -> no row.
+  expect(requestsChatSummary([], null, nameOf)).toBeNull();
+  expect(requestsChatSummary([], { lastAt: null, total: 0, latest: null }, nameOf)).toBeNull();
+
+  // Caught up with history -> stays ranked with latest resolution preview.
+  const closed = req('a', 'friend', 100, { resolution: 'accepted', resolvedAt: 200 });
+  expect(requestsChatSummary([], { lastAt: 200, total: 3, latest: closed }, nameOf)).toEqual({
+    waiting: 0,
+    spam: 0,
+    total: 3,
+    lastAt: 200,
+    lastWaitingAt: null,
+    preview: 'Accepted · Alice',
+    names: [],
+  });
+
+  // Open non-spam + spam -> waiting count excludes spam, preview mentions both.
+  const openPlain = req('b', 'invite', 300);
+  const openSpam = req('c', 'friend', 400, { spam: true });
+  expect(requestsChatSummary([openPlain, openSpam], { lastAt: 200, total: 5, latest: closed }, nameOf)).toEqual({
+    waiting: 1,
+    spam: 1,
+    total: 5,
+    lastAt: 400,
+    lastWaitingAt: 300,
+    preview: 'Bob · 1 filed as spam',
+    names: ['Bob'],
+  });
+
+  // Collapsed rules & labels.
+  expect(isCollapsedRequest(openPlain)).toBe(false);
+  expect(isCollapsedRequest(openSpam)).toBe(true);
+  expect(isCollapsedRequest(closed)).toBe(true);
+  expect(isCollapsedRequest(req('d', 'join', 50, { forOthers: true }))).toBe(true);
+  expect(resolutionLabel(closed)).toBe('Accepted');
+  expect(resolutionLabel(req('d', 'join', 50, { resolution: 'gone' }))).toBe('Closed elsewhere');
+  expect(resolutionLabel(req('d', 'join', 50, { resolution: 'gone', forOthers: true }))).toBe('Closed');
+  expect(requestPastLine(req('a', 'friend', 0))).toBe('asked to be friends');
+  expect(requestPastLine(req('a', 'join', 0, { target: { kind: 'conversation', id: null, name: 'Climbing crew', members: 5 } }))).toBe('asked to join Climbing crew');
+
+  // Chronological merge preserves preview from history, lets open win, and applies local optimistic resolution.
+  const histMsg = req('m1', 'message', 150, { preview: 'hi there' });
+  const merged = mergeRequestFeed(
+    [req('m1', 'message', 150)],
+    [req('b', 'invite', 300), histMsg, closed],
+    new Map([['b', { resolution: 'declined', resolvedAt: 350 }]]),
+  );
+  expect(merged.map((r) => [r.id, r.resolution ?? 'open', r.preview ?? null])).toEqual([
+    ['a', 'accepted', null],
+    ['m1', 'open', 'hi there'],
+    ['b', 'declined', null],
+  ]);
 });

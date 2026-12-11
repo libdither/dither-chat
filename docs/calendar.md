@@ -133,8 +133,8 @@ time a plan shows.
 |---|---|
 | `DITHER_CALENDAR_URL` | read once, by the first start with calendar accounts: the address its calendar account gets, `http://127.0.0.1:8470` by default on a real hub; `off` or empty adds none. A `--demo` hub never has a calendar, whatever it says, so `check:boot`, `verify-perf` and the verify scripts never reach a live calendar |
 
-A script that starts a hub without `--demo` sets `DITHER_CALENDAR_URL=off` (verify-e2ee, verify-accounts-matrix,
-verify-telegram-approve), so its fresh data dir gets no calendar account. The calendar side needs
+A script that starts a hub without `--demo` sets `DITHER_CALENDAR_URL=off` (`scripts/manual/verify-e2ee.ts`,
+`scripts/manual/verify-accounts-matrix.ts`, `scripts/manual/verify-telegram-approve.ts`), so its fresh data dir gets no calendar account. The calendar side needs
 `DITHER_CALENDAR_REMINDERS=1` to post reminders, and its `chat.hubUrl` pointing at this hub for the plans and for
 naming people.
 

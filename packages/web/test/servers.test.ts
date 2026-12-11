@@ -74,5 +74,5 @@ test('normalizePlaceInvite, inviteUrlOfRef and frozen sendBlocker', () => {
   expect(normalizePlaceInvite('discord', 'bad space!!')).toBeNull();
   expect(normalizePlaceInvite('matrix', '#nixos:nixos.org')?.url).toBe('https://matrix.to/#/%23nixos%3Anixos.org');
   expect(inviteUrlOfRef(parseAdd('https://discord.gg/pixelart')[0]!)).toBe('https://discord.gg/pixelart');
-  expect(sendBlocker({ network: 'discord', frozen: { at: 1, accountId: null, reason: 'left' } }, undefined)).toMatch(/Read-only archive/);
+  expect(sendBlocker({ network: 'discord', encrypted: false, variant: 'text', frozen: { at: 1, accountId: null, reason: 'left' } }, undefined)).toMatch(/Read-only archive/);
 });

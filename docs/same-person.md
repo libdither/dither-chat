@@ -12,7 +12,7 @@ Code: `packages/hub/src/matches.ts` (the engine), `matches-worker.ts` (runs it o
 `samepeople.ts` (`SameMatches`: the list, decisions, merging, jev; `ProfileCollector`: collecting profiles),
 `packages/protocol/src/matches.ts` (the types), `packages/web/src/same/` (the page, picture hashing, the review's
 merge sets), `packages/web/src/ui/SameBox.tsx` (the profile card). Tests: `packages/hub/test/matches.test.ts`,
-`packages/web/test/same.test.ts`; end to end, `scripts/verify-same-person.ts`.
+`packages/web/test/same.test.ts`; end to end, `scripts/manual/verify-same-person.ts`.
 
 ## A side
 
@@ -110,11 +110,12 @@ read, and asked again only when that changes. Nothing goes to a hosted service. 
 
 ## Running
 
-A run reads the database on a connection of its own in a worker, so the hub's thread never waits; it writes nothing.
-It runs when the list is first asked for, when it is older than 15 minutes, a few seconds after a merge or a decision
-(several clicks make one run; a merge or split from a profile or the details panel counts too), and from the page's
-refresh button. On a copy of a large hub it takes about a second. Until the next run, the list it hands out leaves out
-any pair that has become one person since, or whose side was merged away.
+A run reads the database on a connection of its own in a worker, so the hub's thread never waits; the hub persists the
+last run and its incremental chat-history and interaction-tie rollups in `rollup_cache`, so restarts hydrate immediately
+and subsequent runs scan only new messages and reactions past the last watermark. It runs when the list is first asked
+for, when it is older than 15 minutes, a few seconds after a merge or a decision (several clicks make one run; a merge
+or split from a profile or the details panel counts too), and from the page's refresh button. Until the next run, the
+list it hands out leaves out any pair that has become one person since, or whose side was merged away.
 
 **Pictures.** The browser hashes profile pictures into 64-bit difference hashes (`picture_hash` via
 `GET/POST /api/matches/pictures`, skipping mostly flat letter pictures with fewer than 12 bits set). In addition,
@@ -144,10 +145,7 @@ Merging a pair or group removes the card optimistically while the hub saves it (
 over 90%…** sends all ticked groups in one batched request (`{ batches }`). Every merge and Not the same / Later
 decision can be undone from its toast, the header **Undo** button, or `Ctrl+Z` / `⌘Z`.
 
-To see it on a bigger world: `DITHER_DEMO_SCENARIO=crowd bun run hub -- --demo --adversarial --data <temp dir>
---port <port>`, then `bun scripts/shots-same-person.ts http://127.0.0.1:<port> <dir>`, which hashes the pictures,
-prints every pair with its evidence and takes screenshots of the page and the graph (docs/deploy.md, "Demo and test
-hubs").
+To see it on a bigger world, start a crowd demo hub with `DITHER_DEMO_SCENARIO=crowd bun run hub -- --demo --adversarial --data <temp dir> --port <port>` and open `#/people/same` (docs/deploy.md, "Demo and test hubs").
 
 To benchmark changes offline against already-merged multi-network people (held-out cross-validation, ablations, and
 missed-pair headroom — printing aggregate counts and scores only): `bun scripts/match-eval.ts --db <copy of hub.sqlite>

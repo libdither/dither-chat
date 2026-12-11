@@ -39,8 +39,8 @@
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px 12px;
-        padding: 8px 12px;
+        gap: 6px 10px;
+        padding: 7px 12px;
         background: var(--bar);
         border-bottom: 1px solid var(--border);
         flex-shrink: 0;
@@ -58,38 +58,31 @@
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        max-width: 340px;
+        max-width: 320px;
       }
-      .meta-pill {
+      .meta-info {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 11px;
         color: var(--dim);
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        padding: 2px 8px;
         white-space: nowrap;
       }
       .badge {
         font-size: 11px;
         color: var(--accent);
-        background: var(--accent-soft);
-        border: 1px solid rgba(183, 155, 255, 0.3);
-        border-radius: 999px;
-        padding: 2px 8px;
         white-space: nowrap;
       }
       .controls {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
       }
       .seg {
         display: inline-flex;
+        align-items: center;
         background: var(--surface);
         border: 1px solid var(--border);
-        border-radius: 7px;
+        border-radius: 6px;
         padding: 2px;
         gap: 2px;
       }
@@ -101,8 +94,8 @@
         color: var(--dim);
         font: inherit;
         font-size: 12px;
-        padding: 4px 9px;
-        border-radius: 5px;
+        padding: 4px 8px;
+        border-radius: 4px;
         cursor: pointer;
         text-decoration: none;
         white-space: nowrap;
@@ -130,9 +123,31 @@
         border-color: var(--border);
         color: var(--text);
       }
-      button.plain:hover,
+      button.plain:hover:not(:disabled),
       a.btn.plain:hover {
         border-color: #3c4660;
+      }
+      select.vp-select {
+        appearance: auto;
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        font: inherit;
+        font-size: 12px;
+        padding: 4px 6px;
+        height: 27px;
+        cursor: pointer;
+      }
+      select.vp-select:hover {
+        border-color: #3c4660;
+      }
+      button.scale-btn {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        min-width: 72px;
+        justify-content: center;
+        padding: 4px 7px;
       }
       .toggle {
         display: inline-flex;
@@ -143,7 +158,7 @@
         padding: 4px 8px;
         background: var(--surface);
         border: 1px solid var(--border);
-        border-radius: 7px;
+        border-radius: 6px;
         cursor: pointer;
         user-select: none;
       }
@@ -154,8 +169,8 @@
       .routesbar {
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 6px 12px;
+        gap: 2px;
+        padding: 0 12px;
         background: #0e1118;
         border-bottom: 1px solid var(--border);
         overflow-x: auto;
@@ -166,20 +181,27 @@
         color: var(--dim);
         text-transform: uppercase;
         letter-spacing: 0.05em;
-        margin-right: 4px;
+        margin-right: 8px;
+        padding: 6px 0;
       }
       .route-btn {
-        background: var(--surface);
-        border: 1px solid var(--border);
+        background: transparent;
+        border: none;
+        border-bottom: 2px solid transparent;
+        border-radius: 0;
         color: var(--dim);
-        padding: 3px 9px;
-        border-radius: 999px;
+        padding: 6px 10px;
         font-size: 12px;
+      }
+      .route-btn:hover {
+        background: rgba(255, 255, 255, 0.03);
+        color: var(--text);
       }
       .route-btn.active {
         color: var(--text);
-        background: var(--accent-soft);
-        border-color: rgba(183, 155, 255, 0.4);
+        background: transparent;
+        border-color: transparent;
+        border-bottom-color: var(--accent);
       }
       .flip-hint {
         margin-left: auto;
@@ -188,9 +210,41 @@
         gap: 6px;
         font-size: 12px;
         color: var(--dim);
+        padding: 4px 0;
       }
       .flip-hint.show {
         display: inline-flex;
+      }
+      .sync-note {
+        margin-left: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        color: var(--dim);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 2px 7px;
+        white-space: nowrap;
+        max-width: 340px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .sync-note[hidden] {
+        display: none;
+      }
+      .sync-note.diverged {
+        color: var(--before);
+        border-color: rgba(230, 162, 101, 0.45);
+        cursor: pointer;
+      }
+      .sync-note.diverged:hover {
+        background: rgba(230, 162, 101, 0.1);
+      }
+      .sync-note + .flip-hint.show {
+        margin-left: 10px;
       }
       kbd {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -208,7 +262,7 @@
         gap: 8px;
         padding: 8px;
         background: var(--bg);
-        overflow: auto;
+        overflow: hidden;
       }
       .stage.mode-split {
         grid-template-columns: 1fr 1fr;
@@ -228,7 +282,7 @@
         min-height: 0;
         background: #090b0f;
         border: 1px solid var(--border);
-        border-radius: 8px;
+        border-radius: 6px;
         overflow: hidden;
       }
       .pane.hidden {
@@ -260,6 +314,7 @@
         width: 8px;
         height: 8px;
         border-radius: 50%;
+        flex-shrink: 0;
       }
       .dot.before {
         background: var(--before);
@@ -276,6 +331,12 @@
         font-size: 11px;
         color: var(--dim);
       }
+      .pane-size {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        color: var(--dim);
+        white-space: nowrap;
+      }
       .pane-hash {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 11px;
@@ -289,30 +350,56 @@
       .frame-wrap {
         flex: 1;
         min-height: 0;
+        min-width: 0;
         display: flex;
-        justify-content: center;
-        align-items: stretch;
         background: #07080c;
         overflow: auto;
+        position: relative;
       }
-      iframe {
+      .stage.is-scaled .frame-wrap {
+        padding: 12px;
+      }
+      .stage.is-fill .frame-wrap {
+        padding: 0;
+        overflow: hidden;
+      }
+      .frame-stage {
+        position: relative;
+        flex: 0 0 auto;
+        margin: auto;
+        overflow: hidden;
+        background: #0a0b0f;
+        box-sizing: content-box;
+      }
+      .stage.is-fill .frame-stage {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+      }
+      .stage.is-desktop-frame .frame-stage {
+        border-radius: 6px;
+        border: 1px solid #2b3245;
+        box-shadow: 0 12px 36px rgba(0, 0, 0, 0.5);
+      }
+      .stage.is-phone-frame .frame-stage {
+        border-radius: 24px;
+        border: 5px solid #232838;
+        box-shadow: 0 16px 44px rgba(0, 0, 0, 0.55);
+      }
+      .frame-stage iframe {
+        position: absolute;
+        top: 0;
+        left: 0;
         width: 100%;
         height: 100%;
         border: 0;
         background: #0a0b0f;
+        transform-origin: 0 0;
       }
-      .stage.viewport-phone .frame-wrap {
-        align-items: center;
-        padding: 16px;
-      }
-      .stage.viewport-phone iframe {
-        width: 390px;
-        height: 844px;
-        max-height: 100%;
-        flex: 0 0 auto;
-        border-radius: 26px;
-        border: 6px solid #232838;
-        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+      .stage.is-fill .frame-stage iframe {
+        width: 100%;
+        height: 100%;
+        transform: none;
       }
       @media (max-width: 900px) {
         .stage.mode-split {
@@ -327,8 +414,8 @@
       <header class="topbar">
         <div class="brand">
           <span class="title" id="demo-title">dither-chat PR Demo</span>
-          <span class="meta-pill" id="demo-meta" hidden></span>
-          <span class="badge">Static client-side demo · invented data</span>
+          <span class="meta-info" id="demo-meta" hidden></span>
+          <span class="badge">Static demo · invented data</span>
         </div>
         <div class="controls">
           <div class="seg" role="group" aria-label="Layout mode">
@@ -337,10 +424,29 @@
             <button type="button" data-mode="before">Before</button>
             <button type="button" data-mode="after">After</button>
           </div>
-          <div class="seg" role="group" aria-label="Viewport size">
-            <button type="button" data-viewport="desktop">Desktop</button>
-            <button type="button" data-viewport="phone">Phone</button>
+          <div class="seg" role="group" aria-label="Screen type">
+            <button type="button" data-vp-group="full" title="Full-screen desktop monitor">Full</button>
+            <button type="button" data-vp-group="half" title="Half-screen tiled desktop window">Half</button>
+            <button type="button" data-vp-group="phone" title="Phone viewport (390×844)">Phone</button>
+            <button type="button" data-vp-group="fill" title="Fill pane at native 1:1 pixels">Fill</button>
           </div>
+          <select class="vp-select" id="viewport-select" aria-label="Monitor preset">
+            <optgroup label="Full screen">
+              <option value="1440x900">1440×900 · Laptop</option>
+              <option value="1920x1080">1920×1080 · 1080p</option>
+              <option value="2560x1440">2560×1440 · 1440p</option>
+            </optgroup>
+            <optgroup label="Half screen">
+              <option value="960x1020">960×1020 · Half 1080p</option>
+              <option value="1280x1380">1280×1380 · Half 1440p</option>
+              <option value="1280x800">1280×800 · Compact</option>
+            </optgroup>
+            <optgroup label="Other">
+              <option value="phone">390×844 · Phone</option>
+              <option value="fill">Fill pane (1:1)</option>
+            </optgroup>
+          </select>
+          <button type="button" class="plain scale-btn" id="btn-scale" title="Toggle auto-fit scaling vs 100% native pixels">Fit</button>
           <div class="seg" role="group" aria-label="Theme">
             <button type="button" data-theme="dither-dark">Dark</button>
             <button type="button" data-theme="dither-light">Light</button>
@@ -349,15 +455,20 @@
             <input type="checkbox" id="sync-nav" checked />
             Sync nav
           </label>
+          <label class="toggle" title="Mirror clicks, scrolling, and typing on matching controls (skips controls unique to one side)">
+            <input type="checkbox" id="sync-actions" checked />
+            Sync actions
+          </label>
           <button type="button" class="plain" id="btn-reset" title="Reload both demos fresh">Reset</button>
-          <a class="btn plain" id="open-before" href="./before/" target="_blank" rel="noopener">Open Before ↗</a>
-          <a class="btn plain" id="open-after" href="./after/" target="_blank" rel="noopener">Open After ↗</a>
+          <a class="btn plain" id="open-before" href="./before/" target="_blank" rel="noopener">Before ↗</a>
+          <a class="btn plain" id="open-after" href="./after/" target="_blank" rel="noopener">After ↗</a>
         </div>
       </header>
 
       <nav class="routesbar" aria-label="Preset screens">
         <span class="routes-label">Screens</span>
-        <div id="route-buttons" style="display: inline-flex; gap: 6px; align-items: center"></div>
+        <div id="route-buttons" style="display: inline-flex; gap: 2px; align-items: center"></div>
+        <span class="sync-note" id="sync-note" hidden></span>
         <span class="flip-hint" id="flip-hint">
           Showing <strong id="flip-side-label">After</strong> ·
           <button type="button" class="plain" id="btn-flip-now">Flip (<kbd>Space</kbd>)</button>
@@ -365,16 +476,19 @@
         </span>
       </nav>
 
-      <main class="stage mode-split viewport-desktop" id="stage">
+      <main class="stage mode-split" id="stage">
         <section class="pane" id="pane-before">
           <div class="pane-head">
             <span class="dot before"></span>
             <span class="pane-name">Before</span>
             <span class="pane-sha" id="sha-before"></span>
+            <span class="pane-size" id="size-before"></span>
             <span class="pane-hash" id="hash-before"></span>
           </div>
-          <div class="frame-wrap">
-            <iframe id="frame-before" title="Before demo"></iframe>
+          <div class="frame-wrap" id="wrap-before">
+            <div class="frame-stage" id="stage-before">
+              <iframe id="frame-before" title="Before demo"></iframe>
+            </div>
           </div>
         </section>
         <section class="pane" id="pane-after">
@@ -382,10 +496,13 @@
             <span class="dot after"></span>
             <span class="pane-name">After</span>
             <span class="pane-sha" id="sha-after"></span>
+            <span class="pane-size" id="size-after"></span>
             <span class="pane-hash" id="hash-after"></span>
           </div>
-          <div class="frame-wrap">
-            <iframe id="frame-after" title="After demo"></iframe>
+          <div class="frame-wrap" id="wrap-after">
+            <div class="frame-stage" id="stage-after">
+              <iframe id="frame-after" title="After demo"></iframe>
+            </div>
           </div>
         </section>
       </main>
@@ -393,39 +510,182 @@
 
     <script>
       (() => {
+        const VIEWPORTS = {
+          '1440x900': { group: 'full', w: 1440, h: 900, kind: 'desktop' },
+          '1920x1080': { group: 'full', w: 1920, h: 1080, kind: 'desktop' },
+          '2560x1440': { group: 'full', w: 2560, h: 1440, kind: 'desktop' },
+          '960x1020': { group: 'half', w: 960, h: 1020, kind: 'desktop' },
+          '1280x1380': { group: 'half', w: 1280, h: 1380, kind: 'desktop' },
+          '1280x800': { group: 'half', w: 1280, h: 800, kind: 'desktop' },
+          phone: { group: 'phone', w: 390, h: 844, kind: 'phone' },
+          fill: { group: 'fill', w: null, h: null, kind: 'fill' },
+        };
+
+        const VIEWPORT_ALIASES = {
+          desktop: '1440x900',
+          full: '1440x900',
+          laptop: '1440x900',
+          '1080p': '1920x1080',
+          '1440p': '2560x1440',
+          half: '960x1020',
+          'half-1080p': '960x1020',
+          'half-1440p': '1280x1380',
+          compact: '1280x800',
+          phone: 'phone',
+          fill: 'fill',
+        };
+
+        function resolveViewportKey(raw) {
+          if (!raw) return '1440x900';
+          const key = String(raw).trim().toLowerCase();
+          if (VIEWPORTS[key]) return key;
+          if (VIEWPORT_ALIASES[key]) return VIEWPORT_ALIASES[key];
+          const m = /^(\d{3,4})x(\d{3,4})$/.exec(key);
+          if (m) {
+            const w = Math.max(320, Math.min(3840, Number(m[1])));
+            const h = Math.max(400, Math.min(2160, Number(m[2])));
+            const customKey = `${w}x${h}`;
+            VIEWPORTS[customKey] = {
+              group: w <= 480 ? 'phone' : w <= 1280 ? 'half' : 'full',
+              w,
+              h,
+              kind: w <= 480 ? 'phone' : 'desktop',
+            };
+            return customKey;
+          }
+          return '1440x900';
+        }
+
         const params = new URLSearchParams(location.search);
         const stage = document.getElementById('stage');
         const paneBefore = document.getElementById('pane-before');
         const paneAfter = document.getElementById('pane-after');
+        const wrapBefore = document.getElementById('wrap-before');
+        const wrapAfter = document.getElementById('wrap-after');
+        const stageBefore = document.getElementById('stage-before');
+        const stageAfter = document.getElementById('stage-after');
         const frameBefore = document.getElementById('frame-before');
         const frameAfter = document.getElementById('frame-after');
+        const sizeBefore = document.getElementById('size-before');
+        const sizeAfter = document.getElementById('size-after');
+        const vpSelect = document.getElementById('viewport-select');
+        const scaleBtn = document.getElementById('btn-scale');
         const syncCheckbox = document.getElementById('sync-nav');
+        const syncActionsCheckbox = document.getElementById('sync-actions');
+        const syncNote = document.getElementById('sync-note');
         const routeContainer = document.getElementById('route-buttons');
         const flipHint = document.getElementById('flip-hint');
         const flipSideLabel = document.getElementById('flip-side-label');
         const openBefore = document.getElementById('open-before');
         const openAfter = document.getElementById('open-after');
 
+        const initialVp = resolveViewportKey(params.get('viewport'));
+        const lastByGroup = {
+          full: VIEWPORTS[initialVp].group === 'full' ? initialVp : '1440x900',
+          half: VIEWPORTS[initialVp].group === 'half' ? initialVp : '960x1020',
+          phone: 'phone',
+          fill: 'fill',
+        };
+
+        const syncParam = (params.get('sync') || '').toLowerCase();
+        const initialSyncNav = syncParam === 'none' ? false : params.get('syncNav') !== '0';
+        const initialSyncActions =
+          syncParam === 'none' || syncParam === 'nav' ? false : params.get('syncActions') !== '0';
+
         const state = {
           sides: ['before', 'after'],
-          mode: params.get('mode') || 'split',
-          viewport: params.get('viewport') === 'phone' ? 'phone' : 'desktop',
+          mode: ['split', 'flip', 'before', 'after'].includes(params.get('mode') || '') ? params.get('mode') : 'split',
+          viewport: initialVp,
+          scaleMode: params.get('scale') === '1' || params.get('scale') === '100' ? '100' : 'fit',
           theme: params.get('theme') === 'dither-light' ? 'dither-light' : 'dither-dark',
           route: params.get('route') || '#/inbox',
           flipShowing: 'after',
-          syncNav: true,
+          syncNav: initialSyncNav,
+          syncActions: initialSyncActions,
         };
 
         function normalizeHash(h) {
           if (!h) return '#/inbox';
           return h.startsWith('#') ? h : '#' + h;
         }
+        function screenKeyOfHash(raw) {
+          const h = normalizeHash(raw);
+          const qIdx = h.indexOf('?');
+          const base = (qIdx >= 0 ? h.slice(0, qIdx) : h).replace(/\/+$/, '') || '#/inbox';
+          const query = qIdx >= 0 ? h.slice(qIdx + 1) : '';
+          if (base === '#/inbox' && /(?:^|&)mail=/.test(query)) return '#/mail';
+          return base;
+        }
         state.route = normalizeHash(state.route);
 
-        function frameUrl(side, hash) {
+        const paneHash = { before: state.route, after: state.route };
+        let lastActiveSide = 'after';
+        let reloadEpoch = 0;
+        let layoutRaf = 0;
+        let pendingNavSync = null;
+        let divergedState = null;
+        let syncNoteTimer = 0;
+
+        function setSyncNote(text, opts = {}) {
+          if (syncNoteTimer) {
+            clearTimeout(syncNoteTimer);
+            syncNoteTimer = 0;
+          }
+          if (!text) {
+            syncNote.hidden = true;
+            syncNote.textContent = '';
+            syncNote.classList.remove('diverged');
+            syncNote.title = '';
+            return;
+          }
+          syncNote.hidden = false;
+          syncNote.textContent = text;
+          syncNote.classList.toggle('diverged', Boolean(opts.diverged));
+          syncNote.title = opts.title || text;
+          if (opts.autoHideMs) {
+            syncNoteTimer = setTimeout(() => {
+              syncNoteTimer = 0;
+              if (divergedState) {
+                renderDivergedNote();
+              } else {
+                setSyncNote('');
+              }
+            }, opts.autoHideMs);
+          }
+        }
+
+        function renderDivergedNote() {
+          if (!divergedState) {
+            setSyncNote('');
+            return;
+          }
+          const missingSide = divergedState.to === 'before' ? 'Before' : 'After';
+          setSyncNote(`Route diverged (not in ${missingSide})`, {
+            diverged: true,
+            title: `${missingSide} stayed on ${divergedState.actual} instead of ${divergedState.expected}. Click to re-sync to ${divergedState.expected}.`,
+          });
+        }
+
+        function clearDivergence() {
+          if (!divergedState) return;
+          divergedState = null;
+          setSyncNote('');
+        }
+
+        function ensureSelectOption(vpKey) {
+          if ([...vpSelect.options].some((o) => o.value === vpKey)) return;
+          const opt = document.createElement('option');
+          opt.value = vpKey;
+          opt.textContent = `${vpKey} · Custom`;
+          vpSelect.appendChild(opt);
+        }
+
+        function frameUrl(side, hash, epoch = 0) {
           const u = new URL(`./${side}/`, location.href);
           u.searchParams.set('side', side);
           u.searchParams.set('theme', state.theme);
+          if (!state.syncActions) u.searchParams.set('syncActions', '0');
+          if (epoch > 0) u.searchParams.set('r', String(epoch));
           u.hash = normalizeHash(hash);
           return u.href;
         }
@@ -434,14 +694,109 @@
           const u = new URL(location.href);
           u.searchParams.set('mode', state.mode);
           u.searchParams.set('viewport', state.viewport);
+          if (state.scaleMode === '100') u.searchParams.set('scale', '1');
+          else u.searchParams.delete('scale');
+          if (!state.syncNav) u.searchParams.set('syncNav', '0');
+          else u.searchParams.delete('syncNav');
+          if (!state.syncActions) u.searchParams.set('syncActions', '0');
+          else u.searchParams.delete('syncActions');
+          u.searchParams.delete('sync');
           u.searchParams.set('theme', state.theme);
           u.searchParams.set('route', state.route);
           history.replaceState(null, '', u.pathname + u.search);
         }
 
         function updateOpenLinks() {
-          openBefore.href = frameUrl('before', state.route);
-          openAfter.href = frameUrl('after', state.route);
+          openBefore.href = frameUrl('before', paneHash.before);
+          openAfter.href = frameUrl('after', paneHash.after);
+        }
+
+        function layoutFrames() {
+          layoutRaf = 0;
+          const vp = VIEWPORTS[state.viewport] || VIEWPORTS['1440x900'];
+
+          if (vp.kind === 'fill' || !vp.w || !vp.h) {
+            for (const [st, fr] of [
+              [stageBefore, frameBefore],
+              [stageAfter, frameAfter],
+            ]) {
+              st.style.width = '';
+              st.style.height = '';
+              fr.style.width = '';
+              fr.style.height = '';
+              fr.style.transform = '';
+            }
+            const bw = Math.round(wrapBefore.clientWidth);
+            const bh = Math.round(wrapBefore.clientHeight);
+            const aw = Math.round(wrapAfter.clientWidth);
+            const ah = Math.round(wrapAfter.clientHeight);
+            sizeBefore.textContent = bw && bh ? `${bw}×${bh}` : '';
+            sizeAfter.textContent = aw && ah ? `${aw}×${ah}` : '';
+            scaleBtn.textContent = '1:1';
+            scaleBtn.disabled = true;
+            stage.dataset.viewportW = String(aw || bw || 0);
+            stage.dataset.viewportH = String(ah || bh || 0);
+            stage.dataset.scale = '1';
+            return;
+          }
+
+          const visibleWraps = [];
+          if (!paneBefore.classList.contains('hidden')) visibleWraps.push(wrapBefore);
+          if (!paneAfter.classList.contains('hidden')) visibleWraps.push(wrapAfter);
+
+          // Account for .frame-wrap padding (12px * 2) and .frame-stage border (1px * 2 desktop, 5px * 2 phone).
+          const pad = 24 + (vp.kind === 'phone' ? 10 : 2);
+          let availW = Infinity;
+          let availH = Infinity;
+          for (const w of visibleWraps) {
+            if (w.clientWidth > 0) availW = Math.min(availW, w.clientWidth - pad);
+            if (w.clientHeight > 0) availH = Math.min(availH, w.clientHeight - pad);
+          }
+          if (!Number.isFinite(availW) || availW < 120) availW = 640;
+          if (!Number.isFinite(availH) || availH < 120) availH = 480;
+
+          const fitScale = Math.min(availW / vp.w, availH / vp.h, 1);
+          const scale = state.scaleMode === '100' ? 1 : Math.max(0.1, fitScale);
+          const scaledW = Math.floor(vp.w * scale);
+          const scaledH = Math.floor(vp.h * scale);
+          const transform = scale >= 0.9999 ? 'none' : `scale(${scale.toFixed(6)})`;
+
+          for (const [st, fr] of [
+            [stageBefore, frameBefore],
+            [stageAfter, frameAfter],
+          ]) {
+            st.style.width = `${scaledW}px`;
+            st.style.height = `${scaledH}px`;
+            fr.style.width = `${vp.w}px`;
+            fr.style.height = `${vp.h}px`;
+            fr.style.transform = transform;
+          }
+
+          const pct = Math.round(scale * 100);
+          const readout = `${vp.w}×${vp.h} · ${pct}%`;
+          sizeBefore.textContent = readout;
+          sizeAfter.textContent = readout;
+          scaleBtn.disabled = false;
+          scaleBtn.textContent = state.scaleMode === '100' ? '100%' : `Fit · ${pct}%`;
+          scaleBtn.classList.toggle('active', state.scaleMode === '100');
+          stage.dataset.viewportW = String(vp.w);
+          stage.dataset.viewportH = String(vp.h);
+          stage.dataset.scale = scale.toFixed(4);
+        }
+
+        function scheduleLayout() {
+          if (layoutRaf) return;
+          layoutRaf = requestAnimationFrame(layoutFrames);
+        }
+
+        function setViewport(vpKey) {
+          const resolved = resolveViewportKey(vpKey);
+          state.viewport = resolved;
+          const vp = VIEWPORTS[resolved];
+          if (vp && (vp.group === 'full' || vp.group === 'half')) {
+            lastByGroup[vp.group] = resolved;
+          }
+          renderControls();
         }
 
         function renderControls() {
@@ -449,6 +804,10 @@
           const hasAfter = state.sides.includes('after');
           if (!hasBefore && state.mode !== 'after') state.mode = 'after';
           if (!hasAfter && state.mode !== 'before') state.mode = 'before';
+
+          const vp = VIEWPORTS[state.viewport] || VIEWPORTS['1440x900'];
+          ensureSelectOption(state.viewport);
+          vpSelect.value = state.viewport;
 
           document.querySelectorAll('[data-mode]').forEach((btn) => {
             const m = btn.dataset.mode;
@@ -460,8 +819,8 @@
             btn.disabled = disabled;
             btn.classList.toggle('active', m === state.mode);
           });
-          document.querySelectorAll('[data-viewport]').forEach((btn) => {
-            btn.classList.toggle('active', btn.dataset.viewport === state.viewport);
+          document.querySelectorAll('[data-vp-group]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.vpGroup === vp.group);
           });
           document.querySelectorAll('[data-theme]').forEach((btn) => {
             btn.classList.toggle('active', btn.dataset.theme === state.theme);
@@ -473,7 +832,13 @@
           openBefore.style.display = hasBefore ? '' : 'none';
           openAfter.style.display = hasAfter ? '' : 'none';
 
-          stage.className = `stage mode-${state.mode} viewport-${state.viewport}`;
+          const frameClass =
+            vp.kind === 'fill'
+              ? 'is-fill'
+              : vp.kind === 'phone'
+                ? 'is-scaled is-phone-frame'
+                : 'is-scaled is-desktop-frame';
+          stage.className = `stage mode-${state.mode} viewport-${vp.kind} ${frameClass}`;
           paneBefore.classList.toggle('hidden', !hasBefore || state.mode === 'after');
           paneAfter.classList.toggle('hidden', !hasAfter || state.mode === 'before');
 
@@ -487,17 +852,21 @@
 
           updateOpenLinks();
           updateQueryUrl();
+          layoutFrames();
         }
 
         function loadFrames() {
+          paneHash.before = state.route;
+          paneHash.after = state.route;
           if (state.sides.includes('before')) {
-            frameBefore.src = frameUrl('before', state.route);
+            frameBefore.src = frameUrl('before', state.route, reloadEpoch);
             document.getElementById('hash-before').textContent = state.route;
           }
           if (state.sides.includes('after')) {
-            frameAfter.src = frameUrl('after', state.route);
+            frameAfter.src = frameUrl('after', state.route, reloadEpoch);
             document.getElementById('hash-after').textContent = state.route;
           }
+          updateOpenLinks();
         }
 
         function postTo(side, msg) {
@@ -509,11 +878,16 @@
         }
 
         function setRoute(hash) {
-          state.route = normalizeHash(hash);
-          postTo('before', { type: 'dither-demo:set-hash', hash: state.route });
-          postTo('after', { type: 'dither-demo:set-hash', hash: state.route });
-          document.getElementById('hash-before').textContent = state.route;
-          document.getElementById('hash-after').textContent = state.route;
+          const h = normalizeHash(hash);
+          clearDivergence();
+          pendingNavSync = null;
+          state.route = h;
+          paneHash.before = h;
+          paneHash.after = h;
+          postTo('before', { type: 'dither-demo:set-hash', hash: h });
+          postTo('after', { type: 'dither-demo:set-hash', hash: h });
+          document.getElementById('hash-before').textContent = h;
+          document.getElementById('hash-after').textContent = h;
           renderControls();
         }
 
@@ -531,19 +905,60 @@
             renderControls();
           }),
         );
-        document.querySelectorAll('[data-viewport]').forEach((btn) =>
+        document.querySelectorAll('[data-vp-group]').forEach((btn) =>
           btn.addEventListener('click', () => {
-            state.viewport = btn.dataset.viewport;
-            renderControls();
+            const g = btn.dataset.vpGroup;
+            setViewport(lastByGroup[g] || g);
           }),
         );
+        vpSelect.addEventListener('change', () => setViewport(vpSelect.value));
+        scaleBtn.addEventListener('click', () => {
+          if (scaleBtn.disabled) return;
+          state.scaleMode = state.scaleMode === '100' ? 'fit' : '100';
+          renderControls();
+        });
         document.querySelectorAll('[data-theme]').forEach((btn) =>
           btn.addEventListener('click', () => setTheme(btn.dataset.theme)),
         );
         syncCheckbox.addEventListener('change', () => {
           state.syncNav = syncCheckbox.checked;
+          if (state.syncNav) {
+            clearDivergence();
+            const source = state.sides.includes(lastActiveSide) ? lastActiveSide : state.sides[0];
+            if (source) {
+              const target = paneHash[source];
+              state.route = target;
+              const other = source === 'before' ? 'after' : 'before';
+              if (state.sides.includes(other) && paneHash[other] !== target) {
+                paneHash[other] = target;
+                pendingNavSync = { from: source, to: other, expected: target, at: Date.now() };
+                postTo(other, { type: 'dither-demo:set-hash', hash: target });
+                const otherHashEl = document.getElementById(`hash-${other}`);
+                if (otherHashEl) otherHashEl.textContent = target;
+              }
+            }
+          }
+          renderControls();
         });
-        document.getElementById('btn-reset').addEventListener('click', () => loadFrames());
+        syncActionsCheckbox.addEventListener('change', () => {
+          state.syncActions = syncActionsCheckbox.checked;
+          postTo('before', { type: 'dither-demo:set-sync-actions', enabled: state.syncActions });
+          postTo('after', { type: 'dither-demo:set-sync-actions', enabled: state.syncActions });
+          if (!state.syncActions && !divergedState) setSyncNote('');
+          renderControls();
+        });
+        syncNote.addEventListener('click', () => {
+          if (!divergedState) return;
+          setRoute(divergedState.expected);
+        });
+        document.getElementById('btn-reset').addEventListener('click', () => {
+          reloadEpoch += 1;
+          clearDivergence();
+          pendingNavSync = null;
+          paneHash.before = state.route;
+          paneHash.after = state.route;
+          loadFrames();
+        });
         document.getElementById('btn-flip-now').addEventListener('click', () => {
           state.flipShowing = state.flipShowing === 'before' ? 'after' : 'before';
           renderControls();
@@ -568,21 +983,92 @@
 
         window.addEventListener('message', (ev) => {
           const msg = ev.data;
-          if (!msg || typeof msg !== 'object' || msg.type !== 'dither-demo:hash') return;
-          const hash = normalizeHash(msg.hash);
+          if (!msg || typeof msg !== 'object') return;
           const from = msg.side === 'before' ? 'before' : msg.side === 'after' ? 'after' : '';
-          if (!from) return;
-          const hashEl = document.getElementById(`hash-${from}`);
-          if (hashEl) hashEl.textContent = hash;
-          state.route = hash;
-          if (state.syncNav) {
-            const other = from === 'before' ? 'after' : 'before';
-            postTo(other, { type: 'dither-demo:set-hash', hash });
-            const otherHashEl = document.getElementById(`hash-${other}`);
-            if (otherHashEl) otherHashEl.textContent = hash;
+          if (!from || !state.sides.includes(from)) return;
+          const other = from === 'before' ? 'after' : 'before';
+
+          if (msg.type === 'dither-demo:hash-diverged') {
+            const actual = normalizeHash(msg.actual);
+            const requested = normalizeHash(msg.requested);
+            paneHash[from] = actual;
+            const hashEl = document.getElementById(`hash-${from}`);
+            if (hashEl) hashEl.textContent = actual;
+            divergedState = { from: other, to: from, expected: requested, actual };
+            renderDivergedNote();
+            updateOpenLinks();
+            return;
           }
-          renderControls();
+
+          if (msg.type === 'dither-demo:hash') {
+            const hash = normalizeHash(msg.hash);
+            if (hash === paneHash[from]) return;
+
+            // Route Divergence Guard: if `from` was just asked to mirror `pendingNavSync.expected`
+            // and its router bounced it to a fallback route, keep the sibling pane intact instead of ping-ponging.
+            if (
+              pendingNavSync &&
+              pendingNavSync.to === from &&
+              Date.now() - pendingNavSync.at <= 1000 &&
+              hash !== pendingNavSync.expected &&
+              paneHash[pendingNavSync.from] === pendingNavSync.expected
+            ) {
+              paneHash[from] = hash;
+              const hashEl = document.getElementById(`hash-${from}`);
+              if (hashEl) hashEl.textContent = hash;
+              divergedState = { from: pendingNavSync.from, to: from, expected: pendingNavSync.expected, actual: hash };
+              renderDivergedNote();
+              updateOpenLinks();
+              return;
+            }
+
+            paneHash[from] = hash;
+            lastActiveSide = from;
+            const hashEl = document.getElementById(`hash-${from}`);
+            if (hashEl) hashEl.textContent = hash;
+            if (state.syncNav) {
+              clearDivergence();
+              state.route = hash;
+              if (state.sides.includes(other) && paneHash[other] !== hash) {
+                paneHash[other] = hash;
+                pendingNavSync = { from, to: other, expected: hash, at: Date.now() };
+                postTo(other, { type: 'dither-demo:set-hash', hash });
+                const otherHashEl = document.getElementById(`hash-${other}`);
+                if (otherHashEl) otherHashEl.textContent = hash;
+              }
+            }
+            renderControls();
+            return;
+          }
+
+          if (msg.type === 'dither-demo:action') {
+            lastActiveSide = from;
+            if (!state.syncActions || !state.sides.includes(other)) return;
+            // Only mirror UI actions/scroll when both panes are on the same screen so diverged
+            // feature pages never trigger accidental clicks on an unrelated screen.
+            if (screenKeyOfHash(paneHash.before) !== screenKeyOfHash(paneHash.after)) return;
+            postTo(other, { type: 'dither-demo:replay-action', seq: msg.seq, action: msg.action });
+            return;
+          }
+
+          if (msg.type === 'dither-demo:action-result') {
+            if (msg.status === 'skipped' && msg.label && state.syncActions) {
+              const sideLabel = from === 'before' ? 'Before' : 'After';
+              setSyncNote(`Not in ${sideLabel}: ${msg.label}`, {
+                autoHideMs: 2600,
+                title: `Skipped synced action on ${sideLabel} (${msg.reason || 'no match'})`,
+              });
+            }
+          }
         });
+
+        if (typeof ResizeObserver === 'function') {
+          const ro = new ResizeObserver(scheduleLayout);
+          ro.observe(stage);
+          ro.observe(wrapBefore);
+          ro.observe(wrapAfter);
+        }
+        window.addEventListener('resize', scheduleLayout);
 
         async function init() {
           let meta = null;
@@ -612,7 +1098,7 @@
           }
 
           const routes =
-            (meta && Array.isArray(meta.routes) && meta.routes.length
+            meta && Array.isArray(meta.routes) && meta.routes.length
               ? meta.routes
               : [
                   { label: 'Inbox', hash: '#/inbox' },
@@ -620,9 +1106,13 @@
                   { label: 'Feed', hash: '#/feed' },
                   { label: 'People Graph', hash: '#/people/graph' },
                   { label: 'Settings', hash: '#/settings' },
-                ]);
+                ];
 
           if (!params.get('route') && routes[0]?.hash) state.route = normalizeHash(routes[0].hash);
+          paneHash.before = state.route;
+          paneHash.after = state.route;
+          syncCheckbox.checked = state.syncNav;
+          syncActionsCheckbox.checked = state.syncActions;
 
           routeContainer.innerHTML = '';
           for (const r of routes) {

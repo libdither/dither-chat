@@ -143,7 +143,7 @@ optional ones; none is renamed or dropped.
 ```
 
 `count`, when present, is how many occurrences the line stands for; absent means one. `version` is `DITHER_VERSION`,
-else the checkout's `git rev-parse --short=8 HEAD`, for the hub; the page's is its build's (vite's `__BUILD_SHA__`).
+else the checkout's `git rev-parse --short=8 HEAD`, for the hub; the page's comes from `/build.json` (emitted by `vite.config.ts` and loaded by `buildhistory.ts`).
 
 **Sources**, all through `reportError()`:
 

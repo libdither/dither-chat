@@ -63,13 +63,15 @@ Left:
   Badges, the frame on their picture and their profile's colours, where the network shows them. On your own page,
   under your bio: your name, pronouns and banner on each network that lets you change them here
   (docs/account-self.md); your picture is the hero's ("Changing a picture", below).
-- **Between you** (on your own page, **Your messages**): their recent messages and your mail threads with them in one list,
-  newest first, six at a time with All for the rest. The hub sends their 15 newest in direct chats and their 15 newest
-  anywhere else, so someone you DM a lot still shows what they said in groups and servers (before 2026-11-27 it was
-  the 15 newest of all, often all direct). With two kinds, chips choose All, Direct, In groups or Mail with their
-  counts.
-  A message has the place's picture (the server's icon for a channel), the place, and when; a feed item says what they
-  did ("X notifications", "Liked your post: “…”"). A thread (docs/mail.md, "People") says "Mail" and who wrote, with
+- **Between you** (on your own page, **Your messages**): their recent messages, calls with them (both incoming and
+  outgoing in direct chats, plus group calls they started) and your mail threads with them in one list, newest first,
+  six at a time with All for the rest. The hub sends their 15 newest non-call messages in direct chats, their 15 newest
+  anywhere else, and up to 15 newest calls, so someone you DM a lot still shows calls and what they said in groups and
+  servers (before 2026-11-27 it was the 15 newest of all, often all direct). With two kinds, chips choose All, Direct,
+  In groups, Calls or Mail with their counts.
+  A message has the place's picture (the server's icon for a channel), the place, and when; a call shows an audio or
+  video call icon (tinted red when missed, declined or unanswered) with direction and network; a feed item says what
+  they did ("X notifications", "Liked your post: “…”"). A thread (docs/mail.md, "People") says "Mail" and who wrote, with
   its subject bold while unread and its start, and opens in Mail; All mail opens every thread with them. Absent when
   there is neither.
 - **Activity** (ui/ActivityCard.tsx): the current status and since when, and their presence now (from the log when it
@@ -132,7 +134,8 @@ Right:
   ([notifications.md](notifications.md#rules)); a place you muted still stays silent. Stars left the app on
   2026-11-10 and the hub cleared the old ones once (`clearStars`, packages/hub/src/store.ts), so Always alert is the
   only way to have someone always get through. Then your **note**: yours only, kept on the hub, and on a network that
-  keeps notes too (below, "Your nickname and note on the network"). On your own page only the note, as **Note**.
+  keeps notes too (below, "Your nickname and note on the network"). On your own page only the note, as **Note**, plus
+  **How you appear** above Accounts (below, "How you appear").
 
 More on a person also has **Block on <network>…** (asks first) or **Unblock on <network>** where an account can
 (capability `block`: `POST /api/identities/:id/block { unblock? }`). Nothing from someone your account's list says you
@@ -149,8 +152,27 @@ that one; pressing it again (checked, **Main Account**) lets the hub choose agai
 account takes the picture from that one instead, while it has one; pressing it again goes back to the main account's,
 and so does making that account main or splitting it off. The hub keeps both on the person (`person.face_id` with `face_pinned`, and
 `person.picture_identity_id`, set with `PATCH /api/persons/:id { face, picture }`, an identity id of theirs or null;
-`PersonView.faceId`, `facePinned`, `pictureIdentityId`). Not on your own page: your own accounts go by the names you
-gave them on their networks.
+`PersonView.faceId`, `facePinned`, `pictureIdentityId`). Your own page works the same way: you can choose your main
+account, pick any of your accounts' names or type a custom default name in the hero, and pick which account's picture
+is your default picture (from **Choose Default Picture…** in the hero picture menu or **Use Its Picture** on an account
+row).
+
+### How you appear
+
+Your own profile has a **How you appear** card (mirrored in Settings → Appearance, synced across devices through
+`ArrangeSettings`: `selfName` and `selfPicture`):
+
+- **Default name everywhere** (`default`): shows your default profile name everywhere your own messages, posts, calls,
+  search results, mentions and member entries appear.
+- **Default + platform name** (`both`): shows your default name, with the account's platform name beside it (muted in
+  message heads, in parentheses in plain text) whenever the two differ (case-insensitively).
+- **Default, platform in merged chats** (`multi`): shows your default name in single chats, and each account's platform
+  name in merged multi-route chats.
+- **Platform-specific name** (`platform`): shows each account's own name on its network.
+
+**Use default picture everywhere** (`selfPicture: 'default' | 'platform'`, on by default) shows your default profile
+picture across all your accounts' messages, calls, feed posts, search results and member lists; turning it off shows
+each account's own platform picture.
 
 **Choosing from the hero.** Their name is text a click copies, with nothing after it but the pencil. Under it, always
 shown, a line of their other names ("also"), each once with "×N" where it is shared (hover for which accounts), a
@@ -176,7 +198,7 @@ shown. Each has its account's name, network and handle in the bar, and a row of 
 ringed, the one shown ticked. Swipe, click one in the row or use the arrow keys to page through them; **Use this
 picture** shows the one in view (the main account's is `{ picture: null }`), and the tick moves to it once the hub has
 it (viewer.ts `choose`). Helpers in `namechoices.ts`, the hero's name in `ui/HeroName.tsx`; checked end to end, on a
-computer and on a phone, by `scripts/verify-name-picture.ts` on the `multiaccount` demo.
+computer and on a phone, by `scripts/manual/verify-name-picture.ts` on the `multiaccount` demo.
 
 ### Your own bio
 
@@ -340,7 +362,7 @@ phone networks have no direction, so half of it is empty, and it reads heavier t
 card is gone: each connection is a line under the account of theirs it is with, in Accounts, which holds one line per
 account of yours.
 
-Checked by `scripts/verify-profile-relationships.ts` against a fresh demo hub, on a desktop and a phone, and by
+Checked by `scripts/manual/verify-profile-relationships.ts` against a fresh demo hub, on a desktop and a phone, and by
 `packages/web/test/connections.test.ts` and `packages/hub/test/links.test.ts`.
 
 ### Message counts

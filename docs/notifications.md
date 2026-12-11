@@ -6,9 +6,11 @@ reaches you: it sounds, shows silently in the shade, sits in the inbox, or stays
 from your answers: Louder and Quieter on a message, Sound, Show or Inbox on [the calibration
 feed](#the-calibration-feed), the buttons on a notification, and per-burst engagement outcomes.
 
-The scale is the sole decision engine for chat notifications: the older three-tier rule (`tiers.ts`), candidate shadow
-model (`shadow.ts`), `DITHER_ATTENTION` switch, and phone-list gate (`phonelist.ts`) were removed. Mail and notices
-still use the two-chance importance/alert model (`learn.ts`, `votes.ts`), and their marks also teach the loudness scale.
+The physical attention/value engine (`value.ts`, `hindsight.ts`, `loudlearn.ts`) is the unified decision engine across
+chat, mail, and notices: every message, email (personal, automated, and newsletter), and notice is weighed in expected
+attention minutes against interruption cost and placed into Sound, Show, Inbox, or Unread. The older three-tier rule
+(`tiers.ts`), candidate shadow model (`shadow.ts`), `DITHER_ATTENTION` switch, and phone-list gate (`phonelist.ts`) were
+removed; `learn.ts` / `votes.ts` stay only for legacy opt-out (`DITHER_VALUE_LIVE=0`) and shared feature/mark helpers.
 
 ## One scale: loudness
 
@@ -62,6 +64,20 @@ only how they look, each still comes when its message does. Browsers group an ap
 The decision codes stay the tiers' (`push`, `quiet`, `digest`, `drop`): with the scale on, sound is `push`, show
 `quiet`, the inbox `digest`, unread `drop`. A message's `triage` carries `loudness`, the number; its bell fetches the
 whole of it (`GET /api/messages/:id/loudness`: band, parts and reasons).
+
+**Physical value-of-attention engine (`value.ts`, `hindsight.ts`).** By default (`DITHER_VALUE_LIVE !== '0'`),
+`scoreValue()` decides the four bands (`sound`, `show`, `inbox`, `unread`) directly using physical units: spoilage over
+delay in endorsed attention minutes against 100% inferred attention pricing (`lambda >= 1`, `switchMin >= 0.1` from
+desktop activity, in-chat state, cyclic time of day, and sound bursts), graph-smoothed value multipliers, and effective
+independence (`n_eff`). Desk-softened sounds preserve `deskToast` (phone stays silent, active desktop still toasts).
+Chat worth is estimated passively from proactive opens, two-way reply share, social closeness bonds, peer-graph
+neighbors, and explicit rules/marks (`GET /api/attention/worth/:id`), with zero inbox nagging: the chat top bar shows
+the estimated multiplier (`1.2×`, with a subtle `?` only when passive evidence is genuinely ambiguous) and opens a
+breakdown where you can optionally rate once to cut uncertainty. Holding `Shift` in a timeline reveals per-message
+interest/triage indicators, groups and channels have a header toggle to fold contiguous runs of quieter messages
+(re-using the soft-veil accordion), and raw unread numbers default to quiet dots + `~Nm` time (configurable in Settings
+→ Appearance → *Unread badges*). Compare live vs legacy loudness with
+`bun scripts/attention-eval.ts --snapshot --ablate --diagnose` and `bun scripts/notif-status.ts --snapshot`.
 
 **Next look went** (2026-11-25). There was a fifth band, 30 to 55, held for one silent bundle when you unlocked the
 phone, opened the app or at set times. It is gone, with its unlock and set-time sending and its settings: what fell in
@@ -335,16 +351,17 @@ alert or a Conversation. Most of the rest are group messages with no Conversatio
 The older three-tier chat decision engine (`tiers.ts`, `shadow.ts`, `DITHER_ATTENTION`, the Settings list-level slider,
 and `PUT /api/triage/level` / `GET /api/triage/shadow`) and the separate phone-list gate (`phonelist.ts`,
 `DITHER_PHONE_LIST`, `DITHER_PHONE_LIST_BUDGET`, `phone_episode` / `phone_push` / `phone_snooze`) were removed once
-the loudness scale replaced them. Chat sends only `sound` (`push`) and `show` (`quiet`) to devices; `inbox` (`digest`)
-and `unread` (`drop`) stay in the app. Mail and notices still use `learn.ts` and `votes.ts` for their own decisions and
-marks.
+the loudness scale replaced them. Chat, mail, and notices all send only `sound` (`push`) and `show` (`quiet`) to
+devices; `inbox` (`digest`) and `unread` (`drop`) stay in the app, with `inbox` rows joining the unified inbox.
+Louder / Quieter answers and the Why sheet (`GET /api/messages/:id/loudness`, `POST /api/loudness/answers`) work
+identically across chat (`msg_`), mail (`mml_`), and notices (`ntc_`).
 
 Code: `packages/hub/src/triage.ts` (chat decision, rules), `loudness.ts` (the loudness scale, pure),
 `loudlearn.ts` (answers, implicit outcomes, training), `calfeed.ts` (the calibration feed), `learn.ts` and `votes.ts`
 (shared feature extraction and mail/notices marks), `labels.ts` (outcomes), `interact.ts` (who wrote when),
 `delivery.ts` (one notification per conversation), `notify.ts` (sending), `main.ts` (`judgeLate`, `alertJudge`),
 `attention.ts` and `rank.ts` (the inbox, [inbox.md](inbox.md)), `mail/triage.ts` (mail); `scripts/loudness-replay.ts`
-(the offline replay); `packages/web/src/ui/Loudness.tsx`, `ui/HowItSorts.tsx`, `public/sw.js`;
+and `scripts/unified-value-replay.ts` (offline replays); `packages/web/src/ui/Loudness.tsx`, `ui/HowItSorts.tsx`, `public/sw.js`;
 `apps/android/.../Notifications.kt` ([android.md](android.md)).
 
 ## The decision
@@ -873,10 +890,11 @@ decide what one costs, and the hub sends them only where they are cheap or cappe
   the next one without displacing any chat's alert, and carries everything cleared in the last ten minutes (`more`, 40
   tags at most). A push service that ignores the topic delivers each clear, and the hub has counted each one against the
   cap.
-- **Stale wake-up check.** When a regular push arrives in `sw.js` with a newest message at least 30 s old (for instance,
-  after a laptop wakes from sleep), the service worker briefly asks `GET /api/push/still-unread?tag=…&ts=…` (1.5 s
-  timeout, failing open if offline) before making noise. If the conversation was already read past `ts`, it shows
-  silently and closes immediately just like a push arriving while a window is focused.
+- **Stale wake-up check.** When a regular push arrives in `sw.js` or the Android app (`Notifications.kt`) with a newest
+  message at least 30 s old (for instance, after a laptop wakes from sleep or a delayed relay delivery), the device
+  briefly asks `GET /api/push/still-unread?tag=…&ts=…` (1.5 s timeout, failing open if offline) before making noise. If
+  the conversation was already read past `ts`, it suppresses the notification without buzzing. Open pages also skip
+  in-app toasts (`showsHere` in `state.ts`) when they already hold the conversation as read past `ev.ts`.
 - **Live incoming-call log lines.** Incoming call-offer log messages (`kind: 'call'`, e.g. *Incoming voice/video call*)
   triage as `silent` because live calls already trigger a dedicated ring notification (`callstate.ts`); missed calls
   still triage normally.

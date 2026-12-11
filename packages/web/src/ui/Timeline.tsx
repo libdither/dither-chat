@@ -1,10 +1,13 @@
 import { isArrivedCopy } from '../arrived.ts';
 import { useFrozenParts } from './FrozenPartsLazy.tsx';
+import { lazyChunk } from './lazy.ts';
+import { useVirtualList } from './virtual.ts';
 import type * as P from '@dither-chat/protocol';
 import { durationLabel, formatLimitMb, NETWORK_META, RULE_LABEL, RULE_LEVELS, sendBlocker, showsGone, showsInline, type PictureLayout } from '@dither-chat/protocol';
+import { signal } from '@preact/signals';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import { clock, dayLabel, fullTime, gap, sameDay, since } from '../format.ts';
+import { callDisplay, clock, dayLabel, fullTime, gap, sameDay, since } from '../format.ts';
 import { retention } from '../history.ts';
 import { isJumbo, renderMarkdown } from '../markdown.ts';
 import { inviteRef } from '../invites.ts';
@@ -28,7 +31,6 @@ import {
   effectiveLevel,
   frozenPlaceOf,
   heldHere,
-  identityName,
   netName,
   peerIdentity,
   faceOf,
@@ -36,22 +38,29 @@ import {
   ruleIcon,
   ruleName,
   ruleOn,
+  selfNameParts,
   visibleAccount,
 } from '../model.ts';
 import {
+  accountsRev,
+  convNamesRev,
+  convRev,
   db,
+  globalRulesRev,
   go,
+  identitiesRev,
   isSelfIdentity,
   loadTimeline,
   markRead,
   pending,
   hubSends,
+  requestsRev,
   sentHere,
+  spacesRev,
   toast,
   pref,
   quoted,
-  metaRev,
-  rev,
+  readMinute,
   route,
   send,
   setPrefs,
@@ -76,12 +85,12 @@ import {
 import { mailRev } from '../versions.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill, threadsFailed } from '../mail/chats.ts';
 import { openPalette } from './Palette.tsx';
-import { ElsewhereRows, embedSummary, pinAnchor, useHeldState } from './Elsewhere.tsx';
+import { ElsewhereRows, QuietRunFold, embedSummary, pinAnchor, useHeldState } from './Elsewhere.tsx';
 import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, clearJumpHighlights, jumpHighlightsFor, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder, unshadeMessage } from './MailChat.tsx';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
 import { openAbout } from '../opening.ts';
-import { Avatar, Empty, FromChips, Menu, variantIcon } from './bits.tsx';
+import { Avatar, Empty, FromChips, Menu, NetGlyph, variantIcon } from './bits.tsx';
 import { convPresence } from './PresenceDot.tsx';
 import { HoverReactions, InsertPicker, ReactionBar } from './Reactions.tsx';
 import { useLongPress } from './longpress.ts';
@@ -110,16 +119,19 @@ import { AttachedFiles, PendingFiles, sendFileOf, useAttached } from './Composer
 import { PendingNote } from './PendingNote.tsx';
 import { shownSends } from '../sendrows.ts';
 import { TypingBar } from './Typing.tsx';
+import { WorthMenu } from './ChatWorth.tsx';
+import { contextParentsOf, messageInterest } from '../interest.ts';
 import { HeadOrb, offline } from './Offline.tsx';
 import { DisappearsMark, TimerLabel } from './Disappearing.tsx';
 import { useGrow } from './grow.ts';
 import { CameraView, SendScreen } from './Attach.tsx';
 import type { PanelTab } from './panel/Panel.tsx';
+import { captureFile } from '../device.ts';
 import { GifPicker, gifSend, mediaOffer, preloadStickers, StickerPicker, stickerInstaller, ViewOnceChip, VoiceButton } from './ComposerMedia.tsx';
 import type { GifPick } from './ComposerMediaParts.tsx';
 import { CAPTURE_ACCEPT, MEDIA_ACCEPT, opensSendScreen } from '../camera.ts';
 import { gifLinkOf, plainGifs } from '../gifs.ts';
-import { closePanel, openPanel, panelOpen, panelShown, phone, reducedMotion, touchOnly } from '../phone.ts';
+import { closePanel, layerCount, openPanel, panelOpen, panelShown, phone, reducedMotion, touchOnly } from '../phone.ts';
 import { composerDone, composerTyped } from '../typing.ts';
 import { noteNewest, noteSeen } from '../activity.ts';
 import { onMenu, openMenu, type MenuSpec } from './ContextMenu.tsx';
@@ -131,7 +143,7 @@ import { AttachmentNote, ContactCards, MissingFiles, played, QuoteFallback, Repl
 import { attachmentMenu, conversationMenu, identityMenu, imageMenu, linkMenu, messageMenu, openAttachment, personMenu } from './menus.tsx';
 import { fileFacts, fileIcon, fileKind, openFileViewer, VIEWABLE } from '../files.ts';
 import { desk } from '../desk.ts';
-import { android } from '../android.ts';
+import { android, onNativeCamera } from '../android.ts';
 import { counting, markPainted, rendered } from '../perf.ts';
 import { memo } from './memo.ts';
 import { heldRequest } from '../requests.ts';
@@ -165,7 +177,12 @@ import { postMessageKey } from '../feed.ts';
  * before it (FromChips), and a chat's own name is the title, so neither repeats here; nor does "Groups".
  */
 function Crumbs({ c }: { c: P.ConversationView }) {
-  metaRev.value; // names change without `c` changing
+  spacesRev.value;
+  convNamesRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  convRev(c.id).value;
+  if (c.parentId) convRev(c.parentId).value;
   const r = route.value;
   const within = r.view === 'space' ? r.space : undefined;
   const cs = crumbs(c, within).filter((x) => x.kind !== 'network' && x.id && x.id !== c.id);
@@ -188,6 +205,101 @@ function Crumbs({ c }: { c: P.ConversationView }) {
           )}
         </>
       ))}
+    </span>
+  );
+}
+
+/** Per-conversation toggle in the header of groups/channels to fold runs of quieter messages. */
+function QuietToggleButton({ convId }: { convId: string }) {
+  const map = pref('collapseQuiet') ?? {};
+  const on = !!map[convId];
+  const toggle = () => {
+    const next = { ...map };
+    if (on) delete next[convId];
+    else next[convId] = true;
+    setPrefs({ collapseQuiet: next });
+  };
+  return (
+    <button
+      type="button"
+      class={`hdr-btn phone-hide ${on ? 'on' : ''}`}
+      data-track="collapse quieter messages"
+      data-quiet-toggle
+      aria-pressed={on}
+      title={on ? 'Showing highlights (click to expand all messages)' : 'Collapse quieter messages'}
+      aria-label={on ? 'Show all messages' : 'Collapse quieter messages'}
+      onClick={toggle}
+    >
+      <Icon name="sparkles" size={16} />
+    </button>
+  );
+}
+
+/** Live signal while the user holds Shift outside a text box, revealing per-message worth indicators. */
+const shiftHeld = signal(false);
+let shiftWatchers = 0;
+
+function isEditingFocus(): boolean {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
+}
+
+const syncShift = (e: KeyboardEvent) => {
+  const next = e.shiftKey && !isEditingFocus();
+  if (shiftHeld.value !== next) shiftHeld.value = next;
+};
+const clearShift = () => {
+  if (shiftHeld.value) shiftHeld.value = false;
+};
+
+function useShiftWatcher() {
+  useEffect(() => {
+    if (shiftWatchers++ === 0) {
+      window.addEventListener('keydown', syncShift);
+      window.addEventListener('keyup', syncShift);
+      window.addEventListener('blur', clearShift);
+    }
+    return () => {
+      if (--shiftWatchers === 0) {
+        window.removeEventListener('keydown', syncShift);
+        window.removeEventListener('keyup', syncShift);
+        window.removeEventListener('blur', clearShift);
+        shiftHeld.value = false;
+      }
+    };
+  }, []);
+}
+
+/** Compact per-message physical/interest indicator shown only while holding Shift. */
+function ShiftWorthPill({ m, self, bot, repliedToSelf }: { m: P.MessageView; self: boolean; bot: boolean; repliedToSelf: boolean }) {
+  if (!shiftHeld.value) return null;
+  const info = messageInterest(m, { self, bot, repliedToSelf });
+  const clickable = !!m.triage;
+  const openWhy = (e: MouseEvent) => {
+    if (!clickable) return;
+    e.stopPropagation();
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    openMenu(
+      { x: r.right - 340, y: r.bottom + 4 },
+      { label: 'Notification', items: [{ kind: 'row', render: (close) => <TriageWhy m={m} marks={!self} onDone={close} /> }] },
+      e.currentTarget as HTMLElement,
+    );
+  };
+  return clickable ? (
+    <button
+      type="button"
+      class={`msg-worth-xray tone-${info.tone}`}
+      data-shift-worth={m.id}
+      title={`${info.reason} (click for Why breakdown)`}
+      onClick={openWhy}
+    >
+      {info.label}
+    </button>
+  ) : (
+    <span class={`msg-worth-xray tone-${info.tone}`} data-shift-worth={m.id} title={info.reason}>
+      {info.label}
     </span>
   );
 }
@@ -339,8 +451,13 @@ function HeadMore({ c, also, profile }: { c: P.ConversationView; also?: P.Conver
  * the same, saying the same of that route; it adds one control, the pill that opens the list of routes (Pairs.tsx).
  */
 export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?: () => void; chat?: { person: P.PersonView; directs: P.ConversationView[]; all: boolean; onView: (view: string) => void } }) {
-  // Names it shows come from people and accounts, which change without `c` changing (a nickname, a rename).
-  metaRev.value;
+  // Scoped subscriptions: names, accounts, spaces, broad rules, and this conversation's own state/rules.
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  convRev(c.id).value;
+  if (chat) for (const d of chat.directs) convRev(d.id).value;
   const accounts = c.vantages.map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a && visibleAccount(a.id));
   const isDirect = c.shape === 'direct';
   const person = chat?.person ?? (c.peerPersonId ? db.persons.get(c.peerPersonId) : null);
@@ -424,6 +541,12 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
         <button class="hdr-btn" data-track="search here" title={all ? 'Search in every chat with them' : 'Search in this conversation'} aria-label={all ? 'Search in every chat with them' : 'Search in this conversation'} onClick={() => go({ view: 'search', q: `in:${all ? chat!.person.id : c.id}` })}>
           <Icon name="search" size={16} />
         </button>
+        {(c.shape === 'group' || c.shape === 'channel' || c.shape === 'thread') && !isMailPlace(c.id) && (
+          <QuietToggleButton convId={c.id} />
+        )}
+        {(c.shape === 'direct' || c.shape === 'group' || c.shape === 'channel' || c.shape === 'thread') && !isMailPlace(c.id) && (
+          <WorthMenu c={c} personId={person?.id ?? null} />
+        )}
         <LevelMenu c={c} also={all ? chat!.directs.filter((d) => d.id !== c.id) : undefined} />
         <button class={`hdr-btn phone-hide ${detailsShown() ? 'on' : ''}`} data-track="details" onClick={() => showDetails(!detailsShown())} title="Details" aria-label="Details">
           <Icon name="panel" size={16} />
@@ -442,7 +565,7 @@ function useMdContext(network: P.Network) {
     user: (nativeId: string) => {
       const id = db.identityByNative.get(`${network}:${nativeId}`);
       if (!id) return null;
-      return { name: isSelfIdentity(id) ? identityName(id) : authorName(id), self: isSelfIdentity(id) };
+      return { name: authorName(id), self: isSelfIdentity(id) };
     },
     room: (nativeId: string) => {
       const c = convByNative(network, nativeId);
@@ -457,21 +580,14 @@ function useMdContext(network: P.Network) {
 }
 
 /** The text; `tail` (your message's ticks) sits right after its last word. */
-type SystemChunk = typeof import('./SystemChanges.tsx');
-let systemChunk: SystemChunk | null = null;
-let systemLoad: Promise<SystemChunk> | null = null;
+const systemChunk = lazyChunk(() => import('./SystemChanges.tsx'));
 
 /**
  * A line like "Sam updated the group.": once its chunk is here, it says what the line did, from the chat's History on
  * any network, and a click lists each change (SystemChanges.tsx). The chunk loads with the first such line shown.
  */
 function SystemLine({ m }: { m: P.MessageView }) {
-  const [chunk, setChunk] = useState(systemChunk);
-  useEffect(() => {
-    if (chunk) return;
-    systemLoad ??= import('./SystemChanges.tsx').then((c) => (systemChunk = c));
-    systemLoad.then(setChunk, () => (systemLoad = null));
-  }, []);
+  const { mod: chunk } = systemChunk.use();
   return chunk ? (
     <chunk.SystemChanges m={m}>
       <Body m={m} />
@@ -481,19 +597,41 @@ function SystemLine({ m }: { m: P.MessageView }) {
   );
 }
 
+/** Highlight one edit pass across a message's changed words and legend pips without re-rendering the row. */
+function setEditHover(from: HTMLElement, pass: number, num: number, total: number) {
+  const msg = from.closest<HTMLElement>('.msg');
+  if (!msg) return;
+  msg.dataset.editHover = String(pass);
+  const readout = msg.querySelector<HTMLElement>('.msg-edit-readout');
+  if (readout) readout.textContent = `${num}/${total}`;
+}
+function clearEditHover(from: HTMLElement) {
+  const msg = from.closest<HTMLElement>('.msg');
+  if (!msg) return;
+  delete msg.dataset.editHover;
+  const readout = msg.querySelector<HTMLElement>('.msg-edit-readout');
+  if (readout) readout.textContent = '';
+}
+
 function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
   // Only mentions and room links read the db (names may arrive later); other bodies render once.
   // A role's name comes with the message (docs/rich-messages.md); a relative <t:…:R> moves on with the list.
   const roles = m.rich?.roles;
   const relative = /<t:-?\d+:R>/.test(m.body);
-  // The words the last edit put in are underlined, and open the edits (docs/history.md "A message's history"). A
-  // forward shows the forwarded text, which the edit was not to.
-  const prev = m.edits && m.prevBody != null && !m.forward ? m.prevBody : null;
+  // The words edits put in are underlined, and open the edits (docs/history.md "A message's history"). With several
+  // edits kept (`prevBodies`), earlier passes cool into grey beside the accent-lit last one. A forward shows the
+  // forwarded text, which the edit was not to.
+  const prevs = m.edits && !m.forward ? (m.prevBodies && m.prevBodies.length > 1 ? m.prevBodies : m.prevBody != null ? [m.prevBody] : null) : null;
+  const prevKey = prevs ? prevs.join('\0') : '';
   const html = useMemo(() => {
     const ctx = { ...useMdContext(m.network), role: (id: string) => roles?.find((r) => r.id === id) ?? null };
     const now = renderMarkdown(m.body, ctx);
-    return prev != null ? markChanged(now, renderMarkdown(prev, ctx)) : now;
-  }, [m.body, prev, m.network, /<[@#]/.test(m.body) ? metaRev.value : 0, roles, relative ? rev.value : 0]);
+    if (!prevs) return now;
+    return markChanged(
+      now,
+      prevs.length > 1 ? prevs.map((b) => renderMarkdown(b, ctx)) : renderMarkdown(prevs[0], ctx),
+    );
+  }, [m.body, prevKey, m.network, /<@/.test(m.body) ? identitiesRev.value : 0, /<#/.test(m.body) ? convNamesRev.value : 0, roles, relative ? readMinute() : 0]);
   if (m.deleted) return <div class="msg-body deleted">{m.gone?.how === 'disappeared' ? 'Message disappeared' : 'Message deleted'}</div>;
   if (m.kind === 'encrypted')
     return (
@@ -502,7 +640,7 @@ function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
       </div>
     );
   if (!m.body) return null;
-  // The words the last edit put in, unless they are part of something with a click of its own (a link, a mention).
+  // The words the edits put in, unless they are part of something with a click of its own (a link, a mention).
   const changedAt = (hit: HTMLElement) =>
     hit.classList?.contains('msg-changed') && !hit.parentElement?.closest?.('a[href], [data-user], [data-person], [data-identity], .spoiler:not(.shown)') ? hit : null;
   const click = (e: MouseEvent) => {
@@ -529,16 +667,35 @@ function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
       openMenu({ x: e.clientX, y: e.clientY }, linkMenu(a.href, m));
     }
   };
+  const multi = !!(prevs && prevs.length > 1);
+  const totalEdits = m.edits ?? prevs?.length ?? 0;
+  const editOffset = multi ? Math.max(0, totalEdits - prevs!.length) : 0;
+  const hoverProps = multi
+    ? {
+        onMouseOver: (e: MouseEvent) => {
+          const span = (e.target as HTMLElement).closest?.('.msg-changed[data-edit-pass]') as HTMLElement | null;
+          if (!span) return;
+          const pass = Number(span.dataset.editPass);
+          if (pass) setEditHover(span, pass, editOffset + pass, totalEdits);
+        },
+        onMouseOut: (e: MouseEvent) => {
+          const from = (e.target as HTMLElement).closest?.('.msg-changed[data-edit-pass]') as HTMLElement | null;
+          if (!from) return;
+          const to = (e.relatedTarget as HTMLElement | null)?.closest?.('.msg-changed[data-edit-pass]') as HTMLElement | null;
+          if (from.dataset.editPass !== to?.dataset.editPass) clearEditHover(from);
+        },
+      }
+    : undefined;
   // Right-click on them opens the edits as well; Shift+right-click still gets the browser's own menu.
   const menu = historyOnMenu(m, 'edits', (e) => changedAt(e.target as HTMLElement));
   if (tail)
     return (
-      <div class={`msg-body ${isJumbo(m.body) ? 'jumbo' : ''}`} onClick={click} onContextMenu={menu}>
+      <div class={`msg-body ${isJumbo(m.body) ? 'jumbo' : ''}`} onClick={click} onContextMenu={menu} {...hoverProps}>
         <span class="msg-text" dangerouslySetInnerHTML={{ __html: html }} />
         {tail}
       </div>
     );
-  return <div class={`msg-body ${isJumbo(m.body) ? 'jumbo' : ''}`} dangerouslySetInnerHTML={{ __html: html }} onClick={click} onContextMenu={menu} />;
+  return <div class={`msg-body ${isJumbo(m.body) ? 'jumbo' : ''}`} dangerouslySetInnerHTML={{ __html: html }} onClick={click} onContextMenu={menu} {...hoverProps} />;
 }
 
 /**
@@ -547,8 +704,8 @@ function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
  * (a tap) opens it in place, files and all; another folds it. A mention of you keeps a faint amber.
  */
 function GoneLine({ m, name, picture, layout, highlight, menuProps }: { m: P.MessageView; name: string; picture: string | null | undefined; layout: PictureLayout; highlight: boolean; menuProps: Record<string, unknown> }) {
-  // Its "1h ago" moves on with the list.
-  rev.value;
+  // Its "1h ago" moves on with the minute clock.
+  readMinute();
   const [open, setOpen] = useState(false);
   const g = m.gone!;
   const how = g.how === 'disappeared' ? 'Disappeared' : 'Deleted';
@@ -587,7 +744,7 @@ function GoneLine({ m, name, picture, layout, highlight, menuProps }: { m: P.Mes
   );
 }
 
-/** "(edited)": with earlier versions kept, a click opens the message's history on its edits. */
+/** "(edited)": with earlier versions kept, a click opens the message's history on its edits; multi-edits carry legend pips. */
 function Edited({ m }: { m: P.MessageView }) {
   if (!m.edits)
     return (
@@ -595,15 +752,46 @@ function Edited({ m }: { m: P.MessageView }) {
         (edited)
       </span>
     );
+  const count = !m.forward && m.edits > 1 && m.prevBodies && m.prevBodies.length > 1 ? m.prevBodies.length : 0;
+  const open = (e: MouseEvent) => openHistory(m, 'edits', (e.currentTarget as HTMLElement).getBoundingClientRect());
+  const menu = historyOnMenu(m, 'edits');
+  if (!count)
+    return (
+      <button class="msg-edited link" onClick={open} onContextMenu={menu} title="See earlier versions">
+        (edited)
+      </button>
+    );
+  const offset = Math.max(0, m.edits - count);
   return (
-    <button
-      class="msg-edited link"
-      onClick={(e) => openHistory(m, 'edits', (e.currentTarget as HTMLElement).getBoundingClientRect())}
-      onContextMenu={historyOnMenu(m, 'edits')}
-      title="See earlier versions"
-    >
-      (edited)
-    </button>
+    <span class="msg-edited-wrap">
+      <button class="msg-edited link" onClick={open} onContextMenu={menu} title={`See earlier versions (${m.edits} edits)`}>
+        (edited)
+      </button>
+      <span class="msg-edit-pips" role="group" aria-label={`${m.edits} edits`}>
+        {Array.from({ length: count }, (_, i) => {
+          const pass = i + 1;
+          const age = Math.min(2, count - pass);
+          const num = offset + pass;
+          const label = `Edit ${num} of ${m.edits}`;
+          return (
+            <button
+              key={pass}
+              class={`msg-edit-pip age-${age}`}
+              data-edit-pass={pass}
+              aria-label={label}
+              title={label}
+              onMouseEnter={(e) => setEditHover(e.currentTarget as HTMLElement, pass, num, m.edits!)}
+              onMouseLeave={(e) => clearEditHover(e.currentTarget as HTMLElement)}
+              onFocus={(e) => setEditHover(e.currentTarget as HTMLElement, pass, num, m.edits!)}
+              onBlur={(e) => clearEditHover(e.currentTarget as HTMLElement)}
+              onClick={open}
+              onContextMenu={menu}
+            />
+          );
+        })}
+      </span>
+      <span class="msg-edit-readout" aria-hidden="true" />
+    </span>
   );
 }
 
@@ -890,16 +1078,20 @@ function TriageNote({ m }: { m: P.MessageView }) {
  */
 const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean }) {
   if (counting) rendered('MessageItem');
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  if (net || tag) convNamesRev.value;
   // On a touch screen the action bar (it shows on hover) and the tooltips are not drawn: a long-press opens the same
   // actions. That is a third of a message's DOM nodes on a phone (docs/perf.md).
   const hover = !touchOnly.value;
   const author = m.authorId ? db.identities.get(m.authorId) : null;
   const self = isSelfIdentity(m.authorId);
-  // In a person's chat, each account by its own name and picture (`who`); elsewhere theirs by the person's name.
-  const name = who ?? (self ? identityName(m.authorId) || 'You' : authorName(m.authorId));
+  const selfHead = self && who === undefined ? selfNameParts(m.authorId) : null;
+  // In a person's chat, each account by its own name and picture (`who`); elsewhere by the person's (or your self display mode).
+  const name = who ?? (selfHead ? selfHead.name : authorName(m.authorId));
+  const ident = whoIdent ?? selfHead?.sub;
   // Their face elsewhere (model.ts faceOf): with the network's badge where the picture is from another network's account.
-  const face = who !== undefined ? null : faceOf(m.authorId);
+  const face = who !== undefined && !self ? null : faceOf(m.authorId);
   const picture = face ? face.url : author?.avatar;
   const faceElsewhere = !!face?.network && face.network !== m.network && !self;
   const conv = net || tag ? convById(m.conversationId) : undefined;
@@ -928,7 +1120,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
     }
     const link = el?.closest<HTMLAnchorElement>('a[href]');
     if (link && /^https?:/i.test(link.href)) return linkMenu(link.href, m, reply);
-    return mail ? mailMessageMenu(m, reply) : messageMenu(m, reply);
+    return mail ? mailMessageMenu(m, reply) : messageMenu(m, reply, onQuote);
   };
   const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, menuAt(e.target)));
   const menuProps = { ...press, onContextMenu: (e: MouseEvent) => onMenu(() => menuAt(e.target))(e) };
@@ -940,6 +1132,28 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         <ReactionBar m={m} />
       </div>
     );
+
+  if (m.kind === 'call') {
+    const info = callDisplay(m.body);
+    const callConv = conv ?? convById(m.conversationId);
+    const showDir = callConv?.shape === 'direct' && !info.explicit;
+    const hasRoute = !!(conv && chatPerson && onTag);
+    return (
+      <div class={`msg call ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${cameSince ? 'came-since' : ''}`} id={`m-${m.id}`} {...menuProps}>
+        <span class={`call-chip ${info.missed ? 'missed' : ''}`}>
+          <Icon name={info.missed ? 'phoneOff' : info.video ? 'camera' : 'phone'} size={13} />
+          {showDir && <span class="call-dir">{self ? 'Outgoing' : 'Incoming'}</span>}
+          <Body m={{ ...m, body: info.text }} />
+          {net && !hasRoute && <NetGlyph network={m.network} size={12} />}
+        </span>
+        {hasRoute && <RouteTag c={conv} directs={directsOf(chatPerson.id)} side={self ? 'mine' : who !== undefined ? 'theirs' : 'other'} onPick={() => onTag(conv.id)} />}
+        <span class="msg-time" title={hover ? fullTime(m.ts) : undefined}>
+          {clock(m.ts)}
+        </span>
+        <ReactionBar m={m} />
+      </div>
+    );
+  }
 
   // A deleted or disappeared message the hub kept: one short grey line the eye passes over (docs/history.md).
   if (m.deleted && m.gone?.kept && !mail) return <GoneLine m={m} name={name} picture={picture} layout={pictures} highlight={highlight} menuProps={menuProps} />;
@@ -979,7 +1193,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
           </span>
         ) : (
           <button class="avatar-btn" data-identity={m.authorId ?? undefined} onClick={() => openProfile(m.authorId)} aria-label={`Profile of ${name}`}>
-            <Avatar id={(who !== undefined ? m.authorId : face?.id) || m.authorId || m.id} name={name} url={picture} size={36} network={net || faceElsewhere ? m.network : undefined} accountIds={net ? conv?.vantages.map((v) => v.accountId) : undefined} />
+            <Avatar id={(face ? face.id : m.authorId) || m.authorId || m.id} name={name} url={picture} size={36} network={net || faceElsewhere ? m.network : undefined} accountIds={net ? conv?.vantages.map((v) => v.accountId) : undefined} />
           </button>
         )}
       </div>
@@ -991,9 +1205,9 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             <span class={`msg-author ${self ? 'self' : ''}`} data-identity={m.authorId ?? undefined} role="link" tabindex={0} onClick={() => openProfile(m.authorId)} onKeyDown={(e) => e.key === 'Enter' && openProfile(m.authorId)} title={author ? `${author.nickname ? `${author.nickname} (your nickname; their name: ${author.displayName ?? author.handle ?? author.nativeId})` : (author.displayName ?? '')} ${author.handle ? '· ' + author.handle : ''} on ${netName(author.network)}` : ''}>
               {name}
             </span>
-            {whoIdent && (
+            {ident && (
               <span class="msg-ident" title={`${name} on ${netName(m.network)}`}>
-                {whoIdent}
+                {ident}
               </span>
             )}
             {author?.isBot && <span class="bot-tag">BOT</span>}
@@ -1017,6 +1231,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             {m.movedAt && <Moved m={m} />}
             <DisappearsMark m={m} self={self} />
             <Marks m={m} />
+            <ShiftWorthPill m={m} self={self} bot={!!author?.isBot} repliedToSelf={!!target && isSelfIdentity(target.authorId)} />
             {m.encryptionWarning && (
               <span class="msg-e2ee-warning" title={m.encryptionWarning} aria-label={m.encryptionWarning}>
                 <Icon name="alert" size={12} />
@@ -1024,6 +1239,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             )}
           </div>
         )}
+        {grouped && <ShiftWorthPill m={m} self={self} bot={!!author?.isBot} repliedToSelf={!!target && isSelfIdentity(target.authorId)} />}
         {mail ? (
           <MailWords m={m} quoteAbove={quoteAbove} />
         ) : m.forward && !m.deleted ? (
@@ -1112,7 +1328,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             aria-label="More"
             onClick={(e) => {
               const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              openMenu({ x: r.left, y: r.bottom + 4 }, mail ? mailMessageMenu(m, reply) : messageMenu(m, reply), e.currentTarget);
+              openMenu({ x: r.left, y: r.bottom + 4 }, mail ? mailMessageMenu(m, reply) : messageMenu(m, reply, onQuote), e.currentTarget);
             }}
           >
             <Icon name="more" size={15} />
@@ -1217,7 +1433,7 @@ let lastShown = '';
  * preferring one other than `avoidId` (the previous top edge can lose its header when grouped).
  * Anchors on `bottom` so a collapsing header leaves the message body and everything below it still.
  */
-function findAnchorMsg(scroller: HTMLElement, avoidId: string | null): { id: string; bottom: number } | null {
+function findAnchorMsg(scroller: HTMLElement, avoidId: string | null): { id: string; bottom: number; boxTop: number; boxBottom: number } | null {
   const inner = scroller.firstElementChild;
   if (!inner) return null;
   const msgs = inner.getElementsByClassName('msg');
@@ -1236,16 +1452,65 @@ function findAnchorMsg(scroller: HTMLElement, avoidId: string | null): { id: str
   }
   if (firstVis >= n) return null;
   const avoid = avoidId ? `m-${avoidId}` : '';
-  let fallback: { id: string; bottom: number } | null = null;
+  let fallback: { id: string; bottom: number; boxTop: number; boxBottom: number } | null = null;
   for (let i = firstVis; i < Math.min(n, firstVis + 4); i++) {
     const el = msgs[i];
     if (!el.id) continue;
     const r = el.getBoundingClientRect();
     if (r.top >= box.bottom) break;
-    if (el.id !== avoid) return { id: el.id, bottom: r.bottom };
-    fallback ??= { id: el.id, bottom: r.bottom };
+    if (el.id !== avoid) return { id: el.id, bottom: r.bottom, boxTop: box.top, boxBottom: box.bottom };
+    fallback ??= { id: el.id, bottom: r.bottom, boxTop: box.top, boxBottom: box.bottom };
   }
   return fallback;
+}
+
+const TIMELINE_VIRTUAL_THRESHOLD = 400;
+
+/**
+ * Windowed virtualizer for very long timelines (`items.length > TIMELINE_VIRTUAL_THRESHOLD`).
+ * Keeps `.msg` elements as direct children of `.timeline-inner`, renders every item in its true positional slot
+ * (using `scrollToIndex` before jump/reveal/focus targets rather than out-of-order pinned rows), and isolates scroll
+ * re-windowing from `Timeline` so already-mounted memoized messages do not re-render.
+ */
+function TimelineWindow({
+  items,
+  keys,
+  estimates,
+  scrollerRef,
+  scrollToIndexRef,
+  onWindowChange,
+}: {
+  items: readonly ComponentChildren[];
+  keys: readonly string[];
+  estimates: readonly number[];
+  scrollerRef: { current: HTMLDivElement | null };
+  scrollToIndexRef: { current: ((index: number, align?: 'start' | 'center' | 'end' | 'nearest') => void) | null };
+  onWindowChange: { current: () => void };
+}) {
+  const estimate = useCallback((i: number) => estimates[i] ?? 64, [estimates]);
+  const { active, range, topSpacerRef, botSpacerRef, scrollToIndex } = useVirtualList({
+    scrollerRef,
+    keys,
+    estimateHeight: estimate,
+    threshold: TIMELINE_VIRTUAL_THRESHOLD,
+    overscanPx: 1400,
+    overscanItems: 12,
+    hysteresisPx: 400,
+    reverse: true,
+  });
+  scrollToIndexRef.current = active ? scrollToIndex : null;
+  // Notify Timeline immediately after the virtual window commits a new slice so pending quote/focus/spot jumps run.
+  useLayoutEffect(() => {
+    onWindowChange.current();
+  }, [active, range]);
+  if (!active) return <>{items}</>;
+  return (
+    <>
+      <div key="__vtop" ref={topSpacerRef} aria-hidden="true" style={{ height: `${range.topSpacer}px`, flexShrink: 0 }} />
+      {items.slice(range.start, range.end)}
+      <div key="__vbot" ref={botSpacerRef} aria-hidden="true" style={{ height: `${range.bottomSpacer}px`, flexShrink: 0 }} />
+    </>
+  );
 }
 
 /** Local-day midnight bounds and stable key for a timestamp: avoids per-message Date allocations in the render loop. */
@@ -1263,6 +1528,7 @@ function localDaySpan(ts: number): { start: number; end: number; key: string } {
  * back through the chat did not reach. `stream`: a channel's stream (StreamPane), a header where the thread changes.
  */
 export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, stream }: { tkey: string; convIds: string[]; onReply: (m: P.MessageView) => void; firstUnreadTs: number | null; focus?: string; chat?: { badge: boolean; onFocus: (convId: string) => void; onMissing: () => void }; stream?: StreamOpts }) {
+  useShiftWatcher();
   if (counting) rendered('Timeline');
   const tRev = timelineRev(tkey).value;
   const scroller = useRef<HTMLDivElement>(null);
@@ -1303,8 +1569,20 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     prevTop !== 0 && Math.abs(scrollTop - prevTop) <= Math.abs(liveH - prevH) + (prevC > 0 ? Math.abs(liveC - prevC) : 0) + 2;
   /** A quoted message on its way to the screen (onQuote below). */
   const revealing = useRef<string | null>(null);
+  const jumped = useRef<{ f?: string; r?: string; s?: string }>({});
+  /** Scroll helper from TimelineWindow when virtualization is active (`items.length > TIMELINE_VIRTUAL_THRESHOLD`). */
+  const scrollToVirtual = useRef<((index: number, align?: 'start' | 'center' | 'end' | 'nearest') => void) | null>(null);
+  const itemIdxByMsgId = useRef<Map<string, number>>(new Map());
+  const jumpVirtual = (slot: 'f' | 'r' | 's', id: string, align: 'start' | 'center' = 'center') => {
+    const vIdx = itemIdxByMsgId.current.get(id);
+    if (vIdx === undefined || !scrollToVirtual.current || jumped.current[slot] === id) return false;
+    jumped.current[slot] = id;
+    scrollToVirtual.current(vIdx, align);
+    return true;
+  };
   useEffect(() => {
     revealing.current = null;
+    jumped.current = {};
     // Back to a stream at its spot (streamSpots): not at the newest end.
     following.current = !focus && !spotHeld.current;
     spotHeld.current = false;
@@ -1316,15 +1594,17 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     else loadTimeline(tkey);
     scrolledTo.current = null;
   }, [tkey, focus]);
-  useEffect(() => {
+  const flushFocus = () => {
     if (!focus || scrolledTo.current === focus) return;
     const el = document.getElementById(`m-${focus}`);
-    if (!el) return;
+    if (!el) return void (jumpVirtual('f', focus) && (following.current = false));
     scrolledTo.current = focus;
+    jumped.current.f = undefined;
     following.current = false;
     el.scrollIntoView({ block: 'center' });
     flashIt(focus);
-  });
+  };
+  useEffect(flushFocus);
 
   const msgs = t?.messages ?? [];
   /** How many messages the timeline held when this was drawn: a page is merged into `msgs` before the redraw it asks for (onScroll). */
@@ -1374,6 +1654,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     [tkey],
   );
   const draw = (from: string | null, to: string | null) => {
+    if (to !== drawn.current.to && drawn.current.to !== null) captureAnchor('bot', boundsMeta.current.lastId);
+    else if (from !== drawn.current.from) captureAnchor('top', boundsMeta.current.firstId);
     drawn.current = { key: tkey, from, to };
     slices.whole();
     redraw((n) => n + 1);
@@ -1416,25 +1698,41 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const last = all[end - 1];
   const showOlderLoading = !!(t?.loading && t.older && !t.prefetch && msgs.length > 0);
 
-  // Synchronous pre-commit scroll anchoring: captured right here while the old DOM is still live on screen,
-  // 0 ms before Preact commits a prepend/append or loading-indicator toggle (never across an async fetch,
-  // which snapped users back to where they were before they kept scrolling).
-  // When prepending far above the viewport (topRemaining > ANCHOR_EDGE_PX), column-reverse already keeps
-  // everything in view at the exact same pixel, so we skip DOM measurements entirely (zero forced layouts).
+  // Scroll anchoring without layout reads during render:
+  // - Synchronous redraws (`stepOlderRef`, `draw`, `whenIdle`, fill-view `useLayoutEffect`) call `captureAnchor()`
+  //   right before `redraw()` (0 ms before Preact commits, outside render).
+  // - Asynchronous store redraws (loading-indicator toggle, urgent older-page prepend) reuse `liveAnchor`, captured
+  //   once in `onScroll` / `useLayoutEffect` when near an edge and tracked arithmetically (`bottom -= ΔscrollTop`) with
+  //   zero layout reads while scrolling.
+  // - Far above the viewport (`topRemaining > ANCHOR_EDGE_PX`), `column-reverse` already holds everything still with
+  //   zero DOM measurements.
   const pendingAnchor = useRef<{ id: string; bottom: number } | null>(null);
+  const liveAnchor = useRef<{ id: string; bottom: number; scrollTop: number; boxTop: number; boxBottom: number } | null>(null);
+  const needsAnchor = useRef(false);
   const prevBounds = useRef<{ key: string; firstId: string | null; lastId: string | null; loading: boolean }>({ key: tkey, firstId: null, lastId: null, loading: false });
+  const boundsMeta = useRef<{ firstId: string | null; lastId: string | null }>({ firstId: first?.id ?? null, lastId: last?.id ?? null });
+  boundsMeta.current = { firstId: first?.id ?? null, lastId: last?.id ?? null };
+  const captureAnchor = (edge: 'top' | 'bot', avoidId: string | null) => {
+    if (pendingAnchor.current) return;
+    const el = scroller.current;
+    if (!el || Math.abs(el.scrollTop) <= 1) return;
+    if (edge === 'top') {
+      const topRemaining = heightSeen.current && clientHeightSeen.current ? heightSeen.current + el.scrollTop - clientHeightSeen.current : 0;
+      if (topRemaining > ANCHOR_EDGE_PX) return;
+    }
+    const found = findAnchorMsg(el, avoidId);
+    if (found) pendingAnchor.current = { id: found.id, bottom: found.bottom };
+  };
   {
-    const elNow = scroller.current;
     const pb = prevBounds.current;
-    if (!pendingAnchor.current && elNow && pb.key === tkey && Math.abs(elNow.scrollTop) > 1) {
+    if (pb.key !== tkey) {
+      pendingAnchor.current = null;
+      liveAnchor.current = null;
+      needsAnchor.current = false;
+    } else {
       const topChanged = (pb.firstId !== null && first && first.id !== pb.firstId) || pb.loading !== showOlderLoading;
       const botChanged = pb.lastId !== null && last && last.id !== pb.lastId && drawn.current.to !== null;
-      if (topChanged) {
-        const topRemaining = heightSeen.current && clientHeightSeen.current ? heightSeen.current + elNow.scrollTop - clientHeightSeen.current : 0;
-        if (topRemaining <= ANCHOR_EDGE_PX) pendingAnchor.current = findAnchorMsg(elNow, pb.firstId);
-      } else if (botChanged) {
-        pendingAnchor.current = findAnchorMsg(elNow, pb.lastId);
-      }
+      if (topChanged || botChanged) needsAnchor.current = true;
     }
     prevBounds.current = { key: tkey, firstId: first?.id ?? null, lastId: last?.id ?? null, loading: showOlderLoading };
   }
@@ -1443,9 +1741,11 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const stepOlderRef = useRef<() => void>(() => {});
   stepOlderRef.current = () => {
     if (more) {
+      captureAnchor('top', boundsMeta.current.firstId);
       slices.next(want.start, end);
       redraw((n) => n + 1);
     } else if (start > 0) {
+      captureAnchor('top', boundsMeta.current.firstId);
       drawn.current = { key: tkey, from: all[Math.max(0, start - STREAM_SLICE)].id, to: drawn.current.to };
       slices.whole();
       redraw((n) => n + 1);
@@ -1499,6 +1799,27 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     } else {
       following.current = !jumping.current && Math.abs(scrollTop) < FOLLOW && drawn.current.to === null && !t?.detached;
       topSeen.current = scrollTop;
+    }
+
+    // Track a live edge anchor outside render: captured once upon entering the edge band, then updated
+    // purely arithmetically (`bottom -= ΔscrollTop`) until it scrolls out of view.
+    const topRemainingNow = scrollHeight && clientHeight ? scrollHeight + scrollTop - clientHeight : 0;
+    const nearEdge = Math.abs(scrollTop) > 1 && (topRemainingNow <= ANCHOR_EDGE_PX || drawn.current.to !== null);
+    if (!nearEdge) {
+      liveAnchor.current = null;
+    } else {
+      const cur = liveAnchor.current;
+      if (cur) {
+        cur.bottom -= scrollTop - cur.scrollTop;
+        cur.scrollTop = scrollTop;
+        if (cur.bottom <= cur.boxTop || cur.bottom > cur.boxBottom + 200) {
+          const refreshed = findAnchorMsg(el, drawn.current.to !== null ? boundsMeta.current.lastId : boundsMeta.current.firstId);
+          liveAnchor.current = refreshed ? { ...refreshed, scrollTop } : null;
+        }
+      } else {
+        const found = findAnchorMsg(el, drawn.current.to !== null ? boundsMeta.current.lastId : boundsMeta.current.firstId);
+        liveAnchor.current = found ? { ...found, scrollTop } : null;
+      }
     }
 
     // Stream buffered older messages smoothly and proactively prefetch the next page before hitting the top wall.
@@ -1578,6 +1899,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   useEffect(() => {
     if (!more) return;
     return whenIdle(() => {
+      captureAnchor('top', boundsMeta.current.firstId);
       slices.next(want.start, end);
       redraw((n) => n + 1);
     });
@@ -1589,6 +1911,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     if (!more || !el || !el.clientHeight || slices.filled === tkey) return;
     if (el.scrollHeight > el.clientHeight) slices.filled = tkey;
     else {
+      captureAnchor('top', boundsMeta.current.firstId);
       slices.next(want.start, end);
       redraw((n) => n + 1);
     }
@@ -1612,29 +1935,42 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   // Keep the visible message at the exact pixel across near-edge prepends/appends; off-edge prepends are already
   // held still by column-reverse without touching scrollTop.
   useLayoutEffect(() => {
-    const a = pendingAnchor.current;
-    if (!a) return;
+    const wantAnchor = needsAnchor.current || !!pendingAnchor.current;
+    needsAnchor.current = false;
+    const a = pendingAnchor.current ?? (wantAnchor ? liveAnchor.current : null);
     pendingAnchor.current = null;
+    if (!a) return;
     const el = scroller.current;
     const node = document.getElementById(a.id);
-    if (!el || !node) return;
+    if (!el || !node || Math.abs(el.scrollTop) <= 1) return;
     const moved = node.getBoundingClientRect().bottom - a.bottom;
     if (Math.abs(moved) >= 1) {
       el.scrollTop += moved;
       topSeen.current = el.scrollTop;
     }
     heightSeen.current = el.scrollHeight;
+    const topRemaining = heightSeen.current && clientHeightSeen.current ? heightSeen.current + el.scrollTop - clientHeightSeen.current : 0;
+    if (topRemaining <= ANCHOR_EDGE_PX || drawn.current.to !== null) {
+      const box = el.getBoundingClientRect();
+      const r = node.getBoundingClientRect();
+      liveAnchor.current = { id: a.id, bottom: r.bottom, scrollTop: el.scrollTop, boxTop: box.top, boxBottom: box.bottom };
+    } else {
+      liveAnchor.current = null;
+    }
   });
 
-  useLayoutEffect(() => {
+  const flushSpot = () => {
     const s = spot.current;
     const el = scroller.current;
-    const node = s && document.getElementById(`m-${s.id}`);
-    if (!s || !el || !node) return;
+    if (!s || !el) return;
+    const node = document.getElementById(`m-${s.id}`);
+    if (!node) return void jumpVirtual('s', s.id, 'start');
     spot.current = null;
+    jumped.current.s = undefined;
     el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - s.y;
     topSeen.current = el.scrollTop;
-  });
+  };
+  useLayoutEffect(flushSpot);
   /** A thread header's click: where the stream is goes into streamSpots, then the thread opens alone. */
   const openThread = useRef((_: string) => {});
   openThread.current = (convId: string) => {
@@ -1665,6 +2001,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     const edge = i !== undefined && i - start < 20 && (start > 0 || more);
     if (el && !edge) return goTo(el, id);
     revealing.current = id;
+    jumped.current.r = undefined;
+    if (!edge && jumpVirtual('r', id)) return;
     if (i !== undefined) return draw(...around(i));
     const q = quoted.get(id);
     const away = () => {
@@ -1680,13 +2018,18 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const tagTo = useRef(chat?.onFocus);
   tagTo.current = chat?.onFocus;
   const onTag = useMemo(() => (id: string) => tagTo.current?.(id), []);
-  useLayoutEffect(() => {
+  const flushReveal = () => {
     const id = revealing.current;
-    const el = id && document.getElementById(`m-${id}`);
-    if (!el) return;
+    if (!id) return;
+    const el = document.getElementById(`m-${id}`);
+    if (!el) return void jumpVirtual('r', id);
     revealing.current = null;
+    jumped.current.r = undefined;
     goTo(el, id);
-  });
+  };
+  useLayoutEffect(flushReveal);
+  const onWindowChange = useRef(() => {});
+  onWindowChange.current = () => (flushSpot(), flushReveal(), flushFocus());
 
   // The browser holds what is in view still while the content changes (scroll anchoring), unless the view is right at
   // the newest end: a pixel above it, a new message came in below the view and stayed out of sight. So while the view
@@ -1711,6 +2054,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       const liveC = el.clientHeight;
       heightSeen.current = liveH;
       clientHeightSeen.current = liveC;
+      if (prevC > 0 && liveC !== prevC) liveAnchor.current = null;
       // A run of pictures changing its way holds itself under the finger (PictureSwitch.tsx keepStill).
       if (following.current && el.scrollTop !== 0 && prevH > 0 && isAnchored(topSeen.current, el.scrollTop, prevH, liveH, prevC, liveC) && !heldByPictures(el)) {
         el.scrollTop = 0;
@@ -1746,7 +2090,17 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     painted.current = tkey;
     markPainted('dither:timeline', { key: tkey, messages: msgs.length });
   });
-  const items: any[] = [];
+  const items: ComponentChildren[] = [];
+  const itemKeys: string[] = [];
+  const itemEst: number[] = [];
+  const msgItemIdx = new Map<string, number>();
+  const pushItem = (el: ComponentChildren, key: string, est: number, msgId?: string) => {
+    const idx = items.length;
+    items.push(el);
+    itemKeys.push(key);
+    itemEst.push(est);
+    if (msgId) msgItemIdx.set(msgId, idx);
+  };
   let prev: P.MessageView | null = null;
   // Reuse `at` when `all === msgs` (the common case) to avoid allocating a second full Map every render.
   const hiddenById = all === msgs ? null : new Map(msgs.map((x) => [x.id, x]));
@@ -1769,7 +2123,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const inDaySpan = (ts: number) => daySpan !== null && ts >= daySpan.start && ts < daySpan.end;
   const setDaySpan = (ts: number) => (daySpan = localDaySpan(ts));
   const groups = (prev: P.MessageView | null, m: P.MessageView) =>
-    !!prev && prev.authorId === m.authorId && prev.conversationId === m.conversationId && m.ts - prev.ts < 7 * 60_000 && (inDaySpan(prev.ts) && inDaySpan(m.ts) ? true : sameDay(prev.ts, m.ts)) && prev.kind !== 'system' && !m.replyToId && prev.sms === m.sms && prev.mail?.threadId === m.mail?.threadId && !m.mail?.only;
+    !!prev && prev.authorId === m.authorId && prev.conversationId === m.conversationId && m.ts - prev.ts < 7 * 60_000 && (inDaySpan(prev.ts) && inDaySpan(m.ts) ? true : sameDay(prev.ts, m.ts)) && prev.kind !== 'system' && prev.kind !== 'call' && m.kind !== 'call' && !m.replyToId && prev.sms === m.sms && prev.mail?.threadId === m.mail?.threadId && !m.mail?.only;
   // Mail (mail/chats.ts): the subject where the thread changes, except in the thread's own chat, which it names.
   const ownThread = tkey.startsWith('c:mth_');
   let lastThread: string | null = null;
@@ -1790,7 +2144,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     const from = ew;
     while (ew < elsewhere.length && elsewhere[ew].ts <= ts) ew++;
     const chunk = elsewhere.slice(from, ew);
-    items.push(<ElsewhereRows key={`ew-${chunk[0].messageId}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} items={chunk} />);
+    pushItem(<ElsewhereRows key={`ew-${chunk[0].messageId}`} view={`person:${elsewherePerson!.id}`} person={elsewherePerson!} items={chunk} />, `ew-${chunk[0].messageId}`, 56);
     above = null;
   };
   // Before the first message drawn, nothing older than it: those are above, with older pages. At the start of the
@@ -1806,39 +2160,101 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   // The row above, for grouping: a left-out row isn't one.
   let above: P.MessageView | null = null;
   const dayStyle = pref('dayDivider') ?? 'date';
+  const collapseQuiet = convIds.length === 1 && !chat && !!(pref('collapseQuiet') ?? {})[convIds[0]];
+  let keptInterest: Set<string> | null = null;
+  if (collapseQuiet) {
+    const slice = all.slice(start, end);
+    const base = new Set<string>();
+    for (const m of slice) {
+      const target = m.replyToId ? (msgById(m.replyToId) ?? quoted.get(m.replyToId) ?? null) : null;
+      const author = m.authorId ? db.identities.get(m.authorId) : undefined;
+      if (
+        messageInterest(m, {
+          self: isSelfIdentity(m.authorId),
+          bot: !!author?.isBot,
+          repliedToSelf: !!target && isSelfIdentity(target.authorId),
+        }).interesting
+      ) {
+        base.add(m.id);
+      }
+    }
+    const parents = contextParentsOf(slice, base);
+    keptInterest = new Set([...base, ...parents]);
+  }
+  const quietBuf: { m: P.MessageView; el: ComponentChildren }[] = [];
+  const flushQuiet = () => {
+    if (!quietBuf.length) return;
+    if (quietBuf.length === 1) {
+      pushItem(quietBuf[0].el, quietBuf[0].m.id, 44, quietBuf[0].m.id);
+    } else {
+      const authors: string[] = [];
+      const seenA = new Set<string>();
+      for (const q of quietBuf) {
+        const who = authorName(q.m.authorId);
+        if (who && !seenA.has(who)) {
+          seenA.add(who);
+          authors.push(who);
+        }
+      }
+      const firstId = quietBuf[0].m.id;
+      pushItem(
+        <QuietRunFold key={`qr-${firstId}`} runKey={`qr:${convIds[0]}:${firstId}`} count={quietBuf.length} authors={authors}>
+          {quietBuf.map((q) => q.el)}
+        </QuietRunFold>,
+        `qr-${firstId}`,
+        36,
+      );
+    }
+    quietBuf.length = 0;
+  };
   for (let i = start; i < end; i++) {
     const m = all[i];
-    if (elsewhere.length) elsewhereUpTo(m.ts - 1);
+    if (elsewhere.length) {
+      flushQuiet();
+      elsewhereUpTo(m.ts - 1);
+    }
     const sameAsSpan = inDaySpan(m.ts);
     const newDay = !prev || !sameAsSpan || !inDaySpan(prev.ts);
     if (!sameAsSpan) {
+      flushQuiet();
       const span = setDaySpan(m.ts);
-      items.push(
+      pushItem(
         <div key={`day-${span.key}`} class="day-sep">
           <span title={fullTime(m.ts)}>{dayLabel(m.ts, undefined, dayStyle)}</span>
         </div>,
+        `day-${span.key}`,
+        34,
       );
     }
-    if (i === unreadFrom) items.push(<div key="new-sep" class="new-sep"><span>New</span></div>);
+    if (i === unreadFrom) {
+      flushQuiet();
+      pushItem(<div key="new-sep" class="new-sep"><span>New</span></div>, 'new-sep', 28);
+    }
     // A stream: the thread's name where it changes (stream.ts headBefore), and its messages grouped under it.
     if (stream && headBefore(prev, m, newDay)) {
-      items.push(<ThreadHead key={`h-${m.id}`} conv={db.conversations.get(m.conversationId)} onOpen={onHead} />);
+      flushQuiet();
+      pushItem(<ThreadHead key={`h-${m.id}`} conv={db.conversations.get(m.conversationId)} onOpen={onHead} />, `h-${m.id}`, 34);
       above = null;
     }
     // A push's copy, before the hub has answered (arrived.ts): what came before it may not be here yet.
-    if (isArrivedCopy(m) && !(prev && isArrivedCopy(prev)))
-      items.push(
+    if (isArrivedCopy(m) && !(prev && isArrivedCopy(prev))) {
+      flushQuiet();
+      pushItem(
         <div key={`arr-${m.id}`} class="day-sep arrived-sep" role="note">
           <span>From notifications · earlier messages may be missing until the hub is back</span>
         </div>,
+        `arr-${m.id}`,
+        34,
       );
+    }
     const run = runs.get(m.id);
     const ends = !!run && run[run.length - 1] === m;
     if (run && !ends && onlyPictures(m)) {
       prev = m;
       continue;
     }
-    const grouped = groups(above, m);
+    const isQuiet = !!keptInterest && !keptInterest.has(m.id) && flash !== m.id;
+    const grouped = isQuiet ? quietBuf.length > 0 && groups(quietBuf[quietBuf.length - 1].m, m) : groups(above, m);
     const subject = !!m.mail && !ownThread && m.mail.threadId !== lastThread;
     if (m.mail) lastThread = m.mail.threadId;
     const target = m.replyToId ? (msgById(m.replyToId) ?? quoted.get(m.replyToId) ?? null) : null;
@@ -1846,7 +2262,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     // All chats together: where the route changes, grouping breaks (above) and the head line says which route.
     const tag = !!chat && convIds.length > 1 && !grouped && (!prev || prev.conversationId !== m.conversationId);
     const head = heads && m.authorId ? heads.get(m.authorId) : undefined;
-    items.push(
+    const el = (
       <MessageItem
         key={m.id}
         m={m}
@@ -1870,14 +2286,23 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         subject={subject}
         quoteAbove={!!m.mail?.inReplyTo && prev?.mail?.messageId === m.mail.inReplyTo}
         cameSince={cameSince.has(m.id)}
-      />,
+      />
     );
-    prev = above = m;
+    if (isQuiet) {
+      quietBuf.push({ m, el });
+    } else {
+      flushQuiet();
+      const est = m.attachments?.length ? 220 : grouped ? 32 : 58;
+      pushItem(el, m.id, est, m.id);
+      above = m;
+    }
+    prev = m;
   }
+  flushQuiet();
   if (elsewhere.length && end === all.length) elsewhereUpTo(Infinity);
+  itemIdxByMsgId.current = msgItemIdx;
   // Your mail from here still in the outbox (MailChat.tsx): under the newest message.
   const mailPlaces = end === all.length ? convIds.filter(isMailPlace) : [];
-  if (mailPlaces.length) items.push(<MailSends key="sends" places={mailPlaces} held={msgs} />);
 
   return (
     <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
@@ -1909,7 +2334,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
           showOlderLoading && <Loading inline label="Loading older messages" />
         )}
         {t && !t.loading && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
-        {items}
+        <TimelineWindow items={items} keys={itemKeys} estimates={itemEst} scrollerRef={scroller} scrollToIndexRef={scrollToVirtual} onWindowChange={onWindowChange} />
+        {mailPlaces.length > 0 && <MailSends key="sends" places={mailPlaces} held={msgs} />}
         {/* Not yet sent: after the newest, so only while the newest is drawn. */}
         {end === all.length &&
           mine.map((p) => (
@@ -1944,7 +2370,10 @@ function pickFrom(e: MouseEvent, byId: (id: string) => P.MessageView | undefined
  * click opening it alone; or, back among a room's own messages, the room's name.
  */
 const ThreadHead = memo(function ThreadHead({ conv, onOpen }: { conv: P.ConversationView | undefined; onOpen: (convId: string) => void }) {
-  metaRev.value; // the thread's or room's name
+  if (conv) convRev(conv.id).value;
+  convNamesRev.value; // the thread's or room's name
+  identitiesRev.value;
+  accountsRev.value;
   if (counting) rendered('ThreadHead');
   if (!conv) return <div class="stream-head" />;
   if (conv.shape !== 'thread')
@@ -1985,6 +2414,17 @@ const loadPanels = () =>
       throw e;
     },
   ));
+type NativeCamMod = typeof import('./NativeCamera.tsx');
+let nativeCamMod: NativeCamMod | null = null;
+let loadingNativeCam: Promise<NativeCamMod> | null = null;
+const loadNativeCam = () =>
+  (loadingNativeCam ??= import('./NativeCamera.tsx').then(
+    (m) => (nativeCamMod = m),
+    (e) => {
+      loadingNativeCam = null;
+      throw e;
+    },
+  ));
 
 export function Composer({ targets, placeholder, reply, clearReply, disabledReason, routed, draft, post, also, full }: {
   targets: { convId: string; accountId?: string };
@@ -2003,8 +2443,12 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   clearReply: () => void;
   disabledReason?: string | null;
 }) {
-  metaRev.value; // which accounts are connected, and what they can send
+  accountsRev.value; // which accounts are connected, and what they can send
+  spacesRev.value; // space upload limits and parent chain for attachmentLimitFor
+  identitiesRev.value; // reply banner author name and self-identity check
+  convRev(targets.convId).value;
   const conv = db.conversations.get(targets.convId);
+  if (conv?.parentId) convRev(conv.parentId).value;
   const accs = (conv?.vantages ?? []).map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a);
   const sender = accs.find((a) => a.id === targets.accountId) ?? accs.find((a) => a.status === 'online') ?? accs[0];
   const canAttach = !!conv && !!sender?.capabilities.includes('sendMedia') && !(conv.network === 'matrix' && conv.encrypted && !sender.capabilities.includes('e2ee'));
@@ -2022,8 +2466,10 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const capture = useRef<HTMLInputElement>(null);
   const [panelTab, setPanelTab] = useState<PanelTab>('photos');
   const [panelMod, setPanelMod] = useState(panels);
+  const [camMod, setCamMod] = useState(nativeCamMod);
   const panelUp = onPhone && !!panelMod && (panelOpen.value || panelShown.value > 0);
   const [camera, setCamera] = useState(false);
+  const useNativeCam = !!android?.hasCamera();
   const [review, setReview] = useState(false);
   // The tile tapped in the row, for the send screen to open at.
   const [reviewAt, setReviewAt] = useState<number | undefined>();
@@ -2308,7 +2754,25 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       openPanel();
     });
   };
+  useEffect(() => {
+    if (!useNativeCam) return;
+    return onNativeCamera((ev) => {
+      if (ev.t !== 'camera.systemResult' || !Array.isArray(ev.items) || !ev.items.length) return;
+      void Promise.all(ev.items.map((it: any) => captureFile(it).catch(() => null))).then((got) => {
+        const list = got.filter((f): f is File => !!f);
+        if (list.length) void addMedia(list);
+      });
+    });
+  }, [useNativeCam, place]);
   const openCamera = () => {
+    if (useNativeCam) {
+      closePanel(true);
+      void loadNativeCam().then((m) => {
+        setCamMod(m);
+        setCamera(true);
+      });
+      return;
+    }
     // No camera API at all: the system's camera, from this tap.
     if (!navigator.mediaDevices?.getUserMedia) return capture.current?.click();
     setCamera(true);
@@ -2339,14 +2803,19 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         // an input method's word: Safari sends it with isComposing false, but keyCode 229.
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && (!touchKeyboard() || e.ctrlKey || e.metaKey)) {
           e.preventDefault();
-          countKey('composer: send (Enter)');
-          submit();
-        } else if (e.key === 'Escape' && (edit || reply)) {
+          if (extras.shelfOpen) {
+            countKey('composer: schedule (Enter)');
+            extras.submitShelf();
+          } else {
+            countKey('composer: send (Enter)');
+            submit();
+          }
+        } else if (e.key === 'Escape' && !layerCount() && (edit || reply)) {
           e.preventDefault();
           countKey(`composer: cancel ${edit ? 'edit' : 'reply'} (Esc)`);
           if (edit) cancelEdit();
           else clearReply();
-        } else if (e.key === 'Escape' && !chips.shown && !files.length) {
+        } else if (e.key === 'Escape' && !layerCount() && !extras.shelfOpen && !chips.shown && !files.length) {
           e.preventDefault();
           countKey('composer: leave box (Esc)');
           (e.currentTarget as HTMLTextAreaElement).blur();
@@ -2397,15 +2866,22 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       <Icon name={onEmojiTab ? 'keyboard' : 'smile'} size={onPhone ? 20 : 18} />
     </button>
   );
-  const recording = attaching && offer.record && !text.trim() && !files.length;
+  const recording = attaching && offer.record && !text.trim() && !files.length && !extras.shelfOpen;
   // The chat's disappearing timer is on: a stopwatch on whatever sits in send's place (Disappearing.tsx).
   // Send never takes the focus from the box: on a phone that would drop the keyboard after every message.
   const keepFocus = (e: MouseEvent) => e.preventDefault();
+  const primaryAct = extras.shelfOpen ? extras.submitShelf : submit;
+  const primaryDisabled = extras.shelfOpen ? !canSend || !extras.shelfAction || extras.shelfAction.disabled : !canSend;
+  const primaryIcon = extras.shelfOpen ? (extras.shelfAction?.icon ?? 'clock') : 'send';
+  const primaryLabel = extras.shelfOpen ? (extras.shelfAction?.label ?? 'Schedule') : 'Send';
+  const primaryTitle = extras.shelfOpen
+    ? `${primaryLabel} (Enter)`
+    : `${sendTitle ?? 'Send'}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''}`;
   const sendBtn = recording ? (
       <VoiceButton conversationId={targets.convId} onPhone={onPhone} voice={offer.voice} onSend={(f, voice) => sendMedia({ files: [f], ...(voice ? { media: { voice } } : {}) })} />
   ) : (
-    <button class={"send-btn"} data-track="send" disabled={!canSend} onMouseDown={keepFocus} onClick={submit} aria-label="Send" title={`${sendTitle ?? 'Send'}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''}`}>
-      <Icon name="send" size={17} />
+    <button class={"send-btn"} data-track={extras.shelfOpen ? 'send later (composer)' : 'send'} disabled={primaryDisabled} onMouseDown={keepFocus} onClick={primaryAct} aria-label={primaryLabel} title={primaryTitle}>
+      <Icon name={primaryIcon} size={17} />
     </button>
   );
   // On a phone, holding send opens the send menu (Send silently, Send later…); a right-click does with a mouse.
@@ -2416,20 +2892,20 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     return (
       <button
         class={`send-btn ${extras.silent ? 'silent' : ''}`}
-        data-track="send"
-        disabled={!canSend}
+        data-track={extras.shelfOpen ? 'send later (composer)' : 'send'}
+        disabled={primaryDisabled}
         onMouseDown={keepFocus}
-        onClick={submit}
+        onClick={primaryAct}
         {...sendHold}
         onContextMenu={(e) => {
           e.preventDefault();
           if (!matchMedia('(pointer: coarse)').matches) toggle();
         }}
-        aria-label="Send"
+        aria-label={primaryLabel}
         aria-haspopup="menu"
-        title={`${sendTitle ?? 'Send'}${extras.silent ? ', silently' : ''}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''} (hold for more ways to send)`}
+        title={extras.shelfOpen ? `${primaryLabel} (hold for more ways to send)` : `${sendTitle ?? 'Send'}${extras.silent ? ', silently' : ''}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''} (hold for more ways to send)`}
       >
-        <Icon name="send" size={17} />
+        <Icon name={primaryIcon} size={17} />
         {extras.silent && <Icon name="bellOff" size={10} class="send-badge" />}
         </button>
     );
@@ -2453,6 +2929,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       }}
     >
       <ScheduledStrip conversationId={targets.convId} />
+      {extras.shelf}
       {edit && (
         <div class="composer-reply">
           <Icon name="pencil" size={13} /> Editing your message
@@ -2636,17 +3113,33 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           }}
         />
       )}
-      {camera && (
-        <CameraView
-          onClose={() => setCamera(false)}
-          onFallback={() => capture.current?.click()}
-          onGallery={() => photos.current?.click()}
-          onShot={(f) => {
-            setCamera(false);
-            void addMedia([f]);
-          }}
-        />
-      )}
+      {camera &&
+        (useNativeCam && camMod ? (
+          <camMod.NativeCamera
+            files={att.files}
+            onAdd={(fs) => void addFiles(fs)}
+            onRemove={att.remove}
+            onReview={(k) => {
+              setReviewAt(k);
+              setReview(true);
+            }}
+            onSend={submit}
+            canSend={canSend}
+            onGallery={() => photos.current?.click()}
+            onClose={() => setCamera(false)}
+            viewOnce={viewOnce}
+          />
+        ) : (
+          <CameraView
+            onClose={() => setCamera(false)}
+            onFallback={() => capture.current?.click()}
+            onGallery={() => photos.current?.click()}
+            onShot={(f) => {
+              setCamera(false);
+              void addMedia([f]);
+            }}
+          />
+        ))}
       {review && onPhone && (
         <SendScreen
           files={att.files}
@@ -2666,6 +3159,16 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           network={conv?.network}
           start={reviewAt}
           actions={att.actions}
+          onStripExif={att.setStripExif}
+          onAddCamera={
+            useNativeCam
+              ? () => {
+                  setReview(false);
+                  setReviewAt(undefined);
+                  openCamera();
+                }
+              : undefined
+          }
         />
       )}
     </div>
@@ -2792,10 +3295,13 @@ function NotStartedNote({ c }: { c: P.ConversationView }) {
  * theirs the address names: the page is the same, and sends through that DM.
  */
 export function ConversationPane({ convId, onBack, focus }: { convId: string; onBack?: () => void; focus?: string }) {
-  rev.value;
-  mailRev.value;
   // An email route or a mail thread is a conversation too (mail/chats.ts); a thread the page does not hold loads.
   const c = convById(convId);
+  if (c) convRev(c.id).value;
+  else convNamesRev.value;
+  if (isMailPlace(convId) || c?.shape === 'direct') mailRev.value;
+  identitiesRev.value;
+  accountsRev.value;
   useEffect(() => {
     if (!c && isMailThread(convId)) void loadMailThread(convId);
   }, [convId, !c]);
@@ -2827,8 +3333,14 @@ export function ConversationPane({ convId, onBack, focus }: { convId: string; on
 }
 
 function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => void; focus?: string }) {
-  rev.value;
   const c = convById(convId);
+  if (c) convRev(c.id).value;
+  else convNamesRev.value;
+  if (isMailPlace(convId)) mailRev.value;
+  spacesRev.value;
+  accountsRev.value;
+  requestsRev.value;
+  identitiesRev.value;
   const [reply, setReply] = useState<P.MessageView | null>(null);
   const unreadAt = useMemo(() => (c ? firstUnread([c]) : null), [convId]);
   useEffect(() => setReply(null), [convId]);
@@ -2983,7 +3495,7 @@ const loadStream = () =>
   ));
 
 function StreamLazy({ c, onBack, focus }: { c: P.ConversationView; onBack?: () => void; focus?: string }) {
-  metaRev.value; // whether the channel has threads yet, for its switch
+  convRev(c.id).value; // whether the channel has threads yet, for its switch
   const [m, setM] = useState(streamParts);
   useEffect(() => {
     if (!m) loadStream().then(setM, () => {});
@@ -3017,9 +3529,14 @@ export function ViewSwitch({ c, shows }: { c: P.ConversationView; shows: Channel
 
 /** A person's page: the chat with them. One conversation is that conversation's page; several are one chat over them. */
 export function PersonPane({ personId, onBack }: { personId: string; onBack?: () => void }) {
-  rev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  convNamesRev.value;
+  requestsRev.value;
+  mailRev.value;
   const person = db.persons.get(personId);
   const directs = directsOf(personId);
+  for (const d of directs) convRev(d.id).value;
   if (!person) return <Empty icon="user" title="Person not found" />;
   if (!directs.length) return <Empty icon="user" title={`No chats with ${person.name}`} />;
   if (directs.length === 1 && directs[0].network !== 'email') return <PlainPane convId={directs[0].id} onBack={onBack} />;
@@ -3060,9 +3577,8 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
   const held = heldRequest(db.requests, focus.id);
   const frozenPlace = frozenPlaceOf(focus);
   const fp = useFrozenParts(!!frozenPlace);
-  return (
-    <section class="pane">
-      <ConvHeader c={focus} onBack={onBack} chat={{ person, directs, all: view === 'all', onView }} />
+  const body = (
+    <>
       {!held && shown.filter((d) => d.pending).map((d) => <LinkBanner key={d.id} c={d} />)}
       <NotStartedNote c={focus} />
       <Timeline
@@ -3112,6 +3628,14 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
           post={isMailPlace(focus.id) ? mailPost(focus.id, tkey, reply) : undefined}
         />
       )}
+    </>
+  );
+  // The call's own chat: the call window's slot under the header (docked, or the whole page for Fill).
+  return (
+    <section class="pane">
+      <ConvHeader c={focus} onBack={onBack} chat={{ person, directs, all: view === 'all', onView }} />
+      <CallSlot c={focus} />
+      {!fillsPage(focus) && body}
     </section>
   );
 }

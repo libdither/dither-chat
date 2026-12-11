@@ -24,24 +24,7 @@ export class Devices {
   constructor(
     private store: Store,
     private triage: Triage,
-  ) {
-    const db = store.db;
-    db.exec(`CREATE TABLE IF NOT EXISTS device (
-      id           TEXT PRIMARY KEY,
-      label        TEXT NOT NULL,
-      last_seen_at INTEGER NOT NULL
-    )`);
-    db.exec(`CREATE TABLE IF NOT EXISTS device_rule (
-      device TEXT NOT NULL,
-      scope  TEXT NOT NULL CHECK (scope IN ('network', 'account', 'space', 'conversation')),
-      target TEXT NOT NULL,
-      level  TEXT NOT NULL CHECK (level IN ('hub', 'mentions', 'none')),
-      PRIMARY KEY (device, scope, target)
-    )`);
-    const cols = (db.query('PRAGMA table_info(push_subscription)').all() as Row[]).map((c) => c.name);
-    if (!cols.includes('device')) db.exec('ALTER TABLE push_subscription ADD COLUMN device TEXT');
-    if (!cols.includes('clears')) db.exec('ALTER TABLE push_subscription ADD COLUMN clears INTEGER');
-  }
+  ) {}
 
   static validId = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{4,64}$/.test(id);
 

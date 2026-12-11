@@ -3,11 +3,21 @@
  * docs/testing.md "Interactive demo for a pull request").
  */
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseDemoPubUrl, parseRoutes, patchIndexHtml, prMarkdown } from '../../../scripts/pr-demo.ts';
+import { parseBuildArgs, parseDemoPubUrl, parseRoutes, patchIndexHtml, prMarkdown, refreshWrapper } from '../../../scripts/pr-demo.ts';
 import { collectMediaUrls, extForMedia, harvestDemo, mergeMessagePages, rewriteMediaUrls } from '../../../scripts/static-demo/harvest.ts';
+import {
+  areRoleFamiliesCompatible,
+  isEphemeralId,
+  normalizeRoleFamily,
+  pickBestCandidate,
+  scoreTargetMatch,
+  type CandidateEntry,
+  type TargetDescriptor,
+} from '../../../scripts/static-demo/action-sync.ts';
+import { installHashBridge, isDivergentBounce, screenKeyOfHash, type HashBridgeOutbound } from '../../../scripts/static-demo/hash-bridge.ts';
 
 describe('patchIndexHtml', () => {
   test('injects demo-shim.js first in <head>, rewrites icons, and strips manifest', () => {
@@ -202,5 +212,352 @@ describe('harvestDemo against a mock hub', () => {
       srv.stop(true);
       rmSync(outDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('parseBuildArgs', () => {
+  test('parses --pr as a positive integer without double-consuming the flag', () => {
+    const parsed = parseBuildArgs(['--out', '/tmp/demo', '--base', 'origin/main', '--pr', '999', '--routes', 'Settings=#/settings,Inbox=#/inbox', '--env', 'FOO=bar', '--no-verify']);
+    expect(parsed.out).toBe('/tmp/demo');
+    expect(parsed.base).toBe('origin/main');
+    expect(parsed.prNum).toBe(999);
+    expect(parsed.routesSpec).toBe('Settings=#/settings,Inbox=#/inbox');
+    expect(parsed.extraEnv).toEqual({ FOO: 'bar' });
+    expect(parsed.noVerify).toBe(true);
+  });
+
+  test('leaves prNum undefined when --pr is omitted and rejects non-positive or non-integer values', () => {
+    expect(parseBuildArgs([]).prNum).toBeUndefined();
+    expect(() => parseBuildArgs(['--pr', '0'])).toThrow('--pr wants a positive integer');
+    expect(() => parseBuildArgs(['--pr', '-3'])).toThrow('--pr wants a positive integer');
+    expect(() => parseBuildArgs(['--pr', 'abc'])).toThrow('--pr wants a positive integer');
+    expect(() => parseBuildArgs(['--pr', '1.5'])).toThrow('--pr wants a positive integer');
+  });
+});
+
+describe('installHashBridge', () => {
+  function createMockFrame(side: 'before' | 'after', initialHash = '#/inbox') {
+    let hash = initialHash;
+    const baseHref = `https://demo.example.invalid/${side}/`;
+    const listeners = {
+      hashchange: [] as ((ev: any) => void)[],
+      popstate: [] as ((ev: any) => void)[],
+      message: [] as ((ev: any) => void)[],
+    };
+    const posted: HashBridgeOutbound[] = [];
+    const microtasks: (() => void)[] = [];
+    const timers = new Map<number, () => void>();
+    let nextTimerId = 1;
+    const pendingHashChanges: { oldURL: string; newURL: string }[] = [];
+
+    const history = {
+      pushState(_data: any, _unused: string, url?: string | URL | null) {
+        if (typeof url === 'string') {
+          const i = url.indexOf('#');
+          hash = i >= 0 ? url.slice(i) : '';
+        }
+      },
+      replaceState(_data: any, _unused: string, url?: string | URL | null) {
+        if (typeof url === 'string') {
+          const i = url.indexOf('#');
+          hash = i >= 0 ? url.slice(i) : '';
+        }
+      },
+    };
+
+    installHashBridge(
+      {
+        getHash: () => hash,
+        setHash: (next) => {
+          const oldURL = `${baseHref}${hash}`;
+          hash = next;
+          const newURL = `${baseHref}${hash}`;
+          pendingHashChanges.push({ oldURL, newURL });
+        },
+        getHref: () => `${baseHref}${hash}`,
+        hasParent: () => true,
+        postToParent: (msg) => posted.push(msg),
+        addEventListener: (type, fn) => listeners[type].push(fn),
+        removeEventListener: (type, fn) => {
+          const idx = listeners[type].indexOf(fn);
+          if (idx >= 0) listeners[type].splice(idx, 1);
+        },
+        history,
+        setTimeout: (fn) => {
+          const id = nextTimerId++;
+          timers.set(id, fn);
+          return id;
+        },
+        clearTimeout: (id) => {
+          timers.delete(id);
+        },
+        queueMicrotask: (fn) => microtasks.push(fn),
+      },
+      side,
+    );
+
+    const flushMicrotasks = () => {
+      while (microtasks.length) {
+        const fn = microtasks.shift()!;
+        fn();
+      }
+    };
+
+    const fireNextHashChange = () => {
+      const ev = pendingHashChanges.shift();
+      if (!ev) return false;
+      for (const fn of [...listeners.hashchange]) fn(ev);
+      flushMicrotasks();
+      return true;
+    };
+
+    const fireAllTimers = () => {
+      for (const [id, fn] of [...timers.entries()]) {
+        timers.delete(id);
+        fn();
+      }
+      flushMicrotasks();
+    };
+
+    const deliverMessage = (data: unknown) => {
+      for (const fn of [...listeners.message]) fn({ data });
+      flushMicrotasks();
+    };
+
+    return {
+      history,
+      posted,
+      listeners,
+      getHash: () => hash,
+      flushMicrotasks,
+      fireNextHashChange,
+      fireAllTimers,
+      deliverMessage,
+    };
+  }
+
+  test('coalesces synchronous replaceState + pushState pairs into one settled hash message', () => {
+    const frame = createMockFrame('before', '#/inbox');
+    // Simulate phone-width `state.ts` `write()` -> `listUnder()`: replaceState('#/inbox') then pushState('#/inbox/c/cnv_1')
+    frame.history.replaceState({ prev: null }, '', '#/inbox');
+    frame.history.pushState({ prev: '#/inbox' }, '', '#/inbox/c/cnv_1');
+    expect(frame.posted).toEqual([]);
+    frame.flushMicrotasks();
+    expect(frame.posted).toEqual([{ type: 'dither-demo:hash', side: 'before', hash: '#/inbox/c/cnv_1' }]);
+  });
+
+  test('keeps notifications suppressed through the async hashchange macrotask and its phone-layout listUnder writes', () => {
+    const frame = createMockFrame('after', '#/inbox');
+    // Register a simulated `state.ts` hashchange handler (added after shim loads) that calls
+    // `history.replaceState('#/inbox')` then `history.pushState(currentHash)` on phone layout.
+    frame.listeners.hashchange.push(() => {
+      const target = frame.getHash();
+      if (target.startsWith('#/inbox/c/')) {
+        frame.history.replaceState({ prev: '#/inbox' }, '', '#/inbox');
+        frame.history.pushState({ prev: '#/inbox' }, '', target);
+      }
+    });
+
+    // Parent syncs `after` to `#/inbox/c/cnv_1`.
+    frame.deliverMessage({ type: 'dither-demo:set-hash', hash: '#/inbox/c/cnv_1' });
+    // Even after microtasks flush, hashchange macrotask hasn't fired yet and nothing was posted.
+    expect(frame.posted).toEqual([]);
+
+    // Now the browser fires the `hashchange` macrotask: `state.ts` runs replaceState + pushState.
+    expect(frame.fireNextHashChange()).toBe(true);
+    expect(frame.getHash()).toBe('#/inbox/c/cnv_1');
+    // Zero echo back to parent (no ping-pong!).
+    expect(frame.posted).toEqual([]);
+
+    // Subsequent user navigation in `after` notifies parent normally.
+    frame.history.pushState({ prev: '#/inbox/c/cnv_1' }, '', '#/people');
+    frame.flushMicrotasks();
+    expect(frame.posted).toEqual([{ type: 'dither-demo:hash', side: 'after', hash: '#/people' }]);
+  });
+
+  test('stays suppressed across rapid back-to-back set-hash messages and falls back on timer if no hashchange fires', () => {
+    const frame = createMockFrame('after', '#/inbox');
+    frame.listeners.hashchange.push(() => {
+      const target = frame.getHash();
+      if (target.startsWith('#/inbox/c/')) {
+        frame.history.replaceState({ prev: '#/inbox' }, '', '#/inbox');
+        frame.history.pushState({ prev: '#/inbox' }, '', target);
+      }
+    });
+
+    frame.deliverMessage({ type: 'dither-demo:set-hash', hash: '#/inbox/c/cnv_1' });
+    frame.deliverMessage({ type: 'dither-demo:set-hash', hash: '#/inbox/c/cnv_2' });
+    // First hashchange (for cnv_1) must not re-enable notify early.
+    expect(frame.fireNextHashChange()).toBe(true);
+    expect(frame.posted).toEqual([]);
+    // Second hashchange (for cnv_2) settles cleanly.
+    expect(frame.fireNextHashChange()).toBe(true);
+    expect(frame.posted).toEqual([]);
+
+    // Now simulate a set-hash where no hashchange fires: fallback timer clears suppression.
+    frame.deliverMessage({ type: 'dither-demo:set-hash', hash: '#/settings' });
+    frame.fireAllTimers();
+    expect(frame.posted).toEqual([]);
+    frame.history.pushState({}, '', '#/feed');
+    frame.flushMicrotasks();
+    expect(frame.posted).toEqual([{ type: 'dither-demo:hash', side: 'after', hash: '#/feed' }]);
+  });
+});
+
+describe('refreshWrapper and wrapper.html viewport scaling', () => {
+  test('refreshWrapper updates index.html while leaving before/, after/ and meta.json intact, and rejects non-demo dirs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dither-refresh-wrapper-'));
+    try {
+      expect(() => refreshWrapper(dir)).toThrow('has no meta.json');
+
+      mkdirSync(join(dir, 'before'), { recursive: true });
+      mkdirSync(join(dir, 'after'), { recursive: true });
+      writeFileSync(join(dir, 'meta.json'), JSON.stringify({ title: 'Keep me' }));
+      writeFileSync(join(dir, 'before', 'index.html'), 'before-body');
+      writeFileSync(join(dir, 'after', 'index.html'), 'after-body');
+      writeFileSync(join(dir, 'index.html'), 'stale-wrapper');
+
+      const out = refreshWrapper(dir);
+      expect(out).toBe(join(dir, 'index.html'));
+      const html = readFileSync(out, 'utf8');
+      expect(html).toContain('viewport-select');
+      expect(html).toContain('1440x900');
+      expect(html).toContain('1920x1080');
+      expect(html).toContain('2560x1440');
+      expect(html).toContain('960x1020');
+      expect(html).toContain('1280x1380');
+      expect(html).toContain('data-vp-group="full"');
+      expect(html).toContain('data-vp-group="half"');
+      expect(html).toContain('ResizeObserver');
+      expect(html).toContain('sync-actions');
+      expect(html).toContain('sync-note');
+      expect(html).not.toContain('border-radius: 999px');
+      expect(readFileSync(join(dir, 'before', 'index.html'), 'utf8')).toBe('before-body');
+      expect(readFileSync(join(dir, 'after', 'index.html'), 'utf8')).toBe('after-body');
+      expect(JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'))).toEqual({ title: 'Keep me' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('hash divergence guard and screenKeyOfHash', () => {
+  test('screenKeyOfHash distinguishes Mail from Inbox and strips benign query params', () => {
+    expect(screenKeyOfHash('#/inbox')).toBe('#/inbox');
+    expect(screenKeyOfHash('#/inbox?mail=v:all:*')).toBe('#/mail');
+    expect(screenKeyOfHash('#/inbox?mail=v:updates:*')).toBe('#/mail');
+    expect(screenKeyOfHash('#/settings?section=appearance')).toBe('#/settings');
+    expect(screenKeyOfHash('#/feed/')).toBe('#/feed');
+  });
+
+  test('isDivergentBounce suppresses fallback redirect echoes without blocking normal user navigation', () => {
+    const pending = { from: 'after' as const, to: 'before' as const, expected: '#/new-feature', at: 1000 };
+    // Before redirected unknown #/new-feature back to #/inbox 80ms later -> divergent bounce!
+    expect(isDivergentBounce(pending, 'before', '#/inbox', '#/new-feature', 1080)).toBe(true);
+    // After the divergence window expires, user navigating Before is a real navigation.
+    expect(isDivergentBounce(pending, 'before', '#/inbox', '#/new-feature', 2500)).toBe(false);
+    // Navigation originating from the source side itself is never a bounce.
+    expect(isDivergentBounce(pending, 'after', '#/feed', '#/inbox', 1080)).toBe(false);
+  });
+
+  test('installHashBridge emits hash-diverged when a router redirects a requested route', () => {
+    let hash = '#/inbox';
+    const listeners: Record<string, ((ev: any) => void)[]> = { hashchange: [], popstate: [], message: [] };
+    const posted: HashBridgeOutbound[] = [];
+    const microtasks: (() => void)[] = [];
+    const history = {
+      pushState(_d: any, _u: string, url?: string | URL | null) {
+        if (typeof url === 'string') hash = url.slice(url.indexOf('#'));
+      },
+      replaceState(_d: any, _u: string, url?: string | URL | null) {
+        if (typeof url === 'string') hash = url.slice(url.indexOf('#'));
+      },
+    };
+    installHashBridge(
+      {
+        getHash: () => hash,
+        setHash: (h) => {
+          hash = h;
+          // Simulate Before's router not knowing `#/new-feature` and redirecting back to `#/inbox`.
+          for (const fn of [...listeners.hashchange]) fn({ newURL: `https://demo.example.invalid/before/${h}` });
+          if (h === '#/new-feature') history.replaceState({}, '', '#/inbox');
+        },
+        getHref: () => `https://demo.example.invalid/before/${hash}`,
+        hasParent: () => true,
+        postToParent: (m) => posted.push(m),
+        addEventListener: (t, fn) => listeners[t].push(fn),
+        removeEventListener: (t, fn) => {
+          listeners[t] = listeners[t].filter((f) => f !== fn);
+        },
+        history,
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        queueMicrotask: (fn) => microtasks.push(fn),
+      },
+      'before',
+    );
+    for (const fn of listeners.message) fn({ data: { type: 'dither-demo:set-hash', hash: '#/new-feature' } });
+    while (microtasks.length) microtasks.shift()!();
+    expect(posted).toEqual([
+      { type: 'dither-demo:hash-diverged', side: 'before', requested: '#/new-feature', actual: '#/inbox' },
+    ]);
+  });
+});
+
+describe('semantic action-sync matcher', () => {
+  test('filters ephemeral generated IDs and normalizes role families', () => {
+    expect(isEphemeralId(':r1:')).toBe(true);
+    expect(isEphemeralId('kit-pop-4')).toBe(true);
+    expect(isEphemeralId('settings-theme')).toBe(false);
+
+    expect(normalizeRoleFamily('button', 'combobox', null, 'listbox', ['kit-trigger'])).toBe('picker');
+    expect(normalizeRoleFamily('select')).toBe('picker');
+    expect(normalizeRoleFamily('button', 'option')).toBe('option');
+    expect(normalizeRoleFamily('input', null, 'checkbox')).toBe('toggle');
+    expect(normalizeRoleFamily('textarea')).toBe('input');
+    expect(areRoleFamiliesCompatible('picker', 'action')).toBe(true);
+    expect(areRoleFamiliesCompatible('input', 'action')).toBe(false);
+  });
+
+  test('matches a refactored picker across Before button and After combobox even with different selected text', () => {
+    const afterClick: TargetDescriptor = {
+      roleFamily: 'picker',
+      role: 'combobox',
+      rowLabel: 'Pictures in chats',
+      ariaLabel: 'Pictures in chats',
+      text: 'Rows, uncropped',
+      section: 'Appearance',
+      inOverlay: false,
+    };
+    const beforeCandidates: CandidateEntry<string>[] = [
+      {
+        el: 'dates-picker',
+        desc: { roleFamily: 'picker', rowLabel: 'Dates in chats', ariaLabel: 'Dates in chats', text: 'Relative', section: 'Appearance', inOverlay: false },
+      },
+      {
+        el: 'pictures-btn',
+        desc: { roleFamily: 'action', ariaLabel: 'Pictures in chats', text: 'Mosaic, six and +N', section: 'Appearance', inOverlay: false },
+      },
+    ];
+    const picked = pickBestCandidate(afterClick, beforeCandidates);
+    expect(picked.match).toBe('pictures-btn');
+  });
+
+  test('disambiguates identical button labels by section and safely skips missing or overlay-mismatched controls', () => {
+    const resetPrivacy: TargetDescriptor = { roleFamily: 'action', text: 'Reset', section: 'Privacy', inOverlay: false };
+    const cands: CandidateEntry<string>[] = [
+      { el: 'reset-appearance', desc: { roleFamily: 'action', text: 'Reset', section: 'Appearance', inOverlay: false } },
+      { el: 'reset-privacy', desc: { roleFamily: 'action', text: 'Reset', section: 'Privacy', inOverlay: false } },
+    ];
+    expect(pickBestCandidate(resetPrivacy, cands).match).toBe('reset-privacy');
+
+    // Control only in After -> must skip safely instead of clicking a random button.
+    const afterOnly: TargetDescriptor = { roleFamily: 'action', text: 'Export graph', section: 'Graph', inOverlay: false };
+    expect(pickBestCandidate(afterOnly, cands).match).toBeNull();
+
+    // Overlay option click must never match a non-overlay page button when the overlay is closed on the other side.
+    const overlayOpt: TargetDescriptor = { roleFamily: 'option', text: 'Reset', inOverlay: true, overlayLabel: 'Order' };
+    expect(scoreTargetMatch(overlayOpt, cands[0].desc)).toBe(-1);
+    expect(pickBestCandidate(overlayOpt, cands).match).toBeNull();
   });
 });

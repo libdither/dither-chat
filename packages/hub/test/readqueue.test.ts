@@ -2,14 +2,14 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ReadQueue } from '../src/readqueue.ts';
+import { READ_PACE, ReadQueue } from '../src/readqueue.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 
 let dir: string;
 let store: Store;
 let d: AccountRow;
 let m: AccountRow;
-const PACE = { discord: 1500, matrix: 300, signal: 300 };
+const PACE = { ...READ_PACE, discord: 1500, matrix: 300, signal: 300 };
 
 const cid = (native: string) => store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', native)!.id;
 const unread = (native: string) => store.one<{ unread: number }>(`SELECT unread FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`, cid(native))!.unread;
@@ -23,7 +23,14 @@ function fakeLink(online = () => true, fail: (conv: string) => boolean = () => f
   return {
     sent,
     online,
-    command: async (account: string, c: { conversation: string; upTo: string }) => {
+    command: async (account: string, c: { t: 'markRead'; conversation: string; upTo: string } | { t: 'markReadMany'; items: { conversation: string; upTo: string }[] }) => {
+      if (c.t === 'markReadMany') {
+        for (const item of c.items) {
+          if (fail(item.conversation)) throw new Error('rate limited');
+          sent.push({ account, conversation: item.conversation, upTo: item.upTo });
+        }
+        return;
+      }
       if (fail(c.conversation)) throw new Error('rate limited');
       sent.push({ account, conversation: c.conversation, upTo: c.upTo });
     },

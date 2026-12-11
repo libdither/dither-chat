@@ -3,7 +3,7 @@
 .mh-layer {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--z-modal);
 }
 .mh-pop {
   position: fixed;
@@ -22,7 +22,7 @@
 .mh-page {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--z-modal);
   display: flex;
   flex-direction: column;
   background: var(--bg-sidebar);
@@ -185,7 +185,7 @@
   align-items: center;
   gap: 4px;
   padding: 1px 8px 1px 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--bg-hover);
   font-size: 12px;
 }

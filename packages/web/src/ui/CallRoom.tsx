@@ -33,7 +33,7 @@ interface Can {
 }
 
 /** A moderator's moves on someone: invite them up, or move them back down; each only where it fits their role. */
-function movesOn(can: Can, p: P.CallParticipant): MenuEntry[] {
+function movesOn(can: Can, p: P.CallParticipant<P.HubId>): MenuEntry[] {
   if (isCallSelf(can.call, p.id)) return [];
   const r = p.stage ?? 'audience';
   const out: MenuEntry[] = [];
@@ -43,7 +43,7 @@ function movesOn(can: Can, p: P.CallParticipant): MenuEntry[] {
 }
 
 /** "Lev (you), moderator, speaking, muted": the words a face is read as, from the same marks it draws. */
-function personWords(call: ActiveCall, p: P.CallParticipant, role?: string): string {
+function personWords(call: ActiveCall, p: P.CallParticipant<P.HubId>, role?: string): string {
   const m = callMarks(call, p);
   return [`${m.name}${isCallSelf(call, p.id) ? ' (you)' : ''}`, role?.toLowerCase(), m.speaking ? 'speaking' : '', m.badge ? BADGE_WORDS[m.badge] : ''].filter(Boolean).join(', ');
 }
@@ -52,7 +52,7 @@ function personWords(call: ActiveCall, p: P.CallParticipant, role?: string): str
  * One person: their face and name. With something you may do to them it is a button that opens a menu; without, a
  * plain element (nothing to press).
  */
-function Person({ can, p, size, role }: { can: Can; p: P.CallParticipant; size: number; role?: string }) {
+function Person({ can, p, size, role }: { can: Can; p: P.CallParticipant<P.HubId>; size: number; role?: string }) {
   metaRev.value; // names and who is you change without `p` changing
   const you = isCallSelf(can.call, p.id);
   const name = callName(p.id);
@@ -87,7 +87,7 @@ function Person({ can, p, size, role }: { can: Can; p: P.CallParticipant; size: 
 }
 
 /** Invite one person to speak: a real button, big enough to tap. */
-function InviteButton({ p }: { p: P.CallParticipant }) {
+function InviteButton({ p }: { p: P.CallParticipant<P.HubId> }) {
   return (
     <button class="croom-invite" onClick={() => void stageAction('invite', p.id)} aria-label={`Invite ${callName(p.id)} to speak`} data-track="stage invite">
       Invite
@@ -236,7 +236,7 @@ export function CallRoom({ call }: { call: ActiveCall }) {
       if (roomOnPage.value === id) roomOnPage.value = null;
     };
   }, [call.conversationId]);
-  const rank = (p: P.CallParticipant) => (room.staged ? (p.stageRank ? RANK_WORDS[p.stageRank] : 'Speaker') : undefined);
+  const rank = (p: P.CallParticipant<P.HubId>) => (room.staged ? (p.stageRank ? RANK_WORDS[p.stageRank] : 'Speaker') : undefined);
   // The window's tiles here: each speaker's rank, and what a moderator may do to them.
   useLayoutEffect(() => {
     const byId = new Map(call.participants.map((p) => [p.id, p]));

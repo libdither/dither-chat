@@ -6,10 +6,12 @@
  *
  * - Over a budget fails. Well under one prints a hint to lower it.
  * - `bun scripts/budgets.ts --update` (or BUDGETS_UPDATE=1 on one of the tests) writes the measured values and new
- *   budgets: bytes get 2% of headroom, counts none. A budget only goes down that way, unless `--reason "why"`
- *   (BUDGETS_REASON) says why it goes up; the reason is written beside it, so it shows in the diff.
+ *   budgets: bytes get 2% of headroom (plus an optional minimum floor for web bundle budgets, 512 B raw / 256 B
+ *   compressed), counts none. A budget only goes down that way, unless `--reason "why"` (BUDGETS_REASON) says why it
+ *   goes up; the reason is written beside it, so it shows in the diff.
  * - A budget raised since the base commit (BUDGETS_BASE, else HEAD^1 on GitHub Actions, else the merge base with
- *   origin/main) without a new reason fails.
+ *   origin/main) without a new reason fails. On GitHub Actions, a missing base commit also fails instead of skipping
+ *   the raise check.
  * - On GitHub Actions each test adds a table to the job summary ($GITHUB_STEP_SUMMARY).
  */
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
@@ -26,6 +28,16 @@ const RERUN = 'bun scripts/budgets.ts --update';
 /** Headroom on bytes. Counts get none: the world is the same every run, so any change in a count is a real one. */
 const BYTES_HEADROOM = 0.02;
 
+interface ByteFloor {
+  readonly raw: number;
+  readonly compressed: number;
+}
+
+/** Minimum byte headroom for web bundle budgets so tiny shifts (e.g. mangled import names) do not trip CI. */
+export const WEB_BYTE_FLOOR: ByteFloor = { raw: 512, compressed: 256 };
+
+const floorFor = (key: string, floor?: ByteFloor) => (!floor ? 0 : /\.(gzip|zstd)$/.test(key) ? floor.compressed : floor.raw);
+
 export interface Measure {
   key: string;
   value: number;
@@ -40,10 +52,12 @@ export interface Entry {
 type Section = Record<string, Entry>;
 type File = Record<string, Section | string>;
 
-const allowance = (m: Pick<Measure, 'value' | 'kind'>) => (m.kind === 'bytes' ? Math.ceil(m.value * (1 + BYTES_HEADROOM)) : m.value);
+export const allowance = (m: Pick<Measure, 'key' | 'value' | 'kind'>, floor?: ByteFloor) =>
+  m.kind === 'bytes' ? Math.max(Math.ceil(m.value * (1 + BYTES_HEADROOM)), m.value + floorFor(m.key, floor)) : m.value;
 
 /** Well under: below what --update would set by more than the headroom again (bytes), or below at all (counts). */
-const wellUnder = (m: Measure, e: Entry) => (m.kind === 'bytes' ? Math.ceil(m.value * (1 + 2 * BYTES_HEADROOM)) < e.budget : m.value < e.budget);
+export const wellUnder = (m: Measure, e: Entry, floor?: ByteFloor) =>
+  m.kind === 'bytes' ? m.value + 2 * (allowance(m, floor) - m.value) < e.budget : m.value < e.budget;
 
 function readFile(text: string | null): File {
   return text ? (JSON.parse(text) as File) : {};
@@ -63,6 +77,15 @@ const sectionOf = (f: File, name: string): Section => {
   const s = f[name];
   return s && typeof s === 'object' ? s : {};
 };
+
+/** Keys currently recorded in budgets.json for `section`. */
+export function budgetKeys(section: string): Set<string> {
+  try {
+    return new Set(Object.keys(sectionOf(readFile(readFileSync(BUDGETS_FILE, 'utf8')), section)));
+  } catch {
+    return new Set();
+  }
+}
 
 /** budgets.json as the base commit had it, or null when there is none to compare with (and why). */
 function baseFile(): { file: File; ref: string } | { file: null; why: string } {
@@ -88,11 +111,19 @@ export interface Report {
   notes: string[];
 }
 
+interface CheckOptions {
+  title: string;
+  /** Minimum byte headroom floor (enabled for web bundle budgets; omitted by hub wire-size budgets). */
+  byteFloor?: ByteFloor;
+  /** Return true for keys whose absence from budgets.json should be reported as a non-fatal hint rather than a failure. */
+  missingAsHint?: (key: string) => boolean;
+}
+
 /**
  * Compares a section's measures with budgets.json (or, with BUDGETS_UPDATE=1, writes them there first). Returns what
  * failed; the caller's test asserts on it so the failures read as one list.
  */
-export function checkBudgets(section: string, measures: Measure[], opts: { title: string }): Report {
+export function checkBudgets(section: string, measures: Measure[], opts: CheckOptions): Report {
   const report: Report = { over: [], raisedWithoutReason: [], missing: [], hints: [], notes: [] };
   const seen = new Set<string>();
   for (const m of measures) {
@@ -117,7 +148,7 @@ export function checkBudgets(section: string, measures: Measure[], opts: { title
     const refused: string[] = [];
     for (const m of measures) {
       const old = budgets[m.key];
-      const fresh = allowance(m);
+      const fresh = allowance(m, opts.byteFloor);
       if (!old) next[m.key] = { measured: m.value, budget: fresh };
       else if (m.value <= old.budget) {
         // Down to what the headroom allows, never up while it fits.
@@ -142,12 +173,14 @@ export function checkBudgets(section: string, measures: Measure[], opts: { title
   for (const m of measures) {
     const e = budgets[m.key];
     if (!e) {
-      report.missing.push(`${m.key} (${fmt(m.value)}) has no budget: add it with ${RERUN}`);
+      const msg = `${m.key} (${fmt(m.value)}) has no budget: add it with ${RERUN}`;
+      if (opts.missingAsHint?.(m.key)) report.hints.push(msg);
+      else report.missing.push(msg);
       continue;
     }
     if (m.value > e.budget) {
       if (!update) report.over.push(`${m.key}: ${fmt(m.value)} is over its budget of ${fmt(e.budget)} (+${fmt(m.value - e.budget)})`);
-    } else if (wellUnder(m, e)) report.hints.push(`${m.key}: ${fmt(m.value)} is well under its budget of ${fmt(e.budget)}; lower it with ${RERUN}`);
+    } else if (wellUnder(m, e, opts.byteFloor)) report.hints.push(`${m.key}: ${fmt(m.value)} is well under its budget of ${fmt(e.budget)}; lower it with ${RERUN}`);
   }
   for (const k of Object.keys(budgets)) if (!seen.has(k)) report.hints.push(`${k} is no longer measured; ${RERUN} drops it`);
 
@@ -160,6 +193,8 @@ export function checkBudgets(section: string, measures: Measure[], opts: { title
       if (b && e.budget > b.budget && (!e.reason || e.reason === b.reason))
         report.raisedWithoutReason.push(`${k}: raised from ${fmt(b.budget)} to ${fmt(e.budget)} since ${base.ref.slice(0, 12)} without a new "reason" beside it`);
     }
+  } else if (process.env.GITHUB_ACTIONS) {
+    report.raisedWithoutReason.push(`raises not checked in CI: ${base.why}`);
   } else report.notes.push(`raises not checked: ${base.why}`);
 
   summary(opts.title, measures, budgets, report);

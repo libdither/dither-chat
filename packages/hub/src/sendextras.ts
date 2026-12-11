@@ -15,8 +15,9 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, PREVIEW_EDIT_WINDOW_MS, previewsRemovable } from '@dither-chat/protocol';
-import { keepSaved, savedTables, savedViews } from './saved.ts';
+import { keepSaved, savedViews } from './saved.ts';
 import { type LaterSend, nativeView, SendLater } from './sendlater.ts';
+import { readJsonBody } from './router.ts';
 import type { Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -34,6 +35,8 @@ interface SendExtrasDeps {
   dropFiles: (ids: string[]) => void;
   checkAttachments?: (conversationId: string, accountId: string, ids: string[]) => { error: string; status: number } | null;
   broadcast: (events: P.ClientEvent[]) => void;
+  /** A confirm-before-sending scheduled/auto send is ready: notify devices. */
+  onReady?: (v: P.ScheduledSendView, triggerMessageId?: string) => void;
   flush: () => void;
   /** Message views and the identities they name, for the saved list. */
   messages: (ids: string[]) => { messages: P.MessageView[]; identities: P.IdentityView[] };
@@ -74,8 +77,15 @@ export class SendExtras {
   readonly later: SendLater;
 
   constructor(private d: SendExtrasDeps) {
-    savedTables(d.store.db);
-    this.later = new SendLater(d.store, { send: d.send, online: d.online, files: d.files, dropFiles: d.dropFiles, checkAttachments: d.checkAttachments, broadcast: d.broadcast });
+    this.later = new SendLater(d.store, {
+      send: d.send,
+      online: d.online,
+      files: d.files,
+      dropFiles: d.dropFiles,
+      checkAttachments: d.checkAttachments,
+      broadcast: d.broadcast,
+      onReady: d.onReady,
+    });
   }
 
   static handles(path: string): boolean {
@@ -85,14 +95,14 @@ export class SendExtras {
   async route(req: Request, url: URL, path: string): Promise<Response | null> {
     if (!SendExtras.handles(path)) return null;
     const method = req.method;
-    const body = async <T>() => (await req.json().catch(() => ({}))) as T;
+    const body = <T>() => readJsonBody<T>(req);
     let m: RegExpMatchArray | null;
     try {
       if (path === '/api/scheduled' && method === 'GET') return Response.json({ items: await this.scheduled(url.searchParams.get('network') === '1') });
       if (path === '/api/scheduled' && method === 'POST') return Response.json(this.schedule(await body<P.ScheduleBody>()));
       if ((m = path.match(/^\/api\/scheduled\/([\w-]+)\/send$/)) && method === 'POST') return Response.json(await this.later.sendNow(m[1]));
       if ((m = path.match(/^\/api\/scheduled\/([\w-]+)$/))) {
-        if (method === 'PATCH') return Response.json(this.later.edit(m[1], await body<{ body?: unknown; dueAt?: unknown }>()));
+        if (method === 'PATCH') return Response.json(this.later.edit(m[1], await body<P.ScheduleEditBody>()));
         if (method === 'DELETE') {
           if (m[1].startsWith('nsch_')) await this.cancelNative(m[1]);
           else this.later.cancel(m[1]);
@@ -135,7 +145,14 @@ export class SendExtras {
       attachments: Array.isArray(b.attachments) ? b.attachments : [],
       silent: b.silent === true,
       ...(typeof b.mentionReplied === 'boolean' && b.replyTo ? { mentionReplied: b.mentionReplied } : {}),
-      dueAt: b.dueAt,
+      ...(b.dueAt !== undefined ? { dueAt: b.dueAt } : {}),
+      ...(b.trigger !== undefined ? { trigger: b.trigger } : {}),
+      ...(b.repeat !== undefined ? { repeat: b.repeat } : {}),
+      ...(b.conditions !== undefined ? { conditions: b.conditions } : {}),
+      ...(b.stopOn !== undefined ? { stopOn: b.stopOn } : {}),
+      ...(b.onMiss !== undefined ? { onMiss: b.onMiss } : {}),
+      ...(b.confirm !== undefined ? { confirm: b.confirm === true } : {}),
+      ...(b.expiresAt !== undefined ? { expiresAt: b.expiresAt } : {}),
     });
   }
 

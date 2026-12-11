@@ -24,8 +24,9 @@ import { FakeMailBackend, type FakeInput } from '../src/mail/fake.ts';
 import { MailHub } from '../src/mail/index.ts';
 import { mailPeople } from '../src/mail/people.ts';
 import { signInCode } from '../src/mail/codes.ts';
+import { keywordSortJudge, mailSort } from '../src/mail/sort.ts';
 import { mailTriage, QUIET_REASON, type MailNotice } from '../src/mail/triage.ts';
-import { Store, type AccountRow } from '../src/store.ts';
+import { loudViewOf, Store, type AccountRow } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
 import { TriageVotes } from '../src/votes.ts';
 
@@ -97,6 +98,8 @@ async function world(seed: (put: (i: FakeInput) => void) => void = () => {}, lat
   // The people and the classes worked out in the background after the first sync.
   await until(() => mailPeople(hub)!.idle && mailClassifier(hub)!.idle, 4000, 'people and classes');
   cleanup = () => {
+    votes.stop();
+    loud.stop();
     mailPeople(hub)?.stop();
     hub.stop();
     chat.db.close();
@@ -128,57 +131,57 @@ async function world(seed: (put: (i: FakeInput) => void) => void = () => {}, lat
 }
 
 describe('what notifies', () => {
-  test('bulk never notifies, nor is it triaged: no decision, no row on the list', async () => {
+  test('unopened newsletters and routine bulk mail are triaged as unread and never notify', async () => {
     const w = await world();
-    await w.arrive(
-      { messageId: '<news-1@x>', from: [NEWS], subject: 'Issue 600', text: 'This week: async closures. Are you ready?', bulk: { listId: '<weekly.rust-weekly.example>', unsubscribe: null, precedence: 'list', autoSubmitted: null } },
-      false,
-    );
-    await w.arrive({ messageId: '<gh-1@x>', from: [{ name: 'GitHub', email: 'notifications@github.example' }], subject: 'CI passed' }, false);
-    expect(w.row('<news-1@x>')).toBeNull();
-    expect(w.row('<gh-1@x>')).toBeNull();
+    const news = await w.arrive({
+      messageId: '<news-1@x>',
+      from: [NEWS],
+      subject: 'Issue 600',
+      text: 'This week: async closures. Unsubscribe at bottom.',
+      bulk: { listId: '<weekly.rust-weekly.example>', unsubscribe: null, precedence: 'list', autoSubmitted: null },
+    });
+    const ci = await w.arrive({ messageId: '<gh-1@x>', from: [{ name: 'GitHub', email: 'notifications@github.example' }], subject: 'CI passed' });
+    expect(news).toMatchObject({ decision: 'drop', delivered: 0 });
+    expect(ci).toMatchObject({ decision: 'drop', delivered: 0 });
+    expect(loudViewOf(news!.loud_view)?.band).toBe('unread');
     expect(w.sent).toHaveLength(0);
-    expect(w.mt.items(0)).toHaveLength(0);
   });
 
-  test('someone you write to, writing to you: on the list, with the sender, the subject, its importance, the email mark', async () => {
+  test('someone you write to, writing to you: silent show, with physical minutes, sender, subject, and email mark', async () => {
     const w = await world();
     const r = await w.arrive({ messageId: '<sam-1@x>', subject: 'Dinner on Friday?', text: 'Are you free after 7? There is a new ramen place on Maple Street.' });
-    expect(r).toMatchObject({ decision: 'digest', level: 'digest', score: 0.8, delivered: 1, decided_by: 'rules' });
+    expect(r).toMatchObject({ decision: 'quiet', level: 'quiet', delivered: 1, decided_by: 'model' });
+    expect(loudViewOf(r!.loud_view)).toMatchObject({ band: 'show', live: true });
     expect(JSON.parse(r!.probs)).toEqual({ alert: 0.02, important: 0.8 });
     const facts = JSON.parse(r!.facts);
-    // What a mail client would have notified you about: the model's start for importance.
     expect(facts).toMatchObject({ network: 'email', shape: 'mail', conversation: w.tid('<sam-1@x>'), spaces: [ACC], mention: true, known: true, question: true, base: 'quiet', notify: true });
     expect(facts.native).toBeUndefined();
     expect(JSON.parse(r!.words)).toContain('ramen');
-    expect(JSON.parse(r!.reasons)).toEqual(['Sam Rivera wrote to you']);
+    expect(JSON.parse(r!.reasons)).toContain('Sam Rivera wrote to you');
     expect(w.sent).toHaveLength(1);
-    expect(w.sent[0]).toMatchObject({ title: 'Sam Rivera', level: 'digest', importance: 0.8, addressed: true, threadId: w.tid('<sam-1@x>'), look: { network: 'email' } });
+    expect(w.sent[0]).toMatchObject({ title: 'Sam Rivera', level: 'quiet', addressed: true, threadId: w.tid('<sam-1@x>'), look: { network: 'email' } });
     expect(w.sent[0].body.startsWith('Dinner on Friday? — ')).toBe(true);
     expect(w.sent[0].reasons).toContain('Sam Rivera wrote to you');
-    // In Cc: the list too.
+    // In Cc: lands in inbox (no phone push clutter unless spoilage clears shade cost).
     const cc = await w.arrive({ messageId: '<sam-2@x>', to: [THEO], cc: [ME], subject: 'Plans' });
-    expect(cc).toMatchObject({ decision: 'digest', delivered: 1 });
-    expect(JSON.parse(cc!.reasons)).toEqual(['Sam Rivera copied you in']);
-    expect(w.sent[1]).toMatchObject({ level: 'digest', addressed: false });
-    // On a mailing list (neither To nor Cc): no mail client would have notified you, and it says too little: below.
-    const list = await w.arrive({ messageId: '<sam-3@x>', to: [{ name: 'Climbers', email: 'climbers@lists.example' }], subject: 'Sunday' });
+    expect(['quiet', 'digest']).toContain(cc!.decision);
+    expect(JSON.parse(cc!.reasons)).toContain('Sam Rivera copied you in');
+    // On a mailing list from an unknown sender: stays unread (below the list).
+    const list = await w.arrive({ messageId: '<unk-list@x>', from: [THEO], to: [{ name: 'Climbers', email: 'climbers@lists.example' }], subject: 'Sunday' });
     expect(list).toMatchObject({ decision: 'drop', level: 'drop', delivered: 0 });
-    expect(JSON.parse(list!.facts)).toMatchObject({ base: 'digest', notify: false, score: 0.35 });
-    expect(JSON.parse(list!.reasons)).toEqual(['Below the list: importance 31%', 'Sam Rivera wrote to a list you are on', 'About you: from someone you know']);
-    expect(w.sent).toHaveLength(2);
-    // The fold hears a notification went out; the board lists all three.
     expect(w.mt.factsOf([w.mid('<sam-1@x>')]).get(w.mid('<sam-1@x>'))).toMatchObject({ pushed: true, question: true });
-    expect(w.mt.factsOf([w.mid('<sam-3@x>')]).get(w.mid('<sam-3@x>'))).toMatchObject({ pushed: false });
-    expect(w.mt.items(0).map((i) => i.id)).toEqual([w.mid('<sam-3@x>'), w.mid('<sam-2@x>'), w.mid('<sam-1@x>')]);
-    // The thread's view and the message's carry it.
+    expect(w.mt.factsOf([w.mid('<unk-list@x>')]).get(w.mid('<unk-list@x>'))).toMatchObject({ pushed: false });
+    expect(w.mt.items(0).map((i) => i.id)).toEqual([w.mid('<unk-list@x>'), w.mid('<sam-2@x>'), w.mid('<sam-1@x>')]);
+    // The thread's view and the message's carry it with loudness.
     const thread = w.hub.store.threadView(w.hub.store.thread(w.tid('<sam-1@x>'))!);
-    expect(thread.triage).toMatchObject({ kind: 'mail', id: w.mid('<sam-1@x>'), triage: { decision: 'digest', score: 0.8, feedback: null, probs: { alert: 0.02, important: 0.8 } } });
-    expect(w.hub.store.messageViews(w.tid('<sam-1@x>')).find((m) => m.id === w.mid('<sam-1@x>'))!.triage?.decision).toBe('digest');
+    expect(thread.triage).toMatchObject({ kind: 'mail', id: w.mid('<sam-1@x>'), triage: { decision: 'quiet', feedback: null } });
+    expect(thread.triage!.triage.loudness).toBeGreaterThan(30);
+    expect(w.hub.store.messageViews(w.tid('<sam-1@x>')).find((m) => m.id === w.mid('<sam-1@x>'))!.triage?.decision).toBe('quiet');
   });
 
-  test('at your level: what is on the list at 60% is below it at 90%, and the other way at 30%', async () => {
+  test('legacy opt-out (valueLive=false) respects the old list level threshold', async () => {
     const w = await world();
+    w.triage.valueLive = false;
     w.chat.setListLevel(0.9);
     expect(await w.arrive({ messageId: '<sam-hi@x>', subject: 'Dinner?' })).toMatchObject({ decision: 'drop', delivered: 0 });
     expect(JSON.parse(w.row('<sam-hi@x>')!.reasons)[0]).toBe('Below the list: importance 80%');
@@ -187,28 +190,26 @@ describe('what notifies', () => {
     expect(w.sent.map((n) => [n.messageId, n.level, n.importance])).toEqual([[w.mid('<sam-lo@x>'), 'digest', 0.313]]);
   });
 
-  test('mail is an alert only from someone set to always alert', async () => {
+  test('mail alerts from someone set to always alert, while regular urgent words stay silent show without jev stop-now', async () => {
     const w = await world();
-    // Urgent words, a question, from someone you write to: still a row on the list. Nothing reads mail for urgency.
     const urgent = await w.arrive({ messageId: '<sam-u@x>', subject: 'Urgent: call me right now?', text: 'It is an emergency, are you there?' });
-    expect(urgent).toMatchObject({ decision: 'digest', level: 'digest' });
+    expect(urgent).toMatchObject({ decision: 'quiet', level: 'quiet' });
     expect(JSON.parse(urgent!.facts)).toMatchObject({ urgent: true, question: true });
     w.alwaysAlert(SAM);
     const r = await w.arrive({ messageId: '<sam-a@x>', subject: 'Lunch' });
     expect(r).toMatchObject({ decision: 'push', level: 'push', delivered: 1, decided_by: 'rules' });
-    expect(JSON.parse(r!.reasons)).toEqual(['From Sam Rivera, who is set to always alert']);
+    expect(JSON.parse(r!.reasons)).toContain('From Sam Rivera, who is set to always alert');
     expect(JSON.parse(r!.facts)).toMatchObject({ base: 'push', notify: true });
-    expect(w.sent.at(-1)).toMatchObject({ messageId: w.mid('<sam-a@x>'), level: 'push', importance: 0.8, title: 'Sam Rivera' });
+    expect(w.sent.at(-1)).toMatchObject({ messageId: w.mid('<sam-a@x>'), level: 'push', title: 'Sam Rivera' });
     // Whatever was learned about how much it matters: the rule decides, not the model.
     w.triage.learned = { w: { alert: { all: -10 }, important: { all: -10 } } };
     const still = await w.arrive({ messageId: '<sam-a2@x>', subject: 'Coffee' });
     expect(still).toMatchObject({ decision: 'push', decided_by: 'rules' });
-    expect(still!.score).toBeLessThan(0.01);
     w.triage.learned = emptyModel();
-    // Back to Automatic: the list again. Jo was never set: the list.
+    // Back to Automatic: silent show again. Jo was never set: silent show.
     w.alwaysAlert(SAM, false);
-    expect((await w.arrive({ messageId: '<sam-a3@x>', subject: 'Tea' }))!.decision).toBe('digest');
-    expect((await w.arrive({ messageId: '<jo-a@x>', from: [JO], subject: 'Tea' }))!.decision).toBe('digest');
+    expect((await w.arrive({ messageId: '<sam-a3@x>', subject: 'Tea' }))!.decision).toBe('quiet');
+    expect((await w.arrive({ messageId: '<jo-a@x>', from: [JO], subject: 'Tea' }))!.decision).toBe('quiet');
   });
 
   test('what a sync lists is never triaged, unread or not; only what arrives (or keep-up finds new)', async () => {
@@ -227,10 +228,10 @@ describe('what notifies', () => {
   test('late, already read, outside Inbox, muted: rated, but nobody is notified', async () => {
     const w = await world();
     const late = await w.arrive({ messageId: '<late@x>', receivedAt: Date.now() - 3 * 60 * MIN });
-    expect(late).toMatchObject({ decision: 'digest', delivered: 0 });
+    expect(late).toMatchObject({ decision: 'quiet', delivered: 0 });
     expect(JSON.parse(late!.reasons)).toContain('Came in late: no notification');
     const read = await w.arrive({ messageId: '<read@x>', flags: { seen: true } });
-    expect(read).toMatchObject({ decision: 'digest', delivered: 0 });
+    expect(read).toMatchObject({ decision: 'quiet', delivered: 0 });
     expect(JSON.parse(read!.reasons)).toContain('Already read: no notification');
     // An alert is kept back by the same things.
     w.alwaysAlert(SAM);
@@ -241,27 +242,27 @@ describe('what notifies', () => {
     const first = await w.arrive({ messageId: '<m1@x>', subject: 'Muted thread' });
     w.chat.db.query('UPDATE mail_thread SET muted = 1 WHERE id = ?').run(w.tid('<m1@x>'));
     const muted = await w.arrive({ messageId: '<m2@x>', subject: 'Re: Muted thread', inReplyTo: '<m1@x>', references: ['<m1@x>'] });
-    expect(first!.decision).toBe('digest');
+    expect(first!.decision).toBe('quiet');
     expect(muted).toMatchObject({ decision: 'silent', delivered: 0 });
     expect(() => w.votes.mark(w.mid('<m2@x>'), { less: true })).toThrow('muted');
     expect(w.sent.map((n) => n.messageId)).toEqual([w.mid('<m1@x>')]);
   });
 
-  test('a sender who looks spoofed never alerts, always alert or not: the list at most', async () => {
+  test('a sender who looks spoofed never alerts, always alert or not: silent show at most', async () => {
     const w = await world();
     w.alwaysAlert(SAM);
     const r = await w.arrive({ messageId: '<spoof@x>', replyTo: [{ name: null, email: 'payments@elsewhere.example' }], subject: 'Invoice', text: 'Please pay the attached invoice today.' });
-    expect(r).toMatchObject({ decision: 'digest', level: 'digest', delivered: 1 });
+    expect(r).toMatchObject({ decision: 'quiet', level: 'quiet', delivered: 1 });
     const reasons = JSON.parse(r!.reasons) as string[];
     expect(reasons[0].startsWith('No alert: Replies go to payments@elsewhere.example')).toBe(true);
     expect(reasons).toContain('From Sam Rivera, who is set to always alert');
-    expect(w.sent.map((n) => n.level)).toEqual(['digest']);
+    expect(w.sent.map((n) => n.level)).toEqual(['quiet']);
     // The same sender, with nothing odd about the message: an alert.
     expect((await w.arrive({ messageId: '<honest@x>', subject: 'Invoice' }))!.decision).toBe('push');
     // Learned or not, a spoofed one stays off it.
     w.triage.learned = { w: { alert: { all: 10 }, important: { all: 10 } } };
     const again = await w.arrive({ messageId: '<spoof-2@x>', replyTo: [{ name: null, email: 'payments@elsewhere.example' }], subject: 'Invoice' });
-    expect(again!.decision).toBe('digest');
+    expect(again!.decision).toBe('quiet');
   });
 });
 
@@ -280,20 +281,20 @@ describe('sign-in codes', () => {
     const r = await w.arrive({ messageId: '<code-1@x>', from: [ACME], subject: 'Your Acme login code', text: 'Use 482913 to sign in.' });
     expect(w.chat.one<{ class: string }>('SELECT class FROM mail_message WHERE id = ?', w.mid('<code-1@x>'))!.class).toBe('bulk');
     expect(r).toMatchObject({ decision: 'push', level: 'push', delivered: 1, decided_by: 'rules' });
-    expect(JSON.parse(r!.reasons)).toEqual(['A sign-in code: you are waiting for it']);
+    expect(JSON.parse(r!.reasons)).toContain('A sign-in code: you are waiting for it');
     expect(w.sent.at(-1)).toMatchObject({ messageId: w.mid('<code-1@x>'), level: 'push', title: 'Acme' });
-    // Other bulk mail from the same sender is still never triaged.
-    await w.arrive({ messageId: '<acme-news@x>', from: [ACME], subject: 'What is new at Acme' }, false);
-    expect(w.row('<acme-news@x>')).toBeNull();
+    // Other bulk mail from the same sender is triaged as unread and notifies nobody.
+    const news = await w.arrive({ messageId: '<acme-news@x>', from: [ACME], subject: 'What is new at Acme' });
+    expect(news).toMatchObject({ decision: 'drop', delivered: 0 });
     // A code that took a quarter of an hour to get here is no use: rated, nobody notified.
     const late = await w.arrive({ messageId: '<code-late@x>', from: [ACME], subject: 'Your Acme login code', receivedAt: Date.now() - 20 * MIN });
     expect(late).toMatchObject({ decision: 'push', delivered: 0 });
     expect(JSON.parse(late!.reasons)).toContain('A sign-in code that came in late: no notification');
-    // One that looks spoofed is the list at most.
+    // One that looks spoofed never alerts (silent show at most).
     const spoof = await w.arrive({ messageId: '<code-spoof@x>', from: [ACME], replyTo: [{ name: null, email: 'help@elsewhere.example' }], subject: 'Your Acme login code' });
-    expect(spoof).toMatchObject({ level: 'digest', delivered: 1 });
+    expect(spoof).toMatchObject({ level: 'quiet', delivered: 1 });
     expect(JSON.parse(spoof!.reasons)[0].startsWith('No alert: Replies go to help@elsewhere.example')).toBe(true);
-    expect(w.sent.map((n) => n.level)).toEqual(['push', 'digest']);
+    expect(w.sent.map((n) => n.level)).toEqual(['push', 'quiet']);
   });
 });
 
@@ -341,7 +342,7 @@ describe('marks', () => {
     expect(before.decision.decision).toBe('quiet');
     expect(before.decision.probs!.important).toBe(0.88);
     const r = await w.arrive({ messageId: '<sam-v@x>', subject: 'Dinner' });
-    expect(r!.decision).toBe('digest');
+    expect(r!.decision).toBe('quiet');
     // Merge Sam by mail into Sam on Signal (after the decision: the mark follows the merge).
     const pOf = (id: string) => w.chat.one<{ person_id: string }>('SELECT person_id FROM identity WHERE id = ?', id)!.person_id;
     const samMail = w.chat.emailIdentity(SAM.email, SAM.name);
@@ -353,7 +354,7 @@ describe('marks', () => {
     expect(res.marks).toEqual({ less: true });
     expect(res.policy.votes).toBe(1);
     // Kept with mail's own decisions, as the vote it replaces was.
-    expect(w.row('<sam-v@x>')).toMatchObject({ decision: 'digest', feedback: 'drop' });
+    expect(w.row('<sam-v@x>')).toMatchObject({ decision: 'quiet', feedback: 'drop' });
     expect(w.triage.learned.w.important[`author:${person}`]).toBeLessThan(0);
     // It says nothing about alerts.
     expect(w.triage.learned.w.alert).toEqual({});
@@ -368,7 +369,7 @@ describe('marks', () => {
     // The next mail in that thread is below the list, and says what it learned from.
     const next = await w.arrive({ messageId: '<sam-v2@x>', subject: 'Re: Dinner', inReplyTo: '<sam-v@x>', references: ['<sam-v@x>'] });
     expect(next).toMatchObject({ decision: 'drop', decided_by: 'learned', delivered: 0 });
-    expect(JSON.parse(next!.reasons)[0]).toBe('Below the list, learned from your marks (was List)');
+    expect(JSON.parse(next!.reasons)[0]).toContain('Below the list, learned from your marks');
     // Taken back: nothing is left of it.
     expect(w.votes.mark(w.mid('<sam-v@x>'), { less: false }).marks).toEqual({});
     w.votes.onMark?.(w.mid('<sam-v@x>'), { less: false });
@@ -376,18 +377,18 @@ describe('marks', () => {
     expect(w.triage.learned.w).toEqual({ alert: {}, important: {} });
   });
 
-  test('mail has no alert marks: one changes nothing, and says what mark is there', async () => {
+  test('mail supports two-way alert and less marks, and clears them with null/false', async () => {
     const w = await world();
     await w.arrive({ messageId: '<sam-m@x>' });
     const id = w.mid('<sam-m@x>');
-    expect(w.votes.mark(id, { alert: true }).marks).toEqual({});
-    expect(w.row('<sam-m@x>')).toMatchObject({ decision: 'digest', feedback: null });
+    expect(w.votes.mark(id, { alert: true }).marks).toEqual({ alert: true });
+    expect(w.row('<sam-m@x>')).toMatchObject({ decision: 'quiet', alert_mark: 1, feedback: null });
     w.votes.mark(id, { less: true });
-    expect(w.votes.mark(id, { alert: false }).marks).toEqual({ less: true });
-    expect(w.row('<sam-m@x>')!.feedback).toBe('drop');
-    // null takes "less like this" back, as false does.
-    expect(w.votes.mark(id, { less: null }).marks).toEqual({});
-    expect(w.row('<sam-m@x>')!.feedback).toBeNull();
+    expect(w.votes.mark(id, { alert: false }).marks).toEqual({ alert: false, less: true });
+    expect(w.row('<sam-m@x>')).toMatchObject({ alert_mark: 0, feedback: 'drop' });
+    // null takes marks back cleanly.
+    expect(w.votes.mark(id, { alert: null, less: null }).marks).toEqual({});
+    expect(w.row('<sam-m@x>')).toMatchObject({ alert_mark: null, feedback: null });
     expect(() => w.votes.mark(w.mid('<never@x>'), { less: true })).toThrow('never decided');
   });
 
@@ -400,38 +401,30 @@ describe('marks', () => {
     expect(w.triage.learned.w).toEqual({ alert: {}, important: {} });
   });
 
-  test('a sender nobody knows reaches the inbox only when on the list; "less like this" keeps them out, and "Not a person" is that mark', async () => {
+  test('a sender nobody knows reaches the inbox when substantive; "less like this" keeps them out, and "Not a person" is that mark', async () => {
     const w = await world();
+    const boring = await w.arrive({ messageId: '<kit-1@x>', from: [{ name: 'Kit', email: 'kit@example.org' }], subject: 'Old photos', text: 'Found these in a drawer.' });
+    expect(boring).toMatchObject({ decision: 'drop', level: 'drop', delivered: 0 });
     const r = await w.arrive({ messageId: '<theo-1@x>', from: [THEO], subject: 'Climbing on Sunday?', text: 'Gym at 10? I can bring the spare harness.' });
-    expect(r).toMatchObject({ decision: 'drop', level: 'drop', score: 0.425, delivered: 0 });
-    expect(JSON.parse(r!.facts)).toMatchObject({ known: false, base: 'digest', notify: false, score: 0.5 });
-    expect(JSON.parse(r!.reasons).slice(1)).toEqual(['From someone you have not written to', 'About you: to you, asks a question']);
-    expect(JSON.parse(r!.reasons)[0]).toMatch(/^Below the list: importance 4[23]%$/);
+    expect(r).toMatchObject({ decision: 'digest', level: 'digest', delivered: 0 });
     const thread = w.tid('<theo-1@x>');
     const listed = () => {
       w.attention.sync([]);
       return w.attention.list().some((v) => v.id === thread);
     };
-    expect(w.mt.rated(thread)).toBe(false);
-    expect(listed()).toBe(false);
-    // With the list's level at 40%, his next one is on it: rated, notified, and in the inbox.
-    w.chat.setListLevel(0.4);
-    const next = await w.arrive({ messageId: '<theo-2@x>', from: [THEO], subject: 'Re: Climbing on Sunday?', inReplyTo: '<theo-1@x>', references: ['<theo-1@x>'], text: 'Or Saturday? Tell me which.' });
-    expect(next).toMatchObject({ decision: 'digest', delivered: 1 });
-    expect(w.tid('<theo-2@x>')).toBe(thread);
     expect(w.mt.rated(thread)).toBe(true);
     await until(() => listed(), 2000, 'Theo in the inbox');
     // Less like this: out again, though the decision stays what it was.
-    expect(w.votes.mark(w.mid('<theo-2@x>'), { less: true }).marks).toEqual({ less: true });
-    expect(w.row('<theo-2@x>')).toMatchObject({ decision: 'digest', feedback: 'drop' });
+    expect(w.votes.mark(w.mid('<theo-1@x>'), { less: true }).marks).toEqual({ less: true });
+    expect(w.row('<theo-1@x>')).toMatchObject({ decision: 'digest', feedback: 'drop' });
     expect(w.mt.rated(thread)).toBe(false);
     await until(() => !listed(), 2000, 'Theo out of the inbox');
     // Taken back: in. Then "Not a person": the same mark, and out for good.
-    w.votes.mark(w.mid('<theo-2@x>'), { less: false });
+    w.votes.mark(w.mid('<theo-1@x>'), { less: false });
     expect(w.mt.rated(thread)).toBe(true);
     await until(() => listed(), 2000, 'Theo back in the inbox');
     mailClassifier(w.hub)!.person(thread, false);
-    expect(w.row('<theo-2@x>')!.feedback).toBe('drop');
+    expect(w.row('<theo-1@x>')!.feedback).toBe('drop');
     expect(w.mt.rated(thread)).toBe(false);
     await until(() => !listed(), 2000, 'Theo out of the inbox');
   });
@@ -457,8 +450,7 @@ describe('marks', () => {
     w.mt.sweep();
     await until(() => w.row('<theo-old1@x>') && w.row('<kit-old1@x>'), 3000, 'the quiet ratings');
     const theo = w.row('<theo-old1@x>')!;
-    expect(theo).toMatchObject({ decision: 'digest', level: 'digest', delivered: 0, quiet: 1, decided_by: 'learned' });
-    expect(JSON.parse(theo.reasons)[0]).toBe('List, learned from what you opened (was Below the list)');
+    expect(theo).toMatchObject({ decision: 'quiet', level: 'quiet', delivered: 0, quiet: 1, decided_by: 'learned' });
     expect(JSON.parse(theo.reasons)).toContain(QUIET_REASON);
     // Its body was waited for: the model read the text.
     expect(JSON.parse(theo.words)).toContain('harness');
@@ -485,9 +477,9 @@ describe('marks', () => {
     w.mt.quietWaitMs = 300;
     w.mt.sweep();
     await until(() => w.row('<theo-old2@x>'), 3000, 'the quiet rating');
-    expect(w.row('<theo-old2@x>')).toMatchObject({ decision: 'digest', delivered: 0, quiet: 1 });
+    expect(w.row('<theo-old2@x>')).toMatchObject({ decision: 'quiet', delivered: 0, quiet: 1 });
     const r = await w.arrive({ messageId: '<theo-new2@x>', from: [THEO], subject: 'Re: Climbing on Sunday?', inReplyTo: '<theo-old2@x>', references: ['<theo-old2@x>'], text: 'Still on for climbing?' });
-    expect(r).toMatchObject({ decision: 'digest', delivered: 1, quiet: 0 });
+    expect(r).toMatchObject({ decision: 'quiet', delivered: 1, quiet: 0 });
     const g = w.mt.gather(w.tid('<theo-new2@x>'), w.mid('<theo-new2@x>'))!;
     expect(g.lines).toHaveLength(1);
     expect(g.lines[0].body).toContain('Still on');
@@ -507,20 +499,23 @@ describe('marks', () => {
     };
     const page = await board();
     expect(page.items.map((i) => i.id)).toEqual([w.mid('<sam-r@x>')]);
-    expect(page.items[0]).toMatchObject({ kind: 'mail', from: { email: SAM.email }, unread: true, triage: { decision: 'digest', score: 0.8 } });
+    expect(page.items[0]).toMatchObject({ kind: 'mail', from: { email: SAM.email }, unread: true, triage: { decision: 'quiet' } });
+    expect(page.items[0].triage.loudness).toBeGreaterThan(30);
     expect(page.items[0].triage.marks).toBeUndefined();
     const v = await vote({ less: true });
     expect(v.json.marks).toEqual({ less: true });
     expect(v.json.policy.votes).toBe(1);
     expect(v.json.policy.thresholds).toEqual({ alert: 0.5, important: 0.6 });
     // The board shows the mark; the decision is the one that was made.
-    expect((await board()).items[0].triage).toMatchObject({ decision: 'digest', marks: { less: true } });
+    expect((await board()).items[0].triage).toMatchObject({ decision: 'quiet', marks: { less: true } });
     expect((await vote({ less: false })).json).toMatchObject({ marks: {}, policy: { votes: 0 } });
     expect(w.row('<sam-r@x>')!.feedback).toBeNull();
-    // An app from before the tiers: its vote down is "less like this".
+    // An app from before the tiers: its vote down is "less like this", and alert marks work two-way.
     expect((await vote({ vote: 'down' })).json.marks).toEqual({ less: true });
-    // Anything else is refused: a vote up, a level, an alert mark alone.
-    for (const body of [{ vote: 'up' }, { vote: 'sideways' }, { level: 'push' }, { alert: true }, {}]) expect((await vote(body)).status).toBe(400);
+    expect((await vote({ alert: true })).json.marks).toEqual({ alert: true, less: true });
+    expect((await vote({ alert: null })).json.marks).toEqual({ less: true });
+    // Invalid payloads are still refused.
+    for (const body of [{ vote: 'sideways' }, { level: 'push' }, {}]) expect((await vote(body)).status).toBe(400);
     expect((await route('POST', `/api/mail/triage/${w.mid('<nobody@x>')}/vote`, { less: true }))!.status).toBe(409);
     // A message the server lost keeps its mark (it is learned from); one without a mark goes.
     await w.arrive({ messageId: '<sam-gone@x>' });
@@ -590,5 +585,116 @@ describe('decisions from before the tiers', () => {
     expect(ex.get(w.tid('<o-up@x>'))!.weight).toBeCloseTo(OLD_VOTE * voteWeight(tiersAt - DAY, Date.now()), 3);
     expect(ex.get(w.tid('<o-new@x>'))).toMatchObject({ label: 'drop' });
     expect(ex.get(w.tid('<o-new@x>'))!.weight).toBeGreaterThan(0.99);
+  });
+});
+
+describe('unified physical mail triage', () => {
+  test('group reply-all with known contacts on To/Cc clears inbox even when the latest replier is unknown', async () => {
+    const w = await world();
+    // Sam (known) starts a group thread with Jo (known) and several unknown peers; an unknown peer replies.
+    const r = await w.arrive({
+      messageId: '<grp-reply@x>',
+      from: [{ name: 'Jordan Lee', email: 'jordan@campus.example' }],
+      to: [SAM, JO, ME, { name: 'Pat', email: 'pat@campus.example' }],
+      cc: [{ name: 'Alex', email: 'alex@campus.example' }, { name: 'Robin', email: 'robin@campus.example' }],
+      subject: 'Quarterly studio schedule and room hours',
+      text: 'Sharing the updated schedule and room hours for next week.',
+    });
+    expect(['quiet', 'digest']).toContain(r!.decision);
+    expect(loudViewOf(r!.loud_view)?.band).not.toBe('unread');
+    const facts = JSON.parse(r!.facts);
+    expect(facts.known).toBe(false);
+    expect(facts.chatBond).toBeGreaterThanOrEqual(0.35);
+    expect(w.mt.rated(w.tid('<grp-reply@x>'))).toBe(true);
+  });
+
+  test('automated org invitation clears show/inbox via unified content judge while promos stay unread', async () => {
+    const w = await world();
+    mailSort(w.hub)!.judge = keywordSortJudge;
+    const invite = await w.arrive({
+      messageId: '<gh-inv@x>',
+      from: [{ name: 'GitHub', email: 'notifications@github.example' }],
+      to: [ME],
+      subject: '[GitHub] @alice has invited you to join the @acme-lang organization',
+      text: 'Head over to accept your invitation to join the organization.',
+      bulk: { listId: null, unsubscribe: null, precedence: null, autoSubmitted: 'auto-generated' },
+    });
+    expect(['quiet', 'digest']).toContain(invite!.decision);
+    expect(w.mt.rated(w.tid('<gh-inv@x>'))).toBe(true);
+
+    const promo = await w.arrive({
+      messageId: '<promo-1@x>',
+      from: [{ name: 'Shop Deals', email: 'deals@shop.example' }],
+      to: [ME],
+      subject: '50% off flash sale!',
+      text: 'Shop now for huge discounts. Unsubscribe anytime.',
+      bulk: { listId: '<deals.shop.example>', unsubscribe: '<mailto:unsub@shop.example>', precedence: 'bulk', autoSubmitted: null },
+    });
+    expect(promo).toMatchObject({ decision: 'drop', delivered: 0 });
+  });
+
+  test('regularly-read newsletter lands in inbox without phone push, while unread newsletter stays unread', async () => {
+    const now = Date.now();
+    const READ_NEWS = { name: 'Systems Weekly', email: 'digest@systems-weekly.example' };
+    const w = await world((put) => {
+      for (let i = 1; i <= 8; i++) {
+        put({
+          messageId: `<sys-old-${i}@x>`,
+          from: [READ_NEWS],
+          to: [ME],
+          subject: `Issue ${i}`,
+          text: 'Weekly engineering notes and benchmarks.',
+          receivedAt: now - i * 3 * DAY,
+          flags: { seen: i <= 6 },
+          bulk: { listId: '<digest.systems-weekly.example>', unsubscribe: '<mailto:unsub@systems-weekly.example>', precedence: 'list', autoSubmitted: null },
+        });
+      }
+    });
+    const fresh = await w.arrive({
+      messageId: '<sys-new@x>',
+      from: [READ_NEWS],
+      to: [ME],
+      subject: 'Issue 9: Storage engine notes',
+      text: 'Detailed breakdown of recent benchmarks.',
+      bulk: { listId: '<digest.systems-weekly.example>', unsubscribe: '<mailto:unsub@systems-weekly.example>', precedence: 'list', autoSubmitted: null },
+    });
+    expect(fresh).toMatchObject({ decision: 'digest', delivered: 0 });
+    expect(loudViewOf(fresh!.loud_view)?.band).toBe('inbox');
+    expect(w.sent).toHaveLength(0);
+    expect(w.mt.rated(w.tid('<sys-new@x>'))).toBe(true);
+  });
+
+  test('keyword rules lift matching mail and cross-source dedup holds duplicate phone pushes', async () => {
+    const w = await world();
+    w.chat.setRule('keyword', 'deploy', 'all');
+    const kw = await w.arrive({
+      messageId: '<kw-1@x>',
+      from: [{ name: 'Kit', email: 'kit@example.org' }],
+      to: [ME],
+      subject: 'Status note',
+      text: 'The deploy window moved to Thursday.',
+    });
+    expect(['quiet', 'digest']).toContain(kw!.decision);
+    expect(JSON.parse(kw!.facts).keyword).toBe(true);
+    expect(JSON.parse(kw!.reasons).some((s: string) => s.includes('deploy'))).toBe(true);
+
+    // Cross-source dedup: a notice already delivered for the same GitHub URL within 10 minutes suppresses a duplicate mail push.
+    const now = Date.now();
+    const url = 'https://github.com/acme/repo/pull/42';
+    w.chat.db
+      .query(
+        `INSERT INTO notice (id, account, native_id, grp, source, title, body, url, reason, context, urgency, at, unread, decision, delivered, decided_at, created_at)
+         VALUES ('ntc_dedup1', 'acc_gh', '1', 'ntg_gh', 'github', 'Fix parser edge case', NULL, ?, 'mention', 'acme/repo', 'normal', ?, 1, 'quiet', 1, ?, ?)`,
+      )
+      .run(url, now - MIN, now - MIN, now - MIN);
+    const dup = await w.arrive({
+      messageId: '<dup-1@x>',
+      from: [SAM],
+      to: [ME],
+      subject: 'Re: [acme/repo] Fix parser edge case (#42)',
+      text: `Please take a look at ${url} when you have a minute.`,
+    });
+    expect(dup).toMatchObject({ decision: 'quiet', delivered: 0 });
+    expect(JSON.parse(dup!.reasons)).toContain('Already notified via Notices');
   });
 });

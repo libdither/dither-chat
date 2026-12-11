@@ -174,25 +174,35 @@ export class MediaArchiver {
     const byAccount = new Map<string, { key: string; url: string; name: string | null; mime: string | null; messageId: string }[]>();
     let n = 0;
     let waiting = 0;
-    // Every attachment, to find the links by their keys: a slice at a time, so the hub answers meanwhile.
+    // Every attachment, to find the links by their keys: keyset pages so no SQLite cursor is held across awaits.
     const scan = asyncSlices('media archive: expired links', this.slices);
-    let read = 0;
-    for (const r of this.store.db.query(`SELECT a.url, a.name, a.mime, a.message_id, (SELECT group_concat(account_id, ' ') FROM message_seen s WHERE s.message_id = a.message_id) AS accounts FROM attachment a`).iterate() as Iterable<Row>) {
-      if (!want.size || n >= maxBatches * REFRESH_BATCH) break;
-      if (++read % SCAN_ROWS === 0) await scan.rows(SCAN_ROWS);
-      if (!r.accounts || !MediaArchiver.expired(r.url)) continue;
-      const key = new Bun.CryptoHasher('sha256').update(r.url).digest('hex');
-      if (!want.delete(key)) continue;
-      // Any account that saw it can ask; one that couldn't lately waits.
-      const account = (r.accounts as string).split(' ').find((a) => !paused(a));
-      if (!account) {
-        waiting++;
-        continue;
+    const pageQ = this.store.db.query(
+      `SELECT a.rowid AS rid, a.url, a.name, a.mime, a.message_id,
+         (SELECT group_concat(account_id, ' ') FROM message_seen s WHERE s.message_id = a.message_id) AS accounts
+       FROM attachment a WHERE a.rowid > ? ORDER BY a.rowid LIMIT ?`,
+    );
+    let lastRid = 0;
+    outer: while (want.size && n < maxBatches * REFRESH_BATCH && !this.stopped) {
+      const rows = pageQ.all(lastRid, SCAN_ROWS) as Row[];
+      if (!rows.length) break;
+      lastRid = rows[rows.length - 1].rid as number;
+      for (const r of rows) {
+        if (!want.size || n >= maxBatches * REFRESH_BATCH) break outer;
+        if (!r.accounts || !MediaArchiver.expired(r.url)) continue;
+        const key = new Bun.CryptoHasher('sha256').update(r.url).digest('hex');
+        if (!want.delete(key)) continue;
+        // Any account that saw it can ask; one that couldn't lately waits.
+        const account = (r.accounts as string).split(' ').find((a) => !paused(a));
+        if (!account) {
+          waiting++;
+          continue;
+        }
+        const list = byAccount.get(account) ?? [];
+        list.push({ key, url: r.url, name: r.name, mime: r.mime, messageId: r.message_id });
+        byAccount.set(account, list);
+        n++;
       }
-      const list = byAccount.get(account) ?? [];
-      list.push({ key, url: r.url, name: r.name, mime: r.mime, messageId: r.message_id });
-      byAccount.set(account, list);
-      n++;
+      if (rows.length === SCAN_ROWS) await scan.rows(SCAN_ROWS);
     }
     scan.end();
     const mark = this.store.db.query('UPDATE media_archive_fail SET tries = ?, last_at = ?, error = ? WHERE key = ?');
@@ -239,29 +249,39 @@ export class MediaArchiver {
     const due = this.store.db.query('SELECT key FROM media_archive_fail WHERE tries < ? AND last_at < ? LIMIT 50').all(MAX_TRIES, Date.now() - RETRY_MS) as Row[];
     if (!due.length) return;
     const keys = new Set(due.map((d) => d.key as string));
-    // Find their URLs again (a failure keeps only the key): every attachment, a slice at a time.
+    // Find their URLs again (a failure keeps only the key): bounded keyset pages so no SQLite cursor stays open across I/O.
     const scan = asyncSlices('media archive: retries', this.slices);
-    let read = 0;
-    for (const r of this.store.db.query(`SELECT a.url, a.name, a.mime, a.message_id, (SELECT account_id FROM message_seen s WHERE s.message_id = a.message_id LIMIT 1) AS account FROM attachment a`).iterate() as Iterable<Row>) {
-      if (!keys.size || this.stopped) break;
-      if (++read % SCAN_ROWS === 0) await scan.rows(SCAN_ROWS);
-      if (!MediaArchiver.remote(r.url)) continue;
-      const key = new Bun.CryptoHasher('sha256').update(r.url).digest('hex');
-      if (!keys.delete(key)) continue;
-      if (MediaArchiver.expired(r.url)) {
-        this.store.db.query(`UPDATE media_archive_fail SET tries = ?, last_at = ?, error = 'expired' WHERE key = ?`).run(MAX_TRIES, Date.now(), key);
-        continue;
+    const pageQ = this.store.db.query(
+      `SELECT a.rowid AS rid, a.url, a.name, a.mime, a.message_id,
+         (SELECT account_id FROM message_seen s WHERE s.message_id = a.message_id LIMIT 1) AS account
+       FROM attachment a WHERE a.rowid > ? ORDER BY a.rowid LIMIT ?`,
+    );
+    let lastRid = 0;
+    while (keys.size && !this.stopped) {
+      const rows = pageQ.all(lastRid, SCAN_ROWS) as Row[];
+      if (!rows.length) break;
+      lastRid = rows[rows.length - 1].rid as number;
+      for (const r of rows) {
+        if (!keys.size || this.stopped) break;
+        if (!MediaArchiver.remote(r.url)) continue;
+        const key = new Bun.CryptoHasher('sha256').update(r.url).digest('hex');
+        if (!keys.delete(key)) continue;
+        if (MediaArchiver.expired(r.url)) {
+          this.store.db.query(`UPDATE media_archive_fail SET tries = ?, last_at = ?, error = 'expired' WHERE key = ?`).run(MAX_TRIES, Date.now(), key);
+          continue;
+        }
+        let ok = false;
+        try {
+          ok = await this.fetchOne(r.url, r.account);
+        } catch {}
+        if (ok) {
+          this.kept++;
+          this.store.db.query('DELETE FROM media_archive_fail WHERE key = ?').run(key);
+          await this.onKept?.({ url: r.url, name: r.name, mime: r.mime, messageId: r.message_id });
+        } else this.store.db.query('UPDATE media_archive_fail SET tries = tries + 1, last_at = ? WHERE key = ?').run(Date.now(), key);
+        scan.fresh();
       }
-      let ok = false;
-      try {
-        ok = await this.fetchOne(r.url, r.account);
-      } catch {}
-      if (ok) {
-        this.kept++;
-        this.store.db.query('DELETE FROM media_archive_fail WHERE key = ?').run(key);
-        await this.onKept?.({ url: r.url, name: r.name, mime: r.mime, messageId: r.message_id });
-      } else this.store.db.query('UPDATE media_archive_fail SET tries = tries + 1, last_at = ? WHERE key = ?').run(Date.now(), key);
-      scan.fresh();
+      if (rows.length === SCAN_ROWS && keys.size && !this.stopped) await scan.rows(SCAN_ROWS);
     }
     scan.end();
   }

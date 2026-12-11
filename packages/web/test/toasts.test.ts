@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { h, render } from 'preact';
-import { signal } from '@preact/signals';
+import { phoneMock } from './fixtures/phone.ts';
 import { navigated, stateMock } from './fixtures/state.ts';
 import {
   createToastStore,
@@ -19,10 +19,7 @@ import {
 } from '../src/toasts.ts';
 
 mock.module('../src/state.ts', stateMock);
-mock.module('../src/phone.ts', () => ({ phone: signal(false), useLayer: () => {}, reducedMotion: () => false }));
-mock.module('../src/ui/bits.tsx', () => ({
-  Avatar: (p: { name: string }) => h('span', { class: 'avatar', 'data-name': p.name }),
-}));
+mock.module('../src/phone.ts', phoneMock);
 
 const { Toasts } = await import('../src/ui/Toasts.tsx');
 
@@ -408,7 +405,7 @@ describe('toast eviction priority', () => {
 
     const err = s.toast({ kind: 'error', title: 'Send failed', body: 'Try again.' });
     const undo = s.toast({ kind: 'info', title: 'No reply needed', body: '', actionLabel: 'Undo', action: () => {} });
-    const info1 = s.toast({ kind: 'info', title: 'Pinned', body: '' });
+    s.toast({ kind: 'info', title: 'Pinned', body: '' });
     const info2 = s.toast({ kind: 'info', title: 'Copied', body: '' });
     expect(s.toasts.value.length).toBe(MAX_TOASTS);
 
@@ -429,7 +426,7 @@ describe('toast eviction priority', () => {
     const s = createToastStore(clock);
 
     const err = s.toast({ kind: 'error', title: 'Failed', body: 'Details.' });
-    const undo1 = s.toast({ kind: 'info', title: 'Undo 1', body: '', actionLabel: 'Undo', action: () => {} });
+    s.toast({ kind: 'info', title: 'Undo 1', body: '', actionLabel: 'Undo', action: () => {} });
     const undo2 = s.toast({ kind: 'info', title: 'Undo 2', body: '', actionLabel: 'Undo', action: () => {} });
     const undo3 = s.toast({ kind: 'info', title: 'Undo 3', body: '', actionLabel: 'Undo', action: () => {} });
 
@@ -442,7 +439,7 @@ describe('toast eviction priority', () => {
     const s = createToastStore(clock);
 
     const info1 = s.toast({ kind: 'info', title: 'Reading this', body: '' });
-    const info2 = s.toast({ kind: 'info', title: 'Second', body: '' });
+    s.toast({ kind: 'info', title: 'Second', body: '' });
     const info3 = s.toast({ kind: 'info', title: 'Third', body: '' });
     const info4 = s.toast({ kind: 'info', title: 'Fourth', body: '' });
 

@@ -461,7 +461,7 @@ export class CalibrationFeed {
     const clock = new Date(r.message_ts).toTimeString().slice(0, 5);
     const word = (d.preview.toLowerCase().match(/[\p{L}']{4,}/u) ?? [])[0];
     const deliveryPush = r.held ? -0.6 : ctx.notSent ? -0.4 : 0;
-    const deliveryLabel = ctx.notSent === 'watched' ? 'chat open' : ctx.notSent === 'capped' ? 'one just before' : r.held ? 'held back' : dev ? (dev.phone ? 'phone' : 'computer') : '—';
+    const deliveryLabel = ctx.notSent === 'watched' ? 'chat open' : ctx.notSent === 'capped' ? 'one just before' : ctx.notSent === 'read' ? 'already read' : ctx.notSent === 'stale' ? 'too old' : r.held ? 'held back' : dev ? (dev.phone ? 'phone' : 'computer') : '—';
     const parts: P.CalItem['parts'] = [
       { part: 'person', label: d.author ?? '—', push: push(pts?.person) },
       { part: 'chat', label: d.shape === 'direct' ? 'DM' : (d.chat ?? '—'), push: push(pts?.chat) },
@@ -548,7 +548,7 @@ export class CalibrationFeed {
 /** Where and how it was seen, in a line: "Android phone · in the shade · silent", "Not sent: its chat was open". */
 function contextLine(ctx: P.SeenContext, dev: P.SeenDevice | null, held: boolean): string {
   const s = ctx.sent;
-  if (!s) return ctx.notSent === 'watched' ? 'Not sent: its chat was open on a computer' : ctx.notSent === 'capped' ? 'Not sent: one had gone out for this chat minutes before' : 'Not sent: a row in the inbox';
+  if (!s) return ctx.notSent === 'watched' ? 'Not sent: its chat was open on a computer' : ctx.notSent === 'capped' ? 'Not sent: one had gone out for this chat minutes before' : ctx.notSent === 'read' ? 'Not sent: already read before it went out' : ctx.notSent === 'stale' ? 'Not sent: message was too old to notify' : 'Not sent: a row in the inbox';
   const where: Record<P.SeenSurface, string> = { heads_up: 'heads-up', shade: 'in the shade', lock: 'lock screen', list_row: 'in the list', browser: 'browser', toast: 'in the open app' };
   const bits = [dev?.label ?? 'No device known'];
   if (dev?.surface) bits.push(where[dev.surface]);

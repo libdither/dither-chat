@@ -368,7 +368,7 @@ function markEntries(m: P.MessageView): MenuEntry[] {
 }
 
 /** `marks` false leaves the two triage marks out: the phone's sheet has them under the reasons (`TriageFoot`). */
-function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, palette = false): MenuEntry[] {
+function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, palette = false, onQuote?: (id: string) => void): MenuEntry[] {
   const scope = reactionScope(m.conversationId);
   const self = isSelfIdentity(m.authorId);
   const thread = m.threadId ? db.conversations.get(m.threadId) : null;
@@ -416,7 +416,7 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, pa
       canEndPoll(m) && { label: 'End Poll', icon: 'list', track: 'end poll', run: () => confirm('End this poll now? Nobody can vote after.') && void endPoll(m) },
       { label: 'Copy Message Link', icon: 'link', hint: 'L', track: 'copy link', run: () => copy(messageLink(m), 'Link copied') },
       canMarkUnread(m, self) && { label: 'Mark Unread', icon: 'mail', hint: 'U', track: 'mark unread', run: () => void markUnreadFrom(m) },
-      m.replyToId && { label: 'Go to Replied Message', icon: 'chevronUp', track: 'go to replied', run: () => document.getElementById(`m-${m.replyToId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }) },
+      m.replyToId && { label: 'Go to Replied Message', icon: 'chevronUp', track: 'go to replied', run: () => (onQuote ? onQuote(m.replyToId!) : document.getElementById(`m-${m.replyToId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })) },
       original && { label: 'Go to Original Message', icon: 'external', track: 'go to original', run: () => go({ view: 'inbox', conv: original.conversationId!, msg: original.messageId! }) },
       m.authorId && { label: self ? 'Your Profile' : 'Profile', icon: 'user', track: 'profile', run: () => openProfile(m.authorId) },
       // Saved on Discord, Remind Me, Remove Embeds, Report (sendingMenu.tsx, docs/sending.md).
@@ -487,7 +487,7 @@ function moderatorEntries(m: P.MessageView): MenuEntry[] {
   ].filter(Boolean) as MenuEntry[];
 }
 
-export function messageMenu(m: P.MessageView, onReply?: () => void): MenuSpec {
+export function messageMenu(m: P.MessageView, onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
   const desktop = !phone.value;
   const canReact = !m.deleted && m.kind !== 'system' && reactionScope(m.conversationId) === 'all';
   return {
@@ -495,7 +495,7 @@ export function messageMenu(m: P.MessageView, onReply?: () => void): MenuSpec {
     track: 'message menu',
     layout: desktop ? 'palette' : 'list',
     paletteHead: desktop && canReact ? (ctx) => <MessageEmojiPalette m={m} ctx={ctx} /> : undefined,
-    items: messageEntries(m, onReply, desktop, desktop),
+    items: messageEntries(m, onReply, desktop, desktop, onQuote),
     head: <MessageHead m={m} />,
     foot: <TriageFoot m={m} />,
   };

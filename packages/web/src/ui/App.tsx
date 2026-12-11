@@ -2,10 +2,11 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { effect, untracked } from '@preact/signals';
 import { chatPersonOf, convsUnder, firstChannel, rootCommunity, totalUnread } from '../model.ts';
-import { adoptOpened, api, back, connected, db, firstLoad, go, loaded, pref, previousRoute, readProgress, refresh, rev, route, setListUnder, setRouteFill, type Route } from '../state.ts';
+import { adoptOpened, api, back, connected, db, firstLoad, go, href, loaded, pref, previousRoute, readProgress, refresh, rev, route, setListUnder, setRouteFill, type Route } from '../state.ts';
+import { AppErrorBoundary, PaneErrorBoundary } from './ErrorBoundary.tsx';
 import { installEscape } from '../escape.ts';
 import { isPage, isTabRoot, listKey, listToWrite, ownList, restAfter, wayBack, type Places } from '../pages.ts';
-import { dropLayer, layerCount, phone, pushLayer } from '../phone.ts';
+import { closeTopLayer, dropLayer, layerCount, phone, pushLayer, targetInTopLayer } from '../phone.ts';
 import { AccountPane, AccountsSidebar, AddAccount, addingAccount } from './Accounts.tsx';
 import { ConversationDetails, PersonDetails } from './Details.tsx';
 import { DragLayer } from './dnd.tsx';
@@ -48,14 +49,14 @@ import { viewer } from '../viewer.ts';
 import { fileViewer } from '../files.ts';
 import { PEEK, panel, usePager, type Rest } from './Pager.ts';
 import { Boot } from './Loader.tsx';
-import { applyUpdate, updateReady } from '../pwa.ts';
+import { updateReady } from '../pwa.ts';
+import { schedulePreload } from '../link.ts';
 import { noteChannel, readLastChannels, saveLastChannels, withLastChannel } from '../lastchannel.ts';
 import { counting, rendered } from '../perf.ts';
 import { MailComposerLazy } from './mail/lazy.tsx';
 import { WhyFollowUpLazy } from './LoudnessLazy.tsx';
 import { toInboxChip } from './MailLists.tsx';
 import { convById, isMailPlace } from '../mail/chats.ts';
-import { RequestsPane } from './Requests.tsx';
 import { NoticesPaneLazy } from './Notices.tsx';
 import { CalibrationPaneLazy } from './Calibration.tsx';
 import { CalendarPane } from './calendar/CalendarPane.tsx';
@@ -73,6 +74,8 @@ const SettingsPane = lazyPane(() => import('./Settings.tsx').then((m) => m.Setti
 const DirectoryPane = lazyPane(() => import('./Directory.tsx').then((m) => m.DirectoryPane), 'the directory');
 const HowItSorts = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.HowItSorts), 'How it sorts');
 const AttentionPaneLazy = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.AttentionPaneLazy), 'Your attention');
+const ApprovalChatPaneLazy = lazyPane(() => import('./ApprovalChatPane.tsx').then((m) => m.ApprovalChatPane), 'approvals');
+const RequestsPaneLazy = lazyPane(() => import('./RequestsPane.tsx').then((m) => m.RequestsPane), 'Requests');
 // Layers over the app that draw nothing until they are opened: the picture and file viewer, the index dialog.
 const Viewer = lazyPane(() => import('./Viewer.tsx').then((m) => m.Viewer), 'the viewer', { layer: true });
 const IndexDialog = lazyPane(() => import('./Indexing.tsx').then((m) => m.IndexLayer), 'indexing', { layer: true });
@@ -85,10 +88,10 @@ const SurfaceHost = () => (surfaceShown.value ? <Surface /> : null);
 
 /** The reaction picker and who reacted, while one is open. The emoji catalog loads once the app is idle, so even the first picker opens whole rather than filling in. */
 function ReactionLayer() {
-  useEffect(() => {
-    const t = setTimeout(() => void loadEmoji(), 4000);
-    return () => clearTimeout(t);
-  }, []);
+  useEffect(
+    () => schedulePreload(() => void loadEmoji().catch(() => {}), 4000, () => !updateReady.value),
+    [],
+  );
   return pickerFor.value || reactorsFor.value ? <Reactions /> : null;
 }
 
@@ -113,6 +116,8 @@ function centerFor(r: Route, back: () => void): { pane: any; detail?: { kind: 'c
     case 'inbox':
       // A post's thread (docs/feed.md "Threads"), beside the inbox as a conversation is.
       if (isPostKey(r.conv)) return { pane: <ThreadLazy key={r.conv} postKey={r.conv!} onBack={back} /> };
+      // An approval chat (Alerts, Accounts, Code review, Deploys…) opens as a regular message-style chat.
+      if (r.conv?.startsWith('apv_chat:')) return { pane: <ApprovalChatPaneLazy key={r.conv} slug={r.conv.slice('apv_chat:'.length)} onBack={back} /> };
       // A group of notices (a notification's conversation, quiet hours' summary) opens under Notices.
       if (r.conv?.startsWith('ntg_')) return { pane: <NoticesPaneLazy onBack={back} /> };
       return r.conv ? { pane: <ConversationPane convId={r.conv} focus={r.msg} onBack={back} />, detail: convDetail(r.conv) } : { pane: <ForYou /> };
@@ -142,7 +147,7 @@ function centerFor(r: Route, back: () => void): { pane: any; detail?: { kind: 'c
     case 'search':
       return r.conv ? { pane: <ConversationPane convId={r.conv} focus={r.msg} onBack={back} />, detail: convDetail(r.conv) } : { pane: <SearchPane q={r.q} onBack={isPage(r) ? back : undefined} /> };
     case 'requests':
-      return { pane: <RequestsPane focus={r.request} onBack={back} /> };
+      return { pane: <RequestsPaneLazy focus={r.request} onBack={back} /> };
     case 'notices':
       return { pane: <NoticesPaneLazy focus={r.notice} onBack={back} /> };
     case 'calibration':
@@ -304,6 +309,8 @@ const mailList = (r: Route) => r.view === 'inbox' && !!r.mail && !r.conv;
  */
 const escapeApp = {
   layers: layerCount,
+  closeLayer: closeTopLayer,
+  targetInTopLayer,
   canLeave: () => isPage(route.value) || route.value.view === 'search' || route.value.view === 'settings' || mailList(route.value),
   // A mail list goes to the Inbox chip first (docs/inbox.md "Mail lists").
   leave: () => (isPage(route.value) ? leave(route.value) : mailList(route.value) ? toInboxChip() : back({ view: 'inbox' })),
@@ -345,14 +352,15 @@ function TabBar({ r }: { r: Route }) {
     ...(calendarOn ? [{ id: 'calendar' as const, label: 'Calendar', icon: 'calendar', to: (): Route => ({ view: 'calendar' }) }] : []),
     { id: 'you', label: 'You', icon: 'user', to: () => ({ view: 'settings' }), dot: attention },
   ];
+  const badgeMode = pref('unreadBadges') ?? 'dots';
   return (
     <nav class="tabbar" aria-label="Sections">
       {tabs.map((t) => (
         <button class={`tab ${tab === t.id ? 'active' : ''}`} data-track={`tabs: ${t.label}`} aria-current={tab === t.id ? 'page' : undefined} onClick={() => go(t.to())}>
           <span class="tab-icon">
             <Icon name={t.icon} size={22} />
-            {!!t.badge && <span class="tab-badge">{t.badge > 99 ? '99+' : t.badge}</span>}
-            {t.dot && <span class="tab-dot" />}
+            {!!t.badge && badgeMode === 'counts' && <span class="tab-badge">{t.badge > 99 ? '99+' : t.badge}</span>}
+            {((!!t.badge && badgeMode === 'dots') || (t.dot && badgeMode !== 'off')) && <span class="tab-dot" />}
           </span>
           <span>{t.label}</span>
         </button>
@@ -378,7 +386,7 @@ function AppBadge() {
  * Reads no `rev`: each pane, list and layer below reads what it shows, so a change to one conversation does not
  * draw the whole app again (docs/perf.md). Only a place's profile page follows `db` for where it lives.
  */
-export function App() {
+function AppInner() {
   if (counting) rendered('App');
   const r = route.value;
   if (r.view === 'profile' || lastDetail?.view === 'profile') rev.value;
@@ -392,7 +400,9 @@ export function App() {
   // The panes left out of the first load (LazyPane.tsx): a conversation's at once, the rest at idle a little later; a
   // tap or key before the data is in starts a conversation's.
   useEffect(() => {
-    if (loaded.value) (adoptOpened(), preloadPanes());
+    if (!loaded.value) return;
+    adoptOpened();
+    return preloadPanes();
   }, [loaded.value]);
   useEffect(whenTouched, []);
 
@@ -412,7 +422,8 @@ export function App() {
   const detailsOpen = p && panel.value === 'details';
   useLayoutEffect(() => {
     if (!detailsOpen) return;
-    const id = pushLayer(() => (panel.value = 'main'));
+    // The details panel is a pager rest state: back closes it, while swiping right in Pager must still work.
+    const id = pushLayer(() => (panel.value = 'main'), { blocksPager: false });
     return () => dropLayer(id);
   }, [detailsOpen]);
   useEffect(() => {
@@ -445,10 +456,11 @@ export function App() {
   const tabs = p && (tabRoot || rest === 'peek' || rest === 'away');
   // While a page is open or peeking, the list beside it leaves room for its edge.
   const narrow = p && (detailRoute || rest === 'peek');
-  // The call bar is a row of the layout where it shows (CallBar.tsx). The conversation on screen: on a phone, none while
-  // the lists show, so a call there is the bar.
-  const onScreen = (p && tabs) || !('conv' in r) ? null : (r.conv ?? null);
-  const bar = barShown(onScreen, p, !p && full);
+  // The call bar is a row of the layout where it shows (CallBar.tsx). The conversation (or person chat) on screen: on a
+  // phone, none while the lists show, so a call there is the bar.
+  const onScreen = (p && tabs) || r.view === 'profile' || !('conv' in r) ? null : (r.conv ?? null);
+  const onScreenPerson = (p && tabs) || r.view === 'profile' || !('person' in r) ? null : (r.person ?? null);
+  const bar = barShown(onScreen, p, !p && full, onScreenPerson);
   // A phone's bar means the call's chat is not the page (it may still peek): the call window leaves its slot.
   useLayoutEffect(() => void (callBarOn.value = bar), [bar]);
   // What the app's player plays, away from its chat, takes the same row (PlayingBar.tsx); a call's bar comes first.
@@ -459,11 +471,6 @@ export function App() {
       class={`app ${p ? `phone rest-${rest}` : ''} ${!p && details ? 'with-details' : ''} ${full ? 'full' : ''} ${tabs ? 'tabs' : ''} ${tabRoot ? 'tab-root' : ''} ${narrow ? 'narrow' : ''} ${bar || playingBar ? 'with-bar' : ''}`}
       style={{ '--peek': `${PEEK}px` } as any}
     >
-      {updateReady.value && (
-        <button class="update-bar" onClick={applyUpdate}>
-          <Icon name="refresh" size={14} /> A new version is ready. Tap to reload.
-        </button>
-      )}
       {(readProgress.value.pending > 0 || readProgress.value.failed > 0) && (
         <div class="read-progress" role="status" onClick={() => (readProgress.value = { ...readProgress.value, failed: 0 })}>
           <Icon name="check" size={13} />
@@ -476,10 +483,10 @@ export function App() {
       <AppBadge />
       {!p && <TitleBar />}
       <Rail />
-      <aside class="sidebar">{sidebarFor(r, () => (addingAccount.value = true))}</aside>
+      <aside class="sidebar">{sidebarFor(r, openAddAccount)}</aside>
       {!p && !full && <PaneEdge pane="sidebar" detailsOpen={details} />}
       <main class="center" ref={card} inert={rest === 'away'}>
-        {pane}
+        <PaneErrorBoundary resetKey={href(shown)}>{pane}</PaneErrorBoundary>
         {p && (rest === 'peek' || rest === 'details') && (
           <button
             class="card-shield"
@@ -489,7 +496,11 @@ export function App() {
           />
         )}
       </main>
-      {(p ? !!detail : details) && <>{detail!.kind === 'conv' ? <ConversationDetails convId={detail!.id} /> : <PersonDetails personId={detail!.id} />}</>}
+      {(p ? !!detail : details) && (
+        <PaneErrorBoundary resetKey={`${detail!.kind}:${detail!.id}`} scope="details">
+          {detail!.kind === 'conv' ? <ConversationDetails convId={detail!.id} /> : <PersonDetails personId={detail!.id} />}
+        </PaneErrorBoundary>
+      )}
       {!p && details && <PaneEdge pane="details" detailsOpen />}
       {p && <TabBar r={r} />}
       {p && (
@@ -497,7 +508,7 @@ export function App() {
           <Icon name="refresh" size={18} />
         </div>
       )}
-      {addingAccount.value && <AddAccount onClose={() => (addingAccount.value = false)} />}
+      <AddAccountLayer />
       <CallDock bar={bar} />
       {playingBar && <PlayingBar />}
       <RingCards />
@@ -525,5 +536,19 @@ export function App() {
       <ViewerLayer />
       <SurfaceHost />
     </div>
+  );
+}
+
+const openAddAccount = () => (addingAccount.value = true);
+const closeAddAccount = () => (addingAccount.value = false);
+function AddAccountLayer() {
+  return addingAccount.value ? <AddAccount onClose={closeAddAccount} /> : null;
+}
+
+export function App() {
+  return (
+    <AppErrorBoundary>
+      <AppInner />
+    </AppErrorBoundary>
   );
 }

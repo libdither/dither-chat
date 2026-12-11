@@ -132,4 +132,4 @@ reaction instead. Frequent emoji come from what your accounts actually reacted w
 Discord pushes nothing for server channels that are not open in the client, so the adapter reports
 your own reactions itself, and other people's show up when the channel is opened and refetched.
 
-`scripts/verify-reactions.ts` checks the picker, the drawing and the replacing in headless Chromium against a fresh demo hub.
+`scripts/manual/verify-reactions.ts` checks the picker, the drawing and the replacing in headless Chromium against a fresh demo hub.

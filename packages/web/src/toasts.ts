@@ -107,7 +107,8 @@ export function createToastStore(clock: ToastClock = realClock) {
 
   const toast = (t: Omit<Toast, 'id'>, ms?: number): number => {
     const id = ++seq;
-    const duration = ms ?? (t.kind === 'error' ? ERROR_TOAST_MS : DEFAULT_TOAST_MS);
+    const fallback = t.kind === 'error' ? ERROR_TOAST_MS : DEFAULT_TOAST_MS;
+    const duration = ms === undefined || Number.isNaN(ms) ? fallback : ms;
     const next = toasts.peek().slice();
     while (next.length >= MAX_TOASTS) {
       const idx = evictIndex(next);

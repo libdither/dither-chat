@@ -11,7 +11,9 @@ import { appendFileSync, chmodSync, closeSync, existsSync, fsyncSync, mkdirSync,
 import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { writeSecretFile } from '@dither-chat/protocol/secret-file';
+import { validateAdapterEvent } from '@dither-chat/protocol/validate';
 import type { AccountRow, Store } from './store.ts';
+import { realClock, type Clock } from './clock.ts';
 import { acquireLock, releaseLock } from './lock.ts';
 import { sliced, type SliceOptions } from './slices.ts';
 import { timedWrite } from './stalls.ts';
@@ -60,7 +62,7 @@ export interface AdapterSocketData {
 }
 
 interface Running {
-  retry?: Timer;
+  retry?: unknown;
   proc?: Subprocess;
   inproc?: InprocAdapter;
   ws?: ServerWebSocket<AdapterSocketData>;
@@ -80,18 +82,22 @@ interface CallSink {
   onAdapterGone(accountId: string): void;
 }
 
-/** Another connection held the database past busy_timeout (SQLITE_BUSY). */
-const isBusy = (e: unknown) => (e as { code?: string } | null)?.code === 'SQLITE_BUSY';
+/** Another connection held the database past busy_timeout (SQLITE_BUSY or any SQLITE_BUSY_* subtype). */
+const isBusy = (e: unknown) => {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code.startsWith('SQLITE_BUSY');
+};
 /**
  * Why a write failed for a reason outside the event itself, or null for a fault of the event's own (a bad record).
- * Locked (SQLITE_BUSY), the disk full (SQLITE_FULL), a file that could not be opened or written (SQLITE_CANTOPEN,
- * SQLITE_IOERR_*), or no memory: the same event goes in once that passes, so it is held, never skipped. On most of
- * these SQLite may roll the whole transaction back by itself, so nothing after it in the batch is applied either.
+ * Locked (SQLITE_BUSY / SQLITE_BUSY_*), the disk full (SQLITE_FULL), a file that could not be opened or written
+ * (SQLITE_CANTOPEN, SQLITE_IOERR_*), or no memory: the same event goes in once that passes, so it is held, never
+ * skipped. On most of these SQLite may roll the whole transaction back by itself, so nothing after it in the batch is
+ * applied either.
  */
 function heldFor(e: unknown): string | null {
   const code = (e as { code?: unknown } | null)?.code;
   if (typeof code !== 'string') return null;
-  if (code === 'SQLITE_BUSY') return 'the database is locked';
+  if (code.startsWith('SQLITE_BUSY')) return 'the database is locked';
   if (code === 'SQLITE_FULL' || code === 'SQLITE_NOMEM' || code === 'SQLITE_CANTOPEN' || code.startsWith('SQLITE_IOERR')) return `the database could not be written (${(e as Error).message})`;
   return null;
 }
@@ -127,23 +133,88 @@ function summary(batches: Batch[]): string {
 }
 const count = (batches: Batch[]) => batches.reduce((n, b) => n + b.events.length, 0);
 
-export class Supervisor {
-  protected running = new Map<string, Running>();
+export type AdapterCommandInput = P.AdapterCommand extends infer C ? (C extends { id: string } ? Omit<C, 'id'> : C) : never;
+
+export interface SupervisorOpts {
+  hubAdapterUrl: string;
+  dataDir: string;
+  repoRoot: string;
+  inproc: InprocFactory;
+  /** Called after each ingested batch with ids of new live messages. */
+  onFresh: (messageIds: string[]) => void;
+  /** Optional hook for scheduled restarts (crash backoff / lock retry) so RoutedSupervisor routes them. */
+  onRestart?: (accountId: string) => void;
+  /** Clock for restart backoff and lock-retry timers (default: realClock; tests may inject FakeClock). */
+  clock?: Clock;
+}
+
+/** Public supervisor contract shared by local `Supervisor` and composed `RoutedSupervisor`. */
+export interface AdapterSupervisor {
+  calls?: CallSink;
+  watch?: EventWatch;
+  slices: SliceOptions;
+  onApplied?: (events: number) => void;
+  readonly backlog: number;
+  readonly heldEvents: number;
+  accountDir(id: string): string;
+  writeSecret(id: string, secret: unknown): void;
+  created(acc: AccountRow, secret: unknown): Promise<void>;
+  forget(id: string, purge?: boolean): Promise<void>;
+  renamed(id: string, label: string): Promise<void>;
+  note(id: string, line: string): void;
+  log(id: string): Promise<string>;
+  liveViewUrl(id: string): string | null;
+  startAll(): void;
+  start(id: string): void;
+  stop(id: string): Promise<void>;
+  stopAll(): Promise<void>;
+  restart(id: string): Promise<void>;
+  authorize(accountId: string | null, token: string | null): string | null;
+  attach(ws: ServerWebSocket<AdapterSocketData>): void;
+  detach(ws: ServerWebSocket<AdapterSocketData>): void;
+  receive(ws: ServerWebSocket<AdapterSocketData>, raw: string | Buffer): void;
+  apply(accountId: string, events: P.AdapterEvent[]): void;
+  settled(accountId: string, timeoutMs?: number): Promise<boolean>;
+  drained(): Promise<void>;
+  retryHeld(): void;
+  settle(untilMs: number, now?: () => number): { applied: number; carried: number; lost: number };
+  resume(untilMs?: number, now?: () => number): number;
+  online(id: string): boolean;
+  command<T = unknown>(accountId: string, cmd: AdapterCommandInput, timeoutMs?: number): Promise<T>;
+  gapRestartsWaiting?(): number;
+}
+
+export class Supervisor implements AdapterSupervisor {
+  private running = new Map<string, Running>();
   private pending = new Map<string, Pending>();
   /** Where call events go (the server's Calls). */
   calls?: CallSink;
 
+  private readonly clock: Clock;
+
   constructor(
     private store: Store,
-    private opts: {
-      hubAdapterUrl: string;
-      dataDir: string;
-      repoRoot: string;
-      inproc: InprocFactory;
-      /** Called after each ingested batch with ids of new live messages. */
-      onFresh: (messageIds: string[]) => void;
-    },
-  ) {}
+    private opts: SupervisorOpts,
+  ) {
+    this.clock = opts.clock ?? realClock;
+  }
+
+  private clearRetry(r: Running) {
+    if (r.retry !== undefined) {
+      this.clock.clearTimeout(r.retry);
+      r.retry = undefined;
+    }
+  }
+
+  private scheduleRestart(id: string, r: Running, delayMs: number) {
+    this.clearRetry(r);
+    r.retry = this.clock.setTimeout(() => {
+      r.retry = undefined;
+      if (r.stopping || this.running.get(id) !== r) return;
+      if (this.opts.onRestart) this.opts.onRestart(id);
+      else this.start(id);
+    }, delayMs);
+  }
 
   accountDir(id: string): string {
     const dir = join(this.opts.dataDir, 'accounts', id);
@@ -199,9 +270,9 @@ export class Supervisor {
     const cur = this.running.get(id);
     if (cur && !cur.stopping && (cur.proc || cur.inproc)) return;
     const r: Running = cur ?? { restarts: 0, stopping: false, lastStart: 0 };
-    clearTimeout(r.retry);
+    this.clearRetry(r);
     r.stopping = false;
-    r.lastStart = Date.now();
+    r.lastStart = this.clock.now();
     this.running.set(id, r);
     const dir = this.accountDir(id);
 
@@ -224,7 +295,7 @@ export class Supervisor {
     // again later, so an orphan's account comes back once it is gone.
     const held = acquireLock(dir, 'dither-chat', id);
     if (held) {
-      r.retry = setTimeout(() => this.start(id), LOCK_RETRY_MS);
+      this.scheduleRestart(id, r, LOCK_RETRY_MS);
       // An adapter from before a crash that found its way back to this hub: it is the account's session; leave it be.
       if (r.ws) return;
       this.store.updateAccount(id, { status: 'error', attention: JSON.stringify({ kind: 'unknown', message: `Not started here: ${held}`, since: Date.now() }) });
@@ -276,18 +347,18 @@ export class Supervisor {
       return;
     }
     // A process that ran for a while gets a fresh backoff.
-    if (Date.now() - r.lastStart > 120_000) r.restarts = 0;
+    if (this.clock.now() - r.lastStart > 120_000) r.restarts = 0;
     const delay = BACKOFF[Math.min(r.restarts, BACKOFF.length - 1)];
     r.restarts++;
     if (acc.status !== 'attention') this.store.updateAccount(id, { status: 'error' });
-    setTimeout(() => this.start(id), delay * 1000);
+    this.scheduleRestart(id, r, delay * 1000);
   }
 
   async stop(id: string) {
     const r = this.running.get(id);
     if (!r) return;
     r.stopping = true;
-    clearTimeout(r.retry);
+    this.clearRetry(r);
     if (r.inproc) {
       r.inproc.stop();
       r.inproc = undefined;
@@ -303,8 +374,8 @@ export class Supervisor {
       p.kill('SIGTERM');
       await p.exited.catch(() => {});
       clearTimeout(killer);
-      releaseLock(this.accountDir(id));
     }
+    releaseLock(join(this.opts.dataDir, 'accounts', id));
     this.running.delete(id);
   }
 
@@ -346,12 +417,18 @@ export class Supervisor {
   }
 
   receive(ws: ServerWebSocket<AdapterSocketData>, raw: string | Buffer) {
-    let ev: P.AdapterEvent;
+    let parsed: unknown;
     try {
-      ev = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
+      parsed = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
     } catch {
       return;
     }
+    const checked = validateAdapterEvent(parsed);
+    if (!checked.ok) {
+      console.warn(`[${ws.data.accountId}] dropped invalid adapter event: ${checked.error}`);
+      return;
+    }
+    const ev = checked.value;
     span(`adapter event ${ev.t}`, { account: ws.data.accountId }, () => this.apply(ws.data.accountId, [ev]));
   }
 
@@ -483,34 +560,53 @@ export class Supervisor {
   private applyNow(accountId: string, events: P.AdapterEvent[]) {
     let busyAt = -1;
     let why = 'the database is locked';
+    const fresh: string[] = [];
     try {
-      timedWrite(`adapter events (${events.length})`, () => this.store.db.transaction(() => {
-        for (let i = 0; i < events.length; i++) {
-          let r: { held: string } | void;
-          try {
-            r = this.handle(accountId, events[i]);
-          } catch (e) {
-            console.error(`[${accountId}] ${events[i].t} failed:`, e);
-            jobFailed('adapter event', e, { account: accountId, event: events[i].t });
-            this.tell((w) => w.lost(accountId, [events[i]], String((e as Error)?.message ?? e).slice(0, 200)));
-            continue;
-          }
-          if (r) {
-            busyAt = i;
-            why = r.held;
-            return;
-          }
-        }
-      })());
+      // BEGIN IMMEDIATE: ingest reads before writing, so a deferred transaction can abort at once with
+      // SQLITE_BUSY_SNAPSHOT if another connection commits in between. Immediate waits for busy_timeout instead.
+      timedWrite(`adapter events (${events.length})`, () =>
+        this.store.db
+          .transaction(() => {
+            for (let i = 0; i < events.length; i++) {
+              let r: { held: string } | { fresh: string[] } | void;
+              try {
+                r = this.handle(accountId, events[i]);
+              } catch (e) {
+                console.error(`[${accountId}] ${events[i].t} failed:`, e);
+                jobFailed('adapter event', e, { account: accountId, event: events[i].t });
+                this.tell((w) => w.lost(accountId, [events[i]], String((e as Error)?.message ?? e).slice(0, 200)));
+                continue;
+              }
+              if (r && 'held' in r) {
+                busyAt = i;
+                why = r.held;
+                return;
+              }
+              if (r && 'fresh' in r) fresh.push(...r.fresh);
+            }
+          })
+          .immediate(),
+      );
     } catch (e) {
       // The transaction itself failed (the lock at its commit, a full disk): none of them is in. Held, not lost.
       busyAt = 0;
+      fresh.length = 0;
       if (!isBusy(e)) {
         why = `their commit failed (${(e as Error)?.message ?? e})`;
         console.error(`[${accountId}] applying ${events.length} events failed:`, e);
       }
     }
     const applied = busyAt < 0 ? events.length : busyAt;
+    // Only notify onFresh once the transaction has committed, so a rollback never starts triage on uncommitted ids,
+    // and before onApplied / barriers so listeners see both committed rows and fresh notifications.
+    if (fresh.length) {
+      try {
+        this.opts.onFresh(fresh);
+      } catch (e) {
+        console.error(`[${accountId}] triage of ${fresh.length} new messages could not start:`, e);
+        jobFailed('triage: start', e, { account: accountId });
+      }
+    }
     this.onApplied?.(applied);
     // Committed: the barriers among them are passed (one in a transaction that failed is held with it).
     if (this.barriers.size)
@@ -724,8 +820,8 @@ export class Supervisor {
     return n;
   }
 
-  /** One event. `held`: the database could not take it for now (locked, disk full) and nothing of it was applied. */
-  protected handle(accountId: string, ev: P.AdapterEvent): { held: string } | void {
+  /** One event. `held`: the database could not take it for now (locked, disk full) and nothing of it was applied. `fresh`: new live message ids to pass to onFresh once committed. */
+  private handle(accountId: string, ev: P.AdapterEvent): { held: string } | { fresh: string[] } | void {
     // A barrier (`settled`): passed once its transaction commits, in applyNow.
     if ((ev as { t: string }).t === BARRIER) return;
     if (ev.t === 'reply') {
@@ -766,12 +862,7 @@ export class Supervisor {
       return;
     }
     if (ev.t === 'conversation') this.tell((w) => w.conversation(accountId, ev.conversation));
-    try {
-      if (fresh.length) this.opts.onFresh(fresh);
-    } catch (e) {
-      console.error(`[${accountId}] triage of ${fresh.length} new messages could not start:`, e);
-      jobFailed('triage: start', e, { account: accountId });
-    }
+    if (fresh.length) return { fresh };
   }
 
   online(id: string): boolean {
@@ -779,7 +870,7 @@ export class Supervisor {
     return !!(r?.ws || r?.inproc);
   }
 
-  command<T = unknown>(accountId: string, cmd: P.AdapterCommand extends infer C ? (C extends { id: string } ? Omit<C, 'id'> : C) : never, timeoutMs = 30_000): Promise<T> {
+  command<T = unknown>(accountId: string, cmd: AdapterCommandInput, timeoutMs = 30_000): Promise<T> {
     const r = this.running.get(accountId);
     const id = crypto.randomUUID();
     const full = { ...cmd, id } as P.AdapterCommand;

@@ -85,6 +85,17 @@ describe('features', () => {
     expect(needsChance(null, facts)).toBe(0.7);
     expect(needsChance(null, { ...facts, tableChance: 0 })).toBe(0);
   });
+
+  test('graph features populate nbr:late, cluster:answered (groups only), and cluster:meMin', () => {
+    const base: TurnFacts = { shape: 'group', kind: 'mention', age: HOUR, tableChance: 0.5, conv: null, person: null, messages: [], authorKey: 'p', nbrLate: 0.85, clusterAnswered: 0.75, meMin: 40 };
+    const xg = needsFeatures(base);
+    expect(xg[NEEDS_FEATURES.indexOf('nbr:late')]).toBeGreaterThan(1.5);
+    expect(xg[NEEDS_FEATURES.indexOf('cluster:answered')]).toBeCloseTo(0.75, 5);
+    expect(xg[NEEDS_FEATURES.indexOf('cluster:meMin')]).toBeCloseTo(Math.log1p(40), 5);
+    // cluster:answered is always 0 in direct chats.
+    const xd = needsFeatures({ ...base, shape: 'direct' });
+    expect(xd[NEEDS_FEATURES.indexOf('cluster:answered')]).toBe(0);
+  });
 });
 
 describe('the logistic model and its calibration', () => {

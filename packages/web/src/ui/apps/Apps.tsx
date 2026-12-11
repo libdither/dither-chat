@@ -16,6 +16,7 @@ import { phone } from '../../phone.ts';
 import { api, db, metaRev, toast } from '../../state.ts';
 import { Modal } from '../bits.tsx';
 import { Icon } from '../icons.tsx';
+import { Picker } from '../kit/index.ts';
 import './apps.css';
 
 /** Suggestions and picks wait this long after the last key, as the network's client waits before asking. */
@@ -127,27 +128,35 @@ function OptionField({ convId, cmd, o, value, label, onChange, all, accountId }:
   if (o.type === 'attachment') field = <p class="ac-note">Files are given on the network: run this command there.</p>;
   else if (o.choices?.length)
     field = (
-      <select id={id} value={value === undefined ? '' : String(value)} onChange={(e) => {
-        const v = (e.target as HTMLSelectElement).value;
-        const c = o.choices!.find((x) => String(x.value) === v);
-        onChange(c ? c.value : undefined);
-      }}>
-        <option value="">{o.required ? 'Choose…' : '(none)'}</option>
-        {o.choices.map((c) => (
-          <option value={String(c.value)}>{c.name}</option>
-        ))}
-      </select>
+      <Picker
+        id={id}
+        aria-label={o.name}
+        title={o.name}
+        value={value === undefined ? '' : String(value)}
+        onChange={(v) => {
+          const c = o.choices!.find((x) => String(x.value) === v);
+          onChange(c ? c.value : undefined);
+        }}
+        options={[
+          { value: '', label: o.required ? 'Choose…' : '(none)' },
+          ...o.choices.map((c) => ({ value: String(c.value), label: c.name })),
+        ]}
+      />
     );
   else if (o.type === 'boolean')
     field = (
-      <select id={id} value={value === undefined ? '' : value ? 'yes' : 'no'} onChange={(e) => {
-        const v = (e.target as HTMLSelectElement).value;
-        onChange(v === '' ? undefined : v === 'yes');
-      }}>
-        <option value="">{o.required ? 'Choose…' : '(none)'}</option>
-        <option value="yes">Yes</option>
-        <option value="no">No</option>
-      </select>
+      <Picker
+        id={id}
+        aria-label={o.name}
+        title={o.name}
+        value={value === undefined ? '' : value ? 'yes' : 'no'}
+        onChange={(v) => onChange(v === '' ? undefined : v === 'yes')}
+        options={[
+          { value: '', label: o.required ? 'Choose…' : '(none)' },
+          { value: 'yes', label: 'Yes' },
+          { value: 'no', label: 'No' },
+        ]}
+      />
     );
   else if (o.type === 'user' || o.type === 'role' || o.type === 'channel' || o.type === 'mentionable') field = <PickField id={id} convId={convId} select={o.type} value={typeof value === 'string' ? value : ''} label={label ?? ''} onChange={(v, l) => onChange(v || undefined, l)} />;
   else
@@ -438,15 +447,18 @@ function FormField({ f, conv, value, set }: { f: P.ModalFieldFact; conv: P.AppMo
         break;
       }
       field = (
-        <select id={id} value={value?.values?.[0] ?? ''} onChange={(e) => {
-          const v = (e.target as HTMLSelectElement).value;
-          set({ field: f.id, values: v ? [v] : [] });
-        }}>
-          <option value="">{f.placeholder ?? 'Choose…'}</option>
-          {(f.options ?? []).map((o) => (
-            <option value={o.value}>{o.label}</option>
-          ))}
-        </select>
+        <Picker
+          id={id}
+          aria-label={f.label}
+          title={f.label}
+          value={value?.values?.[0] ?? ''}
+          placeholder={f.placeholder ?? 'Choose…'}
+          onChange={(v) => set({ field: f.id, values: v ? [v] : [] })}
+          options={[
+            { value: '', label: f.placeholder ?? 'Choose…' },
+            ...(f.options ?? []).map((o) => ({ value: o.value, label: o.label })),
+          ]}
+        />
       );
       break;
     case 'radio':

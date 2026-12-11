@@ -202,19 +202,31 @@ class Parts {
 
   /** Messages the server no longer has, or a whole account: their HTML and files go too. */
   forget(accountId: string, messageIds: string[] | null) {
+    const acctPrefix = `mailpart-${hash('a', accountId).slice(0, 10)}-`;
     if (!messageIds) {
       this.cache.clear();
-      return this.removeFiles(`mailpart-${hash('a', accountId).slice(0, 10)}-`);
+      return this.removeFiles([acctPrefix]);
     }
+    if (!messageIds.length) return;
     const gone = new Set(messageIds);
     for (const k of [...this.cache.keys()]) if (gone.has(k.split(':')[0])) this.cache.delete(k);
-    for (const id of messageIds) this.removeFiles(`mailpart-${hash('a', accountId).slice(0, 10)}-${hash('m', id).slice(0, 12)}-`);
+    const prefixes = [...gone].map((id) => `${acctPrefix}${hash('m', id).slice(0, 12)}-`);
+    this.removeFiles(prefixes);
   }
 
-  removeFiles(prefix: string) {
-    if (!existsSync(this.media.dir)) return;
-    for (const f of readdirSync(this.media.dir)) if (f.startsWith(prefix)) rmSync(join(this.media.dir, f), { force: true });
-    this.store.db.query('DELETE FROM mail_file_info WHERE key LIKE ?').run(`${prefix}%`);
+  removeFiles(prefixes: string[]) {
+    if (!prefixes.length) return;
+    if (existsSync(this.media.dir)) {
+      const len = prefixes[0].length;
+      const set = prefixes.every((p) => p.length === len) ? new Set(prefixes) : null;
+      for (const f of readdirSync(this.media.dir)) {
+        if (set ? set.has(f.slice(0, len)) : prefixes.some((p) => f.startsWith(p))) rmSync(join(this.media.dir, f), { force: true });
+      }
+    }
+    const del = this.store.db.query('DELETE FROM mail_file_info WHERE key GLOB ?');
+    this.store.db.transaction(() => {
+      for (const prefix of prefixes) del.run(`${prefix}*`);
+    })();
   }
 
   // ---------------------------------------------------------------- the body's view
@@ -319,9 +331,10 @@ class Parts {
         const a = json<M.MailAttachment[]>(b?.parts, []).find((x) => x.contentId && contentId(x.contentId) === want);
         if (!a) return null;
         const { file } = await this.fetchPart(m, a);
-        const bytes = readFileSync(file);
-        const mime = imageType(new Uint8Array(bytes.subarray(0, 32)));
-        return mime ? { bytes, mime } : null;
+        const mime = imageType(await Bun.file(file).slice(0, 32).bytes());
+        if (!mime) return null;
+        const u8 = await Bun.file(file).bytes();
+        return { bytes: Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength), mime };
       },
       sizes: (urls, accountId) => {
         // This hub's address of a picture (a background in a forward) counts as the picture it stands for.
@@ -531,7 +544,7 @@ export const partRoutes: MailRouter = (hub) => {
         const a = json<M.MailAttachment[]>(b?.parts, []).find((x) => x.contentId && contentId(x.contentId) === want);
         if (!a) throw new MailCallError('no such part', 404);
         const { file } = await parts.fetchPart(m, a);
-        const type = imageType(new Uint8Array(readFileSync(file).subarray(0, 32)));
+        const type = imageType(await Bun.file(file).slice(0, 32).bytes());
         if (!type) throw new MailCallError('that part is not an image', 415);
         return new Response(Bun.file(file), { headers: { ...partHeaders(type, a.filename, partId(m.id, a.id)), 'content-disposition': 'inline' } });
       },
@@ -547,7 +560,7 @@ export const partRoutes: MailRouter = (hub) => {
         if (params[2] === '/info') return Response.json((await parts.lookAt(file, a)) satisfies P.FileInfo);
         // The type it says it is, unless that says nothing and the bytes do.
         const essence = mime.split(';')[0].trim().toLowerCase();
-        const type = GENERIC.test(essence) ? (parts.infoOf(file)?.mime ?? sniffMime(new Uint8Array(readFileSync(file).subarray(0, 16))) ?? mime) : mime;
+        const type = GENERIC.test(essence) ? (parts.infoOf(file)?.mime ?? sniffMime(await Bun.file(file).slice(0, 16).bytes()) ?? mime) : mime;
         return new Response(Bun.file(file), { headers: partHeaders(type, a.filename, params[1]) });
       },
     },

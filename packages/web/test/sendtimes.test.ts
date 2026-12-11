@@ -1,7 +1,7 @@
 /** src/sendtimes.ts: the reply's ping remembered per account, the times Send later and Remind Me offer, and their words. */
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { fromLocalInput, laterChoices, rememberReplyMentions, remindChoices, replyMentions, toLocalInput, waitingIn, whenWords } from '../src/sendtimes.ts';
+import { activeScheduled, fromLocalInput, laterChoices, rememberReplyMentions, remindChoices, replyMentions, stripLine, toLocalInput, waitingIn, whenWords } from '../src/sendtimes.ts';
 
 const memory = () => {
   const m = new Map<string, string>();
@@ -52,8 +52,19 @@ test('when, in words, and the time input both ways', () => {
   expect(fromLocalInput('nonsense')).toBeNull();
 });
 
-test('what waits here: this conversation, not yet sent', () => {
-  const v = (id: string, conversationId: string, state: P.ScheduledState) => ({ id, conversationId, state }) as P.ScheduledSendView;
-  expect(waitingIn([v('a', 'c1', 'waiting'), v('b', 'c1', 'sent'), v('c', 'c2', 'held'), v('d', 'c1', 'failed')], 'c1').map((x) => x.id)).toEqual(['a', 'd']);
+test('what waits here: this conversation, not yet sent or done, and strip summaries', () => {
+  const v = (id: string, conversationId: string, state: P.ScheduledState, extra: Partial<P.ScheduledSendView> = {}) =>
+    ({ id, conversationId, state, dueAt: new Date(2026, 10, 13, 9, 0).getTime(), ...extra }) as P.ScheduledSendView;
+  const list = [v('a', 'c1', 'waiting'), v('b', 'c1', 'sent'), v('e', 'c1', 'done'), v('c', 'c2', 'held'), v('d', 'c1', 'failed'), v('p', 'c1', 'paused')];
+  expect(waitingIn(list, 'c1').map((x) => x.id)).toEqual(['a', 'd', 'p']);
+  expect(activeScheduled(list).map((x) => x.id)).toEqual(['a', 'c', 'd', 'p']);
   expect(waitingIn(null, 'c1')).toEqual([]);
+
+  const now = new Date(2026, 10, 12, 10, 30).getTime();
+  expect(stripLine([v('a', 'c1', 'waiting')], now)).toBe('1 message goes out tomorrow at 9:00');
+  expect(stripLine([v('a', 'c1', 'waiting', { repeat: { unit: 'daily', time: '09:00' } })], now)).toBe('1 repeating send · next tomorrow at 9:00');
+  expect(stripLine([v('a', 'c1', 'waiting', { trigger: { kind: 'online' } })], now)).toBe('1 auto-send waits for them to come online');
+  expect(stripLine([v('a', 'c1', 'waiting', { trigger: { kind: 'message', match: 'wifi' } })], now)).toBe('Auto-reply on “wifi”');
+  expect(stripLine([v('a', 'c1', 'paused')], now)).toBe('1 scheduled message is paused');
+  expect(stripLine([v('a', 'c1', 'held')], now)).toContain('waits for you');
 });

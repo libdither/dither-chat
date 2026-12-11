@@ -98,3 +98,26 @@ test('someone you DM a lot still shows their newest messages in groups', () => {
   expect(p.recent.slice(0, 15).every((m) => m.conversationId === hubId('cnv', 'signal', 'bdm'))).toBe(true);
   expect(p.recent[0].nativeId).toBe('d39');
 });
+
+test('calls in direct chats (incoming and outgoing) appear in a profile without being crowded out by messages', () => {
+  const t = store.createAccount({ network: 'signal', label: 'c', color: '#333', adapter: 'signal' });
+  store.ingest(t, { t: 'identity', identity: { nativeId: 'self-sig', displayName: 'Me', isSelf: true } });
+  store.ingest(t, { t: 'identity', identity: { nativeId: '+5550199', displayName: 'Cleo', contact: true } });
+  store.ingest(t, { t: 'identity', identity: { nativeId: '+5550188', displayName: 'Other', contact: true } });
+  store.ingest(t, { t: 'conversation', conversation: { nativeId: 'cdm', shape: 'direct', participants: ['self-sig', '+5550199'] } });
+  store.ingest(t, { t: 'conversation', conversation: { nativeId: 'odm', shape: 'direct', participants: ['self-sig', '+5550188'] } });
+  store.ingest(t, { t: 'conversation', conversation: { nativeId: 'cgrp', shape: 'group', name: 'Crew', participants: ['self-sig', '+5550199', '+5550188'] } });
+  // Earlier incoming & outgoing calls in Cleo's DM, plus a group call by Cleo and an unrelated call in Other's DM.
+  store.ingest(t, { t: 'message', message: { nativeId: 'call-in', conversation: 'cdm', author: '+5550199', ts: 500, kind: 'call', body: '📞 Missed call' } });
+  store.ingest(t, { t: 'message', message: { nativeId: 'call-out', conversation: 'cdm', author: 'self-sig', ts: 600, kind: 'call', body: '📞 Call, 8 min' } });
+  store.ingest(t, { t: 'message', message: { nativeId: 'call-grp', conversation: 'cgrp', author: '+5550199', ts: 550, kind: 'call', body: '📞 Cleo started a group call' } });
+  store.ingest(t, { t: 'message', message: { nativeId: 'call-other', conversation: 'odm', author: 'self-sig', ts: 700, kind: 'call', body: '📞 Call, 2 min' } });
+  // Twenty newer text messages in Cleo's DM.
+  for (let n = 0; n < 20; n++) store.ingest(t, { t: 'message', message: { nativeId: `cm${n}`, conversation: 'cdm', author: '+5550199', ts: 3_000 + n, body: 'text' } });
+  const p = store.profile({ identityId: idn(t, '+5550199') })!;
+  const calls = p.recent.filter((m) => m.kind === 'call').map((m) => m.nativeId);
+  expect(calls).toEqual(['call-out', 'call-grp', 'call-in']);
+  expect(p.recent.filter((m) => m.kind !== 'call').length).toBe(15);
+  // Outgoing call's author identity (self) is included so the UI can mark it outgoing.
+  expect(p.mentioned.some((i) => i.id === idn(t, 'self-sig'))).toBe(true);
+});

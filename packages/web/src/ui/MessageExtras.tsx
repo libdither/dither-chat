@@ -16,7 +16,7 @@ import { messageSomeone, openPalette } from './Palette.tsx';
 export function QuoteFallback({ m }: { m: P.MessageView }) {
   const q = m.quote;
   if (!q) return null;
-  const who = q.authorId ? (isSelfIdentity(q.authorId) ? 'You' : authorName(q.authorId)) : (q.authorName ?? 'Someone');
+  const who = q.authorId ? authorName(q.authorId) : (q.authorName ?? 'Someone');
   const files = q.attachments.length ? (q.attachments.length === 1 ? kindWord(q.attachments[0].kind) : `${q.attachments.length} files`) : '';
   const text = plainBody(q.text, m.network).slice(0, QUOTE_CHARS);
   const pinged = !!q.authorId && isSelfIdentity(q.authorId) && m.mentionsSelf;
@@ -24,7 +24,7 @@ export function QuoteFallback({ m }: { m: P.MessageView }) {
     <div class="reply-quote reply-quote-own" title={`${text ? `${text}\n\n` : ''}Quoted from the reply itself: the message is not on this hub`}>
       <Icon name="reply" size={12} />
       <b class={pinged ? 'reply-pinged' : undefined} title={pinged ? PINGED_TITLE : undefined}>
-        {pinged ? '@You' : who}
+        {pinged ? `@${who}` : who}
       </b>
       {q.thumbnail && <img class="reply-quote-thumb" src={q.thumbnail} alt="" loading="lazy" onError={(e) => e.currentTarget.remove()} />}
       <span>{text || files || 'Message'}</span>
@@ -62,7 +62,7 @@ export function ReplyQuote({ m, target, onQuote }: { m: P.MessageView; target: P
     >
       <Icon name="reply" size={12} />
       <b class={pinged ? 'reply-pinged' : undefined} title={pinged ? PINGED_TITLE : undefined}>
-        {pinged ? '@You' : mine ? 'You' : authorName(target.authorId)}
+        {pinged ? `@${authorName(target.authorId)}` : authorName(target.authorId)}
       </b>
       <span>{text}</span>
     </button>

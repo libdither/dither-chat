@@ -21,9 +21,9 @@ interface FeedCard {
   /** Who did it, identity ids, newest first, each once. */
   actors: string[];
   /** Your post it is about. */
-  post?: P.PostFact;
+  post?: P.PostFact<P.HubId>;
   /** Their post (a reply, mention or quote). */
-  theirs?: P.PostFact;
+  theirs?: P.PostFact<P.HubId>;
   /** The network's own sentence (`other`). */
   text?: string;
   url?: string;
@@ -84,7 +84,7 @@ export type FeedUnit =
       kind: 'post';
       key: string;
       /** The post, as the newest message about it carried it (its counts change). */
-      post: P.PostFact;
+      post: P.PostFact<P.HubId>;
       /** What people said under it, newest first: their post, who, and whether it came after the read line. */
       talk: FeedTalk[];
       /** Who reacted, by how, newest first, each once. */
@@ -97,12 +97,12 @@ export type FeedUnit =
     }
   | { kind: 'said'; key: string; talk: FeedTalk; ts: number; talkTs: number; fresh: boolean; network: P.Network }
   | { kind: 'follow'; key: string; actors: string[]; ts: number; talkTs: 0; fresh: boolean; network: P.Network }
-  | { kind: 'other'; key: string; text: string; post?: P.PostFact; ts: number; talkTs: 0; fresh: boolean; network: P.Network };
+  | { kind: 'other'; key: string; text: string; post?: P.PostFact<P.HubId>; ts: number; talkTs: 0; fresh: boolean; network: P.Network };
 
 export interface FeedTalk {
   type: 'reply' | 'mention' | 'quote';
   /** Their post; absent when the network sent only words (the message's body). */
-  theirs?: P.PostFact;
+  theirs?: P.PostFact<P.HubId>;
   message: P.MessageView;
   fresh: boolean;
 }

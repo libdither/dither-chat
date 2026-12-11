@@ -111,12 +111,20 @@ the reason is `mention`, `team_mention`, `review_requested` or `assign`, `urgent
 out rather than false, so none of chat's "does not …" weights moves a notice. So "Alert was wrong" on a repository's
 notices moves that repository first, then that person, then the account.
 
-## Marks
+## Marks and physical Why
 
-The three marks, as chat's: **Should have alerted**, **Alert was wrong**, **Less like this**. On the page, on the
-notification (sw.js and the Android app offer them by tier, as for a message), or
-`POST /api/messages/:id/feedback` with the `ntc_` id. They are kept on the notice and join chat's examples
-(`TriageVotes.others`), so they teach the one model, and a mark is followed at once by learning again.
+Notices use the same physical attention/value engine (`value.ts`, `hindsight.ts`) as chat and mail: each notice is
+placed into Sound, Show, Inbox, or Unread (`drop`) with its `loud_view` breakdown (`GET /api/messages/:id/loudness`)
+and Louder / Quieter answers (`POST /api/loudness/answers`), alongside the **Should have alerted**, **Alert was wrong**,
+and **Less like this** marks (`POST /api/messages/:id/feedback` with the `ntc_` id). Marks join hindsight refits
+immediately and move that notice group, actor, and account.
+
+## Unified inbox
+
+Every unread notice rated `inbox`, `show`, or `sound` joins the unified inbox (`notices/attention.ts` ->
+`Attention.sources`, `AttentionView.kind = 'notice'`) ranked by physical value and recency with its estimated time
+(`estMin`). Clicking a notice row opens `#/notices/<id>` and marks it read, removing it from the unified inbox
+immediately; `drop` and `silent` notices stay out of the inbox.
 
 ## Notifications
 
@@ -160,5 +168,5 @@ the start, "Proton Mail stopped" (high) and an assignment (normal) arrive live a
 - Android grouping beyond one notification per group.
 
 Checked by `packages/hub/test/notices.test.ts` (the tiers, ingest and reads both ways, a gap, marks, the push, the
-routes, asking once) and `scripts/verify-notices.ts` (the row, the page, a mark, a tap's page, a device's rule, a
+routes, asking once) and `scripts/manual/verify-notices.ts` (the row, the page, a mark, a tap's page, a device's rule, a
 phone's width, on a demo hub).

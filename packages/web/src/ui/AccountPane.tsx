@@ -20,6 +20,7 @@ import { MailAccountSection } from './mail/MailAccounts.tsx';
 import { Loading } from './Loader.tsx';
 import { LiveView, STATUS } from './Accounts.tsx';
 import { StoriesSetting } from './StoriesSetting.tsx';
+import './AccountPane.css';
 
 /** What the network wants done, your status there, folders and sessions (AccountSelf.tsx): a chunk of its own. */
 type SelfParts = typeof import('./AccountSelf.tsx');
@@ -49,12 +50,6 @@ function LinkCode({ account, at }: { account: P.AccountView; at: P.Attention }) 
     return () => clearInterval(t);
   }, []);
   useLayoutEffect(() => {
-    if (!full) return;
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), setFull(false));
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, [full]);
-  useEffect(() => {
     if (!full) return;
     const id = pushLayer(() => setFull(false));
     return () => dropLayer(id);

@@ -6,7 +6,7 @@ is a network's own conversation of likes and replies.
 
 Code: `packages/hub/src/foryou.ts` (candidates, order, snapshots, logging), `packages/web/src/ui/ForYou.tsx` (the
 pane), `packages/web/src/foryou.ts` (what counts as seen), `labels.ts` `foryouLabel` (the label a ranker will learn
-from). `scripts/verify-foryou.ts` drives it on a fresh demo hub.
+from). `scripts/manual/verify-foryou.ts` drives it on a fresh demo hub.
 
 ## What is in it
 

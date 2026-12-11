@@ -161,11 +161,14 @@ nix profile add nixpkgs#coturn
 
 Hub environment: `DITHER_TURN_URLS=turn:<tailnet ip>:3478?transport=udp,turn:<tailnet ip>:3478?transport=tcp` and
 `DITHER_TURN_SECRET=<static-auth-secret>`. Without them direct mode connects to Discord from the device's own address.
+For devices connecting off the tailnet (e.g. through a public tunnel), set `DITHER_CF_TURN_KEY_ID` and
+`DITHER_CF_TURN_API_TOKEN` (optional `DITHER_CF_TURN_TTL`) to fetch short-lived Cloudflare Realtime TURN credentials
+per call ahead of any local `coturn` fallback.
 
 ## Testing
 
 ```sh
-bun scripts/verify-call.ts <hub> <voice conversation id> bridge|direct [seconds] [speech.wav]
+bun scripts/manual/verify-call.ts <hub> <voice conversation id> bridge|direct [seconds] [speech.wav]
 bun scripts/measure-call.ts <hub> <conversation> <account> <data dir> [seconds] [speech.wav] [bridge,direct]
 ```
 
@@ -182,7 +185,7 @@ is live. Without it, a join is refused in words.
 
 ```sh
 bun packages/hub/src/main.ts --demo --data /tmp/x --port 8579 --web packages/web/dist
-bun scripts/verify-calls-demo.ts http://127.0.0.1:8579
+bun scripts/manual/verify-calls-demo.ts http://127.0.0.1:8579
 ```
 
 The script runs two devices as the two demo Discord accounts and the room, each in headless Chromium with fake
@@ -208,7 +211,7 @@ to the audience all work from either device, and a simulated person invited to s
 joins in the audience, and the stage starts over once the last device leaves.
 
 ```sh
-bun scripts/verify-stage-demo.ts http://127.0.0.1:8579 [screenshot dir]
+bun scripts/manual/verify-stage-demo.ts http://127.0.0.1:8579 [screenshot dir]
 ```
 
 It joins the stage from both demo Discord accounts and checks the room beside the channel's chat, the zones, the
@@ -221,7 +224,7 @@ the audience, a call left from Chat opening as a room next time, and Leave quiet
 listening (beside the chat), with a hand up, invited, speaking, as the moderator with requests, the whole audience, and
 at phone width (the room and the chat).
 
-`bun scripts/verify-call-window.ts <hub>` checks the video window the same way ("The video window" below).
+`bun scripts/manual/verify-call-window.ts <hub>` checks the video window the same way ("The video window" below).
 
 A demo account can also be rung: the account action `ring` (`{conversation, caller?, video?}`, the conversation's
 native id) makes the caller ring it there, as a network's ring would, and `ringStop` is the caller giving up
@@ -337,7 +340,10 @@ no answer) and how long it lasted where the network says.
   stays over. Declined here stays declined, though Discord only says you were not in it.
 - **The call line.** Each call's own message in the timeline is worded as the call went, the same on every network
   (`callLine`): "📞 Missed call", "📞 Call, 12 min", "📞 Declined call", "📞 Call, answered on another device".
-  Rewording it is not an edit.
+  Rewording it is not an edit. In a timeline (including a person's unified chat), `kind: 'call'` renders as a compact
+  call row (`.msg.call`) with an audio/video icon, direction where the wording doesn't already state it, network mark
+  in multi-network chats, and time; missed, declined and unanswered calls tint red. Calls also appear in a person's
+  profile under Between you (both incoming and outgoing in direct chats, with a Calls chip).
 
 `GET /api/calls/ringing` (what rings and goes on now, and the last hour's; `?conversation=` for one chat's), `POST
 /api/calls/<id>/decline`, and the `calls` client event. `GET /api/calls` is the calls this hub carries (`Calls.stats`).
@@ -437,8 +443,8 @@ ringing.ts), the hub's calls that are going on and not ringing (`liveCalls`) and
 (`activeCall`), with names and people from `db` behind `metaRev`. It is made as text first, so a mute, a camera or a
 speaking light changes nothing and no row hears of it; a join or a leave redraws only the icons. The voice channels'
 people come only with the adversarial `voice` setting on ("Voice channels" above): with it off, the icon shows for
-calls alone. The demo has Lev, Mara and Alice in the hangout now; `scripts/shots-in-call.ts` screenshots Alice's
-rows and checks that the icon follows a `voice` frame without a reload.
+calls alone. The demo has Lev, Mara and Alice in the hangout now, where Alice's rows show the icon and follow a `voice`
+frame without a reload.
 
 ## In a call: what each of Discord's call features takes here
 
@@ -657,8 +663,11 @@ the same speaking ring and badge), and a tile for each screen being shared. A ca
 (`.call-video.speak-ring`); its badge sits in the caption. Your own tile and your own screen are yours (`mine`), so
 neither is ever the big tile by itself.
 
-It has no title bar. Its buttons sit at its top right, shown on hover (always on a touch screen): Move (a grip that
-takes the arrow keys), Full screen, and the layout menu, which opens upward when there is no room below it. The menu
+It has no title bar. Its buttons sit at its top right, shown on hover (always on a touch screen): Switch camera (when
+your camera is on and the device has more than one, flipping between front and rear without tearing down the window;
+front and desktop cameras mirror your self-view, rear cameras do not), Move (a grip that
+takes the arrow keys), Full screen (falling back to a page full-screen layer in Android WebView, where native full
+screen shows nothing), and the layout menu, which opens upward when there is no room below it. The menu
 has three rows of radios (one tab stop a row, the arrow keys move through it):
 
 - **Arrange**: Auto, Grid (everyone the same size, each between 4:3 and 16:9, in the columns that make them largest,
@@ -697,11 +706,14 @@ Every change moves the same tile elements to their new places with a transition,
 redraws. The choices are kept on the device (`dither-chat:call-window` in localStorage, with the floating window's
 place and size and the docked height); each is absent until you pick it, and Auto takes it out again.
 
-`scripts/verify-call-window.ts` checks it on a demo hub: tiles as people, the menu and its keys, each arrangement and
+`scripts/verify-call-phone.ts` runs in CI on a demo hub against `/demo/callroom.html` with two fake cameras at phone
+width: a multi-route DM (`PersonChat`) and `#/people/<id>`, self-view and remote video, the layout menu (Grid/Tile/Fill
+and back), camera flip, page full-screen fallback and back, and dragging the corner inset without triggering swipe-back.
+`scripts/manual/verify-call-window.ts` checks the desktop and phone layouts more broadly: tiles as people, the menu and its keys, each arrangement and
 camera choice moving the tiles, showing a tile big by click and by Enter without keeping it, full screen, moving,
 resizing (by pointer and keys), the menu opening upward, docking into the chat's slot under the header, the divider,
 another chat floating it, Fill, floating again, the choices kept, a call ending mid-drag, and a phone (docked with the
-call's buttons, the bar on another page). `--shots <dir>` saves screenshots of each. `scripts/verify-stage-demo.ts`
+call's buttons, the bar on another page). `--shots <dir>` saves screenshots of each. `scripts/manual/verify-stage-demo.ts`
 checks the room's speakers as the window's tiles.
 
 ### Sounds

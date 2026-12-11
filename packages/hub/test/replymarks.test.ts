@@ -194,4 +194,117 @@ describe('marks in the hub', () => {
     new ActivityStore(store).clear();
     expect(store.db.query('SELECT COUNT(*) AS n FROM reply_mark').get()).toEqual(before);
   });
+
+  test('marking "No reply needed" or "Reply needed" updates immediately on the next sync without waiting for QUIET or refolding history, matching a full fold', () => {
+    // Seed a group chat so we also exercise non-addressed chatter held with "Reply needed" and released.
+    store.ingest(a1, { t: 'identity', identity: { nativeId: 'lee-a', displayName: 'Lee', contact: true } });
+    store.ingest(a1, {
+      t: 'conversation',
+      conversation: { nativeId: 'grp', shape: 'group', participants: ['me-a', 'sam-a', 'lee-a', 'u4', 'u5', 'u6', 'u7'] },
+    });
+    const dm1 = cid(a1, 'dm');
+    const grp = cid(a1, 'grp');
+    const fromScratch = (c: string) => {
+      store.db.query('DELETE FROM owed_turn WHERE conversation_id = ?').run(c);
+      store.db.query('DELETE FROM conv_author_feature WHERE conversation_id = ?').run(c);
+      store.db.query('DELETE FROM conv_feature WHERE conversation_id = ?').run(c);
+      while (att.fold(c, 500) > 0);
+      return {
+        state: state(c),
+        authors: store.db.query('SELECT author_key, tally FROM conv_author_feature WHERE conversation_id = ? ORDER BY author_key').all(c),
+        turns: store.db.query('SELECT addressed, shape, author_key, answered_at, timed, dismissed FROM owed_turn WHERE conversation_id = ? ORDER BY addressed').all(c),
+      };
+    };
+    const snapshot = (c: string) => ({
+      state: state(c),
+      authors: store.db.query('SELECT author_key, tally FROM conv_author_feature WHERE conversation_id = ? ORDER BY author_key').all(c),
+      turns: store.db.query('SELECT addressed, shape, author_key, answered_at, timed, dismissed FROM owed_turn WHERE conversation_id = ? ORDER BY addressed').all(c),
+    });
+
+    // DM: owe a reply, advance clock so score/reasons have drifted since last rescore, then mark "No reply needed".
+    clock += 2 * HOUR;
+    say(a1, 'dm', 'sam-a', clock - 30 * MIN);
+    store.flush();
+    att.sync([]);
+    expect(view(dm1)?.owedSince).toBe(clock - 30 * MIN);
+    clock += 3 * HOUR;
+    const rNone = marks.setRow([dm1], 'none', { now: clock });
+    expect(rNone.marked).toHaveLength(1);
+    store.flush();
+    // Single sync, NO clock advance, NO pump: immediately cleared and emitted (never a stale owed view).
+    const evsNone = att.sync([]);
+    const attNone = evsNone.find((e): e is Extract<P.ClientEvent, { t: 'attention' }> => e.t === 'attention');
+    expect(attNone?.items.find((v) => v.id === dm1)?.owedSince).toBeNull();
+    expect(view(dm1)?.owedSince ?? null).toBeNull();
+    expect(att.waiting).toBe(false);
+    expect(snapshot(dm1)).toEqual(fromScratch(dm1));
+
+    // Undo "No reply needed": refolds immediately on the same sync without waiting for QUIET.
+    marks.setMessage(rNone.marked[0]!, null, { now: clock });
+    store.flush();
+    const evsUndo = att.sync([]);
+    const attUndo = evsUndo.find((e): e is Extract<P.ClientEvent, { t: 'attention' }> => e.t === 'attention');
+    expect(attUndo?.items.find((v) => v.id === dm1)?.owedSince).toBe(clock - 3 * HOUR - 30 * MIN);
+    expect(att.waiting).toBe(false);
+    expect(snapshot(dm1)).toEqual(fromScratch(dm1));
+
+    // Group chatter (unaddressed): mark "Reply needed", then release it with "No reply needed", both immediately in place.
+    const gm = say(a1, 'grp', 'lee-a', clock - MIN);
+    store.flush();
+    att.sync([]);
+    expect(view(grp)?.owedSince ?? null).toBeNull();
+
+    marks.setMessage(gm, 'needs', { surface: 'row', now: clock });
+    store.flush();
+    const evsNeeds = att.sync([]);
+    const attNeeds = evsNeeds.find((e): e is Extract<P.ClientEvent, { t: 'attention' }> => e.t === 'attention');
+    expect(attNeeds?.items.find((v) => v.id === grp)).toMatchObject({ needs: true, replyMark: 'needs', owedSince: clock - MIN });
+    expect(att.waiting).toBe(false);
+    expect(snapshot(grp)).toEqual(fromScratch(grp));
+
+    marks.setRow([grp], 'none', { now: clock + MIN });
+    store.flush();
+    const evsRel = att.sync([]);
+    const attRel = evsRel.find((e): e is Extract<P.ClientEvent, { t: 'attention' }> => e.t === 'attention');
+    expect(attRel?.items.find((v) => v.id === grp)?.owedSince).toBeNull();
+    expect(attRel?.items.find((v) => v.id === grp)?.replyMark).toBeUndefined();
+    expect(att.waiting).toBe(false);
+    expect(snapshot(grp)).toEqual(fromScratch(grp));
+  });
+
+  test('in a >500-message conversation, "No reply needed" settles in place and Undo refolds without emitting mid-history views', () => {
+    store.ingest(a1, { t: 'identity', identity: { nativeId: 'big-a', displayName: 'Big', contact: true } });
+    store.ingest(a1, { t: 'conversation', conversation: { nativeId: 'bigdm', shape: 'direct', participants: ['me-a', 'big-a'] } });
+    const big = cid(a1, 'bigdm');
+    const base = clock + DAY;
+    for (let i = 0; i < 550; i++) {
+      say(a1, 'bigdm', i % 2 === 0 ? 'me-a' : 'big-a', base + i * 1000);
+    }
+    clock = base + 600_000;
+    store.flush();
+    while (att.pump() > 0);
+    att.sync([]);
+    const owedTs = base + 549 * 1000;
+    expect(view(big)?.owedSince).toBe(owedTs);
+
+    // "No reply needed" settles in place immediately (no 550-message reset).
+    const r = marks.setRow([big], 'none', { now: clock });
+    expect(r.marked).toHaveLength(1);
+    store.flush();
+    const evs = att.sync([]);
+    expect(evs.find((e): e is Extract<P.ClientEvent, { t: 'attention' }> => e.t === 'attention')?.items.find((v) => v.id === big)?.owedSince).toBeNull();
+    expect(att.waiting).toBe(false);
+
+    // Undo resets and refolds immediately without QUIET: sync() folds the first 500 without emitting a partial view.
+    marks.setMessage(r.marked[0]!, null, { now: clock + 1000 });
+    store.flush();
+    const mid = att.sync([]);
+    expect(mid.find((e): e is Extract<P.ClientEvent, { t: 'attention' }> => e.t === 'attention')?.items.find((v) => v.id === big)).toBeUndefined();
+    expect(att.waiting).toBe(true);
+    // Pump finishes the remaining 50 messages without any QUIET clock advance, and the next sync emits the restored turn.
+    expect(att.pump()).toBe(50);
+    const done = att.sync([]);
+    expect(done.find((e): e is Extract<P.ClientEvent, { t: 'attention' }> => e.t === 'attention')?.items.find((v) => v.id === big)?.owedSince).toBe(owedTs);
+    expect(att.waiting).toBe(false);
+  });
 });

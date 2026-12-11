@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { keyAct, moveSel, paletteHeld, paletteStack, type Entry, type KeyTarget } from '../palette.ts';
 import { phone } from '../phone.ts';
 import { Icon } from './icons.tsx';
-import { backPage, closePalette, crumbTo, rootPage, setEntry } from './Palette.tsx';
+import { backPage, closePalette, crumbTo, isPaletteTop, rootPage, setEntry } from './Palette.tsx';
 
 
 /** A row Enter or a click takes. Without `run` it is a line to read (a plain "isn't built yet"), skipped by the arrows. */
@@ -93,7 +93,7 @@ export function Frame({ e, title, placeholder, typing, rows = [], empty, class: 
   const keys = useRef<(ev: KeyboardEvent) => void>(() => {});
   keys.current = (ev: KeyboardEvent) => {
     const box = page.current?.closest<HTMLElement>('.palette');
-    if (!box || ev.defaultPrevented || ev.isComposing) return;
+    if (!box || ev.defaultPrevented || ev.isComposing || !isPaletteTop()) return;
     // A key sent to the window or the document (nothing has focus) counts as the box's.
     const t = ev.target instanceof Element ? ev.target : document.body;
     if (t !== document.body && !box.contains(t)) return;

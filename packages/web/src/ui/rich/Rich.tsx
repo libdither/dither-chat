@@ -1,33 +1,38 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-/** @jsxFrag Fragment */
 /**
  * The heavier part of rich messages (docs/rich-messages.md), a chunk loaded the first time a message needs it: a bot's
  * buttons and selects (pressed and chosen from here where the account can, docs/apps.md; link buttons open their link), an activity invite,
  * quotes of the stored messages a message links to, the voice-message and sound-file players and the embed video player.
  */
-// Classic JSX (the pragmas above), and the app's own helpers handed in as `kit` (parts.tsx) rather than imported:
-// either would split shared chunks off the app's start.
 import { useComputed } from '@preact/signals';
-import { Fragment, h, type ComponentChildren } from 'preact';
+import type { ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';
+import { waveformPoints } from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Kit } from './parts.tsx';
+import { canPress, picksOf, press, pressState, stateWords } from '../../apps.ts';
+import { fileFacts } from '../../files.ts';
+import { clock } from '../../format.ts';
+import { renderMarkdown } from '../../markdown.ts';
+import { authorName, plainBody } from '../../model.ts';
+import { fileKey, playback, playFile, playingKey } from '../../nowplaying.ts';
+import { metaRev, openMessage } from '../../state.ts';
+import { Icon } from '../icons.tsx';
+import { Video } from '../Video.tsx';
 import './rich.css';
 
 const NOT_YET = 'None of your accounts here can press this from dither: open the message on its network to use it';
 
 /** A label or emoji written as body Markdown (custom emoji as <:name:id>), drawn as the body draws it. */
-function Label({ text, network, kit }: { text: string; network: P.Network; kit: Kit }) {
-  return <span dangerouslySetInnerHTML={{ __html: kit.md(text, network) }} />;
+function Label({ text, network }: { text: string; network: P.Network }) {
+  return <span dangerouslySetInnerHTML={{ __html: renderMarkdown(text, { network, user: () => null, room: () => null }) }} />;
 }
 
-function Button({ c, m, kit }: { c: P.ButtonFact; m: P.MessageView; kit: Kit }) {
+function Button({ c, m }: { c: P.ButtonFact; m: P.MessageView }) {
+  metaRev.value;
   const inner = (
     <>
-      {c.emoji && <Label text={c.emoji} network={m.network} kit={kit} />}
+      {c.emoji && <Label text={c.emoji} network={m.network} />}
       {c.label && <span>{c.label}</span>}
-      {c.style === 'link' && kit.icon('external', 12)}
+      {c.style === 'link' && <Icon name="external" size={12} />}
     </>
   );
   if (c.style === 'link' && c.url && /^https?:\/\//i.test(c.url) && !c.disabled)
@@ -37,10 +42,10 @@ function Button({ c, m, kit }: { c: P.ButtonFact; m: P.MessageView; kit: Kit }) 
       </a>
     );
   // Pressed only by a click of the owner's, once: no press goes while the last one on this message waits.
-  const pressable = !c.disabled && !!c.id && c.style !== 'link' && c.style !== 'premium' && kit.canPress(m);
-  const busy = kit.pressState(m.id)?.state === 'sending';
+  const pressable = !c.disabled && !!c.id && c.style !== 'link' && c.style !== 'premium' && canPress(m);
+  const busy = pressState(m.id)?.state === 'sending';
   return (
-    <button class={`rc-btn ${c.style}`} disabled={!pressable || busy} title={c.disabled ? 'Turned off by the bot' : pressable ? undefined : NOT_YET} data-track="bot button" onClick={() => pressable && !busy && void kit.press(m, c.id!)}>
+    <button class={`rc-btn ${c.style}`} disabled={!pressable || busy} title={c.disabled ? 'Turned off by the bot' : pressable ? undefined : NOT_YET} data-track="bot button" onClick={() => pressable && !busy && void press(m, c.id!)}>
       {inner}
     </button>
   );
@@ -49,8 +54,9 @@ function Button({ c, m, kit }: { c: P.ButtonFact; m: P.MessageView; kit: Kit }) 
 const WHAT: Record<P.SelectKind, string> = { string: 'an option', user: 'people', role: 'roles', mentionable: 'people or roles', channel: 'channels' };
 
 /** A select: its options (or the place's people, roles or channels) to choose from, sent once when chosen. */
-function Select({ c, m, kit }: { c: P.SelectFact; m: P.MessageView; kit: Kit }) {
-  const usable = !c.disabled && !!c.id && kit.canPress(m);
+function Select({ c, m }: { c: P.SelectFact; m: P.MessageView }) {
+  metaRev.value; // account capabilities can change while open
+  const usable = !c.disabled && !!c.id && canPress(m);
   const min = c.min ?? 1;
   const max = c.max ?? 1;
   const [picked, setPicked] = useState<string[]>(() => (c.options ?? []).filter((o) => o.default).map((o) => o.value));
@@ -58,17 +64,17 @@ function Select({ c, m, kit }: { c: P.SelectFact; m: P.MessageView; kit: Kit }) 
   const [q, setQ] = useState('');
   const [picks, setPicks] = useState<P.AppPickView[]>([]);
   const box = useRef<HTMLDetailsElement>(null);
-  const busy = kit.pressState(m.id)?.state === 'sending';
+  const busy = pressState(m.id)?.state === 'sending';
   const fromPlace = c.select !== 'string';
   useEffect(() => {
     if (!usable || !fromPlace) return;
-    const t = setTimeout(() => void kit.picks(m.conversationId, c.select, q).then(setPicks, () => setPicks([])), 250);
+    const t = setTimeout(() => void picksOf(m.conversationId, c.select, q).then(setPicks, () => setPicks([])), 250);
     return () => clearTimeout(t);
   }, [q, usable]);
   const send = (values: string[]) => {
     if (busy || values.length < min || values.length > max) return;
     if (box.current) box.current.open = false;
-    void kit.press(m, c.id!, values);
+    void press(m, c.id!, values);
   };
   const toggle = (value: string, name: string) => {
     setNames((n) => ({ ...n, [value]: name }));
@@ -81,7 +87,7 @@ function Select({ c, m, kit }: { c: P.SelectFact; m: P.MessageView; kit: Kit }) 
     <details class="rc-select" ref={box}>
       <summary title={usable ? undefined : NOT_YET} data-track="bot select">
         <span>{label}</span>
-        {kit.icon('chevronDown', 14)}
+        <Icon name="chevronDown" size={14} />
       </summary>
       {usable && fromPlace && <input class="rc-find" type="search" placeholder={`Find ${WHAT[c.select]} you know here`} value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} />}
       {rows.length ? (
@@ -119,48 +125,48 @@ function Select({ c, m, kit }: { c: P.SelectFact; m: P.MessageView; kit: Kit }) 
 }
 
 /** What became of the last press on this message from here. */
-function PressState({ m, kit }: { m: P.MessageView; kit: Kit }) {
-  const v = kit.pressState(m.id);
+function PressState({ m }: { m: P.MessageView }) {
+  const v = pressState(m.id);
   if (!v) return null;
   return (
     <div class={`rc-state ${v.state}`} role="status">
-      {kit.words(v)}
+      {stateWords(v)}
     </div>
   );
 }
 
-function Linked({ l, network, kit }: { l: P.LinkedMessageView; network: P.Network; kit: Kit }) {
-  const text = kit.plain(l.text, network).slice(0, 200) || (l.attachments ? `${l.attachments} file${l.attachments === 1 ? '' : 's'}` : '');
+function Linked({ l, network }: { l: P.LinkedMessageView; network: P.Network }) {
+  const text = plainBody(l.text, network).slice(0, 200) || (l.attachments ? `${l.attachments} file${l.attachments === 1 ? '' : 's'}` : '');
   return (
-    <button class="reply-quote rich-linked" onClick={() => kit.open(l.conversationId, l.messageId)} title="Open this message">
-      {kit.icon('link', 12)}
-      <b>{l.authorId ? kit.name(l.authorId) : 'Someone'}</b>
+    <button class="reply-quote rich-linked" onClick={() => openMessage(l.conversationId, l.messageId)} title="Open this message">
+      <Icon name="link" size={12} />
+      <b>{l.authorId ? authorName(l.authorId) : 'Someone'}</b>
       <span>{text}</span>
-      <small>{kit.when(l.ts)}</small>
+      <small>{clock(l.ts)}</small>
     </button>
   );
 }
 
 const ACTIVITY: Record<P.ActivityInviteFact['kind'], string> = { join: 'Invited you to join', spectate: 'Invited you to watch', listen: 'Invited you to listen along to', request: 'Asked to join' };
 
-export function RichFoot({ m, rich, kit }: { m: P.MessageView; rich: P.RichView; kit: Kit }) {
+export function RichFoot({ m, rich }: { m: P.MessageView; rich: P.RichView }) {
   return (
     <>
       {rich.activity && (
         <div class="rich-line">
-          {kit.icon('gamepad', 12)}
+          <Icon name="gamepad" size={12} />
           {ACTIVITY[rich.activity.kind] ?? 'Invited you'} {rich.activity.name ?? 'an activity'}: answer it on {m.network === 'discord' ? 'Discord' : 'its network'}.
         </div>
       )}
       {rich.components?.length ? (
         <div class="rc-rows">
           {rich.components.map((row) => (
-            <div class="rc-row">{row.map((c) => (c.kind === 'button' ? <Button c={c} m={m} kit={kit} /> : <Select c={c} m={m} kit={kit} />))}</div>
+            <div class="rc-row">{row.map((c) => (c.kind === 'button' ? <Button c={c} m={m} /> : <Select c={c} m={m} />))}</div>
           ))}
-          <PressState m={m} kit={kit} />
+          <PressState m={m} />
         </div>
       ) : null}
-      {rich.linked?.map((l) => <Linked l={l} network={m.network} kit={kit} />)}
+      {rich.linked?.map((l) => <Linked l={l} network={m.network} />)}
     </>
   );
 }
@@ -172,10 +178,10 @@ const time = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).
  * the parts that move as it plays: the buttons go by `playingKey`, so they are not drawn again with each step. Through
  * a computed of its own, so the rows of other files, which stay null, are not drawn again either.
  */
-function usePlace(m: P.MessageView, index: number, kit: Kit) {
-  const key = kit.fileKey(m.id, index);
+function usePlace(m: P.MessageView, index: number) {
+  const key = fileKey(m.id, index);
   return useComputed(() => {
-    const p = kit.playback.value;
+    const p = playback.value;
     return p && p.key === key ? p : null;
   }).value;
 }
@@ -216,10 +222,10 @@ function Position({ at, length, go, class: cls, children }: { at: number; length
 }
 
 /** Play or pause, saying what: "Play voice message", "Pause voice message". */
-function PlayButton({ playing, what, onClick, kit }: { playing: boolean; what: string; onClick: () => void; kit: Kit }) {
+function PlayButton({ playing, what, onClick }: { playing: boolean; what: string; onClick: () => void }) {
   return (
     <button class="icon-btn voice-play" onClick={onClick} aria-label={`${playing ? 'Pause' : 'Play'} ${what}`}>
-      {kit.icon(playing ? 'pause' : 'play', 16)}
+      <Icon name={playing ? 'pause' : 'play'} size={16} />
     </button>
   );
 }
@@ -228,21 +234,21 @@ function PlayButton({ playing, what, onClick, kit }: { playing: boolean; what: s
  * A voice message: its waveform and length, and the controls of the app's player for it (nowplaying.ts playFile), so
  * it goes on playing when you leave the chat, and shows where it got to when you come back.
  */
-export function VoicePlayer({ m, a, index, kit }: { m: P.MessageView; a: P.AttachmentView; index: number; kit: Kit }) {
-  const playing = kit.playingKey.value === kit.fileKey(m.id, index);
+export function VoicePlayer({ m, a, index }: { m: P.MessageView; a: P.AttachmentView; index: number }) {
+  const playing = playingKey.value === fileKey(m.id, index);
   return (
     <div class="voice-msg" data-att={index}>
-      <PlayButton playing={playing} what="voice message" onClick={() => kit.playFile(m, index)} kit={kit} />
-      <VoicePlace m={m} a={a} index={index} kit={kit} />
+      <PlayButton playing={playing} what="voice message" onClick={() => playFile(m, index)} />
+      <VoicePlace m={m} a={a} index={index} />
     </div>
   );
 }
 
 /** The waveform, lit as far as it has played, and the time. */
-function VoicePlace({ m, a, index, kit }: { m: P.MessageView; a: P.AttachmentView; index: number; kit: Kit }) {
-  const place = usePlace(m, index, kit);
+function VoicePlace({ m, a, index }: { m: P.MessageView; a: P.AttachmentView; index: number }) {
+  const place = usePlace(m, index);
   const at = place?.at ?? 0;
-  const points = kit.points(a.voice?.waveform);
+  const points = waveformPoints(a.voice?.waveform);
   // At most 64 bars, each the loudest of the points it covers.
   const bars: number[] = [];
   const per = Math.max(1, Math.ceil(points.length / 64));
@@ -251,7 +257,7 @@ function VoicePlace({ m, a, index, kit }: { m: P.MessageView; a: P.AttachmentVie
   const done = length ? at / length : 0;
   return (
     <>
-      <Position class="voice-wave" at={at} length={length} go={(f) => kit.playFile(m, index, f)}>
+      <Position class="voice-wave" at={at} length={length} go={(f) => playFile(m, index, f)}>
         {bars.length ? bars.map((b, i) => <span class={i / bars.length < done ? 'on' : ''} style={{ height: `${Math.max(12, Math.round(b * 100))}%` }} />) : <span class="voice-line" style={{ width: `${Math.round(done * 100)}%` }} />}
       </Position>
       <small class="voice-time">{time(place?.playing || at ? at : length)}</small>
@@ -260,18 +266,18 @@ function VoicePlace({ m, a, index, kit }: { m: P.MessageView; a: P.AttachmentVie
 }
 
 /** A sound file: its name, a position bar and the controls of the app's player for it, as a voice message has. */
-export function SoundPlayer({ m, a, index, kit, onPlay }: { m: P.MessageView; a: P.AttachmentView; index: number; kit: Kit; onPlay?: () => void }) {
-  const playing = kit.playingKey.value === kit.fileKey(m.id, index);
+export function SoundPlayer({ m, a, index, onPlay }: { m: P.MessageView; a: P.AttachmentView; index: number; onPlay?: () => void }) {
+  const playing = playingKey.value === fileKey(m.id, index);
   const play = (from?: number) => {
     if (!playing) onPlay?.();
-    kit.playFile(m, index, from);
+    playFile(m, index, from);
   };
   return (
     <div class="voice-msg sound-file" data-att={index}>
-      <PlayButton playing={playing} what={a.name ?? 'the sound'} onClick={() => play()} kit={kit} />
-      <SoundPlace m={m} a={a} index={index} kit={kit} play={play} />
+      <PlayButton playing={playing} what={a.name ?? 'the sound'} onClick={() => play()} />
+      <SoundPlace m={m} a={a} index={index} play={play} />
       <a class="icon-btn" href={a.url} download={a.name ?? true} aria-label="Download" title="Download">
-        {kit.icon('download', 16)}
+        <Icon name="download" size={16} />
       </a>
     </div>
   );
@@ -281,8 +287,8 @@ export function SoundPlayer({ m, a, index, kit, onPlay }: { m: P.MessageView; a:
  * The file's name over what it is (its type and size) until the player holds it, then over its position bar; and the
  * time, where its length is known.
  */
-function SoundPlace({ m, a, index, kit, play }: { m: P.MessageView; a: P.AttachmentView; index: number; kit: Kit; play: (from?: number) => void }) {
-  const place = usePlace(m, index, kit);
+function SoundPlace({ m, a, index, play }: { m: P.MessageView; a: P.AttachmentView; index: number; play: (from?: number) => void }) {
+  const place = usePlace(m, index);
   const at = place?.at ?? 0;
   const length = place?.length || a.info?.duration || 0;
   const done = length ? at / length : 0;
@@ -295,7 +301,7 @@ function SoundPlace({ m, a, index, kit, play }: { m: P.MessageView; a: P.Attachm
             <span class="voice-line" style={{ width: `${Math.round(done * 100)}%` }} />
           </Position>
         ) : (
-          <small class="sound-facts">{kit.facts(a)}</small>
+          <small class="sound-facts">{fileFacts(a)}</small>
         )}
       </div>
       {(place || length > 0) && <small class="voice-time">{place?.playing || at ? time(at) : time(length)}</small>}
@@ -324,7 +330,7 @@ export function playerUrl(url: string): string | null {
   }
 }
 
-export function EmbedVideo({ e, kit }: { e: P.EmbedView; kit: Kit }) {
+export function EmbedVideo({ e }: { e: P.EmbedView }) {
   const v = e.video!;
   const [on, setOn] = useState(false);
   const ratio = v.width && v.height ? `${v.width} / ${v.height}` : '16 / 9';
@@ -337,7 +343,7 @@ export function EmbedVideo({ e, kit }: { e: P.EmbedView; kit: Kit }) {
         <video class="embed-video" src={v.url} autoplay loop muted playsinline style={{ aspectRatio: ratio }} />
       )
     ) : (
-      <kit.Video src={v.url} poster={e.image} width={v.width ?? 16} height={v.height ?? 9} label={e.title ?? 'Video'} />
+      <Video src={v.url} poster={e.image} width={v.width ?? 16} height={v.height ?? 9} label={e.title ?? 'Video'} />
     );
   const page = playerUrl(v.url);
   if (on && page)
@@ -350,7 +356,7 @@ export function EmbedVideo({ e, kit }: { e: P.EmbedView; kit: Kit }) {
       title={page ? `Play here (loads ${new URL(page).hostname})` : 'Open the video'}
       aria-label="Play video"
     >
-      {kit.icon('play', 28)}
+      <Icon name="play" size={28} />
     </button>
   );
 }

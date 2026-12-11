@@ -4,7 +4,7 @@
  * has open), and move `mailRev`.
  */
 import type * as P from '@dither-chat/protocol';
-import { api, db, eventHooks } from '../state.ts';
+import { absorbMailThreads, api, db, eventHooks, markMailThreadReadLocal } from '../state.ts';
 import { closeNotifications } from '../shade.ts';
 import { mailChanged } from '../versions.ts';
 import { cursorOf, mergePage, newList } from './model.ts';
@@ -49,7 +49,7 @@ export async function loadThread(id: string, o: { quiet?: boolean } = {}): Promi
   mailChanged();
   try {
     const d = await api<P.MailThreadDetail>(`/api/mail/threads/${encodeURIComponent(id)}${o.quiet ? '?quiet=1' : ''}`);
-    db.mail.threads.set(d.thread.id, d.thread);
+    absorbMailThreads([d.thread], { notify: false });
     details.set(id, d);
   } catch (e) {
     const prev = details.get(id);
@@ -83,10 +83,7 @@ export function retryBody(messageId: string) {
 export function markThreadRead(id: string) {
   // Its notification here has done its job, also when the thread was read on another device first.
   void closeNotifications([id]);
-  const t = db.mail.threads.get(id);
-  if (!t?.unread) return;
-  db.mail.threads.set(id, { ...t, unread: 0 });
-  mailChanged();
+  if (!markMailThreadReadLocal(id)) return;
   api(`/api/mail/threads/${encodeURIComponent(id)}/read`, { method: 'POST', body: {} }).catch(() => {});
 }
 

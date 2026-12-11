@@ -162,5 +162,17 @@ export function seedDemoCalibration(db: Database, loud: Pick<LoudLearner, 'feed'
   }
   // The rest of the last days, as any hub puts them: the two cards above fill the day, so no more are picked.
   feed.fill(prefs, now, true);
+  // Seed one blind in-chat EVOI question and three answered audit sessions for demo views (inbox `?`, composer card, Your Attention RoA).
+  if (pool.length >= 3) {
+    const insFb = db.query(
+      `INSERT OR IGNORE INTO session_feedback
+         (id, kind, conversation_id, actual_min, pred_mult, evoi_min, uncertainty_drop, sample_prob, sample_kind, created_at, rating, rated_at)
+       VALUES (?, 'session', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insFb.run('sfb_demo_pending', pool[0].conversation_id, 4.5, 1.05, 6.2, 58, 1.0, 'active', now - 2 * HOUR, null, null);
+    insFb.run('sfb_demo_a1', pool[1].conversation_id, 3.0, 1.0, 4.0, 55, 0.2, 'uniform_audit', now - 2 * DAY, 'more', now - 2 * DAY + HOUR);
+    insFb.run('sfb_demo_a2', pool[2].conversation_id, 2.0, 0.9, 3.2, 52, 0.2, 'uniform_audit', now - 3 * DAY, 'worth', now - 3 * DAY + HOUR);
+    if (pool[3]) insFb.run('sfb_demo_a3', pool[3].conversation_id, 1.5, 0.6, 2.5, 48, 0.2, 'uniform_audit', now - 4 * DAY, 'less', now - 4 * DAY + HOUR);
+  }
   return true;
 }

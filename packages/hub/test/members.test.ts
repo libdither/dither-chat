@@ -10,6 +10,8 @@ import type * as P from '@dither-chat/protocol';
 import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { Store, type AccountRow } from '../src/store.ts';
+import { requestViews } from '../src/add.ts';
+import { placeOtherApprovers } from '../src/store/members.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'dither-members-'));
 let store: Store;
@@ -146,5 +148,112 @@ describe('coverage', () => {
     store.ingest(dc, { t: 'leave', kind: 'space', nativeId: GUILD });
     expect(rows()).toEqual([]);
     expect(coverageRows()).toEqual([]);
+    expect(store.db.query('SELECT * FROM place_member WHERE place_id = ?').all(sid)).toEqual([]);
+    expect(store.db.query('SELECT * FROM place_role WHERE place_id = ?').all(sid)).toEqual([]);
+    expect(store.db.query('SELECT * FROM place_member_state WHERE place_id = ?').all(sid)).toEqual([]);
+  });
+});
+
+describe('place roles and rosters', () => {
+  test('roles and roster members are stored even with adversarial members off, with explicit null clears', () => {
+    store.setRetention(DEFAULT_RETENTION);
+    const sig = store.createAccount({ network: 'signal', label: 'sig', color: '#222', adapter: 'signal' });
+    store.ingest(sig, { t: 'status', status: 'online', self: { nativeId: 'sig-me', displayName: 'Me', isSelf: true } });
+    const grp = 'group:climb=';
+    const cid = hubId('cnv', 'signal', grp);
+    store.ingest(sig, { t: 'conversation', conversation: { nativeId: grp, shape: 'group', name: 'Climb' } });
+
+    store.ingest(sig, {
+      t: 'members',
+      target: { kind: 'conversation', nativeId: grp },
+      source: 'roster',
+      complete: true,
+      adminsComplete: true,
+      total: 3,
+      members: [
+        { who: 'sig-me', rank: 100, capabilities: ['admin', 'approveJoins'], label: { text: 'Belayer', emoji: '🧗' } },
+        { who: 'sig-alice', rank: 100, capabilities: ['admin', 'approveJoins'], nick: 'Ali', label: { text: 'Lead' } },
+        { who: 'sig-sam', rank: 0, capabilities: [] },
+      ],
+    });
+    const aliceId = hubId('idn', 'signal', 'sig-alice');
+    const alice = store.one<Record<string, any>>('SELECT * FROM place_member WHERE place_kind = ? AND place_id = ? AND identity_id = ?', 'conversation', cid, aliceId)!;
+    expect(alice.nick).toBe('Ali');
+    expect(JSON.parse(alice.label)).toEqual({ text: 'Lead' });
+    expect(JSON.parse(alice.capabilities)).toEqual(['admin', 'approveJoins']);
+
+    // Omitting fields preserves them; explicit null clears them; complete:true drops absent members.
+    store.ingest(sig, {
+      t: 'members',
+      target: { kind: 'conversation', nativeId: grp },
+      source: 'roster',
+      complete: true,
+      adminsComplete: true,
+      members: [
+        { who: 'sig-me', rank: 100, capabilities: ['admin', 'approveJoins'] },
+        { who: 'sig-alice', nick: null, label: null },
+      ],
+    });
+    const after = store.one<Record<string, any>>('SELECT * FROM place_member WHERE place_kind = ? AND place_id = ? AND identity_id = ?', 'conversation', cid, aliceId)!;
+    expect(after.nick).toBeNull();
+    expect(after.label).toBeNull();
+    expect(JSON.parse(after.capabilities)).toEqual(['admin', 'approveJoins']);
+    expect(store.db.query('SELECT identity_id FROM place_member WHERE place_id = ?').all(cid)).toHaveLength(2);
+
+    // Join requests derive otherApprovers from place_member and refresh live when admins change.
+    store.ingest(sig, {
+      t: 'request',
+      request: { nativeId: 'join:climb:newbie', kind: 'join', from: 'sig-newbie', target: { kind: 'conversation', nativeId: grp, name: 'Climb', members: 2 }, ts: 100, answers: ['accept', 'decline'] },
+    });
+    store.flush();
+    expect(requestViews(store).find((r) => r.nativeId === 'join:climb:newbie')!.otherApprovers).toEqual([aliceId]);
+
+    // Demote alice via adminsComplete partial update -> otherApprovers becomes [] ("only admin") and emits dirty requests.
+    store.ingest(sig, {
+      t: 'members',
+      target: { kind: 'conversation', nativeId: grp },
+      source: 'roster',
+      adminsComplete: true,
+      members: [{ who: 'sig-me', rank: 100, capabilities: ['admin', 'approveJoins'] }],
+    });
+    const evs = store.flush();
+    const reqEv = evs.find((e): e is Extract<P.ClientEvent, { t: 'requests' }> => e.t === 'requests');
+    expect(reqEv?.requests.find((r) => r.nativeId === 'join:climb:newbie')!.otherApprovers).toEqual([]);
+    expect(placeOtherApprovers(store.db, 'conversation', cid, sig.self_identity)).toEqual({ otherApprovers: [] });
+  });
+
+  test('role catalog capabilities (Discord-style) resolve approvers and replace removed roles', () => {
+    store.setRetention(DEFAULT_RETENTION);
+    const g2 = 'g-roles';
+    const spc = hubId('spc', 'discord', g2);
+    store.ingest(dc, { t: 'space', space: { nativeId: g2, kind: 'community', name: 'Roles Guild' } });
+    store.ingest(dc, {
+      t: 'roles',
+      target: { kind: 'space', nativeId: g2 },
+      roles: [
+        { id: 'r-admin', name: 'Admin', color: '#e74c3c', position: 10, hoist: true, capabilities: ['admin', 'approveJoins', 'moderate'] },
+        { id: 'r-member', name: 'Member', position: 1, capabilities: [] },
+      ],
+    });
+    store.ingest(dc, {
+      t: 'members',
+      target: { kind: 'space', nativeId: g2 },
+      source: 'roster',
+      adminsComplete: true,
+      members: [
+        { who: 'dme', roleIds: ['r-admin'] },
+        { who: 'ann', roleIds: ['r-admin'], timedOutUntil: 999999, boostingSince: 12345 },
+        { who: 'bob', roleIds: ['r-member'] },
+      ],
+    });
+    expect(placeOtherApprovers(store.db, 'space', spc, dc.self_identity)).toEqual({ otherApprovers: [hubId('idn', 'discord', 'ann')] });
+    // Replacing role catalog drops deleted roles and removes approveJoins when revoked.
+    store.ingest(dc, {
+      t: 'roles',
+      target: { kind: 'space', nativeId: g2 },
+      roles: [{ id: 'r-admin', name: 'Helper', position: 5, capabilities: [] }],
+    });
+    expect(store.db.query('SELECT role_id, name FROM place_role WHERE place_id = ?').all(spc)).toEqual([{ role_id: 'r-admin', name: 'Helper' }]);
+    expect(placeOtherApprovers(store.db, 'space', spc, dc.self_identity)).toEqual({ otherApprovers: [] });
   });
 });

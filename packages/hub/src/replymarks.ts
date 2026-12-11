@@ -12,7 +12,7 @@
  * again, as your reactions do. Marks are not part of the activity log: deleting the log keeps them.
  */
 import type * as P from '@dither-chat/protocol';
-import type { Store } from './store.ts';
+import type { ReplyMarkChange, Store } from './store.ts';
 
 type Row = Record<string, any>;
 
@@ -85,11 +85,11 @@ export class ReplyMarks {
       .run(messageId, kind, cid, mark, o.now ?? Date.now(), surface, device, origin, replace ? 1 : 0);
   }
 
-  /** Undo a mark and the rows it made on other routes; returns the messages and conversations it touched. */
-  private undo(messageId: string, now: number): { messages: string[]; conversations: string[] } {
-    const rows = this.db.query('SELECT message_id, conversation_id FROM reply_mark WHERE (message_id = ? OR origin_id = ?) AND undone_at IS NULL').all(messageId, messageId) as Row[];
+  /** Undo a mark and the rows it made on other routes; returns what it undid. */
+  private undo(messageId: string, now: number): { messageId: string; cid: string; prevMark: ReplyMark }[] {
+    const rows = this.db.query('SELECT message_id, conversation_id, mark FROM reply_mark WHERE (message_id = ? OR origin_id = ?) AND undone_at IS NULL').all(messageId, messageId) as Row[];
     this.db.query('UPDATE reply_mark SET undone_at = ? WHERE (message_id = ? OR origin_id = ?) AND undone_at IS NULL').run(now, messageId, messageId);
-    return { messages: rows.map((r) => r.message_id), conversations: rows.map((r) => r.conversation_id) };
+    return rows.map((r) => ({ messageId: r.message_id as string, cid: r.conversation_id as string, prevMark: r.mark as ReplyMark }));
   }
 
   /**
@@ -102,25 +102,33 @@ export class ReplyMarks {
     const m = this.db.query(`SELECT m.id, m.conversation_id AS cid, m.ts FROM message m WHERE m.id = ? AND ${FROM_OTHERS}`).get(messageId) as Row | null;
     if (!m) return null;
     const touched = { marked: [] as string[], conversations: new Set<string>([m.cid]) };
+    const changes = new Map<string, { cid: string; change: ReplyMarkChange }>();
+    const opts = { ...o, now };
     this.db.transaction(() => {
-      const was = this.undo(messageId, now);
-      touched.marked.push(...was.messages);
-      was.conversations.forEach((c) => touched.conversations.add(c));
+      for (const w of this.undo(messageId, now)) {
+        touched.marked.push(w.messageId);
+        touched.conversations.add(w.cid);
+        changes.set(w.messageId, { cid: w.cid, change: { messageId: w.messageId, mark: null, prevMark: w.prevMark, at: now } });
+      }
       if (!mark) return;
-      this.put(messageId, 'message', m.cid, mark, o, null, true);
+      this.put(messageId, 'message', m.cid, mark, opts, null, true);
       touched.marked.push(messageId);
+      const prev = changes.get(messageId)?.change.prevMark ?? null;
+      changes.set(messageId, { cid: m.cid, change: { messageId, mark, prevMark: prev, at: now } });
       if (mark !== 'none') return;
       for (const r of this.routesOf(m.cid).slice(1)) {
         const t = this.turnOf(r);
         if (t?.addressed == null || t.addressed > m.ts) continue;
         const other = this.newestFromOthers(r, t.since, m.ts);
         if (!other) continue;
-        this.put(other, 'message', r, 'none', o, messageId, false);
+        const prevOther = this.markOf(other);
+        this.put(other, 'message', r, 'none', opts, messageId, false);
         touched.marked.push(other);
         touched.conversations.add(r);
+        if (prevOther === null) changes.set(other, { cid: r, change: { messageId: other, mark: 'none', prevMark: null, at: now } });
       }
     })();
-    this.changed(touched.marked, [...touched.conversations]);
+    this.changed(touched.marked, [...changes.values()]);
     return { marked: [...new Set(touched.marked)], conversations: [...touched.conversations] };
   }
 
@@ -131,7 +139,8 @@ export class ReplyMarks {
    */
   setRow(conversationIds: string[], mark: ReplyMark | null, o: MarkOptions = {}): { marked: string[] } {
     const routes = [...new Set(conversationIds.flatMap((c) => this.routesOf(c)))];
-    if (mark === null) return this.unholdRow(routes, o.now ?? Date.now());
+    const now = o.now ?? Date.now();
+    if (mark === null) return this.unholdRow(routes, now);
     const open = routes
       .map((cid) => ({ cid, t: this.turnOf(cid) }))
       .filter((x): x is { cid: string; t: { since: number; addressed: number } } => x.t?.addressed != null)
@@ -141,38 +150,50 @@ export class ReplyMarks {
     const ts = (id: string) => (this.db.query('SELECT ts FROM message WHERE id = ?').get(id) as Row).ts as number;
     const targets = mark === 'needs' ? [open.reduce((a, b) => (ts(b.id) > ts(a.id) ? b : a))] : open;
     const marked: string[] = [];
+    const changes = new Map<string, { cid: string; change: ReplyMarkChange }>();
+    const opts = { ...o, now };
     this.db.transaction(() => {
       for (const x of targets) {
-        this.undo(x.id, o.now ?? Date.now());
-        this.put(x.id, 'message', x.cid, mark, o, null, true);
+        for (const w of this.undo(x.id, now)) changes.set(w.messageId, { cid: w.cid, change: { messageId: w.messageId, mark: null, prevMark: w.prevMark, at: now } });
+        this.put(x.id, 'message', x.cid, mark, opts, null, true);
         marked.push(x.id);
+        const prev = changes.get(x.id)?.change.prevMark ?? null;
+        changes.set(x.id, { cid: x.cid, change: { messageId: x.id, mark, prevMark: prev, at: now } });
       }
     })();
-    this.changed(marked, targets.map((x) => x.cid));
+    this.changed(marked, [...changes.values()]);
     return { marked };
   }
 
   /** Take back "Reply needed" on the open turns of these routes: the hold on a row, wherever in the turn it is. */
   private unholdRow(routes: string[], now: number): { marked: string[] } {
     const marked: string[] = [];
-    const touched: string[] = [];
+    const changes: { cid: string; change: ReplyMarkChange }[] = [];
     this.db.transaction(() => {
       for (const cid of routes) {
         const t = this.turnOf(cid);
         if (!t) continue;
         const ids = (this.db.query(`SELECT rm.message_id FROM reply_mark rm JOIN message m ON m.id = rm.message_id WHERE rm.conversation_id = ? AND rm.mark = 'needs' AND rm.undone_at IS NULL AND m.ts >= ?`).all(cid, t.since) as Row[]).map((r) => r.message_id as string);
-        for (const id of ids) marked.push(...this.undo(id, now).messages);
-        if (ids.length) touched.push(cid);
+        for (const id of ids) {
+          for (const w of this.undo(id, now)) {
+            marked.push(w.messageId);
+            changes.push({ cid: w.cid, change: { messageId: w.messageId, mark: null, prevMark: w.prevMark, at: now } });
+          }
+        }
       }
     })();
-    this.changed(marked, touched);
+    this.changed(marked, changes);
     return { marked };
   }
 
-  /** A message changed: the views say so, and the conversation folds again (attention.ts, as for your reactions). */
-  private changed(messageIds: string[], conversations: string[]) {
+  /** A message changed: the views say so, and attention updates in place or refolds right away (attention.ts). */
+  private changed(messageIds: string[], changes: { cid: string; change: ReplyMarkChange }[]) {
     for (const id of messageIds) this.store.dirty.messages.set(id, true);
-    for (const c of conversations) this.store.selfReacted.add(c);
+    for (const { cid, change } of changes) {
+      let list = this.store.replyMarked.get(cid);
+      if (!list) this.store.replyMarked.set(cid, (list = []));
+      list.push(change);
+    }
   }
 
   // ---------------------------------------------------------------- mail

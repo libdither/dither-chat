@@ -5,12 +5,10 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +26,7 @@ import { mediaSigner } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 import { dceExport, writeDceExport } from "./fixtures/dce-export.ts";
 
-const { ME, PEER, DM, CHAN, T, M1, M2, M3, M6 } = dceExport();
+const { ME, PEER, DM, CHAN, T, M1, M2, M6 } = dceExport();
 
 const dir = mkdtempSync(join(tmpdir(), "dither-dce-"));
 const raw = join(dir, "data/imports/sources/discord-test/raw");

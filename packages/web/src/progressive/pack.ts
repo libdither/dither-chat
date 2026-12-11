@@ -43,8 +43,13 @@ function packer(): Worker {
   return (worker = w);
 }
 
+export interface PackOpts {
+  /** Strip EXIF/XMP/comment metadata (keeping ICC colour profile) and losslessly apply EXIF orientation. */
+  stripExif?: boolean;
+}
+
 /** Reorder this JPEG's bytes into a progressive JPEG (jpegtran, in the worker). */
-function reorder(bytes: Uint8Array): Promise<Uint8Array> {
+function reorder(bytes: Uint8Array, opts?: PackOpts): Promise<Uint8Array> {
   const id = ++seq;
   return new Promise<Uint8Array>((resolve, reject) => {
     const t = setTimeout(() => {
@@ -55,18 +60,18 @@ function reorder(bytes: Uint8Array): Promise<Uint8Array> {
       resolve: (b) => (clearTimeout(t), resolve(b)),
       reject: (e) => (clearTimeout(t), reject(e)),
     });
-    packer().postMessage({ id, bytes }, [bytes.buffer]);
+    packer().postMessage({ id, bytes, stripExif: !!opts?.stripExif }, [bytes.buffer]);
   });
 }
 
 /** The photo as it will upload, or null to upload the file as it is. */
-export async function pack(file: Blob, run: (b: Uint8Array) => Promise<Uint8Array> = reorder): Promise<Packed | null> {
+export async function pack(file: Blob, run: (b: Uint8Array, opts?: PackOpts) => Promise<Uint8Array> = reorder, opts?: PackOpts): Promise<Packed | null> {
   try {
     if (!(await isJpeg(file))) return null;
     const bytes = new Uint8Array(await file.arrayBuffer());
     const own = jpegLayers(bytes);
-    if (own?.ends.length) return { blob: file, layers: own, stops: qualityStops(file.size, own) };
-    const out = await run(bytes);
+    if (own?.ends.length && !opts?.stripExif) return { blob: file, layers: own, stops: qualityStops(file.size, own) };
+    const out = await run(bytes, opts);
     const layers = jpegLayers(out);
     // What came back must be a whole progressive JPEG: its last scan ends at the end marker.
     if (!layers?.ends.length || layers.ends.at(-1) !== out.length - 2) return null;
