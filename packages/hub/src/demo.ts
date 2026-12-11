@@ -113,6 +113,8 @@ const S = {
   lev: sid('lev', '+1 555 0118', 'Lev'),
   // Not a contact: their first message waits as a message request (docs/add.md).
   jamie: sid('jamie', '+1 555 0199', 'Jamie', false),
+  // Asks to join a Signal group you admin alongside other admins (docs/add.md).
+  dev: sid('dev', '+1 555 0171', 'Dev', false),
 };
 const wid = (phone: string, displayName: string, contact = true): P.IdentityFact => ({ nativeId: `${phone}@s.whatsapp.net`, handle: `+${phone}`, displayName, contact });
 const W = {
@@ -1748,9 +1750,14 @@ class DemoAdd {
       return [
         { nativeId: room('nix-hack', 'matrix.org'), kind: 'invite', from: M.jules.nativeId, target: { kind: 'conversation', nativeId: room('nix-hack', 'matrix.org'), name: 'Nix Hackathon 2026', members: 23 }, ts: now - 26 * 3_600_000, answers: ['accept', 'decline'] },
         // A knock on a room you are in but don't moderate: its moderators answer it.
-        { nativeId: `knock|${room('rust-mx', 'matrix.org')}|${M.mira.nativeId}`, kind: 'join', from: M.mira.nativeId, target: { kind: 'conversation', nativeId: room('rust-mx', 'matrix.org'), name: 'Rust', members: 412 }, ts: now - 2 * 3_600_000, answers: [], forOthers: true },
+        { nativeId: `knock|${room('rust-mx', 'matrix.org')}|${M.mira.nativeId}`, kind: 'join', from: M.mira.nativeId, target: { kind: 'conversation', nativeId: room('rust-mx', 'matrix.org'), name: 'Rust', members: 412 }, ts: now - 2 * 3_600_000, answers: [], forOthers: true, otherApprovers: [M.ferrous.nativeId, M.kai.nativeId] },
       ];
-    if (this.key === 'sig') return [{ nativeId: `msgreq-${S.jamie.nativeId}`, kind: 'message', from: S.jamie.nativeId, target: { kind: 'conversation', nativeId: sdm(S.jamie).nativeId }, ts: now - 95 * 60_000, answers: ['accept', 'decline', 'block'] }];
+    if (this.key === 'sig')
+      return [
+        { nativeId: `msgreq-${S.jamie.nativeId}`, kind: 'message', from: S.jamie.nativeId, target: { kind: 'conversation', nativeId: sdm(S.jamie).nativeId }, ts: now - 95 * 60_000, answers: ['accept', 'decline', 'block'] },
+        // A group join request where other admins of the group can also accept or decline.
+        { nativeId: `join:climb:${S.dev.nativeId}`, kind: 'join', from: S.dev.nativeId, target: { kind: 'conversation', nativeId: sgroup('climb', 'Climbing crew 🧗', []).nativeId, name: 'Climbing crew 🧗', members: 5 }, ts: now - 38 * 60_000, answers: ['accept', 'decline'], otherApprovers: [S.alice.nativeId, S.priya.nativeId] },
+      ];
     return [];
   }
 
@@ -1897,6 +1904,9 @@ class DemoAdd {
       const conv = r.target!.nativeId;
       if (answer !== 'accept') this.emit({ t: 'leave', kind: 'conversation', nativeId: conv });
       return answer === 'accept' ? { conversation: conv, relationship: 'stranger' } : { relationship: answer === 'block' ? 'blocked' : 'stranger' };
+    }
+    if (r.kind === 'join') {
+      return { ...(r.from ? { identity: r.from } : {}), ...(answer === 'accept' && r.target ? { conversation: r.target.nativeId } : {}) };
     }
     return {};
   }

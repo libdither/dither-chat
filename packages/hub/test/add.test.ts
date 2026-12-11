@@ -333,34 +333,61 @@ describe('pacing', () => {
 describe('requests', () => {
   const ids = () => requestViews(store).map((r) => `${r.accountId}:${r.kind}`).sort();
 
-  test('the demo says what waits after connect: friends, a room invite, a message request, a knock for the moderators', async () => {
-    expect(ids()).toEqual([`${MX}:invite`, `${MX}:join`, `${SIG}:message`, `${MAIN}:friend`, `${ALT}:friend`, `${ALT}:friend`].sort());
+  test('the demo says what waits after connect: friends, a room invite, a message request, a group join and a knock for the moderators', async () => {
+    expect(ids()).toEqual([`${MX}:invite`, `${MX}:join`, `${SIG}:join`, `${SIG}:message`, `${MAIN}:friend`, `${ALT}:friend`, `${ALT}:friend`].sort());
     const list = (await call('GET', '/api/requests')).json.requests as P.RequestView[];
     const friend = list.find((r) => r.kind === 'friend' && r.accountId === MAIN)!;
     expect(friend.id).toStartWith('req_');
     expect(friend.from).toBe(store.one<{ id: string }>(`SELECT id FROM identity WHERE handle = 'nova.wav'`)!.id);
     expect(friend.warning).toBeNull();
+    expect(friend.otherApprovers).toBeUndefined();
     // Discord's flags, in its words: on the alt account.
     expect(list.filter((r) => r.accountId === ALT).map((r) => r.warning).sort()).toEqual(['Discord filed this request as possible spam', 'Discord says you share no server or friend with them']);
     const invite = list.find((r) => r.kind === 'invite')!;
     expect(invite.target).toEqual({ kind: 'conversation', id: null, name: 'Nix Hackathon 2026', members: 23 });
     const msg = list.find((r) => r.kind === 'message')!;
     expect(msg.target!.id).toStartWith('cnv_');
+    const sigJoin = list.find((r) => r.kind === 'join' && r.accountId === SIG)!;
+    expect(sigJoin.target).toMatchObject({ kind: 'conversation', name: 'Climbing crew 🧗', members: 5 });
+    expect(sigJoin.target!.id).toStartWith('cnv_');
+    expect(sigJoin.otherApprovers).toHaveLength(2);
+    expect(sigJoin.otherApproverCount).toBeUndefined();
     const knock = list.find((r) => r.kind === 'join' && r.accountId === MX)!;
     expect([knock.forOthers, knock.answers]).toEqual([true, []]);
+    expect(knock.otherApprovers).toHaveLength(2);
   });
 
   test('one new, one gone, and a snapshot replaces only its own account', () => {
     const acc = store.account(WA)!;
     store.ingest(acc, { t: 'identity', identity: { nativeId: '15550142@s.whatsapp.net', handle: '+15550142' } });
-    store.ingest(acc, { t: 'request', request: { nativeId: 'w1', kind: 'join', from: '15550142@s.whatsapp.net', target: { kind: 'conversation', nativeId: '120363000000000001@g.us', name: 'Book club' }, ts: 1, answers: ['accept', 'decline'] } });
+    store.ingest(acc, { t: 'request', request: { nativeId: 'w1', kind: 'join', from: '15550142@s.whatsapp.net', target: { kind: 'conversation', nativeId: '120363000000000001@g.us', name: 'Book club' }, ts: 1, answers: ['accept', 'decline'], otherApprovers: [] } });
     store.ingest(acc, { t: 'request', request: { nativeId: 'w2', kind: 'friend', ts: 2, answers: ['accept', 'bogus' as never] } });
     expect(ids().filter((x) => x.startsWith(WA))).toEqual([`${WA}:friend`, `${WA}:join`]);
+    expect(requestViews(store).find((r) => r.nativeId === 'w1')!.otherApprovers).toEqual([]);
     expect(requestViews(store).find((r) => r.nativeId === 'w2')!.answers).toEqual(['accept']);
+    // Self is excluded, duplicates collapsed, and overflow count kept when capped or supplied.
+    const selfNative = store.one<{ native_id: string }>('SELECT native_id FROM identity WHERE id = ?', acc.self_identity!)!.native_id;
+    store.ingest(acc, {
+      t: 'request',
+      request: {
+        nativeId: 'w1',
+        kind: 'join',
+        from: '15550142@s.whatsapp.net',
+        target: { kind: 'conversation', nativeId: '120363000000000001@g.us', name: 'Book club' },
+        ts: 1,
+        answers: ['accept', 'decline'],
+        otherApprovers: [selfNative, '15550143@s.whatsapp.net', '15550143@s.whatsapp.net', '15550144@s.whatsapp.net'],
+        otherApproverCount: 12,
+      },
+    });
+    const updated = requestViews(store).find((r) => r.nativeId === 'w1')!;
+    expect(updated.otherApprovers).toHaveLength(2);
+    expect(updated.otherApproverCount).toBe(12);
+    expect(updated.otherApprovers).not.toContain(acc.self_identity);
     store.ingest(acc, { t: 'requestGone', nativeId: 'w2' });
     expect(ids().filter((x) => x.startsWith(WA))).toEqual([`${WA}:join`]);
     store.ingest(acc, { t: 'requests', requests: [] });
-    expect(ids()).toEqual([`${MX}:invite`, `${MX}:join`, `${SIG}:message`, `${MAIN}:friend`, `${ALT}:friend`, `${ALT}:friend`].sort());
+    expect(ids()).toEqual([`${MX}:invite`, `${MX}:join`, `${SIG}:join`, `${SIG}:message`, `${MAIN}:friend`, `${ALT}:friend`, `${ALT}:friend`].sort());
     const events = store.flush();
     expect(events.filter((e) => e.t === 'requests')).toHaveLength(1);
   });
