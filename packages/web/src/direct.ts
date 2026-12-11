@@ -44,3 +44,24 @@ export function openersTo(
     return own !== want && own !== peer;
   });
 }
+
+/** Identities of a person that a connected account can start a direct chat with, at most one per network. */
+export function startableIdentities(
+  identities: readonly P.IdentityView[],
+  accounts: Iterable<P.AccountView>,
+  selfOf: (a: P.AccountView) => Pick<P.IdentityView, 'nativeId'> | undefined,
+  excludeNetworks?: ReadonlySet<P.Network>,
+): P.IdentityView[] {
+  const seen = new Set<P.Network>(excludeNetworks);
+  const out: P.IdentityView[] = [];
+  for (const i of identities) {
+    if (seen.has(i.network)) continue;
+    const peer = identityPeer(i);
+    if (!peer) continue;
+    if (openersTo(accounts, i.network, peer, selfOf).length > 0) {
+      seen.add(i.network);
+      out.push(i);
+    }
+  }
+  return out;
+}

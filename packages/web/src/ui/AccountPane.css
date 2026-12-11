@@ -53,8 +53,25 @@
   .sas-name {
     font-size: 11px;
   }
+  .caps-fold {
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .caps-fold summary {
+    cursor: pointer;
+    user-select: none;
+  }
+  .caps-fold summary:hover {
+    color: var(--text-dim);
+  }
+  .caps-fold .caps {
+    margin-top: 8px;
+  }
   .caps {
-    gap: 4px !important;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
   }
   .log-view,
   .detail-dump {
