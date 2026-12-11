@@ -1,7 +1,7 @@
 /** src/scrollStream.ts and syncmodel.ts mergeMessages: proactive upward scroll streaming and bulk page merging. */
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { DRAW_RUNWAY_MIN, PREFETCH_BUFFER, PREFETCH_RUNWAY_MIN, ScrollStream, URGENT_PX, type ScrollSample } from '../src/scrollStream.ts';
+import { countArrivedAfter, DRAW_RUNWAY_MIN, DropDepth, JUMP_SHOW_PX, jumpPillLabel, PREFETCH_BUFFER, PREFETCH_RUNWAY_MIN, ScrollStream, URGENT_PX, type ScrollSample } from '../src/scrollStream.ts';
 import { mergeMessages } from '../src/syncmodel.ts';
 
 function sample(over: Partial<ScrollSample> = {}): ScrollSample {
@@ -135,4 +135,44 @@ test('mergeMessages prepends older pages, updates duplicates, and keeps time ord
   // Interleaved timestamps + duplicate replacement.
   mergeMessages(list, [msg('m3', 300, 'edited'), msg('m2b', 250), msg('m6', 600)]);
   expect(list.map((m) => `${m.id}:${m.body}`)).toEqual(['m1:m1', 'm2:m2', 'm2b:m2b', 'm3:edited', 'm4:m4', 'm5:m5', 'm6:m6']);
+});
+
+test('countArrivedAfter counts only newly appended messages and ignores prepends, edits, and initial load', () => {
+  const base = [msg('m1', 100), msg('m2', 200), msg('m3', 300)];
+  // Initial load or unchanged tail -> 0.
+  expect(countArrivedAfter(base, null)).toBe(0);
+  expect(countArrivedAfter(base, 'm3')).toBe(0);
+  // Prepending older messages keeps the newest id identical -> 0.
+  expect(countArrivedAfter([msg('m0', 50), ...base], 'm3')).toBe(0);
+  // Appending 1 or 3 new messages -> exact count.
+  expect(countArrivedAfter([...base, msg('m4', 400)], 'm3')).toBe(1);
+  expect(countArrivedAfter([...base, msg('m4', 400), msg('m5', 500), msg('m6', 600)], 'm3')).toBe(3);
+  // Detached window replacement (prevLastId absent) -> 0.
+  expect(countArrivedAfter([msg('old1', 10), msg('old2', 20)], 'm3')).toBe(0);
+});
+
+test('jumpPillLabel formats detached, unread, and scrolled-up labels', () => {
+  expect(JUMP_SHOW_PX).toBe(200);
+  expect(jumpPillLabel(true, 0)).toBe('Older messages · Jump to latest');
+  expect(jumpPillLabel(true, 4)).toBe('Older messages · Jump to latest');
+  expect(jumpPillLabel(false, 0)).toBe('Jump to latest');
+  expect(jumpPillLabel(false, 1)).toBe('1 new message');
+  expect(jumpPillLabel(false, 5)).toBe('5 new messages');
+});
+
+test('DropDepth ignores non-file drags, avoids child-boundary flicker, and resets on leave/drop', () => {
+  const d = new DropDepth();
+  expect(d.enter(false)).toBe(false);
+  expect(d.enter(true)).toBe(true);
+  // Crossing into child element fires enter then leave(stillInside = true): stays active without flicker.
+  expect(d.enter(true)).toBe(true);
+  expect(d.leave(true)).toBe(true);
+  expect(d.leave(true)).toBe(true);
+  // Leaving the pane altogether (relatedTarget outside or null) clears immediately.
+  expect(d.leave(false)).toBe(false);
+  expect(d.depth).toBe(0);
+  // Reset on drop.
+  expect(d.enter(true)).toBe(true);
+  expect(d.reset()).toBe(false);
+  expect(d.depth).toBe(0);
 });
