@@ -11089,6 +11089,7 @@
     border-radius: 16px 16px 0 0;
     box-shadow: 0 -8px 40px rgb(0 0 0 / 0.35);
     animation: sheet-in 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+    outline: none;
   }
   .sheet.tall {
     height: min(78%, 620px);
