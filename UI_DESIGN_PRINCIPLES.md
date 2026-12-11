@@ -42,15 +42,19 @@ pills in untouched areas may remain until those views are revised; do not introd
 
 Interactive value pickers should feel fast both when adjusting by feel and when browsing options deliberately:
 
-- **Click / tap** always opens a calm, scannable option surface (viewport-clamped popover on desktop, bottom `Sheet` on
-  phone) where you can read and click/tap one of many options, or navigate by keyboard.
-- **Drag** lets you pick without extra clicks:
-  - **Horizontal drag on the trigger** (mouse or touch, `touch-action: pan-y` so phone vertical scroll is preserved)
-    **scrubs** smoothly through ordered options live, showing adjacent `prev · [current] · next` context and a thin
-    `2px` hairline progress rail along the trigger edge. Release commits the value.
-  - **Vertical pull drag on desktop** (downward, or upward when anchored near the bottom edge so the popover opens above)
-    opens the popover immediately; move over any option and release to pick it in one fluid stroke (classic pull-down
-    menu behavior, also available on non-scrubbable action menus).
+- **Click / tap closed chip** portals a **same-width** floating container directly over the chip, expanding above and
+  below around the currently selected item (clamped to viewport bounds, opening purely downward/upward when
+  edge-pinned, and becoming scrollable when shorter than all options). Once open, the container stays **100%
+  stationary** while you click items, drag/scrub vertically inside it, or press arrow keys; clicking outside, pressing
+  Escape, or clicking the already-selected row collapses it back onto the chip with the newly selected item landing
+  cleanly in place. (Grid/calendar pickers such as `<TimePicker>` and `<DatePicker>` open a compact grid/calendar
+  popover on desktop and bottom `Sheet` on phone.)
+- **Drag or scroll-wheel closed chip** expands directly over the chip into a **bounded rolling drum** (up to 3 rows,
+  borrowing rows on the free side when edge-pinned, never showing blank empty rows past the first/last option, and
+  keeping the active item locked at the chip's row) with rubber-band detents (`wheel.ts`) and optional continuous scrub
+  callbacks (`onScrubStart`, `onScrub`, `onScrubEnd`), collapsing cleanly on release. On touchscreens, form pickers keep
+  `touch-action: pan-y` (horizontal drag rolls the drum so vertical page scrolling stays native), while dedicated wheel
+  chips (`scrubAxis="vertical"`, such as `PictureChip` and `ScopeWheel`) roll directly on vertical touch drags.
 
 ---
 
@@ -85,16 +89,24 @@ import { Picker } from './kit/index.ts';
 
 Key props:
 
-- `value: T`, `onChange: (value: T) => void`, `options: PickerOption<T>[]` (`{ value, label, shortLabel?, detail?, disabled?, group? }`).
-- `scrub?: boolean` (default `true`): enables horizontal scrub-drag on the trigger. Set `false` for non-ordered action
-  menus (e.g. `+ Add ending…`); desktop vertical pull-down drag still opens the menu for drag-release selection.
-- `wrap?: boolean` (default `false`): wraps around at the ends when scrubbing (used by hours `23 → 00` and minutes
-  `55 → 00`).
-- `stepPx?: number` (default `26`): horizontal drag distance in CSS pixels per step.
+- `value: T`, `onChange: (value: T) => void`, `options: PickerOption<T>[]` (`{ value, label, shortLabel?, leading?, trailing?, detail?, disabled?, group?, title? }`).
+- `scrub?: boolean` (default `true`): enables rolling-drum drag & scroll-wheel on the trigger. Set `false` for
+  non-ordered action menus (e.g. `+ Add ending…`).
+- `wrap?: boolean` (default `false`): wraps around at the ends while scrubbing (used by hours `23 → 00`, minutes
+  `55 → 00`, and `ScopeWheel`).
+- `onScrubStart?` / `onScrub?` / `onScrubEnd?` / `externalG?`: optional continuous scrub hooks for live-morphing
+  surfaces (e.g. `PictureChip`'s photo-layout morph and two-finger pinch).
+- `closeOnSelect?: boolean`: defaults `true` for discrete pickers and `false` when `onScrub` is passed (keeping the
+  stationary menu open to compare options live until clicking the active row, outside, or Escape).
+- `stepPx?: number`: drag distance in CSS pixels per step (defaults `32` vertical / `26` horizontal).
 - `columns?: number`: renders the popover/sheet options as a compact grid (e.g. `columns={6}` for hours `00–23`,
   `columns={4}` for minutes `00–55`, `columns={7}` for day-of-month `1–31`).
-- `variant?: 'box' | 'line'` (default `'box'`): `'box'` for settings and forms (hairline bordered), `'line'` for inline
-  `.mc-field` composer shelves (borderless with bottom hairline on hover/focus).
+- `variant?: 'box' | 'line' | 'chip' | 'ghost'` (default `'box'`): `'box'` for settings/forms, `'line'` for inline
+  `.mc-field` composer shelves, `'chip'` for compact switchers (`PictureChip`, `OrderButton`), `'ghost'` for minimal
+  inline wheels (`ScopeWheel`, `TimerLabel`, `Pairs`).
+- `fitWidth?: boolean`: invisible CSS-grid sizer locks chip width across all options (defaults `true` for `'chip'`).
+- `scrubAxis?: 'auto' | 'vertical'`: `'vertical'` captures vertical touch drags directly (`PictureChip`, `ScopeWheel`);
+  `'auto'` uses horizontal touch scrub on scrollable pages so vertical scrolling stays native.
 - `placeholder?: string`: shown when `value` matches no option (useful for action pickers like `+ Add ending…`).
 - `title?: string`: sheet heading on phone (falls back to `aria-label`).
 - `header?: ComponentChildren` / `footer?: ComponentChildren`: optional custom content inside the popover/sheet (used by

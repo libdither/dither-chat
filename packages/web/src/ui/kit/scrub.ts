@@ -1,21 +1,43 @@
 /**
  * Pure, framework-free math and date/time helpers for the universal design library (`packages/web/src/ui/kit/`).
- * Covered by unit tests in `packages/web/test/kit.test.ts`.
+ * Covered by unit tests in `packages/web/test/kit.test.ts` and `packages/web/test/wheel.test.ts`.
  */
+import type { ComponentChildren } from 'preact';
+export {
+  SLIDE_GIVE,
+  WHEEL_PAD_EDGE,
+  computeDrumFrame,
+  computeDrumGeo,
+  computeStationaryMenuGeo,
+  settleIndex,
+  settleIndexWithWrap,
+  slidePosition,
+  slidePositionWrapped,
+  type DrumGeo,
+  type StationaryMenuGeo,
+  type WheelAnchor,
+  type WheelBounds,
+} from '../../wheel.ts';
 
 export interface PickerOption<T> {
   value: T;
   label: string;
   /** Compact label shown inside the trigger when selected (falls back to `label`). */
   shortLabel?: string;
-  /** Optional secondary line in list menus (not shown in compact grids). */
+  /** Optional leading visual (icon, colour dot, avatar). */
+  leading?: ComponentChildren;
+  /** Optional trailing visual (subtle tag, count, warning sign). */
+  trailing?: ComponentChildren;
+  /** Optional secondary line in list menus (not shown in compact grids or rolling drum). */
   detail?: string;
-  /** Optional section heading before this option in list menus. */
+  /** Optional section/group name; a thin divider is drawn between adjacent groups. */
   group?: string;
+  /** Optional hover tooltip for this option. */
+  title?: string;
   disabled?: boolean;
 }
 
-export type DragKind = 'none' | 'scrub' | 'pulldown';
+type DragKind = 'none' | 'scrub' | 'pulldown';
 
 const SCRUB_THRESHOLD_PX = 7;
 const PULLDOWN_THRESHOLD_PX = 8;

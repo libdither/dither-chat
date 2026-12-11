@@ -18,7 +18,7 @@
   .keep-local {
     color: var(--good);
   }
-  /* Under "Mail": whose mail the views show, as wheels (ScopeWheel): the choice in use, the rest a click or a turn away. */
+  /* Under "Mail": whose mail the views show, as wheels (ScopeWheel): click to open stationary popup, drag/scroll for rolling drum. */
   .scope-wheels {
     display: flex;
     align-items: center;
@@ -31,69 +31,14 @@
     color: var(--text-faint);
     font-size: 12px;
   }
-  .scope-wheel {
-    position: relative;
+  .scope-wheel-wrap {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
-    padding: 1px 6px 1px 4px;
-    border: none;
-    border-radius: 6px;
-    background: none;
-    color: var(--text-faint);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 500;
-    text-align: left;
-    cursor: ns-resize;
-    touch-action: none;
-    user-select: none;
   }
-  .scope-wheel:hover,
-  .scope-wheel:focus-visible {
-    background: var(--bg-hover);
-    color: var(--text);
-  }
-  /* The choice in use sizes the wheel; the reel slides over it in a window one row high. */
-  .scope-cell {
-    position: relative;
+  .scope-wheel {
     min-width: 0;
-    height: 18px;
-    overflow: hidden;
-  }
-  .scope-size {
-    display: flex;
-    visibility: hidden;
-  }
-  .scope-win {
-    position: absolute;
-    inset: 0;
-  }
-  .scope-reel {
-    display: flex;
-    flex-direction: column;
-    transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-  .scope-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 18px;
-    min-width: 0;
-    white-space: nowrap;
-    transition: opacity 0.22s;
-  }
-  .scope-row.dim {
-    opacity: 0;
-  }
-  .scope-reel .scope-row {
-    width: 100%;
-  }
-  .scope-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
   .scope-warn {
     display: inline-flex;
@@ -106,6 +51,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+    color: var(--text-faint);
   }
   .scope-dots > span {
     width: 3px;
@@ -116,19 +62,6 @@
   }
   .scope-dots > span.on {
     opacity: 1;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .scope-reel,
-    .scope-row {
-      transition: none;
-    }
-  }
-  @media (pointer: coarse) {
-    .scope-wheel::after {
-      content: '';
-      position: absolute;
-      inset: -10px -4px;
-    }
   }
   .mail-list {
     display: flex;

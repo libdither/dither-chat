@@ -20,9 +20,10 @@ import { convLabel, identityName, netColor, netName, selfNameParts, visibleAccou
 import { phone } from '../phone.ts';
 import { selfDisplayState } from '../selfdisplay.ts';
 import { api, db, go, isSelfIdentity, metaRev, pref, setPrefs, timelineKey, timelines } from '../state.ts';
-import { Avatar, Count, FromChips, Menu, NetBadge, NetGlyph } from './bits.tsx';
+import { Avatar, Count, FromChips, NetBadge, NetGlyph } from './bits.tsx';
 import { TimerLabel } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
+import { LazyPicker } from './kit/lazy.tsx';
 import { cameFrom, live, picked } from '../pairpick.ts';
 
 // ------------------------------------------------------------------ pairs
@@ -245,35 +246,20 @@ function Token({ label, options, onPick, picture }: { label: string; options: { 
         <Icon name="repeat" size={10} class="pair-token-hint" />
       </button>
     );
+  const curId = (cur >= 0 ? options[cur] : options[0])?.id ?? '';
   return (
-    <Menu
-      up
-      trigger={(toggle) => (
-        <button class="pair-token" data-track="send through" title="Choose" onClick={toggle} aria-haspopup="menu">
-          {picture}
-          {label}
-          <Icon name="chevronDown" size={10} class="pair-token-hint" />
-        </button>
-      )}
-    >
-      {(close) => (
-        <div class="level-menu pair-menu">
-          {options.map((o) => (
-            <button
-              class={`menu-item ${o.label === label ? 'on' : ''}`}
-              data-track="send through (choice)"
-              onClick={() => {
-                onPick(o.id);
-                close();
-              }}
-            >
-              {o.picture}
-              {o.label}
-            </button>
-          ))}
-        </div>
-      )}
-    </Menu>
+    <LazyPicker
+      value={curId}
+      options={options.map((o) => ({ value: o.id, label: o.label, leading: o.picture }))}
+      onChange={onPick}
+      variant="ghost"
+      scrubAxis="vertical"
+      indicator="caret"
+      class="pair-token"
+      data-track="send through"
+      title="Choose"
+      aria-label={`Send through: ${label}`}
+    />
   );
 }
 

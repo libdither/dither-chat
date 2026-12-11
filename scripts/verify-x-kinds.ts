@@ -247,7 +247,7 @@ try {
   await tap('.compose-poll-length .kit-trigger');
   await page.until(`document.querySelectorAll('.kit-pop .kit-opt').length === 7`, 5000);
   const lengths = await page.eval<string[]>(`[...document.querySelectorAll('.kit-pop .kit-opt-lbl')].map((o) => o.textContent.trim())`);
-  await tap('.compose-poll-length .kit-trigger');
+  await tap('.kit-pop .kit-opt[aria-selected="true"]');
   await page.until(`!document.querySelector('.kit-pop')`, 5000);
   const formAt = await page.eval<any>(`({ limit: document.querySelector('.compose-poll-limit').textContent.trim(), length: document.querySelector('.compose-poll-length .kit-trigger-lbl').textContent.trim(), pics: document.querySelector('.feed-composer button[aria-label="Add pictures"]').disabled, sched: document.querySelector('.feed-composer button[aria-label="Schedule"]').disabled, max: document.querySelector('.compose-poll-row input').maxLength, send: document.querySelector('.feed-composer .compose-send').disabled })`);
   formAt.lengths = lengths;
