@@ -319,6 +319,7 @@ function RequestCard({
  * Clicking toggles expanded details in place (or full RequestCard for open spam / moderator-only requests).
  */
 function CollapsedRequestRow({ r, focused, onAnswered }: { r: P.RequestView; focused: boolean; onAnswered: (r: P.RequestView, a: P.RequestAnswer) => void }) {
+  rev.value;
   const [open, setOpen] = useState(focused);
   useEffect(() => {
     if (focused) setOpen(true);
