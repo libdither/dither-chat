@@ -159,3 +159,58 @@ export function href(r: Route): string {
   }
 }
 
+interface RouteTitleLookup {
+  conv?: (id: string) => { title: string; icon: string } | undefined;
+  convTitle?: (id: string) => string;
+  person?: (id: string) => string | undefined;
+  space?: (id: string) => string | undefined;
+  folder?: (id: string) => string | undefined;
+}
+
+/** Title and icon for the desktop title bar (ui/TitleBar.tsx) and document.title. Pure, so tests can cover every route. */
+export function routeTitle(r: Route, lookup: RouteTitleLookup = {}): { title: string; icon: string } {
+  const conv = 'conv' in r && r.conv ? lookup.conv?.(r.conv) : undefined;
+  if (conv) return conv;
+  const person = 'person' in r && r.person ? lookup.person?.(r.person) : undefined;
+  if (person) return { title: person, icon: 'user' };
+  switch (r.view) {
+    case 'space':
+      return { title: lookup.space?.(r.space) ?? 'Server', icon: 'layers' };
+    case 'folder':
+      return { title: lookup.folder?.(r.folder) ?? 'Folder', icon: 'folder' };
+    case 'profile':
+      if (r.conv) return { title: lookup.convTitle?.(r.conv) ?? 'Conversation', icon: 'info' };
+      if (r.space) return { title: lookup.space?.(r.space) ?? 'Server', icon: 'info' };
+      return { title: 'People', icon: 'users' };
+    case 'people':
+      return { title: 'People', icon: 'users' };
+    case 'spaces':
+    case 'directory':
+      return { title: 'All communities', icon: 'grid' };
+    case 'accounts':
+      return { title: 'Accounts', icon: 'power' };
+    case 'settings':
+      return { title: 'Settings', icon: 'settings' };
+    case 'search':
+      return { title: 'Search', icon: 'search' };
+    case 'calendar':
+      return { title: 'Calendar', icon: 'calendar' };
+    case 'feed':
+      return { title: 'Feed', icon: 'rss' };
+    case 'foryou':
+      return { title: 'For you', icon: 'sparkles' };
+    case 'model':
+      return { title: 'How it sorts', icon: 'sparkles' };
+    case 'attention':
+      return { title: 'Your attention', icon: 'activity' };
+    case 'requests':
+      return { title: 'Requests', icon: 'userPlus' };
+    case 'notices':
+      return { title: 'Notices', icon: 'bell' };
+    case 'calibration':
+      return { title: 'Notification calibration', icon: 'bell' };
+    case 'inbox':
+      return { title: 'Inbox', icon: 'inbox' };
+  }
+}
+

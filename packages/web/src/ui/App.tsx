@@ -1,8 +1,10 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { effect, untracked } from '@preact/signals';
-import { chatPersonOf, convsUnder, firstChannel, rootCommunity, totalUnread } from '../model.ts';
+import { chatPersonOf, convsUnder, firstChannel, liveRules, rootCommunity, totalUnread } from '../model.ts';
 import { adoptOpened, api, back, connected, db, firstLoad, go, href, loaded, pref, previousRoute, readProgress, refresh, rev, route, setListUnder, setRouteFill, type Route } from '../state.ts';
+import { deviceId } from '../activity.ts';
+import { android } from '../android.ts';
 import { AppErrorBoundary, PaneErrorBoundary } from './ErrorBoundary.tsx';
 import { installEscape } from '../escape.ts';
 import { isPage, isTabRoot, listKey, listToWrite, ownList, restAfter, wayBack, type Places } from '../pages.ts';
@@ -32,7 +34,7 @@ import { FrozenLayerLazy } from './FrozenPartsLazy.tsx';
 import { Rail } from './Rail.tsx';
 import { TitleBar } from './TitleBar.tsx';
 import { FindShortcut, SearchPane } from './SearchLazy.tsx';
-import { SECTIONS } from './settingsSections.ts';
+import { activeSettingsSection, visibleDeviceRules, visibleSections } from './settingsSections.ts';
 import { surfaceShown } from '../surfaces.ts';
 import { lazyPane, preloadPanes, whenTouched } from './LazyPane.tsx';
 import { showSection } from './bits.tsx';
@@ -204,6 +206,13 @@ function sidebarFor(r: Route, onAdd: () => void): ComponentChildren {
 }
 
 function SettingsNav() {
+  rev.value;
+  const active = route.value.view === 'settings' ? activeSettingsSection.value : null;
+  const sections = visibleSections({
+    hasDevices: visibleDeviceRules(db.devices, deviceId()),
+    hasOverrides: liveRules().some((r) => r.scope !== 'keyword'),
+    hasDesk: !android,
+  });
   return (
     <>
       <header class="side-head">
@@ -211,11 +220,21 @@ function SettingsNav() {
         <span class="side-sub">Rules, triage and appearance</span>
       </header>
       <div class="side-scroll">
-        {SECTIONS.map(([t, i, id]) => (
-          <button class="settings-nav-item" data-track={`settings: section ${t}`} onClick={() => showSection(id)}>
-            <Icon name={i} size={16} /> {t}
-          </button>
-        ))}
+        {sections.map(([t, i, id]) => {
+          const isActive = active === id;
+          return (
+            <button
+              key={id}
+              class={`settings-nav-item ${isActive ? 'active' : ''}`}
+              aria-current={isActive ? 'location' : undefined}
+              data-section={id}
+              data-track={`settings: section ${t}`}
+              onClick={() => showSection(id)}
+            >
+              <Icon name={i} size={16} /> {t}
+            </button>
+          );
+        })}
         <button class="settings-nav-item" data-track="settings: section Accounts" onClick={() => go({ view: 'accounts' })}>
           <Icon name="power" size={16} /> Accounts
         </button>
