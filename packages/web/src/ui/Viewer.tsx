@@ -26,7 +26,8 @@
 import type { FunctionComponent } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { languageOf } from '@dither-chat/protocol';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { signal, type Signal } from '@preact/signals';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { android } from '../android.ts';
 import { desk } from '../desk.ts';
 import { asLabel, formatLine, formLabel, hubMedia, mediaFormat, type MediaFormat } from '../download.ts';
@@ -39,6 +40,7 @@ import { openMenu } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
 import { Video } from './Video.tsx';
+import { canZoomIn, canZoomOut, retryImageUrl, shouldDismissBackdrop, zoomPercent } from './viewer-helpers.ts';
 import './Viewer.css';
 
 import { viewer, type ViewerChoice, type ViewerImage } from '../viewer.ts';
@@ -72,9 +74,49 @@ const VIEWS: Partial<Record<P.FileKind, () => Promise<{ default: FileView }>>> =
 };
 const loadedViews = new Map<P.FileKind, FileView>();
 
+const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+
+/** Moves keyboard focus into a modal viewer on mount, wraps Tab while it is the top layer, and restores focus on close. */
+function useDialogFocus(root: { current: HTMLElement | null }, isTop: () => boolean) {
+  useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    root.current?.focus({ preventScroll: true });
+    const onTab = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !root.current || !isTop()) return;
+      const list = [...root.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+      if (!list.length) {
+        e.preventDefault();
+        root.current.focus({ preventScroll: true });
+        return;
+      }
+      const cur = document.activeElement as HTMLElement | null;
+      const idx = cur ? list.indexOf(cur) : -1;
+      if (e.shiftKey) {
+        if (idx <= 0) {
+          e.preventDefault();
+          list[list.length - 1]!.focus();
+        }
+      } else if (idx === -1) {
+        e.preventDefault();
+        list[0]!.focus();
+      } else if (idx === list.length - 1) {
+        e.preventDefault();
+        list[0]!.focus();
+      }
+    };
+    window.addEventListener('keydown', onTab);
+    return () => {
+      window.removeEventListener('keydown', onTab);
+      if (prev && prev.isConnected) prev.focus({ preventScroll: true });
+    };
+  }, []);
+}
+
 function FileBox({ att }: { att: FileSource }) {
   const close = () => (fileViewer.value = null);
-  useLayer(close);
+  const card = useRef<HTMLDivElement>(null);
+  const layerId = useLayer(close, card);
+  useDialogFocus(card, () => isTopLayer(layerId.current));
   // Not looked at by the hub yet: it looks now (its infoUrl), and the viewer waits for the answer.
   const [info, setInfo] = useState<P.FileInfo | null>(att.info ?? null);
   const [asked, setAsked] = useState(!!att.info || !att.infoUrl);
@@ -109,7 +151,7 @@ function FileBox({ att }: { att: FileSource }) {
       onPointerDown={(e) => (pressedOutside.current = e.target === e.currentTarget)}
       onClick={(e) => pressedOutside.current && e.target === e.currentTarget && close()}
     >
-      <div class="fviewer-card" role="dialog" aria-modal="true" aria-label={name}>
+      <div class="fviewer-card" ref={card} tabIndex={-1} role="dialog" aria-modal="true" aria-label={name}>
       <div class="fviewer-bar">
         <Icon name={fileIcon(kind, info?.language)} size={20} />
         <span class="fviewer-name">
@@ -204,9 +246,59 @@ const EASE_MS = 45;
 /** Kept clear at the top and the bottom while choosing a picture, for the bar and the row of pictures. */
 const PICKS_H = 136;
 
+interface ZoomReadout {
+  pct: number;
+  out: boolean;
+  atMax: boolean;
+}
+
+/** Isolated zoom pill reading a signal so pinch/wheel zoom updates never re-render ViewerBox or its <img>. */
+function ZoomControls({
+  zoom,
+  disabled,
+  onOut,
+  onReset,
+  onIn,
+}: {
+  zoom: Signal<ZoomReadout>;
+  disabled: boolean;
+  onOut: () => void;
+  onReset: () => void;
+  onIn: () => void;
+}) {
+  const z = zoom.value;
+  return (
+    <div class="viewer-zoom" role="group" aria-label="Zoom controls">
+      <button type="button" class="viewer-zoom-btn" disabled={disabled || !z.out} onClick={onOut} aria-label="Zoom out" title="Zoom out (−)">
+        <Icon name="minus" size={16} />
+      </button>
+      <button
+        type="button"
+        class="viewer-zoom-pct"
+        disabled={disabled}
+        onClick={onReset}
+        aria-label={`Reset zoom (${z.pct}%)`}
+        title={z.pct === 100 ? 'Zoom 100% (0 to reset)' : 'Reset zoom to 100% (0)'}
+      >
+        {z.pct}%
+      </button>
+      <button type="button" class="viewer-zoom-btn" disabled={disabled || z.atMax} onClick={onIn} aria-label="Zoom in" title="Zoom in (+)">
+        <Icon name="plus" size={16} />
+      </button>
+    </div>
+  );
+}
+
 function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: number; choose?: ViewerChoice }) {
   const [i, setI] = useState(start);
   const img = images[i];
+  const [attempt, setAttempt] = useState(0);
+  const loadKey = `${img.url}#${attempt}`;
+  const [loadState, setLoadState] = useState<{ key: string; state: 'loading' | 'loaded' | 'failed' }>({ key: loadKey, state: 'loading' });
+  const status = loadState.key === loadKey ? loadState.state : 'loading';
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const zoomSignal = useMemo(() => signal<ZoomReadout>({ pct: 100, out: false, atMax: false }), []);
   // The picture in use, moved once the hub has the new choice.
   const [on, setOn] = useState(choose?.on ?? -1);
   const [saving, setSaving] = useState(false);
@@ -233,6 +325,7 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
   const z = useRef({ s: 1, x: 0, y: 0 });
   const close = () => (viewer.value = null);
   const layerId = useLayer(close, root);
+  useDialogFocus(root, () => isTopLayer(layerId.current));
 
   const fitted = () => {
     const el = pic.current;
@@ -286,8 +379,14 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
   /** Where the wheel is taking the zoom, and about which point. */
   const wheelTo = useRef<{ s: number; px: number; py: number } | null>(null);
   useEffect(() => halt, []);
+  const syncZoom = (s: number) => {
+    const next: ZoomReadout = { pct: zoomPercent(s), out: canZoomOut(s), atMax: !canZoomIn(s, top()) };
+    const cur = zoomSignal.peek();
+    if (cur.pct !== next.pct || cur.out !== next.out || cur.atMax !== next.atMax) zoomSignal.value = next;
+  };
   const show = (t: { s: number; x: number; y: number }, ms = 0, extra = '') => {
     z.current = t;
+    syncZoom(t.s);
     const el = pic.current;
     if (!el) return;
     el.style.transition = ms ? `transform ${ms}ms cubic-bezier(.2,.8,.2,1)` : 'none';
@@ -304,19 +403,48 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
     const y = py - cy - ((py - cy - cur.y) * ns) / cur.s;
     show(clamp(ns, x, y), ms);
   };
+  const stepZoom = (factor: number) => {
+    if (statusRef.current !== 'loaded') return;
+    halt();
+    wheelTo.current = null;
+    const ms = reducedMotion() ? 0 : 160;
+    zoomAt(z.current.s * factor, innerWidth / 2, innerHeight / 2, ms);
+  };
+  const resetZoom = () => {
+    if (statusRef.current !== 'loaded') return;
+    halt();
+    wheelTo.current = null;
+    show({ s: 1, x: 0, y: 0 }, reducedMotion() ? 0 : 160);
+  };
   const page = (d: number) => {
     const n = i + d;
     if (n < 0 || n >= images.length) return;
+    setAttempt(0);
     setI(n);
+  };
+  const retry = () => {
+    const nextAttempt = attempt + 1;
+    setAttempt(nextAttempt);
+    setLoadState({ key: `${img.url}#${nextAttempt}`, state: 'loading' });
   };
   useLayoutEffect(() => {
     halt();
     wheelTo.current = null;
     layout();
     show({ s: 1, x: 0, y: 0 });
+    const el = pic.current;
+    if (el?.complete) {
+      if (el.naturalWidth > 0) {
+        statusRef.current = 'loaded';
+        setLoadState({ key: loadKey, state: 'loaded' });
+      } else if (el.currentSrc) {
+        statusRef.current = 'failed';
+        setLoadState({ key: loadKey, state: 'failed' });
+      }
+    }
     // Choosing among more pictures than the row has room for: the one in view is kept in it.
     root.current?.querySelector('.viewer-thumb.at')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [i]);
+  }, [loadKey]);
   // A turned phone or a resized window: fitted again, the zoom kept within the new edges.
   useEffect(() => {
     const r = () => {
@@ -335,6 +463,7 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
       if (e.key === 'ArrowRight') page(1);
       const ms = reducedMotion() ? 0 : 160;
       if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '0') {
+        if (statusRef.current !== 'loaded') return;
         halt();
         wheelTo.current = null;
       }
@@ -360,6 +489,7 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
     let trail: { x: number; y: number; t: number }[] = [];
     let lastTap = { t: 0, x: 0, y: 0 };
     let moved = false;
+    let pinched = false;
     let onImage = false;
     const backdrop = (p: number) => el.style.setProperty('--viewer-bg', String(p));
     // A layer of its own only while a finger or the mouse moves it: a picture kept on one is drawn once at its fitted
@@ -386,7 +516,7 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
     };
 
     const down = (e: PointerEvent) => {
-      if ((e.target as HTMLElement).closest('.viewer-bar, .viewer-nav, .viewer-picks')) return;
+      if ((e.target as HTMLElement).closest('.viewer-bar, .viewer-nav, .viewer-picks, .viewer-error')) return;
       el.setPointerCapture(e.pointerId);
       halt();
       wheelTo.current = null;
@@ -394,13 +524,16 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       base = z.current;
       if (pts.size === 2) {
+        if (statusRef.current !== 'loaded') return;
         const [a, b] = [...pts.values()];
         pinch0 = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
         mode = 'pinch';
+        pinched = true;
       } else if (pts.size === 1) {
         start = { x: e.clientX, y: e.clientY };
         mode = null;
         moved = false;
+        pinched = false;
         onImage = e.target === pic.current;
         samples = [{ x: e.clientY, t: performance.now() }];
         trail = [{ x: e.clientX, y: e.clientY, t: performance.now() }];
@@ -519,11 +652,27 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
           show({ s: 1, x: -d * innerWidth, y: 0 }, ms);
           setTimeout(() => page(d), ms);
         } else show({ s: 1, x: 0, y: 0 }, motion ? 0 : 200);
-      } else if (!moved && e.pointerType === 'mouse' && !onImage) close();
-      else if (!moved) {
-        // A tap. Two quick ones zoom in on that spot, or back out.
+      } else if (!moved) {
+        // A tap. Two quick ones on the image zoom in on that spot, or back out; a single backdrop tap dismisses.
         const now = performance.now();
-        if (now - lastTap.t < 300 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) {
+        const isDoubleTap =
+          e.type !== 'pointercancel' &&
+          statusRef.current === 'loaded' &&
+          now - lastTap.t < 300 &&
+          Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30;
+        if (
+          shouldDismissBackdrop({
+            moved,
+            pinched,
+            canceled: e.type === 'pointercancel',
+            onImage,
+            pointerType: e.pointerType,
+            scale: z.current.s,
+            isDoubleTap,
+          })
+        ) {
+          close();
+        } else if (isDoubleTap && onImage) {
           if (z.current.s > 1.01) show({ s: 1, x: 0, y: 0 }, motion ? 0 : 220);
           else {
             // A long screenshot or a wide panorama fills the screen the other way; anything else zooms 2.5 times.
@@ -532,9 +681,14 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
             zoomAt(fill > 1.25 ? fill : 2.5, e.clientX, e.clientY, motion ? 0 : 220);
           }
           lastTap = { t: 0, x: 0, y: 0 };
-        } else lastTap = { t: now, x: e.clientX, y: e.clientY };
+        } else if (e.type !== 'pointercancel' && onImage) {
+          lastTap = { t: now, x: e.clientX, y: e.clientY };
+        } else {
+          lastTap = { t: 0, x: 0, y: 0 };
+        }
       }
       mode = null;
+      pinched = false;
     };
     /** Wheel events from a touchpad until then: a stream keeps its kind, momentum and all. */
     let padUntil = 0;
@@ -549,6 +703,7 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
     };
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
+      if (statusRef.current !== 'loaded') return;
       // deltaMode read first: Firefox then keeps a mouse wheel in lines, which count as 40 px; pages as a screen.
       const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? innerHeight : 1;
       const dx = e.deltaX * unit;
@@ -610,6 +765,7 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
     };
     const gChange = (e: Event) => {
       e.preventDefault();
+      if (statusRef.current !== 'loaded') return;
       const ge = e as Event & { scale: number; clientX: number; clientY: number };
       const cur = z.current;
       const ns = Math.min(top(), Math.max(1, g0 * ge.scale));
@@ -632,7 +788,7 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
   }, [i]);
 
   return (
-    <div class="viewer" ref={root} role="dialog" aria-modal="true" aria-label={img.name ?? 'Image'}>
+    <div class="viewer viewer-dialog" ref={root} tabIndex={-1} role="dialog" aria-modal="true" aria-label={img.name ?? 'Image'}>
       <div class="viewer-bar">
         <span class="viewer-name">
           <span>
@@ -641,6 +797,7 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
           </span>
           {img.detail ? <small class="viewer-format">{img.detail}</small> : format && format.url === img.url && <small class="viewer-format">{formatLine(format.f)}</small>}
         </span>
+        <ZoomControls zoom={zoomSignal} disabled={status !== 'loaded'} onOut={() => stepZoom(1 / 1.5)} onReset={resetZoom} onIn={() => stepZoom(1.5)} />
         <button class="icon-btn" onClick={() => save(img.url, img.name)} aria-label="Download" title={format?.url === img.url && formLabel(format.f.type) ? `Download the ${formLabel(format.f.type)} as it came` : 'Download'}>
           <Icon name="download" size={20} />
         </button>
@@ -661,11 +818,48 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
           <Icon name="x" size={22} />
         </button>
       </div>
-      <img ref={pic} class="viewer-img" src={img.url} alt={img.name ?? ''} draggable={false} onLoad={() => {
-        layout();
-        const t = z.current;
-        show(clamp(t.s, t.x, t.y));
-      }} />
+      {status !== 'failed' && (
+        <img
+          key={loadKey}
+          ref={pic}
+          class={`viewer-img${status === 'loading' ? ' is-loading' : ''}`}
+          src={retryImageUrl(img.url, attempt)}
+          alt={img.name ?? ''}
+          draggable={false}
+          onLoad={() => {
+            statusRef.current = 'loaded';
+            setLoadState({ key: loadKey, state: 'loaded' });
+            layout();
+            const t = z.current;
+            show(clamp(t.s, t.x, t.y));
+          }}
+          onError={() => {
+            halt();
+            wheelTo.current = null;
+            statusRef.current = 'failed';
+            setLoadState({ key: loadKey, state: 'failed' });
+          }}
+        />
+      )}
+      {status === 'loading' && (
+        <div class="viewer-state" role="status" aria-live="polite">
+          <Loading label="Loading image…" />
+        </div>
+      )}
+      {status === 'failed' && (
+        <div class="viewer-error" role="alert">
+          <Icon name="alert" size={28} />
+          <p>Couldn't load image</p>
+          <div class="viewer-error-actions">
+            <button type="button" class="viewer-error-btn primary" onClick={retry}>
+              Retry
+            </button>
+            <button type="button" class="viewer-error-btn" onClick={() => save(img.url, img.name)}>
+              Download
+            </button>
+          </div>
+        </div>
+      )}
       {images.length > 1 && i > 0 && (
         <button class="viewer-nav prev" onClick={() => page(-1)} aria-label="Previous image">
           <Icon name="chevronLeft" size={22} />

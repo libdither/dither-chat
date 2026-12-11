@@ -1,6 +1,10 @@
 /* Image viewer and file viewer lightbox shell (ui/Viewer.tsx). */
 
 @layer overlays {
+  .viewer-dialog:focus,
+  .fviewer-card:focus {
+    outline: none;
+  }
   .viewer-img {
     /* Sized to fit by Viewer.tsx (layout): in this grid a percentage max-height does not hold. Kept on a layer of its
        own only while it moves, so it is drawn sharp at the zoom it stops at. */
@@ -10,8 +14,113 @@
     -webkit-user-drag: none;
     cursor: zoom-in;
   }
+  .viewer-img.is-loading {
+    opacity: 0;
+    pointer-events: none;
+  }
   .viewer[data-zoomed] .viewer-img {
     cursor: grab;
+  }
+  .viewer-state {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    color: #fff;
+  }
+  .viewer-state .loading-label {
+    color: rgb(255 255 255 / 0.78);
+  }
+  .viewer-error {
+    position: relative;
+    z-index: var(--z-base);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 24px 28px;
+    max-width: min(320px, calc(100vw - 32px));
+    border-radius: 14px;
+    background: rgb(255 255 255 / 0.08);
+    border: 1px solid rgb(255 255 255 / 0.14);
+    color: #fff;
+    text-align: center;
+  }
+  .viewer-error p {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .viewer-error-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .viewer-error-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    padding: 0 16px;
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-weight: 600;
+    background: rgb(255 255 255 / 0.14);
+    color: #fff;
+  }
+  .viewer-error-btn:hover {
+    background: rgb(255 255 255 / 0.22);
+  }
+  .viewer-error-btn.primary {
+    background: var(--accent-fill);
+    color: var(--on-accent);
+  }
+  .viewer-zoom {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    margin-right: 4px;
+    border-radius: var(--radius);
+    background: rgb(255 255 255 / 0.1);
+    border: 1px solid rgb(255 255 255 / 0.14);
+  }
+  .viewer-zoom-btn,
+  .viewer-zoom-pct {
+    display: grid;
+    place-items: center;
+    height: 30px;
+    color: #fff;
+    border-radius: var(--radius-sm);
+  }
+  .viewer-zoom-btn {
+    width: 30px;
+  }
+  .viewer-zoom-pct {
+    min-width: 46px;
+    padding: 0 6px;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .viewer-zoom-btn:hover:not(:disabled),
+  .viewer-zoom-pct:hover:not(:disabled) {
+    background: rgb(255 255 255 / 0.16);
+  }
+  .viewer-zoom-btn:disabled,
+  .viewer-zoom-pct:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  @media (hover: none) and (pointer: coarse) {
+    .viewer-zoom-btn,
+    .viewer-zoom-pct {
+      height: 36px;
+    }
+    .viewer-zoom-btn {
+      width: 36px;
+    }
   }
   .viewer-bar .icon-btn {
     color: #fff;
