@@ -6,6 +6,8 @@
 import { useEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { BAND_NAME, BAND_RANGE, formatEstTime, LOUD_BANDS, LOUDER_WAITS, LOUDER_WHY, QUIETER_WAITS, QUIETER_WHY, WAIT_LABEL, WHY_LABEL } from '@dither-chat/protocol';
+import { osIdleStatus } from '../deskpresence.ts';
+import { enableOsIdle } from '../osidle.ts';
 import { answer, attnState, fetchLoudness, forgetLearned, loadAttention, sendWhy, setAttentionPrefs, whyAsk } from '../loudness.ts';
 import { go } from '../state.ts';
 import { showSection } from './bits.tsx';
@@ -226,9 +228,27 @@ export function LoudnessSettings() {
         <input type="checkbox" checked={p.computerFirst} onChange={(e) => set({ computerFirst: (e.target as HTMLInputElement).checked })} />
         <span>
           <b>The computer comes first</b>
-          <small>While a computer is in use, the phone stays silent for most things, and a chat open and read there sends nothing.</small>
+          <small>While a computer is open and in use, the phone stays silent (desktop notifications still show), and a chat open and read there sends nothing.</small>
         </span>
       </label>
+      {p.computerFirst && osIdleStatus.value !== 'unsupported' && (
+        <div class="loud-idle" data-os-idle={osIdleStatus.value}>
+          {osIdleStatus.value === 'prompt' ? (
+            <>
+              <small>Also keep the phone silent while this tab is in the background by checking whether this computer is active or locked.</small>
+              <button class="btn" type="button" data-track="loud enable os idle" onClick={() => void enableOsIdle()}>
+                Detect activity in other apps
+              </button>
+            </>
+          ) : osIdleStatus.value === 'granted' ? (
+            <small>Detecting activity in other apps and screen lock on this computer.</small>
+          ) : osIdleStatus.value === 'denied' ? (
+            <small>Activity detection is blocked in this browser's site settings; falling back to visible or recently used tabs.</small>
+          ) : (
+            <small>Could not start activity detection here; falling back to visible or recently used tabs.</small>
+          )}
+        </div>
+      )}
       <b>Ask me</b>
       <small>
         Notifications worth asking about open on the Notification calibration page, never in your way: Sound, Show or Inbox, when you get to them. Your answers teach it most.{' '}

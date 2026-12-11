@@ -527,3 +527,57 @@ export function pruneLocalVisitedSpaces(
   }
   return dropped;
 }
+
+/** Diff rule lists to determine which narrow conversation/space targets or broad scopes changed. */
+export function diffRules(prev: readonly P.RuleView[], next: readonly P.RuleView[]) {
+  const toMap = (rs: readonly P.RuleView[]) => {
+    const m = new Map<string, P.RuleView>();
+    for (const r of rs) if (r.level !== 'smart') m.set(`${r.scope}|${r.target ?? ''}`, r);
+    return m;
+  };
+  const a = toMap(prev);
+  const b = toMap(next);
+  const convs: string[] = [];
+  const spaces: string[] = [];
+  let broad = false;
+  let any = prev.length !== next.length;
+  const record = (r: P.RuleView) => {
+    any = true;
+    if (r.scope === 'conversation' && r.target) convs.push(r.target);
+    else if (r.scope === 'space' && r.target) spaces.push(r.target);
+    else if (r.scope === 'account' || r.scope === 'network' || r.scope === 'global') broad = true;
+  };
+  for (const [k, r] of a) {
+    const o = b.get(k);
+    if (!o || o.level !== r.level) record(r);
+  }
+  for (const [k, r] of b) {
+    const o = a.get(k);
+    if (!o || o.level !== r.level) record(r);
+  }
+  if (!any && prev.some((r, i) => next[i]?.id !== r.id || next[i]?.level !== r.level || next[i]?.scope !== r.scope || next[i]?.target !== r.target)) any = true;
+  return { any, convs, spaces, broad };
+}
+
+/** Optimistically apply a rule change for `(scope, target)`, returning the new list and the removed rules for rollback. */
+export function withRule(
+  rules: readonly P.RuleView[],
+  scope: P.NotifyScope,
+  target: string | null,
+  level: P.RuleLevel | null,
+  id = 'opt-' + Math.random().toString(36).slice(2),
+  now = Date.now(),
+): { next: P.RuleView[]; prev: P.RuleView[] } {
+  const norm = target ?? null;
+  const matches = (r: P.RuleView) => r.scope === scope && (r.target ?? null) === norm;
+  const prev = rules.filter(matches);
+  const kept = rules.filter((r) => !matches(r));
+  const next = level !== null ? [...kept, { id, scope, target: norm, level, createdAt: now }] : kept;
+  return { next, prev };
+}
+
+/** Roll back an optimistic rule change for `(scope, target)` without disturbing rules changed for other targets. */
+export function restoreRule(rules: readonly P.RuleView[], scope: P.NotifyScope, target: string | null, prev: readonly P.RuleView[]): P.RuleView[] {
+  const norm = target ?? null;
+  return [...rules.filter((r) => !(r.scope === scope && (r.target ?? null) === norm)), ...prev];
+}

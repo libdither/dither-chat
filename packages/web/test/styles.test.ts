@@ -201,3 +201,37 @@ test('check-css reports an explicit expansion-overflow violation when :is()/:whe
     { kind: 'expansion-overflow', selector: hiddenForeign, branch: hiddenForeign, classes: [] },
   ]);
 });
+
+test('inbox clarity and phone ergonomics rules stay intact in styles.css', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  // Phone bottom-nav badge keeps a non-pill 9px radius and never wraps multi-digit counts under overflow-wrap: anywhere.
+  const tabBadge = css.match(/\.tab-badge\s*\{([^}]*)\}/)?.[1] ?? '';
+  expect(tabBadge).toContain('white-space: nowrap');
+  expect(tabBadge).toContain('display: inline-flex');
+  expect(tabBadge).toMatch(/min-width:\s*20px/);
+  expect(tabBadge).toMatch(/border-radius:\s*9px/);
+
+  // .row-preview and single-line conversation titles must be block containers so text-overflow: ellipsis works cleanly.
+  const rowPreview = css.match(/\n[ \t]*\.row-preview\s*\{([^}]*)\}/)?.[1] ?? '';
+  expect(rowPreview).toContain('display: block');
+  expect(rowPreview).toContain('text-overflow: ellipsis');
+  expect(rowPreview).not.toContain('display: flex');
+  const convTitle = css.match(/\.conv-row:not\(\.place-row\)\s+\.row-title\s*\{([^}]*)\}/)?.[1] ?? '';
+  expect(convTitle).toContain('display: block');
+
+  // Raw confidence percentages stay in tooltips/aria/menus, not drawn inline after the owed age.
+  expect(css).not.toMatch(/\.row-owed\[data-p\]::after/);
+
+  // Phone rail hides entries duplicated by the bottom tab bar (must live in @layer components to override .rail-item).
+  const componentsLayer = css.slice(css.indexOf('@layer components {'));
+  expect(componentsLayer).toContain('.app > .rail .rail-tab');
+
+  // Phone/touch owed marks have finger-sized separated targets, while unset rows keep keyboard/SR access (never display: none).
+  expect(css).not.toMatch(/\.inbox-row\.can-need\s*>\s*\.row-mark\s*\{[^}]*display:\s*none/);
+  const touchCanNeed = css.match(/\.inbox-row\.can-need\s*>\s*\.row-mark:not\(:focus-visible\)\s*\{([^}]*)\}/)?.[1] ?? '';
+  expect(touchCanNeed).toContain('clip-path: inset(50%)');
+  expect(touchCanNeed).toContain('pointer-events: none');
+  const phoneMark = css.match(/\.inbox-row\.owes\s*>\s*\.row-mark\s*\{([^}]*)\}/)?.[1] ?? '';
+  expect(phoneMark).toMatch(/min-width:\s*44px/);
+  expect(phoneMark).toMatch(/min-height:\s*40px/);
+});

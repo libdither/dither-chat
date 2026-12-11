@@ -239,10 +239,10 @@ keeps "70%" meaning about 70 in 100. It is kept in `meta` (`needs_model`); a fit
 table's chance. While scoring, an open turn younger than 3 days reads its messages once (again when a message
 arrives). "Reply needed" holds the chance at 1, "No reply needed" settles the turn (below); mail uses the table alone.
 
-**Shown.** Each inbox row that owes a reply carries the chance (`needsReply`, to 5 points) beside its ↩: faint after
-the age, and as the ↩'s tooltip, "Likely needs a reply: 70%" (from 50%) or "May need a reply: 30%". The owed reason
-ends with the same words, so the row's tooltip and its menu's "Why it's here" say it too. A held "Reply needed" shows
-no percentage.
+**Shown.** Each inbox row that owes a reply shows its clean ↩ and age inline, and carries the chance (`needsReply`, to
+5 points) in the ↩'s tooltip and `aria-label` ("Likely needs a reply: 70%" from 50%, or "May need a reply: 30%"), as well
+as at the end of the owed reason in the row's tooltip and its menu's "Why it's here". A held "Reply needed" carries no
+percentage.
 
 **Expected time (`timecost.ts`).** Every inbox row that needs you also carries `estMin` — the Empirical-Bayes expected
 attention duration (read time plus `needsReply` times extra reply time, hierarchically shrunk from shape → person-graph
@@ -302,10 +302,11 @@ the chat are things a model may learn from later, not rules a mark sets.
   needed"; a click marks the row without opening the chat. A row with no ↩ shows a faint ↩ in the same place while the
   pointer is on it, "Reply needed". A held row shows its ↩, so a click on it lets the hold go ("No reply needed"). The
   button sits beside the row's own button, so Tab reaches it from the row and a screen reader names it.
-- **On a phone**, the same button lies unseen over the ↩ the row draws, so a tap on the ↩ is "No reply needed". A row
-  with no ↩ has no Reply needed on a phone; its button is there for a screen reader, out of sight. Rows are not swiped
-  (from 2026-11-13 to 11-14 a left swipe marked them): a left swipe on the list is the pager's, bringing back the page
-  peeking at the edge.
+- **On a phone**, an owed row's ↩ is a separated, finger-sized button beside the row, so tapping the row opens the chat
+  and tapping the button marks "No reply needed". On touch-only screens, a row with no ↩ keeps its Reply needed button
+  out of sight (`:not(:focus-visible)`) for screen readers and keyboard navigation; on narrow desktop windows it remains
+  reachable by pointer and keyboard as usual. Rows are not swiped (from 2026-11-13 to 11-14 a left swipe marked them): a
+  left swipe on the list is the pager's, bringing back the page peeking at the edge.
 
 On a row, No reply needed marks the newest message from them in each route's open turn; Reply needed the newest of them
 all. Where the open turn was not meant for you (a group's chatter, so the row API has nothing to mark), Reply needed goes
@@ -450,7 +451,8 @@ the row's tooltip and at the top of its right-click menu (a sheet on a phone):
 | none of the above | Last message 3 days ago |
 
 A row that needs you with a turn you owe shows a small ↩ with how long it has waited, beside its unread count if it
-has one (until 2026-11-10 only with nothing unread), and faintly the chance it needs a reply ("Needs a reply" above).
+has one (until 2026-11-10 only with nothing unread); the chance it needs a reply ("Needs a reply" above) is in its
+tooltip and menu.
 
 ## Features, kept incrementally
 

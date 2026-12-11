@@ -155,6 +155,16 @@
 .loud-settings > small {
   color: var(--text-faint);
 }
+.loud-idle {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding-left: 24px;
+}
+.loud-idle small {
+  color: var(--text-faint);
+}
 .loud-learned {
   list-style: none;
   margin: 0;

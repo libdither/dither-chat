@@ -63,7 +63,7 @@ const check = (ok: unknown, what: string, detail?: unknown) => {
 
 const b = await launch();
 const p: Page = b.page;
-const CODES: Record<string, number> = { Escape: 27, k: 75 };
+const CODES: Record<string, number> = { Escape: 27, k: 75, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, Tab: 9 };
 async function key(k: string, modifiers = 0) {
   const code = k.length === 1 ? `Key${k.toUpperCase()}` : k;
   const ev = { key: k, code, modifiers, windowsVirtualKeyCode: CODES[k] ?? 0 };
@@ -184,6 +184,7 @@ const LAYERS: LayerCase[] = [
   { name: "a message's menu", file: 'ui/ContextMenu.tsx', at: `#/inbox/c/${dm.id}`, open: () => click('.msg .msg-body', 'right', true) },
   { name: 'the reaction picker', file: 'ui/Reactions.tsx', at: `#/inbox/c/${dm.id}`, open: onMessage('[data-track="react"], .msg-actions [title="Add reaction"], .msg-actions [aria-label="Add reaction"]') },
   { name: 'Forward to (a dialog)', file: 'ui/bits.tsx', at: `#/inbox/c/${dm.id}`, open: onMessage('[data-track="forward"]') },
+  { name: "a chat's notification menu", file: 'ui/bits.tsx', at: `#/inbox/c/${dm.id}`, open: () => click('.conv-head .hdr-btn.level'), noLayer: true },
   { name: "a message's history", file: 'ui/MessageHistory.tsx', at: `#/inbox/c/${climb.id}`, open: async () => {
       await p.until(`!!document.querySelector('button.msg-edited.link')`, 10000);
       await click('button.msg-edited.link');
@@ -224,6 +225,7 @@ const UNCOVERED: Record<string, string> = {
   'ui/mail/ComposerCard.tsx': 'mail compose needs a mail account',
   'ui/NativeCamera.tsx': 'the native CameraX overlay needs the Android app bridge: scripts/manual/verify-android-camera.ts',
   'ui/Offline.tsx': 'shown only while the hub is out of reach',
+  'ui/panel/Files.tsx': "the phone's Files folder/search subviews live inside the attachment panel (ui/panel/Panel.tsx)",
   'ui/panel/Panel.tsx': "the phone's keyboard panel needs the Android app's keyboard",
   'ui/TheirDay.tsx': "someone's usual day needs an author whose clock is not yours (DITHER_DEMO_SCENARIO=clocks): verify-their-time.ts closes it by Escape and back",
   'ui/Stories.tsx': 'stories: a network that has them',
@@ -339,6 +341,73 @@ try {
     }
   };
   await checkLayers(LAYERS, false);
+
+  // Desktop Menu keyboard navigation, trigger ARIA & focus restore; and roving-tabindex keyboard-reachable .msg-actions.
+  await start('#/inbox');
+  await nav(`#/inbox/c/${dm.id}`);
+  await cursorIn(COMPOSER);
+  await click('.conv-head .hdr-btn.level');
+  await wait(`!!document.querySelector('.menu[role="menu"]')`);
+  const menuMeta = await p.eval<{ haspopup: string | null; expanded: string | null; count: number; itemsRole: boolean }>(`(() => {
+    const t = document.querySelector('.conv-head .hdr-btn.level');
+    const items = [...document.querySelectorAll('.menu[role="menu"] button:not(:disabled)')];
+    return { haspopup: t?.getAttribute('aria-haspopup') ?? null, expanded: t?.getAttribute('aria-expanded') ?? null, count: items.length, itemsRole: items.length > 0 && items.every((b) => b.getAttribute('role') === 'menuitem') };
+  })()`);
+  check(menuMeta.haspopup === 'menu' && menuMeta.expanded === 'true' && menuMeta.count >= 2 && menuMeta.itemsRole, 'desktop Menu exposes role="menu"/menuitem and trigger ARIA', menuMeta);
+  const idx = () => p.eval<number>(`[...document.querySelectorAll('.menu[role="menu"] button:not(:disabled)')].indexOf(document.activeElement)`);
+  await key('ArrowDown');
+  const i0 = await idx();
+  await key('End');
+  const iEnd = await idx();
+  await key('Home');
+  const iHome = await idx();
+  await key('ArrowUp');
+  const iWrap = await idx();
+  check(i0 === 0 && iEnd === menuMeta.count - 1 && iHome === 0 && iWrap === menuMeta.count - 1, 'desktop Menu supports ArrowDown/ArrowUp/Home/End', { i0, iEnd, iHome, iWrap, count: menuMeta.count });
+  await key('Escape');
+  check(await wait(`!document.querySelector('.menu[role="menu"]') && document.activeElement?.matches('.conv-head .hdr-btn.level') === true`), 'Escape closes desktop Menu and restores focus to trigger');
+  await quiet();
+  check(norm(await hash()) === norm(`#/inbox/c/${dm.id}`), 'Escape on desktop Menu stays in the chat', await hash());
+
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
+  // Keyboard roving focus on messages + single-tab-stop .msg-actions toolbar (no Tab-order bloat).
+  const tabCount = await p.eval<{ msgs: number; zeroMsgs: number; visibleBars: number }>(`(() => {
+    const msgs = [...document.querySelectorAll('.msg[id^="m-"][tabindex]')];
+    const zeroMsgs = msgs.filter((m) => m.getAttribute('tabindex') === '0').length;
+    const visibleBars = [...document.querySelectorAll('.msg-actions')].filter((b) => getComputedStyle(b).display !== 'none').length;
+    return { msgs: msgs.length, zeroMsgs, visibleBars };
+  })()`);
+  check(tabCount.msgs >= 2 && tabCount.zeroMsgs === 1 && tabCount.visibleBars === 0, 'unfocused timeline keeps 1 roving message tab stop and hides .msg-actions', tabCount);
+  await p.eval(`document.querySelector('.msg[id^="m-"][tabindex="0"]')?.focus()`);
+  await key('ArrowUp');
+  const msgFocus = await p.eval<{ barDisplay: string; toolbarRole: string | null; zeroBtns: number; replyLabel: string | null }>(`(() => {
+    const msg = document.activeElement?.closest('.msg[id^="m-"]');
+    const bar = msg?.querySelector(':scope > .msg-actions');
+    const btns = [...(bar?.querySelectorAll('button:not(:disabled)') ?? [])];
+    return {
+      barDisplay: bar ? getComputedStyle(bar).display : '',
+      toolbarRole: bar?.getAttribute('role') ?? null,
+      zeroBtns: btns.filter((b) => b.getAttribute('tabindex') === '0').length,
+      replyLabel: bar?.querySelector('[data-track="reply"]')?.getAttribute('aria-label') ?? null,
+    };
+  })()`);
+  check(msgFocus.barDisplay === 'flex' && msgFocus.toolbarRole === 'toolbar' && msgFocus.zeroBtns === 1 && msgFocus.replyLabel === 'Reply', 'keyboard-focused message reveals roving .msg-actions toolbar with accessible labels', msgFocus);
+  // Real Tab from inside the message reaches the single-tab-stop .msg-actions toolbar without dropping focus to body,
+  // and ArrowRight roves to the next action button.
+  await p.eval(`(() => {
+    const m = document.activeElement?.closest('.msg[id^="m-"]');
+    const beforeBar = [...(m?.querySelectorAll('button, a, [tabindex="0"]') ?? [])].filter((el) => !el.closest('.msg-actions'));
+    beforeBar.at(-1)?.focus();
+  })()`);
+  await key('Tab');
+  await key('ArrowRight');
+  const barStep = await p.eval<{ inBar: boolean; idx: number; opacity: string }>(`(() => {
+    const a = document.activeElement;
+    const bar = a?.closest('.msg-actions');
+    const btns = [...(bar?.querySelectorAll('button:not(:disabled)') ?? [])];
+    return { inBar: !!bar, idx: btns.indexOf(a), opacity: bar ? getComputedStyle(bar).opacity : '' };
+  })()`);
+  check(barStep.inBar && barStep.idx === 1 && barStep.opacity === '1', 'Tab enters .msg-actions toolbar and ArrowRight roves across buttons', barStep);
 
   // ------------------------------------------------------------------ a phone
   // A page goes over its list on a phone (pages.ts), and an address typed in puts the list under it: back lands there.

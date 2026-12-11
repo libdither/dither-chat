@@ -1,14 +1,15 @@
-import { createPortal, type ComponentChildren } from 'preact';
+import { cloneElement, createPortal, isValidElement, type ComponentChildren } from 'preact';
 import { computed } from '@preact/signals';
 import { memo } from './memo.ts';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { GLYPH } from '../brand.ts';
 import { linkParts } from '../links.ts';
 import { hueOf, initials } from '../format.ts';
 import { annotateAccounts, netColor, netName, usualAccount } from '../model.ts';
 import { accountsRev, convNamesRev, db, go, pref, route } from '../state.ts';
-import { phone, slideAway, useLayer, useOverlay, useSheetDrag } from '../phone.ts';
+import { isTopLayer, phone, slideAway, useLayer, useOverlay, useSheetDrag } from '../phone.ts';
+import { nextMenuIndex } from '../menuKeys.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
 import { onMenu } from './ContextMenu.tsx';
@@ -277,29 +278,71 @@ export function openAdversarial() {
   setTimeout(() => showSection('set-adversarial', 'auto'), 120);
 }
 
-/** Small anchored menu that closes on outside click. */
+/** Small anchored menu that closes on outside click or Escape, with arrow/Home/End keyboard navigation. */
 export function Menu({ trigger, children, align = 'left', up }: { trigger: (open: () => void) => ComponentChildren; children: (close: () => void) => ComponentChildren; align?: 'left' | 'right'; up?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  useOverlay(() => setOpen(false), ref, open && !phone.value);
-  useEffect(() => {
+  const pop = useRef<HTMLDivElement>(null);
+  const desktop = open && !phone.value;
+  const overlayId = useOverlay(
+    () => {
+      const triggerEl =
+        [...(ref.current?.querySelectorAll<HTMLElement>('button, [role="button"]') ?? [])].find((el) => !pop.current?.contains(el)) ?? null;
+      setOpen(false);
+      triggerEl?.focus();
+    },
+    ref,
+    desktop,
+  );
+  useLayoutEffect(() => {
     // A phone's menu is a sheet on the body, outside this anchor, and closes itself on a tap past it (Sheet.tsx); a
     // press inside it, or the one a finger lifting from a long-press makes, must not close it here.
-    if (!open || phone.value) return;
-    const h = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, [open]);
+    if (!desktop) return;
+    const tagItems = () => {
+      for (const b of pop.current?.querySelectorAll<HTMLButtonElement>('button:not([role])') ?? []) {
+        b.setAttribute('role', 'menuitem');
+      }
+    };
+    tagItems();
+    const mo = pop.current && typeof MutationObserver === 'function' ? new MutationObserver(tagItems) : null;
+    if (mo && pop.current) mo.observe(pop.current, { childList: true, subtree: true });
+    const down = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing || e.altKey || e.ctrlKey || e.metaKey || !isTopLayer(overlayId.current)) return;
+      const items = [...(pop.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])].filter((b) => !b.hidden);
+      const next = nextMenuIndex(e.key, items.indexOf(document.activeElement as HTMLButtonElement), items.length);
+      if (next === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      items[next].focus();
+    };
+    document.addEventListener('mousedown', down);
+    window.addEventListener('keydown', key, true);
+    return () => {
+      mo?.disconnect();
+      document.removeEventListener('mousedown', down);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, [desktop]);
+  const el = trigger(() => setOpen((o) => !o));
+  const btn = isValidElement(el)
+    ? cloneElement(el, {
+        'aria-haspopup': (el.props as Record<string, unknown>)['aria-haspopup'] ?? 'menu',
+        'aria-expanded': open,
+      })
+    : el;
   return (
     <div class="menu-anchor" ref={ref}>
-      {trigger(() => setOpen(!open))}
+      {btn}
       {open &&
         (phone.value ? (
           <Sheet onClose={() => setOpen(false)} label="Menu">
             <div class="sheet-menu">{children(() => setOpen(false))}</div>
           </Sheet>
         ) : (
-          <div class={`menu ${align} ${up ? 'up' : ''}`} data-overlay="">{children(() => setOpen(false))}</div>
+          <div ref={pop} class={`menu ${align} ${up ? 'up' : ''}`} data-overlay="" role="menu">
+            {children(() => setOpen(false))}
+          </div>
         ))}
     </div>
   );
@@ -326,12 +369,13 @@ export function Linked({ text, network, markdown = true }: { text: string; netwo
   );
 }
 
-export function Empty({ icon, title, children }: { icon: string; title: string; children?: ComponentChildren }) {
+export function Empty({ icon, title, children, actions }: { icon: string; title: string; children?: ComponentChildren; actions?: ComponentChildren }) {
   return (
     <div class="empty">
       <Icon name={icon} size={30} />
       <h3>{title}</h3>
       {children && <p>{children}</p>}
+      {actions && <div class="empty-actions">{actions}</div>}
     </div>
   );
 }

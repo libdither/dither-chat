@@ -109,7 +109,7 @@ function Focal({ p, network, joined, answer, children }: { p: P.PostView; networ
   return (
     <article class={`thread-focal ${joined ? 'joined' : ''}`} data-post={shown.id} data-focal>
       <div class="thread-focal-head">
-        <button class="thread-face" onClick={() => openProfile(who)} aria-label={`${authorName(who)}'s profile`}>
+        <button class="thread-face" onClick={() => openProfile(who)} title={`${authorName(who)}'s profile`} aria-label={`${authorName(who)}'s profile`}>
           <Avatar id={who ?? shown.id} name={authorName(who)} url={identityAvatar(who)} size={44} />
         </button>
         <Who id={who} />
@@ -501,7 +501,7 @@ export function ThreadView({ src, onBack, top }: { src: Src; onBack?: () => void
       <section class="pane feed-pane thread-pane" aria-label="Post" onClickCapture={onLink}>
         <header class="conv-head">
           {back && (
-            <button class={`icon-btn back ${parent ? 'to-thread' : ''}`} data-track="pager: back button" onClick={back} aria-label={parent ? `Back to ${parent.label}` : 'Back'}>
+            <button class={`icon-btn back ${parent ? 'to-thread' : ''}`} data-track="pager: back button" onClick={back} title={parent ? `Back to ${parent.label}` : 'Back'} aria-label={parent ? `Back to ${parent.label}` : 'Back'}>
               <Icon name="back" />
             </button>
           )}

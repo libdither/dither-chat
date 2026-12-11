@@ -369,7 +369,7 @@ function RailFeed({ active }: { active: boolean }) {
   const said = feeds.reduce((n, c) => n + c.vantages.reduce((m, v) => m + (v.mentions ?? 0), 0), 0);
   const sub = said ? `${said} ${said === 1 ? 'answer' : 'answers'} to your posts` : 'Posts from your networks, and what came of yours';
   return (
-    <RailItem active={active} unread={said > 0} title="Feed" track="feed" keys={placeKeys('feed')} sub={sub} onClick={() => go({ view: 'feed' })}>
+    <RailItem class="rail-tab" active={active} unread={said > 0} title="Feed" track="feed" keys={placeKeys('feed')} sub={sub} onClick={() => go({ view: 'feed' })}>
       <span class="rail-mail" onPointerEnter={() => void preloadFeed().catch(() => {})}>
         <Icon name="rss" size={20} />
         {said > 0 && <span class="rail-mail-dot" />}
@@ -385,7 +385,7 @@ function RailCalendar({ active }: { active: boolean }) {
   const waiting = link?.waiting ?? 0;
   const sub = link && !link.reachable ? 'The calendar is not answering' : waiting ? `${waiting} ${waiting === 1 ? 'plan' : 'plans'} from chats waiting` : 'Your calendar, beside the chats';
   return (
-    <RailItem active={active} unread={waiting > 0} title="Calendar" track="calendar" keys={placeKeys('calendar')} sub={sub} onClick={() => go({ view: 'calendar' })}>
+    <RailItem class="rail-tab" active={active} unread={waiting > 0} title="Calendar" track="calendar" keys={placeKeys('calendar')} sub={sub} onClick={() => go({ view: 'calendar' })}>
       <span class="rail-mail">
         <Icon name="calendar" size={21} />
         {waiting > 0 && <span class="rail-mail-dot" />}

@@ -59,7 +59,7 @@ function file(ts: P.MailThreadView[], to: P.MailMoveTarget) {
 }
 
 /** Where the last pointer went down: menus opened from a button open there. */
-let pointAt = { x: innerWidth / 2, y: 80 };
+let pointAt = { x: typeof innerWidth === 'number' ? innerWidth / 2 : 640, y: 80 };
 addEventListener('pointerdown', (e) => (pointAt = { x: e.clientX, y: e.clientY }), true);
 
 /** The menu for one thread or a selection: the same in a row's right-click, the reader's ⋯ and the selection bar. */
