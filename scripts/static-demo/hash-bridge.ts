@@ -1,16 +1,21 @@
 /**
- * Parent/iframe hash synchronization bridge for static PR demos (`scripts/static-demo/shim.ts` <-> `wrapper.html`).
+ * Parent/iframe hash synchronization bridge + route divergence guard for static PR demos
+ * (`scripts/static-demo/shim.ts` <-> `scripts/static-demo/wrapper.html`).
  *
- * Kept separate from `shim.ts`'s top-level browser IIFE so unit tests can exercise the exact coalescing and
- * macrotask-suppression logic without a DOM.
+ * Kept separate from `shim.ts`'s top-level browser IIFE so unit tests can exercise the exact coalescing,
+ * macrotask-suppression, and route-divergence logic without a DOM.
  */
+
+export type HashBridgeOutbound =
+  | { type: 'dither-demo:hash'; side: string; hash: string }
+  | { type: 'dither-demo:hash-diverged'; side: string; requested: string; actual: string };
 
 interface HashBridgeHost {
   getHash: () => string;
   setHash: (hash: string) => void;
   getHref: () => string;
   hasParent: () => boolean;
-  postToParent: (msg: { type: 'dither-demo:hash'; side: string; hash: string }) => void;
+  postToParent: (msg: HashBridgeOutbound) => void;
   addEventListener: (type: 'hashchange' | 'popstate' | 'message', fn: (ev: any) => void) => void;
   removeEventListener: (type: 'hashchange' | 'popstate' | 'message', fn: (ev: any) => void) => void;
   history: Pick<History, 'pushState' | 'replaceState'>;
@@ -19,6 +24,46 @@ interface HashBridgeHost {
   clearTimeout: (id: any) => void;
   queueMicrotask: (fn: () => void) => void;
   fallbackMs?: number;
+}
+
+/**
+ * Coarse screen identity used to decide whether two panes are on the same page
+ * (and therefore safe to mirror clicks/scrolls across). Distinguishes Mail (`?mail=`)
+ * from Inbox, while tolerating benign query-param differences within the same view.
+ */
+export function screenKeyOfHash(raw: string): string {
+  const h = (raw || '#/inbox').startsWith('#') ? raw || '#/inbox' : `#${raw}`;
+  const qIdx = h.indexOf('?');
+  const base = (qIdx >= 0 ? h.slice(0, qIdx) : h).replace(/\/+$/, '') || '#/inbox';
+  const query = qIdx >= 0 ? h.slice(qIdx + 1) : '';
+  if (base === '#/inbox' && /(?:^|&)mail=/.test(query)) return '#/mail';
+  return base;
+}
+
+export interface PendingNavSync {
+  from: 'before' | 'after';
+  to: 'before' | 'after';
+  expected: string;
+  at: number;
+}
+
+/**
+ * Decide whether an incoming `dither-demo:hash` message from `from` represents a router
+ * fallback/redirect from a recently forwarded hash (divergence) rather than a new user navigation.
+ */
+export function isDivergentBounce(
+  pending: PendingNavSync | null,
+  from: 'before' | 'after',
+  incomingHash: string,
+  otherCurrentHash: string,
+  now: number,
+  windowMs = 1000,
+): boolean {
+  if (!pending) return false;
+  if (pending.to !== from) return false;
+  if (now - pending.at > windowMs) return false;
+  if (incomingHash === pending.expected) return false;
+  return otherCurrentHash === pending.expected;
 }
 
 export function installHashBridge(host: HashBridgeHost, sideHint: string): void {
@@ -90,7 +135,15 @@ export function installHashBridge(host: HashBridgeHost, sideHint: string): void 
         cancelPendingSuppression?.();
         cancelPendingSuppression = null;
         suppressNotify = false;
-        lastNotifiedHash = host.getHash();
+        const settled = host.getHash();
+        lastNotifiedHash = settled;
+        // If this side's router redirected an unknown/feature-specific route elsewhere, report it
+        // explicitly as a divergence instead of bouncing the sibling pane back.
+        if (settled && settled !== expectedHash && host.hasParent()) {
+          try {
+            host.postToParent({ type: 'dither-demo:hash-diverged', side: sideHint, requested: expectedHash, actual: settled });
+          } catch {}
+        }
       };
 
       const onHashChange = (hcEv: HashChangeEvent) => {

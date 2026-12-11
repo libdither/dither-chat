@@ -8,7 +8,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseBuildArgs, parseDemoPubUrl, parseRoutes, patchIndexHtml, prMarkdown, refreshWrapper } from '../../../scripts/pr-demo.ts';
 import { collectMediaUrls, extForMedia, harvestDemo, mergeMessagePages, rewriteMediaUrls } from '../../../scripts/static-demo/harvest.ts';
-import { installHashBridge } from '../../../scripts/static-demo/hash-bridge.ts';
+import {
+  areRoleFamiliesCompatible,
+  isEphemeralId,
+  normalizeRoleFamily,
+  pickBestCandidate,
+  scoreTargetMatch,
+  type CandidateEntry,
+  type TargetDescriptor,
+} from '../../../scripts/static-demo/action-sync.ts';
+import { installHashBridge, isDivergentBounce, screenKeyOfHash, type HashBridgeOutbound } from '../../../scripts/static-demo/hash-bridge.ts';
 
 describe('patchIndexHtml', () => {
   test('injects demo-shim.js first in <head>, rewrites icons, and strips manifest', () => {
@@ -235,7 +244,7 @@ describe('installHashBridge', () => {
       popstate: [] as ((ev: any) => void)[],
       message: [] as ((ev: any) => void)[],
     };
-    const posted: { type: 'dither-demo:hash'; side: string; hash: string }[] = [];
+    const posted: HashBridgeOutbound[] = [];
     const microtasks: (() => void)[] = [];
     const timers = new Map<number, () => void>();
     let nextTimerId = 1;
@@ -420,6 +429,8 @@ describe('refreshWrapper and wrapper.html viewport scaling', () => {
       expect(html).toContain('data-vp-group="full"');
       expect(html).toContain('data-vp-group="half"');
       expect(html).toContain('ResizeObserver');
+      expect(html).toContain('sync-actions');
+      expect(html).toContain('sync-note');
       expect(html).not.toContain('border-radius: 999px');
       expect(readFileSync(join(dir, 'before', 'index.html'), 'utf8')).toBe('before-body');
       expect(readFileSync(join(dir, 'after', 'index.html'), 'utf8')).toBe('after-body');
@@ -427,5 +438,126 @@ describe('refreshWrapper and wrapper.html viewport scaling', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('hash divergence guard and screenKeyOfHash', () => {
+  test('screenKeyOfHash distinguishes Mail from Inbox and strips benign query params', () => {
+    expect(screenKeyOfHash('#/inbox')).toBe('#/inbox');
+    expect(screenKeyOfHash('#/inbox?mail=v:all:*')).toBe('#/mail');
+    expect(screenKeyOfHash('#/inbox?mail=v:updates:*')).toBe('#/mail');
+    expect(screenKeyOfHash('#/settings?section=appearance')).toBe('#/settings');
+    expect(screenKeyOfHash('#/feed/')).toBe('#/feed');
+  });
+
+  test('isDivergentBounce suppresses fallback redirect echoes without blocking normal user navigation', () => {
+    const pending = { from: 'after' as const, to: 'before' as const, expected: '#/new-feature', at: 1000 };
+    // Before redirected unknown #/new-feature back to #/inbox 80ms later -> divergent bounce!
+    expect(isDivergentBounce(pending, 'before', '#/inbox', '#/new-feature', 1080)).toBe(true);
+    // After the divergence window expires, user navigating Before is a real navigation.
+    expect(isDivergentBounce(pending, 'before', '#/inbox', '#/new-feature', 2500)).toBe(false);
+    // Navigation originating from the source side itself is never a bounce.
+    expect(isDivergentBounce(pending, 'after', '#/feed', '#/inbox', 1080)).toBe(false);
+  });
+
+  test('installHashBridge emits hash-diverged when a router redirects a requested route', () => {
+    let hash = '#/inbox';
+    const listeners: Record<string, ((ev: any) => void)[]> = { hashchange: [], popstate: [], message: [] };
+    const posted: HashBridgeOutbound[] = [];
+    const microtasks: (() => void)[] = [];
+    const history = {
+      pushState(_d: any, _u: string, url?: string | URL | null) {
+        if (typeof url === 'string') hash = url.slice(url.indexOf('#'));
+      },
+      replaceState(_d: any, _u: string, url?: string | URL | null) {
+        if (typeof url === 'string') hash = url.slice(url.indexOf('#'));
+      },
+    };
+    installHashBridge(
+      {
+        getHash: () => hash,
+        setHash: (h) => {
+          hash = h;
+          // Simulate Before's router not knowing `#/new-feature` and redirecting back to `#/inbox`.
+          for (const fn of [...listeners.hashchange]) fn({ newURL: `https://demo.example.invalid/before/${h}` });
+          if (h === '#/new-feature') history.replaceState({}, '', '#/inbox');
+        },
+        getHref: () => `https://demo.example.invalid/before/${hash}`,
+        hasParent: () => true,
+        postToParent: (m) => posted.push(m),
+        addEventListener: (t, fn) => listeners[t].push(fn),
+        removeEventListener: (t, fn) => {
+          listeners[t] = listeners[t].filter((f) => f !== fn);
+        },
+        history,
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        queueMicrotask: (fn) => microtasks.push(fn),
+      },
+      'before',
+    );
+    for (const fn of listeners.message) fn({ data: { type: 'dither-demo:set-hash', hash: '#/new-feature' } });
+    while (microtasks.length) microtasks.shift()!();
+    expect(posted).toEqual([
+      { type: 'dither-demo:hash-diverged', side: 'before', requested: '#/new-feature', actual: '#/inbox' },
+    ]);
+  });
+});
+
+describe('semantic action-sync matcher', () => {
+  test('filters ephemeral generated IDs and normalizes role families', () => {
+    expect(isEphemeralId(':r1:')).toBe(true);
+    expect(isEphemeralId('kit-pop-4')).toBe(true);
+    expect(isEphemeralId('settings-theme')).toBe(false);
+
+    expect(normalizeRoleFamily('button', 'combobox', null, 'listbox', ['kit-trigger'])).toBe('picker');
+    expect(normalizeRoleFamily('select')).toBe('picker');
+    expect(normalizeRoleFamily('button', 'option')).toBe('option');
+    expect(normalizeRoleFamily('input', null, 'checkbox')).toBe('toggle');
+    expect(normalizeRoleFamily('textarea')).toBe('input');
+    expect(areRoleFamiliesCompatible('picker', 'action')).toBe(true);
+    expect(areRoleFamiliesCompatible('input', 'action')).toBe(false);
+  });
+
+  test('matches a refactored picker across Before button and After combobox even with different selected text', () => {
+    const afterClick: TargetDescriptor = {
+      roleFamily: 'picker',
+      role: 'combobox',
+      rowLabel: 'Pictures in chats',
+      ariaLabel: 'Pictures in chats',
+      text: 'Rows, uncropped',
+      section: 'Appearance',
+      inOverlay: false,
+    };
+    const beforeCandidates: CandidateEntry<string>[] = [
+      {
+        el: 'dates-picker',
+        desc: { roleFamily: 'picker', rowLabel: 'Dates in chats', ariaLabel: 'Dates in chats', text: 'Relative', section: 'Appearance', inOverlay: false },
+      },
+      {
+        el: 'pictures-btn',
+        desc: { roleFamily: 'action', ariaLabel: 'Pictures in chats', text: 'Mosaic, six and +N', section: 'Appearance', inOverlay: false },
+      },
+    ];
+    const picked = pickBestCandidate(afterClick, beforeCandidates);
+    expect(picked.match).toBe('pictures-btn');
+  });
+
+  test('disambiguates identical button labels by section and safely skips missing or overlay-mismatched controls', () => {
+    const resetPrivacy: TargetDescriptor = { roleFamily: 'action', text: 'Reset', section: 'Privacy', inOverlay: false };
+    const cands: CandidateEntry<string>[] = [
+      { el: 'reset-appearance', desc: { roleFamily: 'action', text: 'Reset', section: 'Appearance', inOverlay: false } },
+      { el: 'reset-privacy', desc: { roleFamily: 'action', text: 'Reset', section: 'Privacy', inOverlay: false } },
+    ];
+    expect(pickBestCandidate(resetPrivacy, cands).match).toBe('reset-privacy');
+
+    // Control only in After -> must skip safely instead of clicking a random button.
+    const afterOnly: TargetDescriptor = { roleFamily: 'action', text: 'Export graph', section: 'Graph', inOverlay: false };
+    expect(pickBestCandidate(afterOnly, cands).match).toBeNull();
+
+    // Overlay option click must never match a non-overlay page button when the overlay is closed on the other side.
+    const overlayOpt: TargetDescriptor = { roleFamily: 'option', text: 'Reset', inOverlay: true, overlayLabel: 'Order' };
+    expect(scoreTargetMatch(overlayOpt, cands[0].desc)).toBe(-1);
+    expect(pickBestCandidate(overlayOpt, cands).match).toBeNull();
   });
 });

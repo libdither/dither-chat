@@ -9,6 +9,7 @@
  *   mutations (sending messages, reactions, reads, edits/deletes, search, mail ops, uploads) purely in memory.
  * - Bridges hash navigation and theme changes with `wrapper.html` via `postMessage`.
  */
+import { installActionSync } from './action-sync.ts';
 import { installHashBridge } from './hash-bridge.ts';
 import type { DemoManifest, ExtrasBundle, FeedBundle, GraphBundle, MailBundle, ProfilesBundle } from './types.ts';
 
@@ -778,6 +779,12 @@ import type { DemoManifest, ExtrasBundle, FeedBundle, GraphBundle, MailBundle, P
       return realFetch(input, init);
     }
 
+    if (path === '/build.json') {
+      const res = await realFetch(new URL('./build.json', baseUrl).href, init);
+      if (res.ok) return res;
+      return jsonRes({ sha: 'demo', subject: '', committed: 0 });
+    }
+
     if (!path.startsWith('/api/')) {
       return realFetch(input, init);
     }
@@ -1294,8 +1301,16 @@ import type { DemoManifest, ExtrasBundle, FeedBundle, GraphBundle, MailBundle, P
     if (path === '/api/voice/sounds' && method === 'GET') return jsonRes(extras?.voiceSounds ?? { sounds: [] });
     if (path === '/api/requests' && method === 'GET') return jsonRes(extras?.requests ?? { requests: [] });
     if (path === '/api/translate/settings') {
-      if (method === 'PUT' && extras) extras.translateSettings = { ...(extras.translateSettings as any), ...(await readBody()) };
-      return jsonRes(extras?.translateSettings ?? { enabled: false });
+      if (method === 'PUT' && extras) {
+        const patch = await readBody();
+        const cur = (extras.translateSettings as any) ?? { settings: {}, networks: [] };
+        if (cur && typeof cur === 'object' && 'settings' in cur) {
+          extras.translateSettings = { ...cur, settings: { ...(cur.settings ?? {}), ...patch } };
+        } else {
+          extras.translateSettings = { ...cur, ...patch };
+        }
+      }
+      return jsonRes(extras?.translateSettings ?? { settings: { enabled: false }, networks: [] });
     }
     if (path === '/api/privacy') {
       if (method === 'PUT' && extras) extras.privacy = { ...(extras.privacy as any), ...(await readBody()) };
@@ -1417,10 +1432,48 @@ import type { DemoManifest, ExtrasBundle, FeedBundle, GraphBundle, MailBundle, P
     if (path === '/api/triage/policy' && method === 'GET') return jsonRes(extras?.triagePolicy ?? { factors: [], rejected: [], votes: 0, errors: 0, baseline: 0, thresholds: { alert: 0.5, important: 0.5 }, bars: { direct: 0.5, other: 0.5 }, preview: [], learnedAt: null, lastReason: null });
     if (path === '/api/model/scores' && method === 'GET') return jsonRes(extras?.modelScores ?? { days: [] });
     if (path === '/api/loudness/state' && method === 'GET') return jsonRes(extras?.loudnessState ?? {});
+    if (path === '/api/loudness/prefs' && method === 'PUT') {
+      const patch = await readBody();
+      if (extras) {
+        const cur = (extras.loudnessState as any) ?? {};
+        extras.loudnessState = { ...cur, prefs: { ...(cur.prefs ?? {}), ...patch } };
+      }
+      return jsonRes(extras?.loudnessState ?? { prefs: patch });
+    }
     if (path === '/api/loudness/feed' && method === 'GET') return jsonRes(extras?.loudnessFeed ?? { items: [] });
     if (path === '/api/loudness/feed/count' && method === 'GET') return jsonRes(extras?.loudnessFeedCount ?? { count: 0 });
     if (path === '/api/directory/stats' && method === 'GET') return jsonRes(extras?.directoryStats ?? {});
-    if (path === '/api/usage' && method === 'GET') return jsonRes(extras?.usage ?? { places: [], arrange: {} });
+    if (path === '/api/arrange' || (path === '/api/usage' && method === 'GET')) {
+      const defaultSort = { rail: 'manual', directs: 'smart', channels: 'manual', folder: 'manual' };
+      const host = (extras ?? (window as any)) as any;
+      if (!host.__arrangeState) {
+        const seed = (extras?.usage as any)?.arrange ?? {};
+        host.__arrangeState = {
+          followArchive: true,
+          quietShelf: true,
+          pictures: 'six',
+          ...seed,
+          sort: { ...defaultSort, ...(seed?.sort ?? {}) },
+        };
+      }
+      if (method === 'GET') {
+        return jsonRes({ places: (extras?.usage as any)?.places ?? [], arrange: host.__arrangeState });
+      }
+      if (method === 'PATCH') {
+        const patch = await readBody();
+        const prev = host.__arrangeState;
+        const next = {
+          ...prev,
+          ...patch,
+          sort: { ...defaultSort, ...(prev?.sort ?? {}), ...(patch?.sort && typeof patch.sort === 'object' ? patch.sort : {}) },
+        };
+        host.__arrangeState = next;
+        queueMicrotask(() => emitEvents([{ t: 'arrange', arrange: next }]));
+        return jsonRes(next);
+      }
+      if (method === 'POST') return jsonRes({ applied: 0 });
+      if (method === 'DELETE') return jsonRes({ ok: true });
+    }
     if (path === '/api/usage/clicks' && method === 'GET') return jsonRes(extras?.usageClicks ?? { totals: [] });
     if (path === '/api/jobs' && method === 'GET') return jsonRes(extras?.jobs ?? { jobs: [] });
     if (path === '/api/catch-up' && method === 'GET') return jsonRes(extras?.catchUp ?? { holes: [] });
@@ -1493,7 +1546,6 @@ import type { DemoManifest, ExtrasBundle, FeedBundle, GraphBundle, MailBundle, P
       path.startsWith('/api/activity/') ||
       path === '/api/usage' ||
       path === '/api/usage/clicks' ||
-      path === '/api/arrange' ||
       path.startsWith('/api/push/') ||
       path.startsWith('/api/devices') ||
       path === '/api/matches/pictures' ||
@@ -1539,4 +1591,9 @@ import type { DemoManifest, ExtrasBundle, FeedBundle, GraphBundle, MailBundle, P
     },
     sideHint,
   );
+
+  installActionSync({
+    side: sideHint,
+    initialEnabled: pageParams.get('syncActions') !== '0',
+  });
 })();

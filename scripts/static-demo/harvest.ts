@@ -532,7 +532,7 @@ export async function harvestDemo(hubUrl: string, outDir: string, opts: HarvestO
     fetchJson<any>(base, '/api/loudness/feed'),
     fetchJson<any>(base, '/api/loudness/feed/count'),
     fetchJson<any>(base, '/api/directory/stats'),
-    fetchJson<any>(base, '/api/usage'),
+    fetchJson<any>(base, '/api/arrange').then((r) => r ?? fetchJson<any>(base, '/api/usage')),
     fetchJson<any>(base, '/api/usage/clicks?days=7&by=device&limit=500'),
     fetchJson<any>(base, '/api/jobs'),
     fetchJson<any>(base, '/api/catch-up'),

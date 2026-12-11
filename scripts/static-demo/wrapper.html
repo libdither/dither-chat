@@ -215,6 +215,37 @@
       .flip-hint.show {
         display: inline-flex;
       }
+      .sync-note {
+        margin-left: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+        color: var(--dim);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding: 2px 7px;
+        white-space: nowrap;
+        max-width: 340px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .sync-note[hidden] {
+        display: none;
+      }
+      .sync-note.diverged {
+        color: var(--before);
+        border-color: rgba(230, 162, 101, 0.45);
+        cursor: pointer;
+      }
+      .sync-note.diverged:hover {
+        background: rgba(230, 162, 101, 0.1);
+      }
+      .sync-note + .flip-hint.show {
+        margin-left: 10px;
+      }
       kbd {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
         font-size: 11px;
@@ -424,6 +455,10 @@
             <input type="checkbox" id="sync-nav" checked />
             Sync nav
           </label>
+          <label class="toggle" title="Mirror clicks, scrolling, and typing on matching controls (skips controls unique to one side)">
+            <input type="checkbox" id="sync-actions" checked />
+            Sync actions
+          </label>
           <button type="button" class="plain" id="btn-reset" title="Reload both demos fresh">Reset</button>
           <a class="btn plain" id="open-before" href="./before/" target="_blank" rel="noopener">Before ↗</a>
           <a class="btn plain" id="open-after" href="./after/" target="_blank" rel="noopener">After ↗</a>
@@ -433,6 +468,7 @@
       <nav class="routesbar" aria-label="Preset screens">
         <span class="routes-label">Screens</span>
         <div id="route-buttons" style="display: inline-flex; gap: 2px; align-items: center"></div>
+        <span class="sync-note" id="sync-note" hidden></span>
         <span class="flip-hint" id="flip-hint">
           Showing <strong id="flip-side-label">After</strong> ·
           <button type="button" class="plain" id="btn-flip-now">Flip (<kbd>Space</kbd>)</button>
@@ -535,6 +571,8 @@
         const vpSelect = document.getElementById('viewport-select');
         const scaleBtn = document.getElementById('btn-scale');
         const syncCheckbox = document.getElementById('sync-nav');
+        const syncActionsCheckbox = document.getElementById('sync-actions');
+        const syncNote = document.getElementById('sync-note');
         const routeContainer = document.getElementById('route-buttons');
         const flipHint = document.getElementById('flip-hint');
         const flipSideLabel = document.getElementById('flip-side-label');
@@ -549,6 +587,11 @@
           fill: 'fill',
         };
 
+        const syncParam = (params.get('sync') || '').toLowerCase();
+        const initialSyncNav = syncParam === 'none' ? false : params.get('syncNav') !== '0';
+        const initialSyncActions =
+          syncParam === 'none' || syncParam === 'nav' ? false : params.get('syncActions') !== '0';
+
         const state = {
           sides: ['before', 'after'],
           mode: ['split', 'flip', 'before', 'after'].includes(params.get('mode') || '') ? params.get('mode') : 'split',
@@ -557,12 +600,21 @@
           theme: params.get('theme') === 'dither-light' ? 'dither-light' : 'dither-dark',
           route: params.get('route') || '#/inbox',
           flipShowing: 'after',
-          syncNav: true,
+          syncNav: initialSyncNav,
+          syncActions: initialSyncActions,
         };
 
         function normalizeHash(h) {
           if (!h) return '#/inbox';
           return h.startsWith('#') ? h : '#' + h;
+        }
+        function screenKeyOfHash(raw) {
+          const h = normalizeHash(raw);
+          const qIdx = h.indexOf('?');
+          const base = (qIdx >= 0 ? h.slice(0, qIdx) : h).replace(/\/+$/, '') || '#/inbox';
+          const query = qIdx >= 0 ? h.slice(qIdx + 1) : '';
+          if (base === '#/inbox' && /(?:^|&)mail=/.test(query)) return '#/mail';
+          return base;
         }
         state.route = normalizeHash(state.route);
 
@@ -570,6 +622,55 @@
         let lastActiveSide = 'after';
         let reloadEpoch = 0;
         let layoutRaf = 0;
+        let pendingNavSync = null;
+        let divergedState = null;
+        let syncNoteTimer = 0;
+
+        function setSyncNote(text, opts = {}) {
+          if (syncNoteTimer) {
+            clearTimeout(syncNoteTimer);
+            syncNoteTimer = 0;
+          }
+          if (!text) {
+            syncNote.hidden = true;
+            syncNote.textContent = '';
+            syncNote.classList.remove('diverged');
+            syncNote.title = '';
+            return;
+          }
+          syncNote.hidden = false;
+          syncNote.textContent = text;
+          syncNote.classList.toggle('diverged', Boolean(opts.diverged));
+          syncNote.title = opts.title || text;
+          if (opts.autoHideMs) {
+            syncNoteTimer = setTimeout(() => {
+              syncNoteTimer = 0;
+              if (divergedState) {
+                renderDivergedNote();
+              } else {
+                setSyncNote('');
+              }
+            }, opts.autoHideMs);
+          }
+        }
+
+        function renderDivergedNote() {
+          if (!divergedState) {
+            setSyncNote('');
+            return;
+          }
+          const missingSide = divergedState.to === 'before' ? 'Before' : 'After';
+          setSyncNote(`Route diverged (not in ${missingSide})`, {
+            diverged: true,
+            title: `${missingSide} stayed on ${divergedState.actual} instead of ${divergedState.expected}. Click to re-sync to ${divergedState.expected}.`,
+          });
+        }
+
+        function clearDivergence() {
+          if (!divergedState) return;
+          divergedState = null;
+          setSyncNote('');
+        }
 
         function ensureSelectOption(vpKey) {
           if ([...vpSelect.options].some((o) => o.value === vpKey)) return;
@@ -583,6 +684,7 @@
           const u = new URL(`./${side}/`, location.href);
           u.searchParams.set('side', side);
           u.searchParams.set('theme', state.theme);
+          if (!state.syncActions) u.searchParams.set('syncActions', '0');
           if (epoch > 0) u.searchParams.set('r', String(epoch));
           u.hash = normalizeHash(hash);
           return u.href;
@@ -594,6 +696,11 @@
           u.searchParams.set('viewport', state.viewport);
           if (state.scaleMode === '100') u.searchParams.set('scale', '1');
           else u.searchParams.delete('scale');
+          if (!state.syncNav) u.searchParams.set('syncNav', '0');
+          else u.searchParams.delete('syncNav');
+          if (!state.syncActions) u.searchParams.set('syncActions', '0');
+          else u.searchParams.delete('syncActions');
+          u.searchParams.delete('sync');
           u.searchParams.set('theme', state.theme);
           u.searchParams.set('route', state.route);
           history.replaceState(null, '', u.pathname + u.search);
@@ -772,6 +879,8 @@
 
         function setRoute(hash) {
           const h = normalizeHash(hash);
+          clearDivergence();
+          pendingNavSync = null;
           state.route = h;
           paneHash.before = h;
           paneHash.after = h;
@@ -814,6 +923,7 @@
         syncCheckbox.addEventListener('change', () => {
           state.syncNav = syncCheckbox.checked;
           if (state.syncNav) {
+            clearDivergence();
             const source = state.sides.includes(lastActiveSide) ? lastActiveSide : state.sides[0];
             if (source) {
               const target = paneHash[source];
@@ -821,16 +931,30 @@
               const other = source === 'before' ? 'after' : 'before';
               if (state.sides.includes(other) && paneHash[other] !== target) {
                 paneHash[other] = target;
+                pendingNavSync = { from: source, to: other, expected: target, at: Date.now() };
                 postTo(other, { type: 'dither-demo:set-hash', hash: target });
                 const otherHashEl = document.getElementById(`hash-${other}`);
                 if (otherHashEl) otherHashEl.textContent = target;
               }
-              renderControls();
             }
           }
+          renderControls();
+        });
+        syncActionsCheckbox.addEventListener('change', () => {
+          state.syncActions = syncActionsCheckbox.checked;
+          postTo('before', { type: 'dither-demo:set-sync-actions', enabled: state.syncActions });
+          postTo('after', { type: 'dither-demo:set-sync-actions', enabled: state.syncActions });
+          if (!state.syncActions && !divergedState) setSyncNote('');
+          renderControls();
+        });
+        syncNote.addEventListener('click', () => {
+          if (!divergedState) return;
+          setRoute(divergedState.expected);
         });
         document.getElementById('btn-reset').addEventListener('click', () => {
           reloadEpoch += 1;
+          clearDivergence();
+          pendingNavSync = null;
           paneHash.before = state.route;
           paneHash.after = state.route;
           loadFrames();
@@ -859,26 +983,83 @@
 
         window.addEventListener('message', (ev) => {
           const msg = ev.data;
-          if (!msg || typeof msg !== 'object' || msg.type !== 'dither-demo:hash') return;
-          const hash = normalizeHash(msg.hash);
+          if (!msg || typeof msg !== 'object') return;
           const from = msg.side === 'before' ? 'before' : msg.side === 'after' ? 'after' : '';
           if (!from || !state.sides.includes(from)) return;
-          if (hash === paneHash[from]) return;
-          paneHash[from] = hash;
-          lastActiveSide = from;
-          const hashEl = document.getElementById(`hash-${from}`);
-          if (hashEl) hashEl.textContent = hash;
-          if (state.syncNav) {
-            state.route = hash;
-            const other = from === 'before' ? 'after' : 'before';
-            if (state.sides.includes(other) && paneHash[other] !== hash) {
-              paneHash[other] = hash;
-              postTo(other, { type: 'dither-demo:set-hash', hash });
-              const otherHashEl = document.getElementById(`hash-${other}`);
-              if (otherHashEl) otherHashEl.textContent = hash;
+          const other = from === 'before' ? 'after' : 'before';
+
+          if (msg.type === 'dither-demo:hash-diverged') {
+            const actual = normalizeHash(msg.actual);
+            const requested = normalizeHash(msg.requested);
+            paneHash[from] = actual;
+            const hashEl = document.getElementById(`hash-${from}`);
+            if (hashEl) hashEl.textContent = actual;
+            divergedState = { from: other, to: from, expected: requested, actual };
+            renderDivergedNote();
+            updateOpenLinks();
+            return;
+          }
+
+          if (msg.type === 'dither-demo:hash') {
+            const hash = normalizeHash(msg.hash);
+            if (hash === paneHash[from]) return;
+
+            // Route Divergence Guard: if `from` was just asked to mirror `pendingNavSync.expected`
+            // and its router bounced it to a fallback route, keep the sibling pane intact instead of ping-ponging.
+            if (
+              pendingNavSync &&
+              pendingNavSync.to === from &&
+              Date.now() - pendingNavSync.at <= 1000 &&
+              hash !== pendingNavSync.expected &&
+              paneHash[pendingNavSync.from] === pendingNavSync.expected
+            ) {
+              paneHash[from] = hash;
+              const hashEl = document.getElementById(`hash-${from}`);
+              if (hashEl) hashEl.textContent = hash;
+              divergedState = { from: pendingNavSync.from, to: from, expected: pendingNavSync.expected, actual: hash };
+              renderDivergedNote();
+              updateOpenLinks();
+              return;
+            }
+
+            paneHash[from] = hash;
+            lastActiveSide = from;
+            const hashEl = document.getElementById(`hash-${from}`);
+            if (hashEl) hashEl.textContent = hash;
+            if (state.syncNav) {
+              clearDivergence();
+              state.route = hash;
+              if (state.sides.includes(other) && paneHash[other] !== hash) {
+                paneHash[other] = hash;
+                pendingNavSync = { from, to: other, expected: hash, at: Date.now() };
+                postTo(other, { type: 'dither-demo:set-hash', hash });
+                const otherHashEl = document.getElementById(`hash-${other}`);
+                if (otherHashEl) otherHashEl.textContent = hash;
+              }
+            }
+            renderControls();
+            return;
+          }
+
+          if (msg.type === 'dither-demo:action') {
+            lastActiveSide = from;
+            if (!state.syncActions || !state.sides.includes(other)) return;
+            // Only mirror UI actions/scroll when both panes are on the same screen so diverged
+            // feature pages never trigger accidental clicks on an unrelated screen.
+            if (screenKeyOfHash(paneHash.before) !== screenKeyOfHash(paneHash.after)) return;
+            postTo(other, { type: 'dither-demo:replay-action', seq: msg.seq, action: msg.action });
+            return;
+          }
+
+          if (msg.type === 'dither-demo:action-result') {
+            if (msg.status === 'skipped' && msg.label && state.syncActions) {
+              const sideLabel = from === 'before' ? 'Before' : 'After';
+              setSyncNote(`Not in ${sideLabel}: ${msg.label}`, {
+                autoHideMs: 2600,
+                title: `Skipped synced action on ${sideLabel} (${msg.reason || 'no match'})`,
+              });
             }
           }
-          renderControls();
         });
 
         if (typeof ResizeObserver === 'function') {
@@ -931,6 +1112,7 @@
           paneHash.before = state.route;
           paneHash.after = state.route;
           syncCheckbox.checked = state.syncNav;
+          syncActionsCheckbox.checked = state.syncActions;
 
           routeContainer.innerHTML = '';
           for (const r of routes) {

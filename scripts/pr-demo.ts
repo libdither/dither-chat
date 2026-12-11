@@ -465,6 +465,115 @@ async function verifyStaticDemo(outDir: string, sides: DemoSide[]): Promise<void
       }
       await Bun.sleep(300); // wall-clock: allow any post-reload fetches to settle
       console.log('  verified Reset reloads both frames');
+
+      // Sync actions + Settings /api/arrange regression check:
+      // 1) Navigate to Settings via preset route button and verify real trusted click on "Pictures in chats"
+      //    mirrors to the sibling pane, and selecting an option saves PATCH /api/arrange without crashing.
+      // 2) Inject an After-only button and verify clicking it skips cleanly on Before without errors.
+      stage = 'wrapper-sync-actions';
+      await page.eval(`(() => {
+        const btn = [...document.querySelectorAll('.route-btn')].find((b) => b.dataset.hash === '#/settings');
+        if (btn) btn.click();
+        else {
+          document.getElementById('frame-before').contentWindow.postMessage({ type: 'dither-demo:set-hash', hash: '#/settings' }, '*');
+          document.getElementById('frame-after').contentWindow.postMessage({ type: 'dither-demo:set-hash', hash: '#/settings' }, '*');
+        }
+      })()`);
+      await page.until(
+        `(() => {
+          const b = document.getElementById('frame-before')?.contentDocument?.querySelector('[data-track="settings: pictures"]');
+          const a = document.getElementById('frame-after')?.contentDocument?.querySelector('[data-track="settings: pictures"]');
+          return !!b && !!a;
+        })()`,
+        15_000,
+      );
+      const beforePicPt = await page.eval<{ x: number; y: number } | null>(`(() => {
+        const fr = document.getElementById('frame-before');
+        const el = fr?.contentDocument?.querySelector('[data-track="settings: pictures"]');
+        if (!fr || !el) return null;
+        el.scrollIntoView({ block: 'center' });
+        const frRect = fr.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        const scale = frRect.width / (fr.offsetWidth || frRect.width);
+        return {
+          x: Math.round(frRect.left + (elRect.left + elRect.width / 2) * scale),
+          y: Math.round(frRect.top + (elRect.top + elRect.height / 2) * scale),
+        };
+      })()`);
+      if (!beforePicPt) throw new Error('wrapper-sync-actions: could not locate Pictures picker in before');
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: beforePicPt.x, y: beforePicPt.y });
+      await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: beforePicPt.x, y: beforePicPt.y, button: 'left', clickCount: 1 });
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: beforePicPt.x, y: beforePicPt.y, button: 'left', clickCount: 1 });
+      await page.until(
+        `(() => {
+          const bPop = document.getElementById('frame-before')?.contentDocument?.querySelector('.kit-pop, [role="listbox"]');
+          const aPop = document.getElementById('frame-after')?.contentDocument?.querySelector('.kit-pop, [role="listbox"]');
+          return !!bPop && !!aPop;
+        })()`,
+        5_000,
+      );
+      // Select a different option on Before via trusted click -> verifies BOTH PATCH /api/arrange (no sort crash)
+      // and synced option selection on After.
+      const beforeOptPt = await page.eval<{ x: number; y: number } | null>(`(() => {
+        const fr = document.getElementById('frame-before');
+        const opts = [...(fr?.contentDocument?.querySelectorAll('.kit-pop [role="option"], [role="listbox"] [role="option"]') ?? [])];
+        const opt = opts.find((o) => o.getAttribute('aria-selected') !== 'true') ?? opts[0];
+        if (!fr || !opt) return null;
+        const frRect = fr.getBoundingClientRect();
+        const optRect = opt.getBoundingClientRect();
+        const scale = frRect.width / (fr.offsetWidth || frRect.width);
+        return {
+          x: Math.round(frRect.left + (optRect.left + optRect.width / 2) * scale),
+          y: Math.round(frRect.top + (optRect.top + optRect.height / 2) * scale),
+        };
+      })()`);
+      if (!beforeOptPt) throw new Error('wrapper-sync-actions: could not locate picker option in before');
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: beforeOptPt.x, y: beforeOptPt.y });
+      await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: beforeOptPt.x, y: beforeOptPt.y, button: 'left', clickCount: 1 });
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: beforeOptPt.x, y: beforeOptPt.y, button: 'left', clickCount: 1 });
+      await page.until(
+        `(() => {
+          const bPop = document.getElementById('frame-before')?.contentDocument?.querySelector('.kit-pop, [role="listbox"]');
+          const aPop = document.getElementById('frame-after')?.contentDocument?.querySelector('.kit-pop, [role="listbox"]');
+          return !bPop && !aPop;
+        })()`,
+        5_000,
+      );
+      const arrangeOk = await page.eval<boolean>(`(() => {
+        const bText = document.getElementById('frame-before')?.contentDocument?.body?.textContent ?? '';
+        const aText = document.getElementById('frame-after')?.contentDocument?.body?.textContent ?? '';
+        return !bText.includes('Something went wrong') && !aText.includes('Something went wrong');
+      })()`);
+      if (!arrangeOk) throw new Error('wrapper-sync-actions: changing Pictures in Settings crashed an iframe');
+
+      // Divergent control safe-skip: click a button that exists ONLY in After -> Before skips gracefully and wrapper notes it.
+      const onlyAfterPt = await page.eval<{ x: number; y: number } | null>(`(() => {
+        const fr = document.getElementById('frame-after');
+        const doc = fr?.contentDocument;
+        if (!fr || !doc) return null;
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'After Only Action';
+        btn.style.cssText = 'position:fixed;top:12px;left:12px;z-index:99999;padding:8px 12px;';
+        doc.body.appendChild(btn);
+        const frRect = fr.getBoundingClientRect();
+        const r = btn.getBoundingClientRect();
+        const scale = frRect.width / (fr.offsetWidth || frRect.width);
+        return {
+          x: Math.round(frRect.left + (r.left + r.width / 2) * scale),
+          y: Math.round(frRect.top + (r.top + r.height / 2) * scale),
+        };
+      })()`);
+      if (onlyAfterPt) {
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: onlyAfterPt.x, y: onlyAfterPt.y });
+        await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: onlyAfterPt.x, y: onlyAfterPt.y, button: 'left', clickCount: 1 });
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: onlyAfterPt.x, y: onlyAfterPt.y, button: 'left', clickCount: 1 });
+        await page.until(
+          `(() => (document.getElementById('sync-note')?.textContent || '').includes('Not in Before: After Only Action'))()`,
+          5_000,
+        );
+      }
+      console.log('  verified Sync actions (picker open/select, PATCH /api/arrange, and divergent-control safe skip)');
     }
   } finally {
     await browser.close();
