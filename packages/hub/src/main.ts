@@ -701,7 +701,7 @@ if (demoNotices && demoRuntime && notices) {
   demoRuntime.seedDemoNotices(demoNotices);
   demoNotices.attach(notices);
 }
-if (demoApprovals && demoRuntime) {
+if (demoApprovals && demoRuntime && process.env.DITHER_DEMO_CHATTER !== '0') {
   demoRuntime.seedDemoApprovals(approvals, demoApprovals);
 }
 if (manager instanceof DemoManager) manager.publish();

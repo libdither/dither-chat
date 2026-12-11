@@ -1632,7 +1632,7 @@ function approvalRows(): ApprovalInboxRow[] {
   return list.map((c) => {
     const ageDays = Math.max(0, (now - c.lastAt) / 86_400_000);
     const decay = 2 ** (-ageDays / 3);
-    const score = c.waiting > 0 ? 85 + Math.min(10, c.waiting * 2) : c.unread > 0 ? 60 * (0.4 + 0.6 * decay) : 14 * decay;
+    const score = c.waiting > 0 ? 72 + Math.min(8, c.waiting * 2) : c.unread > 0 ? 38 * (0.4 + 0.6 * decay) : 14 * decay;
     const reasons = c.waiting > 0 ? [`${c.waiting} approval${c.waiting === 1 ? '' : 's'} waiting`] : c.unread > 0 ? [`${c.unread} unread`] : [`Recent ${c.name.toLowerCase()}`];
     return {
       kind: 'approval',

@@ -113,7 +113,7 @@
 .apv-kind-pill {
   font-size: 11px;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--text-faint) 14%, transparent);
   color: var(--text-dim);
 }
@@ -217,7 +217,7 @@
   align-items: center;
   gap: 5px;
   padding: 5px 12px;
-  border-radius: 999px;
+  border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
@@ -299,7 +299,7 @@
   flex: 1 1 auto;
   min-width: 0;
   padding: 8px 12px;
-  border-radius: 999px;
+  border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--bg-raised);
   color: var(--text);
@@ -315,7 +315,7 @@
 .apv-lightbox {
   position: fixed;
   inset: 0;
-  z-index: 999;
+  z-index: var(--z-modal);
   background: rgba(0, 0, 0, 0.78);
   display: flex;
   align-items: center;
