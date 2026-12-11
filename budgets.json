@@ -37,7 +37,7 @@
   },
   "web": {
     "startup.bytes": { "measured": 1001478, "budget": 1005000, "reason": "Combined startup bundle growth from #610 (grouped approval chats in Inbox) and #611 (group join request admin/mod lists) merged onto main" },
-    "startup.gzip": { "measured": 313594, "budget": 316000, "reason": "Quiet update indicator, popover, progress bar, per-device switch timing history, and <2s auto-switch gating (update.ts, pwa.ts, Offline.tsx, InboxStatus.tsx)" },
+    "startup.gzip": { "measured": 316113, "budget": 317000, "reason": "Desktop presence tracking (deskpresence.ts, ClientWatching.present) and lazy OS idle detection loader (osidle.ts) so unfocused or recently hidden desktop tabs keep phones silent" },
     "startup.files": { "measured": 4, "budget": 4 },
     "total.bytes": { "measured": 6937319, "budget": 6950000, "reason": "Settings sidebar conditional section filtering, active-section scrollspy, cross-view showSection navigation, and explicit TitleBar route titles" },
     "total.gzip": { "measured": 2146269, "budget": 2148000, "reason": "Image viewer zoom controls, loading/error retry states, dialog focus trap, and VideoPlayer keyboard seek, play error UI, and touch volume tray" },
@@ -96,7 +96,7 @@
     "js/shared/scorecard.bytes": { "measured": 9369, "budget": 9881, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.gzip": { "measured": 2973, "budget": 3229, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/startup.bytes": { "measured": 808741, "budget": 812000, "reason": "Combined startup bundle growth from #610 (grouped approval chats in Inbox) and #611 (group join request admin/mod lists) merged onto main" },
-    "js/shared/startup.gzip": { "measured": 277659, "budget": 278200, "reason": "Settings sidebar conditional section filtering, active-section scrollspy, cross-view showSection navigation, and explicit TitleBar route titles" },
+    "js/shared/startup.gzip": { "measured": 278265, "budget": 279000, "reason": "Desktop presence tracking (deskpresence.ts, ClientWatching.present) and lazy OS idle detection loader (osidle.ts) so unfocused or recently hidden desktop tabs keep phones silent" },
     "js/shared/TextView.bytes": { "measured": 8501, "budget": 9012, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/TextView.gzip": { "measured": 3868, "budget": 4124 },
     "js/shared/Timeline.bytes": { "measured": 186660, "budget": 189636, "reason": "Scoped conversation/domain signals in Timeline.tsx combined with #590 TimelineWindow virtualization" },
