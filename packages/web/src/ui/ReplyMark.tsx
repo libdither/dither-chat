@@ -5,9 +5,11 @@
  *   without opening the chat. A row with no ↩ shows a faint one in the same place while the pointer is on the row,
  *   "Reply needed". The button sits beside the row's own button, not in it, so Tab reaches it and a screen reader
  *   names it.
- * - On a phone, the same button lies unseen over the ↩, so a tap on the ↩ is "No reply needed". There is no "Reply
- *   needed" there: rows are not swiped, since a left swipe on the list is the pager's (Pager.ts), bringing back the
- *   page peeking at the edge.
+ * - On a phone or touch screen, an owed row's ↩ is a separated, finger-sized button beside the row, so tapping the row
+ *   opens the chat and tapping the button marks "No reply needed". On touch-only screens, unset rows keep their button
+ *   visually hidden (`:not(:focus-visible)`) for screen readers and keyboard access, while narrow desktop viewports
+ *   keep normal hover and keyboard behavior (rows are not swiped, since a left swipe on the list is the pager's,
+ *   bringing back the page peeking at the edge).
  *
  * Both go through markRow, with its Undo toast.
  */

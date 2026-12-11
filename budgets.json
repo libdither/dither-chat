@@ -59,7 +59,7 @@
     "css/Profile.css.gzip": { "measured": 3933, "budget": 4189 },
     "css/screens.css.bytes": { "measured": 10860, "budget": 11372 },
     "css/screens.css.gzip": { "measured": 2756, "budget": 3012 },
-    "css/startup.css.bytes": { "measured": 191019, "budget": 192200, "reason": "DropPane overlay, JumpLatestPill unread button, Empty actions, and Forward cap badge styles" },
+    "css/startup.css.bytes": { "measured": 193339, "budget": 194500, "reason": "Inbox non-wrapping tab badge, block row ellipsis, phone reply-mark touch targets, and hidden duplicate phone rail tabs in styles.css" },
     "css/startup.css.gzip": { "measured": 37007, "budget": 37400, "reason": "Menu item :focus-visible outline and roving-tabindex message action focus styles in styles.css" },
     "css/Timeline.css.bytes": { "measured": 24051, "budget": 24514, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "css/Timeline.css.gzip": { "measured": 4684, "budget": 4931, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
