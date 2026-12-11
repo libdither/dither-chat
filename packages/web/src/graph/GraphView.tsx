@@ -4,10 +4,11 @@
  */
 import type * as P from '@dither-chat/protocol';
 import type { JSX } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { hubFetch } from '../api.ts';
 import { netName } from '../model.ts';
-import { api, db, go, rev as storeRev, type Route } from '../state.ts';
+import { useOverlay } from '../phone.ts';
+import { api, db, go, rev as storeRev, toast, type Route } from '../state.ts';
 import { Empty, openAdversarial } from '../ui/bits.tsx';
 import { Icon } from '../ui/icons.tsx';
 import { Picker } from '../ui/kit/index.ts';
@@ -15,6 +16,7 @@ import { Loading } from '../ui/Loader.tsx';
 import { HeadOrb } from '../ui/Offline.tsx';
 import { TimeGraphCanvas, type CanvasViewState } from './TimeGraphCanvas.ts';
 import {
+  activePopoverFilterCount,
   applyPOV,
   assignPlaceColors,
   buildTimeGraph,
@@ -22,15 +24,21 @@ import {
   channelBreakdown,
   computeMultiWeb,
   computeSingleWeb,
+  DEFAULT_GRAPH_FILTERS,
   DEFAULT_SETTINGS,
+  finderKeyAction,
   fmtMin,
   fmtPct,
+  hasActiveFilters,
+  patchGraphFilters,
   recipText,
   SEL_COLORS,
   SHARE_PRIOR,
   shortText,
   TIME_CHANNELS,
   weighTimeGraph,
+  widenFiltersForReveal,
+  type GraphFilters,
   type SelItem,
   type TimeGraphState,
   type TimeSettings,
@@ -82,6 +90,7 @@ function AvatarDot({ state, n, sm }: { state: TimeGraphState; n: TNode; sm?: boo
 const CACHE_NAME = 'dither-graph-v1';
 const CACHE_URL = '/api/graph/time';
 const ASIDE_KEY = 'dither-graph:aside';
+const KEY_OPEN = 'dither-chat:graph-key';
 const MEM_STALE_MS = 60_000;
 
 interface GraphCache {
@@ -94,6 +103,7 @@ interface GraphCache {
   view?: CanvasViewState;
   tw: TimeSettings;
   filterNets: Set<string>;
+  graphFilters: GraphFilters;
   sel: SelItem[];
   selMode: 'shared' | 'union';
 }
@@ -231,6 +241,7 @@ export default function GraphView({ onBack }: { onBack: () => void }) {
         settled: false,
         tw: DEFAULT_SETTINGS,
         filterNets: new Set(),
+        graphFilters: DEFAULT_GRAPH_FILTERS,
         sel: [],
         selMode: 'shared',
       };
@@ -367,6 +378,8 @@ function Stage({
 
   const [tw, setTw] = useState<TimeSettings>(() => cache.tw);
   const [filterNets, setFilterNets] = useState<Set<string>>(() => new Set(cache.filterNets));
+  const [graphFilters, setGraphFilters] = useState<GraphFilters>(() => ({ ...cache.graphFilters }));
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [sel, setSel] = useState<SelItem[]>(() => cache.sel);
   const [selMode, setSelMode] = useState<'shared' | 'union'>(() => cache.selMode);
   const [multiAdd, setMultiAdd] = useState(false);
@@ -375,23 +388,45 @@ function Stage({
   const [asideHidden, setAsideHidden] = useState<boolean>(readAsideHidden);
   const [sheetCollapsed, setSheetCollapsed] = useState(() => innerWidth <= 620);
   const [rev, setRev] = useState(0);
-  const [findText, setFindText] = useState('');
 
   const stageRef = useRef<HTMLDivElement>(null);
   const cvRef = useRef<HTMLCanvasElement>(null);
   const canvasRef = useRef<TimeGraphCanvas | null>(null);
+  const filtersRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
   const twRef = useRef(tw);
   const filterNetsRef = useRef(filterNets);
+  const graphFiltersRef = useRef(graphFilters);
   const selRef = useRef(sel);
   const selModeRef = useRef(selMode);
   const multiAddRef = useRef(multiAdd);
   const sheetCollapsedRef = useRef(sheetCollapsed);
   twRef.current = tw;
   filterNetsRef.current = filterNets;
+  graphFiltersRef.current = graphFilters;
   selRef.current = sel;
   selModeRef.current = selMode;
   multiAddRef.current = multiAdd;
   sheetCollapsedRef.current = sheetCollapsed;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useOverlay(() => setFiltersOpen(false), filtersRef, filtersOpen);
+  useLayoutEffect(() => {
+    if (!filtersOpen) return;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (!t || filtersRef.current?.contains(t) || t.closest?.('[data-overlay]:not([data-overlay="passive"])')) return;
+      setFiltersOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => document.removeEventListener('pointerdown', onDown, true);
+  }, [filtersOpen]);
 
   const toggleAside = () => {
     if (innerWidth <= 620) {
@@ -449,8 +484,13 @@ function Stage({
     setRev((r) => r + 1);
   };
 
-  const reweigh = (nextTw = tw, nextNets = filterNets, nextMode = selMode) => {
-    weighTimeGraph(state, nextTw, nextNets, nextMode);
+  const reweigh = (
+    nextTw = twRef.current,
+    nextNets = filterNetsRef.current,
+    nextMode = selModeRef.current,
+    nextFilters = graphFiltersRef.current,
+  ) => {
+    weighTimeGraph(state, nextTw, nextNets, nextMode, nextFilters);
     canvasRef.current?.setSettings(nextTw, { reweigh: true });
     setRev((r) => r + 1);
   };
@@ -480,6 +520,7 @@ function Stage({
       cache.view = c.getViewState();
       cache.tw = twRef.current;
       cache.filterNets = new Set(filterNetsRef.current);
+      cache.graphFilters = { ...graphFiltersRef.current };
       cache.sel = selRef.current;
       cache.selMode = selModeRef.current;
       mo.disconnect();
@@ -491,8 +532,22 @@ function Stage({
   const updateTw = (patch: Partial<TimeSettings>, opts?: { reweigh?: boolean; heat?: boolean }) => {
     const next = { ...tw, ...patch };
     setTw(next);
-    if (opts?.reweigh) reweigh(next, filterNets, selMode);
+    if (opts?.reweigh) reweigh(next, filterNetsRef.current, selModeRef.current, graphFiltersRef.current);
     else canvasRef.current?.setSettings(next, { heat: opts?.heat ? 0.5 : 0 });
+  };
+
+  const updateFilters = (patch: Partial<GraphFilters>) => {
+    const next = patchGraphFilters(graphFiltersRef.current, patch, state.places);
+    setGraphFilters(next);
+    reweigh(twRef.current, filterNetsRef.current, selModeRef.current, next);
+  };
+
+  const resetFilters = () => {
+    state.places.forEach((pl) => (pl.on = true));
+    const emptyNets = new Set<string>();
+    setFilterNets(emptyNets);
+    setGraphFilters(DEFAULT_GRAPH_FILTERS);
+    reweigh(twRef.current, emptyNets, selModeRef.current, DEFAULT_GRAPH_FILTERS);
   };
 
   const toggleNet = (net: string) => {
@@ -501,46 +556,69 @@ function Stage({
     else if (next.has(net)) next.delete(net);
     else next.add(net);
     setFilterNets(next);
-    reweigh(tw, next, selMode);
+    reweigh(twRef.current, next, selModeRef.current, graphFiltersRef.current);
   };
 
-  const onFindSubmit = (val: string) => {
-    const q = val.trim().toLowerCase();
-    if (!q) return;
-    const gr = state.byMass.find((c) => c.name.toLowerCase() === q);
-    const n = state.nodes.find((x) => x.name.toLowerCase() === q) ?? state.nodes.find((x) => x.name.toLowerCase().includes(q));
-    if (gr) toggleItem({ kind: 'place', g: gr.q }, false, !multiAdd);
-    else if (n) toggleItem({ kind: 'person', n }, false, !multiAdd);
-    setFindText('');
+  /** Show a person or place from Finder, widening active filters with a Restore toast if needed. */
+  const reveal = (item: SelItem) => {
+    const curNets = filterNetsRef.current;
+    const curFilters = graphFiltersRef.current;
+    const widened = widenFiltersForReveal(state, curNets, curFilters, item);
+    if (widened.changed) {
+      const prevNets = new Set(curNets);
+      const prevFilters = { ...curFilters };
+      const prevOff = widened.enablePlaces.filter((q) => !state.places[q].on);
+      for (const q of widened.enablePlaces) state.places[q].on = true;
+      setFilterNets(widened.nextNets);
+      setGraphFilters(widened.nextFilters);
+      reweigh(twRef.current, widened.nextNets, selModeRef.current, widened.nextFilters);
+      const label = item.kind === 'person' ? item.n.name : state.places[item.g].name;
+      toast(
+        {
+          kind: 'info',
+          title: `Showing ${label}`,
+          body: widened.reason,
+          actionLabel: 'Restore filters',
+          action: () => {
+            if (!mountedRef.current) return;
+            for (const q of prevOff) {
+              if (state.places[q]) state.places[q].on = false;
+            }
+            setFilterNets(prevNets);
+            setGraphFilters(prevFilters);
+            reweigh(twRef.current, prevNets, selModeRef.current, prevFilters);
+          },
+        },
+        6000,
+      );
+    }
+    if (multiAddRef.current) toggleItem(item, false, false);
+    else applySelection([item], { fly: true });
   };
 
   // Suppress unused warning on rev: rev triggers inspector refresh when state mutates in place.
   void rev;
 
-  const findOptions = useMemo(() => {
-    const q = findText.trim().toLowerCase();
-    const out: { key: string; value: string }[] = [];
-    if (!q) {
-      for (const n of state.nodes) {
-        out.push({ key: `n-${n.i}`, value: n.name });
-        if (out.length >= 24) break;
-      }
-      for (const pl of state.byMass) {
-        if (out.length >= 30) break;
-        out.push({ key: `g-${pl.q}`, value: pl.name });
-      }
-      return out;
-    }
-    const rest: { key: string; value: string }[] = [];
-    const push = (key: string, name: string) => {
-      const low = name.toLowerCase();
-      if (low.startsWith(q)) out.push({ key, value: name });
-      else if (low.includes(q)) rest.push({ key, value: name });
-    };
-    for (const n of state.nodes) push(`n-${n.i}`, n.name);
-    for (const pl of state.byMass) push(`g-${pl.q}`, pl.name);
-    return [...out, ...rest].slice(0, 30);
-  }, [state, findText]);
+  const offPlaces = state.places.filter((pl) => !pl.on && !pl.isDM);
+  const popoverCount = activePopoverFilterCount(graphFilters, offPlaces.length);
+  const filtersActive = hasActiveFilters(filterNets, graphFilters, offPlaces.length);
+  const filterPlaces = useMemo(
+    () =>
+      state.places
+        .filter((pl) => !pl.isDM && (graphFilters.groups || pl.kind !== 'group') && (graphFilters.spaces || pl.kind !== 'space'))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [state, graphFilters.groups, graphFilters.spaces],
+  );
+  const placeOptions = useMemo(
+    () => [
+      { value: null as number | null, label: 'Every server and group' },
+      ...filterPlaces.map((pl) => ({
+        value: pl.q as number | null,
+        label: `${pl.name}${pl.net ? ` (${netName(pl.net as P.Network)}${pl.kind === 'group' ? ' group' : ''})` : ''}`,
+      })),
+    ],
+    [filterPlaces],
+  );
 
   const isYouPOV = state.povNodes.length === 1 && !!state.povNodes[0].you;
   const povNetSet = new Set<string>();
@@ -601,21 +679,7 @@ function Stage({
           )}
         </div>
 
-        <input
-          class="pgt-find"
-          type="search"
-          placeholder="Find person or place…"
-          list="pgt-names"
-          autocomplete="off"
-          value={findText}
-          onInput={(e) => setFindText((e.target as HTMLInputElement).value)}
-          onChange={(e) => onFindSubmit((e.target as HTMLInputElement).value)}
-        />
-        <datalist id="pgt-names">
-          {findOptions.map((o) => (
-            <option key={o.key} value={o.value} />
-          ))}
-        </datalist>
+        <Finder state={state} onPick={reveal} />
 
         <div class="pgt-seg" role="group" aria-label="Closeness basis">
           <button aria-pressed={tw.metric === 'time'} title="Shared mutual time spent together (hours & minutes)" onClick={() => updateTw({ metric: 'time' }, { reweigh: true })}>
@@ -637,6 +701,116 @@ function Stage({
             </button>
           ))}
         </div>
+
+        <div class="pgt-filters-wrap" ref={filtersRef}>
+          <button
+            type="button"
+            class="pgt-btn pgt-filters-btn"
+            aria-pressed={filtersOpen || popoverCount > 0}
+            aria-expanded={filtersOpen}
+            aria-haspopup="dialog"
+            onClick={() => setFiltersOpen((v) => !v)}
+          >
+            <Icon name="filter" size={13} /> Filters
+            {popoverCount > 0 && <span class="pgt-badge pgt-filter-badge">{popoverCount}</span>}
+          </button>
+          {filtersOpen && (
+            <div class="pgt-filters-pop" data-overlay="" role="dialog" aria-label="Graph filters">
+              <div class="pgt-filters-head">
+                <b>Filters &amp; display</b>
+                {filtersActive && (
+                  <button type="button" class="pgt-link" onClick={resetFilters}>
+                    Reset
+                  </button>
+                )}
+                <button type="button" class="pgt-x" aria-label="Close filters" onClick={() => setFiltersOpen(false)}>
+                  ×
+                </button>
+              </div>
+              <div class="pgt-filters-field">
+                <span class="pgt-filters-label">Server or group</span>
+                <Picker
+                  class="pgt-place-picker"
+                  aria-label="Server or group"
+                  title="Server or group"
+                  value={graphFilters.place}
+                  onChange={(place) => updateFilters({ place })}
+                  options={placeOptions}
+                />
+              </div>
+              <div class="pgt-filters-field">
+                <span class="pgt-filters-label">Show</span>
+                <div class="pgt-filters-chips" role="group" aria-label="Show">
+                  <button
+                    type="button"
+                    class="pgt-btn sm"
+                    aria-pressed={graphFilters.groups}
+                    onClick={() => updateFilters({ groups: !graphFilters.groups })}
+                  >
+                    Groups
+                  </button>
+                  <button
+                    type="button"
+                    class="pgt-btn sm"
+                    aria-pressed={graphFilters.spaces}
+                    onClick={() => updateFilters({ spaces: !graphFilters.spaces })}
+                  >
+                    Servers
+                  </button>
+                  <button
+                    type="button"
+                    class="pgt-btn sm"
+                    aria-pressed={tw.mutual}
+                    title="Discount one-way ties via geometric mean"
+                    onClick={() => updateTw({ mutual: !tw.mutual }, { reweigh: true })}
+                  >
+                    Reciprocal
+                  </button>
+                </div>
+              </div>
+              <div class="pgt-filters-field">
+                <span class="pgt-filters-label">Display</span>
+                <div class="pgt-filters-chips" role="group" aria-label="Display">
+                  <button type="button" class="pgt-btn sm" aria-pressed={tw.mini} onClick={() => updateTw({ mini: !tw.mini })}>
+                    Minimap
+                  </button>
+                  <button type="button" class="pgt-btn sm" aria-pressed={tw.edge} onClick={() => updateTw({ edge: !tw.edge })}>
+                    Edge markers
+                  </button>
+                  <button type="button" class="pgt-btn sm" aria-pressed={tw.carve} onClick={() => updateTw({ carve: !tw.carve })}>
+                    Carve blobs
+                  </button>
+                </div>
+              </div>
+              {offPlaces.length > 0 && (
+                <div class="pgt-filters-field">
+                  <span class="pgt-filters-label">Places left out ({offPlaces.length})</span>
+                  <div class="pgt-chips">
+                    {offPlaces.map((pl) => (
+                      <button
+                        type="button"
+                        key={pl.q}
+                        title="Count this place again"
+                        onClick={() => {
+                          pl.on = true;
+                          reweigh();
+                        }}
+                      >
+                        {shortText(pl.name, 22)} ×
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {filtersActive && (
+          <button type="button" class="pgt-btn pgt-reset-btn" onClick={resetFilters}>
+            <Icon name="x" size={13} /> Reset filters
+          </button>
+        )}
 
         <button class="pgt-btn" aria-pressed={multiAdd || sel.length >= 2} title="Toggle multi-select mode (or Shift+click)" onClick={() => setMultiAdd((m) => !m)}>
           {sel.length >= 2 ? (
@@ -735,6 +909,18 @@ function Stage({
               })}
             </div>
           )}
+          <Key
+            state={state}
+            isYouPOV={isYouPOV}
+            metric={tw.metric}
+            multiSel={sel.length >= 2}
+            aboveMini={tw.mini}
+            onTune={() => {
+              setTuneOpen(true);
+              if (innerWidth <= 620) setSheetCollapsed(false);
+              else if (asideHidden) setAsideHidden(false);
+            }}
+          />
           <div class="pgt-zoom">
             <button title="Zoom in (+)" aria-label="Zoom in" onClick={() => canvasRef.current?.zoom(1.4)}>
               +
@@ -833,9 +1019,11 @@ function Stage({
                 style={{ marginTop: '8px' }}
                 onClick={() => {
                   state.places.forEach((pl) => (pl.on = true));
-                  setFilterNets(new Set());
+                  const emptyNets = new Set<string>();
+                  setFilterNets(emptyNets);
+                  setGraphFilters(DEFAULT_GRAPH_FILTERS);
                   setTw(DEFAULT_SETTINGS);
-                  reweigh(DEFAULT_SETTINGS, new Set(), selMode);
+                  reweigh(DEFAULT_SETTINGS, emptyNets, selModeRef.current, DEFAULT_GRAPH_FILTERS);
                 }}
               >
                 Reset to real minutes
@@ -1488,5 +1676,223 @@ function Inspector(props: InspectorProps) {
         <p class="pgt-note">No overlap under current filters.</p>
       )}
     </aside>
+  );
+}
+
+/** What the colours, sizes and shapes mean; collapsed to a compact "? Key" button by default. */
+function Key({
+  state,
+  isYouPOV,
+  metric,
+  multiSel,
+  aboveMini,
+  onTune,
+}: {
+  state: TimeGraphState;
+  isYouPOV: boolean;
+  metric: TimeSettings['metric'];
+  multiSel: boolean;
+  aboveMini: boolean;
+  onTune: () => void;
+}) {
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem(KEY_OPEN) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    try {
+      localStorage.setItem(KEY_OPEN, next ? '1' : '0');
+    } catch {}
+  };
+  const placeCount = state.byMass.filter((pl) => pl.on && pl.all.length >= 3).length;
+  if (!open)
+    return (
+      <button
+        type="button"
+        class={`pgt-key pgt-key-closed${aboveMini ? ' above-mini' : ''}`}
+        aria-expanded={false}
+        onClick={toggle}
+        title="What the colours and shapes mean"
+      >
+        <span class="pgt-key-q" aria-hidden="true">?</span> Key
+      </button>
+    );
+  return (
+    <div class={`pgt-key${aboveMini ? ' above-mini' : ''}`} role="group" aria-label="Key">
+      <div class="pgt-key-head">
+        <b>Key</b>
+        <button type="button" class="pgt-x" aria-label="Fold the key" onClick={toggle}>
+          ×
+        </button>
+      </div>
+      <div class="pgt-key-row">
+        <i class="pgt-key-dot big" />
+        <span>
+          Bigger and nearer center the more {metric === 'share' ? 'mutual % share' : 'shared attention time'} —{' '}
+          <button type="button" class="pgt-link" onClick={onTune}>
+            Tune weights
+          </button>
+        </span>
+      </div>
+      <div class="pgt-key-row">
+        <i class="pgt-key-shape square" />
+        <span>
+          Server, <i class="pgt-key-shape diamond" /> Group — smooth tinted blobs around active members <em>{placeCount.toLocaleString()}</em>
+        </span>
+      </div>
+      <div class="pgt-key-row">
+        <i class="pgt-key-dot" />
+        <span>
+          Outer dots — 2-hop connections via shared people <em>{state.indirectRanked.length.toLocaleString()}</em>
+        </span>
+      </div>
+      <div class="pgt-key-row">
+        <i class="pgt-key-line" />
+        <span>Ties — hover or click any person to see shared time &amp; places</span>
+      </div>
+      {!isYouPOV && (
+        <div class="pgt-key-row">
+          <i class="pgt-key-dot you" />
+          <span>Dashed gold ring — You, while viewing from another perspective</span>
+        </div>
+      )}
+      {multiSel && (
+        <div class="pgt-key-row">
+          <i class="pgt-key-dot two" />
+          <span>Coloured rings — pinned comparison items &amp; shared bridges</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Find a person, server or group by name with combobox keyboard navigation. */
+function Finder({ state, onPick }: { state: TimeGraphState; onPick: (item: SelItem) => void }) {
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const needle = q.trim().toLowerCase();
+  const hits = useMemo<SelItem[]>(() => {
+    if (!needle) return [];
+    const exact: SelItem[] = [];
+    const starts: SelItem[] = [];
+    const rest: SelItem[] = [];
+    for (const n of state.nodes) {
+      const low = n.name.toLowerCase();
+      if (low === needle) exact.push({ kind: 'person', n });
+      else if (starts.length < 8 && low.startsWith(needle)) starts.push({ kind: 'person', n });
+      else if (rest.length < 8 && low.includes(needle)) rest.push({ kind: 'person', n });
+    }
+    for (const pl of state.places) {
+      if (pl.isDM) continue;
+      const low = pl.name.toLowerCase();
+      if (low === needle) exact.push({ kind: 'place', g: pl.q });
+      else if (starts.length < 8 && low.startsWith(needle)) starts.push({ kind: 'place', g: pl.q });
+      else if (rest.length < 8 && low.includes(needle)) rest.push({ kind: 'place', g: pl.q });
+    }
+    return [...exact, ...starts, ...rest].slice(0, 8);
+  }, [needle, state]);
+  const showHits = open && needle.length > 0;
+  const activeIndex = hits.length > 0 ? Math.min(active, hits.length - 1) : 0;
+
+  useOverlay(() => setOpen(false), wrapRef, showHits);
+  useLayoutEffect(() => {
+    if (!showHits) return;
+    const onDown = (e: PointerEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => document.removeEventListener('pointerdown', onDown, true);
+  }, [showHits]);
+
+  const pick = (item: SelItem) => {
+    setQ('');
+    setOpen(false);
+    setActive(0);
+    onPick(item);
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    const act = finderKeyAction(e.key, showHits, activeIndex, hits.length, needle.length > 0);
+    if (!act) return;
+    e.preventDefault();
+    if (act.type === 'close') {
+      e.stopPropagation();
+      setOpen(false);
+    } else if (act.type === 'open') {
+      setOpen(true);
+      setActive(0);
+    } else if (act.type === 'move') {
+      setActive(act.index);
+    } else if (act.type === 'pick') {
+      pick(hits[act.index]);
+    }
+  };
+
+  const listId = 'pgt-find-hits';
+  return (
+    <div class="pgt-find-wrap" ref={wrapRef}>
+      <Icon name="search" size={14} />
+      <input
+        class="pgt-find"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={showHits}
+        aria-controls={showHits ? listId : undefined}
+        aria-activedescendant={showHits && hits.length > 0 ? `${listId}-${activeIndex}` : undefined}
+        aria-label="Find in the graph"
+        autocomplete="off"
+        placeholder="Find person or place…"
+        value={q}
+        onFocus={() => {
+          if (needle) setOpen(true);
+        }}
+        onInput={(e) => {
+          const v = (e.target as HTMLInputElement).value;
+          setQ(v);
+          setActive(0);
+          setOpen(v.trim().length > 0);
+        }}
+        onKeyDown={onKeyDown}
+      />
+      {showHits && (
+        <div id={listId} class="pgt-hits" data-overlay="" role="listbox">
+          {hits.length > 0 ? (
+            hits.map((item, i) => {
+              const isPerson = item.kind === 'person';
+              const pl = isPerson ? null : state.places[item.g];
+              const label = isPerson ? item.n.name : pl!.name;
+              const kind = isPerson ? (item.n.you ? 'you' : 'person') : pl!.kind === 'group' ? 'group' : 'server';
+              return (
+                <button
+                  type="button"
+                  key={isPerson ? `p-${item.n.i}` : `g-${item.g}`}
+                  id={`${listId}-${i}`}
+                  role="option"
+                  aria-selected={i === activeIndex}
+                  class={`pgt-hit${i === activeIndex ? ' active' : ''}`}
+                  onMouseEnter={() => setActive(i)}
+                  onClick={() => pick(item)}
+                >
+                  {isPerson ? <AvatarDot state={state} n={item.n} sm /> : <span class="pgt-dot" style={{ background: placeColor(pl!) }} />}
+                  <span class="pgt-hit-name">{label}</span>
+                  <span class="pgt-hit-kind">{kind}</span>
+                </button>
+              );
+            })
+          ) : (
+            <div class="pgt-hits-empty" role="status">
+              No matches
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
