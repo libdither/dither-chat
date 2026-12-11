@@ -50,11 +50,11 @@ export const selfIds = new Set<string>();
 /** Whether the live socket is open, as state.ts says it. */
 export const connected = signal(false);
 /** What api() answers, by path; a path with no answer fails as an unreachable hub does (a TypeError). */
-export const answers = new Map<string, (opts?: unknown) => unknown>();
+export const answers = new Map<string, (opts?: { method?: string; body?: unknown; [k: string]: unknown }) => unknown>();
 /** Each path api() was called with, in order. */
 export const asked: string[] = [];
 /** What `api` answers for any path, for a test that asks the hub (threadcache.test.ts); `answers` comes first. */
-export const hub: { answer: ((path: string, opts?: unknown) => Promise<unknown>) | null } = { answer: null };
+export const hub: { answer: ((path: string, opts?: { method?: string; body?: unknown; [k: string]: unknown }) => Promise<unknown>) | null } = { answer: null };
 
 /** Routes passed to go() in tests. */
 export const navigated: Route[] = [];
@@ -138,7 +138,7 @@ export function resetStateMock() {
   settings.value = { ...DEFAULT_PREFS };
 }
 
-const mockApi = async (path: string, opts?: unknown) => {
+const mockApi = async (path: string, opts?: { method?: string; body?: unknown; [k: string]: unknown }) => {
   asked.push(path);
   const answer = answers.get(path);
   if (answer) return answer(opts);

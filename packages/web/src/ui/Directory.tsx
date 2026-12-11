@@ -3,6 +3,7 @@ import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, NETWORKS } from '@dither-chat/protocol';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ago } from '../format.ts';
+import { directoryNetworks } from '../directory.ts';
 import { activityOfSpace, allCommunities, categoriesOf, convsUnder, convTitle, folderConvs, kindLabel, memberOf, netName, placePref, railEntries, spaceUnread, sumUnread, unreadOf, visibleConv, type RailEntry } from '../model.ts';
 import { api, db, go, metaRev, pref, rev, setPrefs, toast, type DirectorySort } from '../state.ts';
 import { memo, sameProps } from './memo.ts';
@@ -192,12 +193,205 @@ function PlaceCategories({ place: p, onClose }: { place: Place; onClose: () => v
   );
 }
 
+function CategoryRow({
+  c,
+  busy,
+  threshold,
+  count,
+  onSave,
+  onDelete,
+  onThresholdInput,
+  onThresholdChange,
+}: {
+  c: P.CategoryView;
+  busy: boolean;
+  threshold: number;
+  count: string;
+  onSave: (c: P.CategoryView, patch: Partial<P.CategoryView>) => Promise<boolean>;
+  onDelete: (c: P.CategoryView) => void;
+  onThresholdInput: (t: number) => void;
+  onThresholdChange: (t: number) => void;
+}) {
+  const kwText = c.keywords.join(', ');
+  const [nameVal, setNameVal] = useState(c.name);
+  const [questionVal, setQuestionVal] = useState(c.question);
+  const [keywordsVal, setKeywordsVal] = useState(kwText);
+
+  useEffect(() => setNameVal(c.name), [c.name]);
+  useEffect(() => setQuestionVal(c.question), [c.question]);
+  useEffect(() => setKeywordsVal(kwText), [kwText]);
+
+  const val = (e: Event) => (e.target as HTMLInputElement).value;
+  const blurOnEnter = (e: KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.isComposing) (e.currentTarget as HTMLInputElement).blur();
+  };
+
+  const commitName = (el: HTMLInputElement) => {
+    const trimmed = el.value.trim();
+    if (!trimmed) {
+      el.value = c.name;
+      setNameVal(c.name);
+      toast({ kind: 'error', title: 'Could not save', body: 'A category needs a name.' });
+      return;
+    }
+    el.value = trimmed;
+    setNameVal(trimmed);
+    if (trimmed === c.name) return;
+    void onSave(c, { name: trimmed }).then((ok) => {
+      if (!ok) {
+        el.value = c.name;
+        setNameVal(c.name);
+      }
+    });
+  };
+
+  const commitQuestion = (el: HTMLInputElement) => {
+    const trimmed = el.value.trim();
+    el.value = trimmed;
+    setQuestionVal(trimmed);
+    if (trimmed === c.question) return;
+    void onSave(c, { question: trimmed }).then((ok) => {
+      if (!ok) {
+        el.value = c.question;
+        setQuestionVal(c.question);
+      }
+    });
+  };
+
+  const commitKeywords = (el: HTMLInputElement) => {
+    const keywords = el.value
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean);
+    const normalized = keywords.join(', ');
+    el.value = normalized;
+    setKeywordsVal(normalized);
+    if (normalized === kwText) return;
+    void onSave(c, { keywords }).then((ok) => {
+      if (!ok) {
+        el.value = kwText;
+        setKeywordsVal(kwText);
+      }
+    });
+  };
+
+  return (
+    <div class={`cat-edit ${busy ? 'busy' : ''}`} aria-busy={busy || undefined}>
+      <input
+        class="input"
+        aria-label="Name"
+        value={nameVal}
+        disabled={busy}
+        onInput={(e) => setNameVal(val(e))}
+        onKeyDown={blurOnEnter}
+        onChange={(e) => commitName(e.currentTarget as HTMLInputElement)}
+      />
+      <input
+        class="input"
+        aria-label="Question"
+        value={questionVal}
+        disabled={busy}
+        onInput={(e) => setQuestionVal(val(e))}
+        onKeyDown={blurOnEnter}
+        onChange={(e) => commitQuestion(e.currentTarget as HTMLInputElement)}
+      />
+      <input
+        class="input"
+        aria-label="Keywords"
+        placeholder="Keywords, comma separated"
+        value={keywordsVal}
+        disabled={busy}
+        onInput={(e) => setKeywordsVal(val(e))}
+        onKeyDown={blurOnEnter}
+        onChange={(e) => commitKeywords(e.currentTarget as HTMLInputElement)}
+      />
+      <button type="button" class="icon-btn small" title="Delete category" aria-label={`Delete ${c.name}`} disabled={busy} onClick={() => onDelete(c)}>
+        <Icon name="trash" size={14} />
+      </button>
+      <Sensitivity threshold={threshold} count={count} disabled={busy} onInput={onThresholdInput} onChange={onThresholdChange} />
+    </div>
+  );
+}
+
 function ManageCategories({ onClose }: { onClose: () => void }) {
   rev.value;
   const [name, setName] = useState('');
   const [at, setAt] = useState<Record<string, number>>({});
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const [adding, setAdding] = useState(false);
+  const [rescoring, setRescoring] = useState(false);
   const matching = (c: P.CategoryView) => [...db.placeCategories.values()].filter((rows) => rows.some((x) => x.categoryId === c.id && memberOf(x, at))).length;
-  const save = (c: P.CategoryView, patch: Partial<P.CategoryView>) => api(`/api/categories/${c.id}`, { method: 'PATCH', body: patch }).catch((e) => toast({ kind: 'error', title: 'Could not save', body: e.message }));
+  const withBusy = async <T,>(id: string, fn: () => Promise<T>): Promise<T> => {
+    setBusyIds((prev) => new Set(prev).add(id));
+    try {
+      return await fn();
+    } finally {
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+  const save = (c: P.CategoryView, patch: Partial<P.CategoryView>): Promise<boolean> => {
+    if (patch.name !== undefined && !patch.name.trim()) {
+      toast({ kind: 'error', title: 'Could not save', body: 'A category needs a name.' });
+      return Promise.resolve(false);
+    }
+    const clean = patch.name !== undefined ? { ...patch, name: patch.name.trim() } : patch;
+    return withBusy(c.id, async () => {
+      try {
+        await api(`/api/categories/${c.id}`, { method: 'PATCH', body: clean });
+        toast({ kind: 'info', title: 'Category saved', body: clean.name ?? c.name }, 3000);
+        return true;
+      } catch (e) {
+        toast({ kind: 'error', title: 'Could not save', body: (e as Error).message });
+        return false;
+      }
+    });
+  };
+  const remove = (c: P.CategoryView) => {
+    if (!confirm(`Delete “${c.name}”?`)) return;
+    void withBusy(c.id, async () => {
+      try {
+        await api(`/api/categories/${c.id}`, { method: 'DELETE' });
+        toast({ kind: 'info', title: 'Category deleted', body: c.name }, 3000);
+      } catch (e) {
+        toast({ kind: 'error', title: 'Could not delete', body: (e as Error).message });
+      }
+    });
+  };
+  const add = async () => {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      if (name) setName('');
+      toast({ kind: 'error', title: 'Could not add category', body: 'A category needs a name.' });
+      return;
+    }
+    if (adding) return;
+    setAdding(true);
+    try {
+      await api('/api/categories', { body: { name: trimmed } });
+      setName('');
+      toast({ kind: 'info', title: 'Category added', body: trimmed }, 3000);
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not add category', body: (e as Error).message });
+    } finally {
+      setAdding(false);
+    }
+  };
+  const rescore = async () => {
+    if (rescoring) return;
+    setRescoring(true);
+    try {
+      await api('/api/categories/rescore', { body: {} });
+      toast({ kind: 'info', title: 'Scoring started', body: 'All places are being scored again.' }, 4000);
+    } catch (e) {
+      toast({ kind: 'error', title: 'Could not score again', body: (e as Error).message });
+    } finally {
+      setRescoring(false);
+    }
+  };
   const val = (e: Event) => (e.target as HTMLInputElement).value;
   return (
     <Modal title="Categories" onClose={onClose} wide>
@@ -207,26 +401,32 @@ function ManageCategories({ onClose }: { onClose: () => void }) {
         names are used, and they stay on your hub.
       </p>
       {db.categories.map((c) => (
-        <div class="cat-edit">
-          <input class="input" aria-label="Name" value={c.name} onChange={(e) => save(c, { name: val(e) })} />
-          <input class="input" aria-label="Question" value={c.question} onChange={(e) => save(c, { question: val(e) })} />
-          <input class="input" aria-label="Keywords" placeholder="Keywords, comma separated" value={c.keywords.join(', ')} onChange={(e) => save(c, { keywords: val(e).split(',').map((k) => k.trim()).filter(Boolean) })} />
-          <button class="icon-btn small" title="Delete category" onClick={() => confirm(`Delete “${c.name}”?`) && api(`/api/categories/${c.id}`, { method: 'DELETE' })}>
-            <Icon name="trash" size={14} />
-          </button>
-          <Sensitivity threshold={thresholdOf(c, at)} count={`${matching(c)} places`} onInput={(t) => setAt({ ...at, [c.id]: t })} onChange={(t) => void saveThreshold(c, t)} />
-        </div>
+        <CategoryRow
+          key={c.id}
+          c={c}
+          busy={busyIds.has(c.id)}
+          threshold={thresholdOf(c, at)}
+          count={`${matching(c)} places`}
+          onSave={save}
+          onDelete={remove}
+          onThresholdInput={(t) => setAt({ ...at, [c.id]: t })}
+          onThresholdChange={(t) => void withBusy(c.id, () => saveThreshold(c, t))}
+        />
       ))}
       <form
         class="keyword-add"
         onSubmit={(e) => {
           e.preventDefault();
-          if (name.trim()) api('/api/categories', { body: { name: name.trim() } }).then(() => setName(''));
+          void add();
         }}
       >
-        <input class="input" placeholder="New category" value={name} onInput={(e) => setName(val(e))} />
-        <button class="btn ghost small" type="submit"><Icon name="plus" size={13} /> Add</button>
-        <button class="btn ghost small" type="button" onClick={() => api('/api/categories/rescore', { body: {} })}><Icon name="refresh" size={13} /> Score everything again</button>
+        <input class="input" placeholder="New category" value={name} disabled={adding} onInput={(e) => setName(val(e))} />
+        <button class="btn ghost small" type="submit" disabled={adding || !name.trim()}>
+          <Icon name="plus" size={13} /> {adding ? 'Adding…' : 'Add'}
+        </button>
+        <button class="btn ghost small" type="button" disabled={rescoring} onClick={() => void rescore()}>
+          <Icon name="refresh" size={13} /> {rescoring ? 'Scoring…' : 'Score everything again'}
+        </button>
       </form>
     </Modal>
   );
@@ -260,6 +460,7 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
   const placesAll = useMemo(() => allPlaces(), [rev.value]);
   const base = manual ? railEntries(showHidden ? 'hidden' : 'shown').map(fromEntry) : placesAll;
   const frozenCount = placesAll.filter((p) => !!p.frozen).length;
+  const networks = directoryNetworks(placesAll, net);
   const needle = q.trim().toLowerCase();
   const shown = base.filter((p) => {
     if (showFrozen) {
@@ -324,7 +525,7 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
         </div>
         <HeadOrb />
       </header>
-      <div class="dir-controls">
+      <div class="dir-controls dir-toolbar">
         <div class="search dir-search">
           <Icon name="search" size={15} />
           <input placeholder="Filter by name, topic or category" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
@@ -336,28 +537,54 @@ export function DirectoryPane({ onBack }: { onBack: () => void }) {
           onChange={(s) => setPrefs({ directorySort: s })}
           options={SORTS.map((s) => ({ value: s.id, label: s.label }))}
         />
-        <div class="btn-row" role="group" aria-label="Network">
-          <Segmented
-            aria-label="Network filter"
-            wrap
-            value={net}
-            onChange={(n) => setNet(net === n ? null : n)}
-            options={NETWORKS.map((n) => ({
-              value: n,
-              label: (
-                <>
-                  <NetBadge network={n} size={14} /> {netName(n)}
-                </>
-              ),
-            }))}
+        <div class="dir-bar">
+          {networks.length > 0 && (
+            <Segmented<P.Network | null>
+              aria-label="Network"
+              wrap
+              value={net}
+              onChange={(n) => setNet(n === net ? null : n)}
+              options={[
+                { value: null, label: 'All' },
+                ...networks.map((n) => ({
+                  value: n,
+                  label: (
+                    <>
+                      <NetBadge network={n} size={14} /> {netName(n)}
+                    </>
+                  ),
+                })),
+              ]}
+            />
+          )}
+          <Segmented<'hidden' | 'frozen'>
+            multi
+            aria-label="View"
+            values={[...(showHidden ? (['hidden'] as const) : []), ...(showFrozen ? (['frozen'] as const) : [])]}
+            onChange={(vs) => {
+              setShowHidden(vs.includes('hidden'));
+              setShowFrozen(vs.includes('frozen'));
+            }}
+            options={[
+              {
+                value: 'hidden',
+                label: (
+                  <>
+                    <Icon name="eye" size={13} /> Hidden
+                  </>
+                ),
+              },
+              {
+                value: 'frozen',
+                label: (
+                  <>
+                    <Icon name="snowflake" size={13} /> Frozen{frozenCount > 0 ? ` (${frozenCount})` : ''}
+                  </>
+                ),
+              },
+            ]}
           />
-          <button class={`chip-btn ${showHidden ? 'on' : ''}`} onClick={() => setShowHidden(!showHidden)}>
-            <Icon name="eye" size={13} /> Hidden
-          </button>
-          <button class={`chip-btn ${showFrozen ? 'on' : ''}`} onClick={() => setShowFrozen(!showFrozen)}>
-            <Icon name="snowflake" size={13} /> Frozen{frozenCount > 0 ? ` (${frozenCount})` : ''}
-          </button>
-          <button class="chip-btn" onClick={() => setManaging(true)}>
+          <button type="button" class="btn ghost small dir-manage" aria-haspopup="dialog" onClick={() => setManaging(true)}>
             <Icon name="layers" size={13} /> Edit categories
           </button>
         </div>
