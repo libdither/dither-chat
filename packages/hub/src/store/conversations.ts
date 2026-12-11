@@ -7,6 +7,7 @@ import { effectiveAttachmentLimit as resolveAttachmentLimit, isPictureLayout, ME
 import { hubId, randomId } from '@dither-chat/protocol/ids';
 import { pendingLinks } from '../add.ts';
 import { threadParts, type ThreadParts } from '../threads.ts';
+import { deletePlaceMembers } from './members.ts';
 import { edgeView, json, likeEscape, previewOfRow, shownName, type AccountRow, type Row, type StoreHost } from './shared.ts';
 
 const INVITE_RANK: Record<P.PlaceInviteSource, number> = {
@@ -363,6 +364,7 @@ export function purgeArchive(host: StoreHost, kind: 'space' | 'conversation', id
           host.db.query(`DELETE FROM place_archive WHERE kind = 'conversation' AND id = ?`).run(cid);
           host.db.query(`DELETE FROM place_invite WHERE kind = 'conversation' AND id = ?`).run(cid);
           host.db.query('DELETE FROM conversation WHERE id = ?').run(cid);
+          deletePlaceMembers(host.db, 'conversation', cid);
           host.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(cid);
           host.db.query(`DELETE FROM folder_item WHERE item_kind = 'conversation' AND item_id = ?`).run(cid);
           removed.push({ t: 'conversation.removed', id: cid });
@@ -384,6 +386,7 @@ export function purgeArchive(host: StoreHost, kind: 'space' | 'conversation', id
           host.db.query(`DELETE FROM place_archive WHERE kind = 'conversation' AND id = ?`).run(cid);
           host.db.query(`DELETE FROM place_invite WHERE kind = 'conversation' AND id = ?`).run(cid);
           host.db.query('DELETE FROM conversation WHERE id = ?').run(cid);
+          deletePlaceMembers(host.db, 'conversation', cid);
           host.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(cid);
           host.db.query(`DELETE FROM folder_item WHERE item_kind = 'conversation' AND item_id = ?`).run(cid);
           removed.push({ t: 'conversation.removed', id: cid });
@@ -412,6 +415,7 @@ export function ingestLeave(host: StoreHost, acc: AccountRow, kind: 'space' | 'c
         freezePlace(host, 'conversation', cid, acc.id, 'left');
       } else {
         host.db.query('DELETE FROM conversation WHERE id = ?').run(cid);
+        deletePlaceMembers(host.db, 'conversation', cid);
         host.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(cid);
         host.dirty.removed.push({ t: 'conversation.removed', id: cid });
       }
@@ -460,6 +464,7 @@ export function ingestLeave(host: StoreHost, acc: AccountRow, kind: 'space' | 'c
       } else {
         host.db.query(`DELETE FROM place_archive WHERE kind = 'conversation' AND id = ?`).run(tid);
         host.db.query('DELETE FROM conversation WHERE id = ?').run(tid);
+        deletePlaceMembers(host.db, 'conversation', tid);
         host.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(tid);
         host.dirty.removed.push({ t: 'conversation.removed', id: tid });
       }
@@ -474,6 +479,7 @@ export function ingestLeave(host: StoreHost, acc: AccountRow, kind: 'space' | 'c
     }
     host.db.query(`DELETE FROM place_archive WHERE kind = 'conversation' AND id = ?`).run(id);
     host.db.query('DELETE FROM conversation WHERE id = ?').run(id);
+    deletePlaceMembers(host.db, 'conversation', id);
     host.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(id);
     host.dirty.removed.push({ t: 'conversation.removed', id });
   }

@@ -16,7 +16,7 @@ import { Journal } from './journal.ts';
 import { TypingRelay, typingTtl } from './typing.ts';
 import { PresenceNow } from './presence.ts';
 import { stepTimer } from './startup.ts';
-import { ingestRelationships, ingestRequests } from './add.ts';
+import { ingestRelationships, ingestRequests, requestViews } from './add.ts';
 import { accountSelfView, ingestSelf } from './accountself.ts';
 import { lateNews } from './latenews.ts';
 import { ingestCallEvent } from './callstate.ts';
@@ -55,6 +55,7 @@ import { deleteAccountImpl } from './store/account-delete.ts';
 import * as peopleMod from './store/people.ts';
 import * as convsMod from './store/conversations.ts';
 import * as msgsMod from './store/messages.ts';
+import * as membersMod from './store/members.ts';
 import * as searchMod from './store/search.ts';
 import * as syncMod from './store/sync.ts';
 
@@ -562,10 +563,23 @@ export class Store {
           case 'receipt':
             msgsMod.ingestReceipt(this.host, acc, ev);
             break;
-          case 'members':
-            msgsMod.ingestMembers(this.host, acc, ev);
-            this.graphSeq++;
+          case 'roles': {
+            const target = membersMod.ingestRoles(this.host, acc, ev);
+            if (target && membersMod.hasOpenJoinRequests(this.db, target.kind, target.id)) {
+              this.dirty.extra = this.dirty.extra.filter((e) => e.t !== 'requests');
+              this.dirty.extra.push({ t: 'requests', requests: requestViews(this) });
+            }
             break;
+          }
+          case 'members': {
+            const target = membersMod.ingestMembers(this.host, acc, ev);
+            this.graphSeq++;
+            if (target && membersMod.hasOpenJoinRequests(this.db, target.kind, target.id)) {
+              this.dirty.extra = this.dirty.extra.filter((e) => e.t !== 'requests');
+              this.dirty.extra.push({ t: 'requests', requests: requestViews(this) });
+            }
+            break;
+          }
           case 'reactionsCleared': {
             const mid = hubId('msg', acc.network, ev.message);
             if (!this.held(acc, mid, 'reactionsCleared')) break;
@@ -1022,6 +1036,11 @@ export class Store {
   }
   memberOf(identityIds: string[]): NonNullable<P.ProfileView['memberOf']> {
     return msgsMod.memberOf(this.host, identityIds);
+  }
+  ingestAboutMembers(placeKind: 'space' | 'conversation', placeId: string, accountId: string, about: P.About) {
+    const acc = this.account(accountId);
+    if (!acc) return;
+    membersMod.ingestAboutMembers(this.host, acc, placeKind, placeId, about);
   }
   messageEvent(messageId: string, kind: P.MessageEventView['kind'], data: unknown, actorId: string | null, accountId: string | null, at = Date.now()) {
     msgsMod.messageEvent(this.host, messageId, kind, data, actorId, accountId, at);

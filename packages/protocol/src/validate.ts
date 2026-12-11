@@ -78,10 +78,11 @@ const EVENT_CHECKS: Record<AdapterEvent['t'], Check> = {
   role: (o) => (isTarget(o.target) && isNonEmpty(o.member) && isStr(o.role) && isBool(o.given) ? null : 'role requires target, member, role, and given'),
   customStatus: (o) => (isNonEmpty(o.who) ? null : 'customStatus requires who'),
   presence: (o) => (isNonEmpty(o.who) && isStr(o.state) && PRESENCE_STATES.has(o.state) ? null : 'presence requires who and valid state'),
+  roles: (o) => (isTarget(o.target) && Array.isArray(o.roles) ? null : 'roles requires target and roles array'),
   members: (o) =>
-    isNonEmpty(o.space) && Array.isArray(o.members) && (o.source === 'seen' || o.source === 'walk')
+    (isTarget(o.target) || isNonEmpty(o.space)) && Array.isArray(o.members) && (o.source === 'roster' || o.source === 'seen' || o.source === 'walk')
       ? null
-      : 'members requires space, members array, and source',
+      : 'members requires target or space, members array, and source',
   receipt: (o) =>
     isNonEmpty(o.conversation) && Array.isArray(o.messages) && isNonEmpty(o.who) && isStr(o.state) && RECEIPT_STATES.has(o.state) && isNum(o.ts)
       ? null

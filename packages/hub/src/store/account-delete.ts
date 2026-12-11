@@ -10,6 +10,7 @@
  * - `MailStore.deleteAccount` cleans every mail table via `deleteMailAccountRows`.
  */
 import type { Database } from 'bun:sqlite';
+import { deletePlaceMembers, reconcilePlaceMembers } from './members.ts';
 import type { Row, StoreHost } from './shared.ts';
 
 function existingTables(db: Database): Set<string> {
@@ -143,6 +144,7 @@ function deleteOrphanConversation(db: Database, cid: string): void {
   db.query(`DELETE FROM notify_rule WHERE scope = 'conversation' AND target = ?`).run(cid);
   db.query(`DELETE FROM device_rule WHERE scope = 'conversation' AND target = ?`).run(cid);
   db.query('DELETE FROM about WHERE target_id = ?').run(cid);
+  deletePlaceMembers(db, 'conversation', cid);
   db.query(`DELETE FROM change_log WHERE target_kind = 'conversation' AND target_id = ?`).run(cid);
   db.query(`DELETE FROM job WHERE target_kind = 'conversation' AND target_id = ?`).run(cid);
   db.query('DELETE FROM job_task WHERE target_id = ?').run(cid);
@@ -153,6 +155,7 @@ function deleteOrphanSpace(db: Database, sid: string): void {
   db.query('DELETE FROM space WHERE id = ?').run(sid);
   db.query('DELETE FROM membership WHERE space_id = ?').run(sid);
   db.query('DELETE FROM member_coverage WHERE space_id = ?').run(sid);
+  deletePlaceMembers(db, 'space', sid);
   db.query(`DELETE FROM space_edge WHERE parent_id = ? OR (child_kind = 'space' AND child_id = ?)`).run(sid, sid);
   db.query(`DELETE FROM folder_item WHERE item_kind = 'space' AND item_id = ?`).run(sid);
   db.query(`DELETE FROM place_pref WHERE kind = 'space' AND id = ?`).run(sid);
@@ -189,7 +192,7 @@ function deleteOrphanPerson(db: Database, pid: string): string[] {
  * any surviving vantage (or parent).
  */
 function reconcileSharedObservations(db: Database, id: string): void {
-  // 1. membership (account_id TEXT, nullable): orphan spaces were already deleted above.
+  // 1. membership + place_member (account_id TEXT, nullable): orphan spaces/conversations were already deleted above.
   db.query('DELETE FROM membership WHERE account_id = ? AND NOT EXISTS (SELECT 1 FROM space s WHERE s.id = membership.space_id)').run(id);
   db.query(
     `UPDATE membership
@@ -200,6 +203,7 @@ function reconcileSharedObservations(db: Database, id: string): void {
         )
       WHERE account_id = ?`,
   ).run(id);
+  reconcilePlaceMembers(db, id);
 
   // 2. message_event (account_id TEXT, nullable; FK ON DELETE CASCADE from message): orphan conversations cascaded above.
   db.query(
