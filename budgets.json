@@ -36,7 +36,7 @@
     "sync.missed.events": { "measured": 3, "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "measured": 996528, "budget": 1001000, "reason": "Quiet update indicator, popover, progress bar, per-device switch timing history, and <2s auto-switch gating (update.ts, pwa.ts, Offline.tsx, InboxStatus.tsx)" },
+    "startup.bytes": { "measured": 1001478, "budget": 1008000, "reason": "Per-source approval inbox chats (#610: approvals.ts, Sidebar.tsx, inbox.ts, model.ts) combined with group join request other-approvers (#611: requests.ts, Requests.tsx)" },
     "startup.gzip": { "measured": 313594, "budget": 316000, "reason": "Quiet update indicator, popover, progress bar, per-device switch timing history, and <2s auto-switch gating (update.ts, pwa.ts, Offline.tsx, InboxStatus.tsx)" },
     "startup.files": { "measured": 4, "budget": 4 },
     "total.bytes": { "measured": 6877965, "budget": 6911558 },
@@ -93,7 +93,7 @@
     "js/shared/rolldown-runtime.gzip": { "measured": 368, "budget": 624, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.bytes": { "measured": 9369, "budget": 9881, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.gzip": { "measured": 2973, "budget": 3229, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/startup.bytes": { "measured": 803750, "budget": 808000, "reason": "Quiet update indicator, popover, progress bar, per-device switch timing history, and <2s auto-switch gating (update.ts, pwa.ts, Offline.tsx, InboxStatus.tsx)" },
+    "js/shared/startup.bytes": { "measured": 808741, "budget": 815000, "reason": "Per-source approval inbox chats (#610: approvals.ts, Sidebar.tsx, inbox.ts, model.ts) combined with group join request other-approvers (#611: requests.ts, Requests.tsx)" },
     "js/shared/startup.gzip": { "measured": 272014, "budget": 277455, "reason": "Phone in-call camera flip, facing/mirroring, PersonChat/people CallSlot support, and page full-screen fallback" },
     "js/shared/TextView.bytes": { "measured": 8501, "budget": 9012, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/TextView.gzip": { "measured": 3868, "budget": 4124 },
