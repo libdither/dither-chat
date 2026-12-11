@@ -48,6 +48,7 @@
   font-size: 13px;
 }
 .pgt-bar {
+  position: relative;
   display: flex;
   gap: 5px;
   align-items: center;
@@ -90,17 +91,138 @@
 .pgt-pov-x:hover {
   color: var(--text);
 }
-.pgt-find {
-  flex: 1 1 120px;
-  min-width: 100px;
+.pgt-find-wrap {
+  position: relative;
+  flex: 1 1 140px;
+  min-width: 120px;
   max-width: 240px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   background: var(--bg-raised);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 4px 8px;
+  padding: 0 8px;
+  color: var(--text-dim);
+}
+.pgt-find-wrap:focus-within {
+  border-color: var(--accent);
+}
+.pgt-find {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  padding: 4px 0;
   color: var(--text);
   font-size: 12.5px;
   font-family: inherit;
+}
+.pgt-hits {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: var(--z-dropdown);
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+.pgt-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 7px;
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.pgt-hit:hover,
+.pgt-hit.active {
+  background: var(--bg-hover, var(--bg-center));
+}
+.pgt-hit-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pgt-hit-kind {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.pgt-hits-empty {
+  padding: 8px 10px;
+  font-size: 12.5px;
+  color: var(--text-faint);
+}
+.pgt-filters-wrap {
+  position: relative;
+}
+.pgt-filters-btn {
+  gap: 5px;
+}
+.pgt-filter-badge {
+  font-variant-numeric: tabular-nums;
+}
+.pgt-filters-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: var(--z-dropdown);
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 12px;
+  display: grid;
+  gap: 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+.pgt-filters-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.pgt-filters-head b {
+  margin-right: auto;
+}
+.pgt-filters-field {
+  display: grid;
+  gap: 4px;
+}
+.pgt-filters-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+.pgt-place-picker {
+  width: 100%;
+}
+.pgt-filters-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.pgt-reset-btn {
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+.pgt-reset-btn:hover {
+  color: var(--text);
 }
 .pgt-seg {
   display: flex;
@@ -287,6 +409,132 @@
   padding: 0 2px;
   font-size: 14px;
   line-height: 1;
+}
+.pgt-key {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 3;
+  display: grid;
+  gap: 6px;
+  max-width: 320px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+  background: color-mix(in oklab, var(--bg-raised) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+.pgt-key.above-mini {
+  bottom: 134px;
+}
+.pgt-key-closed {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.pgt-key-closed:hover {
+  color: var(--text);
+  border-color: var(--text-faint);
+}
+.pgt-key-q {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+.pgt-key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text);
+}
+.pgt-key-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+  line-height: 1.35;
+}
+.pgt-key-row > i {
+  justify-self: center;
+  margin-top: 2px;
+}
+.pgt-key-row > span {
+  min-width: 0;
+}
+.pgt-key em {
+  font-style: normal;
+  color: var(--text-faint);
+}
+.pgt-key-dot {
+  width: 6px;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  opacity: 0.75;
+}
+.pgt-key-dot.big {
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
+  opacity: 1;
+  background: var(--accent-fill, var(--accent));
+}
+.pgt-key-dot.you {
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
+  opacity: 1;
+  background: transparent;
+  border: 1.5px dashed #f5c563;
+}
+.pgt-key-dot.two {
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
+  opacity: 1;
+  background: transparent;
+  border: 2.5px solid;
+  border-color: #b79cf6 #38bdf8 #34d399 #fb923c;
+}
+.pgt-key-shape {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  background: color-mix(in oklab, var(--accent) 55%, var(--text-dim));
+}
+.pgt-key-shape.square {
+  border-radius: 3px;
+  margin-top: 3px;
+}
+.pgt-key-shape.diamond {
+  transform: rotate(45deg) scale(0.85);
+  border-radius: 2px;
+  margin: 0 3px 1px 2px;
+  vertical-align: middle;
+}
+.pgt-key-line {
+  width: 14px;
+  height: 2px;
+  margin-top: 7px;
+  border-radius: 1px;
+  background: var(--accent);
 }
 .pgt-zoom {
   position: absolute;
@@ -655,6 +903,17 @@
     width: 256px;
   }
 }
+@media (max-width: 820px) {
+  .pgt-filters-wrap {
+    position: static;
+  }
+  .pgt-filters-pop {
+    top: calc(100% + 2px);
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+}
 @media (max-width: 620px) {
   .pgt-aside {
     position: absolute;
@@ -677,7 +936,7 @@
   .pgt-hide-btn {
     display: none;
   }
-  .pgt-find {
+  .pgt-find-wrap {
     max-width: none;
   }
   .pgt-quick {
@@ -689,6 +948,14 @@
     color: var(--text-dim);
     font-size: 11.5px;
     padding: 2px 6px;
+  }
+  .pgt-key,
+  .pgt-key.above-mini {
+    top: 10px;
+    right: 10px;
+    bottom: auto;
+    left: auto;
+    max-width: calc(100vw - 24px);
   }
   .pgt-zoom,
   .pgt-more {
