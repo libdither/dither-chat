@@ -9,34 +9,10 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { bioLength, NETWORK_META, OWN_PRESENCE_STATES, SELF_LIMITS } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
-
-// ------------------------------------------------------------------ tables
-
-const made = new WeakSet<Database>();
-function selfTables(db: Database) {
-  if (made.has(db)) return;
-  db.exec(`CREATE TABLE IF NOT EXISTS account_self (
-    account_id          TEXT PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
-    notices             TEXT,
-    presence            TEXT,
-    folders             TEXT,
-    privacy             TEXT,
-    folders_imported_at INTEGER,
-    dnd_quiet           INTEGER NOT NULL DEFAULT 0,
-    dnd_restore         TEXT
-  ) WITHOUT ROWID`);
-  // Whom each account ignores on its network (the `ignored` events): the whole list each time.
-  db.exec(`CREATE TABLE IF NOT EXISTS person_ignore (
-    account_id  TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    identity_id TEXT NOT NULL,
-    PRIMARY KEY (account_id, identity_id)
-  ) WITHOUT ROWID`);
-  db.exec('CREATE INDEX IF NOT EXISTS person_ignore_identity ON person_ignore(identity_id)');
-  made.add(db);
-}
 
 const parse = <T>(s: string | null | undefined): T | undefined => {
   if (!s) return undefined;
@@ -91,7 +67,6 @@ function cleanFacts(f: unknown): P.SelfFact[] | undefined {
 /** The self events, inside the store's ingest. */
 export function ingestSelf(store: Store, acc: AccountRow, ev: P.SelfEvent) {
   const db = store.db;
-  selfTables(db);
   db.query('INSERT OR IGNORE INTO account_self (account_id) VALUES (?)').run(acc.id);
   if (ev.t === 'notices') {
     if (!Array.isArray(ev.notices)) return;
@@ -119,7 +94,6 @@ export function ingestSelf(store: Store, acc: AccountRow, ev: P.SelfEvent) {
 /** AccountView.self, or nothing while the network has said none of it. */
 export function accountSelfView(store: Store, accountId: string): { self?: P.AccountSelfView } {
   const db = store.db;
-  selfTables(db);
   const r = db.query('SELECT * FROM account_self WHERE account_id = ?').get(accountId) as Row | null;
   if (!r) return {};
   const net = store.account(accountId)?.network;
@@ -147,14 +121,12 @@ export function accountSelfView(store: Store, accountId: string): { self?: P.Acc
  */
 export function quietAuthor(db: Database, identityId: string | null): string | null {
   if (!identityId) return null;
-  selfTables(db);
   if (db.query('SELECT 1 FROM person_ignore WHERE identity_id = ? LIMIT 1').get(identityId)) return 'You ignore them';
   return null;
 }
 
 /** Your accounts that ignore these identities (ProfileView.ignored). */
 export function ignoredOf(db: Database, identityIds: string[]): { accountId: string; identityId: string }[] {
-  selfTables(db);
   return (db.query('SELECT account_id, identity_id FROM person_ignore WHERE identity_id IN (SELECT value FROM json_each(?)) ORDER BY account_id').all(JSON.stringify(identityIds)) as Row[]).map((r) => ({ accountId: r.account_id, identityId: r.identity_id }));
 }
 
@@ -186,9 +158,7 @@ const caps = (acc: AccountRow): P.Capability[] => {
 };
 
 export class AccountSelf {
-  constructor(private d: SelfDeps) {
-    selfTables(d.store.db);
-  }
+  constructor(private d: SelfDeps) {}
 
   private label(acc: AccountRow) {
     return `${NETWORK_META[acc.network].name} · ${acc.label}`;
@@ -312,7 +282,7 @@ export class AccountSelf {
   async route(req: Request, _url: URL, path: string): Promise<Response | null> {
     if (!path.startsWith('/api/self/')) return null;
     const method = req.method;
-    const body = async <T>() => (method === 'GET' ? ({} as T) : ((await req.json().catch(() => ({}))) as T));
+    const body = <T>() => readJsonBody<T>(req);
     let m: RegExpMatchArray | null;
     try {
       // Every write is a click on the hub's own page: a browser sends Origin, and the server refused other sites'.

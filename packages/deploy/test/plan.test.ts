@@ -3,7 +3,9 @@
  * what the notice says.
  */
 import { expect, test } from 'bun:test';
-import { askAgain, type Candidate, codeRestartsOffline, codeRestartsProblem, codeRestartsSettled, codeRestartsUnfinished, deadlines, deployedNotice, failedNotice, interrupted, lockHeld, MIN_CHECK_MS, pick, pullsOf, recheckAfter, reexecFrom, releasesInUse, ROLLBACK_MS, RUN_BUDGET_MS, timeToShip, unmarkedRelease, webAlone, worthAsking } from '../src/plan.ts';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { askAgain, BACKUP_EVERY, type Candidate, codeRestartsOffline, codeRestartsProblem, codeRestartsSettled, codeRestartsUnfinished, deadlines, deployedNotice, failedNotice, hubSchemaSig, interrupted, lockHeld, MAIL_SCHEMA_FILE, MIN_CHECK_MS, pick, pullsOf, recheckAfter, reexecFrom, releasesInUse, ROLLBACK_MS, RUN_BUDGET_MS, shouldBackup, timeToShip, unmarkedRelease, webAlone, worthAsking } from '../src/plan.ts';
 
 const c = (sha: string, check: Candidate['check']): Candidate => ({ sha, check });
 
@@ -184,4 +186,46 @@ test('a change to the web app, docs, tests or scripts alone swaps the web build;
   expect(webAlone(['packages/adapter-signal/src/mapping.ts'])).toBe(false);
   expect(webAlone(['packages/hub/README.md'])).toBe(false);
   expect(webAlone([])).toBe(false);
+});
+
+test('pre-deploy backup runs every 6 hours normally, and always when the hub schema changed', () => {
+  expect(shouldBackup(null, false)).toBe(true);
+  expect(shouldBackup(31 * 60_000, false)).toBe(false);
+  expect(shouldBackup(BACKUP_EVERY - 1, false)).toBe(false);
+  expect(shouldBackup(BACKUP_EVERY, false)).toBe(true);
+  // A schema change refreshes pre-deploy.sqlite online even when a recent backup exists (> 15 min, < 6 h).
+  expect(shouldBackup(31 * 60_000, true)).toBe(true);
+  expect(shouldBackup(0, true)).toBe(true);
+});
+
+test('hubSchemaSig tracks MIGRATIONS, schema.sql and sorted mail/schema*.sql, and fails safe if unparseable', () => {
+  const storeA = 'const OTHER = 1;\nconst MIGRATIONS = 10;\nexport class Store {}\n';
+  const storeSameMig = 'const OTHER = 2;\nconst MIGRATIONS = 10;\nexport class Store { /* edit */ }\n';
+  const storeNextMig = 'const OTHER = 1;\nconst MIGRATIONS = 11;\nexport class Store {}\n';
+  const mail = [
+    { name: 'schema-z.sql', text: 'CREATE TABLE z (id TEXT);' },
+    { name: 'schema.sql', text: 'CREATE TABLE m (id TEXT);' },
+    { name: 'store.ts', text: 'ignored' },
+  ];
+  const base = hubSchemaSig(storeA, 'CREATE TABLE a (id TEXT);', mail);
+  expect(base).toMatch(/^[0-9a-f]{16}$/);
+  // Unrelated store.ts edits or input order do not change the signature.
+  expect(hubSchemaSig(storeSameMig, 'CREATE TABLE a (id TEXT);', [...mail].reverse())).toBe(base);
+  // Any schema or migration bump changes the signature.
+  expect(hubSchemaSig(storeNextMig, 'CREATE TABLE a (id TEXT);', mail)).not.toBe(base);
+  expect(hubSchemaSig(storeA, 'CREATE TABLE a (id TEXT); CREATE INDEX i ON a(id);', mail)).not.toBe(base);
+  expect(hubSchemaSig(storeA, 'CREATE TABLE a (id TEXT);', [...mail, { name: 'schema-extra.sql', text: 'CREATE TABLE e (id TEXT);' }])).not.toBe(base);
+  // Missing MIGRATIONS returns null so the deployer fails safe and backs up online.
+  expect(hubSchemaSig('export class Store {}', 'CREATE TABLE a (id TEXT);', mail)).toBe(null);
+
+  // Stays in sync with the real hub files in this repo.
+  const hubSrc = join(import.meta.dirname, '../../hub/src');
+  const realStore = readFileSync(join(hubSrc, 'store.ts'), 'utf8');
+  const realSchema = readFileSync(join(hubSrc, 'schema.sql'), 'utf8');
+  const realMailDir = join(hubSrc, 'mail');
+  const realMail = readdirSync(realMailDir)
+    .filter((f) => MAIL_SCHEMA_FILE.test(f))
+    .map((name) => ({ name, text: readFileSync(join(realMailDir, name), 'utf8') }));
+  expect(hubSchemaSig(realStore, realSchema, realMail)).toMatch(/^[0-9a-f]{16}$/);
+  expect(realStore).toContain('`${MIGRATIONS}\\n${schema}\\n${mailSchemaText()}`');
 });

@@ -22,7 +22,7 @@ Code: `packages/protocol/src/search.ts` (`parseSearch` and the operator helpers)
 `GET /api/search?q=&cursor=&limit=&context=&typing=`; `packages/web/src/ui/SearchBox.tsx` (the box, its
 suggestions, recent searches), `ui/Search.tsx` (tabs, filter chips, Jump to, results, Ctrl+F), `jump.ts` (what Ctrl+K
 and Jump to list). Tests: `packages/hub/test/search.test.ts`, `search-time.test.ts`, `people-search.test.ts`, `search-thread.test.ts`; in a
-browser, `scripts/verify-search.ts`.
+browser, `scripts/manual/verify-search.ts`.
 
 ## The query language
 

@@ -3,12 +3,12 @@
  * (CalibrationPane.tsx), a chunk of its own loaded the first time it opens. The row is quiet: a count, no sound, no
  * push. It asks the hub how many cards wait at start, and each time the page comes back into view.
  */
-import type { FunctionComponent } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect } from 'preact/hooks';
 import { checkinCount, loadCheckinCount } from '../loudness.ts';
 import { go } from '../state.ts';
 import { Empty } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
 
 /** The inbox's row: shown while cards wait. */
@@ -42,22 +42,14 @@ export function CalibrationRow() {
   );
 }
 
-type Pane = FunctionComponent<{ onBack?: () => void }>;
-let loaded: Pane | null = null;
+const calibrationChunk = lazyChunk(() => import('./CalibrationPane.tsx'));
 
 export function CalibrationPaneLazy(p: { onBack?: () => void }) {
-  const [View, setView] = useState<Pane | null>(() => loaded);
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    if (loaded) return;
-    import('./CalibrationPane.tsx')
-      .then((m) => setView(() => (loaded = m.CalibrationPane)))
-      .catch(() => setError(true));
-  }, []);
-  if (View) return <View {...p} />;
+  const { mod, failed } = calibrationChunk.use();
+  if (mod) return <mod.CalibrationPane {...p} />;
   return (
     <section class="pane requests-pane calibration-pane">
-      {error ? <Empty icon="alert" title="Could not load Notification calibration">Check the connection to the hub, then try again.</Empty> : <Loading fill label="Loading…" />}
+      {failed ? <Empty icon="alert" title="Could not load Notification calibration">Check the connection to the hub, then try again.</Empty> : <Loading fill label="Loading…" />}
     </section>
   );
 }

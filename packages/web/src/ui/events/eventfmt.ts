@@ -65,7 +65,7 @@ export function eventWhere(e: Pick<P.EventFact, 'place' | 'online'>): string {
 }
 
 /** Who is going, in words: "42 going", "Guest list hidden by the host", "12 going · the host shows only the count". */
-export function goingLine(e: Pick<P.EventFact, 'going' | 'guests' | 'guestsShown'>, more = 0): string {
+export function goingLine(e: Pick<P.EventFact<string>, 'going' | 'guests' | 'guestsShown'>, more = 0): string {
   const n = e.going ?? (e.guestsShown === 'all' ? (e.guests?.length ?? 0) + more : undefined);
   if (e.guestsShown === 'hidden') return n ? `${n.toLocaleString()} going · guest list hidden` : 'Guest list hidden by the host';
   if (e.guestsShown === 'count') return n !== undefined ? `${n.toLocaleString()} going` : 'Guest count only';

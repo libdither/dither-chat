@@ -18,25 +18,17 @@
  *
  * Builds the web app unless --web names a build.
  */
-import { mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { launch } from './browser.ts';
+import { freePort, startDemoHub, until as waitUntil } from './demo-harness.ts';
 
 const args = process.argv.slice(2);
 const opt = (k: string, d: string) => (args.includes(`--${k}`) ? args[args.indexOf(`--${k}`) + 1] : d);
-const freePort = () =>
-  new Promise<number>((ok) => {
-    const s = createServer().listen(0, '127.0.0.1', () => {
-      const p = (s.address() as { port: number }).port;
-      s.close(() => ok(p));
-    });
-  });
-const PORT = Number(opt('port', '0')) || (await freePort());
-const root = resolve(import.meta.dir, '..');
-const base = `http://127.0.0.1:${PORT}`;
-const work = args.includes('--work') ? opt('work', '') : mkdtempSync(join(tmpdir(), `dither-verify-x-kinds-${PORT}-`));
+const PORT = Number(opt('port', '0')) || freePort();
+const ownWork = !args.includes('--work');
+const work = ownWork ? mkdtempSync(join(tmpdir(), `dither-verify-x-kinds-${PORT}-`)) : opt('work', '');
 mkdirSync(work, { recursive: true });
 const shots = opt('shots', '');
 if (shots) mkdirSync(shots, { recursive: true });
@@ -48,33 +40,24 @@ const check = (name: string, ok: boolean, detail: unknown = '') => {
   if (!ok) failed++;
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail !== '' ? `  ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`);
 };
-async function until(fn: () => Promise<boolean> | boolean, ms: number, what: string) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (await Promise.resolve().then(fn).catch(() => false)) return;
-    await Bun.sleep(100);
-  }
-  throw new Error(`timed out: ${what}`);
-}
+const until = (fn: () => Promise<boolean> | boolean, ms: number, what: string) => waitUntil(fn, { what, timeoutMs: ms });
+
+if ((await fetch(`http://127.0.0.1:${PORT}/api/health`).catch(() => null))?.ok) throw new Error(`something is already listening on ${PORT}`);
+const hub = await startDemoHub({
+  port: PORT,
+  workDir: work,
+  web: opt('web', '') || null,
+  buildWeb: 'always',
+  webOutDir: join(work, 'web'),
+  env: { DITHER_DEMO_POSTS: '0' },
+  logFile: join(work, 'hub.log'),
+  readyTimeoutMs: 30_000,
+});
+const base = hub.url;
 const json = (path: string, init?: RequestInit) => fetch(`${base}${path}`, init).then((r) => r.json()) as Promise<any>;
 const action = (acc: string, name: string) => json(`/api/accounts/${acc}/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: name }) });
 const writes = async (what: string) => (((await action(X1, 'writeLog')).result?.writes ?? []) as string[]).filter((w) => w === what).length;
 
-let web = opt('web', '');
-if (!web) {
-  web = join(work, 'web');
-  console.log('building the web app…');
-  const b = Bun.spawnSync(['bunx', '--bun', 'vite', 'build', '--outDir', web, '--emptyOutDir'], { cwd: join(root, 'packages/web'), stdout: 'pipe', stderr: 'pipe' });
-  if (b.exitCode !== 0) throw new Error('web build failed:\n' + b.stderr.toString());
-}
-if ((await fetch(`${base}/api/health`).catch(() => null))?.ok) throw new Error(`something is already listening on ${PORT}`);
-const log = openSync(join(work, 'hub.log'), 'a');
-const hub = Bun.spawn(['bun', join(root, 'packages/hub/src/main.ts'), '--demo', '--data', join(work, 'data'), '--port', String(PORT), '--host', '127.0.0.1', '--web', web], {
-  env: { ...process.env, DITHER_DEMO_CHATTER: '0', DITHER_DEMO_POSTS: '0' },
-  stdout: log,
-  stderr: log,
-});
-await until(async () => (await fetch(`${base}/api/health`).catch(() => null))?.ok ?? false, 30_000, 'the hub did not start');
 let boot = await json('/api/bootstrap');
 if (!boot.accounts.every((a: any) => a.demo)) throw new Error('not a demo hub');
 await until(async () => (boot = await json('/api/bootstrap')).conversations.some((c: any) => c.network === 'x' && c.shape === 'group'), 15_000, 'the X group conversation');
@@ -261,7 +244,13 @@ try {
   await typeText('Which day suits the plot?');
   await tap('.feed-composer .feed-poll-add');
   await page.until(`document.querySelectorAll('.feed-composer [data-poll-form] .compose-poll-row input').length === 2`, 5000);
-  const formAt = await page.eval<any>(`({ limit: document.querySelector('.compose-poll-limit').textContent.trim(), lengths: [...document.querySelectorAll('.compose-poll-length option')].map((o) => o.textContent), length: document.querySelector('.compose-poll-length select').selectedOptions[0].textContent, pics: document.querySelector('.feed-composer button[aria-label="Add pictures"]').disabled, sched: document.querySelector('.feed-composer button[aria-label="Schedule"]').disabled, max: document.querySelector('.compose-poll-row input').maxLength, send: document.querySelector('.feed-composer .compose-send').disabled })`);
+  await tap('.compose-poll-length .kit-trigger');
+  await page.until(`document.querySelectorAll('.kit-pop .kit-opt').length === 7`, 5000);
+  const lengths = await page.eval<string[]>(`[...document.querySelectorAll('.kit-pop .kit-opt-lbl')].map((o) => o.textContent.trim())`);
+  await tap('.kit-pop .kit-opt[aria-selected="true"]');
+  await page.until(`!document.querySelector('.kit-pop')`, 5000);
+  const formAt = await page.eval<any>(`({ limit: document.querySelector('.compose-poll-limit').textContent.trim(), length: document.querySelector('.compose-poll-length .kit-trigger-lbl').textContent.trim(), pics: document.querySelector('.feed-composer button[aria-label="Add pictures"]').disabled, sched: document.querySelector('.feed-composer button[aria-label="Schedule"]').disabled, max: document.querySelector('.compose-poll-row input').maxLength, send: document.querySelector('.feed-composer .compose-send').disabled })`);
+  formAt.lengths = lengths;
   check('the poll form: two choices to start, 2 to 4 said, 25 characters each, a length to pick starting at a day', formAt.limit === '2 to 4 choices' && formAt.max === 25 && formAt.length === '1 day' && formAt.lengths.join() === '5 minutes,30 minutes,1 hour,6 hours,1 day,3 days,7 days', formAt);
   check('…with it open, no picture can be added and it cannot be scheduled, and it cannot go with no choices', formAt.pics && formAt.sched && formAt.send, formAt);
   const row = (n: number) => `.feed-composer .compose-poll-row:nth-of-type(${n + 1}) input`;
@@ -277,8 +266,10 @@ try {
   check('two choices the same: said, and it cannot be posted', (await text('.feed-composer [data-poll-problem]')).trim() === 'Two choices say the same.' && (await page.eval<boolean>(`document.querySelector('.feed-composer .compose-send').disabled`)));
   await tap('.feed-composer button[aria-label="Remove choice 3"]');
   await page.until(`!document.querySelector('.feed-composer [data-poll-problem]') && !document.querySelector('.feed-composer .compose-send').disabled`, 5000);
-  await page.eval(`(() => { const s = document.querySelector('.compose-poll-length select'); s.value = '60'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-  await page.until(`document.querySelector('.compose-poll-length select').selectedOptions[0].textContent === '1 hour'`, 5000);
+  await tap('.compose-poll-length .kit-trigger');
+  await page.until(`document.querySelectorAll('.kit-pop .kit-opt').length === 7`, 5000);
+  await page.eval(`[...document.querySelectorAll('.kit-pop .kit-opt')].find((o) => o.textContent.trim() === '1 hour').click()`);
+  await page.until(`document.querySelector('.compose-poll-length .kit-trigger-lbl').textContent.trim() === '1 hour'`, 5000);
   await shot('composer-poll-desktop');
   await tap('.feed-composer .compose-send');
   const mine = () => json('/api/feed/entries?source=mine');
@@ -313,8 +304,8 @@ try {
       added: /Alice Chen added you, @?Ravi\\./.test(all.replace(/@/g, '')),
       named: all.includes('You named the group “Allotment”.'),
       raw: /<@\\d/.test(all),
-      missed: all.includes('📞 Missed voice call'),
-      call: all.includes('📹 Video call, 1:01'),
+      missed: [...document.querySelectorAll('.timeline-scroll .msg.call .call-chip.missed')].some((e) => e.textContent?.includes('Missed voice call')),
+      call: [...document.querySelectorAll('.timeline-scroll .msg.call .call-chip:not(.missed)')].some((e) => e.textContent?.includes('Video call, 1:01')),
       groups: groups.map((g) => g.querySelectorAll('.shared-post').length),
       first: groups[0] && { who: groups[0].querySelector('.post-who b')?.textContent, poll: groups[0].querySelectorAll('.post-poll-option.result').length, mine: groups[0].querySelector('.post-poll-option.mine')?.textContent.trim() },
       second: groups[1] && { play: !!groups[1].querySelector('.post-play'), gone: groups[1].querySelector('.post-gone')?.textContent.trim() },
@@ -381,8 +372,7 @@ try {
   if (shots) await page.shot(join(shots, 'x-kinds-failed.png')).catch(() => {});
 } finally {
   await close();
-  hub.kill('SIGTERM');
-  await hub.exited;
+  await hub.stop();
   if (!args.includes('--keep')) rmSync(work, { recursive: true, force: true });
   else console.log(`kept ${work}`);
 }

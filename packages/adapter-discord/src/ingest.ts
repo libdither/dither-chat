@@ -159,9 +159,10 @@ export function translateDispatch(event: DispatchName, a: any, st: AdapterState,
       return [...messageEvents(a.message, st, true), ...pinSystemMessage(a.message, st.changes, now)];
     case 'MESSAGE_UPDATE': {
       if (!a.message) return [];
-      // A partial update without its author can still say it was pinned.
+      // A partial update without its author can still say it was pinned. An update is never a brand-new live arrival:
+      // emitting `live: true` would triage and notify for old messages the hub has not backfilled (e.g. archived threads).
       const pin = pinUpdate(a.message, a.wasPinned, st.changes, now);
-      return [...(a.message.author ? messageEvents(a.message, st, true) : []), ...pin];
+      return [...(a.message.author ? messageEvents(a.message, st, false) : []), ...pin];
     }
     case 'CHANNEL_PINS_UPDATE':
       return a.channelId ? pinsChanged(a.channelId, a.lastPinTimestamp, st.changes, now) : [];

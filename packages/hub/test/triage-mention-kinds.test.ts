@@ -12,13 +12,13 @@ import { Store, type AccountRow } from '../src/store.ts';
 import { Triage, type Decision } from '../src/triage.ts';
 
 const MIN = 60_000;
-const DAY = 24 * 60 * MIN;
 
 let store: Store;
 let triage: Triage;
 let z: AccountRow;
 let d: AccountRow;
-let clock = Date.now() - 2 * DAY;
+// Fixed local afternoon so circadian interruption pricing stays deterministic at any UTC hour.
+let clock = new Date(2026, 5, 10, 14, 0, 0).getTime();
 let n = 0;
 const conv = (nativeId: string) => store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', nativeId)!.id;
 

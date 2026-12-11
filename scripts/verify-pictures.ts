@@ -18,63 +18,26 @@
  *   bun scripts/verify-pictures.ts [--shots <dir>]
  * Starts its own hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { CUT_FAIR, cutQuality, jpegLayers, seesEnd } from '@dither-chat/protocol';
 import { launch } from './browser.ts';
+import { startDemoHub, until as waitUntil } from './demo-harness.ts';
 import { linkProxy } from './link-proxy.ts';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : '';
 if (shots) mkdirSync(shots, { recursive: true });
-const REPO = resolve(import.meta.dir, '..');
-const data = mkdtempSync(join(tmpdir(), 'dither-pictures-hub-'));
-const port = await new Promise<number>((done) => {
-  const s = Bun.listen({
-    hostname: '127.0.0.1',
-    port: 0,
-    socket: { data() {} },
-  });
-  const p = s.port;
-  s.stop(true);
-  done(p);
-});
-const hubUrl = `http://127.0.0.1:${port}`;
-const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
 
 let failed = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {
   if (!ok) failed++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail !== undefined ? `  ${JSON.stringify(detail)}` : ''}`);
 };
-async function until<T>(what: string, f: () => Promise<T | null | undefined | false> | T | null | undefined | false, ms = 30_000): Promise<T> {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = await Promise.resolve()
-      .then(f)
-      .catch(() => null);
-    if (v) return v;
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(100);
-  }
-}
-const json = async (path: string, init?: RequestInit) => {
-  const r = await fetch(hubUrl + path, init);
-  if (!r.ok) throw new Error(`${path}: ${r.status}`);
-  return r.json() as Promise<any>;
-};
+const until = <T>(what: string, f: () => Promise<T> | T, ms = 30_000) => waitUntil(f, { what, timeoutMs: ms });
 
-const hub = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-  cwd: REPO,
-  env: {
-    ...process.env,
-    DITHER_CALENDAR_URL: 'off',
-    DITHER_DEMO_CHATTER: '0',
-  },
-  stdout: 'ignore',
-  stderr: 'inherit',
-});
+const hub = await startDemoHub({ prefix: 'dither-pictures-hub-' });
+const { port, url: hubUrl, dataDir: data, json } = hub;
 const link = await linkProxy(port);
 const url = `http://127.0.0.1:${link.port}`;
 const { page: p, close } = await launch();
@@ -525,9 +488,7 @@ try {
 } finally {
   await close();
   await link.close();
-  hub.kill();
-  await hub.exited;
-  rmSync(data, { recursive: true, force: true });
+  await hub.stop();
 }
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

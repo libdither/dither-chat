@@ -37,7 +37,7 @@ bounds (the list 220 to 640 px, the details 260 to 640) and the conversation kee
 narrower later narrows the panels with it, back to the width kept when there is room again. A phone has no
 handles: it lays out its own way (docs/phone.md).
 
-`bun scripts/verify-panes.ts <demo hub>` drags both edges in headless Chromium with real mouse input.
+`bun scripts/manual/verify-panes.ts <demo hub>` drags both edges in headless Chromium with real mouse input.
 
 ## Keys to the places
 
@@ -77,7 +77,7 @@ Two ways to go to the app's places with the keyboard
 - `` Ctrl+` `` (or bare `` ` `` when not typing) opens the menu on whatever you hover, and single keys act directly on
   the hovered item once not typing ([menus.md](menus.md#how-the-menu-behaves)); **I** returns focus to the message box.
 
-`bun scripts/verify-place-keys.ts <demo hub>` presses them in headless Chromium with real key input: G then P, G
+`bun scripts/manual/verify-place-keys.ts <demo hub>` presses them in headless Chromium with real key input: G then P, G
 then I and G then S, a stray key after G, G typed in a chat's box, Ctrl+Shift+2 from the box, Alt+2 doing nothing,
 and the rail's tooltip.
 
@@ -251,6 +251,6 @@ file, as they could run `xdg-open` themselves.
 ### Testing it
 
 `bun test` in `packages/desk` runs against a fake hub, with `test/fixtures/record.ts` standing in for `xdg-open` and
-`gio`: it records its arguments and opens nothing. `bun scripts/verify-desk.ts <demo hub> <free port> <dir>` does the
+`gio`: it records its arguments and opens nothing. `bun scripts/manual/verify-desk.ts <demo hub> <free port> <dir>` does the
 same end to end in headless Chromium: pairs through Settings with the code `pair` prints, clicks a link, uses Open
 Link, Open With…, Open File from the demo PDF's viewer and a click on the demo spreadsheet (no viewer), and unpairs. Neither ever opens a browser, file or app on the desktop.

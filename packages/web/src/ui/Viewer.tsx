@@ -32,13 +32,14 @@ import { desk } from '../desk.ts';
 import { asLabel, formatLine, formLabel, hubMedia, mediaFormat, type MediaFormat } from '../download.ts';
 import { fileFacts, fileIcon, fileKind, fileMime, fileViewer, type FileSource } from '../files.ts';
 import { commits, lockAxis, settleMs, velocity } from '../gesture.ts';
-import { reducedMotion, useLayer } from '../phone.ts';
+import { isTopLayer, reducedMotion, useLayer } from '../phone.ts';
 import { api } from '../state.ts';
 import { openAttachment, openWith, save } from './fileopen.tsx';
 import { openMenu } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
 import { Video } from './Video.tsx';
+import './Viewer.css';
 
 import { viewer, type ViewerChoice, type ViewerImage } from '../viewer.ts';
 
@@ -88,11 +89,6 @@ function FileBox({ att }: { att: FileSource }) {
       live = false;
     };
   }, [att.infoUrl]);
-  useLayoutEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), close());
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, []);
   const a = { ...att, info: info ?? undefined };
   const kind = fileKind(a);
   // The bytes are a picture after all: the image viewer shows it.
@@ -236,7 +232,7 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
   // Zoom and pan, kept out of state so a finger moves the image without a render.
   const z = useRef({ s: 1, x: 0, y: 0 });
   const close = () => (viewer.value = null);
-  useLayer(close);
+  const layerId = useLayer(close, root);
 
   const fitted = () => {
     const el = pic.current;
@@ -334,7 +330,7 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
 
   useLayoutEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') (e.preventDefault(), close());
+      if (!isTopLayer(layerId.current)) return;
       if (e.key === 'ArrowLeft') page(-1);
       if (e.key === 'ArrowRight') page(1);
       const ms = reducedMotion() ? 0 : 160;

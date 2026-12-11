@@ -57,6 +57,13 @@ export const playback = signal<Playback | null>(null);
  */
 export const playingKey = computed(() => (playback.value?.playing ? playback.value.key : null));
 
+/** Whether any audio or video player on the page is actively playing right now (update.ts). */
+export const isPlayingMedia = () => {
+  if (playingKey.peek()) return true;
+  if (current) return current.isConnected && !current.paused && !current.ended;
+  return nowPlaying.peek()?.state === 'playing';
+};
+
 /** A message's file, as `playback` names it. */
 export const fileKey = (messageId: string, att: number) => `${messageId}:${att}`;
 

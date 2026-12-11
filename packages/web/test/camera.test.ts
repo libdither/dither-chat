@@ -1,6 +1,6 @@
 /** src/camera.ts: where a flip goes, what a recording is saved as, names, and which picks open the send screen. */
 import { expect, test } from 'bun:test';
-import { baseType, clockOf, isMedia, nextCamera, opensSendScreen, photoName, recorderType, videoName } from '../src/camera.ts';
+import { baseType, clockOf, isMedia, modeLabel, nextCamera, nextFlash, nextTimer, opensSendScreen, photoName, recorderType, shouldMirrorCamera, videoName, zoomLabel } from '../src/camera.ts';
 
 test('a flip goes to a camera facing the other way, not the next one on the same side', () => {
   const phone = [
@@ -24,6 +24,12 @@ test('without facings it is the next in the list, round again; one camera has no
   expect(nextCamera(laptop, undefined)).toBe('a');
   expect(nextCamera([{ id: 'only', facing: ['user'] }], 'only')).toBeUndefined();
   expect(nextCamera([], undefined)).toBeUndefined();
+});
+
+test('self-view mirrors front and desktop cameras, never a rear camera', () => {
+  expect(shouldMirrorCamera('user')).toBe(true);
+  expect(shouldMirrorCamera(undefined)).toBe(true);
+  expect(shouldMirrorCamera('environment')).toBe(false);
 });
 
 test('a recording is MP4 where the browser can, else WebM, else none', () => {
@@ -50,4 +56,20 @@ test('photos and videos open the send screen; other files go to the composer', (
   expect(opensSendScreen([{ type: 'application/pdf' }, { type: 'image/jpeg' }])).toBe(true);
   expect(opensSendScreen([{ type: 'application/pdf' }])).toBe(false);
   expect(opensSendScreen([])).toBe(false);
+});
+
+test('native camera helpers format labels and cycle flash and timer', () => {
+  expect(modeLabel('night')).toBe('Night');
+  expect(modeLabel('portrait')).toBe('Portrait');
+  expect(modeLabel('hdr')).toBe('HDR');
+  expect(zoomLabel(0.5)).toBe('0.5×');
+  expect(zoomLabel(1)).toBe('1×');
+  expect(zoomLabel(2.04)).toBe('2×');
+  expect(zoomLabel(1.46)).toBe('1.5×');
+  expect(nextFlash('auto')).toBe('on');
+  expect(nextFlash('on')).toBe('off');
+  expect(nextFlash('off')).toBe('auto');
+  expect(nextTimer(0)).toBe(3);
+  expect(nextTimer(3)).toBe(10);
+  expect(nextTimer(10)).toBe(0);
 });

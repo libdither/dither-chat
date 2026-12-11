@@ -178,13 +178,24 @@ export class MatrixAdapter {
 
   // ================================================================ lifecycle
 
+  private parseKvJson<T>(key: string, fallback: T): T {
+    const raw = this.db.get(key);
+    if (!raw) return fallback;
+    try {
+      return JSON.parse(raw) as T;
+    } catch (e) {
+      this.log('warn', `corrupt JSON in matrix.sqlite kv "${key}" (${Buffer.byteLength(raw, 'utf8')} bytes): ${describe(e)}; using default`);
+      return fallback;
+    }
+  }
+
   start(hub: HubLink) {
     this.hub = hub;
     this.config = hub.config as Config;
     this.db = new AdapterDb(join(hub.accountDir, 'matrix.sqlite'));
     for (const r of this.db.loadRooms()) this.dir.rooms.set(r.id, r);
-    this.dir.setDirect(JSON.parse(this.db.get('m.direct') ?? '{}'));
-    this.dir.pushRules = JSON.parse(this.db.get('m.push_rules') ?? 'null');
+    this.dir.setDirect(this.parseKvJson('m.direct', {}));
+    this.dir.pushRules = this.parseKvJson('m.push_rules', null);
     const pruned = this.db.prune(KEEP_EVENTS);
     if (pruned) this.log('info', `pruned ${pruned} old events from the local index`);
     this.run().catch((e) => this.log('error', `adapter loop crashed: ${describe(e)}`));
@@ -431,7 +442,7 @@ export class MatrixAdapter {
     const contacts = this.dir.contacts();
     const filter = syncFilter(contacts);
     const hash = Bun.hash(JSON.stringify(filter)).toString(36);
-    const saved: { hash: string | null; id: string; contacts: string[] } | null = JSON.parse(this.db.get('filter') ?? 'null');
+    const saved = this.parseKvJson<{ hash: string | null; id: string; contacts: string[] } | null>('filter', null);
     if (saved?.hash === hash) return saved.id;
     const res = await this.api().request('POST', `/_matrix/client/v3/user/${enc(this.selfId)}/filter`, { body: filter });
     this.db.set('filter', JSON.stringify({ hash, id: res.filter_id, contacts }));
@@ -478,7 +489,7 @@ export class MatrixAdapter {
           }
           // A filter the server forgot: upload it again at once. Refused again, it waits like any other failure.
           if (/filter/i.test(e.error) && e.status === 400 && failures === 0) {
-            const saved = JSON.parse(this.db.get('filter') ?? 'null');
+            const saved = this.parseKvJson<{ hash: string | null; id: string; contacts: string[] } | null>('filter', null);
             this.db.set('filter', saved ? JSON.stringify({ ...saved, hash: null }) : null);
             failures++;
             continue;
@@ -498,7 +509,6 @@ export class MatrixAdapter {
       failures = 0;
       const fetched = Date.now() - t0;
       await this.processSync(res, initial);
-      this.db.set('since', res.next_batch);
       if (initial) {
         const rooms = this.dir.joined().length;
         this.log('info', `initial sync: ${rooms} joined rooms (fetched in ${fetched}ms, processed in ${Date.now() - t0 - fetched}ms)`);
@@ -607,12 +617,15 @@ export class MatrixAdapter {
       if (!initial) this.typing(room, jr);
     }
     if (initial) this.emitThreads();
-    this.db.tx(() => {
-      for (const room of touched) if (this.dir.rooms.has(room.id)) this.db.saveRoom(room);
-    });
     // Threads whose activity is older than the sync window would otherwise only appear on scrollback.
     const discover = initial ? this.dir.joined() : [...newRooms].map((id) => this.dir.rooms.get(id)).filter((r): r is Room => !!r);
     if (discover.length) await this.discoverThreads(discover);
+    // Commit updated room metadata and the sync cursor atomically in matrix.sqlite (synchronous = FULL)
+    // so a crash or power loss can never leave `since` ahead of un-flushed room/state/thread rows.
+    this.db.tx(() => {
+      for (const room of touched) if (this.dir.rooms.has(room.id)) this.db.saveRoom(room);
+      if (typeof res.next_batch === 'string') this.db.set('since', res.next_batch);
+    });
   }
 
   /** Recent threads per room (GET /threads): thread conversations plus their roots. */

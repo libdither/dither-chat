@@ -37,28 +37,6 @@ export class MediaError extends Error {
   }
 }
 
-const made = new WeakSet<Database>();
-
-/** Stories as each account heard them: a story two accounts both see is kept once per account. */
-function mediaTables(db: Database) {
-  if (made.has(db)) return;
-  db.exec(`CREATE TABLE IF NOT EXISTS story (
-    id               TEXT NOT NULL,
-    account_id       TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    native_id        TEXT NOT NULL,
-    author_id        TEXT NOT NULL,
-    conversation_id  TEXT,
-    ts               INTEGER NOT NULL,
-    expires_at       INTEGER NOT NULL,
-    data             TEXT NOT NULL,
-    viewed           INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (id, account_id)
-  )`);
-  db.exec('CREATE INDEX IF NOT EXISTS story_author ON story(author_id, expires_at)');
-  db.exec('CREATE INDEX IF NOT EXISTS story_conversation ON story(conversation_id, expires_at)');
-  made.add(db);
-}
-
 /**
  * What a send's sticker, recording and view-once come to for an account with these capabilities: an error sentence,
  * or what goes to the adapter. A recording without the network's voice messages goes as an ordinary audio file.
@@ -108,7 +86,6 @@ function isStory(s: unknown): s is P.StoryFact {
 
 /** An adapter's story and storyGone events (store.ts ingest). Only from an account that says it has stories. */
 export function ingestStories(store: Store, acc: AccountRow, ev: P.AdapterEvent, now = Date.now()) {
-  mediaTables(store.db);
   const db = store.db;
   if (ev.t === 'storyGone') {
     db.query('DELETE FROM story WHERE id = ? AND account_id = ?').run(hubId('sty', acc.network, ev.nativeId), acc.id);
@@ -130,7 +107,6 @@ export function ingestStories(store: Store, acc: AccountRow, ev: P.AdapterEvent,
 
 /** Drop stories past their day (housekeeping, and before each read). */
 export function pruneStories(db: Database, now = Date.now()): number {
-  mediaTables(db);
   return db.query('DELETE FROM story WHERE expires_at <= ?').run(now).changes;
 }
 
@@ -279,7 +255,6 @@ export class Media {
   /** A person's or a group's stories still running, newest last; for a person, the ones they sent to their contacts. */
   stories(q: { identityId?: string; conversationId?: string }): P.StoryView[] {
     const db = this.d.store.db;
-    mediaTables(db);
     const now = this.now();
     pruneStories(db, now);
     let rows: StoryRow[] = [];
@@ -313,7 +288,6 @@ export class Media {
   }
 
   private row(storyId: string): StoryRow {
-    mediaTables(this.d.store.db);
     const r = this.d.store.db.query('SELECT * FROM story WHERE id = ? AND expires_at > ? ORDER BY viewed DESC LIMIT 1').get(storyId, this.now()) as StoryRow | null;
     if (!r) throw new MediaError('That story is gone.', 404);
     return r;

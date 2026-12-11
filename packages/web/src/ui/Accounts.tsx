@@ -3,13 +3,15 @@ import type * as P from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { accountRows, kindName, type AccountRow } from '../accountrows.ts';
 import { netName } from '../model.ts';
-import { db, go, mailRev, rev } from '../state.ts';
+import { accountsRev, convNamesRev, db, go, mailRev, spacesRev } from '../state.ts';
 import { useLayer } from '../phone.ts';
 import { AccountChip, Modal } from './bits.tsx';
 import { FeatureIcons, KindBadge } from './AccountFeatures.tsx';
 import { Icon } from './icons.tsx';
 import { MailAccessNote } from './mail/MailAccounts.tsx';
+import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
+import { memo } from './memo.ts';
 
 /** The add-account dialog, opened from the accounts list or from settings. */
 export const addingAccount = signal(false);
@@ -23,9 +25,56 @@ export const STATUS: Record<P.AccountStatus, string> = {
   disabled: 'Disabled',
 };
 
+function sameAccountRow(a: { row: AccountRow; active: boolean }, b: { row: AccountRow; active: boolean }) {
+  if (a.active !== b.active) return false;
+  const x = a.row;
+  const y = b.row;
+  return (
+    x.id === y.id &&
+    x.kind === y.kind &&
+    x.network === y.network &&
+    x.name === y.name &&
+    x.color === y.color &&
+    x.platform === y.platform &&
+    x.note === y.note &&
+    x.chat === y.chat &&
+    x.status.status === y.status.status &&
+    x.status.label === y.status.label &&
+    x.features.length === y.features.length &&
+    x.features.every((f, i) => f.feature === y.features[i].feature && f.state === y.features[i].state && f.why === y.features[i].why)
+  );
+}
+
+const AccountListRow = memo(function AccountListRow({ row: r, active }: { row: AccountRow; active: boolean }) {
+  return (
+    <button class={`row acc-row ${active ? 'active' : ''}`} data-account={r.id} data-kind={r.kind} onClick={() => go({ view: 'accounts', account: r.id })}>
+      <span class="row-avatar">
+        <KindBadge kind={r.kind} size={30} />
+      </span>
+      <span class="row-main">
+        <span class="row-top">
+          <span class="row-title">
+            <RowName row={r} />
+          </span>
+          <span class={`status-pill ${r.status.status}`}>{r.status.label}</span>
+        </span>
+        <span class="row-bottom">
+          <span class="row-preview">
+            {r.platform}
+            {r.note ? ` · ${r.note}` : ''}
+          </span>
+          <FeatureIcons row={r} />
+        </span>
+      </span>
+    </button>
+  );
+}, sameAccountRow);
+
 /** The one list (docs/accounts.md "One list"): every account this hub uses, chats, mail or notices alike. */
 export function AccountsSidebar({ active, onAdd }: { active?: string; onAdd: () => void }) {
-  rev.value;
+  accountsRev.value;
+  spacesRev.value;
+  convNamesRev.value;
   mailRev.value;
   const rows = accountRows();
   const mgr = db.accountsManager;
@@ -59,26 +108,7 @@ export function AccountsSidebar({ active, onAdd }: { active?: string; onAdd: () 
           </div>
         )}
         {rows.map((r) => (
-          <button class={`row acc-row ${r.id === active ? 'active' : ''}`} data-account={r.id} data-kind={r.kind} onClick={() => go({ view: 'accounts', account: r.id })}>
-            <span class="row-avatar">
-              <KindBadge kind={r.kind} size={30} />
-            </span>
-            <span class="row-main">
-              <span class="row-top">
-                <span class="row-title">
-                  <RowName row={r} />
-                </span>
-                <span class={`status-pill ${r.status.status}`}>{r.status.label}</span>
-              </span>
-              <span class="row-bottom">
-                <span class="row-preview">
-                  {r.platform}
-                  {r.note ? ` · ${r.note}` : ''}
-                </span>
-                <FeatureIcons row={r} />
-              </span>
-            </span>
-          </button>
+          <AccountListRow key={r.id} row={r} active={r.id === active} />
         ))}
         <button class="add-btn" onClick={onAdd}>
           <Icon name="plus" size={16} /> Add account
@@ -251,16 +281,11 @@ export function LiveView({ account, onClose }: { account: LiveTarget; onClose: (
   );
 }
 
-/** A clock for countdowns, ticking once a second while `on`. */
 /** An account's page (AccountPane.tsx): a chunk of its own, loaded the first time one opens. */
-type PaneChunk = typeof import('./AccountPane.tsx');
-const paneChunk = signal<PaneChunk | null>(null);
-let paneLoading: Promise<unknown> | null = null;
-const loadPane = () => (paneLoading ??= import('./AccountPane.tsx').then((m) => (paneChunk.value = m), () => (paneLoading = null)));
+const paneChunk = lazyChunk(() => import('./AccountPane.tsx'));
 
 export function AccountPane(props: { accountId: string; onBack?: () => void }) {
-  const C = paneChunk.value;
-  useEffect(() => void loadPane(), []);
+  const { mod: C } = paneChunk.use();
   if (!C)
     return (
       <section class="pane account-pane">
@@ -271,14 +296,10 @@ export function AccountPane(props: { accountId: string; onBack?: () => void }) {
 }
 
 /** Add account (AddAccount.tsx): a chunk of its own, loaded the first time it opens. */
-type AddChunk = typeof import('./AddAccount.tsx');
-const addChunk = signal<AddChunk | null>(null);
-let addLoading: Promise<unknown> | null = null;
-const loadAdd = () => (addLoading ??= import('./AddAccount.tsx').then((m) => (addChunk.value = m), () => (addLoading = null)));
+const addChunk = lazyChunk(() => import('./AddAccount.tsx'));
 
 export function AddAccount({ onClose }: { onClose: () => void }) {
-  const C = addChunk.value;
-  useEffect(() => void loadAdd(), []);
+  const { mod: C } = addChunk.use();
   if (!C)
     return (
       <Modal title="Add an account" onClose={onClose}>

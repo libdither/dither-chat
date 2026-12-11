@@ -151,6 +151,7 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
     <div
       ref={box}
       class={`their-day ${pos ? 'shown' : ''} ${zoneOpen ? 'zoning' : ''}`}
+      data-overlay=""
       role="dialog"
       aria-label={`When ${card.name} is usually around`}
       style={pos ? { left: `${pos.x}px`, top: `${pos.y}px` } : { left: '-9999px', top: '-9999px' }}
@@ -290,7 +291,7 @@ function AnswerPart({ a, v, at, who }: { a: P.TheirAnswerView; v: P.TheirDayView
 
 /** A card opened by a click or a tap: back and Escape close it. */
 function Layer({ onClose }: { onClose: () => void }) {
-  useLayer(onClose);
+  useLayer(onClose, { blocksPager: false });
   return null;
 }
 

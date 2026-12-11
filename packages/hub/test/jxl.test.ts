@@ -16,7 +16,7 @@ import { isJxl, jxlDims, repackedJpeg } from '../src/jxlformat.ts';
 import { sniffMime } from '../src/mediaheaders.ts';
 import { mediaKey } from '../src/mediainfo.ts';
 import { HubServer, mediaSigner } from '../src/server.ts';
-import { Store } from '../src/store.ts';
+import { Store, type AccountRow } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
 import { Uploads } from '../src/uploads.ts';
 
@@ -246,7 +246,7 @@ withTools('serving pictures to each device, and sending them on', () => {
   let store: Store;
   let hub: HubServer;
   let url = '';
-  let account = '';
+  let account: AccountRow;
   const sends: any[] = [];
 
   beforeAll(() => {
@@ -277,7 +277,7 @@ withTools('serving pictures to each device, and sending them on', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const get = (raw: string, headers: Record<string, string> = {}) => fetch(url + store.mediaUrl(raw, account)!, { headers });
+  const get = (raw: string, headers: Record<string, string> = {}) => fetch(url + store.mediaUrl(raw, account.id)!, { headers });
   const bytes = async (r: Response) => new Uint8Array(await r.arrayBuffer());
 
   test('a packed JPEG goes as JPEG XL where the device shows it, and as the same JPEG where it does not', async () => {
@@ -324,7 +324,7 @@ withTools('serving pictures to each device, and sending them on', () => {
   });
 
   const getAs = (raw: string, as: string, name?: string, headers: Record<string, string> = {}) =>
-    fetch(url + store.mediaUrl(raw, account)! + `&as=${as}` + (name ? `&name=${encodeURIComponent(name)}` : ''), { headers });
+    fetch(url + store.mediaUrl(raw, account.id)! + `&as=${as}` + (name ? `&name=${encodeURIComponent(name)}` : ''), { headers });
   const filename = (r: Response) => r.headers.get('content-disposition')?.match(/filename="([^"]*)"/)?.[1];
 
   test('?as=info says what a picture came as, how it is kept and what this device gets, fetching it first', async () => {
@@ -411,7 +411,7 @@ withTools('serving pictures to each device, and sending them on', () => {
     expect(filename(doc)).toBe('notes.pdf');
     expect((await getAs('mxc://x.org/dl-doc', 'png')).status).toBe(400);
     expect((await getAs('mxc://x.org/dl-doc', 'webp')).status).toBe(400);
-    const forged = store.mediaUrl('mxc://x.org/dl-doc', account)!.replace(/\/media\/[\w-]+\//, '/media/AAAAAAAAAAAAAAAA/');
+    const forged = store.mediaUrl('mxc://x.org/dl-doc', account.id)!.replace(/\/media\/[\w-]+\//, '/media/AAAAAAAAAAAAAAAA/');
     expect((await fetch(url + forged + '&as=original')).status).toBe(403);
   });
 

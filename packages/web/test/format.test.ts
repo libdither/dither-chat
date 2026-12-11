@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ago, clock, dayLabel, fullTime, stamp } from '../src/format.ts';
+import { ago, callDisplay, clock, dayLabel, fullTime, stamp } from '../src/format.ts';
 
 // The formatters are made once (format.ts); they must say exactly what the per-call toLocale*String did.
 describe('dates and times', () => {
@@ -52,5 +52,18 @@ describe('dates and times', () => {
       expect(ago(ts, now)).toBe(want);
     }
     expect(ago(null, now)).toBe('');
+  });
+});
+
+describe('callDisplay', () => {
+  test('strips leading call emoji and classifies video, missed, and explicit direction', () => {
+    expect(callDisplay('📞 Call, 12 min')).toEqual({ text: 'Call, 12 min', video: false, missed: false, explicit: false });
+    expect(callDisplay('📞 Missed call')).toEqual({ text: 'Missed call', video: false, missed: true, explicit: true });
+    expect(callDisplay('📹 Video call, 1:01')).toEqual({ text: 'Video call, 1:01', video: true, missed: false, explicit: false });
+    expect(callDisplay('📞 Call, no answer')).toEqual({ text: 'Call, no answer', video: false, missed: true, explicit: true });
+    expect(callDisplay('📞 Declined video call')).toEqual({ text: 'Declined video call', video: true, missed: true, explicit: true });
+    expect(callDisplay('📞 Alice started a group call')).toEqual({ text: 'Alice started a group call', video: false, missed: false, explicit: true });
+    expect(callDisplay('📞 Outgoing voice call')).toEqual({ text: 'Outgoing voice call', video: false, missed: false, explicit: true });
+    expect(callDisplay('Missed video call')).toEqual({ text: 'Missed video call', video: true, missed: true, explicit: true });
   });
 });

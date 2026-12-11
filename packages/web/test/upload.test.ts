@@ -8,25 +8,33 @@ import { refusalOf, UNREADABLE, UploadJob, uploadFile, type Packer, type Transpo
 function fakeHub() {
   const files = new Map<string, { name: string; mime: string; size: number; bytes: Uint8Array }>();
   let n = 0;
-  const hub = {
+  const st = (id: string): P.UploadState => {
+    const f = files.get(id)!;
+    return { id, name: f.name, mime: f.mime, size: f.size, received: f.bytes.length };
+  };
+  const hub: {
+    files: typeof files;
+    puts: number;
+    cancelled: string[];
+    fail: ('drop' | number)[];
+    st: (id: string) => P.UploadState;
+    transport: Transport;
+  } = {
     files,
     puts: 0,
-    cancelled: [] as string[],
+    cancelled: [],
     /** Before a piece: 'drop' cuts it off halfway, as a lost connection does; a number is the hub's refusal. */
-    fail: [] as ('drop' | number)[],
-    st(id: string): P.UploadState {
-      const f = files.get(id)!;
-      return { id, name: f.name, mime: f.mime, size: f.size, received: f.bytes.length };
-    },
+    fail: [],
+    st,
     transport: {
       async start(name, mime, size) {
         const id = `u${n++}`;
         files.set(id, { name, mime, size, bytes: new Uint8Array(0) });
-        return hub.st(id);
+        return st(id);
       },
       async state(id) {
         if (!files.has(id)) throw Object.assign(new Error('no such upload'), { status: 404 });
-        return hub.st(id);
+        return st(id);
       },
       async put(id, offset, piece) {
         hub.puts++;
@@ -42,13 +50,13 @@ function fakeHub() {
         }
         if (typeof what === 'number') throw Object.assign(new Error(`refused ${what}`), { status: what });
         append(bytes);
-        return hub.st(id);
+        return st(id);
       },
       async cancel(id) {
         hub.cancelled.push(id);
         files.delete(id);
       },
-    } satisfies Transport,
+    },
   };
   return hub;
 }

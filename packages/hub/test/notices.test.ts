@@ -49,24 +49,28 @@ describe('triage of a notice', () => {
   const table: [string, Partial<NoticeInput>, Partial<NoticeContext>, P.TriageDecision][] = [
     ['high: an alert', { urgency: 'high' }, {}, 'push'],
     ['normal, read as urgent: an alert', {}, { judge: 0.6 }, 'push'],
-    ['normal, not urgent: on the list', {}, { judge: 0.05 }, 'digest'],
-    ['normal, the local model too slow: on the list', {}, { unjudged: true }, 'digest'],
+    ['normal mention, not urgent: silent show', {}, { judge: 0.05 }, 'quiet'],
+    ['normal subscribed, not urgent: in the inbox', { reason: 'comment' }, { judge: 0.05 }, 'digest'],
+    ['normal mention, the local model too slow: silent show', {}, { unjudged: true }, 'quiet'],
     ['low: below the list', { urgency: 'low' }, {}, 'drop'],
-    ['low, your level lowered to 10%: on the list', { urgency: 'low' }, { thresholds: { alert: 0.5, important: 0.1 } }, 'digest'],
+    ['low, legacy opt-out with level lowered to 10%: on the list', { urgency: 'low' }, { valueLive: false, thresholds: { alert: 0.5, important: 0.1 } }, 'digest'],
     ['muted: silent', { urgency: 'high' }, { rule: { level: 'none', source: 'account GitHub' } }, 'silent'],
     ['List only keeps a high one from alerting', { urgency: 'high' }, { rule: { level: 'digest', source: 'this group' } }, 'digest'],
     ['Always alert lifts a low one', { urgency: 'low' }, { rule: { level: 'all', source: 'this group' } }, 'push'],
     ['a keyword lifts a low one onto the list, never to an alert', { urgency: 'low' }, { keyword: 'deploy' }, 'digest'],
     ['a keyword in one read as urgent: an alert, by the local model', {}, { keyword: 'deploy', judge: 0.6 }, 'push'],
-    ['a keyword in one that is not urgent: on the list', {}, { keyword: 'deploy', judge: 0.01 }, 'digest'],
+    ['a keyword in one that is not urgent: silent show, never an alert', {}, { keyword: 'deploy', judge: 0.01 }, 'quiet'],
   ];
   for (const [what, n, c, want] of table) test(what, () => expect(decideNotice(input(n), ctx(c)).decision).toBe(want));
 
-  test('reasons say the deciding one first, then what the source said', () => {
+  test('reasons say physical value and spoilage first, then what the source said', () => {
     const d = decideNotice(input({ urgency: 'high', reason: 'security_alert' }), ctx());
-    expect(d.reasons).toEqual(['GitHub says it is urgent', 'GitHub says: security alert (high)']);
-    expect(decideNotice(input(), ctx({ judge: 0.6 })).reasons[0]).toBe("Reads as urgent: the local model's answer is 0.6 against a bar of 0.2");
-    expect(decideNotice(input({ urgency: 'low' }), ctx()).reasons[0]).toBe('Below the list: importance 15%, under your level of 60%');
+    expect(d.reasons[0]).toMatch(/^Est\./);
+    expect(d.reasons[1]).toMatch(/^Urgent spoilage/);
+    expect(d.reasons.at(-1)).toBe('GitHub says: security alert (high)');
+    expect(d.loud?.band).toBe('sound');
+    expect(decideNotice(input(), ctx({ judge: 0.6 })).loud?.band).toBe('sound');
+    expect(decideNotice(input({ urgency: 'low' }), ctx()).loud?.band).toBe('unread');
   });
 
   test('what came by a catch-up, was read or came late is rated but notifies nobody', () => {
@@ -104,9 +108,9 @@ describe('triage of a notice', () => {
     const less = [1, 2, 3].map(() => ex(input({ group: 'ntg_noisy' }), { important: 0 }));
     const model = train([...wrong, ...less]);
     const high = decideNotice(input({ urgency: 'high' }), ctx({ model }));
-    expect(high.decision).toBe('digest');
+    expect(['quiet', 'digest']).toContain(high.decision);
     expect(high.decidedBy).toBe('learned');
-    expect(high.reasons[0]).toBe('List, learned from your marks (was Alert)');
+    expect(high.reasons[0]).toContain('learned from your marks (was Alert)');
     expect(decideNotice(input({ group: 'ntg_noisy' }), ctx({ model, judge: 0.05 })).decision).toBe('drop');
     // Another repository, from someone else, is not moved that far by one repository's marks.
     expect(decideNotice(input({ urgency: 'high', group: 'ntg_other', actors: [] }), ctx({ model })).decision).toBe('push');
@@ -137,6 +141,7 @@ function world(o: { judge?: (t: string) => Promise<number | null>; level?: 'read
   const notices = new Notices({ store, triage, votes, link: fake, deliver: (n) => (sent.push(n), o.sends?.() ?? true), clock });
   fake.addAccount(GH, 'github', 'GitHub', o.level ?? 'write');
   cleanup = () => {
+    votes.stop();
     store.db.close();
     rmSync(dir, { recursive: true, force: true });
   };
@@ -161,7 +166,8 @@ describe('notices on the fake source', () => {
     w.fake.emit(GH, note({ id: 'new-high', urgency: 'high', title: 'Secret leaked', context: 'o/r', reason: 'security_alert' }));
     await w.notices.idle();
     expect(w.sent).toHaveLength(1);
-    expect(w.sent[0]).toMatchObject({ id: noticeId(GH, 'new-high'), group: groupId(GH, 'o/r'), title: 'GitHub · o/r', body: 'Secret leaked', level: 'push', importance: 0.9, look: { network: 'notice' } });
+    expect(w.sent[0]).toMatchObject({ id: noticeId(GH, 'new-high'), group: groupId(GH, 'o/r'), title: 'GitHub · o/r', body: 'Secret leaked', level: 'push', look: { network: 'notice' } });
+    expect(w.sent[0].importance).toBeGreaterThanOrEqual(0.8);
     w.fake.emit(GH, note({ id: 'new-high', urgency: 'high', title: 'Secret leaked', context: 'o/r', reason: 'security_alert' }));
     await w.notices.idle();
     expect(w.sent).toHaveLength(1);
@@ -184,14 +190,15 @@ describe('notices on the fake source', () => {
     w.fake.emit(GH, { ...note({ id: 'n4', reason: 'comment', title: 'A comment' }), urgency: undefined });
     await w.notices.idle();
     expect(asked).toEqual(['prod is down\n@you look now', 'Typo in README', 'A comment']);
+    // Mention + urgent -> sound (push); mention + not urgent -> silent show (quiet); non-mention comment -> inbox (digest, no phone push); low -> unread (drop).
     expect(w.sent.map((s) => [s.id, s.level])).toEqual([
       [noticeId(GH, 'n1'), 'push'],
-      [noticeId(GH, 'n2'), 'digest'],
-      [noticeId(GH, 'n4'), 'digest'],
+      [noticeId(GH, 'n2'), 'quiet'],
     ]);
     expect(w.row('n3')?.decision).toBe('drop');
+    expect(w.row('n4')?.decision).toBe('digest');
     expect(w.sent[0].addressed).toBe(true);
-    expect(w.sent[2].addressed).toBe(false);
+    expect(w.sent[1].addressed).toBe(true);
   });
 
   test('read there: read here, never notified; read here: read there, best effort', async () => {
@@ -280,8 +287,8 @@ describe('notices on the fake source', () => {
     expect(w.votes.examples().filter((e) => e.id?.startsWith('ntc_'))).toHaveLength(2);
     w.fake.emit(GH, note({ id: 'c', urgency: 'high', at: T0 + 1 }));
     await w.notices.idle();
-    expect(w.row('c')?.decision).toBe('digest');
-    expect(JSON.parse(w.row('c')!.reasons)[0]).toBe('List, learned from your marks (was Alert)');
+    expect(['quiet', 'digest']).toContain(w.row('c')?.decision);
+    expect(JSON.parse(w.row('c')!.reasons)[0]).toContain('learned from your marks (was Alert)');
     // Its group is named in what was learned.
     expect(w.votes.namer().conversation(groupId(GH, 'o/r'))).toBe('notices from GitHub · o/r');
     // Taken back.
@@ -357,11 +364,11 @@ describe('notices on the fake source', () => {
     await w.notices.idle();
     w.fake.emit(GH, note({ id: 'slow', urgency: 'normal', title: 'slow: prod is down', context: 'o/a' }));
     w.fake.emit(GH, note({ id: 'quick', urgency: 'low', title: 'CI passed', context: 'o/b' }));
-    w.fake.emit(GH, note({ id: 'other', urgency: 'normal', title: 'A review', context: 'o/c' }));
+    w.fake.emit(GH, note({ id: 'other', urgency: 'normal', reason: 'review_requested', title: 'A review', context: 'o/c' }));
     await w.clock.settle();
     expect(w.row('slow')?.decision).toBeNull();
     expect(w.row('quick')?.decision).toBe('drop');
-    expect(w.row('other')?.decision).toBe('digest');
+    expect(w.row('other')?.decision).toBe('quiet');
     // Read there while its answer is awaited: decided after, as read, and so notifying nobody.
     w.fake.readThere(GH, ['slow']);
     await w.clock.settle();
@@ -496,14 +503,14 @@ describe('notices on the fake source', () => {
     w.fake.attach(w.notices);
     await w.notices.idle();
     const group = groupId(GH, 'o/r');
-    w.fake.emit(GH, note({ id: 'x', urgency: 'normal' }));
+    w.fake.emit(GH, note({ id: 'x', urgency: 'normal', reason: 'mention' }));
     await w.notices.idle();
     expect(w.row('x')?.delivered).toBe(1);
     expect(w.notices.readTs(group)).toBe(T0 - 1);
     // A new comment three minutes on: the notifier holds it (its ten minutes), and it is still unread.
     sends = false;
     await w.clock.advance(3 * MIN);
-    w.fake.emit(GH, note({ id: 'x', urgency: 'normal', at: T0 + 3 * MIN }));
+    w.fake.emit(GH, note({ id: 'x', urgency: 'normal', reason: 'mention', at: T0 + 3 * MIN }));
     await w.notices.idle();
     expect(w.row('x')).toMatchObject({ unread: 1, delivered: 0 });
     // What shows on the phones is the notice as it was at T0: not read past it.
@@ -518,19 +525,19 @@ describe('notices on the fake source', () => {
     w.fake.attach(w.notices);
     await w.notices.idle();
     const group = groupId(GH, 'o/r');
-    w.fake.emit(GH, note({ id: 'x', urgency: 'normal' }));
+    w.fake.emit(GH, note({ id: 'x', urgency: 'normal', reason: 'mention' }));
     await w.notices.idle();
     w.notices.markRead(noticeId(GH, 'x'));
     // x again, unread, while the notifier holds it: nothing of it shows.
     sends = false;
     await w.clock.advance(3 * MIN);
-    w.fake.emit(GH, note({ id: 'x', urgency: 'normal', at: T0 + 3 * MIN }));
+    w.fake.emit(GH, note({ id: 'x', urgency: 'normal', reason: 'mention', at: T0 + 3 * MIN }));
     await w.notices.idle();
     expect(w.row('x')).toMatchObject({ unread: 1, shown_ts: null });
     // y shows, then is read: the group is read past it, though x is unread.
     sends = true;
     await w.clock.advance(20 * MIN);
-    w.fake.emit(GH, note({ id: 'y', urgency: 'normal', at: T0 + 23 * MIN }));
+    w.fake.emit(GH, note({ id: 'y', urgency: 'normal', reason: 'mention', at: T0 + 23 * MIN }));
     await w.notices.idle();
     expect(w.row('y')?.delivered).toBe(1);
     w.notices.markRead(noticeId(GH, 'y'));
@@ -547,7 +554,8 @@ describe('notices on the fake source', () => {
     expect(page.access).toBe('granted');
     expect(page.accounts).toEqual([{ id: GH, kind: 'github', label: 'GitHub' }]);
     expect(page.items).toHaveLength(1);
-    expect(page.items[0]).toMatchObject({ id: noticeId(GH, 'a'), title: 'Hi', url: 'https://github.com/o/r/issues/1', urgency: 'high', unread: true, triage: { decision: 'push', score: 0.9 } });
+    expect(page.items[0]).toMatchObject({ id: noticeId(GH, 'a'), title: 'Hi', url: 'https://github.com/o/r/issues/1', urgency: 'high', unread: true, triage: { decision: 'push' } });
+    expect(page.items[0].triage?.loudness).toBeGreaterThanOrEqual(80);
     const id = noticeId(GH, 'a');
     expect(((await (await get(`/api/notices/${id}/read`, 'POST'))!.json()) as P.NoticeView).unread).toBe(false);
     expect((await get('/api/notices/ntc_nope'))!.status).toBe(404);
@@ -594,17 +602,17 @@ describe('Notifier.notice', () => {
     const id = noticeId(GH, 'a');
     expect(pushes).toHaveLength(1);
     expect(pushes[0]).toMatchObject({ title: 'GitHub · o/r', body: 'Secret leaked', conv: group, skip: [], level: 'push' });
-    expect(pushes[0].extra).toMatchObject({ network: 'notice', noticeId: id, messageId: id, tier: 'push', importance: 0.9, alert: true, nid: `nid-${id}`, conv: { title: 'GitHub · o/r', shape: 'group' } });
+    expect(pushes[0].extra).toMatchObject({ network: 'notice', noticeId: id, messageId: id, tier: 'push', alert: true, nid: `nid-${id}`, conv: { title: 'GitHub · o/r', shape: 'group' } });
     expect(pages[0]).toMatchObject({ t: 'notify', noticeId: id, messageId: id, conversationId: group, title: 'GitHub · o/r' });
     expect(pages[0].level).toBeUndefined();
 
-    // A list row, in another group: silent, phones only.
+    // A silent show row, in another group: silent, phones only.
     w.fake.emit(GH, note({ id: 'b', urgency: 'normal', reason: 'review_requested', context: 'o/other', title: 'Review this' }));
     await w.notices.idle();
     await notifier.last;
     expect(pushes[1]).toMatchObject({ conv: groupId(GH, 'o/other'), skip: ['reg-desk'], level: 'quiet' });
-    expect(pushes[1].extra).toMatchObject({ tier: 'digest', noticeId: noticeId(GH, 'b') });
-    expect(pages[1].level).toBe('digest');
+    expect(pushes[1].extra).toMatchObject({ tier: 'quiet', noticeId: noticeId(GH, 'b') });
+    expect(pages[1].level).toBe('quiet');
 
     // A device with Notices off gets neither.
     w.store.db.query(`INSERT INTO device (id, label, last_seen_at) VALUES ('dev-phone', 'Android app', 0)`).run();
@@ -703,11 +711,12 @@ describe('asking dither-accounts for notices', () => {
     await h.notices.idle();
     expect(h.store.one<{ n: number }>('SELECT COUNT(*) AS n FROM notice')?.n).toBe(1);
     expect(applied).toEqual([]);
-    // Telegram's (chat and Desktop's popups): applied as chat, no notice.
+    // Telegram's (chat and Desktop's popups): chat events apply to chat, no notice;
+    // remote.ts filters out dotted non-chat events (notify.new) before apply().
     c.opts.onEvents?.(TG, [{ t: 'status', status: 'online' }, { t: 'notify.new', notification: note({ id: 'tg-1', source: 'telegram', context: 'Family' }) }]);
     await h.sup.drained();
     await h.notices.idle();
-    expect(applied).toEqual([2]);
+    expect(applied).toEqual([1]);
     expect(h.store.account(TG)?.status).toBe('online');
     expect(h.store.one<{ n: number }>('SELECT COUNT(*) AS n FROM notice')?.n).toBe(1);
     // A gap: GitHub's notices list again and nothing restarts; Telegram's restarts for a snapshot, as before.

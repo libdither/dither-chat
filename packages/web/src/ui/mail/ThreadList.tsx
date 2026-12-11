@@ -9,8 +9,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { loadList } from '../../mail/api.ts';
 import { inboxSnap } from '../../inbox.ts';
 import { hasMore, listThreads, listTitle, rankable, rankedThreads, sortSections, syncLine, updatesFold, type UpdatesFold } from '../../mail/model.ts';
-import { db, go, mailRev, pref } from '../../state.ts';
-import { mailChanged } from '../../versions.ts';
+import { db, go, mailRev, pref, setMailListLocal } from '../../state.ts';
 import { Empty } from '../bits.tsx';
 import { Icon } from '../icons.tsx';
 import { listTime } from './listTime.ts';
@@ -84,8 +83,7 @@ export function ThreadList({ list, active }: { list: string; active?: string }) 
   }, [list, more, l?.ids.length]);
 
   const again = () => {
-    if (l) s.lists.set(list, { ...l, dry: false });
-    mailChanged();
+    setMailListLocal(list, { dry: false });
     void loadList(list, true);
   };
   const fold = updatesFold(s, list);

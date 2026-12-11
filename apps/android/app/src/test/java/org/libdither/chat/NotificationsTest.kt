@@ -2,11 +2,16 @@ package org.libdither.chat
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.nio.file.Files
 
 /** What a push's payload means before anything is drawn (docs/android.md, "Notifications"): its tier, marks and chat. */
 class NotificationsTest {
@@ -153,5 +158,121 @@ class NotificationsTest {
         // Once settle window passes, stale notes expire and activeNotifications is trusted again.
         val settled = Notifications.mergeShade(emptyMap(), changes, now = 10_000L)
         assertTrue(settled.isEmpty())
+    }
+
+    @Test
+    fun receiverPathSegmentsAreValidatedAndEncoded() {
+        assertEquals("cnv_123-abc", Notifications.encodePathSegment("cnv_123-abc"))
+        assertEquals("a%2Fb", Notifications.encodePathSegment("a/b"))
+        assertEquals("..%2Fadmin", Notifications.encodePathSegment("../admin"))
+        assertEquals("id%3Fx%3D1%23frag", Notifications.encodePathSegment("id?x=1#frag"))
+        assertEquals("100%25%20ok", Notifications.encodePathSegment("100% ok"))
+        assertEquals("caf%C3%A9", Notifications.encodePathSegment("café"))
+
+        assertNull(Notifications.encodePathSegment(null))
+        assertNull(Notifications.encodePathSegment(""))
+        assertNull(Notifications.encodePathSegment("."))
+        assertNull(Notifications.encodePathSegment(".."))
+        assertNull(Notifications.encodePathSegment("id\r\nX-Test: 1"))
+        assertNull(Notifications.encodePathSegment("id\u0000"))
+
+        assertEquals("/api/conversations/cnv_1/send", Notifications.replyPath("cnv_1"))
+        assertEquals("/api/conversations/..%2Fadmin/send", Notifications.replyPath("../admin"))
+        assertNull(Notifications.replyPath(".."))
+
+        assertEquals("/api/calls/call-1/decline", Notifications.declinePath("call-1"))
+        assertEquals("/api/calls/call%2F1%3Fa%3Db/decline", Notifications.declinePath("call/1?a=b"))
+        assertNull(Notifications.declinePath("."))
+
+        assertEquals("/api/mail/triage/..%2Fevil/vote", Notifications.Mark.LESS.path("../evil", true))
+        assertEquals("/api/messages/..%2Fevil/feedback", Notifications.Mark.LESS.path("../evil", false))
+        assertNull(Notifications.Mark.LESS.path("..", true))
+        assertNull(Notifications.Mark.LESS.path("", false))
+        assertEquals("/api/loudness/answers", Notifications.Mark.COULD_WAIT.path("..", false))
+    }
+
+    @Test
+    fun receiverTimeoutStaysBelowGoAsyncCutoffAndSplitsAcrossOrigins() {
+        assertTrue(Notifications.RECEIVER_TIMEOUT_MS in 1..8_000)
+        val single = Hub.splitTimeout(Notifications.RECEIVER_TIMEOUT_MS, 1)
+        assertNotNull(single)
+        assertTrue(single!!.first > 0 && single.second > 0)
+        assertTrue(single.first + single.second <= Notifications.RECEIVER_TIMEOUT_MS)
+
+        val firstOfTwo = Hub.splitTimeout(Notifications.RECEIVER_TIMEOUT_MS, 2)
+        assertNotNull(firstOfTwo)
+        assertTrue((firstOfTwo!!.first + firstOfTwo.second) * 2 <= Notifications.RECEIVER_TIMEOUT_MS)
+
+        assertNull(Hub.splitTimeout(50, 1))
+        assertNull(Hub.splitTimeout(5_000, 0))
+    }
+
+    @Test
+    fun hubReadCappedEnforcesByteLimit() {
+        val data = ByteArray(16) { it.toByte() }
+        assertArrayEquals(data, Hub.readCapped(ByteArrayInputStream(data), 32))
+        assertArrayEquals(data, Hub.readCapped(ByteArrayInputStream(data), 16))
+        assertNull(Hub.readCapped(ByteArrayInputStream(data), 15))
+    }
+
+    @Test
+    fun looksDownsamplesAvatarsAndWritesCacheAtomically() {
+        assertEquals(1, Looks.calculateInSampleSize(192, 192, 216))
+        assertEquals(1, Looks.calculateInSampleSize(216, 216, 216))
+        assertEquals(2, Looks.calculateInSampleSize(432, 432, 216))
+        assertEquals(16, Looks.calculateInSampleSize(4096, 4096, 216))
+        assertEquals(1, Looks.calculateInSampleSize(0, 100, 216))
+
+        val extreme = Looks.calculateInSampleSize(200, 50_000, 216)
+        assertTrue((200L / extreme) * (50_000L / extreme) <= 1_048_576L)
+
+        val dir = Files.createTempDirectory("looks-cache").toFile()
+        try {
+            val target = File(dir, "avatar")
+            Looks.writeAtomic(dir, target, byteArrayOf(1, 2, 3))
+            assertArrayEquals(byteArrayOf(1, 2, 3), target.readBytes())
+            Looks.writeAtomic(dir, target, byteArrayOf(4, 5, 6, 7))
+            assertArrayEquals(byteArrayOf(4, 5, 6, 7), target.readBytes())
+            assertEquals(listOf("avatar"), dir.listFiles()!!.map { it.name })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun uploadConflictParserHandlesNonJsonSafely() {
+        assertEquals(1024L, Uploads.parseConflictReceived("""{"received":1024}"""))
+        assertEquals(0L, Uploads.parseConflictReceived("""{"received":0}"""))
+        assertNull(Uploads.parseConflictReceived("""{"received":-5}"""))
+        assertNull(Uploads.parseConflictReceived("""{"error":"already complete"}"""))
+        assertNull(Uploads.parseConflictReceived("already complete"))
+        assertNull(Uploads.parseConflictReceived(""))
+    }
+
+    @Test
+    fun stalePushCheckOnlyRunsForDelayedRegularMessagesAndFailsOpen() {
+        val now = 1_750_000_000_000L
+        val staleTs = now - 60_000L
+        val freshTs = now - 5_000L
+
+        assertEquals(
+            "/api/push/still-unread?tag=cnv_1&ts=$staleTs",
+            Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", staleTs), now),
+        )
+        assertEquals(
+            "/api/push/still-unread?tag=cnv_1&ts=$staleTs",
+            Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("lines", JSONArray().put(line("A", "a", "hi", staleTs))), now),
+        )
+        assertNull(Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", freshTs), now))
+        assertNull(Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", 500L), now))
+        assertNull(Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", staleTs).put("keep", true), now))
+        assertNull(Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", staleTs).put("test", true), now))
+        assertNull(Notifications.staleCheckPath(JSONObject().put("conversationId", "cnv_1").put("ts", staleTs).put("call", JSONObject().put("id", "c1")), now))
+
+        assertFalse(Notifications.parseStillUnread(200, """{"unread":false}"""))
+        assertTrue(Notifications.parseStillUnread(200, """{"unread":true}"""))
+        assertTrue(Notifications.parseStillUnread(200, """{}"""))
+        assertTrue(Notifications.parseStillUnread(500, """{"unread":false}"""))
+        assertTrue(Notifications.parseStillUnread(0, ""))
     }
 }

@@ -1,3 +1,4 @@
+export * from './brands.ts';
 export * from './ontology.ts';
 export * from './adapter.ts';
 export * from './compose.ts';

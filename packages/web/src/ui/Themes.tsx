@@ -9,7 +9,7 @@ import { effect, signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { DEFAULT_DARK, DEFAULT_LIGHT, THEMES, themeById, tokens, type Theme } from '../themes.ts';
 import { pref, setPrefs } from '../state.ts';
-import { phone } from '../phone.ts';
+import { phone, useOverlay } from '../phone.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
 
@@ -32,7 +32,7 @@ export function chosenTheme(): Theme {
 /** index.html applies this before any script runs, so a reload never flashes the wrong colours. */
 const CACHE_KEY = 'dither-chat:theme-vars';
 
-function apply(t: Theme, keep: boolean) {
+export function applyTheme(t: Theme, keep: boolean) {
   const root = document.documentElement;
   const vars = tokens(t);
   for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
@@ -48,14 +48,15 @@ function apply(t: Theme, keep: boolean) {
   meta.content = phone.value ? t.c.sidebar : vars['--titlebar'];
   if (keep)
     try {
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ scheme: t.scheme, css: root.style.cssText }));
+      // Store only the theme's own tokens so transient inline vars (--sidebar-w, --details-w, --app-h) never leak across reloads.
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ scheme: t.scheme, vars }));
     } catch {}
 }
 
 if (typeof document !== 'undefined') {
   effect(() => {
     const preview = previewTheme.value;
-    apply(preview ? themeById(preview) : chosenTheme(), !preview);
+    applyTheme(preview ? themeById(preview) : chosenTheme(), !preview);
   });
 }
 
@@ -158,20 +159,24 @@ export function ThemeList({ onChosen, compact }: { onChosen?: () => void; compac
 export function ThemeButton({ class: cls }: { class?: string }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  useOverlay(
+    () => {
+      setOpen(false);
+      btn.current?.focus();
+    },
+    box,
+    open && !phone.value,
+  );
   useLayoutEffect(() => {
     if (!open || phone.value) return;
     const down = (e: MouseEvent) => box.current && !box.current.contains(e.target as Node) && setOpen(false);
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), setOpen(false));
     document.addEventListener('mousedown', down);
-    window.addEventListener('keydown', key);
-    return () => {
-      document.removeEventListener('mousedown', down);
-      window.removeEventListener('keydown', key);
-    };
+    return () => document.removeEventListener('mousedown', down);
   }, [open]);
   return (
     <div class={`theme-anchor ${cls ?? ''}`} ref={box}>
-      <button class={`tb-btn ${open ? 'on' : ''}`} title={`Theme: ${chosenTheme().name}`} aria-label="Theme" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={btn} class={`tb-btn ${open ? 'on' : ''}`} title={`Theme: ${chosenTheme().name}`} aria-label="Theme" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name="palette" size={16} />
       </button>
       {open &&
@@ -180,7 +185,7 @@ export function ThemeButton({ class: cls }: { class?: string }) {
             <ThemeList />
           </Sheet>
         ) : (
-          <div class="theme-pop" role="dialog" aria-label="Theme">
+          <div class="theme-pop" data-overlay="" role="dialog" aria-label="Theme">
             <ThemeList compact />
           </div>
         ))}

@@ -8,8 +8,7 @@
  */
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { api, db } from '../state.ts';
-import { mailChanged } from '../versions.ts';
+import { api, db, putMailOutbox, removeMailOutbox, replaceMailOutbox } from '../state.ts';
 
 /** How long after the last change a draft goes to the hub. */
 const SAVE_AFTER_MS = 2000;
@@ -194,10 +193,7 @@ export async function send(key: string, d: P.MailDraft, clientId: string): Promi
     waiting.delete(key);
     dropLocal(key);
     setState(key, null);
-    if (r.item) {
-      db.mail.outbox.set(r.item.id, r.item);
-      mailChanged();
-    }
+    if (r.item) putMailOutbox(r.item);
     void loadDrafts();
     return { ok: true, item: r.item };
   } catch (e: any) {
@@ -209,8 +205,7 @@ export async function send(key: string, d: P.MailDraft, clientId: string): Promi
 /** Undo while it is held: the draft comes back. */
 export async function undoSend(id: string): Promise<{ draftKey: string; draft: P.MailDraft }> {
   const r = await api<{ draftKey: string; draft: P.MailDraft }>(`/api/mail/outbox/${encodeURIComponent(id)}`, { method: 'DELETE' });
-  db.mail.outbox.delete(id);
-  mailChanged();
+  removeMailOutbox(id);
   void loadDrafts();
   return r;
 }
@@ -218,15 +213,11 @@ export async function undoSend(id: string): Promise<{ draftKey: string; draft: P
 /** Send now, while it is held: the countdown ends and it goes. */
 export async function sendNow(id: string) {
   const r = await api<{ item: P.MailOutboxView | null }>(`/api/mail/outbox/${encodeURIComponent(id)}/send`, { method: 'POST', body: {} });
-  if (r.item && db.mail.outbox.has(id)) {
-    db.mail.outbox.set(id, r.item);
-    mailChanged();
-  }
+  if (r.item) putMailOutbox(r.item, { onlyExisting: true });
 }
 
 export function dismissSend(id: string) {
-  db.mail.outbox.delete(id);
-  mailChanged();
+  removeMailOutbox(id);
   return api(`/api/mail/outbox/${encodeURIComponent(id)}/dismiss`, { method: 'POST', body: {} }).catch(() => {});
 }
 
@@ -234,8 +225,7 @@ export function dismissSend(id: string) {
 export async function loadOutbox() {
   const r = await api<{ items: P.MailOutboxView[] }>('/api/mail/outbox').catch(() => null);
   if (!r) return;
-  db.mail.outbox = new Map(r.items.map((o) => [o.id, o]));
-  mailChanged();
+  replaceMailOutbox(r.items);
 }
 
 /** "Try again" after the account answered 501. */

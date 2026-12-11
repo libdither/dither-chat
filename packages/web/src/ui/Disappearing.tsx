@@ -11,8 +11,8 @@ import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
 import { fullTime } from '../format.ts';
 import { api, toast } from '../state.ts';
-import { Menu } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { LazyPicker } from './kit/lazy.tsx';
 
 type Timer = { value: number; canEdit: boolean; reason?: string; accountId: string | null };
 
@@ -139,33 +139,23 @@ export function TimerLabel({ conv, accountId, alone }: { conv: P.ConversationVie
   return (
     <>
       {!alone && ' · '}
-      <Menu
-        up
-        trigger={(toggle) => (
-          <button class="timer-label" data-track="disappearing timer" title={title} aria-label={title} aria-haspopup="menu" disabled={timer.busy} onClick={toggle}>
-            {face}
-          </button>
-        )}
-      >
-        {(close) => (
-          <div class="level-menu pair-menu">
-            <div class="menu-title">Disappearing messages</div>
-            {timer.offered.map((s) => (
-              <button
-                class={`menu-item ${s === timer.value ? 'on' : ''}`}
-                data-track="disappearing timer (choice)"
-                onClick={() => {
-                  close();
-                  void timer.set(s);
-                }}
-              >
-                {durationLabel(s)}
-                {s === timer.value && <Icon name="check" size={12} />}
-              </button>
-            ))}
-          </div>
-        )}
-      </Menu>
+      <LazyPicker
+        value={timer.value}
+        options={timer.offered.map((s) => ({
+          value: s,
+          label: durationLabel(s),
+          shortLabel: alone ? `Disappears after ${durationLabel(s).toLowerCase()}` : shortTimer(s),
+        }))}
+        onChange={(s) => void timer.set(s)}
+        variant="ghost"
+        scrubAxis="vertical"
+        indicator="none"
+        class="timer-label"
+        data-track="disappearing timer"
+        title={title}
+        aria-label={title}
+        disabled={timer.busy}
+      />
     </>
   );
 }

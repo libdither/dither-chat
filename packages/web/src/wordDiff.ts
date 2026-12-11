@@ -117,35 +117,87 @@ function textOf(html: string): string[] {
 }
 
 /**
- * `html` (a rendered message) with the words its last edit put in wrapped in `<span class="msg-changed">`, comparing
- * it with `prevHtml` (the version before, rendered the same way) as text, so markdown's marks are not words. A change
- * across tags is wrapped piece by piece inside each. Nothing is marked when no word of the old text is left, as a
- * rewrite has nothing to point at; or when the edit only took words out.
+ * `html` (a rendered message) with the words its edits put in wrapped in `<span class="msg-changed">`, comparing it
+ * with `prevHtml` (one prior version, or several oldest-first, rendered the same way) as text, so markdown's marks are
+ * not words. A change across tags is wrapped piece by piece inside each. With several versions, each span carries its
+ * edit pass (`data-edit-pass`, 1..N), older passes cool via `msg-changed-older` / `msg-changed-oldest`, and words
+ * replacing an earlier edit carry `msg-changed-reedit`. Nothing is marked when no word of the old text is left, as a
+ * rewrite has nothing to point at; or when edits only took words out.
  */
-export function markChanged(html: string, prevHtml: string): string {
-  const now = textOf(html), before = textOf(prevHtml);
+export function markChanged(html: string, prevHtml: string | string[]): string {
+  const prevs = Array.isArray(prevHtml) ? prevHtml : [prevHtml];
+  if (!prevs.length) return html;
   // Entities back to the characters they stand for, for comparing; each still one position.
   const plain = (cs: string[]) => cs.map((c) => (c.length > 1 ? decode(c) : c)).join('');
-  const nowText = plain(now);
-  const parts = wordDiff(plain(before), nowText);
-  // Positions in `now` (in characters) the edit put in.
-  const put = new Uint8Array(nowText.length);
-  let at = 0, count = 0;
-  for (const p of parts) {
-    if (p.k === '-') continue;
-    if (p.k === '+')
-      for (let i = 0; i < p.t.length; i++) {
-        put[at + i] = 1;
-        count++;
+  const nowText = plain(textOf(html));
+  const versions = [...prevs.map((h) => plain(textOf(h))), nowText];
+  const totalPasses = versions.length - 1;
+  // Per-character provenance carried forward through each edit step: pass (0 = original, 1..N) and re-edited flag.
+  let pass = new Uint8Array(versions[0].length);
+  let reEdit = new Uint8Array(versions[0].length);
+  for (let step = 1; step <= totalPasses; step++) {
+    const parts = wordDiff(versions[step - 1], versions[step]);
+    if (!parts.some((p) => p.k === '=' && /\S/.test(p.t))) {
+      pass = new Uint8Array(versions[step].length);
+      reEdit = new Uint8Array(versions[step].length);
+      continue;
+    }
+    const nextPass = new Uint8Array(versions[step].length);
+    const nextReEdit = new Uint8Array(versions[step].length);
+    let oldPos = 0, newPos = 0, delEdited = false;
+    for (const p of parts) {
+      if (p.k === '=') {
+        delEdited = false;
+        for (let i = 0; i < p.t.length; i++) {
+          nextPass[newPos + i] = pass[oldPos + i];
+          nextReEdit[newPos + i] = reEdit[oldPos + i];
+        }
+        oldPos += p.t.length;
+        newPos += p.t.length;
+      } else if (p.k === '-') {
+        for (let i = 0; i < p.t.length; i++) {
+          if (pass[oldPos + i] > 0 && !/\s/.test(p.t[i])) {
+            delEdited = true;
+            break;
+          }
+        }
+        oldPos += p.t.length;
+      } else {
+        for (let i = 0; i < p.t.length; i++) {
+          nextPass[newPos + i] = step;
+          nextReEdit[newPos + i] = delEdited ? 1 : 0;
+        }
+        newPos += p.t.length;
+        delEdited = false;
       }
-    at += p.t.length;
+    }
+    pass = nextPass;
+    reEdit = nextReEdit;
   }
-  if (!count || !parts.some((p) => p.k === '=' && /\S/.test(p.t))) return html;
+  let hasMarked = false;
+  for (let i = 0; i < nowText.length; i++) {
+    if (pass[i] > 0 && !/\s/.test(nowText[i])) {
+      hasMarked = true;
+      break;
+    }
+  }
+  if (!hasMarked) return html;
+  const openTag = (code: number) => {
+    if (totalPasses === 1) return '<span class="msg-changed">';
+    const step = code >> 1;
+    const re = code & 1;
+    const age = Math.min(2, totalPasses - step);
+    let cls = 'msg-changed';
+    if (age === 1) cls += ' msg-changed-older';
+    else if (age >= 2) cls += ' msg-changed-oldest';
+    if (re) cls += ' msg-changed-reedit';
+    return `<span class="${cls}" data-edit-pass="${step}">`;
+  };
   // The positions are by UTF-16 unit of the decoded text; walk the HTML with the same count.
-  let out = '', pos = 0, open = false;
+  let out = '', pos = 0, openCode = 0;
   const close = () => {
-    if (open) out += '</span>';
-    open = false;
+    if (openCode) out += '</span>';
+    openCode = 0;
   };
   for (let i = 0; i < html.length; ) {
     if (html[i] === '<') {
@@ -158,14 +210,19 @@ export function markChanged(html: string, prevHtml: string): string {
     }
     const ent = html[i] === '&' ? html.slice(i).match(ENTITY)?.[0] : undefined;
     const src = ent ?? html[i];
-    const len = ent ? decode(ent).length : 1;
-    const marked = put[pos] === 1 && !/\s/.test(ent ? decode(ent) : html[i]);
-    // A space between two marked words stays inside the mark, so the underline runs on.
-    const bridge = open && /\s/.test(ent ? decode(ent) : html[i]) && nextMarked(put, pos + len, nowText);
-    if ((marked || bridge) && !open) {
-      out += '<span class="msg-changed">';
-      open = true;
-    } else if (!marked && !bridge) close();
+    const decoded = ent ? decode(ent) : html[i];
+    const len = decoded.length;
+    const isWs = /\s/.test(decoded);
+    const code = !isWs && pass[pos] > 0 ? (pass[pos] << 1) | reEdit[pos] : 0;
+    // A space between two words from the same edit pass stays inside the mark, so the underline runs on.
+    const bridge = openCode !== 0 && isWs && nextCode(pass, reEdit, pos + len, nowText) === openCode;
+    if (code) {
+      if (openCode !== code) {
+        close();
+        out += openTag(code);
+        openCode = code;
+      }
+    } else if (!bridge) close();
     out += src;
     pos += len;
     i += src.length;
@@ -174,11 +231,11 @@ export function markChanged(html: string, prevHtml: string): string {
   return out;
 }
 
-/** Whether the next character past a run of spaces is marked. */
-function nextMarked(put: Uint8Array, from: number, text: string): boolean {
+/** The mark code of the next non-whitespace character past a run of spaces. */
+function nextCode(pass: Uint8Array, reEdit: Uint8Array, from: number, text: string): number {
   let i = from;
   while (i < text.length && /\s/.test(text[i])) i++;
-  return put[i] === 1;
+  return i < text.length && pass[i] > 0 ? (pass[i] << 1) | reEdit[i] : 0;
 }
 
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };

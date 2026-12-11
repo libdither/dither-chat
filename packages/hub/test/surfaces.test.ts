@@ -27,7 +27,6 @@ const MSG = '900000000000000123';
 const THREAD_MSG = '900000000000000456';
 const cid = hubId('cnv', 'discord', CHAN);
 const other = hubId('cnv', 'discord', OTHER);
-const thread = hubId('cnv', 'discord', THREAD);
 const ann = hubId('idn', 'discord', 'ann');
 const bob = hubId('idn', 'discord', 'bob');
 const ICON = `https://cdn.discordapp.com/app-icons/${CHESS}/abc.png?size=64`;

@@ -2,9 +2,9 @@
  * Settings' version line (buildhistory.ts): the commit this build is from, and, on a click, the versions this device ran
  * before, each with when it switched to it and what changed from the one before.
  */
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { hubCommit } from '../state.ts';
-import { THIS_BUILD, versionsRun } from '../buildhistory.ts';
+import { buildMeta, noteVersion, versionsRun } from '../buildhistory.ts';
 import './version.css';
 
 const REPO = 'https://github.com/libdither/dither-chat';
@@ -28,17 +28,21 @@ const Sha = ({ sha }: { sha: string }) =>
 
 export function VersionInfo() {
   const [open, setOpen] = useState(false);
+  const build = buildMeta.value;
+  useEffect(() => {
+    void noteVersion();
+  }, []);
   const list = open ? versionsRun() : [];
   const hub = hubCommit();
   return (
     <div class="ver">
       <button type="button" class="ver-now" aria-expanded={open} onClick={() => setOpen(!open)} data-track="settings: versions">
-        <span class="ver-label">Version</span> <code>{THIS_BUILD.sha}</code>
-        {THIS_BUILD.subject && <span class="ver-subject">{THIS_BUILD.subject}</span>}
+        <span class="ver-label">Version</span> <code>{build.sha}</code>
+        {build.subject && <span class="ver-subject">{build.subject}</span>}
       </button>
       {open && (
         <>
-          {hub && real(THIS_BUILD.sha) && !hub.startsWith(THIS_BUILD.sha) && (
+          {hub && real(build.sha) && !hub.startsWith(build.sha) && (
             <p class="set-help">
               The hub runs <Sha sha={hub.slice(0, 8)} />: the app here is from another commit.
             </p>

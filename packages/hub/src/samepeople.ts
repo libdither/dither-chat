@@ -5,13 +5,18 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
-import { type ClosenessRun, sideCloseness } from './closeness.ts';
+import { type ClosenessRun, MATCH_TIES_KEY, sideCloseness } from './closeness.ts';
+import { MATCH_HISTORY_KEY } from './match-history.ts';
 import { cachedAvatarPath } from './match-vision.ts';
-import { type MatchRun, run as runMatches } from './matches.ts';
+import { type MatchRun, runWithRollups } from './matches.ts';
 import type { People } from './people.ts';
 import type { ReadingPace } from './readingpace.ts';
+import { deleteRollups, readRollup, writeRollup, writeRollups, type RollupSave } from './rollup-cache.ts';
 import type { MergeSnapshot, Store } from './store.ts';
 import type { VisionWorkerReq, VisionWorkerRes } from './vision-worker.ts';
+
+const MATCHES_LAST_KEY = 'same_matches_last';
+const MATCHES_LAST_VER = 1;
 
 type Row = Record<string, any>;
 
@@ -51,6 +56,8 @@ interface MatchesDeps {
   log?: (line: string) => void;
   /** People changed (a merge): send the changes out. */
   flush?: () => void;
+  /** A match run finished: broadcast a live event so open pages reload without 2s polling. */
+  onDone?: (at: number | null, running: boolean) => void;
 }
 
 export class SameMatches {
@@ -66,24 +73,61 @@ export class SameMatches {
   private visionBackoffUntil = 0;
   private stopped = false;
   private asking = false;
+  private postRunRerun = false;
+  private viewRev = 0;
+  private cachedView: { key: string; at: number; view: P.MatchesView } | null = null;
   private undoLog = new Map<string, MergeUndo>();
   private undoSeq = 0;
 
-  constructor(private d: MatchesDeps) {}
+  constructor(private d: MatchesDeps) {
+    // Hydrate the last persisted MatchRun immediately so restarts serve suggestions at once while catching up.
+    const cached = readRollup<{ at: number }, MatchRun>(d.store.db, MATCHES_LAST_KEY, MATCHES_LAST_VER);
+    if (cached) {
+      this.last = cached.data;
+      this.at = cached.watermark.at ?? cached.updatedAt;
+    }
+  }
 
   /** The list, as last worked out; starts a run when there is none or it is old. */
   view(opts: { side?: string } = {}): P.MatchesView {
     if (!this.running && (!this.at || Date.now() - this.at > STALE_MS)) void this.refresh();
     const s = this.d.store;
     const r = this.last;
-    const decided = new Map<string, Row>((s.db.query('SELECT key, decision, until FROM match_decision').all() as Row[]).map((x) => [x.key, x]));
+    const ret = s.retention();
+    const close = this.d.closeness?.() ?? null;
     const now = Date.now();
+    const aboutStamp = opts.side
+      ? ''
+      : (() => {
+          const ab = s.db.query(`SELECT COUNT(*) AS c, COALESCE(MAX(fetched_at), 0) AS m FROM about WHERE target_id LIKE 'idn_%'`).get() as Row;
+          const dc = s.db.query('SELECT COUNT(*) AS c, COALESCE(MAX(at), 0) AS m FROM match_decision').get() as Row;
+          return `${ab.c}:${ab.m}:${dc.c}:${dc.m}`;
+        })();
+    if (!opts.side) {
+      const cacheKey = `${this.at ?? 0}|${this.running ? 1 : 0}|${this.viewRev}|${close?.ms ?? 0}|${close ? 1 : 0}|${ret.adversarial ? 1 : 0}|${ret.profiles ? 1 : 0}|${s.graphRev}|${aboutStamp}`;
+      if (this.cachedView && this.cachedView.key === cacheKey && now - this.cachedView.at < 60_000) {
+        return this.cachedView.view;
+      }
+      const built = this.buildView(r, opts, ret, close, now);
+      this.cachedView = { key: cacheKey, at: now, view: built };
+      return built;
+    }
+    return this.buildView(r, opts, ret, close, now);
+  }
+
+  private buildView(r: MatchRun | null, opts: { side?: string }, ret: P.RetentionSettings, close: ClosenessRun | null, now: number): P.MatchesView {
+    const s = this.d.store;
+    const rawSuggestions = opts.side ? (r?.suggestions ?? []).filter((x) => x.a.id === opts.side || x.b.id === opts.side) : (r?.suggestions ?? []);
+    const rawFaint = opts.side ? (r?.faint ?? []).filter((x) => x.a.id === opts.side || x.b.id === opts.side) : (r?.faint ?? []);
+    const decided = new Map<string, Row>((s.db.query('SELECT key, decision, until FROM match_decision').all() as Row[]).map((x) => [x.key, x]));
     // The run may be older than a merge made elsewhere (a profile's merge box, the details panel, or during the run
     // itself): a pair now one person, or with a side merged away, is not offered again.
-    const all = [...(r?.suggestions ?? []), ...(r?.faint ?? [])];
-    const wanted = JSON.stringify([...new Set(all.flatMap((x) => [x.a.id, x.b.id, ...x.a.identities.map((i) => i.id), ...x.b.identities.map((i) => i.id)]))]);
-    const holder = new Map((s.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(wanted) as Row[]).map((x) => [x.id as string, (x.person_id as string | null) ?? (x.id as string)]));
-    const persons = new Set((s.db.query('SELECT id FROM person WHERE id IN (SELECT value FROM json_each(?))').all(wanted) as Row[]).map((x) => x.id as string));
+    const all = [...rawSuggestions, ...rawFaint];
+    const wanted = all.length ? JSON.stringify([...new Set(all.flatMap((x) => [x.a.id, x.b.id, ...x.a.identities.map((i) => i.id), ...x.b.identities.map((i) => i.id)]))]) : '[]';
+    const holder = all.length
+      ? new Map((s.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(wanted) as Row[]).map((x) => [x.id as string, (x.person_id as string | null) ?? (x.id as string)]))
+      : new Map<string, string>();
+    const persons = all.length ? new Set((s.db.query('SELECT id FROM person WHERE id IN (SELECT value FROM json_each(?))').all(wanted) as Row[]).map((x) => x.id as string)) : new Set<string>();
     const heldBy = (x: P.MatchSide) => new Set(x.identities.map((i) => holder.get(i.id) ?? i.id));
     const standing = (x: P.MatchSuggestion) => {
       if (x.a.id.startsWith('per_') && !persons.has(x.a.id)) return false;
@@ -96,42 +140,76 @@ export class SameMatches {
       const d = decided.get(x.key);
       return !d || (d.decision === 'later' && !!d.until && d.until < now);
     };
-    let suggestions = (r?.suggestions ?? []).filter(open);
-    if (opts.side) suggestions = suggestions.filter((x) => x.a.id === opts.side || x.b.id === opts.side);
-    const faintOpen = (r?.faint ?? []).filter(open);
-    const faint = opts.side ? faintOpen.filter((x) => x.a.id === opts.side || x.b.id === opts.side).slice(0, 8) : faintOpen.slice(0, 60);
+    const suggestions = rawSuggestions.filter(open);
+    const faintOpen = rawFaint.filter(open);
+    const faint = opts.side ? faintOpen.slice(0, 8) : faintOpen.slice(0, 60);
     const ids = new Set(suggestions.flatMap((x) => [x.a.id, x.b.id]));
     const live = (r?.groups ?? []).filter((g) => g.sides.every((id) => ids.has(id)));
-    const ret = s.retention();
-    const close = this.d.closeness?.() ?? null;
+
+    // Batch avatar + person name lookups across only the returned sides (2 SQL queries total instead of ~1,000 N+1s).
+    const shownPairs = [...suggestions, ...faint];
+    const idnIds = [...new Set(shownPairs.flatMap((x) => [...x.a.identities.map((i) => i.id), ...x.b.identities.map((i) => i.id)]))];
+    const perIds = [...new Set(shownPairs.flatMap((x) => [x.a.id, x.b.id]).filter((id) => id.startsWith('per_')))];
+    const avatars = new Map<string, { url: string; via: string | null }>();
+    if (idnIds.length) {
+      for (const row of s.db.query('SELECT id, avatar_url, seen_via FROM identity WHERE id IN (SELECT value FROM json_each(?)) AND avatar_url IS NOT NULL').all(JSON.stringify(idnIds)) as Row[]) {
+        avatars.set(row.id as string, { url: row.avatar_url as string, via: (row.seen_via as string | null) ?? null });
+      }
+    }
+    const personNames = new Map<string, string>();
+    if (perIds.length) {
+      for (const row of s.db.query('SELECT id, name FROM person WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(perIds)) as Row[]) {
+        if (row.name) personNames.set(row.id as string, row.name as string);
+      }
+    }
     const nowDate = new Date(now);
+    const decorate = (x: P.MatchSide): P.MatchSide => {
+      let av: { url: string; via: string | null } | undefined;
+      for (const i of x.identities) {
+        av = avatars.get(i.id);
+        if (av) break;
+      }
+      const pName = x.id.startsWith('per_') ? personNames.get(x.id) : undefined;
+      let c = 0;
+      if (close) {
+        c = sideCloseness(close, x.identities.map((i) => i.id), nowDate);
+      } else if (x.directMessages) {
+        const monthsAgo = x.lastDirectAt ? Math.max(0, (nowDate.getTime() - x.lastDirectAt) / (30.4375 * 86_400_000)) : 0;
+        c = Math.round(x.directMessages * Math.exp(-monthsAgo / 18) * 10) / 10;
+      } else if (x.direct) {
+        c = 1;
+      }
+      return { ...x, name: pName ?? x.name, avatar: av ? s.mediaUrl(av.url, av.via) : null, ...(c > 0 ? { closeness: c } : {}) };
+    };
     return {
-      suggestions: suggestions.map((x) => ({ ...x, a: this.side(x.a, close, nowDate), b: this.side(x.b, close, nowDate) })),
+      suggestions: suggestions.map((x) => ({ ...x, a: decorate(x.a), b: decorate(x.b) })),
       groups: opts.side ? live.filter((g) => g.sides.includes(opts.side!)) : live,
-      faint: faint.map((x) => ({ ...x, a: this.side(x.a, close, nowDate), b: this.side(x.b, close, nowDate) })),
+      faint: faint.map((x) => ({ ...x, a: decorate(x.a), b: decorate(x.b) })),
       at: this.at,
       running: !!this.running,
-      picturesWaiting: this.pictures(10_000).length,
+      picturesWaiting: opts.side ? 0 : this.picturesWaitingCount(),
       learned: r?.learned ?? { yes: 0, no: 0, fitted: false },
-      profiles: { kept: (s.db.query(`SELECT COUNT(DISTINCT target_id) AS n FROM about WHERE target_id LIKE 'idn_%'`).get() as Row).n, collecting: !!(ret.adversarial && ret.profiles) },
+      profiles: {
+        kept: opts.side ? 0 : ((s.db.query(`SELECT COUNT(DISTINCT target_id) AS n FROM about WHERE target_id LIKE 'idn_%'`).get() as Row).n as number),
+        collecting: !!(ret.adversarial && ret.profiles),
+      },
     };
   }
 
-  /** A side as the page shows it: its picture through the hub's media path and closeness to you. */
-  private side(x: P.MatchSide, close: ClosenessRun | null, now: Date): P.MatchSide {
+  /** Fast count of unhashed pictures without HMAC-signing 10,000 URLs. */
+  private picturesWaitingCount(): number {
+    const list = this.last?.pictures;
+    if (!list?.length) return 0;
     const s = this.d.store;
-    const r = s.one<Row>(`SELECT avatar_url, seen_via FROM identity WHERE id IN (${x.identities.map(() => '?').join(',')}) AND avatar_url IS NOT NULL LIMIT 1`, ...x.identities.map((i) => i.id));
-    const p = x.id.startsWith('per_') ? s.one<Row>('SELECT name FROM person WHERE id = ?', x.id) : null;
-    let c = 0;
-    if (close) {
-      c = sideCloseness(close, x.identities.map((i) => i.id), now);
-    } else if (x.directMessages) {
-      const monthsAgo = x.lastDirectAt ? Math.max(0, (now.getTime() - x.lastDirectAt) / (30.4375 * 86_400_000)) : 0;
-      c = Math.round(x.directMessages * Math.exp(-monthsAgo / 18) * 10) / 10;
-    } else if (x.direct) {
-      c = 1;
+    const done = new Map<string, string>((s.db.query('SELECT identity_id, url FROM picture_hash').all() as Row[]).map((r) => [r.identity_id, r.url]));
+    const fast = !!s.mediaUrl('https://example.invalid/a', null);
+    let n = 0;
+    for (const p of list) {
+      if (n >= 10_000) break;
+      if (done.get(p.identityId) === p.url) continue;
+      if (fast ? !!p.url : !!s.mediaUrl(p.url, p.via)) n++;
     }
-    return { ...x, name: p?.name ?? x.name, avatar: r ? s.mediaUrl(r.avatar_url, r.seen_via) : null, ...(c > 0 ? { closeness: c } : {}) };
+    return n;
   }
 
   /**
@@ -177,25 +255,36 @@ export class SameMatches {
       .catch((e) => this.d.log?.(`same person: the run failed: ${(e as Error).message}`))
       .finally(() => {
         this.running = null;
+        this.viewRev++;
+        this.cachedView = null;
+        this.d.onDone?.(this.at, false);
       });
+    this.viewRev++;
+    this.cachedView = null;
     return this.running;
   }
 
   private async once() {
-    const r = await this.compute();
+    const { run: r, saves } = await this.compute();
+    const now = Date.now();
     this.last = r;
-    this.at = Date.now();
+    this.at = now;
+    this.viewRev++;
+    this.cachedView = null;
+    if (saves.length) writeRollups(this.d.store.db, saves, now);
+    writeRollup(this.d.store.db, MATCHES_LAST_KEY, MATCHES_LAST_VER, { at: now }, r, now);
     this.d.log?.(`same person: ${r.suggestions.length} pairs, ${r.groups.length} groups in ${r.ms} ms; ${r.ask.length} for jev, ${r.pictures.length} pictures to hash`);
     if (r.ask.length) void this.askJev(r.ask);
     if (r.embedPictures.length) void this.embedAvatars(r.embedPictures);
   }
 
-  private compute(): Promise<MatchRun> {
-    if (!this.d.file) return Promise.resolve(runMatches(this.d.store.db));
+  private compute(): Promise<{ run: MatchRun; saves: RollupSave[] }> {
+    if (!this.d.file) return Promise.resolve(runWithRollups(this.d.store.db));
     this.worker ??= this.startWorker();
     const w = this.worker;
     return new Promise((resolve, reject) => {
-      w.onmessage = (e: MessageEvent<{ t: 'done'; run: MatchRun } | { t: 'failed'; error: string }>) => (e.data.t === 'done' ? resolve(e.data.run) : reject(new Error(e.data.error)));
+      w.onmessage = (e: MessageEvent<{ t: 'done'; run: MatchRun; saves?: RollupSave[] } | { t: 'failed'; error: string }>) =>
+        e.data.t === 'done' ? resolve({ run: e.data.run, saves: e.data.saves ?? [] }) : reject(new Error(e.data.error));
       w.onerror = (e) => {
         this.worker = null;
         reject(new Error(e.message));
@@ -235,11 +324,15 @@ export class SameMatches {
           }
         })
       })();
-      if (n) this.soon();
+      if (n) this.postRunRerun = true;
     } catch (e) {
       this.d.log?.(`same person: jev: ${(e as Error).message}`);
     } finally {
       this.asking = false;
+      if (!this.embedding && this.postRunRerun) {
+        this.postRunRerun = false;
+        this.soon();
+      }
     }
   }
 
@@ -281,7 +374,7 @@ export class SameMatches {
       }
       if (saved) {
         this.d.log?.(`same person: embedded ${saved} cached avatars (CLIP)`);
-        this.soon();
+        this.postRunRerun = true;
       }
     } catch (e) {
       this.visionBackoffUntil = Date.now() + VISION_BACKOFF_MS;
@@ -290,6 +383,10 @@ export class SameMatches {
       this.visionWorker = null;
     } finally {
       this.embedding = false;
+      if (!this.asking && this.postRunRerun) {
+        this.postRunRerun = false;
+        this.soon();
+      }
       if (this.visionWorker && !this.stopped) {
         this.visionIdle = setTimeout(() => {
           this.visionIdle = null;
@@ -324,6 +421,8 @@ export class SameMatches {
 
   /** People were merged or split somewhere else (a profile, the details panel): the list is worked out again soon. */
   changed() {
+    this.viewRev++;
+    this.cachedView = null;
     this.soon();
   }
 
@@ -343,21 +442,28 @@ export class SameMatches {
     this.d.store.db
       .query('INSERT INTO match_decision (key, decision, until, features, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET decision = excluded.decision, until = excluded.until, features = excluded.features, at = excluded.at')
       .run(key, decision, until, sug ? JSON.stringify(byKind(sug)) : null, Date.now());
+    this.viewRev++;
+    this.cachedView = null;
     if (decision === 'no') this.soon();
   }
 
   /** The demo world was put back as it began (POST /api/demo/reset): what was decided and hashed goes with it. */
   forget(): Promise<void> {
     for (const t of ['match_decision', 'match_model', 'picture_hash', 'picture_embed']) this.d.store.db.run(`DELETE FROM ${t}`);
+    deleteRollups(this.d.store.db, [MATCHES_LAST_KEY, MATCH_HISTORY_KEY, MATCH_TIES_KEY]);
     this.undoLog.clear();
     this.last = null;
     this.at = null;
+    this.viewRev++;
+    this.cachedView = null;
     return this.refresh();
   }
 
   /** Undo a decision (the toast's Undo): the pair comes back once the list is worked out again. */
   undecide(key: string): Promise<void> {
     this.d.store.db.query(`DELETE FROM match_decision WHERE key = ? AND decision != 'yes'`).run(key);
+    this.viewRev++;
+    this.cachedView = null;
     return this.refresh();
   }
 
@@ -457,6 +563,8 @@ export class SameMatches {
       const oldest = this.undoLog.keys().next().value;
       if (oldest) this.undoLog.delete(oldest);
     }
+    this.viewRev++;
+    this.cachedView = null;
     this.d.flush?.();
     this.soon();
     return { persons: results, undoId };
@@ -498,6 +606,8 @@ export class SameMatches {
         groups: gKeep,
       };
     }
+    this.viewRev++;
+    this.cachedView = null;
     this.d.flush?.();
     this.soon();
     return { restoredKeys: [...new Set([...entry.removedSuggestions, ...entry.removedFaint].map((x) => x.key))] };
@@ -529,7 +639,11 @@ export class SameMatches {
         n++;
       }
     })();
-    if (n) this.soon();
+    if (n) {
+      this.viewRev++;
+      this.cachedView = null;
+      this.soon();
+    }
     return n;
   }
 

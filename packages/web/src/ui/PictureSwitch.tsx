@@ -10,10 +10,11 @@
 import { signal, type Signal } from '@preact/signals';
 import type { PictureLayout } from '@dither-chat/protocol';
 import { render, type ComponentChildren, type JSX } from 'preact';
-import { useRef, useState } from 'preact/hooks';
+import { useMemo, useRef } from 'preact/hooks';
 import { PICTURE_LABELS, setPlacePictures } from '../arrange.ts';
 import { PICTURE_ORDER, settleAt, slidePosition, SLIDE_GIVE, type PictureRef } from '../pictures.ts';
 import { flush } from '../versions.ts';
+import { LazyPicker } from './kit/lazy.tsx';
 import { veiled } from './rich/parts.tsx';
 
 const LAST = PICTURE_ORDER.length - 1;
@@ -397,124 +398,74 @@ export function pinchHandlers(runKey: string, convId: string, layout: PictureLay
 
 // ------------------------------------------------------------------ the phone's chip
 
-const LIST_ROW = 30;
-
 export function PictureChip({ runKey, convId, layout }: { runKey: string; convId: string; layout: PictureLayout }) {
-  const chip = useRef<HTMLButtonElement>(null);
-  const drag = useRef<{ y: number; raw: number; moved: boolean } | null>(null);
-  // A slide ends in a click too: that one doesn't open the list.
-  const slid = useRef(false);
-  const wheel = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [list, setList] = useState<number | null>(null);
+  const wrap = useRef<HTMLSpanElement>(null);
+  const localScrub = useRef(false);
   const s = switchOf(runKey).value;
-  const g = s ? s.g : IDX[layout];
-  const busy = !!s?.busy;
-  const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
-  const openList = () => {
-    const el = chip.current;
-    if (!el) return;
-    // The way in use opens where the chip is, so the list reads as the wheel opened out; kept inside the timeline.
-    let top = 12 - (4 + IDX[layout] * LIST_ROW + LIST_ROW / 2) - 1;
-    const r = el.getBoundingClientRect();
-    const pane = el.closest('.timeline-scroll')?.getBoundingClientRect();
-    const height = 8 + PICTURE_ORDER.length * LIST_ROW + 2;
-    if (pane) top = Math.max(pane.top + 4 - r.top, Math.min(pane.bottom - 4 - height - r.top, top));
-    setList(top);
-  };
+  const options = useMemo(
+    () =>
+      PICTURE_ORDER.map((l) => ({
+        value: l,
+        label: SHORT_LABELS[l],
+        leading: <LayoutIcon l={l} />,
+        title: PICTURE_LABELS[l],
+      })),
+    [],
+  );
 
   return (
-    <span class="pchip-wrap">
-      <button
-        ref={chip}
-        class={`pchip${busy ? ' busy' : ''}${list !== null ? ' on' : ''}`}
-        aria-label={`Pictures: ${PICTURE_LABELS[layout]}. Drag up or down to change`}
-        aria-haspopup="menu"
-        aria-expanded={list !== null}
+    <span class="pchip-wrap" ref={wrap}>
+      <LazyPicker
+        value={layout}
+        options={options}
+        variant="chip"
+        fitWidth
+        scrubAxis="vertical"
+        closeOnSelect={false}
+        stopClickPropagation
+        indicator="grip"
+        class="pchip"
         data-track="pictures: chip"
-        style={{ '--g': g, '--u': busy ? clamp01(g) : 0, '--d': busy ? clamp01(LAST - g) : 0 }}
-        onPointerDown={(e) => {
-          // The message's long-press menu and the pager's swipes leave this one alone.
-          (e as PointerEvent & { longPressTaken?: boolean }).longPressTaken = true;
-          drag.current = { y: e.clientY, raw: rawOf(runKey, layout), moved: false };
-          chip.current?.setPointerCapture(e.pointerId);
+        aria-label={`Pictures: ${PICTURE_LABELS[layout]}`}
+        title={`Pictures: ${PICTURE_LABELS[layout]} (click to open · drag or scroll to morph)`}
+        bounds={() => wrap.current?.closest<HTMLElement>('.timeline-scroll') ?? null}
+        externalG={s && !localScrub.current ? s.g : null}
+        onScrubStart={() => {
+          localScrub.current = true;
+          const cur = start(runKey, layout, wrap.current, true);
+          if (!cur) {
+            localScrub.current = false;
+            return false;
+          }
+          stopAnim(runKey);
+          return true;
         }}
-        onPointerMove={(e) => {
-          const d = drag.current;
-          if (!d) return;
-          const dy = e.clientY - d.y;
-          if (!d.moved && Math.abs(dy) < 6) return;
-          d.moved = true;
-          slide(runKey, layout, d.raw - dy / 36, chip.current);
+        onScrub={(g) => {
+          const cur = switchOf(runKey).value;
+          if (!cur) return;
+          switchOf(runKey).value = { ...cur, raw: g, g, busy: true };
         }}
-        onPointerUp={() => {
-          const d = drag.current;
-          drag.current = null;
-          slid.current = !!d?.moved;
-          if (d?.moved) letGo(runKey, convId);
+        onScrubEnd={(target) => {
+          localScrub.current = false;
+          const cur = switchOf(runKey).value;
+          if (!cur) return;
+          if (target !== cur.from) {
+            choose(runKey, convId, target);
+            flush();
+          }
+          switchOf(runKey).value = null;
+          requestAnimationFrame(() => still?.runKey === runKey && !switchOf(runKey).value && release());
         }}
-        onPointerCancel={() => {
-          if (drag.current?.moved) letGo(runKey, convId);
-          drag.current = null;
+        onChange={(target) => {
+          if (localScrub.current || target === layout) return;
+          if (!start(runKey, layout, wrap.current, false)) {
+            choose(runKey, convId, target);
+            return;
+          }
+          settleTo(runKey, convId, target);
         }}
-        onTouchStart={(e) => e.stopPropagation()}
-        onWheel={(e) => {
-          e.preventDefault();
-          // The wheel turns the way the page would move: scrolling down brings the next, bigger, name up.
-          slide(runKey, layout, rawOf(runKey, layout) + e.deltaY / 110, chip.current);
-          clearTimeout(wheel.current);
-          wheel.current = setTimeout(() => letGo(runKey, convId), 180);
-        }}
-        onClick={(e) => {
-          // On the click rather than the finger lifting, so the list that opens over the chip doesn't take it too.
-          e.stopPropagation();
-          if (slid.current) return void (slid.current = false);
-          list === null ? openList() : setList(null);
-        }}
-      >
-        {/* As wide as the widest name, so the words round it never move. */}
-        <span class="pchip-size" aria-hidden="true">
-          {PICTURE_ORDER.map((l) => (
-            <span class="pchip-row">
-              <LayoutIcon l={l} />
-              {SHORT_LABELS[l]}
-            </span>
-          ))}
-        </span>
-        <span class="pchip-win">
-          <span class="pchip-reel">
-            {PICTURE_ORDER.map((l, i) => (
-              <span class="pchip-row" style={{ opacity: Math.max(0, 1 - Math.abs(i - g) * 0.6) }}>
-                <LayoutIcon l={l} />
-                {SHORT_LABELS[l]}
-              </span>
-            ))}
-          </span>
-        </span>
-      </button>
-      {list !== null && (
-        <>
-          <span class="pchip-shade" onPointerDown={(e) => (e.stopPropagation(), setList(null))} onClick={(e) => e.stopPropagation()} />
-          <span class="pchip-list" role="menu" style={{ top: `${list}px` }}>
-            {PICTURE_ORDER.map((l) => (
-              <button
-                role="menuitemradio"
-                aria-checked={l === layout}
-                data-track="pictures: chip list"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setList(null);
-                  if (l === layout || !start(runKey, layout, chip.current, false)) return void (l !== layout && choose(runKey, convId, l));
-                  settleTo(runKey, convId, l);
-                }}
-              >
-                <LayoutIcon l={l} />
-                {SHORT_LABELS[l]}
-              </button>
-            ))}
-          </span>
-        </>
-      )}
+      />
     </span>
   );
 }

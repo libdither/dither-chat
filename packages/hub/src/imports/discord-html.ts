@@ -233,7 +233,7 @@ function readGroup(group: El, c: GroupCtx) {
 }
 
 function note(c: GroupCtx, id: string, handle: string | undefined, display: string, avatar?: string) {
-  const cur = c.idents.get(id) ?? { nativeId: id };
+  const cur: P.IdentityFact = c.idents.get(id) ?? { nativeId: id };
   if (handle && !cur.handle) cur.handle = handle;
   if (display && !cur.displayName) cur.displayName = display;
   if (avatar && !cur.avatarUrl) cur.avatarUrl = avatar;

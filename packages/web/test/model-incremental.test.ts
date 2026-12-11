@@ -107,7 +107,7 @@ function world(r: () => number) {
   db.placePrefs.set('space:s2', { kind: 'space', id: 's2', position: 1, pinned: false, hidden: false, open: false, railed: false });
   db.placePrefs.set('space:s4', { kind: 'space', id: 's4', position: null, pinned: false, hidden: true, open: false, railed: false });
   db.requests = [{ kind: 'message', target: { kind: 'conversation', id: 'dm0' } } as unknown as P.RequestView];
-  for (const id of ids) if (chance(0.3)) db.attention.set(id, { id, score: Math.floor(r() * 100), needs: chance(0.5), reasons: [], owedSince: null } as P.AttentionView);
+  for (const id of ids) if (chance(0.3)) db.attention.set(id, { id, score: Math.floor(r() * 100), needs: chance(0.5), reasons: [], owedSince: null, at: clock });
   changed('meta');
   return { ids, spaces, persons, pick, chance };
 }
@@ -144,7 +144,7 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
         if (chance(0.15)) {
           // The hub scores it again (or drops it from the inbox).
           if (chance(0.3)) db.attention.delete(id);
-          else db.attention.set(id, { id, score: Math.floor(r() * 100), needs: chance(0.5), reasons: [], owedSince: null } as P.AttentionView);
+          else db.attention.set(id, { id, score: Math.floor(r() * 100), needs: chance(0.5), reasons: [], owedSince: null, at: clock });
         } else {
           // A message (newer, unread) or a read (nothing unread).
           const read = chance(0.4);

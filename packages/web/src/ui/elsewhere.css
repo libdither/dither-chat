@@ -93,7 +93,7 @@
   transition: color 140ms ease, background 140ms ease;
 }
 .elsewhere .ew-line:hover {
-  background: var(--hover);
+  background: var(--bg-hover);
   color: var(--text-dim);
 }
 .elsewhere .ew-line.ew-head-open {
@@ -128,7 +128,7 @@
   transition: background 140ms ease, color 140ms ease;
 }
 .elsewhere .ew-place-row:hover {
-  background: var(--hover);
+  background: var(--bg-hover);
 }
 .elsewhere .ew-veil-direct > .ew-place-row:hover {
   background: color-mix(in oklab, var(--warn) 8%, transparent);
@@ -262,7 +262,7 @@
   display: block;
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: 50%;
   margin-left: -1.5px;
   opacity: 0.78;
 }
@@ -309,7 +309,7 @@
   top: 3px;
   bottom: 3px;
   width: 2px;
-  border-radius: 999px;
+  border-radius: 2px;
   background: transparent;
   transition: background 140ms ease;
 }
@@ -392,7 +392,7 @@
   transition: background 140ms ease, color 140ms ease;
 }
 .elsewhere .ew-earlier-row:hover {
-  background: var(--hover);
+  background: var(--bg-hover);
   color: var(--text-dim);
 }
 .elsewhere .ew-left-ic-btn {
@@ -498,7 +498,7 @@
   cursor: pointer;
 }
 .elsewhere .ew-msg-fold:hover {
-  background: var(--hover);
+  background: var(--bg-hover);
 }
 .elsewhere .ew-msg.hi {
   color: var(--text);
@@ -729,7 +729,7 @@
 }
 .elsewhere .ew-go-btn:hover {
   opacity: 1;
-  background: var(--hover);
+  background: var(--bg-hover);
   color: var(--text);
 }
 .elsewhere .ew-go-btn.odds:hover {
@@ -780,6 +780,16 @@
 .elsewhere .ew-fold-quiet {
   margin-top: 2px;
   gap: 4px;
+}
+.elsewhere.ew-quiet-wrap {
+  margin: 4px 14px 4px 52px;
+}
+.elsewhere .ew-quiet-body {
+  padding: 2px 0 4px;
+}
+.elsewhere .ew-quiet-body .msg {
+  padding-left: 4px;
+  padding-right: 4px;
 }
 
 @container (max-width: 420px) {

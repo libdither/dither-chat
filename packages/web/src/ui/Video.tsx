@@ -3,26 +3,13 @@
  * the first time a video is drawn. Until it is in (or if it cannot load, offline on an old build), the browser's player
  * at the same size.
  */
-import { useEffect, useState } from 'preact/hooks';
+import { lazyChunk } from './lazy.ts';
 import type { VideoProps } from './VideoPlayer.tsx';
 
-type Chunk = typeof import('./VideoPlayer.tsx');
-let chunk: Chunk | null = null;
-let loading: Promise<Chunk> | null = null;
-const load = () =>
-  (loading ??= import('./VideoPlayer.tsx').then(
-    (c) => (chunk = c),
-    (e) => {
-      loading = null;
-      throw e;
-    },
-  ));
+const videoChunk = lazyChunk(() => import('./VideoPlayer.tsx'));
 
 export function Video(props: VideoProps) {
-  const [c, setC] = useState(chunk);
-  useEffect(() => {
-    if (!c) load().then(setC, () => {});
-  }, []);
+  const { mod: c } = videoChunk.use();
   if (c) return <c.VideoPlayer {...props} />;
   const w = props.width;
   const h = props.height;

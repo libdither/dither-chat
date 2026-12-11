@@ -159,10 +159,11 @@ describe('a locked database at the stop', () => {
     let full = true;
     store.db.transaction = ((fn: () => void) => {
       const t = tx(fn);
-      return () => {
+      const wrap = () => {
         if (full) throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
-        return t();
+        return t.immediate();
       };
+      return Object.assign(wrap, { immediate: wrap });
     }) as typeof store.db.transaction;
     try {
       s.apply(ann.id, msgs(ann, 0, 3));

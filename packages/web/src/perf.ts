@@ -6,7 +6,7 @@
  * window.__ditherPerf; without it each counted component pays one check of a constant, and preact's hooks are left
  * alone. Also under ?perf=1, `__ditherPerf.held()` says how much the app's caches hold, for verify-memory.ts.
  */
-import { options } from 'preact';
+import { Fragment, options } from 'preact';
 
 export const counting = typeof location !== 'undefined' && new URLSearchParams(location.search).has('perf');
 
@@ -45,7 +45,7 @@ if (counting) {
   o.__r = (v) => {
     render?.(v);
     const c = v.__c;
-    if (!c) return;
+    if (!c || v.type === Fragment) return;
     const name = nameOf(v.type);
     if (seen.has(c)) {
       add(components.updates, name, 1);
@@ -54,7 +54,7 @@ if (counting) {
   };
   const unmount = o.unmount;
   o.unmount = (v) => {
-    if (typeof v.type === 'function' && v.__c && seen.has(v.__c)) add(components.live, nameOf(v.type), -1);
+    if (typeof v.type === 'function' && v.type !== Fragment && v.__c && seen.has(v.__c)) add(components.live, nameOf(v.type), -1);
     unmount?.(v);
   };
 }

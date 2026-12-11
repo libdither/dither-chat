@@ -3,14 +3,17 @@
  * Opened from the People header (`#/people/graph`) as a lazy chunk of its own.
  */
 import type * as P from '@dither-chat/protocol';
+import type { JSX } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { hubFetch } from '../api.ts';
 import { netName } from '../model.ts';
 import { api, db, go, rev as storeRev, type Route } from '../state.ts';
 import { Empty, openAdversarial } from '../ui/bits.tsx';
 import { Icon } from '../ui/icons.tsx';
+import { Picker } from '../ui/kit/index.ts';
 import { Loading } from '../ui/Loader.tsx';
 import { HeadOrb } from '../ui/Offline.tsx';
-import { TimeGraphCanvas } from './TimeGraphCanvas.ts';
+import { TimeGraphCanvas, type CanvasViewState } from './TimeGraphCanvas.ts';
 import {
   applyPOV,
   assignPlaceColors,
@@ -76,68 +79,270 @@ function AvatarDot({ state, n, sm }: { state: TimeGraphState; n: TNode; sm?: boo
   );
 }
 
-export default function GraphView({ onBack }: { onBack: () => void }) {
-  const [data, setData] = useState<{ graph: P.PeopleGraph; time: P.GraphTime } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [gen, setGen] = useState(0);
+const CACHE_NAME = 'dither-graph-v1';
+const CACHE_URL = '/api/graph/time';
+const ASIDE_KEY = 'dither-graph:aside';
+const MEM_STALE_MS = 60_000;
 
-  const load = () => {
+interface GraphCache {
+  time: P.GraphTime;
+  graph: P.PeopleGraph | null;
+  state: TimeGraphState;
+  fetchedAt: number;
+  etag: string | null;
+  settled: boolean;
+  view?: CanvasViewState;
+  tw: TimeSettings;
+  filterNets: Set<string>;
+  sel: SelItem[];
+  selMode: 'shared' | 'union';
+}
+
+let memCache: GraphCache | null = null;
+
+function buildInitialState(graph: P.PeopleGraph | null, time: P.GraphTime): TimeGraphState {
+  const st = buildTimeGraph(graph, time);
+  weighTimeGraph(st, DEFAULT_SETTINGS, new Set());
+  assignPlaceColors(st);
+  return st;
+}
+
+function sameTimePayload(a: P.GraphTime, b: P.GraphTime): boolean {
+  if (a.people.length !== b.people.length || a.places.length !== b.places.length || a.pairs.length !== b.pairs.length || a.members !== b.members) return false;
+  if (a.at && b.at) return a.at === b.at;
+  return a.people[1] === b.people[1] && a.pairs[0] === b.pairs[0] && a.pairs[a.pairs.length - 1] === b.pairs[b.pairs.length - 1];
+}
+
+async function readDiskCache(): Promise<{ time: P.GraphTime; etag: string | null } | null> {
+  if (typeof caches === 'undefined') return null;
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    const res = await cache.match(CACHE_URL);
+    if (!res) return null;
+    const time = (await res.json()) as P.GraphTime;
+    if (!time?.people?.length || !time.pairs?.length || !time.peopleMeta) return null;
+    return { time, etag: res.headers.get('etag') };
+  } catch {
+    return null;
+  }
+}
+
+async function writeDiskCache(text: string, etag: string | null, nonEmpty: boolean): Promise<void> {
+  if (typeof caches === 'undefined') return;
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    if (!nonEmpty) {
+      await cache.delete(CACHE_URL);
+      return;
+    }
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (etag) headers.etag = etag;
+    await cache.put(CACHE_URL, new Response(text, { headers }));
+  } catch {}
+}
+
+async function fetchTime(etag: string | null): Promise<{ notModified: true } | { notModified: false; time: P.GraphTime; etag: string | null }> {
+  const { res, text } = await hubFetch(CACHE_URL, { headers: etag ? { 'if-none-match': etag } : undefined });
+  if (res.status === 304) return { notModified: true };
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.error) msg = String(parsed.error);
+    } catch {}
+    throw new Error(msg);
+  }
+  const time = JSON.parse(text) as P.GraphTime;
+  const nextEtag = res.headers.get('etag');
+  void writeDiskCache(text, nextEtag, time.pairs.length > 0 && !!time.peopleMeta);
+  return { notModified: false, time, etag: nextEtag };
+}
+
+function readAsideHidden(): boolean {
+  try {
+    return localStorage.getItem(ASIDE_KEY) === 'hidden';
+  } catch {
+    return false;
+  }
+}
+
+function HeaderTools({
+  onReload,
+  asideHidden,
+  onToggleAside,
+  refreshing,
+}: {
+  onReload: () => void;
+  asideHidden?: boolean;
+  onToggleAside?: () => void;
+  refreshing?: boolean;
+}) {
+  return (
+    <span class="pgt-tools">
+      <button class="pgt-btn sm pgt-same-btn" onClick={() => go({ view: 'people', same: true })} title="Review people who may be the same person">
+        Same person?
+      </button>
+      <HeadOrb />
+      <button class={`icon-btn small${refreshing ? ' pgt-spin' : ''}`} title="Reload graph" aria-label="Reload graph" onClick={onReload}>
+        <Icon name="refresh" size={15} />
+      </button>
+      {onToggleAside && (
+        <button
+          class="pgt-btn sm pgt-aside-btn"
+          aria-pressed={!asideHidden}
+          aria-label={asideHidden ? 'Show sidebar' : 'Hide sidebar'}
+          title={asideHidden ? 'Show sidebar (I)' : 'Hide sidebar (I)'}
+          onClick={onToggleAside}
+        >
+          <Icon name="panel" size={14} />
+        </button>
+      )}
+      <button class="icon-btn small pg-close" title="Close" aria-label="Close" onClick={() => go({ view: 'people' })}>
+        <Icon name="x" size={15} />
+      </button>
+    </span>
+  );
+}
+
+export default function GraphView({ onBack }: { onBack: () => void }) {
+  const [entry, setEntry] = useState<GraphCache | null>(() => memCache);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [gen, setGen] = useState(0);
+  const reqRef = useRef(0);
+
+  const load = (force = false) => {
+    const id = ++reqRef.current;
     setError(null);
-    Promise.all([api<P.PeopleGraph>('/api/graph'), api<P.GraphTime>('/api/graph/time')])
-      .then(([graph, time]) => {
-        setData({ graph, time });
-        setGen((n) => n + 1);
-      })
-      .catch((e) => setError((e as Error).message));
+    if (force) {
+      memCache = null;
+      setRefreshing(true);
+    }
+
+    const commit = (time: P.GraphTime, graph: P.PeopleGraph | null, etag: string | null, fetchedAt: number, bumpGen: boolean) => {
+      if (id !== reqRef.current) return;
+      const state = time.pairs.length > 0 ? buildInitialState(graph, time) : buildTimeGraph(graph, time);
+      const next: GraphCache = {
+        time,
+        graph,
+        state,
+        fetchedAt,
+        etag,
+        settled: false,
+        tw: DEFAULT_SETTINGS,
+        filterNets: new Set(),
+        sel: [],
+        selMode: 'shared',
+      };
+      memCache = time.pairs.length > 0 ? next : null;
+      setEntry(next);
+      if (bumpGen) setGen((n) => n + 1);
+    };
+
+    const revalidate = async (base: P.GraphTime | null, etag: string | null) => {
+      try {
+        const res = await fetchTime(force ? null : etag);
+        if (id !== reqRef.current) return;
+        if (res.notModified) {
+          if (memCache) memCache.fetchedAt = Date.now();
+          return;
+        }
+        if (!force && base && sameTimePayload(base, res.time)) {
+          if (memCache) {
+            memCache.fetchedAt = Date.now();
+            memCache.etag = res.etag;
+          }
+          return;
+        }
+        // Fallback for older static snapshots that lack inline peopleMeta on /api/graph/time.
+        const graph = !res.time.peopleMeta && res.time.pairs.length > 0 ? await api<P.PeopleGraph>('/api/graph') : null;
+        commit(res.time, graph, res.etag, Date.now(), true);
+      } catch (e) {
+        if (id !== reqRef.current) return;
+        if (!base) setError((e as Error).message);
+      } finally {
+        if (id === reqRef.current) setRefreshing(false);
+      }
+    };
+
+    if (!force && memCache) {
+      if (Date.now() - memCache.fetchedAt >= MEM_STALE_MS) {
+        setRefreshing(true);
+        void revalidate(memCache.time, memCache.etag);
+      }
+      return;
+    }
+
+    if (force) {
+      void revalidate(null, null);
+      return;
+    }
+
+    // Cold mount: paint immediately from persistent Cache API while silently revalidating in the background.
+    setRefreshing(true);
+    void (async () => {
+      const disk = await readDiskCache();
+      if (id !== reqRef.current) return;
+      if (disk) commit(disk.time, null, disk.etag, 0, false);
+      await revalidate(disk?.time ?? null, disk?.etag ?? null);
+    })();
   };
-  useEffect(() => load(), []);
+  useEffect(() => load(false), []);
+
+  const members = entry ? (entry.time.members ?? entry.graph?.members ?? false) : false;
 
   return (
     <section class="pane pg-pane pgt-pane" aria-label="People graph">
-      <header class="board-head dir-head pg-head pgt-head">
-        <button class="icon-btn dir-back" onClick={onBack} aria-label="Back">
-          <Icon name="back" />
-        </button>
-        <div>
-          <h2>People graph</h2>
-          <p>Shared attention time across your chats, groups, servers, and calls</p>
-        </div>
-        <span class="pg-head-tools">
-          <button class="btn small pgt-same-btn" onClick={() => go({ view: 'people', same: true })} title="Review people who may be the same person">
-            Same person?
-          </button>
-          <HeadOrb />
-          <button class="icon-btn small" title="Reload graph" aria-label="Reload graph" onClick={load}>
-            <Icon name="refresh" size={16} />
-          </button>
-          <button class="icon-btn small pg-close" title="Close" aria-label="Close" onClick={() => go({ view: 'people' })}>
-            <Icon name="x" size={16} />
-          </button>
-        </span>
-      </header>
       {error ? (
-        <Empty icon="alert" title="Could not load the graph">
-          {error}
-        </Empty>
-      ) : !data ? (
-        <Loading fill label="Computing shared attention time…" />
-      ) : data.time.pairs.length === 0 ? (
-        <Sparse graph={data.graph} />
+        <>
+          <div class="pgt-bar">
+            <button class="icon-btn small dir-back" onClick={onBack} aria-label="Back">
+              <Icon name="back" size={16} />
+            </button>
+            <span class="pgt-brand">People graph</span>
+            <HeaderTools onReload={() => load(true)} refreshing={refreshing} />
+          </div>
+          <Empty icon="alert" title="Could not load the graph">
+            {error}
+          </Empty>
+        </>
+      ) : !entry ? (
+        <>
+          <div class="pgt-bar">
+            <button class="icon-btn small dir-back" onClick={onBack} aria-label="Back">
+              <Icon name="back" size={16} />
+            </button>
+            <span class="pgt-brand">People graph</span>
+            <HeaderTools onReload={() => load(true)} refreshing={refreshing} />
+          </div>
+          <Loading fill label="Loading people graph…" />
+        </>
+      ) : entry.time.pairs.length === 0 ? (
+        <>
+          <div class="pgt-bar">
+            <button class="icon-btn small dir-back" onClick={onBack} aria-label="Back">
+              <Icon name="back" size={16} />
+            </button>
+            <span class="pgt-brand">People graph</span>
+            <HeaderTools onReload={() => load(true)} refreshing={refreshing} />
+          </div>
+          <Sparse members={members} />
+        </>
       ) : (
-        <Stage key={gen} graph={data.graph} time={data.time} />
+        <Stage key={gen} cache={entry} onBack={onBack} onReload={() => load(true)} refreshing={refreshing} />
       )}
     </section>
   );
 }
 
-function Sparse({ graph }: { graph: P.PeopleGraph }) {
+function Sparse({ members }: { members: boolean }) {
   return (
     <div class="pgt-empty">
       <Empty icon="users" title="No shared attention time yet">
         Direct chats, group chats, replies, reactions, and voice calls fill this map as your accounts sync.
-        {!graph.members && ' Turn on “Record server members” under Adversarial features to also enrich server sizes.'}
+        {!members && ' Turn on “Record server members” under Adversarial features to also enrich server sizes.'}
       </Empty>
-      {!graph.members && (
+      {!members && (
         <button class="btn small" onClick={openAdversarial}>
           Adversarial features
         </button>
@@ -146,23 +351,28 @@ function Sparse({ graph }: { graph: P.PeopleGraph }) {
   );
 }
 
-function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
+function Stage({
+  cache,
+  onBack,
+  onReload,
+  refreshing,
+}: {
+  cache: GraphCache;
+  onBack: () => void;
+  onReload: () => void;
+  refreshing: boolean;
+}) {
   void storeRev.value;
-  const state = useMemo(() => {
-    const st = buildTimeGraph(graph, time);
-    weighTimeGraph(st, { ...DEFAULT_SETTINGS, when: 0 }, new Set());
-    assignPlaceColors(st);
-    weighTimeGraph(st, DEFAULT_SETTINGS, new Set());
-    return st;
-  }, [graph, time]);
+  const state = cache.state;
 
-  const [tw, setTw] = useState<TimeSettings>(DEFAULT_SETTINGS);
-  const [filterNets, setFilterNets] = useState<Set<string>>(() => new Set());
-  const [sel, setSel] = useState<SelItem[]>([]);
-  const [selMode, setSelMode] = useState<'shared' | 'union'>('shared');
+  const [tw, setTw] = useState<TimeSettings>(() => cache.tw);
+  const [filterNets, setFilterNets] = useState<Set<string>>(() => new Set(cache.filterNets));
+  const [sel, setSel] = useState<SelItem[]>(() => cache.sel);
+  const [selMode, setSelMode] = useState<'shared' | 'union'>(() => cache.selMode);
   const [multiAdd, setMultiAdd] = useState(false);
   const [hover, setHover] = useState<{ n: TNode | null; g: number }>({ n: null, g: -1 });
   const [tuneOpen, setTuneOpen] = useState(false);
+  const [asideHidden, setAsideHidden] = useState<boolean>(readAsideHidden);
   const [sheetCollapsed, setSheetCollapsed] = useState(() => innerWidth <= 620);
   const [rev, setRev] = useState(0);
   const [findText, setFindText] = useState('');
@@ -170,14 +380,37 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const cvRef = useRef<HTMLCanvasElement>(null);
   const canvasRef = useRef<TimeGraphCanvas | null>(null);
+  const twRef = useRef(tw);
+  const filterNetsRef = useRef(filterNets);
   const selRef = useRef(sel);
   const selModeRef = useRef(selMode);
   const multiAddRef = useRef(multiAdd);
   const sheetCollapsedRef = useRef(sheetCollapsed);
+  twRef.current = tw;
+  filterNetsRef.current = filterNets;
   selRef.current = sel;
   selModeRef.current = selMode;
   multiAddRef.current = multiAdd;
   sheetCollapsedRef.current = sheetCollapsed;
+
+  const toggleAside = () => {
+    if (innerWidth <= 620) {
+      setSheetCollapsed((c) => !c);
+      return;
+    }
+    setAsideHidden((h) => {
+      const next = !h;
+      try {
+        localStorage.setItem(ASIDE_KEY, next ? 'hidden' : 'open');
+      } catch {}
+      return next;
+    });
+  };
+
+  const openProfile = (n: TNode) => {
+    if (n.you) return;
+    go(routeForPerson(n).profile);
+  };
 
   const applySelection = (next: SelItem[], opts?: { fly?: boolean }) => {
     const trimmed = next.slice(0, 6);
@@ -227,23 +460,33 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
       stageRef.current!,
       cvRef.current!,
       state,
-      tw,
+      twRef.current,
       {
         onHover: (n, g) => setHover({ n, g }),
         onClickItem: (item, add) => toggleItem(item, add, false),
         onDoubleClickPerson: (n) => switchPOV([n], false),
+        onOpenProfile: (n) => openProfile(n),
+        onToggleAside: () => toggleAside(),
       },
       () => (innerWidth <= 620 && !sheetCollapsedRef.current ? (stageRef.current?.clientHeight ?? 0) * 0.44 : 0),
+      cache.settled ? { skipSettle: true, view: cache.view } : undefined,
     );
+    if (selRef.current.length) c.setSelection(selRef.current, selModeRef.current);
     canvasRef.current = c;
     const mo = new MutationObserver(() => c.refreshTheme());
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-theme', 'class'] });
     return () => {
+      cache.settled = true;
+      cache.view = c.getViewState();
+      cache.tw = twRef.current;
+      cache.filterNets = new Set(filterNetsRef.current);
+      cache.sel = selRef.current;
+      cache.selMode = selModeRef.current;
       mo.disconnect();
       c.destroy();
       canvasRef.current = null;
     };
-  }, [state]);
+  }, [cache, state]);
 
   const updateTw = (patch: Partial<TimeSettings>, opts?: { reweigh?: boolean; heat?: boolean }) => {
     const next = { ...tw, ...patch };
@@ -274,15 +517,64 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
   // Suppress unused warning on rev: rev triggers inspector refresh when state mutates in place.
   void rev;
 
+  const findOptions = useMemo(() => {
+    const q = findText.trim().toLowerCase();
+    const out: { key: string; value: string }[] = [];
+    if (!q) {
+      for (const n of state.nodes) {
+        out.push({ key: `n-${n.i}`, value: n.name });
+        if (out.length >= 24) break;
+      }
+      for (const pl of state.byMass) {
+        if (out.length >= 30) break;
+        out.push({ key: `g-${pl.q}`, value: pl.name });
+      }
+      return out;
+    }
+    const rest: { key: string; value: string }[] = [];
+    const push = (key: string, name: string) => {
+      const low = name.toLowerCase();
+      if (low.startsWith(q)) out.push({ key, value: name });
+      else if (low.includes(q)) rest.push({ key, value: name });
+    };
+    for (const n of state.nodes) push(`n-${n.i}`, n.name);
+    for (const pl of state.byMass) push(`g-${pl.q}`, pl.name);
+    return [...out, ...rest].slice(0, 30);
+  }, [state, findText]);
+
   const isYouPOV = state.povNodes.length === 1 && !!state.povNodes[0].you;
   const povNetSet = new Set<string>();
   for (const fn of state.povNodes) for (const k of fn.netW.keys()) povNetSet.add(k);
 
   const mDesc = tw.metric === 'share' ? "mutual fraction of each other's time" : 'shared attention time (hours & minutes)';
+  const blurbNode = (
+    <p class="pgt-blurb">
+      {isYouPOV ? (
+        <>
+          <b>Nearer = more {mDesc}.</b> Click to pin · Cmd/Ctrl or middle-click for profile · double-click to switch perspective.
+        </>
+      ) : state.povNodes.length === 1 ? (
+        <>
+          <b>Viewing from {state.povNodes[0].name}</b> ({mDesc}, visible places only). <b>You</b> have a dashed gold ring.
+        </>
+      ) : (
+        <>
+          <b>Viewing from {state.povNodes.map((n) => shortText(n.label, 12)).join(' + ')}.</b> Shared bridges sit between them.
+        </>
+      )}
+    </p>
+  );
+
+  const pinnedPerson = sel.length === 1 && sel[0].kind === 'person' && !sel[0].n.you ? sel[0].n : null;
+  const pinnedRoutes = pinnedPerson ? routeForPerson(pinnedPerson) : null;
 
   return (
     <div class="pgt-body">
       <div class="pgt-bar">
+        <button class="icon-btn small dir-back" onClick={onBack} aria-label="Back">
+          <Icon name="back" size={16} />
+        </button>
+
         <div
           class={`pgt-pov${isYouPOV ? '' : ' custom'}`}
           title="Current perspective center (double-click any person to view from their perspective)"
@@ -320,11 +612,8 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
           onChange={(e) => onFindSubmit((e.target as HTMLInputElement).value)}
         />
         <datalist id="pgt-names">
-          {state.nodes.map((n) => (
-            <option key={`n-${n.i}`} value={n.name} />
-          ))}
-          {state.byMass.map((pl) => (
-            <option key={`g-${pl.q}`} value={pl.name} />
+          {findOptions.map((o) => (
+            <option key={o.key} value={o.value} />
           ))}
         </datalist>
 
@@ -365,36 +654,22 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
           class="pgt-btn"
           aria-pressed={tuneOpen}
           onClick={() => {
-            setTuneOpen((o) => !o);
-            if (!tuneOpen && innerWidth <= 620) setSheetCollapsed(false);
+            const next = !tuneOpen;
+            setTuneOpen(next);
+            if (next) {
+              if (innerWidth <= 620) setSheetCollapsed(false);
+              else if (asideHidden) setAsideHidden(false);
+            }
           }}
         >
           Tune
         </button>
+
+        <HeaderTools onReload={onReload} asideHidden={innerWidth <= 620 ? sheetCollapsed : asideHidden} onToggleAside={toggleAside} refreshing={refreshing} />
       </div>
 
-      <div class="pgt-subbar">
-        <div class="pgt-blurb">
-          {isYouPOV ? (
-            <>
-              <b>Nearer = more {mDesc}.</b> Hover anyone to see their groups, ties &amp; strengths live.
-              <span class="pgt-more"> Click to pin · double-click to switch perspective · Shift+click to compare.</span>
-            </>
-          ) : state.povNodes.length === 1 ? (
-            <>
-              <b>Viewing from {state.povNodes[0].name}</b> ({mDesc}, visible places only).
-              <span class="pgt-more">
-                {' '}
-                <b>You</b> have a dashed gold ring.
-              </span>
-            </>
-          ) : (
-            <>
-              <b>Viewing from {state.povNodes.map((n) => shortText(n.label, 12)).join(' + ')}.</b> Shared bridges sit between them.
-            </>
-          )}
-        </div>
-        {state.allNets.length > 1 && (
+      {state.allNets.length > 1 && (
+        <div class="pgt-netbar">
           <div class="pgt-nets" aria-label="Filter by platform">
             <button aria-pressed={filterNets.size === 0} onClick={() => toggleNet('')}>
               All
@@ -405,12 +680,38 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
               </button>
             ))}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       <div class="pgt-main">
         <div class="pgt-stage" ref={stageRef}>
           <canvas class="pgt-cv" ref={cvRef} tabIndex={0} aria-label="People graph canvas" />
+          {pinnedPerson && pinnedRoutes && (
+            <div class="pgt-quick" role="region" aria-label="Pinned person actions">
+              <AvatarDot state={state} n={pinnedPerson} sm />
+              <span class="pgt-quick-nm">{shortText(pinnedPerson.name, 22)}</span>
+              <button class="pgt-btn primary sm" onClick={() => go(pinnedRoutes.profile)} title="Open profile (P)">
+                <Icon name="user" size={12} /> Profile
+              </button>
+              {pinnedRoutes.chat && (
+                <button class="pgt-btn sm" onClick={() => go(pinnedRoutes.chat!)}>
+                  Chat
+                </button>
+              )}
+              {state.povNodes.length === 1 && state.povNodes[0] === pinnedPerson ? (
+                <button class="pgt-btn sm" onClick={() => switchPOV([state.nodes[0]], false)}>
+                  Back to You
+                </button>
+              ) : (
+                <button class="pgt-btn sm" onClick={() => switchPOV([pinnedPerson], false)}>
+                  View from
+                </button>
+              )}
+              <button class="pgt-quick-x" aria-label="Unpin" title="Unpin (Esc)" onClick={() => applySelection([])}>
+                ×
+              </button>
+            </div>
+          )}
           {sel.length >= 2 && (
             <div class="pgt-selfloat">
               {sel.map((s, idx) => {
@@ -450,7 +751,7 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
           </div>
         </div>
 
-        <div class={`pgt-aside${sheetCollapsed ? ' collapsed' : ''}`}>
+        <div class={`pgt-aside${sheetCollapsed ? ' collapsed' : ''}${asideHidden ? ' hidden' : ''}`}>
           <Inspector
             state={state}
             tw={tw}
@@ -458,8 +759,10 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
             selMode={selMode}
             multiAdd={multiAdd}
             hover={hover}
+            blurb={blurbNode}
             sheetCollapsed={sheetCollapsed}
             onToggleSheet={() => setSheetCollapsed((c) => !c)}
+            onHideAside={toggleAside}
             onHoverPlace={(g) => canvasRef.current?.setExternalHoverPlace(g)}
             onPick={(item, add, fly) => toggleItem(item, add, fly)}
             onSetSelection={applySelection}
@@ -584,14 +887,20 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
                   Center pull
                   <input type="range" min="0" max="5" step="0.05" value={tw.you} onInput={(e) => updateTw({ you: +(e.target as HTMLInputElement).value }, { heat: true })} />
                 </label>
-                <label class="pgt-trow">
+                <div class="pgt-trow">
                   Background lines
-                  <select value={tw.lines} onChange={(e) => updateTw({ lines: (e.target as HTMLSelectElement).value as TimeSettings['lines'] })}>
-                    <option value="strong">Each person&apos;s closest</option>
-                    <option value="picked">Only active&apos;s</option>
-                    <option value="all">All, faint</option>
-                  </select>
-                </label>
+                  <Picker
+                    aria-label="Background lines"
+                    title="Background lines"
+                    value={tw.lines}
+                    onChange={(lines) => updateTw({ lines: lines as TimeSettings['lines'] })}
+                    options={[
+                      { value: 'strong', label: "Each person's closest" },
+                      { value: 'picked', label: "Only active's" },
+                      { value: 'all', label: 'All, faint' },
+                    ]}
+                  />
+                </div>
                 <label class="pgt-trow">
                   Offscreen edge markers
                   <input type="checkbox" checked={tw.edge} onChange={(e) => updateTw({ edge: (e.target as HTMLInputElement).checked })} />
@@ -600,14 +909,20 @@ function Stage({ graph, time }: { graph: P.PeopleGraph; time: P.GraphTime }) {
                   Small map
                   <input type="checkbox" checked={tw.mini} onChange={(e) => updateTw({ mini: (e.target as HTMLInputElement).checked })} />
                 </label>
-                <label class="pgt-trow">
+                <div class="pgt-trow">
                   Wheel
-                  <select value={tw.wheel} onChange={(e) => updateTw({ wheel: (e.target as HTMLSelectElement).value as TimeSettings['wheel'] })}>
-                    <option value="auto">Mouse zooms, touchpad pans</option>
-                    <option value="zoom">Always zooms</option>
-                    <option value="pan">Always pans</option>
-                  </select>
-                </label>
+                  <Picker
+                    aria-label="Wheel behavior"
+                    title="Wheel behavior"
+                    value={tw.wheel}
+                    onChange={(wheel) => updateTw({ wheel: wheel as TimeSettings['wheel'] })}
+                    options={[
+                      { value: 'auto', label: 'Mouse zooms, touchpad pans' },
+                      { value: 'zoom', label: 'Always zooms' },
+                      { value: 'pan', label: 'Always pans' },
+                    ]}
+                  />
+                </div>
               </details>
             </aside>
           )}
@@ -624,8 +939,10 @@ interface InspectorProps {
   selMode: 'shared' | 'union';
   multiAdd: boolean;
   hover: { n: TNode | null; g: number };
+  blurb: JSX.Element;
   sheetCollapsed: boolean;
   onToggleSheet: () => void;
+  onHideAside: () => void;
   onHoverPlace: (g: number) => void;
   onPick: (item: SelItem, add: boolean, fly: boolean) => void;
   onSetSelection: (sel: SelItem[], opts?: { fly?: boolean }) => void;
@@ -722,6 +1039,19 @@ function Inspector(props: InspectorProps) {
       <span class="pgt-w">
         <i style={{ width: `${Math.round(Math.min(1, w) * 100)}%` }} />
       </span>
+      {!n.you && (
+        <span
+          class="pgt-prof"
+          title={`Open ${n.name}'s profile`}
+          aria-label={`Open ${n.name}'s profile`}
+          onClick={(e) => {
+            e.stopPropagation();
+            go(routeForPerson(n).profile);
+          }}
+        >
+          <Icon name="user" size={11} />
+        </span>
+      )}
       {showAdd && (
         <span
           class="pgt-add"
@@ -740,6 +1070,12 @@ function Inspector(props: InspectorProps) {
   const mobileToggle = (
     <button class="pgt-sheet-btn" onClick={props.onToggleSheet}>
       {sheetCollapsed ? 'Expand ▲' : 'Hide ▼'}
+    </button>
+  );
+
+  const asideHideBtn = (
+    <button class="pgt-x pgt-hide-btn" title="Hide sidebar (I)" aria-label="Hide sidebar" onClick={props.onHideAside}>
+      »
     </button>
   );
 
@@ -766,7 +1102,10 @@ function Inspector(props: InspectorProps) {
                 × Unpin
               </button>
             ) : (
-              mobileToggle
+              <>
+                {mobileToggle}
+                {asideHideBtn}
+              </>
             )}
           </span>
         </div>
@@ -877,11 +1216,7 @@ function Inspector(props: InspectorProps) {
                 Places <b>{state.byMass.filter((g) => g.on && g.all.length >= 3).length}</b>
               </span>
             </div>
-            {!n.you && (
-              <p class="pgt-note">
-                Viewing from <b>{n.name}</b> across places you can see (their private DMs aren&apos;t visible).
-              </p>
-            )}
+            {props.blurb}
           </>
         )}
 
@@ -917,7 +1252,10 @@ function Inspector(props: InspectorProps) {
                 × Unpin
               </button>
             ) : (
-              mobileToggle
+              <>
+                {mobileToggle}
+                {asideHideBtn}
+              </>
             )}
           </span>
         </div>

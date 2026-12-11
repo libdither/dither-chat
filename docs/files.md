@@ -63,9 +63,17 @@ signature, a fetch that failed) says nothing about caching and is not kept.
 
 The service worker (`public/sw.js`) keeps the pictures among them in a cache of its own, `dither-media-v1`, and
 answers from it first: whole images (no range requests, no video or audio) of up to 512 KB, at most 4,000 of them and
-64 MB, the oldest going first. It outlasts deploys, which replace only the shell's cache. After every catch-up with
-the hub the page tells it which accounts there are (pwa.ts), and pictures fetched through one that left (the path's
-`?a=`) go.
+64 MB, least-recently-used going first. A compact JSON index in `dither-media-meta-v1` tracks entry order and sizes
+under a single-flight lock (reconciling lazily on cold start or corrupt/missing metadata), so hits and trimming excess
+entries stay O(1) / O(excess) instead of matching thousands of entries on every trim. Mutations (`recordMedia`,
+`trimMedia`, `keepAccounts`, and unindexed entries discovered on read, which also trim if over limit) persist the index
+immediately, while order-only read hits (`touchMedia`) debounce index writes so scrolling cached images does not
+repeatedly rewrite the full index. Both caches outlast deploys, which replace only the shell and runtime asset caches,
+and are cleared together on sign-out (`login.ts`), which also posts `{ t: 'mediaCleared' }` to wipe the worker's
+in-memory index and cancel pending flushes; the worker likewise checks `caches.has()` before trusting or saving its
+in-memory index so previous-session signed URLs are never written back. After every catch-up with the hub the page tells
+the worker which accounts there are (`pwa.ts`), and pictures fetched through one that left (the path's `?a=`) go from
+both the cache and its index.
 
 ## JPEG XL
 
@@ -158,7 +166,7 @@ file for the rest.").
 
 ### Why pdf.js, not the browser's own viewer
 
-Chromium's own viewer does show a `/media` PDF in a frame, `sandbox` CSP and all (`scripts/verify-viewers.ts
+Chromium's own viewer does show a `/media` PDF in a frame, `sandbox` CSP and all (`scripts/manual/verify-viewers.ts
 --probe-pdf` photographs it in a tab and in a frame). But the Android app's WebView has no PDF viewer at all, and
 Chromium's runs a PDF's own script. pdf.js is one viewer everywhere, under the app's own header: it parses in a worker,
 paints to canvases, and runs none of a PDF's own script (the scripting build is not loaded). It costs a 446 KB chunk and a 1.3 MB worker, both loaded only when a PDF is opened. pdf.js lists a native canvas for Node
@@ -171,12 +179,12 @@ installing installs no native binary.
   text file, a gzip bomb, a big PDF), the walk and its cursor, and `/media` serving the found type with the same
   protections.
 - `packages/web/test/files.test.ts`: the guess before the hub has looked, the card's words, CSV parsing, highlighting.
-- `bun scripts/verify-viewers.ts <demo hub> <dir>`: the demo's files (`packages/hub/src/demo.ts`: a text log, a Rust
+- `bun scripts/manual/verify-viewers.ts <demo hub> <dir>`: the demo's files (`packages/hub/src/demo.ts`: a text log, a Rust
   file Discord mislabels, Markdown and JSON sent as octet-stream, a CSV, a ZIP, an SVG with a script in it, the PDF,
   and a spreadsheet with no viewer), each opened from its card at desktop width and at 390 px, with screenshots; that a
   card updates by itself; that no viewer loads before a file is opened; that nothing in a Markdown file or an SVG runs
   or loads by itself; no page errors and nothing wider than a phone's screen.
-- `scripts/verify-desk.ts` covers Open File from the viewer and a click on a file with no viewer.
+- `scripts/manual/verify-desk.ts` covers Open File from the viewer and a click on a file with no viewer.
 - `packages/hub/test/jxl.test.ts`: telling a JPEG XL by its bytes and its size, the packer over a cache (what it packs
   and leaves), JPEGs back byte for byte, `/media` answering a device with and without JPEG XL, and a JPEG XL attached
   going out as a JPEG, and `?as=` (what a picture is, each form, the names, refusals). The parts that run cjxl and djxl

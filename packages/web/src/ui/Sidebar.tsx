@@ -1,7 +1,9 @@
+import type { ComponentChild } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { bareSubject, NETWORK_META, searchOfList } from '@dither-chat/protocol';
 import { computed, type ReadonlySignal } from '@preact/signals';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { setInboxView } from '../activity.ts';
 import { ago, since } from '../format.ts';
 import {
   authorName,
@@ -41,7 +43,7 @@ import {
   type RailEntry,
 } from '../model.ts';
 import { convPresence } from './PresenceDot.tsx';
-import { db, go, isSelfIdentity, mailRev, metaRev, pref, readMinute, rev, route, setPrefs, type InboxFilter } from '../state.ts';
+import { accountsRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, placesRev, pref, readMinute, rev, route, setPrefs, spacesRev, type InboxFilter } from '../state.ts';
 import { openPalette } from './Palette.tsx';
 import { INBOX_FILTERS } from '../ordering.ts';
 import { isGroupThread, listName, listSearch, searchIn, threadName, threadSnippet } from '../mail/model.ts';
@@ -60,7 +62,8 @@ import { contextMenu, Menuable, onMenu, openMenu, useMenu, type MenuEntry } from
 import { chatMenu, conversationMenu, folderMenuSpec, openPlaceMenu, personMenu, spaceMenu, WhyHere } from './menus.tsx';
 import { accountMenu } from './accountMenu.tsx';
 import { MarkableRow } from './ReplyMark.tsx';
-import { needsReplyLabel, needsReplyOf } from '../replymarks.ts';
+import { formatEstTime } from '@dither-chat/protocol';
+import { estMinOf, needsReplyLabel, needsReplyOf } from '../replymarks.ts';
 import { pickedRoute } from '../pairpick.ts';
 import { chatKey } from '../chatroutes.ts';
 import { threadDialog } from '../threads.ts';
@@ -72,11 +75,14 @@ import { openAbout } from '../opening.ts';
 import { arrangeDrop, arrangedFolderItems, arrangedPeople, arrangedRail, snapshot } from '../arrange.ts';
 import { openShelves, shelve, toggleShelf } from '../quiet.ts';
 import { inboxSnap, shownInbox } from '../inbox.ts';
-import { linkAccounts, PeopleAccountPicker, PeopleLinks, RequestsRow, usePeopleLinks } from './Requests.tsx';
+import { linkAccounts, PeopleAccountPicker, PeopleLinks, usePeopleLinks } from './Requests.tsx';
 import { loudByConv, loudEdge, loudOf } from '../loudness.ts';
+import { approvalChatStyle, approvalRev, markApprovalChatRead, type ApprovalChatSummary } from '../approvals.ts';
+import { requestFeedRev } from '../requestfeed.ts';
+import { noticesPage, readNotice } from '../notices.ts';
 import { NoticesRow } from './Notices.tsx';
 import { CalibrationRow } from './Calibration.tsx';
-import { nameMatches, peopleFilters, type PeopleFilter } from '../requests.ts';
+import { nameMatches, peopleFilters, type PeopleFilter, type RequestsChatSummary } from '../requests.ts';
 import { SortButton, SortIcon, useFlip } from './Reorganize.tsx';
 import { rememberSearch, SearchBox } from './SearchBox.tsx';
 import { InboxFoundLazy, preloadSearch } from './SearchLazy.tsx';
@@ -85,9 +91,62 @@ import { counting, rendered } from '../perf.ts';
 import { memo, sameProps } from './memo.ts';
 import { convKind, rowTrack } from '../clicks.ts';
 import { useShown } from './more.tsx';
+import { useVirtualList } from './virtual.ts';
 import { VoicePeople } from './Ringing.tsx';
 import { MailListChips, MailTile } from './MailLists.tsx';
 import { CallMark, VoiceNowMark } from './CallBar.tsx';
+
+const SIDEBAR_VIRTUAL_THRESHOLD = 60;
+const TREE_VIRTUAL_THRESHOLD = 80;
+
+/**
+ * Isolated windowed-virtualizer child for long sidebar lists. Owning scroll state in a child component ensures
+ * scrolling never triggers parent sidebar renders (preserving `listScroll.sidebarRenders === 0`).
+ */
+function VirtualListWindow<T>({
+  items,
+  keys,
+  scrollerRef,
+  estimateHeight,
+  threshold,
+  visibleEndRef,
+  renderItem,
+}: {
+  items: readonly T[];
+  keys: readonly string[];
+  scrollerRef: { current: HTMLDivElement | null };
+  estimateHeight: number;
+  threshold: number;
+  visibleEndRef?: { current: (() => number | null) | null };
+  renderItem: (item: T) => ComponentChild;
+}) {
+  const { active, range, topSpacerRef, botSpacerRef, getVisibleRange } = useVirtualList({
+    scrollerRef,
+    keys,
+    estimateHeight,
+    threshold,
+    overscanPx: 600,
+    overscanItems: 4,
+    hysteresisPx: 250,
+  });
+  if (visibleEndRef) visibleEndRef.current = active ? () => getVisibleRange().visibleEnd : null;
+  useEffect(
+    () => () => {
+      if (visibleEndRef) visibleEndRef.current = null;
+    },
+    [visibleEndRef],
+  );
+  if (!active) return <>{items.map(renderItem)}</>;
+  const slice: ComponentChild[] = [];
+  for (let i = range.start; i < range.end; i++) slice.push(renderItem(items[i]));
+  return (
+    <>
+      <div key="__vtop" ref={topSpacerRef} aria-hidden="true" style={{ height: `${range.topSpacer}px`, flexShrink: 0 }} />
+      {slice}
+      <div key="__vbot" ref={botSpacerRef} aria-hidden="true" style={{ height: `${range.bottomSpacer}px`, flexShrink: 0 }} />
+    </>
+  );
+}
 
 // ------------------------------------------------------------------ navigation helpers
 
@@ -127,7 +186,7 @@ function preview(c: P.ConversationView): string {
   const m = c.lastMessage;
   if (!m) return c.topic ?? kindLabel(c);
   const who = m.authorId ? authorName(m.authorId) : '';
-  const showWho = c.shape !== 'direct' || who === 'You';
+  const showWho = c.shape !== 'direct' || isSelfIdentity(m.authorId);
   return `${showWho && who ? who + ': ' : ''}${plainBody(m.text, c.network) || (m.kind === 'media' ? 'Attachment' : '')}`;
 }
 
@@ -173,6 +232,23 @@ function opener(key: string, open: () => void): () => void {
   return f;
 }
 
+/** Render a row's estimated attention duration as a plain span (no component wrapper per row). */
+function estBadge(min: number) {
+  const label = formatEstTime(min);
+  return (
+    <span class="row-est" aria-label={`Estimated time ${label}`} title={`Estimated time: ${label}`}>
+      {label}
+    </span>
+  );
+}
+
+/** Combine a row's hover reasons with its estimated attention time when present. */
+function rowTitle(why?: string[], estMin?: number | null): string | undefined {
+  const parts = why?.length ? [...why] : [];
+  if (estMin != null && estMin > 0) parts.push(`Estimated time: ${formatEstTime(estMin)}`);
+  return parts.length ? parts.join('\n') : undefined;
+}
+
 /**
  * `why` is the inbox's reasons, shown on hover and at the top of the row's menu; `owedSince` marks a message you
  * have not answered, for a row that needs you: ↩ and how long, beside the unread count if there is one. `chat`: the
@@ -187,6 +263,7 @@ const ConvRow = memo(function ConvRow({
   why,
   owedSince,
   needsP,
+  estMin,
   chat,
   loud,
 }: {
@@ -197,11 +274,18 @@ const ConvRow = memo(function ConvRow({
   why?: string[];
   owedSince?: number | null;
   needsP?: number | null;
+  estMin?: number | null;
   chat?: { person: P.PersonView; routes: P.ConversationView[] };
   /** How loud its latest message was, 0 to 100 (docs/inbox.md "The loudness edge"): drawn while it is unread. */
   loud?: number;
 }) {
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  convRev(c.id).value;
+  if (c.parentId) convRev(c.parentId).value;
+  if (chat) for (const r of chat.routes) convRev(r.id).value;
   const u = chat ? chatUnread(chat.routes) : unreadOf(c);
   const lvl = effectiveLevel(c);
   const place = showPlace ? placeLine(c) : '';
@@ -212,7 +296,7 @@ const ConvRow = memo(function ConvRow({
     <button
       class={`row conv-row ${active ? 'active' : ''} ${u.unread ? 'unread' : ''} ${u.muted ? 'muted' : ''}`}
       onClick={onClick}
-      title={why?.length ? why.join('\n') : undefined}
+      title={rowTitle(why, estMin)}
       data-row={chat ? chatKey(chat.person.id) : c.id}
       data-track={rowTrack(convKind(c.shape), !!u.unread, !!owedSince)}
       {...loudEdge(u.unread ? loud : undefined)}
@@ -261,7 +345,8 @@ const ConvRow = memo(function ConvRow({
         <span class="row-bottom">
           <span class="row-preview">{preview(c)}</span>
           {u.muted && <Icon name={ruleIcon(lvl.level)} size={12} class="row-muted" />}
-          {u.badge ? <Count n={u.badge} /> : u.unread && !u.muted ? <span class="unread-dot" /> : null}
+          {u.badge ? <Count n={u.badge} /> : u.unread && !u.muted && (pref('unreadBadges') ?? 'dots') !== 'off' ? <span class="unread-dot" /> : null}
+          {estMin ? estBadge(estMin) : null}
           {owedSince ? <Owed at={owedSince} p={needsP} /> : null}
         </span>
       </span>
@@ -301,8 +386,13 @@ function openChannelRow(channelId: string) {
 
 /** A thread under an open channel row: its name, its own unread count (red where it mentions you), and it opens the thread. */
 const ThreadSubRow = memo(function ThreadSubRow({ t, rowKey, active }: { t: P.ConversationView; rowKey: string; active: boolean }) {
-  // A rule or a mute changes no conversation: it draws again on the settings' version.
-  metaRev.value;
+  // Scoped subscriptions: names, accounts, spaces, broad rules, and this thread/parent.
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  convRev(t.id).value;
+  if (t.parentId) convRev(t.parentId).value;
   const u = unreadOf(t);
   const ctx = useMenu(() => conversationMenu(t));
   return (
@@ -344,8 +434,14 @@ function channelCount(c: P.ConversationView, threads: P.ConversationView[]) {
  * typing and dot. Its menu is the channel's, whose Mark As Read reads every thread. `unread`: the channel's threads
  * with something unread, listed or not.
  */
-const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread, latest, active, why, owedSince, needsP, loud }: { c: P.ConversationView; rowKey: string; parts: P.ConversationView[]; unread: P.ConversationView[]; latest: P.ConversationView; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; loud?: number }) {
-  metaRev.value;
+const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread, latest, active, why, owedSince, needsP, estMin, loud }: { c: P.ConversationView; rowKey: string; parts: P.ConversationView[]; unread: P.ConversationView[]; latest: P.ConversationView; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null; loud?: number }) {
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  convRev(c.id).value;
+  for (const p of parts) convRev(p.id).value;
+  for (const u of unread) convRev(u.id).value;
   const n = channelCount(c, unread);
   const muted = parts.every((p) => unreadOf(p).muted);
   // The level the muted mark says: the latest listed part's, which is muted when the row is.
@@ -359,7 +455,7 @@ const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread
     <button
       class={`row conv-row channel-row ${active ? 'active' : ''} ${n.unread ? 'unread' : ''} ${muted ? 'muted' : ''}`}
       onClick={opener(`inbox:${rowKey}`, () => openChannelRow(c.id))}
-      title={why?.length ? why.join('\n') : undefined}
+      title={rowTitle(why, estMin)}
       {...loudEdge(n.unread ? loud : undefined)}
       data-row={rowKey}
       data-track={rowTrack(convKind(c.shape), !!n.unread, !!owedSince)}
@@ -393,12 +489,13 @@ const ChannelInboxRow = memo(function ChannelInboxRow({ c, rowKey, parts, unread
             {latest !== c ? ` — ${preview(latest)}` : preview(c)}
           </span>
           {muted && <Icon name={ruleIcon(lvl.level)} size={12} class="row-muted" />}
-          {n.mentions ? (
+          {n.mentions && (pref('unreadBadges') ?? 'dots') !== 'off' ? (
             <span class="count row-at" title="Mentions you">
-              @{n.mentions > 99 ? '99+' : n.mentions}
+              @{(pref('unreadBadges') ?? 'dots') === 'counts' ? (n.mentions > 99 ? '99+' : n.mentions) : ''}
             </span>
           ) : null}
           <Count n={n.unread} muted={!n.loud} />
+          {estMin ? estBadge(estMin) : null}
           {owedSince ? <Owed at={owedSince} p={needsP} /> : null}
         </span>
       </span>
@@ -447,6 +544,7 @@ type InboxRowProps = {
   why?: string[];
   owedSince: number | null;
   needsP: number | null;
+  estMin: number | null;
   latest?: string;
   /** The mail threads folded into a person's row (model.ts foldMailIntoChats), for its ↩. */
   mailThreads?: string[];
@@ -460,21 +558,26 @@ const sameChat = (a?: RowChat, b?: RowChat) => a === b || (!!a && !!b && a.perso
  * changes (memo.ts), so a message or a visit elsewhere draws the list again but not every row.
  */
 const InboxRowView = memo(
-  function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, latest, mailThreads = [], loud }: InboxRowProps) {
+  function InboxRowView({ rowKey, ids, conv, chat, channel, active, why, owedSince, needsP, estMin, latest, mailThreads = [], loud }: InboxRowProps) {
     if (conv && channel) {
-      // Whether a thread is muted is a setting: drawn again on the settings' version (`sameChannel` sees no change).
-      metaRev.value;
+      // Whether a thread is muted follows its own conversation/rule scope (`sameChannel` sees no change).
+      identitiesRev.value;
+      accountsRev.value;
+      spacesRev.value;
+      globalRulesRev.value;
+      convRev(conv.id).value;
+      for (const t of channel.unread) convRev(t.id).value;
       const { fold, below } = channelFold(conv, rowKey, channel.unread, channel.open);
       return (
         <MarkableRow rowKey={rowKey} ids={ids} owedSince={owedSince} needsP={needsP} canNeed={!!latest} latest={latest} fold={fold} below={below}>
-          <ChannelInboxRow c={conv} rowKey={rowKey} parts={channel.parts} unread={channel.unread} latest={channel.latest} active={active} why={why} owedSince={owedSince} needsP={needsP} loud={loud} />
+          <ChannelInboxRow c={conv} rowKey={rowKey} parts={channel.parts} unread={channel.unread} latest={channel.latest} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
         </MarkableRow>
       );
     }
     if (!conv)
       return (
         <MarkableRow rowKey={rowKey} ids={[]} mail={ids} owedSince={owedSince} needsP={needsP} canNeed={mailNeedable(ids)}>
-          <MailRow id={rowKey} active={active} why={why} owedSince={owedSince} needsP={needsP} />
+          <MailRow id={rowKey} active={active} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} />
         </MarkableRow>
       );
     // A person's row with mail: its chats are marked as chats, its mail threads as mail (an email route is no chat).
@@ -482,9 +585,9 @@ const InboxRowView = memo(
     return (
       <MarkableRow rowKey={rowKey} ids={chatIds} mail={mailThreads} owedSince={owedSince} needsP={needsP} canNeed={!!latest || mailNeedable(mailThreads)} latest={latest}>
         {chat ? (
-          <ConvRow c={conv} chat={chat} active={active} onClick={opener(`inbox:${rowKey}`, () => go({ view: 'inbox', conv: chatOpens(chat.person.id) ?? conv.id }))} why={why} owedSince={owedSince} needsP={needsP} loud={loud} />
+          <ConvRow c={conv} chat={chat} active={active} onClick={opener(`inbox:${rowKey}`, () => go({ view: 'inbox', conv: chatOpens(chat.person.id) ?? conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
         ) : (
-          <ConvRow c={conv} active={active} onClick={opener(`inbox:${conv.id}`, () => go({ view: 'inbox', conv: conv.id }))} why={why} owedSince={owedSince} needsP={needsP} loud={loud} />
+          <ConvRow c={conv} active={active} onClick={opener(`inbox:${conv.id}`, () => go({ view: 'inbox', conv: conv.id }))} why={why} owedSince={owedSince} needsP={needsP} estMin={estMin} loud={loud} />
         )}
       </MarkableRow>
     );
@@ -526,9 +629,9 @@ function mailRowMenu(t: P.MailThreadView, why?: string[]): MenuSpec {
  * message. With more people, a chat of its own (docs/mail.md "Mail as chats"): the envelope tile, its name (the subject)
  * and "Jo: …", as its header has them.
  */
-const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP }: { id: string; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null }) {
+const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP, estMin }: { id: string; active: boolean; why?: string[]; owedSince?: number | null; needsP?: number | null; estMin?: number | null }) {
   mailRev.value;
-  metaRev.value;
+  identitiesRev.value;
   const t = db.mail.threads.get(id);
   const ctx = useMenu(() => (t ? mailRowMenu(t, why) : null));
   if (!t) return null;
@@ -540,7 +643,7 @@ const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP }: { 
     <button
       class={`row conv-row inbox-mail-row ${active ? 'active' : ''} ${t.unread ? 'unread' : ''}`}
       onClick={opener(`inbox:${id}`, () => go({ view: 'inbox', conv: id }))}
-      title={why?.length ? why.join('\n') : undefined}
+      title={rowTitle(why, estMin)}
       data-row={id}
       data-track={rowTrack('mail', !!t.unread, !!owedSince)}
       {...ctx}
@@ -563,7 +666,152 @@ const MailRow = memo(function MailRow({ id, active, why, owedSince, needsP }: { 
             </span>
           )}
           <Count n={t.unread} />
+          {estMin ? estBadge(estMin) : null}
           {owedSince ? <Owed at={owedSince} p={needsP} /> : null}
+        </span>
+      </span>
+    </button>
+  );
+});
+
+/** A notice row in the unified inbox (docs/notices.md): opens the notice in Notices, with Mark read in its menu. */
+const NOTICE_SOURCES: Record<string, string> = { github: 'GitHub', telegram: 'Telegram', approvals: 'Approval' };
+const noticeSourceName = (s: string) => NOTICE_SOURCES[s] ?? s;
+
+function noticeRowMenu(n: P.NoticeView, why?: string[]): MenuSpec {
+  const title = n.context ? `${noticeSourceName(n.source)} · ${n.context}` : noticeSourceName(n.source);
+  return {
+    label: `${title} actions`,
+    head: <div class="cm-sheet-title">{title}</div>,
+    items: groups(
+      why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [],
+      [
+        { label: 'Open in Notices', icon: 'bell', run: () => go({ view: 'notices', notice: n.id }) },
+        ...(n.unread ? [{ label: 'Mark read', icon: 'check', run: () => void readNotice(n.id) }] : []),
+      ],
+    ),
+  };
+}
+
+function approvalRowMenu(c: ApprovalChatSummary, why?: string[]): MenuSpec {
+  return {
+    label: `${c.name} actions`,
+    head: <div class="cm-sheet-title">{c.name}</div>,
+    items: groups(
+      why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [],
+      [
+        { label: 'Open chat', icon: 'inbox', run: () => go({ view: 'inbox', conv: c.id }) },
+        ...(c.unread > c.waiting ? [{ label: 'Mark alerts read', icon: 'check', run: () => void markApprovalChatRead(c.slug) }] : []),
+      ],
+    ),
+  };
+}
+
+/** One approval source ("place": Alerts, Accounts, Code review…) as a regular chat row in the inbox. */
+const ApprovalInboxRowView = memo(function ApprovalInboxRowView({ c, active, why, estMin }: { c: ApprovalChatSummary; active: boolean; why?: string[]; estMin?: number | null }) {
+  const ctx = useMenu(() => approvalRowMenu(c, why));
+  const style = approvalChatStyle(c.slug);
+  return (
+    <button
+      class={`row conv-row ${active ? 'active' : ''} ${c.unread > 0 ? 'unread' : ''}`}
+      onClick={opener(`inbox:${c.id}`, () => go({ view: 'inbox', conv: c.id }))}
+      title={rowTitle(why, estMin)}
+      data-row={c.id}
+      data-track={rowTrack('dm', c.unread > 0, false)}
+      {...ctx}
+    >
+      <span class="row-avatar">
+        <span style={{ width: '36px', height: '36px', borderRadius: '50%', background: style.color, color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} aria-hidden="true">
+          <Icon name={style.icon} size={18} />
+        </span>
+      </span>
+      <span class="row-main">
+        <span class="row-top">
+          <span class="row-title">{c.name}</span>
+          <span class="row-time">
+            <Ago ts={c.lastAt} />
+          </span>
+        </span>
+        <span class="row-bottom">
+          <span class="row-preview">{c.lastFromMe ? `You: ${c.lastPreview}` : c.lastPreview}</span>
+          <Count n={c.unread} />
+          {estMin ? estBadge(estMin) : null}
+        </span>
+      </span>
+    </button>
+  );
+});
+
+function requestsRowMenu(why?: string[]): MenuSpec {
+  return {
+    label: 'Requests actions',
+    head: <div class="cm-sheet-title">Requests</div>,
+    items: groups(why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [], [{ label: 'Open Requests', icon: 'userPlus', run: () => go({ view: 'requests' }) }]),
+  };
+}
+
+/** Requests as a regular ranked chat row in the inbox (matching approval chats like Alerts / Accounts). */
+const RequestsInboxRowView = memo(function RequestsInboxRowView({ s, active, why, estMin }: { s: RequestsChatSummary; active: boolean; why?: string[]; estMin?: number | null }) {
+  const ctx = useMenu(() => requestsRowMenu(why));
+  return (
+    <button
+      class={`row conv-row requests-row ${active ? 'active' : ''} ${s.waiting > 0 ? 'unread' : ''}`}
+      onClick={opener('inbox:requests', () => go({ view: 'requests' }))}
+      title={rowTitle(why, estMin) ?? 'Friend requests, invites, message requests, and join requests'}
+      data-row="requests"
+      data-track="requests row"
+      {...ctx}
+    >
+      <span class="row-avatar">
+        <span style={{ width: '36px', height: '36px', borderRadius: '50%', background: '#6366F1', color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} aria-hidden="true">
+          <Icon name="userPlus" size={18} />
+        </span>
+      </span>
+      <span class="row-main">
+        <span class="row-top">
+          <span class="row-title">Requests</span>
+          <span class="row-time">
+            <Ago ts={s.lastAt} />
+          </span>
+        </span>
+        <span class="row-bottom">
+          <span class="row-preview">{s.preview}</span>
+          <Count n={s.waiting} />
+          {estMin ? estBadge(estMin) : null}
+        </span>
+      </span>
+    </button>
+  );
+});
+
+const NoticeInboxRowView = memo(function NoticeInboxRowView({ n, active, why, estMin }: { n: P.NoticeView; active: boolean; why?: string[]; estMin?: number | null }) {
+  const ctx = useMenu(() => noticeRowMenu(n, why));
+  const title = n.context ? `${noticeSourceName(n.source)} · ${n.context}` : noticeSourceName(n.source);
+  return (
+    <button
+      class={`row conv-row inbox-notice-row ${active ? 'active' : ''} ${n.unread ? 'unread' : ''}`}
+      onClick={opener(`inbox:${n.id}`, () => go({ view: 'notices', notice: n.id }))}
+      title={rowTitle(why, estMin)}
+      data-row={n.id}
+      data-track={rowTrack('notice', !!n.unread, false)}
+      {...ctx}
+    >
+      <span class="row-avatar">
+        <span class="requests-icon">
+          <Icon name="bell" size={18} />
+        </span>
+      </span>
+      <span class="row-main">
+        <span class="row-top">
+          <span class="row-title">{title}</span>
+          <span class="row-time">
+            <Ago ts={n.at} />
+          </span>
+        </span>
+        <span class="row-bottom">
+          <span class="row-preview">{n.title}</span>
+          <Count n={n.unread ? 1 : 0} />
+          {estMin ? estBadge(estMin) : null}
         </span>
       </span>
     </button>
@@ -705,6 +953,9 @@ function MailListSearch({ list }: { list: string }) {
 export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?: string }) {
   if (counting) rendered('InboxSidebar');
   rev.value;
+  noticesPage.value;
+  approvalRev.value;
+  requestFeedRev.value;
   // A mail thread the hub listed whose view has not come yet: the mail event that brings it draws the list again.
   if (mailRowsWaiting()) mailRev.value;
   const snap = inboxSnap.value;
@@ -714,15 +965,42 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   // A mail list is the Mail filter's, however it was opened (Ctrl+K, a link).
   if (mail) filter = 'mail';
   const [q, setQ] = useState('');
+  const [quickOnly, setQuickOnly] = useState(false);
   // Words in the box narrow the list in place, by name, at every key (docs/search.md "In the inbox").
   const finding = !mail && !!q.trim();
   // from:, in:, has: and the rest ask for messages, not a name: the list gives the room to them.
   const asking = finding && hasOperators(q);
   const listed = mail || asking ? [] : shownInbox(filter);
-  const rows = finding ? filterRows(listed, q) : listed;
+  const idsFor = (r: InboxRow): string[] => {
+    if (r.kind !== 'conv') return [r.key];
+    const convs = rowConvs(r);
+    const loud = r.channel ? convs.filter((c) => !unreadOf(c).muted) : convs;
+    return (loud.length ? loud : convs).map((c) => c.id);
+  };
+  const estByKey = new Map<string, number>();
+  let budgetMin = 0;
+  let budgetCount = 0;
+  let quickCount = 0;
+  for (const r of listed) {
+    if (!r.needs) continue;
+    const m = estMinOf(idsFor(r));
+    if (m == null) continue;
+    estByKey.set(r.key, m);
+    const muted = r.kind === 'conv' && rowConvs(r).every((c) => unreadOf(c).muted);
+    if (!muted) {
+      budgetMin += m;
+      budgetCount++;
+      if (m <= 2) quickCount++;
+    }
+  }
+  const canQuick = quickCount > 0 && quickCount < budgetCount;
+  const quickOn = quickOnly && canQuick && !finding;
+  const filtered = quickOn ? listed.filter((r) => { const m = estByKey.get(r.key); return m != null && m <= 2; }) : listed;
+  const rows = finding ? filterRows(listed, q) : filtered;
   // With a filter on, the rows it leaves out that hold the words are a tap away.
   const outside = finding && !asking && filter !== 'all' ? filterRows(shownInbox('all'), q).length - rows.length : 0;
-  const [drawn, more] = useShown(rows.length);
+  const virtualInbox = rows.length > SIDEBAR_VIRTUAL_THRESHOLD;
+  const [drawn, more] = useShown(virtualInbox ? 0 : rows.length);
   const full = () => {
     rememberSearch(q.trim());
     go({ view: 'search', q: q.trim() });
@@ -732,16 +1010,27 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   useFlip(scroll, snap.v, '[data-row-key], [data-row]:not([data-row-key] [data-row])');
   // A person's chat is one row, active whichever of their DMs is open.
   const activeKey = activeConv ? inboxKeyOf(activeConv) : undefined;
+  const rowKeys = useMemo(() => rows.map((r) => r.key), [rows]);
+  const visibleEndRef = useRef<(() => number | null) | null>(null);
+  useLayoutEffect(() => {
+    if (mail) return;
+    const view = { ids: rowKeys, visibleEnd: () => visibleEndRef.current?.() ?? null };
+    setInboxView(view);
+    return () => setInboxView(null, view);
+  }, [mail, rowKeys]);
   const louds = loudByConv.value;
   const row = (r: InboxRow) => {
     const owedSince = r.needs ? r.owedSince : null;
     // A channel row's ↩ goes on the parts that rank it: a muted thread does not lift it, nor take its marks.
-    const convs = r.kind === 'mail' ? [] : rowConvs(r);
-    const loud = r.kind === 'conv' && r.channel ? convs.filter((c) => !unreadOf(c).muted) : convs;
-    const ids = r.kind === 'mail' ? [r.key] : (loud.length ? loud : convs).map((c) => c.id);
+    const ids = idsFor(r);
     // A person's row with mail: the chance is the highest of its chats' and its mail threads' (mail's attention is by thread).
     const needsP = owedSince !== null ? needsReplyOf(r.kind === 'conv' && r.mailThreads ? [...ids, ...r.mailThreads] : ids) : null;
-    if (r.kind === 'mail') return <InboxRowView key={r.key} rowKey={r.key} ids={ids} active={r.key === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} />;
+    const estMin = estByKey.get(r.key) ?? null;
+    const common = { rowKey: r.key, ids, why: r.reasons, owedSince, needsP, estMin };
+    if (r.kind === 'mail') return <InboxRowView key={r.key} {...common} active={r.key === activeConv} />;
+    if (r.kind === 'approval') return <ApprovalInboxRowView key={r.key} c={r.approvalChat} active={r.key === activeConv} why={r.reasons} estMin={estMin} />;
+    if (r.kind === 'requests') return <RequestsInboxRowView key={r.key} s={r.summary} active={route.value.view === 'requests'} why={r.reasons} estMin={estMin} />;
+    if (r.kind === 'notice') return <NoticeInboxRowView key={r.key} n={r.notice} active={route.value.view === 'notices' && route.value.notice === r.notice.id} why={r.reasons} estMin={estMin} />;
     if (r.channel) {
       const ch = r.channel;
       const open = activeConv && db.conversations.get(activeConv);
@@ -750,9 +1039,9 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
       const unread = unreadThreadsOf(r.conv.id);
       const threads = here && here !== r.conv && !unread.includes(here) ? [...unread, here] : unread;
       const channel = { parts: ch.parts, unread: threads, latest: ch.latest, open: here?.id };
-      return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} channel={channel} active={r.key === activeKey} why={r.reasons} owedSince={owedSince} needsP={needsP} latest={needsTarget(ch.latest)} loud={loudOf(louds, ids)} />;
+      return <InboxRowView key={r.key} {...common} conv={r.conv} channel={channel} active={r.key === activeKey} latest={needsTarget(ch.latest)} loud={loudOf(louds, ids)} />;
     }
-    return <InboxRowView key={r.key} rowKey={r.key} ids={ids} conv={r.conv} chat={r.chat} active={r.chat ? r.key === activeKey : r.conv.id === activeConv} why={r.reasons} owedSince={owedSince} needsP={needsP} latest={needsTarget(r.conv)} {...(r.mailThreads ? { mailThreads: r.mailThreads } : {})} loud={loudOf(louds, ids)} />;
+    return <InboxRowView key={r.key} {...common} conv={r.conv} chat={r.chat} active={r.chat ? r.key === activeKey : r.conv.id === activeConv} latest={needsTarget(r.conv)} {...(r.mailThreads ? { mailThreads: r.mailThreads } : {})} loud={loudOf(louds, ids)} />;
   };
   return (
     <div class={`sidebar-inner inbox-side ${offline.value ? 'offline' : ''}`} data-track-area="inbox">
@@ -777,6 +1066,19 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
         />}
         <InboxFilterButton filter={filter} />
       </div>
+      {!mail && !finding && budgetCount > 0 && (
+        <div class="inbox-budget" aria-label="Estimated inbox time">
+          <span class="inbox-budget-text">
+            <strong>{formatEstTime(budgetMin)}</strong> across {budgetCount} {budgetCount === 1 ? 'chat' : 'chats'}
+            {canQuick ? ` · ${quickCount} quick` : ''}
+          </span>
+          {canQuick && (
+            <button type="button" class={`chip-btn inbox-quick-btn ${quickOn ? 'on' : ''}`} aria-pressed={quickOn} data-track="inbox quick filter" onClick={() => setQuickOnly((v) => !v)}>
+              ≤2m
+            </button>
+          )}
+        </div>
+      )}
       {/* Mail is chats (docs/mail.md "Mail as chats"): with the Mail filter on, its other lists are a tap away. */}
       {filter === 'mail' && <MailListChips on={mail ?? null} />}
       {mail ? <MailSidebarLazy list={mail} active={activeConv} /> : <div class="side-scroll" ref={scroll} onKeyDown={finding ? (e) => walkFound(e, scroll.current) : undefined}>
@@ -805,12 +1107,17 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
               ))}
           </>
         )}
-        {/* Chat requests, notices and the questions about notifications are not mail: the Mail filter leaves them out. */}
-        {!finding && filter !== 'mail' && <RequestsRow />}
+        {/* Notices and the questions about notifications are not mail: the Mail filter leaves them out. */}
         {!finding && filter !== 'mail' && <NoticesRow />}
         {!finding && filter !== 'mail' && <CalibrationRow />}
-        {rows.slice(0, drawn).map(row)}
-        {more}
+        {virtualInbox ? (
+          <VirtualListWindow items={rows} keys={rowKeys} scrollerRef={scroll} estimateHeight={56} threshold={SIDEBAR_VIRTUAL_THRESHOLD} visibleEndRef={visibleEndRef} renderItem={row} />
+        ) : (
+          <>
+            {rows.slice(0, drawn).map(row)}
+            {more}
+          </>
+        )}
         {!rows.length && !finding && <p class="inbox-empty">{EMPTY[filter]}</p>}
         {finding && !asking && !rows.length && <p class="inbox-empty inbox-found-none">No chat in the inbox is named “{q.trim()}”.</p>}
         {outside > 0 && (
@@ -843,7 +1150,11 @@ function walkFound(e: KeyboardEvent, list: HTMLElement | null) {
 
 /** `directs`: the person's direct conversations (directsOf), which change with each message where the person does not. */
 const PersonRow = memo(function PersonRow({ person, directs, active, onClick }: { person: P.PersonView; directs: P.ConversationView[]; active: boolean; onClick: () => void }) {
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  for (const d of directs) convRev(d.id).value;
   const last = directs.reduce<P.ConversationView | null>((a, c) => (!a || (c.lastMessageAt ?? 0) > (a.lastMessageAt ?? 0) ? c : a), null);
   const u = sumUnread(directs);
   const { shown, more } = rowNets(directs);
@@ -953,7 +1264,7 @@ function FindBox({ value, set, placeholder }: { value: string; set: (v: string) 
 const FIND: Record<PeopleFilter, string> = { chats: 'Filter people', friend: 'Filter friends', contact: 'Filter contacts', following: 'Filter follows' };
 
 export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
-  rev.value;
+  placesRev.value;
   // Friends, contacts and follows, where an account keeps such a list (docs/add.md "Relationships").
   const chips = peopleFilters(db.accounts.values());
   const filter = chips.find((f) => f.id === pref('peopleFilter'))?.id ?? 'chats';
@@ -964,7 +1275,13 @@ export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
   const accounts = relationship && links.view ? linkAccounts(links.view) : [];
   const scoped = accountId && accounts.some((a) => a.id === accountId) ? accountId : null;
   const list = filter === 'chats' ? arrangedPeople(people()).filter((x) => !q.trim() || nameMatches(x.person.name, q)) : [];
-  const [drawn, more] = useShown(list.length);
+  const virtualPeople = list.length > SIDEBAR_VIRTUAL_THRESHOLD;
+  const [drawn, more] = useShown(virtualPeople ? 0 : list.length);
+  const scroll = useRef<HTMLDivElement>(null);
+  const peopleKeys = useMemo(() => (virtualPeople ? list.map((x) => x.person.id) : []), [virtualPeople, list]);
+  const renderPerson = ({ person, directs }: (typeof list)[number]) => (
+    <PersonRow key={person.id} person={person} directs={directs} active={person.id === activePerson} onClick={opener(`people:${person.id}`, () => go({ view: 'people', person: person.id }))} />
+  );
   return (
     <div class="sidebar-inner" data-track-area="people">
       <header class="side-head">
@@ -981,11 +1298,18 @@ export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
         </div>
       )}
       <FindBox value={q} set={setQ} placeholder={FIND[filter]} />
-      <div class="side-scroll">
+      <div class="side-scroll" ref={scroll}>
         {relationship && <PeopleLinks relationship={relationship} links={links} accountId={scoped} dots={accounts.length > 1 && !scoped} q={q} sort={pref('peopleLinkSort') ?? 'recent'} active={activePerson} />}
         {filter === 'chats' && <SectionHead id="people-all" label="Direct messages" count={list.length} />}
-        {!isCollapsed('people-all') && list.slice(0, drawn).map(({ person, directs }) => <PersonRow key={person.id} person={person} directs={directs} active={person.id === activePerson} onClick={opener(`people:${person.id}`, () => go({ view: 'people', person: person.id }))} />)}
-        {!isCollapsed('people-all') && more}
+        {!isCollapsed('people-all') &&
+          (virtualPeople ? (
+            <VirtualListWindow items={list} keys={peopleKeys} scrollerRef={scroll} estimateHeight={58} threshold={SIDEBAR_VIRTUAL_THRESHOLD} renderItem={renderPerson} />
+          ) : (
+            <>
+              {list.slice(0, drawn).map(renderPerson)}
+              {more}
+            </>
+          ))}
         {filter === 'chats' && q.trim() && !list.length && <p class="inbox-empty">Nobody here matches “{q.trim()}”.</p>}
       </div>
     </div>
@@ -1004,7 +1328,12 @@ function treeOpener(key: string, open: (c: P.ConversationView) => void) {
 
 /** A thread under its channel: drawn again only when it changes or is opened or left, not when another is. */
 const ThreadRow = memo(function ThreadRow({ t, active, depth, onOpen }: { t: P.ConversationView; active: boolean; depth: number; onOpen: (c: P.ConversationView) => void }) {
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  convRev(t.id).value;
+  if (t.parentId) convRev(t.parentId).value;
   const tu = unreadOf(t);
   const ctx = useMenu(() => conversationMenu(t));
   return (
@@ -1036,7 +1365,11 @@ const foldKey = (id: string) => `chan:${id}`;
 
 /** A channel's own line: its name, count and fold. Not drawn again when one of its threads is opened or left. */
 const ChannelHead = memo(function ChannelHead({ c, folded, active, depth, onOpen, alsoIn, dots, unread, badge }: { c: P.ConversationView; folded?: boolean; active: boolean; depth: number; onOpen: (c: P.ConversationView) => void; alsoIn?: string[]; dots: boolean; unread: number; badge: number }) {
-  metaRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
+  globalRulesRev.value;
+  convRev(c.id).value;
   const muted = unreadOf(c).muted;
   const lvl = effectiveLevel(c);
   const ctx = useMenu(() => conversationMenu(c));
@@ -1078,6 +1411,35 @@ const ChannelHead = memo(function ChannelHead({ c, folded, active, depth, onOpen
   );
 });
 
+function MoreThreadsRow({ c, more, depth, onOpen }: { c: P.ConversationView; more: number; depth: number; onOpen: (c: P.ConversationView) => void }) {
+  const words = threadWords(c);
+  return (
+    <button class="chan thread chan-more" style={{ paddingLeft: `${26 + depth * 12}px` }} data-track={`more threads (${words.many})`} onClick={() => moreThreads(c, onOpen)}>
+      <span class="thread-elbow" />
+      <span class="chan-name">
+        {more} more {more === 1 ? words.one : words.many}
+      </span>
+    </button>
+  );
+}
+
+function TreeGroupHead({ s, kind, depth, collapsed, badge }: { s: P.SpaceView; kind: 'section' | 'subspace'; depth: number; collapsed: boolean; badge: number }) {
+  const key = `space:${s.id}`;
+  return (
+    <Menuable build={() => spaceMenu(s)}>
+      {(ctx) => (
+        <button class="tree-head" style={{ paddingLeft: `${6 + depth * 12}px` }} onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !collapsed } })} {...ctx}>
+          <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={11} />
+          {kind === 'subspace' && <NetGlyph network={s.network} size={11} />}
+          <span>{kind === 'section' ? s.name.toUpperCase() : s.name}</span>
+          {kind === 'subspace' && <span class="tree-tag">subspace</span>}
+          {collapsed && <Count n={badge} />}
+        </button>
+      )}
+    </Menuable>
+  );
+}
+
 /**
  * A channel and the threads under it (model.ts `shownThreads`, docs/servers.md "Threads under a channel"): a chevron
  * folds them away, and a last row says how many more its thread list has. Its badge is its threads' count with its own
@@ -1087,7 +1449,6 @@ const ChannelHead = memo(function ChannelHead({ c, folded, active, depth, onOpen
  */
 // redraws: threadWords reads only the channel's own kind and network, and the store replaces `c` when they change.
 const ChannelRow = memo(function ChannelRow({ c, shownThreads, more = 0, folded, active, depth, onOpen, alsoIn, dots = true, unread = 0, badge = 0 }: { c: P.ConversationView; shownThreads: P.ConversationView[]; more?: number; folded?: boolean; active?: string; depth: number; onOpen: (c: P.ConversationView) => void; alsoIn?: string[]; dots?: boolean; unread?: number; badge?: number }) {
-  const words = folded === undefined ? null : threadWords(c);
   return (
     <>
       <ChannelHead c={c} folded={folded} active={c.id === active} depth={depth} onOpen={onOpen} alsoIn={alsoIn} dots={dots} unread={unread} badge={badge} />
@@ -1098,14 +1459,7 @@ const ChannelRow = memo(function ChannelRow({ c, shownThreads, more = 0, folded,
       ))}
       {/* The rest are in the channel's thread list: a forum's post cards (ui/Threads.tsx), which the channel opens on;
           else the channel, with its thread browser over it. */}
-      {!folded && words && more > 0 && (
-        <button class="chan thread chan-more" style={{ paddingLeft: `${26 + depth * 12}px` }} data-track={`more threads (${words.many})`} onClick={() => moreThreads(c, onOpen)}>
-          <span class="thread-elbow" />
-          <span class="chan-name">
-            {more} more {more === 1 ? words.one : words.many}
-          </span>
-        </button>
-      )}
+      {!folded && folded !== undefined && more > 0 && <MoreThreadsRow c={c} more={more} depth={depth} onOpen={onOpen} />}
     </>
   );
 });
@@ -1116,7 +1470,8 @@ const ChannelRow = memo(function ChannelRow({ c, shownThreads, more = 0, folded,
  * otherwise stay as it was until something else moved.
  */
 function SpaceTree({ spaceId, active, onOpen, depth = 0, seen = new Set<string>(), dots }: { spaceId: string; active?: string; onOpen: (c: P.ConversationView) => void; depth?: number; seen?: Set<string>; dots?: boolean }) {
-  rev.value;
+  placesRev.value;
+  identitiesRev.value;
   if (seen.has(spaceId)) return null;
   const nextSeen = new Set(seen).add(spaceId);
   const kids = spaceChildren(spaceId);
@@ -1138,22 +1493,11 @@ function SpaceTree({ spaceId, active, onOpen, depth = 0, seen = new Set<string>(
         }
         const s = db.spaces.get(k.id)!;
         if (k.kind === 'section' && !spaceChildren(s.id).length) return null; // a category whose channels this account can't see
-        const key = `space:${s.id}`;
-        const collapsed = !!folds[key];
+        const collapsed = !!folds[`space:${s.id}`];
         const u = spaceUnread(s.id);
         return (
           <div class={`tree-group ${k.kind}`}>
-            <Menuable build={() => spaceMenu(s)}>
-              {(ctx) => (
-            <button class="tree-head" style={{ paddingLeft: `${6 + depth * 12}px` }} onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !collapsed } })} {...ctx}>
-              <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={11} />
-              {k.kind === 'subspace' && <NetGlyph network={s.network} size={11} />}
-              <span>{k.kind === 'section' ? s.name.toUpperCase() : s.name}</span>
-              {k.kind === 'subspace' && <span class="tree-tag">subspace</span>}
-              {collapsed && <Count n={u.badge} />}
-            </button>
-              )}
-            </Menuable>
+            <TreeGroupHead s={s} kind={k.kind} depth={depth} collapsed={collapsed} badge={u.badge} />
             {!collapsed && <SpaceTree spaceId={s.id} active={active} onOpen={onOpen} depth={k.kind === 'subspace' ? depth + 1 : depth} seen={nextSeen} dots={dots} />}
           </div>
         );
@@ -1201,15 +1545,96 @@ function SpaceHeader({ space }: { space: P.SpaceView }) {
   );
 }
 
+type FlatTreeItem =
+  | { kind: 'head'; key: string; space: P.SpaceView; groupKind: 'section' | 'subspace'; depth: number; inSubspace: boolean; collapsed: boolean; badge: number }
+  | { kind: 'chan'; key: string; c: P.ConversationView; folded?: boolean; active: boolean; depth: number; inSubspace: boolean; alsoIn: string[]; dots: boolean; unread: number; badge: number }
+  | { kind: 'voice'; key: string; convId: string; depth: number; inSubspace: boolean }
+  | { kind: 'thread'; key: string; t: P.ConversationView; active: boolean; depth: number; inSubspace: boolean }
+  | { kind: 'more'; key: string; c: P.ConversationView; more: number; depth: number; inSubspace: boolean };
+
+/** Flatten a large space tree into single-element visible rows so SpaceSidebar can window-virtualize huge servers. */
+function flattenSpaceTree(spaceId: string, active: string | undefined, folds: Record<string, boolean>, dots: boolean): FlatTreeItem[] {
+  const out: FlatTreeItem[] = [];
+  const walk = (sid: string, depth: number, inSubspace: boolean, seen: Set<string>) => {
+    if (seen.has(sid)) return;
+    const nextSeen = new Set(seen).add(sid);
+    for (const k of spaceChildren(sid)) {
+      if (k.kind === 'conversation') {
+        const c = db.conversations.get(k.id)!;
+        const also = c.spaceIds
+          .filter((s) => s !== sid)
+          .map((s) => communityOfSpace(s)?.name ?? db.spaces.get(s)?.name ?? '')
+          .filter(Boolean);
+        const { shown, more } = shownThreads(c, active);
+        const has = shown.length > 0 || more > 0;
+        const folded = has ? !!folds[foldKey(c.id)] : undefined;
+        const u = channelUnread(c);
+        out.push({ kind: 'chan', key: `c:${c.id}`, c, folded, active: c.id === active, depth, inSubspace, alsoIn: also, dots, unread: u.unread, badge: u.badge });
+        if (c.variant === 'voice' || c.variant === 'stage') out.push({ kind: 'voice', key: `v:${c.id}`, convId: c.id, depth, inSubspace });
+        const threads = folded ? shown.filter((t) => t.id === active) : shown;
+        for (const t of threads) out.push({ kind: 'thread', key: `t:${t.id}`, t, active: t.id === active, depth, inSubspace });
+        if (!folded && folded !== undefined && more > 0) out.push({ kind: 'more', key: `m:${c.id}`, c, more, depth, inSubspace });
+        continue;
+      }
+      const s = db.spaces.get(k.id)!;
+      if (k.kind === 'section' && !spaceChildren(s.id).length) continue;
+      const collapsed = !!folds[`space:${s.id}`];
+      const u = spaceUnread(s.id);
+      out.push({ kind: 'head', key: `s:${s.id}`, space: s, groupKind: k.kind, depth, inSubspace, collapsed, badge: u.badge });
+      if (!collapsed) walk(s.id, k.kind === 'subspace' ? depth + 1 : depth, inSubspace || k.kind === 'subspace', nextSeen);
+    }
+  };
+  walk(spaceId, 0, false, new Set());
+  return out;
+}
+
 export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeConv?: string }) {
-  rev.value;
+  placesRev.value;
+  identitiesRev.value;
   const space = db.spaces.get(spaceId);
+  const scroll = useRef<HTMLDivElement>(null);
   if (!space) return <div class="sidebar-inner" />;
+  const open = treeOpener(`space:${spaceId}`, (c) => go({ view: 'space', space: spaceId, conv: c.id }));
+  const folds = pref('collapsed');
+  const dots = space.accountIds.length > 1;
+  const flat = flattenSpaceTree(spaceId, activeConv, folds, dots);
+  const virtualTree = flat.length > TREE_VIRTUAL_THRESHOLD;
+  const treeKeys = virtualTree ? flat.map((it) => it.key) : [];
+  const renderFlat = (it: FlatTreeItem): ComponentChild => {
+    const wrap = (node: ComponentChild, key: string, inSub: boolean) =>
+      inSub ? (
+        <div key={key} class="tree-group subspace">
+          {node}
+        </div>
+      ) : (
+        node
+      );
+    if (it.kind === 'head') {
+      return (
+        <div key={it.key} class={`tree-group ${it.groupKind}`}>
+          <TreeGroupHead s={it.space} kind={it.groupKind} depth={it.depth} collapsed={it.collapsed} badge={it.badge} />
+        </div>
+      );
+    }
+    if (it.kind === 'chan')
+      return wrap(
+        <ChannelHead key={it.key} c={it.c} folded={it.folded} active={it.active} depth={it.depth} onOpen={open} alsoIn={it.alsoIn} dots={it.dots} unread={it.unread} badge={it.badge} />,
+        it.key,
+        it.inSubspace,
+      );
+    if (it.kind === 'voice') return wrap(<VoicePeople key={it.key} conversationId={it.convId} class="chan-voice" style={{ paddingLeft: `${36 + it.depth * 12}px` }} />, it.key, it.inSubspace);
+    if (it.kind === 'thread') return wrap(<ThreadRow key={it.key} t={it.t} active={it.active} depth={it.depth} onOpen={open} />, it.key, it.inSubspace);
+    return wrap(<MoreThreadsRow key={it.key} c={it.c} more={it.more} depth={it.depth} onOpen={open} />, it.key, it.inSubspace);
+  };
   return (
     <div class="sidebar-inner">
       <SpaceHeader space={space} />
-      <div class="side-scroll tree">
-        <SpaceTree spaceId={spaceId} active={activeConv} onOpen={treeOpener(`space:${spaceId}`, (c) => go({ view: 'space', space: spaceId, conv: c.id }))} />
+      <div class="side-scroll tree" ref={scroll}>
+        {virtualTree ? (
+          <VirtualListWindow items={flat} keys={treeKeys} scrollerRef={scroll} estimateHeight={34} threshold={TREE_VIRTUAL_THRESHOLD} renderItem={renderFlat} />
+        ) : (
+          <SpaceTree spaceId={spaceId} active={activeConv} onOpen={open} />
+        )}
       </div>
     </div>
   );
@@ -1218,7 +1643,7 @@ export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeC
 // ------------------------------------------------------------------ folders
 
 export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId: string; activeConv?: string; activePerson?: string }) {
-  rev.value;
+  placesRev.value;
   const found = db.folders.find((x) => x.id === folderId);
   if (!found) return <div class="sidebar-inner" />;
   const f = found;
@@ -1282,7 +1707,7 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
             const u = sumUnread(folderConvs(c));
             const n = folderLeaves(c).length;
             return (
-              <button class="row conv-row place-row" onClick={() => go({ view: 'folder', folder: c.id })} onContextMenu={onMenu(() => folderMenuSpec(c.id))}>
+              <button key={`folder:${c.id}`} class="row conv-row place-row" onClick={opener(`folder:${c.id}`, () => go({ view: 'folder', folder: c.id }))} onContextMenu={onMenu(() => folderMenuSpec(c.id))}>
                 <span class="row-avatar">
                   {c.icon ? (
                     <span class="folder-row-icon" style={{ '--folder': c.color ?? '#8b93a7' } as any}>
@@ -1311,7 +1736,7 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
             const collapsed = isCollapsed(key);
             const u = spaceUnread(s.id);
             return (
-              <div class="folder-space">
+              <div key={`space:${s.id}`} class="folder-space">
                 <button class="folder-space-head" onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !collapsed } })} onContextMenu={onMenu(() => spaceMenu(s))}>
                   <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} />
                   <Avatar id={s.id} name={s.name} url={s.icon} size={22} square network={s.network} />
@@ -1325,10 +1750,10 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
           }
           if (it.kind === 'person') {
             const p = db.persons.get(it.id);
-            return p ? <PersonRow person={p} directs={directsOf(p.id)} active={p.id === activePerson} onClick={() => go({ view: 'folder', folder: f.id, person: p.id })} /> : null;
+            return p ? <PersonRow key={`person:${p.id}`} person={p} directs={directsOf(p.id)} active={p.id === activePerson} onClick={opener(`folder:${f.id}:p:${p.id}`, () => go({ view: 'folder', folder: f.id, person: p.id }))} /> : null;
           }
           const c = db.conversations.get(it.id);
-          return c && visibleConv(c) ? <ConvRow c={c} active={c.id === activeConv} onClick={() => open(c)} /> : null;
+          return c && visibleConv(c) ? <ConvRow key={`conv:${c.id}`} c={c} active={c.id === activeConv} onClick={opener(`folder:${f.id}:c:${c.id}`, () => go({ view: 'folder', folder: f.id, conv: c.id }))} /> : null;
   }
 }
 
@@ -1351,7 +1776,8 @@ function ShelfRow({ list, n, open, frozen }: { list: string; n: number; open: bo
 
 const spacesDrop = arrangeDrop(dropPlace);
 function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean }) {
-  rev.value; // its count changes with each message and read, not `e`
+  placesRev.value; // its count changes with each message and read, not `e` or `attention` rescores
+  identitiesRev.value;
   const label = placeLabel(e.key);
   const folderId = e.kind === 'folder' ? e.folder.id : undefined;
   const props = dragProps({
@@ -1408,7 +1834,7 @@ function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean 
 }
 
 export function SpacesSidebar() {
-  rev.value;
+  placesRev.value;
   const hidden = railEntries('hidden');
   const scroll = useRef<HTMLDivElement>(null);
   useFlip(scroll, snapshot.value.v);

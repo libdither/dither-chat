@@ -10,7 +10,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { ago } from '../format.ts';
 import { convTitle, identityName, netName, visibleConv } from '../model.ts';
 import { matches, pickCap, rankGroups, type Entry } from '../palette.ts';
-import { api, db, rev, toast } from '../state.ts';
+import { absorbIdentities, api, db, rev, toast } from '../state.ts';
 import { Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
@@ -98,7 +98,7 @@ export function AddPage({ e }: { e: Entry & { kind: 'add' } }) {
     api<P.MemberCandidatesView>(`${base}/candidates${as}`)
       .then((v) => {
         if (!live) return;
-        for (const i of v.identities) if (!db.identities.has(i.id)) db.identities.set(i.id, i);
+        absorbIdentities(v.identities, { overwrite: false, quietUnasked: true });
         setView(v);
       })
       .catch((err: Error) => live && setError(err.message));

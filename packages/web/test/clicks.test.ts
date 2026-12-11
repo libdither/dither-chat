@@ -60,7 +60,7 @@ test('pages are kinds of screen, never which one', () => {
   expect(pageOf({ view: 'search', q: 'hello there' })).toBe('search');
   expect(pageOf({ view: 'profile', person: 'per_x' })).toBe('profile');
   expect(pageOf({ view: 'requests', request: 'req_x' })).toBe('requests');
-  for (const r of [{ view: 'folder', folder: 'fld_1', person: 'per_2' }, { view: 'mail', list: 'inbox', thread: 'mth_9' }, { view: 'accounts', account: 'acc_1' }] as const)
+  for (const r of [{ view: 'folder', folder: 'fld_1', person: 'per_2' }, { view: 'inbox', mail: 'inbox', conv: 'mth_9' }, { view: 'accounts', account: 'acc_1' }] as const)
     expect(pageOf(r)).not.toMatch(/_|\d/);
 });
 

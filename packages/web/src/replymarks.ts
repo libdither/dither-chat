@@ -1,8 +1,8 @@
 /**
  * Your marks on whether a message needs a reply (docs/inbox.md, "Marks"): "No reply needed" settles what you owed up to
  * the message, "Reply needed" holds the chat near the top until you answer (it never notifies). Made on an inbox row,
- * by its ↩ (ui/ReplyMark.tsx). The ↩ goes, or comes, at once; the hub's fold
- * catches up a few seconds later. A toast offers Undo.
+ * by its ↩ (ui/ReplyMark.tsx). The ↩ goes, or comes, at once, and the hub updates the fold on the same request. A toast
+ * offers Undo.
  */
 import type * as P from '@dither-chat/protocol';
 import { deviceId } from './activity.ts';
@@ -21,6 +21,20 @@ export function needsReplyOf(ids: readonly string[]): number | null {
     if (typeof x === 'number') p = Math.max(p ?? 0, x);
   }
   return p;
+}
+
+/** Expected attention minutes across these rows (routes that need you), or null when none have an estimate. */
+export function estMinOf(ids: readonly string[]): number | null {
+  let sum = 0;
+  let any = false;
+  for (const id of ids) {
+    const a = db.attention.get(id);
+    if (a?.needs && typeof a.estMin === 'number' && a.estMin > 0) {
+      sum += a.estMin;
+      any = true;
+    }
+  }
+  return any ? Math.round(sum * 10) / 10 : null;
 }
 
 /**
@@ -43,9 +57,15 @@ function showHeld(ids: string[]): P.AttentionView[] {
   return items;
 }
 
-/** Put back views hidden here, unless the hub has sent newer ones since. */
-function restore(was: P.AttentionView[]) {
-  const items = was.filter((a) => (db.attention.get(a.id)?.at ?? 0) <= a.at);
+/** Put back views hidden here, unless the hub has sent newer ones since (or, on Undo, unless another turn changed them). */
+function restore(was: P.AttentionView[], undoing?: P.ReplyMark) {
+  const items = was.filter((a) => {
+    const cur = db.attention.get(a.id);
+    if (!cur || cur.at <= a.at) return true;
+    if (undoing === 'none') return cur.owedSince === null;
+    if (undoing === 'needs') return cur.replyMark === 'needs';
+    return false;
+  });
   if (items.length) applyEvents([{ t: 'attention', items, removed: [] }]);
 }
 
@@ -60,10 +80,10 @@ function failed(e: unknown, was: P.AttentionView[] = []) {
 type Marked = { kind: 'message' | 'mail'; id: string };
 
 /** Take marks back, by the messages they are on, and the ↩ they hid. */
-async function undo(marked: Marked[], was: P.AttentionView[]) {
-  restore(was);
+async function undo(mark: P.ReplyMark, marked: Marked[], was: P.AttentionView[]) {
+  restore(was, mark);
   try {
-    for (const m of marked) await api(path(m.kind, m.id), { body: { mark: null, device: deviceId() } });
+    await Promise.all(marked.map((m) => api(path(m.kind, m.id), { body: { mark: null, device: deviceId() } })));
   } catch (e) {
     failed(e);
   }
@@ -76,7 +96,7 @@ function undoToast(mark: P.ReplyMark, marked: Marked[], was: P.AttentionView[]) 
     title: REPLY_MARK_LABEL[mark],
     body: mark === 'none' ? 'It no longer waits on you.' : 'It stays near the top until you answer, for a week at most.',
     actionLabel: 'Undo',
-    action: () => void undo(marked, was),
+    action: () => void undo(mark, marked, was),
   }, 10_000);
 }
 
@@ -98,9 +118,13 @@ export async function markRow(target: { convs: string[]; mail: string[] }, mark:
       const r = await api<{ marked: string[] }>('/api/reply-mark', { body: { targetKind: kind, ids, mark, device: deviceId() } });
       marked.push(...r.marked.map((id) => ({ kind: kind === 'mail' ? ('mail' as const) : ('message' as const), id })));
     };
-    await row('conversation', convs);
-    // "Reply needed" holds one place: the chats' turn if one was marked, else the mail's.
-    if (mark === 'none' || !marked.length) await row('mail', mail);
+    if (mark === 'none') {
+      await Promise.all([row('conversation', convs), row('mail', mail)]);
+    } else {
+      await row('conversation', convs);
+      // "Reply needed" holds one place: the chats' turn if one was marked, else the mail's.
+      if (!marked.length) await row('mail', mail);
+    }
     if (!marked.length && mark === 'needs' && latest) {
       const r = await api<{ marked: string[] }>(path('message', latest), { body: { mark, surface: 'row', device: deviceId() } });
       marked.push(...r.marked.map((id) => ({ kind: 'message' as const, id })));

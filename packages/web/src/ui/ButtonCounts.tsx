@@ -7,6 +7,7 @@ import { clickTotals, countingClicks, forgetClicks, loadClickTotals, setCounting
 import { phone } from '../phone.ts';
 import { connected, toast } from '../state.ts';
 import { Icon } from './icons.tsx';
+import { Segmented } from './kit/index.ts';
 import { Loading } from './Loader.tsx';
 
 /** Rows shown until asked for all. */
@@ -40,12 +41,13 @@ export function UsageSettings() {
         <>
           <div class="set-rule">
             <span class="set-rule-label">Most pressed</span>
-            <div class="level-picker">
-              {[7, 30].map((d) => (
-                <button class={`chip-btn ${days === d ? 'on' : ''}`} data-track={`usage table (${d} days)`} onClick={() => setDays(d)}>
-                  {d} days
-                </button>
-              ))}
+            <div class="btn-row">
+              <Segmented
+                aria-label="Usage range"
+                value={days}
+                onChange={setDays}
+                options={[7, 30].map((d) => ({ value: d, label: `${d} days`, dataTrack: `usage table (${d} days)` }))}
+              />
               <button class="icon-btn small" data-track="usage table (refresh)" title="Count again" aria-label="Count again" onClick={() => void loadClickTotals(days).catch(failed)}>
                 <Icon name="refresh" size={13} />
               </button>

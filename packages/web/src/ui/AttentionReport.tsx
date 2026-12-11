@@ -206,7 +206,9 @@ export function AttentionPane({ onBack }: { onBack?: () => void }) {
 
 function Report({ r }: { r: AttentionReport }) {
   const w = r.week;
+  const p = r.physical;
   const others = r.waitingTotal - r.waiting.length;
+  const maxCircleMin = p?.circles.length ? Math.max(1, ...p.circles.map((c) => c.min)) : 1;
   return (
     <>
       <p class="model-intro">
@@ -214,6 +216,13 @@ function Report({ r }: { r: AttentionReport }) {
         {r.pending ? ` ${dayLabel(r.pending, true)} is still being counted.` : ''}
       </p>
       <div class="at-tiles">
+        {p && (
+          <div class="at-tile" data-tile="roa">
+            <span class="at-tile-label">Return on attention</span>
+            <span class="at-tile-value">{p.roa !== null ? `${p.roa.toFixed(2)}×` : '—'}</span>
+            <span class="at-tile-sub">{p.roaN > 0 ? `from ${plural(p.roaN, 'hindsight rating')}` : 'answer ? in chats to measure'}</span>
+          </div>
+        )}
         <div class="at-tile" data-tile="sounds">
           <span class="at-tile-label">Sounds a day</span>
           <span class="at-tile-value">{num(w.sounds.recent)}</span>
@@ -230,6 +239,35 @@ function Report({ r }: { r: AttentionReport }) {
           <span class="at-tile-sub">{w.checks.before !== null ? `last week ${num(w.checks.before)}` : 'times in 7 days'}</span>
         </div>
       </div>
+
+      {p && (
+        <div class="board-block" data-block="physical">
+          <h3>
+            <Icon name="activity" size={15} /> Where your time went
+          </h3>
+          <p class="at-line" data-line="time-split">
+            Active chat: <b>{num(p.activeMinDay)} min/day</b> · Est. interruption switch tax: <b>{num(p.switchMinDay)} min/day</b>
+          </p>
+          {p.circles.length > 0 && (
+            <div class="at-circles">
+              {p.circles.map((c) => (
+                <div key={c.name} class="at-circle-row">
+                  <span class="at-circle-name">{c.name}</span>
+                  <span class="at-circle-bar-wrap">
+                    <span class={`at-circle-bar ${c.mult >= 1 ? 'good' : c.mult < 0.65 ? 'low' : ''}`} style={{ width: `${Math.max(4, Math.round((100 * c.min) / maxCircleMin))}%` }} />
+                  </span>
+                  <span class="at-circle-meta">
+                    {c.min >= 1 ? `${Math.round(c.min)}m` : `${Math.max(1, Math.round(c.min * 60))}s`} · <b>{c.mult.toFixed(1)}×</b>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          <p class="at-line at-was">
+            {p.mode === 'value' ? 'Physical value engine live' : 'Legacy loudness live'} · in-chat question bar ~{num(p.askThresholdMin)}m · {plural(p.answered, 'hindsight rating')}
+          </p>
+        </div>
+      )}
 
       <div class="board-block" data-block="sounds">
         <h3>

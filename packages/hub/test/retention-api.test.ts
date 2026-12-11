@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_RETENTION, showsGone } from '@dither-chat/protocol';
-import { HubServer } from '../src/server.ts';
+import { HubServer, mediaSigner } from '../src/server.ts';
 import { Store } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
 
@@ -19,7 +19,7 @@ const put = async (body: unknown) => {
 };
 
 beforeAll(() => {
-  store = new Store(join(dir, 'hub.sqlite'));
+  store = new Store(join(dir, 'hub.sqlite'), mediaSigner('s'));
   store.setRetention({ ...DEFAULT_RETENTION, adversarial: true, deleted: true, disappearing: true, presence: true });
   hub = new HubServer(store, { authorize: () => null, online: () => false } as any, new Triage(store), { port: 0, hostname: '127.0.0.1', dataDir: dir, webDist: dir, open: true, secret: 's' });
   port = hub.start().port!;
@@ -68,7 +68,7 @@ describe('PUT /api/retention', () => {
 
   test('each change is logged with the device that made it', async () => {
     const log = store.retentionLog();
-    expect(log.findLast((c) => 'adversarial' in c.changed)).toMatchObject({ by: 'test phone', changed: { adversarial: [false, true] } });
+    expect([...log].reverse().find((c) => 'adversarial' in c.changed)).toMatchObject({ by: 'test phone', changed: { adversarial: [false, true] } });
     const r = await fetch(`http://127.0.0.1:${port}/api/retention/log`);
     expect(((await r.json()) as { changes: P.RetentionChange[] }).changes.length).toBe(log.length);
   });

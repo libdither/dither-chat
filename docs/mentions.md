@@ -321,7 +321,7 @@ Incoming mentions of you set `mentionsSelf` (and `mentionsAll` for @everyone, @h
 - `packages/web/test/composer-chips.test.ts`: chips in the box's text: the body and the names they read as, a body
   made into the box's text, a typed token, an edit that cuts into a chip, and where a chip's name and page come from.
 - `packages/web/test/markdown.test.ts`: references as chips.
-- `scripts/verify-mentions.ts`: a demo hub of its own and headless Chromium, on desktop and phone width. Step 3: the
+- `scripts/manual/verify-mentions.ts`: a demo hub of its own and headless Chromium, on desktop and phone width. Step 3: the
   About's setting changes the sections, the switch filters, a friend with no account here sends as plain `@Name`, and
   one on this network as `<@id>`. Chips: drawn under the name, the caret stepping over them, Backspace and undo, the
   draft, a typed token, copy and paste, and a click opening the page only once the box has the caret.

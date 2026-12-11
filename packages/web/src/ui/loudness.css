@@ -27,6 +27,31 @@
 .loud-scale {
   margin: 6px 0 2px;
 }
+.loud-phys {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-hover);
+  font-size: 11.5px;
+}
+.loud-phys-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-dim);
+}
+.loud-phys-row b {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.loud-phys-sub {
+  font-size: 11px;
+  color: var(--text-faint);
+}
 .loud-bar {
   position: relative;
   display: flex;

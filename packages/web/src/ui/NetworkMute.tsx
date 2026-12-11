@@ -8,6 +8,7 @@ import { MUTE_TIMERS, muteTimerLabel, NETWORK_META } from '@dither-chat/protocol
 import { useState } from 'preact/hooks';
 import { canMuteOnNetwork, canUnmute, networkMuteLine } from '../nativemute.ts';
 import { api, db, metaRev } from '../state.ts';
+import { Picker } from './kit/index.ts';
 
 export function NetworkMute({ kind, id, network, accountIds, mute }: { kind: 'conversation' | 'space'; id: string; network: P.Network; accountIds: string[]; mute: P.NativeMute | null | undefined }) {
   metaRev.value; // whether its accounts can mute
@@ -35,17 +36,22 @@ export function NetworkMute({ kind, id, network, accountIds, mute }: { kind: 'co
           Unmute on {net}
         </button>
       ) : (
-        <label class="pf-level">
-          <select class="select" disabled={busy} value="" aria-label={`Mute on ${net}`} onChange={(e) => {
-            const v = (e.target as HTMLSelectElement).value;
-            if (v) void send({ muted: true, minutes: v === 'off' ? null : Number(v) });
-          }}>
-            <option value="">Mute on {net}…</option>
-            {MUTE_TIMERS.map((m) => (
-              <option value={m === null ? 'off' : String(m)}>{m === null ? muteTimerLabel(null) : `For ${muteTimerLabel(m)}`}</option>
-            ))}
-          </select>
-        </label>
+        <div class="pf-level">
+          <Picker
+            value=""
+            scrub={false}
+            disabled={busy}
+            aria-label={`Mute on ${net}`}
+            placeholder={`Mute on ${net}…`}
+            options={MUTE_TIMERS.map((m) => ({
+              value: m === null ? 'off' : String(m),
+              label: m === null ? muteTimerLabel(null) : `For ${muteTimerLabel(m)}`,
+            }))}
+            onChange={(v) => {
+              if (v) void send({ muted: true, minutes: v === 'off' ? null : Number(v) });
+            }}
+          />
+        </div>
       )}
       <p class="pf-hint">Stops {net}'s own apps notifying too. dither's Mute above only changes what dither notifies.</p>
       {error && <p class="about-error">{error}</p>}

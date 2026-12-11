@@ -75,6 +75,14 @@ describe('pins', () => {
     expect(translateDispatch('CHANNEL_PINS_UPDATE', { channelId: CH, lastPinTimestamp: null }, st, NOW + 20)).toEqual([]);
   });
 
+  test('MESSAGE_UPDATE never marks its message event live (old uncached updates do not notify)', () => {
+    const st = state();
+    const evs = translateDispatch('MESSAGE_UPDATE', { message: msg(OLD, { content: 'updated embed' }) }, st, NOW);
+    const m = evs.find((e) => e.t === 'message');
+    expect(m).toBeDefined();
+    expect(m && m.t === 'message' && m.live).toBe(false);
+  });
+
   test('a message posted live is unpinned, so its first pin is a change', () => {
     const st = state();
     const fresh = flake(NOW - 1000);

@@ -21,21 +21,8 @@
  *   bun run web:build && bun scripts/verify-clear.ts
  * Starts its own hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
 import { launch } from './browser.ts';
-
-const REPO = resolve(import.meta.dir, '..');
-const data = mkdtempSync(join(tmpdir(), 'dither-clear-hub-'));
-const port = await new Promise<number>((done) => {
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const p = s.port;
-  s.stop(true);
-  done(p);
-});
-const url = `http://127.0.0.1:${port}`;
-const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
+import { startDemoHub, until as waitUntil } from './demo-harness.ts';
 
 const t0 = performance.now();
 const at = () => `+${((performance.now() - t0) / 1000).toFixed(1)}s`.padStart(7);
@@ -45,38 +32,28 @@ const check = (ok: unknown, what: string, detail?: unknown) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${at()} ${what}${detail !== undefined ? `  ${JSON.stringify(detail)}` : ''}`);
 };
 const note = (what: string) => console.log(`     ${at()} ${what}`);
-const call = (method: string, path: string, body?: unknown) =>
-  fetch(`${url}${path}`, { method, headers: { 'content-type': 'application/json', origin: url }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 /** What the worker holds, said by every wait that runs out (set once the browser is up). */
 let worker: (() => Promise<unknown>) | null = null;
 /** Polls for one exact condition, as the repo's verify scripts do; throws with what it waited for and what it saw. */
-async function until<T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 20_000, seen?: () => Promise<unknown>): Promise<T> {
-  const end = Date.now() + ms;
-  for (;;) {
-    const v = await f().catch(() => null);
-    if (v) return v;
-    if (Date.now() > end) {
-      const saw = seen ? `; saw ${JSON.stringify(await seen().catch((e) => String(e)))}` : '';
-      const held = worker ? `; the worker held ${JSON.stringify(await worker().catch((e) => String(e)))}` : '';
-      throw new Error(`timed out at ${at().trim()} waiting for ${what}${saw}${held}`);
-    }
-    await Bun.sleep(100);
-  }
+function until<T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 20_000, seen?: () => Promise<unknown>): Promise<T> {
+  return waitUntil(f, {
+    what: `${what} (at ${at().trim()})`,
+    timeoutMs: ms,
+    describe:
+      seen || worker
+        ? async () => ({
+            ...(seen ? { seen: await seen().catch((e) => String(e)) } : {}),
+            ...(worker ? { worker: await worker().catch((e) => String(e)) } : {}),
+          })
+        : undefined,
+  });
 }
 
-const startHub = async () => {
-  const proc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-    cwd: REPO,
-    // No background chatter in the demo world (as verify-perf.ts): only the messages this sends get answers.
-    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0' },
-    stdout: 'ignore',
-    stderr: 'inherit',
-  });
-  await until('the hub to answer', () => fetch(`${url}/api/health`).then((r) => r.ok), 60_000);
-  note('the hub answers');
-  return proc;
-};
-let hub = await startHub();
+const hub = await startDemoHub({ prefix: 'dither-clear-hub-' });
+const { url } = hub;
+note('the hub answers');
+const call = (method: string, path: string, body?: unknown) =>
+  fetch(`${url}${path}`, { method, headers: { 'content-type': 'application/json', origin: url }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
 
 const { page: p, close, port: devtools } = await launch();
 try {
@@ -277,9 +254,8 @@ try {
   // Leave the page before stopping the hub so background page requests do not race the shutdown.
   await away();
   // Restart the hub on the same data directory and port: in-memory state is wiped, only SQLite remains.
-  hub.kill();
-  await hub.exited;
-  hub = await startHub();
+  await hub.restart();
+  note('the hub answers');
   events.length = 0;
   await fresh('dither:tidied');
   check((await call('POST', `/api/conversations/${conv}/read`, {})).ok, 'the DM is read after hub restart');
@@ -291,9 +267,7 @@ try {
   check(false, 'ran to the end', String(e));
 } finally {
   await close();
-  hub.kill();
-  await hub.exited;
-  rmSync(data, { recursive: true, force: true });
+  await hub.stop();
 }
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

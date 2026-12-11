@@ -12,6 +12,7 @@ import { db, metaRev, noticesBoot, rev, toast } from '../state.ts';
 import { mailRev } from '../versions.ts';
 import { AccountChip, NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { LazySegmented } from './kit/lazy.tsx';
 
 export const DEVICE_LEVELS: P.DeviceLevel[] = ['hub', 'mentions', 'none'];
 const DEVICE_LEVEL_LABEL: Record<P.DeviceLevel, string> = { hub: 'Notify', mentions: 'Mentions only', none: 'Off' };
@@ -19,13 +20,20 @@ const DEVICE_LEVEL_LABEL: Record<P.DeviceLevel, string> = { hub: 'Notify', menti
 function DevicePicker({ value, inherited, onChange }: { value: P.DeviceLevel | null; inherited?: P.DeviceLevel; onChange: (l: P.DeviceLevel | null) => void }) {
   const shown = value ?? inherited ?? 'hub';
   return (
-    <div class="level-picker">
-      {DEVICE_LEVELS.map((l) => (
-        <button class={`chip-btn ${shown === l ? 'on' : ''} ${value === null && shown === l && inherited ? 'inherited' : ''}`} onClick={() => onChange(value === l ? null : l)}>
-          <Icon name={l === 'hub' ? 'bell' : l === 'mentions' ? 'at' : 'bellOff'} size={13} /> {DEVICE_LEVEL_LABEL[l]}
-        </button>
-      ))}
-    </div>
+    <LazySegmented
+      value={shown}
+      aria-label="Device notification level"
+      onChange={(l) => onChange(value === l ? null : l)}
+      options={DEVICE_LEVELS.map((l) => ({
+        value: l,
+        class: value === null && shown === l && inherited ? 'inherited' : undefined,
+        label: (
+          <>
+            <Icon name={l === 'hub' ? 'bell' : l === 'mentions' ? 'at' : 'bellOff'} size={13} /> {DEVICE_LEVEL_LABEL[l]}
+          </>
+        ),
+      }))}
+    />
   );
 }
 

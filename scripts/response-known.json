@@ -1,178 +1,66 @@
 {
  "note": "bun scripts/verify-response.ts --update (docs/perf.md, \"Every click\"): lists that clicks draw again, page / control to the components. It should only shrink.",
  "known": {
-  "Accounts / acc-row.row": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "M$1",
-   "RowName"
-  ],
-  "Accounts / add-btn:Add account": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "RowName"
-  ],
-  "Accounts / btn.primary.small:Set status": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "M$1",
-   "RowName"
-  ],
-  "Accounts / hub: a visit counted": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "M$1",
-   "RowName"
-  ],
-  "Accounts / input:on": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "M$1",
-   "RowName"
-  ],
   "Accounts / seg-btn:Do not disturb": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "M$1",
-   "RowName"
+   "Icon"
   ],
   "Accounts / seg-btn:Idle": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "M$1",
-   "RowName"
+   "Icon"
   ],
   "Accounts / seg-btn:Invisible": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "M$1",
-   "RowName"
-  ],
-  "Accounts / seg-btn:Online": [
-   "FeatureIcons",
-   "Icon",
-   "KindBadge",
-   "M$1",
-   "RowName"
+   "Icon"
   ],
   "Feed / feed-src:Activity": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "Feed / feed-src:Drafts": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "Feed / feed-src:Your posts": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "Feed / hub: a visit counted": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "For you / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
-  "For you / how it sorts": [
-   "M$1"
-  ],
-  "For you / hub: a visit counted": [
-   "M$1"
-  ],
-  "For you / less like this": [
-   "M$1"
-  ],
   "Notices / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
-  ],
-  "Notices / hub: a visit counted": [
-   "M$1"
-  ],
-  "Notification calibration / calibration answer inbox": [
-   "M$1"
-  ],
-  "Notification calibration / calibration answer show": [
-   "M$1"
-  ],
-  "Notification calibration / calibration answer sound": [
-   "M$1"
   ],
   "Notification calibration / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
-  "Notification calibration / hub: a visit counted": [
-   "M$1"
-  ],
   "People / held: the app's clocks": [
    "Ago"
   ],
   "People / hub: a visit counted": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "People / people graph": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "People / row (person)": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "People / row (person, unread)": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "People / same person": [
-   "Icon",
-   "M$1"
-  ],
-  "Requests / Nitro Drops's profile": [
-   "M$1"
+   "Icon"
   ],
   "Requests / Open your DM with Wren on Discord alt, without answering": [
    "AccountDots",
    "Avatar",
    "CallMark",
    "ConvRow",
-   "Count",
    "Icon",
-   "M$1",
-   "NetBadge",
-   "NetGlyph",
-   "RowTyping",
-   "VoiceNowMark"
-  ],
-  "Requests / Wren's profile": [
-   "M$1"
-  ],
-  "Requests / btn.ghost.small:Decline": [
-   "M$1"
-  ],
-  "Requests / btn.primary.small:Accept": [
-   "AccountDots",
-   "Avatar",
-   "CallMark",
-   "ConvRow",
-   "Count",
-   "Icon",
-   "M$1",
-   "NetBadge",
-   "NetGlyph",
    "RowTyping",
    "VoiceNowMark"
   ],
@@ -181,53 +69,24 @@
    "Ago",
    "Owed"
   ],
-  "Requests / hub: a visit counted": [
-   "M$1"
-  ],
-  "Requests / link-btn.request-name:Nitro Drops": [
-   "M$1"
-  ],
-  "Requests / link-btn.request-name:Wren": [
-   "M$1"
-  ],
   "Search / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
-  "Search / hub: a visit counted": [
-   "Line",
-   "M$1",
-   "Menuable",
-   "Snippet"
-  ],
-  "Search / pager: back button": [
-   "AccountDots",
-   "CallMark",
-   "ConvRow",
-   "Count",
-   "RowTyping",
-   "VoiceNowMark"
-  ],
-  "Search / search-chip-main:Mentions me": [
-   "M$1"
-  ],
   "Search / search: tab (files)": [
    "Line",
-   "M$1",
    "Menuable",
    "Snippet"
   ],
   "Search / search: tab (messages)": [
    "Line",
-   "M$1",
    "Menuable",
    "Snippet"
   ],
   "a DM / # people": [
    "AddButton",
-   "HoverReactions",
-   "M$1"
+   "HoverReactions"
   ],
   "a DM / held: the app's clocks": [
    "Age",
@@ -236,116 +95,7 @@
   ],
   "a DM, details open / # people": [
    "AddButton",
-   "HoverReactions",
-   "M$1"
-  ],
-  "a DM, details open / Conversations and alerts are worked out for you": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "M$1",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a DM, details open / Every message here is an alert": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "M$1",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a DM, details open / Never a conversation row or an alert; it can still be on the list": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "M$1",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a DM, details open / No notification and never on the list; the unread count only": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "M$1",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
+   "HoverReactions"
   ],
   "a DM, details open / held: the app's clocks": [
    "Age",
@@ -357,174 +107,18 @@
    "Ago",
    "Owed"
   ],
-  "a channel / inbox": [
-   "AccountDots",
-   "CallMark",
-   "ConvRow",
-   "Count",
-   "NetBadge",
-   "NetGlyph",
-   "RowTyping",
-   "VoiceNowMark"
-  ],
-  "a channel's About / About this server": [
-   "Icon",
-   "M$1"
-  ],
-  "a channel's About / Discord channel": [
-   "CallMark",
-   "ChannelHead",
-   "Count",
-   "Icon",
-   "M$1",
-   "VoiceNowMark"
-  ],
-  "a channel's About / Mute": [
-   "CallMark",
-   "ChannelHead",
-   "Count",
-   "Icon",
-   "M$1",
-   "VoiceNowMark"
-  ],
-  "a channel's About / hub: a visit counted": [
-   "M$1"
-  ],
   "a channel's About / input:on": [
-   "CallMark",
-   "ChannelHead",
-   "Count",
-   "Icon",
-   "M$1",
-   "VoiceNowMark"
+   "Icon"
   ],
   "a channel's stream / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
-  "a channel's stream / next unread": [
-   "AccountDots",
-   "CallMark",
-   "ConvRow",
-   "Count",
-   "NetBadge",
-   "NetGlyph",
-   "RowTyping",
-   "VoiceNowMark"
-  ],
   "a channel, a message hovered / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
-  ],
-  "a channel, details open / Conversations and alerts are worked out for you": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "M$1",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a channel, details open / Every message here is an alert": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "M$1",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a channel, details open / Never a conversation row or an alert; it can still be on the list": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "M$1",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
-  ],
-  "a channel, details open / No notification and never on the list; the unread count only": [
-   "AccountDots",
-   "Attachments",
-   "Body",
-   "CallMark",
-   "ContactCards",
-   "ConvRow",
-   "Count",
-   "DisappearsMark",
-   "Embeds",
-   "Icon",
-   "InviteCards",
-   "M$1",
-   "Marks",
-   "MessageItem",
-   "MissingFiles",
-   "NetBadge",
-   "NetGlyph",
-   "ReactionBar",
-   "RichHead",
-   "RichMarks",
-   "RowTyping",
-   "SendFailures",
-   "StoryReplyLine",
-   "TriageNote",
-   "VoiceNowMark"
   ],
   "a channel, details open / held: the app's clocks": [
    "Age",
@@ -532,73 +126,36 @@
    "Owed"
   ],
   "a folder / Discord announcement channel": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a folder / Discord channel": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a folder / Discord stage channel": [
-   "Count",
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a folder / Discord thread": [
-   "Count",
-   "Icon",
-   "M$1"
-  ],
-  "a folder / hub: a visit counted": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a folder / row (channel, unread)": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a group / # people": [
    "AddButton",
-   "HoverReactions",
-   "M$1"
+   "HoverReactions"
   ],
   "a group / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
-  "a mail list / how it sorts": [
-   "M$1"
-  ],
-  "a mail list / hub: a visit counted": [
-   "M$1"
-  ],
-  "a mail list / less like this": [
-   "M$1"
-  ],
-  "a mail list / mail list (Everything)": [
-   "M$1"
-  ],
-  "a mail list / mail list (Inbox)": [
-   "M$1"
-  ],
-  "a mail list / mail list (Updates)": [
-   "M$1"
-  ],
-  "a mail list / mail-row.row": [
-   "M$1"
-  ],
   "a person / # people": [
    "AddButton",
-   "HoverReactions",
-   "M$1"
+   "HoverReactions"
   ],
   "a person / Profile of You": [
    "AccountDots",
    "CallMark",
-   "Count",
-   "NetBadge",
-   "NetGlyph",
    "PersonRow",
    "RowTyping",
    "VoiceNowMark"
@@ -607,31 +164,13 @@
    "Ago"
   ],
   "a person's profile / Message": [
-   "Icon",
-   "M$1"
+   "Icon"
   ],
   "a person's profile / held: the app's clocks": [
    "Ago"
   ],
   "a person's profile / hub: a visit counted": [
-   "Icon",
-   "M$1"
-  ],
-  "a person's profile / input:on": [
-   "AccountDots",
-   "Avatar",
-   "CallMark",
-   "Count",
-   "Icon",
-   "M$1",
-   "NetBadge",
-   "NetGlyph",
-   "PersonRow",
-   "RowTyping",
-   "VoiceNowMark"
-  ],
-  "the directory / hub: a visit counted": [
-   "SpacesEntry"
+   "Icon"
   ]
  }
 }

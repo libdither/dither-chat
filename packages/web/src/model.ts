@@ -7,14 +7,19 @@
 import type * as P from '@dither-chat/protocol';
 import { untracked } from '@preact/signals';
 import { categoryThreshold, effectiveAttachmentLimit, mutedNow, NETWORK_META, POST_NETWORKS, RULE_LABEL } from '@dither-chat/protocol';
-import { dataVersion, db, inbox, isSelfIdentity, mailTriage, pref } from './state.ts';
-import { convsChangedSince, mailDataVersion, metaDataVersion, placesDataVersion } from './versions.ts';
+import { db, inbox, isSelfIdentity, mailTriage, pref } from './state.ts';
+import { accountsDataVersion, convsChangedSince, mailDataVersion, metaDataVersion, placesDataVersion } from './versions.ts';
 import { isMailItem, triageBoard, type Board, type BoardItem } from './board.ts';
 import { mailInboxRows, mailNames, scopeAccounts } from './mail/model.ts';
 import { routesByPerson, routesVersion } from './mail/chats.ts';
 import { accountName, chatKey, groupChats } from './chatroutes.ts';
 import { channelKey, groupChannels } from './channelrows.ts';
 import { isQuietConv } from './feed.ts';
+import { approvalChats, type ApprovalChatSummary } from './approvals.ts';
+import { requestSummary } from './requestfeed.ts';
+import { requestsChatSummary, type RequestsChatSummary } from './requests.ts';
+import { loadNotices, noticesPage } from './notices.ts';
+import { selfNameMode, selfPictureMode } from './selfdisplay.ts';
 
 /**
  * The memos below are kept by what is worked out (`kind`, a literal) and then by the place it is for (`id`, '' for one of
@@ -25,17 +30,6 @@ function entries<E>(all: Map<string, Map<string, E>>, kind: string): Map<string,
   let m = all.get(kind);
   if (!m) all.set(kind, (m = new Map()));
   return m;
-}
-
-const memos = new Map<string, Map<string, { rev: number; value: unknown }>>();
-function memo<T>(kind: string, id: string, fn: () => T): T {
-  const byId = entries(memos, kind);
-  const m = byId.get(id);
-  const v = dataVersion();
-  if (m && m.rev === v) return m.value as T;
-  const value = fn();
-  byId.set(id, { rev: v, value });
-  return value;
 }
 
 const placesMemos = new Map<string, Map<string, { rev: number; value: unknown; at: number; routes?: number }>>();
@@ -240,7 +234,7 @@ export function resolveTokens(text: string, network: P.Network): string {
     .replace(/<@&[^>\s]+>/g, '@role')
     .replace(/<@!?([^>\s]+)>/g, (_, id) => {
       const hid = db.identityByNative.get(`${network}:${id}`);
-      return '@' + (hid ? (isSelfIdentity(hid) ? 'you' : authorName(hid)) : 'user');
+      return '@' + (hid ? authorName(hid) : 'user');
     })
     .replace(/<#([^>\s]+)>/g, (_, id) => {
       const c = convByNative(network, id);
@@ -305,9 +299,41 @@ export function personOf(identityId: string | null | undefined): P.PersonView | 
   return i?.personId ? (db.persons.get(i.personId) ?? null) : null;
 }
 
-/** Author label: the person's name when they are someone you know, else the network display name. */
+/** Your own person (per_self), when loaded. */
+function selfPerson(identityId?: string | null): P.PersonView | null {
+  if (db.selfPersonId) {
+    const p = db.persons.get(db.selfPersonId);
+    if (p) return p;
+  }
+  const p = identityId ? personOf(identityId) : null;
+  return p?.isSelf ? p : null;
+}
+
+/**
+ * How one of your own accounts is named across the app (docs/profile.md "How you appear"):
+ * `default` shows your default profile name; `both` adds the account's platform name as `sub` when they differ;
+ * `multi` shows your default name in single chats and platform names in multi-route chats (`multi = true`);
+ * `platform` shows each account's own name on its network.
+ */
+export function selfNameParts(identityId: string | null | undefined, multi = false): { name: string; sub?: string } {
+  const mode = untracked(selfNameMode);
+  const acct = identityId && db.identities.has(identityId) ? identityName(identityId) : null;
+  const def = selfPerson(identityId)?.name?.trim() || null;
+  if (mode === 'platform' || (mode === 'multi' && multi)) return { name: acct ?? def ?? 'You' };
+  if (!def) return { name: acct ?? 'You' };
+  if (mode === 'both' && acct && acct.toLowerCase() !== def.toLowerCase()) return { name: def, sub: acct };
+  return { name: def };
+}
+
+/** One-line label for one of your own accounts (e.g. "Robin" or "Robin (robin.alt)" in `both` mode). */
+export function selfName(identityId: string | null | undefined, multi = false): string {
+  const { name, sub } = selfNameParts(identityId, multi);
+  return sub ? `${name} (${sub})` : name;
+}
+
+/** Author label: your self display name for your own accounts, the person's name when known, else the network display name. */
 export function authorName(identityId: string | null | undefined): string {
-  if (isSelfIdentity(identityId)) return 'You';
+  if (isSelfIdentity(identityId)) return selfName(identityId);
   const p = personOf(identityId);
   return p && !p.isSelf ? p.name : identityName(identityId);
 }
@@ -315,12 +341,13 @@ export function authorName(identityId: string | null | undefined): string {
 /**
  * The face an account's author is shown by (docs/chats.md, Names): their person's picture, else the account's own,
  * with `id` for the initials' colour (the person's, so every account of theirs has one) and the network the picture
- * came from. Your own accounts are shown as themselves.
+ * came from. Your own accounts follow your selfPicture setting (default profile picture, or each account's own).
  */
 export function faceOf(identityId: string | null | undefined): { id: string; url: string | null; network: P.Network | null } {
   const i = identityId ? db.identities.get(identityId) : undefined;
-  const p = personOf(identityId);
-  if (!p || p.isSelf || !p.avatar) return { id: p && !p.isSelf ? p.id : (identityId ?? ''), url: i?.avatar ?? null, network: i?.avatar ? i.network : null };
+  const p = personOf(identityId) ?? (isSelfIdentity(identityId) ? selfPerson() : null);
+  const usePerson = !!p && (!p.isSelf || untracked(selfPictureMode) === 'default');
+  if (!usePerson || !p.avatar) return { id: usePerson ? p.id : (identityId ?? ''), url: i?.avatar ?? null, network: i?.avatar ? i.network : null };
   const theirs = p.identityIds.map((x) => db.identities.get(x));
   const from = theirs.find((x) => x?.avatar === p.avatar) ?? db.identities.get(p.faceId ?? p.identityIds[0]);
   return { id: p.id, url: p.avatar, network: from?.network ?? null };
@@ -963,21 +990,19 @@ const NATIVE_DEFAULT: Record<P.Shape, 'all' | 'mentions' | 'none'> = { direct: '
 export type Level = Exclude<P.NotifyLevel, 'smart'>;
 const rank = (l: Level) => ({ none: 0, digest: 1, mentions: 2, all: 3 })[l];
 
-/** Your rules that still mean something. */
-export const liveRules = () => placesMemo('liveRules', '', () => db.rules.filter((r): r is P.RuleView & { level: Level } => r.level !== 'smart'), keep);
+/** Your rules that still mean something, indexed by reference identity of `db.rules` (O(1) until rules change). */
+let rulesCache: { rules: P.RuleView[]; live: (P.RuleView & { level: Level })[]; map: Map<string, Map<string, Level>> } | null = null;
+function rulesIndex() {
+  if (rulesCache?.rules === db.rules) return rulesCache;
+  const live = db.rules.filter((r): r is P.RuleView & { level: Level } => r.level !== 'smart');
+  const map = new Map<string, Map<string, Level>>();
+  // Of two rules on one place, the later holds (as a Map made from them in order).
+  for (const r of live) entries(map, r.scope).set(r.target ?? '', r.level);
+  return (rulesCache = { rules: db.rules, live, map });
+}
+export const liveRules = () => rulesIndex().live;
 /** Your rules by scope, then by target ('' for none): no string made for each look (effectiveLevel looks up several). */
-const ruleMap = () =>
-  placesMemo(
-    'rules',
-    '',
-    () => {
-      const m = new Map<string, Map<string, Level>>();
-      // Of two rules on one place, the later holds (as a Map made from them in order).
-      for (const r of liveRules()) entries(m, r.scope).set(r.target ?? '', r.level);
-      return m;
-    },
-    keep,
-  );
+const ruleMap = () => rulesIndex().map;
 /** The rule set on this very place, person or keyword; null with none. */
 export const ruleOn = (scope: P.NotifyScope, target: string | null): Level | null => ruleMap().get(scope)?.get(target ?? '') ?? null;
 
@@ -1343,20 +1368,18 @@ export function annotateAccounts(network: P.Network): boolean {
   return accountsOf(network).length > 1;
 }
 
-let usual: { convs: number; accounts: number; by: Map<P.Network, string | null> } | null = null;
 /**
  * The account most of a network's chats come through: the one its dots leave out, so a second account (a test one, an
  * alt) marks only the chats it is in. Counted again when chats or accounts come or go.
  */
 export function usualAccount(network: P.Network): string | null {
-  if (!usual || usual.convs !== db.conversations.size || usual.accounts !== db.accounts.size) usual = { convs: db.conversations.size, accounts: db.accounts.size, by: new Map() };
-  if (usual.by.has(network)) return usual.by.get(network)!;
-  const counts = new Map<string, number>();
-  for (const c of db.conversations.values()) if (c.network === network) for (const v of c.vantages) counts.set(v.accountId, (counts.get(v.accountId) ?? 0) + 1);
-  let best: string | null = null;
-  for (const a of accountsOf(network)) if (best === null || (counts.get(a.id) ?? 0) > (counts.get(best) ?? 0)) best = a.id;
-  usual.by.set(network, best);
-  return best;
+  return metaMemo('usual', network, () => {
+    const counts = new Map<string, number>();
+    for (const c of db.conversations.values()) if (c.network === network) for (const v of c.vantages) counts.set(v.accountId, (counts.get(v.accountId) ?? 0) + 1);
+    let best: string | null = null;
+    for (const a of accountsOf(network)) if (best === null || (counts.get(a.id) ?? 0) > (counts.get(best) ?? 0)) best = a.id;
+    return best;
+  });
 }
 
 // ------------------------------------------------------------------ inbox
@@ -1371,8 +1394,8 @@ interface InboxScore {
   reasons: string[];
   owedSince: number | null;
 }
-/** One row of the inbox: a conversation, or a thread of mail from a person (docs/mail.md, slice 8). */
-export type InboxRow = ConvInboxRow | MailInboxRow;
+/** One row of the inbox: a conversation, a thread of mail, an unread notice, an approval chat, or Requests. */
+export type InboxRow = ConvInboxRow | MailInboxRow | NoticeInboxRow | ApprovalInboxRow | RequestsInboxRow;
 export interface ConvInboxRow extends InboxScore {
   kind: 'conv';
   /** The conversation; for a chat of several routes, the one with the latest message (what a click opens). */
@@ -1395,15 +1418,37 @@ export interface MailInboxRow extends InboxScore {
   kind: 'mail';
   thread: P.MailThreadView;
 }
+export interface NoticeInboxRow extends InboxScore {
+  kind: 'notice';
+  notice: P.NoticeView;
+}
+export interface ApprovalInboxRow extends InboxScore {
+  kind: 'approval';
+  approvalChat: ApprovalChatSummary;
+}
+export interface RequestsInboxRow extends InboxScore {
+  kind: 'requests';
+  summary: RequestsChatSummary;
+}
 
 /** A conversation row's conversations: its one, every route of a chat, or a channel's and its threads'. */
 export const rowConvs = (r: ConvInboxRow) => r.chat?.routes ?? r.channel?.parts ?? [r.conv];
 /** The latest message of a row, anyone's (a channel's row: of its threads that are not muted, while there are some). */
-export const rowLast = (r: InboxRow) => (r.kind === 'conv' ? (r.channel?.last ?? r.conv.lastMessageAt ?? 0) : r.thread.lastAt);
-/** One other person: a DM, or a mail thread between you and one other. */
-export const rowDirect = (r: InboxRow) => (r.kind === 'conv' ? r.conv.shape === 'direct' : r.thread.participants <= 2);
+export const rowLast = (r: InboxRow) =>
+  r.kind === 'conv'
+    ? (r.channel?.last ?? r.conv.lastMessageAt ?? 0)
+    : r.kind === 'mail'
+      ? r.thread.lastAt
+      : r.kind === 'approval'
+        ? r.approvalChat.lastAt
+        : r.kind === 'requests'
+          ? r.summary.lastAt
+          : r.notice.at;
+/** One other person: a DM, a mail thread between you and one other, an approval chat (Alerts, Accounts), or Requests. */
+export const rowDirect = (r: InboxRow) =>
+  r.kind === 'conv' ? r.conv.shape === 'direct' : r.kind === 'mail' ? r.thread.participants <= 2 : r.kind === 'approval' || r.kind === 'requests';
 /** Muted here or on its network: below everything else. Notes to self notify nobody, which is not the same. */
-export const rowMuted = (r: InboxRow) => (r.kind === 'conv' ? r.conv.shape !== 'self' && rowConvs(r).every((c) => unreadOf(c).muted) : r.thread.muted);
+export const rowMuted = (r: InboxRow) => (r.kind === 'conv' ? r.conv.shape !== 'self' && rowConvs(r).every((c) => unreadOf(c).muted) : r.kind === 'mail' ? r.thread.muted : false);
 
 /** DMs, group chats, notes to self and rooms outside a space are always in the inbox; anything else only while the hub lists it. */
 const inboxShape = (c: P.ConversationView) => c.shape === 'direct' || c.shape === 'group' || c.shape === 'self' || (c.shape === 'channel' && !c.spaceIds.length);
@@ -1463,14 +1508,22 @@ const hasThreads = (c: P.ConversationView) => c.shape !== 'direct' && c.shape !=
  * this is one pass, once per change.
  */
 export function unreadThreadsOf(channelId: string): P.ConversationView[] {
-  return memo('ut', channelId, () => {
-    const out: P.ConversationView[] = [];
-    for (const id of db.threads.get(channelId) ?? []) {
-      const t = db.conversations.get(id);
-      if (t && t.vantages.some((v) => v.unread || v.mentions) && visibleConv(t)) out.push(t);
-    }
-    return out;
-  });
+  return placesMemo(
+    'ut',
+    channelId,
+    () => {
+      const out: P.ConversationView[] = [];
+      for (const id of db.threads.get(channelId) ?? []) {
+        const t = db.conversations.get(id);
+        if (t && t.vantages.some((v) => v.unread || v.mentions) && visibleConv(t)) out.push(t);
+      }
+      return out;
+    },
+    (prev, ids) => {
+      for (const id of ids) if (db.conversations.get(id)?.parentId === channelId) return undefined;
+      return prev;
+    },
+  );
 }
 
 /**
@@ -1561,21 +1614,97 @@ function groupRows(rows: BaseRow[]): ConvInboxRow[] {
 /** Mail threads the hub lists in the inbox (`AttentionView.kind` 'mail'), with the thread the page holds. */
 const mailRows = (): MailInboxRow[] => mailInboxRows(db.attention.values(), db.mail).map((r) => ({ kind: 'mail', ...r }));
 
-let mailMemo: { data: number; mail: number; rows: InboxRow[]; waiting: boolean } | null = null;
+let lastMissingNotices = '';
+/** Unread notices the hub lists in the unified inbox (`AttentionView.kind` 'notice'), matched against `noticesPage`. */
+function noticeRows(): NoticeInboxRow[] {
+  const page = noticesPage.peek();
+  const byId = page ? new Map(page.items.map((n) => [n.id, n])) : null;
+  const out: NoticeInboxRow[] = [];
+  const missing: string[] = [];
+  for (const a of db.attention.values()) {
+    if (a.kind !== 'notice') continue;
+    const n = byId?.get(a.id);
+    if (n && n.unread) out.push({ kind: 'notice', key: n.id, notice: n, score: a.score, needs: a.needs, reasons: a.reasons, owedSince: null });
+    else if (!n) missing.push(a.id);
+  }
+  if (missing.length && typeof window !== 'undefined') {
+    const key = missing.sort().join(',');
+    if (key !== lastMissingNotices) {
+      lastMissingNotices = key;
+      void loadNotices();
+    }
+  } else if (!missing.length) {
+    lastMissingNotices = '';
+  }
+  return out;
+}
+
+function approvalRows(): ApprovalInboxRow[] {
+  const list = approvalChats.peek();
+  if (!list.length) return [];
+  const now = Date.now();
+  return list.map((c) => {
+    const ageDays = Math.max(0, (now - c.lastAt) / 86_400_000);
+    const decay = 2 ** (-ageDays / 3);
+    const score = c.waiting > 0 ? 72 + Math.min(8, c.waiting * 2) : c.unread > 0 ? 38 * (0.4 + 0.6 * decay) : 14 * decay;
+    const reasons = c.waiting > 0 ? [`${c.waiting} approval${c.waiting === 1 ? '' : 's'} waiting`] : c.unread > 0 ? [`${c.unread} unread`] : [`Recent ${c.name.toLowerCase()}`];
+    return {
+      kind: 'approval',
+      key: c.id,
+      approvalChat: c,
+      score: Math.round(score * 10) / 10,
+      needs: c.waiting > 0 || c.unread > 0,
+      reasons,
+      owedSince: c.waiting > 0 ? c.lastAt : null,
+    };
+  });
+}
+
+function requestsInboxRows(): RequestsInboxRow[] {
+  const summary = requestsChatSummary(db.requests, requestSummary.peek(), (id) => (id ? identityName(id) : 'Someone'));
+  if (!summary) return [];
+  const ageDays = Math.max(0, (Date.now() - summary.lastAt) / 86_400_000);
+  const decay = 2 ** (-ageDays / 3);
+  const score = summary.waiting > 0 ? 68 + Math.min(8, summary.waiting * 2) : 14 * decay;
+  const reasons =
+    summary.waiting > 0
+      ? [`${summary.waiting} request${summary.waiting === 1 ? '' : 's'} waiting`]
+      : [summary.spam > 0 ? `${summary.spam} filed as spam` : 'Recent requests'];
+  return [
+    {
+      kind: 'requests',
+      key: 'requests',
+      summary,
+      score: Math.round(score * 10) / 10,
+      needs: summary.waiting > 0,
+      reasons,
+      owedSince: summary.lastWaitingAt,
+    },
+  ];
+}
+
+let mailMemo: { places: number; mail: number; rows: InboxRow[]; waiting: boolean } | null = null;
 /** Every inbox row, in no particular order: arrange it with inbox.ts. A hidden group only shows while it needs you. */
 export function inboxRows(): InboxRow[] {
   const convs = convRows();
-  if (!db.mail.accounts.size) return convs;
-  // Mail moves on its own version (versions.ts): the rows are made again when either moved.
-  const data = dataVersion();
-  const mail = mailDataVersion();
-  if (mailMemo?.data !== data || mailMemo.mail !== mail) {
-    const rows = mailRows();
-    let scored = 0;
-    for (const a of db.attention.values()) if (a.kind === 'mail') scored++;
-    mailMemo = { data, mail, rows: foldMailIntoChats(convs, rows), waiting: scored > rows.length };
+  let base: InboxRow[] = convs;
+  if (db.mail.accounts.size) {
+    // Mail moves on its own version (versions.ts): the rows are made again when either places or mail moved.
+    const places = placesDataVersion();
+    const mail = mailDataVersion();
+    if (mailMemo?.places !== places || mailMemo.mail !== mail) {
+      const rows = mailRows();
+      let scored = 0;
+      for (const a of db.attention.values()) if (a.kind === 'mail') scored++;
+      mailMemo = { places, mail, rows: foldMailIntoChats(convs, rows), waiting: scored > rows.length };
+    }
+    base = mailMemo.rows;
   }
-  return mailMemo.rows;
+  const notices = noticeRows();
+  const approvals = approvalRows();
+  const reqs = requestsInboxRows();
+  if (!notices.length && !approvals.length && !reqs.length) return base;
+  return [...base, ...notices, ...approvals, ...reqs];
 }
 
 /**
@@ -1646,9 +1775,12 @@ export function mailRowsWaiting(): boolean {
   return !!db.mail.accounts.size && !!mailMemo?.waiting;
 }
 
+let attentionAccounts: { v: number; list: P.AccountView[] } | null = null;
 /** Accounts that need you to act (a QR to scan, a login): the rows above the conversations. */
 export function accountsNeedingYou(): P.AccountView[] {
-  return placesMemo('accountsNeedingYou', '', () => [...db.accounts.values()].filter((a) => a.attention && visibleAccount(a.id)), keep);
+  const v = accountsDataVersion();
+  if (attentionAccounts?.v !== v) attentionAccounts = { v, list: [...db.accounts.values()].filter((a) => a.attention && visibleAccount(a.id)) };
+  return attentionAccounts.list;
 }
 
 /** A triaged message you have not read: its conversation has unread messages, and you last read it before this one. */
@@ -1666,19 +1798,25 @@ function mailUnread(m: P.MailTriageItem): boolean {
 /** A board card you have not read, chat or mail. */
 export const boardUnread = (m: BoardItem) => (isMailItem(m) ? mailUnread(m) : messageUnread(m));
 
+let boardCache: { inbox: P.MessageView[]; mailTriage: P.MailTriageItem[]; places: number; mail: number; value: Board } | null = null;
 /** How it sorts' lists and counts (board.ts), for what is shown here: chat's messages and mail's. */
 export function board(): Board {
-  return memo('board', '', () =>
-    triageBoard<BoardItem>([...inbox.value, ...mailTriage.value], {
-      now: Date.now(),
-      shown: (m) => {
-        if (isMailItem(m)) return db.mail.accounts.has(m.accountId);
-        const c = db.conversations.get(m.conversationId);
-        return !!c && visibleConv(c);
-      },
-      unread: boardUnread,
-    }),
-  );
+  const inb = inbox.value;
+  const mt = mailTriage.value;
+  const pv = placesDataVersion();
+  const mv = mailDataVersion();
+  if (boardCache && boardCache.inbox === inb && boardCache.mailTriage === mt && boardCache.places === pv && boardCache.mail === mv) return boardCache.value;
+  const value = triageBoard<BoardItem>([...inb, ...mt], {
+    now: Date.now(),
+    shown: (m) => {
+      if (isMailItem(m)) return db.mail.accounts.has(m.accountId);
+      const c = db.conversations.get(m.conversationId);
+      return !!c && visibleConv(c);
+    },
+    unread: boardUnread,
+  });
+  boardCache = { inbox: inb, mailTriage: mt, places: pv, mail: mv, value };
+  return value;
 }
 
 /** Alerts and Conversation messages of the last week you have not read yet: the inbox button's count. The list does not count. */

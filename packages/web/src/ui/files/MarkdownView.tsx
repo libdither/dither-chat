@@ -10,6 +10,7 @@ import type { FileViewProps } from '../Viewer.tsx';
 import { highlight, toLines } from './highlight.ts';
 import { Failed, Partial, useText, Waiting } from './load.tsx';
 import { Code } from './TextView.tsx';
+import './MarkdownView.css';
 
 export default function MarkdownView({ att, info }: FileViewProps) {
   const t = useText(att.url, info?.encoding);

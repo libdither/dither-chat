@@ -1,8 +1,8 @@
 # The Android app
 
 `apps/android` is a small native shell around the same web app the hub serves. It exists for what a browser tab
-does badly on Android: starting fast, asking for permissions, keeping a call alive with the screen off, and push.
-The release APK is about 250 KB.
+does badly on Android: starting fast, asking for permissions, keeping a call alive with the screen off, native CameraX
+capture, and push. The release APK is about 2.3 MB.
 
 ## Design
 
@@ -18,6 +18,7 @@ Around the WebView:
 | Need | How |
 |---|---|
 | Microphone, camera | `WebChromeClient.onPermissionRequest`, only for the hub's origin, mapped to `RECORD_AUDIO` / `CAMERA` runtime permissions, asked when the page asks |
+| Native camera | `Camera.kt`: CameraX + CameraX Extensions (`PreviewView` in `TextureView` mode) mounted behind the transparent WebView, controlled over the bridge (`camera.*`, lazy `ui/NativeCamera.tsx`). Full-res stills, hardware video with pause/snapshot, zoom/lenses, tap-to-focus/exposure, Night/Portrait/HDR/Auto extensions, Ultra HDR where supported, volume-key shutter, saves full-EXIF `IMG_*`/`VID_*` to `DCIM/Camera`, plus one-tap jump to the system camera app with auto-attach on return ([uploads.md](uploads.md#on-a-phone)) |
 | Attachments | `onShowFileChooser` with the system picker, several files where the page allows it. Photos and videos open the system photo picker (Android 13+), and `capture` the camera app writing to a file of the app's own when the camera is allowed ([uploads.md](uploads.md#on-a-phone)) |
 | Links | Anything that is not the app's own page (other sites, downloads from elsewhere) opens in the system browser |
 | Photos and files | The message box's panel shows the phone's gallery and folders itself (`Device.kt`; [uploads.md](uploads.md), "The panel"): lists over the bridge, bytes at a private path under the hub's origin that the WebView answers before the network |
@@ -26,7 +27,7 @@ Around the WebView:
 | Launch | Theme, splash and WebView background are the page's own colour (`#14151b`, or the light theme's after the page reports it), so there is no white flash |
 | System bars | Edge to edge; the bars are padding around the WebView, and so is the keyboard for a page that doesn't keep its room itself (below) |
 | Keyboard | A page that says it keeps the keyboard's room (`{ t: 'keyboard', page: true }`, after `info` lists `keyboard`) gets the WebView's whole height, and the keyboard's height over the navigation bar on every frame of its slide (`{ t: 'ime', h, done }`, from a `WindowInsetsAnimation` callback; Android 11+). The page then sizes itself to what the keyboard leaves, so the message box rides on the keyboard, and a panel can take the keyboard's place without the box moving ([phone.md](phone.md), "The keyboard and the panel"). Each new page starts with the app making room, until it says so again |
-| Bridge | `WebViewCompat.addWebMessageListener` named `DitherAndroid`, with an allowed-origin rule of the hub's origin only, so no other page, frame or redirect target can post to it. Page side: `packages/web/src/android.ts` |
+| Bridge | `WebViewCompat.addWebMessageListener` named `DitherAndroid`, with an allowed-origin rule of the hub's origin only, so no other page, frame or redirect target can post to it. Page side: `packages/web/src/android.ts`. Request/reply RPCs (`audio.get`, `audio.set`, `push.status`, `push.register`, `upload.status`, `device.media`, `device.files`, `crashes.list`, `crashes.done`) correlate replies by a monotonic `rid` echoed back by `Bridge.kt` (`Push.kt` queues overlapping `push.register` `rid`s so concurrent calls do not time out). Legacy APKs that omit `rid` remain supported on `ask()`, but once the app advertises `crashes.done` in `info.opens` (or echoes `rid`), rid-less broadcasts no longer settle pending `ask()` calls |
 | Calls | `CallService`: a foreground service while the page says a call is live (`phoneCall`, and `microphone` once the microphone is allowed: [The call service](#the-call-service)), with an ongoing notification (Hang up, Mute, Audio route) |
 | Playing in the background | `MediaService`: a `mediaPlayback` foreground service while the page plays a voice message or a sound file, with a media notification and session (play and pause, the position, Close, the lock screen, a headset's button). See [Playing in the background](#playing-in-the-background) |
 | Audio route | `AudioManager.setCommunicationDevice` (Android 12+: speaker, earpiece, Bluetooth, wired, USB); speaker or earpiece before that. The notification's Audio button cycles; the call UI's speaker button uses `android.setAudioRoute()`. On the earpiece a proximity wake lock turns the screen off at the ear |
@@ -146,12 +147,27 @@ in the background with the screen off, the headset's pause and play, Close, the 
 ## Crashes
 
 `Crashes.kt` keeps what took the app down for the hub's `traces/errors.ndjson` (docs/tracing.md, "Errors"), where the
-bug watch sees it. A crash ends the process before anything can be sent, so it is written to `files/crashes.json`
-(an uncaught exception's class, message and frames), and handed to the next page that says hello, which posts each
-report to `/api/errors` as app `android`, `where` `/android/...`. Also kept: exits Android recorded since the last
-look (ANR, native crash, initialization failure, excessive resource use; Android 11+), the page's renderer crashing
-(not Android reclaiming it), and errors the app caught on purpose that should not happen (the call service refused).
-At most 20 wait at a time.
+bug watch sees it. A crash ends the process before anything can be sent, so it is written atomically to
+`files/crashes.json` (an uncaught exception's class, message and frames, each with a stable `id`), and handed to the next
+page that says hello, which posts each report to `/api/errors` as app `android`, `where` `/android/...`. Also kept:
+exits Android recorded since the last look (ANR, native crash, initialization failure, excessive resource use; Android
+11+), the page's renderer crashing (not Android reclaiming it), and errors the app caught on purpose that should not
+happen (the call service refused). At most 20 wait at a time.
+
+Deletion uses a negotiated two-phase handshake so crashes are not lost on an offline start or mid-upload crash, while
+staying backwards-compatible across skewed APK and web builds:
+
+- **Negotiation (`crashAck: 1`):** the web page sends `{ t: 'hello', crashAck: 1 }` and the app advertises `crashes.done`
+  in `info.opens`. When `hello` declares `crashAck >= 1`, `Bridge.kt` reads `files/crashes.json` non-destructively via
+  `Crashes.list()` and keeps each entry on disk until the page sends `{ t: 'crashes.done', ids }` for crashes accepted by
+  the hub (`2xx`) or permanently rejected (`4xx` other than `429`). Crashes that fail with network errors, `5xx`, or
+  `429` stay persisted for the next start.
+- **Explicit inspection (`crashes.list`):** the page can also request waiting crashes on demand with `{ t: 'crashes.list', rid }`,
+  receiving a `rid`-correlated `{ t: 'crashes', rid, list }` reply without triggering duplicate auto-uploads, and later
+  acknowledge IDs with `{ t: 'crashes.done', ids }`.
+- **Legacy fallback:** if an older web page omits `crashAck` in `hello`, `Bridge.kt` falls back to legacy destructive
+  `Crashes.take()` so the older page does not re-upload the same crashes in a loop. Conversely, when a newer web page
+  talks to an older APK (whose crash entries carry no `id`), it uploads them without sending `crashes.done`.
 
 ## Push
 
@@ -398,15 +414,23 @@ These live in the web app, so the PWA gets them too.
    sight, and after the reload the new worker serves its own cache. A new deploy shows up one start later (or at
    the bar), not on the first start after it.
 
-   The worker keeps the whole build: every file vite writes but the source maps, lazy chunks and workers included
-   (about 4.3 MB, 1.3 MB as zstd, of which the PDF viewer's worker is 1.3 MB, 0.4 MB as zstd), and the icons `index.html` names
-   (`vite.config.ts` lists them in `sw.js`). A new build's worker copies each hashed file (`/assets/`) that the
-   old build's cache holds instead of downloading it, since a hashed name never changes content, so a deploy
-   downloads only the files that changed; `index.html`, the manifest and the icons are fetched fresh. The old cache
-   goes only once the new one is whole: an install that cannot get a file fails, and the build in use stays. Before
-   2026-11-17 it kept only the entry chunk, what it imports itself and the CSS, and old caches went at each deploy, so
-   the first start after one with the hub out of reach and the HTTP cache cold (a WebView's is small) stayed on the
-   logo for good. `scripts/check-offline.ts` checks this in CI ([testing.md](testing.md#startup)).
+   The worker uses two-tier precaching (`vite.config.ts` stamps `PRECACHE` and `LAZY` in `sw.js`): on `install` it
+   atomically precaches only the **critical app shell** (`index.html`, `manifest.webmanifest`, icons, entry/startup JS
+   and CSS, `Timeline` plus its non-heavy dynamic imports for reading/replying in chats, `prefetch`, and the
+   picture-send path `pack*`/`pack.worker*`/`jpegtran*.wasm` — ~1.8 MB raw, ~547 KB gzip) into `dither-shell-<build>`,
+   so booting the app and reading, replying, or queuing photos offline works immediately on the first start after a
+   deploy without blocking SW install or update on heavy optional libraries (`pdf.worker`, `PdfView`, TipTap,
+   CodeMirror, noVNC, Lottie, jsQR, emoji catalog) or lazy panes/routes. Remaining built assets (`__LAZY__`) load
+   cache-first into a per-build runtime cache (`dither-assets-<build>`) on demand AND fill via a non-blocking
+   background pass after `activate` in bounded batches (concurrency 4, skipping already-cached entries and silently
+   ignoring offline/network failures to retry on reconnect or demand). Once online briefly after activation, the SW
+   holds the full build so unvisited lazy screens work offline and on stale tabs after a later deploy.
+   On deploy, unchanged hashed shell files are copied locally from older `dither-shell-*` or `dither-assets-*` caches
+   while `index.html`, the manifest and icons are fetched fresh; already-cached unchanged lazy chunks are carried
+   forward locally from both older `dither-assets-*` and `dither-shell-*` caches on `install` and once more on
+   `activate` (preserving lazy chunks fetched while the new worker was waiting) before older caches are deleted. An
+   install that cannot get a critical shell file fails and keeps the build in use; `scripts/check-offline.ts` checks
+   both tiers in CI ([testing.md](testing.md#startup)).
 
    If the app's script or one it imports still cannot load, `index.html` does not leave the logo up for good: it
    asks the hub (`/api/health`) again when the network comes back and after 1 s, then twice as long each time up to
@@ -652,13 +676,13 @@ for an idle screen, and a call's notification redraws its timer every second. It
 `am instrument` restarts the package it targets, which would end the call. Build it with
 `./gradlew :uitest:assembleDebug :uitest:assembleDebugAndroidTest`; the run installs it (`--uitest <outputs dir>`).
 
-`scripts/verify-call-pair.ts` calls between two devices on a hub with real accounts (a lab hub), each a computer
+`scripts/manual/verify-call-pair.ts` calls between two devices on a hub with real accounts (a lab hub), each a computer
 (headless Chromium) or the emulator: the caller presses Call, the other rings (the ring card, or the phone's
 notification, answered from the shade) or joins the voice channel, and it checks both are in, hear each other, the
 ring stopped, and hanging up (from the shade on the phone) ends the call on the hub.
 
 ```sh
-bun scripts/verify-call-pair.ts <hub> --conversation <id> --caller <account>@phone --callee <account>@computer \
+bun scripts/manual/verify-call-pair.ts <hub> --conversation <id> --caller <account>@phone --callee <account>@computer \
   [--mode bridge|direct] [--wav-callee speech.wav] --serial emulator-5584
 ```
 
@@ -679,7 +703,7 @@ at all, so they don't decide it.
   picks from a menu with a headset too; the notification still has one button that cycles.
 - Calls in the app run end to end on the emulator against the demo call room (bridge mode, [Testing
   calls](#testing-calls)), rings included; direct mode and Discord calls between the app and a computer are checked by
-  hand with `verify-call-pair.ts` on a lab hub. Audio routing has only been seen on the emulator, which offers a
+  hand with `scripts/manual/verify-call-pair.ts` on a lab hub. Audio routing has only been seen on the emulator, which offers a
   speaker and nothing else.
 - Not tried on a physical phone.
 - Notifications were checked on Android 15 only: not on 10 and 11, and not on Android 16, whose rules for bundling

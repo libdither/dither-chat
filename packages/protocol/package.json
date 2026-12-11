@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./runtime": "./src/runtime.ts",
+    "./validate": "./src/validate.ts",
     "./ids": "./src/ids.ts",
     "./folderplan": "./src/folderplan.ts",
     "./compose": "./src/compose.ts",
@@ -14,7 +16,8 @@
     "./client": "./src/adapter-client.ts",
     "./secret-file": "./src/secret-file.ts",
     "./mail-markdown": "./src/mail-markdown.ts",
-    "./scorecard": "./src/scorecard.ts"
+    "./scorecard": "./src/scorecard.ts",
+    "./schedule": "./src/schedule.ts"
   },
   "dependencies": {
     "marked": "^18.1.3"

@@ -7,7 +7,7 @@ import { createPortal } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { ago, fullTime } from '../format.ts';
-import { useLayer } from '../phone.ts';
+import { isTopLayer, useLayer } from '../phone.ts';
 import { authorName } from '../model.ts';
 import { api, metaRev, toast } from '../state.ts';
 import { Icon } from './icons.tsx';
@@ -85,12 +85,12 @@ function StoryViewer({ list, at, setAt, onSeen, onClose }: { list: P.StoryView[]
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  useLayer(onClose);
+  const layerId = useLayer(onClose);
   useLayoutEffect(() => {
     const k = (e: KeyboardEvent) => {
+      if (!isTopLayer(layerId.current)) return;
       if (document.activeElement === input.current) return;
-      if (e.key === 'Escape') (e.preventDefault(), onClose());
-      else if (e.key === 'ArrowRight' && at < list.length - 1) setAt(at + 1);
+      if (e.key === 'ArrowRight' && at < list.length - 1) setAt(at + 1);
       else if (e.key === 'ArrowLeft' && at > 0) setAt(at - 1);
     };
     window.addEventListener('keydown', k);

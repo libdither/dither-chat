@@ -6,6 +6,7 @@
  *                                [--title <text>] [--env KEY=VALUE]... [--no-verify]
  *                                [--publish --slug <slug> [--about <text>] [--dry-run]]
  *   bun scripts/pr-demo.ts publish <dir> --slug <slug> [--about <text>] [--dry-run]
+ *   bun scripts/pr-demo.ts refresh-wrapper <dir> [dir2...]
  *
  * build: builds the web app with `--base ./` for `before` (at `git merge-base <base> HEAD` in a temp worktree) and
  * `after` (this checkout, into a temp output dir without touching `packages/web/dist`), harvests an ephemeral `--demo`
@@ -299,7 +300,281 @@ async function verifyStaticDemo(outDir: string, sides: DemoSide[]): Promise<void
       );
     }
     await Bun.sleep(500);
-    console.log(`  verified wrapper index.html (${sides.join(' + ')})`);
+    // Verify desktop monitor scaling: default full-screen preset (1440x900) scales cleanly in split view
+    // so both panes show real desktop layout (innerWidth 1440, not phone layout) without overflow.
+    const defaultVp = await page.eval<{ w: string; h: string; scale: number; innerW: number; wrapOverflow: number }>(`(() => {
+      const st = document.getElementById('stage');
+      const f = document.getElementById('frame-${sides[0]}');
+      const w = document.getElementById('wrap-${sides[0]}');
+      return {
+        w: st?.dataset.viewportW || '',
+        h: st?.dataset.viewportH || '',
+        scale: Number(st?.dataset.scale || '0'),
+        innerW: f?.contentWindow?.innerWidth || 0,
+        wrapOverflow: w ? Math.max(w.scrollWidth - w.clientWidth, w.scrollHeight - w.clientHeight) : -1,
+      };
+    })()`);
+    if (defaultVp.w !== '1440' || defaultVp.h !== '900' || defaultVp.innerW !== 1440 || !(defaultVp.scale > 0.2 && defaultVp.scale <= 1) || defaultVp.wrapOverflow > 2) {
+      throw new Error(`wrapper: unexpected default desktop scaling state: ${JSON.stringify(defaultVp)}`);
+    }
+    // Switch to Half screen (960x1020) and Phone (390x844), verifying virtual innerWidth and scaling update cleanly.
+    await page.eval(`document.querySelector('[data-vp-group="half"]').click()`);
+    await page.until(`document.getElementById('frame-${sides[0]}')?.contentWindow?.innerWidth === 960`, 5_000);
+    await page.eval(`document.querySelector('[data-vp-group="phone"]').click()`);
+    await page.until(`document.getElementById('frame-${sides[0]}')?.contentWindow?.innerWidth === 390`, 5_000);
+    await page.eval(`document.querySelector('[data-vp-group="full"]').click()`);
+    await page.until(`document.getElementById('frame-${sides[0]}')?.contentWindow?.innerWidth === 1440`, 5_000);
+    console.log(`  verified wrapper index.html (${sides.join(' + ')}, scaled ${defaultVp.w}x${defaultVp.h} @ ${Math.round(defaultVp.scale * 100)}%)`);
+
+    if (sides.includes('before') && sides.includes('after')) {
+      // Sync nav at phone width (<= 820px phone layout, exercising state.ts listUnder() replaceState+pushState):
+      // verify clicking a conversation in `before` syncs `after` with no hash-message ping-pong loop.
+      stage = 'wrapper-sync-nav';
+      await page.goto('about:blank');
+      await page.goto(`${srv.url}/?viewport=phone&route=%23%2Finbox`);
+      for (const side of ['before', 'after'] as const) {
+        await page.until(
+          `(() => {
+            const f = document.getElementById('frame-${side}');
+            try { return !!f?.contentDocument?.querySelector('.app') && !!f?.contentDocument?.querySelector('.sidebar .conv-row'); } catch { return false; }
+          })()`,
+          20_000,
+        );
+      }
+      await page.eval(`(() => {
+        window.__demoHashMsgs = [];
+        window.addEventListener('message', (ev) => {
+          if (ev.data && typeof ev.data === 'object' && ev.data.type === 'dither-demo:hash') {
+            window.__demoHashMsgs.push({ side: ev.data.side, hash: ev.data.hash });
+          }
+        });
+      })()`);
+      const clickedBefore = await page.eval<boolean>(`(() => {
+        const el = document.getElementById('frame-before')?.contentDocument?.querySelector('.sidebar .conv-row');
+        if (!el) return false;
+        el.click();
+        return true;
+      })()`);
+      if (!clickedBefore) throw new Error('wrapper-sync-nav: could not click .sidebar .conv-row in before');
+      await page.until(
+        `(() => {
+          const b = document.getElementById('frame-before');
+          const a = document.getElementById('frame-after');
+          try {
+            const bh = b?.contentWindow?.location.hash || '';
+            const ah = a?.contentWindow?.location.hash || '';
+            return bh.startsWith('#/inbox/c/') && bh === ah && !!a?.contentDocument?.querySelector('.timeline-scroll .msg');
+          } catch { return false; }
+        })()`,
+        15_000,
+      );
+      await Bun.sleep(300); // wall-clock: allow any postMessage ping-pong loop to surface
+      const syncState = await page.eval<{ count: number; msgs: { side: string; hash: string }[]; beforeHash: string; afterHash: string }>(`(() => ({
+        count: window.__demoHashMsgs.length,
+        msgs: window.__demoHashMsgs,
+        beforeHash: document.getElementById('frame-before').contentWindow.location.hash,
+        afterHash: document.getElementById('frame-after').contentWindow.location.hash,
+      }))()`);
+      if (!syncState.beforeHash.startsWith('#/inbox/c/') || syncState.beforeHash !== syncState.afterHash) {
+        throw new Error(`wrapper-sync-nav: expected matching #/inbox/c/... hashes, got before=${syncState.beforeHash} after=${syncState.afterHash}`);
+      }
+      if (syncState.count > 4) {
+        throw new Error(`wrapper-sync-nav: expected <= 4 dither-demo:hash messages (no ping-pong), got ${syncState.count}: ${JSON.stringify(syncState.msgs.slice(0, 10))}`);
+      }
+      console.log(`  verified Sync nav (${syncState.beforeHash}, ${syncState.count} hash msg)`);
+
+      // Sync nav OFF: navigate in `before`, assert `after` stays on the conversation, then re-check and assert snap.
+      stage = 'wrapper-sync-off';
+      const convHash = syncState.beforeHash;
+      const unchecked = await page.eval<boolean>(`(() => {
+        const cb = document.getElementById('sync-nav');
+        if (!cb) return false;
+        cb.click();
+        return !cb.checked;
+      })()`);
+      if (!unchecked) throw new Error('wrapper-sync-off: could not uncheck #sync-nav');
+      const clickedPeople = await page.eval<boolean>(`(() => {
+        const el = document.getElementById('frame-before')?.contentDocument?.querySelector('.rail button[data-track="people"], .rail button[aria-label="People"], .rail button[title="People"]');
+        if (!el) return false;
+        el.click();
+        return true;
+      })()`);
+      if (!clickedPeople) throw new Error('wrapper-sync-off: could not click People in before .rail');
+      await page.until(
+        `(() => {
+          try { return (document.getElementById('frame-before')?.contentWindow?.location.hash || '').startsWith('#/people'); } catch { return false; }
+        })()`,
+        15_000,
+      );
+      await Bun.sleep(200); // wall-clock: confirm unsynced pane does not receive delayed navigation
+      const offState = await page.eval<{ beforeHash: string; afterHash: string }>(`(() => ({
+        beforeHash: document.getElementById('frame-before').contentWindow.location.hash,
+        afterHash: document.getElementById('frame-after').contentWindow.location.hash,
+      }))()`);
+      if (!offState.beforeHash.startsWith('#/people')) {
+        throw new Error(`wrapper-sync-off: expected before to navigate to #/people, got ${offState.beforeHash}`);
+      }
+      if (offState.afterHash !== convHash) {
+        throw new Error(`wrapper-sync-off: expected after to stay at ${convHash}, got ${offState.afterHash}`);
+      }
+      const rechecked = await page.eval<boolean>(`(() => {
+        const cb = document.getElementById('sync-nav');
+        if (!cb) return false;
+        cb.click();
+        return cb.checked;
+      })()`);
+      if (!rechecked) throw new Error('wrapper-sync-off: could not re-check #sync-nav');
+      await page.until(
+        `(() => {
+          try {
+            const b = document.getElementById('frame-before')?.contentWindow?.location.hash || '';
+            const a = document.getElementById('frame-after')?.contentWindow?.location.hash || '';
+            return b.startsWith('#/people') && a === b;
+          } catch { return false; }
+        })()`,
+        15_000,
+      );
+      console.log(`  verified Sync nav OFF -> ON snap (${offState.beforeHash})`);
+
+      // Reset: verify clicking #btn-reset actually reloads both iframe documents (clears window sentinel).
+      stage = 'wrapper-reset';
+      await page.eval(`(() => {
+        document.getElementById('frame-before').contentWindow.__resetSentinel = 1;
+        document.getElementById('frame-after').contentWindow.__resetSentinel = 1;
+        document.getElementById('btn-reset').click();
+      })()`);
+      await page.until(
+        `(() => {
+          for (const side of ['before', 'after']) {
+            const f = document.getElementById('frame-' + side);
+            try {
+              if (!f?.contentWindow || f.contentWindow.__resetSentinel !== undefined) return false;
+              if (!f.contentDocument?.querySelector('.app')) return false;
+            } catch { return false; }
+          }
+          return true;
+        })()`,
+        20_000,
+      );
+      const openLinkCheck = await page.eval<{ beforeHasR: boolean; afterHasR: boolean }>(`(() => ({
+        beforeHasR: new URL(document.getElementById('open-before').href).searchParams.has('r'),
+        afterHasR: new URL(document.getElementById('open-after').href).searchParams.has('r'),
+      }))()`);
+      if (openLinkCheck.beforeHasR || openLinkCheck.afterHasR) {
+        throw new Error(`wrapper-reset: Open Before/After links should not carry ?r= param (${JSON.stringify(openLinkCheck)})`);
+      }
+      await Bun.sleep(300); // wall-clock: allow any post-reload fetches to settle
+      console.log('  verified Reset reloads both frames');
+
+      // Sync actions + Settings /api/arrange regression check:
+      // 1) Navigate to Settings via preset route button and verify real trusted click on "Pictures in chats"
+      //    mirrors to the sibling pane, and selecting an option saves PATCH /api/arrange without crashing.
+      // 2) Inject an After-only button and verify clicking it skips cleanly on Before without errors.
+      stage = 'wrapper-sync-actions';
+      await page.eval(`(() => {
+        const btn = [...document.querySelectorAll('.route-btn')].find((b) => b.dataset.hash === '#/settings');
+        if (btn) btn.click();
+        else {
+          document.getElementById('frame-before').contentWindow.postMessage({ type: 'dither-demo:set-hash', hash: '#/settings' }, '*');
+          document.getElementById('frame-after').contentWindow.postMessage({ type: 'dither-demo:set-hash', hash: '#/settings' }, '*');
+        }
+      })()`);
+      await page.until(
+        `(() => {
+          const b = document.getElementById('frame-before')?.contentDocument?.querySelector('[data-track="settings: pictures"]');
+          const a = document.getElementById('frame-after')?.contentDocument?.querySelector('[data-track="settings: pictures"]');
+          return !!b && !!a;
+        })()`,
+        15_000,
+      );
+      const beforePicPt = await page.eval<{ x: number; y: number } | null>(`(() => {
+        const fr = document.getElementById('frame-before');
+        const el = fr?.contentDocument?.querySelector('[data-track="settings: pictures"]');
+        if (!fr || !el) return null;
+        el.scrollIntoView({ block: 'center' });
+        const frRect = fr.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        const scale = frRect.width / (fr.offsetWidth || frRect.width);
+        return {
+          x: Math.round(frRect.left + (elRect.left + elRect.width / 2) * scale),
+          y: Math.round(frRect.top + (elRect.top + elRect.height / 2) * scale),
+        };
+      })()`);
+      if (!beforePicPt) throw new Error('wrapper-sync-actions: could not locate Pictures picker in before');
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: beforePicPt.x, y: beforePicPt.y });
+      await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: beforePicPt.x, y: beforePicPt.y, button: 'left', clickCount: 1 });
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: beforePicPt.x, y: beforePicPt.y, button: 'left', clickCount: 1 });
+      await page.until(
+        `(() => {
+          const bPop = document.getElementById('frame-before')?.contentDocument?.querySelector('.kit-pop, [role="listbox"]');
+          const aPop = document.getElementById('frame-after')?.contentDocument?.querySelector('.kit-pop, [role="listbox"]');
+          return !!bPop && !!aPop;
+        })()`,
+        5_000,
+      );
+      // Select a different option on Before via trusted click -> verifies BOTH PATCH /api/arrange (no sort crash)
+      // and synced option selection on After.
+      const beforeOptPt = await page.eval<{ x: number; y: number } | null>(`(() => {
+        const fr = document.getElementById('frame-before');
+        const opts = [...(fr?.contentDocument?.querySelectorAll('.kit-pop [role="option"], [role="listbox"] [role="option"]') ?? [])];
+        const opt = opts.find((o) => o.getAttribute('aria-selected') !== 'true') ?? opts[0];
+        if (!fr || !opt) return null;
+        const frRect = fr.getBoundingClientRect();
+        const optRect = opt.getBoundingClientRect();
+        const scale = frRect.width / (fr.offsetWidth || frRect.width);
+        return {
+          x: Math.round(frRect.left + (optRect.left + optRect.width / 2) * scale),
+          y: Math.round(frRect.top + (optRect.top + optRect.height / 2) * scale),
+        };
+      })()`);
+      if (!beforeOptPt) throw new Error('wrapper-sync-actions: could not locate picker option in before');
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: beforeOptPt.x, y: beforeOptPt.y });
+      await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: beforeOptPt.x, y: beforeOptPt.y, button: 'left', clickCount: 1 });
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: beforeOptPt.x, y: beforeOptPt.y, button: 'left', clickCount: 1 });
+      await page.until(
+        `(() => {
+          const bPop = document.getElementById('frame-before')?.contentDocument?.querySelector('.kit-pop, [role="listbox"]');
+          const aPop = document.getElementById('frame-after')?.contentDocument?.querySelector('.kit-pop, [role="listbox"]');
+          return !bPop && !aPop;
+        })()`,
+        5_000,
+      );
+      const arrangeOk = await page.eval<boolean>(`(() => {
+        const bText = document.getElementById('frame-before')?.contentDocument?.body?.textContent ?? '';
+        const aText = document.getElementById('frame-after')?.contentDocument?.body?.textContent ?? '';
+        return !bText.includes('Something went wrong') && !aText.includes('Something went wrong');
+      })()`);
+      if (!arrangeOk) throw new Error('wrapper-sync-actions: changing Pictures in Settings crashed an iframe');
+
+      // Divergent control safe-skip: click a button that exists ONLY in After -> Before skips gracefully and wrapper notes it.
+      const onlyAfterPt = await page.eval<{ x: number; y: number } | null>(`(() => {
+        const fr = document.getElementById('frame-after');
+        const doc = fr?.contentDocument;
+        if (!fr || !doc) return null;
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'After Only Action';
+        btn.style.cssText = 'position:fixed;top:12px;left:12px;z-index:99999;padding:8px 12px;';
+        doc.body.appendChild(btn);
+        const frRect = fr.getBoundingClientRect();
+        const r = btn.getBoundingClientRect();
+        const scale = frRect.width / (fr.offsetWidth || frRect.width);
+        return {
+          x: Math.round(frRect.left + (r.left + r.width / 2) * scale),
+          y: Math.round(frRect.top + (r.top + r.height / 2) * scale),
+        };
+      })()`);
+      if (onlyAfterPt) {
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: onlyAfterPt.x, y: onlyAfterPt.y });
+        await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: onlyAfterPt.x, y: onlyAfterPt.y, button: 'left', clickCount: 1 });
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: onlyAfterPt.x, y: onlyAfterPt.y, button: 'left', clickCount: 1 });
+        await page.until(
+          `(() => (document.getElementById('sync-note')?.textContent || '').includes('Not in Before: After Only Action'))()`,
+          5_000,
+        );
+      }
+      console.log('  verified Sync actions (picker open/select, PATCH /api/arrange, and divergent-control safe skip)');
+    }
   } finally {
     await browser.close();
     srv.stop();
@@ -308,6 +583,16 @@ async function verifyStaticDemo(outDir: string, sides: DemoSide[]): Promise<void
   if (problems.length) {
     throw new Error(`static demo verification failed with ${problems.length} problem(s):\n${problems.map((p) => `  - ${p}`).join('\n')}`);
   }
+}
+
+/** Replace an existing static demo bundle's root `index.html` with the latest `wrapper.html` without touching `before/`, `after/` or `meta.json`. */
+export function refreshWrapper(dir: string): string {
+  const absDir = resolve(dir);
+  const metaPath = join(absDir, 'meta.json');
+  if (!existsSync(metaPath)) throw new Error(`${absDir} has no meta.json (not a pr-demo bundle)`);
+  const target = join(absDir, 'index.html');
+  cpSync(join(STATIC_DEMO_DIR, 'wrapper.html'), target);
+  return target;
 }
 
 function publishDemo(dir: string, slug: string, opts: { about?: string; dryRun?: boolean }): void {
@@ -353,6 +638,48 @@ function publishDemo(dir: string, slug: string, opts: { about?: string; dryRun?:
   console.log(`\nFor the PR description (also in ${join(absDir, 'demo.md')}):\n\n${md}`);
 }
 
+/** Parse `build` subcommand CLI arguments. */
+export function parseBuildArgs(args: string[]) {
+  const rest = [...args];
+  const taking = (name: string) => {
+    const out: string[] = [];
+    for (let i; (i = rest.indexOf(`--${name}`)) >= 0; ) out.push(rest.splice(i, 2)[1] ?? '');
+    return out;
+  };
+  const flag = (name: string) => {
+    const idx = rest.indexOf(`--${name}`);
+    if (idx < 0) return false;
+    rest.splice(idx, 1);
+    return true;
+  };
+
+  const out = taking('out')[0];
+  const base = taking('base')[0] ?? 'origin/main';
+  const only = taking('only')[0] as DemoSide | undefined;
+  const scenario = taking('scenario')[0] ?? null;
+  const routesSpec = taking('routes')[0];
+  const prArg = taking('pr')[0];
+  const prNum = prArg ? Number(prArg) : undefined;
+  const titleArg = taking('title')[0];
+  const doPublish = flag('publish');
+  const slug = taking('slug')[0];
+  const about = taking('about')[0];
+  const dryRun = flag('dry-run');
+  const noVerify = flag('no-verify');
+  const extraEnv = Object.fromEntries(
+    taking('env').map((kv) => {
+      const eq = kv.indexOf('=');
+      return eq >= 0 ? [kv.slice(0, eq), kv.slice(eq + 1)] : [kv, '1'];
+    }),
+  );
+  if (only && only !== 'before' && only !== 'after') throw new Error('--only wants before or after');
+  if (doPublish && !slug) throw new Error('--publish requires --slug <slug>');
+  if (prNum !== undefined && (!Number.isInteger(prNum) || prNum < 1)) throw new Error('--pr wants a positive integer');
+  if (scenario) extraEnv.DITHER_DEMO_SCENARIO = scenario;
+
+  return { out, base, only, scenario, routesSpec, prNum, titleArg, doPublish, slug, about, dryRun, noVerify, extraEnv };
+}
+
 if (import.meta.main) {
   const [verb, ...rest] = process.argv.slice(2);
   const taking = (name: string) => {
@@ -379,37 +706,28 @@ if (import.meta.main) {
       process.exit(2);
     }
     publishDemo(dir, slug, { about, dryRun });
+  } else if (verb === 'refresh-wrapper') {
+    if (!rest.length) {
+      console.error('usage: bun scripts/pr-demo.ts refresh-wrapper <dir> [dir2...]');
+      process.exit(2);
+    }
+    for (const dir of rest) {
+      const updated = refreshWrapper(dir);
+      console.log(`refreshed ${updated}`);
+    }
   } else {
     console.error(
       'usage: bun scripts/pr-demo.ts build [--out <dir>] [--base origin/main] [--only before|after] [--scenario <list>] [--routes <hash1,hash2>] [--pr <number>] [--title <text>] [--env KEY=VALUE]... [--no-verify] [--publish --slug <slug> [--about <text>] [--dry-run]]\n' +
-        '       bun scripts/pr-demo.ts publish <dir> --slug <slug> [--about <text>] [--dry-run]',
+        '       bun scripts/pr-demo.ts publish <dir> --slug <slug> [--about <text>] [--dry-run]\n' +
+        '       bun scripts/pr-demo.ts refresh-wrapper <dir> [dir2...]',
     );
     process.exit(2);
   }
 
   async function runBuild() {
-    const out = resolve(taking('out')[0] ?? mkdtempSync(join(tmpdir(), 'dither-pr-demo-')));
-    const base = taking('base')[0] ?? 'origin/main';
-    const only = taking('only')[0] as DemoSide | undefined;
-    const scenario = taking('scenario')[0] ?? null;
-    const routesSpec = taking('routes')[0];
-    const prNum = taking('pr')[0] ? Number(taking('pr')[0]) : undefined;
-    const titleArg = taking('title')[0];
-    const doPublish = flag('publish');
-    const slug = taking('slug')[0];
-    const about = taking('about')[0];
-    const dryRun = flag('dry-run');
-    const noVerify = flag('no-verify');
-    const extraEnv = Object.fromEntries(
-      taking('env').map((kv) => {
-        const eq = kv.indexOf('=');
-        return eq >= 0 ? [kv.slice(0, eq), kv.slice(eq + 1)] : [kv, '1'];
-      }),
-    );
-    if (only && only !== 'before' && only !== 'after') throw new Error('--only wants before or after');
-    if (doPublish && !slug) throw new Error('--publish requires --slug <slug>');
-    if (prNum !== undefined && (!Number.isInteger(prNum) || prNum < 1)) throw new Error('--pr wants a positive integer');
-    if (scenario) extraEnv.DITHER_DEMO_SCENARIO = scenario;
+    const parsed = parseBuildArgs(rest);
+    const out = resolve(parsed.out ?? mkdtempSync(join(tmpdir(), 'dither-pr-demo-')));
+    const { base, only, scenario, routesSpec, prNum, titleArg, doPublish, slug, about, dryRun, noVerify, extraEnv } = parsed;
 
     mkdirSync(out, { recursive: true });
     const shimJs = await bundleShim();

@@ -420,7 +420,7 @@ describe('Mail’s ranked Inbox (docs/mail.md "Ranked")', () => {
     const pages: string[] = [];
     let next: string | null = null;
     do {
-      const p = w.hub.store.listThreads('v:inbox:*', next, 1)!;
+      const p: NonNullable<ReturnType<typeof w.hub.store.listThreads>> = w.hub.store.listThreads('v:inbox:*', next, 1)!;
       pages.push(...p.threads.map((t) => t.subject));
       // After the first page, Sam's thread needs no reply: it scores less. (Reading it would not: what you will answer
       // weighs more than what you have to read, and the two count as one need.)

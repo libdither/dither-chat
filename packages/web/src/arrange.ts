@@ -5,11 +5,12 @@
  */
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { DEFAULT_ARRANGE, DEFAULT_PICTURE_LAYOUT, smartScore, type ArrangeSettings, type PictureLayout, type SortMode, type SortScope, type UsageKind } from '@dither-chat/protocol';
+import { DEFAULT_ARRANGE, DEFAULT_PICTURE_LAYOUT, smartScore, type ArrangeSettings, type PictureLayout, type SelfNameMode, type SelfPictureMode, type SortMode, type SortScope, type UsageKind } from '@dither-chat/protocol';
 import type { DropTarget } from './layout.ts';
 import { activityOfSpace, convTitle, directsOf, folderConvs, people, placePref, placesAbove, railEntries, spaceUnread, sumUnread, unreadOf, type RailEntry } from './model.ts';
 import { sameSnapshot, shouldResort, sortKeys, stabilize, type ResortReason, type Sortable } from './ordering.ts';
-import { api, db, loaded, metaRev, patchPlaces, rev, saveFolders, toast } from './state.ts';
+import { syncSelfDisplay } from './selfdisplay.ts';
+import { api, changed, db, loaded, metaRev, patchPlaces, rev, saveFolders, toast } from './state.ts';
 import { fetchUsage, onForeground, startUsage, usageLoaded, usageOf, usageState } from './usage.ts';
 
 const ARRANGE_KEY = 'dither-chat:arrange';
@@ -34,6 +35,7 @@ export const SORT_LABELS: Record<SortMode, string> = { manual: 'Manual', smart: 
 
 function setArrange(a: ArrangeSettings) {
   arrange.value = a;
+  if (syncSelfDisplay(a)) changed('shown', undefined, { identities: true });
   try {
     localStorage.setItem(ARRANGE_KEY, JSON.stringify(a));
   } catch {}
@@ -75,6 +77,20 @@ export const globalPictures = (): PictureLayout => arrange.value.pictures ?? DEF
 export function setGlobalPictures(pictures: PictureLayout) {
   setArrange({ ...arrange.value, pictures });
   api<ArrangeSettings>('/api/arrange', { method: 'PATCH', body: { pictures } })
+    .then(setArrange)
+    .catch((e) => toast({ kind: 'error', title: 'Could not save that', body: e.message }));
+}
+
+export function setSelfNameMode(selfName: SelfNameMode) {
+  setArrange({ ...arrange.value, selfName });
+  api<ArrangeSettings>('/api/arrange', { method: 'PATCH', body: { selfName } })
+    .then(setArrange)
+    .catch((e) => toast({ kind: 'error', title: 'Could not save that', body: e.message }));
+}
+
+export function setSelfPictureMode(selfPicture: SelfPictureMode) {
+  setArrange({ ...arrange.value, selfPicture });
+  api<ArrangeSettings>('/api/arrange', { method: 'PATCH', body: { selfPicture } })
     .then(setArrange)
     .catch((e) => toast({ kind: 'error', title: 'Could not save that', body: e.message }));
 }
@@ -197,6 +213,9 @@ export function setInteracting(fn: () => boolean) {
 /** Some list is in use: no automatic order may move now. The inbox asks too (inbox.ts). */
 export const isInteracting = () => organizing.value || interactingCheck();
 
+/** Registered FLIP baseline capturers called synchronously right before an order version bumps. */
+export const beforeOrderChange = new Set<() => void>();
+
 let waiting: ReturnType<typeof setTimeout> | undefined;
 /** Take a new snapshot of every automatic order, if now is a good moment; otherwise as soon as it is. */
 export function resort(reason: ResortReason) {
@@ -217,6 +236,7 @@ export function resort(reason: ResortReason) {
   if (sortOf('people') === 'smart') lists.people = unpinned(people().map(personSortable), 'smart');
   const prev = snapshot.value;
   const same = sameSnapshot(prev.lists, lists);
+  if (!same) for (const fn of beforeOrderChange) fn();
   snapshot.value = { v: same ? prev.v : prev.v + 1, at: now, lists };
   try {
     localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(lists));

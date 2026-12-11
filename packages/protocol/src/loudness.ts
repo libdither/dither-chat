@@ -51,6 +51,21 @@ export interface LoudReason {
   key?: string;
 }
 
+/** Physical balance sheet from the value-of-attention engine (value.ts), shown in the Why sheet. */
+export interface ValueBreakdown {
+  band: LoudBand;
+  estMin: number;
+  endorsedMin: number;
+  spoilageSoundMin: number;
+  spoilageShowMin: number;
+  interruptCostMin: number;
+  lambda: number;
+  switchMin: number;
+  neff: number;
+  multiplier: number;
+  momentState: 'in_chat' | 'desk_flow' | 'away';
+}
+
 /** A message's loudness: what it was, what it would have been sent as, and why. */
 export interface LoudView {
   loudness: number;
@@ -61,6 +76,72 @@ export interface LoudView {
   rule?: string;
   parts?: LoudParts;
   reasons: LoudReason[];
+  /** Physical value-of-attention breakdown (value.ts): present when scored by the physical engine. */
+  value?: ValueBreakdown;
+}
+
+/** Rating choices for blind in-chat hindsight questions (hindsight.ts). */
+export type HindsightRating = 'more' | 'worth' | 'less' | 'waste' | 'interrupt' | 'fine_later';
+
+/** Blind in-chat EVOI question (model's own prediction is strictly withheld until answered). */
+export interface HindsightQuestion {
+  id: string;
+  kind: 'session' | 'delay';
+  conversationId: string;
+  /** Observed visit minutes (session) or expected minutes (delay). */
+  actualMin: number;
+  /** Minutes until seen (for delay questions). */
+  delayMin?: number;
+  /** Expected endorsed minutes saved over the next 30 days by answering. */
+  evoiMin: number;
+  /** Share of posterior uncertainty cut by answering (0..100). */
+  dropPct: number;
+  createdAt: number;
+}
+
+/** Result returned after answering a blind hindsight question (revealing the before -> after multiplier update). */
+export interface HindsightAnswerResult {
+  ok: true;
+  beforeMult: number;
+  afterMult: number;
+  evoiMin: number;
+}
+
+/** One contributing signal in a conversation's passive + explicit worth calculation. */
+export interface WorthFactor {
+  label: string;
+  detail: string;
+  effect: 'up' | 'down' | 'neutral';
+}
+
+/** Full passive + explicit worth breakdown for one conversation (GET /api/conversations/:id/worth). */
+export interface ConversationWorthView {
+  conversationId: string;
+  /** Estimated endorsed-value multiplier m (endorsed min / actual min). */
+  multiplier: number;
+  /** 80% credible interval [low, high] for m. */
+  range: [number, number];
+  /** Posterior uncertainty 0..100 (higher = less behavioral/explicit evidence). */
+  uncertaintyPct: number;
+  /** True when uncertainty is high enough that answering a quick rating meaningfully sharpens m. */
+  highUncertainty: boolean;
+  /** Plain-English breakdown of behavioral, graph, and explicit signals driving m. */
+  factors: WorthFactor[];
+  /** Recent active dwell minutes (when available) to frame the optional blind check-in question. */
+  recentMin?: number;
+  /** Estimated uncertainty reduction (%) from answering once. */
+  dropPct: number;
+  /** Pending question id if one exists (answering works on-demand with or without one). */
+  questionId?: string;
+  /** Explicit hindsight ratings recorded for this conversation/person. */
+  ratings: number;
+}
+
+export interface ConversationWorthAnswerResult {
+  ok: true;
+  beforeMult: number;
+  afterMult: number;
+  worth: ConversationWorthView;
 }
 
 /** The answers the app can give about a message (POST /api/loudness/answers). */
@@ -202,8 +283,8 @@ export interface SeenSent {
 export interface SeenContext {
   /** The notification that carried it; null when none went out. */
   sent: SeenSent | null;
-  /** Why no notification went out: its chat was open on a computer in use, or a silent one within its ten minutes. */
-  notSent: 'watched' | 'capped' | null;
+  /** Why no notification went out: its chat was open, capped, already read, or too old. */
+  notSent: 'watched' | 'capped' | 'read' | 'stale' | null;
   /** The first time you opened its chat after it came: from which list, on which device. */
   opened: { at: number; source: string; device: string; phone: boolean } | null;
   /** For you served it: where on the page, and whether a device said it was on screen. */

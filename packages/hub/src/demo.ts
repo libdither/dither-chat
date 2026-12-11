@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { ABOUT_LABEL as P_ABOUT_LABEL, BIO_LIMIT as P_BIO_LIMIT, NETWORK_META } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { seedClosedRequest } from './add.ts';
 import type { AccountRow, Store } from './store.ts';
 import { DEMO_SELF_CAPS, DemoSelf } from './demoself.ts';
 import type { InprocAdapter } from './supervisor.ts';
@@ -113,6 +114,8 @@ const S = {
   lev: sid('lev', '+1 555 0118', 'Lev'),
   // Not a contact: their first message waits as a message request (docs/add.md).
   jamie: sid('jamie', '+1 555 0199', 'Jamie', false),
+  // Asks to join a Signal group you admin alongside other admins (docs/add.md).
+  dev: sid('dev', '+1 555 0171', 'Dev', false),
 };
 const wid = (phone: string, displayName: string, contact = true): P.IdentityFact => ({ nativeId: `${phone}@s.whatsapp.net`, handle: `+${phone}`, displayName, contact });
 const W = {
@@ -1747,10 +1750,15 @@ class DemoAdd {
     if (this.key === 'mx')
       return [
         { nativeId: room('nix-hack', 'matrix.org'), kind: 'invite', from: M.jules.nativeId, target: { kind: 'conversation', nativeId: room('nix-hack', 'matrix.org'), name: 'Nix Hackathon 2026', members: 23 }, ts: now - 26 * 3_600_000, answers: ['accept', 'decline'] },
-        // A knock on a room you are in but don't moderate: its moderators answer it.
+        // A knock on a room you are in but don't moderate: its moderators answer it (derived from place_member roster).
         { nativeId: `knock|${room('rust-mx', 'matrix.org')}|${M.mira.nativeId}`, kind: 'join', from: M.mira.nativeId, target: { kind: 'conversation', nativeId: room('rust-mx', 'matrix.org'), name: 'Rust', members: 412 }, ts: now - 2 * 3_600_000, answers: [], forOthers: true },
       ];
-    if (this.key === 'sig') return [{ nativeId: `msgreq-${S.jamie.nativeId}`, kind: 'message', from: S.jamie.nativeId, target: { kind: 'conversation', nativeId: sdm(S.jamie).nativeId }, ts: now - 95 * 60_000, answers: ['accept', 'decline', 'block'] }];
+    if (this.key === 'sig')
+      return [
+        { nativeId: `msgreq-${S.jamie.nativeId}`, kind: 'message', from: S.jamie.nativeId, target: { kind: 'conversation', nativeId: sdm(S.jamie).nativeId }, ts: now - 95 * 60_000, answers: ['accept', 'decline', 'block'] },
+        // A group join request where other admins of the group can also accept or decline (derived from place_member roster).
+        { nativeId: `join:climb:${S.dev.nativeId}`, kind: 'join', from: S.dev.nativeId, target: { kind: 'conversation', nativeId: sgroup('climb', 'Climbing crew 🧗', []).nativeId, name: 'Climbing crew 🧗', members: 5 }, ts: now - 38 * 60_000, answers: ['accept', 'decline'] },
+      ];
     return [];
   }
 
@@ -1897,6 +1905,9 @@ class DemoAdd {
       const conv = r.target!.nativeId;
       if (answer !== 'accept') this.emit({ t: 'leave', kind: 'conversation', nativeId: conv });
       return answer === 'accept' ? { conversation: conv, relationship: 'stranger' } : { relationship: answer === 'block' ? 'blocked' : 'stranger' };
+    }
+    if (r.kind === 'join') {
+      return { ...(r.from ? { identity: r.from } : {}), ...(answer === 'accept' && r.target ? { conversation: r.target.nativeId } : {}) };
     }
     return {};
   }
@@ -2611,6 +2622,38 @@ class DemoAdapter implements InprocAdapter {
       });
       const readUpTo = msgs.length - (c.unread ?? 0) - 1;
       if (readUpTo >= 0) emit({ t: 'read', conversation: c.fact.nativeId, upToTs: ago(msgs[readUpTo][0]) });
+    }
+    // Group rosters: authoritative per-place member metadata (store/members.ts), powering join-request other-admins notices.
+    if (this.key === 'sig') {
+      emit({
+        t: 'members',
+        target: { kind: 'conversation', nativeId: sgroup('climb', 'Climbing crew 🧗', []).nativeId },
+        source: 'roster',
+        complete: true,
+        adminsComplete: true,
+        total: 5,
+        members: [
+          { who: S.self.nativeId, rank: 100, capabilities: ['admin', 'approveJoins'] },
+          { who: S.alice.nativeId, rank: 100, capabilities: ['admin', 'approveJoins'] },
+          { who: S.priya.nativeId, rank: 100, capabilities: ['admin', 'approveJoins'] },
+          { who: S.sam.nativeId, rank: 0, capabilities: [] },
+          { who: S.theo.nativeId, rank: 0, capabilities: [] },
+        ],
+      });
+    }
+    if (this.key === 'mx') {
+      emit({
+        t: 'members',
+        target: { kind: 'conversation', nativeId: room('rust-mx', 'matrix.org') },
+        source: 'roster',
+        adminsComplete: true,
+        total: 412,
+        members: [
+          { who: M.ferrous.nativeId, rank: 100, capabilities: ['admin', 'approveJoins', 'moderate'] },
+          { who: M.kai.nativeId, rank: 50, capabilities: ['approveJoins', 'moderate'] },
+          { who: M.self.nativeId, rank: 0, capabilities: [] },
+        ],
+      });
     }
     if (firstRun) this.seedHistory(ago);
     if (firstRun) this.seedHeardReactions();
@@ -3439,7 +3482,7 @@ class DemoAdapter implements InprocAdapter {
           reply(cmd.action === 'ring' ? { call: this.rings.ring(a.conversation, a.caller ?? D.lev.nativeId, !!a.video) } : { stopped: this.rings.giveUp(a.conversation) });
           break;
         }
-        // capabilities: say hello again without these (scripts/verify-add.ts), or with everything when none are given.
+        // capabilities: say hello again without these (scripts/manual/verify-add.ts), or with everything when none are given.
         if (cmd.action === 'capabilities') {
           this.without = new Set(((cmd.args as { without?: P.Capability[] } | undefined)?.without ?? []).filter((c) => typeof c === 'string'));
           this.hello();
@@ -3591,7 +3634,48 @@ export function applyDemoOverlay(store: Store) {
   store.setRule('conversation', cnv('discord', ch('hk-routes')), 'smart');
   store.setRule('keyword', 'dither-chat', 'all');
   store.setRule('keyword', 'zyan', 'all');
-  store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('demo_overlay', ?)`).run(String(Date.now()));
+
+  // Seed closed request history across earlier days so the Requests chat feed showcases collapsed history rows
+  // (accepted, declined, blocked, and closed elsewhere) without affecting open bootstrap requests.
+  const now = Date.now();
+  const H = 3_600_000;
+  const dmain = store.account('acc_demo-discord-main');
+  const dalt = store.account('acc_demo-discord-alt');
+  const sig = store.account('acc_demo-signal');
+  const mx = store.account('acc_demo-matrix');
+  if (dmain) {
+    seedClosedRequest(store, dmain, { nativeId: `hist-friend-${D.alice.nativeId}`, kind: 'friend', from: D.alice.nativeId, ts: now - 22 * H, answers: ['accept', 'decline', 'block'] }, 'accepted', now - 21 * H);
+  }
+  if (sig) {
+    seedClosedRequest(
+      store,
+      sig,
+      { nativeId: `hist-join-climb-${S.sam.nativeId}`, kind: 'join', from: S.sam.nativeId, target: { kind: 'conversation', nativeId: sgroup('climb', 'Climbing crew 🧗', []).nativeId, name: 'Climbing crew 🧗', members: 5 }, ts: now - 48 * H, answers: ['accept', 'decline'] },
+      'gone',
+      now - 47 * H,
+    );
+  }
+  if (mx) {
+    seedClosedRequest(
+      store,
+      mx,
+      { nativeId: `hist-invite-${room('promo-mx', 'matrix.org')}`, kind: 'invite', from: M.mira.nativeId, target: { kind: 'conversation', nativeId: room('promo-mx', 'matrix.org'), name: 'Daily Signals', members: 84 }, ts: now - 72 * H, answers: ['accept', 'decline'] },
+      'declined',
+      now - 70 * H,
+    );
+  }
+  if (dalt) {
+    seedClosedRequest(
+      store,
+      dalt,
+      { nativeId: `hist-msg-${D.drops.nativeId}`, kind: 'message', from: D.drops.nativeId, target: { kind: 'conversation', nativeId: snow('dm-drops-old') }, ts: now - 96 * H, answers: ['accept', 'decline', 'block'], spam: true, warning: 'Discord filed this request as possible spam' },
+      'blocked',
+      now - 95 * H,
+      'Hey! Quick question about an automated trading bot opportunity.',
+    );
+  }
+
+  store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('demo_overlay', ?)`).run(String(now));
 }
 
 // ------------------------------------------------------------------ mail (docs/mail.md)

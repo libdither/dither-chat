@@ -11,7 +11,7 @@ import { bareSubject, searchList } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { isGroupThread, senderLine, threadName } from '../../mail/model.ts';
 import { MailTile } from '../MailLists.tsx';
-import { api, db, go, mailRev } from '../../state.ts';
+import { absorbMailThreads, api, db, go, mailRev } from '../../state.ts';
 import { mailChanged } from '../../versions.ts';
 import { Avatar, Empty } from '../bits.tsx';
 import { Icon } from '../icons.tsx';
@@ -54,7 +54,7 @@ const ask = (q: string, o: { cursor?: string | null; limit?: number; server?: bo
   api<P.MailSearchPage>(`/api/mail/search?q=${encodeURIComponent(q)}&limit=${o.limit ?? 50}${o.cursor ? `&cursor=${encodeURIComponent(o.cursor)}` : ''}${o.server ? `&server=${o.server === 'auto' ? 'auto' : '1'}` : ''}`);
 
 /** Threads from a page go where the reader and the lists find them. */
-const absorb = (hits: P.MailSearchHit[]) => hits.forEach((h) => db.mail.threads.set(h.thread.id, h.thread));
+const absorb = (hits: P.MailSearchHit[]) => absorbMailThreads(hits.map((h) => h.thread), { notify: false });
 
 async function run(q: string) {
   keep({ q, hits: [], next: null, mode: null, corrected: null, loading: true, error: null, server: null, serverLoading: false });

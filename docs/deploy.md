@@ -90,8 +90,9 @@ release they started in until their own code changes (dither-accounts docs/super
    a flaky job that goes green deploys: after a tenth of the failure's age, from a minute up to an hour (`askAgain`).
 2. Build its release. A build that fails is told and never tried again.
 3. Wait while a call is on (`GET /api/calls`).
-4. For the hub, copy the database to `backups/pre-deploy.sqlite` (at most every 6 hours: a schema change is copied by
-   the hub itself, and a rollback changes the code, not the database).
+4. For the hub, copy the database to `backups/pre-deploy.sqlite` while the old hub still serves (at most every 6 hours
+   on a routine restart, and always when the hub's schema or migration version changed so the new hub sees a fresh copy
+   and skips its own blocking pre-migrate copy).
 5. Point `current` at the release and restart the service.
 6. Check it. The hub's checks send its service token (`<DITHER_DEPLOY_HUB_DATA>/api.token`, [login.md](login.md)).
    The hub must log `startup: ready`, answer `/api/health` and connect to the manager (its notices' access
@@ -122,9 +123,9 @@ ran: it is just forgotten. A killed check of dither-chat is the release the depl
 `chat/current`'s), so the next run hands itself to the release before's deployer to resolve it. If you raise or lower
 the unit's `TimeoutStartSec`, keep it at least 8 minutes above `RUN_BUDGET_MS`.
 
-**One run at a time.** `<root>/deploy.lock` names the run under way (pid and start time), made whole beside it and
-linked into place, so two runs never both take it; a second one, the timer's or a `ship` by hand, says so in the log
-and goes (a `ship` exits with 1). A lock whose run has ended is taken over. A `--dry` run takes none.
+**One run at a time.** `<root>/deploy.lock` is held under kernel `flock` (never unlinked, so there is no stale-lock
+takeover race; the kernel releases it if a run is killed) and records the holder's pid and start time. A second run,
+the timer's or a `ship` by hand, says so in the log and goes (a `ship` exits with 1). A `--dry` run takes none.
 
 Either way the manager's notices say what happened (dither-accounts `POST /api/notices/local`), so it reaches the
 inbox and the phone: "Deployed dither-chat a14daa9" with the pull requests it brought (low), "Rolled back …" (high),
@@ -259,19 +260,31 @@ Before, every commit waited for an fsync on the hub's one thread, about four for
 was most of what still held the hub (docs/perf.md, "synchronous = NORMAL (2026-11-13)").
 
 To deploy a new version: `git pull && bun install && bun run web:build && systemctl --user restart dither-chat`.
-Installed apps notice the new service worker when reopened, when the hub comes back after the restart, or within an
-hour. A new build goes in by itself once nothing would be lost (`packages/web/src/update.ts`): no text typed, no
-call, no open sheet, menu, dialog or picture, no old message jumped to or scrolled back to, no message not yet through
-to the hub, and, while the app is in sight, no touch, click, key or wheel for a few seconds. Until then a reload bar
-offers it, and a tap on the bar takes it at once. Every tab follows the same rule. A tab out of sight lets the new
-worker in only while no other window of the app is in sight (`sw.js`); a tab in sight lets it in once it is idle; and
-a tab another one updated keeps running its build, with the bar, until it is idle too, and then reloads.
+Installed apps notice the new service worker when reopened, when the hub comes back after the restart, on a web-only
+hot-swap (`POST /api/web`), or within an hour. Foreground switches are timed on each device (from switch start to
+`dither:content`, median of recent foreground runs in `localStorage`). A new build goes in by itself only when past
+switches on this device typically finish under 2 s (`packages/web/src/update.ts`), the hub is reachable, nothing would
+be interrupted or lost (no active or ringing call, no playing media, no upload in progress, no text typed, no open
+sheet, menu, dialog or picture, no old message jumped to or scrolled back to, no message sending), and, while the app
+is in sight, no touch, click, key or wheel for a few seconds. Before the first measured switch, or on devices where
+switches take 2 s or more, it waits rather than auto-reloading (even when hidden). Until it switches, a quiet update
+indicator sits in the same slots as the offline indicator (the rail logo, the phone header orb, and the Inbox status
+line, never a floating bar over the page); tapping it opens a popover showing the usual switch duration, why it waited,
+and a Switch now button with live progress feedback (`activating` → `reloading` → `finishing` and a "Reload anyway"
+fallback if activation stalls). Every tab follows the same rule: a tab out of sight lets the new worker in only while no
+other window of the app is in sight (`sw.js`), and a busy tab another one updated keeps running its build with the quiet
+indicator until it is idle or switched.
 Settings, About, shows the commit the app here was built from; a click on it lists the versions this device ran
 before, when it switched to each, and a link to what changed (`packages/web/src/buildhistory.ts`).
-`bun scripts/verify-update.ts <demo hub> --dist <its --web dir>` checks all of this in a browser.
-The new worker keeps every file of the new build, taking those the old build's cache already holds from there, so
-the first start after a deploy works with the hub out of reach too (docs/android.md, "Starting fast";
-`bun run check:offline`).
+`bun scripts/verify-update.ts --web packages/web/dist` checks all of this in a browser (including `POST /api/web` hot-swaps, first-switch waiting, timing capture, `< 2 s` vs `>= 2 s` gating, ringing/active call and media-playback guards, live progress and stalled activation recovery, phone `HeadOrb` and offline precedence, stale-tab lazy chunks, multi-window rules and a hub restart; runs in CI's `boot` job).
+The new worker atomically precaches the critical app shell on `install` (`dither-shell-<build>`, including entry/startup,
+`Timeline` and its non-heavy dynamic imports, `prefetch`, and the picture-send path `pack*`/`jpegtran*.wasm`), taking
+unchanged hashed files from older caches so the first start after a deploy boots and reads/replies/queues photos offline
+without blocking install on heavy optional chunks. Already-cached unchanged lazy assets are carried forward locally on
+`install` and again on `activate` (from both older `dither-assets-*` and `dither-shell-*` caches) before older caches
+are deleted, and after `activate` a non-blocking background fill populates remaining `__LAZY__` assets into
+`dither-assets-<build>` in bounded batches so unvisited screens work offline and on stale tabs once the device has been
+online briefly (docs/android.md, "Starting fast"; `bun run check:offline`).
 
 ### How long a start takes
 
@@ -316,15 +329,18 @@ CI starts the hub on databases older hubs left (`packages/hub/test/old-database.
 hub stored. `bun scripts/old-db-fixture.ts <commit> <name>` makes another fixture from an older commit's demo hub
 (demo data only; it checks), when a migration should be tried from a new era. `hub-2026-11-11` is the first with mail
 tables (main before #95): `packages/hub/test/mail-migrate.test.ts` opens each such fixture with MailStore and checks it
-ends up with a new database's columns, indexes and triggers, rows kept. A column added to a mail table after the table
-was first made goes in its CREATE TABLE and in `MAIL_COLUMNS` (`mail/store.ts`), which MailStore adds to an older
-table before the schema files run, since their indexes and triggers may name it (#95's index on `mail_text.cut` did,
-and the live hub could not start).
+ends up with a new database's columns, indexes and triggers, rows kept. Every `hub.sqlite` table, column and index lives
+in `packages/hub/src/schema.sql` or `packages/hub/src/mail/schema*.sql` (checked by `schema-migration.test.ts`), and
+`syncSchemaColumns` (`packages/hub/src/schemasync.ts`) automatically adds any new additive column to existing tables
+before the schema SQL runs, so indexes and triggers can reference it immediately (#95's index on `mail_text.cut` broke
+the live hub before columns were added first) and the deployer's `hubSchemaSig` covers every table in `hub.sqlite`.
+When a change touches any schema or store file, `bun run check:schema` (`scripts/check-schema-compat.ts`) also runs a
+real base → HEAD → code-only rollback → HEAD cycle in CI.
 
 Check a deployment with a private browser that trusts nothing extra:
 
 ```sh
-bun scripts/verify-pwa.ts https://chat.tn.example.net/
+bun scripts/manual/verify-pwa.ts https://chat.tn.example.net/
 ```
 
 Test through a browser and not only curl. A WebSocket can be refused while `curl /` returns 200.
@@ -414,9 +430,9 @@ own hub on another port with its own data dir.
 `DITHER_DEMO_SCENARIO` adds to the demo world, comma separated (packages/hub/src/demo.ts): `multiaccount` (Kit, one
 person on seven accounts, and Mo on two), `servers` (35 more Discord servers with folders, docs/organize.md) and
 `crowd` (about 120 more people in eight servers and eleven groups, with pairs planted for Same person? to find from
-sure to faint, demo-crowd.ts; `scripts/shots-same-person.ts` screenshots it, docs/same-person.md) and `zulip` (a
+sure to faint, demo-crowd.ts; docs/same-person.md) and `zulip` (a
 made-up Zulip organization whose channels are forums of topics, with unread, muted and resolved topics, a moved message
-and profiles with time zones, demo-zulip.ts; `scripts/shots-zulip.ts` screenshots it, docs/threads.md) and `clocks` (a
+and profiles with time zones, demo-zulip.ts; docs/threads.md) and `clocks` (a
 Discord group of friends abroad with six weeks of messages on their own hours, demo-clocks.ts; docs/profile.md "Their
 time"). Without it the
 world is the one tests and perf baselines expect.

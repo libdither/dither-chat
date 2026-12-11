@@ -3,11 +3,13 @@
  * link-local, private or tailnet address, however it is written or wherever the name points by the time the request
  * goes), redirects checked, not-an-image refused, the size cap, what is sent and what is served.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ImageProxy, imageToken, imageType, pinnedFetch, PROXY_UA, readImageToken } from '../src/mail/images.ts';
+import { pinnedFetch } from '../src/fetchsafe.ts';
+import { ImageProxy, imageToken, imageType, PROXY_UA, readImageToken } from '../src/mail/images.ts';
 import { isPrivateAddress, resolvesPrivate } from '../src/webpush.ts';
 import { demoPng } from '../src/mail/demo-html.ts';
 
@@ -117,7 +119,7 @@ describe('the proxy', () => {
     const proxy = new ImageProxy({ dir: dir(), lookup, fetch: up.fetch });
     const r = await proxy.serve('https://img.example/logo.png');
     expect(r.status).toBe(200);
-    expect(new Uint8Array(await r.arrayBuffer())).toEqual(PNG);
+    expect<Uint8Array>(new Uint8Array(await r.arrayBuffer())).toEqual(PNG);
     expect(r.headers.get('content-type')).toBe('image/png');
     expect(r.headers.get('x-content-type-options')).toBe('nosniff');
     expect(r.headers.get('content-security-policy')).toStartWith('sandbox;');
@@ -205,5 +207,20 @@ describe('the proxy', () => {
     expect(imageType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg');
     expect(imageType(new TextEncoder().encode('GIF89a'))).toBe('image/gif');
     expect(imageType(new TextEncoder().encode('<svg'))).toBeNull();
+  });
+
+  test('sniffs downloaded image header without readFileSync on the payload file', async () => {
+    const up = upstream(() => png());
+    const proxy = new ImageProxy({ dir: dir(), lookup, fetch: up.fetch });
+    const spy = spyOn(fs, 'readFileSync');
+    try {
+      const r = await proxy.serve('https://img.example/header-only.png');
+      expect(r.status).toBe(200);
+      expect(r.headers.get('content-type')).toBe('image/png');
+      const payloadReads = spy.mock.calls.filter(([p]) => typeof p === 'string' && !p.endsWith('.mime'));
+      expect(payloadReads).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

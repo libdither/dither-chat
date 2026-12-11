@@ -23,6 +23,10 @@ export interface DeskConfig {
   appDirs: string[];
   maxBytes: number;
   now?: () => number;
+  /** How long to wait for an opener to exit before assuming it stays running with the app (default 3000 ms). */
+  openWaitMs?: number;
+  /** Timeout for `gio mime` subprocesses (default 10000 ms). */
+  gioTimeoutMs?: number;
 }
 
 interface Paired {
@@ -56,7 +60,7 @@ function readJson<T>(file: string): T | null {
 function writeJson(file: string, value: unknown) {
   const dir = resolve(file, '..');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
   chmodSync(tmp, 0o600);
   renameSync(tmp, file);
@@ -171,18 +175,55 @@ function looksRunnable(name: string, head: Uint8Array): boolean {
 
 // ---------------------------------------------------------------- running things
 
-/** Runs argv (never a shell). Waits up to 3 s for it to exit, since an opener may stay running with the app it started. */
-async function run(argv: string[]): Promise<{ ok: boolean; error?: string }> {
+const RUN_WAIT_MS = 3000;
+const STDERR_CAP = 1024;
+
+/** Runs argv (never a shell). Waits up to `waitMs` for it to exit, since an opener may stay running with the app it started. */
+async function run(argv: string[], waitMs = RUN_WAIT_MS): Promise<{ ok: boolean; error?: string }> {
   let proc;
   try {
     proc = Bun.spawn(argv, { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
   } catch (e) {
     return { ok: false, error: `could not start ${argv[0]}: ${(e as Error).message}` };
   }
-  const code = await Promise.race([proc.exited, Bun.sleep(3000).then(() => null)]);
+  // Drain stderr continuously (keeping only the first STDERR_CAP bytes for error reporting) so a launched GUI app
+  // never deadlocks on a full 64 KB pipe during or after the startup check, nor receives SIGPIPE from closing it.
+  let errBuf = '';
+  const stderrDone = (async () => {
+    const reader = proc.stderr.getReader();
+    const dec = new TextDecoder();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (errBuf.length < STDERR_CAP) errBuf += dec.decode(value, { stream: true }).slice(0, STDERR_CAP - errBuf.length);
+      }
+      if (errBuf.length < STDERR_CAP) errBuf += dec.decode().slice(0, STDERR_CAP - errBuf.length);
+    } catch {
+      // ignore stream errors
+    } finally {
+      reader.releaseLock();
+    }
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const code = await Promise.race([
+    proc.exited,
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), waitMs);
+    }),
+  ]);
+  clearTimeout(timer);
   proc.unref();
   if (code === null || code === 0) return { ok: true };
-  const err = (await new Response(proc.stderr).text()).trim().slice(0, 300);
+  let errTimer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    stderrDone,
+    new Promise<void>((resolve) => {
+      errTimer = setTimeout(resolve, 200);
+    }),
+  ]);
+  clearTimeout(errTimer);
+  const err = errBuf.trim().slice(0, 300);
   return { ok: false, error: `${argv[0]} exited ${code}${err ? `: ${err}` : ''}` };
 }
 
@@ -236,6 +277,15 @@ async function saveDownload(res: Response, dir: string, name: string, maxBytes: 
 
 export function createDesk(c: DeskConfig) {
   const now = () => (c.now ?? Date.now)();
+  let pairChain: Promise<unknown> = Promise.resolve();
+  const serializePair = <T>(fn: () => Promise<T> | T): Promise<T> => {
+    const next = pairChain.then(fn, fn);
+    pairChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
 
   return async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
@@ -285,16 +335,19 @@ export function createDesk(c: DeskConfig) {
     };
 
     if (path === '/pair' && method === 'POST') {
-      const p = pend!;
       const b = await body<{ code: string }>();
-      if (typeof b.code !== 'string' || !same(hashCode(b.code), p.hash)) {
-        writeJson(pendingFile(c), { ...p, tries: p.tries + 1 });
-        return json({ error: 'wrong code', triesLeft: Math.max(0, PAIR_TRIES - p.tries - 1) }, 403);
-      }
-      const token = randomBytes(32).toString('base64url');
-      writeJson(pairedFile(c), { origin: origin!, token, at: now() } satisfies Paired);
-      rmSync(pendingFile(c), { force: true });
-      return json({ ok: true, token });
+      return serializePair(() => {
+        const p = pending(c, now());
+        if (!p || (p.origin && p.origin !== origin)) return Response.json({ error: 'not allowed' }, { status: 403, headers: { 'cache-control': 'no-store' } });
+        if (typeof b.code !== 'string' || !same(hashCode(b.code), p.hash)) {
+          writeJson(pendingFile(c), { ...p, tries: p.tries + 1 });
+          return json({ error: 'wrong code', triesLeft: Math.max(0, PAIR_TRIES - p.tries - 1) }, 403);
+        }
+        const token = randomBytes(32).toString('base64url');
+        writeJson(pairedFile(c), { origin: origin!, token, at: now() } satisfies Paired);
+        rmSync(pendingFile(c), { force: true });
+        return json({ ok: true, token });
+      });
     }
 
     // Everything else: the paired origin with its token.
@@ -310,14 +363,14 @@ export function createDesk(c: DeskConfig) {
     if (path === '/open' && method === 'POST') {
       const link = safeLink((await body<{ url: string }>()).url);
       if (!link) return json({ error: 'only http, https and mailto links' }, 400);
-      const r = await run([...c.openCmd, link]);
+      const r = await run([...c.openCmd, link], c.openWaitMs);
       return json(r, r.ok ? 200 : 502);
     }
 
     if (path === '/apps' && method === 'GET') {
       const mime = url.searchParams.get('mime');
       if (!validMime(mime)) return json({ error: 'not a MIME type' }, 400);
-      return json({ apps: await listApps(mime, c.gioCmd, c.appDirs) });
+      return json({ apps: await listApps(mime, c.gioCmd, c.appDirs, c.gioTimeoutMs) });
     }
 
     if (path === '/open-file' && method === 'POST') {
@@ -327,7 +380,7 @@ export function createDesk(c: DeskConfig) {
       let launcher: string | null = null;
       if (b.app != null) {
         if (!validAppId(b.app) || !validMime(b.mime)) return json({ error: 'which app?' }, 400);
-        const apps = await listApps(b.mime, c.gioCmd, c.appDirs);
+        const apps = await listApps(b.mime, c.gioCmd, c.appDirs, c.gioTimeoutMs);
         if (!apps.some((a) => a.id === b.app)) return json({ error: `${b.app} does not open ${b.mime}` }, 403);
         launcher = desktopFile(b.app, c.appDirs);
         if (!launcher) return json({ error: 'app not found' }, 404);
@@ -348,7 +401,7 @@ export function createDesk(c: DeskConfig) {
       if ('error' in saved) return json({ error: saved.error }, saved.error.startsWith('bigger') ? 413 : 500);
       const name = saved.path.slice(saved.path.lastIndexOf(sep) + 1);
       if (!launcher && looksRunnable(name, saved.head)) return json({ ok: false, saved: name, error: 'saved, not opened: this kind of file can run code. Use Open with to pick an app.' }, 422);
-      const r = await run(launcher ? [...c.gioCmd, 'launch', launcher, saved.path] : [...c.openCmd, saved.path]);
+      const r = await run(launcher ? [...c.gioCmd, 'launch', launcher, saved.path] : [...c.openCmd, saved.path], c.openWaitMs);
       return json({ ...r, saved: name }, r.ok ? 200 : 502);
     }
 

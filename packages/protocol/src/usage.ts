@@ -44,6 +44,24 @@ export type SortMode = 'manual' | 'smart' | 'recent' | 'az';
 /** The rail (and the phone's Spaces list, which is the same arrangement), and the People list. The inbox has its own order (docs/inbox.md). */
 export type SortScope = 'rail' | 'people';
 
+/**
+ * How your own name shows across chats, messages, feed, search, calls and lists:
+ * - `default`: your default profile name everywhere
+ * - `both`: your default name, plus the account's platform name when it differs
+ * - `multi`: your default name in single chats, platform name in multi-route chats
+ * - `platform`: each account's own name on its network
+ */
+export type SelfNameMode = 'default' | 'both' | 'multi' | 'platform';
+export const SELF_NAME_MODES: readonly SelfNameMode[] = ['default', 'both', 'multi', 'platform'];
+export const DEFAULT_SELF_NAME_MODE: SelfNameMode = 'default';
+export const isSelfNameMode = (v: unknown): v is SelfNameMode => typeof v === 'string' && SELF_NAME_MODES.includes(v as SelfNameMode);
+
+/** Whether your own picture across the app is your default profile picture or each account's own. */
+export type SelfPictureMode = 'default' | 'platform';
+export const SELF_PICTURE_MODES: readonly SelfPictureMode[] = ['default', 'platform'];
+export const DEFAULT_SELF_PICTURE_MODE: SelfPictureMode = 'default';
+export const isSelfPictureMode = (v: unknown): v is SelfPictureMode => typeof v === 'string' && SELF_PICTURE_MODES.includes(v as SelfPictureMode);
+
 export interface ArrangeSettings {
   sort: Record<SortScope, SortMode>;
   /**
@@ -55,6 +73,10 @@ export interface ArrangeSettings {
   quietShelf?: boolean;
   /** How chats show pictures, where a chat or its server doesn't say (docs/pictures.md). Absent: DEFAULT_PICTURE_LAYOUT. */
   pictures?: PictureLayout;
+  /** How your own name shows across the app (docs/profile.md). Absent: DEFAULT_SELF_NAME_MODE. */
+  selfName?: SelfNameMode;
+  /** Whether your own picture across the app is your default profile picture or each account's own. Absent: DEFAULT_SELF_PICTURE_MODE. */
+  selfPicture?: SelfPictureMode;
 }
 export const DEFAULT_ARRANGE: ArrangeSettings = { sort: { rail: 'manual', people: 'recent' } };
 

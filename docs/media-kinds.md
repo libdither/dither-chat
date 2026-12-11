@@ -7,7 +7,7 @@ the composer as it was. Receiving stickers and voice messages was there before (
 
 None of it has run against a live account: the adapters are checked against dither-accounts' fakes (a fake
 signal-cli, a replica of Discord's bundle), the hub against the demo world, and the web app in headless Chromium
-against a demo hub (`scripts/verify-media-kinds.ts`).
+against a demo hub (`scripts/manual/verify-stickers.ts` for stickers and `scripts/verify-playing.ts` for audio playback).
 
 ## Stickers
 

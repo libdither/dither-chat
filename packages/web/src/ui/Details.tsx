@@ -1,10 +1,11 @@
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, RULE_LABEL, RULE_LEVELS } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
-import { AUTOMATIC, AUTOMATIC_HELP, RULE_HELP, communitiesOf, convLabel, convTitle, deepLink, directsOf, effectiveLevel, identityName, kindLabel, linkOpensIn, netName, placeConv, ruleHelp, ruleIcon, ruleName, ruleOn, threadsOf, threadWords } from '../model.ts';
-import { api, db, go, isSelfIdentity, openProfile, rev, setRule } from '../state.ts';
+import { AUTOMATIC, AUTOMATIC_HELP, RULE_HELP, authorName, communitiesOf, convLabel, convTitle, deepLink, directsOf, effectiveLevel, faceOf, identityName, kindLabel, linkOpensIn, netName, placeConv, ruleHelp, ruleIcon, ruleName, ruleOn, threadsOf, threadWords } from '../model.ts';
+import { accountsRev, api, convNamesRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, openProfile, rulesRev, setRule, spacesRev } from '../state.ts';
 import { AccountChip, Avatar, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { LazyPicker } from './kit/lazy.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { detailsShown, showDetails } from './Pager.ts';
 import { openConv } from '../opening.ts';
@@ -43,8 +44,14 @@ function Copyable({ text }: { text: string }) {
 const ORDER = ['this conversation', 'thread parent', 'section', 'server / space', 'account'];
 
 export function ConversationDetails({ convId }: { convId: string }) {
-  rev.value;
   const c = db.conversations.get(convId);
+  if (c) convRev(c.id).value;
+  else convNamesRev.value;
+  rulesRev.value;
+  globalRulesRev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
   if (!c) return null;
   const eff = effectiveLevel(c);
   const own = ruleOn('conversation', c.id);
@@ -177,11 +184,13 @@ export function ConversationDetails({ convId }: { convId: string }) {
               {parts.map((i) => {
                 const p = i.personId ? db.persons.get(i.personId) : null;
                 const self = isSelfIdentity(i.id);
+                const face = faceOf(i.id);
+                const name = authorName(i.id);
                 return (
                   <Menuable build={() => identityMenu(i.id)}>{(ctx) => <button class="member" onClick={() => openProfile(i.id)} {...ctx}>
-                    <Avatar id={p?.id ?? i.id} name={p?.name ?? identityName(i.id)} url={p?.avatar ?? i.avatar} size={28} />
+                    <Avatar id={face.id || i.id} name={name} url={face.url} size={28} />
                     <span>
-                      <b>{self ? 'You' : (p?.name ?? identityName(i.id))}</b>
+                      <b>{self ? `${name} (you)` : name}</b>
                       <small>{i.handle ?? i.nativeId}</small>
                     </span>
                     {p && !self && p.identityIds.length > 1 && (
@@ -218,11 +227,16 @@ export function ConversationDetails({ convId }: { convId: string }) {
 }
 
 export function PersonDetails({ personId }: { personId: string }) {
-  rev.value;
+  identitiesRev.value;
+  accountsRev.value;
+  rulesRev.value;
+  convNamesRev.value;
+  mailRev.value;
   const p = db.persons.get(personId);
   const [merging, setMerging] = useState(false);
   if (!p) return null;
   const directs = directsOf(p.id);
+  for (const d of directs) convRev(d.id).value;
   const ids = p.identityIds.map((id) => db.identities.get(id)).filter((i): i is P.IdentityView => !!i);
   const always = db.rules.some((r) => r.scope === 'person' && r.target === p.id && r.level === 'all');
   const others = [...db.persons.values()].filter((x) => x.id !== p.id && !x.isSelf).sort((a, b) => a.name.localeCompare(b.name));
@@ -265,20 +279,19 @@ export function PersonDetails({ personId }: { personId: string }) {
             </div>
           ))}
           {merging ? (
-            <select
-              class="select"
-              onChange={(e) => {
-                const from = (e.target as HTMLSelectElement).value;
+            <LazyPicker
+              value=""
+              scrub={false}
+              aria-label={`Merge which person into ${p.name}`}
+              placeholder={`Merge which person into ${p.name}?`}
+              options={others.map((o) => ({
+                value: o.id,
+                label: `${o.name} (${o.identityIds.map((x) => db.identities.get(x)?.network).filter(Boolean).join(', ')})`,
+              }))}
+              onChange={(from) => {
                 if (from) api('/api/persons/merge', { body: { into: p.id, from } }).then(() => setMerging(false));
               }}
-            >
-              <option value="">Merge which person into {p.name}?</option>
-              {others.map((o) => (
-                <option value={o.id}>
-                  {o.name} ({o.identityIds.map((x) => db.identities.get(x)?.network).filter(Boolean).join(', ')})
-                </option>
-              ))}
-            </select>
+            />
           ) : (
             <button class="btn ghost small" onClick={() => setMerging(true)}>
               <Icon name="merge" size={13} /> Merge another identity in

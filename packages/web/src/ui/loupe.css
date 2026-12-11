@@ -193,7 +193,7 @@
 .loupe-chip {
   padding: 3px 7px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--bg);
   color: var(--text-dim);
   font-size: 11px;

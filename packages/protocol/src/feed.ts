@@ -5,6 +5,7 @@
  */
 
 import type { MediaUrl } from './adapter.ts';
+import type { NativeId } from './brands.ts';
 import type { PollFact } from './poll.ts';
 
 /** What happened, one actor at a time. `other`: anything else X notifies about, in X's own words (`text`). */
@@ -59,20 +60,20 @@ export interface PostNote {
  * One post as the network shows it. `author` is a native identity id (an identity fact for it comes first). A
  * repost is the reposter's post with `repostOf` the original and `text` empty; a quote has `quoteOf`.
  */
-export interface PostFact {
+export interface PostFact<Id extends string = NativeId> {
   /** The network's id for the post (X: the tweet's rest id). */
   id: string;
   /** Where it opens on the network: https://x.com/<handle>/status/<id>. */
   url: string;
   /** ms epoch. */
   ts: number;
-  author?: string;
+  author?: Id;
   /** Plain text with links expanded, as the network shows it (X: a long post's whole text). */
   text: string;
-  /** It answers this post (its id, and its author's native id where known). */
-  replyTo?: { id: string; author?: string };
-  repostOf?: PostFact;
-  quoteOf?: PostFact;
+  /** It answers this post (its id, and its author's id where known). */
+  replyTo?: { id: string; author?: Id };
+  repostOf?: PostFact<Id>;
+  quoteOf?: PostFact<Id>;
   counts?: { replies?: number; reposts?: number; likes?: number; quotes?: number; views?: number; bookmarks?: number };
   media?: PostMedia[];
   /** Pinned at the top of its author's profile. */
@@ -100,7 +101,7 @@ export interface PostFact {
   /** Who may reply, when the author limited it (X's "who can reply", Bluesky's thread gates). */
   replies?: ReplyGate;
   /** An event (Luma, Partiful; docs/events.md): when, where, who hosts, who is going as the site shows it. */
-  event?: EventFact;
+  event?: EventFact<Id>;
   /** The preview of a link in it (X's card). Never beside `poll`: on X a poll is the card. */
   card?: PostCard;
   /**
@@ -166,7 +167,7 @@ export interface EventPlace {
   url?: string;
 }
 
-export interface EventFact {
+export interface EventFact<Id extends string = NativeId> {
   /** ms since epoch. */
   start: number;
   end?: number;
@@ -175,12 +176,12 @@ export interface EventFact {
   /** Absent when the site hides the address until you RSVP. */
   place?: EventPlace;
   online?: boolean;
-  /** Native identity ids of the hosts (identity facts sent first). */
-  hosts: string[];
+  /** Identity ids of the hosts (native from adapters, hub ids in API views). */
+  hosts: Id[];
   /** Guests counted, as the site shows the count (going only). */
   going?: number;
-  /** Native identity ids of guests the site showed this viewer, in the site's order. */
-  guests?: string[];
+  /** Identity ids of guests the site showed this viewer, in the site's order. */
+  guests?: Id[];
   guestsShown: EventGuestsShown;
   /** "Free", "$20", "Sold out"… as the site words it. */
   price?: string;
@@ -189,7 +190,7 @@ export interface EventFact {
   /** The account is a host. */
   hosting?: boolean;
   /** The event's conversation, when the account can see one (comments, blasts, chat): its nativeId. */
-  conversation?: string;
+  conversation?: NativeId;
   /** A public .ics for the event. */
   ics?: string;
   /** Tags or categories as the site names them. */
@@ -218,13 +219,13 @@ export const guestsNamed = (e: Pick<EventFact, 'guestsShown'>): boolean => e.gue
  * 'hidden' its `guests` go, here and in the posts it holds. The extractors send none then; the hub drops them again
  * before anything is kept, as a second line of defence. The same post back when there was nothing to drop.
  */
-export function withoutHiddenGuests(p: PostFact): PostFact {
+export function withoutHiddenGuests<Id extends string = NativeId>(p: PostFact<Id>): PostFact<Id> {
   const e = p.event;
   const drop = !!e && !guestsNamed(e) && e.guests !== undefined;
   const repostOf = p.repostOf && withoutHiddenGuests(p.repostOf);
   const quoteOf = p.quoteOf && withoutHiddenGuests(p.quoteOf);
   if (!drop && repostOf === p.repostOf && quoteOf === p.quoteOf) return p;
-  const out: PostFact = { ...p, ...(repostOf ? { repostOf } : {}), ...(quoteOf ? { quoteOf } : {}) };
+  const out: PostFact<Id> = { ...p, ...(repostOf ? { repostOf } : {}), ...(quoteOf ? { quoteOf } : {}) };
   if (drop) {
     const { guests: _gone, ...rest } = e!;
     out.event = rest;
@@ -249,12 +250,12 @@ export type HomeFeed = 'following' | 'foryou' | 'explore';
 export const HOME_FEEDS: readonly HomeFeed[] = ['following', 'foryou', 'explore'];
 
 /** Why a post is in a home timeline beyond following its author: the network's social-context line. */
-export interface HomeReason {
+export interface HomeReason<Id extends string = NativeId> {
   /** The network's own words ("Ann Lee liked", "Followed by Ann Lee and 2 others", "Popular in Rust"). */
   text: string;
   kind?: 'like' | 'follow' | 'reply' | 'topic' | 'community' | 'pinned' | 'other';
-  /** A native identity id the line names, when it names one person. */
-  who?: string;
+  /** An identity id the line names, when it names one person (native from adapter, hub id in API views). */
+  who?: Id;
 }
 
 export interface HomeItem {
@@ -311,12 +312,12 @@ export interface ReactorsPage {
  * like, repost, follow and other are kind 'system' with a short body ("liked your post"); reply, mention and quote
  * are kind 'text' with their post's text as the body.
  */
-export interface FeedItem {
+export interface FeedItem<Id extends string = NativeId> {
   type: FeedItemType;
   /** Your post it is about (like, repost, reply, quote; a mention that answers one of yours). */
-  post?: PostFact;
+  post?: PostFact<Id>;
   /** Their post (reply, mention, quote). */
-  theirs?: PostFact;
+  theirs?: PostFact<Id>;
   /** Where X opens it. */
   url?: string;
   /** X's own sentence, for `other` ("Your post was seen 1,000 times"). */

@@ -179,14 +179,17 @@ interface Filtered {
   mail: boolean;
   /** A DM: one other person. */
   direct: boolean;
+  /** A notice row from Notices (docs/notices.md): shown in All only. */
+  notice?: boolean;
 }
 
 /**
  * Whether the filter shows a row: Direct messages the chats with one person, Groups the other chats, Mail the ones with
  * mail in them. Mail is chats (docs/mail.md "Mail as chats"): a person's chat with mail is a DM and has mail, a thread
- * with others is a group and has mail.
+ * with others is a group and has mail. Notices appear in All.
  */
 export function filterKeeps(filter: InboxFilter, r: Filtered): boolean {
+  if (r.notice) return filter === 'all';
   if (filter === 'mail') return r.mail;
   if (filter === 'direct') return r.direct;
   if (filter === 'groups') return !r.direct;
