@@ -6,6 +6,7 @@ import type * as P from '@dither-chat/protocol';
 import { CALENDAR_URL_DEFAULT, kindFeatures, NETWORK_FEATURES, NETWORK_META, NETWORKS } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { isNetwork, KIND_META } from '../accountrows.ts';
+import { groupAddTiles, labelPlaceholder, validateChatAdd } from '../addaccount.ts';
 import { netName } from '../model.ts';
 import { api, db, go, rev, toast } from '../state.ts';
 import { featureLabel, KindBadge } from './AccountFeatures.tsx';
@@ -185,25 +186,34 @@ export function AddAccount({ onClose }: { onClose: () => void }) {
     );
   useEffect(() => void load(), []);
   const tiles = managedTiles(kinds ?? null);
+  const groups = groupAddTiles(NETWORKS, tiles);
   const chosen = isNetwork(pick) ? null : (tiles.find((k) => k.kind === pick) ?? null);
   return (
     <Modal title="Add an account" onClose={onClose}>
       <div class="add-form">
         <label class="field-label">What it is</label>
-        <div class="net-pick">
-          {NETWORKS.map((n) => (
-            <button class={`net-opt ${pick === n ? 'on' : ''}`} style={{ '--net': NETWORK_META[n].color } as any} data-kind={n} onClick={() => setPick(n)}>
-              <NetBadge network={n} size={22} />
-              {netName(n)}
-              <TileFeatures features={NETWORK_FEATURES[n]} network={n} />
-            </button>
-          ))}
-          {tiles.map((k) => (
-            <button class={`net-opt ${pick === k.kind ? 'on' : ''} ${k.manages ? '' : 'asks'}`} style={{ '--net': KIND_META[k.kind]?.color ?? '#5B7083' } as any} data-kind={k.kind} onClick={() => setPick(k.kind)}>
-              <KindBadge kind={k.kind} size={22} />
-              {k.name}
-              <TileFeatures features={kindFeatures(k.interfaces)} network={null} />
-            </button>
+        <div class="net-groups">
+          {groups.map((g) => (
+            <div class="net-group" key={g.label}>
+              <div class="net-group-title">{g.label}</div>
+              <div class="net-pick">
+                {g.tiles.map((t) =>
+                  t.kind === 'network' ? (
+                    <button type="button" key={t.network} class={`net-opt ${pick === t.network ? 'on' : ''}`} style={{ '--net': NETWORK_META[t.network].color } as any} data-kind={t.network} onClick={() => setPick(t.network)}>
+                      <NetBadge network={t.network} size={22} />
+                      {netName(t.network)}
+                      <TileFeatures features={NETWORK_FEATURES[t.network]} network={t.network} />
+                    </button>
+                  ) : (
+                    <button type="button" key={t.managed.kind} class={`net-opt ${pick === t.managed.kind ? 'on' : ''} ${t.managed.manages ? '' : 'asks'}`} style={{ '--net': KIND_META[t.managed.kind]?.color ?? '#5B7083' } as any} data-kind={t.managed.kind} onClick={() => setPick(t.managed.kind)}>
+                      <KindBadge kind={t.managed.kind} size={22} />
+                      {t.managed.name}
+                      <TileFeatures features={kindFeatures(t.managed.interfaces)} network={null} />
+                    </button>
+                  ),
+                )}
+              </div>
+            </div>
           ))}
         </div>
         {kinds === null && db.accountsManager && <p class="add-note">
@@ -217,7 +227,7 @@ export function AddAccount({ onClose }: { onClose: () => void }) {
           )}{' '}
           while it is not answering here; they show up in this list.
         </p>}
-        {isNetwork(pick) ? <AddChat network={pick} onClose={onClose} /> : chosen ? <ManagedAdd kind={chosen} onClose={onClose} onAsked={load} /> : null}
+        {isNetwork(pick) ? <AddChat key={pick} network={pick} onClose={onClose} /> : chosen ? <ManagedAdd key={chosen.kind} kind={chosen} onClose={onClose} onAsked={load} /> : null}
       </div>
     </Modal>
   );
@@ -346,6 +356,12 @@ function AddChat({ network, onClose }: { network: P.Network; onClose: () => void
   const [fields, setFields] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const help = NET_HELP[network];
+  const { wrong, missing } = validateChatAdd(network, {
+    homeserver,
+    calendarUrl,
+    fields,
+    requiredKeys: help.fields.filter((f) => !f.optional).map((f) => f.key),
+  });
   const submit = async () => {
     setBusy(true);
     try {
@@ -360,7 +376,7 @@ function AddChat({ network, onClose }: { network: P.Network; onClose: () => void
           network,
           adapter: help.adapter,
           label: label.trim() || undefined,
-          config: network === 'matrix' ? { homeserver } : network === 'calendar' ? { url: calendarUrl.trim() } : settings,
+          config: network === 'matrix' ? { homeserver: homeserver.trim() } : network === 'calendar' ? { url: calendarUrl.trim() } : settings,
           secret,
         },
       });
@@ -395,7 +411,7 @@ function AddChat({ network, onClose }: { network: P.Network; onClose: () => void
         <label class="field-label">
           Label <span class="muted-label">— how you tell two accounts on {netName(network)} apart</span>
         </label>
-        <input class="input" placeholder={network === 'discord' ? 'main / alt' : network === 'signal' || network === 'whatsapp' ? 'personal' : 'matrix.org'} value={label} onInput={(e) => setLabel((e.target as HTMLInputElement).value)} />
+        <input class="input" placeholder={labelPlaceholder(network)} value={label} onInput={(e) => setLabel((e.target as HTMLInputElement).value)} />
         {network === 'matrix' && (
           <>
             <label class="field-label">Homeserver</label>
@@ -429,11 +445,16 @@ function AddChat({ network, onClose }: { network: P.Network; onClose: () => void
             <Icon name="info" size={14} /> No credentials to type here. You finish signing in on the account's page after it is added.
           </p>
         )}
+        {wrong && (
+          <p class="add-error" role="alert">
+            {wrong}
+          </p>
+        )}
         <div class="modal-actions">
-          <button class="btn ghost" onClick={onClose}>
+          <button type="button" class="btn ghost" onClick={onClose}>
             Cancel
           </button>
-          <button class="btn primary" disabled={busy} onClick={submit}>
+          <button type="button" class="btn primary" disabled={busy || !!wrong || missing} onClick={submit}>
             {busy ? 'Adding…' : 'Add account'}
           </button>
         </div>
