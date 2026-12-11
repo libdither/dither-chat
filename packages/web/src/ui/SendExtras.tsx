@@ -9,7 +9,7 @@ import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { activeScheduled, canReplyQuietly, canSaveOnNetwork, canSendSilently, knowSaved, rememberReplyMentions, replyMentions, scheduled, scheduleSend, stripLine, waitingIn, watchScheduled } from '../sending.ts';
-import { db } from '../state.ts';
+import { db, toast } from '../state.ts';
 import { Menu } from './bits.tsx';
 import { TimerLines, useTimer } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
@@ -110,12 +110,19 @@ export function useSendExtras(o: ExtrasInput) {
 
   const submitSchedule = async (spec: ScheduleOptions) => {
     const conv = o.conv;
-    if (!conv || !o.sender) return false;
-    const d = await o.draft();
+    const sender = o.sender;
+    if (!conv || !sender) return false;
+    let d: { body: string; attachments: string[] } | null;
+    try {
+      d = await o.draft();
+    } catch (e) {
+      toast({ kind: 'error', title: 'A file did not upload', body: `${(e as Error)?.message ?? e}. Try it again or remove it.` });
+      return false;
+    }
     if (!d) return false;
     const v = await scheduleSend({
       conversationId: conv.id,
-      accountId: o.sender.id,
+      accountId: sender.id,
       body: d.body,
       ...(d.attachments.length ? { attachments: d.attachments } : {}),
       ...(o.reply ? { replyTo: o.reply.id } : {}),

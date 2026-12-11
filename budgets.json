@@ -36,11 +36,11 @@
     "sync.missed.events": { "measured": 3, "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "measured": 1007500, "budget": 1010000, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
+    "startup.bytes": { "measured": 1010930, "budget": 1014000, "reason": "Sends: pending send Edit/Cancel & cancel-race guards, in-flight saving/deleting/posting states, SendExtras upload error toast, and diffRules-scoped optimistic setRule" },
     "startup.gzip": { "measured": 317200, "budget": 318500, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
     "startup.files": { "measured": 4, "budget": 4 },
-    "total.bytes": { "measured": 6953964, "budget": 6965000, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
-    "total.gzip": { "measured": 2152730, "budget": 2154000, "reason": "How it sorts Why disclosure button, Calibration framed choice buttons, and grouped MarkToggles styles" },
+    "total.bytes": { "measured": 6967607, "budget": 6972000, "reason": "Sends: pending send Edit/Cancel & cancel-race guards, PendingBody Markdown, in-flight saving/deleting/posting states, SendExtras error toast, and optimistic setRule" },
+    "total.gzip": { "measured": 2154184, "budget": 2156000, "reason": "Sends: pending send Edit/Cancel & cancel-race guards, PendingBody Markdown, in-flight saving/deleting/posting states, SendExtras error toast, and optimistic setRule" },
     "html/index.html.bytes": { "measured": 8078, "budget": 8590, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "html/index.html.gzip": { "measured": 3198, "budget": 3453 },
     "css/ComposerFiles.css.bytes": { "measured": 8626, "budget": 9083, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
@@ -95,7 +95,7 @@
     "js/shared/rolldown-runtime.gzip": { "measured": 368, "budget": 624, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.bytes": { "measured": 9369, "budget": 9881, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.gzip": { "measured": 2973, "budget": 3229, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/startup.bytes": { "measured": 814500, "budget": 817000, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
+    "js/shared/startup.bytes": { "measured": 817453, "budget": 820000, "reason": "Sends: pending send cancel-race guards, in-flight saving/deleting tracking, SendExtras upload error toast, and diffRules-scoped optimistic setRule" },
     "js/shared/startup.gzip": { "measured": 279300, "budget": 280500, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
     "js/shared/TextView.bytes": { "measured": 8501, "budget": 9012, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/TextView.gzip": { "measured": 3868, "budget": 4124 },

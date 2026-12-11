@@ -114,6 +114,7 @@ interface MockHub {
   bootstrapHandler: () => Response;
   syncHandler: (req: P.SyncRequest) => Response;
   sendHandler: (convId: string, body: Record<string, unknown>) => Response;
+  routeHandler: ((method: string, path: string, body: unknown) => Response | Promise<Response> | null) | null;
   waitWs: (count?: number) => Promise<Bun.ServerWebSocket<unknown>>;
   waitReq: (pred: (r: { method: string; path: string; body: unknown }) => boolean) => Promise<{ method: string; path: string; body: unknown }>;
   stop: () => void;
@@ -143,6 +144,7 @@ function createMockHub(): MockHub {
       } as unknown as P.SendRow;
       return Response.json({ row } satisfies Partial<P.SendAccepted>);
     },
+    routeHandler: null,
     waitWs(count = 1) {
       if (sockets.length >= count) return Promise.resolve(sockets[count - 1]!);
       return new Promise((resolve) => wsWaiters.push({ count, resolve }));
@@ -185,6 +187,10 @@ function createMockHub(): MockHub {
         }
       }
 
+      if (hub.routeHandler) {
+        const custom = await hub.routeHandler(req.method, url.pathname, body);
+        if (custom) return custom;
+      }
       if (url.pathname === '/api/health') return new Response('ok');
       if (url.pathname === '/api/bootstrap') return hub.bootstrapHandler();
       if (url.pathname === '/api/sync') return hub.syncHandler(body as P.SyncRequest);
@@ -853,4 +859,131 @@ test('a background glance on a kept page preserves kept open attribution on real
   } finally {
     state.openHooks.delete(hook);
   }
+});
+
+test('setRule applies optimistically, rolls back on failure, and never rolls back over an intervening live WebSocket rules event', async () => {
+  state.connect();
+  const ws = await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+
+  const initialRule: P.RuleView = { id: 'rul_init', scope: 'conversation', target: 'cnv_1', level: 'all', createdAt: 1000 };
+  state.applyEvents([{ t: 'rules', rules: [initialRule] }]);
+  flush();
+  expect(state.db.rules.map((r) => r.level)).toEqual(['all']);
+
+  // 1. Plain failure with no intervening live WS rules event rolls back to the original rule and toasts.
+  let entered1!: () => void;
+  const hit1 = new Promise<void>((r) => (entered1 = r));
+  let releaseFail1!: () => void;
+  hub!.routeHandler = (method, path) => {
+    if (method === 'PUT' && path === '/api/rules') {
+      return new Promise<Response>((resolve) => {
+        releaseFail1 = () => resolve(Response.json({ error: 'hub down' }, { status: 500 }));
+        entered1();
+      });
+    }
+    return null;
+  };
+  const p1 = state.setRule('conversation', 'cnv_1', 'none');
+  // Optimistic update visible immediately before PUT settles.
+  expect(state.db.rules.map((r) => `${r.scope}:${r.target}:${r.level}`)).toEqual(['conversation:cnv_1:none']);
+  await hit1;
+  releaseFail1();
+  expect(await p1).toBe(false);
+  expect(state.db.rules).toEqual([initialRule]);
+  expect(state.toasts.value.some((t) => t.title === 'Could not update notification setting')).toBe(true);
+
+  // 2. Intervening live WebSocket `rules` event arrives before PUT fails: rollback MUST NOT clobber the WS state.
+  let entered2!: () => void;
+  const hit2 = new Promise<void>((r) => (entered2 = r));
+  let releaseFail2!: () => void;
+  hub!.routeHandler = (method, path) => {
+    if (method === 'PUT' && path === '/api/rules') {
+      return new Promise<Response>((resolve) => {
+        releaseFail2 = () => resolve(Response.json({ error: 'stale write' }, { status: 500 }));
+        entered2();
+      });
+    }
+    return null;
+  };
+  const p2 = state.setRule('conversation', 'cnv_1', 'none');
+  expect(state.db.rules.map((r) => r.level)).toEqual(['none']);
+  await hit2;
+
+  const wsRule: P.RuleView = { id: 'rul_ws', scope: 'conversation', target: 'cnv_1', level: 'digest', createdAt: 2000 };
+  ws.send(JSON.stringify([{ t: 'rules', rules: [wsRule] }] satisfies P.ClientEvent[]));
+  await waitUntil(() => {
+    state.rulesRev.value;
+    return state.db.rules.some((r) => r.id === 'rul_ws');
+  });
+  expect(state.db.rules).toEqual([wsRule]);
+
+  // Now fail the earlier setRule PUT: live WS rule MUST remain intact.
+  releaseFail2();
+  expect(await p2).toBe(false);
+  expect(state.db.rules).toEqual([wsRule]);
+  hub!.routeHandler = null;
+});
+
+test('savingIds and deletingIds track in-flight edits/deletes and block startEditing / editMessage while active', async () => {
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+
+  const m = makeMsg('m_inflight', 'cnv_1', 'idn_self', 'original', 1_700_000_000_000);
+  let delEntered!: () => void;
+  const delHit = new Promise<void>((r) => (delEntered = r));
+  let editEntered!: () => void;
+  const editHit = new Promise<void>((r) => (editEntered = r));
+  let releaseDel!: () => void;
+  let releaseEdit!: () => void;
+  let editCalls = 0;
+  let delCalls = 0;
+  hub!.routeHandler = (method, path) => {
+    if (method === 'POST' && path === `/api/messages/${m.id}/delete`) {
+      delCalls++;
+      return new Promise<Response>((resolve) => {
+        releaseDel = () => resolve(Response.json({ ok: true }));
+        delEntered();
+      });
+    }
+    if (method === 'POST' && path === `/api/messages/${m.id}/edit`) {
+      editCalls++;
+      return new Promise<Response>((resolve) => {
+        releaseEdit = () => resolve(Response.json({ ok: true }));
+        editEntered();
+      });
+    }
+    return null;
+  };
+
+  // Start delete (force=true bypasses window.confirm).
+  const delP = state.deleteMessage(m, true);
+  expect(state.deletingIds.value.has(m.id)).toBe(true);
+  await delHit;
+  // Duplicate delete, startEditing, and editMessage must all be blocked while deleting.
+  await state.deleteMessage(m, true);
+  expect(delCalls).toBe(1);
+  state.startEditing(m);
+  expect(state.editing.value).toBeNull();
+  await state.editMessage(m, 'blocked edit');
+  expect(editCalls).toBe(0);
+
+  releaseDel();
+  await delP;
+  expect(state.deletingIds.value.has(m.id)).toBe(false);
+
+  // Now test in-flight edit blocking startEditing and duplicate editMessage.
+  const editP = state.editMessage(m, 'updated');
+  expect(state.savingIds.value.has(m.id)).toBe(true);
+  await editHit;
+  state.startEditing(m);
+  expect(state.editing.value).toBeNull();
+  await state.editMessage(m, 'duplicate edit');
+  expect(editCalls).toBe(1);
+
+  releaseEdit();
+  await editP;
+  expect(state.savingIds.value.has(m.id)).toBe(false);
+  hub!.routeHandler = null;
 });
