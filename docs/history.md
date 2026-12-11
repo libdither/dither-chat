@@ -94,6 +94,14 @@ Three tables, by what they hang off:
   given. Coverage is seen / total, honest about how little that may be: Discord lists a big server's online members
   at most. Both go with the space when no account sees it any more. Written only while `adversarial` and `members`
   are on; at most 500 members per event.
+- **`place_role`**, **`place_member`** and **`place_member_state`** (key place kind + place id, covering both spaces
+  and group conversations): role catalogs (`{ t: 'roles' }`: id, name, color, position, icon/emoji, hoist, managed,
+  normalized capabilities) and per-place member metadata (`nick`, `avatar_url`, `role_ids`, `rank`, `capabilities`,
+  Signal/Telegram `label`, `joined_at`, `timed_out_until`, `boosting_since`, `flags`, `extra`, plus `complete` and
+  `admins_known` state). Authoritative rosters (`source: 'roster'`), role catalogs and `About` answers (`source: 'about'`)
+  are always kept; passive big-space tracking (`source: 'seen'`) stays behind the `adversarial` + `members` gate and
+  is cleared by Forget's "Members". Join requests read `place_member` + `place_role` to show which other admins or
+  moderators can also accept.
 - **`profile_version`** (identity, account): each distinct answer to a profile request (`data`, the `about` row's JSON
   without posts), written when it differs from the last one kept, and the answer before the first change too. Written
   only while `adversarial` and `profiles` are on; Forget's "Profile versions" erases them. The last answer itself stays

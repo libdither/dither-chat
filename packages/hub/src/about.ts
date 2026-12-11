@@ -282,6 +282,7 @@ export class Abouts {
       .run(targetId, accountId, JSON.stringify(about), Date.now());
     const native = this.d.store.nativeOf(kind, targetId);
     if (native) recordAboutInvite(this.d.store, kind, targetId, native.network, about);
+    this.d.store.ingestAboutMembers(kind, targetId, accountId, about);
   }
 
   private kept(targetId: string, accountId: string | null): { about: P.About; at: number; accountId: string } | null {

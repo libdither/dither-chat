@@ -17,6 +17,7 @@ import { Store } from '../src/store.ts';
 
 const SHARED_OBSERVATION_TABLES = new Set([
   'membership',
+  'place_member',
   'message_event',
   'change_log',
   'profile_version',
@@ -263,6 +264,13 @@ function seedAccountWorld(store: Store, db: Database, tag: string, accountId: st
         .query(
           `INSERT INTO membership (space_id, identity_id, source, first_seen, last_seen, account_id)
            VALUES (?, ?, 'seen', ?, ?, ?)`,
+        )
+        .run(ids.spaceId, ids.identId, now, now, accountId),
+    place_member: () =>
+      db
+        .query(
+          `INSERT INTO place_member (place_kind, place_id, identity_id, source, first_seen, last_seen, account_id)
+           VALUES ('space', ?, ?, 'roster', ?, ?, ?)`,
         )
         .run(ids.spaceId, ids.identId, now, now, accountId),
     message_event: () =>

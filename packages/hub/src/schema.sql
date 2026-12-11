@@ -1069,6 +1069,61 @@ CREATE TABLE IF NOT EXISTS member_coverage (
   reported_at INTEGER NOT NULL
 ) WITHOUT ROWID;
 
+-- Place-level role catalog (Discord guild roles, Zulip user groups, Matrix levels, etc.) and unified per-place
+-- member metadata across both spaces and group conversations (store/members.ts, docs/history.md).
+-- Roster and About state is always kept (what native apps already display); passive big-space tracking ('seen')
+-- remains gated behind the adversarial members setting alongside `membership`.
+CREATE TABLE IF NOT EXISTS place_role (
+  place_kind   TEXT NOT NULL CHECK (place_kind IN ('space', 'conversation')),
+  place_id     TEXT NOT NULL,               -- spc_… or cnv_…
+  role_id      TEXT NOT NULL,               -- native role id
+  name         TEXT NOT NULL,
+  color        TEXT,
+  position     INTEGER NOT NULL DEFAULT 0,
+  icon_url     TEXT,
+  emoji        TEXT,
+  hoist        INTEGER NOT NULL DEFAULT 0,
+  managed      INTEGER NOT NULL DEFAULT 0,
+  capabilities TEXT,                        -- JSON array of MemberCapability
+  updated_at   INTEGER NOT NULL,
+  PRIMARY KEY (place_kind, place_id, role_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS place_member (
+  place_kind      TEXT NOT NULL CHECK (place_kind IN ('space', 'conversation')),
+  place_id        TEXT NOT NULL,            -- spc_… or cnv_…
+  identity_id     TEXT NOT NULL,            -- idn_…
+  nick            TEXT,
+  avatar_url      TEXT,
+  role_ids        TEXT,                     -- JSON array of place_role.role_id
+  roles           TEXT,                     -- JSON array of role names (legacy)
+  rank            INTEGER,                  -- numeric standing / Matrix power level
+  capabilities    TEXT,                     -- JSON array of MemberCapability
+  label           TEXT,                     -- JSON { text?, emoji? }
+  joined_at       INTEGER,
+  timed_out_until INTEGER,
+  boosting_since  INTEGER,
+  flags           INTEGER NOT NULL DEFAULT 0,
+  extra           TEXT,                     -- JSON overflow bag for network-specific metadata
+  source          TEXT NOT NULL CHECK (source IN ('roster', 'seen', 'walk', 'about')),
+  first_seen      INTEGER NOT NULL,
+  last_seen       INTEGER NOT NULL,
+  account_id      TEXT,
+  PRIMARY KEY (place_kind, place_id, identity_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS place_member_identity ON place_member(identity_id);
+
+CREATE TABLE IF NOT EXISTS place_member_state (
+  place_kind   TEXT NOT NULL CHECK (place_kind IN ('space', 'conversation')),
+  place_id     TEXT NOT NULL,
+  total        INTEGER,
+  online       INTEGER,
+  complete     INTEGER NOT NULL DEFAULT 0,  -- 1 when full current roster is held
+  admins_known INTEGER NOT NULL DEFAULT 0,  -- 1 when all admins/approvers are known
+  reported_at  INTEGER NOT NULL,
+  PRIMARY KEY (place_kind, place_id)
+) WITHOUT ROWID;
+
 -- Notices (notices/, docs/notices.md): what accounts and services tell you through dither-accounts' `notifications`
 -- interface, each with triage's decision on it. Kept 30 days; a marked one longer, while it is learned from.
 CREATE TABLE IF NOT EXISTS notice (

@@ -100,9 +100,10 @@ without being a contact (Signal, Instagram, Messenger, X), or asks to join a gro
 - Answering: POST /api/requests/:id with one of the answers the request offers.
 - **Someone else's to answer** (`forOthers`): a knock on a Matrix room you are in but don't moderate (you can't both
   invite and kick there). It is kept to see who is asking, with no answers; it never notifies and waits on nobody here.
-- **Who else can answer** (`otherApprovers`, `otherApproverCount`): on a group join request, the other admins or
-  moderators who can also accept or decline it (native identity ids, identity facts first; `[]` when only this account
-  can, omitted when the network does not say). Shown on the card so you know whether it waits only on you or any admin.
+- **Who else can answer** (`otherApprovers`, `otherApproverCount`): on a group join request, derived from the place's
+  stored role/member metadata (`place_member` + `place_role` when `place_member_state.admins_known` is set; falling back
+  to `RequestFact.otherApprovers` if supplied directly). Shown on the card so you know whether it waits only on you or
+  which other admins or moderators can also accept or decline.
 
 ## Protocol (packages/protocol/src/add.ts, adapter.ts)
 

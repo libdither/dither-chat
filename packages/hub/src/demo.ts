@@ -1749,14 +1749,14 @@ class DemoAdd {
     if (this.key === 'mx')
       return [
         { nativeId: room('nix-hack', 'matrix.org'), kind: 'invite', from: M.jules.nativeId, target: { kind: 'conversation', nativeId: room('nix-hack', 'matrix.org'), name: 'Nix Hackathon 2026', members: 23 }, ts: now - 26 * 3_600_000, answers: ['accept', 'decline'] },
-        // A knock on a room you are in but don't moderate: its moderators answer it.
-        { nativeId: `knock|${room('rust-mx', 'matrix.org')}|${M.mira.nativeId}`, kind: 'join', from: M.mira.nativeId, target: { kind: 'conversation', nativeId: room('rust-mx', 'matrix.org'), name: 'Rust', members: 412 }, ts: now - 2 * 3_600_000, answers: [], forOthers: true, otherApprovers: [M.ferrous.nativeId, M.kai.nativeId] },
+        // A knock on a room you are in but don't moderate: its moderators answer it (derived from place_member roster).
+        { nativeId: `knock|${room('rust-mx', 'matrix.org')}|${M.mira.nativeId}`, kind: 'join', from: M.mira.nativeId, target: { kind: 'conversation', nativeId: room('rust-mx', 'matrix.org'), name: 'Rust', members: 412 }, ts: now - 2 * 3_600_000, answers: [], forOthers: true },
       ];
     if (this.key === 'sig')
       return [
         { nativeId: `msgreq-${S.jamie.nativeId}`, kind: 'message', from: S.jamie.nativeId, target: { kind: 'conversation', nativeId: sdm(S.jamie).nativeId }, ts: now - 95 * 60_000, answers: ['accept', 'decline', 'block'] },
-        // A group join request where other admins of the group can also accept or decline.
-        { nativeId: `join:climb:${S.dev.nativeId}`, kind: 'join', from: S.dev.nativeId, target: { kind: 'conversation', nativeId: sgroup('climb', 'Climbing crew 🧗', []).nativeId, name: 'Climbing crew 🧗', members: 5 }, ts: now - 38 * 60_000, answers: ['accept', 'decline'], otherApprovers: [S.alice.nativeId, S.priya.nativeId] },
+        // A group join request where other admins of the group can also accept or decline (derived from place_member roster).
+        { nativeId: `join:climb:${S.dev.nativeId}`, kind: 'join', from: S.dev.nativeId, target: { kind: 'conversation', nativeId: sgroup('climb', 'Climbing crew 🧗', []).nativeId, name: 'Climbing crew 🧗', members: 5 }, ts: now - 38 * 60_000, answers: ['accept', 'decline'] },
       ];
     return [];
   }
@@ -2621,6 +2621,38 @@ class DemoAdapter implements InprocAdapter {
       });
       const readUpTo = msgs.length - (c.unread ?? 0) - 1;
       if (readUpTo >= 0) emit({ t: 'read', conversation: c.fact.nativeId, upToTs: ago(msgs[readUpTo][0]) });
+    }
+    // Group rosters: authoritative per-place member metadata (store/members.ts), powering join-request other-admins notices.
+    if (this.key === 'sig') {
+      emit({
+        t: 'members',
+        target: { kind: 'conversation', nativeId: sgroup('climb', 'Climbing crew 🧗', []).nativeId },
+        source: 'roster',
+        complete: true,
+        adminsComplete: true,
+        total: 5,
+        members: [
+          { who: S.self.nativeId, rank: 100, capabilities: ['admin', 'approveJoins'] },
+          { who: S.alice.nativeId, rank: 100, capabilities: ['admin', 'approveJoins'] },
+          { who: S.priya.nativeId, rank: 100, capabilities: ['admin', 'approveJoins'] },
+          { who: S.sam.nativeId, rank: 0, capabilities: [] },
+          { who: S.theo.nativeId, rank: 0, capabilities: [] },
+        ],
+      });
+    }
+    if (this.key === 'mx') {
+      emit({
+        t: 'members',
+        target: { kind: 'conversation', nativeId: room('rust-mx', 'matrix.org') },
+        source: 'roster',
+        adminsComplete: true,
+        total: 412,
+        members: [
+          { who: M.ferrous.nativeId, rank: 100, capabilities: ['admin', 'approveJoins', 'moderate'] },
+          { who: M.kai.nativeId, rank: 50, capabilities: ['approveJoins', 'moderate'] },
+          { who: M.self.nativeId, rank: 0, capabilities: [] },
+        ],
+      });
     }
     if (firstRun) this.seedHistory(ago);
     if (firstRun) this.seedHeardReactions();

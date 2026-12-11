@@ -10,6 +10,7 @@ import type * as P from '@dither-chat/protocol';
 import { ADD_ACTIONS, addCapability, addRefKey, describeAddRef, inviteUrlOfRef, LINK_RELATIONSHIPS, NETWORK_META, notBuiltLine, REQUEST_ANSWERS, validAddRef } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { readJsonBody } from './router.ts';
+import { placeOtherApprovers } from './store/members.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -79,10 +80,15 @@ function parseOtherApprovers(raw: unknown): { otherApprovers: string[]; otherApp
 
 export function requestViews(store: Store): P.RequestView[] {
   const db = store.db;
-  const rows = db.query('SELECT r.*, a.network FROM add_request r JOIN account a ON a.id = r.account_id ORDER BY r.ts DESC').all() as Row[];
+  const rows = db.query('SELECT r.*, a.network, a.self_identity FROM add_request r JOIN account a ON a.id = r.account_id ORDER BY r.ts DESC').all() as Row[];
   const has = (kind: string, id: string) => !!db.query(`SELECT 1 FROM ${kind === 'space' ? 'space' : 'conversation'} WHERE id = ?`).get(id);
   return rows.map((r) => {
-    const others = parseOtherApprovers(r.other_approvers);
+    const targetPresent = r.target_kind && r.target_id ? has(r.target_kind, r.target_id) : false;
+    const fromPlace =
+      r.kind === 'join' && targetPresent
+        ? placeOtherApprovers(db, r.target_kind as 'space' | 'conversation', r.target_id as string, r.self_identity ?? null)
+        : null;
+    const others = fromPlace ?? parseOtherApprovers(r.other_approvers);
     return {
       id: r.id,
       accountId: r.account_id,
@@ -90,7 +96,7 @@ export function requestViews(store: Store): P.RequestView[] {
       nativeId: r.native_id,
       kind: r.kind,
       from: r.from_id,
-      target: r.target_kind ? { kind: r.target_kind, id: has(r.target_kind, r.target_id) ? r.target_id : null, name: r.target_name, members: r.target_members } : null,
+      target: r.target_kind ? { kind: r.target_kind, id: targetPresent ? r.target_id : null, name: r.target_name, members: r.target_members } : null,
       ts: r.ts,
       answers: JSON.parse(r.answers),
       warning: r.warning ?? null,

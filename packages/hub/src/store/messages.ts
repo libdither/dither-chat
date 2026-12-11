@@ -12,6 +12,7 @@ import { extraView, withNote } from '../msgextra.ts';
 import { pollSeen, pollViews } from '../polls.ts';
 import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra } from '../rich.ts';
 import { activityPeopleKept, eraseActivityPeople } from '../surfaces.ts';
+import { deletePlaceMembers } from './members.ts';
 import {
   json,
   normalizeForCompare,
@@ -452,37 +453,6 @@ export function setPresence(host: StoreHost, iid: string, state: P.PresenceView[
   });
 }
 
-export function ingestMembers(host: StoreHost, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'members' }>): void {
-  if (!host.recordsMembers() && ev.source !== 'walk') return;
-  const sid = hubId('spc', acc.network, ev.space);
-  if (!host.db.query('SELECT 1 FROM space WHERE id = ?').get(sid)) return;
-  const at = ev.ts ?? Date.now();
-  const put = host.db.query(
-    `INSERT INTO membership (space_id, identity_id, joined_at, roles, nick, source, first_seen, last_seen, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (space_id, identity_id) DO UPDATE SET
-       joined_at = COALESCE(excluded.joined_at, joined_at), roles = COALESCE(excluded.roles, roles), nick = COALESCE(excluded.nick, nick),
-       source = excluded.source, first_seen = MIN(first_seen, excluded.first_seen), last_seen = MAX(last_seen, excluded.last_seen),
-       account_id = excluded.account_id`,
-  );
-  for (const m of (ev.members ?? []).slice(0, 500)) {
-    if (!m || typeof m.who !== 'string' || !m.who) continue;
-    const roles = Array.isArray(m.roles) ? JSON.stringify(m.roles.filter((r) => typeof r === 'string')) : null;
-    const joined = typeof m.joinedAt === 'number' && Number.isFinite(m.joinedAt) ? m.joinedAt : null;
-    put.run(sid, host.ensureIdentity(acc, m.who), joined, roles, typeof m.nick === 'string' && m.nick ? m.nick : null, ev.source === 'walk' ? 'walk' : 'seen', at, at, acc.id);
-  }
-  const count = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : null);
-  const total = count(ev.total);
-  const online = count(ev.online);
-  if (total !== null || online !== null) {
-    host.db
-      .query(
-        `INSERT INTO member_coverage (space_id, total, online, reported_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (space_id) DO UPDATE SET total = COALESCE(excluded.total, total), online = COALESCE(excluded.online, online), reported_at = MAX(reported_at, excluded.reported_at)`,
-      )
-      .run(sid, total, online, at);
-  }
-}
-
 export function memberCoverage(host: StoreHost, spaceId: string): P.MemberCoverageView | undefined {
   if (!host.recordsMembers()) return undefined;
   const seen = host.db.query('SELECT COUNT(*) AS n, MAX(last_seen) AS last FROM membership WHERE space_id = ?').get(spaceId) as Row;
@@ -521,6 +491,7 @@ export function memberOf(host: StoreHost, identityIds: string[]): NonNullable<P.
 export function forgetMembers(host: StoreHost, spaceId: string): void {
   host.db.query('DELETE FROM membership WHERE space_id = ?').run(spaceId);
   host.db.query('DELETE FROM member_coverage WHERE space_id = ?').run(spaceId);
+  deletePlaceMembers(host.db, 'space', spaceId);
 }
 
 export function messageEvent(host: StoreHost, messageId: string, kind: P.MessageEventView['kind'], data: unknown, actorId: string | null, accountId: string | null, at = Date.now()): void {
@@ -675,6 +646,7 @@ export function eraseKept(host: StoreHost, what: P.KeptKind): number {
     .transaction(() => {
       if (what === 'members') {
         host.db.query('DELETE FROM member_coverage').run();
+        host.db.query(`DELETE FROM place_member WHERE source IN ('seen', 'walk')`).run();
         return host.db.query('DELETE FROM membership').run().changes;
       }
       if (what === 'voice') return eraseVoice(host as never) + eraseActivityPeople(host as never);
