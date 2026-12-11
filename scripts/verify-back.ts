@@ -141,7 +141,7 @@ const PAGES: PageCase[] = [
   { name: 'notification calibration', view: 'calibration', from: '#/inbox', to: '#/calibration' },
   { name: 'how it sorts', view: 'model', from: '#/foryou', to: '#/model' },
   { name: 'your attention', view: 'attention', from: '#/settings', to: '#/attention' },
-  { name: 'search, with the cursor in its box', view: 'search', from: '#/inbox', to: '#/search?q=pizza', focus: SEARCH_BOX, cursor: SEARCH_BOX },
+  { name: 'search', view: 'search', from: '#/inbox', to: '#/search?q=pizza', cursor: SEARCH_BOX },
   { name: 'searching one conversation', view: 'search', from: `#/inbox/c/${dm.id}`, to: `#/search?q=${e(`hi in:${dm.id}`)}`, cursor: SEARCH_BOX },
   { name: 'Settings', view: 'settings', from: '#/inbox', to: '#/settings' },
   { name: "a thread from its room's stream", view: 'inbox', from: `#/inbox/c/${room.id}`, to: `#/inbox/c/${roomThread.id}`, cursor: COMPOSER },
@@ -309,6 +309,17 @@ try {
   await quiet();
   check(norm(await hash()) === norm(`#/inbox/c/${dm.id}`), 'Escape in a half-written message stays on the page', await hash());
   await p.eval(`(() => { const el = document.querySelector(${JSON.stringify(composer)}); el.focus(); document.execCommand('selectAll'); document.execCommand('delete'); })()`);
+
+  // Search with text in its box: first Escape clears the box, second leaves the page.
+  await start('#/inbox');
+  await nav('#/search?q=pizza');
+  await cursorIn(SEARCH_BOX);
+  await p.eval(`document.querySelector(${JSON.stringify(SEARCH_BOX)})?.focus()`);
+  await key('Escape');
+  await quiet();
+  check((await p.eval<string>(`document.querySelector(${JSON.stringify(SEARCH_BOX)})?.value ?? ''`)) === '' && norm(await hash()).startsWith('#/search'), 'Escape in a non-empty search box clears it first', await hash());
+  await key('Escape');
+  check(await hashIs('#/inbox'), 'second Escape from the cleared search box goes back', await hash());
 
   const checkLayers = async (cases: LayerCase[], isPhone: boolean) => {
     for (const c of cases) {

@@ -20,6 +20,7 @@ import { MoreResults } from './more.tsx';
 import { jumpMatches, jumpTargets, type JumpTarget } from '../jump.ts';
 import { phone, useOverlay } from '../phone.ts';
 import { hasOperators, namesMatch, typedWords } from '../inboxfilter.ts';
+import { chipPopLeft } from '../searchpop.ts';
 import { useScrollFade } from './scrollFade.ts';
 import './search.css';
 
@@ -103,6 +104,10 @@ function dateLabel(q: string): string | null {
 // redraws: what it offers is read once as it opens (a memo), and it is open only while you pick.
 function NamePick({ kinds, placeholder, pick }: { kinds: JumpTarget['kind'][]; placeholder: string; pick: (v: string) => void }) {
   const [t, setT] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!phone.value) input.current?.focus();
+  }, []);
   const all = useMemo(() => jumpTargets().filter((j) => kinds.includes(j.kind)), []);
   const found = t.trim() ? jumpMatches(all, t, 6) : [...all].sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.last - a.last).slice(0, 6);
   // A chat by its id (it has no unique name); a person or community by name.
@@ -110,8 +115,8 @@ function NamePick({ kinds, placeholder, pick }: { kinds: JumpTarget['kind'][]; p
   return (
     <div class="search-pick">
       <input
+        ref={input}
         class="input"
-        autoFocus
         placeholder={placeholder}
         value={t}
         onInput={(e) => setT((e.target as HTMLInputElement).value)}
@@ -143,7 +148,9 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
   metaRev.value; // the names on its chips, and your accounts' networks
   const [open, setOpen] = useState<Chip | null>(null);
   const bar = useRef<HTMLDivElement>(null);
-  const rowFade = useScrollFade<HTMLDivElement>('x');
+  const row = useRef<HTMLDivElement>(null);
+  const rowFade = useScrollFade<HTMLDivElement>('x', row);
+  const pop = useRef<HTMLDivElement>(null);
   useOverlay(() => setOpen(null), bar, !!open);
   useLayoutEffect(() => {
     if (!open) return;
@@ -151,6 +158,36 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
     document.addEventListener('pointerdown', away, true);
     return () => document.removeEventListener('pointerdown', away, true);
   }, [open]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const barEl = bar.current;
+      const popEl = pop.current;
+      const chipEl = barEl?.querySelector<HTMLElement>(`[data-chip="${open}"]`);
+      if (!barEl || !popEl || !chipEl) return;
+      const br = barEl.getBoundingClientRect();
+      const cr = chipEl.getBoundingClientRect();
+      const parsedPad = parseFloat(getComputedStyle(barEl).paddingLeft);
+      const pad = Number.isFinite(parsedPad) ? parsedPad : 16;
+      const left = chipPopLeft({
+        chipLeft: cr.left - br.left,
+        chipRight: cr.right - br.left,
+        barWidth: br.width,
+        popWidth: popEl.offsetWidth,
+        pad,
+        alignRight: open === 'sort',
+      });
+      popEl.style.left = `${left}px`;
+    };
+    place();
+    const rowEl = row.current;
+    window.addEventListener('resize', place);
+    rowEl?.addEventListener('scroll', place, { passive: true });
+    return () => {
+      window.removeEventListener('resize', place);
+      rowEl?.removeEventListener('scroll', place);
+    };
+  }, [open, q]);
   const apply = (next: string) => (set(next), setOpen(null));
   const scoped = !!scopeOf(q);
   const from = searchOp(q, 'from');
@@ -161,14 +198,15 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
   const more = MORE.filter(([op, v]) => (op === 'is' ? searchOps(q, 'is').includes(v) : searchOps(q, 'has').includes(v)));
   const moreShown = MORE.filter(([op, v]) => op !== 'is' || v !== 'deleted' || (retention.value.adversarial && retention.value.show !== 'hidden'));
   const sortNow = searchOp(q, 'sort')?.toLowerCase() ?? null;
-  const sortLabel = SORTS.find(([v]) => v === sortNow)?.[1] ?? SORTS[0][1];
-  const chip = (key: Chip, label: string, value: string | null, clear: () => string, extra = '') => (
-    <span class={`search-chip ${value ? 'on' : ''} ${extra}`}>
+  const sortEntry = SORTS.find(([v]) => v === sortNow);
+  const sortActive = sortEntry && sortEntry[0] !== null ? sortEntry[1] : null;
+  const chip = (key: Chip, label: string, value: string | null, clear: () => string, extra = '', clearLabel = `Clear ${label}`) => (
+    <span class={`search-chip ${value ? 'on' : ''} ${extra}`} data-chip={key}>
       <button class="search-chip-main" aria-expanded={open === key} onClick={() => setOpen(open === key ? null : key)}>
         {value ? value : label} <Icon name="chevronDown" size={11} />
       </button>
       {value && (
-        <button class="search-chip-x" aria-label={`Clear ${label}`} onClick={() => apply(clear())}>
+        <button class="search-chip-x" aria-label={clearLabel} onClick={() => apply(clear())}>
           <Icon name="x" size={11} />
         </button>
       )}
@@ -188,10 +226,10 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
           </button>
         </span>
         {chip('more', 'More', more.length ? more.map(([, , l]) => l).join(', ') : null, () => more.reduce((t, [op, v]) => (op === 'is' ? toggleSearchOp(t, 'is', v) : setSearchOp(t, 'has', null)), q))}
-        {chip('sort', sortLabel, null, () => q, 'search-chip-sort')}
+        {chip('sort', SORTS[0][1], sortActive, () => setSearchOp(q, 'sort', null), 'search-chip-sort', 'Reset sort')}
       </div>
       {open && (
-        <div class="search-chip-pop" data-overlay="" role="dialog">
+        <div class="search-chip-pop" ref={pop} data-overlay="" role="dialog">
           {open === 'from' && <NamePick kinds={['person']} placeholder="Someone’s name" pick={(v) => apply(setSearchOp(q, 'from', v))} />}
           {open === 'in' && <NamePick kinds={['place', 'community']} placeholder="A chat, channel or server" pick={(v) => apply(setSearchOp(q, 'in', v))} />}
           {open === 'date' && (
@@ -569,6 +607,8 @@ const TYPE_PAUSE_MS = 150;
 /** How many messages the inbox shows while you type; the rest are on the search page. */
 const INBOX_HITS = 3;
 
+const EMPTY_HITS: P.SearchHit[] = [];
+
 /**
  * What the inbox finds beyond its own rows while you type in its box (docs/search.md "In the inbox"): places it does
  * not list (a server's channels, a hidden chat, a community), from what the app holds, and the newest few messages,
@@ -587,10 +627,15 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
         .filter((j) => namesMatch([j.label, ...(j.also ?? [])], words) && !skip.has(j.key) && !(j.person && skip.has(j.person.id)) && !(j.conv && skip.has(j.conv.id)))
         .slice(0, 4);
   const [page, setPage] = useState<{ q: string; p: P.SearchPage } | null>(null);
+  const [error, setError] = useState<{ q: string; msg: string } | null>(null);
+  const [retryN, setRetryN] = useState(0);
+  const retrying = useRef(false);
   useEffect(() => {
     if (!q.trim()) return;
     const ctl = new AbortController();
     const asked = searchOp(q, 'sort') ? q : setSearchOp(q, 'sort', 'newest');
+    const delay = retrying.current ? 0 : TYPE_PAUSE_MS;
+    retrying.current = false;
     // typing=1: the hub skips its slow fallbacks (the scan inside words, the spelling fix), as the search page does as
     // you type; Full results runs them.
     const t = setTimeout(() => {
@@ -598,21 +643,27 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
         (p) => {
           if (ctl.signal.aborted) return;
           absorbIdentities(p.identities, { quietUnasked: true });
+          setError(null);
           setPage({ q, p });
         },
-        () => {},
+        (e) => {
+          if (ctl.signal.aborted) return;
+          setError({ q, msg: (e as Error)?.message || 'Search failed' });
+        },
       );
-    }, TYPE_PAUSE_MS);
+    }, delay);
     // A newer key gives up this one's ask, sent or not.
     return () => (clearTimeout(t), ctl.abort());
-  }, [q]);
+  }, [q, retryN]);
   const fresh = page?.q === q;
-  const hits = (page?.p.hits ?? []).filter((h) => {
+  const err = error?.q === q ? error.msg : null;
+  const waiting = !fresh && !err;
+  const hits = (err ? [] : (page?.p.hits ?? [])).filter((h) => {
     const c = db.conversations.get(h.message.conversationId);
     return !!c && visibleConv(c);
   });
   return (
-    <div class={`inbox-found ${fresh ? '' : 'waiting'}`}>
+    <div class={`inbox-found ${waiting ? 'waiting' : ''}`}>
       {elsewhere.length > 0 && (
         <>
           <h3 class="search-sec">Not in the inbox</h3>
@@ -625,8 +676,24 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
           Full results
         </button>
       </div>
-      {!page && <p class="inbox-found-note">Searching…</p>}
-      {page && !hits.length && fresh && <p class="inbox-found-note">No messages found yet. Full results looks inside words too.</p>}
+      {err && (
+        <div class="inbox-found-error" role="alert">
+          <span>Could not search: {err}</span>
+          <button
+            type="button"
+            class="link-btn"
+            onClick={() => {
+              retrying.current = true;
+              setError(null);
+              setRetryN((n) => n + 1);
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {!err && !page && <p class="inbox-found-note">Searching…</p>}
+      {!err && page && !hits.length && fresh && <p class="inbox-found-note">No messages found yet. Full results looks inside words too.</p>}
       {hits.map((h) => {
         const m = h.message;
         const c = db.conversations.get(m.conversationId)!;
@@ -661,8 +728,10 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   placesRev.value;
   identitiesRev.value;
   const [page, setPage] = useState<P.SearchPage | null>(null);
-  const [hits, setHits] = useState<P.SearchHit[]>([]);
+  const [hits, setHits] = useState<P.SearchHit[]>(EMPTY_HITS);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [moreError, setMoreError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('all');
   const scope = scopeOf(q);
   // The box shows what you typed. A conversation scope is the chip below it, not an opaque id in the text.
@@ -680,7 +749,11 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   const absorb = (p: P.SearchPage) => absorbIdentities(p.identities, { quietUnasked: true });
   const asked = TAB_HAS[tab] ? setSearchOp(q, 'has', TAB_HAS[tab]!) : q;
   // typing: sent as you type, so the hub skips the slow fallbacks (inside words, corrections) that Enter asks for.
-  const ask = (query: string, cursor?: string, typing = false) => api<P.SearchPage>(`/api/search?q=${encodeURIComponent(query)}&context=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}${typing ? '&typing=1' : ''}`);
+  const ask = (query: string, cursor?: string, typing = false, signal?: AbortSignal) =>
+    api<P.SearchPage>(
+      `/api/search?q=${encodeURIComponent(query)}&context=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}${typing ? '&typing=1' : ''}`,
+      signal ? { signal } : undefined,
+    );
   // The query the pause after the last key sent, and a count of Enters that ask again for what typing left empty.
   const typedQ = useRef<string | null>(null);
   const [entered, setEntered] = useState(0);
@@ -723,27 +796,35 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   useEffect(() => {
     if (!q.trim()) {
       setPage(null);
-      setHits([]);
+      setHits((h) => (h.length ? EMPTY_HITS : h));
+      setError(null);
+      setMoreError(null);
       setLoading(false);
       return;
     }
+    const ctl = new AbortController();
     let live = true;
     setLoading(true);
+    setError(null);
+    setMoreError(null);
     // What was found for the last query stays, dimmed, until this one's answer replaces it.
-    ask(asked, undefined, typedQ.current === q)
+    ask(asked, undefined, typedQ.current === q, ctl.signal)
       .then((p) => {
-        if (!live) return;
+        if (!live || ctl.signal.aborted) return;
         absorb(p);
         setPage(p);
         setHits(p.hits);
       })
-      // One a newer search replaced (the hub calls off a queued one as you type) is no longer wanted.
       .catch((e) => {
-        if (live) throw e;
+        if (!live || ctl.signal.aborted) return;
+        setPage(null);
+        setHits(EMPTY_HITS);
+        setError((e as Error)?.message || 'Search failed');
       })
-      .finally(() => live && setLoading(false));
+      .finally(() => live && !ctl.signal.aborted && setLoading(false));
     return () => {
       live = false;
+      ctl.abort();
     };
   }, [asked, entered]);
   const [moreBusy, setMoreBusy] = useState(false);
@@ -756,6 +837,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
     if (!from?.next || asking.current) return;
     asking.current = was;
     setMoreBusy(true);
+    setMoreError(null);
     try {
       // A corrected search pages on as corrected.
       const p = await ask(from.corrected ?? was, from.next);
@@ -763,31 +845,39 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
       absorb(p);
       setPage({ ...p, corrected: from.corrected, top: from.top });
       setHits((h) => [...h, ...p.hits]);
+    } catch (e) {
+      if (current.current === was) setMoreError((e as Error)?.message || 'Could not load more results');
     } finally {
       asking.current = null;
       setMoreBusy(false);
     }
   };
+  const hasQ = !!q.trim();
+  const curPage = hasQ ? page : null;
+  const curHits = hasQ ? hits : EMPTY_HITS;
+  const curLoading = hasQ && loading;
+  const curError = hasQ ? error : null;
+  const curMoreError = hasQ ? moreError : null;
   const parsed = parseSearch(q);
   const text = [...parsed.phrases, ...parsed.terms].join(' ');
   const shown = (h: P.SearchHit) => {
     const c = db.conversations.get(h.message.conversationId);
     return !!c && visibleConv(c);
   };
-  const visible = hits.filter(shown);
-  const top = tab === 'all' && !searchOp(q, 'sort') ? (page?.top ?? []).filter(shown) : [];
+  const visible = curHits.filter(shown);
+  const top = tab === 'all' && !searchOp(q, 'sort') ? (curPage?.top ?? []).filter(shown) : [];
   const topIds = new Set(top.map((h) => h.message.id));
   const rest = top.length ? visible.filter((h) => !topIds.has(h.message.id)) : visible;
   const targets = useMemo(jumpTargets, []);
   const jumpAll = scope ? [] : jumpMatches(targets, text, 40);
   const jumps = tab === 'all' ? jumpAll.slice(0, 5) : tab === 'people' ? jumpAll.filter((j) => j.kind === 'person') : tab === 'chats' ? jumpAll.filter((j) => j.kind !== 'person') : [];
   const jumped = new Set(jumps.map((j) => j.key));
-  const recent = !q.trim() ? recentSearches() : [];
+  const recent = !hasQ ? recentSearches() : [];
   const first = () => list.current?.querySelector<HTMLElement>('.search-jump-row, .search-hit')?.focus();
   const remember = () => rememberSearch(q);
   const messagesShown = tab === 'all' || tab === 'messages' || tab === 'links' || tab === 'files';
   return (
-    <section class={`pane search-pane ${loading ? 'searching' : ''}`}>
+    <section class={`pane search-pane ${curLoading ? 'searching' : ''}`}>
       <header class="conv-head search-head">
         <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => back({ view: 'inbox' }))} aria-label="Back" title="Back">
           <Icon name="back" />
@@ -797,14 +887,28 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           inputRef={box}
           value={draft}
           setValue={edit}
+          onClear={() => {
+            clearTimeout(pending.current);
+            typedQ.current = null;
+            const next = full('');
+            setDraft('');
+            if (!next.trim()) {
+              setPage(null);
+              setHits(EMPTY_HITS);
+              setError(null);
+              setMoreError(null);
+              setLoading(false);
+            }
+            set(next);
+          }}
           onDown={first}
-          busy={loading}
+          busy={curLoading}
           placeholder={scope ? `Search in ${scope.label}` : 'Search messages, people and places'}
           submit={(t) => {
             const next = full(t);
             rememberSearch(next);
-            // Enter searches in full: inside words and corrections too, when typing found nothing.
-            const again = typedQ.current === q && next === q && !!page && !page.hits.length;
+            // Enter searches in full: inside words and corrections too, when typing found nothing, or retries after an error.
+            const again = next === q && (!!error || (typedQ.current === q && !!page && !page.hits.length));
             typedQ.current = null;
             set(next);
             if (again) setEntered((n) => n + 1);
@@ -819,7 +923,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           </button>
         </div>
       )}
-      {q.trim() && (
+      {hasQ && (
         <nav class="search-tabs" role="tablist" ref={tabsFade}>
           {TABS.filter(([t]) => !scope || (t !== 'people' && t !== 'chats')).map(([t, label]) => (
             <button role="tab" aria-selected={tab === t} class={tab === t ? 'on' : ''} data-track={`search: tab (${t})`} onClick={() => setTab(t)}>
@@ -828,9 +932,9 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           ))}
         </nav>
       )}
-      {q.trim() && <FilterBar q={q} set={set} />}
+      {hasQ && <FilterBar q={q} set={set} />}
       <div class="search-results" ref={list} onKeyDown={(e) => walk(e, box.current)} onClickCapture={(e) => (e.target as HTMLElement).closest('.search-hit, .search-ctx, .search-place, .search-picture') && remember()}>
-        {!q.trim() && (
+        {!hasQ && (
           <Empty icon="search" title="Search everything on this hub">
             Results come as you type. Use "quotes" for a phrase, -word to exclude, or from:, mentions:, in:, has:, is:pinned, network:, account:, before:, during: and after:. Ctrl+F in a chat searches that chat.
           </Empty>
@@ -846,21 +950,37 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
         )}
         {jumps.length > 0 && <h3 class="search-sec">Jump to</h3>}
         <JumpTo found={jumps} text={text} onGo={remember} />
-        {(tab === 'all' || tab === 'people') && (page?.people.length ?? 0) > 0 && (
+        {(tab === 'all' || tab === 'people') && (curPage?.people.length ?? 0) > 0 && (
           <>
             {tab === 'all' && <h3 class="search-sec">People</h3>}
-            <Places found={page?.people ?? []} skip={jumped} max={tab === 'people' ? 12 : 6} />
+            <Places found={curPage?.people ?? []} skip={jumped} max={tab === 'people' ? 12 : 6} />
           </>
         )}
         {tab === 'all' && <MailGroup q={q} />}
-        {loading && !page && <Loading label="Searching…" />}
-        {page && messagesShown && !visible.length && !loading && !jumps.length && <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>}
-        {page?.corrected && visible.length > 0 && (
+        {curLoading && !curPage && <Loading label="Searching…" />}
+        {curError && !curLoading && (
+          <div class="search-error" role="alert">
+            <Icon name="alert" size={16} />
+            <span>Could not search: {curError}</span>
+            <button
+              type="button"
+              class="btn ghost small"
+              onClick={() => {
+                typedQ.current = null;
+                setEntered((n) => n + 1);
+              }}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        {curPage && messagesShown && !visible.length && !curLoading && !jumps.length && <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>}
+        {curPage?.corrected && visible.length > 0 && (
           <p class="set-help search-note">
-            Nothing matched “{readableSearch(typed)}”, so these are for <b>{readableSearch(scope ? setSearchOp(page.corrected, 'in', null) : page.corrected)}</b>.
+            Nothing matched “{readableSearch(typed)}”, so these are for <b>{readableSearch(scope ? setSearchOp(curPage.corrected, 'in', null) : curPage.corrected)}</b>.
           </p>
         )}
-        {page?.mode === 'substring' && visible.length > 0 && <p class="set-help search-note">These match inside words, not whole words.</p>}
+        {curPage?.mode === 'substring' && visible.length > 0 && <p class="set-help search-note">These match inside words, not whole words.</p>}
         {top.length > 0 && (
           <>
             <h3 class="search-sec">Top matches</h3>
@@ -869,9 +989,21 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           </>
         )}
         {tab === 'pictures' && <PictureGrid hits={visible} />}
-        {messagesShown && <Results hits={rest} why={searchOp(q, 'sort')?.toLowerCase() === 'relevance'} />}
-        {(messagesShown || tab === 'pictures') && page?.next && <MoreResults key={page.next} class="btn ghost small search-more" root=".search-results" busy={moreBusy} onMore={() => void more()} />}
-        {messagesShown && page && !loading && <NetworkSearch q={q} local={hits} few={!page.next && visible.length < OFFER_UNDER} />}
+        {hasQ && messagesShown && <Results hits={rest} why={searchOp(q, 'sort')?.toLowerCase() === 'relevance'} />}
+        {(messagesShown || tab === 'pictures') &&
+          curPage?.next &&
+          (curMoreError ? (
+            <div class="search-error" role="alert">
+              <Icon name="alert" size={16} />
+              <span>Could not load more results: {curMoreError}</span>
+              <button type="button" class="btn ghost small" onClick={() => void more()}>
+                Retry
+              </button>
+            </div>
+          ) : (
+            <MoreResults key={curPage.next} class="btn ghost small search-more" root=".search-results" busy={moreBusy} onMore={() => void more()} />
+          ))}
+        {messagesShown && curPage && !curLoading && <NetworkSearch q={q} local={curHits} few={!curPage.next && visible.length < OFFER_UNDER} />}
       </div>
     </section>
   );

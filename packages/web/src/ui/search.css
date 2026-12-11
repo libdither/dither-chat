@@ -499,4 +499,30 @@
     color: var(--text-faint);
     font-size: 11px;
   }
+  .search-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 2px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-raised);
+    color: var(--danger);
+    font-size: 13px;
+  }
+  .search-error span {
+    flex: 1;
+    min-width: 0;
+  }
+  .inbox-found-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    margin: 2px 12px 6px;
+    color: var(--danger);
+    font-size: 12.5px;
+  }
 }

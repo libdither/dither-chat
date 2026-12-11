@@ -57,7 +57,6 @@ import { Icon } from './icons.tsx';
 import { InboxStatus } from './InboxStatus.tsx';
 import { offline } from './Offline.tsx';
 import { FolderIcon } from './Rail.tsx';
-import { phone } from '../phone.ts';
 import { dropPlace, placeLabel } from './Organize.tsx';
 import { contextMenu, Menuable, onMenu, openMenu, useMenu, type MenuEntry } from './ContextMenu.tsx';
 import { chatMenu, conversationMenu, folderMenuSpec, openPlaceMenu, personMenu, spaceMenu, WhyHere } from './menus.tsx';
@@ -1062,7 +1061,6 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
           onFocusBox={preloadSearch}
           onDown={() => scroll.current?.querySelector<HTMLElement>(WALK)?.focus()}
           placeholder="Search chats and messages"
-          hint={phone.value || filter !== 'all' ? undefined : 'Ctrl K'}
           // Enter: the full results, on the search page.
           submit={(t) => t && full()}
         />}
