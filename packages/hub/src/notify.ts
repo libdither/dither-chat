@@ -246,6 +246,7 @@ export class Notifier {
       messageId: n.id,
       conversationId: n.group,
       noticeId: n.id,
+      ...(n.approvalChat ? { approvalChat: n.approvalChat } : {}),
       title: n.title,
       body: n.body,
       reasons: n.reasons,
@@ -256,7 +257,7 @@ export class Notifier {
       ...(pageAlert === false ? { alert: false } : {}),
     });
     const skip = n.level === 'push' ? quiet : [...quiet, ...push.desktops()];
-    const extra = { ...n.look, noticeId: n.id, messageId: n.id, level, tier: n.level, ...(n.importance !== null ? { importance: n.importance } : {}), ...grouped, ...(nid ? { nid } : {}) };
+    const extra = { ...n.look, noticeId: n.id, ...(n.approvalChat ? { approvalChat: n.approvalChat } : {}), messageId: n.id, level, tier: n.level, ...(n.importance !== null ? { importance: n.importance } : {}), ...grouped, ...(nid ? { nid } : {}) };
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, n.level));
     this.last = (desktopAlert ? push.notify(n.title, n.body, n.group, extra, skip, level, { desktopAlert: true }) : push.notify(n.title, n.body, n.group, extra, skip, level))
       .then((r) => nid && activity.sent(nid, r, sounded(level, extra)))
