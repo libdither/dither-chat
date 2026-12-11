@@ -10,13 +10,77 @@ import { absorbIdentities, api, db } from '../../state.ts';
 
 export const sources = signal<P.FeedSourcesView | null>(null);
 let sourcesAsked: Promise<void> | null = null;
+let sourcesSeq = 0;
+let rawSources: P.FeedSourcesView | null = null;
+let projectedSources: P.FeedSourcesView | null = null;
+
+interface PendingDelete {
+  state: 'pending' | 'committing';
+  timer: ReturnType<typeof setTimeout> | null;
+  url: string;
+}
+
+const UNDO_MS = 6000;
+const pendingMixDeletes = new Map<string, PendingDelete>();
+const pendingDraftDeletes = new Map<string, PendingDelete>();
+let unloadTarget: EventTarget | null = null;
+
+function syncRawSources(): P.FeedSourcesView | null {
+  if (sources.value !== projectedSources) rawSources = sources.value;
+  return rawSources;
+}
+
+function applySources(raw: P.FeedSourcesView | null) {
+  rawSources = raw;
+  if (!raw) {
+    projectedSources = null;
+    sources.value = null;
+    return;
+  }
+  const mixes = pendingMixDeletes.size ? raw.mixes.filter((m) => !pendingMixDeletes.has(m.id)) : raw.mixes;
+  const nextDrafts = pendingDraftDeletes.size ? Math.max(0, raw.drafts - pendingDraftDeletes.size) : raw.drafts;
+  const next = mixes === raw.mixes && nextDrafts === raw.drafts ? raw : { ...raw, mixes, drafts: nextDrafts };
+  projectedSources = next;
+  sources.value = next;
+}
+
+function hookUnload() {
+  const target = typeof window !== 'undefined' ? window : null;
+  if (!target || unloadTarget === target) return;
+  unloadTarget = target;
+  const flushPending = () => {
+    for (const [id, entry] of pendingMixDeletes) {
+      if (entry.state !== 'pending') continue;
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.timer = null;
+      entry.state = 'committing';
+      pendingMixDeletes.delete(id);
+      void fetch(entry.url, { method: 'DELETE', keepalive: true }).catch(() => {});
+    }
+    for (const [id, entry] of pendingDraftDeletes) {
+      if (entry.state !== 'pending') continue;
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.timer = null;
+      entry.state = 'committing';
+      pendingDraftDeletes.delete(id);
+      void fetch(entry.url, { method: 'DELETE', keepalive: true }).catch(() => {});
+    }
+  };
+  target.addEventListener('pagehide', flushPending);
+  target.addEventListener('beforeunload', flushPending);
+}
 
 /** The accounts and drafts count, asked once a page (and again after posting or an account change). */
 export function loadSources(again = false): Promise<void> {
   if (sourcesAsked && !again) return sourcesAsked;
+  const seq = ++sourcesSeq;
   sourcesAsked = api<P.FeedSourcesView>('/api/feed/sources').then(
-    (v) => void (sources.value = v),
-    () => void (sourcesAsked = null),
+    (v) => {
+      if (seq === sourcesSeq) applySources(v);
+    },
+    () => {
+      if (seq === sourcesSeq) sourcesAsked = null;
+    },
   );
   return sourcesAsked;
 }
@@ -186,17 +250,22 @@ type MixPatch = Partial<Pick<P.FeedMixView, 'name' | 'order' | 'sources'>>;
 /** A feed changed: shown at once, saved on the hub, and its posts put in their new order (a timeline turned on that
  * was never read is read). */
 export async function saveMix(id: string, patch: MixPatch): Promise<P.FeedMixView> {
-  const v = sources.value;
+  const curPending = pendingMixDeletes.get(id);
+  if (curPending?.state === 'pending') {
+    if (curPending.timer) clearTimeout(curPending.timer);
+    pendingMixDeletes.delete(id);
+  }
+  const v = syncRawSources();
   if (v)
-    sources.value = {
+    applySources({
       ...v,
       mixes: v.mixes.map((m) =>
         m.id !== id ? m : { ...m, ...patch, sources: patch.sources ? m.sources.map((x) => patch.sources!.find((y) => y.accountId === x.accountId && y.feed === x.feed) ?? x) : m.sources },
       ),
-    };
+    });
   const saved = await api<P.FeedMixView>(`/api/feed/mixes/${id}`, { method: 'PUT', body: patch });
-  const w = sources.value;
-  if (w) sources.value = { ...w, mixes: w.mixes.some((m) => m.id === id) ? w.mixes.map((m) => (m.id === id ? saved : m)) : [...w.mixes, saved] };
+  const w = syncRawSources();
+  if (w) applySources({ ...w, mixes: w.mixes.some((m) => m.id === id) ? w.mixes.map((m) => (m.id === id ? saved : m)) : [...w.mixes, saved] });
   if (patch.sources) await openSource(id);
   else if (patch.order) await reorder(id);
   return saved;
@@ -217,22 +286,161 @@ export async function dropMix(id: string) {
   else lines.delete(id);
 }
 
+function restoreMix(mix: P.FeedMixView, idx: number) {
+  const raw = syncRawSources();
+  if (raw && !raw.mixes.some((m) => m.id === mix.id)) {
+    const next = [...raw.mixes];
+    next.splice(idx >= 0 ? Math.min(idx, next.length) : next.length, 0, mix);
+    applySources({ ...raw, mixes: next });
+  } else {
+    applySources(raw);
+  }
+}
+
+/** Optimistically hides a custom feed and delays DELETE until the Undo window ends; returns an undo callback. */
+export function scheduleDropMix(mix: P.FeedMixView, onError: (e: unknown) => void, onRestore: () => void): () => void {
+  hookUnload();
+  const prev = pendingMixDeletes.get(mix.id);
+  if (prev?.state === 'committing') return () => {};
+  if (prev?.timer) clearTimeout(prev.timer);
+  const raw = syncRawSources();
+  const idx = raw ? raw.mixes.findIndex((m) => m.id === mix.id) : -1;
+  const entry: PendingDelete = { state: 'pending', timer: null, url: `/api/feed/mixes/${mix.id}` };
+  entry.timer = setTimeout(() => {
+    const cur = pendingMixDeletes.get(mix.id);
+    if (!cur || cur !== entry || cur.state !== 'pending') return;
+    cur.state = 'committing';
+    cur.timer = null;
+    void api(`/api/feed/mixes/${mix.id}`, { method: 'DELETE' }).then(
+      () => {
+        pendingMixDeletes.delete(mix.id);
+        const curRaw = syncRawSources();
+        if (curRaw) applySources({ ...curRaw, mixes: curRaw.mixes.filter((m) => m.id !== mix.id) });
+        lines.delete(mix.id);
+        void loadSources(true);
+      },
+      (e) => {
+        pendingMixDeletes.delete(mix.id);
+        restoreMix(mix, idx);
+        onError(e);
+      },
+    );
+  }, UNDO_MS);
+  pendingMixDeletes.set(mix.id, entry);
+  applySources(raw);
+  return () => {
+    const cur = pendingMixDeletes.get(mix.id);
+    if (!cur || cur !== entry || cur.state !== 'pending') return;
+    if (cur.timer) clearTimeout(cur.timer);
+    pendingMixDeletes.delete(mix.id);
+    restoreMix(mix, idx);
+    onRestore();
+  };
+}
+
 // ------------------------------------------------------------------ drafts
 
 export const drafts = signal<P.DraftView[] | null>(null);
+let draftsSeq = 0;
+let rawDrafts: P.DraftView[] | null = null;
+let projectedDrafts: P.DraftView[] | null = null;
+
+function syncRawDrafts(): P.DraftView[] | null {
+  if (drafts.value !== projectedDrafts) rawDrafts = drafts.value;
+  return rawDrafts;
+}
+
+function applyDrafts(raw: P.DraftView[] | null) {
+  rawDrafts = raw;
+  if (!raw) {
+    projectedDrafts = null;
+    drafts.value = null;
+    return;
+  }
+  const next = pendingDraftDeletes.size ? raw.filter((d) => !pendingDraftDeletes.has(d.id)) : raw;
+  projectedDrafts = next;
+  drafts.value = next;
+}
+
 export function loadDrafts() {
-  return api<{ drafts: P.DraftView[] }>('/api/feed/drafts').then((v) => void (drafts.value = v.drafts));
+  const seq = ++draftsSeq;
+  return api<{ drafts: P.DraftView[] }>('/api/feed/drafts').then((v) => {
+    if (seq === draftsSeq) applyDrafts(v.drafts);
+  });
 }
 export async function saveDraft(id: string, d: Omit<P.DraftView, 'id' | 'updatedAt'>): Promise<P.DraftView> {
+  const curPending = pendingDraftDeletes.get(id);
+  if (curPending?.state === 'pending') {
+    if (curPending.timer) clearTimeout(curPending.timer);
+    pendingDraftDeletes.delete(id);
+  }
   const v = await api<P.DraftView>(`/api/feed/drafts/${id}`, { method: 'PUT', body: d });
-  drafts.value = [v, ...(drafts.value ?? []).filter((x) => x.id !== id)];
+  const cur = syncRawDrafts() ?? [];
+  applyDrafts([v, ...cur.filter((x) => x.id !== id)]);
   void loadSources(true);
   return v;
 }
 export async function dropDraft(id: string) {
   await api(`/api/feed/drafts/${id}`, { method: 'DELETE' });
-  drafts.value = (drafts.value ?? []).filter((x) => x.id !== id);
+  const cur = syncRawDrafts();
+  if (cur) applyDrafts(cur.filter((x) => x.id !== id));
+  const rawS = syncRawSources();
+  if (rawS && rawS.drafts > 0) applySources({ ...rawS, drafts: rawS.drafts - 1 });
   void loadSources(true);
+}
+
+function restoreDraft(d: P.DraftView, idx: number) {
+  const rawD = syncRawDrafts();
+  if (rawD && !rawD.some((x) => x.id === d.id)) {
+    const next = [...rawD];
+    next.splice(idx >= 0 ? Math.min(idx, next.length) : next.length, 0, d);
+    applyDrafts(next);
+  } else {
+    applyDrafts(rawD);
+  }
+  applySources(syncRawSources());
+}
+
+/** Optimistically removes a draft and delays DELETE until the Undo window ends; returns an undo callback. */
+export function scheduleDropDraft(d: P.DraftView, onError: (e: unknown) => void): () => void {
+  hookUnload();
+  const prev = pendingDraftDeletes.get(d.id);
+  if (prev?.state === 'committing') return () => {};
+  if (prev?.timer) clearTimeout(prev.timer);
+  const rawD = syncRawDrafts();
+  const idx = rawD ? rawD.findIndex((x) => x.id === d.id) : -1;
+  const entry: PendingDelete = { state: 'pending', timer: null, url: `/api/feed/drafts/${d.id}` };
+  entry.timer = setTimeout(() => {
+    const cur = pendingDraftDeletes.get(d.id);
+    if (!cur || cur !== entry || cur.state !== 'pending') return;
+    cur.state = 'committing';
+    cur.timer = null;
+    void api(`/api/feed/drafts/${d.id}`, { method: 'DELETE' }).then(
+      () => {
+        pendingDraftDeletes.delete(d.id);
+        const curD = syncRawDrafts();
+        if (curD) applyDrafts(curD.filter((x) => x.id !== d.id));
+        const curS = syncRawSources();
+        if (curS && curS.drafts > 0) applySources({ ...curS, drafts: curS.drafts - 1 });
+        void loadSources(true);
+      },
+      (e) => {
+        pendingDraftDeletes.delete(d.id);
+        restoreDraft(d, idx);
+        onError(e);
+      },
+    );
+  }, UNDO_MS);
+  pendingDraftDeletes.set(d.id, entry);
+  applyDrafts(rawD);
+  applySources(syncRawSources());
+  return () => {
+    const cur = pendingDraftDeletes.get(d.id);
+    if (!cur || cur !== entry || cur.state !== 'pending') return;
+    if (cur.timer) clearTimeout(cur.timer);
+    pendingDraftDeletes.delete(d.id);
+    restoreDraft(d, idx);
+  };
 }
 
 /** A draft opened in the composer (Edit on a draft): the composer takes it. */

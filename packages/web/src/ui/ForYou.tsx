@@ -8,13 +8,15 @@
 import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { burstLine, FRESH_EVERY, Impressions, onScreen, wantsFresh } from '../foryou.ts';
+import { burstLine, FRESH_EVERY, HIDE_UNDO_MS, Impressions, markFromTriage, onScreen, PendingHides, triageMarkFor, wantsFresh } from '../foryou.ts';
 import { deviceId } from '../activity.ts';
 import { countKey } from '../clicklog.ts';
 import { ago, fullTime } from '../format.ts';
+import { withMarks } from '../marks.ts';
 import { authorName, convLabel, crumbs, plainBody } from '../model.ts';
 import { phone } from '../phone.ts';
-import { absorbIdentities, api, db, go, metaRev, rev, route } from '../state.ts';
+import { absorbIdentities, api, db, go, metaRev, rev, route, toast } from '../state.ts';
+import { setMarks } from '../triage.ts';
 import { inUse } from '../usage.ts';
 import { viewer, type ViewerImage } from '../viewer.ts';
 import { Avatar } from './bits.tsx';
@@ -37,7 +39,7 @@ interface Feed {
   /** New items a fresh snapshot would bring. */
   fresh: number;
   hidden: Set<string>;
-  marks: Map<string, 'more' | 'less'>;
+  marks: Map<string, 'more' | 'less' | null>;
   closedAt: number | null;
   /** Where the pane was scrolled to when it closed. */
   scroll: number;
@@ -45,15 +47,15 @@ interface Feed {
   /** Items drawn: the first DRAWN, and more as the end of them comes near. */
   drawn: number;
 }
-const empty = (): Feed => ({ epoch: null, at: 0, items: [], quoted: new Map(), next: null, loading: false, failed: null, fresh: 0, hidden: new Set(), marks: new Map(), closedAt: null, scroll: 0, focus: null, drawn: DRAWN });
-const feed = signal<Feed>(empty());
-const update = (f: (s: Feed) => Partial<Feed>) => (feed.value = { ...feed.value, ...f(feed.value) });
-
 const PAGE = 20;
 /** Items drawn at first, and each time the end of them comes near. */
 const DRAWN = 10;
 /** Where the pane is scrolled to, kept as you scroll: a closing pane's own element may be gone by then. */
 let lastScroll = 0;
+
+const empty = (): Feed => ({ epoch: null, at: 0, items: [], quoted: new Map(), next: null, loading: false, failed: null, fresh: 0, hidden: new Set(), marks: new Map(), closedAt: null, scroll: 0, focus: null, drawn: DRAWN });
+const feed = signal<Feed>(empty());
+const update = (f: (s: Feed) => Partial<Feed>) => (feed.value = { ...feed.value, ...f(feed.value) });
 
 async function load(fresh: boolean) {
   const s = feed.value;
@@ -76,7 +78,7 @@ async function load(fresh: boolean) {
       next: p.next,
       loading: false,
       fresh: 0,
-      ...(restart ? { hidden: new Set<string>(), marks: new Map(), scroll: (lastScroll = 0), focus: null, drawn: DRAWN } : {}),
+      ...(restart ? { hidden: new Set<string>(pendingHides.keys()), marks: new Map(), scroll: (lastScroll = 0), focus: null, drawn: DRAWN } : {}),
     }));
   } catch (e) {
     update(() => ({ loading: false, failed: (e as Error).message }));
@@ -101,9 +103,33 @@ async function checkFresh() {
 let seen: Impressions | null = null;
 let outbox: P.ForYouEvent[] = [];
 let flushing = false;
-async function flush(keepalive = false) {
+const pendingHides = new PendingHides();
+let unloadTarget: EventTarget | null = null;
+
+function commitPendingHides() {
+  const ids = pendingHides.drain();
+  if (!ids.length) return;
+  const now = Date.now();
+  const dev = deviceId();
+  for (const id of ids) outbox.push({ itemId: id, device: dev, kind: 'hidden', at: now });
+}
+
+function hookUnload() {
+  const target = typeof window !== 'undefined' ? window : null;
+  if (!target || unloadTarget === target) return;
+  unloadTarget = target;
+  const onUnload = () => {
+    if (seen) seen.tick(Date.now(), inUse());
+    void flush(true, true);
+  };
+  target.addEventListener('pagehide', onUnload);
+  target.addEventListener('beforeunload', onUnload);
+}
+
+async function flush(keepalive = false, commitHides = false) {
+  if (commitHides) commitPendingHides();
   if (seen) outbox.push(...seen.due(deviceId(), keepalive));
-  if (!outbox.length || flushing) return;
+  if (!outbox.length || (!keepalive && flushing)) return;
   const events = outbox;
   outbox = [];
   if (keepalive) {
@@ -128,22 +154,51 @@ const note = (itemId: string, kind: P.ForYouEventKind) => {
 
 // ------------------------------------------------------------------ actions
 
+const markedOf = (s: Feed, it: P.ForYouItem): 'more' | 'less' | undefined =>
+  s.marks.has(it.id) ? (s.marks.get(it.id) ?? undefined) : markFromTriage(it.message.triage);
+
 function open(it: P.ForYouItem) {
   note(it.id, 'clicked');
   update(() => ({ focus: it.id }));
   // Its chat, scrolled to it, in context. Opening the chat reads it, as any open does; the item itself never did.
   go({ view: 'inbox', conv: it.message.conversationId, msg: it.message.id });
 }
+function unhide(id: string) {
+  if (!pendingHides.cancel(id)) return;
+  update((s) => {
+    const hidden = new Set(s.hidden);
+    hidden.delete(id);
+    return { hidden };
+  });
+}
 function hide(it: P.ForYouItem) {
-  note(it.id, 'hidden');
+  hookUnload();
+  // Delay sending the hidden event until the Undo window closes so Undo leaves no mark on the hub.
+  pendingHides.schedule(it.id, () => note(it.id, 'hidden'), HIDE_UNDO_MS);
   update((s) => ({ hidden: new Set(s.hidden).add(it.id) }));
+  const c = db.conversations.get(it.message.conversationId);
+  toast(
+    {
+      kind: 'info',
+      title: 'Hidden from For you',
+      body: `${authorName(it.message.authorId)}${c ? ` in ${convLabel(c)}` : ''}`,
+      actionLabel: 'Undo',
+      action: () => unhide(it.id),
+    },
+    HIDE_UNDO_MS,
+  );
 }
 function mark(it: P.ForYouItem, kind: 'more' | 'less') {
-  if (feed.value.marks.get(it.id) === kind) return;
-  note(it.id, kind);
-  update((s) => ({ marks: new Map(s.marks).set(it.id, kind) }));
-  // "Less like this" is triage's own mark too, as on How it sorts (docs/notifications.md).
-  if (kind === 'less' && it.message.triage) void api(`/api/messages/${encodeURIComponent(it.message.id)}/feedback`, { body: { less: true } }).catch(() => {});
+  const prev = markedOf(feed.value, it);
+  const next: 'more' | 'less' | null = prev === kind ? null : kind;
+  if (next) note(it.id, next);
+  update((s) => ({ marks: new Map(s.marks).set(it.id, next) }));
+  // Keep For you's more/less aligned with triage's unified two-way Louder/Quieter marks (docs/notifications.md).
+  const body = triageMarkFor(it.message.triage?.decision, next);
+  if (body && it.message.triage) {
+    setMarks(it.message.id, withMarks(it.message.triage.marks, body));
+    void api(`/api/messages/${encodeURIComponent(it.message.id)}/feedback`, { body }).catch(() => {});
+  }
 }
 
 // ------------------------------------------------------------------ the pane
@@ -198,18 +253,18 @@ export function ForYou() {
       seen!.tick(Date.now(), inUse());
       void flush();
     }, 1000);
+    hookUnload();
     const vis = () => {
       seen!.tick(Date.now(), inUse());
-      if (document.visibilityState === 'hidden') void flush(true);
+      // Switching tabs flushes impressions only; pending Undo hides commit only on page unload.
+      if (document.visibilityState === 'hidden') void flush(true, false);
     };
     document.addEventListener('visibilitychange', vis);
-    addEventListener('pagehide', vis);
     return () => {
       io.disconnect();
       mo.disconnect();
       clearInterval(tick);
       document.removeEventListener('visibilitychange', vis);
-      removeEventListener('pagehide', vis);
       // Off screen now: what was on it stops counting.
       for (const el of scroll.current?.querySelectorAll<HTMLElement>('[data-item]') ?? []) seen!.set(el.dataset.item!, false, Date.now(), inUse());
       void flush();
@@ -325,7 +380,7 @@ export function ForYou() {
           </div>
         )}
         {items.slice(0, s.drawn).map((it) => (
-          <Item key={it.id} it={it} quoted={it.message.replyToId ? s.quoted.get(it.message.replyToId) : undefined} focused={s.focus === it.id} mark={s.marks.get(it.id)} />
+          <Item key={it.id} it={it} quoted={it.message.replyToId ? s.quoted.get(it.message.replyToId) : undefined} focused={s.focus === it.id} mark={markedOf(s, it)} />
         ))}
         {(s.next !== null || items.length > s.drawn) && items.length > 0 && (
           <button
@@ -443,13 +498,13 @@ function Item({ it, quoted, focused, mark: marked }: { it: P.ForYouItem; quoted?
         {burst && <span class="fy-burst">{burst}</span>}
         {also.length > 0 && <span class="fy-also">also in {also.map(convLabel).join(', ')}</span>}
         <span class="fy-actions">
-          <button class={`icon-btn small ${marked === 'more' ? 'on' : ''}`} data-track="more like this" title="More like this" aria-label="More like this" aria-pressed={marked === 'more'} onClick={() => mark(it, 'more')}>
-            <Icon name="plus" size={14} />
+          <button type="button" class={`icon-btn small ${marked === 'more' ? 'on' : ''}`} data-track="more like this" title="More like this" aria-label="More like this" aria-pressed={marked === 'more'} onClick={() => mark(it, 'more')}>
+            <Icon name="chevronUp" size={14} />
           </button>
-          <button class={`icon-btn small ${marked === 'less' ? 'on' : ''}`} data-track="less like this" title="Less like this" aria-label="Less like this" aria-pressed={marked === 'less'} onClick={() => mark(it, 'less')}>
+          <button type="button" class={`icon-btn small ${marked === 'less' ? 'on' : ''}`} data-track="less like this" title="Less like this" aria-label="Less like this" aria-pressed={marked === 'less'} onClick={() => mark(it, 'less')}>
             <Icon name="chevronDown" size={14} />
           </button>
-          <button class="icon-btn small" data-track="hide" title="Hide (x)" aria-label="Hide" onClick={() => hide(it)}>
+          <button type="button" class="icon-btn small" data-track="hide" title="Hide (x)" aria-label="Hide" onClick={() => hide(it)}>
             <Icon name="x" size={14} />
           </button>
         </span>

@@ -19,6 +19,70 @@ const MAX_TICK_MS = 5000;
 export const SESSION_GAP = 30 * 60_000;
 /** The hub is asked how many new items there are this often while the pane is open. */
 export const FRESH_EVERY = 60_000;
+/** Delayed hide undo window: hides wait this long before going to the hub so Undo leaves no mark. */
+export const HIDE_UNDO_MS = 6000;
+
+/**
+ * Pending For you hides waiting out their Undo window. Tab switches leave them pending; page unload drains and commits
+ * them immediately so a reload never loses a hide.
+ */
+export class PendingHides {
+  private timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  schedule(id: string, onCommit: () => void, ms = HIDE_UNDO_MS) {
+    const prev = this.timers.get(id);
+    if (prev) clearTimeout(prev);
+    const timer = setTimeout(() => {
+      this.timers.delete(id);
+      onCommit();
+    }, ms);
+    this.timers.set(id, timer);
+  }
+
+  /** Cancel a pending hide; returns true if it was still pending. */
+  cancel(id: string): boolean {
+    const timer = this.timers.get(id);
+    if (!timer) return false;
+    clearTimeout(timer);
+    this.timers.delete(id);
+    return true;
+  }
+
+  /** Drain every still-pending hide id (cancelling its timer), for page unload. */
+  drain(): string[] {
+    const ids: string[] = [];
+    for (const [id, timer] of this.timers) {
+      clearTimeout(timer);
+      ids.push(id);
+    }
+    this.timers.clear();
+    return ids;
+  }
+
+  keys(): string[] {
+    return [...this.timers.keys()];
+  }
+
+  get size(): number {
+    return this.timers.size;
+  }
+}
+
+/** Unified two-way triage mark payload for For you's more/less (Louder/Quieter) toggles. */
+export function triageMarkFor(decision: P.TriageDecision | null | undefined, next: 'more' | 'less' | null): P.TriageMarks | null {
+  if (!decision || decision === 'silent') return null;
+  if (next === 'more') return { alert: true, less: false };
+  if (next === 'less') return decision === 'push' ? { alert: false, less: false } : { alert: null, less: true };
+  return { alert: null, less: false };
+}
+
+/** Initial For you mark inferred from a message's existing triage marks, if any. */
+export function markFromTriage(t: Pick<P.TriageView, 'decision' | 'marks'> | null | undefined): 'more' | 'less' | undefined {
+  if (!t?.marks) return undefined;
+  if (t.marks.alert === true) return 'more';
+  if (t.marks.alert === false || t.marks.less) return 'less';
+  return undefined;
+}
 
 /** On screen enough to count, from an IntersectionObserver entry's numbers. */
 export function onScreen(ratio: number, visibleHeight: number, paneHeight: number): boolean {
