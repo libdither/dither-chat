@@ -82,7 +82,12 @@ export function AccountsSidebar({ active, onAdd }: { active?: string; onAdd: () 
   return (
     <div class="sidebar-inner">
       <header class="side-head">
-        <h1>Accounts</h1>
+        <h1>
+          Accounts
+          <button type="button" class="icon-btn small side-new" aria-label="Add account" title="Add account" onClick={onAdd}>
+            <Icon name="plus" size={16} />
+          </button>
+        </h1>
         <span class="side-sub">
           {mgr ? (
             <>

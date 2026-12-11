@@ -676,13 +676,17 @@ export function AccountPane({ accountId, onBack }: { accountId: string; onBack?:
               <dd>
                 {seen.spaces} {seen.spaces === 1 ? 'space' : 'spaces'} · {seen.convs} {seen.convs === 1 ? 'conversation' : 'conversations'}
               </dd>
-              <dt>Can</dt>
-              <dd class="caps">
-                {a.capabilities.map((c) => (
-                  <span class="cap">{c}</span>
-                ))}
-              </dd>
             </dl>
+            {a.capabilities.length > 0 && (
+              <details class="caps-fold">
+                <summary>Technical capabilities ({a.capabilities.length})</summary>
+                <div class="caps">
+                  {a.capabilities.map((c) => (
+                    <span class="cap">{c}</span>
+                  ))}
+                </div>
+              </details>
+            )}
           </section>
         )}
         {a?.network === 'matrix' && !a.demo && <EncryptionSection a={a} />}

@@ -8,7 +8,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { addRows, isLink } from '../add.ts';
-import { openersTo } from '../direct.ts';
+import { identityPeer, openersTo } from '../direct.ts';
 import { convTitle, identityName, netName } from '../model.ts';
 import { backTo, entry, paletteHeld, paletteStack, pop, push, toRoot, update, type Entry, type PageRef } from '../palette.ts';
 import { dropLayer, isTopLayer, phone, pushLayer, slideAway, useSheetDrag } from '../phone.ts';
@@ -93,7 +93,7 @@ export const accountsTo = (network: P.Network, peer: string) =>
 /** "Message X" for someone known, from a profile or a menu: send as, and open. */
 export function messageSomeone(identityId: string) {
   const i = db.identities.get(identityId);
-  if (i) openPalette({ kind: 'message', network: i.network, peer: i.nativeId, name: identityName(i.id) });
+  if (i) openPalette({ kind: 'message', network: i.network, peer: identityPeer(i) ?? i.nativeId, name: identityName(i.id) });
 }
 
 /** Closed, unless a page holds it (a group being made). */

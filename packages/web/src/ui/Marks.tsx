@@ -1,8 +1,8 @@
 /**
- * A decision in words and your say on it (docs/notifications.md). `MarkToggles` is Louder and Quieter (mail: "Less like
- * this"): small beside a line of How it sorts, with their words in a message's bell and the phone's sheet. `TriageWhy`
- * is what a bell opens: the tier, the reasons, the importance, the local model's answer, Louder / Quieter, and under
- * them the loudness scale's Why (Loudness.tsx).
+ * A decision in words and your say on it (docs/notifications.md). `MarkToggles` is Louder and Quieter: small beside a
+ * line of How it sorts, with their words in a message's bell and the phone's sheet. `TriageWhy` is what a bell opens:
+ * the tier, the reasons, the importance, the local model's answer, Louder / Quieter, and under them the loudness
+ * scale's Why (Loudness.tsx).
  */
 import type * as P from '@dither-chat/protocol';
 import { TIER_LABEL } from '@dither-chat/protocol';
@@ -49,12 +49,12 @@ export function MarkToggles({ m, small, onDone }: { m: Markable; small?: boolean
   };
   const tip = (a: 'louder' | 'quieter', label: string) => (said === a ? `${label}: you said so` : label);
   return (
-    <span class={`mark-toggles ${small ? 'small' : ''}`}>
-      <button class={cls(said === 'louder')} data-mark="louder" data-track="mark louder" aria-pressed={said === 'louder'} aria-label="Louder" title={tip('louder', 'Louder: like this should reach you sooner')} onClick={say('louder')}>
+    <span class={`mark-toggles ${small ? 'small' : ''}`} role="group" aria-label="Louder or quieter">
+      <button type="button" class={cls(said === 'louder')} data-mark="louder" data-track="mark louder" aria-pressed={said === 'louder'} aria-label="Louder" title={tip('louder', 'Louder: like this should reach you sooner')} onClick={say('louder')}>
         <Icon name="chevronUp" size={small ? 15 : 13} />
         {!small && ' Louder'}
       </button>
-      <button class={cls(said === 'quieter')} data-mark="quieter" data-track="mark quieter" aria-pressed={said === 'quieter'} aria-label="Quieter" title={tip('quieter', 'Quieter: like this could wait')} onClick={say('quieter')}>
+      <button type="button" class={cls(said === 'quieter')} data-mark="quieter" data-track="mark quieter" aria-pressed={said === 'quieter'} aria-label="Quieter" title={tip('quieter', 'Quieter: like this could wait')} onClick={say('quieter')}>
         <Icon name="chevronDown" size={small ? 15 : 13} />
         {!small && ' Quieter'}
       </button>

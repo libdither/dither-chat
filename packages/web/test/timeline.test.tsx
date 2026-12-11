@@ -4,6 +4,7 @@
  * edited markers, day/unread separators, start-of-history banner, and detached jump-to-latest UI.
  */
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import type * as P from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
@@ -160,5 +161,79 @@ test('Timeline shows detached jump-to-latest banner when viewing older context',
 
   const jumpBtn = dom.container.querySelector('button.jump-latest') as HTMLButtonElement | null;
   expect(jumpBtn).not.toBeNull();
-  expect(jumpBtn?.textContent).toContain('Jump to the latest');
+  expect(jumpBtn?.getAttribute('data-detached')).toBe('1');
+  expect(jumpBtn?.textContent).toContain('Older messages · Jump to latest');
+});
+
+test('Timeline keeps message actions keyboard-accessible with roving tabindex and accessible labels without Tab-order bloat', async () => {
+  const baseTs = 1_700_000_000_000;
+  const m1 = makeMsg('m1', 'idn_self', 'First own message', baseTs);
+  const m2 = makeMsg('m2', 'idn_self', 'Grouped follow-up without author header', baseTs + 30_000);
+  const m3 = makeMsg('m3', 'idn_alice', 'Alice replies', baseTs + 60_000);
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [m1, m2, m3], hasMore: false, loading: false });
+
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+
+  const rows = [...dom.container.querySelectorAll<HTMLElement>('.msg[id^="m-"]')];
+  expect(rows.length).toBe(3);
+
+  // Only one message row is in Tab order at a time (roving tabindex defaults to the newest message).
+  expect(rows.map((r) => r.getAttribute('tabindex'))).toEqual(['-1', '-1', '0']);
+
+  // Edit, Delete, Reply, Forward, and More expose accessible labels inside role="toolbar".
+  const ownBar = dom.container.querySelector('#m-m1 > .msg-actions') as HTMLElement;
+  expect(ownBar.getAttribute('role')).toBe('toolbar');
+  expect(ownBar.getAttribute('aria-label')).toBe('Message actions');
+  expect(ownBar.querySelector('[data-track="edit"]')?.getAttribute('aria-label')).toBe('Edit');
+  expect(ownBar.querySelector('[data-track="delete"]')?.getAttribute('aria-label')).toBe('Delete');
+  expect(ownBar.querySelector('[data-track="reply"]')?.getAttribute('aria-label')).toBe('Reply');
+  expect(ownBar.querySelector('[data-track="forward"]')?.getAttribute('aria-label')).toBe('Forward');
+  expect(ownBar.querySelector('[data-track="more"]')?.getAttribute('aria-label')).toBe('More');
+
+  // ArrowUp from the active message moves focus and roving tabindex to the grouped message (m2) and then m1.
+  rows[2].focus();
+  rows[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+  expect(dom.document.activeElement).toBe(rows[1]);
+  expect(rows.map((r) => r.getAttribute('tabindex'))).toEqual(['-1', '0', '-1']);
+
+  // Focusing m2 sets data-msg-focus (keeping .msg-actions mounted across Tab transitions), initializes its
+  // .msg-actions toolbar to a single Tab stop, and supports ArrowRight/ArrowLeft/Home/End.
+  expect(rows[1].hasAttribute('data-msg-focus')).toBe(true);
+  expect(rows[2].hasAttribute('data-msg-focus')).toBe(false);
+  const m2Bar = dom.container.querySelector('#m-m2 > .msg-actions') as HTMLElement;
+  const m2Btns = [...m2Bar.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  expect(m2Btns.length).toBeGreaterThanOrEqual(4);
+  expect(m2Btns.filter((b) => b.getAttribute('tabindex') === '0')).toHaveLength(1);
+  expect(m2Btns[0].getAttribute('tabindex')).toBe('0');
+
+  m2Btns[0].focus();
+  expect(rows[1].hasAttribute('data-msg-focus')).toBe(true);
+  m2Btns[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+  expect(dom.document.activeElement).toBe(m2Btns[1]);
+  expect(m2Btns.filter((b) => b.getAttribute('tabindex') === '0')).toEqual([m2Btns[1]]);
+
+  const lastBtn = m2Btns.at(-1)!;
+  m2Btns[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+  expect(dom.document.activeElement).toBe(lastBtn);
+  lastBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+  expect(dom.document.activeElement).toBe(m2Btns[0]);
+  m2Btns[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+  expect(dom.document.activeElement).toBe(lastBtn);
+
+  // Leaving the message clears data-msg-focus so .msg-actions returns to display: none.
+  const outside = dom.document.createElement('button');
+  dom.document.body.append(outside);
+  outside.focus();
+  expect(rows[1].hasAttribute('data-msg-focus')).toBe(false);
+
+  // Stylesheet keeps .msg-actions display: none when unfocused (0 Tab stops across 300+ messages), preserves z-index token,
+  // and reveals on hover, keyboard focus-visible, or focus-within.
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const baseRule = css.match(/^\s*\.msg-actions\s*\{([^}]*)\}/m)?.[1] ?? '';
+  expect(baseRule).toContain('display: none');
+  expect(baseRule).toContain('z-index: calc(var(--z-base) + 1)');
+  expect(css).toContain('.msg[data-msg-focus] > .msg-actions');
+  expect(css).toContain('.msg:focus-visible > .msg-actions');
+  expect(css).toContain('.msg:has(:focus-visible) > .msg-actions');
+  expect(css).toContain('.menu-item:focus-visible');
 });

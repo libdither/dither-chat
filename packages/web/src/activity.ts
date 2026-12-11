@@ -14,6 +14,7 @@ import { inboxKeyOf, inboxRows, placeConv, rootCommunity, rowConvs, rowMuted, ty
 import { api, apiHooks, db, eventHooks, href, listUnderHooks, parseHash, route, sayLive, showsHere, socketOpenHooks, type Route } from './state.ts';
 import { NEW_VISIT_AFTER } from './tracker.ts';
 import { typedHooks } from './typing.ts';
+import { deskPresent, startDeskPresence } from './deskpresence.ts';
 import { inUse } from './usage.ts';
 import { VisitLog, firstTap, samePlace, shadowRankOf, type Arrival, type Place } from './visits.ts';
 import { viewer } from './viewer.ts';
@@ -31,6 +32,7 @@ export const activityInfo = signal<P.ActivityInfo | null>(null);
 // ------------------------------------------------------------------ this device
 
 const isAndroid = () => !!(globalThis as any).DitherAndroid;
+const isPhone = () => isAndroid() || /Android|iPhone|iPad|\biOS\b/i.test(navigator.userAgent);
 
 export function deviceId(): string {
   try {
@@ -302,14 +304,15 @@ export function noteNewest(owner: object, conversationIds: string[] | null) {
   sayWatching();
 }
 
-/** Tells the hub when this page's active state or watched chats change, and again every WATCH_EVERY while active. */
+/** Tells the hub when this page's active/present state or watched chats change, and again every WATCH_EVERY while active or present. */
 function sayWatching() {
   if (typeof document === 'undefined') return;
   const active = inUse();
+  const present = deskPresent(active, isPhone());
   const ids = active ? [...new Set([...atNewest.values()].flat())].sort() : [];
-  const key = `${active ? 1 : 0}:${ids.join(',')}`;
-  if (key === watchSaid && (!active || Date.now() - watchSaidAt < WATCH_EVERY)) return;
-  const msg: P.ClientWatching = { t: 'watching', device: deviceId(), label: deviceLabel(), active, conversationIds: ids };
+  const key = `${active ? 1 : 0}:${present ? 1 : 0}:${ids.join(',')}`;
+  if (key === watchSaid && (!(active || present) || Date.now() - watchSaidAt < WATCH_EVERY)) return;
+  const msg: P.ClientWatching = { t: 'watching', device: deviceId(), label: deviceLabel(), active, present, conversationIds: ids };
   if (!sayLive(JSON.stringify(msg))) return;
   watchSaid = key;
   watchSaidAt = Date.now();
@@ -578,7 +581,8 @@ export function startActivity() {
   });
   setInterval(tick, 5000);
   setInterval(() => void flush(), 60_000);
-  // What this page watches: said again on a new socket, and checked as the page comes and goes and goes idle.
+  // What this page watches: said again on a new socket, and checked as the page comes and goes, goes idle, or OS idle changes.
+  startDeskPresence(isPhone(), sayWatching);
   socketOpenHooks.add(() => {
     watchSaid = null;
     sayWatching();

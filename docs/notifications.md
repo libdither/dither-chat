@@ -1041,9 +1041,14 @@ notifies once. (Before calendar accounts it came as POST /api/calendar/notify, w
 ## Elsewhere
 
 - **At a computer, the phone stays quiet.** When *the computer comes first* is on and a computer is in use
-  (`delivery.ts` `elsewhere`: live desktop socket or an unclosed visit with `exit IS NULL` in the last two minutes),
-  pushes to phones are silent (`alert: false`) while desktop pushes and open pages still keep `alert: true`. While the
-  chat itself is open there at its newest message, nothing is pushed at all unless a rule made it an alert
+  (`delivery.ts` `elsewhere`: a desktop socket reporting `active` or `present`, or an unclosed visit with
+  `exit IS NULL` in the last two minutes), pushes to phones are silent (`alert: false`) while desktop pushes and open
+  pages still keep `alert: true`. A desktop page reports `present` (`deskpresence.ts`) while focused, while visible on
+  screen even unfocused (e.g. tiled or on another monitor), for ten minutes after hiding/switching tabs, or whenever
+  optional OS idle detection (`IdleDetector`, enabled from Settings → Notifications in Chromium) reports the computer
+  unlocked and active in any app; locking the screen or going idle clears `present` immediately, and background
+  heartbeats expire after `PRESENT_STALE_MS` (2.5 minutes) if the computer sleeps. While the chat itself is focused and
+  open there at its newest message (`active`), nothing is pushed at all unless a rule made it an alert
   ([Read here, not pushed there](#one-notification-per-conversation)).
 - **The inbox** ([inbox.md](inbox.md)) puts a conversation with an alert you have not seen first, lifts one with an
   unread Conversation message, and adds the importance of an unread message on the list. Server channels are listed
