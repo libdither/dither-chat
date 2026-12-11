@@ -5582,6 +5582,17 @@
     color: var(--text-dim);
     font-size: 18px;
   }
+  .welcome-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .welcome-note {
+    font-size: 12px;
+    color: var(--text-faint);
+  }
   /* ---------------------------------------------------------------- responsive */
   /* ---------------------------------------------------------------- phone
 
