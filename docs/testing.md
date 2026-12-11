@@ -514,9 +514,12 @@ bun scripts/pr-demo.ts refresh-wrapper /tmp/demo                # updates an exi
   `./after/` in iframes with Side-by-Side, Flip (`Space` / `1` / `2`), Before-only and After-only layouts, scaled
   desktop monitor presets (**Full** `1440×900`, `1920×1080`, `2560×1440`; **Half** `960×1020`, `1280×1380`, `1280×800`;
   **Phone** `390×844`; and **Fill** native 1:1 pane), automatic `ResizeObserver` fit-to-pane scaling with a `Fit` / `100%`
-  toggle so Side-by-Side renders true desktop layouts rather than collapsing into mobile width, synced hash navigation,
+  toggle so Side-by-Side renders true desktop layouts rather than collapsing into mobile width, synced hash navigation
+  (with a route divergence guard so a route unique to one side never bounces the other side back), semantic action and
+  scroll synchronization (`Sync actions`: mirrors clicks, scrolling, typing, toggles, and overlay Escape across matching
+  controls by `data-track`/row label/ARIA role while safely skipping controls that only exist on one side),
   Dark/Light theme switching, preset route buttons (`--routes`), and Reset. Initial state can be linked via
-  `?mode=split|flip|before|after&viewport=full|1080p|1440p|half|half-1440p|phone|fill|WxH&scale=1&route=...&theme=...`.
+  `?mode=split|flip|before|after&viewport=full|1080p|1440p|half|half-1440p|phone|fill|WxH&scale=1&syncActions=0&route=...&theme=...`.
   Existing bundles keep their `before/` and `after/` builds untouched and can be updated in place with `refresh-wrapper`.
 - **Verification.** Unless `--no-verify` is passed, `build` serves the bundle from a plain static HTTP server (no hub)
   and opens `before/`, `after/` and the wrapper in headless Chromium (`scripts/browser.ts`), failing on any page error,
