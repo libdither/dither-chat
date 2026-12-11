@@ -5,8 +5,8 @@
  */
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { emptyDb, identityShown, prefKey, putIdentity, type Db } from './syncmodel.ts';
-import { changed, mailChanged, reactionUsageChanged } from './versions.ts';
+import { diffRules, emptyDb, identityShown, prefKey, putIdentity, type Db } from './syncmodel.ts';
+import { changed, mailChanged, reactionUsageChanged, type ScopedChanges } from './versions.ts';
 
 export const loaded = signal(false);
 
@@ -192,6 +192,63 @@ export function setConversationLocal(id: string, conv: P.ConversationView) {
 export function setFoldersLocal(folders: P.FolderView[]) {
   db.folders = folders;
   changed('meta', undefined, { spaces: true });
+}
+
+/** Walk conversations and threads under a space up to `max`; returns null if the space holds more than `max`. */
+export function spaceConvIdsInto(target: Pick<Db, 'children' | 'threads'>, spaceId: string, max: number): string[] | null {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const walk = (sid: string): boolean => {
+    if (seen.has(sid)) return true;
+    seen.add(sid);
+    for (const e of target.children.get(sid) ?? []) {
+      if (e.childKind === 'space') {
+        if (!walk(e.childId)) return false;
+      } else {
+        out.push(e.childId);
+        if (out.length > max) return false;
+        for (const tid of target.threads.get(e.childId) ?? []) {
+          out.push(tid);
+          if (out.length > max) return false;
+        }
+      }
+    }
+    return true;
+  };
+  return walk(spaceId) ? out : null;
+}
+
+/** Authoritative rules generation (incremented on hub `rules` events and bootstraps, never on local optimistic edits). */
+let rulesHubGen = 0;
+export const rulesGeneration = () => rulesHubGen;
+export function noteRulesFromHub() {
+  rulesHubGen++;
+}
+
+/** Replace `target.rules` locally and emit only the `diffRules`-scoped change signals. */
+export function setRulesLocalInto(target: Db, next: P.RuleView[]): boolean {
+  const diff = diffRules(target.rules, next);
+  target.rules = next;
+  if (!diff.any) return false;
+  const convs = new Set<string>();
+  const scope: ScopedChanges = { rules: true, convs };
+  for (const cid of diff.convs) {
+    convs.add(cid);
+    for (const tid of target.threads.get(cid) ?? []) convs.add(tid);
+  }
+  for (const sid of diff.spaces) {
+    const under = spaceConvIdsInto(target, sid, 256);
+    if (under) for (const id of under) convs.add(id);
+    else scope.globalRules = true;
+  }
+  if (diff.broad) scope.globalRules = true;
+  changed('meta', undefined, scope);
+  return true;
+}
+
+/** Replace `db.rules` locally with `diffRules`-scoped signaling. */
+export function setRulesLocal(next: P.RuleView[]): boolean {
+  return setRulesLocalInto(db, next);
 }
 
 /** Optimistically patch placePrefs locally and notify the narrowest affected scope. */
