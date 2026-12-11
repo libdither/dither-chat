@@ -399,4 +399,8 @@ export interface RequestView {
   spam?: boolean;
   /** Someone else answers it (a room's moderators): shown in a group of its own, never counted or notified. */
   forOthers?: boolean;
+  /** Other people who can also answer this request (identity ids), when the network says (`[]` when only you). */
+  otherApprovers?: HubId[];
+  /** Total other approvers when `otherApprovers` is capped (`> otherApprovers.length`). */
+  otherApproverCount?: number;
 }

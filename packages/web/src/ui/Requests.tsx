@@ -13,7 +13,7 @@ import { identityPeer } from '../direct.ts';
 import { ago } from '../format.ts';
 import { directsOf, identityName, netName } from '../model.ts';
 import { CONNECTION_KINDS, CONNECTION_TITLE, connectionLine, linkKind, linksLine, type Connection } from '../connections.ts';
-import { accountLine, ANSWER_LABEL, canRemove, FOLLOW_NETWORKS, groupRequests, linkRows, linkSinceLine, messageRequestNote, nameMatches, relation, removeNote, removeQuestion, requestLine, requestsRow, sentence, waitingOnYou, sortLinkRows, talkedLine, targetMembers, type LinkSort } from '../requests.ts';
+import { accountLine, ANSWER_LABEL, approverNotice, canRemove, FOLLOW_NETWORKS, groupRequests, linkRows, linkSinceLine, messageRequestNote, nameMatches, relation, removeNote, removeQuestion, requestLine, requestsRow, sentence, waitingOnYou, sortLinkRows, talkedLine, targetMembers, type ApproverNotice, type LinkSort } from '../requests.ts';
 import { absorbIdentities, api, applyEvents, db, editing, go, metaRev, openDirect, openProfile, rev, toast } from '../state.ts';
 import { LiveView } from './Accounts.tsx';
 import { Avatar, Empty, Menu, Modal, NetBadge, NetGlyph } from './bits.tsx';
@@ -175,13 +175,14 @@ function RequestCard({ r, focused }: { r: P.RequestView; focused: boolean }) {
             {members && <span>{members} · </span>}
             <span class="request-to">
               {account && <span class="acc-dot" style={{ background: account.color }} />}
-              {accountLine(r.network, account?.label)}
+              {accountLine(r.network, account?.label, r.kind === 'join' ? 'on' : 'to')}
             </span>{' '}
             · <time>{ago(r.ts)}</time>
           </small>
           {who?.handle && <small class="request-handle">{who.handle}</small>}
         </div>
       </div>
+      {r.kind === 'join' && <JoinApproverNote notice={approverNotice(r)} />}
       {r.kind === 'message' && (
         <>
           {said && <p class="request-said">“{said.length > 280 ? `${said.slice(0, 280)}…` : said}”</p>}
@@ -198,6 +199,40 @@ function RequestCard({ r, focused }: { r: P.RequestView; focused: boolean }) {
       )}
       {!r.forOthers && <Answers r={r} name={name} message={r.kind === 'friend' || r.kind === 'follow'} />}
     </article>
+  );
+}
+
+function JoinApproverNote({ notice }: { notice: ApproverNotice | null }) {
+  if (!notice) return null;
+  if (notice.kind === 'only') {
+    return (
+      <p class="set-help request-note">
+        <Icon name="users" size={13} />
+        <span>{notice.text}</span>
+      </p>
+    );
+  }
+  const items: (string | { id: string; name: string })[] = notice.ids.map((id) => ({ id, name: identityName(id) }));
+  if (notice.overflow > 0) items.push(`${notice.overflow} ${notice.also || items.length ? 'other ' : ''}${notice.role}`);
+  return (
+    <p class="set-help request-note">
+      <Icon name="users" size={13} />
+      <span>
+        {items.map((item, i) => (
+          <>
+            {i > 0 && (i === items.length - 1 ? ' and ' : ', ')}
+            {typeof item === 'string' ? (
+              item
+            ) : (
+              <button class="link-btn request-approver" onClick={() => openProfile(item.id)}>
+                {item.name}
+              </button>
+            )}
+          </>
+        ))}
+        {` can ${notice.also ? 'also ' : ''}${notice.verb}.`}
+      </span>
+    </p>
   );
 }
 

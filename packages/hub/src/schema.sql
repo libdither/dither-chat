@@ -1430,8 +1430,9 @@ CREATE TABLE IF NOT EXISTS add_request (
   ts             INTEGER NOT NULL,
   answers        TEXT NOT NULL,
   warning        TEXT,                       -- the network's words when it flagged a request
-  spam           INTEGER NOT NULL DEFAULT 0, -- filed as spam (RequestFact.spam): never notifies
-  for_others     INTEGER NOT NULL DEFAULT 0, -- someone else answers it (RequestFact.forOthers): shown, never notified
+  spam            INTEGER NOT NULL DEFAULT 0, -- filed as spam (RequestFact.spam): never notifies
+  for_others      INTEGER NOT NULL DEFAULT 0, -- someone else answers it (RequestFact.forOthers): shown, never notified
+  other_approvers TEXT,                       -- JSON { ids, total } of other admins/moderators who can answer, or NULL
   UNIQUE (account_id, native_id)
 );
 CREATE INDEX IF NOT EXISTS add_request_target ON add_request(target_id);
