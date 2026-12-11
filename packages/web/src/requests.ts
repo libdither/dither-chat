@@ -58,10 +58,10 @@ export function requestLine(r: Pick<P.RequestView, 'kind' | 'network' | 'target'
   }
 }
 
-/** Which of your accounts it came to, plainly: "to your Discord account main". */
-export function accountLine(network: P.Network, label: string | null | undefined): string {
+/** Which of your accounts it came to (or sits on, for a group join request): "to your Discord account main". */
+export function accountLine(network: P.Network, label: string | null | undefined, prep: 'to' | 'on' = 'to'): string {
   const net = NETWORK_META[network].name;
-  return label && label !== net ? `to your ${net} account ${label}` : `to your ${net} account`;
+  return label && label !== net ? `${prep} your ${net} account ${label}` : `${prep} your ${net} account`;
 }
 
 /** A line the network gave, ending as a sentence does. */
@@ -104,6 +104,49 @@ export function requestsRow(all: readonly P.RequestView[], nameOf: (identityId: 
 export function messageRequestNote(network: P.Network, who: string): string {
   const net = NETWORK_META[network].name;
   return `Accepting tells ${who} you saw it. On ${net} even opening it on another device does; here it does not: dither-chat sends ${net} no read receipts and no typing for it until you accept.`;
+}
+
+const MAX_SHOWN_APPROVERS = 3;
+
+export type ApproverNotice =
+  | { kind: 'only'; text: string }
+  | { kind: 'others'; ids: string[]; overflow: number; role: string; verb: string; also: boolean };
+
+const approverRole = (network: P.Network, plural: boolean) => (network === 'matrix' ? (plural ? 'moderators' : 'moderator') : plural ? 'admins' : 'admin');
+
+/**
+ * Who else can answer a group join request (other admins or moderators), when the network said.
+ * Null for non-join requests, when the network did not report approvers, or on a `forOthers` card with none known.
+ */
+export function approverNotice(
+  r: Pick<P.RequestView, 'kind' | 'network' | 'answers' | 'forOthers' | 'otherApprovers' | 'otherApproverCount'>,
+): ApproverNotice | null {
+  if (r.kind !== 'join') return null;
+  if (r.otherApprovers === undefined && r.otherApproverCount === undefined) return null;
+  const all = r.otherApprovers ?? [];
+  const total = Math.max(all.length, r.otherApproverCount ?? 0);
+  if (total === 0) {
+    if (r.forOthers) return null;
+    return { kind: 'only', text: `You’re the only ${approverRole(r.network, false)} here.` };
+  }
+  const ids = all.slice(0, MAX_SHOWN_APPROVERS);
+  const overflow = total - ids.length;
+  const verb = r.forOthers || r.answers.includes('decline') ? 'accept or decline' : 'accept';
+  return { kind: 'others', ids, overflow, role: approverRole(r.network, overflow !== 1), verb, also: !r.forOthers };
+}
+
+/** Plain-text form of `approverNotice`, e.g. "Alice and Priya can also accept or decline." */
+export function approverNoticeText(
+  r: Pick<P.RequestView, 'kind' | 'network' | 'answers' | 'forOthers' | 'otherApprovers' | 'otherApproverCount'>,
+  nameOf: (identityId: string) => string,
+): string | null {
+  const n = approverNotice(r);
+  if (!n) return null;
+  if (n.kind === 'only') return n.text;
+  const parts = n.ids.map(nameOf);
+  if (n.overflow > 0) parts.push(`${n.overflow} ${n.also || parts.length ? 'other ' : ''}${n.role}`);
+  const who = parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+  return `${who} can ${n.also ? 'also ' : ''}${n.verb}.`;
 }
 
 /** The open message request a conversation waits on, if any. */
@@ -174,7 +217,7 @@ export function relation(
 
 /** The question before ending one: "Remove Nova as a friend on your Discord account main?" */
 export function removeQuestion(rel: P.LinkRelationship, name: string, network: P.Network, label: string | null | undefined): string {
-  const where = accountLine(network, label).replace(/^to /, 'on ');
+  const where = accountLine(network, label, 'on');
   switch (rel) {
     case 'friend':
       return `Remove ${name} as a friend ${where}?`;

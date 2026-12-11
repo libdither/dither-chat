@@ -8,6 +8,7 @@ import { effect, signal } from '@preact/signals';
 import { beforeOrderChange, isInteracting } from './arrange.ts';
 import { inboxKeyOf, inboxRows, mailRowsWaiting, rowConvs, rowDirect, rowLast, rowMuted, type InboxRow } from './model.ts';
 import { filterKeeps, inboxChanged, inboxSnapshot, inboxView, sameInbox, shouldResort, type Hold, type InboxSnapshot, type Ranked, type ResortReason } from './ordering.ts';
+import { approvalRev, loadApprovalChats } from './approvals.ts';
 import { noticesPage } from './notices.ts';
 import { loaded, mailRev, rev, route, type InboxFilter } from './state.ts';
 import { onForeground } from './usage.ts';
@@ -85,12 +86,24 @@ export function startInbox() {
   onForeground.add(() => resortInbox('foreground'));
   // A new score, a new conversation, a read one: take the order again once nothing is in use.
   let soon: ReturnType<typeof setTimeout> | undefined;
+  let loadedApprovals = false;
+  let sortedApprovals = false;
   effect(() => {
     rev.value;
     noticesPage.value;
+    const apv = approvalRev.value;
     // A listed mail thread whose view has not come yet: the mail event that brings it is a change of order.
     if (mailRowsWaiting()) mailRev.value;
     if (!loaded.value) return;
+    if (!loadedApprovals) {
+      loadedApprovals = true;
+      void loadApprovalChats();
+    }
+    if (apv > 0 && !sortedApprovals) {
+      sortedApprovals = true;
+      resortInbox('start');
+      return;
+    }
     clearTimeout(soon);
     soon = setTimeout(() => inboxChanged(inboxSnap.value.snap, ranked(inboxRows()), hold()) && resortInbox('activity'), 600);
   });

@@ -215,6 +215,7 @@ let mailChain: ((id: string) => string[] | null) | null = null;
 let noticeChain: ((id: string) => string[] | null) | null = null;
 function otherChain(id: string): string[] | null {
   if (id.startsWith('req_')) return requestChain(store.db, id);
+  if (id.startsWith('apv_chat:')) return [`conversation:${id}`, `account:${APPROVALS_ACCOUNT}`, 'network:notice'];
   return mailChain?.(id) ?? noticeChain?.(id) ?? null;
 }
 attention.activity = activity;
@@ -567,7 +568,7 @@ const approvals = new Approvals({
   link: demoApprovals ?? (sup instanceof RoutedSupervisor ? sup.approvalLink() : null),
   notices: notices
     ? {
-        raise: (n) => notices.local(APPROVALS_ACCOUNT, { id: n.id, source: 'approvals', title: n.title, body: n.body.slice(0, 600) || null, url: null, reason: n.kind, context: n.asker, subject: null, actors: [], at: n.at, unread: true, urgency: n.urgency }),
+        raise: (n) => notices.local(APPROVALS_ACCOUNT, { id: n.id, source: 'approvals', title: n.title, body: n.body.slice(0, 600) || null, url: null, reason: n.kind, context: n.chatSlug, subject: null, actors: [], at: n.at, unread: true, urgency: n.urgency }),
         read: (id) => notices.localRead(APPROVALS_ACCOUNT, id),
       }
     : null,
@@ -665,6 +666,7 @@ const server = new HubServer(store, sup, triage, {
   },
 });
 
+approvals.onChange = (id, chatId) => server.broadcast([{ t: 'approvalChange', ...(id ? { id } : {}), chatId }]);
 delivery.liveDesktop = (now) => server.presence(now).desktops > 0;
 delivery.computerFirst = () => loud.prefs().computerFirst;
 push.browsers.liveDevice = (device) => server.hasDevice(device);
@@ -698,6 +700,9 @@ else if (demoMail && demoRuntime) demoRuntime.seedDemoMail(demoMail, mail.store.
 if (demoNotices && demoRuntime && notices) {
   demoRuntime.seedDemoNotices(demoNotices);
   demoNotices.attach(notices);
+}
+if (demoApprovals && demoRuntime && process.env.DITHER_DEMO_CHATTER !== '0') {
+  demoRuntime.seedDemoApprovals(approvals, demoApprovals);
 }
 if (manager instanceof DemoManager) manager.publish();
 startup.mark('server');

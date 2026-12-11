@@ -817,7 +817,7 @@ async function show(d) {
     badge: look.badge,
     // `ts`: the newest message it shows, so a clear that comes late closes it only up to where it was read (below).
     // `keep`: a reminder or a held summary, which no read closes, here or in a page (shade.ts).
-    data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId, calendar: cal, ts: newest(d), keep: d.keep === true || undefined },
+    data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId, calendar: cal, ts: newest(d), keep: d.keep === true || undefined },
     actions: actions.slice(0, self.Notification?.maxActions ?? 2),
   });
   // On screen now. Chromium drops one still on its way from what getNotifications() lists (docs/notifications.md,
@@ -1092,9 +1092,13 @@ self.addEventListener('notificationclick', (e) => {
   const request = e.notification.data?.request;
   // A notice (docs/notices.md) opens under Notices, not its group's "conversation".
   const notice = e.notification.data?.notice;
+  const approvalChat = e.notification.data?.approvalChat;
   // A group of notices without its notice (quiet hours' summary from an older hub) opens Notices too.
-  const noticesOnly = !notice && typeof conv === 'string' && conv.startsWith('ntg_');
-  const target = cal ? '/#/calendar/' + String(cal.open).replace(/^#\/?/, '') : (notice ? `/#/notices/${notice}` : noticesOnly ? '/#/notices' : conv ? `/#/inbox/c/${conv}` : request ? `/#/requests/${request}` : inbox ? '/#/inbox' : '/') + (nid && (notice || conv || request || inbox) ? `?n=${encodeURIComponent(nid)}` : '');
+  const noticesOnly = !notice && !approvalChat && typeof conv === 'string' && conv.startsWith('ntg_');
+  const target = cal
+    ? '/#/calendar/' + String(cal.open).replace(/^#\/?/, '')
+    : (approvalChat ? `/#/inbox/c/${encodeURIComponent(approvalChat)}` : notice ? `/#/notices/${notice}` : noticesOnly ? '/#/notices' : conv ? `/#/inbox/c/${conv}` : request ? `/#/requests/${request}` : inbox ? '/#/inbox' : '/') +
+      (nid && (approvalChat || notice || conv || request || inbox) ? `?n=${encodeURIComponent(nid)}` : '');
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (cs) => {
       await outcome(e.notification.data, 'tapped');

@@ -18,6 +18,7 @@ interface DemoRuntime {
   demoMailImages: typeof DemoHtmlMod.demoMailImages;
   FakeMailBackend: typeof FakeMailMod.FakeMailBackend;
   DemoApprovalLink: typeof ApprovalsDemoMod.DemoApprovalLink;
+  seedDemoApprovals: typeof ApprovalsDemoMod.seedDemoApprovals;
   FakeNoticeSource: typeof FakeNoticesMod.FakeNoticeSource;
   seedDemoNotices: typeof FakeNoticesMod.seedDemoNotices;
   seedDemoCalibration: typeof DemoCalibrationMod.seedDemoCalibration;
@@ -43,6 +44,7 @@ export async function loadDemoRuntime(): Promise<DemoRuntime> {
     demoMailImages: demoHtml.demoMailImages,
     FakeMailBackend: fakeMail.FakeMailBackend,
     DemoApprovalLink: approvalsDemo.DemoApprovalLink,
+    seedDemoApprovals: approvalsDemo.seedDemoApprovals,
     FakeNoticeSource: fakeNotices.FakeNoticeSource,
     seedDemoNotices: fakeNotices.seedDemoNotices,
     seedDemoCalibration: demoCal.seedDemoCalibration,

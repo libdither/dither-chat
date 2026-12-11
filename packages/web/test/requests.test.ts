@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { accountLine, canRemove, peopleFilters, confirmNext, groupRequests, heldRequest, identityRef, linkRows, linkSinceLine, messageRequestNote, nameMatches, profileLinks, relation, removeQuestion, requestLine, requestsRow, sentence, sortLinkRows, talkedLine, targetMembers } from '../src/requests.ts';
+import { accountLine, approverNotice, approverNoticeText, canRemove, peopleFilters, confirmNext, groupRequests, heldRequest, identityRef, linkRows, linkSinceLine, messageRequestNote, nameMatches, profileLinks, relation, removeQuestion, requestLine, requestsRow, sentence, sortLinkRows, talkedLine, targetMembers } from '../src/requests.ts';
 import { identityPeer } from '../src/direct.ts';
 
 const req = (id: string, kind: P.RequestView['kind'], ts: number, x: Partial<P.RequestView> = {}): P.RequestView => ({
@@ -97,6 +97,38 @@ test('which account it came to, plainly', () => {
   // A label that only names the network says nothing more.
   expect(accountLine('telegram', 'Telegram')).toBe('to your Telegram account');
   expect(accountLine('signal', null)).toBe('to your Signal account');
+  expect(accountLine('signal', 'personal', 'on')).toBe('on your Signal account personal');
+});
+
+test('who else can accept or decline a group join request', () => {
+  const names: Record<string, string> = { a: 'Alice', b: 'Priya', c: 'Sam', d: 'Theo' };
+  const nameOf = (id: string) => names[id] ?? id;
+  const join = (x: Partial<P.RequestView> = {}) => req('j', 'join', 1, { network: 'signal', answers: ['accept', 'decline'], ...x });
+
+  // Omitted (network did not say) or non-join request: nothing shown.
+  expect(approverNotice(join())).toBeNull();
+  expect(approverNotice(req('f', 'friend', 1, { otherApprovers: ['a'] }))).toBeNull();
+
+  // Only you can answer.
+  expect(approverNoticeText(join({ otherApprovers: [] }), nameOf)).toBe('You’re the only admin here.');
+  expect(approverNoticeText(join({ network: 'matrix', otherApprovers: [] }), nameOf)).toBe('You’re the only moderator here.');
+
+  // Named other admins (1, 2, 3, and capped with overflow).
+  expect(approverNoticeText(join({ otherApprovers: ['a'] }), nameOf)).toBe('Alice can also accept or decline.');
+  expect(approverNoticeText(join({ otherApprovers: ['a', 'b'] }), nameOf)).toBe('Alice and Priya can also accept or decline.');
+  expect(approverNoticeText(join({ otherApprovers: ['a', 'b', 'c'] }), nameOf)).toBe('Alice, Priya and Sam can also accept or decline.');
+  expect(approverNoticeText(join({ otherApprovers: ['a', 'b', 'c', 'd'] }), nameOf)).toBe('Alice, Priya, Sam and 1 other admin can also accept or decline.');
+  expect(approverNoticeText(join({ otherApprovers: ['a', 'b', 'c'], otherApproverCount: 8 }), nameOf)).toBe('Alice, Priya, Sam and 5 other admins can also accept or decline.');
+
+  // Count-only (no named identities) and accept-only answers.
+  expect(approverNoticeText(join({ otherApprovers: [], otherApproverCount: 1 }), nameOf)).toBe('1 other admin can also accept or decline.');
+  expect(approverNoticeText(join({ otherApprovers: [], otherApproverCount: 4 }), nameOf)).toBe('4 other admins can also accept or decline.');
+  expect(approverNoticeText(join({ answers: ['accept'], otherApprovers: ['a'] }), nameOf)).toBe('Alice can also accept.');
+
+  // Matrix knocks for rooms you do not moderate (forOthers): no "also", and silent if none known.
+  expect(approverNotice(join({ network: 'matrix', forOthers: true, answers: [], otherApprovers: [] }))).toBeNull();
+  expect(approverNoticeText(join({ network: 'matrix', forOthers: true, answers: [], otherApprovers: ['a', 'b'] }), nameOf)).toBe('Alice and Priya can accept or decline.');
+  expect(approverNoticeText(join({ network: 'matrix', forOthers: true, answers: [], otherApprovers: [], otherApproverCount: 3 }), nameOf)).toBe('3 moderators can accept or decline.');
 });
 
 test("the confirm step reads right after either of Discord's warnings and after its confirm sentence", () => {

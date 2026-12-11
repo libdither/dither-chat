@@ -830,9 +830,10 @@ export const showsHere = (ev: Extract<P.ClientEvent, { t: 'notify' }>) => (!ev.l
  */
 export const freshHooks = new Set<() => void>([() => void tidyNotifications(readHere).then(() => performance.mark('dither:tidied'))]);
 
-/** Whether `r` already shows the conversation, person, thread, mail route, or notices page `ev` is about. */
-function viewingNotify(r: Route, ev: Pick<Extract<P.ClientEvent, { t: 'notify' }>, 'conversationId' | 'mailThreadId' | 'noticeId'>): boolean {
-  if (ev.noticeId && r.view === 'notices') return true;
+/** Whether `r` already shows the conversation, person, thread, mail route, approval chat, or notices page `ev` is about. */
+function viewingNotify(r: Route, ev: Pick<Extract<P.ClientEvent, { t: 'notify' }>, 'conversationId' | 'mailThreadId' | 'noticeId' | 'approvalChat'>): boolean {
+  if (ev.approvalChat && r.view === 'inbox' && r.conv === ev.approvalChat) return true;
+  if (ev.noticeId && !ev.approvalChat && r.view === 'notices') return true;
   if (r.view === 'profile') return false;
   const openConv = 'conv' in r ? r.conv : undefined;
   if (openConv) {
@@ -858,9 +859,16 @@ function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
   if (viewing) return;
   // A calendar reminder (docs/calendar.md) opens the calendar where it is.
   const cal = ev.calendar;
-  // A notice (docs/notices.md) opens under Notices; its conversation is its group, not a chat.
+  // A notice (docs/notices.md) opens under Notices; approval notices open their own approval chat in the inbox.
   const notice = ev.noticeId;
-  const open = cal ? () => go({ view: 'calendar', at: calendarAt(cal.open) }) : notice ? () => go({ view: 'notices', notice }) : undefined;
+  const approvalChat = ev.approvalChat;
+  const open = cal
+    ? () => go({ view: 'calendar', at: calendarAt(cal.open) })
+    : approvalChat
+      ? () => go({ view: 'inbox', conv: approvalChat })
+      : notice
+        ? () => go({ view: 'notices', notice })
+        : undefined;
   const conversationId = notice ? undefined : ev.conversationId;
   toast({ kind: 'notify', title: ev.title, body: ev.body, conversationId, reasons: ev.reasons, icon: ev.icon, network: ev.network, ...(open ? { action: open } : {}) }, 8000);
   if (!pref('pushEnabled') && pref('notifications') && 'Notification' in window && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
@@ -872,9 +880,9 @@ function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
     const show = (reg?: ServiceWorkerRegistration) => {
       // The worker draws the picture and the network's badge, as it does for a push (sw.js).
       // `keep`: a reminder or a held summary, which no read closes (shade.ts).
-      if (reg?.active) return reg.active.postMessage({ t: 'notify', d: { title: ev.title, body: ev.body, conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, icon: ev.icon, network: ev.network, nid: ev.nid, ...(ts !== undefined ? { ts } : {}), ...(silent ? { alert: false } : {}), ...(conv ? { conv } : {}), ...(cal ? { calendar: cal } : {}), ...(notice ? { noticeId: notice } : {}), ...(ev.keep ? { keep: true } : {}) } });
+      if (reg?.active) return reg.active.postMessage({ t: 'notify', d: { title: ev.title, body: ev.body, conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, icon: ev.icon, network: ev.network, nid: ev.nid, ...(ts !== undefined ? { ts } : {}), ...(silent ? { alert: false } : {}), ...(conv ? { conv } : {}), ...(cal ? { calendar: cal } : {}), ...(notice ? { noticeId: notice } : {}), ...(approvalChat ? { approvalChat } : {}), ...(ev.keep ? { keep: true } : {}) } });
       const tag = cal ? `calendar:${cal.eventKey}` : (ev.conversationId ?? 'dither-inbox');
-      const data = { conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, calendar: cal, notice, ...(ts !== undefined ? { ts } : {}), ...(ev.keep ? { keep: true } : {}) };
+      const data = { conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, calendar: cal, notice, ...(approvalChat ? { approvalChat } : {}), ...(ts !== undefined ? { ts } : {}), ...(ev.keep ? { keep: true } : {}) };
       const opts = { body: ev.body, tag, icon: conv?.icon ?? ev.icon, silent, data };
       if (reg) reg.showNotification(ev.title, opts);
       else {

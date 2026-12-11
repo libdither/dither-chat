@@ -84,6 +84,8 @@ export interface NoticeDelivery {
   /** About you by name (a mention, a review asked of you): what a device set to "Mentions only" still shows. */
   addressed: boolean;
   look: { network: 'notice' };
+  /** For approval notices: the approval chat id (`apv_chat:<slug>`) to open when tapped. */
+  approvalChat?: string;
 }
 
 interface NoticesOpts {
@@ -521,6 +523,7 @@ export class Notices implements NoticeSink {
       importance: d.importance,
       addressed: mention,
       look: { network: 'notice' },
+      ...(r.account === APPROVALS_ACCOUNT && r.context ? { approvalChat: `apv_chat:${r.context}` } : {}),
     };
   }
 

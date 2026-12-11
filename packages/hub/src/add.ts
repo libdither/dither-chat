@@ -62,24 +62,43 @@ export function requestHeld(db: Database, conversationId: string): boolean {
   return !!db.query(`SELECT 1 FROM add_request WHERE kind = 'message' AND target_kind = 'conversation' AND target_id = ? LIMIT 1`).get(conversationId);
 }
 
+const MAX_OTHER_APPROVERS = 20;
+
+function parseOtherApprovers(raw: unknown): { otherApprovers: string[]; otherApproverCount?: number } | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { ids?: unknown; total?: unknown };
+    if (!Array.isArray(parsed?.ids)) return null;
+    const ids = parsed.ids.filter((x): x is string => typeof x === 'string' && !!x);
+    const total = typeof parsed.total === 'number' && Number.isFinite(parsed.total) && parsed.total >= ids.length ? Math.floor(parsed.total) : ids.length;
+    return { otherApprovers: ids, ...(total > ids.length ? { otherApproverCount: total } : {}) };
+  } catch {
+    return null;
+  }
+}
+
 export function requestViews(store: Store): P.RequestView[] {
   const db = store.db;
   const rows = db.query('SELECT r.*, a.network FROM add_request r JOIN account a ON a.id = r.account_id ORDER BY r.ts DESC').all() as Row[];
   const has = (kind: string, id: string) => !!db.query(`SELECT 1 FROM ${kind === 'space' ? 'space' : 'conversation'} WHERE id = ?`).get(id);
-  return rows.map((r) => ({
-    id: r.id,
-    accountId: r.account_id,
-    network: r.network,
-    nativeId: r.native_id,
-    kind: r.kind,
-    from: r.from_id,
-    target: r.target_kind ? { kind: r.target_kind, id: has(r.target_kind, r.target_id) ? r.target_id : null, name: r.target_name, members: r.target_members } : null,
-    ts: r.ts,
-    answers: JSON.parse(r.answers),
-    warning: r.warning ?? null,
-    ...(r.spam ? { spam: true } : {}),
-    ...(r.for_others ? { forOthers: true } : {}),
-  }));
+  return rows.map((r) => {
+    const others = parseOtherApprovers(r.other_approvers);
+    return {
+      id: r.id,
+      accountId: r.account_id,
+      network: r.network,
+      nativeId: r.native_id,
+      kind: r.kind,
+      from: r.from_id,
+      target: r.target_kind ? { kind: r.target_kind, id: has(r.target_kind, r.target_id) ? r.target_id : null, name: r.target_name, members: r.target_members } : null,
+      ts: r.ts,
+      answers: JSON.parse(r.answers),
+      warning: r.warning ?? null,
+      ...(r.spam ? { spam: true } : {}),
+      ...(r.for_others ? { forOthers: true } : {}),
+      ...(others ?? {}),
+    };
+  });
 }
 
 /** The requests list changed: one `requests` event goes with the next flush, and the places they hold are scored again. */
@@ -101,7 +120,24 @@ const heldBy = (db: Database, accountId: string, nativeId?: string): string[] =>
 function validRequest(f: unknown): f is P.RequestFact {
   const r = f as P.RequestFact;
   return !!r && typeof r.nativeId === 'string' && !!r.nativeId && REQUEST_KINDS.includes(r.kind) && typeof r.ts === 'number' && Array.isArray(r.answers) && (r.from === undefined || typeof r.from === 'string') && (r.warning === undefined || typeof r.warning === 'string') && (r.spam === undefined || typeof r.spam === 'boolean') && (r.forOthers === undefined || typeof r.forOthers === 'boolean') &&
+    (r.otherApprovers === undefined || (Array.isArray(r.otherApprovers) && r.otherApprovers.every((x) => typeof x === 'string' && !!x))) &&
+    (r.otherApproverCount === undefined || (typeof r.otherApproverCount === 'number' && Number.isFinite(r.otherApproverCount) && r.otherApproverCount >= 0)) &&
     (r.target === undefined || ((r.target.kind === 'space' || r.target.kind === 'conversation') && typeof r.target.nativeId === 'string'));
+}
+
+function serializeOtherApprovers(store: Store, acc: AccountRow, f: P.RequestFact): string | null {
+  if (f.otherApprovers === undefined && f.otherApproverCount === undefined) return null;
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const nativeId of f.otherApprovers ?? []) {
+    const id = ids.length < MAX_OTHER_APPROVERS ? store.ensureIdentity(acc, nativeId) : hubId('idn', acc.network, nativeId);
+    if (id === acc.self_identity || seen.has(id)) continue;
+    seen.add(id);
+    if (ids.length < MAX_OTHER_APPROVERS) ids.push(id);
+  }
+  const givenCount = typeof f.otherApproverCount === 'number' ? Math.floor(f.otherApproverCount) : 0;
+  const total = Math.max(seen.size, givenCount);
+  return JSON.stringify({ ids, total });
 }
 
 function putRequest(store: Store, acc: AccountRow, f: P.RequestFact) {
@@ -109,11 +145,11 @@ function putRequest(store: Store, acc: AccountRow, f: P.RequestFact) {
   const targetId = t ? hubId(t.kind === 'space' ? 'spc' : 'cnv', acc.network, t.nativeId) : null;
   store.db
     .query(
-      `INSERT INTO add_request (id, account_id, native_id, kind, from_id, target_kind, target_native, target_id, target_name, target_members, ts, answers, warning, spam, for_others)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO add_request (id, account_id, native_id, kind, from_id, target_kind, target_native, target_id, target_name, target_members, ts, answers, warning, spam, for_others, other_approvers)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, from_id = excluded.from_id, target_kind = excluded.target_kind, target_native = excluded.target_native,
          target_id = excluded.target_id, target_name = excluded.target_name, target_members = excluded.target_members, ts = excluded.ts, answers = excluded.answers,
-         warning = excluded.warning, spam = excluded.spam, for_others = excluded.for_others`,
+         warning = excluded.warning, spam = excluded.spam, for_others = excluded.for_others, other_approvers = excluded.other_approvers`,
     )
     .run(
       requestId(acc.id, f.nativeId),
@@ -131,6 +167,7 @@ function putRequest(store: Store, acc: AccountRow, f: P.RequestFact) {
       f.warning?.trim() ? f.warning.trim().slice(0, 300) : null,
       f.spam === true ? 1 : 0,
       f.forOthers === true ? 1 : 0,
+      serializeOtherApprovers(store, acc, f),
     );
   return targetId;
 }

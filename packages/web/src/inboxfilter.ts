@@ -44,6 +44,10 @@ export function rowNames(r: InboxRow): string[] {
     const n = r.notice;
     return [n.title, n.context ?? '', n.source, ...n.actors.map((a) => a.name)].filter(Boolean);
   }
+  if (r.kind === 'approval') {
+    const c = r.approvalChat;
+    return [c.name, c.slug, c.lastTitle, c.lastPreview].filter(Boolean);
+  }
   const out: string[] = [];
   if (r.chat) out.push(r.chat.person.name, ...identityNames(r.chat.person.identityIds));
   for (const c of rowConvs(r)) {

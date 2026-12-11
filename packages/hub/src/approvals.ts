@@ -57,6 +57,31 @@ export interface Display {
   payload: string;
   urgency: Urgency;
   actions: ActionDef[];
+  image?: { mime: 'image/png'; base64: string };
+}
+
+/** An approval request mirrored from dither-accounts (`approvals.asked` / `approvals.waiting`). */
+export interface MirroredAsk {
+  id: string;
+  ask: string;
+  display: {
+    kind: string;
+    asker: string;
+    title: string;
+    body: string;
+    payload: string;
+    urgency?: Urgency;
+    actions: { id: string; label?: string; needs: Needs }[];
+    image?: { mime: string; base64: string };
+  };
+  expiresAt: number;
+  requirePhone?: boolean;
+}
+
+export interface MirroredEnded {
+  id: string;
+  outcome: 'expired' | 'cancelled' | 'denied';
+  message?: string | null;
 }
 
 export interface ApprovalDevice {
@@ -75,15 +100,57 @@ export type DeviceAnswer =
 /** The manager's side (remote.ts), or a test's. */
 export interface ApprovalLink {
   devices(): Promise<ApprovalDevice[]>;
-  ask(i: { ask: string; display: Display; expiresAt: number }): Promise<{ devices: number }>;
+  ask(i: { ask: string; display: Display; expiresAt: number; requirePhone?: boolean }): Promise<{ devices: number }>;
   cancel(id: string, reason?: string): Promise<void>;
+  deny?(id: string, message: string | null): Promise<{ denied: boolean }>;
   intent(id: string, action: string, message: string | null): Promise<{ sent: number }>;
   answers(ids: string[]): Promise<{ answers: DeviceAnswer[] }>;
+  waiting?(): Promise<{ items: MirroredAsk[] }>;
 }
 
-/** What notices are told (notices/index.ts), so a request notifies like any notice. */
+const APPROVAL_CHAT_PREFIX = 'apv_chat:';
+
+const CHAT_NAMES: Record<string, string> = {
+  alerts: 'Alerts',
+  accounts: 'Accounts',
+  review: 'Code review',
+  'nrb-request': 'System rebuilds',
+  'nixos-deploy': 'Deploys',
+};
+
+/** Maps a request's kind + asker to its own approval chat ("place") in the inbox. Alerts are their own person/chat. */
+function approvalChatOf(kind: string, asker: string): { id: string; slug: string; name: string } {
+  const slug = kind === 'alert' ? 'alerts' : asker.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '') || 'approvals';
+  const name =
+    CHAT_NAMES[slug] ??
+    slug
+      .split('-')
+      .filter(Boolean)
+      .map((w) => w[0]!.toUpperCase() + w.slice(1))
+      .join(' ');
+  return { id: `${APPROVAL_CHAT_PREFIX}${slug}`, slug, name };
+}
+
+/** One approval chat row in the inbox (one per source/place). */
+interface ApprovalChatSummary {
+  id: string;
+  slug: string;
+  name: string;
+  waiting: number;
+  unread: number;
+  lastAt: number;
+  lastTitle: string;
+  lastPreview: string;
+  lastKind: string;
+  lastState: ApprovalState;
+  lastAction: string | null;
+  lastFromMe: boolean;
+  hasPhoneOnly: boolean;
+}
+
+/** What notices are told (notices/index.ts), so a request notifies through dither-chat's filtering. */
 interface ApprovalNotices {
-  raise(n: { id: string; title: string; body: string; asker: string; kind: string; urgency: Urgency; at: number }): void;
+  raise(n: { id: string; title: string; body: string; asker: string; kind: string; urgency: Urgency; at: number; chatSlug: string; chatId: string; chatName: string }): void;
   read(id: string): void;
 }
 
@@ -91,6 +158,9 @@ interface ApprovalView {
   id: string;
   kind: Kind;
   asker: string;
+  chatId: string;
+  chatSlug: string;
+  chatName: string;
   title: string;
   body: string;
   payload: string;
@@ -114,6 +184,14 @@ interface ApprovalView {
   signing: string | null;
   /** The asker's part of the statement: what a device signs, before its answer. */
   ask: string;
+  /** Optional redacted PNG preview attached by the manager (e.g. guarded button press). */
+  image: { mime: string; base64: string } | null;
+  /** When true, only a phone device may sign this request (laptop signing is disabled). */
+  requirePhone: boolean;
+  /** True when mirrored from dither-accounts rather than created via POST /api/approvals. */
+  external: boolean;
+  /** When an alert/resolved item was read in the chat. */
+  readAt: number | null;
 }
 
 /** Who is asking: an asker's token, or you (your session, or the service token). */
@@ -142,11 +220,20 @@ CREATE TABLE IF NOT EXISTS request (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, asker TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, payload TEXT NOT NULL,
   actions TEXT NOT NULL, urgency TEXT NOT NULL, topic TEXT, created INTEGER NOT NULL, expires INTEGER NOT NULL, ask TEXT NOT NULL,
   state TEXT NOT NULL, action TEXT, message TEXT, signed INTEGER NOT NULL DEFAULT 0, device TEXT, device_name TEXT, device_kind TEXT,
-  via TEXT, statement TEXT, signature TEXT, answered_at INTEGER, cancel_reason TEXT, signing TEXT
+  via TEXT, statement TEXT, signature TEXT, answered_at INTEGER, cancel_reason TEXT, signing TEXT,
+  image_mime TEXT, image_base64 TEXT, require_phone INTEGER NOT NULL DEFAULT 0, external INTEGER NOT NULL DEFAULT 0, read_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS request_state ON request (state, expires);
 CREATE INDEX IF NOT EXISTS request_topic ON request (topic, created);
 `;
+
+const EXTRA_COLS: [string, string][] = [
+  ['image_mime', 'TEXT'],
+  ['image_base64', 'TEXT'],
+  ['require_phone', 'INTEGER NOT NULL DEFAULT 0'],
+  ['external', 'INTEGER NOT NULL DEFAULT 0'],
+  ['read_at', 'INTEGER'],
+];
 
 const hashToken = (t: string) => createHash('sha256').update(t).digest('hex');
 
@@ -216,6 +303,8 @@ interface Opts {
   /** null: no manager (a hub without dither-accounts): the page can still deny and answer `any` actions. */
   link?: ApprovalLink | null;
   notices?: ApprovalNotices | null;
+  /** Broadcasts live approval changes to open web clients. */
+  onChange?: (id: string, chatId: string) => void;
   now?: () => number;
   /** Tests: the expiry sweep's period. */
   sweepMs?: number;
@@ -226,6 +315,7 @@ export class Approvals {
   readonly askers: Askers;
   link: ApprovalLink | null;
   notices: ApprovalNotices | null;
+  onChange: ((id: string, chatId: string) => void) | null;
   private now: () => number;
   private waiters = new Map<string, Set<() => void>>();
   private sweeper: Timer;
@@ -236,9 +326,14 @@ export class Approvals {
     this.db = new Database(join(o.dataDir, 'approvals.sqlite'), { create: true });
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
     this.db.exec(SCHEMA);
+    const cols = new Set((this.db.query('PRAGMA table_info(request)').all() as { name: string }[]).map((c) => c.name));
+    for (const [col, def] of EXTRA_COLS) {
+      if (!cols.has(col)) this.db.exec(`ALTER TABLE request ADD COLUMN ${col} ${def}`);
+    }
     this.askers = new Askers(o.dataDir);
     this.link = o.link ?? null;
     this.notices = o.notices ?? null;
+    this.onChange = o.onChange ?? null;
     this.now = o.now ?? Date.now;
     this.sweeper = setInterval(() => this.sweep(), o.sweepMs ?? 15_000);
     this.router = this.buildRouter();
@@ -255,10 +350,14 @@ export class Approvals {
   }
 
   view(r: Row): ApprovalView {
+    const chat = approvalChatOf(r.kind, r.asker);
     return {
       id: r.id,
       kind: r.kind,
       asker: r.asker,
+      chatId: chat.id,
+      chatSlug: chat.slug,
+      chatName: chat.name,
       title: r.title,
       body: r.body,
       payload: r.payload,
@@ -279,7 +378,15 @@ export class Approvals {
       cancelReason: r.cancel_reason ?? null,
       signing: r.signing ?? null,
       ask: r.ask,
+      image: r.image_mime && r.image_base64 ? { mime: r.image_mime, base64: r.image_base64 } : null,
+      requirePhone: !!r.require_phone,
+      external: !!r.external,
+      readAt: r.read_at ?? null,
     };
+  }
+
+  private emitChange(id: string, kind: string, asker: string) {
+    this.onChange?.(id, approvalChatOf(kind, asker).id);
   }
 
   get(id: string): ApprovalView | null {
@@ -335,32 +442,178 @@ export class Approvals {
     this.db
       .query(`INSERT INTO request (id, kind, asker, title, body, payload, actions, urgency, topic, created, expires, ask, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(ask.id, kind, asker, title, body, payload, JSON.stringify(actions), urgency, topic, ask.created, ask.expires, askText(ask), state);
-    this.notices?.raise({ id: ask.id, title, body, asker, kind, urgency, at: now });
+    const chat = approvalChatOf(kind, asker);
+    this.notices?.raise({ id: ask.id, title, body, asker, kind, urgency, at: now, chatSlug: chat.slug, chatId: chat.id, chatName: chat.name });
     if (state === 'waiting') this.send(ask.id);
+    this.emitChange(ask.id, kind, asker);
     return this.get(ask.id)!;
+  }
+
+  /**
+   * Mirrors an approval ask originated by dither-accounts (e.g. temporary lease, guarded button press, card fill)
+   * into the hub's approval chats so it notifies through dither-chat's filtering and can be answered from the laptop.
+   */
+  mirrored(w: MirroredAsk): ApprovalView | null {
+    if (!w || typeof w.id !== 'string' || typeof w.ask !== 'string' || !w.display) return null;
+    if (this.row(w.id)) return this.get(w.id);
+    const lines = w.ask.trim().split('\n');
+    if (lines[0] !== 'dither-approval-v1' || lines.length !== 8) return null;
+    const fields = Object.fromEntries(lines.slice(1).map((l) => [l.slice(0, l.indexOf(' ')), l.slice(l.indexOf(' ') + 1)]));
+    const kind = String(fields.kind ?? w.display.kind ?? '') as Kind;
+    const asker = String(fields.asker ?? w.display.asker ?? '');
+    const created = Number(fields.created);
+    const expires = Number(fields.expires);
+    if (!NAME_RE.test(kind) || !NAME_RE.test(asker) || !Number.isFinite(created) || !Number.isFinite(expires)) return null;
+    if (expires <= this.now()) return null;
+    const title = cleanTitle(w.display.title ?? '');
+    if (!title) return null;
+    const body = typeof w.display.body === 'string' ? w.display.body.replace(/\r\n/g, '\n') : '';
+    const payload = typeof w.display.payload === 'string' ? w.display.payload : '';
+    const actions = actionsOf(w.display.actions);
+    const urgency: Urgency = w.display.urgency === 'high' || w.display.urgency === 'normal' || w.display.urgency === 'low' ? w.display.urgency : 'high';
+    const imageMime = w.display.image?.mime === 'image/png' && typeof w.display.image.base64 === 'string' && w.display.image.base64.length <= 250_000 ? w.display.image.mime : null;
+    const imageBase64 = imageMime ? w.display.image!.base64 : null;
+    this.db
+      .query(
+        `INSERT OR IGNORE INTO request (id, kind, asker, title, body, payload, actions, urgency, topic, created, expires, ask, state, image_mime, image_base64, require_phone, external)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'waiting', ?, ?, ?, 1)`,
+      )
+      .run(w.id, kind, asker, title, body, payload, JSON.stringify(actions), urgency, created, expires, w.ask, imageMime, imageBase64, w.requirePhone ? 1 : 0);
+    const chat = approvalChatOf(kind, asker);
+    this.notices?.raise({ id: w.id, title, body, asker, kind, urgency, at: created, chatSlug: chat.slug, chatId: chat.id, chatName: chat.name });
+    this.emitChange(w.id, kind, asker);
+    return this.get(w.id);
+  }
+
+  /** A mirrored (or hub-originated) request ended on dither-accounts without a device answer (expired, cancelled, denied). */
+  ended(e: MirroredEnded): boolean {
+    const r = this.row(e.id);
+    if (!r || r.state !== 'waiting') return false;
+    if (e.outcome === 'denied') {
+      return this.close(e.id, { state: 'answered', action: 'deny', message: e.message ?? null, signed: 0, via: 'page', answered_at: this.now() }, null);
+    }
+    return this.close(e.id, { state: e.outcome === 'expired' ? 'expired' : 'cancelled' }, null);
+  }
+
+  /** Lists all approval chats (one per source/place), sorted newest first, plus whether a laptop desk signer is online. */
+  async chats(): Promise<{ chats: ApprovalChatSummary[]; deskOnline: boolean }> {
+    this.sweep();
+    const rows = this.db.query('SELECT * FROM request ORDER BY created DESC LIMIT 1000').all() as Row[];
+    const bySlug = new Map<string, { meta: { id: string; slug: string; name: string }; rows: Row[] }>();
+    for (const r of rows) {
+      const meta = approvalChatOf(r.kind, r.asker);
+      const entry = bySlug.get(meta.slug) ?? { meta, rows: [] };
+      entry.rows.push(r);
+      bySlug.set(meta.slug, entry);
+    }
+    const out: ApprovalChatSummary[] = [];
+    for (const { meta, rows: list } of bySlug.values()) {
+      let waiting = 0;
+      let unread = 0;
+      let hasPhoneOnly = false;
+      for (const r of list) {
+        if (r.state === 'waiting') {
+          waiting++;
+          unread++;
+          if (r.require_phone) hasPhoneOnly = true;
+        } else if (r.state === 'sent' && !r.read_at) {
+          unread++;
+        }
+      }
+      // Latest activity timestamp across created & answered_at.
+      let newest = list[0]!;
+      let lastAt = Math.max(newest.created, newest.answered_at ?? 0);
+      for (const r of list) {
+        const t = Math.max(r.created, r.answered_at ?? 0);
+        if (t > lastAt) {
+          lastAt = t;
+          newest = r;
+        }
+      }
+      const lastFromMe = newest.state === 'answered' && !!newest.answered_at && newest.answered_at >= newest.created;
+      const lastPreview = lastFromMe
+        ? `${newest.action === 'deny' ? 'Denied' : 'Approved'}${newest.message ? `: ${newest.message}` : newest.device_name ? ` on ${newest.device_name}` : ''}`
+        : newest.title;
+      out.push({
+        id: meta.id,
+        slug: meta.slug,
+        name: meta.name,
+        waiting,
+        unread,
+        lastAt,
+        lastTitle: newest.title,
+        lastPreview,
+        lastKind: newest.kind,
+        lastState: newest.state,
+        lastAction: newest.action ?? null,
+        lastFromMe,
+        hasPhoneOnly,
+      });
+    }
+    out.sort((a, b) => b.lastAt - a.lastAt);
+    const devs = await this.devices().catch(() => []);
+    const deskOnline = devs.some((d) => d.kind === 'desk' && d.online);
+    return { chats: out, deskOnline };
+  }
+
+  /** Chronological messages (oldest → newest) for one approval chat. */
+  async chatItems(slug: string, limit = 100): Promise<{ chat: { id: string; slug: string; name: string }; items: ApprovalView[]; deskOnline: boolean }> {
+    this.sweep();
+    const clean = slug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
+    const meta = approvalChatOf(clean === 'alerts' ? 'alert' : 'merge', clean);
+    const rows = this.db.query('SELECT * FROM request ORDER BY created DESC LIMIT 1000').all() as Row[];
+    const matching = rows.filter((r) => approvalChatOf(r.kind, r.asker).slug === clean).slice(0, Math.min(limit, 250)).reverse();
+    const devs = await this.devices().catch(() => []);
+    const deskOnline = devs.some((d) => d.kind === 'desk' && d.online);
+    return { chat: meta, items: matching.map((r) => this.view(r)), deskOnline };
+  }
+
+  /** Marks unread alerts/resolved items in one approval chat as read and clears their notifications. */
+  markChatRead(slug: string): number {
+    const clean = slug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
+    const now = this.now();
+    const rows = this.db.query(`SELECT id, kind, asker FROM request WHERE state != 'waiting' AND read_at IS NULL`).all() as Row[];
+    let n = 0;
+    for (const r of rows) {
+      if (approvalChatOf(r.kind, r.asker).slug !== clean) continue;
+      this.db.query('UPDATE request SET read_at = ? WHERE id = ?').run(now, r.id);
+      this.notices?.read(r.id);
+      n++;
+    }
+    if (n > 0) this.onChange?.('', `${APPROVAL_CHAT_PREFIX}${clean}`);
+    return n;
   }
 
   /** To the devices, through the manager (again after the manager came back). */
   private send(id: string) {
     const r = this.row(id);
-    if (!r || r.state !== 'waiting' || !this.link) return;
+    if (!r || r.state !== 'waiting' || r.external || !this.link) return;
     const display: Display = { kind: r.kind, asker: r.asker, title: r.title, body: r.body, payload: r.payload, urgency: r.urgency, actions: json(r.actions, []) };
     this.link.ask({ ask: r.ask, display, expiresAt: r.expires }).catch((e) => console.warn(`[approvals] sending ${id} to the devices failed: ${(e as Error)?.message ?? e}`));
   }
 
-  /** The manager is reachable again: send what waits, and ask for answers that came meanwhile. */
+  /** The manager is reachable again: catch up answers, resend hub-originated asks, and mirror manager-originated asks. */
   async connected() {
     if (!this.link) return;
     this.deviceCache = null;
     const ids = (this.db.query(`SELECT id FROM request WHERE state = 'waiting'`).all() as Row[]).map((r) => r.id as string);
-    if (!ids.length) return;
-    try {
-      const { answers } = await this.link.answers(ids);
-      for (const a of answers) await this.answered(a);
-    } catch (e) {
-      console.warn(`[approvals] catching up answers failed: ${(e as Error)?.message ?? e}`);
+    if (ids.length) {
+      try {
+        const { answers } = await this.link.answers(ids);
+        for (const a of answers) await this.answered(a);
+      } catch (e) {
+        console.warn(`[approvals] catching up answers failed: ${(e as Error)?.message ?? e}`);
+      }
+      for (const id of ids) this.send(id);
     }
-    for (const id of ids) this.send(id);
+    if (this.link.waiting) {
+      try {
+        const { items } = await this.link.waiting();
+        for (const w of items) this.mirrored(w);
+      } catch (e) {
+        console.warn(`[approvals] catching up waiting asks failed: ${(e as Error)?.message ?? e}`);
+      }
+    }
   }
 
   cancel(caller: Caller, id: string, reason: string | null): ApprovalView {
@@ -377,12 +630,14 @@ export class Approvals {
 
   /** Ends a waiting request: kept, its notice read, the devices told, its waiters woken. */
   private close(id: string, set: Record<string, string | number | null>, tell: string | null) {
+    const prev = this.row(id);
     const cols = Object.keys(set);
     const res = this.db.query(`UPDATE request SET ${cols.map((c) => `${c} = ?`).join(', ')}, signing = NULL WHERE id = ? AND state = 'waiting'`).run(...cols.map((c) => set[c]!), id);
     if (!res.changes) return false;
     this.notices?.read(id);
     if (tell && this.link) this.link.cancel(id, tell).catch(() => {});
     this.wake(id);
+    if (prev) this.emitChange(id, prev.kind, prev.asker);
     return true;
   }
 
@@ -415,7 +670,11 @@ export class Approvals {
     if (!r || r.state !== 'waiting') return false;
     if (!a.ok) {
       console.log(`[approvals] ${a.id}: ${a.deviceName ?? a.device ?? 'a device'} answered ${a.reason}`);
-      if (r.signing && a.device) this.db.query('UPDATE request SET signing = NULL WHERE id = ?').run(a.id), this.wake(a.id);
+      if (r.signing && a.device) {
+        this.db.query('UPDATE request SET signing = NULL WHERE id = ?').run(a.id);
+        this.wake(a.id);
+        this.emitChange(a.id, r.kind, r.asker);
+      }
       return false;
     }
     const actions = json<ActionDef[]>(r.actions, []);
@@ -450,13 +709,20 @@ export class Approvals {
     if (!def) throw new ApprovalError('not one of its actions');
     const msg = message?.trim() ? message.trim().slice(0, MAX_MESSAGE) : null;
     if (def.needs === 'any') {
-      this.close(id, { state: 'answered', action, message: msg, signed: 0, via: 'page', answered_at: this.now() }, 'answered');
+      if (r.external && action === 'deny' && this.link?.deny) {
+        await this.link.deny(id, msg).catch(() => {});
+      }
+      this.close(id, { state: 'answered', action, message: msg, signed: 0, via: 'page', answered_at: this.now() }, r.external ? null : 'answered');
       return { answered: true, signing: false };
+    }
+    if (r.require_phone) {
+      throw new ApprovalError(`${def.label} requires your phone (laptop signing is disabled for it)`, 409);
     }
     const sent = this.link ? await this.link.intent(id, action, msg).catch(() => ({ sent: 0 })) : { sent: 0 };
     if (!sent.sent) throw new ApprovalError(`${def.label} needs a device's signature, and no laptop signer is online to sign it: answer on your phone`, 409);
     this.db.query('UPDATE request SET signing = ? WHERE id = ?').run(action, id);
     this.wake(id);
+    this.emitChange(id, r.kind, r.asker);
     return { answered: false, signing: true };
   }
 
@@ -504,6 +770,19 @@ export class Approvals {
     r.get('/api/approvals/devices', async ({ ctx }) => {
       if ('asker' in ctx.caller) throw new ApprovalError('no such approvals route', 404);
       return Response.json({ devices: await this.devices(true) });
+    });
+    r.get('/api/approvals/chats', async ({ ctx }) => {
+      if ('asker' in ctx.caller) throw new ApprovalError('no such approvals route', 404);
+      return Response.json(await this.chats());
+    });
+    r.get(/^\/api\/approvals\/chats\/([a-z0-9-]{1,64})$/, async ({ url, ctx, match }) => {
+      if ('asker' in ctx.caller) throw new ApprovalError('no such approvals route', 404);
+      const limit = Number(url.searchParams.get('limit') ?? 100) || 100;
+      return Response.json(await this.chatItems(match[1]!, limit));
+    });
+    r.post(/^\/api\/approvals\/chats\/([a-z0-9-]{1,64})\/read$/, async ({ ctx, match }) => {
+      if ('asker' in ctx.caller) throw new ApprovalError('no such approvals route', 404);
+      return Response.json({ read: this.markChatRead(match[1]!) });
     });
     r.get(/^\/api\/approvals\/(apv_[A-Za-z0-9_-]{22})$/, async ({ url, ctx, match }) => {
       const id = match[1]!;
