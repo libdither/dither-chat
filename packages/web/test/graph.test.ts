@@ -9,12 +9,18 @@ import type * as P from '@dither-chat/protocol';
 import { buildPlaceBlob, inPlaceBlob, smax, smin } from '../src/graph/blobs.ts';
 import { ForceEngine } from '../src/graph/force.ts';
 import {
+  activePopoverFilterCount,
   applyPOV,
   buildTimeGraph,
   computeMultiWeb,
   computeSingleWeb,
+  DEFAULT_GRAPH_FILTERS,
   DEFAULT_SETTINGS,
+  finderKeyAction,
+  hasActiveFilters,
+  patchGraphFilters,
   weighTimeGraph,
+  widenFiltersForReveal,
   type TimeSettings,
 } from '../src/graph/timeModel.ts';
 
@@ -276,4 +282,151 @@ test('ForceEngine time-sliced stepSettle matches synchronous settle exactly', ()
     expect(st2.nodes[i].x).toBe(st1.nodes[i].x);
     expect(st2.nodes[i].y).toBe(st1.nodes[i].y);
   }
+});
+
+test('filter counts, patchGraphFilters compatibility, GraphFilters weighting, reveal widening, and Finder keyboard reducer', () => {
+  expect(activePopoverFilterCount(DEFAULT_GRAPH_FILTERS)).toBe(0);
+  expect(hasActiveFilters(ALL_NETS, DEFAULT_GRAPH_FILTERS)).toBe(false);
+
+  // Platform chips live in the subbar, not in the Filters popover badge, but still trigger Reset filters.
+  const discordOnly = new Set(['discord']);
+  expect(activePopoverFilterCount(DEFAULT_GRAPH_FILTERS)).toBe(0);
+  expect(hasActiveFilters(discordOnly, DEFAULT_GRAPH_FILTERS)).toBe(true);
+
+  // Every secondary filter and excluded place increments the popover badge count.
+  const allSecondary = { place: 2, groups: false, spaces: false };
+  expect(activePopoverFilterCount(allSecondary, 2)).toBe(5);
+  expect(hasActiveFilters(ALL_NETS, allSecondary, 2)).toBe(true);
+
+  // GraphFilters restricts weighTimeGraph to a specific place or place kind.
+  const { graph, time } = fixture();
+  const state = buildTimeGraph(graph, time);
+  const guild = state.places.find((p) => p.id === 'pl-guild')!;
+  const crew = state.places.find((p) => p.id === 'pl-crew')!;
+
+  // patchGraphFilters clears a selected place when its kind is toggled off, but keeps compatible places.
+  expect(patchGraphFilters({ place: crew.q, groups: true, spaces: true }, { groups: false }, state.places)).toEqual({
+    place: null,
+    groups: false,
+    spaces: true,
+  });
+  expect(patchGraphFilters({ place: guild.q, groups: true, spaces: true }, { spaces: false }, state.places)).toEqual({
+    place: null,
+    groups: true,
+    spaces: false,
+  });
+  expect(patchGraphFilters({ place: guild.q, groups: true, spaces: true }, { groups: false }, state.places)).toEqual({
+    place: guild.q,
+    groups: false,
+    spaces: true,
+  });
+  expect(patchGraphFilters({ place: crew.q, groups: true, spaces: true }, { spaces: false }, state.places)).toEqual({
+    place: crew.q,
+    groups: true,
+    spaces: false,
+  });
+
+  weighTimeGraph(state, DEFAULT_SETTINGS, ALL_NETS, 'shared', { ...DEFAULT_GRAPH_FILTERS, place: guild.q });
+  const dan = state.nodes.find((n) => n.id === 'p-dan')!;
+  const bob = state.nodes.find((n) => n.id === 'p-bob')!;
+  const cara = state.nodes.find((n) => n.id === 'p-cara')!;
+  expect(dan.totMin).toBe(0);
+  expect(bob.totMin).toBeGreaterThan(0);
+
+  // Visible 2-hop person (Cara) under Guild filter does not unnecessarily widen filters.
+  expect(cara.rank).toBe(-1);
+  expect(cara.indirectRank).toBeGreaterThanOrEqual(0);
+  expect(widenFiltersForReveal(state, ALL_NETS, { ...DEFAULT_GRAPH_FILTERS, place: guild.q }, { kind: 'person', n: cara }).changed).toBe(false);
+
+  // widenFiltersForReveal clears restrictive filters to reveal a hidden person (Dan) or hidden place (Crew).
+  const revealDan = widenFiltersForReveal(state, new Set(['discord']), { ...DEFAULT_GRAPH_FILTERS, place: guild.q }, { kind: 'person', n: dan });
+  expect(revealDan.changed).toBe(true);
+  expect(revealDan.nextNets.size).toBe(0);
+  expect(revealDan.nextFilters).toEqual(DEFAULT_GRAPH_FILTERS);
+  expect(revealDan.reason).toContain('cleared platform filter');
+  expect(revealDan.reason).toContain('cleared restrictive filters');
+
+  crew.on = false;
+  const revealCrew = widenFiltersForReveal(state, new Set(['discord']), { ...DEFAULT_GRAPH_FILTERS, groups: false }, { kind: 'place', g: crew.q });
+  expect(revealCrew.changed).toBe(true);
+  expect(revealCrew.enablePlaces).toEqual([crew.q]);
+  expect(revealCrew.nextNets.size).toBe(0);
+  expect(revealCrew.nextFilters.groups).toBe(true);
+  expect(revealCrew.reason).toContain(`re-enabled ${crew.name}`);
+
+  // finderKeyAction handles ArrowDown, ArrowUp, Enter, and Escape.
+  expect(finderKeyAction('ArrowDown', false, 0, 0, false)).toBeNull();
+  expect(finderKeyAction('Enter', true, 0, 0, false)).toBeNull();
+  expect(finderKeyAction('Escape', true, 0, 0, false)).toEqual({ type: 'close' });
+  expect(finderKeyAction('Escape', false, 0, 0, true)).toBeNull();
+  expect(finderKeyAction('ArrowDown', false, 0, 3, true)).toEqual({ type: 'open' });
+  expect(finderKeyAction('ArrowUp', false, 0, 3, true)).toEqual({ type: 'open' });
+  expect(finderKeyAction('ArrowDown', true, 0, 3, true)).toEqual({ type: 'move', index: 1 });
+  expect(finderKeyAction('ArrowDown', true, 2, 3, true)).toEqual({ type: 'move', index: 0 });
+  expect(finderKeyAction('ArrowUp', true, 0, 3, true)).toEqual({ type: 'move', index: 2 });
+  expect(finderKeyAction('Enter', true, 1, 3, true)).toEqual({ type: 'pick', index: 1 });
+  expect(finderKeyAction('Enter', true, 9, 3, true)).toEqual({ type: 'pick', index: 2 });
+  expect(finderKeyAction('Enter', true, 0, 0, true)).toBeNull();
+});
+
+test('widenFiltersForReveal handles non-You POV and POV-disconnected people with non-zero totMin', () => {
+  const { graph, time } = fixture();
+  const state = buildTimeGraph(graph, time);
+  const you = state.nodes[0];
+  const alice = state.nodes.find((n) => n.id === 'p-alice')!;
+  const bob = state.nodes.find((n) => n.id === 'p-bob')!;
+  const dan = state.nodes.find((n) => n.id === 'p-dan')!;
+  const crew = state.places.find((p) => p.id === 'pl-crew')!;
+
+  // Switch POV to Dan (Signal-only), then filter to Discord:
+  // Alice, Bob, and You all have totMin > 0 on Discord, yet are completely disconnected from Dan's POV.
+  state.povNodes = [dan];
+  const discordOnly = new Set(['discord']);
+  weighTimeGraph(state, DEFAULT_SETTINGS, discordOnly, 'shared', DEFAULT_GRAPH_FILTERS);
+
+  expect(dan.isFocal).toBe(true);
+  expect(you.isFocal).toBe(false);
+  expect(alice.totMin).toBeGreaterThan(0);
+  expect(alice.rank).toBe(-1);
+  expect(alice.indirectRank).toBe(-1);
+  expect(you.totMin).toBeGreaterThan(0);
+  expect(you.rank).toBe(-1);
+  expect(you.indirectRank).toBe(-1);
+
+  // Focal node (Dan) does not unnecessarily widen filters.
+  expect(widenFiltersForReveal(state, discordOnly, DEFAULT_GRAPH_FILTERS, { kind: 'person', n: dan }).changed).toBe(false);
+
+  // Revealing Alice (totMin > 0, disconnected from Dan's POV) widens filters so Alice connects to Dan.
+  const revealAlice = widenFiltersForReveal(state, discordOnly, DEFAULT_GRAPH_FILTERS, { kind: 'person', n: alice });
+  expect(revealAlice.changed).toBe(true);
+  expect(revealAlice.nextNets.size).toBe(0);
+
+  // Revealing You under non-You POV widens filters (does not short-circuit on n.you).
+  const revealYou = widenFiltersForReveal(state, discordOnly, DEFAULT_GRAPH_FILTERS, { kind: 'person', n: you });
+  expect(revealYou.changed).toBe(true);
+  expect(revealYou.nextNets.size).toBe(0);
+
+  // Revealing Discord-only Bob under Dan's POV widens filters so Bob becomes reachable via 2-hop bridges.
+  const revealBob = widenFiltersForReveal(state, discordOnly, DEFAULT_GRAPH_FILTERS, { kind: 'person', n: bob });
+  expect(revealBob.changed).toBe(true);
+  expect(revealBob.nextNets.size).toBe(0);
+
+  // Applying widened filters actually connects Alice, You, and Bob to Dan's POV.
+  weighTimeGraph(state, DEFAULT_SETTINGS, revealBob.nextNets, 'shared', revealBob.nextFilters);
+  expect(alice.rank).toBeGreaterThanOrEqual(0);
+  expect(you.rank).toBeGreaterThanOrEqual(0);
+  expect(bob.indirectRank).toBeGreaterThanOrEqual(0);
+
+  // POV-side disabled place: if Dan's only place connecting to Alice is disabled while filtering to groups-only or place-disabled,
+  // revealing a person disconnected via POV's excluded place re-enables that place.
+  const dmSignal = state.places.find((p) => p.id === 'dm:signal')!;
+  dmSignal.on = false;
+  crew.on = false;
+  weighTimeGraph(state, DEFAULT_SETTINGS, ALL_NETS, 'shared', DEFAULT_GRAPH_FILTERS);
+  expect(bob.totMin).toBeGreaterThan(0);
+  expect(bob.rank).toBe(-1);
+  expect(bob.indirectRank).toBe(-1);
+  const revealBobDisabled = widenFiltersForReveal(state, ALL_NETS, DEFAULT_GRAPH_FILTERS, { kind: 'person', n: bob });
+  expect(revealBobDisabled.changed).toBe(true);
+  expect(revealBobDisabled.enablePlaces).toContain(crew.q);
 });
