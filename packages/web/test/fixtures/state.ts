@@ -80,6 +80,8 @@ const noticesBoot = signal<P.NoticesBoot | null>(null);
 const gRoute = globalThis as { streamTestRoute?: Signal<Route> };
 const route = (gRoute.streamTestRoute ??= signal<Route>({ view: 'inbox' }));
 const editing = signal<P.MessageView | null>(null);
+export const savingIds = signal<ReadonlySet<string>>(new Set());
+export const deletingIds = signal<ReadonlySet<string>>(new Set());
 const readProgress = signal<{ pending: number; failed: number }>({ pending: 0, failed: 0 });
 const unreachable = signal(false);
 const restarting = signal<{ at: number; usualMs?: number; build?: string } | null>(null);
@@ -123,6 +125,8 @@ export function resetStateMock() {
   noticesBoot.value = null;
   route.value = { view: 'inbox' };
   editing.value = null;
+  savingIds.value = new Set();
+  deletingIds.value = new Set();
   readProgress.value = { pending: 0, failed: 0 };
   unreachable.value = false;
   restarting.value = null;
@@ -243,6 +247,8 @@ export const stateMock = () => ({
     if (id) navigated.push({ view: 'profile', identity: id });
   },
   editing,
+  savingIds,
+  deletingIds,
   ownAccount,
   canEdit: (m: P.MessageView) => !m.deleted && m.kind !== 'system' && !!ownAccount(m)?.capabilities.includes('edit'),
   canDelete: (m: P.MessageView) => !m.deleted && !!ownAccount(m)?.capabilities.includes('redact'),

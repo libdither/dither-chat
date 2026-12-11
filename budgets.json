@@ -36,8 +36,8 @@
     "sync.missed.events": { "measured": 3, "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "measured": 1012379, "budget": 1015000, "reason": "Combined startup bundle growth from #627 (Inbox CSS) and #623 (Sheet/LiveView/CallPanel/Files/reactions) merged onto main" },
-    "startup.gzip": { "measured": 317800, "budget": 319500, "reason": "Desktop Menu keyboard navigation, ARIA roles, focus restoration, and keyboard-accessible Timeline message actions (menuKeys.ts, bits.tsx, Timeline.tsx, styles.css)" },
+    "startup.bytes": { "measured": 1014000, "budget": 1018000, "reason": "Sends: pending send Edit/Cancel & cancel-race guards, in-flight saving/deleting/posting states, SendExtras upload error toast, and diffRules-scoped optimistic setRule" },
+    "startup.gzip": { "measured": 318500, "budget": 321000, "reason": "Sends: pending send Edit/Cancel & cancel-race guards, in-flight saving/deleting/posting states, SendExtras upload error toast, and diffRules-scoped optimistic setRule" },
     "startup.files": { "measured": 4, "budget": 4 },
     "total.bytes": { "measured": 6982000, "budget": 6995000, "reason": "People graph Key toggle, Filters popover with Picker/useOverlay, Reset filters, and Finder combobox (GraphView.tsx, graph.css, timeModel.ts)" },
     "total.gzip": { "measured": 2160000, "budget": 2165000, "reason": "People graph Key toggle, Filters popover with Picker/useOverlay, Reset filters, and Finder combobox (GraphView.tsx, graph.css, timeModel.ts)" },
@@ -95,8 +95,8 @@
     "js/shared/rolldown-runtime.gzip": { "measured": 368, "budget": 624, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.bytes": { "measured": 9369, "budget": 9881, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.gzip": { "measured": 2973, "budget": 3229, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/startup.bytes": { "measured": 814500, "budget": 817000, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
-    "js/shared/startup.gzip": { "measured": 279300, "budget": 280500, "reason": "Empty-person actions (direct.ts), Forward dialog keyboard nav and cap badge (forward.ts), DropPane file drop, and Jump to latest pill" },
+    "js/shared/startup.bytes": { "measured": 820287, "budget": 823000, "reason": "Sends: pending send Edit/Cancel & cancel-race guards, in-flight saving/deleting/posting states, SendExtras upload error toast, and diffRules-scoped optimistic setRule" },
+    "js/shared/startup.gzip": { "measured": 280678, "budget": 282000, "reason": "Sends: pending send Edit/Cancel & cancel-race guards, in-flight saving/deleting/posting states, SendExtras upload error toast, and diffRules-scoped optimistic setRule" },
     "js/shared/TextView.bytes": { "measured": 8501, "budget": 9012, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/TextView.gzip": { "measured": 3868, "budget": 4124 },
     "js/shared/Timeline.bytes": { "measured": 195500, "budget": 197500, "reason": "Roving-tabindex keyboard navigation and accessible labels for Timeline message actions (menuKeys.ts, Timeline.tsx)" },
