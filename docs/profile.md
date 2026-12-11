@@ -63,13 +63,15 @@ Left:
   Badges, the frame on their picture and their profile's colours, where the network shows them. On your own page,
   under your bio: your name, pronouns and banner on each network that lets you change them here
   (docs/account-self.md); your picture is the hero's ("Changing a picture", below).
-- **Between you** (on your own page, **Your messages**): their recent messages and your mail threads with them in one list,
-  newest first, six at a time with All for the rest. The hub sends their 15 newest in direct chats and their 15 newest
-  anywhere else, so someone you DM a lot still shows what they said in groups and servers (before 2026-11-27 it was
-  the 15 newest of all, often all direct). With two kinds, chips choose All, Direct, In groups or Mail with their
-  counts.
-  A message has the place's picture (the server's icon for a channel), the place, and when; a feed item says what they
-  did ("X notifications", "Liked your post: “…”"). A thread (docs/mail.md, "People") says "Mail" and who wrote, with
+- **Between you** (on your own page, **Your messages**): their recent messages, calls with them (both incoming and
+  outgoing in direct chats, plus group calls they started) and your mail threads with them in one list, newest first,
+  six at a time with All for the rest. The hub sends their 15 newest non-call messages in direct chats, their 15 newest
+  anywhere else, and up to 15 newest calls, so someone you DM a lot still shows calls and what they said in groups and
+  servers (before 2026-11-27 it was the 15 newest of all, often all direct). With two kinds, chips choose All, Direct,
+  In groups, Calls or Mail with their counts.
+  A message has the place's picture (the server's icon for a channel), the place, and when; a call shows an audio or
+  video call icon (tinted red when missed, declined or unanswered) with direction and network; a feed item says what
+  they did ("X notifications", "Liked your post: “…”"). A thread (docs/mail.md, "People") says "Mail" and who wrote, with
   its subject bold while unread and its start, and opens in Mail; All mail opens every thread with them. Absent when
   there is neither.
 - **Activity** (ui/ActivityCard.tsx): the current status and since when, and their presence now (from the log when it

@@ -340,7 +340,10 @@ no answer) and how long it lasted where the network says.
   stays over. Declined here stays declined, though Discord only says you were not in it.
 - **The call line.** Each call's own message in the timeline is worded as the call went, the same on every network
   (`callLine`): "📞 Missed call", "📞 Call, 12 min", "📞 Declined call", "📞 Call, answered on another device".
-  Rewording it is not an edit.
+  Rewording it is not an edit. In a timeline (including a person's unified chat), `kind: 'call'` renders as a compact
+  call row (`.msg.call`) with an audio/video icon, direction where the wording doesn't already state it, network mark
+  in multi-network chats, and time; missed, declined and unanswered calls tint red. Calls also appear in a person's
+  profile under Between you (both incoming and outgoing in direct chats, with a Calls chip).
 
 `GET /api/calls/ringing` (what rings and goes on now, and the last hour's; `?conversation=` for one chat's), `POST
 /api/calls/<id>/decline`, and the `calls` client event. `GET /api/calls` is the calls this hub carries (`Calls.stats`).

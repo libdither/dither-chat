@@ -9,7 +9,7 @@ import { connections, connectionTags, withChanges } from '../connections.ts';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { memoOn } from './memo.ts';
 import type { ComponentChildren } from 'preact';
-import { ago, fullTime, localTime } from '../format.ts';
+import { ago, callDisplay, fullTime, localTime } from '../format.ts';
 import { bioEditor, bioLeft } from '../bio.ts';
 import { openers } from '../direct.ts';
 import { composeTo } from '../mail/people.ts';
@@ -467,10 +467,11 @@ interface BetweenRow {
   kind: BetweenKind;
   el: ComponentChildren;
 }
-type BetweenKind = 'direct' | 'group' | 'mail';
+type BetweenKind = 'direct' | 'group' | 'call' | 'mail';
 const BETWEEN_CHIPS: [BetweenKind, string][] = [
   ['direct', 'Direct'],
   ['group', 'In groups'],
+  ['call', 'Calls'],
   ['mail', 'Mail'],
 ];
 
@@ -1308,6 +1309,29 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   );
   const msgRow = (m: P.ProfileView['recent'][number]): BetweenRow => {
     const c = db.conversations.get(m.conversationId);
+    if (m.kind === 'call') {
+      const info = callDisplay(m.body);
+      const where = c?.shape === 'direct' ? (isSelfIdentity(m.authorId) ? 'Outgoing' : 'Incoming') : c ? convLabel(c) : 'Call';
+      return {
+        key: m.id,
+        ts: m.ts,
+        kind: 'call',
+        el: (
+          <button class="pf-row pf-msg" onClick={() => openMessage(m.conversationId, m.id)} title={fullTime(m.ts)}>
+            <span class={`pf-call-ic ${info.missed ? 'missed' : ''}`}>
+              <Icon name={info.missed ? 'phoneOff' : info.video ? 'camera' : 'phone'} size={13} />
+            </span>
+            <span class="pf-row-text">
+              <small class="pf-msg-where">
+                {where} · {netName(m.network)}
+              </small>
+              <span class="pf-msg-body">{plainBody(info.text, m.network)}</span>
+            </span>
+            <span class="pf-row-time">{ago(m.ts)}</span>
+          </button>
+        ),
+      };
+    }
     return {
       key: m.id,
       ts: m.ts,
