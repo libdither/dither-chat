@@ -146,9 +146,12 @@ export function LiveView({ account, onClose }: { account: LiveTarget; onClose: (
   const rfbRef = useRef<any>(null);
   const clearTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [state, setState] = useState('connecting');
+  const [attempt, setAttempt] = useState(0);
   const [fit, setFit] = useState(true);
   const [text, setText] = useState('');
   const [show, setShow] = useState(false);
+  const fitRef = useRef(fit);
+  fitRef.current = fit;
   useLayer(onClose);
 
   /** Put text on the sandbox's clipboard and press Ctrl+V there, into whichever field has focus. */
@@ -183,6 +186,7 @@ export function LiveView({ account, onClose }: { account: LiveTarget; onClose: (
   useEffect(() => {
     let dead = false;
     const el = box.current;
+    setState('connecting');
     // noVNC swallows every key, so the browser never gets as far as pasting. Let Ctrl+V through, and take the paste.
     let cmdHeld = false;
     const onKey = (e: KeyboardEvent) => {
@@ -204,16 +208,22 @@ export function LiveView({ account, onClose }: { account: LiveTarget; onClose: (
       if (dead || !el) return;
       const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/liveview/${account.id}`;
       const rfb: any = new RFB(el, url, { wsProtocols: ['binary'] });
-      rfb.scaleViewport = true;
+      rfb.scaleViewport = fitRef.current;
+      rfb.clipViewport = !fitRef.current;
+      rfb.dragViewport = !fitRef.current;
       rfb.resizeSession = false;
       rfb.focusOnClick = true;
       rfb.addEventListener('connect', () => {
+        if (dead) return;
         setState('connected');
         rfb.focus();
       });
-      rfb.addEventListener('disconnect', (e: any) => setState(e.detail?.clean ? 'closed' : 'disconnected'));
+      rfb.addEventListener('disconnect', (e: any) => {
+        if (dead) return;
+        setState(e.detail?.clean ? 'closed' : 'disconnected');
+      });
       rfbRef.current = rfb;
-    })().catch((e) => setState('error: ' + e.message));
+    })().catch((e) => !dead && setState('error: ' + e.message));
     return () => {
       dead = true;
       clearTimeout(clearTimer.current);
@@ -225,7 +235,7 @@ export function LiveView({ account, onClose }: { account: LiveTarget; onClose: (
       } catch {}
       rfbRef.current = null;
     };
-  }, [account.id]);
+  }, [account.id, attempt]);
 
   useEffect(() => {
     const rfb = rfbRef.current;
@@ -242,7 +252,7 @@ export function LiveView({ account, onClose }: { account: LiveTarget; onClose: (
   };
 
   return (
-    <div class="lv-full" role="dialog" aria-label={`Live view of ${liveName(account)} ${account.label}`}>
+    <div class="lv-full" role="dialog" aria-modal="true" aria-label={`Live view of ${liveName(account)} ${account.label}`}>
       <header class="lv-bar">
         <span class="lv-title">
           <KindBadge kind={account.network ?? account.kind ?? 'email'} size={18} />
@@ -267,13 +277,18 @@ export function LiveView({ account, onClose }: { account: LiveTarget; onClose: (
             aria-label="Text to paste into the sandbox"
             onInput={(e) => setText((e.target as HTMLInputElement).value)}
           />
-          <button type="button" class="icon-btn small" title={show ? 'Hide' : 'Show'} aria-label={show ? 'Hide text' : 'Show text'} onClick={() => setShow(!show)}>
-            <Icon name="eye" size={15} />
+          <button type="button" class="icon-btn small" title={show ? 'Hide' : 'Show'} aria-label={show ? 'Hide text' : 'Show text'} aria-pressed={show} onClick={() => setShow(!show)}>
+            <Icon name={show ? 'eyeOff' : 'eye'} size={15} />
           </button>
           <button type="submit" class="btn" disabled={!text || state !== 'connected'}>
             Send
           </button>
         </form>
+        {state !== 'connecting' && state !== 'connected' && (
+          <button type="button" class="btn ghost" onClick={() => setAttempt((n) => n + 1)} title="Reconnect live view">
+            Reconnect
+          </button>
+        )}
         <button class="btn ghost lv-fit" onClick={() => setFit(!fit)} title={fit ? 'Show at actual size, and drag to move around' : 'Fit the whole screen in the window'}>
           {fit ? 'Actual size' : 'Fit'}
         </button>

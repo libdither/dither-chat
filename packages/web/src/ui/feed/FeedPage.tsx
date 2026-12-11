@@ -26,7 +26,7 @@ import { phone as isPhone } from '../../phone.ts';
 import { api, db, go, loadTimeline, markRead, previousRoute, timelineKey, timelines, toast } from '../../state.ts';
 import { DateTimePicker, Picker } from '../kit/index.ts';
 import { uploadFile } from '../../upload.ts';
-import { rev, timelineRev } from '../../versions.ts';
+import { accountsRev, rev, timelineRev } from '../../versions.ts';
 import { Avatar, Empty } from '../bits.tsx';
 import { Icon } from '../icons.tsx';
 import { Loading } from '../Loader.tsx';
@@ -37,7 +37,7 @@ import { PostActions, type AnswerCtx } from './Actions.tsx';
 import { PostComposer, Ring } from './Composer.tsx';
 import { newPoll, PollForm, pollToSend } from './PollForm.tsx';
 import { accountsKey, addMine, dropDraft, dropMix, dropPost, drafts, editing, line, loadDrafts, loadSources, more, newMix, openSource, refresh, saveDraft, saveMix, scheduleDropDraft, scheduleDropMix, sources, tuning } from './feedstate.ts';
-import { density, setDensity, type Density } from './look.ts';
+import { density, postingAsSummary, setDensity, type Density } from './look.ts';
 import { Row } from './Post.tsx';
 import { DENSITY_ICONS, flip, Seg, snap } from './Seg.tsx';
 import { dropAhead, preState, readAhead, seedPosts } from './threadcache.ts';
@@ -245,22 +245,21 @@ export function FeedPane({ source, post, onBack }: { source?: string; post?: str
     <TunePanel mix={mix!} entries={l?.entries ?? []} onClose={() => (tuning.value = false)} />
   ) : null;
   const composer = (s.kind === 'mix' || s.kind === 'line' || s.kind === 'mine') && !eventsOnly(s) ? (phone ? null : <FeedComposer fixed={s.kind === 'line' ? s.account : undefined} />) : null;
+  const onCompose =
+    phone && s.kind !== 'activity' && !eventsOnly(s) && accounts().some(startsPosts) && !(s.kind === 'line' && onlyAnswers(s.account))
+      ? () => setComposing(true)
+      : undefined;
   return (
     <FeedNavContext.Provider value={nav}>
       <section class={`pane feed-page dens-${density.value} ${side ? 'with-post' : ''} ${phone ? 'is-phone' : ''}`} aria-label="Feed">
       <div class="feed-main">
-        {phone && s.kind === 'mix' ? <PhoneHead s={s} l={l} /> : <PageHead s={s} at={at} l={l} phone={phone} />}
+        {phone && s.kind === 'mix' ? <PhoneHead s={s} l={l} onCompose={onCompose} /> : <PageHead s={s} at={at} l={l} phone={phone} onCompose={onCompose} />}
         {s.kind === 'activity' ? (
           <ActivityList account={s.account} />
         ) : s.kind === 'drafts' ? (
           <DraftsList onEdit={() => (phone ? setComposing(true) : toFeed(defaultSource()))} />
         ) : (
           <EntriesList source={at} s={s} order={mix?.order} top={composer} />
-        )}
-        {phone && s.kind !== 'activity' && !eventsOnly(s) && accounts().some(startsPosts) && !(s.kind === 'line' && onlyAnswers(s.account)) && (
-          <button class="feed-fab" aria-label="New post" onClick={() => setComposing(true)} data-composer="open">
-            <Icon name="pencil" size={22} />
-          </button>
         )}
       </div>
       {side && <div class="feed-thread">{side}</div>}
@@ -284,7 +283,7 @@ type LineState = ReturnType<typeof line>['value'];
 const readWords = (l: LineState | null) => (l?.reading === 'top' ? 'reading…' : l?.readAt ? `read ${ago(l.readAt)}` : '');
 
 /** A computer's head over the posts, and a phone's over a page that is not a feed (with Back). */
-function PageHead({ s, at, l, phone }: { s: Src; at: string; l: LineState | null; phone: boolean }) {
+function PageHead({ s, at, l, phone, onCompose }: { s: Src; at: string; l: LineState | null; phone: boolean; onCompose?: () => void }) {
   const t = titleOf(s);
   const mix = s.kind === 'mix' ? s.mix : undefined;
   const read = readWords(l);
@@ -296,7 +295,7 @@ function PageHead({ s, at, l, phone }: { s: Src; at: string; l: LineState | null
   return (
     <header class="conv-head feed-head">
       {phone ? (
-        <button class="icon-btn feed-back" aria-label="Back to the feed" onClick={back}>
+        <button class="icon-btn feed-back" title="Back to the feed" aria-label="Back to the feed" onClick={back}>
           <Icon name="back" size={20} />
         </button>
       ) : (
@@ -316,13 +315,18 @@ function PageHead({ s, at, l, phone }: { s: Src; at: string; l: LineState | null
       {(s.kind === 'activity' || s.kind === 'mine') && <AccountFilter kind={s.kind} account={s.account} />}
       {mix && <OrderButton mix={mix} />}
       {mix && (
-        <button class={`btn feed-tune-btn ${tuning.value ? 'on' : ''}`} aria-pressed={tuning.value} onClick={() => (tuning.value = !tuning.value)} data-track="feed: tune">
+        <button class={`btn feed-tune-btn ${tuning.value ? 'on' : ''}`} aria-pressed={tuning.value} title="Tune feed timelines and order" onClick={() => (tuning.value = !tuning.value)} data-track="feed: tune">
           <Icon name="settings" size={15} /> Tune
         </button>
       )}
       {!phone && <DensitySwitch />}
+      {phone && onCompose && (
+        <button class="feed-fab compact" title="New post" aria-label="New post" onClick={onCompose} data-composer="open">
+          <Icon name="pencil" size={16} />
+        </button>
+      )}
       {l && (
-        <button class="icon-btn" title="Read again" aria-label="Read again" disabled={!!l.reading} onClick={() => void refresh(at)} data-track="feed: refresh">
+        <button class="icon-btn" title="Refresh feed" aria-label="Refresh feed" disabled={!!l.reading} onClick={() => void refresh(at)} data-track="feed: refresh">
           <Icon name="refresh" size={16} />
         </button>
       )}
@@ -330,8 +334,8 @@ function PageHead({ s, at, l, phone }: { s: Src; at: string; l: LineState | null
   );
 }
 
-/** A phone's Feed tab: the bell and ⋯ in the head, the feeds as tabs, the order under them. */
-function PhoneHead({ s, l }: { s: Extract<Src, { kind: 'mix' }>; l: LineState | null }) {
+/** A phone's Feed tab: Post, the bell and ⋯ in the head, the feeds as tabs, the order under them. */
+function PhoneHead({ s, l, onCompose }: { s: Extract<Src, { kind: 'mix' }>; l: LineState | null; onCompose?: () => void }) {
   rev.value;
   const [menu, setMenu] = useState(false);
   const n = said(activityConvs());
@@ -345,11 +349,17 @@ function PhoneHead({ s, l }: { s: Extract<Src, { kind: 'mix' }>; l: LineState | 
       <header class="feed-phone-head">
         <h1>Feed</h1>
         <span class="compose-spacer" />
-        <button class="icon-btn feed-bell" aria-label={n ? `Activity, ${n} new` : 'Activity'} onClick={() => toFeed('activity')} data-source="activity">
+        {onCompose && (
+          <button class="feed-fab" title="New post" aria-label="New post" onClick={onCompose} data-composer="open">
+            <Icon name="pencil" size={15} />
+            <span>Post</span>
+          </button>
+        )}
+        <button class="icon-btn feed-bell" title={n ? `Activity, ${n} new` : 'Activity'} aria-label={n ? `Activity, ${n} new` : 'Activity'} onClick={() => toFeed('activity')} data-source="activity">
           <Icon name="bell" size={22} />
           {n > 0 && <span class="feed-bell-count">{n > 99 ? '99+' : n}</span>}
         </button>
-        <button class="icon-btn" aria-label="More" onClick={() => setMenu(true)}>
+        <button class="icon-btn" title="More" aria-label="More" onClick={() => setMenu(true)}>
           <Icon name="more" size={22} />
         </button>
       </header>
@@ -359,7 +369,7 @@ function PhoneHead({ s, l }: { s: Extract<Src, { kind: 'mix' }>; l: LineState | 
             {m.name}
           </button>
         ))}
-        <button class="feed-tab feed-tab-add" aria-label="New feed" onClick={() => void makeMix()}>
+        <button class="feed-tab feed-tab-add" title="New feed" aria-label="New feed" onClick={() => void makeMix()}>
           <Icon name="plus" size={18} />
         </button>
       </nav>
@@ -469,7 +479,7 @@ function TunePanel({ mix, entries, onClose }: { mix: P.FeedMixView; entries: rea
     <section class="feed-tune" aria-label={`Tune ${mix.name}`} data-tune={mix.id}>
       <header class="feed-tune-head">
         <h3>Tune {mix.name}</h3>
-        <button class="icon-btn" aria-label="Close" onClick={onClose}>
+        <button class="icon-btn" title="Close" aria-label="Close" onClick={onClose}>
           <Icon name="x" size={16} />
         </button>
       </header>
@@ -1030,6 +1040,7 @@ const onlyAnswers = (id: string) => accounts().some((a) => a.accountId === id &&
 /** The composer: over the posts on a computer, in a sheet from the pencil button on a phone (`sheet`, closed by
  * `onDone` once posted or saved). */
 function FeedComposer({ fixed, sheet, onDone }: { fixed?: string; sheet?: boolean; onDone?: () => void }) {
+  accountsRev.value;
   const accs = accounts().filter(startsPosts);
   const first = () => {
     const last = (read(LAST_AS) ?? '').split(',').filter((a) => accs.some((x) => x.accountId === a));
@@ -1226,10 +1237,35 @@ function FeedComposer({ fixed, sheet, onDone }: { fixed?: string; sheet?: boolea
     }
   };
 
+  const asCue = postingAsSummary(chosen.map((a) => handleOf(a)));
+  const asTitle = chosen.length
+    ? `Posting as ${chosen.map((a) => `${handleOf(a)} (${NETWORK_META[a.network].name})`).join(', ')}`
+    : 'Choose an account to post as';
   if (!open)
     return (
-      <button class="compose-closed feed-compose-closed" onClick={() => (setOpen(true), setTimeout(() => area.current?.focus()))} data-composer="feed">
-        <span>{words.placeholder}</span>
+      <button
+        type="button"
+        class="compose-closed feed-compose-closed"
+        onClick={() => (setOpen(true), setTimeout(() => area.current?.focus()))}
+        data-composer="feed"
+        title={asTitle}
+      >
+        <span class="compose-closed-placeholder">{words.placeholder}</span>
+        {asCue && (
+          <span class="feed-compose-as" data-posting-as={chosen.map((a) => a.accountId).join(',')}>
+            {chosen[0] && (
+              <Avatar
+                id={chosen[0].identityId ?? chosen[0].accountId}
+                name={authorName(chosen[0].identityId)}
+                url={identityAvatar(chosen[0].identityId)}
+                size={18}
+              />
+            )}
+            <span class="feed-compose-as-label">
+              Posting as <b>{asCue.short}</b>
+            </span>
+          </span>
+        )}
         <span class="compose-closed-btn">{words.post}</span>
       </button>
     );
@@ -1359,7 +1395,7 @@ function FeedComposer({ fixed, sheet, onDone }: { fixed?: string; sheet?: boolea
           {pics.map((p) => (
             <figure class={`feed-pic ${p.error ? 'bad' : p.id ? '' : 'up'}`} title={p.error ?? p.name}>
               {p.mime.startsWith('video/') ? <video src={p.local} muted /> : <img src={p.local} alt={p.name} />}
-              <button class="feed-pic-x" aria-label={`Remove ${p.name}`} onClick={() => (URL.revokeObjectURL(p.local), setPics(pics.filter((x) => x !== p)))}>
+              <button class="feed-pic-x" title={`Remove ${p.name}`} aria-label={`Remove ${p.name}`} onClick={() => (URL.revokeObjectURL(p.local), setPics(pics.filter((x) => x !== p)))}>
                 <Icon name="x" size={12} />
               </button>
               {!p.id && !p.error && <span class="feed-pic-up">Sending…</span>}
