@@ -75,6 +75,7 @@ const SettingsPane = lazyPane(() => import('./Settings.tsx').then((m) => m.Setti
 const DirectoryPane = lazyPane(() => import('./Directory.tsx').then((m) => m.DirectoryPane), 'the directory');
 const HowItSorts = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.HowItSorts), 'How it sorts');
 const AttentionPaneLazy = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.AttentionPaneLazy), 'Your attention');
+const ApprovalChatPaneLazy = lazyPane(() => import('./ApprovalChatPane.tsx').then((m) => m.ApprovalChatPane), 'approvals');
 // Layers over the app that draw nothing until they are opened: the picture and file viewer, the index dialog.
 const Viewer = lazyPane(() => import('./Viewer.tsx').then((m) => m.Viewer), 'the viewer', { layer: true });
 const IndexDialog = lazyPane(() => import('./Indexing.tsx').then((m) => m.IndexLayer), 'indexing', { layer: true });
@@ -115,6 +116,8 @@ function centerFor(r: Route, back: () => void): { pane: any; detail?: { kind: 'c
     case 'inbox':
       // A post's thread (docs/feed.md "Threads"), beside the inbox as a conversation is.
       if (isPostKey(r.conv)) return { pane: <ThreadLazy key={r.conv} postKey={r.conv!} onBack={back} /> };
+      // An approval chat (Alerts, Accounts, Code review, Deploys…) opens as a regular message-style chat.
+      if (r.conv?.startsWith('apv_chat:')) return { pane: <ApprovalChatPaneLazy key={r.conv} slug={r.conv.slice('apv_chat:'.length)} onBack={back} /> };
       // A group of notices (a notification's conversation, quiet hours' summary) opens under Notices.
       if (r.conv?.startsWith('ntg_')) return { pane: <NoticesPaneLazy onBack={back} /> };
       return r.conv ? { pane: <ConversationPane convId={r.conv} focus={r.msg} onBack={back} />, detail: convDetail(r.conv) } : { pane: <ForYou /> };

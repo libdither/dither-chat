@@ -80,7 +80,7 @@ export class NoticeAttention implements AttentionSource {
       .query(
         `SELECT id, source, context, title, urgency, at, decision, importance, reasons, loud_view, delivered, decided_at
          FROM notice
-         WHERE unread = 1 AND at >= ? AND decision IN ('push', 'quiet', 'digest')
+         WHERE account != 'approvals' AND unread = 1 AND at >= ? AND decision IN ('push', 'quiet', 'digest')
          ORDER BY at DESC
          LIMIT 100`,
       )

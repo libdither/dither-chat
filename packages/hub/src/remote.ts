@@ -28,7 +28,7 @@ import {
 import type { MailSink } from './mail/backend.ts';
 import { ASK_LEVEL, ASK_REASON, type ManagerLink, publishManager } from './accounts-manager.ts';
 import type { NoticeSink } from './notices/index.ts';
-import type { ApprovalLink, Approvals, DeviceAnswer } from './approvals.ts';
+import type { ApprovalLink, Approvals, DeviceAnswer, MirroredAsk, MirroredEnded } from './approvals.ts';
 import { jobFailed } from './errors.ts';
 import { Stagger } from './stagger.ts';
 import { type AccountView, type AppSelf, ManagerRpcClient } from './manager-rpc.ts';
@@ -415,7 +415,11 @@ export class RoutedSupervisor implements AdapterSupervisor, ManagerLink {
               jobFailed('notices: events', e, { account });
             }
             if (account === APPROVER_ACCOUNT && this.approvals) {
-              for (const e of events) if (e.t === 'approvals.answer') void this.approvals.answered(e as unknown as DeviceAnswer).catch((err) => jobFailed('approvals: an answer', err));
+              for (const e of events) {
+                if (e.t === 'approvals.answer') void this.approvals.answered(e as unknown as DeviceAnswer).catch((err) => jobFailed('approvals: an answer', err));
+                else if (e.t === 'approvals.asked') this.approvals.mirrored(e as unknown as MirroredAsk);
+                else if (e.t === 'approvals.ended') this.approvals.ended(e as unknown as MirroredEnded);
+              }
               return;
             }
             if (!this.remote.has(account)) return;
@@ -612,8 +616,10 @@ export class RoutedSupervisor implements AdapterSupervisor, ManagerLink {
     const call = <T>(op: string, input: Record<string, unknown>) => this.callMail(APPROVER_ACCOUNT, op, input, 30_000) as Promise<T>;
     return {
       devices: async () => (await call<{ devices: Awaited<ReturnType<ApprovalLink['devices']>> }>('approvals.devices', {})).devices ?? [],
+      waiting: async () => call<{ items: MirroredAsk[] }>('approvals.waiting', {}),
       ask: (i) => call('approvals.ask', i as unknown as Record<string, unknown>),
       cancel: async (id, reason) => void (await call('approvals.cancel', { id, ...(reason ? { reason } : {}) })),
+      deny: (id, message) => call('approvals.deny', { id, ...(message ? { message } : {}) }),
       intent: (id, action, message) => call('approvals.intent', { id, action, ...(message ? { message } : {}) }),
       answers: (ids) => call('approvals.answers', { ids }),
     };

@@ -15,6 +15,7 @@ import { routesByPerson, routesVersion } from './mail/chats.ts';
 import { accountName, chatKey, groupChats } from './chatroutes.ts';
 import { channelKey, groupChannels } from './channelrows.ts';
 import { isQuietConv } from './feed.ts';
+import { approvalChats, type ApprovalChatSummary } from './approvals.ts';
 import { loadNotices, noticesPage } from './notices.ts';
 import { selfNameMode, selfPictureMode } from './selfdisplay.ts';
 
@@ -1391,8 +1392,8 @@ interface InboxScore {
   reasons: string[];
   owedSince: number | null;
 }
-/** One row of the inbox: a conversation, a thread of mail, or an unread notice. */
-export type InboxRow = ConvInboxRow | MailInboxRow | NoticeInboxRow;
+/** One row of the inbox: a conversation, a thread of mail, an unread notice, or an approval chat. */
+export type InboxRow = ConvInboxRow | MailInboxRow | NoticeInboxRow | ApprovalInboxRow;
 export interface ConvInboxRow extends InboxScore {
   kind: 'conv';
   /** The conversation; for a chat of several routes, the one with the latest message (what a click opens). */
@@ -1419,13 +1420,19 @@ export interface NoticeInboxRow extends InboxScore {
   kind: 'notice';
   notice: P.NoticeView;
 }
+export interface ApprovalInboxRow extends InboxScore {
+  kind: 'approval';
+  approvalChat: ApprovalChatSummary;
+}
 
 /** A conversation row's conversations: its one, every route of a chat, or a channel's and its threads'. */
 export const rowConvs = (r: ConvInboxRow) => r.chat?.routes ?? r.channel?.parts ?? [r.conv];
 /** The latest message of a row, anyone's (a channel's row: of its threads that are not muted, while there are some). */
-export const rowLast = (r: InboxRow) => (r.kind === 'conv' ? (r.channel?.last ?? r.conv.lastMessageAt ?? 0) : r.kind === 'mail' ? r.thread.lastAt : r.notice.at);
-/** One other person: a DM, or a mail thread between you and one other. */
-export const rowDirect = (r: InboxRow) => (r.kind === 'conv' ? r.conv.shape === 'direct' : r.kind === 'mail' ? r.thread.participants <= 2 : false);
+export const rowLast = (r: InboxRow) =>
+  r.kind === 'conv' ? (r.channel?.last ?? r.conv.lastMessageAt ?? 0) : r.kind === 'mail' ? r.thread.lastAt : r.kind === 'approval' ? r.approvalChat.lastAt : r.notice.at;
+/** One other person: a DM, a mail thread between you and one other, or an approval chat (e.g. Alerts, Accounts). */
+export const rowDirect = (r: InboxRow) =>
+  r.kind === 'conv' ? r.conv.shape === 'direct' : r.kind === 'mail' ? r.thread.participants <= 2 : r.kind === 'approval';
 /** Muted here or on its network: below everything else. Notes to self notify nobody, which is not the same. */
 export const rowMuted = (r: InboxRow) => (r.kind === 'conv' ? r.conv.shape !== 'self' && rowConvs(r).every((c) => unreadOf(c).muted) : r.kind === 'mail' ? r.thread.muted : false);
 
@@ -1618,6 +1625,27 @@ function noticeRows(): NoticeInboxRow[] {
   return out;
 }
 
+function approvalRows(): ApprovalInboxRow[] {
+  const list = approvalChats.peek();
+  if (!list.length) return [];
+  const now = Date.now();
+  return list.map((c) => {
+    const ageDays = Math.max(0, (now - c.lastAt) / 86_400_000);
+    const decay = 2 ** (-ageDays / 3);
+    const score = c.waiting > 0 ? 85 + Math.min(10, c.waiting * 2) : c.unread > 0 ? 60 * (0.4 + 0.6 * decay) : 14 * decay;
+    const reasons = c.waiting > 0 ? [`${c.waiting} approval${c.waiting === 1 ? '' : 's'} waiting`] : c.unread > 0 ? [`${c.unread} unread`] : [`Recent ${c.name.toLowerCase()}`];
+    return {
+      kind: 'approval',
+      key: c.id,
+      approvalChat: c,
+      score: Math.round(score * 10) / 10,
+      needs: c.waiting > 0 || c.unread > 0,
+      reasons,
+      owedSince: c.waiting > 0 ? c.lastAt : null,
+    };
+  });
+}
+
 let mailMemo: { places: number; mail: number; rows: InboxRow[]; waiting: boolean } | null = null;
 /** Every inbox row, in no particular order: arrange it with inbox.ts. A hidden group only shows while it needs you. */
 export function inboxRows(): InboxRow[] {
@@ -1636,7 +1664,9 @@ export function inboxRows(): InboxRow[] {
     base = mailMemo.rows;
   }
   const notices = noticeRows();
-  return notices.length ? [...base, ...notices] : base;
+  const approvals = approvalRows();
+  if (!notices.length && !approvals.length) return base;
+  return [...base, ...notices, ...approvals];
 }
 
 /**

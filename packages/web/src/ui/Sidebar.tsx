@@ -78,6 +78,7 @@ import { openShelves, shelve, toggleShelf } from '../quiet.ts';
 import { inboxSnap, shownInbox } from '../inbox.ts';
 import { linkAccounts, PeopleAccountPicker, PeopleLinks, RequestsRow, usePeopleLinks } from './Requests.tsx';
 import { loudByConv, loudEdge, loudOf } from '../loudness.ts';
+import { approvalChatStyle, approvalRev, markApprovalChatRead, type ApprovalChatSummary } from '../approvals.ts';
 import { noticesPage, readNotice } from '../notices.ts';
 import { NoticesRow } from './Notices.tsx';
 import { CalibrationRow } from './Calibration.tsx';
@@ -692,6 +693,55 @@ function noticeRowMenu(n: P.NoticeView, why?: string[]): MenuSpec {
   };
 }
 
+function approvalRowMenu(c: ApprovalChatSummary, why?: string[]): MenuSpec {
+  return {
+    label: `${c.name} actions`,
+    head: <div class="cm-sheet-title">{c.name}</div>,
+    items: groups(
+      why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [],
+      [
+        { label: 'Open chat', icon: 'inbox', run: () => go({ view: 'inbox', conv: c.id }) },
+        ...(c.unread > c.waiting ? [{ label: 'Mark alerts read', icon: 'check', run: () => void markApprovalChatRead(c.slug) }] : []),
+      ],
+    ),
+  };
+}
+
+/** One approval source ("place": Alerts, Accounts, Code review…) as a regular chat row in the inbox. */
+const ApprovalInboxRowView = memo(function ApprovalInboxRowView({ c, active, why, estMin }: { c: ApprovalChatSummary; active: boolean; why?: string[]; estMin?: number | null }) {
+  const ctx = useMenu(() => approvalRowMenu(c, why));
+  const style = approvalChatStyle(c.slug);
+  return (
+    <button
+      class={`row conv-row ${active ? 'active' : ''} ${c.unread > 0 ? 'unread' : ''}`}
+      onClick={opener(`inbox:${c.id}`, () => go({ view: 'inbox', conv: c.id }))}
+      title={rowTitle(why, estMin)}
+      data-row={c.id}
+      data-track={rowTrack('dm', c.unread > 0, false)}
+      {...ctx}
+    >
+      <span class="row-avatar">
+        <span style={{ width: '36px', height: '36px', borderRadius: '50%', background: style.color, color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} aria-hidden="true">
+          <Icon name={style.icon} size={18} />
+        </span>
+      </span>
+      <span class="row-main">
+        <span class="row-top">
+          <span class="row-title">{c.name}</span>
+          <span class="row-time">
+            <Ago ts={c.lastAt} />
+          </span>
+        </span>
+        <span class="row-bottom">
+          <span class="row-preview">{c.lastFromMe ? `You: ${c.lastPreview}` : c.lastPreview}</span>
+          <Count n={c.unread} />
+          {estMin ? estBadge(estMin) : null}
+        </span>
+      </span>
+    </button>
+  );
+});
+
 const NoticeInboxRowView = memo(function NoticeInboxRowView({ n, active, why, estMin }: { n: P.NoticeView; active: boolean; why?: string[]; estMin?: number | null }) {
   const ctx = useMenu(() => noticeRowMenu(n, why));
   const title = n.context ? `${noticeSourceName(n.source)} · ${n.context}` : noticeSourceName(n.source);
@@ -862,6 +912,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   if (counting) rendered('InboxSidebar');
   rev.value;
   noticesPage.value;
+  approvalRev.value;
   // A mail thread the hub listed whose view has not come yet: the mail event that brings it draws the list again.
   if (mailRowsWaiting()) mailRev.value;
   const snap = inboxSnap.value;
@@ -934,6 +985,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
     const estMin = estByKey.get(r.key) ?? null;
     const common = { rowKey: r.key, ids, why: r.reasons, owedSince, needsP, estMin };
     if (r.kind === 'mail') return <InboxRowView key={r.key} {...common} active={r.key === activeConv} />;
+    if (r.kind === 'approval') return <ApprovalInboxRowView key={r.key} c={r.approvalChat} active={r.key === activeConv} why={r.reasons} estMin={estMin} />;
     if (r.kind === 'notice') return <NoticeInboxRowView key={r.key} n={r.notice} active={route.value.view === 'notices' && route.value.notice === r.notice.id} why={r.reasons} estMin={estMin} />;
     if (r.channel) {
       const ch = r.channel;

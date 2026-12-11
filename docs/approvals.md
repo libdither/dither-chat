@@ -205,13 +205,16 @@ GET  /api/approvals/keys                                                  the de
 - **The phone** (dither-accounts' approver app): a wake-up opens its link; it shows the title, body, payload lines,
   asker, the actions and a box for a message; an action marked `signed` runs the approval key behind the fingerprint
   prompt. It checks `payload-sha256` and `display-sha256` against what it shows before it signs.
-- **The page**: each request is a notice under Notices (source "Approval", account `approvals`, urgency as asked:
-  `high` unless the asker says otherwise), so it reaches your phone's and browsers' notifications; opened, its card
-  shows the body, the payload ("What a signature covers"), a message box and the actions, and follows the request
-  while it waits. An answer, a cancel or an expiry reads the notice. `deny` and actions marked `any`
-  are answered from the page directly (unsigned). An action marked `signed` asks the laptop signer, when one is paired
-  and online: the page says "Touch the fingerprint reader", the desk signer checks your finger through fprintd and
-  signs; otherwise the page says to answer on the phone.
+- **The page**: approvals are grouped into their own inbox chats by source (`apv_chat:alerts` for alerts,
+  `apv_chat:accounts` for dither-accounts leases/presses/card fills, `apv_chat:review` for merges, etc.), rendered in
+  a chronological message-style thread (`ApprovalChatPane.tsx`) rather than separate notice cards. Each request still
+  passes through dither-chat's notification filtering (triage, quiet hours, and per-device rules), and tapping a
+  notification opens that approval chat directly. Manager-originated asks (`lease`, `fillcard`, `press`, including
+  redacted screenshot previews) are mirrored from dither-accounts via `approvals.asked` / `approvals.waiting`. `deny`
+  and actions marked `any` are answered from the page directly (unsigned). An action marked `signed` asks the laptop
+  signer when one is paired and online and the request does not set `requirePhone`: the chat says "Touch the laptop's
+  fingerprint reader", the desk signer checks your finger through fprintd and signs; otherwise the chat says to answer
+  on the phone.
 - **First answer wins.** The others are cancelled on every device.
 
 ### Why the laptop signs through a desk signer, not WebAuthn in the browser
