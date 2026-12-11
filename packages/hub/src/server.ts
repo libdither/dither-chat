@@ -7,7 +7,7 @@ import { codeBuild } from './restarts.ts';
 import type * as P from '@dither-chat/protocol';
 import type { DownloadAs } from '@dither-chat/protocol';
 import { chatIdOf, chatRef, chatRoutes, defaultRoute, isEmailRoute } from './chats.ts';
-import { ATTACHMENT_LIMITS, LIVE_RESUME, discordEmojiUrl, downloadsAs, formatLimitMb, NETWORK_META, sendBlocker, WATCH_EVERY } from '@dither-chat/protocol';
+import { ATTACHMENT_LIMITS, LIVE_RESUME, discordEmojiUrl, downloadsAs, formatLimitMb, NETWORK_META, PRESENT_STALE_MS, sendBlocker, WATCH_EVERY } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { dbFilePath, type Store } from './store.ts';
 import type { AdapterSocketData, AdapterSupervisor } from './supervisor.ts';
@@ -88,7 +88,7 @@ import { registerTriageRoutes } from './routes/triage.ts';
 
 /** A page's socket, and what it says it is watching (`P.ClientWatching`), with when it said so. */
 /** `resume`: the position it asked to be caught up from, as its first frame (docs/sync.md "On the socket"). */
-type Watching = { device: string | null; label: string; phone: boolean; active: boolean; conversationIds: string[]; at: number };
+type Watching = { device: string | null; label: string; phone: boolean; active: boolean; present: boolean; conversationIds: string[]; at: number };
 type ClientData = { kind: 'client'; device?: string; watching?: Watching; resume?: P.SyncPosition };
 /** A catch-up on the socket longer than this goes gzip'd, as the same answer by POST would go compressed. */
 const RESUME_GZIP_OVER = 2048;
@@ -1944,10 +1944,11 @@ export class HubServer {
     if (m?.t !== 'watching' || !Array.isArray(m.conversationIds)) return;
     const ids = m.conversationIds.filter((x): x is string => typeof x === 'string').slice(0, 20);
     const active = typeof m.active === 'boolean' ? m.active : ids.length > 0;
+    const present = typeof m.present === 'boolean' ? m.present || active : active;
     const label = String(m.label ?? '').slice(0, 100);
     const device = typeof m.device === 'string' && m.device ? m.device.slice(0, 64) : null;
     if (device) ws.data.device = device;
-    ws.data.watching = active || ids.length ? { device, label, phone: PHONE.test(label), active, conversationIds: ids, at: now } : undefined;
+    ws.data.watching = active || present || ids.length ? { device, label, phone: PHONE.test(label), active, present, conversationIds: ids, at: now } : undefined;
     this.queue.watchChanged();
   }
 
@@ -1961,9 +1962,13 @@ export class HubServer {
     let phones = 0;
     for (const ws of this.clients) {
       const w = ws.data.watching;
-      if (!w || !w.active || now - w.at > 2 * WATCH_EVERY) continue;
-      if (w.phone) phones++;
-      else desktops++;
+      if (!w) continue;
+      if (w.phone) {
+        if (w.active && now - w.at <= 2 * WATCH_EVERY) phones++;
+      } else {
+        const fresh = w.active ? now - w.at <= 2 * WATCH_EVERY : w.present && now - w.at <= PRESENT_STALE_MS;
+        if (fresh) desktops++;
+      }
     }
     return { desktops, phones };
   }
