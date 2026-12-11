@@ -2329,8 +2329,14 @@
     padding: 2px 16px 2px 0;
     position: relative;
   }
-  .msg:hover {
+  .msg:hover,
+  .msg:focus-visible,
+  .msg:has(:focus-visible) {
     background: color-mix(in oklab, var(--text) 3%, transparent);
+  }
+  .msg:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .msg.mentioned {
     background: color-mix(in oklab, var(--mention-border) 14%, transparent);
@@ -2365,7 +2371,9 @@
     padding-top: 4px;
     white-space: nowrap;
   }
-  .msg:hover .msg-time-hover {
+  .msg:hover .msg-time-hover,
+  .msg:focus-visible .msg-time-hover,
+  .msg:has(:focus-visible) .msg-time-hover {
     opacity: 1;
   }
   /* Another's: a click opens their usual day (ui/TheirTime.tsx). */
@@ -3495,10 +3503,19 @@
     border-radius: 8px;
     box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
   }
+  .msg[data-msg-focus] > .msg-actions {
+    display: flex;
+    opacity: 0;
+    pointer-events: none;
+  }
   .msg:hover > .msg-actions,
+  .msg:focus-visible > .msg-actions,
+  .msg:has(:focus-visible) > .msg-actions,
   .msg-actions:focus-within,
   .msg-actions:has(.quick-reacts.dragging) {
     display: flex;
+    opacity: 1;
+    pointer-events: auto;
   }
   .msg.head > .msg-actions {
     top: -14px;
@@ -3523,9 +3540,14 @@
     place-items: center;
     color: var(--text-dim);
   }
-  .icon-btn:hover {
+  .icon-btn:hover,
+  .icon-btn:focus-visible {
     background: var(--bg-hover);
     color: var(--text);
+  }
+  .msg-actions .icon-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .icon-btn.small {
     width: 28px;
@@ -6081,7 +6103,10 @@
   /* Phones have no hover: a long-press opens the same actions. */
   @media (hover: none) and (pointer: coarse) {
     .msg-actions,
-      .msg:hover > .msg-actions {
+      .msg[data-msg-focus] > .msg-actions,
+      .msg:hover > .msg-actions,
+      .msg:focus-visible > .msg-actions,
+      .msg:has(:focus-visible) > .msg-actions {
         display: none;
       }
     .reaction.add {
@@ -7800,7 +7825,14 @@
   }
   .mark-toggles.small {
     flex-wrap: nowrap;
-    gap: 2px;
+    gap: 1px;
+    padding: 2px;
+    border: 1px solid var(--border-soft);
+    border-radius: 9px;
+    background: var(--bg-center);
+  }
+  .mark-toggles.small .icon-btn.small {
+    border-radius: 6px;
   }
   .mark-toggles .icon-btn.on {
     color: var(--accent);
@@ -10768,9 +10800,14 @@
     flex: none;
     height: 1lh;
   }
-  .menu-item:hover {
+  .menu-item:hover,
+  .menu-item:focus-visible {
     background: var(--bg-hover);
     color: var(--text);
+  }
+  .menu-item:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   /* Not available now: faint, and no hover; its note says why (SendExtras.tsx "Write something first"). */
   .menu-item:disabled {

@@ -2,7 +2,7 @@
  * How it sorts (docs/notifications.md): which tier triage put each conversation's messages in this week, one line per
  * conversation under Alerts, Conversations, List and Below the list, with why, its importance, and the two marks that
  * teach the models. Under them, what was learned, and how well it is doing day by day (Scorecard.tsx). Reached from
- * Catch up, the inbox's menu and Settings → Notifications.
+ * For you, the inbox's menu and Settings → Notifications.
  */
 import type * as P from '@dither-chat/protocol';
 import { EXPLORE_REASON } from '@dither-chat/protocol';
@@ -85,8 +85,11 @@ function Line({ l, below }: { l: BoardLine; below: boolean }) {
             </span>
           </span>
         </button>
-        <button class={`btn ghost small model-why-btn ${open ? 'on' : ''}`} aria-expanded={open} data-track={open ? 'why (close)' : 'why'} onClick={() => setOpen(!open)}>
-          Why <Icon name={open ? 'chevronUp' : 'chevronDown'} size={13} />
+        <button type="button" class={`btn ghost small model-why-btn ${open ? 'on' : ''}`} aria-expanded={open} data-track={open ? 'why (close)' : 'why'} onClick={() => setOpen(!open)}>
+          <span class="model-why-caret" aria-hidden="true">
+            {open ? '▾' : '▸'}
+          </span>
+          Why
         </button>
         <Importance score={topImportance(l.items)} title="Importance: the highest among its messages here" />
         <span class="model-marks" title="Marks on its newest message here">
@@ -248,7 +251,7 @@ export function HowItSorts({ onBack }: { onBack?: () => void }) {
             <Icon name={TIER_ICON.push} size={15} /> Alerts
           </h3>
           <p class="muted">
-            Sounded on your phone and notified your desktop{alerts.length ? `: ${plural(alerts.length, 'message')} in ${plural(convs(alerts), 'conversation')}` : ''}. Urgent only. The unread ones count on Catch up,
+            Sounded on your phone and notified your desktop{alerts.length ? `: ${plural(alerts.length, 'message')} in ${plural(convs(alerts), 'conversation')}` : ''}. Urgent only. The unread ones count on the inbox,
             with the unread in Conversations.
           </p>
           {alerts.length === 0 && <p class="muted">Nothing this week.</p>}
@@ -278,7 +281,7 @@ export function HowItSorts({ onBack }: { onBack?: () => void }) {
                 · the {below.length} most important from the last {BELOW_DAYS === 2 ? 'two days' : `${BELOW_DAYS} days`}
               </span>
             </summary>
-            <p class="muted">Not important enough for the list: these stay unread in their chats. If one belonged on it, lower the list's level in Settings.</p>
+            <p class="muted">Not important enough for the list: these stay unread in their chats. Mark one Louder, or adjust How readily it sounds in Settings → Notifications.</p>
             <Lines ms={below} below />
           </details>
         )}
