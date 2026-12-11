@@ -62,7 +62,7 @@ function Talk({ t, network, above, size, under }: { t: FeedTalk; network: P.Netw
   const link = m.feed?.url;
   return (
     <div class="thread-post">
-      <button class="thread-face" onClick={() => openProfile(m.authorId)} aria-label={`${authorName(m.authorId)}'s profile`}>
+      <button class="thread-face" onClick={() => openProfile(m.authorId)} title={`${authorName(m.authorId)}'s profile`} aria-label={`${authorName(m.authorId)}'s profile`}>
         <Avatar id={m.authorId ?? m.id} name={authorName(m.authorId)} url={identityAvatar(m.authorId)} size={size ?? 30} />
       </button>
       <div class="thread-main">
