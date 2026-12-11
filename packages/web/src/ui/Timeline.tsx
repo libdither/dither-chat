@@ -11,6 +11,7 @@ import { callDisplay, clock, dayLabel, fullTime, gap, sameDay, since } from '../
 import { retention } from '../history.ts';
 import { isJumbo, renderMarkdown } from '../markdown.ts';
 import { inviteRef } from '../invites.ts';
+import { nextToolbarIndex } from '../menuKeys.ts';
 import {
   AUTOMATIC,
   AUTOMATIC_HELP,
@@ -1179,6 +1180,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
     <div
       class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''}`}
       id={`m-${m.id}`}
+      tabIndex={hover ? -1 : undefined}
       ref={(el) => void (el && swipeReply.set(el, () => onReply(m)))}
       onClick={onMsgClick}
       {...menuProps}
@@ -1300,19 +1302,19 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         )}
       </div>
       {hover && (
-        <div class="msg-actions" data-track-area="message">
+        <div class="msg-actions" role="toolbar" aria-label="Message actions" data-track-area="message">
           {!mail && <HoverReactions m={m} />}
           {canEdit(m) && (
-            <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" onClick={() => startEditing(m)}>
+            <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" aria-label="Edit" onClick={() => startEditing(m)}>
               <Icon name="pencil" size={14} />
             </button>
           )}
           {canDelete(m) && (
-            <button class="icon-btn small" data-track="delete" data-key="D" title="Delete (Shift+click to force)" onClick={(e) => deleteMessage(m, e.shiftKey)}>
+            <button class="icon-btn small" data-track="delete" data-key="D" title="Delete (Shift+click to force)" aria-label="Delete" onClick={(e) => deleteMessage(m, e.shiftKey)}>
               <Icon name="trash" size={14} />
             </button>
           )}
-          <button class="icon-btn small" data-track="reply" data-key="R" title="Reply" onClick={() => onReply(m)}>
+          <button class="icon-btn small" data-track="reply" data-key="R" title="Reply" aria-label="Reply" onClick={() => onReply(m)}>
             <Icon name="reply" size={15} />
           </button>
           {!m.deleted && m.kind !== 'encrypted' && (
@@ -1519,6 +1521,28 @@ function localDaySpan(ts: number): { start: number; end: number; key: string } {
   const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const end = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
   return { start, end, key: `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` };
+}
+
+function actionBarOf(msg: HTMLElement): HTMLElement | null {
+  for (let c = msg.firstElementChild; c; c = c.nextElementSibling) {
+    if (c instanceof HTMLElement && c.classList.contains('msg-actions')) return c;
+  }
+  return null;
+}
+
+function actionButtons(bar: HTMLElement): HTMLButtonElement[] {
+  return [...bar.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter((b) => !b.hidden);
+}
+
+/** Keeps a single tab stop inside `.msg-actions` (`role="toolbar"`), with ArrowLeft/Right/Home/End moving across buttons. */
+function syncActionBar(bar: HTMLElement, active?: HTMLElement | null) {
+  const btns = actionButtons(bar);
+  if (!btns.length) return;
+  const pick =
+    (active && btns.includes(active as HTMLButtonElement) ? active : null) ??
+    btns.find((b) => b.getAttribute('tabindex') === '0') ??
+    btns[0];
+  for (const b of btns) b.tabIndex = b === pick ? 0 : -1;
 }
 
 /**
@@ -2028,8 +2052,83 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     goTo(el, id);
   };
   useLayoutEffect(flushReveal);
+  const activeMsg = useRef<HTMLElement | null>(null);
+  const syncRoving = () => {
+    const el = scroller.current;
+    if (!el || touchOnly.value) return;
+    const cur = activeMsg.current;
+    if (cur && el.contains(cur) && cur.getAttribute('tabindex') === '0') return;
+    const rows = el.querySelectorAll<HTMLElement>('.msg[id^="m-"][tabindex]');
+    const last = rows[rows.length - 1] ?? null;
+    if (!last) return;
+    if (cur && cur !== last) cur.tabIndex = -1;
+    last.tabIndex = 0;
+    activeMsg.current = last;
+  };
+  useLayoutEffect(syncRoving);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const onFocusIn = (e: FocusEvent) => {
+      if (touchOnly.value) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const msg = target?.closest<HTMLElement>('.msg[id^="m-"][tabindex]');
+      if (!msg) return;
+      if (activeMsg.current && activeMsg.current !== msg) {
+        activeMsg.current.tabIndex = -1;
+        delete activeMsg.current.dataset.msgFocus;
+      }
+      msg.tabIndex = 0;
+      msg.dataset.msgFocus = '';
+      activeMsg.current = msg;
+      const bar = actionBarOf(msg);
+      if (bar) syncActionBar(bar, bar.contains(target) ? target : null);
+    };
+    const onFocusOut = (e: FocusEvent) => {
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const msg = target?.closest<HTMLElement>('.msg[data-msg-focus]');
+      if (!msg) return;
+      const next = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+      if (next && msg.contains(next)) return;
+      delete msg.dataset.msgFocus;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (touchOnly.value || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (!target) return;
+      const bar = target.closest<HTMLElement>('.msg-actions');
+      if (bar) {
+        const btns = actionButtons(bar);
+        const next = nextToolbarIndex(e.key, btns.indexOf(target as HTMLButtonElement), btns.length);
+        if (next === null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        syncActionBar(bar, btns[next]);
+        btns[next].focus();
+        return;
+      }
+      if (!e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && target.matches('.msg[id^="m-"][tabindex]')) {
+        const rows = [...el.querySelectorAll<HTMLElement>('.msg[id^="m-"][tabindex]')];
+        const i = rows.indexOf(target);
+        const nextIdx = e.key === 'ArrowUp' ? i - 1 : i + 1;
+        if (nextIdx >= 0 && nextIdx < rows.length) {
+          e.preventDefault();
+          rows[nextIdx].focus();
+          rows[nextIdx].scrollIntoView({ block: 'nearest' });
+        }
+      }
+    };
+    el.addEventListener('focusin', onFocusIn);
+    el.addEventListener('focusout', onFocusOut);
+    el.addEventListener('keydown', onKeyDown);
+    return () => {
+      el.removeEventListener('focusin', onFocusIn);
+      el.removeEventListener('focusout', onFocusOut);
+      el.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
   const onWindowChange = useRef(() => {});
-  onWindowChange.current = () => (flushSpot(), flushReveal(), flushFocus());
+  onWindowChange.current = () => (flushSpot(), flushReveal(), flushFocus(), syncRoving());
 
   // The browser holds what is in view still while the content changes (scroll anchoring), unless the view is right at
   // the newest end: a pixel above it, a new message came in below the view and stayed out of sight. So while the view
