@@ -10,7 +10,6 @@ import { stateMock } from './fixtures/state.ts';
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
 mock.module('../src/ui/longpress.ts', () => ({ useLongPress: () => ({}) }));
-mock.module('../src/ui/Sheet.tsx', () => ({ Sheet: () => null }));
 const { closeMenu, contextMenu, openMenu } = await import('../src/ui/ContextMenu.tsx');
 
 const spec = (label: string) => ({ label, items: [{ label: 'One', run: () => {} }] });

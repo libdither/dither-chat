@@ -224,6 +224,7 @@ const UNCOVERED: Record<string, string> = {
   'ui/mail/ComposerCard.tsx': 'mail compose needs a mail account',
   'ui/NativeCamera.tsx': 'the native CameraX overlay needs the Android app bridge: scripts/manual/verify-android-camera.ts',
   'ui/Offline.tsx': 'shown only while the hub is out of reach',
+  'ui/panel/Files.tsx': "the phone's Files folder/search subviews live inside the attachment panel (ui/panel/Panel.tsx)",
   'ui/panel/Panel.tsx': "the phone's keyboard panel needs the Android app's keyboard",
   'ui/TheirDay.tsx': "someone's usual day needs an author whose clock is not yours (DITHER_DEMO_SCENARIO=clocks): verify-their-time.ts closes it by Escape and back",
   'ui/Stories.tsx': 'stories: a network that has them',
