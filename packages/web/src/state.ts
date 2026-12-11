@@ -37,7 +37,7 @@ import { convById, holdsMail, isMailPlace, isMailThread, mailPageUrl } from './m
 import { applyCalls, applyVoice, loadCalls } from './ringing.ts';
 import { closeCleared, closeNotifications, readIn, tidyNotifications, trackNotification } from './shade.ts';
 import { sized } from './perf.ts';
-import { dismissToastsWhere, toast, toasts, type Toast } from './toasts.ts';
+import { dismissToastsWhere, toast } from './toasts.ts';
 
 // ------------------------------------------------------------------ data
 
@@ -131,7 +131,7 @@ export const sentHere = new Set<string>();
 /** Who is typing where, live only (typing.ts). */
 export const typing = signal<TypingState>({});
 
-export { toast, toasts, type Toast };
+export { toast };
 
 // ------------------------------------------------------------------ prefs
 

@@ -17,6 +17,7 @@ import { pages, resetSnapshotForTest } from '../src/snapshot.ts';
 import { emptyDb } from '../src/syncmodel.ts';
 import { flush, reactionUsageRev } from '../src/versions.ts';
 import { login } from '../src/login.ts';
+import { dismissToastsWhere } from '../src/toasts.ts';
 
 type StateMod = typeof import('../src/state.ts');
 
@@ -248,7 +249,7 @@ function resetStateStore() {
   state.hubSends.value = { rows: [], offset: 0 };
   state.sentHere.clear();
   state.typing.value = {};
-  state.toasts.value = [];
+  dismissToastsWhere(() => true);
   state.inbox.value = [];
   state.mailTriage.value = [];
   state.catchingUp.value = null;
