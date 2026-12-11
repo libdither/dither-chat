@@ -46,22 +46,29 @@ const menuOf = async (text: string, shot?: string) => {
 /** Click the menu's item with this label, where it has one (the checks after say what did not happen). */
 const pick = (label: string) => p.eval(`[...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent.trim() === ${JSON.stringify(label)})?.click()`);
 const embedsOf = (text: string) => p.eval<number>(`${find(text)}?.querySelectorAll('.embed').length ?? -1`);
+/** Waits for the themed confirm modal, returns its text, clicks its confirm button and waits for it to close. */
+const confirmModal = async () => {
+  await p.until(`!!document.querySelector('.confirm-dialog')`, 6000);
+  const text = await p.eval<string>(`document.querySelector('.confirm-dialog').innerText`);
+  await p.eval(`document.querySelector('.confirm-dialog .confirm-actions .btn:not(.ghost)').click()`);
+  await p.until(`!document.querySelector('.confirm-dialog')`, 6000);
+  return text;
+};
 
 try {
   await p.size(1280, 860);
-  await p.eval(`window.__asked = []; window.confirm = (q) => (window.__asked.push(q), true)`);
 
   // Someone else's, where you moderate.
   await p.goto(`${hub}/#/c/${general}`);
   await p.until(`document.querySelectorAll('.msg').length > 1`, 15000);
-  await p.eval(`window.__asked = []; window.confirm = (q) => (window.__asked.push(q), true)`);
   const theirs = 'the long version';
   check((await embedsOf(theirs)) === 1, "someone else's message shows its embed");
   const modItems = await menuOf(theirs, 'menu-moderator.png');
   check(modItems.includes('Remove Embeds (Moderator)'), "someone else's message offers a moderator's Remove Embeds", modItems);
   await pick('Remove Embeds (Moderator)');
+  const modAsked = await confirmModal();
   await p.until(`${find(theirs)}?.querySelectorAll('.embed').length === 0`, 6000).catch(() => {});
-  check((await embedsOf(theirs)) === 0, 'after a confirm, its embed is gone', await p.eval(`window.__asked`));
+  check((await embedsOf(theirs)) === 0, 'after a confirm, its embed is gone', modAsked);
 
   // Your own on Discord: at once, as Discord's own menu does.
   const mine = 'and the simulator';
@@ -74,15 +81,14 @@ try {
   // Your own on Signal: an edit, after saying so.
   await p.goto(`${hub}/#/c/${alice}`);
   await p.until(`document.querySelectorAll('.msg').length > 1`, 15000);
-  await p.eval(`window.__asked = []; window.confirm = (q) => (window.__asked.push(q), true)`);
   const sig = 'the gym moved its hours';
   check((await embedsOf(sig)) === 1, 'your Signal message shows its link preview');
   const sigItems = await menuOf(sig, 'menu-own-signal.png');
   check(sigItems.includes('Remove Link Preview'), 'it offers Remove Link Preview', sigItems);
   await pick('Remove Link Preview');
+  const asked = await confirmModal();
   await p.until(`${find(sig)}?.querySelectorAll('.embed').length === 0`, 6000).catch(() => {});
-  const asked = await p.eval<string[]>(`window.__asked`);
-  check(asked.some((q) => q.includes('as an edit')), 'it asked first, saying it goes as an edit', asked);
+  check(asked.includes('as an edit'), 'it asked first, saying it goes as an edit', asked);
   check((await embedsOf(sig)) === 0, 'the preview is gone');
   check(await p.eval(`/edited/i.test(${find(sig)}?.textContent ?? '')`), 'and the message shows as edited');
   if (shots) await p.shot(join(shots, 'signal-after.png'));

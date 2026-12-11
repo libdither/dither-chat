@@ -175,10 +175,12 @@ try {
   await p.until(`!!document.querySelector(${JSON.stringify(rowSel)})`, 15000);
   await click(await at(rowSel), 'right');
   await p.until(`[...document.querySelectorAll('.cm .cm-item')].some((e) => e.textContent.includes('Mark As Read'))`, 5000);
+  await p.eval(`window.__confirmModals = 0; new MutationObserver(() => { if (document.querySelector('.confirm-dialog')) window.__confirmModals++; }).observe(document.body, { childList: true, subtree: true })`);
   await click(await at('.cm .cm-item', 'Mark As Read'));
   const read = async () => (await Promise.all([tokens, buttons, spacing].map((t) => hubConv(t.id)))).every((c) => unreadOf(c) === 0 && c.vantages.every((v: any) => !v.mentions));
   check(await until(read, 8000), 'Mark As Read on the row reads every topic of the channel');
-  check(dialogs.length === 0, 'with no confirm', dialogs);
+  const modalCount = await p.eval<number>(`(window.__confirmModals ?? 0) + (document.querySelector('.confirm-dialog') ? 1 : 0)`);
+  check(dialogs.length === 0 && modalCount === 0, 'with no confirm', { dialogs, modalCount });
   await p.until(`!document.querySelector('${rowSel} .row-at') && !document.querySelector('${rowSel} .count') && !document.querySelector('[data-row-key="${row}"] .row-fold')`, 5000);
   check(true, 'the row has no count, no @ and no chevron left');
 } catch (e) {

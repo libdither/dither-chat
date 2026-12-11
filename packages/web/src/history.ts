@@ -5,6 +5,7 @@
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_RETENTION } from '@dither-chat/protocol';
+import { askConfirm } from './confirm.ts';
 import { absorbIdentities, api, connected, eventHooks, toast } from './state.ts';
 
 export const retention = signal<P.RetentionSettings>(DEFAULT_RETENTION);
@@ -73,31 +74,36 @@ export function keeps(r: P.RetentionSettings, what: keyof P.KeepSettings, networ
 }
 
 /** Set (or with null, clear) one source's say. */
-export function setSource(key: string, what: keyof P.KeepSettings, on: boolean | null) {
+export async function setSource(key: string, what: keyof P.KeepSettings, on: boolean | null) {
+  const was = retention.value.sources[key]?.[what];
+  if (was === true && on !== true && (what === 'deleted' || what === 'disappearing') && !(await confirmOff(what))) return;
   const sources = { ...retention.value.sources, [key]: { ...retention.value.sources[key] } };
   if (on === null) delete sources[key][what];
   else sources[key][what] = on;
   if (!Object.keys(sources[key]).length) delete sources[key];
-  const was = retention.value.sources[key]?.[what];
-  if (was === true && on !== true && (what === 'deleted' || what === 'disappearing') && !confirmOff(what)) return Promise.resolve();
   return saveRetention({ sources }, { confirm: true });
 }
 
-const STOPS: Partial<Record<keyof P.RetentionSettings, string>> = {
-  deleted: 'Stop keeping deleted messages? Messages deleted from now on are emptied, as the network asks.',
-  disappearing: 'Stop keeping disappearing messages? Messages whose timer runs out from now on are emptied.',
-  statuses: 'Stop logging statuses?',
-  presence: 'Stop logging presence?',
-  members: 'Stop recording server members?',
-  voice: 'Stop recording who is in voice channels?',
-  profiles: 'Stop collecting profiles? Profiles you open are still kept, as before, and earlier versions stop being added.',
-  adversarial: 'Hide adversarial features? What their switches keep goes on being kept, out of sight. Turn a switch off to stop it.',
+const STOPS: Partial<Record<keyof P.RetentionSettings, { title: string; body: string; confirmLabel: string }>> = {
+  deleted: { title: 'Stop keeping deleted messages?', body: 'Messages deleted from now on are emptied, as the network asks.', confirmLabel: 'Stop keeping' },
+  disappearing: { title: 'Stop keeping disappearing messages?', body: 'Messages whose timer runs out from now on are emptied.', confirmLabel: 'Stop keeping' },
+  statuses: { title: 'Stop logging statuses?', body: 'Status changes will no longer be recorded.', confirmLabel: 'Stop logging' },
+  presence: { title: 'Stop logging presence?', body: 'Presence changes will no longer be recorded.', confirmLabel: 'Stop logging' },
+  members: { title: 'Stop recording server members?', body: 'Server member lists will no longer be recorded.', confirmLabel: 'Stop recording' },
+  voice: { title: 'Stop recording voice channels?', body: 'Who is in voice channels will no longer be recorded.', confirmLabel: 'Stop recording' },
+  profiles: { title: 'Stop collecting profiles?', body: 'Profiles you open are still kept, as before, and earlier versions stop being added.', confirmLabel: 'Stop collecting' },
+  adversarial: { title: 'Hide adversarial features?', body: 'What their switches keep goes on being kept, out of sight. Turn a switch off to stop it.', confirmLabel: 'Hide features' },
 };
 
 /** Asks before turning off a switch that keeps or shows kept things. What was kept stays either way. */
-export function confirmOff(what: keyof P.RetentionSettings): boolean {
+export async function confirmOff(what: keyof P.RetentionSettings): Promise<boolean> {
   const q = STOPS[what];
-  return !q || confirm(`${q}\n\nWhat was kept already stays, until you forget it under Message history.`);
+  if (!q) return true;
+  return askConfirm({
+    title: q.title,
+    body: `${q.body}\n\nWhat was kept already stays, until you forget it under Message history.`,
+    confirmLabel: q.confirmLabel,
+  });
 }
 
 /** One chat's say on showing kept deleted and disappeared messages; null goes back to the default. */

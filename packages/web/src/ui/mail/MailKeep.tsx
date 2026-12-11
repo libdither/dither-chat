@@ -6,6 +6,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
+import { askConfirm } from '../../confirm.ts';
 import { api, db, mailRev, toast } from '../../state.ts';
 
 const STATE_LABEL: Record<P.MailKeepView['state'], string> = { running: 'Running', idle: 'Up to date', paused: 'Paused', disk: 'Disk guard', stopped: 'Stopped', waiting: 'Waiting', offline: 'Offline', off: 'Not kept' };
@@ -44,8 +45,17 @@ function KeepRow({ a, reload }: { a: P.MailKeepView; reload: () => void }) {
       setBusy(false);
     }
   };
-  const toggle = (keep: boolean) => {
-    if (!keep && !confirm(`Stop keeping all of ${name}'s mail? What is here stays until the hub's caches need the room.`)) return;
+  const toggle = async (keep: boolean) => {
+    if (
+      !keep &&
+      !(await askConfirm({
+        title: 'Stop keeping all mail?',
+        body: `Stop keeping all of ${name}'s mail? What is here stays until the hub's caches need the room.`,
+        confirmLabel: 'Stop keeping',
+        danger: true,
+      }))
+    )
+      return;
     void change({ keep }, keep ? 'keep it' : 'stop keeping it');
   };
   const total = a.messages.total;
@@ -96,7 +106,17 @@ function KeepRow({ a, reload }: { a: P.MailKeepView; reload: () => void }) {
       )}
       <div class="job-controls">
         <label class="toggle-row keep-toggle">
-          <input type="checkbox" checked={a.keep} disabled={busy} onChange={(e) => toggle((e.target as HTMLInputElement).checked)} />
+          <input
+            type="checkbox"
+            checked={a.keep}
+            disabled={busy}
+            onChange={(e) => {
+              const el = e.currentTarget;
+              const next = el.checked;
+              el.checked = a.keep;
+              void toggle(next);
+            }}
+          />
           <span>
             <b>Keep all mail</b>
           </span>

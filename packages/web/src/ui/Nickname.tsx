@@ -8,6 +8,7 @@ import type * as P from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import { accountName } from '../chatroutes.ts';
 import { netName } from '../model.ts';
+import { askPrompt } from '../confirm.ts';
 import { api, isSelfIdentity, toast } from '../state.ts';
 import type { MenuEntry } from './ContextMenu.tsx';
 
@@ -40,8 +41,13 @@ export const nicknamable = (i: P.IdentityView | null | undefined): i is P.Identi
 export function nicknameEntries(i: P.IdentityView | null | undefined, edit?: () => void): MenuEntry[] {
   if (!nicknamable(i)) return [];
   const ask = () => {
-    const v = prompt(`Nickname for ${ownName(i)} on ${netName(i.network)} (only you see it)`, i.nickname ?? '');
-    if (v !== null) void saveNickname(i.id, v);
+    void askPrompt({
+      title: `Nickname for ${ownName(i)}`,
+      body: `Only you see this nickname on ${netName(i.network)}. Leave empty to clear.`,
+      initial: i.nickname ?? '',
+      placeholder: ownName(i),
+      confirmLabel: 'Save nickname',
+    }).then((v) => v !== null && void saveNickname(i.id, v));
   };
   return [
     { label: i.nickname ? 'Change Nickname…' : 'Set Nickname…', icon: 'pencil', run: edit ?? ask },

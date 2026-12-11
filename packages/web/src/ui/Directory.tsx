@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ago } from '../format.ts';
 import { directoryNetworks } from '../directory.ts';
 import { activityOfSpace, allCommunities, categoriesOf, convsUnder, convTitle, folderConvs, kindLabel, memberOf, netName, placePref, railEntries, spaceUnread, sumUnread, unreadOf, visibleConv, type RailEntry } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, go, metaRev, pref, rev, setPrefs, toast, type DirectorySort } from '../state.ts';
 import { memo, sameProps } from './memo.ts';
 import { AccountChip, Avatar, Count, Empty, Modal, NetBadge } from './bits.tsx';
@@ -351,14 +352,21 @@ function ManageCategories({ onClose }: { onClose: () => void }) {
     });
   };
   const remove = (c: P.CategoryView) => {
-    if (!confirm(`Delete “${c.name}”?`)) return;
-    void withBusy(c.id, async () => {
-      try {
-        await api(`/api/categories/${c.id}`, { method: 'DELETE' });
-        toast({ kind: 'info', title: 'Category deleted', body: c.name }, 3000);
-      } catch (e) {
-        toast({ kind: 'error', title: 'Could not delete', body: (e as Error).message });
-      }
+    void askConfirm({
+      title: `Delete “${c.name}”?`,
+      body: 'Places will no longer be scored for this category.',
+      confirmLabel: 'Delete category',
+      danger: true,
+    }).then((ok) => {
+      if (!ok) return;
+      void withBusy(c.id, async () => {
+        try {
+          await api(`/api/categories/${c.id}`, { method: 'DELETE' });
+          toast({ kind: 'info', title: 'Category deleted', body: c.name }, 3000);
+        } catch (e) {
+          toast({ kind: 'error', title: 'Could not delete', body: (e as Error).message });
+        }
+      });
     });
   };
   const add = async () => {

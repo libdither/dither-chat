@@ -91,7 +91,10 @@ try {
   check(true, 'Resume takes it back');
 
   // Off (it asks first), then on again.
-  await p.eval(`window.confirm = () => true; document.querySelector('[data-mail-keep="${id}"] .keep-toggle input').click()`);
+  await p.eval(`document.querySelector('[data-mail-keep="${id}"] .keep-toggle input').click()`);
+  await p.until(`!!document.querySelector('.confirm-dialog')`, 5000);
+  await p.eval(`document.querySelector('.confirm-dialog .confirm-actions .btn:not(.ghost)').click()`);
+  await p.until(`!document.querySelector('.confirm-dialog')`, 5000);
   await p.until(`/Not kept/.test(document.querySelector('[data-mail-keep="${id}"] .job-pill').textContent)`, 8000);
   check(/A year of mail/.test((await texts(`[data-mail-keep="${id}"] .job-line`)).join(' ')), 'off: a year of mail, as before');
   await p.eval(`document.querySelector('[data-mail-keep="${id}"] .keep-toggle input').click()`);

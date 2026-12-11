@@ -11,12 +11,12 @@ import { db, hub, resetStateMock, stateMock, toasted } from './fixtures/state.ts
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
 
+const { activeDialog, settleDialog } = await import('../src/confirm.ts');
 const { changed, flush } = await import('../src/versions.ts');
 const { DirectoryPane } = await import('../src/ui/Directory.tsx');
 
 let dom: DomEnv;
 let calls: { path: string; method?: string; body?: unknown }[];
-let realConfirm: typeof globalThis.confirm;
 
 function makeSpace(id: string, network: P.Network, name: string, extra: Partial<P.SpaceView> = {}): P.SpaceView {
   return {
@@ -59,8 +59,6 @@ beforeEach(() => {
   dom = createDom('http://localhost/#/directory');
   resetStateMock();
   calls = [];
-  realConfirm = globalThis.confirm;
-  globalThis.confirm = () => true;
   hub.answer = async (path, opts) => {
     calls.push({ path, method: opts?.method, body: opts?.body });
     if (path === '/api/directory/stats') return { week: {}, mine: {} };
@@ -71,7 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  globalThis.confirm = realConfirm;
+  while (activeDialog.value) settleDialog(false);
   resetStateMock();
   changed('meta');
   flush();
@@ -283,6 +281,9 @@ describe('ManageCategories modal', () => {
     // Delete category
     const delBtn = dom.document.body.querySelector('button[aria-label="Delete Work"]') as HTMLButtonElement;
     delBtn.click();
+    await dom.flush();
+    expect(activeDialog.value?.title).toBe('Delete “Work”?');
+    settleDialog(true);
     await dom.flush();
     expect(calls).toContainEqual({ path: '/api/categories/cat_2', method: 'DELETE', body: undefined });
     expect(toasted).toContainEqual({ kind: 'info', title: 'Category deleted', body: 'Work' });
