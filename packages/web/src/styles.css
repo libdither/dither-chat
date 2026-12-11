@@ -302,9 +302,6 @@
         padding-top: calc(10px + env(safe-area-inset-top));
         border-right: none;
       }
-    .app > .rail .rail-foot {
-        display: none;
-      }
     .app > .sidebar {
         position: absolute;
         top: 0;
@@ -949,6 +946,15 @@
     gap: 4px;
     min-width: 0;
   }
+  /* Single-line titles end in an ellipsis: as a block, not a flex box, whose bare text is cut mid-letter. */
+  .conv-row:not(.place-row) .row-title {
+    display: block;
+  }
+  .row-title .row-kind {
+    display: inline-block;
+    vertical-align: -2px;
+    margin-right: 4px;
+  }
   .row.muted .row-title {
     color: var(--text-dim);
     font-weight: 500;
@@ -978,7 +984,9 @@
     align-items: center;
     gap: 6px;
   }
+  /* Block so text-overflow: ellipsis truncates cleanly instead of hard-clipping mid-glyph inside a flex container. */
   .row-preview {
+    display: block;
     flex: 1;
     min-width: 0;
     font-size: 12.5px;
@@ -986,9 +994,11 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    display: flex;
-    align-items: center;
-    gap: 4px;
+  }
+  .row-preview .net-glyph {
+    display: inline-block;
+    vertical-align: -1px;
+    margin-right: 4px;
   }
   .row.unread .row-preview {
     color: var(--text-dim);
@@ -1126,16 +1136,10 @@
     font-weight: 600;
     color: var(--accent);
   }
-  /* The chance it needs a reply (docs/inbox.md "Needs a reply"), faint after the age: from data-p, no element. */
-  .row-owed[data-p]::after {
-    content: attr(data-p);
-    font-weight: 400;
-    opacity: 0.7;
-  }
   /* Reply marks on a row (ui/ReplyMark.tsx, docs/inbox.md "Marks"): the ↩ is a button beside the row's own, laid
      exactly over the ↩ the row draws at the end of its bottom line. Hovered, it shows ✕ ("No reply needed"); on a row
-     without one, a faint ↩ shows there while the pointer is on the row ("Reply needed"). On a phone the row swipes left
-     over what it will do. */
+     without one, a faint ↩ shows there while the pointer is on the row ("Reply needed"). On a phone or touch screen,
+     an owed row's ↩ is a separate finger-sized button beside the row. */
   .inbox-row {
     position: relative;
     border-radius: var(--radius);
@@ -1211,14 +1215,71 @@
     background: var(--bg-raised);
   }
   @media (hover: none) and (pointer: coarse) {
-    /* Touch: the button lies unseen over the ↩ the row draws, so a tap on the ↩ takes it off. A row without one has no
-         Reply needed here: a left swipe on the list is the pager's, bringing back the page peeking at the edge. */
+    /* Touch-only: keep unset Reply needed buttons visually hidden and untappable while preserving screen-reader and
+       keyboard (:focus-visible) access; narrow desktop viewports (<= 820px) keep normal hover/focus behavior. */
     .inbox-row.can-need > .row-mark:not(:focus-visible) {
         width: 1px;
         height: 1px;
         padding: 0;
         overflow: hidden;
         clip-path: inset(50%);
+        pointer-events: none;
+      }
+  }
+  @media (max-width: 820px), (hover: none) and (pointer: coarse) {
+    /* Phone / touch: owed rows get a separated, finger-sized button beside the row so tapping the conversation never
+       mis-taps "No reply needed". */
+    .inbox-row.owes {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+    .inbox-row.owes > .row {
+        width: auto;
+        flex: 1;
+        min-width: 0;
+        padding-right: 4px;
+      }
+    .inbox-row.owes > .row .row-owed {
+        display: none;
+      }
+    .inbox-row.owes > .row-mark {
+        position: static;
+        flex: none;
+        min-width: 44px;
+        min-height: 40px;
+        height: auto;
+        padding: 0 8px;
+        justify-content: center;
+        border-radius: var(--radius);
+        opacity: 1;
+        white-space: nowrap;
+        background: color-mix(in oklab, var(--accent) 12%, transparent);
+        border: 1px solid color-mix(in oklab, var(--accent) 24%, transparent);
+      }
+    .inbox-row.owes > .row-mark:is(:hover, :focus-visible) {
+        background: color-mix(in oklab, var(--accent) 18%, transparent);
+        box-shadow: none;
+      }
+    .inbox-row.owes > .row-mark:is(:hover, :focus-visible)::before {
+        display: none;
+      }
+    .inbox-row.owes > .row-mark:active {
+        background: color-mix(in oklab, var(--accent) 24%, transparent);
+      }
+    .inbox-row.owes:has(> .row-fold) > .row .row-top {
+        padding-right: 0;
+      }
+    .inbox-row.owes:has(> .row-fold) > .row-fold {
+        position: relative;
+        top: auto;
+        right: auto;
+        flex: none;
+        width: 34px;
+        height: 40px;
+      }
+    .inbox-row.owes:has(> .row-fold) > .row-fold::after {
+        content: none;
       }
   }
   /* A channel's threads as one row (docs/inbox.md "One row per channel"): a chevron beside the row's own button, at the
@@ -1241,10 +1302,6 @@
   }
   .inbox-row:has(> .row-fold) > .row .row-top {
     padding-right: 22px;
-  }
-  /* The topic's name and its message as one line of text, cut at its end. */
-  .channel-row .row-preview {
-    display: block;
   }
   .channel-row .row-subject {
     color: var(--text-dim);
@@ -5589,6 +5646,10 @@
    underneath; the page you are on is a card over them (.center) that slides right to show them, and left
    to show the details panel. Pager.ts moves it with the finger; these are where it rests. */
   @media (max-width: 820px) {
+    .app > .rail .rail-foot,
+    .app > .rail .rail-tab {
+        display: none;
+      }
     .tab {
         flex: 1;
         display: flex;
@@ -5614,7 +5675,7 @@
         position: absolute;
         top: -5px;
         left: 14px;
-        min-width: 18px;
+        min-width: 20px;
         height: 18px;
         padding: 0 5px;
         border-radius: 9px;
@@ -5623,7 +5684,11 @@
         color: #fff;
         font-size: 10.5px;
         font-weight: 700;
-        line-height: 14px;
+        line-height: 1;
+        white-space: nowrap;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         text-align: center;
         box-sizing: border-box;
       }
@@ -8720,12 +8785,6 @@
     line-height: 1.4;
     color: var(--text-faint);
     white-space: normal;
-  }
-  /* Single-line row text ends in an ellipsis: as a block, not a flex box, whose bare text is cut mid-letter. */
-  .mail-row .row-preview,
-  .inbox-mail-row .row-preview,
-  .inbox-mail-row .row-title {
-    display: block;
   }
   .mail-acc-dot {
     display: inline-block;
