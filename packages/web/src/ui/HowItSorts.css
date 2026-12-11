@@ -21,8 +21,8 @@
   .model-line-row {
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding-right: 6px;
+    gap: 6px;
+    padding-right: 8px;
   }
   .model-line-main {
     flex: 1;
@@ -80,12 +80,31 @@
     width: 7px;
     height: 7px;
   }
-  .model-why-btn {
+  .btn.small.model-why-btn {
     flex: none;
+    border-color: var(--border-soft);
+    border-radius: var(--radius-sm);
+    padding: 4px 10px 4px 8px;
+    gap: 4px;
+    color: var(--text-dim);
   }
-  .model-why-btn.on {
+  .btn.small.model-why-btn:hover {
+    border-color: var(--border);
+    color: var(--text);
+  }
+  .btn.small.model-why-btn.on {
     color: var(--text);
     background: var(--bg-hover);
+    border-color: var(--border);
+  }
+  .model-why-caret {
+    font-size: 11px;
+    line-height: 1;
+    color: var(--text-faint);
+  }
+  .model-why-btn:hover .model-why-caret,
+  .model-why-btn.on .model-why-caret {
+    color: currentColor;
   }
   .model-marks {
     flex: none;

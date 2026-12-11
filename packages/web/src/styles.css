@@ -7760,7 +7760,14 @@
   }
   .mark-toggles.small {
     flex-wrap: nowrap;
-    gap: 2px;
+    gap: 1px;
+    padding: 2px;
+    border: 1px solid var(--border-soft);
+    border-radius: 9px;
+    background: var(--bg-center);
+  }
+  .mark-toggles.small .icon-btn.small {
+    border-radius: 6px;
   }
   .mark-toggles .icon-btn.on {
     color: var(--accent);

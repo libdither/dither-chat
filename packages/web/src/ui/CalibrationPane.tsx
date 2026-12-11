@@ -371,28 +371,31 @@ function Acts({ it, st, past }: { it: P.CalItem; st: Local; past: boolean }) {
   const before = past ? it.p : (st.before ?? it.p);
   const shown = after ?? before;
   return (
-    <div class={`cal-acts${after ? ' cal-answered' : ''}`} role="group" aria-label="Sound, Show or Inbox">
-      {CAL_ANSWERS.map((a, i) => {
-        const inner = (
-          <>
-            <span class="cal-lab">{CAL_ANSWER_NAME[a]}</span>
-            <Bar p={shown[i]} u={it.u[i]} old={after ? before[i] : undefined} />
-            {it.you === a && <span class="cal-you">▲</span>}
-          </>
-        );
-        const cls = `cal-act${it.did === a ? ' cal-did' : ''}${mine === a ? ' cal-chosen' : ''}`;
-        const title = `${CAL_ANSWER_NAME[a]}: it gave ${Math.round(before[i] * 100)}%${after ? `, now ${Math.round(after[i] * 100)}%` : ''}${it.did === a ? '; what it did' : ''}${it.you === a ? '; what you did' : ''}`;
-        return past ? (
-          <span class={cls} title={title} data-answer={a}>
-            {inner}
-          </span>
-        ) : (
-          <button class={cls} title={title} data-answer={a} data-track={`calibration answer ${a}`} onClick={() => void answerIt(it, a)}>
-            {inner}
-          </button>
-        );
-      })}
-    </div>
+    <>
+      {!past && <div class="cal-prompt">How should this have arrived?</div>}
+      <div class={`cal-acts${after ? ' cal-answered' : ''}`} role="group" aria-label={past ? 'Sound, Show or Inbox' : 'How should this have arrived?'}>
+        {CAL_ANSWERS.map((a, i) => {
+          const inner = (
+            <>
+              <span class="cal-lab">{CAL_ANSWER_NAME[a]}</span>
+              <Bar p={shown[i]} u={it.u[i]} old={after ? before[i] : undefined} />
+              {it.you === a && <span class="cal-you">▲</span>}
+            </>
+          );
+          const cls = `cal-act${it.did === a ? ' cal-did' : ''}${mine === a ? ' cal-chosen' : ''}`;
+          const title = `${CAL_ANSWER_NAME[a]}: it gave ${Math.round(before[i] * 100)}%${after ? `, now ${Math.round(after[i] * 100)}%` : ''}${it.did === a ? '; what it did' : ''}${it.you === a ? '; what you did' : ''}`;
+          return past ? (
+            <span class={cls} title={title} data-answer={a}>
+              {inner}
+            </span>
+          ) : (
+            <button type="button" class={cls} title={title} aria-pressed={mine === a} data-answer={a} data-track={`calibration answer ${a}`} onClick={() => void answerIt(it, a)}>
+              {inner}
+            </button>
+          );
+        })}
+      </div>
+    </>
   );
 }
 

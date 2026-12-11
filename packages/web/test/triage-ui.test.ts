@@ -1,0 +1,110 @@
+/**
+ * How it sorts copy & disclosure/vote controls (HowItSorts.tsx, HowItSorts.css, Marks.tsx) and Notification
+ * calibration choice affordances (CalibrationPane.tsx, calibration.css).
+ */
+import { expect, mock, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import type * as P from '@dither-chat/protocol';
+import type { VNode } from 'preact';
+import { stateMock } from './fixtures/state.ts';
+
+mock.module('../src/state.ts', stateMock);
+
+const { MarkToggles } = await import('../src/ui/Marks.tsx');
+
+const triage = (decision: P.TriageDecision, marks?: P.TriageMarks): P.TriageView => ({
+  decision,
+  score: 0.5,
+  reasons: [],
+  decidedBy: 'model',
+  feedback: null,
+  ...(marks ? { marks } : {}),
+});
+
+/** Collect every VNode of a given intrinsic tag in a Preact tree. */
+function findTags(node: unknown, tag: string, out: VNode<Record<string, any>>[] = []): VNode<Record<string, any>>[] {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const c of node) findTags(c, tag, out);
+    return out;
+  }
+  const v = node as VNode<Record<string, any>>;
+  if (v.type === tag) out.push(v);
+  if (v.props && 'children' in v.props) findTags(v.props.children, tag, out);
+  return out;
+}
+
+test('MarkToggles renders unified grouped Louder/Quieter buttons across chat, mail, and notices', () => {
+  const cases: { id: string; decision: P.TriageDecision; marks?: P.TriageMarks; pressed: [boolean, boolean] }[] = [
+    { id: 'msg_1', decision: 'quiet', pressed: [false, false] },
+    { id: 'msg_2', decision: 'digest', marks: { alert: true }, pressed: [true, false] },
+    { id: 'mml_1', decision: 'digest', marks: { less: true }, pressed: [false, true] },
+    { id: 'not_1', decision: 'push', marks: { alert: false }, pressed: [false, true] },
+  ];
+
+  for (const c of cases) {
+    const tree = MarkToggles({ m: { id: c.id, triage: triage(c.decision, c.marks) }, small: true }) as VNode<Record<string, any>>;
+    expect(tree.props.role).toBe('group');
+    expect(tree.props['aria-label']).toBe('Louder or quieter');
+    expect(tree.props.class).toContain('mark-toggles');
+    expect(tree.props.class).toContain('small');
+
+    const btns = findTags(tree, 'button');
+    expect(btns.map((b) => [b.props.type, b.props['data-mark'], b.props['aria-label'], b.props['aria-pressed']])).toEqual([
+      ['button', 'louder', 'Louder', c.pressed[0]],
+      ['button', 'quieter', 'Quieter', c.pressed[1]],
+    ]);
+  }
+});
+
+test('How it sorts copy stays unified on Louder/Quieter and distinguishes Why from vote chevrons', () => {
+  const src = readFileSync(new URL('../src/ui/HowItSorts.tsx', import.meta.url), 'utf8');
+  expect(src).not.toContain('Catch up');
+  expect(src).not.toContain('Less like this');
+  expect(src).not.toContain("lower the list's level");
+  expect(src).not.toContain('the bell says it should have alerted');
+  expect(src).toContain('Use Louder and Quieter on any line to teach future decisions');
+  expect(src).toContain('The unread ones count on the inbox');
+  expect(src).toContain('How readily it sounds in Settings → Notifications');
+  expect(src).toContain('model-why-caret');
+
+  const whyStart = src.indexOf('model-why-btn');
+  const whyBtn = src.slice(src.lastIndexOf('<button', whyStart), src.indexOf('</button>', whyStart));
+  expect(whyBtn).toContain('type="button"');
+  expect(whyBtn).not.toContain('chevron');
+
+  const css = readFileSync(new URL('../src/ui/HowItSorts.css', import.meta.url), 'utf8');
+  expect(css).toContain('.btn.small.model-why-btn');
+  expect(css).toContain('.model-why-caret');
+  expect(css).toContain('border-radius: var(--radius-sm)');
+  expect(css).not.toContain('999px');
+});
+
+test('Calibration choice buttons show an interactive prompt, pressed state, and framed CSS rules', () => {
+  const tsx = readFileSync(new URL('../src/ui/CalibrationPane.tsx', import.meta.url), 'utf8');
+  expect(tsx).toContain('How should this have arrived?');
+  expect(tsx).toContain('class="cal-prompt"');
+  expect(tsx).toContain('type="button"');
+  expect(tsx).toContain('aria-pressed={mine === a}');
+  expect(tsx).toContain("aria-label={past ? 'Sound, Show or Inbox' : 'How should this have arrived?'}");
+
+  const css = readFileSync(new URL('../src/ui/calibration.css', import.meta.url), 'utf8');
+  expect(css).toContain('.cal-prompt');
+  expect(css).toContain('button.cal-act:hover');
+  expect(css).toContain('button.cal-act:active');
+  expect(css).toContain('button.cal-act:focus-visible');
+  expect(css).toContain('.cal-answered button.cal-act:not(.cal-chosen)');
+  expect(css).not.toContain('999px');
+
+  // Every block in calibration.css closes cleanly.
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, '""');
+  let depth = 0;
+  for (const ch of stripped) {
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      expect(depth).toBeGreaterThanOrEqual(0);
+    }
+  }
+  expect(depth).toBe(0);
+});
