@@ -57,7 +57,6 @@ import { MailComposerLazy } from './mail/lazy.tsx';
 import { WhyFollowUpLazy } from './LoudnessLazy.tsx';
 import { toInboxChip } from './MailLists.tsx';
 import { convById, isMailPlace } from '../mail/chats.ts';
-import { RequestsPane } from './Requests.tsx';
 import { NoticesPaneLazy } from './Notices.tsx';
 import { CalibrationPaneLazy } from './Calibration.tsx';
 import { CalendarPane } from './calendar/CalendarPane.tsx';
@@ -76,6 +75,7 @@ const DirectoryPane = lazyPane(() => import('./Directory.tsx').then((m) => m.Dir
 const HowItSorts = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.HowItSorts), 'How it sorts');
 const AttentionPaneLazy = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.AttentionPaneLazy), 'Your attention');
 const ApprovalChatPaneLazy = lazyPane(() => import('./ApprovalChatPane.tsx').then((m) => m.ApprovalChatPane), 'approvals');
+const RequestsPaneLazy = lazyPane(() => import('./RequestsPane.tsx').then((m) => m.RequestsPane), 'Requests');
 // Layers over the app that draw nothing until they are opened: the picture and file viewer, the index dialog.
 const Viewer = lazyPane(() => import('./Viewer.tsx').then((m) => m.Viewer), 'the viewer', { layer: true });
 const IndexDialog = lazyPane(() => import('./Indexing.tsx').then((m) => m.IndexLayer), 'indexing', { layer: true });
@@ -147,7 +147,7 @@ function centerFor(r: Route, back: () => void): { pane: any; detail?: { kind: 'c
     case 'search':
       return r.conv ? { pane: <ConversationPane convId={r.conv} focus={r.msg} onBack={back} />, detail: convDetail(r.conv) } : { pane: <SearchPane q={r.q} onBack={isPage(r) ? back : undefined} /> };
     case 'requests':
-      return { pane: <RequestsPane focus={r.request} onBack={back} /> };
+      return { pane: <RequestsPaneLazy focus={r.request} onBack={back} /> };
     case 'notices':
       return { pane: <NoticesPaneLazy focus={r.notice} onBack={back} /> };
     case 'calibration':

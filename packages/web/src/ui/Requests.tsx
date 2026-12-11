@@ -10,15 +10,14 @@ import { RELATIONSHIP_LABEL, REMOVE_LABEL } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { ACTION_LABEL } from '../add.ts';
 import { identityPeer } from '../direct.ts';
-import { ago } from '../format.ts';
 import { directsOf, identityName, netName } from '../model.ts';
 import { CONNECTION_KINDS, CONNECTION_TITLE, connectionLine, linkKind, linksLine, type Connection } from '../connections.ts';
-import { accountLine, ANSWER_LABEL, approverNotice, canRemove, FOLLOW_NETWORKS, groupRequests, linkRows, linkSinceLine, messageRequestNote, nameMatches, relation, removeNote, removeQuestion, requestLine, requestsRow, sentence, waitingOnYou, sortLinkRows, talkedLine, targetMembers, type ApproverNotice, type LinkSort } from '../requests.ts';
+import { accountLine, ANSWER_LABEL, canRemove, FOLLOW_NETWORKS, linkRows, linkSinceLine, messageRequestNote, nameMatches, relation, removeNote, removeQuestion, requestLine, sentence, sortLinkRows, talkedLine, type LinkSort } from '../requests.ts';
+import { noteRequestResolved } from '../requestfeed.ts';
 import { absorbIdentities, api, applyEvents, db, editing, go, metaRev, openDirect, openProfile, rev, toast } from '../state.ts';
 import { LiveView } from './Accounts.tsx';
-import { Avatar, Empty, Menu, Modal, NetBadge, NetGlyph } from './bits.tsx';
+import { Avatar, Menu, Modal, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
-import { HeadOrb } from './Offline.tsx';
 import { contextMenu, groups, openMenu, useMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
 import { identityMenu, personMenu } from './menus.tsx';
 import { CheckFirst, ConfirmFirst } from './NewMessage.tsx';
@@ -33,7 +32,10 @@ import { Loading } from './Loader.tsx';
 async function answerRequest(r: P.RequestView, answer: P.RequestAnswer, confirm = false): Promise<P.AddResultView> {
   const res = await api<P.AddResultView>(`/api/requests/${encodeURIComponent(r.id)}`, { body: { answer, ...(confirm ? { confirm: true } : {}) } });
   const events: P.ClientEvent[] = res.conversation ? [{ t: 'conversation', conversation: res.conversation }] : [];
-  if (!res.check && !res.confirm) events.push({ t: 'requests', requests: db.requests.filter((x) => x.id !== r.id) });
+  if (!res.check && !res.confirm) {
+    events.push({ t: 'requests', requests: db.requests.filter((x) => x.id !== r.id) });
+    noteRequestResolved(r, answer === 'accept' ? 'accepted' : answer === 'decline' ? 'declined' : 'blocked');
+  }
   if (events.length) applyEvents(events);
   return res;
 }
@@ -71,179 +73,13 @@ function landOn(res: P.AddResultView): boolean {
 }
 
 /**
- * The inbox's row for what waits on you: how many, and from whom. Silent: it counts on no badge. Not one of the
- * ranked rows (`data-row`): it stays at the top.
- */
-export function RequestsRow() {
-  const row = requestsRow(db.requests, (id) => (id ? identityName(id) : 'Someone'));
-  if (!row) return null;
-  return (
-    <button class="row requests-row" data-track="requests row" onClick={() => go({ view: 'requests' })} title="Friend requests, invites and message requests waiting on you">
-      <span class="row-avatar">
-        <span class="requests-icon">
-          <Icon name="userPlus" size={18} />
-        </span>
-      </span>
-      <span class="row-main">
-        <span class="row-top">
-          <span class="row-title">
-            Requests {row.count > 0 && <span class="requests-count">{row.count}</span>}
-          </span>
-          <span class="row-time">{ago(row.lastAt)}</span>
-        </span>
-        <span class="row-bottom">
-          <span class="row-preview">
-            {row.names.join(', ')}
-            {row.count > row.names.length ? '…' : ''}
-            {row.spam ? `${row.names.length ? ' · ' : ''}${row.spam} filed as spam` : ''}
-          </span>
-        </span>
-      </span>
-    </button>
-  );
-}
-
-export function RequestsPane({ focus, onBack }: { focus?: string; onBack?: () => void }) {
-  rev.value;
-  const groups = groupRequests(db.requests);
-  const count = waitingOnYou(db.requests).length;
-  useEffect(() => {
-    if (focus) document.querySelector(`[data-request="${CSS.escape(focus)}"]`)?.scrollIntoView({ block: 'center' });
-  }, [focus, count > 0]);
-  return (
-    <section class="pane requests-pane" aria-label="Requests">
-      <header class="conv-head">
-        {onBack && (
-          <button class="icon-btn back" data-track="pager: back button" onClick={onBack} aria-label="Back">
-            <Icon name="back" />
-          </button>
-        )}
-        <span class="conv-head-icon requests-icon">
-          <Icon name="userPlus" size={18} />
-        </span>
-        <div class="conv-head-text">
-          <h2>Requests</h2>
-          <div class="conv-head-sub">
-            <span class="muted-label">{count ? `${count} waiting on you` : 'Nothing waiting on you'}</span>
-          </div>
-        </div>
-        <HeadOrb />
-      </header>
-      <div class="requests-scroll">
-        {!count && (
-          <Empty icon="check" title="Nothing waiting on you">
-            When someone asks to be friends, invites you somewhere or writes to you without being a contact, it waits here.
-          </Empty>
-        )}
-        {groups.map((g) => (
-          <section class="requests-group" data-kind={g.kind}>
-            <h3>
-              {g.title} <span class="section-count">{g.requests.length}</span>
-            </h3>
-            {g.forOthers && <p class="set-help requests-others-note">Asked in groups you’re in. Their moderators answer these, not you.</p>}
-            {g.requests.map((r) => (
-              <RequestCard key={r.id} r={r} focused={r.id === focus} />
-            ))}
-          </section>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function RequestCard({ r, focused }: { r: P.RequestView; focused: boolean }) {
-  const who = r.from ? db.identities.get(r.from) : undefined;
-  const name = r.from ? identityName(r.from) : 'Someone';
-  const account = db.accounts.get(r.accountId);
-  const conv = r.kind === 'message' && r.target?.kind === 'conversation' && r.target.id ? db.conversations.get(r.target.id) : undefined;
-  const members = targetMembers(r);
-  const said = conv?.lastMessage?.text?.trim();
-  return (
-    <article class={`request-card ${focused ? 'focused' : ''} ${r.warning ? 'warned' : ''}`} data-request={r.id} data-kind={r.kind} data-network={r.network}>
-      <div class="request-head">
-        <button class="request-avatar" onClick={() => openProfile(r.from)} disabled={!r.from} aria-label={`${name}'s profile`} title={`${name}'s profile`}>
-          <Avatar id={who?.id ?? r.id} name={name} url={who?.avatar} size={44} network={r.network} />
-        </button>
-        <div class="request-text">
-          <div class="request-title">
-            <button class="link-btn request-name" onClick={() => openProfile(r.from)} disabled={!r.from}>
-              {name}
-            </button>{' '}
-            {requestLine(r)}
-          </div>
-          <small class="request-meta">
-            {members && <span>{members} · </span>}
-            <span class="request-to">
-              {account && <span class="acc-dot" style={{ background: account.color }} />}
-              {accountLine(r.network, account?.label, r.kind === 'join' ? 'on' : 'to')}
-            </span>{' '}
-            · <time>{ago(r.ts)}</time>
-          </small>
-          {who?.handle && <small class="request-handle">{who.handle}</small>}
-        </div>
-      </div>
-      {r.kind === 'join' && <JoinApproverNote notice={approverNotice(r)} />}
-      {r.kind === 'message' && (
-        <>
-          {said && <p class="request-said">“{said.length > 280 ? `${said.slice(0, 280)}…` : said}”</p>}
-          <p class="set-help request-note">
-            <Icon name="eyeOff" size={13} />
-            <span>{messageRequestNote(r.network, name)}</span>
-          </p>
-          {conv && (
-            <button class="btn ghost small request-read" onClick={() => go({ view: 'inbox', conv: conv.id })}>
-              <Icon name="eye" size={13} /> Read what they wrote
-            </button>
-          )}
-        </>
-      )}
-      {!r.forOthers && <Answers r={r} name={name} message={r.kind === 'friend' || r.kind === 'follow'} />}
-    </article>
-  );
-}
-
-function JoinApproverNote({ notice }: { notice: ApproverNotice | null }) {
-  if (!notice) return null;
-  if (notice.kind === 'only') {
-    return (
-      <p class="set-help request-note">
-        <Icon name="users" size={13} />
-        <span>{notice.text}</span>
-      </p>
-    );
-  }
-  const items: (string | { id: string; name: string })[] = notice.ids.map((id) => ({ id, name: identityName(id) }));
-  if (notice.overflow > 0) items.push(`${notice.overflow} ${notice.also || items.length ? 'other ' : ''}${notice.role}`);
-  return (
-    <p class="set-help request-note">
-      <Icon name="users" size={13} />
-      <span>
-        {items.map((item, i) => (
-          <>
-            {i > 0 && (i === items.length - 1 ? ' and ' : ', ')}
-            {typeof item === 'string' ? (
-              item
-            ) : (
-              <button class="link-btn request-approver" onClick={() => openProfile(item.id)}>
-                {item.name}
-              </button>
-            )}
-          </>
-        ))}
-        {` can ${notice.also ? 'also ' : ''}${notice.verb}.`}
-      </span>
-    </p>
-  );
-}
-
-/**
  * The buttons a request offers, and what answering did: an error on the spot, the check screen, or where it landed.
  * Block asks once more first. A request the network flagged shows its words above the buttons, and Accept takes a
  * second click ("Accept anyway"), which confirms; so does an answer that came back asking for a confirm.
  * `message`: a Message button that opens or starts the DM on the account it came to. `after`: what to do once it is
  * answered, besides landing somewhere.
  */
-function Answers({ r, name, after, message }: { r: P.RequestView; name: string; after?: (answer: P.RequestAnswer, res: P.AddResultView) => void; message?: boolean }) {
+export function Answers({ r, name, after, message }: { r: P.RequestView; name: string; after?: (answer: P.RequestAnswer, res: P.AddResultView) => void; message?: boolean }) {
   metaRev.value; // the account, and whether it is online to message from
   const [busy, setBusy] = useState<P.RequestAnswer | 'message' | null>(null);
   const [error, setError] = useState<string | null>(null);

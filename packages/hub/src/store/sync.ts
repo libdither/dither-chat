@@ -375,7 +375,7 @@ export function bootstrap(host: StoreHost, opts: { edgesInConversations?: boolea
   for (const p of parts) identityIds.add(p.identity_id);
   for (const m of lasts.values()) if (m.author_id) identityIds.add(m.author_id);
   for (const r of db.query('SELECT id FROM identity WHERE person_id IS NOT NULL').all() as Row[]) identityIds.add(r.id);
-  for (const r of db.query('SELECT from_id FROM add_request WHERE from_id IS NOT NULL').all() as Row[]) identityIds.add(r.from_id);
+  for (const r of db.query('SELECT from_id FROM add_request WHERE from_id IS NOT NULL AND resolved_at IS NULL').all() as Row[]) identityIds.add(r.from_id);
   for (const s of host.selfIdentities) identityIds.add(s);
   const identities = host.identitiesByIds(identityIds);
   const personOf = new Map(identities.map((i) => [i.id, i.personId]));

@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { ABOUT_LABEL as P_ABOUT_LABEL, BIO_LIMIT as P_BIO_LIMIT, NETWORK_META } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { seedClosedRequest } from './add.ts';
 import type { AccountRow, Store } from './store.ts';
 import { DEMO_SELF_CAPS, DemoSelf } from './demoself.ts';
 import type { InprocAdapter } from './supervisor.ts';
@@ -3633,7 +3634,48 @@ export function applyDemoOverlay(store: Store) {
   store.setRule('conversation', cnv('discord', ch('hk-routes')), 'smart');
   store.setRule('keyword', 'dither-chat', 'all');
   store.setRule('keyword', 'zyan', 'all');
-  store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('demo_overlay', ?)`).run(String(Date.now()));
+
+  // Seed closed request history across earlier days so the Requests chat feed showcases collapsed history rows
+  // (accepted, declined, blocked, and closed elsewhere) without affecting open bootstrap requests.
+  const now = Date.now();
+  const H = 3_600_000;
+  const dmain = store.account('acc_demo-discord-main');
+  const dalt = store.account('acc_demo-discord-alt');
+  const sig = store.account('acc_demo-signal');
+  const mx = store.account('acc_demo-matrix');
+  if (dmain) {
+    seedClosedRequest(store, dmain, { nativeId: `hist-friend-${D.alice.nativeId}`, kind: 'friend', from: D.alice.nativeId, ts: now - 22 * H, answers: ['accept', 'decline', 'block'] }, 'accepted', now - 21 * H);
+  }
+  if (sig) {
+    seedClosedRequest(
+      store,
+      sig,
+      { nativeId: `hist-join-climb-${S.sam.nativeId}`, kind: 'join', from: S.sam.nativeId, target: { kind: 'conversation', nativeId: sgroup('climb', 'Climbing crew 🧗', []).nativeId, name: 'Climbing crew 🧗', members: 5 }, ts: now - 48 * H, answers: ['accept', 'decline'] },
+      'gone',
+      now - 47 * H,
+    );
+  }
+  if (mx) {
+    seedClosedRequest(
+      store,
+      mx,
+      { nativeId: `hist-invite-${room('promo-mx', 'matrix.org')}`, kind: 'invite', from: M.mira.nativeId, target: { kind: 'conversation', nativeId: room('promo-mx', 'matrix.org'), name: 'Daily Signals', members: 84 }, ts: now - 72 * H, answers: ['accept', 'decline'] },
+      'declined',
+      now - 70 * H,
+    );
+  }
+  if (dalt) {
+    seedClosedRequest(
+      store,
+      dalt,
+      { nativeId: `hist-msg-${D.drops.nativeId}`, kind: 'message', from: D.drops.nativeId, target: { kind: 'conversation', nativeId: snow('dm-drops-old') }, ts: now - 96 * H, answers: ['accept', 'decline', 'block'], spam: true, warning: 'Discord filed this request as possible spam' },
+      'blocked',
+      now - 95 * H,
+      'Hey! Quick question about an automated trading bot opportunity.',
+    );
+  }
+
+  store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('demo_overlay', ?)`).run(String(now));
 }
 
 // ------------------------------------------------------------------ mail (docs/mail.md)

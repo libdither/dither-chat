@@ -76,13 +76,14 @@ import { openAbout } from '../opening.ts';
 import { arrangeDrop, arrangedFolderItems, arrangedPeople, arrangedRail, snapshot } from '../arrange.ts';
 import { openShelves, shelve, toggleShelf } from '../quiet.ts';
 import { inboxSnap, shownInbox } from '../inbox.ts';
-import { linkAccounts, PeopleAccountPicker, PeopleLinks, RequestsRow, usePeopleLinks } from './Requests.tsx';
+import { linkAccounts, PeopleAccountPicker, PeopleLinks, usePeopleLinks } from './Requests.tsx';
 import { loudByConv, loudEdge, loudOf } from '../loudness.ts';
 import { approvalChatStyle, approvalRev, markApprovalChatRead, type ApprovalChatSummary } from '../approvals.ts';
+import { requestFeedRev } from '../requestfeed.ts';
 import { noticesPage, readNotice } from '../notices.ts';
 import { NoticesRow } from './Notices.tsx';
 import { CalibrationRow } from './Calibration.tsx';
-import { nameMatches, peopleFilters, type PeopleFilter } from '../requests.ts';
+import { nameMatches, peopleFilters, type PeopleFilter, type RequestsChatSummary } from '../requests.ts';
 import { SortButton, SortIcon, useFlip } from './Reorganize.tsx';
 import { rememberSearch, SearchBox } from './SearchBox.tsx';
 import { InboxFoundLazy, preloadSearch } from './SearchLazy.tsx';
@@ -742,6 +743,48 @@ const ApprovalInboxRowView = memo(function ApprovalInboxRowView({ c, active, why
   );
 });
 
+function requestsRowMenu(why?: string[]): MenuSpec {
+  return {
+    label: 'Requests actions',
+    head: <div class="cm-sheet-title">Requests</div>,
+    items: groups(why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [], [{ label: 'Open Requests', icon: 'userPlus', run: () => go({ view: 'requests' }) }]),
+  };
+}
+
+/** Requests as a regular ranked chat row in the inbox (matching approval chats like Alerts / Accounts). */
+const RequestsInboxRowView = memo(function RequestsInboxRowView({ s, active, why, estMin }: { s: RequestsChatSummary; active: boolean; why?: string[]; estMin?: number | null }) {
+  const ctx = useMenu(() => requestsRowMenu(why));
+  return (
+    <button
+      class={`row conv-row requests-row ${active ? 'active' : ''} ${s.waiting > 0 ? 'unread' : ''}`}
+      onClick={opener('inbox:requests', () => go({ view: 'requests' }))}
+      title={rowTitle(why, estMin) ?? 'Friend requests, invites, message requests, and join requests'}
+      data-row="requests"
+      data-track="requests row"
+      {...ctx}
+    >
+      <span class="row-avatar">
+        <span style={{ width: '36px', height: '36px', borderRadius: '50%', background: '#6366F1', color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }} aria-hidden="true">
+          <Icon name="userPlus" size={18} />
+        </span>
+      </span>
+      <span class="row-main">
+        <span class="row-top">
+          <span class="row-title">Requests</span>
+          <span class="row-time">
+            <Ago ts={s.lastAt} />
+          </span>
+        </span>
+        <span class="row-bottom">
+          <span class="row-preview">{s.preview}</span>
+          <Count n={s.waiting} />
+          {estMin ? estBadge(estMin) : null}
+        </span>
+      </span>
+    </button>
+  );
+});
+
 const NoticeInboxRowView = memo(function NoticeInboxRowView({ n, active, why, estMin }: { n: P.NoticeView; active: boolean; why?: string[]; estMin?: number | null }) {
   const ctx = useMenu(() => noticeRowMenu(n, why));
   const title = n.context ? `${noticeSourceName(n.source)} · ${n.context}` : noticeSourceName(n.source);
@@ -913,6 +956,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   rev.value;
   noticesPage.value;
   approvalRev.value;
+  requestFeedRev.value;
   // A mail thread the hub listed whose view has not come yet: the mail event that brings it draws the list again.
   if (mailRowsWaiting()) mailRev.value;
   const snap = inboxSnap.value;
@@ -986,6 +1030,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
     const common = { rowKey: r.key, ids, why: r.reasons, owedSince, needsP, estMin };
     if (r.kind === 'mail') return <InboxRowView key={r.key} {...common} active={r.key === activeConv} />;
     if (r.kind === 'approval') return <ApprovalInboxRowView key={r.key} c={r.approvalChat} active={r.key === activeConv} why={r.reasons} estMin={estMin} />;
+    if (r.kind === 'requests') return <RequestsInboxRowView key={r.key} s={r.summary} active={route.value.view === 'requests'} why={r.reasons} estMin={estMin} />;
     if (r.kind === 'notice') return <NoticeInboxRowView key={r.key} n={r.notice} active={route.value.view === 'notices' && route.value.notice === r.notice.id} why={r.reasons} estMin={estMin} />;
     if (r.channel) {
       const ch = r.channel;
@@ -1064,8 +1109,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
               ))}
           </>
         )}
-        {/* Chat requests, notices and the questions about notifications are not mail: the Mail filter leaves them out. */}
-        {!finding && filter !== 'mail' && <RequestsRow />}
+        {/* Notices and the questions about notifications are not mail: the Mail filter leaves them out. */}
         {!finding && filter !== 'mail' && <NoticesRow />}
         {!finding && filter !== 'mail' && <CalibrationRow />}
         {virtualInbox ? (

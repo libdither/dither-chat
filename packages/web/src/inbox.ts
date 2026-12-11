@@ -9,6 +9,7 @@ import { beforeOrderChange, isInteracting } from './arrange.ts';
 import { inboxKeyOf, inboxRows, mailRowsWaiting, rowConvs, rowDirect, rowLast, rowMuted, type InboxRow } from './model.ts';
 import { filterKeeps, inboxChanged, inboxSnapshot, inboxView, sameInbox, shouldResort, type Hold, type InboxSnapshot, type Ranked, type ResortReason } from './ordering.ts';
 import { approvalRev, loadApprovalChats } from './approvals.ts';
+import { loadRequestSummary, requestFeedRev } from './requestfeed.ts';
 import { noticesPage } from './notices.ts';
 import { loaded, mailRev, rev, route, type InboxFilter } from './state.ts';
 import { onForeground } from './usage.ts';
@@ -88,10 +89,13 @@ export function startInbox() {
   let soon: ReturnType<typeof setTimeout> | undefined;
   let loadedApprovals = false;
   let sortedApprovals = false;
+  let loadedRequests = false;
+  let sortedRequests = false;
   effect(() => {
     rev.value;
     noticesPage.value;
     const apv = approvalRev.value;
+    const reqRev = requestFeedRev.value;
     // A listed mail thread whose view has not come yet: the mail event that brings it is a change of order.
     if (mailRowsWaiting()) mailRev.value;
     if (!loaded.value) return;
@@ -99,8 +103,17 @@ export function startInbox() {
       loadedApprovals = true;
       void loadApprovalChats();
     }
+    if (!loadedRequests) {
+      loadedRequests = true;
+      void loadRequestSummary();
+    }
     if (apv > 0 && !sortedApprovals) {
       sortedApprovals = true;
+      resortInbox('start');
+      return;
+    }
+    if (reqRev > 0 && !sortedRequests) {
+      sortedRequests = true;
       resortInbox('start');
       return;
     }

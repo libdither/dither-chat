@@ -1488,9 +1488,13 @@ CREATE TABLE IF NOT EXISTS add_request (
   spam            INTEGER NOT NULL DEFAULT 0, -- filed as spam (RequestFact.spam): never notifies
   for_others      INTEGER NOT NULL DEFAULT 0, -- someone else answers it (RequestFact.forOthers): shown, never notified
   other_approvers TEXT,                       -- JSON { ids, total } of other admins/moderators who can answer, or NULL
+  resolution      TEXT,                       -- 'accepted' | 'declined' | 'blocked' | 'gone' once closed; NULL while open
+  resolved_at     INTEGER,                    -- epoch ms when closed; NULL while open
+  preview         TEXT,                       -- saved message snippet for a message request
   UNIQUE (account_id, native_id)
 );
 CREATE INDEX IF NOT EXISTS add_request_target ON add_request(target_id);
+CREATE INDEX IF NOT EXISTS add_request_ts ON add_request(ts DESC);
 -- Each account's list: friends, requests it sent, blocks, contacts, follows (the relationships events).
 CREATE TABLE IF NOT EXISTS person_link (
   account_id   TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,

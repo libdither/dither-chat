@@ -379,7 +379,7 @@ export function placeOtherApprovers(
 
 /** True when any open `join` request targets `(placeKind, placeId)` — used to push a fresh `requests` event on roster/role updates. */
 export function hasOpenJoinRequests(db: Database, placeKind: PlaceKind, placeId: string): boolean {
-  return !!db.query(`SELECT 1 FROM add_request WHERE kind = 'join' AND target_kind = ? AND target_id = ? LIMIT 1`).get(placeKind, placeId);
+  return !!db.query(`SELECT 1 FROM add_request WHERE kind = 'join' AND target_kind = ? AND target_id = ? AND resolved_at IS NULL LIMIT 1`).get(placeKind, placeId);
 }
 
 /** Remove all role and member metadata for a place (when orphaned or forgotten). */

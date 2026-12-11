@@ -85,6 +85,135 @@ export function targetMembers(r: Pick<P.RequestView, 'target'>): string | null {
 
 export const ANSWER_LABEL: Record<P.RequestAnswer, string> = { accept: 'Accept', decline: 'Decline', block: 'Block' };
 
+/** Plain words for how a closed request ended. */
+const RESOLUTION_LABEL: Record<P.RequestResolution, string> = {
+  accepted: 'Accepted',
+  declined: 'Declined',
+  blocked: 'Blocked',
+  gone: 'Closed elsewhere',
+};
+
+/** Status word for a closed request: moderator-only ones that disappeared just say "Closed". */
+export function resolutionLabel(r: Pick<P.RequestView, 'resolution' | 'forOthers'>): string {
+  if (!r.resolution) return '';
+  if (r.resolution === 'gone' && r.forOthers) return 'Closed';
+  return RESOLUTION_LABEL[r.resolution];
+}
+
+/** Past-tense one-line summary for collapsed history rows. */
+export function requestPastLine(r: Pick<P.RequestView, 'kind' | 'network' | 'target' | 'forOthers'>): string {
+  const place = r.target?.name ?? null;
+  const noun = r.target?.kind === 'space' ? NETWORK_META[r.network].spaceNoun : 'group';
+  switch (r.kind) {
+    case 'friend':
+      return 'asked to be friends';
+    case 'follow':
+      return 'asked to follow you';
+    case 'invite':
+      return place ? `invited you to ${place}` : `invited you to a ${noun}`;
+    case 'message':
+      return 'sent a message request';
+    case 'join':
+      return place ? `asked to join ${place}` : `asked to join ${r.forOthers ? 'a' : 'your'} ${noun}`;
+  }
+}
+
+/** Whether a request collapses into a single muted line in the feed by default (click to expand in place). */
+export const isCollapsedRequest = (r: Pick<P.RequestView, 'resolution' | 'forOthers' | 'spam'>): boolean =>
+  !!r.resolution || !!r.forOthers || !!r.spam;
+
+/** Summary backing the ranked Requests inbox row (matching approval chats like Alerts / Accounts). */
+export interface RequestsChatSummary {
+  /** Actionable non-spam requests waiting on you. */
+  waiting: number;
+  /** Open spam-flagged requests waiting on you (quiet: never counted on the badge). */
+  spam: number;
+  /** Total stored requests (open + closed). */
+  total: number;
+  /** Latest activity timestamp across open and closed requests (for inbox ranking & row time). */
+  lastAt: number;
+  /** Timestamp of the newest waiting non-spam request, if any (for `owedSince`). */
+  lastWaitingAt: number | null;
+  /** Preview line under "Requests" in the inbox row. */
+  preview: string;
+  /** Requester names for inbox search matching. */
+  names: string[];
+}
+
+export interface RequestHistorySummary {
+  lastAt: number | null;
+  total: number;
+  latest: P.RequestView | null;
+}
+
+/**
+ * Build the ranked Requests inbox row summary from live open requests and the hub's history summary.
+ * Returns null only when there are no open requests and no stored request history.
+ */
+export function requestsChatSummary(
+  open: readonly P.RequestView[],
+  history: RequestHistorySummary | null,
+  nameOf: (identityId: string | null) => string,
+): RequestsChatSummary | null {
+  const mine = waitingOnYou(open);
+  const plain = mine.filter((r) => !r.spam).sort((a, b) => b.ts - a.ts);
+  const spam = mine.length - plain.length;
+  const openNewest = open.reduce((max, r) => Math.max(max, r.ts), 0);
+  const total = Math.max(open.length, history?.total ?? 0);
+  const lastAt = Math.max(openNewest, history?.lastAt ?? 0);
+  if (!total && !open.length) return null;
+  const names = plain.length ? [...new Set(plain.map((r) => nameOf(r.from)))].slice(0, 4) : [];
+  let preview: string;
+  if (plain.length) {
+    preview = `${names.join(', ')}${plain.length > names.length ? '…' : ''}${spam ? ` · ${spam} filed as spam` : ''}`;
+  } else if (spam > 0) {
+    preview = `${spam} filed as spam`;
+  } else if (history?.latest) {
+    const latest = history.latest;
+    const who = nameOf(latest.from);
+    if (latest.resolution) preview = `${resolutionLabel(latest)} · ${who}`;
+    else if (latest.forOthers) preview = `${who} ${requestLine(latest)}`;
+    else preview = 'All caught up';
+  } else {
+    preview = 'All caught up';
+  }
+  return {
+    waiting: plain.length,
+    spam,
+    total,
+    lastAt: lastAt || Date.now(),
+    lastWaitingAt: plain.length ? plain[0]!.ts : null,
+    preview,
+    names,
+  };
+}
+
+/**
+ * Merge live open requests, paginated history pages, and locally answered optimistic resolutions
+ * into a single chronological list (oldest first, newest at bottom — regular chat order).
+ */
+export function mergeRequestFeed(
+  open: readonly P.RequestView[],
+  history: readonly P.RequestView[],
+  localResolved: ReadonlyMap<string, { resolution: P.RequestResolution; resolvedAt: number }>,
+): P.RequestView[] {
+  const byId = new Map<string, P.RequestView>();
+  for (const r of history) byId.set(r.id, r);
+  const openIds = new Set<string>();
+  for (const r of open) {
+    openIds.add(r.id);
+    const prev = byId.get(r.id);
+    // Live open data wins over stale history, preserving any preview snippet already fetched.
+    byId.set(r.id, prev?.preview && !r.preview ? { ...r, preview: prev.preview } : r);
+  }
+  for (const [id, r] of byId) {
+    if (openIds.has(id) || r.resolution) continue;
+    const local = localResolved.get(id);
+    if (local) byId.set(id, { ...r, resolution: local.resolution, resolvedAt: local.resolvedAt, answers: [] });
+  }
+  return [...byId.values()].sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
 /**
  * The inbox's Requests row: how many, who, and the newest. Null when nothing waits. What the network filed as spam is
  * quieter: not in the count or the names, only said (`spam`), and its time counts only when nothing else waits.

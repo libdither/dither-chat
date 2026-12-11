@@ -92,7 +92,16 @@ without being a contact (Signal, Instagram, Messenger, X), or asks to join a gro
 - The hub keeps them in `add_request`. An adapter sends its whole list after it connects (`requests`), then each new or
   changed one (`request`) and each that went (`requestGone`). The list stays as it is until a `requests` event comes:
   connecting, disconnecting or restarting clears nothing (Instagram, Messenger and X only know theirs a few minutes
-  after connecting). They go with the account when it is deleted.
+  after connecting). Answering a request (`accepted`, `declined`, `blocked`) or having it drop from the network
+  (`gone`) soft-closes its row (`resolution`, `resolved_at`, plus a saved `preview` snippet for message requests) so
+  request history stays browsable in the Requests chat feed (`GET /api/requests/history`). They go with the account
+  when it is deleted.
+- **Chat-style feed and inbox row.** Requests sits as a regular ranked row in the inbox (like Alerts and approval
+  chats): high when actionable requests wait on you, decaying quietly by recency when all caught up so you can always
+  open history. Inside `#/requests`, items flow chronologically (oldest at top, newest at bottom, day dividers,
+  paginated older history). Open actionable requests show full cards; resolved, moderator-only (`forOthers`) and
+  spam-flagged requests collapse into single muted grey lines (patterned after kept deleted messages) that expand in
+  place on click.
 - **A message request is kept quiet.** Its conversation stays out of the inbox and its notifications (triage decides
   silent), and the hub never sends `markRead` or `typing` for it, from a read, mark-all-read or the composer, until it
   is accepted: on Signal, Instagram, Messenger and X, opening a request tells the sender. The adapter still sends the
@@ -127,7 +136,8 @@ Additive; `PROTOCOL_VERSION` stays 1.
 |---|---|
 | POST /api/add/resolve `{accountId, ref}` | `AddPreviewView`: hub ids, the hub's media URL for the picture, the inviter as an identity (its view in `identities`), `joined` as hub ids, and only the actions this account can do (Message needs `openDirect`, Join and Ask `join`, the rest `connect`) |
 | POST /api/add `{accountId, ref, action, confirm?}` | `AddResultView`: the conversation to open (its view), the space, the identity, `pending`, `check`, `notes`, and where the check is done (`liveView`, `managerUrl`). Message is refused here: it is POST /api/directs |
-| GET /api/requests | `{ requests: RequestView[] }` (each with `warning`) |
+| GET /api/requests | `{ requests: RequestView[] }` (open requests waiting now, each with `warning`) |
+| GET /api/requests/history `?before=&limit=` | `RequestHistoryView`: paginated open and resolved requests (`resolution`, `resolvedAt`, `preview`), referenced `identities`, `nextBefore`, `lastAt`, `total` |
 | POST /api/requests/:id `{answer, confirm?}` | `AddResultView` (with `confirm`, the network's words, when it wants one first) |
 | GET /api/people `?relationship=&account=` | `PeopleLinksView`: the accounts' list entries (friend, requested, blocked, contact, following), by name, with their identities; then follows from the accounts' kept profiles (`from: 'profile'`, `seenAt`) for accounts with no list (no `relationships` capability: X), never your own identities nor anyone already on that account's list, and `followsYou` on a follow they return. `friend` also has the follows that are mutual (docs/profile.md "Connections") |
 | POST /api/people/:identityId/remove `{relationship, accountId?}` | `AddResultView` with the relationship after. Only from the page (a browser's Origin, same-origin); without accountId, the one account whose list says so |
