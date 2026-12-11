@@ -10,6 +10,7 @@ import { ago, fullTime } from '../../format.ts';
 import { askMailAgain, deleteMailAccount } from '../../mail/api.ts';
 import { staleSync } from '../../mail/model.ts';
 import { sendingAgain } from '../../mail/drafts.ts';
+import { askConfirm } from '../../confirm.ts';
 import { db, go, mailRev, toast } from '../../state.ts';
 import { Icon } from '../icons.tsx';
 
@@ -29,11 +30,18 @@ function DeleteNow({ a }: { a: P.MailAccountView }) {
       class="btn ghost small danger"
       disabled={busy}
       onClick={() => {
-        if (!confirm(`Delete the mail of ${a.address ?? a.label} from this hub now? It stays on the server.`)) return;
-        setBusy(true);
-        deleteMailAccount(a.id)
-          .catch((e) => toast({ kind: 'error', title: 'Could not delete', body: String(e.message) }))
-          .finally(() => setBusy(false));
+        void askConfirm({
+          title: 'Delete mail from hub?',
+          body: `Delete the mail of ${a.address ?? a.label} from this hub now? It stays on the server.`,
+          confirmLabel: 'Delete mail',
+          danger: true,
+        }).then((ok) => {
+          if (!ok) return;
+          setBusy(true);
+          deleteMailAccount(a.id)
+            .catch((e) => toast({ kind: 'error', title: 'Could not delete', body: String(e.message) }))
+            .finally(() => setBusy(false));
+        });
       }}
     >
       Delete now

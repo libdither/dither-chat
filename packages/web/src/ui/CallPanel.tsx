@@ -10,6 +10,7 @@ import { modVerb, NETWORK_META, stageMoveFits, VOLUME_MAX } from '@dither-chat/p
 import { useEffect, useState } from 'preact/hooks';
 import { type ActiveCall, askSounds, callCan, callName as name, callNetwork, callRole, callStageCan, isCallSelf, playSound, roomOnPage, setPersonVolume, stageAction, watchStream } from '../call.ts';
 import { convTitle } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, go, metaRev, toast } from '../state.ts';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
 import { CallControls } from './CallControls.tsx';
@@ -41,7 +42,9 @@ function useCallAbout(call: ActiveCall): P.AboutView | null {
 
 /** A moderator's action on someone in voice, after the owner's confirm; the network's sentence when it refuses. */
 async function moderate(call: ActiveCall, action: P.ModAction<P.HubId>, question: string, done: string, setView: (v: P.AboutView) => void) {
-  if (!confirm(question)) return;
+  const verb = modVerb(callNetwork(call), action);
+  const danger = action.op === 'disconnect' || (action.op === 'voiceMute' && action.on) || (action.op === 'voiceDeafen' && action.on);
+  if (!(await askConfirm({ title: `${verb}?`, body: question, confirmLabel: verb, danger }))) return;
   try {
     setView(await api<P.AboutView>(`/api/conversations/${call.conversationId}/moderate`, { body: { action, accountId: call.accountId } satisfies P.ModerateRequest }));
     toast({ kind: 'info', title: done, body: '' }, 2500);

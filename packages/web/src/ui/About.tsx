@@ -8,6 +8,7 @@ import type * as P from '@dither-chat/protocol';
 import { ABOUT_LABEL, ABOUT_RULES, durationLabel, HISTORY_LABEL, JOIN_RULE_LABEL, WHO_LABEL } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { authorName, identityName, plainBody } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { absorbIdentities, api, db, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
 import { Avatar } from './bits.tsx';
 import { groups, Menuable, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
@@ -265,7 +266,14 @@ export function SettingRow({ network, k, s, busy, onChange }: { network: P.Netwo
           onChange={(e) => {
             const next = (e.target as HTMLInputElement).checked;
             (e.target as HTMLInputElement).checked = on;
-            if (k === 'encrypted' && next && !confirm('Turn on end-to-end encryption? It cannot be turned off again.')) return;
+            if (k === 'encrypted' && next) {
+              void askConfirm({
+                title: 'Turn on end-to-end encryption?',
+                body: 'Turn on end-to-end encryption? It cannot be turned off again.',
+                confirmLabel: 'Turn on encryption',
+              }).then((ok) => ok && onChange(next));
+              return;
+            }
             onChange(next);
           }}
         />
@@ -346,13 +354,32 @@ export function InviteSection({ inv, busy, onChange }: { inv: P.AboutInvite; bus
             <button
               class="btn ghost small"
               disabled={busy}
-              onClick={() => (!inv.link || confirm('Make a new link? The old one stops working for everyone.')) && onChange('create')}
+              onClick={() => {
+                if (!inv.link) return onChange('create');
+                void askConfirm({
+                  title: 'Make a new invite link?',
+                  body: 'Make a new link? The old one stops working for everyone.',
+                  confirmLabel: 'Reset link',
+                  danger: true,
+                }).then((ok) => ok && onChange('create'));
+              }}
             >
               <Icon name={inv.link ? 'refresh' : 'link'} size={13} /> {inv.link ? 'Reset link' : 'Make a link'}
             </button>
           )}
           {inv.canRevoke && inv.link && (
-            <button class="btn ghost small danger" disabled={busy} onClick={() => confirm('Turn the link off? Nobody can join with it any more.') && onChange('revoke')}>
+            <button
+              class="btn ghost small danger"
+              disabled={busy}
+              onClick={() =>
+                void askConfirm({
+                  title: 'Turn off invite link?',
+                  body: 'Turn the link off? Nobody can join with it any more.',
+                  confirmLabel: 'Turn off link',
+                  danger: true,
+                }).then((ok) => ok && onChange('revoke'))
+              }
+            >
               <Icon name="unlink" size={13} /> Turn off
             </button>
           )}

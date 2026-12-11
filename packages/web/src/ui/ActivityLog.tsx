@@ -4,6 +4,7 @@ import type * as P from '@dither-chat/protocol';
 import { RETENTION_CHOICES } from '@dither-chat/protocol';
 import { activityInfo, deleteActivity, fetchActivity, setActivitySettings } from '../activity.ts';
 import { convTitle } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, metaRev, toast } from '../state.ts';
 import { Icon } from './icons.tsx';
 import { Segmented } from './kit/index.ts';
@@ -64,7 +65,12 @@ export function ActivityLogSettings() {
           class="btn ghost small danger"
           disabled={!info || (!info.visits && !info.notifications)}
           onClick={() => {
-            if (confirm('Delete the whole activity log from your hub? Time spent per place, which orders the sidebar, is kept.')) void deleteActivity().catch(failed);
+            void askConfirm({
+              title: 'Delete activity log?',
+              body: 'Delete the whole activity log from your hub? Time spent per place, which orders the sidebar, is kept.',
+              confirmLabel: 'Delete log',
+              danger: true,
+            }).then((ok) => ok && void deleteActivity().catch(failed));
           }}
         >
           <Icon name="trash" size={13} /> Delete activity log…

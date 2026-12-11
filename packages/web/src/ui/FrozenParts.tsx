@@ -10,6 +10,7 @@ import { ago, fullTime } from '../format.ts';
 import { canIndex, startIndexing } from '../indexjobs.ts';
 import { convsUnder, netName } from '../model.ts';
 import { openEditInvite, rejoinAccounts, routeShowsPlace } from '../servers.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, go, patchPlaces, rev, route, toast } from '../state.ts';
 import { Avatar, Modal } from './bits.tsx';
 import { copy } from './ContextMenu.tsx';
@@ -96,7 +97,13 @@ export async function rejoinPlace(
 /** Permanently delete a frozen archive and its stored messages after confirmation. */
 export async function purgePlaceArchive(kind: 'space' | 'conversation', id: string, name: string): Promise<boolean> {
   const noun = kind === 'space' ? 'server' : 'conversation';
-  if (!confirm(`Permanently delete the frozen archive of ${name}?\n\nAll stored messages for this ${noun} will be removed from dither-chat. This cannot be undone.`)) return false;
+  const ok = await askConfirm({
+    title: `Delete archive of ${name}?`,
+    body: `Permanently delete the frozen archive of ${name}?\n\nAll stored messages for this ${noun} will be removed from dither-chat. This cannot be undone.`,
+    confirmLabel: 'Delete archive',
+    danger: true,
+  });
+  if (!ok) return false;
   const spaceConvs = kind === 'space' ? new Set(convsUnder(id).map((c) => c.id)) : undefined;
   try {
     await api(`/api/${kind === 'space' ? 'spaces' : 'conversations'}/${id}/archive`, { method: 'DELETE' });
@@ -153,7 +160,13 @@ export function LeaveSpaceModal({ spaceId, accountId, onClose }: { spaceId: stri
 
   const submit = async (keepArchive: boolean) => {
     if (!keepArchive && lastAccount) {
-      if (!confirm(`Leave ${space.name} and permanently delete ${info?.storedMessages.toLocaleString() ?? 'all'} stored messages?\n\nThis cannot be undone.`)) return;
+      const ok = await askConfirm({
+        title: `Leave ${space.name} and delete messages?`,
+        body: `Leave ${space.name} and permanently delete ${info?.storedMessages.toLocaleString() ?? 'all'} stored messages?\n\nThis cannot be undone.`,
+        confirmLabel: 'Leave & delete',
+        danger: true,
+      });
+      if (!ok) return;
     }
     setBusy(true);
     const spaceConvs = new Set(convsUnder(spaceId).map((c) => c.id));

@@ -4,6 +4,7 @@ import { NETWORK_META, NETWORKS } from '@dither-chat/protocol';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ago } from '../format.ts';
 import { activityOfSpace, allCommunities, categoriesOf, convsUnder, convTitle, folderConvs, kindLabel, memberOf, netName, placePref, railEntries, spaceUnread, sumUnread, unreadOf, visibleConv, type RailEntry } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, go, metaRev, pref, rev, setPrefs, toast, type DirectorySort } from '../state.ts';
 import { memo, sameProps } from './memo.ts';
 import { AccountChip, Avatar, Count, Empty, Modal, NetBadge } from './bits.tsx';
@@ -211,7 +212,18 @@ function ManageCategories({ onClose }: { onClose: () => void }) {
           <input class="input" aria-label="Name" value={c.name} onChange={(e) => save(c, { name: val(e) })} />
           <input class="input" aria-label="Question" value={c.question} onChange={(e) => save(c, { question: val(e) })} />
           <input class="input" aria-label="Keywords" placeholder="Keywords, comma separated" value={c.keywords.join(', ')} onChange={(e) => save(c, { keywords: val(e).split(',').map((k) => k.trim()).filter(Boolean) })} />
-          <button class="icon-btn small" title="Delete category" onClick={() => confirm(`Delete “${c.name}”?`) && api(`/api/categories/${c.id}`, { method: 'DELETE' })}>
+          <button
+            class="icon-btn small"
+            title="Delete category"
+            onClick={() =>
+              void askConfirm({
+                title: `Delete “${c.name}”?`,
+                body: 'Places will no longer be scored for this category.',
+                confirmLabel: 'Delete category',
+                danger: true,
+              }).then((ok) => ok && api(`/api/categories/${c.id}`, { method: 'DELETE' }))
+            }
+          >
             <Icon name="trash" size={14} />
           </button>
           <Sensitivity threshold={thresholdOf(c, at)} count={`${matching(c)} places`} onInput={(t) => setAt({ ...at, [c.id]: t })} onChange={(t) => void saveThreshold(c, t)} />

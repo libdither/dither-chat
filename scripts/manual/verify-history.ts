@@ -164,12 +164,16 @@ try {
   check((await lines()).length === 0, 'and the chat no longer shows them');
   await put({ showIn: { [climb]: null } });
 
-  // A network turned off, through the table's checkbox (asked first).
+  // A network turned off, through the table's checkbox.
   await p.goto(`${hub}/#/settings`);
   await p.until(`!!document.querySelector('#set-adversarial .hist-table')`, 10000);
-  await p.eval(`window.confirm = () => true`);
   await p.eval(`(() => { const row = [...document.querySelectorAll('#set-adversarial .hist-table tr.hist-net')].find((r) => r.textContent.includes('Signal')); row.querySelector('td input').click(); })()`);
   await Bun.sleep(400);
+  if (await p.eval<boolean>(`!!document.querySelector('.confirm-dialog')`)) {
+    await p.eval(`document.querySelector('.confirm-dialog .confirm-actions .btn:not(.ghost)').click()`);
+    await p.until(`!document.querySelector('.confirm-dialog')`, 5000);
+    await Bun.sleep(400);
+  }
   const r = (await fetch(`${hub}/api/retention`).then((x) => x.json())) as any;
   check(r.sources.signal?.deleted === false, 'Signal’s deleted messages turned off on their own', r.sources);
 

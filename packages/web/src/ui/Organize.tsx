@@ -2,6 +2,7 @@
 import type * as P from '@dither-chat/protocol';
 import { applyDrop, mayHold, moveStep, type DropTarget, type Layout } from '../layout.ts';
 import { convsUnder, convTitle, directsOf, folderConvs, placePref, railEntries, sumUnread } from '../model.ts';
+import { askConfirm, askPrompt } from '../confirm.ts';
 import { db, go, markAllRead, patchPlaces, route, saveFolders } from '../state.ts';
 import { type MenuEntry } from './ContextMenu.tsx';
 import { arrangedRail, freezeOrder, organizing, sortOf } from '../arrange.ts';
@@ -63,9 +64,9 @@ function moveToFolder(key: string, folderId: string | null) {
   save({ order: folderId || up ? order : [...order, key], folders });
 }
 
-function newFolderWith(key: string) {
+async function newFolderWith(key: string) {
   const { kind, id } = splitKey(key);
-  const name = prompt('Folder name', 'New folder')?.trim();
+  const name = (await askPrompt({ title: 'New folder', initial: 'New folder', placeholder: 'Folder name', confirmLabel: 'Create folder' }))?.trim();
   if (!name) return;
   saveFolders([...db.folders, { id: randomId(), name, icon: null, color: null, items: [{ kind: kind as P.FolderItemKind, id }] }]);
 }
@@ -148,10 +149,11 @@ export function folderEntries(id: string): MenuEntry[][] {
       {
         label: 'Rename Folder…',
         icon: 'pencil',
-        run: () => {
-          const name = prompt('Folder name', folder.name)?.trim();
-          if (name) saveFolders(db.folders.map((f) => (f.id === id ? { ...f, name } : f)));
-        },
+        run: () =>
+          void askPrompt({ title: 'Rename folder', initial: folder.name, placeholder: 'Folder name', confirmLabel: 'Rename' }).then((v) => {
+            const name = v?.trim();
+            if (name) saveFolders(db.folders.map((f) => (f.id === id ? { ...f, name } : f)));
+          }),
       },
     ],
     arrangeEntries(`folder:${id}`),
@@ -162,11 +164,25 @@ export function folderEntries(id: string): MenuEntry[][] {
         danger: true,
         run: () => {
           const outer = db.folders.find((f) => f.items.some((i) => i.kind === 'folder' && i.id === id));
-          if (!confirm(`Delete the folder "${folder.name}"? What is in it stays ${outer ? `in ${outer.name}` : 'in the sidebar'}.`)) return;
-          // Inside another folder, what it held moves up into that one, where it was.
-          saveFolders(db.folders.filter((f) => f.id !== id).map((f) => (f.id === outer?.id ? { ...f, items: f.items.flatMap((i) => (i.kind === 'folder' && i.id === id ? folder.items : [i])) } : f)));
-          const r = route.value;
-          if (r.view === 'folder' && r.folder === id) go({ view: 'inbox' });
+          void askConfirm({
+            title: `Delete folder “${folder.name}”?`,
+            body: `What is in it stays ${outer ? `in ${outer.name}` : 'in the sidebar'}.`,
+            confirmLabel: 'Delete folder',
+            danger: true,
+          }).then((ok) => {
+            if (!ok) return;
+            const cur = db.folders.find((f) => f.id === id);
+            if (!cur) return;
+            const curOuter = db.folders.find((f) => f.items.some((i) => i.kind === 'folder' && i.id === id));
+            // Inside another folder, what it held moves up into that one, where it was.
+            saveFolders(
+              db.folders
+                .filter((f) => f.id !== id)
+                .map((f) => (f.id === curOuter?.id ? { ...f, items: f.items.flatMap((i) => (i.kind === 'folder' && i.id === id ? cur.items : [i])) } : f)),
+            );
+            const r = route.value;
+            if (r.view === 'folder' && r.folder === id) go({ view: 'inbox' });
+          });
         },
       },
     ],
