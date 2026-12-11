@@ -13,6 +13,7 @@ import { mailRev } from '../versions.ts';
 import { AccountChip, NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { LazySegmented } from './kit/lazy.tsx';
+import { isShownDevice } from './settingsSections.ts';
 
 export const DEVICE_LEVELS: P.DeviceLevel[] = ['hub', 'mentions', 'none'];
 const DEVICE_LEVEL_LABEL: Record<P.DeviceLevel, string> = { hub: 'Notify', mentions: 'Mentions only', none: 'Off' };
@@ -165,7 +166,7 @@ export function DeviceRules() {
   rev.value;
   mailRev.value;
   const me = deviceId();
-  const list = [...db.devices].filter((d) => d.id === me || d.pushIds.length || d.rules.length).sort((a, b) => +(b.id === me) - +(a.id === me));
+  const list = [...db.devices].filter((d) => isShownDevice(d, me)).sort((a, b) => +(b.id === me) - +(a.id === me));
   if (!list.length) return null;
   return (
     <section class="set-block" id="set-devices">
