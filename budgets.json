@@ -1,187 +1,797 @@
 {
   "//": "Sizes and counts the tests hold the hub and the web build to: docs/perf.md, \"Budgets\".",
   "hub": {
-    "bootstrap.bytes": { "measured": 389946, "budget": 392093 },
-    "bootstrap.zstd": { "measured": 42117, "budget": 42392 },
-    "bootstrap.fields": { "measured": 17719, "budget": 17719, "reason": "Editable self default name, picture chooser, and How you appear display mode controls on own profile (Profile.tsx, ProfileSelf.tsx, self.css, PictureEditor.tsx, per_self faceId in bootstrap)" },
-    "bootstrap.conversations": { "measured": 574, "budget": 574 },
-    "bootstrap.identities": { "measured": 146, "budget": 146 },
-    "bootstrap.persons": { "measured": 51, "budget": 51 },
-    "bootstrap.spaces": { "measured": 119, "budget": 119 },
-    "bootstrap.edges": { "measured": 102, "budget": 102 },
-    "bootstrap.attention": { "measured": 46, "budget": 46, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" },
-    "bootstrap.mail.threads": { "measured": 35, "budget": 35, "reason": "Bulk mail sorting: the demo world has three earlier issues of a newsletter you read and five offers never opened, a library notice and a receipt, for Updates' sections and the Unsubscribe in a thread's header" },
-    "inbox.bytes": { "measured": 294844, "budget": 300741 },
-    "inbox.zstd": { "measured": 21497, "budget": 21927 },
-    "inbox.fields": { "measured": 13362, "budget": 13362 },
-    "inbox.items": { "measured": 490, "budget": 490 },
-    "coldStart.bytes": { "measured": 685378, "budget": 693393 },
-    "coldStart.zstd": { "measured": 64202, "budget": 64899 },
-    "page.first.bytes": { "measured": 40006, "budget": 40807 },
-    "page.first.zstd": { "measured": 5420, "budget": 5529, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" },
-    "page.first.fields": { "measured": 1843, "budget": 1843 },
-    "page.first.messages": { "measured": 60, "budget": 60 },
-    "page.older.bytes": { "measured": 39003, "budget": 39784 },
-    "page.older.zstd": { "measured": 5129, "budget": 5232, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" },
-    "page.older.fields": { "measured": 1803, "budget": 1803 },
-    "page.older.messages": { "measured": 60, "budget": 60 },
-    "live.message.bytes": { "measured": 1569, "budget": 1588, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" },
-    "live.message.fields": { "measured": 71, "budget": 71, "reason": "Expected visit duration (timecost.ts, docs/inbox.md): AttentionView carries optional estMin when needs is true (+1 field on the live attention frame)" },
-    "live.message.events": { "measured": 4, "budget": 4, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" },
-    "live.triaged.bytes": { "measured": 849, "budget": 866 },
-    "live.triaged.fields": { "measured": 41, "budget": 41, "reason": "Unified loudness triage (triage.ts, loudness.ts): every decided chat message carries triage.loudness (0-100) on the live message view" },
-    "live.triaged.events": { "measured": 2, "budget": 2 },
-    "sync.missed.bytes": { "measured": 1206, "budget": 1217 },
-    "sync.missed.fields": { "measured": 56, "budget": 56, "reason": "Expected visit duration (timecost.ts, docs/inbox.md): AttentionView carries optional estMin when needs is true (+1 field on the missed-message attention frame)" },
-    "sync.missed.events": { "measured": 3, "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
+    "bootstrap.bytes": {
+      "measured": 389946,
+      "budget": 392093
+    },
+    "bootstrap.zstd": {
+      "measured": 42117,
+      "budget": 42392
+    },
+    "bootstrap.fields": {
+      "measured": 17719,
+      "budget": 17719,
+      "reason": "Editable self default name, picture chooser, and How you appear display mode controls on own profile (Profile.tsx, ProfileSelf.tsx, self.css, PictureEditor.tsx, per_self faceId in bootstrap)"
+    },
+    "bootstrap.conversations": {
+      "measured": 574,
+      "budget": 574
+    },
+    "bootstrap.identities": {
+      "measured": 146,
+      "budget": 146
+    },
+    "bootstrap.persons": {
+      "measured": 51,
+      "budget": 51
+    },
+    "bootstrap.spaces": {
+      "measured": 119,
+      "budget": 119
+    },
+    "bootstrap.edges": {
+      "measured": 102,
+      "budget": 102
+    },
+    "bootstrap.attention": {
+      "measured": 46,
+      "budget": 46,
+      "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list"
+    },
+    "bootstrap.mail.threads": {
+      "measured": 35,
+      "budget": 35,
+      "reason": "Bulk mail sorting: the demo world has three earlier issues of a newsletter you read and five offers never opened, a library notice and a receipt, for Updates' sections and the Unsubscribe in a thread's header"
+    },
+    "inbox.bytes": {
+      "measured": 294844,
+      "budget": 300741
+    },
+    "inbox.zstd": {
+      "measured": 21497,
+      "budget": 21927
+    },
+    "inbox.fields": {
+      "measured": 13362,
+      "budget": 13362
+    },
+    "inbox.items": {
+      "measured": 490,
+      "budget": 490
+    },
+    "coldStart.bytes": {
+      "measured": 685378,
+      "budget": 693393
+    },
+    "coldStart.zstd": {
+      "measured": 64202,
+      "budget": 64899
+    },
+    "page.first.bytes": {
+      "measured": 40006,
+      "budget": 40807
+    },
+    "page.first.zstd": {
+      "measured": 5420,
+      "budget": 5529,
+      "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list"
+    },
+    "page.first.fields": {
+      "measured": 1843,
+      "budget": 1843
+    },
+    "page.first.messages": {
+      "measured": 60,
+      "budget": 60
+    },
+    "page.older.bytes": {
+      "measured": 39003,
+      "budget": 39784
+    },
+    "page.older.zstd": {
+      "measured": 5129,
+      "budget": 5232,
+      "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list"
+    },
+    "page.older.fields": {
+      "measured": 1803,
+      "budget": 1803
+    },
+    "page.older.messages": {
+      "measured": 60,
+      "budget": 60
+    },
+    "live.message.bytes": {
+      "measured": 1569,
+      "budget": 1588,
+      "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list"
+    },
+    "live.message.fields": {
+      "measured": 71,
+      "budget": 71,
+      "reason": "Expected visit duration (timecost.ts, docs/inbox.md): AttentionView carries optional estMin when needs is true (+1 field on the live attention frame)"
+    },
+    "live.message.events": {
+      "measured": 4,
+      "budget": 4,
+      "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list"
+    },
+    "live.triaged.bytes": {
+      "measured": 849,
+      "budget": 866
+    },
+    "live.triaged.fields": {
+      "measured": 41,
+      "budget": 41,
+      "reason": "Unified loudness triage (triage.ts, loudness.ts): every decided chat message carries triage.loudness (0-100) on the live message view"
+    },
+    "live.triaged.events": {
+      "measured": 2,
+      "budget": 2
+    },
+    "sync.missed.bytes": {
+      "measured": 1206,
+      "budget": 1217
+    },
+    "sync.missed.fields": {
+      "measured": 56,
+      "budget": 56,
+      "reason": "Expected visit duration (timecost.ts, docs/inbox.md): AttentionView carries optional estMin when needs is true (+1 field on the missed-message attention frame)"
+    },
+    "sync.missed.events": {
+      "measured": 3,
+      "budget": 3,
+      "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list"
+    }
   },
   "web": {
-    "startup.bytes": { "measured": 1001478, "budget": 1005000, "reason": "Combined startup bundle growth from #610 (grouped approval chats in Inbox) and #611 (group join request admin/mod lists) merged onto main" },
-    "startup.gzip": { "measured": 313594, "budget": 316000, "reason": "Quiet update indicator, popover, progress bar, per-device switch timing history, and <2s auto-switch gating (update.ts, pwa.ts, Offline.tsx, InboxStatus.tsx)" },
-    "startup.files": { "measured": 4, "budget": 4 },
-    "total.bytes": { "measured": 6918171, "budget": 6935000, "reason": "Unified rolling-drum and stationary-popup Picker in lazy kit chunk combined with #610/#611 main growth" },
-    "total.gzip": { "measured": 2131896, "budget": 2144166, "reason": "Multi-edit underline legend pips and per-pass provenance (wordDiff.ts, Timeline.tsx, styles.css): show earlier edits beside the last one with neutral-grey cooling, re-edit double dots, and hover scrub" },
-    "html/index.html.bytes": { "measured": 8078, "budget": 8590, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "html/index.html.gzip": { "measured": 3198, "budget": 3453 },
-    "css/ComposerFiles.css.bytes": { "measured": 8626, "budget": 9083, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "css/ComposerFiles.css.gzip": { "measured": 2006, "budget": 2237, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "css/FeedView.css.bytes": { "measured": 42905, "budget": 43764 },
-    "css/FeedView.css.gzip": { "measured": 8383, "budget": 8639 },
-    "css/GraphView.css.bytes": { "measured": 10773, "budget": 11201, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "css/GraphView.css.gzip": { "measured": 2364, "budget": 2604, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "css/kit.css.bytes": { "measured": 10560, "budget": 11072 },
-    "css/kit.css.gzip": { "measured": 2287, "budget": 2543 },
-    "css/MailEditor.css.bytes": { "measured": 9745, "budget": 10246 },
-    "css/MailEditor.css.gzip": { "measured": 2547, "budget": 2803 },
-    "css/OrganizeServers.css.bytes": { "measured": 9314, "budget": 9440 },
-    "css/OrganizeServers.css.gzip": { "measured": 2312, "budget": 2494 },
-    "css/Profile.css.bytes": { "measured": 16712, "budget": 17212 },
-    "css/Profile.css.gzip": { "measured": 3933, "budget": 4189 },
-    "css/screens.css.bytes": { "measured": 10860, "budget": 11372 },
-    "css/screens.css.gzip": { "measured": 2756, "budget": 3012 },
-    "css/startup.css.bytes": { "measured": 188693, "budget": 190888 },
-    "css/startup.css.gzip": { "measured": 36504, "budget": 37003 },
-    "css/Timeline.css.bytes": { "measured": 24051, "budget": 24514, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "css/Timeline.css.gzip": { "measured": 4684, "budget": 4931, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/../protocol/src/folderplan.ts.bytes": { "measured": 9201, "budget": 9713, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/../protocol/src/folderplan.ts.gzip": { "measured": 3418, "budget": 3674, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/@emoji-mart/data/sets/15/native.json.bytes": { "measured": 429029, "budget": 437610 },
-    "js/@emoji-mart/data/sets/15/native.json.gzip": { "measured": 82217, "budget": 83862 },
-    "js/@novnc/novnc/core/rfb.js.bytes": { "measured": 187418, "budget": 191167 },
-    "js/@novnc/novnc/core/rfb.js.gzip": { "measured": 56562, "budget": 57694 },
-    "js/entry.bytes": { "measured": 1478, "budget": 1965, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/entry.gzip": { "measured": 851, "budget": 1091, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/jsqr/dist/jsQR.js.bytes": { "measured": 130028, "budget": 132629 },
-    "js/jsqr/dist/jsQR.js.gzip": { "measured": 47559, "budget": 48511 },
-    "js/lottie-web/build/player/lottie_light.js.bytes": { "measured": 169025, "budget": 172406 },
-    "js/lottie-web/build/player/lottie_light.js.gzip": { "measured": 47438, "budget": 48387 },
-    "js/shared/About.bytes": { "measured": 10592, "budget": 11104 },
-    "js/shared/About.gzip": { "measured": 4192, "budget": 4437, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/ComposerFiles.bytes": { "measured": 38583, "budget": 39355 },
-    "js/shared/ComposerFiles.gzip": { "measured": 12077, "budget": 12303 },
-    "js/shared/dist.bytes": { "measured": 10649, "budget": 11161, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/dist.gzip": { "measured": 4079, "budget": 4335, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/Indexing.bytes": { "measured": 8156, "budget": 8668 },
-    "js/shared/Indexing.gzip": { "measured": 3214, "budget": 3466 },
-    "js/shared/kit.bytes": { "measured": 31252, "budget": 31878, "reason": "Unified same-width rolling-drum and stationary-expanded-popup Picker in ui/kit (wheel.ts, Picker.tsx, kit.css), replacing bespoke PictureChip, ScopeWheel, Disappearing, Pairs, and Feed OrderButton dropdowns" },
-    "js/shared/kit.gzip": { "measured": 10442, "budget": 10698, "reason": "Unified same-width rolling-drum and stationary-expanded-popup Picker in ui/kit (wheel.ts, Picker.tsx, kit.css), replacing bespoke PictureChip, ScopeWheel, Disappearing, Pairs, and Feed OrderButton dropdowns" },
-    "js/shared/MarkdownView.bytes": { "measured": 53061, "budget": 53663, "reason": "The mail editor (docs/mail.md \"Writing\"): marked, which the rich editor reads Markdown with too, now shares a chunk with the file viewer's MarkdownView (it was js/shared/marked.esm)" },
-    "js/shared/MarkdownView.gzip": { "measured": 16432, "budget": 16684, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/OrganizeServers.bytes": { "measured": 26859, "budget": 27389 },
-    "js/shared/OrganizeServers.gzip": { "measured": 9261, "budget": 9517 },
-    "js/shared/Reactions.bytes": { "measured": 21538, "budget": 22050 },
-    "js/shared/Reactions.gzip": { "measured": 8522, "budget": 8770 },
-    "js/shared/rolldown-runtime.bytes": { "measured": 599, "budget": 1111, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/rolldown-runtime.gzip": { "measured": 368, "budget": 624, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/scorecard.bytes": { "measured": 9369, "budget": 9881, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/scorecard.gzip": { "measured": 2973, "budget": 3229, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/startup.bytes": { "measured": 808741, "budget": 812000, "reason": "Combined startup bundle growth from #610 (grouped approval chats in Inbox) and #611 (group join request admin/mod lists) merged onto main" },
-    "js/shared/startup.gzip": { "measured": 272014, "budget": 277455, "reason": "Phone in-call camera flip, facing/mirroring, PersonChat/people CallSlot support, and page full-screen fallback" },
-    "js/shared/TextView.bytes": { "measured": 8501, "budget": 9012, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/TextView.gzip": { "measured": 3868, "budget": 4124 },
-    "js/shared/Timeline.bytes": { "measured": 186660, "budget": 189636, "reason": "Scoped conversation/domain signals in Timeline.tsx combined with #590 TimelineWindow virtualization" },
-    "js/shared/Timeline.gzip": { "measured": 63142, "budget": 63834, "reason": "Windowed TimelineWindow virtualization (virtual.ts) combined with lazy route CSS imports from #588" },
-    "js/src/graph/GraphView.tsx.bytes": { "measured": 84565, "budget": 86237 },
-    "js/src/graph/GraphView.tsx.gzip": { "measured": 29386, "budget": 29918 },
-    "js/src/same/SamePerson.tsx.bytes": { "measured": 26904, "budget": 27443 },
-    "js/src/same/SamePerson.tsx.gzip": { "measured": 9658, "budget": 9895 },
-    "js/src/ui/AccountPane.tsx.bytes": { "measured": 48959, "budget": 49556, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/AccountPane.tsx.gzip": { "measured": 15820, "budget": 16059 },
-    "js/src/ui/AddAccount.tsx.bytes": { "measured": 15043, "budget": 15555, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/AddAccount.tsx.gzip": { "measured": 4874, "budget": 5110, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/apps/Apps.tsx.bytes": { "measured": 12820, "budget": 13332 },
-    "js/src/ui/apps/Apps.tsx.gzip": { "measured": 4641, "budget": 4863, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/AttentionReport.tsx.bytes": { "measured": 10441, "budget": 10953, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/AttentionReport.tsx.gzip": { "measured": 3907, "budget": 4163 },
-    "js/src/ui/CalibrationPane.tsx.bytes": { "measured": 13049, "budget": 13561, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/CalibrationPane.tsx.gzip": { "measured": 4963, "budget": 5219 },
-    "js/src/ui/CallWindow.tsx.bytes": { "measured": 16239, "budget": 16751 },
-    "js/src/ui/CallWindow.tsx.gzip": { "measured": 6172, "budget": 6425, "reason": "Phone in-call camera flip, facing/mirroring, PersonChat/people CallSlot support, and page full-screen fallback" },
-    "js/src/ui/Directory.tsx.bytes": { "measured": 11460, "budget": 11971 },
-    "js/src/ui/Directory.tsx.gzip": { "measured": 4495, "budget": 4683 },
-    "js/src/ui/events/Event.tsx.bytes": { "measured": 9960, "budget": 10472 },
-    "js/src/ui/events/Event.tsx.gzip": { "measured": 3641, "budget": 3812 },
-    "js/src/ui/feed/FeedView.tsx.bytes": { "measured": 111442, "budget": 113671 },
-    "js/src/ui/feed/FeedView.tsx.gzip": { "measured": 36195, "budget": 36661 },
-    "js/src/ui/files/PdfView.tsx.bytes": { "measured": 445918, "budget": 454836 },
-    "js/src/ui/files/PdfView.tsx.gzip": { "measured": 134472, "budget": 137160 },
-    "js/src/ui/FrozenParts.tsx.bytes": { "measured": 13410, "budget": 13922 },
-    "js/src/ui/FrozenParts.tsx.gzip": { "measured": 4393, "budget": 4649 },
-    "js/src/ui/HowItSorts.tsx.bytes": { "measured": 13284, "budget": 13796 },
-    "js/src/ui/HowItSorts.tsx.gzip": { "measured": 4629, "budget": 4885 },
-    "js/src/ui/mail/ComposerCard.tsx.bytes": { "measured": 34564, "budget": 34968, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/mail/ComposerCard.tsx.gzip": { "measured": 13180, "budget": 13347, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/mail/editor/code.ts.bytes": { "measured": 520079, "budget": 527089, "reason": "The mail editor (docs/mail.md \"Writing\"): rich text with pictures in place, Markdown and HTML views, forwards and quotes kept whole; the rich editor and the CodeMirror views load as chunks of their own when a message is first written" },
-    "js/src/ui/mail/editor/code.ts.gzip": { "measured": 180393, "budget": 183080, "reason": "The mail editor (docs/mail.md \"Writing\"): rich text with pictures in place, Markdown and HTML views, forwards and quotes kept whole; the rich editor and the CodeMirror views load as chunks of their own when a message is first written" },
-    "js/src/ui/mail/editor/MailEditor.tsx.bytes": { "measured": 542881, "budget": 551225, "reason": "Mail editor, nested (docs/mail.md \"Writing\"): a plain quote or forward becomes the document's own text (islandBlocks), a block kept whole gets its own HTML editor in place, and Markdown draws it as it arrives" },
-    "js/src/ui/mail/editor/MailEditor.tsx.gzip": { "measured": 170945, "budget": 173469, "reason": "Mail editor, nested (docs/mail.md \"Writing\"): a plain quote or forward becomes the document's own text (islandBlocks), a block kept whole gets its own HTML editor in place, and Markdown draws it as it arrives" },
-    "js/src/ui/mail/screens.ts.bytes": { "measured": 64721, "budget": 66016 },
-    "js/src/ui/mail/screens.ts.gzip": { "measured": 22682, "budget": 23136 },
-    "js/src/ui/MediaParts.tsx.bytes": { "measured": 19429, "budget": 19941 },
-    "js/src/ui/MediaParts.tsx.gzip": { "measured": 7335, "budget": 7591 },
-    "js/src/ui/MentionPicker.tsx.bytes": { "measured": 8301, "budget": 8813, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/MentionPicker.tsx.gzip": { "measured": 3684, "budget": 3924 },
-    "js/src/ui/MessageHistory.tsx.bytes": { "measured": 11828, "budget": 12340 },
-    "js/src/ui/MessageHistory.tsx.gzip": { "measured": 4829, "budget": 5085 },
-    "js/src/ui/Moderation.tsx.bytes": { "measured": 8579, "budget": 9091 },
-    "js/src/ui/Moderation.tsx.gzip": { "measured": 3460, "budget": 3700, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/NativeCamera.tsx.bytes": { "measured": 14235, "budget": 14747 },
-    "js/src/ui/NativeCamera.tsx.gzip": { "measured": 4545, "budget": 4801 },
-    "js/src/ui/NoticesPane.tsx.bytes": { "measured": 13057, "budget": 13520, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/NoticesPane.tsx.gzip": { "measured": 4910, "budget": 5143 },
-    "js/src/ui/PalettePages.tsx.bytes": { "measured": 34591, "budget": 35043, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/PalettePages.tsx.gzip": { "measured": 11840, "budget": 12017 },
-    "js/src/ui/panel/Panel.tsx.bytes": { "measured": 13620, "budget": 14097, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/panel/Panel.tsx.gzip": { "measured": 5122, "budget": 5337 },
-    "js/src/ui/PictureEditor.tsx.bytes": { "measured": 14349, "budget": 14861, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/PictureEditor.tsx.gzip": { "measured": 5714, "budget": 5970 },
-    "js/src/ui/PlaceProfile.tsx.bytes": { "measured": 14705, "budget": 15183 },
-    "js/src/ui/PlaceProfile.tsx.gzip": { "measured": 5985, "budget": 6198, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/Profile.tsx.bytes": { "measured": 74874, "budget": 76372 },
-    "js/src/ui/Profile.tsx.gzip": { "measured": 25914, "budget": 26394 },
-    "js/src/ui/rich/Rich.tsx.bytes": { "measured": 8914, "budget": 9074, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/rich/Rich.tsx.gzip": { "measured": 3784, "budget": 3952, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/Search.tsx.bytes": { "measured": 21593, "budget": 22104 },
-    "js/src/ui/Search.tsx.gzip": { "measured": 7979, "budget": 8174 },
-    "js/src/ui/SendLists.tsx.bytes": { "measured": 37927, "budget": 38686 },
-    "js/src/ui/SendLists.tsx.gzip": { "measured": 12254, "budget": 12510 },
-    "js/src/ui/ServerParts.tsx.bytes": { "measured": 10513, "budget": 11025 },
-    "js/src/ui/ServerParts.tsx.gzip": { "measured": 4121, "budget": 4377 },
-    "js/src/ui/Settings.tsx.bytes": { "measured": 72783, "budget": 74239 },
-    "js/src/ui/Settings.tsx.gzip": { "measured": 22541, "budget": 22775, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/TheirDay.tsx.bytes": { "measured": 9931, "budget": 10408, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/TheirDay.tsx.gzip": { "measured": 4276, "budget": 4510 },
-    "js/src/ui/Threads.tsx.bytes": { "measured": 13649, "budget": 14161 },
-    "js/src/ui/Threads.tsx.gzip": { "measured": 4803, "budget": 5044 },
-    "js/src/ui/VideoPlayer.tsx.bytes": { "measured": 8341, "budget": 8853, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/VideoPlayer.tsx.gzip": { "measured": 3458, "budget": 3714 },
-    "js/src/ui/Viewer.tsx.bytes": { "measured": 14090, "budget": 14602 },
-    "js/src/ui/Viewer.tsx.gzip": { "measured": 5409, "budget": 5643, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/ui/ZoneMap.tsx.bytes": { "measured": 30192, "budget": 30796, "reason": "Set time zone on someone's card opens a world map to pick their zone on (docs/profile.md \"Their time\"): a globe button naming the zone, and the map, its cities, night shading and search in a chunk of its own (ZoneMap), loaded only when it opens" },
-    "js/src/ui/ZoneMap.tsx.gzip": { "measured": 10883, "budget": 11138 },
-    "js/src/voice/discord.ts.bytes": { "measured": 14845, "budget": 15357, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/src/voice/discord.ts.gzip": { "measured": 6241, "budget": 6495 },
-    "worker/pdf.worker.min.mjs.bytes": { "measured": 1271915, "budget": 1297354 },
-    "worker/pdf.worker.min.mjs.gzip": { "measured": 384404, "budget": 392093 }
+    "startup.bytes": {
+      "measured": 1001478,
+      "budget": 1005000,
+      "reason": "Combined startup bundle growth from #610 (grouped approval chats in Inbox) and #611 (group join request admin/mod lists) merged onto main"
+    },
+    "startup.gzip": {
+      "measured": 313594,
+      "budget": 316000,
+      "reason": "Quiet update indicator, popover, progress bar, per-device switch timing history, and <2s auto-switch gating (update.ts, pwa.ts, Offline.tsx, InboxStatus.tsx)"
+    },
+    "startup.files": {
+      "measured": 4,
+      "budget": 4
+    },
+    "total.bytes": {
+      "measured": 6937319,
+      "budget": 6950000,
+      "reason": "Settings sidebar conditional section filtering, active-section scrollspy, cross-view showSection navigation, and explicit TitleBar route titles"
+    },
+    "total.gzip": {
+      "measured": 2131896,
+      "budget": 2144166,
+      "reason": "Multi-edit underline legend pips and per-pass provenance (wordDiff.ts, Timeline.tsx, styles.css): show earlier edits beside the last one with neutral-grey cooling, re-edit double dots, and hover scrub"
+    },
+    "html/index.html.bytes": {
+      "measured": 8078,
+      "budget": 8590,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "html/index.html.gzip": {
+      "measured": 3198,
+      "budget": 3453
+    },
+    "css/ComposerFiles.css.bytes": {
+      "measured": 8626,
+      "budget": 9083,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "css/ComposerFiles.css.gzip": {
+      "measured": 2006,
+      "budget": 2237,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "css/FeedView.css.bytes": {
+      "measured": 42905,
+      "budget": 43764
+    },
+    "css/FeedView.css.gzip": {
+      "measured": 8383,
+      "budget": 8639
+    },
+    "css/GraphView.css.bytes": {
+      "measured": 10773,
+      "budget": 11201,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "css/GraphView.css.gzip": {
+      "measured": 2364,
+      "budget": 2604,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "css/kit.css.bytes": {
+      "measured": 10560,
+      "budget": 11072
+    },
+    "css/kit.css.gzip": {
+      "measured": 2287,
+      "budget": 2543
+    },
+    "css/MailEditor.css.bytes": {
+      "measured": 9745,
+      "budget": 10246
+    },
+    "css/MailEditor.css.gzip": {
+      "measured": 2547,
+      "budget": 2803
+    },
+    "css/OrganizeServers.css.bytes": {
+      "measured": 9314,
+      "budget": 9440
+    },
+    "css/OrganizeServers.css.gzip": {
+      "measured": 2312,
+      "budget": 2494
+    },
+    "css/Profile.css.bytes": {
+      "measured": 16712,
+      "budget": 17212
+    },
+    "css/Profile.css.gzip": {
+      "measured": 3933,
+      "budget": 4189
+    },
+    "css/screens.css.bytes": {
+      "measured": 10860,
+      "budget": 11372
+    },
+    "css/screens.css.gzip": {
+      "measured": 2756,
+      "budget": 3012
+    },
+    "css/startup.css.bytes": {
+      "measured": 188693,
+      "budget": 190888
+    },
+    "css/startup.css.gzip": {
+      "measured": 36504,
+      "budget": 37003
+    },
+    "css/Timeline.css.bytes": {
+      "measured": 24051,
+      "budget": 24514,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "css/Timeline.css.gzip": {
+      "measured": 4684,
+      "budget": 4931,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/../protocol/src/folderplan.ts.bytes": {
+      "measured": 9201,
+      "budget": 9713,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/../protocol/src/folderplan.ts.gzip": {
+      "measured": 3418,
+      "budget": 3674,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/@emoji-mart/data/sets/15/native.json.bytes": {
+      "measured": 429029,
+      "budget": 437610
+    },
+    "js/@emoji-mart/data/sets/15/native.json.gzip": {
+      "measured": 82217,
+      "budget": 83862
+    },
+    "js/@novnc/novnc/core/rfb.js.bytes": {
+      "measured": 187418,
+      "budget": 191167
+    },
+    "js/@novnc/novnc/core/rfb.js.gzip": {
+      "measured": 56562,
+      "budget": 57694
+    },
+    "js/entry.bytes": {
+      "measured": 1478,
+      "budget": 1965,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/entry.gzip": {
+      "measured": 851,
+      "budget": 1091,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/jsqr/dist/jsQR.js.bytes": {
+      "measured": 130028,
+      "budget": 132629
+    },
+    "js/jsqr/dist/jsQR.js.gzip": {
+      "measured": 47559,
+      "budget": 48511
+    },
+    "js/lottie-web/build/player/lottie_light.js.bytes": {
+      "measured": 169025,
+      "budget": 172406
+    },
+    "js/lottie-web/build/player/lottie_light.js.gzip": {
+      "measured": 47438,
+      "budget": 48387
+    },
+    "js/shared/About.bytes": {
+      "measured": 10592,
+      "budget": 11104
+    },
+    "js/shared/About.gzip": {
+      "measured": 4192,
+      "budget": 4437,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/shared/ComposerFiles.bytes": {
+      "measured": 38583,
+      "budget": 39355
+    },
+    "js/shared/ComposerFiles.gzip": {
+      "measured": 12077,
+      "budget": 12303
+    },
+    "js/shared/dist.bytes": {
+      "measured": 10649,
+      "budget": 11161,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/shared/dist.gzip": {
+      "measured": 4079,
+      "budget": 4335,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/shared/Indexing.bytes": {
+      "measured": 8156,
+      "budget": 8668
+    },
+    "js/shared/Indexing.gzip": {
+      "measured": 3214,
+      "budget": 3466
+    },
+    "js/shared/kit.bytes": {
+      "measured": 31252,
+      "budget": 31878,
+      "reason": "Unified same-width rolling-drum and stationary-expanded-popup Picker in ui/kit (wheel.ts, Picker.tsx, kit.css), replacing bespoke PictureChip, ScopeWheel, Disappearing, Pairs, and Feed OrderButton dropdowns"
+    },
+    "js/shared/kit.gzip": {
+      "measured": 10442,
+      "budget": 10698,
+      "reason": "Unified same-width rolling-drum and stationary-expanded-popup Picker in ui/kit (wheel.ts, Picker.tsx, kit.css), replacing bespoke PictureChip, ScopeWheel, Disappearing, Pairs, and Feed OrderButton dropdowns"
+    },
+    "js/shared/MarkdownView.bytes": {
+      "measured": 53061,
+      "budget": 53663,
+      "reason": "The mail editor (docs/mail.md \"Writing\"): marked, which the rich editor reads Markdown with too, now shares a chunk with the file viewer's MarkdownView (it was js/shared/marked.esm)"
+    },
+    "js/shared/MarkdownView.gzip": {
+      "measured": 16432,
+      "budget": 16684,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/shared/OrganizeServers.bytes": {
+      "measured": 26859,
+      "budget": 27389
+    },
+    "js/shared/OrganizeServers.gzip": {
+      "measured": 9261,
+      "budget": 9517
+    },
+    "js/shared/Reactions.bytes": {
+      "measured": 21538,
+      "budget": 22050
+    },
+    "js/shared/Reactions.gzip": {
+      "measured": 8522,
+      "budget": 8770
+    },
+    "js/shared/rolldown-runtime.bytes": {
+      "measured": 599,
+      "budget": 1111,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/shared/rolldown-runtime.gzip": {
+      "measured": 368,
+      "budget": 624,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/shared/scorecard.bytes": {
+      "measured": 9369,
+      "budget": 9881,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/shared/scorecard.gzip": {
+      "measured": 2973,
+      "budget": 3229,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/shared/startup.bytes": {
+      "measured": 808741,
+      "budget": 812000,
+      "reason": "Combined startup bundle growth from #610 (grouped approval chats in Inbox) and #611 (group join request admin/mod lists) merged onto main"
+    },
+    "js/shared/startup.gzip": {
+      "measured": 277659,
+      "budget": 278200,
+      "reason": "Settings sidebar conditional section filtering, active-section scrollspy, cross-view showSection navigation, and explicit TitleBar route titles"
+    },
+    "js/shared/TextView.bytes": {
+      "measured": 8501,
+      "budget": 9012,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/shared/TextView.gzip": {
+      "measured": 3868,
+      "budget": 4124
+    },
+    "js/shared/Timeline.bytes": {
+      "measured": 186660,
+      "budget": 189636,
+      "reason": "Scoped conversation/domain signals in Timeline.tsx combined with #590 TimelineWindow virtualization"
+    },
+    "js/shared/Timeline.gzip": {
+      "measured": 63142,
+      "budget": 63834,
+      "reason": "Windowed TimelineWindow virtualization (virtual.ts) combined with lazy route CSS imports from #588"
+    },
+    "js/src/graph/GraphView.tsx.bytes": {
+      "measured": 84565,
+      "budget": 86237
+    },
+    "js/src/graph/GraphView.tsx.gzip": {
+      "measured": 29386,
+      "budget": 29918
+    },
+    "js/src/same/SamePerson.tsx.bytes": {
+      "measured": 26904,
+      "budget": 27443
+    },
+    "js/src/same/SamePerson.tsx.gzip": {
+      "measured": 9658,
+      "budget": 9895
+    },
+    "js/src/ui/AccountPane.tsx.bytes": {
+      "measured": 48959,
+      "budget": 49556,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/AccountPane.tsx.gzip": {
+      "measured": 15820,
+      "budget": 16059
+    },
+    "js/src/ui/AddAccount.tsx.bytes": {
+      "measured": 15043,
+      "budget": 15555,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/AddAccount.tsx.gzip": {
+      "measured": 4874,
+      "budget": 5110,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/apps/Apps.tsx.bytes": {
+      "measured": 12820,
+      "budget": 13332
+    },
+    "js/src/ui/apps/Apps.tsx.gzip": {
+      "measured": 4641,
+      "budget": 4863,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/AttentionReport.tsx.bytes": {
+      "measured": 10441,
+      "budget": 10953,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/AttentionReport.tsx.gzip": {
+      "measured": 3907,
+      "budget": 4163
+    },
+    "js/src/ui/CalibrationPane.tsx.bytes": {
+      "measured": 13049,
+      "budget": 13561,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/CalibrationPane.tsx.gzip": {
+      "measured": 4963,
+      "budget": 5219
+    },
+    "js/src/ui/CallWindow.tsx.bytes": {
+      "measured": 16239,
+      "budget": 16751
+    },
+    "js/src/ui/CallWindow.tsx.gzip": {
+      "measured": 6172,
+      "budget": 6425,
+      "reason": "Phone in-call camera flip, facing/mirroring, PersonChat/people CallSlot support, and page full-screen fallback"
+    },
+    "js/src/ui/Directory.tsx.bytes": {
+      "measured": 11460,
+      "budget": 11971
+    },
+    "js/src/ui/Directory.tsx.gzip": {
+      "measured": 4495,
+      "budget": 4683
+    },
+    "js/src/ui/events/Event.tsx.bytes": {
+      "measured": 9960,
+      "budget": 10472
+    },
+    "js/src/ui/events/Event.tsx.gzip": {
+      "measured": 3641,
+      "budget": 3812
+    },
+    "js/src/ui/feed/FeedView.tsx.bytes": {
+      "measured": 111442,
+      "budget": 113671
+    },
+    "js/src/ui/feed/FeedView.tsx.gzip": {
+      "measured": 36195,
+      "budget": 36661
+    },
+    "js/src/ui/files/PdfView.tsx.bytes": {
+      "measured": 445918,
+      "budget": 454836
+    },
+    "js/src/ui/files/PdfView.tsx.gzip": {
+      "measured": 134472,
+      "budget": 137160
+    },
+    "js/src/ui/FrozenParts.tsx.bytes": {
+      "measured": 13410,
+      "budget": 13922
+    },
+    "js/src/ui/FrozenParts.tsx.gzip": {
+      "measured": 4393,
+      "budget": 4649
+    },
+    "js/src/ui/HowItSorts.tsx.bytes": {
+      "measured": 13284,
+      "budget": 13796
+    },
+    "js/src/ui/HowItSorts.tsx.gzip": {
+      "measured": 4629,
+      "budget": 4885
+    },
+    "js/src/ui/mail/ComposerCard.tsx.bytes": {
+      "measured": 34564,
+      "budget": 34968,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/mail/ComposerCard.tsx.gzip": {
+      "measured": 13180,
+      "budget": 13347,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/mail/editor/code.ts.bytes": {
+      "measured": 520079,
+      "budget": 527089,
+      "reason": "The mail editor (docs/mail.md \"Writing\"): rich text with pictures in place, Markdown and HTML views, forwards and quotes kept whole; the rich editor and the CodeMirror views load as chunks of their own when a message is first written"
+    },
+    "js/src/ui/mail/editor/code.ts.gzip": {
+      "measured": 180393,
+      "budget": 183080,
+      "reason": "The mail editor (docs/mail.md \"Writing\"): rich text with pictures in place, Markdown and HTML views, forwards and quotes kept whole; the rich editor and the CodeMirror views load as chunks of their own when a message is first written"
+    },
+    "js/src/ui/mail/editor/MailEditor.tsx.bytes": {
+      "measured": 542881,
+      "budget": 551225,
+      "reason": "Mail editor, nested (docs/mail.md \"Writing\"): a plain quote or forward becomes the document's own text (islandBlocks), a block kept whole gets its own HTML editor in place, and Markdown draws it as it arrives"
+    },
+    "js/src/ui/mail/editor/MailEditor.tsx.gzip": {
+      "measured": 170945,
+      "budget": 173469,
+      "reason": "Mail editor, nested (docs/mail.md \"Writing\"): a plain quote or forward becomes the document's own text (islandBlocks), a block kept whole gets its own HTML editor in place, and Markdown draws it as it arrives"
+    },
+    "js/src/ui/mail/screens.ts.bytes": {
+      "measured": 64721,
+      "budget": 66016
+    },
+    "js/src/ui/mail/screens.ts.gzip": {
+      "measured": 22682,
+      "budget": 23136
+    },
+    "js/src/ui/MediaParts.tsx.bytes": {
+      "measured": 19429,
+      "budget": 19941
+    },
+    "js/src/ui/MediaParts.tsx.gzip": {
+      "measured": 7335,
+      "budget": 7591
+    },
+    "js/src/ui/MentionPicker.tsx.bytes": {
+      "measured": 8301,
+      "budget": 8813,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/MentionPicker.tsx.gzip": {
+      "measured": 3684,
+      "budget": 3924
+    },
+    "js/src/ui/MessageHistory.tsx.bytes": {
+      "measured": 11828,
+      "budget": 12340
+    },
+    "js/src/ui/MessageHistory.tsx.gzip": {
+      "measured": 4829,
+      "budget": 5085
+    },
+    "js/src/ui/Moderation.tsx.bytes": {
+      "measured": 8579,
+      "budget": 9091
+    },
+    "js/src/ui/Moderation.tsx.gzip": {
+      "measured": 3460,
+      "budget": 3700,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/NativeCamera.tsx.bytes": {
+      "measured": 14235,
+      "budget": 14747
+    },
+    "js/src/ui/NativeCamera.tsx.gzip": {
+      "measured": 4545,
+      "budget": 4801
+    },
+    "js/src/ui/NoticesPane.tsx.bytes": {
+      "measured": 13057,
+      "budget": 13520,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/NoticesPane.tsx.gzip": {
+      "measured": 4910,
+      "budget": 5143
+    },
+    "js/src/ui/PalettePages.tsx.bytes": {
+      "measured": 34591,
+      "budget": 35043,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/PalettePages.tsx.gzip": {
+      "measured": 11840,
+      "budget": 12017
+    },
+    "js/src/ui/panel/Panel.tsx.bytes": {
+      "measured": 13620,
+      "budget": 14097,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/panel/Panel.tsx.gzip": {
+      "measured": 5122,
+      "budget": 5337
+    },
+    "js/src/ui/PictureEditor.tsx.bytes": {
+      "measured": 14349,
+      "budget": 14861,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/PictureEditor.tsx.gzip": {
+      "measured": 5714,
+      "budget": 5970
+    },
+    "js/src/ui/PlaceProfile.tsx.bytes": {
+      "measured": 14705,
+      "budget": 15183
+    },
+    "js/src/ui/PlaceProfile.tsx.gzip": {
+      "measured": 5985,
+      "budget": 6198,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/Profile.tsx.bytes": {
+      "measured": 74874,
+      "budget": 76372
+    },
+    "js/src/ui/Profile.tsx.gzip": {
+      "measured": 25914,
+      "budget": 26394
+    },
+    "js/src/ui/rich/Rich.tsx.bytes": {
+      "measured": 8914,
+      "budget": 9074,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/rich/Rich.tsx.gzip": {
+      "measured": 3784,
+      "budget": 3952,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/Search.tsx.bytes": {
+      "measured": 21593,
+      "budget": 22104
+    },
+    "js/src/ui/Search.tsx.gzip": {
+      "measured": 7979,
+      "budget": 8174
+    },
+    "js/src/ui/SendLists.tsx.bytes": {
+      "measured": 37927,
+      "budget": 38686
+    },
+    "js/src/ui/SendLists.tsx.gzip": {
+      "measured": 12254,
+      "budget": 12510
+    },
+    "js/src/ui/ServerParts.tsx.bytes": {
+      "measured": 10513,
+      "budget": 11025
+    },
+    "js/src/ui/ServerParts.tsx.gzip": {
+      "measured": 4121,
+      "budget": 4377
+    },
+    "js/src/ui/Settings.tsx.bytes": {
+      "measured": 72783,
+      "budget": 74239
+    },
+    "js/src/ui/Settings.tsx.gzip": {
+      "measured": 22781,
+      "budget": 23100,
+      "reason": "Settings sidebar conditional section filtering, active-section scrollspy, cross-view showSection navigation, and explicit TitleBar route titles"
+    },
+    "js/src/ui/TheirDay.tsx.bytes": {
+      "measured": 9931,
+      "budget": 10408,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/TheirDay.tsx.gzip": {
+      "measured": 4276,
+      "budget": 4510
+    },
+    "js/src/ui/Threads.tsx.bytes": {
+      "measured": 13649,
+      "budget": 14161
+    },
+    "js/src/ui/Threads.tsx.gzip": {
+      "measured": 4803,
+      "budget": 5044
+    },
+    "js/src/ui/VideoPlayer.tsx.bytes": {
+      "measured": 8341,
+      "budget": 8853,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/VideoPlayer.tsx.gzip": {
+      "measured": 3458,
+      "budget": 3714
+    },
+    "js/src/ui/Viewer.tsx.bytes": {
+      "measured": 14090,
+      "budget": 14602
+    },
+    "js/src/ui/Viewer.tsx.gzip": {
+      "measured": 5409,
+      "budget": 5643,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/ui/ZoneMap.tsx.bytes": {
+      "measured": 30192,
+      "budget": 30796,
+      "reason": "Set time zone on someone's card opens a world map to pick their zone on (docs/profile.md \"Their time\"): a globe button naming the zone, and the map, its cities, night shading and search in a chunk of its own (ZoneMap), loaded only when it opens"
+    },
+    "js/src/ui/ZoneMap.tsx.gzip": {
+      "measured": 10883,
+      "budget": 11138
+    },
+    "js/src/voice/discord.ts.bytes": {
+      "measured": 14845,
+      "budget": 15357,
+      "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs"
+    },
+    "js/src/voice/discord.ts.gzip": {
+      "measured": 6241,
+      "budget": 6495
+    },
+    "worker/pdf.worker.min.mjs.bytes": {
+      "measured": 1271915,
+      "budget": 1297354
+    },
+    "worker/pdf.worker.min.mjs.gzip": {
+      "measured": 384404,
+      "budget": 392093
+    }
   }
 }
