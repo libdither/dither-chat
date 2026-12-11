@@ -179,11 +179,14 @@ export function HtmlBody(p: BodyProps) {
   const html = p.body.html!;
   useFresh(p.message.id);
   const frame = useRef<HTMLIFrameElement>(null);
-  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  // Key readiness to the active frame URL + format so changing `html.url` (e.g. Load all) switches back to `loading`
+  // on the same render instead of leaving `.mail-html.ready` on the DOM until useLayoutEffect's setState commits.
+  const key = `${html.url}\0${html.formatted ? 1 : 0}`;
+  const [settled, setSettled] = useState<{ key: string; state: 'ready' | 'failed' } | null>(null);
+  const state = settled?.key === key ? settled.state : 'loading';
   useLayoutEffect(() => {
     const f = frame.current;
     if (!f) return;
-    setState('loading');
     let undo: (() => void) | null = null;
     const loaded = () => {
       undo?.();
@@ -191,11 +194,11 @@ export function HtmlBody(p: BodyProps) {
       const doc = f.contentDocument;
       if (!doc?.querySelector('.dc-mail')) {
         // about:blank before the real document, or an error from the hub.
-        if (doc && doc.URL !== 'about:blank') setState('failed');
+        if (doc && doc.URL !== 'about:blank') setSettled({ key, state: 'failed' });
         return;
       }
       undo = host(f, doc, !!html.formatted);
-      setState('ready');
+      setSettled({ key, state: 'ready' });
     };
     f.addEventListener('load', loaded);
     if (f.contentDocument?.readyState === 'complete') loaded();
@@ -203,7 +206,7 @@ export function HtmlBody(p: BodyProps) {
       f.removeEventListener('load', loaded);
       undo?.();
     };
-  }, [html.url, html.formatted]);
+  }, [key]);
   if (state === 'failed') return <TextBody {...p} />;
   const from = p.message.from.name || p.message.from.email;
   return (
