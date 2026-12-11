@@ -13,8 +13,8 @@ Email beside your chats, through dither-accounts' `mail` interface. The design, 
   Unread views have no chip but their links (`v:people:*`, `v:unread:*`) still list. Under "Mail", **whose mail** is two wheels (`ui/mail/ScopeWheel.tsx`):
   the platform (All mail, then Gmail, Proton, Outlook, Email: `mailPlatform`, by kind and address) when there is more
   than one, then the account (All of that platform's, or one) when it has more than one. Each shows the choice in use
-  with dots for how many there are; a click turns it to the next (Shift+click back), as do the mouse wheel, a drag up or
-  down and the arrow keys, and the words slide as it turns. A platform is the list key `v:<view>:k.<platform>`, paged by
+  with dots for how many there are; a click opens a stationary same-width popup to pick directly, while dragging up or
+  down, turning the mouse wheel, or pressing arrow keys rolls through choices on a bounded drum. A platform is the list key `v:<view>:k.<platform>`, paged by
   the hub over that platform's accounts. A right-click or long press opens the account menu: All accounts and each
   account with its colour's dot, the dot rows show before the sender's name when every account shows (the menu says
   so), its Inbox unread count, and a second line, its kind or what is wrong with it, with a way to it in dither-accounts.

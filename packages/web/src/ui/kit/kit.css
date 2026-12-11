@@ -1,7 +1,10 @@
 /**
  * Design library styles (`UI_DESIGN_PRINCIPLES.md`, `packages/web/src/ui/kit/`).
- * Strictly scoped to `.kit-*` selectors (check:css compliant) with zero pills (never `border-radius: 999px`).
+ * Strictly scoped to `.kit-*` selectors (check:css compliant) with zero pills (never `border-radius >= 20px`)
+ * and standardized `var(--z-*)` tokens (check:ui compliant).
  */
+
+/* ------------------------------------------------------------------ Trigger */
 
 .kit-trigger {
   position: relative;
@@ -10,6 +13,7 @@
   justify-content: space-between;
   gap: 6px;
   min-height: 28px;
+  max-width: 100%;
   padding: 4px 8px;
   font: inherit;
   font-size: 12.5px;
@@ -18,8 +22,14 @@
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
   white-space: nowrap;
-  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.kit-trigger.kit-fit {
+  display: inline-grid;
+  padding: 0;
 }
 
 .kit-trigger.kit-box {
@@ -44,23 +54,81 @@
 }
 
 .kit-trigger.kit-line:hover:not(:disabled),
-.kit-trigger.kit-line.open,
-.kit-trigger.kit-line.scrubbing {
+.kit-trigger.kit-line.open {
   border-bottom-color: var(--accent);
   background: var(--bg-hover);
+}
+
+.kit-trigger.kit-chip {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+
+.kit-trigger.kit-chip.kit-fit {
+  padding: 0;
+}
+
+.kit-trigger.kit-chip:hover:not(:disabled),
+.kit-trigger.kit-chip.open {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.kit-trigger.kit-ghost {
+  min-height: 22px;
+  height: 22px;
+  padding: 1px 6px 1px 4px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.kit-trigger.kit-ghost.kit-fit {
+  padding: 0;
+}
+
+.kit-trigger.kit-ghost:hover:not(:disabled),
+.kit-trigger.kit-ghost.open {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.kit-trigger.kit-accented {
+  color: var(--accent);
+  border-color: color-mix(in oklab, var(--accent) 46%, transparent);
+  background: color-mix(in oklab, var(--accent) 12%, var(--bg-raised));
 }
 
 .kit-trigger.scrubbable {
   touch-action: pan-y;
 }
 
-.kit-trigger.scrubbable.mono:hover:not(:disabled) {
-  cursor: ew-resize;
+.kit-trigger.scrubbable.kit-axis-v {
+  touch-action: none;
+  cursor: ns-resize;
 }
 
-.kit-trigger.scrubbing {
-  cursor: ew-resize;
-  color: var(--accent);
+.kit-trigger.scrubbable.mono:hover:not(:disabled) {
+  cursor: ns-resize;
+}
+
+.kit-trigger.kit-hidden-under {
+  opacity: 0;
+}
+
+.kit-trigger.kit-hidden-menu {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .kit-trigger.mono {
@@ -82,9 +150,61 @@
   outline-offset: 1px;
 }
 
+/* Invisible CSS-grid sizer locks chip width across all options */
+.kit-size {
+  display: grid;
+  visibility: hidden;
+  min-width: 0;
+}
+
+.kit-size-row {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.kit-ghost .kit-size-row {
+  padding: 0 6px 0 4px;
+  gap: 5px;
+}
+
+.kit-trigger-face {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.kit-trigger-live {
+  position: absolute;
+  inset: 0;
+  padding: 0 8px;
+}
+
+.kit-ghost .kit-trigger-live {
+  padding: 0 6px 0 4px;
+  gap: 5px;
+}
+
+.kit-trigger-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .kit-trigger-lbl {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .kit-caret {
@@ -98,44 +218,37 @@
   color: var(--accent);
 }
 
-.kit-scrub-rail {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  height: 2px;
-  background: var(--accent);
-  pointer-events: none;
+.kit-grip {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-faint);
+  opacity: 0.72;
 }
 
-/* Floating micro-scrubber HUD above trigger during horizontal drag */
-.kit-hud {
-  position: fixed;
-  transform: translateX(-50%);
-  z-index: calc(var(--z-modal) + 30);
+.kit-opt-lead {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 10px;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-bottom: 2px solid var(--accent);
-  border-radius: 5px;
-  box-shadow: var(--shadow);
-  font-size: 12px;
-  white-space: nowrap;
-  pointer-events: none;
+  flex: 0 0 auto;
 }
 
-.kit-hud-dim {
+.kit-opt-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  font-size: 11px;
   color: var(--text-faint);
 }
 
-.kit-hud-cur {
-  color: var(--text);
-  font-weight: 600;
+/* ------------------------------------------------------------------ Unified Drum & Stationary Popup */
+
+.kit-shade {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-modal) + 19);
 }
 
-/* Desktop popover */
 .kit-pop {
   position: fixed;
   z-index: calc(var(--z-modal) + 20);
@@ -149,26 +262,98 @@
   padding: 4px;
 }
 
-.kit-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+.kit-pop.kit-wheel-pop {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 7px;
+  border: 1px solid color-mix(in oklab, var(--accent) 65%, var(--border));
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--accent) 20%, transparent),
+    var(--shadow);
+  color: var(--text);
+  font-size: 12.5px;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
 }
 
-.kit-group {
-  padding: 6px 8px 2px;
-  font-size: 10.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-faint);
+.kit-pop.kit-wheel-pop.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.kit-pop.kit-wheel-pop.kit-ghost-pop {
+  font-size: 12px;
+}
+
+.kit-pop.kit-wheel-pop.kit-drum-mode {
+  pointer-events: none;
+}
+
+.kit-pop.kit-wheel-pop.kit-menu-mode {
+  cursor: pointer;
+}
+
+.kit-pop.kit-wheel-pop.kit-scrollable {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  touch-action: pan-y;
+}
+
+.kit-wheel-inner {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+}
+
+.kit-wheel-reel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+}
+
+.kit-drum-slot {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--accent) 15%, transparent);
+  border: 1px solid color-mix(in oklab, var(--accent) 44%, transparent);
+  pointer-events: none;
+}
+
+.kit-wheel-thumb {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  top: 0;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+  border: 1px solid color-mix(in oklab, var(--accent) 46%, transparent);
+  pointer-events: none;
+  transition:
+    transform 220ms cubic-bezier(0.26, 1.35, 0.45, 1),
+    border-radius 140ms ease,
+    background-color 140ms ease;
+}
+
+.kit-wheel-thumb.kit-scrub {
+  transition: border-radius 140ms ease, background-color 140ms ease;
+}
+
+.kit-wheel-thumb.kit-cont {
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--accent) 24%, transparent);
 }
 
 .kit-opt {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   padding: 6px 8px;
   background: transparent;
@@ -181,18 +366,51 @@
   cursor: pointer;
 }
 
-.kit-opt:hover:not(:disabled),
-.kit-opt.active:not(:disabled) {
-  background: var(--bg-hover);
+.kit-opt.kit-wheel-row {
+  position: relative;
+  padding: 0 8px;
+  border-radius: 0;
+  white-space: nowrap;
 }
 
+.kit-ghost-pop .kit-opt.kit-wheel-row {
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.kit-wheel-row-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.kit-opt.kit-wheel-row.kit-cur,
 .kit-opt.selected {
   color: var(--accent);
-  font-weight: 500;
+  font-weight: 600;
+}
+
+.kit-opt.kit-wheel-row.kit-hot:not(.kit-cur),
+.kit-opt:hover:not(:disabled),
+.kit-opt.active:not(:disabled) {
+  background: color-mix(in oklab, var(--bg-hover) 80%, transparent);
+}
+
+.kit-opt.kit-wheel-row.kit-wheel-sep::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 1px;
+  background: var(--border-soft);
+  pointer-events: none;
 }
 
 .kit-opt:disabled {
-  opacity: 0.4;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
@@ -210,7 +428,11 @@
 
 .kit-opt-detail {
   font-size: 11px;
+  font-weight: 400;
   color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .kit-opt-chk {
@@ -218,7 +440,8 @@
   color: var(--accent);
 }
 
-/* Compact grid mode (hours, minutes, days of month) */
+/* ------------------------------------------------------------------ Compact grid mode (TimePicker) */
+
 .kit-grid {
   display: grid;
   gap: 2px;
@@ -239,7 +462,8 @@
   color: var(--on-accent);
 }
 
-/* Phone bottom sheet */
+/* ------------------------------------------------------------------ Phone bottom sheet (grid/calendar) */
+
 .kit-sheet {
   display: flex;
   flex-direction: column;
@@ -266,7 +490,8 @@
   font-size: 13.5px;
 }
 
-/* TimePicker & DateTimePicker */
+/* ------------------------------------------------------------------ TimePicker & DateTimePicker */
+
 .kit-time {
   display: inline-flex;
   align-items: center;
@@ -444,7 +669,8 @@
   cursor: not-allowed;
 }
 
-/* Connected hairline Segmented control (zero pills) */
+/* ------------------------------------------------------------------ Segmented control */
+
 .kit-seg {
   display: inline-flex;
   border: 1px solid var(--border);
@@ -471,7 +697,7 @@
   color: var(--text-dim);
   cursor: pointer;
   white-space: nowrap;
-  transition: background 120ms ease, color 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .kit-seg-btn:last-child {
@@ -504,4 +730,24 @@
   height: 22px;
   padding: 0 6px;
   font-size: 11px;
+}
+
+/* ------------------------------------------------------------------ Touch & Reduced Motion */
+
+@media (pointer: coarse) {
+  .kit-trigger.kit-ghost::after,
+  .kit-trigger.kit-chip::after {
+    content: '';
+    position: absolute;
+    inset: -8px -4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kit-trigger,
+  .kit-caret,
+  .kit-wheel-thumb,
+  .kit-seg-btn {
+    transition: none;
+  }
 }

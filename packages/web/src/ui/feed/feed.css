@@ -1765,76 +1765,9 @@
   font: inherit;
   font-size: 13px;
 }
-.feed-order-box {
-  position: relative;
-}
 .feed-order-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  color: var(--text);
   font-size: 13px;
   font-weight: 600;
-}
-.feed-order-btn:hover {
-  background: var(--bg-hover);
-}
-.feed-order-caret {
-  color: var(--text-faint);
-  font-size: 11px;
-}
-.feed-order-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: var(--z-dropdown);
-  width: 340px;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg-sidebar);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
-}
-.feed-orders {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.feed-order {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  width: 100%;
-  padding: 9px 10px;
-  border-radius: 8px;
-  text-align: left;
-  color: var(--text-dim);
-}
-.feed-order:hover {
-  background: var(--bg-hover);
-}
-.feed-order.on {
-  color: var(--text);
-}
-.feed-order.on > svg:first-child {
-  color: var(--accent);
-}
-.feed-order-text {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.feed-order-text b {
-  font-size: 14px;
-}
-.feed-order-text small {
-  font-size: 12.5px;
-  line-height: 1.35;
-  color: var(--text-faint);
 }
 .feed-sheet-title {
   margin: 4px 20px 8px;

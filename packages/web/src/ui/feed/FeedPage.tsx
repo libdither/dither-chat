@@ -18,11 +18,11 @@ import { isEventNetwork, NETWORK_META } from '@dither-chat/protocol';
 import { composeState, postFieldsProblem, postRulesFor, splitThread, timelineName, type PostRules } from '@dither-chat/protocol/compose';
 import { postPollProblem } from '@dither-chat/protocol/postpoll';
 import { MIX_ORDERS, SHARE_WEIGHTS } from '@dither-chat/protocol/mix';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clip, feedUnits, parsePostKey, postKey } from '../../feed.ts';
 import { ago, fullTime } from '../../format.ts';
 import { authorName } from '../../model.ts';
-import { phone as isPhone, useOverlay } from '../../phone.ts';
+import { phone as isPhone } from '../../phone.ts';
 import { api, db, go, loadTimeline, markRead, previousRoute, timelineKey, timelines, toast } from '../../state.ts';
 import { DateTimePicker, Picker } from '../kit/index.ts';
 import { uploadFile } from '../../upload.ts';
@@ -396,53 +396,30 @@ function PhoneHead({ s, l }: { s: Extract<Src, { kind: 'mix' }>; l: LineState | 
   );
 }
 
-/** A feed's order, swapped from a menu (a sheet on a phone): the same posts, put in the new order at once. */
+/** A feed's order, swapped from the unified wheel/stationary selector: the same posts, put in the new order at once. */
 function OrderButton({ mix }: { mix: P.FeedMixView }) {
-  const [open, setOpen] = useState(false);
-  const phone = isPhone.value;
-  const box = useRef<HTMLDivElement>(null);
-  useOverlay(() => setOpen(false), box, open && !phone);
-  useLayoutEffect(() => {
-    if (!open || phone) return;
-    const away = (e: Event) => !box.current?.contains(e.target as Node) && setOpen(false);
-    document.addEventListener('pointerdown', away);
-    return () => document.removeEventListener('pointerdown', away);
-  }, [open, phone]);
   const pick = (o: P.MixOrder) => {
-    setOpen(false);
     if (o !== mix.order) void saveMix(mix.id, { order: o }).catch((e) => toast({ title: 'Could not change the order', body: (e as Error).message, kind: 'error' }));
   };
-  const list = (
-    <div class="feed-orders" role="menu" aria-label="Order">
-      {MIX_ORDERS.map((o) => (
-        <button role="menuitemradio" aria-checked={o === mix.order} class={`feed-order ${o === mix.order ? 'on' : ''}`} data-order={o} onClick={() => pick(o)}>
-          <Icon name={ORDER[o].icon} size={18} />
-          <span class="feed-order-text">
-            <b>{ORDER[o].name}</b>
-            <small>{ORDER[o].line}</small>
-          </span>
-          {o === mix.order && <Icon name="check" size={16} />}
-        </button>
-      ))}
-    </div>
-  );
   return (
-    <div class="feed-order-box" ref={box}>
-      <button class="feed-order-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} data-track="feed: order">
-        <Icon name={ORDER[mix.order].icon} size={15} />
-        <span>{ORDER[mix.order].name}</span>
-        <span class="feed-order-caret" aria-hidden="true">▾</span>
-      </button>
-      {open &&
-        (phone ? (
-          <Sheet label="Order" onClose={() => setOpen(false)}>
-            <h3 class="feed-sheet-title">Order of {mix.name}</h3>
-            {list}
-          </Sheet>
-        ) : (
-          <div class="feed-order-menu" data-overlay="">{list}</div>
-        ))}
-    </div>
+    <Picker
+      value={mix.order}
+      onChange={pick}
+      variant="chip"
+      fitWidth={false}
+      scrubAxis="vertical"
+      indicator="caret"
+      class="feed-order-btn"
+      data-track="feed: order"
+      aria-label="Order"
+      title={`Order of ${mix.name}`}
+      options={MIX_ORDERS.map((o) => ({
+        value: o,
+        label: ORDER[o].name,
+        detail: ORDER[o].line,
+        leading: <Icon name={ORDER[o].icon} size={15} />,
+      }))}
+    />
   );
 }
 

@@ -1254,21 +1254,27 @@ async function headerless(themeName: string, onPhone: boolean, first: boolean) {
   const press = onPhone ? tap : click;
   const bar = await chipRows();
   check(`${tag}: the mail lists are one row of chips`, bar.rows === 1, bar);
-  // Two platforms (plain email and Proton): the wheel turns through All mail and each, a click at a time.
-  const wheel = () => page.eval<string>(`[...document.querySelectorAll('.sidebar .scope-wheels .scope-wheel .scope-win .scope-row:not(.dim)')].map((r) => r.textContent).join(' › ')`);
+  // Two platforms (plain email and Proton): clicking the scope wheel opens its stationary popup to pick a platform.
+  const wheel = () => page.eval<string>(`[...document.querySelectorAll('.sidebar .scope-wheels .scope-wheel')].map((r) => r.textContent.trim()).join(' › ')`);
+  const pickScopeOption = async (label: string) => {
+    await press(await at('.sidebar .scope-wheel'));
+    await page.until(`document.querySelectorAll('.kit-wheel-pop .kit-opt').length >= 2`, 5000);
+    await page.eval(`(() => { const o = [...document.querySelectorAll('.kit-wheel-pop .kit-opt')].find((el) => el.textContent.trim() === ${JSON.stringify(label)}); if (!o) throw new Error('missing scope option: ' + ${JSON.stringify(label)}); o.click(); })()`);
+    await page.until(`!document.querySelector('.kit-wheel-pop')`, 5000);
+  };
   // All mail spans both accounts, so its account wheel shows too; a platform with one account needs none.
   check(`${tag}: the wheels say All mail, All accounts`, (await wheel()) === 'All mail › All accounts', await wheel());
-  await press(await at('.sidebar .scope-wheel'));
+  await pickScopeOption('Email');
   await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:k.email'))})`);
-  check(`${tag}: a click turns it to the next platform`, (await wheel()) === 'Email', await wheel());
-  await press(await at('.sidebar .scope-wheel'));
+  check(`${tag}: picking Email switches to that platform`, (await wheel()) === 'Email', await wheel());
+  await pickScopeOption('Proton');
   await page.until(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:k.proton'))})`, 5000);
   await page.until(`[...document.querySelectorAll('.sidebar .mail-row[data-thread]')].some((r) => r.textContent.includes('Found your scarf'))`, 10000);
-  check(`${tag}: and the next, whose mail only shows`, (await wheel()) === 'Proton' && !(await rows()).some((r) => r.includes('Dinner')), await wheel());
+  check(`${tag}: and Proton, whose mail only shows`, (await wheel()) === 'Proton' && !(await rows()).some((r) => r.includes('Dinner')), await wheel());
   await shot(`mail-${onPhone ? 'phone' : 'desktop'}-${themeName}-one-account`);
-  await press(await at('.sidebar .scope-wheel'));
+  await pickScopeOption('All mail');
   await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:*'))})`);
-  check(`${tag}: and round to All mail`, (await wheel()) === 'All mail › All accounts', await wheel());
+  check(`${tag}: and back to All mail`, (await wheel()) === 'All mail › All accounts', await wheel());
 
   // A right-click (a long press on a phone) opens the account menu, which says what the rows' dots are.
   await openMenuOn('.sidebar .scope-wheel');
