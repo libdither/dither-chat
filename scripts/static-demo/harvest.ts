@@ -499,6 +499,8 @@ export async function harvestDemo(hubUrl: string, outDir: string, opts: HarvestO
     accountsKinds,
     push,
     readAll,
+    scheduled,
+    saved,
   ] = await Promise.all([
     fetchJson<any>(base, '/api/attention'),
     fetchJson<any>(base, '/api/attention/model'),
@@ -530,7 +532,7 @@ export async function harvestDemo(hubUrl: string, outDir: string, opts: HarvestO
     fetchJson<any>(base, '/api/loudness/feed'),
     fetchJson<any>(base, '/api/loudness/feed/count'),
     fetchJson<any>(base, '/api/directory/stats'),
-    fetchJson<any>(base, '/api/usage'),
+    fetchJson<any>(base, '/api/arrange').then((r) => r ?? fetchJson<any>(base, '/api/usage')),
     fetchJson<any>(base, '/api/usage/clicks?days=7&by=device&limit=500'),
     fetchJson<any>(base, '/api/jobs'),
     fetchJson<any>(base, '/api/catch-up'),
@@ -539,6 +541,8 @@ export async function harvestDemo(hubUrl: string, outDir: string, opts: HarvestO
     fetchJson<any>(base, '/api/accounts/kinds'),
     fetchJson<any>(base, '/api/push'),
     fetchJson<any>(base, '/api/read-all'),
+    fetchJson<any>(base, '/api/scheduled?network=1'),
+    fetchJson<any>(base, '/api/saved'),
   ]);
 
   const attentionExplain: Record<string, unknown> = {};
@@ -592,6 +596,8 @@ export async function harvestDemo(hubUrl: string, outDir: string, opts: HarvestO
     accountsKinds,
     push,
     readAll,
+    scheduled,
+    saved,
   };
 
   // 9. Collect all media URLs across all harvested JSON payloads

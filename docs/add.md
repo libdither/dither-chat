@@ -92,7 +92,16 @@ without being a contact (Signal, Instagram, Messenger, X), or asks to join a gro
 - The hub keeps them in `add_request`. An adapter sends its whole list after it connects (`requests`), then each new or
   changed one (`request`) and each that went (`requestGone`). The list stays as it is until a `requests` event comes:
   connecting, disconnecting or restarting clears nothing (Instagram, Messenger and X only know theirs a few minutes
-  after connecting). They go with the account when it is deleted.
+  after connecting). Answering a request (`accepted`, `declined`, `blocked`) or having it drop from the network
+  (`gone`) soft-closes its row (`resolution`, `resolved_at`, plus a saved `preview` snippet for message requests) so
+  request history stays browsable in the Requests chat feed (`GET /api/requests/history`). They go with the account
+  when it is deleted.
+- **Chat-style feed and inbox row.** Requests sits as a regular ranked row in the inbox (like Alerts and approval
+  chats): high when actionable requests wait on you, decaying quietly by recency when all caught up so you can always
+  open history. Inside `#/requests`, items flow chronologically (oldest at top, newest at bottom, day dividers,
+  paginated older history). Open actionable requests show full cards; resolved, moderator-only (`forOthers`) and
+  spam-flagged requests collapse into single muted grey lines (patterned after kept deleted messages) that expand in
+  place on click.
 - **A message request is kept quiet.** Its conversation stays out of the inbox and its notifications (triage decides
   silent), and the hub never sends `markRead` or `typing` for it, from a read, mark-all-read or the composer, until it
   is accepted: on Signal, Instagram, Messenger and X, opening a request tells the sender. The adapter still sends the
@@ -100,6 +109,10 @@ without being a contact (Signal, Instagram, Messenger, X), or asks to join a gro
 - Answering: POST /api/requests/:id with one of the answers the request offers.
 - **Someone else's to answer** (`forOthers`): a knock on a Matrix room you are in but don't moderate (you can't both
   invite and kick there). It is kept to see who is asking, with no answers; it never notifies and waits on nobody here.
+- **Who else can answer** (`otherApprovers`, `otherApproverCount`): on a group join request, derived from the place's
+  stored role/member metadata (`place_member` + `place_role` when `place_member_state.admins_known` is set; falling back
+  to `RequestFact.otherApprovers` if supplied directly). Shown on the card so you know whether it waits only on you or
+  which other admins or moderators can also accept or decline.
 
 ## Protocol (packages/protocol/src/add.ts, adapter.ts)
 
@@ -123,7 +136,8 @@ Additive; `PROTOCOL_VERSION` stays 1.
 |---|---|
 | POST /api/add/resolve `{accountId, ref}` | `AddPreviewView`: hub ids, the hub's media URL for the picture, the inviter as an identity (its view in `identities`), `joined` as hub ids, and only the actions this account can do (Message needs `openDirect`, Join and Ask `join`, the rest `connect`) |
 | POST /api/add `{accountId, ref, action, confirm?}` | `AddResultView`: the conversation to open (its view), the space, the identity, `pending`, `check`, `notes`, and where the check is done (`liveView`, `managerUrl`). Message is refused here: it is POST /api/directs |
-| GET /api/requests | `{ requests: RequestView[] }` (each with `warning`) |
+| GET /api/requests | `{ requests: RequestView[] }` (open requests waiting now, each with `warning`) |
+| GET /api/requests/history `?before=&limit=` | `RequestHistoryView`: paginated open and resolved requests (`resolution`, `resolvedAt`, `preview`), referenced `identities`, `nextBefore`, `lastAt`, `total` |
 | POST /api/requests/:id `{answer, confirm?}` | `AddResultView` (with `confirm`, the network's words, when it wants one first) |
 | GET /api/people `?relationship=&account=` | `PeopleLinksView`: the accounts' list entries (friend, requested, blocked, contact, following), by name, with their identities; then follows from the accounts' kept profiles (`from: 'profile'`, `seenAt`) for accounts with no list (no `relationships` capability: X), never your own identities nor anyone already on that account's list, and `followsYou` on a follow they return. `friend` also has the follows that are mutual (docs/profile.md "Connections") |
 | POST /api/people/:identityId/remove `{relationship, accountId?}` | `AddResultView` with the relationship after. Only from the page (a browser's Origin, same-origin); without accountId, the one account whose list says so |
@@ -162,7 +176,7 @@ What each network will do once its adapter has it. **None of the real adapters d
 
 ## The demo world
 
-`--demo` hubs have something for every path, for scripts/verify-add.ts and for trying it:
+`--demo` hubs have something for every path, for scripts/manual/verify-add.ts and for trying it:
 
 | Paste or type | What happens |
 |---|---|
@@ -245,7 +259,7 @@ Codes are always black on white with a four-module quiet zone and square edges (
 a white tile whatever the theme: phone scanners need the contrast. They are at most 264 px wide in the palette (220 px in
 About), and fit a phone's sheet.
 
-scripts/verify-qr.ts checks all of it against a demo hub: every demo account's code decodes (from a screenshot, with
+scripts/manual/verify-qr.ts checks all of it against a demo hub: every demo account's code decodes (from a screenshot, with
 jsQR) back to the link under it in a dark and a light theme, the numbers stay hidden until tapped, a picture of
 `discord.gg/pixelart` lands on its preview, a Wi-Fi code shows the plain line, the Signal climbing group's invite QR
 decodes to its link, and My code fits a phone.
@@ -285,7 +299,7 @@ person get no card, and one message gets at most three. Mail is not covered.
   isn't built for this account yet", or "No connected Discord account here can join this.") and no button.
 
 Code: packages/web/src/invites.ts (which links get a card and what kind they are, tested alone),
-packages/web/src/ui/InviteCard.tsx (the card) and the cache in packages/hub/src/add.ts. scripts/verify-invites.ts tries
+packages/web/src/ui/InviteCard.tsx (the card) and the cache in packages/hub/src/add.ts. scripts/manual/verify-invites.ts tries
 it end to end on a demo hub, where the `addLog` account action says how many lookups each demo account was asked for.
 
 ## Requests on the page (slice B)
@@ -342,7 +356,7 @@ someone you know notifies once; and a profile has the buttons for how you stand 
   stopped claiming it on 2026-11-13). The hub writes the new relationship into the profile it keeps, so a reload says the same until
   the network is asked again. Code: packages/web/src/requests.ts (pure), ui/Requests.tsx.
 
-Checked by scripts/verify-requests.ts against a demo hub: the row with 5, the buttons on the requester and on a
+Checked by scripts/manual/verify-requests.ts against a demo hub: the row with 5, the buttons on the requester and on a
 stranger (and none without `connect`), the view on a phone, grouped cards, the Matrix invite accepted into its room,
 the Signal message request opened with no read receipt to Signal (the demo account's `readLog` action) and accepted
 into a composer, and the Discord friend requests declined, taking the row with them.
@@ -407,5 +421,5 @@ How each of your accounts stands with someone, and ending it (2026-11-09). An in
 Code: packages/hub/src/add.ts (person_link, the routes), packages/web/src/requests.ts (pure: the lines, the rows,
 `sortLinkRows`, `nameMatches`, `talkedLine`), ui/Requests.tsx (`Answers`, `LinkBanner`, `ProfileLinks`, `PeopleLinks`,
 `PeopleAccountPicker`, `RemoveDialog`), `PeopleSidebar` in ui/Sidebar.tsx, ConfirmFirst in
-ui/NewMessage.tsx. Tested by packages/hub/test/links.test.ts and scripts/verify-people-links.ts, which drives every
+ui/NewMessage.tsx. Tested by packages/hub/test/links.test.ts and scripts/manual/verify-people-links.ts, which drives every
 screen at a desktop and a phone width on a demo hub.

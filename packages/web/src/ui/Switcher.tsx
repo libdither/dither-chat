@@ -6,7 +6,8 @@ import type * as P from '@dither-chat/protocol';
 import type { JSX } from 'preact';
 import { useMemo } from 'preact/hooks';
 import { shownInbox } from '../inbox.ts';
-import { db, go, type Route } from '../state.ts';
+import { db, go, noticesBoot, type Route } from '../state.ts';
+import { requestSummary } from '../requestfeed.ts';
 import { describeAddRef, joinsSomething, mailboxList, parseAdd, viewList } from '@dither-chat/protocol';
 import { holdsOnlyMailboxes, MAIL_LISTS } from '../mail/model.ts';
 import { calendarOn } from '../plans.ts';
@@ -54,6 +55,8 @@ function items(): Item[] {
     view('v:settings', 'Settings', 'settings', { view: 'settings' }),
     view('v:accounts', 'Accounts', 'power', { view: 'accounts' }),
   ];
+  if (noticesBoot.value) out.push(view('v:notices', 'Notices', 'bell', { view: 'notices' }));
+  if (db.requests.length || (requestSummary.value?.total ?? 0) > 0) out.push(view('v:requests', 'Requests', 'userPlus', { view: 'requests' }));
   // dither-calendar beside the hub (docs/calendar.md), and its days.
   if (calendarOn) {
     out.push(view('v:calendar', 'Calendar', 'calendar', { view: 'calendar' }));
@@ -94,7 +97,7 @@ function items(): Item[] {
 }
 
 /** The top of the inbox as it is on screen, a DM as its person. */
-const inboxTop = () => shownInbox('all').map((r) => (r.kind === 'mail' ? r.key : r.conv.shape === 'direct' && r.conv.peerPersonId ? r.conv.peerPersonId : r.conv.id));
+const inboxTop = () => shownInbox('all').map((r) => (r.kind !== 'conv' ? r.key : r.conv.shape === 'direct' && r.conv.peerPersonId ? r.conv.peerPersonId : r.conv.id));
 
 export function RootPage({ e }: { e: Entry }) {
   // Taken once as it opens: nothing moves under the pointer while it is open.

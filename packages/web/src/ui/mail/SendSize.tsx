@@ -11,6 +11,7 @@
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { bytes } from '../../format.ts';
+import { useOverlay } from '../../phone.ts';
 import { Icon } from '../icons.tsx';
 import { measureHtml, sizeLine, type SizeLine } from '../../mail/sendsize.ts';
 import { api } from '../../state.ts';
@@ -71,16 +72,12 @@ const MODES: { m: P.MailOutgoingPictures; label: string }[] = [
 function usePopover() {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  useOverlay(() => setOpen(false), box, open);
   useLayoutEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && (e.stopPropagation(), e.preventDefault(), setOpen(false));
     document.addEventListener('pointerdown', away, true);
-    document.addEventListener('keydown', esc, true);
-    return () => {
-      document.removeEventListener('pointerdown', away, true);
-      document.removeEventListener('keydown', esc, true);
-    };
+    return () => document.removeEventListener('pointerdown', away, true);
   }, [open]);
   return { open, setOpen, box };
 }
@@ -138,7 +135,7 @@ export function PicturesChoice({
         {warn && <span class="mc-seg-warn"> · {warn}</span>}
       </button>
       {open && (
-        <div class="mc-size-pop mc-pics-pop" role="dialog" aria-label="Pictures from the web">
+        <div class="mc-size-pop mc-pics-pop" data-overlay="" role="dialog" aria-label="Pictures from the web">
           <p class="mc-pics-what">{plural(s.webCount, 'picture')} from the web</p>
           <span class="mc-seg" role="radiogroup" aria-label="How they go">
             {MODES.map((x) => (
@@ -181,7 +178,7 @@ export function SizeMeter({ s, cap, plainOnly }: { s: ReturnType<typeof useDraft
         <span class="mc-size-cap"> of {mbText(cap)}</span>
       </button>
       {open && (
-        <div class="mc-size-pop" role="dialog" aria-label="Size">
+        <div class="mc-size-pop" data-overlay="" role="dialog" aria-label="Size">
           <table>
             <tbody>
               {rows.map(([k, v]) => (

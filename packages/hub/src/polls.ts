@@ -12,33 +12,11 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { POLL_RULES, pollDraftProblem, pollVoteProblem } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 import { requestHeld } from './add.ts';
 
 type Row = Record<string, any>;
-
-const made = new WeakSet<Database>();
-
-function pollTables(db: Database) {
-  if (made.has(db)) return;
-  db.exec(`CREATE TABLE IF NOT EXISTS poll_state (
-    message_id TEXT PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
-    counts     TEXT,
-    voters     INTEGER,
-    mine       TEXT,
-    ended      INTEGER NOT NULL DEFAULT 0,
-    at         INTEGER NOT NULL
-  )`);
-  db.exec(`CREATE TABLE IF NOT EXISTS poll_vote (
-    message_id  TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
-    identity_id TEXT NOT NULL,
-    options     TEXT NOT NULL,
-    seq         INTEGER NOT NULL,
-    at          INTEGER NOT NULL,
-    PRIMARY KEY (message_id, identity_id)
-  )`);
-  made.add(db);
-}
 
 const str = (x: unknown): string | null => (typeof x === 'string' && x ? x : null);
 const json = <T>(s: string | null | undefined, d: T): T => {
@@ -89,13 +67,11 @@ function numbers(o: Record<string, unknown>): Record<string, number> {
 export function pollSeen(db: Database, messageId: string, extra: Record<string, unknown> | undefined) {
   const f = pollFact(extra?.poll);
   if (!f?.counts) return;
-  pollTables(db);
   db.query('UPDATE poll_state SET counts = NULL, voters = NULL, mine = NULL WHERE message_id = ?').run(messageId);
 }
 
 /** Apply one pollUpdate. False when the poll's message is not stored (as with a reaction to one). */
 export function applyPollUpdate(db: Database, network: P.Network, voterId: (native: string) => string, ev: P.PollUpdate): boolean {
-  pollTables(db);
   const mid = hubId('msg', network, ev.message);
   const msg = db.query('SELECT extra FROM message WHERE id = ?').get(mid) as Row | null;
   if (!msg) return false;
@@ -154,12 +130,11 @@ export function pollViews(db: Database, rows: Row[], isSelf: (identityId: string
     if (f) facts.set(r.id, f);
   }
   if (!facts.size) return out;
-  pollTables(db);
   const ids = [...facts.keys()];
-  const ph = ids.map(() => '?').join(',');
-  const states = new Map((db.query(`SELECT * FROM poll_state WHERE message_id IN (${ph})`).all(...ids) as Row[]).map((s) => [s.message_id as string, s]));
+  const idsJson = JSON.stringify(ids);
+  const states = new Map((db.query(`SELECT * FROM poll_state WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[]).map((s) => [s.message_id as string, s]));
   const votes = new Map<string, Row[]>();
-  for (const v of db.query(`SELECT * FROM poll_vote WHERE message_id IN (${ph}) ORDER BY at`).all(...ids) as Row[]) (votes.get(v.message_id) ?? votes.set(v.message_id, []).get(v.message_id)!).push(v);
+  for (const v of db.query(`SELECT * FROM poll_vote WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY at`).all(idsJson) as Row[]) (votes.get(v.message_id) ?? votes.set(v.message_id, []).get(v.message_id)!).push(v);
   for (const [id, f] of facts) out.set(id, pollView(f, states.get(id) ?? null, votes.get(id) ?? [], isSelf, now));
   return out;
 }
@@ -230,7 +205,7 @@ export async function pollRoute(d: PollRouteDeps, req: Request, path: string): P
   const ok = (v: unknown = { ok: true }) => Response.json(v);
   const bad = (error: string, status = 400) => Response.json({ error }, { status });
   const s = d.store;
-  const body = async <T>() => ((await req.json().catch(() => ({}))) ?? {}) as T;
+  const body = <T>() => readJsonBody<T>(req);
   const failed = (e: unknown, what: string) => bad(`The network refused to ${what}: ${String((e as Error)?.message ?? e)}`, 502);
   let m: RegExpMatchArray | null;
 

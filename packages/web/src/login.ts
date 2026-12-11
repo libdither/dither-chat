@@ -36,6 +36,12 @@ async function forgetLocal(): Promise<void> {
   try {
     if (typeof caches !== 'undefined') for (const k of await caches.keys()) if (k.startsWith('dither-media-')) await caches.delete(k);
   } catch {}
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const sw = navigator.serviceWorker.controller ?? (await navigator.serviceWorker.getRegistration?.())?.active;
+      sw?.postMessage({ t: 'mediaCleared' });
+    }
+  } catch {}
 }
 
 /** A 401 from the hub that means "sign in" (its body has `login`). */

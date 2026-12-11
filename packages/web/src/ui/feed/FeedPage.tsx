@@ -1,6 +1,3 @@
-/** @jsxRuntime classic */
-/** @jsx h */
-/** @jsxFrag Fragment */
 /**
  * The Feed page (docs/feed.md "The Feed page"): posts in one place, apart from conversations. Your feeds first:
  * Following, Discover and any you make, each timelines from any of your accounts in one list, each with its share, in
@@ -14,17 +11,28 @@
  * post, it offers a thread; who may reply; pictures; saved as a draft or scheduled, both kept on the hub. Likes,
  * reposts and replies on a card go through the account whose timeline showed the post.
  */
-import { Fragment, h, type ComponentChildren } from 'preact';
+import type { ComponentChildren, JSX } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { isEventNetwork, NETWORK_META } from '@dither-chat/protocol';
 // Their own paths, so the rules and the orders ride in this chunk, not the app's start.
 import { composeState, postFieldsProblem, postRulesFor, splitThread, timelineName, type PostRules } from '@dither-chat/protocol/compose';
 import { postPollProblem } from '@dither-chat/protocol/postpoll';
 import { MIX_ORDERS, SHARE_WEIGHTS } from '@dither-chat/protocol/mix';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { api, db, go, loadTimeline, markRead, previousRoute, timelineKey, timelines } from '../../state.ts';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { clip, feedUnits, parsePostKey, postKey } from '../../feed.ts';
+import { ago, fullTime } from '../../format.ts';
+import { authorName } from '../../model.ts';
+import { phone as isPhone } from '../../phone.ts';
+import { api, db, go, loadTimeline, markRead, previousRoute, timelineKey, timelines, toast } from '../../state.ts';
+import { DateTimePicker, Picker } from '../kit/index.ts';
+import { uploadFile } from '../../upload.ts';
 import { rev, timelineRev } from '../../versions.ts';
-import type { Kit } from './lazy.tsx';
+import { Avatar, Empty } from '../bits.tsx';
+import { Icon } from '../icons.tsx';
+import { Loading } from '../Loader.tsx';
+import { Sheet } from '../Sheet.tsx';
+import { useVirtualList } from '../virtual.ts';
+import { FeedNavContext, identityAvatar, identityHandle, isSelfId, useFeedNav, type FeedNav } from './nav.ts';
 import { PostActions, type AnswerCtx } from './Actions.tsx';
 import { PostComposer, Ring } from './Composer.tsx';
 import { newPoll, PollForm, pollToSend } from './PollForm.tsx';
@@ -47,7 +55,7 @@ type Src =
 const accounts = () => sources.value?.accounts ?? [];
 const mixes = () => sources.value?.mixes ?? [];
 const accountOf = (id: string | undefined) => accounts().find((a) => a.accountId === id);
-const handleOf = (kit: Kit, a: P.FeedAccountView | undefined) => (a ? (kit.handle(a.identityId) ? `@${kit.handle(a.identityId)}` : a.label) : '');
+const handleOf = (a: P.FeedAccountView | undefined) => (a ? (identityHandle(a.identityId) ? `@${identityHandle(a.identityId)}` : a.label) : '');
 
 /** `home`, the merged source of old links, is Following now. */
 const normal = (s: string) => (s === 'home' ? 'following' : s);
@@ -87,8 +95,8 @@ const onOf = (m: P.FeedMixView) => m.sources.filter((x) => x.share > 0);
 /** A timeline's colour in a feed's tuning and its mark on a card. */
 const hue = (i: number) => `hsl(${(i * 137 + 250) % 360} 65% 60%)`;
 
-function titleOf(kit: Kit, s: Src): { title: string; sub: string; icon: string } {
-  const who = handleOf(kit, accountOf(s.kind === 'mix' ? undefined : s.account));
+function titleOf(s: Src): { title: string; sub: string; icon: string } {
+  const who = handleOf(accountOf(s.kind === 'mix' ? undefined : s.account));
   switch (s.kind) {
     case 'mix': {
       const n = s.mix ? onOf(s.mix).length : 0;
@@ -105,16 +113,16 @@ function titleOf(kit: Kit, s: Src): { title: string; sub: string; icon: string }
   }
 }
 
-/** The kit for posts on the Feed page: a post opens beside the source (a link to one too: a quote, a reply's time),
+/** Navigation context for posts on the Feed page: a post opens beside the source (a link to one too: a quote, a reply's time),
  * and acts as the given account. */
-function feedKit(kit: Kit, source: string, account?: string): Kit {
-  const open = (network: P.Network, post: string) => go({ view: 'feed', source, post: kit.feed.postKey(network, post) });
+function feedNav(source: string, account?: string): FeedNav {
+  const open = (network: P.Network, post: string) => go({ view: 'feed', source, post: postKey(network, post) });
   // As routes.ts writes a Feed route: an account's source keeps its colon.
-  const postHref = (network: P.Network, post: string) => `#/feed/${encodeURIComponent(source).replace(/%3A/g, ':')}/p/${kit.feed.postKey(network, post)}`;
-  return { ...kit, account, openPost: open, backToPost: open, feed: { ...kit.feed, postHref } };
+  const postHref = (network: P.Network, post: string) => `#/feed/${encodeURIComponent(source).replace(/%3A/g, ':')}/p/${postKey(network, post)}`;
+  return { account, openPost: open, backToPost: open, postHref };
 }
 
-const DENSITY_OPTS: { id: Density; label: string; line: string; icon: h.JSX.Element }[] = [
+const DENSITY_OPTS: { id: Density; label: string; line: string; icon: JSX.Element }[] = [
   { id: 'roomy', label: 'Roomy', line: 'Large pictures, the composer open', icon: DENSITY_ICONS.roomy },
   { id: 'snug', label: 'Snug', line: 'Smaller faces and pictures, the composer one line until used', icon: DENSITY_ICONS.snug },
   { id: 'dense', label: 'Dense', line: 'A list to skim: small faces, pictures as a strip, the bar under a post faint', icon: DENSITY_ICONS.dense },
@@ -134,20 +142,20 @@ function DensitySwitch() {
 const toFeed = (source: string, replace = false) => go({ view: 'feed', source }, replace);
 
 /** A new feed, opened with its tuning, for its name and timelines. */
-async function makeMix(kit: Kit) {
+async function makeMix() {
   try {
     const m = await newMix();
     toFeed(m.id);
     tuning.value = true;
   } catch (e) {
-    kit.toast({ title: 'Could not make a feed', body: (e as Error).message, kind: 'error' });
+    toast({ title: 'Could not make a feed', body: (e as Error).message, kind: 'error' });
   }
 }
 
-function SourceRow({ to, at, icon, label, hint, count, dot, kit }: { to: string; at: string; icon: string; label: string; hint?: string; count?: number; dot?: boolean; kit: Kit }) {
+function SourceRow({ to, at, icon, label, hint, count, dot }: { to: string; at: string; icon: string; label: string; hint?: string; count?: number; dot?: boolean }) {
   return (
     <button class={`feed-src ${to === at ? 'active' : ''}`} aria-current={to === at ? 'page' : undefined} data-source={to} onClick={() => toFeed(to)}>
-      <kit.Icon name={icon} size={16} />
+      <Icon name={icon} size={16} />
       <span class="feed-src-label">{label}</span>
       {hint && <span class="feed-src-hint">{hint}</span>}
       {dot && <span class="feed-src-dot" aria-label="New" />}
@@ -156,7 +164,7 @@ function SourceRow({ to, at, icon, label, hint, count, dot, kit }: { to: string;
   );
 }
 
-export function FeedSidebar({ source, kit }: { source?: string; kit: Kit }) {
+export function FeedSidebar({ source }: { source?: string }) {
   useEffect(() => void loadSources(), []);
   // Activity's dot follows the notifications conversations as they change.
   rev.value;
@@ -177,21 +185,21 @@ export function FeedSidebar({ source, kit }: { source?: string; kit: Kit }) {
           <>
             <h2 class="feed-src-group">Feeds</h2>
             {mixes().map((m) => (
-              <SourceRow to={m.id} at={at} icon={mixIcon(m.id)} label={m.name} hint={ORDER[m.order].name} kit={kit} />
+              <SourceRow to={m.id} at={at} icon={mixIcon(m.id)} label={m.name} hint={ORDER[m.order].name} />
             ))}
-            <button class="feed-src feed-src-new" onClick={() => void makeMix(kit)} data-track="feed: new feed">
-              <kit.Icon name="plus" size={16} />
+            <button class="feed-src feed-src-new" onClick={() => void makeMix()} data-track="feed: new feed">
+              <Icon name="plus" size={16} />
               <span class="feed-src-label">New feed</span>
             </button>
           </>
         )}
         <h2 class="feed-src-group">Yours</h2>
-        <SourceRow to="activity" at={row} icon="bell" label="Activity" dot={said(activityConvs()) > 0} kit={kit} />
-        <SourceRow to="mine" at={row} icon="pencil" label="Your posts" kit={kit} />
-        <SourceRow to="drafts" at={row} icon="clock" label="Drafts" count={v?.drafts} kit={kit} />
+        <SourceRow to="activity" at={row} icon="bell" label="Activity" dot={said(activityConvs()) > 0} />
+        <SourceRow to="mine" at={row} icon="pencil" label="Your posts" />
+        <SourceRow to="drafts" at={row} icon="clock" label="Drafts" count={v?.drafts} />
         {accs.some((a) => !a.online) && (
           <p class="feed-src-offline">
-            <kit.Icon name="alert" size={13} /> {accs.filter((a) => !a.online).map((a) => handleOf(kit, a)).join(', ')} not connected: what the hub holds shows, nothing new is read.
+            <Icon name="alert" size={13} /> {accs.filter((a) => !a.online).map((a) => handleOf(a)).join(', ')} not connected: what the hub holds shows, nothing new is read.
           </p>
         )}
       </nav>
@@ -201,7 +209,7 @@ export function FeedSidebar({ source, kit }: { source?: string; kit: Kit }) {
 
 // ------------------------------------------------------------------ the page
 
-export function FeedPane({ source, post, kit, onBack }: { source?: string; post?: string; kit: Kit; onBack?: () => void }) {
+export function FeedPane({ source, post, onBack }: { source?: string; post?: string; onBack?: () => void }) {
   useEffect(() => void loadSources(), []);
   sources.value;
   const at = normal(source ?? defaultSource());
@@ -218,10 +226,10 @@ export function FeedPane({ source, post, kit, onBack }: { source?: string; post?
       if (s.kind === 'mix' || s.kind === 'line') void openSource(at);
     });
   }, [accs]);
-  const fk = useMemo(() => feedKit(kit, at), [at]);
-  const src = post ? kit.feed.parsePostKey(post) : null;
+  const nav = useMemo(() => feedNav(at), [at]);
+  const src = post ? parsePostKey(post) : null;
   const l = s.kind === 'mix' || s.kind === 'line' || s.kind === 'mine' ? line(at).value : null;
-  const phone = kit.phone.value;
+  const phone = isPhone.value;
   const mix = s.kind === 'mix' ? s.mix : undefined;
   // Tuning is the feed's: another source closes it.
   useEffect(() => {
@@ -230,54 +238,56 @@ export function FeedPane({ source, post, kit, onBack }: { source?: string; post?
   const tune = !!mix && tuning.value;
   const [composing, setComposing] = useState(false);
   const side = src && 'network' in src && isEventNetwork(src.network) ? (
-    <EventViewLazy key={post} network={src.network} event={src.post} kit={fk} onBack={() => (onBack && phone ? onBack() : toFeed(at))} />
+    <EventViewLazy key={post} network={src.network} event={src.post} onBack={() => (onBack && phone ? onBack() : toFeed(at))} />
   ) : src ? (
-    <ThreadView key={post} src={src} kit={fk} onBack={() => (onBack && phone ? onBack() : toFeed(at))} />
+    <ThreadView key={post} src={src} onBack={() => (onBack && phone ? onBack() : toFeed(at))} />
   ) : tune && !phone ? (
-    <TunePanel mix={mix!} kit={kit} entries={l?.entries ?? []} onClose={() => (tuning.value = false)} />
+    <TunePanel mix={mix!} entries={l?.entries ?? []} onClose={() => (tuning.value = false)} />
   ) : null;
-  const composer = (s.kind === 'mix' || s.kind === 'line' || s.kind === 'mine') && !eventsOnly(s) ? (phone ? null : <FeedComposer kit={fk} fixed={s.kind === 'line' ? s.account : undefined} />) : null;
+  const composer = (s.kind === 'mix' || s.kind === 'line' || s.kind === 'mine') && !eventsOnly(s) ? (phone ? null : <FeedComposer fixed={s.kind === 'line' ? s.account : undefined} />) : null;
   return (
-    <section class={`pane feed-page dens-${density.value} ${side ? 'with-post' : ''} ${phone ? 'is-phone' : ''}`} aria-label="Feed">
+    <FeedNavContext.Provider value={nav}>
+      <section class={`pane feed-page dens-${density.value} ${side ? 'with-post' : ''} ${phone ? 'is-phone' : ''}`} aria-label="Feed">
       <div class="feed-main">
-        {phone && s.kind === 'mix' ? <PhoneHead s={s} l={l} kit={kit} /> : <PageHead s={s} at={at} l={l} kit={kit} phone={phone} />}
+        {phone && s.kind === 'mix' ? <PhoneHead s={s} l={l} /> : <PageHead s={s} at={at} l={l} phone={phone} />}
         {s.kind === 'activity' ? (
-          <ActivityList account={s.account} kit={fk} />
+          <ActivityList account={s.account} />
         ) : s.kind === 'drafts' ? (
-          <DraftsList kit={fk} onEdit={() => (phone ? setComposing(true) : toFeed(defaultSource()))} />
+          <DraftsList onEdit={() => (phone ? setComposing(true) : toFeed(defaultSource()))} />
         ) : (
-          <EntriesList source={at} s={s} order={mix?.order} kit={fk} top={composer} />
+          <EntriesList source={at} s={s} order={mix?.order} top={composer} />
         )}
         {phone && s.kind !== 'activity' && !eventsOnly(s) && accounts().some(startsPosts) && !(s.kind === 'line' && onlyAnswers(s.account)) && (
           <button class="feed-fab" aria-label="New post" onClick={() => setComposing(true)} data-composer="open">
-            <kit.Icon name="pencil" size={22} />
+            <Icon name="pencil" size={22} />
           </button>
         )}
       </div>
       {side && <div class="feed-thread">{side}</div>}
       {phone && tune && (
-        <kit.Sheet label={`Tune ${mix!.name}`} onClose={() => (tuning.value = false)} tall class="feed-tune-sheet">
-          <TunePanel mix={mix!} kit={kit} entries={l?.entries ?? []} onClose={() => (tuning.value = false)} />
-        </kit.Sheet>
+        <Sheet label={`Tune ${mix!.name}`} onClose={() => (tuning.value = false)} tall class="feed-tune-sheet">
+          <TunePanel mix={mix!} entries={l?.entries ?? []} onClose={() => (tuning.value = false)} />
+        </Sheet>
       )}
       {phone && composing && (
-        <kit.Sheet label="New post" onClose={() => setComposing(false)} tall class="feed-compose-sheet">
-          <FeedComposer kit={fk} fixed={s.kind === 'line' ? s.account : undefined} sheet onDone={() => setComposing(false)} />
-        </kit.Sheet>
+        <Sheet label="New post" onClose={() => setComposing(false)} tall class="feed-compose-sheet">
+          <FeedComposer fixed={s.kind === 'line' ? s.account : undefined} sheet onDone={() => setComposing(false)} />
+        </Sheet>
       )}
     </section>
+    </FeedNavContext.Provider>
   );
 }
 
 type LineState = ReturnType<typeof line>['value'];
 
-const readWords = (kit: Kit, l: LineState | null) => (l?.reading === 'top' ? 'reading…' : l?.readAt ? `read ${kit.ago(l.readAt)}` : '');
+const readWords = (l: LineState | null) => (l?.reading === 'top' ? 'reading…' : l?.readAt ? `read ${ago(l.readAt)}` : '');
 
 /** A computer's head over the posts, and a phone's over a page that is not a feed (with Back). */
-function PageHead({ s, at, l, kit, phone }: { s: Src; at: string; l: LineState | null; kit: Kit; phone: boolean }) {
-  const t = titleOf(kit, s);
+function PageHead({ s, at, l, phone }: { s: Src; at: string; l: LineState | null; phone: boolean }) {
+  const t = titleOf(s);
   const mix = s.kind === 'mix' ? s.mix : undefined;
-  const read = readWords(kit, l);
+  const read = readWords(l);
   const back = () => {
     const prev = previousRoute();
     if (prev?.view === 'feed') history.back();
@@ -287,11 +297,11 @@ function PageHead({ s, at, l, kit, phone }: { s: Src; at: string; l: LineState |
     <header class="conv-head feed-head">
       {phone ? (
         <button class="icon-btn feed-back" aria-label="Back to the feed" onClick={back}>
-          <kit.Icon name="back" size={20} />
+          <Icon name="back" size={20} />
         </button>
       ) : (
         <span class="conv-head-icon">
-          <kit.Icon name={t.icon} size={18} />
+          <Icon name={t.icon} size={18} />
         </span>
       )}
       <div class="conv-head-text">
@@ -303,17 +313,17 @@ function PageHead({ s, at, l, kit, phone }: { s: Src; at: string; l: LineState |
           </span>
         </div>
       </div>
-      {(s.kind === 'activity' || s.kind === 'mine') && <AccountFilter kind={s.kind} account={s.account} kit={kit} />}
-      {mix && <OrderButton mix={mix} kit={kit} />}
+      {(s.kind === 'activity' || s.kind === 'mine') && <AccountFilter kind={s.kind} account={s.account} />}
+      {mix && <OrderButton mix={mix} />}
       {mix && (
         <button class={`btn feed-tune-btn ${tuning.value ? 'on' : ''}`} aria-pressed={tuning.value} onClick={() => (tuning.value = !tuning.value)} data-track="feed: tune">
-          <kit.Icon name="settings" size={15} /> Tune
+          <Icon name="settings" size={15} /> Tune
         </button>
       )}
       {!phone && <DensitySwitch />}
       {l && (
         <button class="icon-btn" title="Read again" aria-label="Read again" disabled={!!l.reading} onClick={() => void refresh(at)} data-track="feed: refresh">
-          <kit.Icon name="refresh" size={16} />
+          <Icon name="refresh" size={16} />
         </button>
       )}
     </header>
@@ -321,7 +331,7 @@ function PageHead({ s, at, l, kit, phone }: { s: Src; at: string; l: LineState |
 }
 
 /** A phone's Feed tab: the bell and ⋯ in the head, the feeds as tabs, the order under them. */
-function PhoneHead({ s, l, kit }: { s: Extract<Src, { kind: 'mix' }>; l: LineState | null; kit: Kit }) {
+function PhoneHead({ s, l }: { s: Extract<Src, { kind: 'mix' }>; l: LineState | null }) {
   rev.value;
   const [menu, setMenu] = useState(false);
   const n = said(activityConvs());
@@ -329,18 +339,18 @@ function PhoneHead({ s, l, kit }: { s: Extract<Src, { kind: 'mix' }>; l: LineSta
   const tabs = useRef<HTMLElement>(null);
   // The open feed's tab in view.
   useEffect(() => tabs.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [s.id]);
-  const read = readWords(kit, l);
+  const read = readWords(l);
   return (
     <>
       <header class="feed-phone-head">
         <h1>Feed</h1>
         <span class="compose-spacer" />
         <button class="icon-btn feed-bell" aria-label={n ? `Activity, ${n} new` : 'Activity'} onClick={() => toFeed('activity')} data-source="activity">
-          <kit.Icon name="bell" size={22} />
+          <Icon name="bell" size={22} />
           {n > 0 && <span class="feed-bell-count">{n > 99 ? '99+' : n}</span>}
         </button>
         <button class="icon-btn" aria-label="More" onClick={() => setMenu(true)}>
-          <kit.Icon name="more" size={22} />
+          <Icon name="more" size={22} />
         </button>
       </header>
       <nav class="feed-tabs" role="tablist" aria-label="Your feeds" ref={tabs}>
@@ -349,105 +359,86 @@ function PhoneHead({ s, l, kit }: { s: Extract<Src, { kind: 'mix' }>; l: LineSta
             {m.name}
           </button>
         ))}
-        <button class="feed-tab feed-tab-add" aria-label="New feed" onClick={() => void makeMix(kit)}>
-          <kit.Icon name="plus" size={18} />
+        <button class="feed-tab feed-tab-add" aria-label="New feed" onClick={() => void makeMix()}>
+          <Icon name="plus" size={18} />
         </button>
       </nav>
       {s.mix && (
         <div class="feed-orderline">
-          <OrderButton mix={s.mix} kit={kit} />
+          <OrderButton mix={s.mix} />
           <span class="feed-orderline-read">{read}</span>
           <button class="link-btn feed-tune-btn" onClick={() => (tuning.value = true)} data-track="feed: tune">
-            <kit.Icon name="settings" size={15} /> Tune
+            <Icon name="settings" size={15} /> Tune
           </button>
         </div>
       )}
       {menu && (
-        <kit.Sheet label="Feed" onClose={() => setMenu(false)}>
+        <Sheet label="Feed" onClose={() => setMenu(false)}>
           <button class="sheet-action" onClick={() => (setMenu(false), toFeed('mine'))} data-source="mine">
-            <kit.Icon name="pencil" size={20} /> Your posts
+            <Icon name="pencil" size={20} /> Your posts
           </button>
           <button class="sheet-action" onClick={() => (setMenu(false), toFeed('drafts'))} data-source="drafts">
-            <kit.Icon name="clock" size={20} /> Drafts{v?.drafts ? ` (${v.drafts})` : ''}
+            <Icon name="clock" size={20} /> Drafts{v?.drafts ? ` (${v.drafts})` : ''}
           </button>
           <button class="sheet-action" onClick={() => (setMenu(false), (tuning.value = true))}>
-            <kit.Icon name="settings" size={20} /> Tune {s.mix?.name ?? 'this feed'}
+            <Icon name="settings" size={20} /> Tune {s.mix?.name ?? 'this feed'}
           </button>
-          <button class="sheet-action" onClick={() => (setMenu(false), void makeMix(kit))}>
-            <kit.Icon name="plus" size={20} /> New feed
+          <button class="sheet-action" onClick={() => (setMenu(false), void makeMix())}>
+            <Icon name="plus" size={20} /> New feed
           </button>
           <div class="sheet-row feed-density-row">
             <span>Spacing</span>
             <DensitySwitch />
           </div>
-        </kit.Sheet>
+        </Sheet>
       )}
     </>
   );
 }
 
-/** A feed's order, swapped from a menu (a sheet on a phone): the same posts, put in the new order at once. */
-function OrderButton({ mix, kit }: { mix: P.FeedMixView; kit: Kit }) {
-  const [open, setOpen] = useState(false);
-  const phone = kit.phone.value;
-  const box = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!open || phone) return;
-    const away = (e: Event) => !box.current?.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), setOpen(false));
-    document.addEventListener('pointerdown', away);
-    document.addEventListener('keydown', esc);
-    return () => (document.removeEventListener('pointerdown', away), document.removeEventListener('keydown', esc));
-  }, [open, phone]);
+/** A feed's order, swapped from the unified wheel/stationary selector: the same posts, put in the new order at once. */
+function OrderButton({ mix }: { mix: P.FeedMixView }) {
   const pick = (o: P.MixOrder) => {
-    setOpen(false);
-    if (o !== mix.order) void saveMix(mix.id, { order: o }).catch((e) => kit.toast({ title: 'Could not change the order', body: (e as Error).message, kind: 'error' }));
+    if (o !== mix.order) void saveMix(mix.id, { order: o }).catch((e) => toast({ title: 'Could not change the order', body: (e as Error).message, kind: 'error' }));
   };
-  const list = (
-    <div class="feed-orders" role="menu" aria-label="Order">
-      {MIX_ORDERS.map((o) => (
-        <button role="menuitemradio" aria-checked={o === mix.order} class={`feed-order ${o === mix.order ? 'on' : ''}`} data-order={o} onClick={() => pick(o)}>
-          <kit.Icon name={ORDER[o].icon} size={18} />
-          <span class="feed-order-text">
-            <b>{ORDER[o].name}</b>
-            <small>{ORDER[o].line}</small>
-          </span>
-          {o === mix.order && <kit.Icon name="check" size={16} />}
-        </button>
-      ))}
-    </div>
-  );
   return (
-    <div class="feed-order-box" ref={box}>
-      <button class="feed-order-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} data-track="feed: order">
-        <kit.Icon name={ORDER[mix.order].icon} size={15} />
-        <span>{ORDER[mix.order].name}</span>
-        <span class="feed-order-caret" aria-hidden="true">▾</span>
-      </button>
-      {open &&
-        (phone ? (
-          <kit.Sheet label="Order" onClose={() => setOpen(false)}>
-            <h3 class="feed-sheet-title">Order of {mix.name}</h3>
-            {list}
-          </kit.Sheet>
-        ) : (
-          <div class="feed-order-menu">{list}</div>
-        ))}
-    </div>
+    <Picker
+      value={mix.order}
+      onChange={pick}
+      variant="chip"
+      fitWidth={false}
+      scrubAxis="vertical"
+      indicator="caret"
+      class="feed-order-btn"
+      data-track="feed: order"
+      aria-label="Order"
+      title={`Order of ${mix.name}`}
+      options={MIX_ORDERS.map((o) => ({
+        value: o,
+        label: ORDER[o].name,
+        detail: ORDER[o].line,
+        leading: <Icon name={ORDER[o].icon} size={15} />,
+      }))}
+    />
   );
 }
 
 /** Activity's and Your posts' accounts: all of them, or one. */
-function AccountFilter({ kind, account, kit }: { kind: 'activity' | 'mine'; account?: string; kit: Kit }) {
+function AccountFilter({ kind, account }: { kind: 'activity' | 'mine'; account?: string }) {
   const accs = accounts().filter((a) => kind === 'mine' || a.feedConvId);
   if (accs.length < 2) return null;
   return (
-    <select class="feed-filter" aria-label="Which account" value={account ?? ''} onChange={(e) => toFeed((e.currentTarget as HTMLSelectElement).value ? `${(e.currentTarget as HTMLSelectElement).value}:${kind}` : kind, true)}>
-      <option value="">All accounts</option>
-      {accs.map((a) => (
-        <option value={a.accountId}>{handleOf(kit, a)}</option>
-      ))}
-    </select>
+    <Picker
+      class="feed-filter"
+      aria-label="Which account"
+      title="Which account"
+      value={account ?? ''}
+      onChange={(v) => toFeed(v ? `${v}:${kind}` : kind, true)}
+      options={[
+        { value: '', label: 'All accounts' },
+        ...accs.map((a) => ({ value: a.accountId, label: handleOf(a) })),
+      ]}
+    />
   );
 }
 
@@ -457,12 +448,12 @@ function AccountFilter({ kind, account, kit }: { kind: 'activity' | 'mine'; acco
  * A feed's tuning: its name, its order, and how much of it each timeline gets, with what the posts showing now came
  * from. Each change is saved and the posts put in order again as it is made.
  */
-function TunePanel({ mix, kit, entries, onClose }: { mix: P.FeedMixView; kit: Kit; entries: readonly P.FeedEntryView[]; onClose: () => void }) {
+function TunePanel({ mix, entries, onClose }: { mix: P.FeedMixView; entries: readonly P.FeedEntryView[]; onClose: () => void }) {
   const [name, setName] = useState(mix.name);
   // A share dragged shows its word before it is let go.
   const [dragging, setDragging] = useState<Record<string, number>>({});
   useEffect(() => (setName(mix.name), setDragging({})), [mix.id, mix.name]);
-  const fail = (e: unknown) => kit.toast({ title: 'Could not change the feed', body: (e as Error).message, kind: 'error' });
+  const fail = (e: unknown) => toast({ title: 'Could not change the feed', body: (e as Error).message, kind: 'error' });
   const keyOf = (x: { accountId: string; feed: string }) => `${x.accountId}:${x.feed}`;
   const from = new Map<string, number>();
   for (const e of entries) {
@@ -479,7 +470,7 @@ function TunePanel({ mix, kit, entries, onClose }: { mix: P.FeedMixView; kit: Ki
       <header class="feed-tune-head">
         <h3>Tune {mix.name}</h3>
         <button class="icon-btn" aria-label="Close" onClick={onClose}>
-          <kit.Icon name="x" size={16} />
+          <Icon name="x" size={16} />
         </button>
       </header>
       <div class="feed-tune-body">
@@ -496,12 +487,12 @@ function TunePanel({ mix, kit, entries, onClose }: { mix: P.FeedMixView; kit: Ki
         <div class="feed-orders" role="radiogroup" aria-label="Order">
           {MIX_ORDERS.map((o) => (
             <button role="radio" aria-checked={o === mix.order} class={`feed-order ${o === mix.order ? 'on' : ''}`} data-order={o} onClick={() => o !== mix.order && void saveMix(mix.id, { order: o }).catch(fail)}>
-              <kit.Icon name={ORDER[o].icon} size={18} />
+              <Icon name={ORDER[o].icon} size={18} />
               <span class="feed-order-text">
                 <b>{ORDER[o].name}</b>
                 <small>{ORDER[o].line}</small>
               </span>
-              {o === mix.order && <kit.Icon name="check" size={16} />}
+              {o === mix.order && <Icon name="check" size={16} />}
             </button>
           ))}
         </div>
@@ -517,9 +508,9 @@ function TunePanel({ mix, kit, entries, onClose }: { mix: P.FeedMixView; kit: Ki
             return (
               <li class={`feed-tune-src ${share ? '' : 'off'}`} data-src={keyOf(x)}>
                 <span class="feed-tune-swatch" style={{ background: hue(i) }} aria-hidden="true" />
-                <kit.Avatar id={a?.identityId ?? x.accountId} name={kit.name(a?.identityId)} url={kit.avatarUrl(a?.identityId)} size={28} />
+                <Avatar id={a?.identityId ?? x.accountId} name={authorName(a?.identityId)} url={identityAvatar(a?.identityId)} size={28} />
                 <button class="feed-tune-who" title="This timeline alone" onClick={() => toFeed(keyOf(x))}>
-                  <b>{handleOf(kit, a)}</b>
+                  <b>{handleOf(a)}</b>
                   <small>
                     {lineName(x.accountId, x.feed)} · {NETWORK_META[a?.network ?? 'x'].name}
                   </small>
@@ -531,7 +522,7 @@ function TunePanel({ mix, kit, entries, onClose }: { mix: P.FeedMixView; kit: Ki
                   max={SHARE_WEIGHTS.length - 1}
                   step={1}
                   value={share}
-                  aria-label={`How much of ${handleOf(kit, a)}'s ${lineName(x.accountId, x.feed)}`}
+                  aria-label={`How much of ${handleOf(a)}'s ${lineName(x.accountId, x.feed)}`}
                   aria-valuetext={SHARE_WORDS[share]}
                   onInput={(e) => setDragging({ ...dragging, [keyOf(x)]: Number((e.currentTarget as HTMLInputElement).value) })}
                   onChange={(e) => {
@@ -551,7 +542,7 @@ function TunePanel({ mix, kit, entries, onClose }: { mix: P.FeedMixView; kit: Ki
             <div class="feed-tune-bar" role="img" aria-label={`Where the ${total} posts showing now came from`}>
               {mix.sources.map((x, i) => {
                 const n = from.get(keyOf(x)) ?? 0;
-                return n ? <span style={{ flexGrow: n, background: hue(i) }} title={`${handleOf(kit, accountOf(x.accountId))} · ${lineName(x.accountId, x.feed)}: ${n}`} /> : null;
+                return n ? <span style={{ flexGrow: n, background: hue(i) }} title={`${handleOf(accountOf(x.accountId))} · ${lineName(x.accountId, x.feed)}: ${n}`} /> : null;
               })}
             </div>
             <p class="feed-tune-hint">Where the {total} posts showing now came from.</p>
@@ -560,7 +551,7 @@ function TunePanel({ mix, kit, entries, onClose }: { mix: P.FeedMixView; kit: Ki
         <footer class="feed-tune-foot">
           {mix.custom ? (
             <button class="btn danger" onClick={() => void dropMix(mix.id).then(() => (onClose(), toFeed('following', true)), fail)}>
-              <kit.Icon name="trash" size={14} /> Delete this feed
+              <Icon name="trash" size={14} /> Delete this feed
             </button>
           ) : (
             changed && (
@@ -577,8 +568,9 @@ function TunePanel({ mix, kit, entries, onClose }: { mix: P.FeedMixView; kit: Ki
 
 /** A scroller that asks for more near its end, and again while what it shows does not fill it. It says on itself when
  * it is reading (`data-reading`) and when there is nothing more to ask for (`data-end`). */
-function Scroll({ children, onEnd, can, deps, reset, reading, end }: { children: ComponentChildren; onEnd: () => void; can: boolean; deps: unknown[]; reset?: unknown; reading?: boolean; end?: boolean }) {
-  const el = useRef<HTMLDivElement>(null);
+function Scroll({ children, onEnd, can, deps, reset, reading, end, scrollerRef }: { children: ComponentChildren; onEnd: () => void; can: boolean; deps: unknown[]; reset?: unknown; reading?: boolean; end?: boolean; scrollerRef?: { current: HTMLDivElement | null } }) {
+  const own = useRef<HTMLDivElement>(null);
+  const el = scrollerRef ?? own;
   // A feed put in another order starts from its top.
   useEffect(() => void el.current?.scrollTo({ top: 0 }), [reset]);
   const near = () => {
@@ -595,8 +587,52 @@ function Scroll({ children, onEnd, can, deps, reset, reading, end }: { children:
   );
 }
 
-function EntriesList({ source, s, order, kit, top }: { source: string; s: Src; order?: P.MixOrder; kit: Kit; top: ComponentChildren }) {
+const FEED_VIRTUAL_THRESHOLD = 40;
+const FEED_ESTIMATE: Record<Density, number> = { roomy: 300, snug: 220, dense: 150 };
+
+/** Windowed virtualizer for long feed lists; isolated in its own child so scrolling does not redraw EntriesList. */
+// redraws: renders only from passed props and density signal; EntryCard/EventCard handle their own data signals.
+function FeedEntriesWindow({
+  entries,
+  scrollerRef,
+  pinnedIndex,
+  renderEntry,
+}: {
+  entries: readonly P.FeedEntryView[];
+  scrollerRef: { current: HTMLDivElement | null };
+  pinnedIndex: number;
+  renderEntry: (e: P.FeedEntryView) => ComponentChildren;
+}) {
+  const keys = useMemo(() => entries.map((e) => e.key), [entries]);
+  const pinned = useMemo(() => (pinnedIndex >= 0 ? [pinnedIndex] : undefined), [pinnedIndex]);
+  const { active, range, topSpacerRef, botSpacerRef } = useVirtualList({
+    scrollerRef,
+    keys,
+    estimateHeight: FEED_ESTIMATE[density.value],
+    threshold: FEED_VIRTUAL_THRESHOLD,
+    overscanPx: 1200,
+    overscanItems: 6,
+    hysteresisPx: 350,
+    pinned,
+  });
+  if (!active) return <>{entries.map(renderEntry)}</>;
+  const slice: ComponentChildren[] = [];
+  for (let i = range.start; i < range.end; i++) slice.push(renderEntry(entries[i]));
+  return (
+    <>
+      {range.extraBefore.map((i) => renderEntry(entries[i]))}
+      <div key="__vtop" ref={topSpacerRef} aria-hidden="true" style={{ height: `${range.topSpacer}px`, flexShrink: 0 }} />
+      {slice}
+      <div key="__vbot" ref={botSpacerRef} aria-hidden="true" style={{ height: `${range.bottomSpacer}px`, flexShrink: 0 }} />
+      {range.extraAfter.map((i) => renderEntry(entries[i]))}
+    </>
+  );
+}
+
+function EntriesList({ source, s, order, top }: { source: string; s: Src; order?: P.MixOrder; top: ComponentChildren }) {
+  const nav = useFeedNav();
   const l = line(source).value;
+  const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => void openSource(source), [source]);
   // The posts shown: one opened shows at once, before its thread comes (threadcache.ts).
   useEffect(() => {
@@ -615,48 +651,48 @@ function EntriesList({ source, s, order, kit, top }: { source: string; s: Src; o
         : s.kind === 'line' && s.feed === 'foryou'
           ? ['sparkles', 'Nothing here yet', `${net}'s own picks for this account show here once read.`]
           : ['home', 'Nothing here yet', 'Posts from the people your accounts follow show here once read.'];
+  const pinnedIndex = answering ? l.entries.findIndex((e) => e.key === answering.key) : -1;
+  const renderEntry = (e: P.FeedEntryView) =>
+    e.post.event ? (
+      // An event (docs/events.md): its card, opening its page where a thread would open.
+      <div key={e.key} class="feed-entry" data-entry={e.key}>
+        <EventCardLazy e={e} reason={e.reason?.text} onOpen={() => nav.openPost(e.network, e.post.id)} />
+      </div>
+    ) : (
+      <EntryCard
+        key={e.key}
+        e={e}
+        via={on.length > 1 ? on : null}
+        acted={acted}
+        onActed={(id, st) => setActed((m) => new Map(m).set(id, st))}
+        answering={answering?.key === e.key ? answering.mode : null}
+        setAnswering={(mode) => setAnswering(mode ? { key: e.key, mode } : null)}
+      />
+    );
   return (
-    <Scroll onEnd={() => void more(source)} can={l.loaded && !l.reading && (l.before !== null || l.older)} deps={[l.entries.length]} reset={order} reading={!l.loaded || !!l.reading} end={l.loaded && l.before === null && !l.older}>
+    <Scroll scrollerRef={scroller} onEnd={() => void more(source)} can={l.loaded && !l.reading && (l.before !== null || l.older)} deps={[l.entries.length]} reset={order} reading={!l.loaded || !!l.reading} end={l.loaded && l.before === null && !l.older}>
       {top}
-      {l.reading === 'top' && !l.entries.length && <kit.Loading inline label={`Reading from ${net}…`} />}
-      {!l.loaded && <kit.Loading inline label="Loading…" />}
+      {l.reading === 'top' && !l.entries.length && <Loading inline label={`Reading from ${net}…`} />}
+      {!l.loaded && <Loading inline label="Loading…" />}
       {l.notes.map((n) => (
         <p class="feed-note" role="note">
-          <kit.Icon name="info" size={13} /> {handleOf(kit, accountOf(n.accountId))}: {n.text}
+          <Icon name="info" size={13} /> {handleOf(accountOf(n.accountId))}: {n.text}
         </p>
       ))}
       {l.error && (
         <p class="feed-note error" role="alert">
-          <kit.Icon name="alert" size={13} /> {l.error}{' '}
+          <Icon name="alert" size={13} /> {l.error}{' '}
           <button class="link-btn" onClick={() => void refresh(source)}>
             Try again
           </button>
         </p>
       )}
-      {l.entries.map((e) =>
-        e.post.event ? (
-          // An event (docs/events.md): its card, opening its page where a thread would open.
-          <div key={e.key} class="feed-entry" data-entry={e.key}>
-            <EventCardLazy e={e} kit={kit} reason={e.reason?.text} onOpen={() => kit.openPost(e.network, e.post.id)} />
-          </div>
-        ) : (
-          <EntryCard
-            key={e.key}
-            e={e}
-            kit={kit}
-            via={on.length > 1 ? on : null}
-            acted={acted}
-            onActed={(id, st) => setActed((m) => new Map(m).set(id, st))}
-            answering={answering?.key === e.key ? answering.mode : null}
-            setAnswering={(mode) => setAnswering(mode ? { key: e.key, mode } : null)}
-          />
-        ),
-      )}
-      {l.reading === 'older' && <kit.Loading inline label="Older posts…" />}
+      <FeedEntriesWindow entries={l.entries} scrollerRef={scroller} pinnedIndex={pinnedIndex} renderEntry={renderEntry} />
+      {l.reading === 'older' && <Loading inline label="Older posts…" />}
       {l.loaded && !l.reading && !l.entries.length && !l.error && (
-        <kit.Empty icon={empty[0]} title={empty[1]}>
+        <Empty icon={empty[0]} title={empty[1]}>
           {empty[2]}
-        </kit.Empty>
+        </Empty>
       )}
       {l.loaded && !l.reading && l.entries.length > 0 && l.before === null && !l.older && <p class="feed-end">That is everything read so far.</p>}
     </Scroll>
@@ -702,9 +738,8 @@ function watchCard(el: Element, network: P.Network, post: string): () => void {
 const REASON_ICON: Record<NonNullable<P.HomeReason['kind']>, string> = { like: 'heart', follow: 'users', reply: 'reply', topic: 'hash', community: 'groups', pinned: 'pin', other: 'sparkles' };
 
 /** One post in a source: the conversation above it, why it is there, which account saw it, and what can be done. */
-function EntryCard({ e, kit, via, acted, onActed, answering, setAnswering }: {
+function EntryCard({ e, via, acted, onActed, answering, setAnswering }: {
   e: P.FeedEntryView;
-  kit: Kit;
   /** The feed's timelines, when it takes more than one: the card says which it came through. */
   via: { accountId: string; feed: P.HomeFeed; i: number }[] | null;
   acted: ReadonlyMap<string, { viewer: P.PostViewer; counts: P.PostFact['counts'] }>;
@@ -712,6 +747,7 @@ function EntryCard({ e, kit, via, acted, onActed, answering, setAnswering }: {
   answering: 'reply' | 'quote' | null;
   setAnswering: (m: 'reply' | 'quote' | null) => void;
 }) {
+  const nav = useFeedNav();
   const acting = e.seenBy[0]?.accountId;
   const acc = accountOf(acting);
   const shown = e.post.repostOf ?? e.post;
@@ -726,36 +762,35 @@ function EntryCard({ e, kit, via, acted, onActed, answering, setAnswering }: {
     clearTimeout(hover.current);
     hover.current = setTimeout(() => readAhead(e.network, shown.id, true), HOVER_AHEAD_MS);
   };
-  const del = async (p: P.PostFact) => {
+  const del = async (p: P.PostFact<P.HubId>) => {
     try {
       await api(`/api/posts/${e.network}/${p.id}/delete`, { method: 'POST', body: { account: acting } });
       dropPost(e.network, p.id);
-      kit.toast({ title: `Deleted from ${NETWORK_META[e.network].name}`, body: '', kind: 'info' }, 3000);
+      toast({ title: `Deleted from ${NETWORK_META[e.network].name}`, body: '', kind: 'info' }, 3000);
     } catch (err) {
-      kit.toast({ title: 'Could not delete it', body: (err as Error).message, kind: 'error' });
+      toast({ title: 'Could not delete it', body: (err as Error).message, kind: 'error' });
     }
   };
   const ctx: AnswerCtx = {
-    kit,
     network: e.network,
     ...(acting ? { account: acting } : {}),
     onReply: () => setAnswering(answering === 'reply' ? null : 'reply'),
     onQuote: () => setAnswering('quote'),
     acted,
     onActed,
-    ...(acc?.unpublish && !e.post.repostOf && kit.isSelf(shown.author) ? { onDelete: del } : {}),
+    ...(acc?.unpublish && !e.post.repostOf && isSelfId(shown.author) ? { onDelete: del } : {}),
     pre: (id) => (id === shown.id && replies ? preState(e.network, id) : null),
   };
   const reason = e.reason && (
     <span class="post-mark feed-reason">
-      <kit.Icon name={REASON_ICON[e.reason.kind ?? 'other']} size={11} /> {e.reason.text}
+      <Icon name={REASON_ICON[e.reason.kind ?? 'other']} size={11} /> {e.reason.text}
     </span>
   );
   const came = via && e.seenBy[0] && (
     <span class="post-mark feed-via" title="The timeline it came through: likes and replies go as its account">
       <span class="feed-via-dot" style={{ background: hue(via.find((x) => x.accountId === e.seenBy[0].accountId && x.feed === e.seenBy[0].feed)?.i ?? 0) }} aria-hidden="true" />
       <span class="feed-via-text">
-        {handleOf(kit, accountOf(e.seenBy[0].accountId))} · {e.seenBy[0].feed === 'mine' ? 'Posts' : lineName(e.seenBy[0].accountId, e.seenBy[0].feed)}
+        {handleOf(accountOf(e.seenBy[0].accountId))} · {e.seenBy[0].feed === 'mine' ? 'Posts' : lineName(e.seenBy[0].accountId, e.seenBy[0].feed)}
         {e.seenBy.length > 1 && ` (+${e.seenBy.length - 1})`}
       </span>
     </span>
@@ -765,11 +800,11 @@ function EntryCard({ e, kit, via, acted, onActed, answering, setAnswering }: {
   return (
     <div class="feed-entry" data-entry={e.key} ref={card} onPointerEnter={point} onPointerLeave={() => clearTimeout(hover.current)}>
       {e.above?.map((p) => (
-        <Row p={p} kit={kit} network={e.network} line size={FACE[density.value]} />
+        <Row p={p} network={e.network} line size={FACE[density.value]} />
       ))}
       <Row
         p={e.post}
-        kit={kit}
+       
         network={e.network}
         line={false}
         size={FACE[density.value]}
@@ -789,13 +824,13 @@ function EntryCard({ e, kit, via, acted, onActed, answering, setAnswering }: {
                 key={`${answering}:${shown.id}`}
                 network={e.network}
                 target={answering === 'quote' ? { quote: shown } : { replyTo: shown }}
-                kit={kit}
+               
                 account={acting}
                 autoFocus
                 onCancel={() => setAnswering(null)}
                 onPosted={() => {
                   setAnswering(null);
-                  kit.toast({ title: answering === 'quote' ? 'Quoted' : 'Replied', body: '', kind: 'info' }, 3000);
+                  toast({ title: answering === 'quote' ? 'Quoted' : 'Replied', body: '', kind: 'info' }, 3000);
                 }}
               />
             )}
@@ -808,8 +843,8 @@ function EntryCard({ e, kit, via, acted, onActed, answering, setAnswering }: {
           {e.copies.map((c, i) => (
             <>
               {i > 0 && ', '}
-              <a href={kit.feed.postHref(e.network, c.post.id)} onClick={(ev) => (ev.preventDefault(), kit.openPost(e.network, c.post.id))}>
-                {handleOf(kit, accountOf(c.accountId))}
+              <a href={nav.postHref(e.network, c.post.id)} onClick={(ev) => (ev.preventDefault(), nav.openPost(e.network, c.post.id))}>
+                {handleOf(accountOf(c.accountId))}
               </a>
             </>
           ))}
@@ -822,7 +857,7 @@ function EntryCard({ e, kit, via, acted, onActed, answering, setAnswering }: {
 // ------------------------------------------------------------------ Activity
 
 /** Every account's notifications, or one's, drawn as the feed's page draws them, newest first. */
-function ActivityList({ account, kit }: { account?: string; kit: Kit }) {
+function ActivityList({ account }: { account?: string }) {
   rev.value;
   const convs = activityConvs(account);
   const keys = convs.map((c) => timelineKey('c', c.id));
@@ -836,19 +871,19 @@ function ActivityList({ account, kit }: { account?: string; kit: Kit }) {
   }, [unread.map((c) => c.id).join()]);
   const ts = keys.map((k) => timelines.get(k));
   // Each account's units apart (a post is one account's), then together by their newest activity.
-  const units = convs.flatMap((c, i) => kit.feed.feedUnits(ts[i]?.messages ?? [], readTs.get(c.id) ?? Infinity)).sort((a, b) => b.ts - a.ts);
+  const units = convs.flatMap((c, i) => feedUnits(ts[i]?.messages ?? [], readTs.get(c.id) ?? Infinity)).sort((a, b) => b.ts - a.ts);
   const loading = ts.some((t) => !t || t.loading);
   const hasMore = ts.some((t) => t?.hasMore);
   return (
     <Scroll onEnd={() => keys.forEach((k, i) => ts[i]?.hasMore && !ts[i]!.loading && void loadTimeline(k, true))} can={hasMore && !loading} deps={[units.length]}>
       {units.map((u) => (
-        <Unit key={u.key} u={u} kit={kit} />
+        <Unit key={u.key} u={u} />
       ))}
-      {loading && <kit.Loading inline label="Loading notifications…" />}
+      {loading && <Loading inline label="Loading notifications…" />}
       {!loading && !units.length && (
-        <kit.Empty icon="bell" title="Nothing yet">
+        <Empty icon="bell" title="Nothing yet">
           {convs.length ? 'When people like, answer or share your posts, mention you or follow you, it shows here.' : 'An account that has notifications (X, Mastodon, Reddit, Lemmy, Substack, Bluesky, LessWrong) shows them here.'}
-        </kit.Empty>
+        </Empty>
       )}
     </Scroll>
   );
@@ -856,41 +891,41 @@ function ActivityList({ account, kit }: { account?: string; kit: Kit }) {
 
 // ------------------------------------------------------------------ drafts
 
-function DraftsList({ kit, onEdit }: { kit: Kit; onEdit: () => void }) {
+function DraftsList({ onEdit }: { onEdit: () => void }) {
   useEffect(() => void loadDrafts(), []);
   const ds = drafts.value;
   return (
     <Scroll onEnd={() => {}} can={false} deps={[]}>
-      {!ds && <kit.Loading inline label="Loading drafts…" />}
+      {!ds && <Loading inline label="Loading drafts…" />}
       {ds && !ds.length && (
-        <kit.Empty icon="clock" title="No drafts">
+        <Empty icon="clock" title="No drafts">
           Save a post for later, or schedule one, from the composer.
-        </kit.Empty>
+        </Empty>
       )}
       {ds?.map((d) => (
         <article class={`feed-draft ${d.failed ? 'failed' : ''}`} data-draft={d.id}>
           <div class="feed-draft-head">
             {d.scheduledAt ? (
               <span class="feed-draft-when">
-                <kit.Icon name="clock" size={13} /> {d.scheduledAt > Date.now() ? 'Posts' : 'Was due'} {kit.fullTime(d.scheduledAt)}
+                <Icon name="clock" size={13} /> {d.scheduledAt > Date.now() ? 'Posts' : 'Was due'} {fullTime(d.scheduledAt)}
               </span>
             ) : (
-              <span class="feed-draft-when">Draft · {kit.ago(d.updatedAt)}</span>
+              <span class="feed-draft-when">Draft · {ago(d.updatedAt)}</span>
             )}
-            <span class="feed-draft-as">as {d.accounts.map((a) => handleOf(kit, accountOf(a))).join(', ') || 'no account yet'}</span>
+            <span class="feed-draft-as">as {d.accounts.map((a) => handleOf(accountOf(a))).join(', ') || 'no account yet'}</span>
           </div>
-          <p class="feed-draft-text">{kit.feed.clip(d.text || Object.values(d.own ?? {})[0] || '', 280)}</p>
+          <p class="feed-draft-text">{clip(d.text || Object.values(d.own ?? {})[0] || '', 280)}</p>
           {d.failed && (
             <p class="feed-note error" role="alert">
-              <kit.Icon name="alert" size={13} /> {d.failed}
+              <Icon name="alert" size={13} /> {d.failed}
             </p>
           )}
           <div class="feed-draft-foot">
             <button class="btn" onClick={() => ((editing.value = d), onEdit())}>
-              <kit.Icon name="pencil" size={14} /> Edit
+              <Icon name="pencil" size={14} /> Edit
             </button>
-            <button class="btn" onClick={() => void dropDraft(d.id).catch((e) => kit.toast({ title: 'Could not delete the draft', body: (e as Error).message, kind: 'error' }))}>
-              <kit.Icon name="trash" size={14} /> Delete
+            <button class="btn" onClick={() => void dropDraft(d.id).catch((e) => toast({ title: 'Could not delete the draft', body: (e as Error).message, kind: 'error' }))}>
+              <Icon name="trash" size={14} /> Delete
             </button>
           </div>
         </article>
@@ -945,12 +980,6 @@ function partsFor(text: string, rules: PostRules, split: boolean): { parts: stri
 /** A post's fields with what is blank left out. */
 const trimmed = (f: P.PostFields): P.PostFields => Object.fromEntries(Object.entries(f).filter(([, v]) => typeof v === 'string' && v.trim()).map(([k, v]) => [k, (v as string).trim()]));
 
-/** The local time a datetime-local field shows, for a ms epoch. */
-const localInput = (ms: number) => {
-  const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60_000);
-  return d.toISOString().slice(0, 16);
-};
-
 /** Whether a new post can start from this account: it posts, and its network takes more than replies (not LessWrong). */
 const startsPosts = (a: P.FeedAccountView) => a.publish && !postRulesFor(a.network)?.replyOnly;
 /** An account whose network takes only replies from here: its own timeline has no composer. */
@@ -958,7 +987,7 @@ const onlyAnswers = (id: string) => accounts().some((a) => a.accountId === id &&
 
 /** The composer: over the posts on a computer, in a sheet from the pencil button on a phone (`sheet`, closed by
  * `onDone` once posted or saved). */
-function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string; sheet?: boolean; onDone?: () => void }) {
+function FeedComposer({ fixed, sheet, onDone }: { fixed?: string; sheet?: boolean; onDone?: () => void }) {
   const accs = accounts().filter(startsPosts);
   const first = () => {
     const last = (read(LAST_AS) ?? '').split(',').filter((a) => accs.some((x) => x.accountId === a));
@@ -974,13 +1003,13 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
   const [gate, setGate] = useState<P.ReplyGate>('everyone');
   const [pics, setPics] = useState<Pic[]>([]);
   const [poll, setPoll] = useState<P.PostPollDraft | null>(null);
-  const [when, setWhen] = useState<string | null>(null);
+  const [when, setWhen] = useState<number | null>(null);
   const [draftId, setDraftId] = useState(fresh);
   const [key, setKey] = useState(fresh);
   const [sending, setSending] = useState(false);
   const [results, setResults] = useState<P.PublishResult[] | null>(null);
   // Open from the start only when roomy (look.ts); snug and dense keep it one line until it is used.
-  const roomy = density.value === 'roomy' && !kit.phone.value;
+  const roomy = density.value === 'roomy' && !isPhone.value;
   const [open, setOpen] = useState(roomy || !!text || !!sheet);
   useEffect(() => void (sheet && setTimeout(() => area.current?.focus(), 300)), []);
   const file = useRef<HTMLInputElement>(null);
@@ -1013,7 +1042,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
     setFields(ed.fields ?? {});
     setWarning(Object.values(ed.fields ?? {}).find((f) => f.warning)?.warning ?? null);
     setGate(ed.replies ?? 'everyone');
-    setWhen(ed.scheduledAt ? localInput(ed.scheduledAt) : null);
+    setWhen(ed.scheduledAt ?? null);
     setDraftId(ed.id);
     setKey(fresh());
     setResults(null);
@@ -1054,7 +1083,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
   const takesWarning = chosen.some((a) => rulesOf(a).warning);
   const setField = (id: string, k: keyof P.PostFields, v: string) => setFields((f) => ({ ...f, [id]: { ...f[id], [k]: v } }));
   const sendable = chosen.length > 0 && !empty && !over.length && !fieldProblems.length && !pollProblem && !uploading && !pics.some((p) => p.error) && !offline.length && !(pics.length && noMedia.length);
-  const scheduleAt = when ? new Date(when).getTime() : null;
+  const scheduleAt = when;
 
   const toggle = (id: string) => {
     if (fixed) return;
@@ -1081,7 +1110,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
       const pic: Pic = { local: URL.createObjectURL(f), name: f.name, mime: f.type || 'application/octet-stream' };
       setPics((ps) => [...ps, pic]);
       try {
-        const up = await kit.uploadFile(f, f.name, pic.mime);
+        const up = await uploadFile(f, f.name, pic.mime);
         setPics((ps) => ps.map((p) => (p.local === pic.local ? { ...p, id: up.id } : p)));
       } catch (e) {
         setPics((ps) => ps.map((p) => (p.local === pic.local ? { ...p, error: (e as Error).message } : p)));
@@ -1129,11 +1158,11 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
         keep(LAST_AS, as.join(','));
         if (editing.value === null && drafts.value?.some((d) => d.id === draftId)) void dropDraft(draftId).catch(() => {});
         clear();
-        kit.toast({ title: all.length > 1 ? `Posted as ${all.map((r) => handleOf(kit, accountOf(r.accountId))).join(' and ')}` : 'Posted', body: '', kind: 'info' }, 3000);
+        toast({ title: all.length > 1 ? `Posted as ${all.map((r) => handleOf(accountOf(r.accountId))).join(' and ')}` : 'Posted', body: '', kind: 'info' }, 3000);
         onDone?.();
       }
     } catch (e) {
-      kit.toast({ title: 'Could not post', body: (e as Error).message, kind: 'error' });
+      toast({ title: 'Could not post', body: (e as Error).message, kind: 'error' });
     }
     setSending(false);
   };
@@ -1148,10 +1177,10 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
         ...(schedule && scheduleAt ? { scheduledAt: scheduleAt } : {}),
       });
       clear();
-      kit.toast({ title: d.scheduledAt ? `Scheduled for ${kit.fullTime(d.scheduledAt)}` : 'Saved to Drafts', body: '', kind: 'info' }, 3000);
+      toast({ title: d.scheduledAt ? `Scheduled for ${fullTime(d.scheduledAt)}` : 'Saved to Drafts', body: '', kind: 'info' }, 3000);
       onDone?.();
     } catch (e) {
-      kit.toast({ title: 'Could not save it', body: (e as Error).message, kind: 'error' });
+      toast({ title: 'Could not save it', body: (e as Error).message, kind: 'error' });
     }
   };
 
@@ -1200,16 +1229,16 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
               <button
                 class={`feed-as-face ${on ? 'on' : ''} ${a.online ? '' : 'off'}`}
                 aria-pressed={on}
-                aria-label={`Post as ${handleOf(kit, a)}`}
+                aria-label={`Post as ${handleOf(a)}`}
                 disabled={!!fixed && a.accountId !== fixed}
-                title={a.online ? `${handleOf(kit, a)} on ${NETWORK_META[a.network].name}` : `${handleOf(kit, a)} is not connected`}
+                title={a.online ? `${handleOf(a)} on ${NETWORK_META[a.network].name}` : `${handleOf(a)} is not connected`}
                 onClick={() => toggle(a.accountId)}
                 data-as={a.accountId}
               >
-                <kit.Avatar id={a.identityId ?? a.accountId} name={kit.name(a.identityId)} url={kit.avatarUrl(a.identityId)} size={sheet ? 38 : 32} />
+                <Avatar id={a.identityId ?? a.accountId} name={authorName(a.identityId)} url={identityAvatar(a.identityId)} size={sheet ? 38 : 32} />
                 {on && (
                   <span class="feed-as-tick" aria-hidden="true">
-                    <kit.Icon name="check" size={10} />
+                    <Icon name="check" size={10} />
                   </span>
                 )}
               </button>
@@ -1219,7 +1248,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
         <span class="feed-as-names">
           {chosen.length ? (
             <>
-              Posting as <b>{chosen.map((a) => handleOf(kit, a)).join(' and ')}</b>
+              Posting as <b>{chosen.map((a) => handleOf(a)).join(' and ')}</b>
             </>
           ) : (
             'Tap a picture to choose who posts it'
@@ -1232,7 +1261,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
         const f = fields[a.accountId] ?? {};
         return (
           <div class="feed-fields" data-fields={a.network}>
-            {needsFields.length + chosen.length > 2 && <span class="feed-own-who">{handleOf(kit, a)}</span>}
+            {needsFields.length + chosen.length > 2 && <span class="feed-own-who">{handleOf(a)}</span>}
             {r.place && (
               <input
                 class="feed-place"
@@ -1263,8 +1292,8 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
       {own ? (
         chosen.map((a) => (
           <label class="feed-own">
-            <span class="feed-own-who">{handleOf(kit, a)}</span>
-            <textarea class="compose-text" rows={2} value={own[a.accountId] ?? ''} aria-label={`What ${handleOf(kit, a)} posts`} onInput={(e) => setOwn({ ...own, [a.accountId]: (e.currentTarget as HTMLTextAreaElement).value })} disabled={sending} />
+            <span class="feed-own-who">{handleOf(a)}</span>
+            <textarea class="compose-text" rows={2} value={own[a.accountId] ?? ''} aria-label={`What ${handleOf(a)} posts`} onInput={(e) => setOwn({ ...own, [a.accountId]: (e.currentTarget as HTMLTextAreaElement).value })} disabled={sending} />
           </label>
         ))
       ) : (
@@ -1277,6 +1306,7 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
           aria-label={words.post}
           onInput={(e) => setText((e.currentTarget as HTMLTextAreaElement).value)}
           onKeyDown={(e) => {
+            if (e.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && sendable) (e.preventDefault(), void post());
           }}
           disabled={sending}
@@ -1288,22 +1318,22 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
             <figure class={`feed-pic ${p.error ? 'bad' : p.id ? '' : 'up'}`} title={p.error ?? p.name}>
               {p.mime.startsWith('video/') ? <video src={p.local} muted /> : <img src={p.local} alt={p.name} />}
               <button class="feed-pic-x" aria-label={`Remove ${p.name}`} onClick={() => (URL.revokeObjectURL(p.local), setPics(pics.filter((x) => x !== p)))}>
-                <kit.Icon name="x" size={12} />
+                <Icon name="x" size={12} />
               </button>
               {!p.id && !p.error && <span class="feed-pic-up">Sending…</span>}
             </figure>
           ))}
         </div>
       )}
-      {asked && <PollForm poll={poll!} rules={pollRules!} kit={kit} onChange={setPoll} onRemove={() => setPoll(null)} disabled={sending} />}
+      {asked && <PollForm poll={poll!} rules={pollRules!} onChange={setPoll} onRemove={() => setPoll(null)} disabled={sending} />}
       {pollProblem && asked!.options.length > 0 && (
         <p class="feed-note" role="note" data-poll-problem>
-          <kit.Icon name="info" size={13} /> {pollProblem}
+          <Icon name="info" size={13} /> {pollProblem}
         </p>
       )}
       {plans.some((p) => p.parts.length > 1) && (
         <p class="feed-note" role="note">
-          <kit.Icon name="thread" size={13} /> Posts as a thread: {plans.filter((p) => p.parts.length > 1).map((p) => `${p.parts.length} posts on ${handleOf(kit, p.a)}`).join(', ')}.{' '}
+          <Icon name="thread" size={13} /> Posts as a thread: {plans.filter((p) => p.parts.length > 1).map((p) => `${p.parts.length} posts on ${handleOf(p.a)}`).join(', ')}.{' '}
           <button class="link-btn" onClick={() => setSplit(false)}>
             Keep it one post
           </button>
@@ -1319,33 +1349,33 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
       )}
       {fieldProblems.length > 0 && (text.trim() || Object.values(fields).some((f) => f.title || f.place)) && (
         <p class="feed-note" role="note" data-fields-problem>
-          <kit.Icon name="info" size={13} /> {fieldProblems.map((x) => x.why).join(' ')}
+          <Icon name="info" size={13} /> {fieldProblems.map((x) => x.why).join(' ')}
         </p>
       )}
       {offline.length > 0 && (
         <p class="feed-note error" role="note">
-          <kit.Icon name="alert" size={13} /> {offline.map((a) => handleOf(kit, a)).join(', ')} {offline.length > 1 ? 'are' : 'is'} not connected.
+          <Icon name="alert" size={13} /> {offline.map((a) => handleOf(a)).join(', ')} {offline.length > 1 ? 'are' : 'is'} not connected.
         </p>
       )}
       {pics.length > 0 && noMedia.length > 0 && (
         <p class="feed-note error" role="note">
-          <kit.Icon name="alert" size={13} /> Pictures cannot be posted from {noMedia.map((a) => handleOf(kit, a)).join(', ')} yet.
+          <Icon name="alert" size={13} /> Pictures cannot be posted from {noMedia.map((a) => handleOf(a)).join(', ')} yet.
         </p>
       )}
       {when !== null && (
-        <label class="feed-sched">
-          <kit.Icon name="clock" size={14} /> Post at{' '}
-          <input type="datetime-local" value={when} min={localInput(Date.now())} onInput={(e) => setWhen((e.currentTarget as HTMLInputElement).value)} />
+        <div class="feed-sched">
+          <Icon name="clock" size={14} /> Post at{' '}
+          <DateTimePicker aria-label="Schedule post time" value={when} min={Date.now()} onChange={setWhen} />
           <button class="link-btn" onClick={() => setWhen(null)}>
             Not scheduled
           </button>
-        </label>
+        </div>
       )}
       {failed.length > 0 && (
         <div class="feed-results" role="alert">
           {(results ?? []).map((r) => (
             <p class={`feed-result ${r.ok ? 'ok' : 'bad'}`}>
-              <kit.Icon name={r.ok ? 'check' : 'alert'} size={13} /> {handleOf(kit, accountOf(r.accountId))}: {r.ok ? 'posted' : r.error}
+              <Icon name={r.ok ? 'check' : 'alert'} size={13} /> {handleOf(accountOf(r.accountId))}: {r.ok ? 'posted' : r.error}
               {r.unsure && ' Look on the network before posting again.'}
             </p>
           ))}
@@ -1356,12 +1386,12 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
       )}
       <div class="compose-foot feed-foot">
         <input ref={file} type="file" hidden multiple accept="image/*,video/mp4,video/quicktime" onChange={(e) => (void addFiles((e.currentTarget as HTMLInputElement).files), ((e.currentTarget as HTMLInputElement).value = ''))} />
-        <button class="icon-btn" disabled={!canAddPic || sending} title={noMedia.length ? `Pictures cannot be posted from ${noMedia.map((a) => handleOf(kit, a)).join(', ')} yet` : 'Add pictures or a video'} aria-label="Add pictures" onClick={() => file.current?.click()}>
-          <kit.Icon name="image" size={18} />
+        <button class="icon-btn" disabled={!canAddPic || sending} title={noMedia.length ? `Pictures cannot be posted from ${noMedia.map((a) => handleOf(a)).join(', ')} yet` : 'Add pictures or a video'} aria-label="Add pictures" onClick={() => file.current?.click()}>
+          <Icon name="image" size={18} />
         </button>
         {pollRules && !pics.length && (
           <button class="icon-btn feed-poll-add" aria-pressed={!!poll} title={poll ? 'Remove the poll' : 'Add a poll'} aria-label="Poll" onClick={() => (setPoll(poll ? null : newPoll(pollRules)), setWhen(null))} disabled={sending}>
-            <kit.Icon name="list" size={18} />
+            <Icon name="list" size={18} />
           </button>
         )}
         {takesWarning && (
@@ -1370,11 +1400,14 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
           </button>
         )}
         {gates.length > 1 && (
-          <select class="feed-gate" value={gate} aria-label="Who can reply" onChange={(e) => setGate((e.currentTarget as HTMLSelectElement).value as P.ReplyGate)}>
-            {gates.map((g) => (
-              <option value={g}>{GATE_WORDS[g]}</option>
-            ))}
-          </select>
+          <Picker
+            class="feed-gate"
+            aria-label="Who can reply"
+            title="Who can reply"
+            value={gate}
+            onChange={(g) => setGate(g as P.ReplyGate)}
+            options={gates.map((g) => ({ value: g, label: GATE_WORDS[g] }))}
+          />
         )}
         {chosen.length > 1 && (
           <button class="link-btn" onClick={() => setOwn(own ? null : Object.fromEntries(chosen.map((a) => [a.accountId, text])))} title="Different words on each account">
@@ -1383,14 +1416,14 @@ function FeedComposer({ kit, fixed, sheet, onDone }: { kit: Kit; fixed?: string;
         )}
         <span class="compose-spacer" />
         {(own ? plans : plans.slice(0, 1)).map((p) => (
-          <span class="feed-count" title={handleOf(kit, p.a)}>
-            {own && plans.length > 1 && <span class="feed-count-who">{handleOf(kit, p.a)}</span>}
+          <span class="feed-count" title={handleOf(p.a)}>
+            {own && plans.length > 1 && <span class="feed-count-who">{handleOf(p.a)}</span>}
             {/* A thread's count is its last post's, the one being written. */}
             <Ring st={composeState(p.parts.length > 1 ? p.parts[p.parts.length - 1] : textOf(p.a), p.rules)} rules={p.rules} />
           </span>
         ))}
-        <button class="icon-btn" title={when === null ? 'Schedule' : 'Not scheduled'} aria-label="Schedule" aria-pressed={when !== null} disabled={sending || !!pics.length || !!asked} onClick={() => setWhen(when === null ? localInput(Date.now() + 3_600_000) : null)}>
-          <kit.Icon name="clock" size={18} />
+        <button class="icon-btn" title={when === null ? 'Schedule' : 'Not scheduled'} aria-label="Schedule" aria-pressed={when !== null} disabled={sending || !!pics.length || !!asked} onClick={() => setWhen(when === null ? Date.now() + 3_600_000 : null)}>
+          <Icon name="clock" size={18} />
         </button>
         {!sheet && saveBtn}
         {!sheet && send}

@@ -6,7 +6,7 @@
  * stage actions, which change roles as Discord's would and are allowed by the same rule the device's buttons follow
  * (protocol stageRights). A simulated person invited to speak accepts a moment later.
  *
- * Roles start over once the last device leaves, so each run of scripts/verify-stage-demo.ts sees the same stage.
+ * Roles start over once the last device leaves, so each run of scripts/manual/verify-stage-demo.ts sees the same stage.
  */
 import type * as P from '@dither-chat/protocol';
 import { stageMoveFits, stageRights } from '@dither-chat/protocol';
@@ -148,7 +148,7 @@ export class DemoStage {
 
   /** One call's state: the room's people with their roles, then the simulated ones. */
   over(c: Call): P.CallState {
-    const room = c.room ?? { conversation: this.seed.channel, participants: [] };
+    const room: P.CallState = c.room ?? { conversation: this.seed.channel, participants: [] };
     const speaking = this.speakingNow();
     const inRoom = new Set(room.participants.map((p) => p.id));
     const roomPeople = room.participants.map((p): P.CallParticipant => {

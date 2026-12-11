@@ -1,0 +1,475 @@
+/* Native Android CameraX overlay: transparent WebView cutout over native PreviewView, with Preact chrome and live taken-photos strip around it. */
+html.native-cam-open,
+html.native-cam-open body {
+  background: transparent !important;
+}
+html.native-cam-open #app {
+  visibility: hidden;
+}
+
+.ncam {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-modal) + 30);
+  display: flex;
+  flex-direction: column;
+  background: transparent;
+  color: #fff;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ncam-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+  background: #000;
+}
+
+.ncam-top-mid {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ncam-icon {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #fff;
+  background: rgb(255 255 255 / 0.12);
+}
+
+.ncam-icon.on {
+  color: #000;
+  background: #fff;
+}
+
+.ncam-icon:disabled {
+  opacity: 0.35;
+}
+
+.ncam-flash-a,
+.ncam-badge-s {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ncam-rec-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: rgb(255 255 255 / 0.14);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ncam-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.ncam-rec-dot.paused {
+  background: #f5b942;
+}
+
+.ncam-rec-size {
+  color: rgb(255 255 255 / 0.72);
+  font-weight: 500;
+}
+
+/* Quick settings drawer (slides under top bar) */
+.ncam-settings {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 14px 12px;
+  background: rgb(14 15 20 / 0.94);
+  border-bottom: 1px solid rgb(255 255 255 / 0.12);
+  max-height: 46vh;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+
+.ncam-set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: rgb(255 255 255 / 0.9);
+}
+
+.ncam-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: rgb(255 255 255 / 0.12);
+}
+
+.ncam-seg button {
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  color: rgb(255 255 255 / 0.78);
+}
+
+.ncam-seg button.on {
+  background: #fff;
+  color: #000;
+}
+
+/* Transparent stage over native CameraX PreviewView */
+.ncam-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  overflow: hidden;
+}
+
+.ncam-viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+.ncam-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.ncam-grid span {
+  position: absolute;
+  background: rgb(255 255 255 / 0.28);
+}
+
+.ncam-grid .g-v1 {
+  top: 0;
+  bottom: 0;
+  left: 33.333%;
+  width: 1px;
+}
+
+.ncam-grid .g-v2 {
+  top: 0;
+  bottom: 0;
+  left: 66.666%;
+  width: 1px;
+}
+
+.ncam-grid .g-h1 {
+  left: 0;
+  right: 0;
+  top: 33.333%;
+  height: 1px;
+}
+
+.ncam-grid .g-h2 {
+  left: 0;
+  right: 0;
+  top: 66.666%;
+  height: 1px;
+}
+
+.ncam-countdown {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 96px;
+  font-weight: 700;
+  text-shadow: 0 4px 20px rgb(0 0 0 / 0.7);
+  background: rgb(0 0 0 / 0.2);
+}
+
+.ncam-focus {
+  position: absolute;
+  width: 66px;
+  height: 66px;
+  transform: translate(-50%, -50%);
+  border: 2px solid #fff;
+  border-radius: 50%;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.35);
+}
+
+.ncam-focus.locked {
+  border-color: #f5b942;
+  color: #f5b942;
+}
+
+.ncam-exp {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 6px;
+  border-radius: var(--radius-sm);
+  background: rgb(0 0 0 / 0.55);
+}
+
+.ncam-exp input[type='range'] {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  height: 130px;
+  width: 24px;
+  accent-color: #fff;
+}
+
+.ncam-zoom-toast {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  background: rgb(0 0 0 / 0.6);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.ncam-zooms {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  background: rgb(0 0 0 / 0.45);
+}
+
+.ncam-zoom-pill {
+  min-width: 34px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgb(255 255 255 / 0.85);
+}
+
+.ncam-zoom-pill.on {
+  background: #fff;
+  color: #000;
+}
+
+.ncam-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  background: rgb(0 0 0 / 0.78);
+}
+
+.ncam-error p {
+  margin: 0;
+  font-size: 15px;
+}
+
+.ncam-error-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Bottom dock: live taken-photos strip + mode tabs + shutter row */
+.ncam-dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 14px calc(18px + env(safe-area-inset-bottom));
+  background: #000;
+}
+
+.ncam-strip-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.12);
+}
+
+.ncam-strip {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  touch-action: pan-x;
+  padding: 2px 0;
+}
+
+.ncam-thumb {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 0.1);
+}
+
+.ncam-thumb-pick {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  display: grid;
+  place-items: center;
+}
+
+.ncam-thumb-pick img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ncam-thumb-rm {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.72);
+  color: #fff;
+  display: grid;
+  place-items: center;
+}
+
+.ncam-strip-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ncam-review-btn {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgb(255 255 255 / 0.16);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ncam-send-btn {
+  width: 40px;
+  height: 40px;
+}
+
+.ncam-modes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  overflow-x: auto;
+  touch-action: pan-x;
+}
+
+.ncam-mode {
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+  color: rgb(255 255 255 / 0.65);
+  white-space: nowrap;
+}
+
+.ncam-mode.on {
+  background: rgb(255 255 255 / 0.18);
+  color: #fff;
+}
+
+.ncam-mode:disabled {
+  opacity: 0.4;
+}
+
+.ncam-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 18px 0;
+}
+
+.ncam-shutter {
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  border: 4px solid #fff;
+  padding: 5px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+}
+
+.ncam-shutter-inner {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: #fff;
+  transition:
+    transform 0.12s,
+    border-radius 0.15s,
+    background 0.15s;
+}
+
+.ncam-shutter:active:not(:disabled) .ncam-shutter-inner {
+  transform: scale(0.9);
+}
+
+.ncam-shutter.video .ncam-shutter-inner {
+  background: var(--danger);
+}
+
+.ncam-shutter.video.recording .ncam-shutter-inner {
+  width: 46%;
+  height: 46%;
+  border-radius: 8px;
+}
+
+.ncam-shutter:disabled {
+  opacity: 0.45;
+}

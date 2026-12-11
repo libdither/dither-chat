@@ -24,7 +24,8 @@ import { Attention } from '../src/attention.ts';
 import { DEMO_MAIL_ACCOUNT, seedDemoMail } from '../src/demo.ts';
 import { Devices } from '../src/devices.ts';
 import { demoMailImages } from '../src/mail/demo-html.ts';
-import { FakeMailBackend, MailHub } from '../src/mail/index.ts';
+import { MailHub } from '../src/mail/index.ts';
+import { FakeMailBackend } from '../src/mail/fake.ts';
 import { InboxRanker } from '../src/ranker.ts';
 import { ReadQueue } from '../src/readqueue.ts';
 import { HubServer, mediaSigner } from '../src/server.ts';
@@ -103,6 +104,10 @@ beforeAll(async () => {
   seedDemoMail(fake, NOW);
   mail.start();
   await mail.sync(DEMO_MAIL_ACCOUNT)!.whenSynced();
+  // Stop background mail prefetch/backfill once the demo mailbox is seeded so async body fetches cannot race into
+  // `sync.missed` while the hub event loop is free during worker-backed bootstrap.
+  mail.sync(DEMO_MAIL_ACCOUNT)!.stop();
+  mail.flush();
   // What attention.start folds in the background, all of it, now.
   while (attention.pump() > 0);
   attention.rescoreAll();

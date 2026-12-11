@@ -14,24 +14,14 @@
  *   bun scripts/verify-loading.ts [--shots <dir>]
  * Starts its own demo hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { launch, type Page } from './browser.ts';
+import { startDemoHub } from './demo-harness.ts';
 
-const REPO = resolve(import.meta.dir, '..');
 const args = process.argv.slice(2);
 const shotsDir = args.includes('--shots') ? resolve(args[args.indexOf('--shots') + 1]) : null;
 if (shotsDir) mkdirSync(shotsDir, { recursive: true });
-const data = mkdtempSync(join(tmpdir(), 'dither-loading-hub-'));
-const port = await new Promise<number>((done) => {
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const p = s.port;
-  s.stop(true);
-  done(p);
-});
-const url = `http://127.0.0.1:${port}`;
-const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
 
 let failed = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {
@@ -44,22 +34,8 @@ const waitFor = (p: Page, expr: string, what: string, ms = 10_000) =>
     () => (check(false, what), false),
   );
 
-/** The same hub each time: its port and its data dir, so the page comes back to it. */
-async function startHub() {
-  const hub = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-    cwd: REPO,
-    env: { ...process.env, DITHER_CALENDAR_URL: 'off' },
-    stdout: 'ignore',
-    stderr: 'inherit',
-  });
-  for (let i = 0; i < 3000; i++) {
-    if (await fetch(`${url}/api/health`).then((r) => r.ok, () => false)) return hub;
-    await Bun.sleep(50);
-  }
-  throw new Error('the demo hub did not start');
-}
-
-let hub = await startHub();
+const hub = await startDemoHub({ prefix: 'dither-loading-hub-', readyTimeoutMs: 150_000 });
+const { url } = hub;
 const browser = await launch();
 const p = browser.page;
 const shot = async (page: Page, name: string) => shotsDir && (await page.shot(join(shotsDir, `${name}.png`)));
@@ -128,15 +104,15 @@ try {
 
   // ------------------------------------------------------------------ the hub restarting
 
-  hub.kill('SIGTERM');
+  const stop1 = hub.kill('SIGTERM');
   await waitFor(p, `document.querySelector('.inbox-status-title')?.textContent === 'Hub restarting'`, 'the hub stopping: "Hub restarting" beside "Inbox" at once', 2500);
-  await hub.exited;
+  await stop1;
   await Bun.sleep(6000);
   check(!(await p.eval<boolean>(`!!document.querySelector('.inbox-side.offline, .rail .offline-orb')`)), '…not called offline after 6 s', await status(p));
   check(/^Hub restarting\d+ s$/.test((await status(p)) ?? ''), '…counting the seconds, no usual time yet', await status(p));
   await shot(p, 'desk-restarting');
   const down = Date.now();
-  hub = await startHub();
+  await hub.restart();
   const up = Date.now();
   await waitFor(p, `document.querySelector('.inbox-status-title')?.textContent === 'Hub restarted'`, '…back: "Hub restarted · up to date" (the same code)', 15_000);
   const back = Date.now();
@@ -145,17 +121,16 @@ try {
   await p.until(`!document.querySelector('.inbox-status')`, 8000).catch(() => {});
 
   // The next restart: the hub knows how long the last took.
-  hub.kill('SIGTERM');
+  const stop2 = hub.kill('SIGTERM');
   await waitFor(p, `/^back in about \\d+ s$|longer than usual$/.test(document.querySelector('.inbox-status-more')?.textContent ?? '')`, 'the next restart says when the hub is likely back', 3000);
   await shot(p, 'desk-restart-usual');
-  await hub.exited;
-  hub = await startHub();
+  await stop2;
+  await hub.restart();
   await p.until(`document.querySelector('.inbox-status-title')?.textContent === 'Hub restarted'`, 15_000).catch(() => {});
 
   // ------------------------------------------------------------------ the hub gone
 
-  hub.kill('SIGKILL');
-  await hub.exited;
+  await hub.kill('SIGKILL');
   const OFF = `document.querySelector('.inbox-status-title')?.textContent === 'Offline'`;
   await waitFor(p, OFF, 'the hub gone: "Offline" beside "Inbox"', 12_000);
   check(/^since .+ · (next try \d+ s|trying…)$/.test((await p.eval<string>(`document.querySelector('.inbox-status-more')?.textContent ?? ''`)) ?? ''), '…since when, and the next try', await status(p));
@@ -174,7 +149,7 @@ try {
   await p.until(`/next try ([3-9]|\\d\\d) s/.test(document.querySelector('.inbox-status-more')?.textContent ?? '')`, 20_000).catch(() => {});
   const seen = await p.eval<string[]>(`new Promise((done) => { const said = [document.querySelector('.inbox-status')?.textContent]; const o = new MutationObserver(() => said.push(document.querySelector('.inbox-status')?.textContent)); o.observe(document.querySelector('.inbox-head'), { subtree: true, childList: true, characterData: true }); document.querySelector('button.inbox-status').click(); setTimeout(() => (o.disconnect(), done(said)), 1500); })`);
   check(seen.some((t) => /Trying your hub…|next try 1 s|trying…/.test(t ?? '')), 'a tap there tries at once', seen);
-  hub = await startHub();
+  await hub.restart();
   await waitFor(p, `!document.querySelector('.inbox-side.offline') && document.querySelector('.inbox-status-title')?.textContent !== 'Offline'`, 'the hub back: no longer offline', 20_000);
   await browser.close();
 
@@ -209,10 +184,9 @@ try {
   await fresh.close();
   check(!p.errors.filter((e) => !/Failed to load resource|ERR_CONNECTION_REFUSED|WebSocket/.test(e)).length, 'no errors on the first page', p.errors.slice(0, 3));
 } finally {
-  hub.kill('SIGKILL');
-  await hub.exited;
+  await hub.kill('SIGKILL');
   await browser.close().catch(() => {});
-  rmSync(data, { recursive: true, force: true });
+  await hub.stop();
 }
 console.log(failed ? `${failed} failed` : 'all ok');
 process.exit(failed ? 1 : 0);

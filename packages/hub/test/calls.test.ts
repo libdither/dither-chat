@@ -178,7 +178,7 @@ describe('calls', () => {
     await tick();
     const id = ws.sent.find((m) => m.t === 'joined').call;
     calls.onAdapterEvent('acc_a', { t: 'call', call: id, effect: { who: '42', emoji: '🎉' } });
-    calls.onAdapterEvent('acc_a', { t: 'call', call: id, state: { conversation: 'c', participants: [{ id: '42', muted: false, deafened: false, speaking: false, stage: 'hand', volume: 50 }], stage: { topic: 'Town hall', moderator: true } } });
+    calls.onAdapterEvent('acc_a', { t: 'call', call: id, state: { conversation: 'c', participants: [{ id: '42', muted: false, deafened: false, speaking: false, stage: 'hand', volume: 50 }], stage: { topic: 'Town hall', moderator: true } as any } });
     expect(ws.sent.find((m) => m.t === 'effect')).toEqual({ t: 'effect', effect: { who: hubId('idn', 'discord', '42'), emoji: '🎉' } });
     const st = ws.sent.find((m) => m.t === 'state').state;
     // An adapter from before `can` says `moderator`: the device gets it as what this account may do to others.
@@ -351,5 +351,76 @@ describe('calls', () => {
       { slot: '4', who, source: 'camera' },
       { slot: '5', who, source: 'stream' },
     ]);
+  });
+
+  test('Cloudflare Realtime TURN credentials are fetched and placed ahead of coturn fallback', async () => {
+    const reqs: { url: string; auth: string | null; ttl: number }[] = [];
+    const cfFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      reqs.push({ url: String(input), auth: h.get('authorization'), ttl: body.ttl });
+      return new Response(
+        JSON.stringify({
+          iceServers: {
+            urls: ['stun:stun.cloudflare.com:3478', 'turn:turn.cloudflare.com:3478?transport=udp', 'turns:turn.cloudflare.com:5349?transport=tcp'],
+            username: 'cf-user',
+            credential: 'cf-pass',
+          },
+        }),
+        { status: 201, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+    const store = {
+      account: (id: string) => ({ id, network: 'signal', capabilities: JSON.stringify(['calls']) }),
+      nativeOf: (_k: string, id: string) => ({ network: 'signal', nativeId: id }),
+      identitiesByIds: () => [],
+    } as any;
+    const sup = { online: () => true, command: async () => ({}) } as any;
+    const calls = new Calls(store, sup, {
+      turn: {
+        urls: ['turn:100.64.0.10:3478?transport=udp'],
+        secret: 'shh',
+        cloudflare: { keyId: 'key-123', apiToken: 'tok-abc', ttlSeconds: 3600, endpoint: 'https://turn.example.test', fetch: cfFetch },
+      },
+      pickAccount: (_c, a) => a ?? 'acc_a',
+    });
+    const sent: Sent = [];
+    const ws = { data: { kind: 'call' } as any, sent, send: (m: string) => sent.push(JSON.parse(m)), close() {} };
+    calls.message(ws as any, join('bridge'));
+    await tick();
+    expect(reqs).toEqual([{ url: 'https://turn.example.test/v1/turn/keys/key-123/credentials/generate-ice-servers', auth: 'Bearer tok-abc', ttl: 3600 }]);
+    const joined = sent.find((m) => m.t === 'joined');
+    expect(joined.iceServers).toHaveLength(2);
+    expect(joined.iceServers[0]).toEqual({
+      urls: ['stun:stun.cloudflare.com:3478', 'turn:turn.cloudflare.com:3478?transport=udp', 'turns:turn.cloudflare.com:5349?transport=tcp'],
+      username: 'cf-user',
+      credential: 'cf-pass',
+    });
+    expect(joined.iceServers[1].urls).toEqual(['turn:100.64.0.10:3478?transport=udp']);
+  });
+
+  test('Cloudflare TURN failure falls back cleanly to coturn without failing the call', async () => {
+    const cfFetch = (async () => new Response('upstream error', { status: 502 })) as unknown as typeof fetch;
+    const store = {
+      account: (id: string) => ({ id, network: 'signal', capabilities: JSON.stringify(['calls']) }),
+      nativeOf: (_k: string, id: string) => ({ network: 'signal', nativeId: id }),
+      identitiesByIds: () => [],
+    } as any;
+    const sup = { online: () => true, command: async () => ({}) } as any;
+    const calls = new Calls(store, sup, {
+      turn: {
+        urls: ['turn:100.64.0.10:3478?transport=udp'],
+        secret: 'shh',
+        cloudflare: { keyId: 'key-123', apiToken: 'tok-abc', endpoint: 'https://turn.example.test', fetch: cfFetch },
+      },
+      pickAccount: (_c, a) => a ?? 'acc_a',
+    });
+    const sent: Sent = [];
+    const ws = { data: { kind: 'call' } as any, sent, send: (m: string) => sent.push(JSON.parse(m)), close() {} };
+    calls.message(ws as any, join('bridge'));
+    await tick();
+    const joined = sent.find((m) => m.t === 'joined');
+    expect(joined.iceServers).toHaveLength(1);
+    expect(joined.iceServers[0].urls).toEqual(['turn:100.64.0.10:3478?transport=udp']);
   });
 });

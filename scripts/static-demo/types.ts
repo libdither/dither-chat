@@ -126,4 +126,6 @@ export interface ExtrasBundle {
   accountsKinds: unknown;
   push: unknown;
   readAll: unknown;
+  scheduled?: unknown;
+  saved?: unknown;
 }

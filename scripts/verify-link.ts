@@ -1,6 +1,6 @@
 /**
  * The app over a bad link (docs/sync.md, "A bad link"), in headless Chromium against a demo hub of its own, with a TCP
- * proxy between them that this steers (scripts/link-proxy.ts). verify-sync.ts and verify-offline.ts take the network
+ * proxy between them that this steers (scripts/link-proxy.ts). scripts/manual/verify-sync.ts and verify-offline.ts take the network
  * away and give it back; this covers what a phone meets instead:
  *
  *   1. a stalled socket: the live socket stays open and nothing crosses it (a phone that slept, a NAT that forgot it).
@@ -27,26 +27,15 @@
  *   bun scripts/verify-link.ts
  * Starts its own demo hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
  */
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import { launch } from './browser.ts';
+import { startDemoHub } from './demo-harness.ts';
 import { linkProxy } from './link-proxy.ts';
 
-const REPO = resolve(import.meta.dir, '..');
-const WEB = process.env.DITHER_WEB_DIST ?? join(REPO, 'packages/web/dist');
 /** The app's clocks (packages/web/src/state.ts), held here so a case never waits on them. */
 const PING_EVERY = 25_000;
 const SYNC_QUIET = 20_000;
-
-const data = mkdtempSync(join(tmpdir(), 'dither-link-hub-'));
-const hubPort = await new Promise<number>((done) => {
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const p = s.port;
-  s.stop(true);
-  done(p);
-});
-const hubUrl = `http://127.0.0.1:${hubPort}`;
 
 let failed = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {
@@ -55,17 +44,8 @@ const check = (ok: unknown, what: string, detail?: unknown) => {
 };
 const note = (what: string) => console.log(`     ${what}`);
 
-const hubProc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(hubPort), '--host', '127.0.0.1', '--web', WEB], {
-  cwd: REPO,
-  env: { ...process.env, DITHER_CALENDAR_URL: 'off' },
-  stdout: 'ignore',
-  stderr: 'inherit',
-});
-for (let i = 0; ; i++) {
-  if (await fetch(`${hubUrl}/api/health`).then((r) => r.ok, () => false)) break;
-  if (i > 400) throw new Error('the demo hub did not start');
-  await Bun.sleep(50);
-}
+const demoHub = await startDemoHub({ prefix: 'dither-link-hub-' });
+const { port: hubPort, url: hubUrl, webDir: WEB } = demoHub;
 /** The hub itself, not through the link: another device. */
 const hub = async <T = any>(path: string, body?: unknown): Promise<T> => {
   const r = await fetch(hubUrl + path, body === undefined ? {} : { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
@@ -370,9 +350,7 @@ try {
 } finally {
   await close();
   await link.close();
-  hubProc.kill();
-  await hubProc.exited;
-  rmSync(data, { recursive: true, force: true });
+  await demoHub.stop();
 }
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

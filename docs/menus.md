@@ -208,7 +208,7 @@ from (click to go to the original if the hub has it).
   route through the hub (native, cross-network with files re-uploaded, size limits, fallback, refusals).
   `packages/adapter-discord/test/map.test.ts` and `packages/adapter-matrix/test/forward.test.ts` cover the
   network ends.
-- `bun scripts/verify-menus.ts http://127.0.0.1:<port>` against a demo hub: menus by mouse and keyboard,
+- `bun scripts/manual/verify-menus.ts http://127.0.0.1:<port>` against a demo hub: menus by mouse and keyboard,
   Shift+right-click, staying inside the window, submenus, a rule set from the menu, the forward dialog, a native
   (demo) and a cross-network forward arriving as cards, and the phone's long-press sheet.
 - Discord native forwarding on the throwaway account, between the two channels of its own test server, through

@@ -49,4 +49,51 @@ describe('statusLine', () => {
     expect(at({ caught: { at: T - 100, took: 40, fresh: 0, after: 'restarted' } })!.title).toBe('Hub restarted');
     expect(at({ caught: { at: T - 100, took: 40, fresh: 5, after: 'app' } })!.title).toBe('New version');
   });
+
+  test('new version waiting, switching with progress, stalled, and completed', () => {
+    const upd = (o: Partial<NonNullable<StatusInput['update']>>): NonNullable<StatusInput['update']> => ({
+      phase: 'ready',
+      usualMs: 3200,
+      startedAt: null,
+      stalled: false,
+      waitingBusy: false,
+      lastDurationMs: null,
+      doneAt: null,
+      ...o,
+    });
+    // Calm waiting state: shows ETA, tappable, no ticking timer needed.
+    const ready = at({ update: upd({}) })!;
+    expect(ready).toMatchObject({ icon: 'update', title: 'New version', more: '~3.2 s', tap: true, action: 'update', accent: true });
+    expect(statusLive({ ...base, update: upd({}) })).toBe(false);
+    expect(at({ update: upd({ usualMs: null }) })!.more).toBe('ready');
+    expect(at({ update: upd({ usualMs: 900, waitingBusy: true }) })!.more).toBe('~0.9 s · waiting');
+
+    // Offline and hub restarting keep priority over an update waiting.
+    expect(at({ offline: true, connected: false, update: upd({}) })!.title).toBe('Offline');
+    expect(at({ connected: false, restarting: { at: T - 1000, usualMs: 9000 }, update: upd({}) })!.title).toBe('Hub restarting');
+
+    // Actively switching: live timer, progress bar, stage titles, and stalled fallback.
+    const act = at({ update: upd({ phase: 'activating', startedAt: T - 800, usualMs: 2500 }) })!;
+    expect(act).toMatchObject({ icon: 'turn', title: 'Switching version…', more: '~2.5 s', tap: true, action: 'update', accent: true });
+    expect(act.progress).toBeGreaterThan(0);
+    expect(act.progress).toBeLessThan(0.6);
+    expect(statusLive({ ...base, update: upd({ phase: 'activating', startedAt: T - 800 }) })).toBe(true);
+
+    const stalled = at({ update: upd({ phase: 'activating', startedAt: T - 9000, usualMs: 2500, stalled: true }) })!;
+    expect(stalled).toMatchObject({ title: 'Update taking longer', more: '9 s · tap to reload', amber: true });
+
+    const rel = at({ update: upd({ phase: 'reloading', startedAt: T - 1200, usualMs: 2500 }) })!;
+    expect(rel.title).toBe('Reloading…');
+    expect(rel.progress).toBeGreaterThanOrEqual(0.55);
+
+    const fin = at({ update: upd({ phase: 'finishing', startedAt: T - 1400, usualMs: 2500 }) })!;
+    expect(fin.title).toBe('Finishing update…');
+    expect(fin.progress).toBeGreaterThanOrEqual(0.72);
+
+    // Done: shows measured duration for a few seconds, then disappears.
+    const done = at({ update: upd({ phase: 'done', lastDurationMs: 1120, doneAt: T - 500 }) })!;
+    expect(done).toMatchObject({ icon: 'done', title: 'New version', more: '1.1 s · up to date' });
+    expect(statusLive({ ...base, update: upd({ phase: 'done', lastDurationMs: 1120, doneAt: T - 500 }) })).toBe(true);
+    expect(at({ update: upd({ phase: 'done', lastDurationMs: 1120, doneAt: T - 4000 }) })).toBeNull();
+  });
 });

@@ -2,6 +2,7 @@
  * What the deployer (deployer.ts, docs/deploy.md "Deploying itself") decides, with no git, network or systemd in it:
  * which commit of a branch to ship, and what to tell you about it.
  */
+import { createHash } from 'node:crypto';
 
 /** A commit on the branch, newest first, with its CI `check` run. */
 export interface Candidate {
@@ -41,8 +42,8 @@ export function pick(all: Candidate[], failed: ReadonlySet<string>): Pick {
  */
 export interface Known {
   check: 'success' | 'failure';
-  /** The `hold-deploy` pull request it came from, else 0. */
-  held: number;
+  /** Legacy field from older state files; hold-deploy is always checked live now. */
+  held?: number;
   first?: number;
   asked?: number;
 }
@@ -251,4 +252,38 @@ export function lockHeld(lock: { pid?: unknown; start?: unknown } | null, self: 
 export function webAlone(files: string[]): boolean {
   const spared = (f: string) => /^(packages\/(web|deploy)\/|docs\/|\.github\/|scripts\/|packages\/[^/]+\/test\/)/.test(f) || /^[^/]+\.md$|^budgets\.json$/.test(f);
   return files.length > 0 && files.every(spared);
+}
+
+/**
+ * How often the deployer refreshes backups/pre-deploy.sqlite on a routine restart. A schema change refreshes it
+ * regardless, so the copy runs online while the old hub still serves instead of blocking the new hub's startup.
+ */
+export const BACKUP_EVERY = 6 * 3_600_000;
+
+/**
+ * Whether to copy the hub's database to backups/pre-deploy.sqlite before restarting it: always when the schema or
+ * migration version changed (so the new hub sees a fresh copy and skips its blocking pre-migrate copy), otherwise at
+ * most every BACKUP_EVERY.
+ */
+export function shouldBackup(preDeployAgeMs: number | null, schemaChanged: boolean, everyMs = BACKUP_EVERY): boolean {
+  if (schemaChanged) return true;
+  return preDeployAgeMs === null || preDeployAgeMs >= everyMs;
+}
+
+/** Mail's schema files under packages/hub/src/mail/, matching Store's mailSchemaText(). */
+export const MAIL_SCHEMA_FILE = /^schema(?:-[\w-]+)?\.sql$/;
+
+/**
+ * The hub's schema signature, matching Store's schema_sig in packages/hub/src/store.ts: MIGRATIONS + schema.sql +
+ * sorted mail/schema*.sql. Returns null if MIGRATIONS cannot be read from store.ts, so callers fail safe and back up.
+ */
+export function hubSchemaSig(storeSource: string, schema: string, mailSchemas: readonly { name: string; text: string }[]): string | null {
+  const m = storeSource.match(/^\s*(?:export\s+)?const\s+MIGRATIONS\s*=\s*(\d+)\s*;/m);
+  if (!m) return null;
+  const mail = [...mailSchemas]
+    .filter((f) => MAIL_SCHEMA_FILE.test(f.name))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((f) => f.text)
+    .join('\n');
+  return createHash('sha256').update(`${m[1]}\n${schema}\n${mail}`).digest('hex').slice(0, 16);
 }

@@ -118,9 +118,9 @@ export const DEFAULT_MAIL_OWED_TABLE: OwedTable = {
   fittedAt: null,
 };
 
-/** How often you answer this turn's author here: this conversation's rate, pulled toward theirs everywhere. */
-export function turnRate(conv: Tally | null, person: Tally | null): number {
-  return replyRate(conv, replyRate(person, 0.5));
+/** How often you answer this turn's author here: this conversation's rate, pulled toward theirs everywhere, then an optional graph-neighborhood prior. */
+export function turnRate(conv: Tally | null, person: Tally | null, prior = 0.5): number {
+  return replyRate(conv, replyRate(person, prior));
 }
 
 export const rateBucket = (rate: number, edges: readonly number[] = RATE_EDGES) => {

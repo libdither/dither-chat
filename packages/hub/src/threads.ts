@@ -9,10 +9,10 @@
  * the thread's native mute, which the adapter sends with it. Each write passes on only what a fresh About says this
  * account may do, and only from a click on the hub's own page.
  */
-import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, postProblem, threadNameProblem, MUTE_TIMERS } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { readJsonBody } from './router.ts';
 import type { AccountRow, Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -54,32 +54,11 @@ export class ThreadsError extends Error {
   }
 }
 
-const made = new WeakSet<Database>();
-
-/** The tables: each account's facts of a thread, and a forum's own (the same for every account). */
-function threadTables(db: Database) {
-  if (made.has(db)) return;
-  db.exec(`CREATE TABLE IF NOT EXISTS thread_info (
-    conversation_id TEXT NOT NULL,
-    account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    data            TEXT NOT NULL,
-    updated_at      INTEGER NOT NULL,
-    PRIMARY KEY (conversation_id, account_id)
-  )`);
-  db.exec(`CREATE TABLE IF NOT EXISTS forum_info (
-    conversation_id TEXT PRIMARY KEY,
-    data            TEXT NOT NULL,
-    updated_at      INTEGER NOT NULL
-  )`);
-  made.add(db);
-}
-
 const caps = (store: Store, accountId: string): P.Capability[] => JSON.parse(store.account(accountId)?.capabilities ?? '[]');
 
 /** A conversation fact's thread and forum parts (store.ts ingest), kept as the adapter said them last. */
 export function ingestThreadFacts(store: Store, acc: AccountRow, f: P.ConversationFact, now = Date.now()) {
   if (!f?.thread && !f?.forum) return;
-  threadTables(store.db);
   const id = hubId('cnv', acc.network, f.nativeId);
   if (f.thread && typeof f.thread === 'object') {
     // A fact says only what the network said this time: what it left out stays as it was.
@@ -135,7 +114,6 @@ export function threadParts(store: Store, rows: { id: string; network: string; n
   const threads = rows.filter((r) => r.shape === 'thread');
   const forums = rows.filter((r) => r.variant === 'forum' || r.variant === 'media');
   if (!threads.length && !forums.length) return out;
-  threadTables(store.db);
   if (threads.length) {
     const list = JSON.stringify(threads.map((r) => r.id));
     const facts = store.db.query('SELECT conversation_id, account_id, data FROM thread_info WHERE conversation_id IN (SELECT value FROM json_each(?))').all(list) as Row[];
@@ -189,9 +167,7 @@ export function threadParts(store: Store, rows: { id: string; network: string; n
 }
 
 export class Threads {
-  constructor(private d: ThreadsDeps) {
-    threadTables(d.store.db);
-  }
+  constructor(private d: ThreadsDeps) {}
 
   private get now() {
     return this.d.now?.() ?? Date.now();
@@ -418,7 +394,7 @@ export class Threads {
   async route(req: Request, url: URL, path: string): Promise<Response | null> {
     if (!Threads.handles(path)) return null;
     const method = req.method;
-    const body = async <T>() => (await req.json().catch(() => ({}))) as T;
+    const body = <T>() => readJsonBody<T>(req);
     // A write is the owner's click on the hub's own page: a browser sends Origin, and the server has refused any other site's.
     const fromPage = () => {
       if (!req.headers.get('origin')) throw new ThreadsError('This is done from the app itself', 403);

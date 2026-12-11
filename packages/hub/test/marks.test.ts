@@ -22,12 +22,14 @@ const DAY = 24 * HOUR;
 
 /**
  * The local model, stood in for. Its answers sit either side of a DM's daytime sound boundary: "later" (0.015) shows
- * silently, "maybe" (0.025) sounds lightly, "now" (0.3) sounds strongly; the rest stay quiet.
+ * silently, "maybe" (0.055) sounds lightly, "now" (0.3) sounds strongly; the rest stay quiet.
  */
-const judge = async (text: string) => (/\bnow\b/.test(text) ? 0.3 : /\bmaybe\b/.test(text) ? 0.025 : /\blater\b/.test(text) ? 0.015 : 0.01);
+const judge = async (text: string) => (/\bnow\b/.test(text) ? 0.3 : /\bmaybe\b/.test(text) ? 0.055 : /\blater\b/.test(text) ? 0.015 : 0.01);
 
 const stores: Store[] = [];
+const stoppables: { stop(): void }[] = [];
 afterAll(() => {
+  for (const s of stoppables) s.stop();
   for (const s of stores) s.db.close();
 });
 
@@ -40,6 +42,7 @@ function world(before?: (store: Store) => void) {
   triage.judge = judge;
   const votes = new TriageVotes(store, triage);
   const loud = new LoudLearner(store);
+  stoppables.push(votes, loud);
   triage.loud = loud;
   triage.momentOf = () => ({ desk: false, sinceSound: null });
   let d: AccountRow = store.createAccount({ network: 'discord', label: 'd', color: '#000', adapter: 'discord' });
@@ -57,6 +60,7 @@ function world(before?: (store: Store) => void) {
   const baseClock = new Date();
   baseClock.setDate(baseClock.getDate() - 2);
   baseClock.setHours(12, 0, 0, 0);
+  let clock = baseClock.getTime();
   const w = {
     store,
     triage,
@@ -64,22 +68,27 @@ function world(before?: (store: Store) => void) {
     loud,
     d,
     /** The time of the last message: each comes a minute after the one before. */
-    clock: baseClock.getTime(),
+    get clock() {
+      return clock;
+    },
+    set clock(v: number) {
+      clock = v;
+    },
     conv: (nativeId: string) => store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', nativeId)!.id,
     row: (id: string) => store.one<Record<string, any>>('SELECT * FROM triage WHERE message_id = ?', id)!,
-    mark(id: string, marks: P.TriageMarks, at = w.clock) {
+    mark(id: string, marks: P.TriageMarks, at = clock) {
       const r = votes.mark(id, marks, at);
       loud.fromMark(id, marks, at);
       return r;
     },
     /** A live message, decided as of when it came and kept as main.ts keeps it. */
     async say(conversation: string, author: string, body: string): Promise<{ id: string; dec: Decision }> {
-      w.clock += MIN;
+      clock += MIN;
       const nativeId = `m${++n}`;
-      store.ingest(d, { t: 'message', message: { nativeId, conversation, author, ts: w.clock, body }, live: true });
+      store.ingest(d, { t: 'message', message: { nativeId, conversation, author, ts: clock, body }, live: true });
       const id = store.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', nativeId)!.id;
       if (author === 'me') return { id, dec: null as unknown as Decision };
-      const dec = (await triage.decide(id, w.clock))!;
+      const dec = (await triage.decide(id, clock))!;
       store.setTriage(id, dec, dec.facts);
       return { id, dec };
     },
@@ -116,7 +125,7 @@ describe('"should have alerted" and "the alert was wrong"', () => {
     const w = world();
     const first = await w.say('dm2', 'bob', 'maybe call me');
     expect(first.dec.decision).toBe('push');
-    expect(first.dec.facts!.judge).toBe(0.025);
+    expect(first.dec.facts!.judge).toBe(0.055);
     const r = w.mark(first.id, { alert: false }, w.clock);
     expect(r.marks).toEqual({ alert: false });
     expect(w.row(first.id)).toMatchObject({ decision: 'push', alert_mark: 0, marked_at: w.clock });
@@ -476,9 +485,11 @@ describe('a model saved before the tiers', () => {
       expect(votes.view().lastReason).toBe('the tiers replaced the levels');
       // The next start finds a model of these chances and keeps it as it is.
       const again = new Triage(store);
-      new TriageVotes(store, again);
+      const votes2 = new TriageVotes(store, again);
       expect(again.learned).toEqual(triage.learned);
       expect(store.triagePolicy<{ learnedAt: number }>()!.learnedAt).toBe(kept.learnedAt);
+      votes.stop();
+      votes2.stop();
       store.db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -562,6 +573,8 @@ describe('the routes', () => {
       expect((await call('GET', '/api/bootstrap')).json).not.toHaveProperty('dailyDigest');
     } finally {
       hub.stop();
+      w.votes.stop();
+      w.loud.stop();
       rmSync(dir, { recursive: true, force: true });
     }
   });

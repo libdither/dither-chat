@@ -17,16 +17,19 @@ import { details } from '../../mail/held.ts';
 import { cannotSend, deleteDraft, draftState, findAddresses, findContacts, flushDraft, isBlank, openDraft, saveDraft, send, sendingAgain } from '../../mail/drafts.ts';
 import { caretAfter, chipText, EditHistory, keptName, mergeHits } from '../../mail/edits.ts';
 import { pastedFiles } from '../../mail/paste.ts';
-import { dropLayer, phone, pushLayer } from '../../phone.ts';
+import { dropLayer, layerCount, phone, pushLayer } from '../../phone.ts';
 import { connected, db, mailRev, startUpload } from '../../state.ts';
 import { readable, refusalOf, type UploadJob } from '../../upload.ts';
 import { Icon } from '../icons.tsx';
+import { Picker } from '../kit/index.ts';
+import { lazyChunk } from '../lazy.ts';
 import { discardLater, goneKeys } from './discard.ts';
 import { mailCompose, mailSlot, openCompose, type ComposeOpen } from './lazy.tsx';
 import { Loading } from '../Loader.tsx';
-import type { EditorMode, MailEditorApi, MailEditorProps } from './editor/MailEditor.tsx';
+import type { EditorMode, MailEditorApi } from './editor/MailEditor.tsx';
 import { PicturesChoice, SizeMeter, useDraftSize } from './SendSize.tsx';
 import { clampDock, defaultDock, EDGES, loadDock, maxDock, moveDock, resizeDock, saveDock, BAR_W, type Dock, type DockSaved, type Edge } from '../../mail/dock.ts';
+import './ComposerCard.css';
 
 const MB = 1024 * 1024;
 const FILE_CAP = 25 * MB;
@@ -112,6 +115,24 @@ type Typing = { field: string; wordEnd?: boolean };
 /** Where the caret goes after a change the page made (an undo, a format, a paste). */
 type Place = { id: string; start: number; end: number };
 
+const sameObj = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+  for (const k in a) if (a[k] !== b[k]) return false;
+  for (const k in b) if (a[k] !== b[k]) return false;
+  return true;
+};
+const sameRows = (a: readonly object[], b: readonly object[]) =>
+  a === b || (a.length === b.length && a.every((x, i) => x === b[i] || sameObj(x as Record<string, unknown>, b[i] as Record<string, unknown>)));
+
+/** Structural equality for drafts without JSON.stringify (html can carry multi-MB inline images). */
+export function sameDraft(a: P.MailDraft | null, b: P.MailDraft | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.html !== b.html || a.text !== b.text || a.subject !== b.subject) return false;
+  for (const k of ['accountId', 'kind', 'replyTo', 'from', 'quote', 'pictures', 'linkCanTell', 'plainOnly'] as const) if (a[k] !== b[k]) return false;
+  for (const k of ['to', 'cc', 'bcc', 'files', 'forwardParts'] as const) if (!sameRows(a[k], b[k])) return false;
+  return true;
+}
+
 /** Where an undo or a redo changed something, to put the caret there. */
 function placeOf(a: Ed, b: Ed): Place | null {
   if (a.d.text !== b.d.text) {
@@ -123,7 +144,7 @@ function placeOf(a: Ed, b: Ed): Place | null {
     return { id: 'mc-subject', start: c, end: c };
   }
   for (const f of ['to', 'cc', 'bcc'] as Field[]) {
-    if (a.addr[f] !== b.addr[f] || JSON.stringify(a.d[f]) !== JSON.stringify(b.d[f])) return { id: `mc-${f}`, start: b.addr[f].length, end: b.addr[f].length };
+    if (a.addr[f] !== b.addr[f] || !sameRows(a.d[f], b.d[f])) return { id: `mc-${f}`, start: b.addr[f].length, end: b.addr[f].length };
   }
   return null;
 }
@@ -336,6 +357,7 @@ function AddressField(props: {
             }
           }}
           onKeyDown={(e) => {
+            if (e.isComposing || e.keyCode === 229) return;
             const el = e.currentTarget;
             const typed = text.trim();
             if (e.key === 'ArrowDown' && hits.length) (e.preventDefault(), (moved.current = true), setPick((pick + 1) % hits.length));
@@ -405,18 +427,9 @@ const keepPref = (k: string, v: string) => {
 const barWanted = () => pref(BAR_KEY) !== '0';
 
 /** The editor's chunk (Tiptap, CodeMirror), loaded once when a composer first opens. */
-let editorChunk: Promise<typeof import('./editor/MailEditor.tsx')> | null = null;
+const editorChunk = lazyChunk(() => import('./editor/MailEditor.tsx'));
 function useEditor() {
-  const [E, setE] = useState<((p: MailEditorProps) => preact.JSX.Element) | null>(null);
-  useEffect(() => {
-    let live = true;
-    editorChunk ??= import('./editor/MailEditor.tsx');
-    void editorChunk.then((m) => live && setE(() => m.MailEditor));
-    return () => {
-      live = false;
-    };
-  }, []);
-  return E;
+  return editorChunk.use().mod?.MailEditor ?? null;
 }
 
 // ------------------------------------------------------------------ where it sits on a computer
@@ -514,14 +527,14 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const Editor = useEditor();
   const editorApi = useRef<MailEditorApi | null>(null);
   const clientId = useRef<string | null>(null);
-  const loadedSig = useRef('');
+  const loadedDraft = useRef<P.MailDraft | null>(null);
   /**
    * The draft as it opened, before the editor put its quote in. When the editor is ready before the draft is, it says
    * so in the same pass the draft is first drawn in, and that pass's save check then meets a draft that is neither
    * new nor the loaded one's latest form: it is still the untouched one.
    */
-  const openedSig = useRef('');
-  const untouched = (sig: string) => sig === loadedSig.current || sig === openedSig.current;
+  const openedDraft = useRef<P.MailDraft | null>(null);
+  const untouched = (draft: P.MailDraft | null) => sameDraft(draft, loadedDraft.current) || sameDraft(draft, openedDraft.current);
   const fileInput = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLElement>(null);
   // The state as of the last change, for a change made before the page draws again.
@@ -561,7 +574,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
         setResumed(o.resumed);
         setShowCc(o.draft.cc.length > 0);
         setShowBcc(o.draft.bcc.length > 0);
-        loadedSig.current = openedSig.current = JSON.stringify(o.draft);
+        loadedDraft.current = openedDraft.current = o.draft;
         setLoad({ loading: false, error: null });
       },
       (e) => live && setLoad({ loading: false, error: String(e?.message ?? e) }),
@@ -573,7 +586,12 @@ export function Composer({ open }: { open: ComposeOpen }) {
 
   // A reply starts in the text, a new message in To.
   useEffect(() => {
-    if (d && !load.loading && Editor && (d.kind !== 'new' || inThread) && d.to.length) requestAnimationFrame(() => editorApi.current?.focus());
+    if (!(d && !load.loading && Editor && (d.kind !== 'new' || inThread) && d.to.length)) return;
+    // Skip if focus is already inside the composer (e.g. the user clicked or selected text before the frame ran).
+    const id = requestAnimationFrame(() => {
+      if (!box.current?.contains(document.activeElement)) editorApi.current?.focus();
+    });
+    return () => cancelAnimationFrame(id);
   }, [load.loading, !!Editor]);
 
   /** A change, as a step of undo (typing: a burst in one field is one step). */
@@ -614,7 +632,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
     if (!e || (e.d.html === out.html && e.d.text === out.text)) return;
     const n = { ...e, d: { ...e.d, html: out.html, text: out.text } };
     // The editor's first say (the quote it put in): still the draft as opened, so closing it untouched keeps nothing.
-    if (initial && JSON.stringify(e.d) === loadedSig.current) loadedSig.current = JSON.stringify(n.d);
+    if (initial && sameDraft(e.d, loadedDraft.current)) loadedDraft.current = n.d;
     cur.current = n;
     setEd(n);
   };
@@ -623,13 +641,19 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const why = d ? cannotSend(account) : null;
   // Files that finished uploading are part of the draft; ones still going join it when done.
   const done = files.filter((f) => f.job?.status.value === 'done' && f.job.result).map(asDraftFile);
-  const all: P.MailDraft | null = d ? { ...d, files: [...d.files, ...done] } : null;
-  const sig = all ? JSON.stringify(all) : '';
+  const all: P.MailDraft | null = d ? (done.length ? { ...d, files: [...d.files, ...done] } : d) : null;
+  const prevDraft = useRef<P.MailDraft | null>(null);
+  const draftRev = useRef(0);
+  if (!sameDraft(all, prevDraft.current)) {
+    prevDraft.current = all;
+    draftRev.current++;
+  }
+  const rev = draftRev.current;
   useEffect(() => {
-    if (!key || !all || load.loading || sending === 'sending' || untouched(sig)) return;
+    if (!key || !all || load.loading || sending === 'sending' || untouched(all)) return;
     if (isBlank(all) && !resumed) return;
     saveDraft(key, all);
-  }, [sig]);
+  }, [rev]);
 
   const total = (all?.files ?? []).reduce((n, f) => n + f.size, 0) + (d?.forwardParts ?? []).reduce((n, f) => n + f.size, 0) + files.filter((f) => f.job && f.job.status.value !== 'done').reduce((n, f) => n + f.file.size, 0);
   // A draft with no choice of its own goes as the last one made on this device (written into it only when it is sent,
@@ -652,14 +676,13 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const keep = (force = false): boolean => {
     // As it is this moment (the editor's last keystrokes written back), not as this render had it.
     const cd = cur.current?.d;
-    const all: P.MailDraft | null = cd ? { ...cd, files: [...cd.files, ...done] } : null;
-    const sig = all ? JSON.stringify(all) : '';
+    const all: P.MailDraft | null = cd ? (done.length ? { ...cd, files: [...cd.files, ...done] } : cd) : null;
     if (!key || !all) return false;
     if (isBlank(all) && !files.length) {
       void deleteDraft(key);
       return false;
     }
-    if (force || !untouched(sig) || draftState.value[key] === 'saving') {
+    if (force || !untouched(all) || draftState.value[key] === 'saving') {
       saveDraft(key, all);
       void flushDraft(key);
     }
@@ -719,20 +742,21 @@ export function Composer({ open }: { open: ComposeOpen }) {
     mailCompose.value = null;
   };
 
-  // On a phone it is a page of its own: back closes it, keeping the draft.
+  // On a phone it is a page of its own: back and Escape close it via the unified LIFO layer stack, keeping the draft.
   useLayoutEffect(() => {
     if (!p) return;
-    const id = pushLayer(() => closeRef.current());
+    const id = pushLayer(() => closeRef.current(), { blocksPager: false, contains: (el) => !!el && !!box.current?.contains(el) });
     return () => dropLayer(id);
   }, [p]);
   useLayoutEffect(() => {
+    if (p) return;
     const k = (e: KeyboardEvent) => {
-      // Minimized, it stays as it is: Escape neither closes nor throws away.
-      if (e.key === 'Escape' && !e.defaultPrevented && !minRef.current && box.current?.contains(document.activeElement)) (e.preventDefault(), closeRef.current());
+      // Minimized or covered by another overlay, it stays as it is: Escape closes the overlay on top instead.
+      if (e.key === 'Escape' && !e.defaultPrevented && !layerCount() && !minRef.current && box.current?.contains(document.activeElement)) (e.preventDefault(), closeRef.current());
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
-  }, []);
+  }, [p]);
 
   const attach = async (list: File[]) => {
     const checked = await Promise.all(list.map(async (file) => ({ file, readable: file.size === 0 || (await readable(file)) })));
@@ -819,6 +843,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
   /** Undo and redo anywhere in the composer: its own history, not each box's. */
   const inEditor = (e: Event) => !!(e.target as Element | null)?.closest?.('.me-views, .me-pop');
   const onKeyDownCapture = (e: KeyboardEvent) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (!(e.ctrlKey || e.metaKey) || e.altKey || inEditor(e)) return;
     const k = e.key.toLowerCase();
     if (k !== 'z' && k !== 'y') return;
@@ -846,7 +871,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
   );
 
   return (
-    <div class={`mc-layer ${p ? 'phone' : inThread ? 'inthread' : `dock${min ? ' min' : max ? ' max' : ''}`}`} style={floats ? dock.style : undefined}>
+    <div class={`mc-layer ${p ? 'phone' : inThread ? 'inthread' : `dock${min ? ' min' : max ? ' max' : ''}`}`} data-overlay={p ? '' : undefined} style={floats ? dock.style : undefined}>
       {floats &&
         !min &&
         !max &&
@@ -959,19 +984,21 @@ export function Composer({ open }: { open: ComposeOpen }) {
             <div class="mc-field">
               <span class="mc-label">From</span>
               {choices.length > 1 ? (
-                <select
+                <Picker
+                  variant="line"
                   class="mc-from"
                   aria-label="From"
+                  title="Send from"
                   value={fromNow ? `${fromNow.accountId}\n${fromNow.email}` : ''}
-                  onChange={(e) => {
-                    const [acc, email] = (e.target as HTMLSelectElement).value.split('\n');
+                  onChange={(v) => {
+                    const [acc, email] = v.split('\n');
                     set({ accountId: acc, from: email });
                   }}
-                >
-                  {choices.map((c) => (
-                    <option value={`${c.accountId}\n${c.email}`}>{c.name ? `${c.name} <${c.email}>` : c.email}</option>
-                  ))}
-                </select>
+                  options={choices.map((c) => ({
+                    value: `${c.accountId}\n${c.email}`,
+                    label: c.name ? `${c.name} <${c.email}>` : c.email,
+                  }))}
+                />
               ) : (
                 <span class="mc-from-text">{fromNow ? mailAddressText(fromNow) : (account?.label ?? '')}</span>
               )}

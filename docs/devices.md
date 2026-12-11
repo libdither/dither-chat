@@ -78,7 +78,7 @@ it is under 1.5 KB, since a push carries about 4 KB.
 
 ## Verified
 
-`scripts/verify-devices.ts` against a demo hub in headless Chromium: the page says hello and Settings lists it; Off for
+`scripts/manual/verify-devices.ts` against a demo hub in headless Chromium: the page says hello and Settings lists it; Off for
 Signal from Settings; a Signal answer arrives marked quiet for this device and shows no toast, while a Discord answer
 shows with its picture and badge; clearing the rule brings Signal back; the worker draws both kinds of icon and badge.
 

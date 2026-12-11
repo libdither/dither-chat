@@ -49,6 +49,6 @@ address with a Test (it translates a line of French through the server).
 
 - `packages/hub/test/translate.test.ts`: the network's translation and its label, asked once; per-item failures; the
   server asked LibreTranslate's way, first or as the fallback; settings checked and kept; the call's limits.
-- `scripts/verify-x-threads.ts`: replies in Japanese and Spanish translated under the original, Hide, in place with
+- `scripts/manual/verify-x-threads.ts`: replies in Japanese and Spanish translated under the original, Hide, in place with
   Show original and back, nothing asked twice, Translate post with automatic translation off, and Settings →
   Translation.

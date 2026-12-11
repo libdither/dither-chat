@@ -7,6 +7,7 @@ import { AddPage, GroupsPage } from './AddMembers.tsx';
 import { GroupPage, NamePage, WherePage } from './NewGroup.tsx';
 import { CardPage, MessagePage, MinePage, NewPage, ReachPage, ScanPage } from './NewPages.tsx';
 import { RootPage } from './Switcher.tsx';
+import './PalettePages.css';
 
 export function PageOf({ e }: { e: Entry }) {
   switch (e.kind) {

@@ -93,7 +93,7 @@ describe('the model', () => {
   });
 
   test('a vote as the choice rule allows it', () => {
-    const p = { options: POLL.options, multi: false, ended: false };
+    const p = { options: POLL.options.map((o) => ({ ...o, count: 0, mine: false })), multi: false, ended: false };
     expect(pollVoteProblem(p, ['0'])).toBeNull();
     expect(pollVoteProblem(p, [])).toBeNull();
     expect(pollVoteProblem(p, ['0', '1'])).toContain('one choice');

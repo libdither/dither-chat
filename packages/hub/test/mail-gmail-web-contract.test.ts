@@ -115,6 +115,6 @@ describe("FakeMailBackend 'gmail-web' as the google kind answers", () => {
     expect([...kindRoles].filter((r) => r && !fakeRoles.has(r))).toEqual(['flagged']);
     // Ids: the kind's are decimal, the fake's are not (the hub must not read anything into either).
     expect(DECIMAL_ID.test(m.id)).toBe(false);
-    expect((SYSTEM as { id: string }[]).find((x) => x.role === 'inbox')!.id).not.toBe(GMAIL_WEB.inbox);
+    expect((SYSTEM as { id: string; role: M.MailboxRole | null }[]).find((x) => x.role === 'inbox')!.id).not.toBe(GMAIL_WEB.inbox);
   });
 });

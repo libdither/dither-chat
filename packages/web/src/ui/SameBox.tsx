@@ -5,7 +5,7 @@
 import type * as P from '@dither-chat/protocol';
 import { MATCH_STRONG } from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, go, toast } from '../state.ts';
+import { api, eventHooks, go, toast } from '../state.ts';
 import { Avatar, NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { Card } from './ProfileShell.tsx';
@@ -38,7 +38,7 @@ export function useSideMatches(side: string | null): SideMatches {
           if (!alive) return;
           setSuggestions(v.suggestions);
           setFaint(v.faint ?? []);
-          if (v.running) timer.current = setTimeout(load, 2000);
+          if (v.running) timer.current = setTimeout(load, 15_000);
         })
         .catch(() => {
           if (!alive) return;
@@ -46,8 +46,13 @@ export function useSideMatches(side: string | null): SideMatches {
           setFaint([]);
         });
     void load();
+    const onEv = (ev: P.ClientEvent) => {
+      if (ev.t === 'matches') void load();
+    };
+    eventHooks.add(onEv);
     return () => {
       alive = false;
+      eventHooks.delete(onEv);
       if (timer.current) clearTimeout(timer.current);
     };
   }, [side]);

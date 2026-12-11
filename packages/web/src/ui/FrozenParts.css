@@ -11,7 +11,7 @@
   gap: 12px;
   padding: 10px 12px;
   border-radius: var(--radius);
-  background: var(--bg-soft, var(--surface));
+  background: var(--bg-raised);
   border: 1px solid var(--border-soft);
 }
 .frz-head-text {
@@ -36,7 +36,7 @@
   font-size: 11px;
   font-weight: 600;
   padding: 2px 8px;
-  border-radius: 99px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--accent) 14%, transparent);
   color: var(--text);
   white-space: nowrap;
@@ -52,11 +52,11 @@
   padding: 12px;
   border-radius: var(--radius);
   border: 1px solid var(--border-soft);
-  background: var(--bg-soft, var(--surface));
+  background: var(--bg-raised);
 }
 .frz-box.ice {
   border-color: color-mix(in oklab, #0ea5e9 34%, var(--border-soft));
-  background: color-mix(in oklab, #0ea5e9 7%, var(--bg-soft, var(--surface)));
+  background: color-mix(in oklab, #0ea5e9 7%, var(--bg-raised));
 }
 .frz-box-head {
   display: flex;
@@ -112,7 +112,7 @@
   font-size: 11px;
   font-weight: 600;
   padding: 2px 7px;
-  border-radius: 99px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, #0ea5e9 15%, transparent);
   color: color-mix(in oklab, #0ea5e9 75%, var(--text));
 }
@@ -177,7 +177,7 @@
   flex-wrap: wrap;
   padding: 10px 16px;
   border-top: 1px solid color-mix(in oklab, #0ea5e9 34%, var(--border-soft));
-  background: color-mix(in oklab, #0ea5e9 8%, var(--bg-soft, var(--bg)));
+  background: color-mix(in oklab, #0ea5e9 8%, var(--bg-raised));
 }
 .frz-bar-info {
   display: flex;

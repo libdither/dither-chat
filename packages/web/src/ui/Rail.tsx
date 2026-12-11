@@ -2,8 +2,11 @@ import { startRetention } from '../history.ts';
 import type * as P from '@dither-chat/protocol';
 import { Fragment } from 'preact';
 import { accountsNeedingYou, convTitle, directsOf, folderConvs, folderLeaves, people, inboxBadge, placePref, spaceUnread, sumUnread, netName, unreadOf, visibleConv, type RailEntry } from '../model.ts';
-import { db, go, markAllRead, patchPlaces, rev, route, type Route } from '../state.ts';
+import { db, go, identitiesRev, markAllRead, patchPlaces, placesRev, pref, route, type Route } from '../state.ts';
 import { memo } from './memo.ts';
+import { applyUpdate, updateReady, updateUi } from '../pwa.ts';
+import { formatSwitchEta } from '../update.ts';
+import { connectionAllows, schedulePreload } from '../link.ts';
 import { preloadMail } from './mail/lazy.tsx';
 import { preloadFeed } from './feed/lazy.tsx';
 import { calendarLink, calendarOn } from '../plans.ts';
@@ -25,19 +28,20 @@ import { openMenu } from './ContextMenu.tsx';
 import { useShown } from './more.tsx';
 import { whenIdle } from '../slices.ts';
 import { openShelves, shelve, toggleShelf } from '../quiet.ts';
-import { offline, OfflineOrb, toggleOfflinePop } from './Offline.tsx';
+import { offline, OfflineOrb, toggleOfflinePop, toggleUpdatePop, updateNotice, UpdateOrb, updateSwitching } from './Offline.tsx';
 import { useScrollFade } from './scrollFade.ts';
 
 /** `track`: its key for button counts (clicks.ts), never the title, which may be a name. */
 function RailItem({ active, unread, badge, title, sub, keys, onClick, children, dnd, menu, class: cls, track }: { active: boolean; unread?: boolean; badge?: number; title: string; sub?: string; keys?: string; onClick: (e: { currentTarget: HTMLElement }) => void; children: any; dnd?: Record<string, unknown>; menu?: () => MenuSpec | null; class?: string; track: string }) {
   const ctx = useMenu(menu ?? (() => null));
+  const mode = pref('unreadBadges') ?? 'dots';
   return (
     <div class={`rail-item ${active ? 'active' : ''} ${cls ?? ''}`} {...dnd}>
-      <span class={`rail-pill ${active ? 'active' : unread ? 'unread' : ''}`} />
+      <span class={`rail-pill ${active ? 'active' : (unread || !!badge) && mode !== 'off' ? 'unread' : ''}`} />
       <button class="rail-btn" data-track={track} {...tipProps(title, sub, undefined, keys)} onClick={onClick} {...(menu ? ctx : {})}>
         {children}
       </button>
-      {!!badge && (
+      {!!badge && mode === 'counts' && (
         <span class="rail-count">
           <Count n={badge} />
         </span>
@@ -205,8 +209,9 @@ function routeIn(f: P.FolderView, r: Route): boolean {
 
 /** A folder in the rail; `parent` when it sits inside another folder (one level). */
 function RailFolder({ folder: f, route: r, parent }: { folder: P.FolderView; route: Route; parent?: string }) {
-  // It reads the shelf's signal, so signals would skip it when its props stay the same: it follows `rev` itself.
-  rev.value;
+  // It reads the shelf's signal, so signals would skip it when its props stay the same: it follows `placesRev` itself.
+  placesRev.value;
+  identitiesRev.value;
   const u = sumUnread(folderConvs(f));
   const open = placePref('folder', f.id).open;
   // A closed folder stands in for what is open inside it, as Discord's does.
@@ -298,13 +303,20 @@ function FrozenShelf({ list, n, open }: { list: string; n: number; open: boolean
 /** Discord's home button has no menu; this inbox spans every account, so reading all of it is worth one. */
 export function inboxMenu(): MenuSpec {
   const all = [...db.conversations.values()].filter(visibleConv);
+  const u = updateUi.peek();
+  const eta = formatSwitchEta(u.usualMs);
   return {
     label: 'Inbox',
     track: 'inbox menu',
-    items: groups([
-      { label: 'Mark Everything As Read', icon: 'check', hint: 'R', track: 'mark everything read', disabled: !sumUnread(all).unread, run: () => markAllRead(all, 'all your accounts') },
-      { label: 'How It Sorts', icon: 'sparkles', hint: 'H', track: 'how it sorts', run: () => go({ view: 'model' }) },
-    ]),
+    items: groups(
+      u.phase === 'ready'
+        ? [{ label: eta ? `Switch to new version (${eta})` : 'Switch to new version', icon: 'refresh', track: 'inbox menu: switch version', run: applyUpdate }]
+        : [],
+      [
+        { label: 'Mark Everything As Read', icon: 'check', hint: 'R', track: 'mark everything read', disabled: !sumUnread(all).unread, run: () => markAllRead(all, 'all your accounts') },
+        { label: 'How It Sorts', icon: 'sparkles', hint: 'H', track: 'how it sorts', run: () => go({ view: 'model' }) },
+      ],
+    ),
   };
 }
 
@@ -315,11 +327,33 @@ export function inboxMenu(): MenuSpec {
  */
 function useMailChunk() {
   useEffect(() => {
-    let cancel = () => {};
-    const t = setTimeout(() => (cancel = whenIdle(() => db.mail.access.state !== 'off' && void preloadMail().catch(() => {}), 3000)), 3000);
+    let cancelIdle = () => {};
+    let stop = () => {};
+    let disposed = false;
+    const may = () => !disposed && !updateReady.value && db.mail.access.state !== 'off';
+    const arm = () => {
+      stop();
+      stop = schedulePreload(
+        () => {
+          cancelIdle();
+          cancelIdle = whenIdle(() => {
+            if (!may()) return;
+            if (!connectionAllows()) {
+              arm();
+              return;
+            }
+            void preloadMail().catch(() => {});
+          }, 3000);
+        },
+        3000,
+        may,
+      );
+    };
+    arm();
     return () => {
-      clearTimeout(t);
-      cancel();
+      disposed = true;
+      stop();
+      cancelIdle();
     };
   }, []);
 }
@@ -329,7 +363,7 @@ function useMailChunk() {
  * mentioned you there and you have not looked; never for likes or follows.
  */
 function RailFeed({ active }: { active: boolean }) {
-  rev.value;
+  placesRev.value;
   const feeds = [...db.conversations.values()].filter((c) => c.variant === 'feed');
   if (!feeds.length && ![...db.accounts.values()].some((a) => POST_NETWORKS.includes(a.network))) return null;
   const said = feeds.reduce((n, c) => n + c.vantages.reduce((m, v) => m + (v.mentions ?? 0), 0), 0);
@@ -361,7 +395,7 @@ function RailCalendar({ active }: { active: boolean }) {
 }
 
 export function Rail() {
-  rev.value;
+  placesRev.value;
   useMailChunk();
   const r = route.value;
   const priorityCount = inboxBadge() + accountsNeedingYou().length;
@@ -383,26 +417,33 @@ export function Rail() {
   const frozenOpen = openShelves.value.has('frozen:rail') || frozen.some((e) => (e.kind === 'space' ? r.view === 'space' && r.space === e.space.id : e.kind === 'conversation' && 'conv' in r && r.conv === e.conv.id));
   const [drawn, more] = useShown(entries.length);
   const off = offline.value;
+  const upd = updateNotice.value;
+  const switching = updateSwitching.value;
+  const updEta = upd ? formatSwitchEta(updateUi.value.usualMs) : '';
   const inInbox = is((r) => r.view === 'inbox' || r.view === 'foryou' || r.view === 'model');
 
   return (
     <nav class="rail" aria-label="Places" data-track-area="rail">
-      {/* Out of reach, the logo turns amber, and a click on it also says since when (Offline.tsx), without leaving the
-          inbox's chat you have open. */}
+      {/* Out of reach, the logo turns amber; when a new version is waiting or switching, it carries an accent dot or
+          turning orb. A click on it in Inbox opens its popover (Offline.tsx), without leaving the open chat. */}
       <RailItem
         active={inInbox}
         title="Inbox"
         keys={placeKeys('inbox')}
-        sub={off ? "Can't reach the hub" : undefined}
+        sub={off ? "Can't reach the hub" : upd ? (switching ? 'Switching to new version…' : updEta ? `New version ready · ${updEta}` : 'New version ready') : undefined}
         track="inbox"
         badge={priorityCount}
         onClick={(e) => {
           if (off && r.view === 'inbox') toggleOfflinePop(e.currentTarget);
+          else if (upd && r.view === 'inbox') toggleUpdatePop(e.currentTarget);
           else go({ view: 'inbox' });
         }}
         menu={inboxMenu}
       >
-        <span class="rail-logo">{off ? <OfflineOrb size={26} /> : <DitherMark size={26} />}</span>
+        <span class={`rail-logo ${upd && !switching ? 'rail-mail' : ''}`} data-update-rail={upd ? (switching ? 'switching' : 'ready') : undefined}>
+          {off ? <OfflineOrb size={26} /> : switching ? <UpdateOrb size={26} /> : <DitherMark size={26} />}
+          {upd && !switching && <span class="rail-mail-dot" />}
+        </span>
       </RailItem>
       <RailItem active={is((r) => r.view === 'people')} title="People" track="people" keys={placeKeys('people')} sub="Every DM, merged per person" badge={peopleBadge} onClick={() => go({ view: 'people' })}>
         <Icon name="users" size={22} />

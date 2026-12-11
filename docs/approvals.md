@@ -36,6 +36,7 @@ against. Change them only by adding: a new kind, a new optional field, a new `v2
 | `deploy` | `nixos-deploy` on a host | the asker's: `resume`, `hold`, `rollback`, `drop-local`, … and `deny` | `dither-deploy-v1`: host, the commit, what failed |
 | `merge` | the review watcher | `approve`, `deny` | `dither-merge-v1`: repo, target, branch, base, head, tree |
 | `policy` | you, once (`dither-ask policy`) | `approve`, `deny` | `dither-policy-v1`: a standing approval for one narrow kind of commit (below) |
+| `card` | an agent or CLI (`dither-ask card`) | `approve`, `deny` | `dither-card-v1`: account, op (`create\|update\|pause\|resume\|close\|reveal`), memo, type, limit-cents, limit-duration, card-id, funding |
 
 Every kind that has actions also has `deny`, which never needs a signature. An action an asker marks `signed`
 (every `approve`, and for `deploy` whichever the asker says) counts only with a device's signature; one it marks
@@ -114,12 +115,12 @@ A flake output of this repository: `packages.<system>.dither-ask` (needs only `b
 dither-ask request --kind rebuild --title TEXT [--body-file F] [--payload-file F] [--action ID[:signed|:any][=LABEL]]...
                    [--urgency high|normal|low] [--expires SECONDS] [--wait SECONDS] [--keys FILE]
 dither-ask alert   --title TEXT [--body-file F] [--urgency high|normal|low]
-dither-ask status  ID [--wait SECONDS] [--keys FILE]
+dither-ask status  ID [--wait SECONDS] [--keys FILE] [--kind K] [--payload-file F]
 dither-ask cancel  ID [--reason TEXT]
 dither-ask keys                                    the paired devices' approval keys, as a keys file (below)
 dither-ask verify  --keys FILE (--statement-file F --signature SIG | --json F)     one answer
-dither-ask verify-commit REV  --keys FILE [--repo NAME] [--git-dir DIR] [--json]
-dither-ask verify-range BASE TIP --keys FILE [--repo NAME] [--git-dir DIR] [--json]
+dither-ask verify-commit REV  --keys FILE [--repo NAME] [--target NAME] [--git-dir DIR] [--json]
+dither-ask verify-range BASE TIP --keys FILE [--repo NAME] [--target NAME] [--git-dir DIR] [--json]
 dither-ask diff-hash DIR [--base REV]              the rebuild payload's diff-sha256
 dither-ask policy  --name N --repo R --target T --path P... --line RE... --max-lines N --expires-days D
                    [--wait SECONDS] --out FILE           ask for a standing approval; writes its trailers
@@ -204,13 +205,16 @@ GET  /api/approvals/keys                                                  the de
 - **The phone** (dither-accounts' approver app): a wake-up opens its link; it shows the title, body, payload lines,
   asker, the actions and a box for a message; an action marked `signed` runs the approval key behind the fingerprint
   prompt. It checks `payload-sha256` and `display-sha256` against what it shows before it signs.
-- **The page**: each request is a notice under Notices (source "Approval", account `approvals`, urgency as asked:
-  `high` unless the asker says otherwise), so it reaches your phone's and browsers' notifications; opened, its card
-  shows the body, the payload ("What a signature covers"), a message box and the actions, and follows the request
-  while it waits. An answer, a cancel or an expiry reads the notice. `deny` and actions marked `any`
-  are answered from the page directly (unsigned). An action marked `signed` asks the laptop signer, when one is paired
-  and online: the page says "Touch the fingerprint reader", the desk signer checks your finger through fprintd and
-  signs; otherwise the page says to answer on the phone.
+- **The page**: approvals are grouped into their own inbox chats by source (`apv_chat:alerts` for alerts,
+  `apv_chat:accounts` for dither-accounts leases/presses/card fills, `apv_chat:review` for merges, etc.), rendered in
+  a chronological message-style thread (`ApprovalChatPane.tsx`) rather than separate notice cards. Each request still
+  passes through dither-chat's notification filtering (triage, quiet hours, and per-device rules), and tapping a
+  notification opens that approval chat directly. Manager-originated asks (`lease`, `fillcard`, `press`, including
+  redacted screenshot previews) are mirrored from dither-accounts via `approvals.asked` / `approvals.waiting`. `deny`
+  and actions marked `any` are answered from the page directly (unsigned). An action marked `signed` asks the laptop
+  signer when one is paired and online and the request does not set `requirePhone`: the chat says "Touch the laptop's
+  fingerprint reader", the desk signer checks your finger through fprintd and signs; otherwise the chat says to answer
+  on the phone.
 - **First answer wins.** The others are cancelled on every device.
 
 ### Why the laptop signs through a desk signer, not WebAuthn in the browser
@@ -378,15 +382,17 @@ and, for a policy, `Approval-Policy: <name>`. The message above them may quote y
 ancestor of `TIP` (else it fails), and requires every commit on it to be covered. Commits reached only through a merge's
 second parent are covered by that merge's approval (its tree is what you approved). A commit is covered when:
 
-- **merge**: it has exactly two parents; the statement's signature checks with a key in `--keys`; its `kind` is `merge`,
-  `action` is `approve`, `payload-sha256` matches the payload; the payload is `dither-merge-v1` with `repo` equal to
-  `--repo` (when given), `base` and `head` equal to the commit's parents in order, and `tree` equal to its tree.
+- **merge**: it has exactly two parents; the statement's signature checks with a key in `--keys` and was signed before
+  expiry; its `kind` is `merge`, `action` is `approve`, `payload-sha256` matches the payload; the payload is
+  `dither-merge-v1` with `repo` equal to `--repo` (when given), `target` equal to `--target` (when given), `base` and
+  `head` equal to the commit's parents in order, and `tree` equal to its tree.
 - **policy**: it has exactly one parent and an `Approval-Policy` trailer; the statement checks as above with `kind`
-  `policy`, the payload's `name` equals the trailer, its `repo` equals `--repo` (when given), and it has not expired
-  (`expires` after now); and the commit's change from its parent obeys the payload: every changed file is a `path`
-  line, every removed and added line (whole lines, without the leading `-`/`+`) matches one of the `line` regexes
-  (JavaScript syntax, anchored by the regex itself), as many lines added as removed, at most `max-lines` changed, no
-  file added, deleted, renamed or changed in mode.
+  `policy`, the payload's `name` equals the trailer, its `repo` equals `--repo` (when given), its `target` equals
+  `--target` (when given), and it has not expired (`expires` after now); and the commit's change from its parent obeys
+  the payload: every changed file is a regular file (`100644` or `100755`) listed in a `path` line, every removed and
+  added line (whole lines, without the leading `-`/`+`) matches one of the `line` regexes (JavaScript syntax, anchored
+  to match the full line), each hunk adds as many lines as it removes, at most `max-lines` changed, no file added,
+  deleted, renamed or changed in mode.
 
 The bot's own SSH signature on the commit is not checked here (the deploy can keep checking SSH signatures as well).
 Exit 0 when every commit is covered, 1 when one isn't (each uncovered commit and why on stderr; `--json` prints
@@ -417,7 +423,7 @@ policy, so only a release published under the same repository can be pinned).
 `packages/approvals/test` (the statement, the verifier, the policy check, the review bot against a temp git remote
 and an in-memory hub), `packages/hub/test/approvals.test.ts` (asker tokens, signed and forged answers, the page's
 answers, expiry, long polls, the keys file, and `dither-ask` against a real hub with its exit codes), and
-`scripts/verify-approvals.ts` on a demo hub in headless Chromium (a request as a notice, signing on the demo laptop
+`scripts/manual/verify-approvals.ts` on a demo hub in headless Chromium (a request as a notice, signing on the demo laptop
 with real clicks, `dither-ask` verified, Deny from the page, a phone's width).
 
 ## Not done

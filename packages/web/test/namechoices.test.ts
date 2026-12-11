@@ -119,3 +119,8 @@ test('names: ones that differ only in case are two names', () => {
   ]);
   expect(alsoNames(es, 'Kit').map((e) => e.text)).toEqual(['kit']);
 });
+
+test('names: on your own profile, a custom name is labelled Your default name', () => {
+  const rs = nameRows(nameEntries([kd, kw], 'kd'), person({ isSelf: true, faceId: 'kd', name: 'Robin', nickname: 'Robin' }), 'Kit', true, true);
+  expect(read(rs)[0]).toEqual(['Robin', 'Your default name', '', true]);
+});

@@ -12,10 +12,10 @@ import { NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
 
 /** "×2" after a name more than one of their accounts has, the accounts on hover. */
-function Shared({ e }: { e: NameEntry }) {
+function Shared({ e, self }: { e: NameEntry; self?: boolean }) {
   if (e.refs.length < 2) return null;
   return (
-    <span class="pf-name-shared" title={`${e.text}: ${whereFrom(e)}`} aria-label={`on ${e.refs.length} of their accounts`}>
+    <span class="pf-name-shared" title={`${e.text}: ${whereFrom(e)}`} aria-label={`on ${e.refs.length} of ${self ? 'your' : 'their'} accounts`}>
       ×{e.refs.length}
     </span>
   );
@@ -26,6 +26,7 @@ export function HeroName({
   also,
   rows,
   nickname,
+  self,
   editing,
   setEditing,
   onPick,
@@ -36,8 +37,9 @@ export function HeroName({
   also: NameEntry[];
   /** The names to pick from (namechoices.ts nameRows); empty where none may be chosen. */
   rows: NameRow[];
-  /** Whether a typed name may be saved, as your nickname for the person (no account's). */
+  /** Whether a typed name may be saved, as your nickname for the person (or custom default name for yourself). */
   nickname: boolean;
+  self?: boolean;
   editing: boolean;
   setEditing: (on: boolean) => void;
   onPick: (r: NameRow) => void;
@@ -102,7 +104,7 @@ export function HeroName({
               ref={field}
               class="pf-name-field"
               value={q}
-              aria-label="Their name"
+              aria-label={self ? 'Your default name' : 'Their name'}
               aria-autocomplete="list"
               aria-controls="pf-name-list"
               autocomplete="off"
@@ -124,14 +126,14 @@ export function HeroName({
             {list.map((r, k) => (
               <button key={('new' in r ? '+' : r.nick ? '~' : '') + r.text} role="option" aria-selected={k === hi} class={`pf-name-row ${k === hi ? 'hi' : ''} ${'new' in r ? 'new' : ''}`} data-track={'new' in r ? 'name: nickname' : 'name: choose'} onPointerEnter={() => setHi(k)} onClick={() => choose(k)}>
                 <span class="pf-name-tick">{'new' in r ? <Icon name="pencil" size={13} /> : r.on ? <Icon name="check" size={14} /> : null}</span>
-                <span class="pf-name-text">{'new' in r ? `Call them “${r.text}”` : r.text}</span>
+                <span class="pf-name-text">{'new' in r ? (self ? `Call yourself “${r.text}”` : `Call them “${r.text}”`) : r.text}</span>
                 <span class="pf-name-from">
-                  {'new' in r ? 'your nickname' : r.detail}
+                  {'new' in r ? (self ? 'default name' : 'your nickname') : r.detail}
                   {!('new' in r) && r.refs.map((x) => <NetBadge key={x.i.id} network={x.i.network} size={14} />)}
                 </span>
               </button>
             ))}
-            <div class="pf-name-hint">{nickname ? 'Type to call them something else · ↑↓ · Enter · Esc' : '↑↓ · Enter · Esc'}</div>
+            <div class="pf-name-hint">{self ? 'Type a default name for yourself · ↑↓ · Enter · Esc' : nickname ? 'Type to call them something else · ↑↓ · Enter · Esc' : '↑↓ · Enter · Esc'}</div>
           </div>
         </div>
       ) : (
@@ -140,7 +142,7 @@ export function HeroName({
             {name}
           </button>
           {canEdit && (
-            <button class="pf-name-btn pen" data-track="name: edit" title="Change the name shown, or give them a nickname" aria-label="Change the name shown" onClick={() => setEditing(true)}>
+            <button class="pf-name-btn pen" data-track="name: edit" title={self ? 'Edit your default name, or pick one of your accounts’ names' : 'Change the name shown, or give them a nickname'} aria-label={self ? 'Edit your default name' : 'Change the name shown'} onClick={() => setEditing(true)}>
               <Icon name="pencil" size={16} />
             </button>
           )}
@@ -155,7 +157,7 @@ export function HeroName({
                 <button class="pf-also-name" data-track="name: copy also" title={`Copy “${e.text}” (${whereFrom(e)})`} onClick={() => void copy(e.text, 'Name copied')}>
                   {e.text}
                 </button>
-                <Shared e={e} />
+                <Shared e={e} self={self} />
                 {/* The dot rides at the end of the name before it, so a wrapped line never starts with one. */}
                 {k < also.length - 1 && <span class="pf-also-dot"> ·</span>}
               </span>{' '}

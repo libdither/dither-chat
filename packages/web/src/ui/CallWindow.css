@@ -9,7 +9,7 @@
   top: 0;
   width: 0;
   height: 0;
-  z-index: 41;
+  z-index: calc(var(--z-overlay) + 1);
 }
 .call-slot > .call-win-host,
 .croom-slot > .call-win-host {
@@ -17,7 +17,7 @@
   inset: 0;
   width: auto;
   height: auto;
-  z-index: 2;
+  z-index: var(--z-sticky);
 }
 
 .call-videos {
@@ -56,6 +56,14 @@
   border: 0;
   border-radius: 0;
   cursor: default;
+}
+/* Full screen inside the page when the browser's own full screen does not show (Android WebView). */
+.call-videos.page-full {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
 }
 .call-videos.live,
 .call-videos.live .call-video.dragging,
@@ -364,7 +372,7 @@
   left: 50%;
   top: 12px;
   transform: translateX(-50%);
-  z-index: 42;
+  z-index: calc(var(--z-overlay) + 2);
   padding: 3px 10px;
   border-radius: 6px;
   font-size: 12px;

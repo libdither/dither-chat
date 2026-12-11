@@ -166,7 +166,7 @@ Not done:
 
 Verified: `bun test`, and `test/integration.ts` against continuwuity with two other clients built on the same library,
 both directions, in full: text, replies, edits, reactions, threads, late keys, media, restart, backup, Secret Storage, SAS.
-`scripts/verify-e2ee.ts` runs setup, composer, image and search through the real hub and PWA in headless Chromium, then
+`scripts/manual/verify-e2ee.ts` runs setup, composer, image and search through the real hub and PWA in headless Chromium, then
 the recovery key (a typo, then the key: verified, backup, an old message decrypted) and emoji verification through a
 page reload and 15 s without the homeserver, a repeated request, a timeout and "Start again".
 `test/verify-resilience.ts` runs emoji verification behind a proxy that drops or stalls the adapter's homeserver
@@ -226,7 +226,7 @@ bun packages/adapter-matrix/testbed/testbed.ts status     # prints the matching 
 bun test packages/adapter-matrix                      # format, crypto store, recovery keys, never-plaintext
 bun packages/adapter-matrix/test/integration.ts       # needs the testbed: real adapter + fake hub, every command, encryption
 bun packages/adapter-matrix/test/verify-resilience.ts # needs the testbed: verification over a connection that drops
-bun scripts/verify-e2ee.ts                            # needs the testbed: encryption through a real hub and the PWA in Chromium
+bun scripts/manual/verify-e2ee.ts                     # needs the testbed: encryption through a real hub and the PWA in Chromium
 bunx tsc -p packages/adapter-matrix --noEmit
 ```
 

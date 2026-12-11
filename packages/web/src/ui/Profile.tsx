@@ -9,14 +9,16 @@ import { connections, connectionTags, withChanges } from '../connections.ts';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { memoOn } from './memo.ts';
 import type { ComponentChildren } from 'preact';
-import { ago, fullTime, localTime } from '../format.ts';
+import { ago, callDisplay, fullTime, localTime } from '../format.ts';
 import { bioEditor, bioLeft } from '../bio.ts';
 import { openers } from '../direct.ts';
 import { composeTo } from '../mail/people.ts';
 import { senderLine } from '../mail/model.ts';
 import { countText, countTitle } from '../msgcount.ts';
 import { communitiesOf, convLabel, convTitle, directsOf, externalProfile, identityName, kindLabel, netName, bioText, plainBody, rootCommunity } from '../model.ts';
-import { api, db, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, setRule, toast } from '../state.ts';
+import { setSelfNameMode, setSelfPictureMode } from '../arrange.ts';
+import { selfNameMode, selfPictureMode } from '../selfdisplay.ts';
+import { absorbIdentities, absorbMailThreads, api, db, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, setRule, toast } from '../state.ts';
 import { messageFrom, messageSomeone } from './Palette.tsx';
 import { Avatar, Empty, Linked, NetBadge, NetGlyph } from './bits.tsx';
 import { isQuietConv } from '../feed.ts';
@@ -40,6 +42,7 @@ import { peopleExtras } from './peopleExtras.ts';
 import { Stories } from './StoriesLazy.tsx';
 import { usePictureEditor } from './PictureEditorLazy.tsx';
 import type { PictureStart, PictureTarget } from './PictureEditor.tsx';
+import './Profile.css';
 
 import { signal } from '@preact/signals';
 
@@ -52,7 +55,7 @@ import { RecentPostsLazy } from './feed/lazy.tsx';
 import { clip, feedVerb, postKey } from '../feed.ts';
 
 /** A feed item in their Recent messages (docs/feed.md): "Liked your post: “…”" ("Favourited" on Mastodon), or what they wrote. */
-function feedLine(f: P.FeedItem, body: string, network: P.Network): string {
+function feedLine(f: P.FeedItem<P.HubId>, body: string, network: P.Network): string {
   const said = feedVerb(f.type, network);
   if (f.type === 'reply' || f.type === 'mention' || f.type === 'quote') return `${said[0]!.toUpperCase()}${said.slice(1)}: ${clip(f.theirs?.text ?? body, 140)}`;
   if (f.type === 'other') return f.text ?? body;
@@ -138,6 +141,7 @@ const PlaceIcon = memoOn(
     return <Avatar {...placePicture(c)} size={size} />;
   },
   ({ c, size }) => {
+    metaRev.value;
     const p = placePicture(c);
     return `${size ?? ''}\n${p.id}\n${p.name}\n${p.url ?? ''}\n${p.square}\n${p.network}`;
   },
@@ -340,7 +344,7 @@ function useProfile(personId?: string, identityId?: string) {
   const [asking, setAsking] = useState(0);
   const [counts, setCounts] = useState<Record<string, P.MessageCountEstimate>>({});
   const learn = (a: P.PersonAboutView) => {
-    a.identities.forEach((i) => db.identities.set(i.id, i));
+    absorbIdentities(a.identities, { quietUnasked: true });
     setAbouts((x) => ({ ...x, [a.identityId]: a }));
   };
   const ask = (all: string[], fresh = false) => {
@@ -358,7 +362,7 @@ function useProfile(personId?: string, identityId?: string) {
     api<P.ProfileView>(personId ? `/api/persons/${personId}/profile` : `/api/identities/${identityId}/profile`)
       .then((p) => {
         if (!live) return;
-        [...p.identities, ...p.mentioned].forEach((i) => db.identities.set(i.id, i));
+        absorbIdentities([...p.identities, ...p.mentioned], { quietUnasked: true });
         p.abouts.forEach(learn);
         setProfile(p);
         ask(p.identityIds);
@@ -463,10 +467,11 @@ interface BetweenRow {
   kind: BetweenKind;
   el: ComponentChildren;
 }
-type BetweenKind = 'direct' | 'group' | 'mail';
+type BetweenKind = 'direct' | 'group' | 'call' | 'mail';
 const BETWEEN_CHIPS: [BetweenKind, string][] = [
   ['direct', 'Direct'],
   ['group', 'In groups'],
+  ['call', 'Calls'],
   ['mail', 'Mail'],
 ];
 
@@ -543,6 +548,7 @@ function EventsCard({ events }: { events: P.PersonEventView[] }) {
 
 export function ProfilePane({ personId, identityId, onBack }: { personId?: string; identityId?: string; onBack: () => void }) {
   rev.value;
+  metaRev.value;
   const { profile, abouts, counts, learn, update, asking, refresh } = useProfile(personId, identityId);
   const S = selfParts.value;
   useEffect(() => void loadSelf(), []);
@@ -784,11 +790,11 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const moreMenu = (): MenuSpec | null => {
     const base = person ? personMenu(person) : identityMenu(first?.id);
     const extra: MenuEntry[] = groups(
-      // Your nickname for the person, no account's (each account's own is on its row in Accounts).
-      !isSelf && person
+      // Your nickname for the person, or custom default name for yourself (no account's).
+      person
         ? [
-            { label: person.nickname ? 'Change Nickname…' : 'Set Nickname…', icon: 'pencil', run: () => setNaming('person') },
-            !!person.nickname && { label: 'Remove Nickname', icon: 'x', run: () => void sources({ nickname: null }) },
+            { label: isSelf ? (person.nickname ? 'Change Default Name…' : 'Set Default Name…') : person.nickname ? 'Change Nickname…' : 'Set Nickname…', icon: 'pencil', run: () => setNaming('person') },
+            !!person.nickname && { label: isSelf ? 'Reset Default Name' : 'Remove Nickname', icon: 'x', run: () => void sources({ nickname: null }) },
           ].filter(Boolean) as MenuEntry[]
         : [],
       [{ label: 'Ask the Networks Again', icon: 'refresh', run: refresh }],
@@ -847,14 +853,14 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
           !!i.handle && i.handle !== i.nativeId && { label: 'Copy ID', icon: 'copy', run: () => copy(i.nativeId, 'Copied') },
           !!link && { label: `Open on ${netName(i.network)}`, icon: 'external', run: () => void window.open(link, '_blank', 'noreferrer') },
         ],
-        // Which account speaks for them (docs/chats.md "Names"): their face, whose name, picture and bio come first,
+        // Which account speaks for them (or you; docs/chats.md "Names"): their face, whose name, picture and bio come first,
         // kept once you make it the main account, else chosen by the hub; a picture from another.
-        several && !isSelf && !!person
+        several && !!person
           ? [
               speaker?.id === i.id && person.facePinned
                 ? { label: 'Main Account', icon: 'star', checked: true, track: 'main account', run: () => void sources({ face: null }) }
                 : { label: 'Make Main Account', icon: 'star', track: 'main account', run: () => void sources({ face: i.id }) },
-              (pictureChosen?.id === i.id || (!!i.avatar && speaker?.id !== i.id)) && { label: pictureChosen?.id === i.id ? 'Their Picture' : 'Use Its Picture', icon: 'image', checked: pictureChosen?.id === i.id, track: 'use picture', run: () => void sources({ picture: pictureChosen?.id === i.id ? null : i.id }) },
+              (pictureChosen?.id === i.id || (!!i.avatar && speaker?.id !== i.id)) && { label: pictureChosen?.id === i.id ? (isSelf ? 'Your Picture' : 'Their Picture') : 'Use Its Picture', icon: 'image', checked: pictureChosen?.id === i.id, track: 'use picture', run: () => void sources({ picture: pictureChosen?.id === i.id ? null : i.id }) },
             ]
           : [],
         [several && !isSelf && { label: 'Split Into Its Own Person', icon: 'unlink', run: () => void split(i) }],
@@ -874,14 +880,14 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const ownPicture = picTarget();
   editing.current = picturing ? ((picturing.came ? picTarget(picturing.came) : ownPicture) ?? editing.current) : null;
 
-  // Which name and which picture show for them, chosen in the hero (docs/profile.md "Which account speaks for them").
+  // Which name and which picture show for them (or you), chosen in the hero (docs/profile.md "Which account speaks for them").
   // In the Accounts card's order (by network), the main account's first.
   const mainAcct = speaker ?? first;
-  const entries = isSelf ? [] : nameEntries(tiles, mainAcct?.id);
-  const nameRowsOf = !isSelf && person ? nameRows(entries, person, identityName(mainAcct?.id), several) : [];
-  // A name typed in the hero is your nickname for the person, no account's, and the name shown over all of theirs.
-  const mayNickname = !isSelf && !!person;
-  const pictures = several && !isSelf && person ? pictureChoices(ids, person, speaker) : [];
+  const entries = nameEntries(tiles, mainAcct?.id);
+  const nameRowsOf = person ? nameRows(entries, person, identityName(mainAcct?.id), several, isSelf) : [];
+  // A name typed in the hero is your nickname for the person (or custom default name for yourself), no account's.
+  const mayNickname = !!person;
+  const pictures = several && person ? pictureChoices(ids, person, speaker) : [];
   // Their pictures, full screen, the one shown first in view: swipe or page through them and use another.
   const viewPictures = () => {
     const on = Math.max(0, pictures.findIndex((c) => c.on));
@@ -897,27 +903,35 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
       id={person?.id ?? first?.id ?? ''}
       name={name}
       picture={picture}
-      onPicture={ownPicture ? (e) => pe!.pictureMenu(e, ownPicture, setPicturing, picture ? () => viewPicture(picture, name) : undefined) : undefined}
+      onPicture={
+        ownPicture
+          ? (e) =>
+              pe!.pictureMenu(
+                e,
+                ownPicture,
+                setPicturing,
+                picture ? () => viewPicture(picture, name) : undefined,
+                pictures.length > 1 ? { label: 'Choose Default Picture…', run: viewPictures } : undefined,
+              )
+          : undefined
+      }
       onView={pictures.length > 1 ? viewPictures : undefined}
       presence={isSelf ? undefined : person ? { person: person.id } : { identity: first?.id }}
       network={nets.length === 1 ? nets[0] : undefined}
       banner={banner}
       accent={accent}
       title={
-        isSelf ? (
-          <h1>{name}</h1>
-        ) : (
-          <HeroName
-            name={name}
-            also={alsoNames(entries, name)}
-            rows={nameRowsOf}
-            nickname={mayNickname}
-            editing={naming !== null}
-            setEditing={(on) => setNaming(on ? 'person' : null)}
-            onPick={(r) => void sources({ nameFrom: r.from })}
-            onNickname={(t) => void sources({ nickname: t })}
-          />
-        )
+        <HeroName
+          name={name}
+          also={alsoNames(entries, name)}
+          rows={nameRowsOf}
+          nickname={mayNickname}
+          self={isSelf}
+          editing={naming !== null}
+          setEditing={(on) => setNaming(on ? 'person' : null)}
+          onPick={(r) => void sources({ nameFrom: r.from })}
+          onNickname={(t) => void sources({ nickname: t })}
+        />
       }
       sub={
         <span class="pf-handles">
@@ -1276,16 +1290,17 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
           );
         })}
       </div>
-      {!isSelf && person && several && (
+      {person && several && (
         <p class="pf-acct-note">
           {speaker ? (
             <span>
-              <NetGlyph network={speaker.network} size={11} /> {identityName(speaker.id)} speaks for them{person.facePinned ? '' : ' for now'}
-              {nameAcct ? `; their name is from ${netName(nameAcct.network)}` : ''}
-              {pictureOf ? `; their picture is from ${netName(pictureOf.network)}` : ''}.
+              <NetGlyph network={speaker.network} size={11} /> {identityName(speaker.id)} speaks for {isSelf ? 'you' : 'them'}
+              {person.facePinned ? '' : ' for now'}
+              {isSelf && person.nickname ? `; your default name is “${person.nickname}”` : nameAcct ? `; ${isSelf ? 'your' : 'their'} name is from ${netName(nameAcct.network)}` : ''}
+              {pictureOf ? `; ${isSelf ? 'your' : 'their'} picture is from ${netName(pictureOf.network)}` : ''}.
             </span>
           ) : (
-            <>No account speaks for them yet.</>
+            <>No account speaks for {isSelf ? 'you' : 'them'} yet.</>
           )}
         </p>
       )}
@@ -1294,6 +1309,29 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   );
   const msgRow = (m: P.ProfileView['recent'][number]): BetweenRow => {
     const c = db.conversations.get(m.conversationId);
+    if (m.kind === 'call') {
+      const info = callDisplay(m.body);
+      const where = c?.shape === 'direct' ? (isSelfIdentity(m.authorId) ? 'Outgoing' : 'Incoming') : c ? convLabel(c) : 'Call';
+      return {
+        key: m.id,
+        ts: m.ts,
+        kind: 'call',
+        el: (
+          <button class="pf-row pf-msg" onClick={() => openMessage(m.conversationId, m.id)} title={fullTime(m.ts)}>
+            <span class={`pf-call-ic ${info.missed ? 'missed' : ''}`}>
+              <Icon name={info.missed ? 'phoneOff' : info.video ? 'camera' : 'phone'} size={13} />
+            </span>
+            <span class="pf-row-text">
+              <small class="pf-msg-where">
+                {where} · {netName(m.network)}
+              </small>
+              <span class="pf-msg-body">{plainBody(info.text, m.network)}</span>
+            </span>
+            <span class="pf-row-time">{ago(m.ts)}</span>
+          </button>
+        ),
+      };
+    }
     return {
       key: m.id,
       ts: m.ts,
@@ -1318,7 +1356,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
       <button
         class={`pf-row pf-msg pf-mail-row ${t.unread ? 'unread' : ''}`}
         onClick={() => {
-          db.mail.threads.set(t.id, t);
+          absorbMailThreads([t]);
           go({ view: 'inbox', conv: t.id });
         }}
         title={fullTime(t.lastAt)}
@@ -1475,6 +1513,22 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   // Who they are and what passes between you on the left, their accounts and what you share on the right. One column
   // (900px and narrower) takes each side's lead first: the glance, About, Between you, Accounts and In common, then the
   // rest.
+  const sampleAcct = isSelf ? (tiles.find((i) => identityName(i.id).toLowerCase() !== name.toLowerCase()) ?? speaker ?? first ?? null) : null;
+  const selfDisplayCard =
+    isSelf && S && person ? (
+      <Card title="How you appear" icon="user" class="pf-self-display">
+        <S.SelfDisplayCard
+          personId={person.id}
+          defaultName={name}
+          defaultPicture={picture}
+          sample={sampleAcct ? { id: sampleAcct.id, name: identityName(sampleAcct.id), avatar: sampleAcct.avatar, network: sampleAcct.network } : null}
+          nameMode={selfNameMode()}
+          pictureMode={selfPictureMode()}
+          onNameMode={setSelfNameMode}
+          onPictureMode={setSelfPictureMode}
+        />
+      </Card>
+    ) : null;
   const layout = (
     <Columns
       main={
@@ -1493,6 +1547,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
       side={
         <>
           <div class="pf-lead">
+            {selfDisplayCard}
             {accountsCard}
             {commonCard}
           </div>

@@ -24,6 +24,9 @@ function mulberry32(a: number) {
 export class ForceEngine {
   alpha = 0;
   ay = 1;
+  private settlePhase: 0 | 1 | 2 = 0;
+  private settleDecay1 = 0.978;
+  private settleDecay2 = 0.972;
   private rng = mulberry32(11);
   private cHead = new Int32Array(HASH);
   private cNext: Int32Array;
@@ -278,20 +281,47 @@ export class ForceEngine {
     }
   }
 
-  settle(tw: Pick<TimeSettings, 'pull' | 'you' | 'hops'>, fast = false) {
+  get settling(): boolean {
+    return this.settlePhase !== 0;
+  }
+
+  /** Begin a two-phase settle that can be stepped incrementally across animation frames. */
+  startSettle(tw: Pick<TimeSettings, 'pull' | 'you' | 'hops'>, fast = false) {
     this.seed(tw.hops, fast);
     this.alpha = fast ? 0.8 : 1;
-    const decay1 = fast ? 0.968 : 0.978;
-    while (this.alpha > 0.008) {
+    this.settleDecay1 = fast ? 0.968 : 0.978;
+    this.settleDecay2 = fast ? 0.96 : 0.972;
+    this.settlePhase = 1;
+  }
+
+  /** Advance an active settle up to a wall-clock and tick budget; returns true once settled. */
+  stepSettle(tw: Pick<TimeSettings, 'pull' | 'you' | 'hops'>, budgetMs = 8, maxTicks = 40): boolean {
+    if (this.settlePhase === 0) return true;
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    let ticks = 0;
+    while (this.settlePhase !== 0 && ticks < maxTicks) {
+      if (ticks > 0 && budgetMs > 0 && typeof performance !== 'undefined' && performance.now() - t0 >= budgetMs) break;
       this.tick(tw);
-      this.alpha *= decay1;
+      ticks++;
+      if (this.settlePhase === 1) {
+        this.alpha *= this.settleDecay1;
+        if (this.alpha <= 0.008) {
+          this.alpha = 0.32;
+          this.settlePhase = 2;
+        }
+      } else {
+        this.alpha *= this.settleDecay2;
+        if (this.alpha <= 0.006) {
+          this.alpha = 0;
+          this.settlePhase = 0;
+        }
+      }
     }
-    this.alpha = 0.32;
-    const decay2 = fast ? 0.96 : 0.972;
-    while (this.alpha > 0.006) {
-      this.tick(tw);
-      this.alpha *= decay2;
-    }
-    this.alpha = 0;
+    return this.settlePhase === 0;
+  }
+
+  settle(tw: Pick<TimeSettings, 'pull' | 'you' | 'hops'>, fast = false) {
+    this.startSettle(tw, fast);
+    while (!this.stepSettle(tw, 0, 1000)) {}
   }
 }

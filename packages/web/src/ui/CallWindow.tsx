@@ -10,10 +10,12 @@
 import { createPortal, type JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
-import { type ActiveCall, callMedia, callName, featuredSpeaker, isCallSelf } from '../call.ts';
+import { android } from '../android.ts';
+import { type ActiveCall, callMedia, callName, canFlipCamera, featuredSpeaker, flipCamera, isCallSelf } from '../call.ts';
 import { BADGE_WORDS } from '../callmarks.ts';
+import { shouldMirrorCamera } from '../camera.ts';
 import { areaOf, autoChoices, type Bounds, clampDock, clampFloat, defaultFloat, fitHeight, layoutTiles, nearestCorner, PAD, type Arrange, type Corner, type LayoutTile, type MeMode, type Place, placeFor, type Rect } from '../callLayout.ts';
-import { phone } from '../phone.ts';
+import { phone, useLayer, useOverlay } from '../phone.ts';
 import { db, metaRev } from '../state.ts';
 import { callOpen } from './CallBar.tsx';
 import { CallAvatar, CallBadgeMark, callMarks } from './CallAvatar.tsx';
@@ -29,7 +31,7 @@ interface WindowTile extends LayoutTile {
   /** The bridge slot it plays on (others' video). */
   slot?: string;
   /** The person a person's tile is (a screen's tile has none). */
-  person?: P.CallParticipant;
+  person?: P.CallParticipant<P.HubId>;
 }
 
 /**
@@ -97,8 +99,11 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   const [menuUp, setMenuUp] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [dockHint, setDockHint] = useState(false);
-  const [full, setFull] = useState(false);
-  const [bounds, setBounds] = useState(freeBounds);
+  const [full, setFull] = useState<null | 'native' | 'page'>(null);
+  const isFull = full !== null;
+  const [bounds, setBounds] = useState<Bounds>(() => ({ x: 0, y: 0, w: typeof innerWidth === 'number' ? innerWidth : 1280, h: typeof innerHeight === 'number' ? innerHeight : 800 }));
+  const [headY, setHeadY] = useState(0);
+  const [paneMaxH, setPaneMaxH] = useState(() => (typeof innerHeight === 'number' ? innerHeight : 800));
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   // While dragging, the window's and the inset's rectangles before they are kept.
   const [liveFloat, setLiveFloat] = useState<Rect | null>(null);
@@ -129,7 +134,7 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   // What the menu shows checked: your choice, or Auto's here (a room's speakers are Fill).
   const chosen: Place = saved.place ?? (slot?.kind === 'room' ? 'fill' : auto.place);
   const inRoom = place === 'fill' && slot?.kind === 'room';
-  const target = place && place !== 'float' && slot ? slot.el : (document.querySelector<HTMLElement>('.app') ?? document.body);
+  const target = place && place !== 'float' && full !== 'page' && slot ? slot.el : (document.querySelector<HTMLElement>('.app') ?? document.body);
   // A clicked tile that has gone is no longer big.
   const focusedHere = focused && tiles.some((t) => t.id === focused) ? focused : null;
 
@@ -137,12 +142,20 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   useLayoutEffect(() => {
     const b = freeBounds();
     if (b.x !== bounds.x || b.y !== bounds.y || b.w !== bounds.w || b.h !== bounds.h) setBounds(b);
+    const hb = headerBottom();
+    if (hb !== headY) setHeadY(hb);
+    const ph = Math.round(slot?.el.parentElement?.getBoundingClientRect().height ?? innerHeight);
+    if (ph !== paneMaxH) setPaneMaxH(ph);
   });
   useEffect(() => {
-    const on = () => setBounds(freeBounds());
+    const on = () => {
+      setBounds(freeBounds());
+      setHeadY(headerBottom());
+      setPaneMaxH(Math.round(slot?.el.parentElement?.getBoundingClientRect().height ?? innerHeight));
+    };
     addEventListener('resize', on);
     return () => removeEventListener('resize', on);
-  }, []);
+  }, [slot]);
 
   // Into its place: the page's slot, or the app (floating). A change of place animates from the old rectangle.
   useLayoutEffect(() => {
@@ -197,27 +210,40 @@ export function CallWindow({ call }: { call: ActiveCall }) {
     return () => ro.disconnect();
   }, [!!place]);
 
-  // Full screen: the whole window, its captions, your inset and its buttons.
+  // Full screen: the whole window, its captions, your inset and its buttons. In Android WebView the browser's own full
+  // screen shows nothing, so we fall back to a page full-screen layer (as VideoPlayer.tsx does).
   useEffect(() => {
-    const on = () => setFull(!!winEl.current && document.fullscreenElement === winEl.current);
+    const on = () => {
+      if (winEl.current && document.fullscreenElement === winEl.current) setFull('native');
+      else setFull((x) => (x === 'native' ? null : x));
+    };
     document.addEventListener('fullscreenchange', on);
     return () => document.removeEventListener('fullscreenchange', on);
   }, []);
-  const toggleFull = () => {
-    if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
-    else void winEl.current?.requestFullscreen?.().catch(() => {});
+  const toggleFull = async () => {
+    if (full === 'native') return void document.exitFullscreen?.().catch(() => {});
+    if (full === 'page') return setFull(null);
+    const el = winEl.current;
+    if (!el) return;
+    if (!android && el.requestFullscreen) {
+      try {
+        await el.requestFullscreen();
+        return;
+      } catch {}
+    }
+    setFull('page');
   };
 
   // The call's buttons on the window: on a phone, where the dock's strip steps aside for it, and in full screen. A
   // room has its own.
-  const buttons = !!place && !inRoom && (isPhone || full);
+  const buttons = !!place && !inRoom && (isPhone || isFull);
   useEffect(() => {
     winControls.value = buttons && isPhone;
   }, [buttons, isPhone]);
 
   // Where the window is.
-  const float = clampFloat(liveFloat ?? saved.float ?? defaultFloat(bounds, headerBottom()), bounds);
-  const padPlace: Place = full ? 'fill' : (place ?? 'float');
+  const float = clampFloat(liveFloat ?? saved.float ?? defaultFloat(bounds, headY), bounds);
+  const padPlace: Place = isFull ? 'fill' : (place ?? 'float');
   const pad = PAD[padPlace];
   const W = size?.w ?? 0;
   const H = size?.h ?? 0;
@@ -225,6 +251,14 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   lastFocus.current = lay.focus;
 
   // The menu: Escape or a press outside closes it; it opens upward when there is no room below.
+  useOverlay(
+    () => {
+      setMenu(false);
+      btn.current?.focus();
+    },
+    ctl,
+    menu,
+  );
   useLayoutEffect(() => {
     if (!menu) return setMenuUp(false);
     const r = menuEl.current?.getBoundingClientRect();
@@ -233,23 +267,12 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   }, [menu]);
   useLayoutEffect(() => {
     if (!menu) return;
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      setMenu(false);
-      btn.current?.focus();
-    };
     const down = (e: PointerEvent) => {
       if (!ctl.current?.contains(e.target as Node)) setMenu(false);
     };
-    addEventListener('keydown', key, true);
     addEventListener('pointerdown', down, true);
     ctl.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
-    return () => {
-      removeEventListener('keydown', key, true);
-      removeEventListener('pointerdown', down, true);
-    };
+    return () => removeEventListener('pointerdown', down, true);
   }, [menu]);
 
   /** Follows the pointer from a press until it lets go; `move` gets the distance from the press. */
@@ -297,7 +320,7 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   const onWinDown = (e: PointerEvent) => {
     const t = e.target as Element;
     // The grip is among the buttons but is a handle: a press on it moves the window like a press anywhere else.
-    if (e.button || full || (!t.closest('.call-win-grip') && t.closest('.call-win-ctl, .call-win-resize, .call-win-split, .call-win-controls, .call-tile-menu, .call-video.inset'))) return;
+    if (e.button || isFull || (!t.closest('.call-win-grip') && t.closest('.call-win-ctl, .call-win-resize, .call-win-split, .call-win-controls, .call-tile-menu, .call-video.inset'))) return;
     let base = float;
     let origin = { x: e.clientX, y: e.clientY };
     let floated = place === 'float';
@@ -438,13 +461,15 @@ export function CallWindow({ call }: { call: ActiveCall }) {
   if (!place) return null;
   const resizing = drag && drag.kind !== 'move' && drag.kind !== 'inset';
   const room = roomTiles.value;
-  const winStyle: Record<string, string> = place === 'float' && !full ? { left: `${float.x}px`, top: `${float.y}px`, width: `${float.w}px`, height: `${float.h}px` } : {};
+  const winStyle: Record<string, string> = place === 'float' && !isFull ? { left: `${float.x}px`, top: `${float.y}px`, width: `${float.w}px`, height: `${float.h}px` } : {};
   return createPortal(
     <>
+      {full === 'page' && <FullLayer onClose={() => setFull(null)} />}
       {dockHint && <div class="call-win-hint">Release to dock above the chat</div>}
       <div
         ref={winEl}
-        class={`call-videos ${place} ${size ? 'ready' : ''} ${drag ? 'live' : ''} ${resizing ? 'resizing' : ''} ${full ? 'full' : ''} ${buttons ? 'with-buttons' : ''}`}
+        data-overlay=""
+        class={`call-videos ${place} ${size ? 'ready' : ''} ${drag ? 'live' : ''} ${resizing ? 'resizing' : ''} ${isFull ? 'full' : ''} ${full === 'page' ? 'page-full' : ''} ${buttons ? 'with-buttons' : ''}`}
         role="region"
         aria-label={inRoom ? 'Speakers' : 'Call video'}
         data-arrange={arrange}
@@ -470,10 +495,10 @@ export function CallWindow({ call }: { call: ActiveCall }) {
                   hidden={!!p.hidden}
                   big={focusedHere === t.id}
                   role={t.person && room ? room.role(t.person.id) : undefined}
-                  fill={place === 'fill' || full}
+                  fill={place === 'fill' || isFull}
                   dragging={(t.self && drag?.kind === 'inset') || !!resizing}
                   onToggle={() => toggleFocus(t.id)}
-                  onFull={toggleFull}
+                  onFull={() => void toggleFull()}
                   onInsetDown={(e) => onInsetDown(e, t.id)}
                 />
               );
@@ -503,19 +528,24 @@ export function CallWindow({ call }: { call: ActiveCall }) {
             })}
         </div>
         <div class={`call-win-ctl ${menu ? 'open' : ''}`} ref={ctl}>
-          {place === 'float' && !full && (
+          {call.camera && canFlipCamera.value && (
+            <button class="call-win-btn" aria-label="Switch camera" title="Switch camera" data-track="call camera flip" onClick={() => void flipCamera()}>
+              <Icon name="switchCamera" size={16} />
+            </button>
+          )}
+          {place === 'float' && !isFull && (
             <button class="call-win-btn call-win-grip" aria-label="Move the video window (arrow keys)" title="Move: drag, or arrow keys" data-track="call video move" onKeyDown={onMoveKey}>
               <Icon name="move" size={16} />
             </button>
           )}
-          <button class="call-win-btn" aria-label={full ? 'Leave full screen' : 'Full screen'} title={full ? 'Leave full screen' : 'Full screen'} aria-pressed={full} data-track="call video full screen" onClick={toggleFull}>
-            <Icon name={full ? 'shrink' : 'expand'} size={16} />
+          <button class="call-win-btn" aria-label={isFull ? 'Leave full screen' : 'Full screen'} title={isFull ? 'Leave full screen' : 'Full screen'} aria-pressed={isFull} data-track="call video full screen" onClick={() => void toggleFull()}>
+            <Icon name={isFull ? 'shrink' : 'expand'} size={16} />
           </button>
           <button ref={btn} class="call-win-btn call-win-layout" aria-label="Video layout" title="Video layout" aria-haspopup="true" aria-expanded={menu} data-track="call video layout" onClick={() => setMenu(!menu)}>
             <Icon name="grid" size={16} />
           </button>
           {menu && (
-            <div ref={menuEl} class={`call-win-menu ${menuUp ? 'up' : ''}`} role="group" aria-label="Video layout">
+            <div ref={menuEl} data-overlay="" class={`call-win-menu ${menuUp ? 'up' : ''}`} role="group" aria-label="Video layout">
               <Choices label="Arrange" value={saved.arrange ?? 'auto'} set={(v) => pick('arrange', v)} options={[['auto', 'Auto', AUTO], ['grid', 'Grid', GRID], ['speaker', 'Speaker', SPEAKER]]} />
               <Choices label="Your camera" value={me} set={(v) => pick('me', v)} options={[['tile', 'Tile', ME_TILE], ['corner', 'Corner', ME_CORNER], ['off', 'Hidden', ME_OFF]]} />
               <Choices label="Place" value={chosen} set={(v) => pick('place', v)} options={[['float', 'Floating', FLOAT], ['dock', 'Above chat', DOCK], ['fill', 'Fill', FILL]]} />
@@ -533,17 +563,17 @@ export function CallWindow({ call }: { call: ActiveCall }) {
             )}
           </div>
         )}
-        {place === 'float' && !full && <button class="call-win-resize" aria-label="Resize the video window (arrow keys)" title="Resize: drag, or arrow keys" data-track="call video resize" onPointerDown={onResizeDown} onKeyDown={onSizeKey} />}
-        {place === 'dock' && !full && (
+        {place === 'float' && !isFull && <button class="call-win-resize" aria-label="Resize the video window (arrow keys)" title="Resize: drag, or arrow keys" data-track="call video resize" onPointerDown={onResizeDown} onKeyDown={onSizeKey} />}
+        {place === 'dock' && !isFull && (
           <div
             class="call-win-split"
             role="separator"
             tabIndex={0}
             aria-orientation="horizontal"
             aria-label="Video height"
-            aria-valuenow={Math.round(winEl.current?.getBoundingClientRect().height ?? saved.dockH ?? 0)}
+            aria-valuenow={Math.round(H || saved.dockH || 0)}
             aria-valuemin={120}
-            aria-valuemax={Math.round(paneH())}
+            aria-valuemax={paneMaxH}
             onPointerDown={onSplitDown}
             onKeyDown={onSplitKey}
           />
@@ -552,6 +582,12 @@ export function CallWindow({ call }: { call: ActiveCall }) {
     </>,
     host,
   );
+}
+
+/** Back and Escape leave page full screen (Android WebView, where native fullscreen shows nothing). */
+function FullLayer({ onClose }: { onClose: () => void }) {
+  useLayer(onClose);
+  return null;
 }
 
 /** One row of the menu: a choice of icons, one checked; the arrow keys move through them (one tab stop). */
@@ -621,7 +657,8 @@ function Tile(props: TileProps) {
   const speaking = !tile.share && !!marks?.speaking;
   // The picture above the name: sized to what the caption leaves.
   const face = Math.round(Math.max(20, Math.min(128, Math.min(rect.w * 0.5, (rect.h - 30) * 0.75))));
-  const cls = ['call-video', tile.stream && 'speak-ring', tile.stream && speaking && 'speaking', tile.stream && tile.self && 'mirror', tile.self && 'self', tile.share && 'share', !tile.stream && 'face', props.inset && 'inset', props.hidden && 'hidden', props.big && 'pinned', props.fill && 'fill', props.dragging && 'dragging', rect.h < 90 && 'small']
+  const mirror = !!(tile.stream && tile.self && shouldMirrorCamera(tile.stream.getVideoTracks()[0]?.getSettings?.().facingMode));
+  const cls = ['call-video', tile.stream && 'speak-ring', tile.stream && speaking && 'speaking', mirror && 'mirror', tile.self && 'self', tile.share && 'share', !tile.stream && 'face', props.inset && 'inset', props.hidden && 'hidden', props.big && 'pinned', props.fill && 'fill', props.dragging && 'dragging', rect.h < 90 && 'small']
     .filter(Boolean)
     .join(' ');
   const words = [tile.label, props.role?.toLowerCase(), speaking ? 'speaking' : '', marks?.badge ? BADGE_WORDS[marks.badge] : '', props.big ? 'shown big' : ''].filter(Boolean).join(', ');

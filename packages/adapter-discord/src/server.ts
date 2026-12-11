@@ -7,10 +7,24 @@
  * and carries a human-pacing queue so outgoing Discord actions are spaced out.
  */
 
+import { timingSafeEqual } from 'node:crypto';
 import type { Server, ServerWebSocket } from 'bun';
 import type { BridgeDown, BridgeUp, HookCommand } from './discord-types.ts';
 
 type SocketData = { authed: boolean };
+
+/** Only absent Origin (non-browser clients/tests) or a browser extension worker may connect. */
+const EXTENSION_ORIGIN_RE = /^(?:chrome|moz)-extension:\/\/[a-z0-9-]+$/i;
+function allowedBridgeOrigin(origin: string | null): boolean {
+  return origin === null || EXTENSION_ORIGIN_RE.test(origin);
+}
+
+function sameToken(a: string | null, b: string): boolean {
+  if (a === null) return false;
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
 
 export interface BridgeServerOpts {
   port: number;
@@ -49,19 +63,27 @@ export class BridgeServer {
       hostname: '127.0.0.1',
       idleTimeout: 120,
       fetch(req, server) {
+        if (!allowedBridgeOrigin(req.headers.get('origin'))) return new Response('forbidden origin', { status: 403 });
         const url = new URL(req.url);
-        if (url.searchParams.get('token') !== self.opts.token) return new Response('forbidden', { status: 403 });
+        if (!sameToken(url.searchParams.get('token'), self.opts.token)) return new Response('forbidden', { status: 403 });
         if (server.upgrade(req, { data: { authed: true } })) return undefined;
         return new Response('expected websocket', { status: 400 });
       },
       websocket: {
         maxPayloadLength: 64 * 1024 * 1024,
         open(ws) {
+          const prev = self.sock;
           self.sock = ws;
+          if (prev && prev !== ws) {
+            try {
+              prev.close(1000, 'replaced');
+            } catch {}
+          }
           self.opts.log('info', 'extension connected');
           self.opts.onConnect?.();
         },
         message(ws, raw) {
+          if (self.sock !== ws) return;
           let msg: BridgeUp;
           try {
             msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString());
@@ -128,6 +150,13 @@ export class BridgeServer {
       p.reject(new Error('adapter shutting down'));
     }
     this.pending.clear();
+    if (this.sock) {
+      const s = this.sock;
+      this.sock = null;
+      try {
+        s.close(1000, 'shutdown');
+      } catch {}
+    }
     this.server?.stop(true);
   }
 }

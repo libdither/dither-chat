@@ -1,0 +1,753 @@
+/**
+ * Design library styles (`UI_DESIGN_PRINCIPLES.md`, `packages/web/src/ui/kit/`).
+ * Strictly scoped to `.kit-*` selectors (check:css compliant) with zero pills (never `border-radius >= 20px`)
+ * and standardized `var(--z-*)` tokens (check:ui compliant).
+ */
+
+/* ------------------------------------------------------------------ Trigger */
+
+.kit-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.25;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.kit-trigger.kit-fit {
+  display: inline-grid;
+  padding: 0;
+}
+
+.kit-trigger.kit-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+
+.kit-trigger.kit-box:hover:not(:disabled),
+.kit-trigger.kit-box.open {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.kit-trigger.kit-line {
+  min-height: 24px;
+  padding: 2px 5px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-soft);
+  border-radius: 0;
+}
+
+.kit-trigger.kit-line:hover:not(:disabled),
+.kit-trigger.kit-line.open {
+  border-bottom-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.kit-trigger.kit-chip {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+
+.kit-trigger.kit-chip.kit-fit {
+  padding: 0;
+}
+
+.kit-trigger.kit-chip:hover:not(:disabled),
+.kit-trigger.kit-chip.open {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.kit-trigger.kit-ghost {
+  min-height: 22px;
+  height: 22px;
+  padding: 1px 6px 1px 4px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.kit-trigger.kit-ghost.kit-fit {
+  padding: 0;
+}
+
+.kit-trigger.kit-ghost:hover:not(:disabled),
+.kit-trigger.kit-ghost.open {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.kit-trigger.kit-accented {
+  color: var(--accent);
+  border-color: color-mix(in oklab, var(--accent) 46%, transparent);
+  background: color-mix(in oklab, var(--accent) 12%, var(--bg-raised));
+}
+
+.kit-trigger.scrubbable {
+  touch-action: pan-y;
+}
+
+.kit-trigger.scrubbable.kit-axis-v {
+  touch-action: none;
+  cursor: ns-resize;
+}
+
+.kit-trigger.scrubbable.mono:hover:not(:disabled) {
+  cursor: ns-resize;
+}
+
+.kit-trigger.kit-hidden-under {
+  opacity: 0;
+}
+
+.kit-trigger.kit-hidden-menu {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.kit-trigger.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.kit-trigger.placeholder {
+  color: var(--text-dim);
+}
+
+.kit-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.kit-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Invisible CSS-grid sizer locks chip width across all options */
+.kit-size {
+  display: grid;
+  visibility: hidden;
+  min-width: 0;
+}
+
+.kit-size-row {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.kit-ghost .kit-size-row {
+  padding: 0 6px 0 4px;
+  gap: 5px;
+}
+
+.kit-trigger-face {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.kit-trigger-live {
+  position: absolute;
+  inset: 0;
+  padding: 0 8px;
+}
+
+.kit-ghost .kit-trigger-live {
+  padding: 0 6px 0 4px;
+  gap: 5px;
+}
+
+.kit-trigger-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.kit-trigger-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-caret {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  transition: transform 120ms ease, color 120ms ease;
+}
+
+.kit-trigger.open .kit-caret {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+
+.kit-grip {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-faint);
+  opacity: 0.72;
+}
+
+.kit-opt-lead {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.kit-opt-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+/* ------------------------------------------------------------------ Unified Drum & Stationary Popup */
+
+.kit-shade {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-modal) + 19);
+}
+
+.kit-pop {
+  position: fixed;
+  z-index: calc(var(--z-modal) + 20);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.kit-pop.kit-wheel-pop {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 7px;
+  border: 1px solid color-mix(in oklab, var(--accent) 65%, var(--border));
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--accent) 20%, transparent),
+    var(--shadow);
+  color: var(--text);
+  font-size: 12.5px;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.kit-pop.kit-wheel-pop.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.kit-pop.kit-wheel-pop.kit-ghost-pop {
+  font-size: 12px;
+}
+
+.kit-pop.kit-wheel-pop.kit-drum-mode {
+  pointer-events: none;
+}
+
+.kit-pop.kit-wheel-pop.kit-menu-mode {
+  cursor: pointer;
+}
+
+.kit-pop.kit-wheel-pop.kit-scrollable {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  touch-action: pan-y;
+}
+
+.kit-wheel-inner {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+}
+
+.kit-wheel-reel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+}
+
+.kit-drum-slot {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--accent) 15%, transparent);
+  border: 1px solid color-mix(in oklab, var(--accent) 44%, transparent);
+  pointer-events: none;
+}
+
+.kit-wheel-thumb {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  top: 0;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--accent) 16%, transparent);
+  border: 1px solid color-mix(in oklab, var(--accent) 46%, transparent);
+  pointer-events: none;
+  transition:
+    transform 220ms cubic-bezier(0.26, 1.35, 0.45, 1),
+    border-radius 140ms ease,
+    background-color 140ms ease;
+}
+
+.kit-wheel-thumb.kit-scrub {
+  transition: border-radius 140ms ease, background-color 140ms ease;
+}
+
+.kit-wheel-thumb.kit-cont {
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--accent) 24%, transparent);
+}
+
+.kit-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kit-opt.kit-wheel-row {
+  position: relative;
+  padding: 0 8px;
+  border-radius: 0;
+  white-space: nowrap;
+}
+
+.kit-ghost-pop .kit-opt.kit-wheel-row {
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.kit-wheel-row-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.kit-opt.kit-wheel-row.kit-cur,
+.kit-opt.selected {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.kit-opt.kit-wheel-row.kit-hot:not(.kit-cur),
+.kit-opt:hover:not(:disabled),
+.kit-opt.active:not(:disabled) {
+  background: color-mix(in oklab, var(--bg-hover) 80%, transparent);
+}
+
+.kit-opt.kit-wheel-row.kit-wheel-sep::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 1px;
+  background: var(--border-soft);
+  pointer-events: none;
+}
+
+.kit-opt:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.kit-opt-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.kit-opt-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-opt-detail {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kit-opt-chk {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+/* ------------------------------------------------------------------ Compact grid mode (TimePicker) */
+
+.kit-grid {
+  display: grid;
+  gap: 2px;
+  padding: 2px;
+}
+
+.kit-opt.kit-opt-cell {
+  justify-content: center;
+  text-align: center;
+  padding: 6px 4px;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.kit-opt.kit-opt-cell.selected {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+/* ------------------------------------------------------------------ Phone bottom sheet (grid/calendar) */
+
+.kit-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 12px 16px;
+}
+
+.kit-sheet-head {
+  padding: 4px 4px 8px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.kit-sheet .kit-opt {
+  min-height: 44px;
+  padding: 10px 10px;
+  font-size: 14px;
+}
+
+.kit-sheet .kit-opt.kit-opt-cell {
+  min-height: 40px;
+  font-size: 13.5px;
+}
+
+/* ------------------------------------------------------------------ TimePicker & DateTimePicker */
+
+.kit-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.kit-time.kit-time-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 0 3px;
+}
+
+.kit-time.kit-time-box .kit-time-part {
+  border: none;
+  background: transparent;
+  min-height: 26px;
+  padding: 3px 4px;
+}
+
+.kit-time.kit-time-line .kit-time-part {
+  padding: 2px 3px;
+}
+
+.kit-time-sep {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 12px;
+  user-select: none;
+}
+
+.kit-dt {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Calendar month grid inside DateTimePicker popover/sheet */
+.kit-cal {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px;
+  width: 244px;
+}
+
+.kit-sheet .kit-cal {
+  width: 100%;
+}
+
+.kit-cal-quick {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.kit-cal-qbtn {
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border);
+  padding: 5px 4px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.kit-cal-qbtn:last-child {
+  border-right: none;
+}
+
+.kit-cal-qbtn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.kit-cal-qbtn.on {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.kit-cal-qbtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.kit-cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.kit-cal-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.kit-cal-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.kit-cal-nav:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.kit-cal-dow {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.kit-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+
+.kit-cal-day {
+  height: 28px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.kit-sheet .kit-cal-day {
+  height: 38px;
+  font-size: 13.5px;
+}
+
+.kit-cal-day.out {
+  color: var(--text-faint);
+  opacity: 0.6;
+}
+
+.kit-cal-day.today {
+  border-color: var(--border);
+}
+
+.kit-cal-day:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.kit-cal-day.on {
+  background: var(--accent-fill);
+  border-color: transparent;
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.kit-cal-day:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+
+/* ------------------------------------------------------------------ Segmented control */
+
+.kit-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.kit-seg.wrap {
+  flex-wrap: wrap;
+}
+
+.kit-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border);
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.kit-seg-btn:last-child {
+  border-right: none;
+}
+
+.kit-seg-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.kit-seg-btn.on {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.kit-seg-btn.on.inherited {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.kit-seg-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.kit-seg.compact .kit-seg-btn {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+/* ------------------------------------------------------------------ Touch & Reduced Motion */
+
+@media (pointer: coarse) {
+  .kit-trigger.kit-ghost::after,
+  .kit-trigger.kit-chip::after {
+    content: '';
+    position: absolute;
+    inset: -8px -4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kit-trigger,
+  .kit-caret,
+  .kit-wheel-thumb,
+  .kit-seg-btn {
+    transition: none;
+  }
+}

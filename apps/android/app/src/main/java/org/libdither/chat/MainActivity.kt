@@ -63,6 +63,7 @@ class MainActivity : Activity() {
         private const val REQ_FILES = 1
         private const val REQ_ASK = 2
         private const val REQ_UPLOAD = 4
+        private const val REQ_SYSTEM_CAM = 5
 
         /** The activity on screen, if any: a push for what the page is showing needs no notification. */
         @Volatile
@@ -93,7 +94,13 @@ class MainActivity : Activity() {
     private var web: WebView? = null
     var bridge: Bridge? = null
         private set
+    var nativeCamera: NativeCamera? = null
+        private set
+    private var systemCamCallback: ((Boolean) -> Unit)? = null
     private var hub: Uri? = null
+    private var fallbackHub: Uri? = null
+    private var usingFallback = false
+    private var pendingHash: String? = null
     private var bg = 0
     private var files: ValueCallback<Array<Uri>>? = null
     /** Where the camera app is writing the photo a page's `capture` input asked for. */
@@ -127,8 +134,11 @@ class MainActivity : Activity() {
         registerBack()
         holdSplash()
         hub = Hub.origin(this)
+        nativeCamera = NativeCamera(this)
+        fallbackHub = Hub.fallback(this)?.takeUnless { Hub.sameOrigin(it, hub) }
+        usingFallback = false
         val h = hub
-        if (h == null) showSetup(null, null) else showWeb(h, hashFrom(intent))
+        if (h == null) showSetup(null, null, null) else showWeb(h, hashFrom(intent))
         // Only a fresh tap answers: an activity brought back after Android stopped the app comes with the intent it
         // first started from, Answer and all, and answering that again called the other side anew.
         if (savedInstanceState == null) answerFrom(intent)
@@ -245,8 +255,52 @@ class MainActivity : Activity() {
         Hub.prefs(this).edit().putInt("bg", c).apply()
         window.setBackgroundDrawable(ColorDrawable(c))
         root.setBackgroundColor(c)
-        web?.setBackgroundColor(c)
+        if (nativeCamera?.isOpen != true) web?.setBackgroundColor(c)
         lightBars(isLight(c))
+    }
+
+    /** Places the CameraX PreviewView behind the WebView and makes the WebView transparent so web controls render around it. */
+    fun attachCameraBackdrop(v: View) {
+        if (v.parent == null) root.addView(v, 0, FrameLayout.LayoutParams(-1, -1))
+        web?.setBackgroundColor(Color.TRANSPARENT)
+    }
+
+    fun detachCameraBackdrop(v: View) {
+        root.removeView(v)
+        web?.setBackgroundColor(bg)
+    }
+
+    fun askForCamera(then: (Boolean) -> Unit) {
+        val granted = { checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED }
+        if (granted()) return then(true)
+        ask(arrayOf(Manifest.permission.CAMERA)) { then(granted()) }
+    }
+
+    fun askForMic(then: (Boolean) -> Unit) {
+        val granted = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
+        if (granted()) return then(true)
+        ask(arrayOf(Manifest.permission.RECORD_AUDIO)) { then(granted()) }
+    }
+
+    fun launchSystemCameraForResult(intent: Intent, then: (Boolean) -> Unit) {
+        systemCamCallback = then
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_SYSTEM_CAM)
+        } catch (e: ActivityNotFoundException) {
+            systemCamCallback = null
+            then(false)
+        }
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (nativeCamera?.isOpen == true && (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                bridge?.send(JSONObject().put("t", "camera.key").put("key", "shutter"))
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     /** Tells the system which conversation is on screen (API 30+), including people views without `/c/<id>` in the URL. */
@@ -258,6 +312,8 @@ class MainActivity : Activity() {
 
     private fun showWeb(origin: Uri, hash: String?) {
         dropWeb()
+        hub = origin
+        pendingHash = hash
         val w = WebView(this)
         w.setBackgroundColor(bg)
         w.settings.apply {
@@ -315,8 +371,17 @@ class MainActivity : Activity() {
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (!request.isForMainFrame) return
+            // Primary hub unreachable (e.g. tunnel outage): switch automatically to the configured fallback origin.
+            val fb = fallbackHub
+            if (!usingFallback && fb != null) {
+                Log.w(TAG, "primary hub unreachable (${error.description}); falling back to $fb")
+                usingFallback = true
+                showWeb(fb, pendingHash)
+                return
+            }
             // Once the service worker holds the shell this does not happen offline; before that it can.
-            if (request.isForMainFrame) showSetup(hub?.toString(), "Could not open the hub: ${error.description}")
+            showSetup(Hub.origin(this@MainActivity)?.toString(), Hub.fallback(this@MainActivity)?.toString(), "Could not open the hub: ${error.description}")
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -511,6 +576,12 @@ class MainActivity : Activity() {
     @Deprecated("Activity result API", level = DeprecationLevel.WARNING)
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == REQ_UPLOAD) return onUploadPicked(resultCode, data)
+        if (requestCode == REQ_SYSTEM_CAM) {
+            val cb = systemCamCallback
+            systemCamCallback = null
+            cb?.invoke(resultCode == RESULT_OK)
+            return
+        }
         if (requestCode != REQ_FILES) return super.onActivityResult(requestCode, resultCode, data)
         val cb = files ?: return
         files = null
@@ -572,6 +643,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = this
         web?.onResume()
+        nativeCamera?.onHostResume()
         bridge?.resumed()
         UploadService.resumeIfStopped(this)
     }
@@ -579,6 +651,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         resumed = null
+        nativeCamera?.onHostPause()
         // The hub's session cookie to disk now, so the app's own requests (Hub.authorize) and the next start have it.
         runCatching { CookieManager.getInstance().flush() }
         // A call, or something playing, keeps the page running. Otherwise pause what can be (animations, sensors); JS
@@ -588,8 +661,10 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (current == this) current = null
-        // The page that played is gone with this activity (swiped from Recents): so is its notification.
+        nativeCamera?.close()
+        // The page that played or held a call is gone with this activity (swiped from Recents): so are their services.
         MediaService.stop(this)
+        CallService.stop(this)
         dropWeb()
         super.onDestroy()
     }
@@ -612,6 +687,8 @@ class MainActivity : Activity() {
         if (!drawnReported) {
             drawnReported = true
             reportFullyDrawn()
+            // Warm CameraX + Extensions after first content frame so opening the camera is instant without hurting cold start.
+            NativeCamera.warmUp(this)
         }
     }
 
@@ -644,7 +721,7 @@ class MainActivity : Activity() {
         web?.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, !(callActive || mediaPlaying))
     }
 
-    fun changeHub() = showSetup(hub?.toString(), null)
+    fun changeHub() = showSetup(Hub.origin(this)?.toString(), Hub.fallback(this)?.toString(), null)
 
     // ---------------------------------------------------------------- history uploads (Uploads.kt)
 
@@ -702,25 +779,32 @@ class MainActivity : Activity() {
         if (HubFiles.isHubFile(u, hub)) HubFiles.open(this, u, name, mime)
     }
 
-    fun registerPush(vapid: String) {
+    fun registerPush(vapid: String, rid: Any? = null) {
         val b = bridge ?: return
         ensureNotifications { granted ->
-            if (!granted) return@ensureNotifications b.send(Push.error("Notifications are off for this app. Allow them in Android's settings, then try again."))
+            if (!granted) return@ensureNotifications b.send(Bridge.withRid(Push.error("Notifications are off for this app. Allow them in Android's settings, then try again."), rid))
             Push.vapid = vapid.ifEmpty { null }
             UnifiedPush.tryUseCurrentOrDefaultDistributor(this) { ok ->
                 runOnUiThread {
-                    if (ok) return@runOnUiThread Push.register(this)
+                    if (ok) {
+                        Push.addPendingRegisterRid(rid)
+                        return@runOnUiThread Push.register(this)
+                    }
                     val all = UnifiedPush.getDistributors(this)
                     when (all.size) {
-                        0 -> b.send(Push.error("No UnifiedPush distributor is installed. Install one, such as ntfy, and try again."))
-                        1 -> UnifiedPush.saveDistributor(this, all[0]).also { Push.register(this) }
+                        0 -> b.send(Bridge.withRid(Push.error("No UnifiedPush distributor is installed. Install one, such as ntfy, and try again."), rid))
+                        1 -> UnifiedPush.saveDistributor(this, all[0]).also {
+                            Push.addPendingRegisterRid(rid)
+                            Push.register(this)
+                        }
                         else -> AlertDialog.Builder(this)
                             .setTitle("Push through")
                             .setItems(all.map(::appLabel).toTypedArray()) { _, i ->
                                 UnifiedPush.saveDistributor(this, all[i])
+                                Push.addPendingRegisterRid(rid)
                                 Push.register(this)
                             }
-                            .setOnCancelListener { b.send(Push.error("No distributor picked.")) }
+                            .setOnCancelListener { b.send(Bridge.withRid(Push.error("No distributor picked."), rid)) }
                             .show()
                     }
                 }
@@ -748,7 +832,7 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- first run
 
-    private fun showSetup(prefill: String?, error: String?) {
+    private fun showSetup(prefill: String?, prefillFallback: String?, error: String?) {
         splashHeld = false
         dropWeb()
         root.removeAllViews()
@@ -766,7 +850,7 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, dp(12))
         }
         col.addView(text("dither-chat", 26f, fg))
-        col.addView(text("The address of your hub, as you open it in a browser on your tailnet. https is needed for calls and the offline start.", 15f, Color.rgb(160, 162, 180)))
+        col.addView(text("The address of your hub, as you open it in a browser. https is needed for calls and the offline start.", 15f, Color.rgb(160, 162, 180)))
         val input = EditText(this).apply {
             hint = "https://chat.example.net"
             setText(prefill ?: "")
@@ -774,9 +858,20 @@ class MainActivity : Activity() {
             setHintTextColor(Color.rgb(110, 112, 130))
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_ACTION_GO
+            imeOptions = EditorInfo.IME_ACTION_NEXT
         }
         col.addView(input)
+        col.addView(text("Fallback address (optional, e.g. your tailnet address when the primary is unreachable).", 13f, Color.rgb(140, 142, 160)).apply { setPadding(0, dp(12), 0, dp(4)) })
+        val fallbackInput = EditText(this).apply {
+            hint = "https://chat-backup.example.net"
+            setText(prefillFallback ?: "")
+            setTextColor(fg)
+            setHintTextColor(Color.rgb(110, 112, 130))
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_GO
+        }
+        col.addView(fallbackInput)
         val status = text(error ?: "", 14f, Color.rgb(255, 120, 120)).apply { visibility = if (error == null) View.GONE else View.VISIBLE }
         col.addView(status)
         val go = Button(this).apply { text = if (error == null) "Connect" else "Try again" }
@@ -785,11 +880,16 @@ class MainActivity : Activity() {
         col.addView(anyway)
         root.addView(col, FrameLayout.LayoutParams(-1, -1))
 
-        fun use(u: Uri) {
+        fun use(u: Uri, fb: Uri?, startOnFallback: Boolean = false) {
+            val cleanFb = fb?.takeUnless { Hub.sameOrigin(it, u) }
             Hub.setOrigin(this, u)
-            hub = u
+            Hub.setFallback(this, cleanFb)
+            fallbackHub = cleanFb
+            usingFallback = startOnFallback && cleanFb != null
+            val target = if (usingFallback) cleanFb!! else u
+            hub = target
             root.removeAllViews()
-            showWeb(u, null)
+            showWeb(target, null)
         }
         fun connect() {
             val u = Hub.normalize(input.text.toString())
@@ -798,22 +898,31 @@ class MainActivity : Activity() {
                 status.visibility = View.VISIBLE
                 return
             }
+            val rawFb = fallbackInput.text.toString().trim()
+            val fb = if (rawFb.isEmpty()) null else Hub.normalize(rawFb)
+            if (rawFb.isNotEmpty() && fb == null) {
+                status.text = "The fallback address is not valid."
+                status.visibility = View.VISIBLE
+                return
+            }
             go.isEnabled = false
             status.text = "Checking $u …"
             status.visibility = View.VISIBLE
             Thread {
                 val result = runCatching { probe(u) }.getOrElse { it.message ?: it.toString() }
+                val fbResult = if (result != null && fb != null) runCatching { probe(fb) }.getOrElse { it.message ?: it.toString() } else null
                 runOnUiThread {
                     go.isEnabled = true
-                    if (result == null) return@runOnUiThread use(u)
+                    if (result == null) return@runOnUiThread use(u, fb, false)
+                    if (fb != null && fbResult == null) return@runOnUiThread use(u, fb, true)
                     status.text = "Could not reach $u: $result"
                     anyway.visibility = View.VISIBLE
-                    anyway.setOnClickListener { use(u) }
+                    anyway.setOnClickListener { use(u, fb, false) }
                 }
             }.start()
         }
         go.setOnClickListener { connect() }
-        input.setOnEditorActionListener { _, id, _ -> (id == EditorInfo.IME_ACTION_GO).also { if (it) connect() } }
+        fallbackInput.setOnEditorActionListener { _, id, _ -> (id == EditorInfo.IME_ACTION_GO).also { if (it) connect() } }
     }
 
     /** null when the hub answers its health check. */

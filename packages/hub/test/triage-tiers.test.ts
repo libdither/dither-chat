@@ -116,7 +116,10 @@ beforeAll(() => {
   store.ingest(sig, { t: 'conversation', conversation: { nativeId: 'group:crew', shape: 'group', name: 'crew', participants: ['x', 'y', 'z', 'w', 'v', 'u', 'sigme'] } });
   store.ingest(sig, { t: 'conversation', conversation: { nativeId: 'group:mega', shape: 'group', name: 'mega', participants: ['sigme', ...Array.from({ length: 99 }, (_, i) => `m${i}`)] } });
 });
-afterAll(() => store.db.close());
+afterAll(() => {
+  loud.stop();
+  store.db.close();
+});
 beforeEach(() => {
   triage.judge = judge;
   triage.judgeTimeoutMs = 3000;

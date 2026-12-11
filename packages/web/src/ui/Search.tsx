@@ -4,10 +4,11 @@ import type { ComponentType } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
 import { authorName, communitiesOf, convLabel, faceOf, convTitle, netName, plainBody, plainMarkdown, resolveTokens, visibleConv } from '../model.ts';
-import { api, back, db, go, mailRev, metaRev, openMessage, openProfile, rev } from '../state.ts';
+import { absorbIdentities, api, back, db, go, identitiesRev, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { DatePicker } from './kit/index.ts';
 import { HeadOrb } from './Offline.tsx';
 import { homeRoute } from '../opening.ts';
 import { Menuable } from './ContextMenu.tsx';
@@ -17,7 +18,7 @@ import { preloadMail } from './mail/lazy.tsx';
 import { Loading } from './Loader.tsx';
 import { MoreResults } from './more.tsx';
 import { jumpMatches, jumpTargets, type JumpTarget } from '../jump.ts';
-import { phone } from '../phone.ts';
+import { phone, useOverlay } from '../phone.ts';
 import { hasOperators, namesMatch, typedWords } from '../inboxfilter.ts';
 import { useScrollFade } from './scrollFade.ts';
 import './search.css';
@@ -143,13 +144,12 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
   const [open, setOpen] = useState<Chip | null>(null);
   const bar = useRef<HTMLDivElement>(null);
   const rowFade = useScrollFade<HTMLDivElement>('x');
+  useOverlay(() => setOpen(null), bar, !!open);
   useLayoutEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => !bar.current?.contains(e.target as Node) && setOpen(null);
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), setOpen(null));
     document.addEventListener('pointerdown', away, true);
-    document.addEventListener('keydown', esc, true);
-    return () => (document.removeEventListener('pointerdown', away, true), document.removeEventListener('keydown', esc, true));
+    return () => document.removeEventListener('pointerdown', away, true);
   }, [open]);
   const apply = (next: string) => (set(next), setOpen(null));
   const scoped = !!scopeOf(q);
@@ -191,7 +191,7 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
         {chip('sort', sortLabel, null, () => q, 'search-chip-sort')}
       </div>
       {open && (
-        <div class="search-chip-pop" role="dialog">
+        <div class="search-chip-pop" data-overlay="" role="dialog">
           {open === 'from' && <NamePick kinds={['person']} placeholder="Someone’s name" pick={(v) => apply(setSearchOp(q, 'from', v))} />}
           {open === 'in' && <NamePick kinds={['place', 'community']} placeholder="A chat, channel or server" pick={(v) => apply(setSearchOp(q, 'in', v))} />}
           {open === 'date' && (
@@ -202,14 +202,14 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
                 </button>
               ))}
               <div class="search-pick-dates">
-                <label>
+                <div>
                   <span>After</span>
-                  <input class="input" type="date" value={searchOp(q, 'after') ?? ''} onChange={(e) => set(setOps(q, { during: null, after: (e.target as HTMLInputElement).value || null }))} />
-                </label>
-                <label>
+                  <DatePicker aria-label="After date" value={searchOp(q, 'after') ?? ''} onChange={(v) => set(setOps(q, { during: null, after: v || null }))} placeholder="Any date" />
+                </div>
+                <div>
                   <span>Before</span>
-                  <input class="input" type="date" value={searchOp(q, 'before') ?? ''} onChange={(e) => set(setOps(q, { during: null, before: (e.target as HTMLInputElement).value || null }))} />
-                </label>
+                  <DatePicker aria-label="Before date" value={searchOp(q, 'before') ?? ''} onChange={(v) => set(setOps(q, { during: null, before: v || null }))} placeholder="Any date" />
+                </div>
               </div>
             </div>
           )}
@@ -290,7 +290,7 @@ function Places({ found, skip, max }: { found: P.PersonHit[]; skip: Set<string>;
         const p = i?.personId ? db.persons.get(i.personId) : undefined;
         return (
           <Menuable build={() => (p ? personMenu(p) : identityMenu(id))}>{(ctx) => <button class="search-place" onClick={() => openProfile(id)} {...ctx}>
-            <Avatar id={p?.id ?? id} name={authorName(id)} url={p?.avatar ?? i?.avatar} size={24} network={p ? undefined : i?.network} /> {authorName(id)}{' '}
+            <Avatar id={faceOf(id).id || id} name={authorName(id)} url={faceOf(id).url} size={24} network={p ? undefined : i?.network} /> {authorName(id)}{' '}
             <small>{match ? <Snippet text={match} network={i?.network ?? 'discord'} /> : p ? 'Person' : 'Seen in chats'}</small>
           </button>}</Menuable>
         );
@@ -435,7 +435,8 @@ function NetPlace({ p, jev }: { p: P.NetSearchPlace; jev: boolean }) {
  * finds it from then on; here it shows below the hub's own hits, without those.
  */
 function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few: boolean }) {
-  rev.value;
+  placesRev.value;
+  identitiesRev.value;
   const nets = searchableNetworks();
   const [view, setView] = useState<P.NetSearchView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -443,7 +444,7 @@ function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few
   // The query each answer is for, so one that comes back after the query changed is dropped.
   const current = useRef(q);
   current.current = q;
-  const absorb = (v: P.NetSearchView) => v.identities.forEach((i) => db.identities.set(i.id, i));
+  const absorb = (v: P.NetSearchView) => absorbIdentities(v.identities, { quietUnasked: true });
   useEffect(() => {
     setView(null);
     setError(null);
@@ -574,7 +575,8 @@ const INBOX_HITS = 3;
  * asked of the hub a moment after the last key. `skip`: what the inbox's rows already stand for.
  */
 export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; onFull: () => void }) {
-  rev.value;
+  placesRev.value;
+  identitiesRev.value;
   const targets = useMemo(jumpTargets, []);
   const words = typedWords(q);
   const text = words.join(' ');
@@ -595,7 +597,7 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
       api<P.SearchPage>(`/api/search?q=${encodeURIComponent(asked)}&limit=${INBOX_HITS}&typing=1`, { signal: ctl.signal }).then(
         (p) => {
           if (ctl.signal.aborted) return;
-          p.identities.forEach((i) => db.identities.set(i.id, i));
+          absorbIdentities(p.identities, { quietUnasked: true });
           setPage({ q, p });
         },
         () => {},
@@ -656,7 +658,8 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
 
 /** `onBack` when searching is a page (one conversation's): App knows where that goes back to. */
 export default function SearchPane({ q, onBack }: { q: string; onBack?: () => void }) {
-  rev.value;
+  placesRev.value;
+  identitiesRev.value;
   const [page, setPage] = useState<P.SearchPage | null>(null);
   const [hits, setHits] = useState<P.SearchHit[]>([]);
   const [loading, setLoading] = useState(false);
@@ -674,7 +677,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   };
   // The query this pane last put in the route: a different one came from elsewhere (a chip, Back, a link) and resets the box.
   const sent = useRef(q);
-  const absorb = (p: P.SearchPage) => p.identities.forEach((i) => db.identities.set(i.id, i));
+  const absorb = (p: P.SearchPage) => absorbIdentities(p.identities, { quietUnasked: true });
   const asked = TAB_HAS[tab] ? setSearchOp(q, 'has', TAB_HAS[tab]!) : q;
   // typing: sent as you type, so the hub skips the slow fallbacks (inside words, corrections) that Enter asks for.
   const ask = (query: string, cursor?: string, typing = false) => api<P.SearchPage>(`/api/search?q=${encodeURIComponent(query)}&context=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}${typing ? '&typing=1' : ''}`);

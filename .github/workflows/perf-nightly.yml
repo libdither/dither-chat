@@ -41,7 +41,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
+      - run: bun run web:build
       - run: mkdir out
       # Every script here writes its numbers to out/<name>.json; perf-trend.ts records each file it finds there.
       # Another script's numbers are one more line like this one (its keys are recorded as "<name>.<key>").
@@ -51,7 +58,8 @@ jobs:
           SCALE: ${{ inputs.scale || '1' }}
           RUNS: ${{ inputs.runs || '5' }}
         run: |
-          GITHUB_STEP_SUMMARY= bun scripts/verify-perf.ts --scale "$SCALE" --runs "$RUNS" --warmup 1 \
+          GITHUB_STEP_SUMMARY= bun scripts/verify-perf.ts --web packages/web/dist --keep-world "$RUNNER_TEMP/perf-world" \
+            --scale "$SCALE" --runs "$RUNS" --warmup 1 \
             --cpu 1,4 --phone-cpu 1,4 --ahead-cpu 1,4 --slow-cpu 4 --baseline "$RUNNER_TEMP/no-baseline.json" --out out/perf.json \
             || echo "::warning::verify-perf exited $? (a ceiling or floor; its numbers are recorded all the same)"
           test -s out/perf.json
@@ -64,7 +72,7 @@ jobs:
         env:
           SCALE: ${{ inputs.scale || '1' }}
         run: |
-          GITHUB_STEP_SUMMARY= bun scripts/verify-memory.ts --scale "$SCALE" --cpu 4 --cycles 10 --phone-cycles 10 --out out/memory.json \
+          GITHUB_STEP_SUMMARY= bun scripts/verify-memory.ts --web packages/web/dist --scale "$SCALE" --cpu 4 --cycles 10 --phone-cycles 10 --out out/memory.json \
             || echo "::warning::verify-memory exited $? (a count grew past what it may; its numbers are recorded all the same)"
           test -s out/memory.json
       # Upward chat scroll smoothness across desktop, laptop, phone and low-end profiles (docs/perf.md, "Scrolling up"),
@@ -74,7 +82,9 @@ jobs:
         env:
           SCALE: ${{ inputs.scale || '1' }}
         run: |
-          GITHUB_STEP_SUMMARY= bun scripts/verify-scroll-up.ts --scale "$SCALE" --runs 3 --profiles desktop,laptop,phone,lowend --out out/scroll-up.json \
+          WORLD_ARG=()
+          [ -f "$RUNNER_TEMP/perf-world/world.json" ] && WORLD_ARG=(--world "$RUNNER_TEMP/perf-world")
+          GITHUB_STEP_SUMMARY= bun scripts/verify-scroll-up.ts --web packages/web/dist "${WORLD_ARG[@]}" --scale "$SCALE" --runs 3 --profiles desktop,laptop,phone,lowend --out out/scroll-up.json \
             || echo "::warning::verify-scroll-up exited $? (its numbers are recorded all the same)"
           test -s out/scroll-up.json
       - name: The night as one line

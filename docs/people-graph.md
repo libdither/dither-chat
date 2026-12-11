@@ -11,7 +11,7 @@ Code: `packages/hub/src/graph.ts` (`GET /api/graph`), `packages/hub/src/attentio
 worked out on `closeness-worker.ts` alongside `closeness.ts`), `packages/web/src/graph/` (`GraphView.tsx` view and
 hover-live inspector, `timeModel.ts` shared-time weighting, perspective and multi-hop walk, `blobs.ts` smooth-min SDF
 place contours, `force.ts` spatial-hash force layout, `TimeGraphCanvas.ts` 2D canvas renderer and controls),
-`packages/web/src/ui/GraphPane.tsx` (lazy loader). Checked end to end by `scripts/verify-graph.ts`.
+`packages/web/src/ui/GraphPane.tsx` (lazy loader). Checked end to end by `scripts/manual/verify-graph.ts`.
 
 ## Shared attention time
 
@@ -47,15 +47,26 @@ is tracked per pair so the client can compute:
 - **Multi-hop indirect closeness**: a time-budget Personalized PageRank walk over the pairwise attention graph surfaces
   friends-of-friends and shared bridges between people who have never spoken directly.
 
-`GET /api/graph/time` answers `{ people, places, pairs }`: `people` starts with `'me'` followed by up to 1,500 person
-keys (merged identities share one person key so merges apply immediately without recomputing), `places` lists each
-direct-chat network bucket (`dm:<network>`), group chat, and server/space referenced, and `pairs` encodes each active
-pair flat as `[a, b, activeMonths, abPct, placeCount, placeIndex, ...12 tenths-of-minutes]`. The hub runs it off the
-main thread in `closeness-worker.ts` on a read-only SQLite connection and caches it for 30 minutes.
+`GET /api/graph/time` answers `{ people, places, pairs, me, members, peopleMeta, at }` with an `ETag` (supporting
+`304 Not Modified`): `people` starts with `'me'` followed by up to 1,500 person keys (merged identities share one
+person key so merges apply immediately without recomputing), `peopleMeta` inlines each kept person's name, picture,
+networks, and direct-chat flags so the graph view needs only one request (never fetching `/api/graph`), `places` lists
+each direct-chat network bucket (`dm:<network>`), group chat, and server/space referenced (with icons and member
+totals), and `pairs` encodes each active pair flat as `[a, b, activeMonths, abPct, placeCount, placeIndex, ...12
+tenths-of-minutes]`. The hub runs it off the main thread on its own `closeness-worker.ts` worker (separate from
+`closeness.ts` so the two never queue behind each other), persists incremental rollups in `rollup_cache` so restarts
+hydrate immediately and refreshes (including historical backfill) only scan rows past the last watermark, and caches
+both the 30-minute rollup and the projected view (invalidating immediately on person merges, edits, or retention
+changes without busting on background sync churn).
 
-`GET /api/graph` supplies names, pictures, networks, direct-chat flags, and server member totals. `GET /api/graph/activity`
-and `GET /api/graph/tuning` (`closeness.ts`, `graph.ts`) remain available for Profile **People in common**
-(`docs/profile.md`) and **Same person?** (`docs/same-person.md`).
+`GET /api/graph`, `GET /api/graph/activity`, and `GET /api/graph/tuning` (`closeness.ts`, `graph.ts`) remain available
+for Profile **People in common** (`docs/profile.md`) and **Same person?** (`docs/same-person.md`).
+
+On the hub, `packages/hub/src/graph-priors.ts` (`Closeness.peekPriors()`) projects the cached `AttentionTimeRun` into a
+soft 1–2 hop peer neighborhood kernel $K(u, v)$ (excluding `'me'`), symmetric cluster affinity for group explaining-away,
+and effective independence $n_{\text{eff}}$ for discounting correlated intra-cluster bursts — feeding graph-aware reply
+probabilities (`needsreply.ts`) and Empirical-Bayes visit duration estimation (`timecost.ts`, backtested by
+`scripts/time-backtest.ts`).
 
 ## Smooth-min place blobs and layout
 
@@ -73,30 +84,43 @@ and `GET /api/graph/tuning` (`closeness.ts`, `graph.ts`) remain available for Pr
 
 ## Using it
 
-- **Permanent hover-live inspector**: the right-hand panel stays visible at all times (as a collapsible bottom sheet on
-  narrow screens) and updates live as you hover any person or place, showing their shared time breakdown by channel,
-  reciprocity, top people, top places, and direct links to open their **Profile**, **Chat**, or **Space**. Moving the
-  cursor off the canvas returns the inspector to your pinned selection or perspective summary.
+- **Compact top bar & hideable sidebar**: all navigation, perspective pill, **Find**, **Time / % Share**, decay window,
+  **Select +**, **Tune**, **Same person?**, reload, and sidebar toggle live in one compact bar. The right-hand
+  hover-live inspector (a collapsible bottom sheet on narrow screens) updates live as you hover any person or place,
+  showing their shared time breakdown by channel, reciprocity, top people, top places, and direct links to open their
+  **Profile**, **Chat**, or **Space**. Toggle the sidebar at any time with the panel button or `I` (remembered in
+  `localStorage`) so the canvas fills the full window.
+- **Fast click-to-profile**: **Cmd/Ctrl+click** or **middle-click** any person node on the canvas to jump straight to
+  their **Profile** (or press `P` while hovering or pinning them); clicking a person also shows a floating quick-action
+  pill on the canvas (**Profile**, **Chat**, **View from**) that works even with the sidebar hidden, and every person
+  row in the inspector has a one-click profile icon button. Navigating back from a profile restores the settled graph
+  and camera immediately.
 - **Pin and inspect**: **click** a person or place to pin it in the inspector (click again or press `Esc` to unpin).
-- **Switch perspective (POV)**: **double-click** any person (or click **View from …** in the inspector) to re-center
-  the entire map from their point of view (within places your accounts see). **You** stay visible with a dashed gold
-  ring. Press `Y` or click `×` on the `From` pill to return to **You**.
+- **Switch perspective (POV)**: **double-click** any person (or click **View from …** in the inspector or floating pill)
+  to re-center the entire map from their point of view (within places your accounts see). **You** stay visible with a
+  dashed gold ring. Press `Y` or click `×` on the `From` pill to return to **You**.
 - **Multi-select and bridges**: toggle **Select +** or **Shift+click** up to 6 people or places to compare them in
   **Shared** (mutual connections and shortest bridges) or **Union** mode, or center the whole layout around the
   selected group as a multi-person perspective.
 - **Find and filter**: search any person or place in **Find**, switch **Time / % Share** or **All / 1 yr / 2 mo**, and
-  filter by **platform** (Discord, Signal, Matrix, etc.) in the subbar.
-- **Tune**: opens controls inside the right-hand panel for channel weights (direct, group co-presence, responses, voice),
-  reciprocity toggle, indirect multi-hop reach, smooth-min blend radius, non-member carving, place toggles, and scroll
-  wheel behavior.
+  filter by **platform** (Discord, Signal, Matrix, etc.) in the slim platform strip.
+- **Tune**: opens controls inside the right-hand panel (unhiding it automatically if collapsed) for channel weights
+  (direct, group co-presence, responses, voice), reciprocity toggle, indirect multi-hop reach, smooth-min blend radius,
+  non-member carving, place toggles, and scroll wheel behavior.
 - **Move**: drag to pan, scroll or pinch to zoom, `+` / `-` to zoom, `0` to toggle fitting your close circle vs
   everyone, `F` to fit the pinned connections.
-- **Same person?**: the button in the header opens `#/people/same` (`docs/same-person.md`) to review and merge
-  duplicate identities.
+- **Same person?**: the button in the bar opens `#/people/same` (`docs/same-person.md`) to review and merge duplicate
+  identities.
 
 ## How it stays quick
 
-The hub computes `GET /api/graph/time` off the main thread on a read-only SQLite connection and caches the result for
-30 minutes; the web page lazy-loads `GraphView` as its own chunk only when opened. Layout runs in a flat typed-array
-spatial hash with zero per-frame allocations, SDF place contours are cached per settled position stamp and rebuilt
-incrementally, and portraits are fetched lazily for visible nodes only.
+The hub computes `GET /api/graph/time` off the main thread on its own worker with a read-only SQLite connection,
+persists incremental rollups in `rollup_cache` so restarts hydrate immediately and refreshes scan only new messages and
+reactions (including historical backfill without rescanning full history), inlines metadata for the kept people and
+places so `/api/graph` is never fetched by the graph page, caches both the 30-minute rollup and the projected view, and
+answers conditional `If-None-Match` requests with `304 Not Modified`. On the client, `GraphView` lazy-loads as its own
+chunk, keeps the settled layout and camera in memory across profile/chat navigation for instant return, and persists the
+latest `/api/graph/time` response in the browser Cache API (`dither-graph-v1`) so even a cold reload paints immediately
+while silently revalidating in the background. Layout runs in a flat typed-array spatial hash with zero per-frame
+allocations, SDF place contours are cached per settled position stamp and rebuilt incrementally, and portraits are
+fetched lazily for visible nodes only.

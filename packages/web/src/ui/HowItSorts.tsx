@@ -11,7 +11,7 @@ import { BELOW_DAYS, isMailItem, lineKey, linesOf, reasonsOf, topImportance, typ
 import { authorName, board, boardUnread, communitiesOf, convLabel, convTitle, plainBody } from '../model.ts';
 import type { FunctionComponent } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { db, go, loadMailTriage, mailRev, rev } from '../state.ts';
+import { accountsRev, db, go, identitiesRev, loadMailTriage, mailRev, rev, spacesRev } from '../state.ts';
 import { forgetFactor, loadNeedsCalibration, loadPolicy, needsCalibration, relearn, triagePolicy } from '../triage.ts';
 import { MarkToggles, percent, TIER_ICON } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
@@ -19,6 +19,7 @@ import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { useMenu } from './ContextMenu.tsx';
 import { messageMenu } from './menus.tsx';
+import './HowItSorts.css';
 
 /** Who or where a line is about, for its picture and name. */
 function lineFace(l: BoardLine): { id: string; name: string; url?: string | null; network: P.Network; accountIds?: string[]; square: boolean; where: string | null } | null {
@@ -52,6 +53,9 @@ function Importance({ score, title }: { score: number | null | undefined; title:
 function Line({ l, below }: { l: BoardLine; below: boolean }) {
   // The rest comes new with `l`, made again each time HowItSorts draws for `rev`.
   mailRev.value; // a mail's unread is its thread's (mailUnread), which moves only `mailRev`
+  identitiesRev.value;
+  accountsRev.value;
+  spacesRev.value;
   const [open, setOpen] = useState(false);
   const face = lineFace(l);
   if (!face) return null;
@@ -219,9 +223,8 @@ export function HowItSorts({ onBack }: { onBack?: () => void }) {
       </header>
       <div class="board-scroll">
         <p class="model-intro">
-          Every message from every account lands in one of three tiers, or below them. A conversation is listed under each tier its messages landed in, with the importance of the most important one there. The two
-          buttons on a line mark its newest message there: the bell says it should have alerted (on an alert, that the alert was wrong), the arrow says less like this. Open Why for the reasons and every message,
-          each with its own marks. A mark teaches the next decision; it does not move the message.
+          Every chat, email, and notice is weighed by the same physical attention engine and placed into Alerts, Show, Inbox, or Below the list. Use Louder and Quieter on any line to teach future decisions; open Why
+          for the breakdown and every message.
         </p>
         <p class="model-stats">
           This week:{' '}
@@ -410,7 +413,7 @@ function Learned() {
         <Icon name="sparkles" size={15} /> What it learned from your marks
       </h3>
       <p class="muted" data-learned="bars">
-        Chat notifications use the loudness scale in Settings. Mail and notices still use the alert and importance marks below.
+        Chat, mail, and notices all share the physical attention engine in Settings. Louder and Quieter answers update it directly across every source.
       </p>
       <p class="muted" data-learned="marks">
         {p.votes === 0

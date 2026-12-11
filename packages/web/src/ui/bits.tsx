@@ -1,14 +1,14 @@
 import { createPortal, type ComponentChildren } from 'preact';
 import { computed } from '@preact/signals';
 import { memo } from './memo.ts';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { GLYPH } from '../brand.ts';
 import { linkParts } from '../links.ts';
 import { hueOf, initials } from '../format.ts';
 import { annotateAccounts, netColor, netName, usualAccount } from '../model.ts';
-import { db, go, metaRev } from '../state.ts';
-import { phone, slideAway, useLayer, useSheetDrag } from '../phone.ts';
+import { accountsRev, convNamesRev, db, go, pref } from '../state.ts';
+import { phone, slideAway, useLayer, useOverlay, useSheetDrag } from '../phone.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
 import { onMenu } from './ContextMenu.tsx';
@@ -57,11 +57,12 @@ export const dotsLook = (network: P.Network, accountIds: string[]) =>
 
 /**
  * What every AccountDots draws from, as a string: whether each network's chats are annotated, its usual account, and
- * each account's colour and label. It follows `metaRev`, and the dots draw again only when it changes, not for every
- * name, rule or status that moves `metaRev` (docs/perf.md "What redraws").
+ * each account's colour and label. It follows `accountsRev` and `convNamesRev`, and the dots draw again only when it
+ * changes, not for every name, rule or status (docs/perf.md "What redraws").
  */
 const dotsSource = computed(() => {
-  metaRev.value;
+  accountsRev.value;
+  convNamesRev.value;
   const accs = [...db.accounts.values()];
   const nets = [...new Set(accs.map((a) => a.network))].map((n) => `${n} ${annotateAccounts(n)} ${usualAccount(n)}`);
   return `${nets.join('|')}#${accs.map((a) => `${a.id} ${a.color} ${a.label}`).join('|')}`;
@@ -176,7 +177,9 @@ export function Avatar({
 }
 
 export function Count({ n, muted }: { n: number; muted?: boolean }) {
-  if (!n) return null;
+  const mode = pref('unreadBadges') ?? 'dots';
+  if (!n || mode === 'off') return null;
+  if (mode === 'dots') return <span class={`unread-dot ${muted ? 'muted' : ''}`} title={`${n} unread`} aria-label={`${n} unread`} />;
   return <span class={`count ${muted ? 'muted' : ''}`}>{n > 99 ? '99+' : n}</span>;
 }
 
@@ -186,20 +189,15 @@ function useDialog(onClose: () => void) {
   const close = useRef(onClose);
   close.current = onClose;
   const dismiss = () => (phone.value ? slideAway(box.current, () => close.current()) : close.current());
-  useLayer(dismiss);
+  useLayer(dismiss, box);
   useSheetDrag(box, () => close.current(), phone.value);
-  useLayoutEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && (e.preventDefault(), close.current());
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, []);
   return { box, dismiss };
 }
 
 export function Modal({ title, onClose, children, wide }: { title: ComponentChildren; onClose: () => void; children: ComponentChildren; wide?: boolean }) {
   const { box, dismiss } = useDialog(onClose);
   return createPortal(
-    <div class="modal-backdrop" onClick={(e) => e.target === e.currentTarget && dismiss()}>
+    <div class="modal-backdrop" data-overlay="" onClick={(e) => e.target === e.currentTarget && dismiss()}>
       <div class={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" ref={box}>
         <div class="sheet-grip" aria-hidden="true" />
         <header class="modal-head">
@@ -244,6 +242,7 @@ export function openAdversarial() {
 export function Menu({ trigger, children, align = 'left', up }: { trigger: (open: () => void) => ComponentChildren; children: (close: () => void) => ComponentChildren; align?: 'left' | 'right'; up?: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  useOverlay(() => setOpen(false), ref, open && !phone.value);
   useEffect(() => {
     // A phone's menu is a sheet on the body, outside this anchor, and closes itself on a tap past it (Sheet.tsx); a
     // press inside it, or the one a finger lifting from a long-press makes, must not close it here.
@@ -261,7 +260,7 @@ export function Menu({ trigger, children, align = 'left', up }: { trigger: (open
             <div class="sheet-menu">{children(() => setOpen(false))}</div>
           </Sheet>
         ) : (
-          <div class={`menu ${align} ${up ? 'up' : ''}`}>{children(() => setOpen(false))}</div>
+          <div class={`menu ${align} ${up ? 'up' : ''}`} data-overlay="">{children(() => setOpen(false))}</div>
         ))}
     </div>
   );

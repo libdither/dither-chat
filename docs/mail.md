@@ -13,8 +13,8 @@ Email beside your chats, through dither-accounts' `mail` interface. The design, 
   Unread views have no chip but their links (`v:people:*`, `v:unread:*`) still list. Under "Mail", **whose mail** is two wheels (`ui/mail/ScopeWheel.tsx`):
   the platform (All mail, then Gmail, Proton, Outlook, Email: `mailPlatform`, by kind and address) when there is more
   than one, then the account (All of that platform's, or one) when it has more than one. Each shows the choice in use
-  with dots for how many there are; a click turns it to the next (Shift+click back), as do the mouse wheel, a drag up or
-  down and the arrow keys, and the words slide as it turns. A platform is the list key `v:<view>:k.<platform>`, paged by
+  with dots for how many there are; a click opens a stationary same-width popup to pick directly, while dragging up or
+  down, turning the mouse wheel, or pressing arrow keys rolls through choices on a bounded drum. A platform is the list key `v:<view>:k.<platform>`, paged by
   the hub over that platform's accounts. A right-click or long press opens the account menu: All accounts and each
   account with its colour's dot, the dot rows show before the sender's name when every account shows (the menu says
   so), its Inbox unread count, and a second line, its kind or what is wrong with it, with a way to it in dither-accounts.
@@ -90,7 +90,7 @@ own addresses becoming known, mail from before this slice on a first start) goes
 background. Views work out the person behind each address as they are made (so `mail_thread.person_ids` stays unused),
 and a merge, a split or a new person sends that person's threads again. The profile's card comes with `GET /api/persons/:id/profile` (`ProfileView.mail`), the merge search is
 `GET /api/persons/candidates?q=&except=`. Tests: `hub/test/mail-people.test.ts`, `web/test/mail-people.test.ts`, and
-`scripts/verify-profile.ts` (the mail in Between you on a desktop in the dark theme and a phone in the light one, the reader's
+`scripts/manual/verify-profile.ts` (the mail in Between you on a desktop in the dark theme and a phone in the light one, the reader's
 sender, all mail with them, the hint, the merge search by address, merge and split).
 
 ## Mail as chats
@@ -637,8 +637,7 @@ Opening a thread, from a mail row or the Mail page, is in the activity log as a 
 (`mth_…`; before 2026-11-20 a mail row's was a `conversation` stay with that id, and the Mail page's had none), with
 its row and where the shadow order had it when it came from the inbox. The learned order with mail (slice 10) learns
 from those (inbox.md, "Mail in the learned order").
-Tests: `hub/test/mail-classify.test.ts`, `mail-attention.test.ts`, `web/test/inbox-mail.test.ts`; `verify-inbox.ts`
-(mixed rows) and `verify-mail.ts` (the Updates and Everything chips in the Inbox's sidebar and an old People link on a
+Tests: `hub/test/mail-classify.test.ts`, `mail-attention.test.ts`, `web/test/inbox-mail.test.ts`; `scripts/verify-mail.ts` (the Updates and Everything chips in the Inbox's sidebar and an old People link on a
 phone and a desktop in both themes, Not a person). Ranked: `mail-attention.test.ts` ("Mail's ranked Inbox": every
 scored thread in the window, Inbox paged by date while a score changes), `web/test/mail-model.test.ts` (`rankedThreads`).
 
@@ -769,14 +768,18 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
 - **Device rules** (`devices.ts`): a mail thread's chain is the thread, its mail account, then Email. Settings →
   Notifications → Each device lists Email (and each mail account when there are several), so "Email off on the
   phone" works. "Mentions only" keeps mail with you in To or answering you.
-- **One mark: "Less like this."** Mail has no alert marks. It is on How it sorts, where a mail thread is a line
-  beside chat's with an envelope and "by email"; on the notification; and in the reader, where a triaged message has
-  a Notification button with its tier, why, its importance and the mark. It goes to
-  `POST /api/mail/triage/:id/vote { less: true | false }` (or to `POST /api/messages/:id/feedback` with the mail
-  message's id, as chat's), and `false` takes it back. "Not a person" is "Less like this" on the thread's newest
-  decision.
-- **A sender nobody knows** reaches the one-list inbox only when the thread's newest message is on the list or
-  above and you have not marked it "Less like this" (§14 Q4, `mailAttention(hub).triage`).
+- **Unified Louder / Quieter marks and Why sheet.** Mail uses the same physical attention engine (`value.ts`) and two-way
+  marks as chat and notices: Louder (`alert: true`) and Quieter (`alert: false` on alerts, `less: true` otherwise) work
+  on How it sorts, on notifications, and in the reader's Why sheet (`GET /api/messages/:id/loudness`,
+  `POST /api/loudness/answers`, or `POST /api/mail/triage/:id/vote { alert, less }`). Answers on a sender transfer
+  across email and chat once merged into one person, and across issues of a newsletter by sender address.
+- **Automated invites and regularly-read newsletters in the unified inbox.** Mail triage runs on both `personal` and
+  non-junk `bulk` mail (automated notifications, invites, newsletters), using thread-level participant closeness across
+  all To/Cc correspondents and local content scoring (`judgeMailContent`). Bulk threads rated `inbox`, `show`, or
+  `sound` (such as direct invites or newsletters you regularly open) join the main unified inbox (`mail/attention.ts`,
+  `AttentionView` with `estMin`), while low-value promotions stay in Mail → Updates.
+- **A sender nobody knows** reaches the unified inbox when the thread's newest message is rated `inbox` or above and
+  not marked "Less like this" (§14 Q4, `mailAttention(hub).triage`).
 - **Quietly, what a sync found** (`MailTriage.sweep`). A stranger's thread that was already there when the account was
   added never arrived live, so it would never be rated and never listed. So the threads the one-list inbox could list
   (its window: unread within 30 days, mail in the last week, opened, owed; never a year of mail) from a sender
@@ -798,7 +801,7 @@ new mail and reads live.
 Decisions from before the tiers were converted once, as chat's ([notifications.md](notifications.md#the-migration)):
 Important and Active mail became rows on the list, Digest went below it, each keeping what it was (`was`), and the
 votes on them count half a mark.
-Tests: `hub/test/mail-triage.test.ts`; `verify-notifications.ts`'s mail run.
+Tests: `hub/test/mail-triage.test.ts`.
 
 ## Sorting bulk mail
 
@@ -855,7 +858,7 @@ the lists.
 - **Unsubscribe**, a button before the thread's Archive, Star and ⋯ (on a phone, a word under the subject, by the
   sender, so the subject keeps its room), from its newest List-Unsubscribe: with
   List-Unsubscribe-Post `List-Unsubscribe=One-Click` (RFC 8058, from dither-accounts' `bulk.unsubscribePost`), the hub
-  sends one POST of `List-Unsubscribe=One-Click` to its https address, to the public internet only (`images.ts`
+  sends one POST of `List-Unsubscribe=One-Click` to its https address, to the public internet only (`fetchsafe.ts`
   `pinnedFetch`), and a 2xx or 3xx answer is done. Else a mailto is one short mail from the account that got it,
   through the outbox like any mail you send (Undo, dry run and all). Else an https address is the sender's page,
   opened in a new tab for you to finish. A sender with none of them has no button. A toast says how it went
@@ -1263,7 +1266,7 @@ their text · 1.2 GB here", what the account says it uses, the walk ("Walking Ar
 mailboxes listed", or "Every mailbox listed to its end"), Gmail's audits ("312 of 340 months match Gmail"), the search
 measure, why searches still ask the server (or "Searched locally"), the state (Running, Up to date, Paused, Disk guard,
 Stopped, Waiting, Offline, Not kept), and Pause or Resume. It asks the hub every 5 s while an account is running, else
-every 30 s. `PUT /api/mail/keep/:accountId { keep?, paused? }` changes it. `scripts/verify-mail-keep.ts` drives it on a
+every 30 s. `PUT /api/mail/keep/:accountId { keep?, paused? }` changes it. `scripts/manual/verify-mail-keep.ts` drives it on a
 demo hub, on a desktop in the dark theme and a phone in the light one. A demo hub keeps a year unless it is started
 with `DITHER_DEMO_MAIL_KEEP=1` (the other verify scripts count on its receipt being found only on the server).
 
@@ -1394,7 +1397,7 @@ is fetched by id, and the window stays "missed" until it is read.
   CI runs it only for a change that can reach mail, and on main once a night (docs/testing.md "The mail check").
 
   The demo's people answer what you send them 3 s later (`FakeOpts.answer`), so a demo hub notifies about mail.
-  `DITHER_MAIL_HOLD_MS=500` shortens the 10 s Undo for scripts (`verify-notifications.ts` uses it).
+  `DITHER_MAIL_HOLD_MS=500` shortens the 10 s Undo for scripts.
 
   verify-mail drives it in headless Chromium on a phone (390 px, touch) and a desktop, in the dark and light themes:
   no page errors, nothing off the side of the screen; the Inbox's mail list (`#/inbox?mail=…`) with its four chips in

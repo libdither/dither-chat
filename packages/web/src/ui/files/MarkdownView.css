@@ -1,0 +1,109 @@
+/* Rendered Markdown document view (ui/files/MarkdownView.tsx, also used by FeedView). */
+
+@layer components {
+  /* Markdown */
+  .fv-md {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 12px 18px 24px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+  .fv-md h1,
+  .fv-md h2,
+  .fv-md h3 {
+    line-height: 1.25;
+    margin: 1.2em 0 0.5em;
+  }
+  .fv-md h1 {
+    font-size: 1.6em;
+    border-bottom: 1px solid var(--border-soft);
+    padding-bottom: 0.25em;
+  }
+  .fv-md h2 {
+    font-size: 1.3em;
+  }
+  .fv-md a {
+    color: var(--link, var(--accent));
+  }
+  .fv-md code,
+  .fv-md-html {
+    font: 0.9em var(--mono);
+    background: var(--bg-hover);
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+  }
+  .fv-md-code,
+  pre.fv-md-html {
+    font: 12.5px/1.5 var(--mono);
+    background: var(--bg-raised);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    overflow-x: auto;
+    white-space: pre;
+  }
+  pre.fv-md-html {
+    white-space: pre-wrap;
+    color: var(--text-dim);
+  }
+  .fv-md-code code {
+    background: none;
+    padding: 0;
+    font: inherit;
+  }
+  .fv-md blockquote {
+    margin: 0.8em 0;
+    padding: 0 0 0 12px;
+    border-left: 3px solid var(--border);
+    color: var(--text-dim);
+  }
+  .fv-md ul,
+  .fv-md ol {
+    padding-left: 1.5em;
+  }
+  .fv-md li.task {
+    list-style: none;
+    margin-left: -1.3em;
+  }
+  .fv-md li.task input {
+    margin-right: 6px;
+  }
+  .fv-md hr {
+    border: none;
+    border-top: 1px solid var(--border);
+  }
+  .fv-md-table {
+    overflow-x: auto;
+    margin: 0.8em 0;
+  }
+  .fv-md th,
+  .fv-md td {
+    border: 1px solid var(--border-soft);
+    padding: 4px 10px;
+  }
+  .fv-md th {
+    background: var(--bg-raised);
+  }
+  .fv-md-img {
+    max-width: 100%;
+  }
+  .fv-md-load {
+    display: inline-flex;
+    padding: 4px 10px;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-dim);
+    font-size: 12.5px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .fv-md-nolink {
+    text-decoration: underline dotted;
+  }
+  .fv-md table {
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+}

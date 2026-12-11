@@ -11,7 +11,7 @@
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { Budget, linkAllows, type Link } from '../../prefetch.ts';
-import { api, db } from '../../state.ts';
+import { absorbIdentities, api } from '../../state.ts';
 
 const KEEP_MS = 2 * 60_000;
 const AT_ONCE = 2;
@@ -62,7 +62,7 @@ export function readThread(network: P.Network, post: string, fresh = false): Pro
   }
   const p = api<P.PostThreadView>(`/api/posts/${network}/${post}/thread${fresh ? '?fresh=1' : ''}`)
     .then((v) => {
-      v.identities.forEach((i) => db.identities.has(i.id) || db.identities.set(i.id, i));
+      absorbIdentities(v.identities, { overwrite: false, quietUnasked: true });
       // A thread the hub could not ask the network for is not kept: opening it asks again.
       if (!v.stored) held.set(k, { at: Date.now(), v });
       while (held.size > KEEP_MAX) held.delete(held.keys().next().value!);
@@ -135,7 +135,7 @@ export function dropAhead(network: P.Network, post: string) {
 
 const seeds = new Map<Key, P.PostView>();
 /** The posts the page shows, by id: one opened shows at once, its thread coming under it. */
-export function seedPosts(network: P.Network, posts: readonly P.PostFact[]) {
+export function seedPosts(network: P.Network, posts: readonly P.PostFact<P.HubId>[]) {
   for (const p of posts) {
     const shown = p.repostOf ?? p;
     seeds.set(keyOf(network, shown.id), { ...shown, messageId: (shown as Partial<P.PostView>).messageId ?? null });

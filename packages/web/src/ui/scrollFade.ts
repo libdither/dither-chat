@@ -9,21 +9,29 @@ const toggle = (el: HTMLElement, attr: string, on: boolean) => {
  * mask overflowing edges when scrollbars are hidden. Mutates only DOM attributes, so scrolling triggers no redraws.
  */
 function attachScrollFade(el: HTMLElement, axis: 'x' | 'y'): () => void {
+  let raf = 0;
   const sync = () => {
+    raf = 0;
     const pos = axis === 'y' ? el.scrollTop : el.scrollLeft;
     const size = axis === 'y' ? el.clientHeight : el.clientWidth;
     const total = axis === 'y' ? el.scrollHeight : el.scrollWidth;
     toggle(el, 'data-fade-start', pos > 1);
     toggle(el, 'data-fade-end', total - size - pos > 1);
   };
+  const schedule = () => {
+    if (raf) return;
+    if (typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(sync);
+    else sync();
+  };
   sync();
-  el.addEventListener('scroll', sync, { passive: true });
-  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
+  el.addEventListener('scroll', schedule, { passive: true });
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
   ro?.observe(el);
-  const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(sync) : null;
+  const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null;
   mo?.observe(el, { childList: true, subtree: true, characterData: true });
   return () => {
-    el.removeEventListener('scroll', sync);
+    if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
+    el.removeEventListener('scroll', schedule);
     ro?.disconnect();
     mo?.disconnect();
   };

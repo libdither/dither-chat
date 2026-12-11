@@ -1,23 +1,33 @@
 /**
- * Send later (docs/sending.md "Send later"): a message you wrote now, sent by the hub at the time you picked, on any
- * network, through the ordinary send path with all of its refusals.
+ * Send later, repeating, and conditional/auto sends (docs/sending.md): a message you wrote now, sent by the hub at a
+ * time, on a repeating calendar/interval schedule, or automatically when a condition or trigger fires (someone comes
+ * online, messages in the chat, or the chat goes quiet), on any network, through the ordinary send path with all of
+ * its refusals.
  *
- * It waits in `send_later` with its files (uploads the sweep leaves alone while it waits). At its time, if its account
- * is connected, it goes out as a send would, under its own id as the send's clientId, so a retry never sends it twice.
- * If the account is not connected it waits and says so, and goes out once the account is back, unless that is more
- * than SEND_LATER_LATE_MS after its time: then it is held, and goes only when you say "Send now" (or you cancel it).
- * A refusal (the network said no, the place cannot be written in) leaves it failed with the reason, to edit and
- * pick a time again, send now, or cancel. Sent ones stay on the list a little while, then go. More files than the
- * network takes in one message go as several messages, in order, the words and the reply with the first; each has
- * its own clientId (the id, then id#1, id#2…), so a retry sends only the ones that did not go.
+ * It waits in `send_later` with its files (uploads the sweep leaves alone while it is active). Every send goes out
+ * under a deterministic per-occurrence `clientId` (`id` for one-shot, `id@n` for repeating, `#k` for split file
+ * batches), so a retry never sends the same occurrence twice. Repeating sends keep their uploads until finished or
+ * cancelled and never burst-fire missed slots after downtime. Auto-replies ignore your own messages and bots, never
+ * fire on historical backfill, and enforce a cooldown. Any rule can set `confirm: true` to hold and notify you when
+ * ready instead of sending automatically.
  *
  * A network's own scheduled messages (Discord's, capability 'nativeScheduled') are read beside these when the list is
  * opened, as `where: 'network'`, and can be cancelled; they are the network's to send, not the hub's.
  */
-import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
-import { ATTACHMENT_LIMITS, fileBatches, NETWORK_META, SEND_LATER_LATE_MS, SEND_LATER_MAX, sendLaterProblem, splitsFiles } from '@dither-chat/protocol';
+import {
+  ATTACHMENT_LIMITS,
+  fileBatches,
+  NETWORK_META,
+  PRESENCE_NETWORKS,
+  SEND_LATER_COOLDOWN_DEFAULT_MS,
+  SEND_LATER_LATE_MS,
+  SEND_LATER_MAX,
+  sendLaterProblem,
+  splitsFiles,
+} from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { defaultOnMiss, durationWords, inTimeWindow, nextOccurrence, safeRegex, validateScheduleSpec } from '@dither-chat/protocol/schedule';
 import { type Clock, realClock } from './clock.ts';
 import type { Store } from './store.ts';
 
@@ -25,34 +35,13 @@ type Row = Record<string, any>;
 
 /** How often waiting messages are looked at. */
 const TICK_MS = 10_000;
-/** How long a sent one stays on the list. */
+/** How long a sent one-shot stays on the list. */
 const SENT_KEEP_MS = 10 * 60_000;
+/** How long a finished/auto-stopped repeating or conditional send stays on the list (so you can see why it stopped). */
+const DONE_KEEP_MS = 24 * 3_600_000;
 /** The longest a message may be. Matches what a send takes in practice; the network still has its own limit. */
 const BODY_MAX = 20_000;
-
-const made = new WeakSet<Database>();
-function sendLaterTables(db: Database) {
-  if (made.has(db)) return;
-  db.run(`CREATE TABLE IF NOT EXISTS send_later (
-    id              TEXT PRIMARY KEY,
-    conversation_id TEXT NOT NULL,
-    account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
-    body            TEXT NOT NULL,
-    reply_to        TEXT,
-    attachments     TEXT NOT NULL DEFAULT '[]',
-    files           TEXT NOT NULL DEFAULT '[]',
-    silent          INTEGER NOT NULL DEFAULT 0,
-    mention         INTEGER,
-    due_at          INTEGER NOT NULL,
-    state           TEXT NOT NULL,
-    note            TEXT,
-    message_id      TEXT,
-    created_at      INTEGER NOT NULL,
-    done_at         INTEGER
-  )`);
-  db.run('CREATE INDEX IF NOT EXISTS send_later_due ON send_later (state, due_at)');
-  made.add(db);
-}
+const PRESENCE_SET = new Set<string>(PRESENCE_NETWORKS);
 
 /** What the hub's send takes (server.ts SendBody), as Send later fills it. */
 export interface LaterSend {
@@ -63,6 +52,8 @@ export interface LaterSend {
   clientId: string;
   silent?: boolean;
   mentionReplied?: boolean;
+  /** Keep upload files on disk after this send (repeating sends that have more runs ahead). */
+  keepUploads?: boolean;
 }
 
 interface SendLaterDeps {
@@ -76,6 +67,8 @@ interface SendLaterDeps {
   checkAttachments?: (conversationId: string, accountId: string, ids: string[]) => { error: string; status: number } | null;
   /** To open pages. */
   broadcast: (events: P.ClientEvent[]) => void;
+  /** A confirm-before-sending rule became ready and moved to 'held': notify devices. */
+  onReady?: (v: P.ScheduledSendView, triggerMessageId?: string) => void;
   clock?: Clock;
 }
 
@@ -88,22 +81,44 @@ interface LaterInput {
   attachments?: string[];
   silent?: boolean;
   mentionReplied?: boolean;
-  dueAt: number;
+  dueAt?: number;
+  trigger?: P.ScheduledTrigger;
+  repeat?: P.ScheduledRepeat | null;
+  conditions?: P.ScheduledCondition[];
+  stopOn?: P.ScheduledStop[];
+  onMiss?: P.ConditionMiss;
+  confirm?: boolean;
+  expiresAt?: number | null;
 }
 
 const refuse = (message: string, status = 400) => Object.assign(new Error(message), { status });
 
+function parseJson<T>(raw: string | null | undefined): T | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+const triggerOf = (r: Row): P.ScheduledTrigger => parseJson<P.ScheduledTrigger>(r.trigger_json) ?? { kind: 'time' };
+const repeatOf = (r: Row): P.ScheduledRepeat | null => parseJson<P.ScheduledRepeat>(r.repeat_json);
+const conditionsOf = (r: Row): P.ScheduledCondition[] => parseJson<P.ScheduledCondition[]>(r.conditions_json) ?? [];
+const stopOnOf = (r: Row): P.ScheduledStop[] => parseJson<P.ScheduledStop[]>(r.stop_on_json) ?? [];
+const armedOf = (r: Row): number => (typeof r.armed_at === 'number' ? r.armed_at : r.created_at);
+const normEmoji = (s: string) => s.replace(/\ufe0f/g, '').trim();
+
 export class SendLater {
   private clock: Clock;
   private timer: Timer | null = null;
-  /** Ids going out now: a tick and a "Send now" never both send one. */
+  /** Ids going out now: a tick, an event hook, and a "Send now" never send one twice. */
   private going = new Set<string>();
 
   constructor(
     private store: Store,
     private d: SendLaterDeps,
   ) {
-    sendLaterTables(store.db);
     this.clock = d.clock ?? realClock;
     // Cut off mid-send by a restart: whether it went out is unknown, so it is not sent again by itself.
     store.db
@@ -120,17 +135,20 @@ export class SendLater {
     this.timer = null;
   }
 
-  /** Upload ids still waiting to go: the upload sweep keeps them. */
+  /** Upload ids still waiting to go (including paused, held, failed, and active repeats): the upload sweep keeps them. */
   heldUploads(): Set<string> {
     const out = new Set<string>();
-    for (const r of this.store.db.query(`SELECT attachments FROM send_later WHERE state != 'sent'`).all() as Row[]) for (const id of JSON.parse(r.attachments) as string[]) out.add(id);
+    for (const r of this.store.db.query(`SELECT attachments FROM send_later WHERE state NOT IN ('sent', 'done')`).all() as Row[]) {
+      for (const id of JSON.parse(r.attachments) as string[]) out.add(id);
+    }
     return out;
   }
 
-  /** The hub's list: everything not sent, and what was sent lately. */
+  /** The hub's list: everything active, plus what was sent or finished lately. */
   list(): P.ScheduledSendView[] {
     const now = this.clock.now();
     this.store.db.query(`DELETE FROM send_later WHERE state = 'sent' AND done_at < ?`).run(now - SENT_KEEP_MS);
+    this.store.db.query(`DELETE FROM send_later WHERE state = 'done' AND done_at < ?`).run(now - DONE_KEEP_MS);
     return (this.store.db.query('SELECT * FROM send_later ORDER BY due_at, created_at').all() as Row[]).map(view);
   }
 
@@ -141,51 +159,171 @@ export class SendLater {
 
   create(x: LaterInput): P.ScheduledSendView {
     const now = this.clock.now();
-    const why = sendLaterProblem(x.dueAt, now);
+    const trigger: P.ScheduledTrigger = x.trigger ?? { kind: 'time' };
+    const repeat = x.repeat ?? null;
+    const conditions = Array.isArray(x.conditions) ? x.conditions : [];
+    const stopOn = Array.isArray(x.stopOn) ? x.stopOn : [];
+    const expiresAt = x.expiresAt ?? null;
+    const why = validateScheduleSpec({ trigger, repeat, conditions, stopOn, onMiss: x.onMiss, dueAt: x.dueAt, expiresAt }, now);
     if (why) throw refuse(why);
+
     const body = typeof x.body === 'string' ? x.body : '';
     const ids = Array.isArray(x.attachments) ? x.attachments.filter((a) => typeof a === 'string') : [];
     if (!body.trim() && !ids.length) throw refuse('empty message');
     if (body.length > BODY_MAX) throw refuse('That is too long to send');
-    const waiting = (this.store.db.query(`SELECT COUNT(*) AS n FROM send_later WHERE state != 'sent'`).get() as Row).n as number;
+    const waiting = (this.store.db.query(`SELECT COUNT(*) AS n FROM send_later WHERE state NOT IN ('sent', 'done')`).get() as Row).n as number;
     if (waiting >= SEND_LATER_MAX) throw refuse(`At most ${SEND_LATER_MAX} messages can wait to be sent`, 409);
+
+    this.checkPresenceSupport(x.conversationId, trigger, conditions, stopOn);
+
     const names = ids.length ? this.d.files(ids) : [];
     if (!names) throw refuse('that upload has expired, attach the file again', 410);
     if (ids.length && this.d.checkAttachments) {
       const problem = this.d.checkAttachments(x.conversationId, x.accountId, ids);
       if (problem) throw refuse(problem.error, problem.status);
     }
+
+    let dueAt: number;
+    if (trigger.kind === 'time') {
+      dueAt = x.dueAt ?? nextOccurrence(repeat!, now)!;
+    } else {
+      dueAt = x.dueAt ?? now;
+    }
+
     const id = `sch_${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString('base64url')}`;
     this.store.db
       .query(
-        `INSERT INTO send_later (id, conversation_id, account_id, body, reply_to, attachments, files, silent, mention, due_at, state, note, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, ?)`,
+        `INSERT INTO send_later (
+           id, conversation_id, account_id, body, reply_to, attachments, files, silent, mention,
+           due_at, state, note, created_at, trigger_json, repeat_json, conditions_json, stop_on_json, on_miss,
+           confirm, expires_at, armed_at, sent_count, last_sent_at, trigger_msg_id
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL)`,
       )
-      .run(id, x.conversationId, x.accountId, body, x.replyTo ?? null, JSON.stringify(ids), JSON.stringify(names), x.silent ? 1 : 0, typeof x.mentionReplied === 'boolean' ? (x.mentionReplied ? 1 : 0) : null, x.dueAt, now);
+      .run(
+        id,
+        x.conversationId,
+        x.accountId,
+        body,
+        x.replyTo ?? null,
+        JSON.stringify(ids),
+        JSON.stringify(names),
+        x.silent ? 1 : 0,
+        typeof x.mentionReplied === 'boolean' ? (x.mentionReplied ? 1 : 0) : null,
+        dueAt,
+        now,
+        trigger.kind === 'time' ? null : JSON.stringify(trigger),
+        repeat ? JSON.stringify(repeat) : null,
+        conditions.length ? JSON.stringify(conditions) : null,
+        stopOn.length ? JSON.stringify(stopOn) : null,
+        x.onMiss ?? null,
+        x.confirm ? 1 : 0,
+        expiresAt,
+        now,
+      );
     this.changed();
     return this.get(id)!;
   }
 
-  /** A new text or time: it waits again, whatever it was (sent ones excepted). */
-  edit(id: string, patch: { body?: unknown; dueAt?: unknown }): P.ScheduledSendView {
+  /** Edit text, schedule, trigger, repeat, conditions, or pause/resume. */
+  edit(id: string, patch: P.ScheduleEditBody & { body?: unknown; dueAt?: unknown }): P.ScheduledSendView {
     const r = this.row(id);
     if (!r) throw refuse('no such message', 404);
-    if (r.state === 'sent') throw refuse('That was sent already', 409);
+    if (r.state === 'sent' || r.state === 'done') throw refuse('That was finished already', 409);
     if (r.state === 'sending' || this.going.has(id)) throw refuse('It is being sent now', 409);
     const now = this.clock.now();
+
     const body = patch.body === undefined ? r.body : String(patch.body);
     if (!body.trim() && JSON.parse(r.attachments).length === 0) throw refuse('empty message');
     if (body.length > BODY_MAX) throw refuse('That is too long to send');
+
+    const trigger: P.ScheduledTrigger = patch.trigger !== undefined ? patch.trigger : triggerOf(r);
+    const repeat: P.ScheduledRepeat | null = patch.repeat !== undefined ? patch.repeat : repeatOf(r);
+    const conditions: P.ScheduledCondition[] = patch.conditions !== undefined ? patch.conditions : conditionsOf(r);
+    const stopOn: P.ScheduledStop[] = patch.stopOn !== undefined ? patch.stopOn : stopOnOf(r);
+    const onMiss: P.ConditionMiss | null = patch.onMiss !== undefined ? patch.onMiss : (r.on_miss ?? null);
+    const confirm: boolean = patch.confirm !== undefined ? !!patch.confirm : r.confirm === 1;
+    const expiresAt: number | null = patch.expiresAt !== undefined ? patch.expiresAt : (r.expires_at ?? null);
+
+    // Pause-only toggle: no need to re-validate a dueAt that may already be imminent.
+    const onlyPause =
+      patch.paused === true &&
+      patch.body === undefined &&
+      patch.dueAt === undefined &&
+      patch.trigger === undefined &&
+      patch.repeat === undefined &&
+      patch.conditions === undefined &&
+      patch.stopOn === undefined &&
+      patch.onMiss === undefined &&
+      patch.confirm === undefined &&
+      patch.expiresAt === undefined;
+    if (onlyPause) {
+      this.store.db.query(`UPDATE send_later SET state = 'paused', note = 'Paused', trigger_msg_id = NULL WHERE id = ?`).run(id);
+      this.changed();
+      return this.get(id)!;
+    }
+
     let due = r.due_at as number;
     if (patch.dueAt !== undefined) {
-      const why = sendLaterProblem(patch.dueAt, now);
-      if (why) throw refuse(why);
+      if (trigger.kind === 'time') {
+        const why = sendLaterProblem(patch.dueAt, now);
+        if (why) throw refuse(why);
+      } else if (typeof patch.dueAt !== 'number' || !Number.isFinite(patch.dueAt)) {
+        throw refuse('Pick a valid start time');
+      }
       due = patch.dueAt as number;
-    } else if (due < now + 60_000) {
-      // Its time passed (held, failed): a new text alone does not send it at once; pick a time or Send now.
-      throw refuse('Its time has passed: pick a new time, or send it now', 409);
+    } else if (trigger.kind === 'time') {
+      if (repeat && repeat.unit !== 'each') {
+        if (due < now + 60_000 || patch.repeat !== undefined) {
+          const next = nextOccurrence(repeat, now, due);
+          if (next === null) throw refuse('No upcoming time fits that repeat schedule', 409);
+          due = next;
+        }
+      } else if (due < now + 60_000) {
+        // Its time passed (held, failed, paused): a new text alone does not send it at once; pick a time or Send now.
+        throw refuse('Its time has passed: pick a new time, or send it now', 409);
+      }
     }
-    this.store.db.query(`UPDATE send_later SET body = ?, due_at = ?, state = 'waiting', note = NULL WHERE id = ?`).run(body, due, id);
+
+    const why = validateScheduleSpec(
+      { trigger, repeat, conditions, stopOn, onMiss, dueAt: trigger.kind === 'time' ? due : patch.dueAt !== undefined ? due : undefined, expiresAt },
+      now,
+      {
+        checkEndDates: patch.repeat !== undefined,
+        checkCalendarStops: patch.stopOn !== undefined,
+        checkExpiry: patch.expiresAt !== undefined,
+      },
+    );
+    if (why) throw refuse(why);
+    this.checkPresenceSupport(r.conversation_id, trigger, conditions, stopOn);
+
+    const nextState: P.ScheduledState = patch.paused === true ? 'paused' : patch.paused === false ? 'waiting' : r.state === 'paused' ? 'paused' : 'waiting';
+    const nextNote = nextState === 'paused' ? 'Paused' : null;
+    const rearm = patch.paused === false || patch.trigger !== undefined || patch.conditions !== undefined || patch.stopOn !== undefined || r.state === 'failed' || r.state === 'held';
+    const armedAt = rearm ? now : armedOf(r);
+
+    this.store.db
+      .query(
+        `UPDATE send_later
+         SET body = ?, due_at = ?, state = ?, note = ?, trigger_json = ?, repeat_json = ?,
+             conditions_json = ?, stop_on_json = ?, on_miss = ?, confirm = ?, expires_at = ?, armed_at = ?, trigger_msg_id = NULL
+         WHERE id = ?`,
+      )
+      .run(
+        body,
+        due,
+        nextState,
+        nextNote,
+        trigger.kind === 'time' ? null : JSON.stringify(trigger),
+        repeat ? JSON.stringify(repeat) : null,
+        conditions.length ? JSON.stringify(conditions) : null,
+        stopOn.length ? JSON.stringify(stopOn) : null,
+        onMiss,
+        confirm ? 1 : 0,
+        expiresAt,
+        armedAt,
+        id,
+      );
     this.changed();
     return this.get(id)!;
   }
@@ -195,55 +333,372 @@ export class SendLater {
     if (!r) throw refuse('no such message', 404);
     if (r.state === 'sending' || this.going.has(id)) throw refuse('It is being sent now', 409);
     this.store.db.query('DELETE FROM send_later WHERE id = ?').run(id);
-    if (r.state !== 'sent') this.d.dropFiles(JSON.parse(r.attachments));
+    if (r.state !== 'sent' && r.state !== 'done') this.dropFilesIfUnused(JSON.parse(r.attachments));
     this.changed();
   }
 
-  /** Send it now, whatever its time and however late: you said so. */
+  /** Send it now, whatever its time/conditions and however late: you said so. */
   async sendNow(id: string): Promise<P.ScheduledSendView> {
     const r = this.row(id);
     if (!r) throw refuse('no such message', 404);
-    if (r.state === 'sent') throw refuse('That was sent already', 409);
+    if (r.state === 'sent' || r.state === 'done') throw refuse('That was sent already', 409);
     if (r.state === 'sending' || this.going.has(id)) throw refuse('It is being sent now', 409);
-    await this.fire(r);
+    const trigger = triggerOf(r);
+    const replyOverride = trigger.kind === 'message' && trigger.replyToTrigger && r.trigger_msg_id ? (r.trigger_msg_id as string) : undefined;
+    await this.fire(r, true, { manual: true, replyToOverride: replyOverride });
     return this.get(id)!;
   }
 
-  /** Waiting messages whose time has come: sent, still waiting for their account, or held when too late. */
-  async tick() {
+  /**
+   * Live incoming message hook (called from HubServer after flush commits):
+   * - Fires matching `message`-triggered auto-replies immediately (ignoring self, bots, and pre-armed messages).
+   * - Auto-stops `noReply` / `noSelfMessage` rules whose `onMiss` is `'stop'` as soon as a matching message lands.
+   */
+  async onMessage(msg: Pick<P.MessageView, 'id' | 'conversationId' | 'authorId' | 'ts' | 'body'>) {
+    const rows = this.store.db
+      .query(`SELECT * FROM send_later WHERE state = 'waiting' AND conversation_id = ? ORDER BY created_at`)
+      .all(msg.conversationId) as Row[];
+    if (!rows.length) return;
     const now = this.clock.now();
-    const due = this.store.db.query(`SELECT * FROM send_later WHERE state = 'waiting' AND due_at <= ? ORDER BY due_at`).all(now) as Row[];
+    const fromSelf = this.store.isSelf(msg.authorId);
+    const isBot = msg.authorId ? this.isBot(msg.authorId) : false;
     let changed = false;
-    for (const r of due) {
+
+    for (const r of rows) {
       if (this.going.has(r.id)) continue;
-      if (now - r.due_at > SEND_LATER_LATE_MS) {
-        this.setState(r.id, 'held', `It was due ${late(now - r.due_at)} ago and did not go out${this.d.online(r.account_id) ? '' : ` (${this.label(r.account_id)} was not connected)`}. Send it now, or cancel it.`);
+      if (this.expireIfPast(r, now)) {
         changed = true;
         continue;
       }
-      if (!this.d.online(r.account_id)) {
-        const note = `Waiting for ${this.label(r.account_id)} to connect`;
-        if (r.note !== note) {
-          this.setState(r.id, 'waiting', note);
-          changed = true;
-        }
+      const armedAt = armedOf(r);
+      if (msg.ts <= armedAt) continue;
+      if (r.message_id && msg.id === r.message_id) continue;
+      const trigger = triggerOf(r);
+      const conditions = conditionsOf(r);
+      const stopOn = stopOnOf(r);
+
+      // Custom message-based endings (`stopOn`: keyword, reply, selfMessage) take priority.
+      const stopReason = this.matchMessageStop(stopOn, msg, fromSelf, isBot);
+      if (stopReason) {
+        this.finishDone(r, `Stopped: ${stopReason}`, now);
+        changed = true;
         continue;
       }
-      await this.fire(r, false);
-      changed = true;
+
+      if (trigger.kind === 'message') {
+        if (fromSelf || isBot) continue;
+        if (now < r.due_at) continue;
+        if (!this.matchesMessageTrigger(trigger, msg)) continue;
+        const cooldown = trigger.cooldownMs ?? SEND_LATER_COOLDOWN_DEFAULT_MS;
+        if (r.last_sent_at && now - r.last_sent_at < cooldown) continue;
+        const cond = this.checkConditions(r, conditions, now);
+        if (!cond.ok) {
+          if (this.handleConditionMiss(r, conditions, cond, now)) changed = true;
+          continue;
+        }
+        if (r.confirm === 1) {
+          const snippet = msg.body.trim().slice(0, 60);
+          const who = this.authorLabel(msg.authorId);
+          const note = `Ready: ${who} wrote ${snippet ? `“${snippet}”` : 'a message'} — send now or cancel`;
+          this.holdReady(r.id, note, msg.id);
+          changed = true;
+          continue;
+        }
+        if (!this.d.online(r.account_id)) {
+          const note = `Waiting for ${this.label(r.account_id)} to connect`;
+          if (r.note !== note) {
+            this.setState(r.id, 'waiting', note);
+            changed = true;
+          }
+          continue;
+        }
+        await this.fire(r, false, { replyToOverride: trigger.replyToTrigger ? msg.id : undefined });
+        changed = true;
+        continue;
+      }
+
+      // Immediately stop `onMiss === 'stop'` guards when their monotonic condition is permanently tripped.
+      const onMiss: P.ConditionMiss = r.on_miss ?? defaultOnMiss(conditions);
+      if (onMiss === 'stop') {
+        if (!fromSelf && !isBot && conditions.some((c) => c.kind === 'noReply')) {
+          this.finishDone(r, `Stopped: ${this.authorLabel(msg.authorId)} replied`, now);
+          changed = true;
+        } else if (fromSelf && conditions.some((c) => c.kind === 'noSelfMessage')) {
+          this.finishDone(r, 'Stopped: You already messaged here', now);
+          changed = true;
+        }
+      }
     }
     if (changed) this.changed();
   }
 
-  private async fire(r: Row, announce = true) {
+  /** Reaction added hook (called from Store.onReactionAdded): evaluates custom `reaction` stop rules immediately. */
+  async onReaction(ev: { conversationId: string; messageId: string; authorId: string; key: string; ts: number }) {
+    const rows = this.store.db
+      .query(`SELECT * FROM send_later WHERE state = 'waiting' AND conversation_id = ? AND stop_on_json LIKE '%"reaction"%'`)
+      .all(ev.conversationId) as Row[];
+    if (!rows.length) return;
+    const now = this.clock.now();
+    const fromSelf = this.store.isSelf(ev.authorId);
+    const isBot = ev.authorId ? this.isBot(ev.authorId) : false;
+    let changed = false;
+    for (const r of rows) {
+      if (this.going.has(r.id)) continue;
+      if (this.expireIfPast(r, now)) {
+        changed = true;
+        continue;
+      }
+      if (ev.ts <= armedOf(r)) continue;
+      for (const s of stopOnOf(r)) {
+        if (s.kind !== 'reaction') continue;
+        const who = s.who ?? 'others';
+        if (who === 'others' && fromSelf) continue;
+        if (who === 'self' && !fromSelf) continue;
+        if (who !== 'self' && isBot) continue;
+        const target = s.on ?? 'lastSent';
+        if (target === 'lastSent' && (!r.message_id || r.message_id !== ev.messageId)) continue;
+        if (s.emoji && normEmoji(s.emoji) !== normEmoji(ev.key)) continue;
+        this.finishDone(r, `Stopped: ${this.authorLabel(ev.authorId)} reacted ${ev.key}`, now);
+        changed = true;
+        break;
+      }
+    }
+    if (changed) this.changed();
+  }
+
+  /** Presence update hook (called when presence changes): evaluates online triggers/conditions and presence stop rules. */
+  async onPresence(updates: readonly P.PresenceNowView[]) {
+    if (!updates.length) return;
+    const updatedOnline = new Set<string>();
+    const updatedOffline = new Set<string>();
+    for (const u of updates) {
+      if (u.state === 'online') updatedOnline.add(u.identityId);
+      else if (u.state === 'offline') updatedOffline.add(u.identityId);
+    }
+    const anyOnline = updatedOnline.size > 0;
+    if (!anyOnline && updatedOffline.size === 0) return;
+    const rows = this.store.db
+      .query(
+        anyOnline
+          ? `SELECT * FROM send_later WHERE state = 'waiting' AND (trigger_json LIKE '%"online"%' OR conditions_json LIKE '%"online"%' OR stop_on_json LIKE '%"presence"%') ORDER BY due_at`
+          : `SELECT * FROM send_later WHERE state = 'waiting' AND stop_on_json LIKE '%"presence"%' ORDER BY due_at`,
+      )
+      .all() as Row[];
+    if (!rows.length) return;
+    const now = this.clock.now();
+    let changed = false;
+    for (const r of rows) {
+      if (this.going.has(r.id)) continue;
+      if (this.expireIfPast(r, now)) {
+        changed = true;
+        continue;
+      }
+      const stopReason = this.checkPresenceStop(r, updatedOnline, updatedOffline);
+      if (stopReason) {
+        this.finishDone(r, `Stopped: ${stopReason}`, now);
+        changed = true;
+        continue;
+      }
+      if (anyOnline && r.due_at <= now && (await this.evaluateRow(r, now))) changed = true;
+    }
+    if (changed) this.changed();
+  }
+
+  /** Periodic tick: sends what is due, checks triggers/conditions/calendar endings/expiry, holds one-shots that are too late. */
+  async tick() {
+    const now = this.clock.now();
+    const due = this.store.db
+      .query(`SELECT * FROM send_later WHERE state = 'waiting' AND (due_at <= ? OR (expires_at IS NOT NULL AND expires_at <= ?) OR stop_on_json LIKE '%"calendar"%') ORDER BY due_at`)
+      .all(now, now) as Row[];
+    let changed = false;
+    for (const r of due) {
+      if (this.going.has(r.id)) continue;
+      if (await this.evaluateRow(r, now)) changed = true;
+    }
+    if (changed) this.changed();
+  }
+
+  /** Evaluate one waiting row at `now`. Returns true if any persisted state/note changed. */
+  private async evaluateRow(r: Row, now: number): Promise<boolean> {
+    if (this.expireIfPast(r, now)) return true;
+    const calStop = this.checkCalendarStop(r, now);
+    if (calStop) {
+      this.finishDone(r, `Stopped: ${calStop}`, now);
+      return true;
+    }
+    if (r.due_at > now) return false;
+    const msgStop = this.checkMessageStopsFallback(r);
+    if (msgStop) {
+      this.finishDone(r, `Stopped: ${msgStop}`, now);
+      return true;
+    }
+
+    const trigger = triggerOf(r);
+    const repeat = repeatOf(r);
+    const conditions = conditionsOf(r);
+
+    // Message triggers only fire via `onMessage` (and expire above).
+    if (trigger.kind === 'message') return false;
+
+    if (trigger.kind === 'time') {
+      const deferringWithExpiry = (r.on_miss ?? defaultOnMiss(conditions)) === 'defer' && conditions.length > 0 && r.expires_at !== null;
+      if (!deferringWithExpiry && now - r.due_at > SEND_LATER_LATE_MS) {
+        if (repeat && repeat.unit !== 'each') {
+          return this.advanceMissedRepeat(r, repeat, now, this.d.online(r.account_id) ? 'missed its window' : `${this.label(r.account_id)} was not connected`);
+        }
+        this.setState(
+          r.id,
+          'held',
+          `It was due ${late(now - r.due_at)} ago and did not go out${this.d.online(r.account_id) ? '' : ` (${this.label(r.account_id)} was not connected)`}. Send it now, or cancel it.`,
+        );
+        return true;
+      }
+    } else if (trigger.kind === 'online') {
+      if (!this.isTargetOnline(r.conversation_id, trigger.identityId, trigger.personId)) {
+        const note = 'Waiting for them to come online';
+        if (r.note !== note) {
+          this.setState(r.id, 'waiting', note);
+          return true;
+        }
+        return false;
+      }
+    } else if (trigger.kind === 'quiet') {
+      if (!this.isChatQuiet(r.conversation_id, trigger.quietMs, now)) {
+        const note = `Waiting for ${durationWords(trigger.quietMs)} quiet`;
+        if (r.note !== note) {
+          this.setState(r.id, 'waiting', note);
+          return true;
+        }
+        return false;
+      }
+    }
+
+    const cond = this.checkConditions(r, conditions, now);
+    if (!cond.ok) return this.handleConditionMiss(r, conditions, cond, now);
+
+    if (r.confirm === 1) {
+      const why =
+        trigger.kind === 'online'
+          ? 'Ready: they are online — send now or cancel'
+          : trigger.kind === 'quiet'
+            ? `Ready: chat has been quiet for ${durationWords(trigger.quietMs)} — send now or cancel`
+            : 'Ready to send — send now or cancel';
+      this.holdReady(r.id, why);
+      return true;
+    }
+
+    if (!this.d.online(r.account_id)) {
+      const note = `Waiting for ${this.label(r.account_id)} to connect`;
+      if (r.note !== note) {
+        this.setState(r.id, 'waiting', note);
+        return true;
+      }
+      return false;
+    }
+
+    await this.fire(r, false);
+    return true;
+  }
+
+  private expireIfPast(r: Row, now: number): boolean {
+    const repeat = repeatOf(r);
+    const deadline = r.expires_at ?? (repeat?.unit === 'each' ? repeat.until ?? null : null);
+    if (deadline !== null && now > deadline) {
+      this.finishDone(r, r.sent_count > 0 ? `Finished (${r.sent_count} sent)` : 'Expired before sending', now);
+      return true;
+    }
+    return false;
+  }
+
+  private checkConditions(r: Row, conditions: P.ScheduledCondition[], now: number): { ok: true } | { ok: false; reason: string; permanent: boolean } {
+    if (!conditions.length) return { ok: true };
+    const armedAt = armedOf(r);
+    for (const c of conditions) {
+      if (c.kind === 'noReply') {
+        const recent = this.store.db
+          .query(`SELECT id, author_id FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
+          .all(r.conversation_id, armedAt) as { id: string; author_id: string | null }[];
+        const other = recent.find((m) => !this.store.isSelf(m.author_id) && !(m.author_id && this.isBot(m.author_id)));
+        if (other) return { ok: false, permanent: true, reason: `${this.authorLabel(other.author_id)} replied` };
+      } else if (c.kind === 'noSelfMessage') {
+        const recent = this.store.db
+          .query(`SELECT id, author_id FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
+          .all(r.conversation_id, armedAt) as { id: string; author_id: string | null }[];
+        if (recent.some((m) => (!r.message_id || m.id !== r.message_id) && this.store.isSelf(m.author_id))) {
+          return { ok: false, permanent: true, reason: 'You already messaged here' };
+        }
+      } else if (c.kind === 'quiet') {
+        if (!this.isChatQuiet(r.conversation_id, c.quietMs, now)) return { ok: false, permanent: false, reason: `Waiting for ${durationWords(c.quietMs)} quiet` };
+      } else if (c.kind === 'online') {
+        if (!this.isTargetOnline(r.conversation_id, c.identityId, c.personId)) return { ok: false, permanent: false, reason: 'Waiting for them to come online' };
+      } else if (c.kind === 'window') {
+        if (!inTimeWindow(now, c)) return { ok: false, permanent: false, reason: `Waiting for ${c.start}–${c.end}` };
+      }
+    }
+    return { ok: true };
+  }
+
+  private handleConditionMiss(r: Row, conditions: P.ScheduledCondition[], miss: { reason: string; permanent: boolean }, now: number): boolean {
+    const repeat = repeatOf(r);
+    let onMiss: P.ConditionMiss = r.on_miss ?? defaultOnMiss(conditions);
+    if (miss.permanent && onMiss === 'defer') onMiss = repeat && repeat.unit !== 'each' ? 'skip' : 'stop';
+
+    if (onMiss === 'stop' || (!repeat && onMiss === 'skip')) {
+      this.finishDone(r, `Stopped: ${miss.reason}`, now);
+      return true;
+    }
+    if (onMiss === 'skip' && repeat && repeat.unit !== 'each') {
+      const next = nextOccurrence(repeat, Math.max(now, r.due_at), r.due_at);
+      if (next === null) {
+        this.finishDone(r, `Finished: ${miss.reason}`, now);
+        return true;
+      }
+      this.store.db.query(`UPDATE send_later SET due_at = ?, armed_at = ?, state = 'waiting', note = ? WHERE id = ?`).run(next, now, `Skipped: ${miss.reason}`, r.id);
+      return true;
+    }
+    // Defer: keep waiting with a clear note (until expiry or late window).
+    if (r.note !== miss.reason) {
+      this.setState(r.id, 'waiting', miss.reason);
+      return true;
+    }
+    return false;
+  }
+
+  private advanceMissedRepeat(r: Row, repeat: P.ScheduledRepeat, now: number, reason: string): boolean {
+    const next = nextOccurrence(repeat, now, r.due_at);
+    if (next === null) {
+      this.finishDone(r, `Ended (${reason})`, now);
+      return true;
+    }
+    this.store.db.query(`UPDATE send_later SET due_at = ?, armed_at = ?, state = 'waiting', note = ? WHERE id = ?`).run(next, now, `Skipped missed slot (${reason})`, r.id);
+    return true;
+  }
+
+  private holdReady(id: string, note: string, triggerMsgId?: string) {
+    this.store.db.query(`UPDATE send_later SET state = 'held', note = ?, trigger_msg_id = ? WHERE id = ?`).run(note, triggerMsgId ?? null, id);
+    const v = this.get(id);
+    if (v) this.d.onReady?.(v, triggerMsgId);
+  }
+
+  private finishDone(r: Row, note: string, now: number) {
+    this.store.db.query(`UPDATE send_later SET state = 'done', note = ?, done_at = ?, trigger_msg_id = NULL WHERE id = ?`).run(note, now, r.id);
+    this.dropFilesIfUnused(JSON.parse(r.attachments));
+  }
+
+  private async fire(r: Row, announce = true, opts: { manual?: boolean; replyToOverride?: string } = {}) {
     this.going.add(r.id);
     this.setState(r.id, 'sending', null);
     if (announce) this.changed();
+    const repeat = repeatOf(r);
+    const prevCount = (r.sent_count as number) ?? 0;
+    const willContinue = !!repeat && !(repeat.maxSends && prevCount + 1 >= repeat.maxSends);
+    const baseClientId = repeat ? `${r.id}@${prevCount}` : r.id;
     try {
       const mention = r.mention === null ? undefined : r.mention === 1;
       const files = JSON.parse(r.attachments) as string[];
       const network = this.store.nativeOf('conversation', r.conversation_id)?.network;
       const runs = network && splitsFiles(network) ? fileBatches(files, ATTACHMENT_LIMITS[network].files) : [files];
+      const replyTo = opts.replyToOverride ?? r.reply_to;
       let res!: Response;
       let answer: { error?: string; messageId?: string; unknown?: boolean } = {};
       let first: string | undefined;
@@ -251,11 +706,12 @@ export class SendLater {
         res = await this.d.send(r.conversation_id, {
           body: k ? '' : r.body,
           accountId: r.account_id,
-          clientId: k ? `${r.id}#${k}` : r.id,
-          ...(r.reply_to && !k ? { replyTo: r.reply_to } : {}),
+          clientId: k ? `${baseClientId}#${k}` : baseClientId,
+          ...(replyTo && !k ? { replyTo } : {}),
           ...(runs[k].length ? { attachments: runs[k] } : {}),
           ...(r.silent ? { silent: true } : {}),
           ...(mention !== undefined && !k ? { mentionReplied: mention } : {}),
+          ...(willContinue ? { keepUploads: true } : {}),
         });
         answer = (await res.json().catch(() => ({}))) as typeof answer;
         if (!res.ok) {
@@ -265,8 +721,43 @@ export class SendLater {
         first ??= answer.messageId;
       }
       if (res.ok) {
+        const now = this.clock.now();
+        const sentCount = prevCount + 1;
         answer.messageId = first;
-        this.store.db.query(`UPDATE send_later SET state = 'sent', note = NULL, message_id = ?, done_at = ? WHERE id = ?`).run(answer.messageId ?? null, this.clock.now(), r.id);
+        if (!repeat) {
+          this.store.db
+            .query(`UPDATE send_later SET state = 'sent', note = NULL, message_id = ?, done_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
+            .run(answer.messageId ?? null, now, sentCount, now, r.id);
+        } else if (repeat.maxSends && sentCount >= repeat.maxSends) {
+          this.store.db
+            .query(`UPDATE send_later SET state = 'done', note = ?, message_id = ?, done_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
+            .run(`Finished (${sentCount} sent)`, answer.messageId ?? null, now, sentCount, now, r.id);
+          if (willContinue) this.dropFilesIfUnused(files);
+        } else if (repeat.unit === 'each') {
+          if (repeat.until && now >= repeat.until) {
+            this.store.db
+              .query(`UPDATE send_later SET state = 'done', note = ?, message_id = ?, done_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
+              .run(`Finished (${sentCount} sent)`, answer.messageId ?? null, now, sentCount, now, r.id);
+            this.dropFilesIfUnused(files);
+          } else {
+            this.store.db
+              .query(`UPDATE send_later SET state = 'waiting', note = NULL, message_id = ?, armed_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
+              .run(answer.messageId ?? null, now, sentCount, now, r.id);
+          }
+        } else {
+          // Calendar or interval repeat: keep future scheduled due_at if triggered manually early, else compute next slot.
+          const nextDue = opts.manual && r.due_at > now ? (r.due_at as number) : nextOccurrence(repeat, Math.max(now, r.due_at), r.due_at);
+          if (nextDue === null) {
+            this.store.db
+              .query(`UPDATE send_later SET state = 'done', note = ?, message_id = ?, done_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
+              .run(`Finished (${sentCount} sent)`, answer.messageId ?? null, now, sentCount, now, r.id);
+            this.dropFilesIfUnused(files);
+          } else {
+            this.store.db
+              .query(`UPDATE send_later SET due_at = ?, state = 'waiting', note = NULL, message_id = ?, armed_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
+              .run(nextDue, answer.messageId ?? null, now, sentCount, now, r.id);
+          }
+        }
       } else if (res.status === 409 && /no connected account/.test(answer.error ?? '')) {
         // Gone offline between the look and the send: it waits again, under the same late rule.
         this.setState(r.id, 'waiting', `Waiting for ${this.label(r.account_id)} to connect`);
@@ -279,6 +770,186 @@ export class SendLater {
       this.going.delete(r.id);
       this.changed();
     }
+  }
+
+  // ------------------------------------------------------------------ condition & trigger helpers
+
+  private matchesMessageTrigger(t: Extract<P.ScheduledTrigger, { kind: 'message' }>, msg: Pick<P.MessageView, 'authorId' | 'body'>): boolean {
+    if (t.fromIdentityId && msg.authorId !== t.fromIdentityId) return false;
+    if (t.fromPersonId) {
+      const pid = msg.authorId ? (this.store.one<{ person_id: string | null }>('SELECT person_id FROM identity WHERE id = ?', msg.authorId)?.person_id ?? null) : null;
+      if (pid !== t.fromPersonId) return false;
+    }
+    if (t.match) {
+      const text = (msg.body ?? '').slice(0, 4000);
+      if (t.matchMode === 'regex') {
+        const compiled = safeRegex(t.match);
+        if ('error' in compiled) return false;
+        if (!compiled.re.test(text)) return false;
+      } else if (!text.toLowerCase().includes(t.match.toLowerCase())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private isChatQuiet(conversationId: string, quietMs: number, now: number): boolean {
+    const row = this.store.one<{ last_ts: number | null }>('SELECT MAX(ts) AS last_ts FROM message WHERE conversation_id = ?', conversationId);
+    if (!row?.last_ts) return true;
+    return now - row.last_ts >= quietMs;
+  }
+
+  /** Identity ids to check for presence: named person/identity, else non-self participants of the conversation (merged across their person). */
+  private presenceIdentities(conversationId: string, identityId?: string, personId?: string): string[] {
+    const out = new Set<string>();
+    const addPerson = (pid: string) => {
+      for (const r of this.store.db.query('SELECT id FROM identity WHERE person_id = ?').all(pid) as { id: string }[]) out.add(r.id);
+    };
+    if (personId) {
+      addPerson(personId);
+    } else if (identityId) {
+      out.add(identityId);
+      const p = this.store.one<{ person_id: string | null }>('SELECT person_id FROM identity WHERE id = ?', identityId)?.person_id;
+      if (p) addPerson(p);
+    } else {
+      // Single joined lookup for all non-self participants and any identities merged under the same person.
+      const rows = this.store.db
+        .query(
+          `SELECT DISTINCT COALESCE(peer.id, p.identity_id) AS id
+           FROM participant p
+           LEFT JOIN identity i ON i.id = p.identity_id
+           LEFT JOIN identity peer ON i.person_id IS NOT NULL AND peer.person_id = i.person_id
+           WHERE p.conversation_id = ?`,
+        )
+        .all(conversationId) as { id: string }[];
+      for (const row of rows) {
+        if (!this.store.isSelf(row.id)) out.add(row.id);
+      }
+    }
+    return [...out];
+  }
+
+  private isTargetOnline(conversationId: string, identityId?: string, personId?: string): boolean {
+    for (const iid of this.presenceIdentities(conversationId, identityId, personId)) {
+      if (this.store.presenceNow?.get(iid)?.state === 'online') return true;
+    }
+    return false;
+  }
+
+  private checkPresenceSupport(conversationId: string, trigger: P.ScheduledTrigger, conditions: P.ScheduledCondition[], stopOn: P.ScheduledStop[] = []) {
+    const needsOnline =
+      trigger.kind === 'online'
+        ? { identityId: trigger.identityId, personId: trigger.personId }
+        : (conditions.find((c): c is Extract<P.ScheduledCondition, { kind: 'online' }> => c.kind === 'online') ??
+          stopOn.find((s): s is Extract<P.ScheduledStop, { kind: 'presence' }> => s.kind === 'presence') ??
+          null);
+    if (!needsOnline) return;
+    const convNet = this.store.nativeOf('conversation', conversationId)?.network;
+    if (convNet && PRESENCE_SET.has(convNet)) return;
+    // Allow Signal/WhatsApp DMs if the merged person has an identity on a presence-capable network.
+    const iids = this.presenceIdentities(conversationId, needsOnline.identityId, needsOnline.personId);
+    for (const iid of iids) {
+      const net = this.store.one<{ network: string }>('SELECT network FROM identity WHERE id = ?', iid)?.network;
+      if (net && PRESENCE_SET.has(net)) return;
+    }
+    const name = convNet ? (NETWORK_META[convNet]?.name ?? convNet) : 'This network';
+    throw refuse(`${name} does not report online status`, 409);
+  }
+
+  private matchMessageStop(stops: P.ScheduledStop[], msg: Pick<P.MessageView, 'authorId' | 'body'>, fromSelf: boolean, isBot: boolean): string | null {
+    for (const s of stops) {
+      if (s.kind === 'reply') {
+        if (fromSelf || isBot) continue;
+        if (s.fromIdentityId && msg.authorId !== s.fromIdentityId) continue;
+        if (s.fromPersonId) {
+          const pid = msg.authorId ? (this.store.one<{ person_id: string | null }>('SELECT person_id FROM identity WHERE id = ?', msg.authorId)?.person_id ?? null) : null;
+          if (pid !== s.fromPersonId) continue;
+        }
+        return `${this.authorLabel(msg.authorId)} replied`;
+      }
+      if (s.kind === 'selfMessage' && fromSelf) return 'You already messaged here';
+      if (s.kind === 'keyword') {
+        const who = s.who ?? 'others';
+        if (who === 'others' && fromSelf) continue;
+        if (who === 'self' && !fromSelf) continue;
+        if (who !== 'self' && isBot) continue;
+        const text = (msg.body ?? '').slice(0, 4000);
+        const hit =
+          s.matchMode === 'regex'
+            ? (() => {
+                const c = safeRegex(s.match);
+                return 're' in c && c.re.test(text);
+              })()
+            : text.toLowerCase().includes(s.match.toLowerCase());
+        if (hit) return `${this.authorLabel(msg.authorId)} matched “${s.match}”`;
+      }
+    }
+    return null;
+  }
+
+  /** Only fires on a live presence transition into `s.state`, never on pre-existing static state at creation time. */
+  private checkPresenceStop(r: Row, updatedOnline: ReadonlySet<string>, updatedOffline: ReadonlySet<string>): string | null {
+    for (const s of stopOnOf(r)) {
+      if (s.kind !== 'presence') continue;
+      const iids = this.presenceIdentities(r.conversation_id, s.identityId, s.personId);
+      if (s.state === 'online') {
+        if (iids.some((iid) => updatedOnline.has(iid))) return 'They came online';
+      } else if (iids.length && iids.some((iid) => updatedOffline.has(iid)) && iids.every((iid) => this.store.presenceNow?.get(iid)?.state === 'offline')) {
+        return 'They went offline';
+      }
+    }
+    return null;
+  }
+
+  private checkCalendarStop(r: Row, now: number): string | null {
+    for (const s of stopOnOf(r)) {
+      if (s.kind === 'calendar' && now >= s.at) {
+        return s.title ? `${s.title} ${s.when === 'end' ? 'ended' : 'started'}` : `Event ${s.when === 'end' ? 'ended' : 'started'}`;
+      }
+    }
+    return null;
+  }
+
+  /** DB fallback for missed message-based `stopOn` rules (evaluated right before a due send). */
+  private checkMessageStopsFallback(r: Row): string | null {
+    const msgStops = stopOnOf(r).filter((s) => s.kind === 'reply' || s.kind === 'selfMessage' || s.kind === 'keyword');
+    if (!msgStops.length) return null;
+    const armedAt = armedOf(r);
+    const recent = this.store.db
+      .query(`SELECT id, author_id, body FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
+      .all(r.conversation_id, armedAt) as { id: string; author_id: string | null; body: string }[];
+    for (const m of recent) {
+      if (r.message_id && m.id === r.message_id) continue;
+      const isBot = m.author_id ? this.isBot(m.author_id) : false;
+      const hit = this.matchMessageStop(msgStops, { authorId: m.author_id, body: m.body }, this.store.isSelf(m.author_id), isBot);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  private isBot(identityId: string): boolean {
+    return this.store.one<{ is_bot: number }>('SELECT is_bot FROM identity WHERE id = ?', identityId)?.is_bot === 1;
+  }
+
+  private authorLabel(identityId: string | null): string {
+    if (!identityId) return 'Someone';
+    const r = this.store.one<{ nickname: string | null; display_name: string | null; handle: string | null; person_id: string | null }>(
+      'SELECT nickname, display_name, handle, person_id FROM identity WHERE id = ?',
+      identityId,
+    );
+    if (!r) return 'Someone';
+    if (r.person_id) {
+      const p = this.store.one<{ name: string; nickname: string | null }>('SELECT name, nickname FROM person WHERE id = ?', r.person_id);
+      if (p?.nickname || p?.name) return p.nickname || p.name;
+    }
+    return r.nickname || r.display_name || r.handle || 'Someone';
+  }
+
+  private dropFilesIfUnused(ids: string[]) {
+    if (!ids.length) return;
+    const held = this.heldUploads();
+    const unused = ids.filter((id) => !held.has(id));
+    if (unused.length) this.d.dropFiles(unused);
   }
 
   private row(id: string): Row | null {
@@ -300,7 +971,11 @@ export class SendLater {
 }
 
 function view(r: Row): P.ScheduledSendView {
-  return {
+  const trigger = parseJson<P.ScheduledTrigger>(r.trigger_json);
+  const repeat = parseJson<P.ScheduledRepeat>(r.repeat_json);
+  const conditions = parseJson<P.ScheduledCondition[]>(r.conditions_json);
+  const stopOn = parseJson<P.ScheduledStop[]>(r.stop_on_json);
+  const out: P.ScheduledSendView = {
     id: r.id,
     where: 'hub',
     conversationId: r.conversation_id,
@@ -316,6 +991,16 @@ function view(r: Row): P.ScheduledSendView {
     createdAt: r.created_at,
     messageId: r.message_id ?? null,
   };
+  if (trigger && trigger.kind !== 'time') out.trigger = trigger;
+  if (repeat) out.repeat = repeat;
+  if (conditions?.length) out.conditions = conditions;
+  if (stopOn?.length) out.stopOn = stopOn;
+  if (r.on_miss) out.onMiss = r.on_miss;
+  if (r.confirm === 1) out.confirm = true;
+  if (r.expires_at !== null && r.expires_at !== undefined) out.expiresAt = r.expires_at;
+  if (r.sent_count > 0) out.sentCount = r.sent_count;
+  if (r.last_sent_at !== null && r.last_sent_at !== undefined) out.lastSentAt = r.last_sent_at;
+  return out;
 }
 
 /** "40 minutes", "3 hours", "2 days". */

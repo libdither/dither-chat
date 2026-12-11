@@ -18,7 +18,39 @@ import type { Store } from './store.ts';
 
 type Row = Record<string, any>;
 
+const GRAPH_TTL_MS = 5 * 60_000;
+const GRAPH_CACHE = new WeakMap<Store, { key: string; at: number; value: P.PeopleGraph }>();
+
+function graphCacheKey(s: Store): string {
+  const db = s.db;
+  const members = s.recordsMembers() ? 1 : 0;
+  const voice = voiceLogged(db) ? 1 : 0;
+  const r = db
+    .query(
+      `SELECT
+         (SELECT COUNT(*) FROM person) AS pc,
+         (SELECT COUNT(*) FROM account) AS ac,
+         (SELECT COALESCE(MAX(rowid), 0) FROM space) AS sr,
+         (SELECT COALESCE(MAX(rowid), 0) FROM space_edge) AS ser,
+         (SELECT COALESCE(MAX(rowid), 0) FROM conversation) AS cr,
+         (SELECT COUNT(*) FROM person_link) AS plc,
+         (SELECT COALESCE(SUM(total), 0) FROM member_coverage) AS mcs`,
+    )
+    .get() as Row;
+  return `${s.personMergeRev}|${members}|${voice}|${r.pc}|${r.ac}|${r.sr}|${r.ser}|${r.cr}|${r.plc}|${r.mcs}`;
+}
+
 export function peopleGraph(s: Store): P.PeopleGraph {
+  const now = Date.now();
+  const key = graphCacheKey(s);
+  const hit = GRAPH_CACHE.get(s);
+  if (hit && hit.key === key && now - hit.at < GRAPH_TTL_MS) return hit.value;
+  const value = computePeopleGraph(s);
+  GRAPH_CACHE.set(s, { key, at: now, value });
+  return value;
+}
+
+function computePeopleGraph(s: Store): P.PeopleGraph {
   const db = s.db;
   const members = s.recordsMembers();
   const accounts = db.query('SELECT id, self_identity FROM account ORDER BY position, created_at').all() as Row[];
@@ -210,7 +242,7 @@ export function communities(db: Store['db']) {
 }
 
 /** You: your person's name and picture, else your first account's. */
-function meOf(s: Store, accounts: Row[]): P.PeopleGraph['me'] {
+export function meOf(s: Store, accounts: Row[]): P.PeopleGraph['me'] {
   const p = s.db.query('SELECT name, avatar_url FROM person WHERE is_self = 1 ORDER BY created_at LIMIT 1').get() as Row | null;
   const ids = accounts.map((a) => a.self_identity).filter(Boolean);
   // Your own identities, one with a picture first.

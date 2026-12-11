@@ -77,6 +77,8 @@ interface SendQueueDeps {
 
 /** Sent ones stay in the list this long, so a device shows two ticks until the message itself comes. */
 const SENT_SHOWN_MS = 2 * 60_000;
+/** Settled (`sent` / `cancelled`) rows older than this are pruned periodically so `send_queue` stays bounded. */
+const PRUNE_KEEP_MS = 14 * 86_400_000;
 /** How often sends whose files are coming are looked at, for a cut or an expiry. */
 const FILES_TICK_MS = 10_000;
 /** The longest a send waits for its files. Then it fails, and you see why. */
@@ -99,16 +101,24 @@ export class SendQueue {
   private waiters = new Set<() => void>();
   private stopped = false;
   private filesTimer: unknown = null;
+  private lastSeq = 0;
 
   constructor(
     private store: Store,
     private d: SendQueueDeps,
   ) {
     this.clock = d.clock ?? realClock;
+    this.lastSeq = ((store.db.query('SELECT MAX(seq) AS n FROM send_queue').get() as Row | null)?.n as number | null) ?? 0;
     // Cut off mid-send by a restart: it may be out, so it is in doubt and waits for you.
     store.db
       .query(`UPDATE send_queue SET state = 'unsure', error = ?, updated_at = ? WHERE state = 'sending'`)
       .run('The hub restarted while sending it. It may have been sent: look in the chat before sending it again.', this.clock.now());
+  }
+
+  /** Deletes old settled (`sent` / `cancelled`) rows using `send_queue_state` so the table never grows unboundedly. */
+  prune(now = this.clock.now(), keepMs = PRUNE_KEEP_MS): number {
+    const cutoff = now - keepMs;
+    return this.db.query(`DELETE FROM send_queue WHERE state IN ('sent', 'cancelled') AND updated_at < ?`).run(cutoff).changes;
   }
 
   /** Picks up what waits: queued rows go, countdowns carry on. */
@@ -628,7 +638,9 @@ export class SendQueue {
   // ------------------------------------------------------------------ rows
 
   private nextSeq(): number {
-    return ((this.db.query('SELECT MAX(seq) AS n FROM send_queue').get() as Row).n ?? 0) + 1;
+    const cur = ((this.db.query('SELECT MAX(seq) AS n FROM send_queue').get() as Row).n ?? 0) as number;
+    this.lastSeq = Math.max(this.lastSeq, cur) + 1;
+    return this.lastSeq;
   }
 
   private row(clientId: string): Row | null {

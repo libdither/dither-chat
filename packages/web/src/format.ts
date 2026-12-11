@@ -174,3 +174,22 @@ export function initials(name: string): string {
     .join('')
     .toUpperCase();
 }
+
+interface CallDisplay {
+  /** Body without the leading phone/video emoji, ready to show beside an SVG icon. */
+  text: string;
+  video: boolean;
+  /** Missed, declined, busy, or unanswered: tinted as a warning. */
+  missed: boolean;
+  /** True when the wording already says who started or which way the call went. */
+  explicit: boolean;
+}
+
+/** Parse a `kind: 'call'` message body from any network for compact call rows in timelines and profiles. */
+export function callDisplay(body: string): CallDisplay {
+  const video = /^📹|\bvideo\b/i.test(body);
+  const missed = /\b(missed|declined|no answer|busy)\b/i.test(body);
+  const text = body.replace(/^(?:📞|📹)\s*/u, '').trim() || (video ? 'Video call' : 'Call');
+  const explicit = /^(incoming|outgoing|missed|declined|calling\b)|\b(started a|no answer|answered on another device)\b/i.test(text);
+  return { text, video, missed, explicit };
+}

@@ -78,10 +78,11 @@
  * --only=in-thread,composer runs just those parts of the plain run (phone, desktop, classification, filing, html,
  * search, in-thread, composer), in the run's own order: for working on one part. A change is checked with the whole run.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { launch } from './browser.ts';
+import { startDemoHub } from './demo-harness.ts';
 
 const args = process.argv.slice(2);
 const withHtml = args.includes('--html');
@@ -90,35 +91,13 @@ const protonRun = args.includes('--proton');
 const gmailRun = args.includes('--gmail');
 const PARTS = ['phone', 'desktop', 'classification', 'filing', 'html', 'search', 'in-thread', 'composer'] as const;
 const only = args.find((a) => a.startsWith('--only='))?.slice(7).split(',');
-const plain = args.filter((a) => !a.startsWith('--'));
+const plain = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--web');
 for (const o of only ?? []) if (!(PARTS as readonly string[]).includes(o)) throw new Error(`--only: no part "${o}" (${PARTS.join(', ')})`);
 /** A demo hub of its own when no address is given: a free port, a throwaway data dir, the mail the flags ask for. */
-const own = /^https?:/.test(plain[0] ?? '') ? null : await ownHub();
+const seeded = { ...(bigRun && { DITHER_DEMO_MAIL_BIG: '1' }), ...(protonRun && { DITHER_DEMO_MAIL_PROTON: '1' }), ...(gmailRun && { DITHER_DEMO_MAIL_GMAIL: '1' }) };
+const own = /^https?:/.test(plain[0] ?? '') ? null : await startDemoHub({ prefix: 'dither-mail-hub-', env: seeded });
 const base = own?.url ?? plain[0]!;
 const shots = own ? plain[0] : plain[1];
-async function ownHub() {
-  const data = mkdtempSync(join(tmpdir(), 'dither-mail-hub-'));
-  const s = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const port = s.port;
-  s.stop(true);
-  const web = process.env.DITHER_WEB_DIST ? ['--web', process.env.DITHER_WEB_DIST] : [];
-  const seeded = { ...(bigRun && { DITHER_DEMO_MAIL_BIG: '1' }), ...(protonRun && { DITHER_DEMO_MAIL_PROTON: '1' }), ...(gmailRun && { DITHER_DEMO_MAIL_GMAIL: '1' }) };
-  const proc = Bun.spawn(['bun', 'packages/hub/src/main.ts', '--demo', '--data', data, '--port', String(port), '--host', '127.0.0.1', ...web], {
-    cwd: resolve(import.meta.dir, '..'),
-    env: { ...process.env, DITHER_CALENDAR_URL: 'off', DITHER_DEMO_CHATTER: '0', ...seeded },
-    stdout: 'ignore',
-    stderr: 'inherit',
-  });
-  // A run that throws on its way (the demo mail not as seeded, a page that never gets there) leaves no hub behind.
-  process.on('exit', () => proc.kill());
-  const url = `http://127.0.0.1:${port}`;
-  const end = Date.now() + 60_000;
-  while (!(await fetch(`${url}/api/health`).then((r) => r.ok, () => false))) {
-    if (Date.now() > end || proc.exitCode !== null) throw new Error('the demo hub did not answer');
-    await Bun.sleep(200);
-  }
-  return { url, stop: async () => (proc.kill(), await proc.exited, rmSync(data, { recursive: true, force: true })) };
-}
 /** Whether the plain run does this part: all of them, unless --only names some. */
 const runs = (part: (typeof PARTS)[number]) => !only || only.includes(part);
 if (shots) mkdirSync(shots, { recursive: true });
@@ -198,6 +177,9 @@ const holds = (expr: string, ms = 15000) => page.until(expr, ms).then(
   () => true,
   () => false,
 );
+/** Waits until an iframe's document has finished loading (`readyState === 'complete'`) and `body` holds for it (`d`). */
+const frameReady = (sel: string, body: string, ms = 15000) =>
+  holds(`(() => { const d = document.querySelector(${JSON.stringify(sel)})?.contentDocument; return !!d && d.readyState === 'complete' && (${body}); })()`, ms);
 /**
  * Before going somewhere: a menu, sheet or dialog is a layer with a history entry of its own, and closing it steps back
  * off that entry a moment later (phone.ts pushLayer). Going somewhere before that step lands crosses it: the address
@@ -267,7 +249,7 @@ async function settles<T>(get: () => Promise<T>, ok: (v: T) => boolean, ms = 150
   }
 }
 
-// ------------------------------------------------------------------ layout (as verify-phone.ts)
+// ------------------------------------------------------------------ layout (as scripts/manual/verify-phone.ts)
 
 // Rows meant to scroll sideways: on a phone the editor's bar is one (its view switch stays at its end).
 const SIDEWAYS = '.level-picker, .ident-chips, .composer-files, .sheet-quick, pre, code, .log-view, .detail-dump, .lv-screen, .mail-chips, .me-bar';
@@ -350,7 +332,7 @@ async function phone(themeName: string, first: boolean) {
   // The rail's Mail entry is gone: mail is in the Inbox, under its Mail filter (docs/mail.md "Mail as chats").
   await page.until(`!!document.querySelector('.sidebar .mail-list-chips') && document.querySelectorAll('.sidebar .row[data-row]').length >= 3`, 15000);
   // The Mail filter's Inbox: Sam's chat (his mail is in it) and the lease thread (more people, a chat of its own), and
-  // none of the newsletters, which Updates holds. Ranking them is the Inbox's (verify-inbox.ts), not mail's. The list
+  // none of the newsletters, which Updates holds. Ranking them is the Inbox's, not mail's. The list
   // fills in as the hub's pages land, so this waits for both rows.
   const bulk = new Set(updateThreads.map((t) => t.id));
   const rows = await settles(inboxRows, (r) => r.includes(`person:${samRoute.personId}`) && r.includes(lease.id));
@@ -545,9 +527,13 @@ async function press(key: string, code: string, vk: number, modifiers = 0) {
  * quote (`start`), or wherever the editor left its caret (`caret`).
  */
 async function typeBody(text: string, where: 'all' | 'start' | 'caret' = 'all') {
-  await page.eval(`(() => { const d = document.querySelector('.me-rich-doc'); d.focus(); ${where === 'all' ? "document.execCommand('selectAll');" : where === 'start' ? "getSelection().collapse(d.querySelector('p') ?? d, 0);" : ''} })()`);
-  if (where === 'all') await press('Delete', 'Delete', 46);
-  await page.send('Input.insertText', { text });
+  await page.eval(`(() => { const d = document.querySelector('.me-rich-doc'); d.focus(); ${where === 'start' ? "getSelection().collapse(d.querySelector('p') ?? d, 0);" : ''} })()`);
+  if (where === 'all') {
+    // Ctrl+A updates ProseMirror's own selection synchronously before Delete (execCommand('selectAll') waits on selectionchange).
+    await press('a', 'KeyA', 65, 2);
+    await press('Delete', 'Delete', 46);
+  }
+  if (text) await page.send('Input.insertText', { text });
 }
 /** The text "Here they are." with `word` selected (ProseMirror follows the page's selection). */
 const selectWord = (word: string) =>
@@ -932,7 +918,7 @@ async function composerDesktop(themeName: string, full: boolean) {
   check(`${tag}: the Markdown view says it as Markdown, drawn as it will look`, md.replace(/\*\*/g, '') === 'Here they are.' && (await page.eval(`document.querySelector('.me-markdown .md-strong')?.textContent.replace(/\\*/g, '') ?? ''`)) === 'they', md);
   await shot(`mail-${tag.replace(/ /g, '-')}-markdown`);
   await click(await at('.me-mode', `el => el.textContent === 'HTML'`));
-  await holds(`document.querySelector('.me-html-preview iframe')?.contentDocument?.querySelector('strong')?.textContent === 'they'`);
+  await frameReady('.me-html-preview iframe', `d.querySelector('strong')?.textContent === 'they'`);
   check(`${tag}: the HTML view shows the HTML and the mail as it arrives`, (await page.eval(`document.querySelector('.me-html .cm-content')?.textContent ?? ''`)).includes('<strong>they</strong>') && (await page.eval(`document.querySelector('.me-html-preview iframe')?.contentDocument?.querySelector('strong')?.textContent ?? ''`)) === 'they');
   check(`${tag}: no sideways overflow: the HTML view`, !(await overflow()).length, await overflow());
   await shot(`mail-${tag.replace(/ /g, '-')}-html`);
@@ -969,7 +955,7 @@ async function composerDesktop(themeName: string, full: boolean) {
   await holds(`!!document.querySelector('.me-rich-doc table')`);
   await page.send('Input.insertText', { text: 'Day' });
   await click(await at('.me-mode', `el => el.textContent === 'HTML'`));
-  await holds(`!!document.querySelector('.me-html-preview iframe')?.contentDocument?.querySelector('th')`);
+  await frameReady('.me-html-preview iframe', `!!d.querySelector('th')`);
   const cell = await page.eval<{ th: string; border: string }>(`(() => { const d = document.querySelector('.me-html-preview iframe')?.contentDocument; const td = d?.querySelector('td'); return { th: d?.querySelector('th')?.textContent ?? '', border: td ? getComputedStyle(td).borderTopWidth + ' ' + getComputedStyle(td).borderTopStyle : '' }; })()`);
   check(`${tag}: a table goes with its lines`, cell.th.trim() === 'Day' && cell.border === '1px solid', cell);
   await shot(`mail-${tag.replace(/ /g, '-')}-table`);
@@ -1050,7 +1036,7 @@ async function leftAsLeft(tag: string) {
   await reply();
   check(`${tag}: a reply starts with its quote`, await holds(`!!document.querySelector('.me-rich-doc blockquote, .me-island')`));
   await typeBody('');
-  await holds(`!document.querySelector('.me-rich-doc blockquote, .me-island') && !!document.querySelector('.mc-quote-add')`);
+  check(`${tag}: emptying removes the quote`, await holds(`!document.querySelector('.me-rich-doc blockquote, .me-island') && !!document.querySelector('.mc-quote-add')`));
   // Its chat is open beside the list, so it opened in the box's place: there ✕ is "Back to the box".
   await click(await at('.mc-head .icon-btn', `el => /^(Close|Back to the box)/.test(el.getAttribute('aria-label') ?? '')`));
   await holds(`!document.querySelector('.mc-layer')`);
@@ -1103,7 +1089,9 @@ async function forwardWithPictures(tag: string) {
   await page.until(`!!document.querySelector(${JSON.stringify(`${card} .msg-body`)})`, 5000);
   await openMenuOn(`${card} .msg-body`);
   await click(await menuItem('Forward'));
-  await holds(`!!document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument?.querySelector('img[data-dc-src]')`);
+  // Wait for the srcdoc load to finish (readyState === 'complete'), not just the first <img>: a large forwarded
+  // newsletter streams into the iframe DOM, so querySelector('img[data-dc-src]') can match mid-parse.
+  await frameReady('.me-island[data-kind="forward"] iframe', `!!d.querySelector('img[data-dc-src]')`);
   const isl = await page.eval<{ styled: boolean; pictures: number; trackers: number }>(`(() => { const d = document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument; return { styled: !!d?.querySelector('.card[style*="border"]'), pictures: d?.querySelectorAll('img[data-dc-src]').length ?? 0, trackers: d ? [...d.querySelectorAll('img[data-dc-src]')].filter((i) => /track|\\/o\\//.test(i.dataset.dcSrc)).length : -1 }; })()`);
   check(`${tag}: a forward keeps its layout (style sheets inlined), its pictures, and none of its trackers`, isl.styled && isl.pictures > 60 && isl.trackers === 0, isl);
   // The footer says how its pictures from the web go, in sight however long the forward is; it opens the choice.
@@ -1140,7 +1128,8 @@ async function forwardWithPictures(tag: string) {
   check(`${tag}: the footer button follows the choice and counts what goes`, embedBtn === '69 · Embed · 1 left out', embedBtn);
   await click(await at('.mc-seg-btn', `el => el.textContent === 'Leave out'`));
   const allIn = `document.querySelector('.me-island[data-kind="forward"] iframe')?.contentDocument?.querySelectorAll('img[data-dc-src]').length ?? -2`;
-  await holds(`${outIn} === ${allIn}`);
+  // The forward was put back above, starting a new srcdoc parse: wait for it to finish before comparing counts.
+  await frameReady('.me-island[data-kind="forward"] iframe', `d.querySelectorAll('img[data-dc-src]').length > 0 && d.querySelectorAll('img.dc-out').length === d.querySelectorAll('img[data-dc-src]').length`);
   const dropBtn = await page.eval<string>(`document.querySelector('.mc-pics-btn')?.textContent ?? ''`);
   const marked = { dropBtn, out: await page.eval<number>(outIn), all: await page.eval<number>(allIn) };
   check(`${tag}: Leave out marks every picture from the web, and the footer counts none going`, dropBtn === '0 · Leave out' && marked.out === marked.all && marked.all > 60, marked);
@@ -1265,21 +1254,27 @@ async function headerless(themeName: string, onPhone: boolean, first: boolean) {
   const press = onPhone ? tap : click;
   const bar = await chipRows();
   check(`${tag}: the mail lists are one row of chips`, bar.rows === 1, bar);
-  // Two platforms (plain email and Proton): the wheel turns through All mail and each, a click at a time.
-  const wheel = () => page.eval<string>(`[...document.querySelectorAll('.sidebar .scope-wheels .scope-wheel .scope-win .scope-row:not(.dim)')].map((r) => r.textContent).join(' › ')`);
+  // Two platforms (plain email and Proton): clicking the scope wheel opens its stationary popup to pick a platform.
+  const wheel = () => page.eval<string>(`[...document.querySelectorAll('.sidebar .scope-wheels .scope-wheel')].map((r) => r.textContent.trim()).join(' › ')`);
+  const pickScopeOption = async (label: string) => {
+    await press(await at('.sidebar .scope-wheel'));
+    await page.until(`document.querySelectorAll('.kit-wheel-pop .kit-opt').length >= 2`, 5000);
+    await page.eval(`(() => { const o = [...document.querySelectorAll('.kit-wheel-pop .kit-opt')].find((el) => el.textContent.trim() === ${JSON.stringify(label)}); if (!o) throw new Error('missing scope option: ' + ${JSON.stringify(label)}); o.click(); })()`);
+    await page.until(`!document.querySelector('.kit-wheel-pop')`, 5000);
+  };
   // All mail spans both accounts, so its account wheel shows too; a platform with one account needs none.
   check(`${tag}: the wheels say All mail, All accounts`, (await wheel()) === 'All mail › All accounts', await wheel());
-  await press(await at('.sidebar .scope-wheel'));
+  await pickScopeOption('Email');
   await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:k.email'))})`);
-  check(`${tag}: a click turns it to the next platform`, (await wheel()) === 'Email', await wheel());
-  await press(await at('.sidebar .scope-wheel'));
+  check(`${tag}: picking Email switches to that platform`, (await wheel()) === 'Email', await wheel());
+  await pickScopeOption('Proton');
   await page.until(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:k.proton'))})`, 5000);
   await page.until(`[...document.querySelectorAll('.sidebar .mail-row[data-thread]')].some((r) => r.textContent.includes('Found your scarf'))`, 10000);
-  check(`${tag}: and the next, whose mail only shows`, (await wheel()) === 'Proton' && !(await rows()).some((r) => r.includes('Dinner')), await wheel());
+  check(`${tag}: and Proton, whose mail only shows`, (await wheel()) === 'Proton' && !(await rows()).some((r) => r.includes('Dinner')), await wheel());
   await shot(`mail-${onPhone ? 'phone' : 'desktop'}-${themeName}-one-account`);
-  await press(await at('.sidebar .scope-wheel'));
+  await pickScopeOption('All mail');
   await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:*'))})`);
-  check(`${tag}: and round to All mail`, (await wheel()) === 'All mail › All accounts', await wheel());
+  check(`${tag}: and back to All mail`, (await wheel()) === 'All mail › All accounts', await wheel());
 
   // A right-click (a long press on a phone) opens the account menu, which says what the rows' dots are.
   await openMenuOn('.sidebar .scope-wheel');

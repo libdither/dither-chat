@@ -17,6 +17,7 @@ import { openPalette } from './Palette.tsx';
 import { HistoryCard } from './HistoryCard.tsx';
 import { retention, setShowIn } from '../history.ts';
 import { Icon } from './icons.tsx';
+import { Picker } from './kit/index.ts';
 import { conversationMenu, spaceMenu } from './menus.tsx';
 import { Action, Card, Columns, Facts, Hero, ProfilePage, Tag, viewPicture } from './ProfileShell.tsx';
 import { openConv } from '../opening.ts';
@@ -35,6 +36,7 @@ import { useModeration } from './ModerationLazy.tsx';
 import { usePictureEditor } from './PictureEditorLazy.tsx';
 import type { PictureStart, PictureTarget } from './PictureEditor.tsx';
 import { MentionFinds } from './MentionFinds.tsx';
+import './Profile.css';
 
 /** "Seen 12 of 1,287 listed (1%) · 214 online": honest about how little that may be. */
 function coverageText(c: P.MemberCoverageView): string {
@@ -250,20 +252,19 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
       )}
 
       <Card title="Notifications" icon="bell">
-        <label class="pf-level">
-          <select class="select" value={ruleOf ?? ''} onChange={(e) => setRule(kind, id, ((e.target as HTMLSelectElement).value || null) as P.RuleLevel | null)}>
-            {/* A rule from before the tiers: shown as what is set, and any of the others replaces it. */}
-            {ruleOf === 'mentions' && (
-              <option value="mentions" disabled>
-                {OLDER_RULE}
-              </option>
-            )}
-            <option value="">{AUTOMATIC}</option>
-            {RULE_LEVELS.map((l) => (
-              <option value={l}>{RULE_LABEL[l]}</option>
-            ))}
-          </select>
-        </label>
+        <div class="pf-level">
+          <Picker
+            aria-label="Notification rule"
+            title="Notification rule"
+            value={ruleOf ?? ''}
+            onChange={(v) => setRule(kind, id, (v || null) as P.RuleLevel | null)}
+            options={[
+              ...(ruleOf === 'mentions' ? [{ value: 'mentions', label: OLDER_RULE, disabled: true }] : []),
+              { value: '', label: AUTOMATIC },
+              ...RULE_LEVELS.map((l) => ({ value: l, label: RULE_LABEL[l] })),
+            ]}
+          />
+        </div>
         <p class="pf-hint">
           {ruleHelp(ruleOf)}.{!ruleOf && eff ? ` Now: ${heldHere(eff)}.` : ''}
         </p>
@@ -276,7 +277,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
       {conv && retention.value.adversarial && <KeptHere conversationId={conv.id} />}
 
       {conv && conv.shape === 'group' && view && view.blocked !== undefined && GroupBlock && (
-        <GroupBlock conversationId={conv.id} network={network} blocked={view.blocked} onDone={() => void api<P.AboutView>(`/api/conversations/${conv.id}/about${view.accountId ? `?account=${encodeURIComponent(view.accountId)}` : ''}`).then(replace)} />
+        <GroupBlock conversationId={conv.id} network={network} blocked={view.blocked} onDone={() => void api<P.AboutView>(`/api/conversations/${conv.id}/about?fresh=1${view.accountId ? `&account=${encodeURIComponent(view.accountId)}` : ''}`).then(replace)} />
       )}
 
       {conv && view?.thread && tp && <tp.ThreadCard c={conv} view={view} onDone={replace} />}
@@ -357,13 +358,19 @@ function KeptHere({ conversationId }: { conversationId: string }) {
   const label = (v: 'shown' | 'hidden') => (v === 'shown' ? 'Shown' : 'Hidden');
   return (
     <Card title="Kept messages" icon="clock">
-      <label class="pf-level">
-        <select class="select" value={own ?? ''} onChange={(e) => void setShowIn(conversationId, ((e.target as HTMLSelectElement).value || null) as 'shown' | 'hidden' | null)}>
-          <option value="">Default ({label(r.show)})</option>
-          <option value="shown">Shown</option>
-          <option value="hidden">Hidden</option>
-        </select>
-      </label>
+      <div class="pf-level">
+        <Picker
+          aria-label="Kept messages"
+          title="Kept messages"
+          value={own ?? ''}
+          onChange={(v) => void setShowIn(conversationId, (v || null) as 'shown' | 'hidden' | null)}
+          options={[
+            { value: '', label: `Default (${label(r.show)})` },
+            { value: 'shown', label: 'Shown' },
+            { value: 'hidden', label: 'Hidden' },
+          ]}
+        />
+      </div>
       <p class="pf-hint">Deleted and disappeared messages the hub kept in this chat. Hidden only hides them here; nothing is forgotten.</p>
     </Card>
   );

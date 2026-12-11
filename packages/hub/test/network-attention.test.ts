@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { LATE_NEWS_MS } from '@dither-chat/protocol';
 import { AboutError } from '../src/about.ts';
-import { lateNews } from '../src/latenews.ts';
+import { isFreshLive, lateNews, STALE_LIVE_MS } from '../src/latenews.ts';
 import { setNativeMute } from '../src/nativemute.ts';
 import { ReadQueue } from '../src/readqueue.ts';
 import { judgeRequest } from '../src/requestnotify.ts';
@@ -75,6 +75,16 @@ describe('mentions heard late', () => {
     expect(lateNews(ev(now, { late: undefined }), now)).toBe(false);
     expect(lateNews(ev(now + 2 * LATE_NEWS_MS), now)).toBe(false);
     expect(lateNews(ev(Number.NaN), now)).toBe(false);
+  });
+
+  test('isFreshLive drops ancient live messages while keeping recent ones and synthetic test timestamps', () => {
+    const now = Date.UTC(2026, 5, 1, 12);
+    expect(isFreshLive(now - 60_000, now)).toBe(true);
+    expect(isFreshLive(now - STALE_LIVE_MS, now)).toBe(true);
+    expect(isFreshLive(now - STALE_LIVE_MS - 1, now)).toBe(false);
+    expect(isFreshLive(Date.UTC(2024, 0, 15, 12), now)).toBe(false);
+    expect(isFreshLive(1000, now)).toBe(true);
+    expect(isFreshLive(undefined, now)).toBe(true);
   });
 });
 

@@ -4,38 +4,20 @@
  */
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { useEffect, useState } from 'preact/hooks';
 import { db, mailRev } from '../../state.ts';
 import type { MenuEntry } from '../ContextMenu.tsx';
+import { lazyChunk } from '../lazy.ts';
 import { Loading } from '../Loader.tsx';
 import { composePlace, type MailSlot } from '../../mail/place.ts';
 
 type Screens = typeof import('./screens.ts');
-let screens: Screens | null = null;
-let loading: Promise<Screens> | null = null;
+const screensChunk = lazyChunk(() => import('./screens.ts'));
 
 /** Starts loading them (the rail calls it when the pointer comes near). */
-export function preloadMail(): Promise<Screens> {
-  return (loading ??= import('./screens.ts').then(
-    (m) => (screens = m),
-    (e) => {
-      loading = null;
-      throw e;
-    },
-  ));
-}
-
-function useScreens(): { m: Screens | null; failed: boolean } {
-  const [m, setM] = useState(screens);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (!m) preloadMail().then(setM, () => setFailed(true));
-  }, []);
-  return { m, failed };
-}
+export const preloadMail = (): Promise<Screens> => screensChunk.load();
 
 export function MailSidebarLazy(p: { list: string; active?: string }) {
-  const { m } = useScreens();
+  const { mod: m } = screensChunk.use();
   return m ? (
     <m.MailSidebar {...p} />
   ) : (
@@ -45,25 +27,25 @@ export function MailSidebarLazy(p: { list: string; active?: string }) {
 
 /** A thread's filing in its chat's header (ChatMail.tsx), once mail's chunk is here. */
 export function MailThreadActionsLazy(p: { threadId: string }) {
-  const { m } = useScreens();
+  const { mod: m } = screensChunk.use();
   return m ? <m.MailThreadActions {...p} /> : null;
 }
 
 /** In a mail thread's header: "No-reply address" under the subject, or Unsubscribe with its buttons (Sender.tsx). */
 export function MailSenderLazy(p: { threadId: string; part: 'tag' | 'button' }) {
-  const { m } = useScreens();
+  const { mod: m } = screensChunk.use();
   return m ? <m.MailSender {...p} /> : null;
 }
 
 /** A mail message's star, tier and its thread's filing for its menu: none until mail's chunk is here (it loads at idle). */
-export const mailMessageExtras = (msg: P.MessageView): MenuEntry[] => screens?.mailMessageItems(msg) ?? [];
+export const mailMessageExtras = (msg: P.MessageView): MenuEntry[] => screensChunk.current()?.mailMessageItems(msg) ?? [];
 
 /** A thread's Archive and Star from a chat (ChatMail.tsx threadFiling): none until mail's chunk is here. */
-export const mailThreadFiling = (threadId: string, long: boolean): MenuEntry[] => screens?.threadFiling(threadId, long) ?? [];
+export const mailThreadFiling = (threadId: string, long: boolean): MenuEntry[] => screensChunk.current()?.threadFiling(threadId, long) ?? [];
 
 /** A mail message in a chat, opened up (ChatMail.tsx): its quote, the mail as sent (`cap`: framed in place, its height capped), or its files. */
 export function ChatMailBodyLazy(p: { m: P.MessageView; show: 'words' | 'quote' | 'sent' | 'files' | 'pictures'; words?: (text: string, quoted: boolean, blocks?: P.MailBlock[], foot?: number) => preact.JSX.Element; cap?: boolean }) {
-  const { m, failed } = useScreens();
+  const { mod: m, failed } = screensChunk.use();
   if (m) return <m.ChatMailBody {...p} />;
   return failed || p.show === 'files' || p.show === 'pictures' ? null : <Loading inline label="Loading the mail…" />;
 }
@@ -84,10 +66,7 @@ export async function sendMailFromChat(o: Parameters<typeof import('../../mail/c
 export function MailKeepLazy() {
   mailRev.value;
   const want = db.mail.access.state === 'granted' && db.mail.accounts.size > 0;
-  const [m, setM] = useState(screens);
-  useEffect(() => {
-    if (want && !m) preloadMail().then(setM, () => {});
-  }, [want]);
+  const { mod: m } = screensChunk.use(want);
   return want && m ? <m.MailKeepSection /> : null;
 }
 
@@ -131,14 +110,14 @@ export function openCompose({ floating, ...o }: Omit<ComposeOpen, 'seq'> & { flo
 
 /** The composer in a chat, in its box's place (Composer.tsx InPlaceComposer), once Mail's chunk is here. */
 export function InPlaceComposerLazy({ open }: { open: ComposeOpen }) {
-  const { m, failed } = useScreens();
+  const { mod: m, failed } = screensChunk.use();
   if (m) return <m.InPlaceComposer key={open.seq} open={open} />;
   return failed ? null : <Loading inline label="Opening the editor…" />;
 }
 
 /** "Draft" over a mail chat's box (Composer.tsx DraftPill): nothing until Mail's chunk is here. */
 export function MailDraftPillLazy(p: { place: string; threads: string[]; address?: string; Draw: (p: { title: string; onClick: () => void }) => preact.JSX.Element }) {
-  const { m } = useScreens();
+  const { mod: m } = screensChunk.use();
   return m ? <m.DraftPill {...p} /> : null;
 }
 
@@ -165,9 +144,6 @@ const outboxShows = () => [...db.mail.outbox.values()].some((o) => o.state !== '
 export function MailComposerLazy() {
   mailRev.value;
   const want = !!mailCompose.value || outboxShows() || mailDiscarded.value.length > 0;
-  const [m, setM] = useState(screens);
-  useEffect(() => {
-    if (want && !m) preloadMail().then(setM, () => {});
-  }, [want]);
+  const { mod: m } = screensChunk.use(want);
   return want && m ? <m.ComposerLayer /> : null;
 }

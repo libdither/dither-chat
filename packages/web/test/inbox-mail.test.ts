@@ -1,8 +1,8 @@
 /**
  * The one-list inbox with mail in it (docs/mail.md, slice 8): the mail rows the page makes of the hub's attention
  * (mail/model.ts mailInboxRows), ranked with the chats as one (ordering.ts), the filter on both kinds (filterKeeps),
- * and the open thread keeping its place. model.ts and inbox.ts put these together; scripts/verify-inbox.ts checks that
- * in a browser.
+ * and the open thread keeping its place. model.ts and inbox.ts put these together; scripts/verify-mail.ts checks the
+ * mail views in a browser.
  */
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';

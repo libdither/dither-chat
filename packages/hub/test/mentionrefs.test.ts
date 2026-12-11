@@ -23,8 +23,8 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const ZW = '​';
 
 describe('lowering, pure', () => {
-  const look: RefResolve = (kind, id) =>
-    ({ 'person:per_alice': { name: 'Alice Chen' }, 'person:per_bea': { nativeId: '42' }, 'identity:idn_bob': { name: 'Bob' }, 'identity:idn_cy': { nativeId: '@cy:example.org' }, 'person:per_evil': { name: 'everyone <@1> <#2> ok' } })[`${kind}:${id}`] ?? null;
+  const refs: Record<string, ReturnType<RefResolve>> = { 'person:per_alice': { name: 'Alice Chen' }, 'person:per_bea': { nativeId: '42' }, 'identity:idn_bob': { name: 'Bob' }, 'identity:idn_cy': { nativeId: '@cy:example.org' }, 'person:per_evil': { name: 'everyone <@1> <#2> ok' } };
+  const look: RefResolve = (kind, id) => refs[`${kind}:${id}`] ?? null;
 
   test('which networks send a mention as their own, and which of those notify: Google Messages writes the name and notifies nobody', () => {
     for (const n of ['discord', 'signal', 'matrix', 'whatsapp', 'telegram', 'zulip', 'x'] as const) expect([sendsMentions(n), mentionsPing(n)]).toEqual([true, true]);

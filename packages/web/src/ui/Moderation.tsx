@@ -10,10 +10,12 @@ import { modVerb, spanLabel } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import { fullTime } from '../format.ts';
 import { identityName, netName } from '../model.ts';
-import { api, db, go, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
+import { absorbIdentities, api, db, go, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
 import type { MenuEntry } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
+import { Picker } from './kit/index.ts';
 import { Card } from './ProfileShell.tsx';
+import './Moderation.css';
 
 type Kind = 'conversation' | 'space';
 type Member = NonNullable<P.AboutView['members']>['list'][number];
@@ -23,7 +25,7 @@ const placeName = (view: P.AboutView) => (view.target.kind === 'space' ? db.spac
 const who = (id: string) => db.persons.get(db.identities.get(id)?.personId ?? '')?.name ?? identityName(id);
 
 /** One action, after the owner's confirm: the About as it now stands, or the network's sentence. */
-async function act(view: P.AboutView, action: P.ModAction, question: string, done: (v: P.AboutView) => void, what: string) {
+async function act(view: P.AboutView, action: P.ModAction<P.HubId>, question: string, done: (v: P.AboutView) => void, what: string) {
   if (!confirm(question)) return;
   try {
     done(await api<P.AboutView>(`${base(view)}/moderate`, { body: { action, ...(view.accountId ? { accountId: view.accountId } : {}) } satisfies P.ModerateRequest }));
@@ -117,7 +119,7 @@ export function ModerationCard({ view, onDone }: { view: P.AboutView; onDone: (v
     setLoading(true);
     try {
       const v = await api<P.BansView>(`${base(view)}/bans${view.accountId ? `?account=${encodeURIComponent(view.accountId)}` : ''}`);
-      for (const i of v.identities) db.identities.set(i.id, i);
+      absorbIdentities(v.identities, { quietUnasked: true });
       setBans(v);
     } catch (e) {
       toast({ kind: 'error', title: 'Could not read the banned', body: (e as Error).message });
@@ -247,15 +249,16 @@ export function LeaveCard({ kind, id, name, view, onCancel }: { kind: Kind; id: 
   return (
     <Card title={`Leave ${name}`} icon="back" class="pf-leave">
       {l.needsAdmin && (
-        <label class="pf-level">
+        <div class="pf-level">
           <span>{l.warning ?? 'You are its only admin: pick who becomes admin.'}</span>
-          <select class="select" value={next} onChange={(e) => setNext((e.target as HTMLSelectElement).value)}>
-            <option value="">Who becomes admin…</option>
-            {others.map((m) => (
-              <option value={m.identityId}>{who(m.identityId)}</option>
-            ))}
-          </select>
-        </label>
+          <Picker
+            value={next}
+            onChange={setNext}
+            aria-label="Who becomes admin"
+            placeholder="Who becomes admin…"
+            options={others.map((m) => ({ value: m.identityId, label: who(m.identityId) }))}
+          />
+        </div>
       )}
       {l.canForget && (
         <label class="pf-check">

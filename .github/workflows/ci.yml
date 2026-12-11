@@ -4,16 +4,16 @@
 # dither-accounts checkout beside this one and skip here. The hub's tests also start it on databases older hubs left
 # (test/old-database.test.ts).
 # A pull request that only changes docs (*.md, docs/) or the Android app skips the work (scripts/ci-changes.ts); a push
-# to main and a manual run always run everything, but the mail check (`mail`), which runs only for a change to what mail
-# is made of, on a pull request and on main alike (the same script's MAIL list; a manual run always). The same locally: bun run typecheck, bun run test, bun run web:build,
-# bun run check:boot, bun scripts/verify-login.ts, bun scripts/verify-clear.ts, bun run check:offline,
-# bun scripts/verify-offline.ts, bun scripts/verify-loading.ts, bun scripts/verify-link.ts, bun scripts/verify-arrived.ts, bun scripts/verify-timeline-scroll.ts,
-# bun scripts/verify-presence.ts, bun scripts/verify-video.ts, bun scripts/verify-calibration.ts, bun scripts/verify-edit.ts, bun scripts/verify-sidebar-counts.ts,
-# bun scripts/verify-pictures.ts, bun scripts/verify-their-time.ts, bun scripts/verify-surfaces.ts,
-# bun scripts/verify-x-kinds.ts --web packages/web/dist,
-# bun scripts/verify-back.ts, bun scripts/verify-response.ts,
-# bun scripts/verify-memory.ts, bun scripts/verify-perf.ts --ci, bun scripts/verify-scroll-up.ts --ci,
-# bun scripts/verify-mail.ts --html.
+# to main and a manual run always run everything, including `mail`. On a pull request, `mail` runs only for a change to
+# what mail is made of (the same script's MAIL list). The same locally: bun run typecheck, bun run test,
+# bun run web:build, bun run check:boot, bun scripts/verify-login.ts, bun scripts/verify-clear.ts, bun run check:offline,
+# bun scripts/verify-offline.ts, bun scripts/verify-loading.ts, bun scripts/verify-link.ts, bun scripts/verify-arrived.ts,
+# bun scripts/verify-timeline-scroll.ts, bun scripts/verify-presence.ts, bun scripts/verify-video.ts,
+# bun scripts/verify-playing.ts, bun scripts/verify-calibration.ts, bun scripts/verify-edit.ts,
+# bun scripts/verify-sidebar-counts.ts, bun scripts/verify-pictures.ts, bun scripts/verify-their-time.ts,
+# bun scripts/verify-surfaces.ts, bun scripts/verify-x-kinds.ts --web packages/web/dist,
+# bun scripts/verify-back.ts, bun scripts/verify-response.ts, bun scripts/verify-memory.ts,
+# bun scripts/verify-perf.ts --ci, bun scripts/verify-scroll-up.ts --ci, bun scripts/verify-mail.ts --html.
 name: CI
 
 on:
@@ -55,18 +55,23 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with:
-          # HEAD^1 too: the budget tests (scripts/budgets.ts) fail a budget raised since it without a reason.
-          fetch-depth: 2
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       # No .only, retries or bare skips, and no new real-time waits in tests (scripts/check-tests.ts, docs/testing.md).
       - run: bun run check:tests
       # A component's stylesheet styles only its own classes (scripts/check-css.ts, docs/testing.md "Stylesheets").
       - run: bun run check:css
+      # UI design-system guard: zero pills, universal ui/kit pickers, no kit restyles, z-index tokens (scripts/check-ui.ts, UI_DESIGN_PRINCIPLES.md).
+      - run: bun run check:ui
       # No import cycles in a package (scripts/check-cycles.ts), no unused files or dependencies and no unlisted
       # imports (knip.json); docs/testing.md "Checks across the code".
       - run: bun run check:cycles
@@ -87,13 +92,25 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          # HEAD^1 too: check-schema-compat.ts tests forward + code-only rollback against the base commit when schema/store files change,
+          # and budgets.test.ts (scripts/budgets.ts) fails a budget raised since it without a reason.
+          fetch-depth: 2
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       # cjxl and djxl for the JPEG XL tests (hub test/jxl.test.ts), which skip without them.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libjxl-tools
       - run: bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts
+      # Real base <-> HEAD forward upgrade and code-only rollback check when hub schema/store files changed (fast-skips otherwise).
+      - run: bun run check:schema
 
   # The hub's mail-load tests on a runner of their own: 60k messages into SQLite take 20 to 30 s, as long as the rest of
   # the hub's suite on four workers.
@@ -107,6 +124,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun scripts/test-all.ts hub -- test/mail-load.test.ts
 
@@ -117,12 +140,22 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # HEAD^1 too: packages/web/test/bundle.test.ts (scripts/budgets.ts) fails a budget raised since it without a reason.
+          fetch-depth: 2
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun scripts/test-all.ts --except hub
 
+  # Builds packages/web/dist once and shares it with boot, back, memory and mail so they do not each rebuild it.
   web:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -133,17 +166,32 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun run web:build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: packages/web/dist
+          retention-days: 1
 
-  # The built web app in the runner's Google Chrome against a demo hub, at a desktop's and a phone's size: fails on a
-  # page error, a console.error, a failed request or no service worker (scripts/check-boot.ts). Then the sign-in screen,
-  # and the start with the hub out of reach right after a deploy (scripts/check-offline.ts).
+  # The built web app in the runner's Google Chrome against demo hubs, split into three balanced parallel shards
+  # (~2.5 min each instead of ~8 min serially): shard 1 covers boot/login/offline/updates/links/arrived, shard 2 covers
+  # overflow/loading/timeline/presence/calibration/edit/x-kinds, shard 3 covers pictures/video/playing/their-time/sidebar/surfaces.
   boot:
-    needs: changes
+    needs: [changes, web]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       # A fresh runner's first browser start reads its 670 MB from a cold disk (11 to 35 s, then half a second): read
       # them in the background while the rest installs. scripts/browser.ts waits up to 90 s for it either way.
@@ -152,73 +200,118 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - run: bun run check:boot
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: packages/web/dist
+
+      # --- Shard 1: boot, login, clears, offline, updates, links, arrived (~150 s) ---
+      # Desktop and phone boot against a demo hub: fails on a page error, console.error, failed request or no service worker.
+      - if: matrix.shard == 1
+        run: bun scripts/check-boot.ts --web packages/web/dist
       # The sign-in screen on a cold start, clicked and typed into, against a hub behind the login (docs/login.md).
-      - run: bun run web:build && bun scripts/verify-login.ts
+      - if: matrix.shard == 1
+        run: bun scripts/verify-login.ts
       # A notification closes once its chat is read, here or on another device, pushes delivered to the service worker
       # over DevTools (docs/notifications.md, "Read elsewhere, gone here").
-      - run: bun scripts/verify-clear.ts
+      - if: matrix.shard == 1
+        run: bun scripts/verify-clear.ts
       # The first start after a deploy with the hub out of reach: from the snapshot, every file from the service worker's
       # cache, and a start that could not load comes back by itself once the hub does.
-      - run: bun scripts/check-offline.ts --web packages/web/dist
-      # No page scrolls sideways: the demo world's pages at four sizes, each text from the hub made longer in turn
-      # (docs/testing.md, "Sideways overflow").
-      - run: bun scripts/check-overflow.ts --web packages/web/dist
+      - if: matrix.shard == 1
+        run: bun scripts/check-offline.ts --web packages/web/dist
+      # Live PWA updates across web-alone hot-swaps (POST /api/web -> webBuild), stale lazy chunks, multi-window
+      # coordination, and a real hub restart deploy (docs/deploy.md).
+      - if: matrix.shard == 1
+        run: bun scripts/verify-update.ts --web packages/web/dist
       # The hub out of reach (docs/sync.md, "Quiet"), on the same build: a demo hub stopped and started again, the amber
       # orb and its popover on a phone and a computer, the line over the message box, a send that waits and goes out once.
-      - run: bun scripts/verify-offline.ts
-      # What the app says while it loads (docs/sync.md, "What the inbox says", "Opening a chat"): a chat opening with
-      # Discord or the hub held slow, a hub restarting and gone beside "Inbox", and a first start's orb filling.
-      - run: bun scripts/verify-loading.ts
+      - if: matrix.shard == 1
+        run: bun scripts/verify-offline.ts
       # The app over a bad link, through a TCP proxy the check steers (docs/sync.md, "A bad link"): a socket that goes
       # silent, a catch-up that hangs, every connection dying at once, a link that flaps, and a probe behind a slow link
       # filled by a download.
-      - run: bun scripts/verify-link.ts
+      - if: matrix.shard == 1
+        run: bun scripts/verify-link.ts
       # A push's copy of its message, kept by the service worker with the hub gone, shown by the next start and replaced
       # once the hub answers (docs/notifications.md, "A copy in the push").
-      - run: bun scripts/verify-arrived.ts
+      - if: matrix.shard == 1
+        run: bun scripts/verify-arrived.ts
+
+      # --- Shard 2: overflow, loading, timeline scroll, presence, calibration, edit, X kinds (~155 s) ---
+      # No page scrolls sideways: the demo world's pages at four sizes, each text from the hub made longer in turn
+      # (docs/testing.md, "Sideways overflow").
+      - if: matrix.shard == 2
+        run: bun scripts/check-overflow.ts --web packages/web/dist
+      # What the app says while it loads (docs/sync.md, "What the inbox says", "Opening a chat"): a chat opening with
+      # Discord or the hub held slow, a hub restarting and gone beside "Inbox", and a first start's orb filling.
+      - if: matrix.shard == 2
+        run: bun scripts/verify-loading.ts
       # A message coming in at the newest end is shown, and a reply's quote line points at and goes to its message
       # (docs/chats.md, "Following the newest").
-      - run: bun scripts/verify-timeline-scroll.ts
+      - if: matrix.shard == 2
+        run: bun scripts/verify-timeline-scroll.ts
       # Status dots drawn on each place, in the dark and light themes, from the demo world's presence
       # (docs/profile.md, "Status dots").
-      - run: bun scripts/verify-presence.ts
-      # The video player with a mouse, keys and a finger: play, pause, seek, mute, full screen and back out of it
-      # (docs/media-kinds.md, "Videos").
-      - run: bun scripts/verify-video.ts
-      # A voice message or sound file plays on after you leave its chat, in the app's one player, with the playing bar
-      # on a computer and a phone (docs/media-kinds.md, "Playing on after leaving a chat").
-      - run: bun scripts/verify-playing.ts
+      - if: matrix.shard == 2
+        run: bun scripts/verify-presence.ts
       # Notification calibration: the inbox's quiet row, the page drawing each notification again where it was seen,
       # and an answer reaching the hub (docs/notifications.md, "Check-ins").
-      - run: bun scripts/verify-calibration.ts
+      - if: matrix.shard == 2
+        run: bun scripts/verify-calibration.ts
       # Editing a message you sent: Enter changes it and sends nothing new, from its chat, from a person's page and from
       # another of their routes, and Esc ends the edit (docs/chats.md, "Where a message goes").
-      - run: bun scripts/verify-edit.ts
-      # A server's sidebar follows a read or Mark Unread made on another device: the topic's row and its channel's count
-      # (docs/servers.md "Threads under a channel").
-      - run: bun scripts/verify-sidebar-counts.ts
-      # Their time beside yours, and their usual day on a card by it: guessed and stated clocks, Escape, back, a zone
-      # set by hand, a phone's tap (docs/profile.md, "Their time").
-      - run: bun scripts/verify-their-time.ts
-      # Sending a photo: made progressive in the browser, uploaded by quality with the tile showing the hub's copy, a
-      # send the hub holds while it uploads, and the hub sending it as far as it came after the phone's link is cut
-      # (docs/uploads.md, "Pictures that sharpen" and "A send the hub holds"). About two minutes: the hub's shortest wait.
-      - run: bun scripts/verify-pictures.ts
-      # A message and a channel shown in the account's own app, and an app inside that client joined and played through
-      # the part of its screen the page cuts out, against a stand-in client that keeps the presses it gets
-      # (docs/surfaces.md).
-      - run: bun scripts/verify-surfaces.ts
+      - if: matrix.shard == 2
+        run: bun scripts/verify-edit.ts
       # What a post can hold beyond words and pictures (a video played in place, a GIF, a warning, link cards, a poll
       # voted in, a Community Note, a bookmark, an Article), the composer's poll, and a group chat on X with posts
       # shared into it, calls and notices, on a computer and a phone (docs/feed.md, "What a post can hold").
-      - run: bun scripts/verify-x-kinds.ts --web packages/web/dist
+      - if: matrix.shard == 2
+        run: bun scripts/verify-x-kinds.ts --web packages/web/dist
+
+      # --- Shard 3: pictures, video, playing, their-time, sidebar counts, surfaces (~160 s) ---
+      # Sending a photo: made progressive in the browser, uploaded by quality with the tile showing the hub's copy, a
+      # send the hub holds while it uploads, and the hub sending it as far as it came after the phone's link is cut
+      # (docs/uploads.md, "Pictures that sharpen" and "A send the hub holds"). About two minutes: the hub's shortest wait.
+      - if: matrix.shard == 3
+        run: bun scripts/verify-pictures.ts
+      # The video player with a mouse, keys and a finger: play, pause, seek, mute, full screen and back out of it
+      # (docs/media-kinds.md, "Videos").
+      - if: matrix.shard == 3
+        run: bun scripts/verify-video.ts
+      # A voice message or sound file plays on after you leave its chat, in the app's one player, with the playing bar
+      # on a computer and a phone (docs/media-kinds.md, "Playing on after leaving a chat").
+      - if: matrix.shard == 3
+        run: bun scripts/verify-playing.ts
+      # Their time beside yours, and their usual day on a card by it: guessed and stated clocks, Escape, back, a zone
+      # set by hand, a phone's tap (docs/profile.md, "Their time").
+      - if: matrix.shard == 3
+        run: bun scripts/verify-their-time.ts
+      # A server's sidebar follows a read or Mark Unread made on another device: the topic's row and its channel's count
+      # (docs/servers.md "Threads under a channel").
+      - if: matrix.shard == 3
+        run: bun scripts/verify-sidebar-counts.ts
+      # A message and a channel shown in the account's own app, and an app inside that client joined and played through
+      # the part of its screen the page cuts out, against a stand-in client that keeps the presses it gets
+      # (docs/surfaces.md).
+      - if: matrix.shard == 3
+        run: bun scripts/verify-surfaces.ts
+      # In-call camera and video window on a phone: multi-route DM (PersonChat), #/people/<id>, layout menu, camera flip,
+      # page full-screen fallback, and inset drag without pager conflict (docs/calls.md "The video window").
+      - if: matrix.shard == 3
+        run: bun scripts/verify-call-phone.ts --web packages/web/dist
 
   # Back from every kind of page and layer, by Escape and the browser's back, on a computer and a phone, against a demo
   # hub of its own (scripts/verify-back.ts, docs/desktop.md "Escape and back").
   back:
-    needs: changes
+    needs: [changes, web]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -228,13 +321,24 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - run: bun run web:build && bun scripts/verify-back.ts
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: packages/web/dist
+      - run: bun scripts/verify-back.ts
 
   # Every control on each kind of page clicked in turn, against a demo hub on a tenth-size world: a click that draws
   # most of a list again (every message, every row) fails, unless scripts/response-known.json lists it from before.
   # Its times go in the job's summary and are never judged (scripts/verify-response.ts, docs/perf.md "Every click").
-  # The pages in four parts side by side: about four minutes each.
+  # Needs an unminified build (--minify false) so component names survive, built inside the script in parallel with
+  # seeding the world, so it does not wait on `web`. The pages in four parts side by side: about four minutes each.
   response:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -250,6 +354,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - run: bun scripts/verify-response.ts --shard ${{ matrix.shard }}/4
 
@@ -258,7 +368,7 @@ jobs:
   # round to the last. The JS heap and the hub's memory go in the job's summary, never judged (scripts/verify-memory.ts,
   # docs/perf.md "Memory").
   memory:
-    needs: changes
+    needs: [changes, web]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -268,14 +378,24 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - run: bun scripts/verify-memory.ts
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: packages/web/dist
+      - run: bun scripts/verify-memory.ts --web packages/web/dist
 
   # Load and chat switching on a tenth-size world in the runner's browser, a warm-up and then one run: renders, DOM
   # nodes and bytes against scripts/perf-baseline-ci.json; its times go in the job's summary and are never judged
   # (docs/perf.md, "In CI").
-  # The longest job, so it does not wait the 10 s or so for `changes`: it starts at once, asks the same script, and
-  # skips its steps when `changes` would skip it (then it passes, where the others read as skipped).
+  # Starts at once without waiting for `changes` or `web`, asks the same script, skips its steps when `changes` would
+  # skip it, builds packages/web/dist once and keeps the seeded world so verify-scroll-up.ts reuses both.
   perf:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -291,19 +411,28 @@ jobs:
       - id: changes
         run: bun scripts/ci-changes.ts --github
       - if: steps.changes.outputs.code == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - if: steps.changes.outputs.code == 'true'
         run: bun install --frozen-lockfile
       - if: steps.changes.outputs.code == 'true'
-        run: bun scripts/verify-perf.ts --ci
+        run: bun run web:build
       - if: steps.changes.outputs.code == 'true'
-        run: bun scripts/verify-scroll-up.ts --ci
+        run: bun scripts/verify-perf.ts --ci --web packages/web/dist --keep-world "$RUNNER_TEMP/perf-world"
+      - if: steps.changes.outputs.code == 'true'
+        run: bun scripts/verify-scroll-up.ts --ci --web packages/web/dist --world "$RUNNER_TEMP/perf-world"
 
   # Mail as chats, clicked and typed through on a phone and a computer in both themes against a demo hub of its own:
   # reading, filing, search, the full editor in a chat's place, sending, and a designed mail's frame (--html).
-  # Minutes of browser work that most changes cannot affect, so it runs only when the change can reach what it looks
-  # at: scripts/ci-changes.ts MAIL (docs/testing.md "The mail check"). It runs on main once a night whatever changed
-  # (mail-nightly.yml).
+  # Minutes of browser work that most pull requests cannot affect, so on a pull request it runs only when the change can
+  # reach what it looks at: scripts/ci-changes.ts MAIL (docs/testing.md "The mail check"). On a push to main (before
+  # auto-deploy) and on a manual run it always runs, and once a night on main with its three other worlds (mail-nightly.yml).
   mail:
-    needs: changes
+    needs: [changes, web]
     if: needs.changes.outputs.mail == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -313,8 +442,18 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - run: bun run web:build && bun scripts/verify-mail.ts --html
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: packages/web/dist
+      - run: bun scripts/verify-mail.ts --html
 
   # Branch protection requires this job by name. It passes only when every job passed, or was skipped because
   # `changes` said the pull request does not need it (`mail`: because it said the change does not reach mail). It runs

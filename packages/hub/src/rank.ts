@@ -62,6 +62,8 @@ export const FEATURES = [
   'notInteresting',
   'votedUp',
   'votedDown',
+  // Physical attention-value signal from value.ts (endorsed minutes on the latest unread message).
+  'valueEndorsed',
   // A mail thread's row (MAIL_FEATURES): 0 on every conversation's.
   'mail',
   'mailTo',
@@ -123,6 +125,7 @@ export function rankFeatures(x: ScoreInput, s: Scored, bond = 0): Features {
     notInteresting: x.level === 'drop' ? 1 : 0,
     votedUp: Math.log1p(x.votes?.up ?? 0),
     votedDown: Math.log1p(x.votes?.down ?? 0),
+    valueEndorsed: x.valueEndorsed && x.valueEndorsed > 0 ? Math.min(2, Math.log1p(x.valueEndorsed) / 3) : 0,
     ...NO_MAIL,
   };
 }
@@ -150,15 +153,19 @@ export interface MailFacts {
   known: boolean;
   /** Closeness with the sender before now, months decayed (bondAt): 0 for none. */
   bond: number;
+  /** Thread-level closeness across all known participants on the thread (chatBondAt, 0..1): 0 for none. */
+  threadBond?: number;
 }
 
-/** What the mail side knows of a thread (mail/attention.ts): the ranker adds `known` and `bond` from `person`. */
-export type MailSide = Omit<MailFacts, 'known' | 'bond'> & { person: string | null };
+/** What the mail side knows of a thread (mail/attention.ts): the ranker adds `known`, `bond` and `threadBond` from `person`/`persons`. */
+export type MailSide = Omit<MailFacts, 'known' | 'bond' | 'threadBond'> & { person: string | null; persons?: string[] };
 
 /** A mail thread's row as the model sees it: the shared features as for a chat, then mail's own. */
 export function mailRankFeatures(x: ScoreInput, s: Scored, m: MailFacts): Features {
+  const threadBond = Math.max(0, Math.min(1, m.threadBond ?? 0));
+  const bestBond = Math.max(0, m.bond, threadBond);
   return {
-    ...rankFeatures(x, s),
+    ...rankFeatures(x, s, threadBond),
     mail: 1,
     mailTo: m.addressed === 'to' ? 1 : 0,
     mailCc: m.addressed === 'cc' ? 1 : 0,
@@ -167,7 +174,7 @@ export function mailRankFeatures(x: ScoreInput, s: Scored, m: MailFacts): Featur
     mailGoogle: m.account === 'google' ? 1 : 0,
     mailProton: m.account === 'proton' ? 1 : 0,
     mailKnown: m.known ? 1 : 0,
-    mailBond: Math.log1p(Math.max(0, m.bond)) / 5,
+    mailBond: Math.log1p(bestBond) / 5,
   };
 }
 
@@ -228,7 +235,7 @@ export const LAMBDA: Record<Feature, number> = Object.fromEntries(
  * preserves owed replies, loudness affinity, and the drowning penalty instead of letting collinear click features
  * invert them.
  */
-export const FLOORED: readonly Feature[] = ['formula', 'unread', 'mentions', 'owed', 'live', 'pinged', 'direct', 'noise', 'relationship', 'bond', 'mailTo', 'mailFlagged', 'mailKnown', 'mailBond'];
+export const FLOORED: readonly Feature[] = ['formula', 'unread', 'mentions', 'owed', 'live', 'pinged', 'direct', 'noise', 'relationship', 'bond', 'valueEndorsed', 'mailTo', 'mailFlagged', 'mailKnown', 'mailBond'];
 
 /**
  * What can never count *for* a row: being a group chat, bigger group size, background unaddressed group chatter, high

@@ -6,6 +6,7 @@ import { activityInfo, deleteActivity, fetchActivity, setActivitySettings } from
 import { convTitle } from '../model.ts';
 import { api, db, metaRev, toast } from '../state.ts';
 import { Icon } from './icons.tsx';
+import { Segmented } from './kit/index.ts';
 import { Loading } from './Loader.tsx';
 
 type Learned = P.PlaceActivity & { conversationId: string };
@@ -37,13 +38,13 @@ export function ActivityLogSettings() {
       </label>
       <div class="set-rule">
         <span class="set-rule-label">Keep it for</span>
-        <div class="level-picker">
-          {RETENTION_CHOICES.map((d) => (
-            <button class={`chip-btn ${info?.settings.retentionDays === d ? 'on' : ''}`} disabled={!info} onClick={() => void setActivitySettings({ retentionDays: d }).catch(failed)}>
-              {d === 365 ? 'A year' : `${d} days`}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          aria-label="Keep activity log for"
+          disabled={!info}
+          value={info?.settings.retentionDays}
+          onChange={(retentionDays) => void setActivitySettings({ retentionDays }).catch(failed)}
+          options={RETENTION_CHOICES.map((d) => ({ value: d, label: d === 365 ? 'A year' : `${d} days` }))}
+        />
       </div>
       {!info ? (
         <Loading inline label="Loading…" />

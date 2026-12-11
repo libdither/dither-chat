@@ -9,9 +9,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hubId } from '@dither-chat/protocol/ids';
-import { activityView, closeTo, closeness } from '../src/closeness.ts';
+import { activityView, Closeness, closeTo, closeness } from '../src/closeness.ts';
 import { graphTuning, peopleGraph, setGraphTuning } from '../src/graph.ts';
+import { HubServer } from '../src/server.ts';
 import { Store } from '../src/store.ts';
+import { Triage } from '../src/triage.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'dither-closeness-'));
 let store: Store;
@@ -206,5 +208,53 @@ test('third-party @mentions, small-event co-attendance, and two-way reciprocity 
   } finally {
     s.db.close();
     rmSync(d2, { recursive: true, force: true });
+  }
+});
+
+test('Closeness.stop() terminates worker threads, rejects in-flight work, and HubServer.stop() stops closeness', async () => {
+  const d3 = mkdtempSync(join(tmpdir(), 'dither-closeness-stop-'));
+  const file = join(d3, 'hub.sqlite');
+  const s = new Store(file, (raw) => raw ?? null);
+  try {
+    // Spawn both closeness and time workers, then terminate them cleanly.
+    const c = new Closeness({ store: s, file });
+    const run = await c.get();
+    expect(run.byIdentity).toEqual({});
+    const time = await c.getTime();
+    expect(time.pairs).toEqual({});
+    c.stop();
+    // Idempotent second stop, and peek() does not respawn workers after stop().
+    c.stop();
+    expect(c.peek()).toBe(run);
+    expect((c as unknown as { closenessWorker: Worker | null; timeWorker: Worker | null }).closenessWorker).toBeNull();
+    expect((c as unknown as { closenessWorker: Worker | null; timeWorker: Worker | null }).timeWorker).toBeNull();
+
+    // Calling stop() while a fresh worker request is in flight rejects cleanly instead of hanging.
+    s.db.exec('DELETE FROM rollup_cache');
+    const c2 = new Closeness({ store: s, file });
+    const inflight = c2.get();
+    c2.stop();
+    await expect(inflight).rejects.toThrow('closeness stopped');
+
+    // HubServer.stop() delegates to this.closeness.stop() and cleans up its workers.
+    const sup = { authorize: () => null, online: () => false, command: async () => ({}) } as any;
+    const hub = new HubServer(s, sup, new Triage(s), {
+      port: 0,
+      hostname: '127.0.0.1',
+      dataDir: d3,
+      webDist: d3,
+      open: true,
+      secret: 's',
+      matches: { file, jevUrl: null, visionDir: null },
+    });
+    hub.start();
+    await hub.closeness.get();
+    expect((hub.closeness as unknown as { closenessWorker: Worker | null }).closenessWorker).not.toBeNull();
+    hub.stop();
+    expect((hub.closeness as unknown as { closenessWorker: Worker | null }).closenessWorker).toBeNull();
+    expect((hub.closeness as unknown as { timeWorker: Worker | null }).timeWorker).toBeNull();
+  } finally {
+    s.db.close();
+    rmSync(d3, { recursive: true, force: true });
   }
 });

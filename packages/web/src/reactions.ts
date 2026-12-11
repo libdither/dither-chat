@@ -6,8 +6,8 @@ import { computed, signal, type ReadonlySignal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey, NETWORK_META, REACTION_RULES } from '@dither-chat/protocol';
 import { fullTime, stamp } from './format.ts';
-import { api, changed, db, isSelfIdentity, patchMessage, pref, toast } from './state.ts';
-import { metaRev } from './versions.ts';
+import { api, db, isSelfIdentity, patchMessage, pref, recordReactionUsage, toast } from './state.ts';
+import { accountsRev, reactionScopeChanged, reactionScopeRev, reactionUsageRev } from './versions.ts';
 
 export interface Picked {
   key: string;
@@ -20,12 +20,9 @@ export const reactorsFor = signal<{ message: P.MessageView; key: string; style: 
 
 const FALLBACK_QUICK = ['👍', '❤️', '😂', '🎉', '😮', '🙏', '🔥', '👀', '🤔', '💯'];
 
-/** Moves when a reaction made here reorders `db.reactionUsage` (bumpUsage). */
-const usageRev = signal(0);
 /**
- * The quick reactions, by network, as one string: what draws them (a bar over every message) redraws when they change,
- * not with every row and message on each reaction, as `changed('shown')` did. The hub's copy comes with the bootstrap or
- * a sync, which move `metaRev`.
+ * The quick reactions, by network, as one string: what draws them (a bar over every message) redraws only when
+ * `reactionUsageRev` changes, never for rules, names, or other metadata.
  */
 const QUICK_MAX = 10;
 const quickBy = new Map<P.Network, ReadonlySignal<string>>();
@@ -37,8 +34,7 @@ export function quickReactions(network: P.Network, n = QUICK_MAX): string[] {
     quickBy.set(
       network,
       (s = computed(() => {
-        usageRev.value;
-        metaRev.value;
+        reactionUsageRev.value;
         const usage = db.reactionUsage.filter((u) => !u.emoji && !/^mxc:|^\S+:\d+$/.test(u.key));
         const here = usage.filter((u) => u.network === network).map((u) => u.key);
         const anywhere = usage.map((u) => u.key);
@@ -75,9 +71,8 @@ export function reactionContext(conversationId: string): Promise<P.ReactionConte
   const drawn = scopeOf(hit?.known);
   value.then((v) => {
     entry.known = v;
-    // The messages redraw only when what their reaction row offers changes (reactionScope); the picker asks for
-    // the context itself. So a conversation already in memory is not drawn twice as it opens.
-    if (scopeOf(v) !== drawn) changed('shown');
+    // Only this conversation's reaction controls redraw when its reaction scope changes, never the rest of the app.
+    if (scopeOf(v) !== drawn) reactionScopeChanged(conversationId);
   });
   return value;
 }
@@ -89,6 +84,8 @@ export function knownReactionContext(conversationId: string): P.ReactionContextV
 
 /** What the row over a message may offer: everything, only reactions already there, or nothing. Until we know, assume everything. */
 export function reactionScope(conversationId: string): 'all' | 'existing' | 'none' {
+  accountsRev.value;
+  reactionScopeRev(conversationId).value;
   return scopeOf(knownReactionContext(conversationId));
 }
 const scopeOf = (ctx: P.ReactionContextView | null | undefined): 'all' | 'existing' | 'none' => (!ctx ? 'all' : !ctx.canReact ? 'none' : ctx.existingOnly ? 'existing' : 'all');
@@ -123,13 +120,7 @@ function applyLocally(m: P.MessageView, picked: Picked, style: P.ReactionStyle, 
 }
 
 function bumpUsage(network: P.Network, picked: Picked) {
-  const key = canonicalReactionKey(picked.key);
-  const u = db.reactionUsage.find((x) => x.key === key && x.network === network);
-  if (u) u.count++;
-  else db.reactionUsage.push({ key, network, count: 1, ...(picked.emoji ? { emoji: picked.emoji } : {}) });
-  db.reactionUsage.sort((a, b) => b.count - a.count);
-  // The quick reactions over every message come from this.
-  usageRev.value++;
+  recordReactionUsage(network, canonicalReactionKey(picked.key), picked.emoji);
 }
 
 // ------------------------------------------------------------------ acting

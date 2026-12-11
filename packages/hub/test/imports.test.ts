@@ -119,8 +119,8 @@ describe('import sources over HTTP', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const json = async <T = any>(path: string, init?: RequestInit & { body?: any }) => {
-    const res = await fetch(base + path, init?.body !== undefined && !(init.body instanceof Uint8Array) ? { ...init, body: JSON.stringify(init.body), headers: { 'content-type': 'application/json' } } : init);
+  const json = async <T = any>(path: string, init?: Omit<RequestInit, 'body'> & { body?: any }) => {
+    const res = await fetch(base + path, (init?.body !== undefined && !(init.body instanceof Uint8Array) ? { ...init, body: JSON.stringify(init.body), headers: { 'content-type': 'application/json' } } : init) as RequestInit);
     return { status: res.status, data: (await res.json()) as T };
   };
   const until = async (id: string, done: (v: P.ImportSourceView) => boolean) => {

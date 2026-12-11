@@ -19,7 +19,7 @@ const dirs: string[] = [];
 afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
 /** An invented picture (gradients and two shapes), made progressive by jpegtran. */
 const photo = new Uint8Array(readFileSync(join(import.meta.dir, '../../protocol/test/fixtures/progressive.jpg')));
-const bodyOf = (b: Uint8Array) => new Response(b).body;
+const bodyOf = (b: Uint8Array) => new Response(new Uint8Array(b)).body;
 
 function world(settings: P.CutSettings = { afterMs: 60_000, atLeast: 'fair' }) {
   const dir = mkdtempSync(join(tmpdir(), 'sendq-files-'));
@@ -28,7 +28,8 @@ function world(settings: P.CutSettings = { afterMs: 60_000, atLeast: 'fair' }) {
   const clock = { now: () => now, setTimeout: () => 0, clearTimeout: () => {} };
   const store = new Store(':memory:', mediaSigner('s'));
   const acc: AccountRow = store.createAccount({ network: 'discord', label: 'x', color: '#000', adapter: 'discord' });
-  store.ingest(acc, { t: 'hello', network: 'discord', version: '1', capabilities: ['send'], self: { nativeId: 'me', name: 'Me' } });
+  store.ingest(acc, { t: 'hello', network: 'discord', version: '1', capabilities: ['send'] });
+  store.ingest(acc, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
   store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'c', shape: 'group', name: 'Chat' } });
   const conv = store.one<{ id: string }>(`SELECT id FROM conversation WHERE native_id = 'c'`)!.id;
   const uploads = new Uploads(join(dir, 'uploads'), now);

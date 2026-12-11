@@ -87,7 +87,7 @@ describe('Signal Desktop profile reader', () => {
     // The picture, not the link preview's.
     expect(photo.attachments).toHaveLength(1);
     expect(photo.attachments![0]).toMatchObject({ kind: 'image', mime: 'image/jpeg', name: 'photo.jpg', size: ATTACHMENTS[0].bytes.length, width: 640, height: 480 });
-    expect(readFileSync(new URL(photo.attachments![0].url))).toEqual(ATTACHMENTS[0].bytes);
+    expect<Uint8Array>(readFileSync(new URL(photo.attachments![0].url))).toEqual(ATTACHMENTS[0].bytes);
     expect((photo.extra as any).quote).toEqual({ author: PEER, ts: T + 1000, text: 'hello there' });
     expect(m(3000)).toMatchObject({ body: 'final words', editedTs: T + 3500 });
     expect(m(4000)).toMatchObject({ conversation: `group:${GROUP_ID}`, body: `<@${SELF}> look at this`, mentionsSelf: true });

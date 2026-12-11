@@ -304,6 +304,8 @@ describe('through the hub', () => {
     triage.momentOf = () => ({ desk: false, sinceSound: null });
   });
   afterAll(() => {
+    votes.stop();
+    loud.stop();
     store.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -452,7 +454,9 @@ describe('what you said in place teaches the scale', () => {
     store.setTriage(id, d, d.facts);
     return d;
   };
+  const learners: LoudLearner[] = [];
   const fresh = (l: LoudLearner) => {
+    learners.push(l);
     l.mark = (id, marks) => void votes.mark(id, marks);
     return l;
   };
@@ -471,9 +475,12 @@ describe('what you said in place teaches the scale', () => {
     votes = new TriageVotes(store, triage);
     // Decisions keep their loudness and what it was worked out from (a learner of its own, as main.ts has).
     triage.loud = new LoudLearner(store);
+    learners.push(triage.loud);
     triage.momentOf = () => ({ desk: false, sinceSound: null });
   });
   afterAll(() => {
+    votes.stop();
+    for (const l of learners) l.stop();
     store.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -495,7 +502,8 @@ describe('what you said in place teaches the scale', () => {
     }
     // An old vote from before the tiers, at half weight.
     store.db.query(`UPDATE triage SET feedback = 'digest', feedback_at = ? WHERE message_id = ?`).run(T - 20 * DAY, quiet[0]);
-    const was = { up: new LoudLearner(store).loudNow(loudish[0])!, down: new LoudLearner(store).loudNow(quiet[0])! };
+    const probe = fresh(new LoudLearner(store));
+    const was = { up: probe.loudNow(loudish[0])!, down: probe.loudNow(quiet[0])! };
     store.db.exec(`DELETE FROM attn_answer`);
     store.db.exec(`DELETE FROM meta WHERE key = 'attn_model'`);
     const l = fresh(new LoudLearner(store));
@@ -585,7 +593,7 @@ describe('what you said in place teaches the scale', () => {
     expect(active).toBeGreaterThan(0.75);
     expect(stale).toBeLessThan(active);
     const f = facts({ shape: 'group', members: 18, known: false, author: 'p2', chatter: 0.7 });
-    const noisy = { msgsPerDay: 40, share: 0, activeSpeakers: 12 };
+    const noisy = { msgsPerDay: 40, share: 0, activeSpeakers: 12, total: 0 };
     const lurking = participationOf('group', 18, null, 0, noisy, active);
     const ignored = participationOf('group', 18, null, 0, noisy, 0);
     expect(wantPrior(f, lurking)).toBeGreaterThan(wantPrior(f, ignored) + 0.15);

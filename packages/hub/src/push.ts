@@ -4,6 +4,7 @@ import type { SentTo } from './activity.ts';
 import type * as P from '@dither-chat/protocol';
 import { BrowserClears, CLEAR_TOPIC, CLEAR_TTL, DESKTOP_ALERT_TTL } from './clears.ts';
 import { FORGET_MS, type Read } from './delivery.ts';
+import { sendToAddress } from './fetchsafe.ts';
 import type { Store } from './store.ts';
 import { DEFAULT_SERVERS, extraRelays, fingerprint, isBrowserRelay, pushPayload, resolvesPrivate, sendPush, serverOrigin, type PushTarget, type VapidKeys } from './webpush.ts';
 
@@ -104,8 +105,6 @@ export class PushService {
   readonly browsers: BrowserClears;
 
   constructor(private store: Store, private keys: VapidKeys, private subject: string, env = process.env) {
-    const cols = (store.db.query('PRAGMA table_info(push_subscription)').all() as Row[]).map((c) => c.name);
-    for (const c of ['last_error_at', 'last_test_at', 'last_arrived_at', 'clears', 'refilled_at']) if (!cols.includes(c)) store.db.exec(`ALTER TABLE push_subscription ADD COLUMN ${c} INTEGER`);
     this.browsers = new BrowserClears(store.db);
     this.relays = extraRelays(env.DITHER_PUSH_RELAYS);
     this.topic = env.DITHER_NTFY_URL ? { url: env.DITHER_NTFY_URL, token: env.DITHER_NTFY_TOKEN, click: env.DITHER_PUBLIC_URL, lastOkAt: null, lastError: null } : null;
@@ -295,9 +294,12 @@ export class PushService {
   private async deliver(r: Row, payload: unknown, opts: { ttl?: number; topic?: string } = {}): Promise<{ ok: boolean; error?: string; code?: string }> {
     const db = this.store.db;
     try {
-      const refusal = await this.guard(r.endpoint);
-      if (refusal) return this.failed(r, refusal);
-      const { outcome, status, detail } = await sendPush({ endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth }, payload, this.keys, this.subject, { ...opts, fetch: this.transport });
+      const g = await this.guard(r.endpoint);
+      if ('error' in g) return this.failed(r, g.error);
+      const transport: typeof fetch = g.address
+        ? (((input, init) => sendToAddress(new URL(typeof input === 'string' || input instanceof URL ? input : input.url), g.address!, this.transport, init)) as typeof fetch)
+        : this.transport;
+      const { outcome, status, detail } = await sendPush({ endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth }, payload, this.keys, this.subject, { ...opts, fetch: transport });
       if (outcome === 'ok') {
         db.query('UPDATE push_subscription SET last_ok_at = ?, last_error = NULL, last_error_at = NULL, failures = 0 WHERE id = ?').run(Date.now(), r.id);
         this.browsers.reached(r);
@@ -318,15 +320,21 @@ export class PushService {
 
   /**
    * Sending is where a name could point somewhere new. An allowed server that now resolves to a private address is
-   * refused unless the owner allowed it as one; browser relays and DITHER_PUSH_RELAYS are trusted as they are.
+   * refused unless the owner allowed it as one; otherwise the checked IP is returned so the request pins directly to
+   * it (no DNS-rebinding TOCTOU). Browser relays and DITHER_PUSH_RELAYS are trusted as they are.
    */
-  private async guard(endpoint: string): Promise<string | null> {
+  private async guard(endpoint: string): Promise<{ address?: string } | { error: string }> {
     const src = this.source(endpoint);
-    if (src !== 'approved' && src !== 'default') return null;
+    if (src !== 'approved' && src !== 'default') return {};
     const u = new URL(endpoint);
-    if (this.state().approved.find((a) => a.origin === u.origin)?.private) return null;
+    if (this.state().approved.find((a) => a.origin === u.origin)?.private) return {};
     const where = await resolvesPrivate(u.hostname, this.lookup);
-    return where.private ? `${u.host} now ${where.addresses.length ? `resolves to ${where.addresses.join(', ')}, a private address` : 'does not resolve'}. Allow it again in Settings → Notifications if that is expected.` : null;
+    if (where.private || !where.addresses.length) {
+      return {
+        error: `${u.host} now ${where.addresses.length ? `resolves to ${where.addresses.join(', ')}, a private address` : 'does not resolve'}. Allow it again in Settings → Notifications if that is expected.`,
+      };
+    }
+    return { address: where.addresses[0] };
   }
 
   private failed(r: Row, error: string) {

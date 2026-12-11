@@ -395,7 +395,7 @@
   align-items: center;
   gap: 6px;
   padding: 5px 12px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   color: var(--text-dim);
   font-weight: 600;
   font-size: 13px;
@@ -474,7 +474,7 @@
   font-size: 11px;
   font-weight: 700;
   padding: 0 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   color: var(--text-faint);
 }
@@ -929,7 +929,7 @@
   gap: 5px;
   min-width: 44px;
   padding: 5px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   color: inherit;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
@@ -971,7 +971,7 @@
 /* Over the page at the body (Actions.tsx Floating): no scrolling box clips them. */
 .pa-float {
   position: fixed;
-  z-index: 120;
+  z-index: calc(var(--z-modal) + 20);
 }
 .pa-menu,
 .pa-pop {
@@ -1196,12 +1196,12 @@
   position: absolute;
 }
 .compose-send {
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   padding: 6px 16px;
   font-weight: 700;
 }
 .compose-cancel {
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
 }
 .compose-closed {
   display: flex;
@@ -1223,7 +1223,7 @@
 }
 .compose-closed-btn {
   padding: 4px 14px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--accent) 45%, transparent);
   color: var(--text);
   font-weight: 700;
@@ -1765,76 +1765,9 @@
   font: inherit;
   font-size: 13px;
 }
-.feed-order-box {
-  position: relative;
-}
 .feed-order-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  color: var(--text);
   font-size: 13px;
   font-weight: 600;
-}
-.feed-order-btn:hover {
-  background: var(--bg-hover);
-}
-.feed-order-caret {
-  color: var(--text-faint);
-  font-size: 11px;
-}
-.feed-order-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 30;
-  width: 340px;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg-sidebar);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
-}
-.feed-orders {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.feed-order {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  width: 100%;
-  padding: 9px 10px;
-  border-radius: 8px;
-  text-align: left;
-  color: var(--text-dim);
-}
-.feed-order:hover {
-  background: var(--bg-hover);
-}
-.feed-order.on {
-  color: var(--text);
-}
-.feed-order.on > svg:first-child {
-  color: var(--accent);
-}
-.feed-order-text {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.feed-order-text b {
-  font-size: 14px;
-}
-.feed-order-text small {
-  font-size: 12.5px;
-  line-height: 1.35;
-  color: var(--text-faint);
 }
 .feed-sheet-title {
   margin: 4px 20px 8px;
@@ -2199,7 +2132,7 @@
   display: inline-flex;
   flex: none;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--text) 7%, transparent);
 }
 .look-thumb {
@@ -2208,7 +2141,7 @@
   left: 2px;
   width: 32px;
   height: 26px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: color-mix(in oklab, var(--accent) 30%, var(--bg-raised));
   box-shadow:
     0 1px 3px rgb(0 0 0 / 0.3),
@@ -2223,7 +2156,7 @@
   width: 32px;
   height: 26px;
   padding: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   color: var(--text-faint);
   transition: color 0.15s;
 }
@@ -2254,7 +2187,7 @@
 }
 .look-tip {
   position: absolute;
-  z-index: 40;
+  z-index: calc(var(--z-dropdown) + 10);
   top: calc(100% + 8px);
   right: -6px;
   display: flex;
@@ -2531,7 +2464,7 @@
   gap: 6px;
   padding: 0 11px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
@@ -2627,7 +2560,7 @@
 .post-veil-show {
   padding: 3px 12px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
 }
 .post-veil:hover .post-veil-show {
@@ -2692,7 +2625,7 @@
   align-items: center;
   gap: 4px;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--bg-hover);
   color: var(--text-dim);
   font-weight: 600;
@@ -2737,7 +2670,7 @@
   min-height: 34px;
   padding: 5px 12px;
   border: 1px solid var(--accent);
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   color: var(--accent);
   font-size: 13.5px;

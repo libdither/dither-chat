@@ -78,11 +78,12 @@ beforeAll(() => {
   store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'g', shape: 'group', name: 'Club', participants: ['ann', 'bo', 'me'] } });
   triage = new Triage(store);
   triage.judge = async (text) => (/coming|leave/.test(text) ? 0.6 : 0.01);
-  loud = new LoudLearner(store, 'shadow');
+  loud = new LoudLearner(store);
   triage.loud = loud;
   triage.momentOf = () => ({ desk: false, sinceSound: null });
 });
 afterAll(() => {
+  loud.stop();
   store.db.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -338,7 +339,7 @@ describe('the feed', () => {
   });
 
   test('"what was it wrong about" routes the answer to that part alone, and the learner uses it', async () => {
-    const base: AttnExample = { facts: { network: 'signal', shape: 'group', conversation: 'g1', spaces: [], author: 'ann', bot: false, urgent: false, media: false, base: 'drop' } as never, words: ['deploy', 'failed'], why: [], importance: 0.5, alert: 0.3, moment: { keys: ['all', 'hour:day'], by: 0 }, weight: 0, at: 0 };
+    const base: AttnExample = { facts: { network: 'signal', shape: 'group', conversation: 'g1', spaces: [], author: 'ann', bot: false, urgent: false, media: false, base: 'drop' } as never, words: ['deploy', 'failed'], alert: 0.3, moment: { keys: ['all', 'hour:day'], by: 0 }, weight: 0, at: 0 };
     const answer = (parts: P.CalPart[] | null) => ({ answer: 'sound', band: 'show', source: 'feed', parts: parts ? JSON.stringify(parts) : null, at: 0 });
     const e = (x: Partial<AttnExample>): AttnExample => ({ ...base, moment: undefined, ...x, weight: 1, at: 0 });
     const fit = (rows: AttnExample[]) => trainAttn(rows, new Set(), 0);
@@ -386,7 +387,9 @@ describe('the feed', () => {
     expect(store.one<{ parts: string }>('SELECT parts FROM attn_answer WHERE checkin_id = ?', id)!.parts).toBe('["chat"]');
     const ex = loud.answerExamples(T).filter((x) => x.at === T);
     expect(ex.every((x) => x.only === 'conv')).toBe(true);
-    expect(loud.model.want[`author:${ann}`] ?? 0).toBeCloseTo(annBefore, 3);
+    // Chat-only routing adds weight strictly to `conv`, so Ann's weight must not rise (tiny residual shrinkage <= 0.002 is expected).
+    expect(loud.model.want[`author:${ann}`] ?? 0).toBeLessThanOrEqual(annBefore + 1e-6);
+    expect(loud.model.want[`author:${ann}`] ?? 0).toBeCloseTo(annBefore, 2);
     expect(loud.model.want[`conv:${a.conversation_id}`]).toBeGreaterThan(0);
     // The feed's item shows which way each of the six parts pushed it, and what it cost.
     const v = loud.feed.itemView(store.one<Record<string, unknown>>('SELECT * FROM cal_item WHERE id = ?', id)!, T)!;
@@ -420,7 +423,9 @@ describe('the next look went', () => {
       expect(s2.one(`SELECT 1 FROM sqlite_master WHERE name = 'next_look'`)).toBeNull();
       expect(s2.metaValue('attention_prefs')).toEqual({ readily: 'less', ask: 'rarely' });
       // The prefs read back hold only what is still a setting.
-      expect(Object.keys(new LoudLearner(s2, 'shadow').prefs()).sort()).toEqual(['ask', 'computerFirst', 'drifting', 'readily']);
+      const l2 = new LoudLearner(s2);
+      expect(Object.keys(l2.prefs()).sort()).toEqual(['ask', 'computerFirst', 'drifting', 'readily']);
+      l2.stop();
       s2.db.close();
     } finally {
       rmSync(d2, { recursive: true, force: true });
@@ -438,7 +443,6 @@ describe('where you saw it', () => {
     const make = () =>
       new Notifier({
         store: { notifyLook: () => ({ network: 'signal' }), one: () => null },
-        phone: { list: () => ({ send: true }), higher: () => {} } as any,
         activity,
         devices: { addressed: () => false, quietOn: () => [] },
         push: {
