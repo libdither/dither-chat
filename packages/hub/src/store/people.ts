@@ -686,11 +686,23 @@ export function profile(host: StoreHost, ref: { personId?: string; identityId?: 
       ? (host.db
           .query(
             `SELECT m.* FROM message m JOIN conversation c ON c.id = m.conversation_id
-             WHERE m.author_id IN (SELECT value FROM json_each(?)) AND m.deleted = 0 AND c.shape ${direct ? '=' : '!='} 'direct' ORDER BY m.ts DESC LIMIT 15`,
+             WHERE m.author_id IN (SELECT value FROM json_each(?)) AND m.deleted = 0 AND m.kind != 'call' AND c.shape ${direct ? '=' : '!='} 'direct' ORDER BY m.ts DESC LIMIT 15`,
           )
           .all(idsJson) as Row[])
       : [];
-  const recent = host.messageViews([...newest(true), ...newest(false)].sort((a, b) => b.ts - a.ts));
+  // Calls with this person: both directions in direct chats with them, plus any group calls they started.
+  const calls = ids.length
+    ? (host.db
+        .query(
+          `SELECT m.* FROM message m JOIN conversation c ON c.id = m.conversation_id
+           WHERE m.kind = 'call' AND m.deleted = 0 AND (
+             m.author_id IN (SELECT value FROM json_each(?))
+             OR (c.shape = 'direct' AND EXISTS (SELECT 1 FROM participant p WHERE p.conversation_id = c.id AND p.identity_id IN (SELECT value FROM json_each(?))))
+           ) ORDER BY m.ts DESC LIMIT 15`,
+        )
+        .all(idsJson, idsJson) as Row[])
+    : [];
+  const recent = host.messageViews([...newest(true), ...newest(false), ...calls].sort((a, b) => b.ts - a.ts));
   const span = ids.length
     ? (host.db.query(`SELECT COUNT(*) AS n, MIN(ts) AS first FROM message WHERE author_id IN (SELECT value FROM json_each(?)) AND deleted = 0`).get(idsJson) as Row)
     : { n: 0, first: null };

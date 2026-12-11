@@ -638,6 +638,21 @@
     -webkit-box-orient: vertical;
     overflow-wrap: anywhere;
   }
+  .pf-call-ic {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in oklab, var(--good) 14%, var(--bg-raised));
+    color: var(--good);
+  }
+  .pf-call-ic.missed {
+    background: color-mix(in oklab, var(--danger) 14%, var(--bg-raised));
+    color: var(--danger);
+  }
   .pf-people {
     display: flex;
     flex-direction: column;

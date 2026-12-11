@@ -7,7 +7,7 @@ import { durationLabel, formatLimitMb, NETWORK_META, RULE_LABEL, RULE_LEVELS, se
 import { signal } from '@preact/signals';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
-import { clock, dayLabel, fullTime, gap, sameDay, since } from '../format.ts';
+import { callDisplay, clock, dayLabel, fullTime, gap, sameDay, since } from '../format.ts';
 import { retention } from '../history.ts';
 import { isJumbo, renderMarkdown } from '../markdown.ts';
 import { inviteRef } from '../invites.ts';
@@ -90,7 +90,7 @@ import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailT
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
 import { openAbout } from '../opening.ts';
-import { Avatar, Empty, FromChips, Menu, variantIcon } from './bits.tsx';
+import { Avatar, Empty, FromChips, Menu, NetGlyph, variantIcon } from './bits.tsx';
 import { convPresence } from './PresenceDot.tsx';
 import { HoverReactions, InsertPicker, ReactionBar } from './Reactions.tsx';
 import { useLongPress } from './longpress.ts';
@@ -1133,6 +1133,28 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
       </div>
     );
 
+  if (m.kind === 'call') {
+    const info = callDisplay(m.body);
+    const callConv = conv ?? convById(m.conversationId);
+    const showDir = callConv?.shape === 'direct' && !info.explicit;
+    const hasRoute = !!(conv && chatPerson && onTag);
+    return (
+      <div class={`msg call ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${cameSince ? 'came-since' : ''}`} id={`m-${m.id}`} {...menuProps}>
+        <span class={`call-chip ${info.missed ? 'missed' : ''}`}>
+          <Icon name={info.missed ? 'phoneOff' : info.video ? 'camera' : 'phone'} size={13} />
+          {showDir && <span class="call-dir">{self ? 'Outgoing' : 'Incoming'}</span>}
+          <Body m={{ ...m, body: info.text }} />
+          {net && !hasRoute && <NetGlyph network={m.network} size={12} />}
+        </span>
+        {hasRoute && <RouteTag c={conv} directs={directsOf(chatPerson.id)} side={self ? 'mine' : who !== undefined ? 'theirs' : 'other'} onPick={() => onTag(conv.id)} />}
+        <span class="msg-time" title={hover ? fullTime(m.ts) : undefined}>
+          {clock(m.ts)}
+        </span>
+        <ReactionBar m={m} />
+      </div>
+    );
+  }
+
   // A deleted or disappeared message the hub kept: one short grey line the eye passes over (docs/history.md).
   if (m.deleted && m.gone?.kept && !mail) return <GoneLine m={m} name={name} picture={picture} layout={pictures} highlight={highlight} menuProps={menuProps} />;
 
@@ -2101,7 +2123,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const inDaySpan = (ts: number) => daySpan !== null && ts >= daySpan.start && ts < daySpan.end;
   const setDaySpan = (ts: number) => (daySpan = localDaySpan(ts));
   const groups = (prev: P.MessageView | null, m: P.MessageView) =>
-    !!prev && prev.authorId === m.authorId && prev.conversationId === m.conversationId && m.ts - prev.ts < 7 * 60_000 && (inDaySpan(prev.ts) && inDaySpan(m.ts) ? true : sameDay(prev.ts, m.ts)) && prev.kind !== 'system' && !m.replyToId && prev.sms === m.sms && prev.mail?.threadId === m.mail?.threadId && !m.mail?.only;
+    !!prev && prev.authorId === m.authorId && prev.conversationId === m.conversationId && m.ts - prev.ts < 7 * 60_000 && (inDaySpan(prev.ts) && inDaySpan(m.ts) ? true : sameDay(prev.ts, m.ts)) && prev.kind !== 'system' && prev.kind !== 'call' && m.kind !== 'call' && !m.replyToId && prev.sms === m.sms && prev.mail?.threadId === m.mail?.threadId && !m.mail?.only;
   // Mail (mail/chats.ts): the subject where the thread changes, except in the thread's own chat, which it names.
   const ownThread = tkey.startsWith('c:mth_');
   let lastThread: string | null = null;
