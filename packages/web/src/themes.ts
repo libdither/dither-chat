@@ -615,6 +615,10 @@ export function tokens(t: Theme): Record<string, string> {
   // A rail far darker than the list (Dither light's) gets buttons and ink of its own; otherwise it shares the list's.
   const ownRail = contrast(c.textDim, c.rail) < 4.5;
   const railInk = ownRail ? readableOn(c.rail, ['#b5bac8', '#535a6d']) : c.textDim;
+  const railBtn = ownRail ? mix(railInk, c.rail, 0.12) : c.sidebar;
+  const railActive = ownRail ? fill : c.accentSoft;
+  const railActiveInk = ownRail ? (c.onAccent ?? readableOn(fill)) : c.text;
+  const railLogo = contrast(c.accent, railBtn) >= 4.5 ? c.accent : mix(c.accent, readableOn(railBtn), 0.45);
   return {
     '--bg': c.bg,
     '--bg-rail': c.rail,
@@ -650,10 +654,11 @@ export function tokens(t: Theme): Record<string, string> {
     '--scrollbar': c.scrollbar ?? c.border,
     '--scrollbar-hover': c.scrollbarHover ?? c.textFaint,
     '--unread': c.unread ?? c.text,
-    '--rail-btn': ownRail ? mix(railInk, c.rail, 0.12) : c.sidebar,
+    '--rail-btn': railBtn,
     '--rail-ink': railInk,
-    '--rail-active': ownRail ? fill : c.accentSoft,
-    '--rail-active-ink': ownRail ? (c.onAccent ?? readableOn(fill)) : c.text,
+    '--rail-logo': railLogo,
+    '--rail-active': railActive,
+    '--rail-active-ink': railActiveInk,
     '--titlebar': bar,
     '--titlebar-text': contrast(c.text, bar) >= 4.5 ? c.text : readableOn(bar, ['#e7e9ef', '#1a1d26']),
     '--shadow': c.shadow ?? (dark ? '0 10px 40px -8px rgba(0, 0, 0, 0.6)' : '0 10px 40px -10px rgba(20, 24, 40, 0.22)'),
