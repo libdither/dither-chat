@@ -21,6 +21,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { android } from '../android.ts';
 import { touchOnly, useLayer } from '../phone.ts';
 import { Icon } from './icons.tsx';
+import { downloadName, playError, seekKeyTarget } from './video-helpers.ts';
 import './video.css';
 
 export interface VideoProps {
@@ -93,7 +94,8 @@ export function VideoPlayer(props: VideoProps) {
   const [started, setStarted] = useState(!!props.autoPlay);
   const [paused, setPaused] = useState(true);
   const [waiting, setWaiting] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
@@ -102,6 +104,8 @@ export function VideoPlayer(props: VideoProps) {
   const [full, setFull] = useState<Full>(null);
   const [shown, setShown] = useState(true);
   const [scrub, setScrub] = useState<number | null>(null);
+  const [volOpen, setVolOpen] = useState(false);
+  const [volScrub, setVolScrub] = useState(false);
   const hideAt = useRef<ReturnType<typeof setTimeout>>(undefined);
   const coarse = touchOnly.value;
   const onPlay = useRef(props.onPlay);
@@ -111,13 +115,13 @@ export function VideoPlayer(props: VideoProps) {
   const wake = (keep = false) => {
     setShown(true);
     clearTimeout(hideAt.current);
-    if (!keep) hideAt.current = setTimeout(() => setShown(false), HIDE_MS);
+    if (!keep) hideAt.current = setTimeout(() => (setShown(false), setVolOpen(false)), HIDE_MS);
   };
   useEffect(() => () => clearTimeout(hideAt.current), []);
   useEffect(() => {
-    if (paused || scrub !== null) (clearTimeout(hideAt.current), setShown(true));
+    if (paused || scrub !== null || volScrub) (clearTimeout(hideAt.current), setShown(true));
     else wake();
-  }, [paused, scrub !== null]);
+  }, [paused, scrub !== null, volScrub]);
 
   useLayoutEffect(() => {
     const v = vid.current!;
@@ -132,6 +136,8 @@ export function VideoPlayer(props: VideoProps) {
       on('play', () => {
         if (current && current !== v) current.pause();
         current = v;
+        setFailed(null);
+        setNotice(null);
         setPaused(false);
         setStarted(true);
         onPlay.current?.();
@@ -145,25 +151,40 @@ export function VideoPlayer(props: VideoProps) {
       on('durationchange', () => setDuration(Number.isFinite(v.duration) ? v.duration : 0)),
       on('loadedmetadata', () => v.videoWidth && setSize({ w: v.videoWidth, h: v.videoHeight })),
       on('progress', () => setBuffered(v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0)),
-      on('error', () => setFailed(true)),
+      on('error', () => setFailed("This video can't be played here.")),
       on('volumechange', () => (setSound({ volume: v.volume, muted: v.muted }), remember(v.volume, v.muted))),
       // A new file in the same place starts over.
-      on('emptied', () => (setFailed(false), setTime(0), setDuration(0), setBuffered(0), setPaused(true))),
+      on('emptied', () => (setFailed(null), setNotice(null), setTime(0), setDuration(0), setBuffered(0), setPaused(true))),
     ];
     // What it already has: its metadata can come in before these listen (a file the cache had).
     if (Number.isFinite(v.duration)) setDuration(v.duration);
     if (v.videoWidth) setSize({ w: v.videoWidth, h: v.videoHeight });
-    if (v.error) setFailed(true);
+    if (v.error) setFailed("This video can't be played here.");
     return () => {
       offs.forEach((f) => f());
       if (current === v) current = null;
     };
   }, []);
 
+  const tryPlay = (v: HTMLVideoElement, auto = false) => {
+    setNotice(null);
+    void v.play()?.catch((err) => {
+      const info = playError(err, auto);
+      if (!info) return;
+      if (info.fatal) {
+        setFailed(info.message);
+      } else {
+        if (auto) setStarted(false);
+        setPaused(true);
+        setNotice(info.message);
+      }
+    });
+  };
+
   useEffect(() => {
     if (props.autoPlay) {
       box.current?.focus({ preventScroll: true });
-      vid.current?.play().catch(() => {});
+      if (vid.current) tryPlay(vid.current, true);
     }
   }, []);
 
@@ -180,7 +201,7 @@ export function VideoPlayer(props: VideoProps) {
   const toggle = () => {
     const v = vid.current!;
     if (failed) return;
-    if (v.paused || v.ended) v.play().catch(() => {});
+    if (v.paused || v.ended) tryPlay(v, false);
     else v.pause();
   };
   const seekTo = (s: number) => {
@@ -263,7 +284,7 @@ export function VideoPlayer(props: VideoProps) {
     lastTap.current = now;
     if (!started || paused) return toggle();
     if (double) return;
-    if (shown) (clearTimeout(hideAt.current), setShown(false));
+    if (shown) (clearTimeout(hideAt.current), setShown(false), setVolOpen(false));
     else wake();
   };
 
@@ -305,7 +326,7 @@ export function VideoPlayer(props: VideoProps) {
       : fit
         ? { width: `${fit.width}px`, aspectRatio: fit.ratio }
         : {};
-  const hideUi = started && !paused && !shown && scrub === null;
+  const hideUi = started && !paused && !shown && scrub === null && !volScrub;
   const end = duration || 0;
   const at = scrub ?? time;
   const volIcon = muted || volume === 0 ? 'volumeOff' : volume < 0.5 ? 'volumeLow' : 'voice';
@@ -350,16 +371,19 @@ export function VideoPlayer(props: VideoProps) {
         onDblClick={() => !coarse && toggleFull()}
       />
       {failed ? (
-        <div class="vp-failed">
-          <span>This video can't be played here.</span>
-          {props.name && (
-            <a href={props.src} download={props.name}>
-              Download it
-            </a>
-          )}
+        <div class="vp-failed" role="alert">
+          <span>{failed}</span>
+          <a href={props.src} download={downloadName(props.name)}>
+            Download it
+          </a>
         </div>
       ) : (
         <>
+          {notice && (
+            <div class="vp-notice" role="status" aria-live="polite">
+              {notice}
+            </div>
+          )}
           {waiting && !paused && <div class="vp-spin" aria-hidden="true" />}
           {/* With a mouse, only until it first plays (then the bar's button, and a click anywhere); on a phone, with the controls. */}
           {(!started || (coarse && (paused || !hideUi))) && !waiting && (
@@ -400,10 +424,64 @@ export function VideoPlayer(props: VideoProps) {
           </span>
           <Seek at={at} end={end} buffered={buffered} onScrub={setScrub} onSeek={(s) => (setScrub(null), seekTo(s))} />
           <div class="vp-sound">
-            <button class="vp-btn" onClick={mute} aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'Unmute (M)' : 'Mute (M)'}>
+            <button
+              type="button"
+              class="vp-btn"
+              onClick={() => {
+                if (coarse) {
+                  setVolOpen((o) => !o);
+                  wake(paused);
+                } else {
+                  mute();
+                }
+              }}
+              aria-label={coarse ? 'Volume' : muted ? 'Unmute' : 'Mute'}
+              aria-expanded={coarse ? volOpen : undefined}
+              title={coarse ? 'Volume' : muted ? 'Unmute (M)' : 'Mute (M)'}
+            >
               <Icon name={volIcon} size={icon} />
             </button>
-            {!coarse && (
+            {coarse ? (
+              volOpen && (
+                <div class="vp-vol-pop" role="group" aria-label="Volume">
+                  <button
+                    type="button"
+                    class="vp-btn"
+                    onClick={() => {
+                      mute();
+                      wake(paused);
+                    }}
+                    aria-label={muted ? 'Unmute' : 'Mute'}
+                    title={muted ? 'Unmute' : 'Mute'}
+                  >
+                    <Icon name={volIcon} size={18} />
+                  </button>
+                  <input
+                    class="vp-volume"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    aria-label="Volume"
+                    onPointerDown={(e) => {
+                      try {
+                        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+                      } catch {}
+                      setVolScrub(true);
+                    }}
+                    onPointerUp={() => (setVolScrub(false), wake(paused))}
+                    onPointerCancel={() => (setVolScrub(false), wake(paused))}
+                    onLostPointerCapture={() => (setVolScrub(false), wake(paused))}
+                    onInput={(e) => {
+                      setVolume(Number((e.currentTarget as HTMLInputElement).value));
+                      wake(paused);
+                    }}
+                  />
+                  <span class="vp-vol-pct">{Math.round((muted ? 0 : volume) * 100)}%</span>
+                </div>
+              )
+            ) : (
               <input
                 class="vp-volume"
                 type="range"
@@ -449,12 +527,21 @@ function Seek({ at, end, buffered, onScrub, onSeek }: { at: number; end: number;
     <div
       ref={bar}
       class="vp-seek"
+      tabIndex={0}
       role="slider"
       aria-label="Seek"
       aria-valuemin={0}
       aria-valuemax={Math.round(end)}
       aria-valuenow={Math.round(at)}
       aria-valuetext={`${clockTime(at)} of ${clockTime(end)}`}
+      onKeyDown={(e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const next = seekKeyTarget(e.key, at, end);
+        if (next === null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        onSeek(next);
+      }}
       onPointerDown={(e) => {
         if (!end || e.button !== 0) return;
         e.preventDefault();

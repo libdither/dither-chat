@@ -136,13 +136,31 @@ try {
 
   await p.eval(`document.querySelector('.search-chip-sort .search-chip-main').click()`);
   await p.until(`!!document.querySelector('.search-chip-pop')`, 3000);
+  const sortPos = await p.eval<{ chipRight: number; popRight: number; popLeft: number; barLeft: number; barRight: number }>(
+    `(() => { const bar = document.querySelector('.search-chips').getBoundingClientRect(); const chip = document.querySelector('.search-chip-sort').getBoundingClientRect(); const pop = document.querySelector('.search-chip-pop').getBoundingClientRect(); return { chipRight: Math.round(chip.right), popRight: Math.round(pop.right), popLeft: Math.round(pop.left), barLeft: Math.round(bar.left), barRight: Math.round(bar.right) }; })()`,
+  );
+  check(Math.abs(sortPos.popRight - sortPos.chipRight) <= 2 && sortPos.popLeft >= sortPos.barLeft && sortPos.popRight <= sortPos.barRight, 'the Sort popover anchors right-aligned under the Sort chip', sortPos);
   await p.eval(`[...document.querySelectorAll('.search-chip-pop .search-pick-row')].find((b) => b.textContent.trim() === 'Oldest').click()`);
   await p.until(`decodeURIComponent(location.hash).includes('sort:oldest')`, 3000).catch(() => {});
-  check((await hash()).includes('sort:oldest'), 'the sort chip sets sort:oldest', await hash());
+  const sortOn = await p.eval<{ on: boolean; hasX: boolean }>(`({ on: document.querySelector('.search-chip-sort').classList.contains('on'), hasX: !!document.querySelector('.search-chip-sort .search-chip-x') })`);
+  check((await hash()).includes('sort:oldest') && sortOn.on && sortOn.hasX, 'the sort chip sets sort:oldest, highlights with .on, and shows a reset ×', { hash: await hash(), ...sortOn });
+  await p.eval(`document.querySelector('.search-chip-sort .search-chip-x').click()`);
+  await p.until(`!decodeURIComponent(location.hash).includes('sort:')`, 3000).catch(() => {});
+  check(!(await hash()).includes('sort:') && !(await p.eval<boolean>(`document.querySelector('.search-chip-sort').classList.contains('on')`)), 'the sort chip × resets to the default sort', await hash());
 
-  // The filter chips: From picks a person as Ctrl+K would find them, and shows them on the chip.
+  // The Date popover anchors horizontally to the Date chip (not stuck at left: 16px).
+  await p.eval(`document.querySelector('[data-chip="date"] .search-chip-main').click()`);
+  await p.until(`!!document.querySelector('.search-chip-pop')`, 3000);
+  const datePos = await p.eval<{ chipLeft: number; popLeft: number; barRight: number; popRight: number }>(
+    `(() => { const bar = document.querySelector('.search-chips').getBoundingClientRect(); const chip = document.querySelector('[data-chip="date"]').getBoundingClientRect(); const pop = document.querySelector('.search-chip-pop').getBoundingClientRect(); return { chipLeft: Math.round(chip.left), popLeft: Math.round(pop.left), barRight: Math.round(bar.right), popRight: Math.round(pop.right) }; })()`,
+  );
+  check(Math.abs(datePos.popLeft - datePos.chipLeft) <= 2 && datePos.popRight <= datePos.barRight, 'the Date popover anchors under the Date chip', datePos);
+  await key('Escape');
+
+  // The filter chips: From picks a person as Ctrl+K would find them, focuses its input on desktop, and shows them on the chip.
   await p.eval(`[...document.querySelectorAll('.search-chip-main')].find((b) => b.textContent.trim().startsWith('From')).click()`);
   await p.until(`!!document.querySelector('.search-chip-pop .search-pick-row')`, 3000);
+  check(await p.eval<boolean>(`document.activeElement === document.querySelector('.search-chip-pop input')`), 'the From picker focuses its input on desktop');
   await p.shot(join(shots, 'chip-from.png'));
   await p.eval(`document.querySelector('.search-chip-pop .search-pick-row').click()`);
   await p.until(`decodeURIComponent(location.hash).includes('from:')`, 3000).catch(() => {});
@@ -150,6 +168,24 @@ try {
   await p.eval(`document.querySelector('.search-chip.on .search-chip-x').click()`);
   await p.until(`!decodeURIComponent(location.hash).includes('from:')`, 3000).catch(() => {});
   check(!(await hash()).includes('from:'), 'its × clears it', await hash());
+
+  // The search page box has a clear × button and Escape-to-clear.
+  check(await p.eval<boolean>(`!!document.querySelector('.search-pane .search-clear')`), 'the search page input shows a clear × button');
+  await p.eval(`document.querySelector('.search-pane .search-clear').click()`);
+  await p.until(`document.querySelector('${box}').value === '' && document.querySelectorAll('.search-hit').length === 0`, 3000).catch(() => {});
+  check((await p.eval<string>(`document.querySelector('${box}').value`)) === '' && ((await hash()) === '#/search' || (await hash()) === '#/search?q='), 'clicking × clears the search page query', await hash());
+
+  // SearchPane error + Retry: a failed /api/search renders an alert with Retry instead of an unhandled rejection.
+  await p.eval(`(() => { const orig = window.fetch; window.__failNextSearch = true; window.fetch = function(u, o) { if (window.__failNextSearch && String(u).includes('/api/search?')) { window.__failNextSearch = false; return Promise.resolve(new Response(JSON.stringify({ error: 'search busy' }), { status: 500, headers: { 'content-type': 'application/json' } })); } return orig.call(this, u, o); }; window.__restoreFetch = () => { window.fetch = orig; }; })()`);
+  await p.eval(`document.querySelector('${box}').focus()`);
+  await type('the');
+  await p.until(`!!document.querySelector('.search-error')`, 5000).catch(() => {});
+  const errText = await p.eval<string>(`document.querySelector('.search-error')?.textContent ?? ''`);
+  check(errText.includes('search busy') && errText.includes('Retry'), 'SearchPane shows an error message with Retry when /api/search fails', errText);
+  await p.eval(`document.querySelector('.search-error button').click()`);
+  await p.until(`!document.querySelector('.search-error') && document.querySelectorAll('.search-hit').length > 0`, 8000).catch(() => {});
+  check(!(await p.eval<boolean>(`!!document.querySelector('.search-error')`)) && (await p.eval<number>(`document.querySelectorAll('.search-hit').length`)) > 0, 'Retry in SearchPane recovers and shows results');
+  await p.eval(`window.__restoreFetch?.()`);
 
   // Jump to: Ctrl+K's matches, from the first letter, before the hub answers.
   await clearBox();
@@ -228,6 +264,21 @@ try {
   const found = await p.eval<{ hits: number; more: boolean; rows: number }>(`({ hits: document.querySelectorAll('.inbox-found .inbox-hit').length, more: !!document.querySelector('.inbox-found-more'), rows: document.querySelectorAll('.inbox-side .side-scroll button.row').length })`);
   check(found.hits > 0 && found.hits <= 3 && found.more, 'the newest three messages show under the chats, with more a tap away', found);
   await p.shot(join(shots, 'sidebar-found.png'));
+  // InboxFound error + Retry: a failed /api/search clears .waiting and shows Retry instead of sticking.
+  await p.eval(`(() => { const orig = window.fetch; window.__failNextInboxSearch = true; window.fetch = function(u, o) { if (window.__failNextInboxSearch && String(u).includes('/api/search?')) { window.__failNextInboxSearch = false; return Promise.resolve(new Response(JSON.stringify({ error: 'index locked' }), { status: 500, headers: { 'content-type': 'application/json' } })); } return orig.call(this, u, o); }; window.__restoreInboxFetch = () => { window.fetch = orig; }; })()`);
+  await p.eval(`document.querySelector('${inbox}').focus()`);
+  await type('s');
+  await p.until(`!!document.querySelector('.inbox-found-error')`, 5000).catch(() => {});
+  const inboxErr = await p.eval<{ text: string; waiting: boolean }>(`({ text: document.querySelector('.inbox-found-error')?.textContent ?? '', waiting: !!document.querySelector('.inbox-found.waiting') })`);
+  check(inboxErr.text.includes('index locked') && inboxErr.text.includes('Retry') && !inboxErr.waiting, 'InboxFound shows an error with Retry and drops .waiting when /api/search fails', inboxErr);
+  await p.eval(`document.querySelector('.inbox-found-error button').click()`);
+  await p.until(`!document.querySelector('.inbox-found-error') && !document.querySelector('.inbox-found.waiting')`, 8000).catch(() => {});
+  check(!(await p.eval<boolean>(`!!document.querySelector('.inbox-found-error')`)), 'Retry in InboxFound recovers');
+  await p.eval(`window.__restoreInboxFetch?.()`);
+  await p.eval(`document.querySelector('${inbox}').select()`);
+  await type('the');
+  await p.until(`!document.querySelector('.inbox-found.waiting') && document.querySelectorAll('.inbox-found .inbox-hit').length > 0`, 8000).catch(() => {});
+
   // From the box, Down walks the rows and then the messages.
   await closeList();
   await key('ArrowDown');
@@ -243,16 +294,16 @@ try {
   await p.until(`decodeURIComponent(location.hash).includes('search') && document.querySelectorAll('.search-hit').length > 0`, 8000).catch(() => {});
   check((await hash()).includes('q=the') && (await p.eval<string>(`document.querySelector('${box}')?.value ?? ''`)) === 'the', 'Full results opens the search page with the words', await hash());
 
-  // The inbox box's words fit it: a key hint where there is room, "…" where there is not, never cut mid-letter.
+  // The inbox box has no misleading Ctrl K cue (and ends in "…" when narrow); Ctrl K lives on the TitleBar jump button.
   await p.goto(`${hub}/#/`);
   await p.until(`!!document.querySelector('.sidebar .search-box input')`, 8000);
   await emptyInbox();
   await p.eval(`document.activeElement?.blur()`);
-  const fits = () => p.eval<{ hint: boolean; ellipsis: boolean; overlap: boolean }>(`(() => { const f = document.querySelector('.sidebar .search-box'); const i = f.querySelector('input'); const k = f.querySelector('.search-hint'); const shown = !!k && getComputedStyle(k).display !== 'none'; const ib = i.getBoundingClientRect(), kb = k?.getBoundingClientRect(); return { hint: shown, ellipsis: getComputedStyle(i).textOverflow === 'ellipsis', overlap: shown && ib.right > kb.left + 0.5 }; })()`);
-  const wide = await fits();
+  const cues = await p.eval<{ inboxHint: boolean; ellipsis: boolean; tbCue: string }>(
+    `(() => { const f = document.querySelector('.sidebar .search-box'); const i = f.querySelector('input'); const k = document.querySelector('.titlebar .tb-jump .tb-kbd'); return { inboxHint: !!f.querySelector('.search-hint'), ellipsis: getComputedStyle(i).textOverflow === 'ellipsis', tbCue: k?.textContent?.trim() ?? '' }; })()`,
+  );
+  check(!cues.inboxHint && cues.ellipsis && cues.tbCue === 'Ctrl K', 'the inbox box drops the misleading Ctrl K hint and the title bar jump button shows Ctrl K', cues);
   await p.eval(`document.querySelector('.sidebar .inbox-search').style.width = '190px'`);
-  const narrow = await fits();
-  check(wide.hint && !wide.overlap && wide.ellipsis && !narrow.hint && narrow.ellipsis, 'the inbox box shows Ctrl K when it has room and ends in "…" when it has not', { wide, narrow });
   await p.shot(join(shots, 'sidebar-narrow.png'));
 
   // More results load as the list nears its end, no tap needed.
@@ -278,6 +329,9 @@ try {
   await p.until(`decodeURIComponent(location.hash).includes('q=lib') && document.querySelectorAll('.search-hit').length > 0`, 8000).catch(() => {});
   check((await hash()).includes('q=lib') && (await p.eval<boolean>(`document.activeElement !== document.querySelector('${box}')`)), 'Full results on a phone opens the page to read, with no keyboard', await hash());
   await p.shot(join(shots, 'phone-results.png'));
+  await p.eval(`document.querySelector('[data-chip="from"] .search-chip-main').click()`);
+  await p.until(`!!document.querySelector('.search-chip-pop input')`, 3000);
+  check(await p.eval<boolean>(`document.activeElement !== document.querySelector('.search-chip-pop input')`), 'on a phone the From picker does not focus its input unasked');
   await p.goto(`${hub}/#/search`);
   await p.until(`!!document.querySelector('${box}')`, 8000);
   await p.eval(`document.querySelector('${box}').focus()`);

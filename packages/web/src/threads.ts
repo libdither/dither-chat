@@ -6,6 +6,7 @@
  */
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
+import { askConfirm } from './confirm.ts';
 import { MUTE_TIMERS, muteTimerLabel, THREAD_NOTIFY_LABEL } from '@dither-chat/protocol';
 import { netName, threadWords } from './model.ts';
 import { api, db, isSelfIdentity, toast } from './state.ts';
@@ -66,7 +67,12 @@ export async function threadNotify(c: P.ConversationView, change: { notify?: P.T
 
 /** Publish your message to the channels that follow this announcement channel, after a confirm. */
 async function publish(m: P.MessageView) {
-  if (!confirm('Publish this message?\n\nIt goes out to every server that follows this channel, and cannot be taken back from there.')) return;
+  const ok = await askConfirm({
+    title: 'Publish this message?',
+    body: 'It goes out to every server that follows this channel, and cannot be taken back from there.',
+    confirmLabel: 'Publish',
+  });
+  if (!ok) return;
   try {
     await api(`/api/messages/${m.id}/crosspost`, { body: {} });
     toast({ kind: 'info', title: 'Published', body: 'It goes out to the channels that follow this one.' }, 3000);

@@ -28,3 +28,11 @@ export function setDensity(d: Density) {
     /* a private window: the choice lasts while the page is open */
   }
 }
+
+/** Compact "Posting as" label for the collapsed desktop Feed composer. */
+export function postingAsSummary(handles: readonly string[]): { short: string; full: string } | null {
+  const clean = handles.filter(Boolean);
+  if (!clean.length) return null;
+  if (clean.length === 1) return { short: clean[0]!, full: clean[0]! };
+  return { short: `${clean[0]} +${clean.length - 1}`, full: clean.join(', ') };
+}

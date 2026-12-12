@@ -136,13 +136,30 @@ test('CallPanel renders connecting/empty states, participant badges/states, stat
   expect(bobBtn.getAttribute('aria-label')).toContain('muted by a moderator');
   expect(bobBtn.getAttribute('aria-label')).toContain('muted for you');
 
-  // Clicking Alice opens the participant context menu with volume and local-mute options.
+  // Clicking Alice opens the participant context menu with a live volume row and local-mute option.
   aliceBtn.click();
   await dom.flush();
   expect(contextMenu.value).not.toBeNull();
   const items = contextMenu.value?.items ?? [];
-  const labels = items.map((it) => ('label' in it ? it.label : ''));
-  expect(labels.some((l) => l.includes('Volume for you: 150%'))).toBe(true);
+  const volumeRow = items.find((it) => it.kind === 'row');
+  expect(volumeRow).toBeDefined();
+  const rowHost = dom.document.createElement('div');
+  dom.document.body.appendChild(rowHost);
+  const { render: preactRender } = await import('preact');
+  if (volumeRow && volumeRow.kind === 'row') {
+    preactRender(volumeRow.render(() => {}, false), rowHost);
+    await dom.flush();
+    expect(rowHost.querySelector('.cm-label')?.textContent).toBe('Volume for you: 150%');
+    const slider = rowHost.querySelector('input.call-volume') as HTMLInputElement;
+    expect(slider.value).toBe('150');
+    slider.value = '80';
+    slider.dispatchEvent(new dom.window.Event('input', { bubbles: true }) as unknown as Event);
+    await dom.flush();
+    expect(rowHost.querySelector('.cm-label')?.textContent).toBe('Volume for you: 80%');
+    expect(activeCall.value?.participants.find((p) => p.id === 'idn_alice')?.volume).toBe(80);
+    preactRender(null, rowHost);
+  }
+  rowHost.remove();
   const muteItem = items.find((it) => 'label' in it && it.label === 'Mute for you' && 'run' in it);
   expect(muteItem).toBeDefined();
   if (muteItem && 'run' in muteItem && muteItem.run) muteItem.run();

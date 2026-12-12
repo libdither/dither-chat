@@ -9,6 +9,7 @@ import { NETWORK_META, namedTags, POST_TAGS_MAX, postProblem, THREAD_NAME_MAX, T
 import { useEffect, useState } from 'preact/hooks';
 import { ago } from '../format.ts';
 import { authorName, convTitle, effectiveLevel, netName, plainBody, resolvedTopic, ruleIcon, threadsOf, threadWords, topicForum, unreadOf } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, isSelfIdentity, metaRev, rev, toast } from '../state.ts';
 import { ableAccount, followThread, threadDialog, threadMuteChoices, threadNotify, type ThreadDialog } from '../threads.ts';
 import { uploadFile } from '../upload.ts';
@@ -498,12 +499,34 @@ export function GroupCard({ c, view, onDone }: { c: P.ConversationView; view: P.
           <div class="pf-actions-row">
             <span class="pf-member-name">{authorName(m.identityId)}</span>
             {o.canRemove && (
-              <button class="btn ghost small" disabled={busy} onClick={() => confirm(`Remove ${authorName(m.identityId)} from ${convTitle(c)}?`) && void run(`/api/conversations/${c.id}/members/${m.identityId}/remove`, {}, 'Removed')}>
+              <button
+                class="btn ghost small danger"
+                disabled={busy}
+                onClick={() =>
+                  void askConfirm({
+                    title: `Remove ${authorName(m.identityId)}?`,
+                    body: `Remove ${authorName(m.identityId)} from ${convTitle(c)}?`,
+                    confirmLabel: 'Remove',
+                    danger: true,
+                  }).then((ok) => ok && void run(`/api/conversations/${c.id}/members/${m.identityId}/remove`, {}, 'Removed'))
+                }
+              >
                 Remove
               </button>
             )}
             {o.canTransfer && (
-              <button class="btn ghost small" disabled={busy} onClick={() => confirm(`Make ${authorName(m.identityId)} the owner of ${convTitle(c)}?\n\nYou can no longer remove people from it, or take it back yourself.`) && void run(`/api/conversations/${c.id}/members/${m.identityId}/owner`, {}, 'Handed over')}>
+              <button
+                class="btn ghost small danger"
+                disabled={busy}
+                onClick={() =>
+                  void askConfirm({
+                    title: `Make ${authorName(m.identityId)} the owner?`,
+                    body: `Make ${authorName(m.identityId)} the owner of ${convTitle(c)}?\n\nYou can no longer remove people from it, or take it back yourself.`,
+                    confirmLabel: 'Transfer ownership',
+                    danger: true,
+                  }).then((ok) => ok && void run(`/api/conversations/${c.id}/members/${m.identityId}/owner`, {}, 'Handed over'))
+                }
+              >
                 Make owner
               </button>
             )}

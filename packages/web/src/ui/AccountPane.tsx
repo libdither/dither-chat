@@ -9,6 +9,7 @@ import { accountRow } from '../accountrows.ts';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
 import { qrSvg } from '../qr.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, go, mailRev, rev, toast } from '../state.ts';
 import { dropLayer, pushLayer } from '../phone.ts';
 import { FeatureStrip, KindBadge } from './AccountFeatures.tsx';
@@ -676,13 +677,17 @@ export function AccountPane({ accountId, onBack }: { accountId: string; onBack?:
               <dd>
                 {seen.spaces} {seen.spaces === 1 ? 'space' : 'spaces'} · {seen.convs} {seen.convs === 1 ? 'conversation' : 'conversations'}
               </dd>
-              <dt>Can</dt>
-              <dd class="caps">
-                {a.capabilities.map((c) => (
-                  <span class="cap">{c}</span>
-                ))}
-              </dd>
             </dl>
+            {a.capabilities.length > 0 && (
+              <details class="caps-fold">
+                <summary>Technical capabilities ({a.capabilities.length})</summary>
+                <div class="caps">
+                  {a.capabilities.map((c) => (
+                    <span class="cap">{c}</span>
+                  ))}
+                </div>
+              </details>
+            )}
           </section>
         )}
         {a?.network === 'matrix' && !a.demo && <EncryptionSection a={a} />}
@@ -747,11 +752,18 @@ export function AccountPane({ accountId, onBack }: { accountId: string; onBack?:
               disabled={!!busy}
               onClick={() => {
                 const doPurge = canPurge && purge;
-                if (confirm(`Remove the ${row.platform} account “${row.name}” from dither-chat${doPurge ? ', and delete its session' : ''}?`))
-                  act(async () => {
+                void askConfirm({
+                  title: 'Remove account?',
+                  body: `Remove the ${row.platform} account “${row.name}” from dither-chat${doPurge ? ', and delete its session' : ''}?`,
+                  confirmLabel: 'Remove account',
+                  danger: true,
+                }).then((ok) => {
+                  if (!ok) return;
+                  void act(async () => {
                     await api(`/api/accounts/${row.id}${doPurge ? '?purge=1' : ''}`, { method: 'DELETE' });
                     go({ view: 'accounts' });
                   }, 'delete');
+                });
               }}
             >
               <Icon name="trash" size={14} /> Remove account

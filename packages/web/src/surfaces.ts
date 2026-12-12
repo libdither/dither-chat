@@ -4,6 +4,7 @@
  * or a message shown in the network's own app, and which client's screen is open over the page (ui/Surface.tsx).
  */
 import { signal } from '@preact/signals';
+import { askConfirm } from './confirm.ts';
 import type * as P from '@dither-chat/protocol';
 import { api } from './api.ts';
 import { netName } from './model.ts';
@@ -73,12 +74,16 @@ const failed = (title: string, e: unknown) => toast({ kind: 'error', title, body
  * showing does more than change what the app's window shows (a network that then tells them you read it), the hub
  * answers with what to ask first, and nothing is shown unless you agree.
  */
-export async function revealInClient(conversationId: string, messageId?: string, ask: (question: string) => boolean = (q) => confirm(q)): Promise<void> {
+export async function revealInClient(
+  conversationId: string,
+  messageId?: string,
+  ask: (question: string) => boolean | Promise<boolean> = (q) => askConfirm({ title: revealLabel(conversationId), body: q, confirmLabel: 'Show anyway' }),
+): Promise<void> {
   const post = (agreed: boolean) => api<P.RevealView>(`/api/conversations/${conversationId}/reveal`, { method: 'POST', body: { ...(messageId ? { messageId } : {}), ...(agreed ? { confirm: true } : {}) } });
   try {
     let r = await post(false);
     if (r.confirm) {
-      if (!ask(`${r.confirm}\n\nShow it anyway?`)) return;
+      if (!(await ask(`${r.confirm}\n\nShow it anyway?`))) return;
       r = await post(true);
       if (r.confirm) return;
     }

@@ -29,6 +29,7 @@ import { useShown } from './more.tsx';
 import { whenIdle } from '../slices.ts';
 import { openShelves, shelve, toggleShelf } from '../quiet.ts';
 import { offline, OfflineOrb, toggleOfflinePop, toggleUpdatePop, updateNotice, UpdateOrb, updateSwitching } from './Offline.tsx';
+import { useScrollFade } from './scrollFade.ts';
 
 /** `track`: its key for button counts (clicks.ts), never the title, which may be a name. */
 function RailItem({ active, unread, badge, title, sub, keys, onClick, children, dnd, menu, class: cls, track }: { active: boolean; unread?: boolean; badge?: number; title: string; sub?: string; keys?: string; onClick: (e: { currentTarget: HTMLElement }) => void; children: any; dnd?: Record<string, unknown>; menu?: () => MenuSpec | null; class?: string; track: string }) {
@@ -368,7 +369,7 @@ function RailFeed({ active }: { active: boolean }) {
   const said = feeds.reduce((n, c) => n + c.vantages.reduce((m, v) => m + (v.mentions ?? 0), 0), 0);
   const sub = said ? `${said} ${said === 1 ? 'answer' : 'answers'} to your posts` : 'Posts from your networks, and what came of yours';
   return (
-    <RailItem active={active} unread={said > 0} title="Feed" track="feed" keys={placeKeys('feed')} sub={sub} onClick={() => go({ view: 'feed' })}>
+    <RailItem class="rail-tab" active={active} unread={said > 0} title="Feed" track="feed" keys={placeKeys('feed')} sub={sub} onClick={() => go({ view: 'feed' })}>
       <span class="rail-mail" onPointerEnter={() => void preloadFeed().catch(() => {})}>
         <Icon name="rss" size={20} />
         {said > 0 && <span class="rail-mail-dot" />}
@@ -384,7 +385,7 @@ function RailCalendar({ active }: { active: boolean }) {
   const waiting = link?.waiting ?? 0;
   const sub = link && !link.reachable ? 'The calendar is not answering' : waiting ? `${waiting} ${waiting === 1 ? 'plan' : 'plans'} from chats waiting` : 'Your calendar, beside the chats';
   return (
-    <RailItem active={active} unread={waiting > 0} title="Calendar" track="calendar" keys={placeKeys('calendar')} sub={sub} onClick={() => go({ view: 'calendar' })}>
+    <RailItem class="rail-tab" active={active} unread={waiting > 0} title="Calendar" track="calendar" keys={placeKeys('calendar')} sub={sub} onClick={() => go({ view: 'calendar' })}>
       <span class="rail-mail">
         <Icon name="calendar" size={21} />
         {waiting > 0 && <span class="rail-mail-dot" />}
@@ -402,6 +403,7 @@ export function Rail() {
   const attention = [...db.accounts.values()].some((a) => a.attention);
   const is = (pred: (r: Route) => boolean) => pred(r);
   const scroll = useRef<HTMLDivElement>(null);
+  const scrollFade = useScrollFade('y', scroll);
   useEffect(() => {
     startOrganize();
     startInbox();
@@ -449,7 +451,7 @@ export function Rail() {
       <RailCalendar active={r.view === 'calendar'} />
       <RailFeed active={r.view === 'feed'} />
       <div class="rail-sep" />
-      <div class="rail-scroll" ref={scroll}>
+      <div class="rail-scroll" ref={scrollFade}>
         {entries.slice(0, drawn).map((e, i) => (
           <Fragment key={e.key}>
             {entryView(e, r)}
@@ -461,25 +463,26 @@ export function Rail() {
         {quiet.length > 0 && <QuietShelf list="rail" n={quiet.length} open={shelfOpen} />}
         {frozen.length > 0 && frozenOpen && frozen.map((e) => entryView(e, r))}
         {frozen.length > 0 && <FrozenShelf list="frozen:rail" n={frozen.length} open={frozenOpen} />}
-        <RailItem active={r.view === 'directory'} title="All communities" track="all communities" sub="Browse, sort and categorise" onClick={() => go({ view: 'directory' })}>
-          <Icon name="grid" size={20} />
-        </RailItem>
-        <RailItem
-          class="rail-sort"
-          track="order"
-          active={false}
-          title={`Order: ${SORT_LABELS[sortOf('rail')]}`}
-          sub="Change the order, or organize servers"
-          onClick={() => {
-            const el = scroll.current?.querySelector('.rail-sort');
-            const b = el?.getBoundingClientRect();
-            openMenu({ x: (b?.right ?? 72) + 4, y: b?.top ?? 0 }, { items: sortEntries('rail'), label: 'Order servers', head: <div class="cm-sheet-title">Order servers</div> }, el);
-          }}
-        >
-          <SortIcon size={18} />
-        </RailItem>
       </div>
       <OrganizeView />
+      <div class="rail-sep small" />
+      <RailItem active={r.view === 'directory'} title="All communities" track="all communities" sub="Browse, sort and categorise" onClick={() => go({ view: 'directory' })}>
+        <Icon name="grid" size={20} />
+      </RailItem>
+      <RailItem
+        class="rail-sort"
+        track="order"
+        active={false}
+        title={`Order: ${SORT_LABELS[sortOf('rail')]}`}
+        sub="Change the order, or organize servers"
+        onClick={(e) => {
+          const el = e.currentTarget.closest('.rail-sort') ?? e.currentTarget;
+          const b = el.getBoundingClientRect();
+          openMenu({ x: b.right + 4, y: b.top }, { items: sortEntries('rail'), label: 'Order servers', head: <div class="cm-sheet-title">Order servers</div> }, el);
+        }}
+      >
+        <SortIcon size={18} />
+      </RailItem>
       <div class="rail-sep rail-foot" />
       <RailItem class="rail-foot" active={is((r) => r.view === 'accounts')} title="Accounts and connections" track="accounts" keys={placeKeys('accounts')} onClick={() => go({ view: 'accounts' })} menu={accountsMenu}>
         <span class="rail-acc">

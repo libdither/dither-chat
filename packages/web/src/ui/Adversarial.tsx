@@ -85,13 +85,15 @@ export function AdversarialSettings() {
       showSection('set-adversarial');
     }
   }, [r.adversarial]);
-  const hide = () => {
-    if (confirmOff('adversarial')) void saveRetention({ adversarial: false }, { confirm: true });
+  const hide = async () => {
+    if (await confirmOff('adversarial')) void saveRetention({ adversarial: false }, { confirm: true });
   };
-  const set = (key: (typeof SWITCHES)[number]['key'], on: boolean) => {
-    if (on) void saveRetention({ [key]: true });
-    else if (confirmOff(key)) void saveRetention({ [key]: false }, { confirm: true });
-    else retention.value = { ...retention.value };
+  const set = async (key: (typeof SWITCHES)[number]['key'], on: boolean) => {
+    if (on) {
+      void saveRetention({ [key]: true });
+      return;
+    }
+    if (await confirmOff(key)) void saveRetention({ [key]: false }, { confirm: true });
   };
   const stillKept = [r.deleted && 'deleted', r.disappearing && 'disappearing'].filter(Boolean) as string[];
   return (
@@ -115,7 +117,16 @@ export function AdversarialSettings() {
           <p class="set-help">These work against what other people expect of the networks. Hiding them keeps each switch as it is and what was kept out of sight; turning a switch off is asked first. Nothing kept is lost unless you forget it under Message history.</p>
           {SWITCHES.map((x) => (
             <label class="toggle-row">
-              <input type="checkbox" checked={!!r[x.key]} onChange={(e) => set(x.key, (e.target as HTMLInputElement).checked)} />
+              <input
+                type="checkbox"
+                checked={!!r[x.key]}
+                onChange={(e) => {
+                  const el = e.currentTarget;
+                  const next = el.checked;
+                  if (!next) el.checked = !!r[x.key];
+                  void set(x.key, next);
+                }}
+              />
               <span>
                 <b>{x.label}</b>
                 <small>{x.help}</small>

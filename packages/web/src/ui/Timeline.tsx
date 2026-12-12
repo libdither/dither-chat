@@ -4,13 +4,15 @@ import { lazyChunk } from './lazy.ts';
 import { useVirtualList } from './virtual.ts';
 import type * as P from '@dither-chat/protocol';
 import { durationLabel, formatLimitMb, NETWORK_META, RULE_LABEL, RULE_LEVELS, sendBlocker, showsGone, showsInline, type PictureLayout } from '@dither-chat/protocol';
-import { signal } from '@preact/signals';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { ComponentChildren } from 'preact';
+import { effect, signal, useSignal, type Signal } from '@preact/signals';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { createContext, type ComponentChildren } from 'preact';
+import { startableIdentities } from '../direct.ts';
 import { callDisplay, clock, dayLabel, fullTime, gap, sameDay, since } from '../format.ts';
 import { retention } from '../history.ts';
 import { isJumbo, renderMarkdown } from '../markdown.ts';
 import { inviteRef } from '../invites.ts';
+import { nextToolbarIndex } from '../menuKeys.ts';
 import {
   AUTOMATIC,
   AUTOMATIC_HELP,
@@ -68,11 +70,13 @@ import {
   canDelete,
   canEdit,
   deleteMessage,
+  deletingIds,
   editDrafts,
   editMessage,
   editing,
   jumpInChat,
   jumpTo,
+  savingIds,
   startEditing,
   loadNewer,
   openMessage,
@@ -84,7 +88,7 @@ import {
 } from '../state.ts';
 import { mailRev } from '../versions.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill, threadsFailed } from '../mail/chats.ts';
-import { openPalette } from './Palette.tsx';
+import { messageSomeone, openPalette } from './Palette.tsx';
 import { ElsewhereRows, QuietRunFold, embedSummary, pinAnchor, useHeldState } from './Elsewhere.tsx';
 import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, clearJumpHighlights, jumpHighlightsFor, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder, unshadeMessage } from './MailChat.tsx';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
@@ -152,8 +156,8 @@ import { ActivityStrip } from './ActivityStrip.tsx';
 import { countKey } from '../clicklog.ts';
 import { badgeShows, focusedPair, focusPair, headNames, loadChat, PairDropdown, PairLead, RouteTag, SendAsLead, SendLine, setView, viewOf } from './Pairs.tsx';
 import { nicknamable, NicknamedName, ownName } from './Nickname.tsx';
-import { Loading } from './Loader.tsx';
-import { ANCHOR_EDGE_PX, ScrollStream, STREAM_SLICE } from '../scrollStream.ts';
+import { DitherOrb, Loading } from './Loader.tsx';
+import { ANCHOR_EDGE_PX, countArrivedAfter, DropDepth, JUMP_SHOW_PX, jumpPillLabel, ScrollStream, STREAM_SLICE } from '../scrollStream.ts';
 import { Slices, whenIdle } from '../slices.ts';
 import { calendarOn } from '../plans.ts';
 import { PlanChipLazy } from './calendar/lazy.tsx';
@@ -611,6 +615,16 @@ function clearEditHover(from: HTMLElement) {
   delete msg.dataset.editHover;
   const readout = msg.querySelector<HTMLElement>('.msg-edit-readout');
   if (readout) readout.textContent = '';
+}
+
+/** A pending send's text, rendered through the same Markdown and mention rules as a sent message. */
+function PendingBody({ body, conversationId }: { body: string; conversationId: string }) {
+  const network = db.conversations.get(conversationId)?.network ?? 'discord';
+  const idRev = /<@/.test(body) ? identitiesRev.value : 0;
+  const roomRev = /<#/.test(body) ? convNamesRev.value : 0;
+  const html = useMemo(() => (body ? renderMarkdown(body, useMdContext(network)) : ''), [body, network, idRev, roomRev]);
+  if (!body) return null;
+  return <div class={`msg-body ${isJumbo(body) ? 'jumbo' : ''}`} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
@@ -1076,7 +1090,7 @@ function TriageNote({ m }: { m: P.MessageView }) {
  * draws them; `run`, the messages whose pictures this one draws after its own, when it ends a run of them; `absorbed`,
  * a message of a run whose pictures the run's last message draws.
  */
-const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean }) {
+const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: boolean; deleting?: boolean }) {
   if (counting) rendered('MessageItem');
   identitiesRev.value;
   accountsRev.value;
@@ -1127,8 +1141,9 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
 
   if (m.kind === 'system')
     return (
-      <div class="msg system" id={`m-${m.id}`} {...menuProps}>
+      <div class={`msg system${deleting ? ' deleting' : ''}`} id={`m-${m.id}`} {...menuProps}>
         <Icon name="chevronRight" size={12} /> <SystemLine m={m} /> <span class="msg-time">{clock(m.ts)}</span>
+        {deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
         <ReactionBar m={m} />
       </div>
     );
@@ -1139,7 +1154,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
     const showDir = callConv?.shape === 'direct' && !info.explicit;
     const hasRoute = !!(conv && chatPerson && onTag);
     return (
-      <div class={`msg call ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${cameSince ? 'came-since' : ''}`} id={`m-${m.id}`} {...menuProps}>
+      <div class={`msg call ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${cameSince ? 'came-since' : ''} ${deleting ? 'deleting' : ''}`} id={`m-${m.id}`} {...menuProps}>
         <span class={`call-chip ${info.missed ? 'missed' : ''}`}>
           <Icon name={info.missed ? 'phoneOff' : info.video ? 'camera' : 'phone'} size={13} />
           {showDir && <span class="call-dir">{self ? 'Outgoing' : 'Incoming'}</span>}
@@ -1150,6 +1165,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         <span class="msg-time" title={hover ? fullTime(m.ts) : undefined}>
           {clock(m.ts)}
         </span>
+        {deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
         <ReactionBar m={m} />
       </div>
     );
@@ -1177,8 +1193,9 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
       : undefined;
   return (
     <div
-      class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''}`}
+      class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''} ${deleting ? 'deleting' : ''}`}
       id={`m-${m.id}`}
+      tabIndex={hover ? -1 : undefined}
       ref={(el) => void (el && swipeReply.set(el, () => onReply(m)))}
       onClick={onMsgClick}
       {...menuProps}
@@ -1227,7 +1244,9 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             )}
             {/* A person's chat (ui/Pairs.tsx): where the route changes, which one, quietly. A click sends through it. */}
             {mail ? (subject || mail.only) && <SubjectTag m={m} tag={!!subject} /> : conv && chatPerson && onTag && <RouteTag c={conv} directs={directsOf(chatPerson.id)} side={self ? 'mine' : who !== undefined ? 'theirs' : 'other'} onPick={() => onTag(conv.id)} />}
-            {(m.editedTs || m.edits) && <Edited m={m} />}
+            {(m.editedTs || m.edits) && !saving && !deleting && <Edited m={m} />}
+            {saving && <span class="msg-edited msg-inflight">Saving…</span>}
+            {deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
             {m.movedAt && <Moved m={m} />}
             <DisappearsMark m={m} self={self} />
             <Marks m={m} />
@@ -1280,7 +1299,9 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         )}
         <SendFailures m={m} />
         {ticks && (!m.body || gif || m.deleted || (m.poll && !m.forward)) && <span class="msg-marks">{ticks}</span>}
-        {grouped && (m.editedTs || m.edits) && <Edited m={m} />}
+        {grouped && (m.editedTs || m.edits) && !saving && !deleting && <Edited m={m} />}
+        {grouped && saving && <span class="msg-edited msg-inflight">Saving…</span>}
+        {grouped && deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
         {grouped && m.movedAt && <Moved m={m} />}
         {grouped && <DisappearsMark m={m} self={self} />}
         {grouped && (m.pinned || m.rich?.silent || m.rich?.marks) && (
@@ -1300,19 +1321,19 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         )}
       </div>
       {hover && (
-        <div class="msg-actions" data-track-area="message">
+        <div class="msg-actions" role="toolbar" aria-label="Message actions" data-track-area="message">
           {!mail && <HoverReactions m={m} />}
           {canEdit(m) && (
-            <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" onClick={() => startEditing(m)}>
+            <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" aria-label="Edit" disabled={saving || deleting} onClick={() => startEditing(m)}>
               <Icon name="pencil" size={14} />
             </button>
           )}
           {canDelete(m) && (
-            <button class="icon-btn small" data-track="delete" data-key="D" title="Delete (Shift+click to force)" onClick={(e) => deleteMessage(m, e.shiftKey)}>
+            <button class="icon-btn small" data-track="delete" data-key="D" title="Delete (Shift+click to force)" aria-label="Delete" disabled={deleting} onClick={(e) => deleteMessage(m, e.shiftKey)}>
               <Icon name="trash" size={14} />
             </button>
           )}
-          <button class="icon-btn small" data-track="reply" data-key="R" title="Reply" onClick={() => onReply(m)}>
+          <button class="icon-btn small" data-track="reply" data-key="R" title="Reply" aria-label="Reply" onClick={() => onReply(m)}>
             <Icon name="reply" size={15} />
           </button>
           {!m.deleted && m.kind !== 'encrypted' && (
@@ -1521,6 +1542,55 @@ function localDaySpan(ts: number): { start: number; end: number; key: string } {
   return { start, end, key: `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}` };
 }
 
+function actionBarOf(msg: HTMLElement): HTMLElement | null {
+  for (let c = msg.firstElementChild; c; c = c.nextElementSibling) {
+    if (c instanceof HTMLElement && c.classList.contains('msg-actions')) return c;
+  }
+  return null;
+}
+
+function actionButtons(bar: HTMLElement): HTMLButtonElement[] {
+  return [...bar.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter((b) => !b.hidden);
+}
+
+/** Keeps a single tab stop inside `.msg-actions` (`role="toolbar"`), with ArrowLeft/Right/Home/End moving across buttons. */
+function syncActionBar(bar: HTMLElement, active?: HTMLElement | null) {
+  const btns = actionButtons(bar);
+  if (!btns.length) return;
+  const pick =
+    (active && btns.includes(active as HTMLButtonElement) ? active : null) ??
+    btns.find((b) => b.getAttribute('tabindex') === '0') ??
+    btns[0];
+  for (const b of btns) b.tabIndex = b === pick ? 0 : -1;
+}
+
+/** Floating "Jump to latest" / "N new messages" pill, reading only its own signals so scroll toggles never redraw Timeline. */
+function JumpLatestPill({
+  detached,
+  away,
+  newCount,
+  onJump,
+}: {
+  detached: boolean;
+  away: Signal<boolean>;
+  newCount: Signal<number>;
+  onJump: () => void;
+}) {
+  const n = newCount.value;
+  if (!detached && !away.value && n === 0) return null;
+  return (
+    <button
+      class={`jump-latest${!detached && n > 0 ? ' has-new' : ''}`}
+      data-track="jump to latest"
+      data-detached={detached ? '1' : undefined}
+      onClick={onJump}
+    >
+      <Icon name="chevronDown" size={14} />
+      <span>{jumpPillLabel(detached, n)}</span>
+    </button>
+  );
+}
+
 /**
  * `chat`: a person's chat over several routes (PersonChat): messages name each account by its own name and picture
  * (Pairs.tsx headNames, over the routes shown); `badge`, whether pictures
@@ -1537,6 +1607,10 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const refShaded = jumpHighlightsFor(placeKeys);
   const [flash, setFlash] = useState<string | null>(null);
   const scrolledTo = useRef<string | null>(null);
+  const away = useSignal(false);
+  const newCount = useSignal(0);
+  const cancelJumpGlide = useRef<(() => void) | null>(null);
+  const itemCount = useRef(0);
   // A message gone to via quote or link is lit up briefly (1.6s); Elsewhere jumps stay steadily shaded via `refShaded`.
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flashIt = (id: string) => {
@@ -1547,17 +1621,29 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     flashTimer.current = setTimeout(() => setFlash((f) => (f === id ? null : f)), 1700);
   };
   const onUnshade = useMemo(() => (id: string) => unshadeMessage(id), []);
-  useEffect(() => () => clearTimeout(flashTimer.current), []);
+  useEffect(() => () => {
+    clearTimeout(flashTimer.current);
+    cancelJumpGlide.current?.();
+  }, []);
   useEffect(() => () => clearJumpHighlights(placeKeys), [tkey]);
   /** Whether the view follows the newest message (FOLLOW): it is drawn, and the view is at it. */
   const following = useRef(true);
   /** A jump to a message under way (goTo): its glide away from the newest end does not follow it back. */
   const jumping = useRef(false);
+  const syncAway = (scrollTop: number) => {
+    if (jumping.current) return;
+    const dist = Math.abs(scrollTop);
+    const far = dist > JUMP_SHOW_PX || drawn.current.to !== null;
+    if (away.peek() !== far) away.value = far;
+    if (!t?.detached && drawn.current.to === null && dist < 40 && newCount.peek() !== 0) newCount.value = 0;
+  };
   const goTo = (el: HTMLElement, id: string) => {
+    cancelJumpGlide.current?.();
     following.current = false;
     jumping.current = true;
     bringToCenter(scroller.current, el, () => {
       jumping.current = false;
+      if (scroller.current) syncAway(scroller.current.scrollTop);
       flashIt(id);
     });
   };
@@ -1581,6 +1667,10 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     return true;
   };
   useEffect(() => {
+    cancelJumpGlide.current?.();
+    jumping.current = false;
+    away.value = false;
+    newCount.value = 0;
     revealing.current = null;
     jumped.current = {};
     // Back to a stream at its spot (streamSpots): not at the newest end.
@@ -1602,6 +1692,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     jumped.current.f = undefined;
     following.current = false;
     el.scrollIntoView({ block: 'center' });
+    if (scroller.current) syncAway(scroller.current.scrollTop);
     flashIt(focus);
   };
   useEffect(flushFocus);
@@ -1800,6 +1891,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       following.current = !jumping.current && Math.abs(scrollTop) < FOLLOW && drawn.current.to === null && !t?.detached;
       topSeen.current = scrollTop;
     }
+    syncAway(topSeen.current);
 
     // Track a live edge anchor outside render: captured once upon entering the edge band, then updated
     // purely arithmetically (`bottom -= ΔscrollTop`) until it scrolls out of view.
@@ -1969,6 +2061,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     jumped.current.s = undefined;
     el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - s.y;
     topSeen.current = el.scrollTop;
+    syncAway(el.scrollTop);
   };
   useLayoutEffect(flushSpot);
   /** A thread header's click: where the stream is goes into streamSpots, then the thread opens alone. */
@@ -2028,8 +2121,83 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     goTo(el, id);
   };
   useLayoutEffect(flushReveal);
+  const activeMsg = useRef<HTMLElement | null>(null);
+  const syncRoving = () => {
+    const el = scroller.current;
+    if (!el || touchOnly.value) return;
+    const cur = activeMsg.current;
+    if (cur && el.contains(cur) && cur.getAttribute('tabindex') === '0') return;
+    const rows = el.querySelectorAll<HTMLElement>('.msg[id^="m-"][tabindex]');
+    const last = rows[rows.length - 1] ?? null;
+    if (!last) return;
+    if (cur && cur !== last) cur.tabIndex = -1;
+    last.tabIndex = 0;
+    activeMsg.current = last;
+  };
+  useLayoutEffect(syncRoving);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const onFocusIn = (e: FocusEvent) => {
+      if (touchOnly.value) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const msg = target?.closest<HTMLElement>('.msg[id^="m-"][tabindex]');
+      if (!msg) return;
+      if (activeMsg.current && activeMsg.current !== msg) {
+        activeMsg.current.tabIndex = -1;
+        delete activeMsg.current.dataset.msgFocus;
+      }
+      msg.tabIndex = 0;
+      msg.dataset.msgFocus = '';
+      activeMsg.current = msg;
+      const bar = actionBarOf(msg);
+      if (bar) syncActionBar(bar, bar.contains(target) ? target : null);
+    };
+    const onFocusOut = (e: FocusEvent) => {
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      const msg = target?.closest<HTMLElement>('.msg[data-msg-focus]');
+      if (!msg) return;
+      const next = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+      if (next && msg.contains(next)) return;
+      delete msg.dataset.msgFocus;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (touchOnly.value || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (!target) return;
+      const bar = target.closest<HTMLElement>('.msg-actions');
+      if (bar) {
+        const btns = actionButtons(bar);
+        const next = nextToolbarIndex(e.key, btns.indexOf(target as HTMLButtonElement), btns.length);
+        if (next === null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        syncActionBar(bar, btns[next]);
+        btns[next].focus();
+        return;
+      }
+      if (!e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && target.matches('.msg[id^="m-"][tabindex]')) {
+        const rows = [...el.querySelectorAll<HTMLElement>('.msg[id^="m-"][tabindex]')];
+        const i = rows.indexOf(target);
+        const nextIdx = e.key === 'ArrowUp' ? i - 1 : i + 1;
+        if (nextIdx >= 0 && nextIdx < rows.length) {
+          e.preventDefault();
+          rows[nextIdx].focus();
+          rows[nextIdx].scrollIntoView({ block: 'nearest' });
+        }
+      }
+    };
+    el.addEventListener('focusin', onFocusIn);
+    el.addEventListener('focusout', onFocusOut);
+    el.addEventListener('keydown', onKeyDown);
+    return () => {
+      el.removeEventListener('focusin', onFocusIn);
+      el.removeEventListener('focusout', onFocusOut);
+      el.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
   const onWindowChange = useRef(() => {});
-  onWindowChange.current = () => (flushSpot(), flushReveal(), flushFocus());
+  onWindowChange.current = () => (flushSpot(), flushReveal(), flushFocus(), syncRoving());
 
   // The browser holds what is in view still while the content changes (scroll anchoring), unless the view is right at
   // the newest end: a pixel above it, a new message came in below the view and stayed out of sight. So while the view
@@ -2075,10 +2243,134 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     sent.current = n;
     const el = scroller.current;
     if (!grew || !el || end !== all.length) return;
+    cancelJumpGlide.current?.();
     following.current = true;
+    away.value = false;
+    newCount.value = 0;
     el.scrollTop = 0;
     topSeen.current = 0;
   });
+
+  // Count newly arrived messages below the view while scrolled up (ignores prepends, edits, glides, and initial load).
+  const lastTail = useRef<{ key: string; id: string | null }>({ key: tkey, id: null });
+  const tailId = all.length ? all[all.length - 1].id : null;
+  useEffect(() => {
+    const prev = lastTail.current;
+    lastTail.current = { key: tkey, id: tailId };
+    if (prev.key !== tkey || !prev.id || !tailId || t?.detached) return;
+    const el = scroller.current;
+    if (following.current || jumping.current || !el) return;
+    if (drawn.current.to === null && Math.abs(el.scrollTop) < 40) return;
+    const added = countArrivedAfter(all, prev.id);
+    if (added > 0) newCount.value += added;
+  }, [tkey, tailId, !!t?.detached]);
+
+  const jumpLatest = () => {
+    cancelJumpGlide.current?.();
+    away.value = false;
+    newCount.value = 0;
+    if (t?.detached) {
+      following.current = true;
+      jumping.current = false;
+      draw(null, null);
+      void toLatest(tkey);
+      // Off the old message in the address too, so a reload (a new build) does not jump back to it.
+      const r = route.value;
+      if ('msg' in r && r.msg) go({ ...r, msg: undefined }, true);
+      return;
+    }
+    const el = scroller.current;
+    if (drawn.current.to !== null) {
+      following.current = true;
+      jumping.current = false;
+      draw(null, null);
+      if (el) {
+        el.scrollTop = 0;
+        topSeen.current = 0;
+      }
+      return;
+    }
+    if (!el) return;
+    // When TimelineWindow virtualization is active, jump directly so mid-glide spacer measurement never fights smooth scroll.
+    if (scrollToVirtual.current) {
+      following.current = true;
+      jumping.current = false;
+      if (drawn.current.from !== null && end - start > WINDOW + STEP) draw(null, null);
+      else if (itemCount.current > 0) scrollToVirtual.current(itemCount.current - 1, 'end');
+      el.scrollTop = 0;
+      topSeen.current = 0;
+      onScrollRef.current();
+      return;
+    }
+    if (reducedMotion() || Math.abs(el.scrollTop) < 2) {
+      jumping.current = false;
+      following.current = true;
+      el.scrollTop = 0;
+      topSeen.current = 0;
+      onScrollRef.current();
+      return;
+    }
+    const boxH = clientHeightSeen.current || el.clientHeight || 600;
+    if (Math.abs(el.scrollTop) > boxH * 2) el.scrollTop = -Math.round(boxH * 1.25);
+    jumping.current = true;
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let closestTop = el.scrollTop;
+    const cleanup = () => {
+      done = true;
+      clearTimeout(timer);
+      el.removeEventListener('scrollend', onEnd);
+      el.removeEventListener('scroll', onGlideScroll);
+      el.removeEventListener('wheel', onCancel);
+      el.removeEventListener('touchstart', onCancel);
+      el.removeEventListener('pointerdown', onCancel);
+      if (cancelJumpGlide.current === abort) cancelJumpGlide.current = null;
+      jumping.current = false;
+    };
+    const abort = () => {
+      if (done) return;
+      cleanup();
+    };
+    const onCancel = () => {
+      if (done) return;
+      cleanup();
+      onScrollRef.current();
+    };
+    const finish = () => {
+      if (done) return;
+      cleanup();
+      following.current = true;
+      if (el.scrollTop !== 0) el.scrollTop = 0;
+      topSeen.current = 0;
+      away.value = false;
+      newCount.value = 0;
+      onScrollRef.current();
+    };
+    const onGlideScroll = () => {
+      if (done) return;
+      const top = el.scrollTop;
+      if (Math.abs(top) < 2) return finish();
+      if (top < closestTop - 4) return onCancel();
+      if (top > closestTop) closestTop = top;
+    };
+    const onEnd = () => {
+      if (done) return;
+      if (Math.abs(el.scrollTop) < 2) finish();
+      else onCancel();
+    };
+    cancelJumpGlide.current = abort;
+    el.addEventListener('scrollend', onEnd);
+    el.addEventListener('scroll', onGlideScroll, { passive: true });
+    el.addEventListener('wheel', onCancel, { passive: true });
+    el.addEventListener('touchstart', onCancel, { passive: true });
+    el.addEventListener('pointerdown', onCancel, { passive: true });
+    timer = setTimeout(() => {
+      if (done) return;
+      if (Math.abs(el.scrollTop) < 20) finish();
+      else onCancel();
+    }, 900);
+    el.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   // A switch is done once the newest message is on screen, or the hub has answered (docs/perf.md).
   const painted = useRef('');
@@ -2111,6 +2403,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   };
   // What came in after what you saw, for a send held by it: marked where it is.
   const cameSince = new Set(mine.flatMap((x) => x.hold?.ids ?? []));
+  const saving = savingIds.value;
+  const deleting = deletingIds.value;
   // A person's chat: how each account in it is named (the routes shown; a bot in a DM is not among them).
   const heads = chat ? headNames(convIds) : null;
   const unreadFrom = stream
@@ -2286,6 +2580,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         subject={subject}
         quoteAbove={!!m.mail?.inReplyTo && prev?.mail?.messageId === m.mail.inReplyTo}
         cameSince={cameSince.has(m.id)}
+        saving={saving.has(m.id)}
+        deleting={deleting.has(m.id)}
       />
     );
     if (isQuiet) {
@@ -2301,57 +2597,47 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   flushQuiet();
   if (elsewhere.length && end === all.length) elsewhereUpTo(Infinity);
   itemIdxByMsgId.current = msgItemIdx;
+  itemCount.current = items.length;
   // Your mail from here still in the outbox (MailChat.tsx): under the newest message.
   const mailPlaces = end === all.length ? convIds.filter(isMailPlace) : [];
 
   return (
-    <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
-      <div class="timeline-inner" ref={inner} onClick={stream ? (e) => pickFrom(e, msgById, stream) : undefined}>
-        {t && !t.hasMore && msgs.length > 0 && start === 0 && <div class="timeline-start">This is the start of what dither-chat has stored here.</div>}
-        {t?.detached && (
-          <button
-            class="jump-latest"
-            onClick={() => {
-              draw(null, null);
-              void toLatest(tkey);
-              // Off the old message in the address too, so a reload (a new build) does not jump back to it.
-              const r = route.value;
-              if ('msg' in r && r.msg) go({ ...r, msg: undefined }, true);
-            }}
-          >
-            <Icon name="chevronDown" size={14} /> Older messages. Jump to the latest
-          </button>
-        )}
-        {/* Out of reach, what is not on the device waits for the hub, said rather than spun (Offline.tsx); its
-            coming back draws this again, and the scroll check after it loads them. */}
-        {off && msgs.length > 0 && (t?.loading || (t?.hasMore && start === 0)) ? (
-          <div class="older-wait">Older messages load when the hub is back</div>
-        ) : off && t?.loading ? (
-          <div class="older-wait">Messages load when the hub is back</div>
-        ) : (
-          // Older messages spin where they will come; an open says so in the line over the message box (OpenBar.tsx),
-          // over what this device kept or an empty pane, nothing spinning in the middle.
-          showOlderLoading && <Loading inline label="Loading older messages" />
-        )}
-        {t && !t.loading && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
-        <TimelineWindow items={items} keys={itemKeys} estimates={itemEst} scrollerRef={scroller} scrollToIndexRef={scrollToVirtual} onWindowChange={onWindowChange} />
-        {mailPlaces.length > 0 && <MailSends key="sends" places={mailPlaces} held={msgs} />}
-        {/* Not yet sent: after the newest, so only while the newest is drawn. */}
-        {end === all.length &&
-          mine.map((p) => (
-            <div key={p.key} class={`msg pending ${p.mark}${p.queued ? ' queued' : ''}${p.behind ? ' behind' : ''}${p.files.length ? ' with-files' : ''}`} data-temp-id={p.key}>
-              <div class="msg-gutter" />
-              <div class="msg-main">
-                <div class="msg-body">{p.body}</div>
-                {p.files.length ? <PendingFiles tempId={p.key} names={p.files} held={p.filesComing} /> : null}
-                <PendingNote s={p} />
+    <div class="timeline-wrap">
+      <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
+        <div class="timeline-inner" ref={inner} onClick={stream ? (e) => pickFrom(e, msgById, stream) : undefined}>
+          {t && !t.hasMore && msgs.length > 0 && start === 0 && <div class="timeline-start">This is the start of what dither-chat has stored here.</div>}
+          {/* Out of reach, what is not on the device waits for the hub, said rather than spun (Offline.tsx); its
+              coming back draws this again, and the scroll check after it loads them. */}
+          {off && msgs.length > 0 && (t?.loading || (t?.hasMore && start === 0)) ? (
+            <div class="older-wait">Older messages load when the hub is back</div>
+          ) : off && t?.loading ? (
+            <div class="older-wait">Messages load when the hub is back</div>
+          ) : (
+            // Older messages spin where they will come; an open says so in the line over the message box (OpenBar.tsx),
+            // over what this device kept or an empty pane, nothing spinning in the middle.
+            showOlderLoading && <Loading inline label="Loading older messages" />
+          )}
+          {t && !t.loading && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
+          <TimelineWindow items={items} keys={itemKeys} estimates={itemEst} scrollerRef={scroller} scrollToIndexRef={scrollToVirtual} onWindowChange={onWindowChange} />
+          {mailPlaces.length > 0 && <MailSends key="sends" places={mailPlaces} held={msgs} />}
+          {/* Not yet sent: after the newest, so only while the newest is drawn. */}
+          {end === all.length &&
+            mine.map((p) => (
+              <div key={p.key} class={`msg pending ${p.mark}${p.queued ? ' queued' : ''}${p.behind ? ' behind' : ''}${p.files.length ? ' with-files' : ''}`} data-temp-id={p.key}>
+                <div class="msg-gutter" />
+                <div class="msg-main">
+                  <PendingBody body={p.body} conversationId={p.conversationId} />
+                  {p.files.length ? <PendingFiles tempId={p.key} names={p.files} held={p.filesComing} /> : null}
+                  <PendingNote s={p} />
+                </div>
               </div>
-            </div>
-          ))}
-        {/* Next unread topic (docs/threads.md "Next unread"): one mount for a thread's page and a channel's stream. */}
-        {!tkey.startsWith('p:') && convIds[0] && <NextUnreadBar at={convIds[0]} stream={!tkey.startsWith('c:')} bottom={end === all.length && !t?.detached && msgs.length > 0} />}
-        <TheirDayHost />
+            ))}
+          {/* Next unread topic (docs/threads.md "Next unread"): one mount for a thread's page and a channel's stream. */}
+          {!tkey.startsWith('p:') && convIds[0] && <NextUnreadBar at={convIds[0]} stream={!tkey.startsWith('c:')} bottom={end === all.length && !t?.detached && msgs.length > 0} />}
+          <TheirDayHost />
+        </div>
       </div>
+      <JumpLatestPill detached={!!t?.detached} away={away} newCount={newCount} onJump={jumpLatest} />
     </div>
   );
 }
@@ -2399,6 +2685,110 @@ const ThreadHead = memo(function ThreadHead({ conv, onOpen }: { conv: P.Conversa
     </div>
   );
 });
+
+// ------------------------------------------------------------------ pane-wide file drop
+
+interface PaneDropController {
+  set: (fn: ((files: File[]) => void) | null) => void;
+}
+
+const PaneDropContext = createContext<PaneDropController | null>(null);
+
+function hasDraggedFiles(e: DragEvent): boolean {
+  return !!(e.dataTransfer && [...e.dataTransfer.types].includes('Files'));
+}
+
+function PaneDropOverlay({ dropping }: { dropping: Signal<boolean> }) {
+  if (!dropping.value) return null;
+  return (
+    <div class="pane-drop" aria-hidden="true">
+      <div class="pane-drop-card">
+        <Icon name="paperclip" size={24} />
+        <span>Drop files to attach</span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Chat pane wrapper that accepts dragged files anywhere over the timeline or composer without
+ * child-boundary dragleave flicker. Active only when a mounted Composer allows attaching files.
+ */
+export function DropPane({ class: cls, children }: { class?: string; children: ComponentChildren }) {
+  const handler = useRef<((files: File[]) => void) | null>(null);
+  const depth = useRef(new DropDepth());
+  const dropping = useSignal(false);
+  const clear = useCallback(() => {
+    depth.current.reset();
+    if (dropping.peek()) dropping.value = false;
+  }, []);
+  const ctrl = useMemo<PaneDropController>(
+    () => ({
+      set(fn) {
+        handler.current = fn;
+        if (!fn) clear();
+      },
+    }),
+    [clear],
+  );
+  // OS file drags never fire `dragend` on drop targets: clear any stale overlay on blur, drop, or next pointer move.
+  useEffect(
+    () =>
+      effect(() => {
+        if (!dropping.value) return;
+        window.addEventListener('blur', clear);
+        window.addEventListener('drop', clear);
+        window.addEventListener('pointermove', clear, { passive: true });
+        return () => {
+          window.removeEventListener('blur', clear);
+          window.removeEventListener('drop', clear);
+          window.removeEventListener('pointermove', clear);
+        };
+      }),
+    [clear],
+  );
+  const onDragEnter = (e: DragEvent) => {
+    if (!handler.current || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    if (depth.current.enter(true) && !dropping.peek()) dropping.value = true;
+  };
+  const onDragOver = (e: DragEvent) => {
+    if (!handler.current || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    if (!dropping.peek()) {
+      depth.current.depth = Math.max(1, depth.current.depth);
+      dropping.value = true;
+    }
+  };
+  const onDragLeave = (e: DragEvent) => {
+    const inside = !!e.relatedTarget && (e.currentTarget as Element).contains(e.relatedTarget as Node);
+    if (!depth.current.leave(inside) && dropping.peek()) dropping.value = false;
+  };
+  const onDrop = (e: DragEvent) => {
+    clear();
+    const fn = handler.current;
+    if (!fn || !hasDraggedFiles(e) || e.defaultPrevented) return;
+    e.preventDefault();
+    const list = [...(e.dataTransfer?.files ?? [])];
+    if (list.length) fn(list);
+  };
+  return (
+    <PaneDropContext.Provider value={ctrl}>
+      <section
+        class={`pane${cls ? ` ${cls}` : ''}`}
+        onDragEnter={onDragEnter}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDragEnd={clear}
+        onDrop={onDrop}
+      >
+        {children}
+        <PaneDropOverlay dropping={dropping} />
+      </section>
+    </PaneDropContext.Provider>
+  );
+}
 
 // ------------------------------------------------------------------ composer
 
@@ -2457,7 +2847,6 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const place = draft ?? targets.convId;
   const attLimit = attachmentLimitFor(conv, sender);
   const att = useAttached(conv?.network, place, attLimit, { conversationId: targets.convId, accountId: targets.accountId ?? sender?.id });
-  const [dropping, setDropping] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   // A phone's attaching: the + panel in the keyboard's place (ui/panel/), the camera and the send screen
   // (ui/Attach.tsx), and the system pickers' inputs.
@@ -2478,6 +2867,18 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // Stickers, recording and view-once, where the sending account has them (ComposerMedia.tsx).
   const offer = mediaOffer(sender, canAttach);
   const [viewOnce, setViewOnce] = useState(false);
+  // In-flight `post` send (new Stream topic or mail-in-chat): disables Send and prevents duplicate Enter presses.
+  const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false);
+  const postRun = useRef(0);
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+      postRun.current++;
+    },
+    [],
+  );
   const [queuedSend, setQueuedSend] = useState(false);
   const addFiles = async (list: File[]) => {
     if (!list.length || !conv) return [];
@@ -2495,10 +2896,15 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     setReview(false);
     setEmojiAt(null);
     setViewOnce(false);
+    postRun.current++;
+    postingRef.current = false;
+    setPosting(false);
     setQueuedSend(false);
   }, [place]);
   const files = att.sendable;
   const draftKey = `dither-chat:draft:${draft ?? targets.convId}`;
+  const draftKeyNow = useRef(draftKey);
+  draftKeyNow.current = draftKey;
   const [text, setText] = useState(() => localStorage.getItem(draftKey) ?? '');
   const ta = useRef<HTMLTextAreaElement>(null);
   // The box is made again at times (a computer's window narrowed to a phone's, the poll maker closed). The @ and :
@@ -2585,19 +2991,39 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     }
     setQueuedSend(false);
     if (post) {
-      // A new topic: its files' uploads first, then the topic. Text and files stay in the box until it is started.
+      if (postingRef.current) return;
+      postingRef.current = true;
+      setPosting(true);
+      const run = ++postRun.current;
+      // Capture draftKey before awaiting post() so switching conversations mid-send clears the original draft, never the new one.
+      const sentDraftKey = draftKey;
+      // A new topic or mail-in-chat: its files' uploads first, then the post. Text and files stay in the box until it goes.
       const sent = files;
-      void Promise.all(sent.map((f) => f.job!.settle())).then(
-        async (ups) => {
-          if (!(await post(body, ups.map((u) => u.id)))) return;
-          composerDone();
-          // What was typed meanwhile stays.
-          if (textNow.current.trim() === body) type('');
-          att.clear(true);
-          clearReply();
-        },
-        (e) => toast({ kind: 'error', title: 'A file did not upload', body: `${(e as Error)?.message ?? e}. Try it again or remove it.` }),
-      );
+      void Promise.all(sent.map((f) => f.job!.settle()))
+        .then(
+          async (ups) => {
+            if (!(await post(body, ups.map((u) => u.id)))) return;
+            if (postRun.current !== run) {
+              try {
+                if ((localStorage.getItem(sentDraftKey) ?? '').trim() === body) localStorage.removeItem(sentDraftKey);
+              } catch {}
+              if (mounted.current && draftKeyNow.current === sentDraftKey && textNow.current.trim() === body) setText('');
+              return;
+            }
+            composerDone();
+            // What was typed meanwhile stays.
+            if (textNow.current.trim() === body) type('');
+            att.clear(true);
+            clearReply();
+          },
+          (e) => toast({ kind: 'error', title: 'A file did not upload', body: `${(e as Error)?.message ?? e}. Try it again or remove it.` }),
+        )
+        .finally(() => {
+          if (postRun.current === run) {
+            postingRef.current = false;
+            setPosting(false);
+          }
+        });
       return;
     }
     send(targets.convId, body, {
@@ -2645,15 +3071,15 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       toast({ kind: 'error', title: 'The GIF did not go', body: (e as Error).message });
     }
   };
-  const canSend = !((!text.trim() && !files.length && !att.preparing) || !!disabledReason || (!!att.blocker && !edit));
-  const sendTitle = !edit && att.blocker ? att.blocker : !edit && att.preparing ? 'Send when ready — sends automatically once files finish fitting' : undefined;
+  const canSend = !((!text.trim() && !files.length && !att.preparing) || !!disabledReason || (!!att.blocker && !edit) || posting);
+  const sendTitle = posting ? 'Sending…' : !edit && att.blocker ? att.blocker : !edit && att.preparing ? 'Send when ready — sends automatically once files finish fitting' : undefined;
   // Reply without a ping, send silently, send later (SendExtras.tsx, docs/sending.md).
   const extras = useSendExtras({
     conv,
     sender,
     reply,
     canSend,
-    blocked: !!edit || !!disabledReason,
+    blocked: !!edit || !!disabledReason || posting,
     draft: async () => ({ body: text.trim(), attachments: (await Promise.all(files.map((f) => f.job!.settle()))).map((u) => u.id) }),
     done: () => {
       composerDone();
@@ -2671,6 +3097,14 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const chips = useChipBox(ta, text, onText, conv?.network);
   const limit = attLimit && attLimit.bytes > 0 ? `up to ${formatLimitMb(attLimit.bytes)} each${attLimit.source ? ` (${attLimit.source})` : ''}` : '';
   const attaching = canAttach && !edit && !disabledReason;
+  const paneDrop = useContext(PaneDropContext);
+  const addFilesRef = useRef(addFiles);
+  addFilesRef.current = addFiles;
+  useEffect(() => {
+    if (!paneDrop) return;
+    paneDrop.set(attaching ? (list) => void addFilesRef.current(list) : null);
+    return () => paneDrop.set(null);
+  }, [paneDrop, attaching]);
   // Making a poll (docs/polls.md): where an account here makes them, not in an open message request.
   const [polling, setPolling] = useState(false);
   useEffect(() => setPolling(false), [place]);
@@ -2866,22 +3300,31 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       <Icon name={onEmojiTab ? 'keyboard' : 'smile'} size={onPhone ? 20 : 18} />
     </button>
   );
-  const recording = attaching && offer.record && !text.trim() && !files.length && !extras.shelfOpen;
+  const recording = attaching && offer.record && !text.trim() && !files.length && !extras.shelfOpen && !posting;
   // The chat's disappearing timer is on: a stopwatch on whatever sits in send's place (Disappearing.tsx).
   // Send never takes the focus from the box: on a phone that would drop the keyboard after every message.
   const keepFocus = (e: MouseEvent) => e.preventDefault();
   const primaryAct = extras.shelfOpen ? extras.submitShelf : submit;
   const primaryDisabled = extras.shelfOpen ? !canSend || !extras.shelfAction || extras.shelfAction.disabled : !canSend;
   const primaryIcon = extras.shelfOpen ? (extras.shelfAction?.icon ?? 'clock') : 'send';
-  const primaryLabel = extras.shelfOpen ? (extras.shelfAction?.label ?? 'Schedule') : 'Send';
+  const primaryLabel = extras.shelfOpen ? (extras.shelfAction?.label ?? 'Schedule') : posting ? 'Sending…' : 'Send';
   const primaryTitle = extras.shelfOpen
     ? `${primaryLabel} (Enter)`
     : `${sendTitle ?? 'Send'}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''}`;
   const sendBtn = recording ? (
       <VoiceButton conversationId={targets.convId} onPhone={onPhone} voice={offer.voice} onSend={(f, voice) => sendMedia({ files: [f], ...(voice ? { media: { voice } } : {}) })} />
   ) : (
-    <button class={"send-btn"} data-track={extras.shelfOpen ? 'send later (composer)' : 'send'} disabled={primaryDisabled} onMouseDown={keepFocus} onClick={primaryAct} aria-label={primaryLabel} title={primaryTitle}>
-      <Icon name={primaryIcon} size={17} />
+    <button
+      class={`send-btn${posting ? ' posting' : ''}`}
+      data-track={extras.shelfOpen ? 'send later (composer)' : 'send'}
+      disabled={primaryDisabled}
+      aria-busy={posting || undefined}
+      onMouseDown={keepFocus}
+      onClick={primaryAct}
+      aria-label={primaryLabel}
+      title={primaryTitle}
+    >
+      {posting ? <DitherOrb size={16} appear={false} /> : <Icon name={primaryIcon} size={17} />}
     </button>
   );
   // On a phone, holding send opens the send menu (Send silently, Send later…); a right-click does with a mouse.
@@ -2891,9 +3334,10 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     sendMenuOpen.current = toggle;
     return (
       <button
-        class={`send-btn ${extras.silent ? 'silent' : ''}`}
+        class={`send-btn ${extras.silent ? 'silent' : ''}${posting ? ' posting' : ''}`}
         data-track={extras.shelfOpen ? 'send later (composer)' : 'send'}
         disabled={primaryDisabled}
+        aria-busy={posting || undefined}
         onMouseDown={keepFocus}
         onClick={primaryAct}
         {...sendHold}
@@ -2905,31 +3349,21 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         aria-haspopup="menu"
         title={extras.shelfOpen ? `${primaryLabel} (hold for more ways to send)` : `${sendTitle ?? 'Send'}${extras.silent ? ', silently' : ''}${extras.timer ? `, disappears after ${durationLabel(extras.timer).toLowerCase()}` : ''} (hold for more ways to send)`}
       >
-        <Icon name={primaryIcon} size={17} />
-        {extras.silent && <Icon name="bellOff" size={10} class="send-badge" />}
-        </button>
+        {posting ? <DitherOrb size={16} appear={false} /> : <Icon name={primaryIcon} size={17} />}
+        {!posting && extras.silent && <Icon name="bellOff" size={10} class="send-badge" />}
+      </button>
     );
   };
   const viewOnceChip = offer.viewOnce && files.length > 0 && !edit && <ViewOnceChip on={viewOnce} set={setViewOnce} />;
   return (
-    <div
-      class={`composer ${dropping ? 'dropping' : ''}`}
-      data-track-area="composer"
-      onDragOver={(e) => {
-        if (!e.dataTransfer?.types.includes('Files')) return;
-        e.preventDefault();
-        setDropping(true);
-      }}
-      onDragLeave={() => setDropping(false)}
-      onDrop={(e) => {
-        if (!e.dataTransfer?.files.length) return;
-        e.preventDefault();
-        setDropping(false);
-        void addFiles([...e.dataTransfer.files]);
-      }}
-    >
+    <div class="composer" data-track-area="composer">
       <ScheduledStrip conversationId={targets.convId} />
       {extras.shelf}
+      {posting && (
+        <div class="composer-reply composer-posting" role="status" aria-live="polite">
+          <DitherOrb size={13} appear={false} /> Sending…
+        </div>
+      )}
       {edit && (
         <div class="composer-reply">
           <Icon name="pencil" size={13} /> Editing your message
@@ -3351,7 +3785,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   // A mail thread as a chat of its own (mail/chats.ts): everyone on it answered, from the box.
   if (isMailThread(c.id))
     return (
-      <section class="pane mail-thread-pane">
+      <DropPane class="mail-thread-pane">
         <MailThreadHeader c={c} onBack={onBack} />
         <BackBar place={c.id} />
         <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
@@ -3368,7 +3802,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           }
         />
         <MailBox tkey={timelineKey('c', c.id)} targets={{ convId: c.id }} placeholder={threadPlaceholder(c.id)} reply={reply} clearReply={() => setReply(null)} disabledReason={composerBlocker(c)} post={mailPost(c.id, timelineKey('c', c.id), reply)} />
-      </section>
+      </DropPane>
     );
   // A network's notifications about you: cards, and no composer (docs/feed.md).
   if (c.variant === 'feed')
@@ -3460,7 +3894,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   );
   if (room)
     return (
-      <section class="pane room-pane">
+      <DropPane class="room-pane">
         <ConvHeader c={c} onBack={onBack} />
         <RoomSwitch c={c} />
         <div class={`room-split ${chat ? '' : 'alone'}`} data-show={roomSide(c)}>
@@ -3469,15 +3903,15 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           </div>
           {chat && <div class="room-chat">{body}</div>}
         </div>
-      </section>
+      </DropPane>
     );
   // The call's own chat: the call window's slot under the header (docked, or the whole page for Fill).
   return (
-    <section class="pane">
+    <DropPane>
       <ConvHeader c={c} onBack={onBack} />
       <CallSlot c={c} />
       {!fillsPage(c) && body}
-    </section>
+    </DropPane>
   );
 }
 
@@ -3538,7 +3972,36 @@ export function PersonPane({ personId, onBack }: { personId: string; onBack?: ()
   const directs = directsOf(personId);
   for (const d of directs) convRev(d.id).value;
   if (!person) return <Empty icon="user" title="Person not found" />;
-  if (!directs.length) return <Empty icon="user" title={`No chats with ${person.name}`} />;
+  if (!directs.length) {
+    const idents = person.isSelf ? [] : person.identityIds.map((id) => db.identities.get(id)).filter((i): i is P.IdentityView => !!i && !isSelfIdentity(i.id));
+    const startable = startableIdentities(idents, db.accounts.values(), (a) => (a.selfIdentityId ? db.identities.get(a.selfIdentityId) : undefined));
+    const startChat = () => {
+      if (startable.length === 1) messageSomeone(startable[0].id);
+      else if (startable.length > 1) openPalette({ kind: 'reach', key: person.id });
+    };
+    return (
+      <section class="pane">
+        <Empty
+          icon="user"
+          title={`No chats with ${person.name}`}
+          actions={
+            <>
+              {startable.length > 0 && (
+                <button class="btn primary" data-track="start chat" onClick={startChat}>
+                  <Icon name="send" size={14} /> Start a chat
+                </button>
+              )}
+              <button class={startable.length > 0 ? 'btn ghost' : 'btn primary'} data-track="view profile" onClick={() => go({ view: 'profile', person: person.id })}>
+                <Icon name="user" size={14} /> View profile
+              </button>
+            </>
+          }
+        >
+          {startable.length > 0 ? 'Start a direct conversation or open their profile.' : 'No direct chat history yet. Open their profile to see their accounts and shared places.'}
+        </Empty>
+      </section>
+    );
+  }
   if (directs.length === 1 && directs[0].network !== 'email') return <PlainPane convId={directs[0].id} onBack={onBack} />;
   return <PersonChat person={person} directs={directs} onBack={onBack} />;
 }
@@ -3632,10 +4095,10 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
   );
   // The call's own chat: the call window's slot under the header (docked, or the whole page for Fill).
   return (
-    <section class="pane">
+    <DropPane>
       <ConvHeader c={focus} onBack={onBack} chat={{ person, directs, all: view === 'all', onView }} />
       <CallSlot c={focus} />
       {!fillsPage(focus) && body}
-    </section>
+    </DropPane>
   );
 }

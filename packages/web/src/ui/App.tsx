@@ -41,6 +41,7 @@ import { showSection } from './bits.tsx';
 import { FolderSidebar, InboxSidebar, PeopleSidebar, SpaceSidebar, SpacesSidebar } from './Sidebar.tsx';
 import { homeRoute } from '../opening.ts';
 import { Toasts } from './Toasts.tsx';
+import { ConfirmLayerLazy } from './ConfirmLazy.tsx';
 import { OfflineLayer } from './Offline.tsx';
 import { PaneEdge, usePaneWidths } from './PaneEdge.tsx';
 import { CallDock } from './Call.tsx';
@@ -247,6 +248,7 @@ function WelcomePane({ view, id }: { view: string; id?: string }) {
   rev.value;
   const space = view === 'space' && id ? db.spaces.get(id) : undefined;
   const folder = view === 'folder' && id ? db.folders.find((f) => f.id === id) : undefined;
+  const mgr = db.accountsManager;
   const titles: Record<string, { h: string; p: string; icon: string }> = {
     people: db.persons.size > 1
       ? { h: 'People', p: 'Pick a person to see every DM you have with them, on every network, in one thread.', icon: 'users' }
@@ -262,6 +264,23 @@ function WelcomePane({ view, id }: { view: string; id?: string }) {
         <Icon name={t.icon} size={40} />
         <h2>{t.h}</h2>
         <p>{t.p}</p>
+        {view === 'accounts' && (
+          <>
+            <div class="welcome-actions">
+              <button type="button" class="btn primary" onClick={openAddAccount}>
+                <Icon name="plus" size={15} /> Add account
+              </button>
+              {mgr?.reachable === false && mgr.url && (
+                <a class="btn ghost" href={mgr.url} target="_blank" rel="noopener">
+                  Open dither-accounts
+                </a>
+              )}
+            </div>
+            {mgr?.reachable === false && (
+              <p class="welcome-note">dither-accounts is not answering right now; hub-local accounts can still be added here.</p>
+            )}
+          </>
+        )}
       </div>
     </section>
   );
@@ -554,6 +573,7 @@ function AppInner() {
       <WhyFollowUpLazy />
       <ViewerLayer />
       <SurfaceHost />
+      <ConfirmLayerLazy />
     </div>
   );
 }
