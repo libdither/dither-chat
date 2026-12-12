@@ -78,8 +78,8 @@ const loaded = signal(false);
 const noticesBoot = signal<P.NoticesBoot | null>(null);
 // Share stream.test.ts's route signal when running in the same process so stream.ts's route effect always watches the same signal.
 const gRoute = globalThis as { streamTestRoute?: Signal<Route> };
-const route = (gRoute.streamTestRoute ??= signal<Route>({ view: 'inbox' }));
-const editing = signal<P.MessageView | null>(null);
+export const route = (gRoute.streamTestRoute ??= signal<Route>({ view: 'inbox' }));
+export const editing = signal<P.MessageView | null>(null);
 export const savingIds = signal<ReadonlySet<string>>(new Set());
 export const deletingIds = signal<ReadonlySet<string>>(new Set());
 const readProgress = signal<{ pending: number; failed: number }>({ pending: 0, failed: 0 });
@@ -96,7 +96,7 @@ const listUnderHooks = new Set<unknown>();
 const freshHooks = new Set<() => void>();
 const openHooks = new Set<unknown>();
 const socketOpenHooks = new Set<() => void>();
-const editDrafts = new Map<string, string>();
+export const editDrafts = new Map<string, string>();
 
 /** This device's settings, as state.ts's pref() reads them and setPrefs() sets them. */
 const settings = signal<Record<string, unknown>>({ ...DEFAULT_PREFS });
@@ -211,7 +211,11 @@ export const stateMock = () => ({
   jumpInChat: async () => false,
   loadNewer: async () => {},
   toLatest: async () => {},
-  openMessage: () => {},
+  openMessage: (convId: string, msgId: string) => {
+    const next: Route = { view: 'inbox', conv: convId, msg: msgId };
+    navigated.push(next);
+    route.value = next;
+  },
   connected,
   noticesBoot,
   loadMailTriage: async () => {},
@@ -253,6 +257,12 @@ export const stateMock = () => ({
   canEdit: (m: P.MessageView) => !m.deleted && m.kind !== 'system' && !!ownAccount(m)?.capabilities.includes('edit'),
   canDelete: (m: P.MessageView) => !m.deleted && !!ownAccount(m)?.capabilities.includes('redact'),
   startEditing: (m: P.MessageView) => {
+    const r = route.value;
+    if (!('conv' in r) || r.conv !== m.conversationId) {
+      const next: Route = { view: 'inbox', conv: m.conversationId };
+      navigated.push(next);
+      route.value = next;
+    }
     editing.value = m;
   },
   editDrafts,
