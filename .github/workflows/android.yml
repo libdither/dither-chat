@@ -8,10 +8,8 @@ name: Android
 on:
   push:
     branches: [main]
-    paths: ['apps/android/**', '.github/workflows/android.yml', 'scripts/android-release.ts']
+    paths: ['apps/android/**', '.github/workflows/android-build.yml', '.github/workflows/android.yml', 'scripts/android-release.ts']
     tags: ['android-v*']
-  pull_request:
-    paths: ['apps/android/**', '.github/workflows/android.yml', 'scripts/android-release.ts']
   workflow_dispatch:
     inputs:
       bump:
@@ -28,73 +26,21 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its older build; main/tag release runs serialize so concurrent merges never race
-# on the same version tag.
+# CI calls the same build for pull requests. Only main, tags and dispatches can publish.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('android-pr-{0}', github.event.pull_request.number) || 'android-release' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: android-release
 
 jobs:
   apk:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      version: ${{ steps.plan.outputs.version }}
-      release: ${{ steps.plan.outputs.release }}
-      tag: ${{ steps.plan.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-      - uses: oven-sh/setup-bun@v2
-      - uses: gradle/actions/wrapper-validation@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: 'platforms;android-36.1 build-tools;36.0.0'
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Plan release
-        id: plan
-        env:
-          INPUT_BUMP: ${{ inputs.bump }}
-          INPUT_FORCE: ${{ inputs.force }}
-        run: bun scripts/android-release.ts --github --notes-out "$RUNNER_TEMP/release-notes.md"
-
-      # The app's logic that needs no device, on the JVM (src/test; docs/testing.md, "Android on an emulator").
-      - name: Unit tests
-        working-directory: apps/android
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
-
-      - name: Release key
-        if: steps.plan.outputs.release == 'true'
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-        run: |
-          test -n "$KEYSTORE_B64" || { echo "ANDROID_KEYSTORE_B64 is not set: a release must be signed with the release key"; exit 1; }
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          echo "DITHER_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-
-      - name: Build
-        working-directory: apps/android
-        env:
-          DITHER_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          DITHER_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          DITHER_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          ./gradlew --no-daemon :app:assembleRelease
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/dither-chat-$DITHER_VERSION_NAME.apk"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dither-chat-${{ env.DITHER_VERSION_NAME }}
-          path: |
-            ${{ runner.temp }}/dither-chat-${{ env.DITHER_VERSION_NAME }}.apk
-            ${{ runner.temp }}/release-notes.md
+    uses: ./.github/workflows/android-build.yml
+    with:
+      bump: ${{ inputs.bump || 'patch' }}
+      force: ${{ inputs.force || false }}
+    secrets:
+      ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
   release:
     needs: apk
