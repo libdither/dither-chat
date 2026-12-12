@@ -6,10 +6,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { keysLine, mergePayload, parseKeys, policyPayload } from '@dither-chat/approvals';
+import { askText, displayHash, newId, sha256hex, keysLine, mergePayload, parseKeys, policyPayload } from '@dither-chat/approvals';
 import { verifyAnswer, type RequestView } from '../../approvals/src/client.ts';
 import { FakeDevice } from '../../approvals/test/helpers.ts';
-import { type ApprovalDevice, type ApprovalLink, Approvals, type DeviceAnswer } from '../src/approvals.ts';
+import { type ApprovalDevice, type ApprovalLink, Approvals, type DeviceAnswer, type MirroredEnded, type MirroredAsk } from '../src/approvals.ts';
 import { TOKEN_FILE } from '../src/auth.ts';
 import { HubServer, mediaSigner } from '../src/server.ts';
 import { Store } from '../src/store.ts';
@@ -39,8 +39,10 @@ class FakeLink implements ApprovalLink {
     this.intents.push({ id, action, message });
     return { sent: 1 };
   }
-  async answers() {
-    return { answers: [] as DeviceAnswer[] };
+  deny = async (_id: string, _message: string | null) => ({ denied: true });
+  ended: MirroredEnded[] = [];
+  async answers(ids: string[]) {
+    return { answers: [] as DeviceAnswer[], ended: this.ended.filter((e) => ids.includes(e.id)) };
   }
 }
 
@@ -313,7 +315,137 @@ describe('dither-ask', () => {
   });
 });
 
+function mirrorAsk(kind: 'press' | 'fillcard' | 'lease' | 'purchase'): MirroredAsk {
+  const id = newId();
+  const created = Date.now();
+  const expires = created + 60_000;
+  const title = 'Demo request';
+  const body = 'Demo details';
+  const asker = 'accounts';
+  const bytes = Buffer.alloc(210_000, 1);
+  const payload = kind === 'press' ? `dither-press-v1\nshot-sha256 ${sha256hex(bytes)}\n` : '';
+  return {
+    id, expiresAt: expires,
+    ask: askText({ id, kind, asker, created, expires, payloadSha256: sha256hex(payload), displaySha256: displayHash(title, body) }),
+    display: {
+      kind, asker, title, body, payload,
+      actions: [{ id: 'approve', label: 'Approve', needs: 'signed' }, { id: 'deny', label: 'Deny', needs: 'any' }],
+      ...(kind === 'press' ? { image: { mime: 'image/png', base64: bytes.toString('base64') } } : {}),
+    },
+  };
+}
+
 describe('approval chats & mirroring', () => {
+  test('a denial stays open without a receipt and reconnect restores the real decision and note', async () => {
+    const w = mirrorAsk('lease');
+    approvals.mirrored(w);
+    const orig = link.deny;
+    try {
+      link.deny = async () => { throw new Error('offline'); };
+      await expect(approvals.pageAnswer(w.id, 'deny', null)).rejects.toThrow('Denial not confirmed');
+      link.deny = async () => ({ denied: false });
+      await expect(approvals.pageAnswer(w.id, 'deny', null)).rejects.toThrow('Denial not confirmed');
+      expect(approvals.get(w.id)?.state).toBe('waiting');
+      expect(read).not.toContain(w.id);
+      link.ended = [{ id: w.id, outcome: 'denied', message: 'original note' }];
+      await approvals.connected();
+      expect(approvals.get(w.id)).toMatchObject({ state: 'answered', action: 'deny', message: 'original note' });
+      expect(read.filter((id) => id === w.id)).toHaveLength(1);
+    } finally {
+      link.deny = orig;
+      link.ended = [];
+    }
+  });
+
+  test('a lost receipt can be recovered immediately, a manager restart cancels a stale ask', async () => {
+    const w = mirrorAsk('lease');
+    approvals.mirrored(w);
+    const orig = link.deny;
+    try {
+      link.deny = async () => { throw new Error('lost receipt'); };
+      link.ended = [{ id: w.id, outcome: 'denied', message: 'original' }];
+      await approvals.pageAnswer(w.id, 'deny', 'retry');
+      expect(approvals.get(w.id)).toMatchObject({ state: 'answered', message: 'original' });
+      const other = mirrorAsk('lease');
+      approvals.mirrored(other);
+      link.ended = [{ id: other.id, outcome: 'cancelled', message: 'manager restarted' }];
+      await approvals.connected();
+      expect(approvals.get(other.id)).toMatchObject({ state: 'cancelled', cancelReason: 'manager restarted' });
+      expect(link.asked).not.toContain(other.id);
+    } finally {
+      link.deny = orig;
+      link.ended = [];
+    }
+  });
+
+  test('a mirrored request must match its statement, missing or altered previews cannot sign on a laptop', async () => {
+    const w = mirrorAsk('press');
+    expect(approvals.mirrored({ ...w, id: newId() })).toBeNull();
+    expect(approvals.mirrored({ ...w, display: { ...w.display, title: 'Other' } })).toBeNull();
+    w.display.image!.base64 = 'YWJj';
+    expect(approvals.mirrored(w)).toMatchObject({ requirePhone: true, image: null });
+    await expect(approvals.pageAnswer(w.id, 'approve', null)).rejects.toThrow('requires your phone');
+    approvals.ended({ id: w.id, outcome: 'cancelled' });
+  });
+
+  test('purchase progress survives the decision, reconnect and delayed events', async () => {
+    const w = mirrorAsk('purchase');
+    approvals.mirrored(w);
+    const id = w.id;
+    const pending = { id, revision: 2, summary: 'Checking the order', final: false };
+    approvals.progress(pending);
+    expect(await phoneAnswers(id, 'approve')).toBe(true);
+    expect(approvals.get(id)?.progress).toEqual(pending);
+    const confirmed = { id, revision: 3, summary: 'Order confirmed', final: true };
+    const original = link.answers;
+    try {
+      link.answers = async (ids) => ({ answers: [], ended: [], progress: ids.includes(id) ? [confirmed] : [] });
+      await approvals.connected();
+    } finally {
+      link.answers = original;
+    }
+    approvals.progress(pending);
+    expect(approvals.get(id)).toMatchObject({ state: 'answered', signed: true, progress: confirmed });
+  });
+
+  test('an accounts-only laptop is absent from system keys and signing is one request at a time', async () => {
+    const devices = link.devices;
+    const first = mirrorAsk('lease');
+    const second = mirrorAsk('lease');
+    approvals.mirrored(first);
+    approvals.mirrored(second);
+    try {
+      link.desk = true;
+      link.devices = async () => [{ id: phone.id, kind: 'desk', accountsOnly: true, name: 'Limited', approvalKey: phone.spki, online: true }];
+      expect(await approvals.keysFile()).not.toContain(phone.id);
+      expect((await approvals.chatItems('accounts')).deskOnline).toBe(true);
+      expect((await approvals.chatItems('review')).deskOnline).toBe(false);
+      await approvals.pageAnswer(first.id, 'approve', null);
+      await expect(approvals.pageAnswer(second.id, 'approve', null)).rejects.toThrow('busy');
+      await approvals.pageAnswer(first.id, 'deny', null);
+      expect((await approvals.pageAnswer(second.id, 'approve', null)).signing).toBe(true);
+    } finally {
+      link.desk = false;
+      link.devices = devices;
+      approvals.ended({ id: first.id, outcome: 'cancelled' });
+      approvals.ended({ id: second.id, outcome: 'cancelled' });
+    }
+  });
+
+  test('a phone-only request checks the paired key role even when a device claims phone', async () => {
+    const w = mirrorAsk('purchase');
+    expect(approvals.mirrored(w)?.requirePhone).toBe(true);
+    const devices = link.devices;
+    try {
+      link.devices = async () => [{ id: phone.id, kind: 'desk', name: 'Test desk', approvalKey: phone.spki, online: true }];
+      expect(await phoneAnswers(w.id, 'approve')).toBe(false);
+      expect(approvals.get(w.id)?.state).toBe('waiting');
+    } finally {
+      link.devices = devices;
+    }
+    expect(await phoneAnswers(w.id, 'approve')).toBe(true);
+  });
+
   test('groups approvals by source chat (alerts as Alerts, mirrored accounts asks as Accounts), enforces requirePhone, and marks alerts read', async () => {
     // 1. Alert lands in the Alerts chat (`apv_chat:alerts`) as unread until read.
     const alertRes = await call(tokenA, 'POST', '/api/approvals', { kind: 'alert', title: 'Disk at 85%', body: 'Clean caches soon', urgency: 'normal' });
@@ -323,51 +455,16 @@ describe('approval chats & mirroring', () => {
     expect(alert.chatName).toBe('Alerts');
 
     // 2. Manager-originated mirrored ask (e.g. guarded button press with screenshot preview) lands in Accounts chat.
-    const now = Date.now();
-    const pressId = `apv_${Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('base64url')}`;
-    const pressAsk = `dither-approval-v1\nid ${pressId}\nkind press\nasker accounts\ncreated ${now}\nexpires ${now + 60_000}\npayload-sha256 ${'a'.repeat(64)}\ndisplay-sha256 ${'b'.repeat(64)}\n`;
-    const mirrored = approvals.mirrored({
-      id: pressId,
-      ask: pressAsk,
-      display: {
-        kind: 'press',
-        asker: 'accounts',
-        title: 'Press Create on dash.example.com',
-        body: 'Create relay app',
-        payload: '',
-        urgency: 'high',
-        actions: [
-          { id: 'approve', label: 'Press button', needs: 'signed' },
-          { id: 'deny', label: 'Deny', needs: 'any' },
-        ],
-        image: { mime: 'image/png', base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' },
-      },
-      expiresAt: now + 60_000,
-    });
+    const press = mirrorAsk('press');
+    const pressId = press.id;
+    const mirrored = approvals.mirrored(press);
     expect(mirrored).toMatchObject({ id: pressId, chatId: 'apv_chat:accounts', chatName: 'Accounts', external: true, requirePhone: false });
     expect(mirrored?.image?.mime).toBe('image/png');
 
     // 3. Phone-only mirrored ask rejects laptop intent with 409.
-    const cardId = `apv_${Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('base64url')}`;
-    const cardAsk = `dither-approval-v1\nid ${cardId}\nkind fillcard\nasker accounts\ncreated ${now}\nexpires ${now + 60_000}\npayload-sha256 ${'a'.repeat(64)}\ndisplay-sha256 ${'b'.repeat(64)}\n`;
-    approvals.mirrored({
-      id: cardId,
-      ask: cardAsk,
-      display: {
-        kind: 'fillcard',
-        asker: 'accounts',
-        title: 'Fill card on billing.example.com',
-        body: 'Fill virtual card',
-        payload: '',
-        urgency: 'high',
-        actions: [
-          { id: 'approve', label: 'Fill card', needs: 'signed' },
-          { id: 'deny', label: 'Deny', needs: 'any' },
-        ],
-      },
-      expiresAt: now + 60_000,
-      requirePhone: true,
-    });
+    const card = mirrorAsk('fillcard');
+    const cardId = card.id;
+    approvals.mirrored(card);
     link.desk = true;
     await expect(approvals.pageAnswer(cardId, 'approve', null)).rejects.toThrow('requires your phone');
     // Denying from page still works on a phone-only ask.
@@ -397,6 +494,6 @@ describe('approval chats & mirroring', () => {
 
     // 6. Mirrored ended event closes waiting ask cleanly.
     expect(approvals.ended({ id: pressId, outcome: 'expired' })).toBe(true);
-    expect(approvals.get(pressId)?.state).toBe('expired');
+    expect(approvals.get(pressId)).toMatchObject({ state: 'expired', image: null });
   });
 });

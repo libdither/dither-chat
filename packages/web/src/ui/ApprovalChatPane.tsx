@@ -4,7 +4,7 @@
  * collapsible signed details, and compact inline action buttons when waiting) and your decisions as outgoing messages,
  * plus a bottom composer bar to attach a note and approve/deny the active request.
  */
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api.ts';
 import { approvalChatStyle, approvalRev, loadApprovalChats, markApprovalChatRead, type ApprovalActionDef, type ApprovalItem } from '../approvals.ts';
 import { clock, dayLabel } from '../format.ts';
@@ -17,6 +17,7 @@ interface ChatPayload {
   chat: { id: string; slug: string; name: string };
   items: ApprovalItem[];
   deskOnline: boolean;
+  deskPaired?: boolean;
 }
 
 const sameDay = (a: number, b: number) => {
@@ -43,6 +44,8 @@ const KIND_TAG: Record<string, string> = {
   lease: 'Temporary lease',
   fillcard: 'Card fill',
   press: 'Button press',
+  purchase: 'Purchase',
+  deskcheck: 'Laptop check',
 };
 
 export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () => void }) {
@@ -50,26 +53,29 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<Record<string, string>>({});
-  const [note, setNote] = useState('');
+  const [draft, setDraft] = useState<{ id: string; text: string } | null>(null);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const didInitialScroll = useRef(false);
+  const atBottom = useRef(true);
+  const generation = useRef(0);
   const rev = approvalRev.value;
 
   const refresh = async () => {
+    const request = ++generation.current;
     try {
       const r = await api<ChatPayload>(`/api/approvals/chats/${encodeURIComponent(slug)}`);
+      if (generation.current !== request) return;
       setData(r);
       setErr(null);
     } catch (e: any) {
-      setErr(String(e?.message ?? e));
+      if (generation.current === request) setErr(String(e?.message ?? e));
     }
   };
 
   useEffect(() => {
-    didInitialScroll.current = false;
+    atBottom.current = true;
     setActionErr({});
-    setNote('');
+    setDraft(null);
     void refresh().then(() => markApprovalChatRead(slug));
   }, [slug]);
 
@@ -87,16 +93,11 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
 
   // Auto-scroll to bottom like a regular chat when opening or when new messages arrive near the bottom.
   const itemCount = data?.items.length ?? 0;
-  const lastStateKey = data?.items.map((x) => `${x.id}:${x.state}:${x.signing ?? ''}`).join(',') ?? '';
-  useEffect(() => {
+  const lastStateKey = data?.items.map((x) => `${x.id}:${x.state}:${x.signing ?? ''}:${x.progress?.summary ?? ''}`).join(',') ?? '';
+  useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (!el || !itemCount) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-    if (!didInitialScroll.current || nearBottom) {
-      el.scrollTop = el.scrollHeight;
-      didInitialScroll.current = true;
-    }
-  }, [itemCount, lastStateKey, slug]);
+    if (el && itemCount && atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [itemCount, lastStateKey, slug, actionErr]);
 
   const answer = async (item: ApprovalItem, act: ApprovalActionDef, customMsg?: string) => {
     const key = `${item.id}:${act.id}`;
@@ -111,11 +112,12 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
       await api(`/api/approvals/${encodeURIComponent(item.id)}/answer`, {
         body: { action: act.id, message: text || undefined },
       });
-      if (customMsg !== undefined) setNote('');
+      if (customMsg !== undefined) setDraft((d) => d?.id === item.id ? null : d);
       await refresh();
       void loadApprovalChats();
     } catch (e: any) {
       setActionErr((prev) => ({ ...prev, [item.id]: String(e?.message ?? e) }));
+      await refresh();
     } finally {
       setBusy(null);
     }
@@ -123,10 +125,15 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
 
   const style = approvalChatStyle(slug);
   const name = data?.chat.name ?? (slug === 'alerts' ? 'Alerts' : slug);
-  const items = data?.items ?? [];
+  const items = data?.chat.slug === slug ? data.items : [];
   const waitingItems = items.filter((x) => x.state === 'waiting');
   const activeWaiting = waitingItems.at(-1) ?? null;
+  const note = draft && draft.id === activeWaiting?.id ? draft.text : '';
   const deskOnline = data?.deskOnline ?? false;
+  const availability = waitingItems.every((x) => x.requirePhone) ? 'Approve on your phone'
+    : waitingItems.some((x) => x.signing) ? 'Waiting for your fingerprint'
+    : deskOnline ? 'Laptop fingerprint ready'
+    : data?.deskPaired === false ? 'Laptop not paired · Use your phone' : 'Laptop signer offline · Use your phone';
 
   const subtitle =
     slug === 'alerts'
@@ -134,7 +141,7 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
         ? `${items.length} alert${items.length === 1 ? '' : 's'} from your services`
         : 'System alerts'
       : waitingItems.length
-        ? `${waitingItems.length} waiting${deskOnline ? ' · Laptop fingerprint ready' : ' · Approve on phone'}`
+        ? `${waitingItems.length} waiting · ${availability}`
         : deskOnline
           ? 'Laptop fingerprint ready'
           : 'All caught up';
@@ -159,7 +166,10 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
         <HeadOrb />
       </header>
 
-      <div class="apv-scroll" ref={scrollRef}>
+      <div class="apv-scroll" ref={scrollRef} onScroll={(e) => {
+        const el = e.currentTarget;
+        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+      }}>
         {err && !data && <Empty icon="alert" title="Could not load messages">{err}</Empty>}
         {data && !items.length && (
           <Empty icon={style.icon} title={`No messages from ${name} yet`}>
@@ -176,7 +186,6 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
           const kindTag = KIND_TAG[item.kind];
           const waiting = item.state === 'waiting';
           const itemErr = actionErr[item.id];
-          const primaryAct = item.actions.find((a) => a.id !== 'deny');
 
           return (
             <div key={item.id} class="apv-turn" data-approval={item.id}>
@@ -208,6 +217,9 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
                   <div class="apv-title">{item.title}</div>
                   {item.body && <div class="apv-body">{item.body}</div>}
 
+                  {waiting && item.kind === 'press' && !item.image && (
+                    <div class="apv-err">No verified preview here. Check the preview on your phone before approving.</div>
+                  )}
                   {item.image && (
                     <button
                       type="button"
@@ -241,14 +253,14 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
                       <div class="apv-actions">
                         {item.actions.map((act) => {
                           const isDeny = act.id === 'deny';
-                          const phoneLocked = item.requirePhone && act.needs === 'signed';
+                          const phoneLocked = item.requirePhone && !isDeny;
                           const isBusy = busy === `${item.id}:${act.id}`;
                           return (
                             <button
                               key={act.id}
                               type="button"
                               class={`apv-btn ${isDeny ? 'deny' : act.needs === 'signed' ? 'primary' : ''}`}
-                              disabled={!!busy || phoneLocked}
+                              disabled={!!busy || phoneLocked || (!!item.signing && !isDeny)}
                               title={
                                 phoneLocked
                                   ? 'Requires your phone'
@@ -300,8 +312,7 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
                 </div>
               )}
 
-              {/* Avoid unused warning on primaryAct */}
-              {primaryAct ? null : null}
+              {item.progress && <div class="apv-sys" role="status">{item.progress.summary}</div>}
             </div>
           );
         })}
@@ -311,29 +322,25 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
       {activeWaiting ? (
         <form
           class="apv-composer"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const act = (!activeWaiting.requirePhone ? activeWaiting.actions.find((a) => a.id !== 'deny') : null) ?? activeWaiting.actions.find((a) => a.id === 'deny');
-            if (act) void answer(activeWaiting, act, note);
-          }}
+          onSubmit={(e) => e.preventDefault()}
         >
           <input
             type="text"
             class="apv-input"
             maxLength={1000}
             value={note}
-            onInput={(e) => setNote((e.target as HTMLInputElement).value)}
+            onInput={(e) => setDraft({ id: activeWaiting.id, text: e.currentTarget.value })}
             placeholder={`Reply to “${activeWaiting.title}”…`}
           />
           {activeWaiting.actions
-            .filter((a) => !(activeWaiting.requirePhone && a.needs === 'signed'))
+            .filter((a) => !activeWaiting.requirePhone || a.id === 'deny')
             .slice(0, 2)
             .map((act) => (
               <button
                 key={act.id}
                 type="button"
                 class={`apv-btn ${act.id === 'deny' ? 'deny' : act.needs === 'signed' ? 'primary' : ''}`}
-                disabled={!!busy}
+                disabled={!!busy || (!!activeWaiting.signing && act.id !== 'deny')}
                 onClick={() => void answer(activeWaiting, act, note)}
               >
                 {act.needs === 'signed' && <Icon name="lock" size={12} />}

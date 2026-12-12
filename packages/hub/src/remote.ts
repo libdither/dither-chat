@@ -28,7 +28,7 @@ import {
 import type { MailSink } from './mail/backend.ts';
 import { ASK_LEVEL, ASK_REASON, type ManagerLink, publishManager } from './accounts-manager.ts';
 import type { NoticeSink } from './notices/index.ts';
-import type { ApprovalLink, Approvals, DeviceAnswer, MirroredAsk, MirroredEnded } from './approvals.ts';
+import type { ApprovalLink, ApprovalProgress, Approvals, DeviceAnswer, MirroredAsk, MirroredEnded } from './approvals.ts';
 import { jobFailed } from './errors.ts';
 import { Stagger } from './stagger.ts';
 import { type AccountView, type AppSelf, ManagerRpcClient } from './manager-rpc.ts';
@@ -418,6 +418,7 @@ export class RoutedSupervisor implements AdapterSupervisor, ManagerLink {
               for (const e of events) {
                 if (e.t === 'approvals.answer') void this.approvals.answered(e as unknown as DeviceAnswer).catch((err) => jobFailed('approvals: an answer', err));
                 else if (e.t === 'approvals.asked') this.approvals.mirrored(e as unknown as MirroredAsk);
+                else if (e.t === 'approvals.progress') this.approvals.progress(e as unknown as ApprovalProgress);
                 else if (e.t === 'approvals.ended') this.approvals.ended(e as unknown as MirroredEnded);
               }
               return;
