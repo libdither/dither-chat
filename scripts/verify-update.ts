@@ -115,6 +115,25 @@ await a.send('Emulation.setFocusEmulationEnabled', { enabled: false });
 await a.size(1200, 800);
 
 const HISTORY_KEY = 'dither-chat:update-switch-ms';
+// Exercise the same update decision as the periodic check, with a quiet page, and
+// observe any attempt to activate the worker before the asynchronous reload.
+const checkIdle = (p: Page) => p.eval(`(() => {
+  const now = performance.now.bind(performance);
+  const send = ServiceWorker.prototype.postMessage;
+  let requested = false;
+  try {
+    performance.now = () => now() + 5000;
+    ServiceWorker.prototype.postMessage = function(message, ...rest) {
+      if (message === 'skipWaiting' || message?.t === 'skipWaiting') requested = true;
+      return send.call(this, message, ...rest);
+    };
+    window.dispatchEvent(new StorageEvent('storage', {key: ${JSON.stringify(HISTORY_KEY)}}));
+  } finally {
+    delete performance.now;
+    ServiceWorker.prototype.postMessage = send;
+  }
+  if (requested) throw new Error('busy page asked to activate a waiting worker');
+})()`);
 const ready = (p: Page) => p.until(`!!navigator.serviceWorker.controller && !!document.querySelector('.timeline-scroll .msg')`, 20000);
 let pingSeq = 0;
 const liveReady = async (...pages: Page[]) => {
@@ -332,7 +351,7 @@ try {
   );
   const r3 = await hotSwapWeb();
   await a.until(`!!document.querySelector('.inbox-head [data-update-trigger]')`, 15000);
-  await Bun.sleep(5000);
+  await checkIdle(a);
   check('fast device (< 2 s) waits instead of interrupting an incoming ringing call', (await kept(a, t)) && (await waiting(a)));
   await openUpdatePopover(a);
   check(
@@ -347,7 +366,7 @@ try {
     () => check('answering joins the live demo call', true),
     () => check('answering joins the live demo call', false),
   );
-  await Bun.sleep(5000);
+  await checkIdle(a);
   check('fast device (< 2 s) waits instead of interrupting an ongoing live call', (await kept(a, t)) && (await waiting(a)));
   await openUpdatePopover(a);
   check(
@@ -380,7 +399,7 @@ try {
   check('real audio element starts playing in page', playingStarted);
   const r4 = await hotSwapWeb();
   await a.until(`!!document.querySelector('.inbox-head [data-update-trigger]')`, 15000);
-  await Bun.sleep(5000);
+  await checkIdle(a);
   check('fast device (< 2 s) waits instead of interrupting playing audio', (await kept(a, t)) && (await waiting(a)));
   await openUpdatePopover(a);
   check(
@@ -406,10 +425,10 @@ try {
   const r5 = await hotSwapWeb();
   await a.until(`!!document.querySelector('.inbox-head [data-update-trigger]')`, 15000);
   await hide(a);
-  await Bun.sleep(2500);
+  await checkIdle(a);
   check('out of sight with text typed and an old message open, it waits', (await kept(a, t)) && (await waiting(a)));
   await clearText(a);
-  await Bun.sleep(2500);
+  await checkIdle(a);
   check('…text gone, old message still open: still waits past idleCheck', (await kept(a, t)) && (await waiting(a)));
   await a.eval(`document.querySelector('.jump-latest').click()`);
   await a.until(`window.__verifyMark !== ${t}`, 15000).then(

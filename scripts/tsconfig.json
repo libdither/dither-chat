@@ -1,7 +1,7 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
     "paths": {
       "@dither-chat/protocol": ["../packages/protocol/src/index.ts"],
       "@dither-chat/protocol/client": ["../packages/protocol/src/adapter-client.ts"],

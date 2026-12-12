@@ -210,6 +210,8 @@ export interface DemoHubOptions {
   demo?: boolean;
   /** Additional CLI arguments passed to packages/hub/src/main.ts. */
   extraArgs?: string[];
+  /** Bun preload for a demo-only clock fixture. */
+  preload?: string;
   /** Environment overrides merged onto cleanDemoEnv(). */
   env?: Record<string, string | undefined>;
   /** Hook run after dataDir/workDir are created and before the first hub spawn (e.g. prepareLogin, seedWorld). */
@@ -329,7 +331,9 @@ export async function startDemoHub(opts: DemoHubOptions = {}): Promise<DemoHub> 
   activeCleanups.add(cleaner);
 
   const spawnAndWait = async (webDir: string, envOverrides: Record<string, string | undefined>, readyTimeoutMs: number) => {
-    const cli = ['bun', join(REPO, 'packages/hub/src/main.ts')];
+    const cli = ['bun'];
+    if (opts.preload) cli.push('--preload', opts.preload);
+    cli.push(join(REPO, 'packages/hub/src/main.ts'));
     if (demo) cli.push('--demo');
     cli.push('--data', dataDir, '--port', String(port), '--host', '127.0.0.1', '--web', webDir);
     if (opts.extraArgs?.length) cli.push(...opts.extraArgs);

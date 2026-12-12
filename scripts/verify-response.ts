@@ -22,7 +22,9 @@
  *   bun scripts/verify-response.ts --only <text>         # pages or controls whose name has this in it
  *   bun scripts/verify-response.ts --out <file.json>     # every click's numbers
  *   bun scripts/verify-response.ts --cpu 4               # slower, to see the times as a slower machine would
- *   bun scripts/verify-response.ts --shard 2/4           # every fourth page from the second, as CI's jobs run it
+ *   bun scripts/verify-response.ts --shard 2/4           # second of four duration-balanced parts
+ *   bun scripts/verify-response.ts --prepare <dir>       # write a settled demo snapshot and unminified build
+ *   bun scripts/verify-response.ts --prepared <dir>      # one private copy per page from the shared snapshot
  *   bun scripts/verify-response.ts --update              # writes scripts/response-known.json from this run
  *
  * Clicks change the demo world (a rule set, a chat read): each page has a hub of its own on a fresh copy of the
@@ -30,13 +32,14 @@
  * part. Nothing that sends, deletes, leaves, calls or signs out is
  * pressed (SKIP).
  */
-import { appendFileSync, cpSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { launch, type Page } from './browser.ts';
 import { buildWebDist, cleanDemoEnv, freePort, until as waitUntil } from './demo-harness.ts';
 import { seedWorld } from './perf-world.ts';
+import { responseShards } from './response-shards.ts';
 
 const argv = process.argv.slice(2);
 const opt = (name: string, dflt: string) => {
@@ -48,7 +51,7 @@ const ONLY = opt('only', '').toLowerCase();
 const OUT = opt('out', '');
 const CPU = Number(opt('cpu', '1'));
 const SCALE = Number(opt('scale', '0.1'));
-/** `--shard 2/4`: the second quarter of the pages, for CI's jobs side by side. */
+/** `--shard 2/4`: the second group of pages, for CI's jobs side by side. */
 const [SHARD, SHARDS] = opt('shard', '1/1').split('/').map(Number);
 
 /** A component counts as a list from this many on the page. */
@@ -74,17 +77,25 @@ process.on('exit', () => {
   rmSync(work, { recursive: true, force: true });
 });
 
-let web = opt('web', '');
+const prepare = opt('prepare', '');
+const prepared = opt('prepared', '');
+if ((prepared && prepare) || ((prepared || prepare) && opt('web', ''))) throw new Error('choose one of --prepare, --prepared and --web');
+if (prepare) mkdirSync(prepare);
+const source = prepare || prepared;
+let web = prepared ? join(prepared, 'web') : opt('web', '');
 const build = web
   ? Promise.resolve()
   : (async () => {
       // Not minified, so a component reads as its own name.
-      web = await buildWebDist(join(work, 'web'), { minify: false });
+      web = await buildWebDist(join(prepare || work, 'web'), { minify: false });
     })();
 // The world is seeded once and settled by a first hub; each page then gets a hub of its own on a copy of it, so what
 // one page's clicks change (a chat read, a rule) is not there for the next, and a page reads the same in any part.
-const seeded = join(work, 'world');
-const world = seedWorld(seeded, { scale: SCALE });
+const seeded = join(prepared || work, 'world');
+const manifest = join(source || work, 'response.json');
+const saved = prepared ? JSON.parse(readFileSync(manifest, 'utf8')) : null;
+if (prepared && saved?.scale !== SCALE) throw new Error('prepared response world has the wrong scale');
+const open = prepared ? saved.open : seedWorld(seeded, { scale: SCALE }).open.map(({ id }) => ({ id }));
 await build;
 let base = '';
 let hubs = 0;
@@ -117,45 +128,71 @@ async function journalStill() {
     if (now !== seq) (seq = now), (still = Date.now());
   }
 }
-await startHub(seeded);
-// The hub looks at every attachment's file a while after it starts (mediainfo.ts: 15 s, then every 30 s) and sends the
-// messages again with what it found. In the world every page's hub starts from, it has done so already.
-{
-  const db = new Database(join(seeded, 'hub.sqlite'), { readonly: true });
-  const left = () => {
-    const cursor = Number((db.query(`SELECT value FROM meta WHERE key = 'media_info_cursor'`).get() as { value: string } | null)?.value ?? 0);
-    const last = (db.query('SELECT MAX(rowid) AS m FROM attachment').get() as { m: number | null }).m ?? 0;
-    return last - cursor;
-  };
-  await until(async () => left() <= 0, 120_000, 'the hub did not look at every attachment in 2 minutes');
-  db.close();
-  await journalStill();
+async function settleSeed() {
+  await startHub(seeded);
+  // The hub looks at every attachment's file a while after it starts (mediainfo.ts: 15 s, then every 30 s) and sends the
+  // messages again with what it found. In the world every page's hub starts from, it has done so already.
+  {
+    const db = new Database(join(seeded, 'hub.sqlite'), { readonly: true });
+    const left = () => {
+      const cursor = Number((db.query(`SELECT value FROM meta WHERE key = 'media_info_cursor'`).get() as { value: string } | null)?.value ?? 0);
+      const last = (db.query('SELECT MAX(rowid) AS m FROM attachment').get() as { m: number | null }).m ?? 0;
+      return last - cursor;
+    };
+    await until(async () => left() <= 0, 120_000, 'the hub did not look at every attachment in 2 minutes');
+    db.close();
+    await journalStill();
+  }
+  // The three big chats read (a chat is read a moment after it opens, which would land in its page's first click), and
+  // what that scores again scored (GET /api/attention/waiting: a conversation folded again waits 5 s first), once here
+  // rather than on every page's hub.
+  {
+    const [channel, , dm, group] = open;
+    for (const c of [channel, dm, group]) await fetch(`${base}/api/conversations/${c.id}/read`, { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: '{}' });
+    await until(async () => !(await getJson('/api/attention/waiting')).waiting, 120_000, 'the hub was still scoring the reads after 2 minutes');
+  }
+  // The inbox ranking's first check is 20 s after a start (ranker.ts): with opens it has not learned from (the demo's
+  // calibration feed puts some hours back), it refits then and scores every row again. Done here, once, so the copies
+  // hold the fitted order and no page's hub refits in the middle of its clicks.
+  {
+    await until(async () => {
+      const m = await getJson('/api/attention/model');
+      return m.mode === 'off' || (!m.due && !m.refitting);
+    }, 120_000, 'the inbox ranking still had a refit due after 2 minutes');
+    await until(async () => !(await getJson('/api/attention/waiting')).waiting, 120_000, 'the hub was still scoring after the refit after 2 minutes');
+    await journalStill();
+  }
+  const boot = await getJson('/api/bootstrap');
+  if (!boot.accounts.every((a: any) => a.demo)) throw new Error('not a demo hub');
+  // Stopped, so the copies hold everything it wrote.
+  running.hub!.kill();
+  await running.hub!.exited;
+  running.hub = undefined;
+  const [bigChannel, , bigDm] = open;
+  const channel = boot.conversations.find((c: any) => c.id === bigChannel.id);
+  const space = channel?.spaceIds?.[0];
+  const dmConv = boot.conversations.find((c: any) => c.id === bigDm.id);
+  const person = dmConv?.peerPersonId ?? boot.persons.find((p: any) => p.id !== boot.selfPersonId)?.id;
+  const folderId = boot.folders.find((f: any) => f.items.some((i: any) => i.kind === 'conversation'))?.id;
+  const accountId = boot.accounts[0].id;
+  const stream = boot.conversations.some((c: any) => c.parentId === bigChannel.id);
+  return { space, person, folderId, accountId, stream };
 }
-// The three big chats read (a chat is read a moment after it opens, which would land in its page's first click), and
-// what that scores again scored (GET /api/attention/waiting: a conversation folded again waits 5 s first), once here
-// rather than on every page's hub.
-{
-  const [channel, , dm, group] = world.open;
-  for (const c of [channel, dm, group]) await fetch(`${base}/api/conversations/${c.id}/read`, { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: '{}' });
-  await until(async () => !(await getJson('/api/attention/waiting')).waiting, 120_000, 'the hub was still scoring the reads after 2 minutes');
+const routes = prepared ? saved.routes : await settleSeed();
+if (prepare) {
+  // Only demo content crosses jobs. Never include the seed hub's auth database, tokens, keys or logs.
+  const dest = join(prepare, 'world');
+  mkdirSync(dest);
+  const db = new Database(join(seeded, 'hub.sqlite'));
+  try {
+    db.query('VACUUM INTO ?').run(join(dest, 'hub.sqlite'));
+  } finally {
+    db.close();
+  }
+  cpSync(join(seeded, 'media-cache'), join(dest, 'media-cache'), { recursive: true });
+  writeFileSync(manifest, JSON.stringify({ scale: SCALE, open, routes }));
+  process.exit(0);
 }
-// The inbox ranking's first check is 20 s after a start (ranker.ts): with opens it has not learned from (the demo's
-// calibration feed puts some hours back), it refits then and scores every row again. Done here, once, so the copies
-// hold the fitted order and no page's hub refits in the middle of its clicks.
-{
-  await until(async () => {
-    const m = await getJson('/api/attention/model');
-    return m.mode === 'off' || (!m.due && !m.refitting);
-  }, 120_000, 'the inbox ranking still had a refit due after 2 minutes');
-  await until(async () => !(await getJson('/api/attention/waiting')).waiting, 120_000, 'the hub was still scoring after the refit after 2 minutes');
-  await journalStill();
-}
-const boot = await getJson('/api/bootstrap');
-if (!boot.accounts.every((a: any) => a.demo)) throw new Error('not a demo hub');
-// Stopped, so the copies hold everything it wrote.
-running.hub!.kill();
-await running.hub!.exited;
-running.hub = undefined;
 /** A fresh copy of the settled world. */
 async function freshHub() {
   const dir = join(work, `data-${hubs + 1}`);
@@ -166,13 +203,8 @@ async function freshHub() {
 
 // ------------------------------------------------------------------ the pages
 
-const [bigChannel, , bigDm, bigGroup] = world.open;
-const channel = boot.conversations.find((c: any) => c.id === bigChannel.id);
-const space = channel?.spaceIds?.[0];
-const dmConv = boot.conversations.find((c: any) => c.id === bigDm.id);
-const person = dmConv?.peerPersonId ?? boot.persons.find((p: any) => p.id !== boot.selfPersonId)?.id;
-const folder = boot.folders.find((f: any) => f.items.some((i: any) => i.kind === 'conversation'));
-const account = boot.accounts[0];
+const [bigChannel, , bigDm, bigGroup] = open;
+const { space, person, folderId, accountId, stream } = routes;
 
 interface PageCase {
   name: string;
@@ -187,20 +219,20 @@ const PAGES: PageCase[] = [
   { name: 'a channel, details open', at: `#/inbox/c/${bigChannel.id}`, prefs: { details: true } },
   { name: 'a channel, a message hovered', at: `#/inbox/c/${bigChannel.id}`, hover: '.timeline-scroll .msg .msg-body' },
   // Its stream (docs/threads.md "The channel stream"): the channel's own messages and its threads', where it has any.
-  ...(boot.conversations.some((c: any) => c.parentId === bigChannel.id) ? [{ name: "a channel's stream", at: `#/inbox/c/${bigChannel.id}`, prefs: { channelViews: { [bigChannel.id]: 'stream' } } }] : []),
+  ...(stream ? [{ name: "a channel's stream", at: `#/inbox/c/${bigChannel.id}`, prefs: { channelViews: { [bigChannel.id]: 'stream' } } }] : []),
   { name: 'a DM', at: `#/inbox/c/${bigDm.id}` },
   { name: 'a DM, details open', at: `#/inbox/c/${bigDm.id}`, prefs: { details: true } },
   { name: 'a group', at: `#/inbox/c/${bigGroup.id}` },
   { name: 'For you', at: '#/foryou' },
   ...(space ? [{ name: 'a server', at: `#/s/${space}/c/${bigChannel.id}` }] : []),
-  ...(folder ? [{ name: 'a folder', at: `#/f/${folder.id}` }] : []),
+  ...(folderId ? [{ name: 'a folder', at: `#/f/${folderId}` }] : []),
   { name: 'People', at: '#/people' },
   ...(person ? [{ name: 'a person', at: `#/people/${person}` }, { name: "a person's profile", at: `#/p/${person}` }] : []),
   { name: "a channel's About", at: `#/about/c/${bigChannel.id}` },
   { name: 'Search', at: '#/search?q=deploy' },
   { name: 'Notices', at: '#/notices' },
   { name: 'Requests', at: '#/requests' },
-  { name: 'Accounts', at: `#/accounts/${account.id}` },
+  { name: 'Accounts', at: `#/accounts/${accountId}` },
   { name: 'Settings', at: '#/settings' },
   { name: 'the directory', at: '#/directory' },
   { name: 'a mail list', at: '#/inbox?mail=v%3Aupdates%3A*' },
@@ -521,6 +553,8 @@ try {
 
   // The rail's and the list's controls are on most pages: they are clicked on the first page only, and every other page
   // clicks what the first has not. Each part reads the first page's controls, so a page clicks the same in any part.
+  const assigned = responseShards(PAGES, SHARDS);
+  if (!assigned.includes(SHARD)) throw new Error('unknown response shard');
   const first = new Set<string>();
   if (SHARD !== 1 || (ONLY && !PAGES[0].name.toLowerCase().includes(ONLY))) {
     await freshHub();
@@ -528,8 +562,9 @@ try {
     for (const c of await p.eval<{ kind: string }[]>(CONTROLS)) first.add(c.kind);
   }
   for (const [i, page] of PAGES.entries()) {
-    if (i % SHARDS !== SHARD - 1) continue;
+    if (assigned[i] !== SHARD) continue;
     if (ONLY && !page.name.toLowerCase().includes(ONLY) && !ONLY.startsWith('control:')) continue;
+    const began = performance.now();
     await freshHub();
     await start(page);
     await hover(page);
@@ -571,6 +606,7 @@ try {
         await start(page).catch(() => {});
       }
     }
+    console.log(`Page time: ${page.name} ${Math.round((performance.now() - began) / 1000)}s`);
   }
 } catch (err) {
   fail(`ran to the end: ${(err as Error).stack ?? err}`);

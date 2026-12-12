@@ -36,7 +36,8 @@ const check = (ok: unknown, what: string, detail?: unknown) => {
 };
 const until = <T>(what: string, f: () => Promise<T> | T, ms = 30_000) => waitUntil(f, { what, timeoutMs: ms });
 
-const hub = await startDemoHub({ prefix: 'dither-pictures-hub-' });
+const advance = args.includes('--advance-idle');
+const hub = await startDemoHub({ prefix: 'dither-pictures-hub-', preload: advance ? join(import.meta.dir, 'picture-clock.ts') : undefined });
 const { port, url: hubUrl, dataDir: data, json } = hub;
 const link = await linkProxy(port);
 const url = `http://127.0.0.1:${link.port}`;
@@ -394,6 +395,10 @@ try {
     const lost = await until('the page to say the link is lost', async () => ((await pendLine()).startsWith('Link lost') ? pendLine() : null), 30_000);
     check(/the hub has at least (fair|good) · sends as is in \d:\d\d/.test(lost), 'the pending copy says what the hub has and when it sends', lost);
     await shot('pending-link-lost');
+    if (advance) {
+      check(!(await onHub(conv.id, '[pictures] the harbour')), 'the hub holds the partial upload before the idle deadline');
+      await Bun.write(join(data, 'advance-' + up.id), '');
+    }
 
     const m = await until('the hub to send it as far as it came', () => onHub(conv.id, '[pictures] the harbour'), 100_000).catch(async (e) => {
       const { Database } = await import('bun:sqlite');
