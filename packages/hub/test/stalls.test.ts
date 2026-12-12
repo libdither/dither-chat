@@ -119,7 +119,8 @@ describe("the embedder's refit", () => {
   const labelled: string[] = [];
 
   beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'dither-stalls-'));
+    // The restart cases close and reopen real WAL databases. Keep their checkpoints off a busy disk.
+    dir = memTempDir('dither-stalls-');
     store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
     store.db.exec('PRAGMA synchronous = OFF');
     acc = store.createAccount({ network: 'signal', label: 'main', color: '#000', adapter: 'signal' });
