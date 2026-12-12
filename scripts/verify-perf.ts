@@ -128,6 +128,7 @@ type Metrics = Record<string, { v: number; kind: Kind; gate?: boolean }>;
  */
 const CEILINGS: Record<string, number> = {
   'hub.stalls': 0,
+  'listTravel.sidebarRenders': 0, // only the virtual window should redraw as the list moves
   'open.first.renders': 12, // App, at most twice per switch, six switches
   'open.again.renders': 12,
   'relaunch.open.renders': 12,
@@ -552,10 +553,10 @@ async function phoneRun(cpu: number, world: World): Promise<Metrics> {
     for (const [k, v] of Object.entries(extra)) put(`${name}.${k}`, v, k === 'slowFrames' ? 'frames' : 'ms');
   };
   /** A touch flick over `sel` (positive dy scrolls up), counting frames over 50 ms while it runs. */
-  const flick = (sel: string, dy: number) => async () => {
+  const flick = (sel: string, dy: number, gestureSourceType: 'touch' | 'default' = 'touch') => async () => {
     await page.eval(`(() => { window.__fr = []; let on = true; window.__frStop = () => (on = false); const f = (t) => { __fr.push(t); if (on) requestAnimationFrame(f); }; requestAnimationFrame(f); })()`);
     const at = await page.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
-    await page.send('Input.synthesizeScrollGesture', { x: at.x, y: at.y, yDistance: dy, speed: 1500, gestureSourceType: 'touch' });
+    await page.send('Input.synthesizeScrollGesture', { x: at.x, y: at.y, yDistance: dy, speed: 1500, gestureSourceType });
     await page.eval('__frStop()');
     const fr = await page.eval<number[]>('__fr');
     return { slowFrames: fr.slice(1).filter((t, i) => t - fr[i] > 50).length };
@@ -596,12 +597,22 @@ async function phoneRun(cpu: number, world: World): Promise<Metrics> {
     if (!person) throw new Error('no person for the biggest direct conversation');
 
     await page.goto(`${base}/?perf=1&ahead=0#/inbox`);
-    const cold = await loaded(page);
+    const cold = await loaded(page, { waitForInbox: true });
     put('cold.list', cold.list);
     put('cold.longest', cold.longest);
     put('cold.layouts', cold.layouts, 'tally');
     put('cold.nodes', cold.nodes, 'count');
     await step('listScroll', flick('.side-scroll', -4000), ['sidebarRenders', 'layouts']);
+    // On a HiDPI phone Chromium can deliver only touchstart. Also drive the compositor as verify-scroll-up
+    // does. Replacing rows in the virtual window costs layouts, but must not redraw the parent sidebar.
+    const list = () => page.eval<{ top: number; height: number; max: number }>(`(() => {
+      const el = document.querySelector('.side-scroll');
+      return { top: el.scrollTop, height: el.clientHeight, max: el.scrollHeight - el.clientHeight };
+    })()`);
+    const from = await list();
+    await step('listTravel', flick('.side-scroll', from.top > from.max / 2 ? 4000 : -4000, 'default'), ['sidebarRenders', 'layouts']);
+    const to = await list();
+    if (!from.height || Math.abs(to.top - from.top) < from.height) throw new Error(`inbox did not scroll a screen (${from.top} to ${to.top}, height ${from.height})`);
     const t0 = (await metrics(page)).TaskDuration;
     const o = await open(page, big, lastId);
     put('open.ms', o.painted);
@@ -1013,13 +1024,15 @@ async function settle(page: Page) {
   }
 }
 
-async function loaded(page: Page) {
+async function loaded(page: Page, { waitForInbox = false } = {}) {
   await page.until(`window.__perf?.list != null && !!window.__ditherPerf`, 30_000).catch(() => {
     throw new Error(`the list did not show; page errors: ${JSON.stringify(page.errors.slice(0, 5))}`);
   });
   await page.until(`performance.getEntriesByName('dither:fresh').length > 0`, 30_000).catch(() => {
     throw new Error(`nothing fresh from the hub; page errors: ${JSON.stringify(page.errors.slice(0, 5))}`);
   });
+  // The inbox checks its order after a debounce longer than the gap settle() observes.
+  if (waitForInbox) await page.until(`!window.__ditherPerf.held().inboxReorders`, 10_000);
   await settle(page);
   const x = await page.eval<any>(`(() => {
     const fresh = performance.getEntriesByName('dither:fresh')[0];

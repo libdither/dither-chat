@@ -73,7 +73,8 @@ a phone does that the desktop run does not:
 | metric | what |
 |---|---|
 | `cold.*` | time to the list, longest task, layouts, DOM nodes |
-| `listScroll.*` | a touch flick down the inbox list: frames slower than 50 ms (`slowFrames`), list renders, layouts |
+| `listScroll.*` | A touch gesture on the inbox after its pending reorder has finished. Counts slow frames, list renders and layouts. |
+| `listTravel.*` | A separate compositor scroll because headless Chromium can stop at touchstart on a phone. The list must move at least one viewport. The virtual window can replace rows without redrawing the parent sidebar. |
 | `open.*` | the biggest channel opened: time, longest task, layouts, message renders |
 | `tlScroll.*` | a flick up its timeline: slow frames, message renders, longest task |
 | `typing.*` | 28 keys into the composer, two seconds after the open settled, then taken back (nothing is sent): each key to the frame after it (`keyP90`, `keyMax`), and renders of App, the list and messages (none) and layouts (about one a key) |
