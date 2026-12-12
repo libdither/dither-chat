@@ -4,7 +4,7 @@
  * both Discord accounts and have her in your Telegram, Signal and WhatsApp contacts; on X you follow each other with
  * Alice and Nora, you follow Quinn, Ravi follows you, a friend request to Mara waits and Owl is blocked.
  *
- *   bun scripts/manual/verify-profile-relationships.ts [--port 8698] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
+ *   bun scripts/verify-profile-relationships.ts [--port <port>] [--web <built dist>] [--work <empty dir>] [--keep] [--shots <dir>]
  *
  * Checks, on a desktop and a phone: GET /api/people has X's mutual follows among Friends and every follow under
  * Following, from the profiles X showed; a profile's hero has one tag per kind with the networks it is on (Friend
@@ -23,12 +23,13 @@
 import { mkdirSync, mkdtempSync, openSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { launch } from '../browser.ts';
+import { freePort, cleanDemoEnv } from './demo-harness.ts';
+import { launch } from './browser.ts';
 
 const args = process.argv.slice(2);
 const opt = (k: string, d: string) => (args.includes(`--${k}`) ? args[args.indexOf(`--${k}`) + 1] : d);
-const PORT = Number(opt('port', '8698'));
-const root = resolve(import.meta.dir, '../..');
+const PORT = Number(opt('port', '0')) || freePort();
+const root = resolve(import.meta.dir, '..');
 const base = `http://127.0.0.1:${PORT}`;
 const work = args.includes('--work') ? opt('work', '') : mkdtempSync(join(tmpdir(), `dither-verify-connections-${PORT}-`));
 mkdirSync(work, { recursive: true });
@@ -63,7 +64,7 @@ if (Bun.spawnSync(['sh', '-c', `ss -ltn | grep -q ':${PORT} '`]).exitCode === 0)
 if ((await fetch(`${base}/api/health`).catch(() => null))?.ok) throw new Error(`something is already listening on ${PORT}`);
 const log = openSync(join(work, 'hub.log'), 'a');
 const hub = Bun.spawn(['bun', join(root, 'packages/hub/src/main.ts'), '--demo', '--data', join(work, 'data'), '--port', String(PORT), '--host', '127.0.0.1', '--web', web], {
-  env: { ...process.env, DITHER_DEMO_CHATTER: '0', DITHER_DEMO_POSTS: '0' },
+  env: cleanDemoEnv({ DITHER_DEMO_POSTS: '0' }),
   stdout: log,
   stderr: log,
 });
