@@ -8,6 +8,7 @@ import type * as P from '@dither-chat/protocol';
 import { untracked } from '@preact/signals';
 import { categoryThreshold, effectiveAttachmentLimit, mutedNow, NETWORK_META, POST_NETWORKS, RULE_LABEL } from '@dither-chat/protocol';
 import { db, inbox, isSelfIdentity, mailTriage, pref } from './state.ts';
+import { plainMessageBody } from './confirm.ts';
 import { accountsDataVersion, convsChangedSince, mailDataVersion, metaDataVersion, placesDataVersion } from './versions.ts';
 import { isMailItem, triageBoard, type Board, type BoardItem } from './board.ts';
 import { mailInboxRows, mailNames, scopeAccounts } from './mail/model.ts';
@@ -292,6 +293,8 @@ export function identityName(id: string | null | undefined): string {
 // "Mail with Sam": a `w:` list's heading names the person (mail/model.ts).
 scopeAccounts.of = (id) => db.mail.accounts.get(id) ?? null;
 mailNames.of = (who) => db.persons.get(who)?.name ?? (db.identities.has(who) ? identityName(who) : null);
+// Delete confirmation previews strip Markdown and resolve <@id>/<#id> tokens (confirm.ts, state.ts).
+plainMessageBody.of = plainBody;
 
 export function personOf(identityId: string | null | undefined): P.PersonView | null {
   if (!identityId) return null;

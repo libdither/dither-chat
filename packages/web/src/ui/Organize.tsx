@@ -3,6 +3,7 @@ import type * as P from '@dither-chat/protocol';
 import { deleteFolder, undoDeleteFolder } from '../folderUndo.ts';
 import { applyDrop, mayHold, moveStep, type DropTarget, type Layout } from '../layout.ts';
 import { convsUnder, convTitle, directsOf, folderConvs, placePref, railEntries, sumUnread } from '../model.ts';
+import { askPrompt } from '../confirm.ts';
 import { db, go, markAllRead, patchPlaces, route, saveFolders, toast } from '../state.ts';
 import { type MenuEntry } from './ContextMenu.tsx';
 import { arrangedRail, freezeOrder, organizing, sortOf } from '../arrange.ts';
@@ -64,9 +65,9 @@ function moveToFolder(key: string, folderId: string | null) {
   save({ order: folderId || up ? order : [...order, key], folders });
 }
 
-function newFolderWith(key: string) {
+async function newFolderWith(key: string) {
   const { kind, id } = splitKey(key);
-  const name = prompt('Folder name', 'New folder')?.trim();
+  const name = (await askPrompt({ title: 'New folder', initial: 'New folder', placeholder: 'Folder name', confirmLabel: 'Create folder' }))?.trim();
   if (!name) return;
   saveFolders([...db.folders, { id: randomId(), name, icon: null, color: null, items: [{ kind: kind as P.FolderItemKind, id }] }]);
 }
@@ -149,10 +150,11 @@ export function folderEntries(id: string): MenuEntry[][] {
       {
         label: 'Rename Folder…',
         icon: 'pencil',
-        run: () => {
-          const name = prompt('Folder name', folder.name)?.trim();
-          if (name) saveFolders(db.folders.map((f) => (f.id === id ? { ...f, name } : f)));
-        },
+        run: () =>
+          void askPrompt({ title: 'Rename folder', initial: folder.name, placeholder: 'Folder name', confirmLabel: 'Rename' }).then((v) => {
+            const name = v?.trim();
+            if (name) saveFolders(db.folders.map((f) => (f.id === id ? { ...f, name } : f)));
+          }),
       },
     ],
     arrangeEntries(`folder:${id}`),

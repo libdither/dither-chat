@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { arrange, beforeOrderChange, freezeOrder, organizing, resort, setInteracting, setQuietShelf, setSort, snapshot, SORT_LABELS, sortOf, startArrange } from '../arrange.ts';
 import { quietShelfOn } from '../quiet.ts';
 import { whenIdle } from '../slices.ts';
+import { askConfirm } from '../confirm.ts';
 import { rev, toast } from '../state.ts';
 import { resetUsage } from '../usage.ts';
 import { contextMenu, openMenu, type MenuEntry } from './ContextMenu.tsx';
@@ -131,10 +132,17 @@ export function sortEntries(scope: SortScope): MenuEntry[] {
       icon: 'trash',
       danger: true,
       run: () => {
-        if (!confirm('Forget how much you used each place, on every device? Smart order starts over from recent activity.')) return;
-        resetUsage()
-          .then(() => (resort('asked'), toast({ kind: 'info', title: 'Usage history cleared', body: 'Smart order starts over.' })))
-          .catch((e) => toast({ kind: 'error', title: 'Could not reset', body: e.message }));
+        void askConfirm({
+          title: 'Reset usage history?',
+          body: 'Forget how much you used each place, on every device? Smart order starts over from recent activity.',
+          confirmLabel: 'Reset history',
+          danger: true,
+        }).then((ok) => {
+          if (!ok) return;
+          resetUsage()
+            .then(() => (resort('asked'), toast({ kind: 'info', title: 'Usage history cleared', body: 'Smart order starts over.' })))
+            .catch((e) => toast({ kind: 'error', title: 'Could not reset', body: e.message }));
+        });
       },
     },
   ].filter(Boolean) as MenuEntry[];

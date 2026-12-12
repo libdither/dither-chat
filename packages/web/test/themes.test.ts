@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { contrast, mix, oklch } from '../src/color.ts';
 import { netInk, THEMES, themeById, tokens, NETWORK_COLORS } from '../src/themes.ts';
 import { AVATAR_L, AVATAR_C } from '../src/format.ts';
@@ -49,6 +50,7 @@ function pairs(id: string): [string, string, string][] {
   out.push(['textFaint on input (placeholder)', c.textFaint, c.input]);
   out.push(['text on titlebar', v['--titlebar-text'], v['--titlebar']]);
   out.push(['rail icons on their buttons', v['--rail-ink'], v['--rail-btn']]);
+  out.push(['inbox logo on its button', v['--rail-logo'], v['--rail-btn']]);
   out.push(['rail icons on the rail (sort button)', v['--rail-ink'], c.rail]);
   out.push(['a hovered or selected rail icon', v['--rail-active-ink'], v['--rail-active']]);
   return out;
@@ -86,4 +88,44 @@ test('old prefs map to the Dither themes', () => {
 
 test('initials read on every avatar hue', () => {
   for (let h = 0; h < 360; h += 5) expect(contrast('#ffffff', oklch(AVATAR_L, AVATAR_C, h))).toBeGreaterThanOrEqual(AA);
+});
+
+/** Extracts the CSS custom property name set for `color` on a matching selector block in styles.css. */
+function colorTokenFor(css: string, selector: string): string | null {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const blocks = [...plain.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
+  let token: string | null = null;
+  for (const [, head, body] of blocks) {
+    const sels = head.split(',').map((s) => s.trim().replace(/\s+/g, ' '));
+    if (!sels.includes(selector)) continue;
+    const m = /(?:^|;)\s*color\s*:\s*var\(\s*(--[\w-]+)/.exec(body);
+    if (m) token = m[1];
+  }
+  return token;
+}
+
+test('active and idle inbox rail icon reads at WCAG AA in every theme', () => {
+  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const idleTok = colorTokenFor(css, '.rail-logo');
+  const activeTok = colorTokenFor(css, '.rail-item.active .rail-logo') ?? idleTok;
+  const hoverTok = colorTokenFor(css, '.rail-btn:hover .rail-logo') ?? idleTok;
+  expect(idleTok).toBeTruthy();
+  expect(activeTok).toBeTruthy();
+  expect(hoverTok).toBeTruthy();
+
+  const failing: { theme: string; state: string; token: string; fg: string; bg: string; ratio: number }[] = [];
+  for (const t of THEMES) {
+    const v = tokens(t);
+    for (const [state, tok, bg] of [
+      ['idle', idleTok!, v['--rail-btn']],
+      ['active', activeTok!, v['--rail-active']],
+      ['hover', hoverTok!, v['--rail-active']],
+    ] as const) {
+      const fg = v[tok];
+      expect(fg, `${t.id} missing token ${tok}`).toBeTruthy();
+      const ratio = +contrast(fg, bg).toFixed(2);
+      if (ratio < AA) failing.push({ theme: t.id, state, token: tok, fg, bg, ratio });
+    }
+  }
+  expect(failing).toEqual([]);
 });

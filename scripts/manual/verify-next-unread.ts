@@ -68,8 +68,8 @@ const center = (expr: string) => page.eval<{ x: number; y: number } | null>(`(()
 const bar = () => page.eval<string>(`document.querySelector('.next-unread')?.textContent ?? ''`);
 const hash = () => page.eval<string>('decodeURIComponent(location.hash)');
 const inBox = () => page.eval<boolean>(`document.activeElement?.tagName === 'TEXTAREA'`);
-/** Counts confirm() calls instead of answering them: Mark As Read on a channel must not ask. */
-const confirms = () => page.eval<number>('window.__confirms ?? 0');
+/** Counts confirm modals (or native confirm() calls): Mark As Read on a channel must not ask. */
+const confirms = () => page.eval<number>('(window.__confirms ?? 0) + (document.querySelector(".confirm-dialog") ? 1 : 0)');
 
 try {
   await page.size(1400, 900);
@@ -80,7 +80,7 @@ try {
   });
   await page.goto(`${base}/#/s/${encodeURIComponent(zulip.id)}/c/${encodeURIComponent(spacing.id)}`);
   await page.until(`!!document.querySelector('.next-unread')`, 20000).catch(() => {});
-  await page.eval(`window.__confirms = 0; window.confirm = () => (window.__confirms++, true); document.activeElement?.blur()`);
+  await page.eval(`window.__confirms = 0; window.confirm = () => (window.__confirms++, true); new MutationObserver(() => { if (document.querySelector('.confirm-dialog')) window.__confirms++; }).observe(document.body, { childList: true, subtree: true }); document.activeElement?.blur()`);
   const one = await bar();
   check('at the bottom of a topic, the bar names the next: the one that mentions you', one.includes('Color tokens') && one.includes('@'), one);
   if (shots) await page.shot(`${shots}/bar-same-channel.png`);

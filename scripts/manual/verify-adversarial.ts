@@ -167,8 +167,10 @@ try {
   if (shots) await p.shot(`${shots}/adversarial-open.png`);
 
   // Turning a switch off is asked first; cancelled, it stays on.
-  await p.eval(`window.confirm = () => false`);
   await p.eval(`[...document.querySelectorAll('#set-adversarial .toggle-row')].find((l) => l.textContent.includes('Keep deleted')).querySelector('input').click()`);
+  await p.until(`!!document.querySelector('.confirm-dialog')`, 5000);
+  await p.eval(`document.querySelector('.confirm-dialog .confirm-actions .btn.ghost').click()`);
+  await p.until(`!document.querySelector('.confirm-dialog')`, 5000);
   await Bun.sleep(400);
   check((await retention()).deleted, 'cancelling the question leaves keeping deleted messages on');
   // A stale device sending the defaults back is refused.
@@ -176,8 +178,10 @@ try {
   check(stale.status === 409 && (await retention()).deleted, 'turning them off without confirming is refused by the hub', stale.status);
 
   // Hiding keeps each switch: nothing stops being kept, it is only out of sight.
-  await p.eval(`window.confirm = () => true`);
   await p.eval(`[...document.querySelectorAll('#set-adversarial button')].find((b) => b.textContent.includes('Hide adversarial features')).click()`);
+  await p.until(`!!document.querySelector('.confirm-dialog')`, 5000);
+  await p.eval(`document.querySelector('.confirm-dialog .confirm-actions .btn:not(.ghost)').click()`);
+  await p.until(`!document.querySelector('.confirm-dialog')`, 5000);
   await Bun.sleep(400);
   const r2 = await retention();
   check(!r2.adversarial && r2.deleted && r2.members, 'hiding them keeps their switches', r2);
@@ -242,8 +246,10 @@ try {
   await tap('.set-sections .menu-item', `(b) => b.dataset.section === 'set-history'`);
   await Bun.sleep(1000);
   check((await inView('#set-history h3')) && !(await historyState()).note, 'Sections reaches Message history, which no longer says nothing is kept');
-  await p.eval(`window.confirm = () => true`);
   await p.eval(`[...document.querySelectorAll('#set-adversarial button')].find((b) => b.textContent.includes('Hide adversarial features')).click()`);
+  await p.until(`!!document.querySelector('.confirm-dialog')`, 5000);
+  await p.eval(`document.querySelector('.confirm-dialog .confirm-actions .btn:not(.ghost)').click()`);
+  await p.until(`!document.querySelector('.confirm-dialog')`, 5000);
   await Bun.sleep(400);
   check(!(await retention()).adversarial, 'hidden again');
   check(!p.errors.length, 'no page errors', p.errors);

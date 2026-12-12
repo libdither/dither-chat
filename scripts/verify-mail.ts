@@ -1695,18 +1695,62 @@ const FRAME = '.chat-mail-sent .mail-html.ready iframe.mail-frame';
 /** The open mail's frame document, as an expression. */
 const FD = `[...document.querySelectorAll(${JSON.stringify(FRAME)})].pop().contentDocument`;
 
-/** An element in the open mail's frame, scrolled into view, as a point on the page. */
+/**
+ * An element in the open mail's frame, scrolled into view and settled, as a point on the page.
+ *
+ * Waits across painted frames until the iframe's box and target point stop moving (e.g. from HtmlBody's
+ * ResizeObserver refitting after a scrollbar/image change, Capped toggling, or Timeline's stick observer) and
+ * hit-testing confirms the exact coordinates land on the target rather than a toast, header, or shifted paragraph.
+ */
 async function inFrame(sel: string): Promise<Pt> {
-  const r = await page.eval(`(() => {
-    const f = [...document.querySelectorAll(${JSON.stringify(FRAME)})].pop();
-    const el = f?.contentDocument?.querySelector(${JSON.stringify(sel)});
-    if (!el) return null;
-    el.scrollIntoView({ block: 'center' });
-    const a = f.getBoundingClientRect(), b = el.getBoundingClientRect();
-    return [Math.round(a.left + b.left + Math.min(b.width / 2, 24)), Math.round(a.top + b.top + b.height / 2)];
-  })()`);
-  if (!r) throw new Error(`nothing in the frame matches ${sel}`);
-  await drawn();
+  const find = `(() => { const f = [...document.querySelectorAll(${JSON.stringify(FRAME)})].pop(); const el = f?.contentDocument?.querySelector(${JSON.stringify(sel)}); return f && el ? { f, el } : null; })()`;
+  await holds(`!!${find}`);
+  const r = await page.eval<Pt | { err: string }>(`new Promise((resolve) => {
+    let prev = '';
+    let stable = 0;
+    let frames = 0;
+    let lastErr = 'nothing in the frame matches ' + ${JSON.stringify(sel)};
+    const step = () => {
+      const hit = ${find};
+      if (!hit) {
+        if (++frames > 300) return resolve({ err: lastErr });
+        prev = '';
+        stable = 0;
+        return requestAnimationFrame(step);
+      }
+      const { f, el } = hit;
+      if (!prev) el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const a = f.getBoundingClientRect();
+      const b = el.getBoundingClientRect();
+      const x = Math.round(a.left + b.left + Math.min(b.width / 2, 24));
+      const y = Math.round(a.top + b.top + b.height / 2);
+      const outer = document.elementFromPoint(x, y);
+      if (outer?.closest('.toasts')) {
+        document.querySelectorAll('.toasts .toast-x').forEach((btn) => btn.click());
+        prev = '';
+        stable = 0;
+        if (++frames > 300) return resolve({ err: 'toast stayed over ' + ${JSON.stringify(sel)} });
+        return requestAnimationFrame(step);
+      }
+      const inner = outer === f ? f.contentDocument.elementFromPoint(x - a.left, y - a.top) : null;
+      const ok = outer === f && !!inner && el.contains(inner);
+      const key = ok ? [x, y, Math.round(a.left), Math.round(a.top), Math.round(a.width), Math.round(a.height)].join(',') : '';
+      if (ok && key === prev) {
+        if (++stable >= 2) return resolve([x, y]);
+      } else {
+        if (!ok) {
+          el.scrollIntoView({ block: 'center', behavior: 'instant' });
+          lastErr = ${JSON.stringify(sel)} + ' is not at [' + x + ',' + y + '] (outer=' + (outer ? outer.tagName + '.' + (outer.className?.baseVal ?? outer.className) : 'nothing') + ', inner=' + (inner ? inner.tagName : 'nothing') + ')';
+        }
+        prev = key;
+        stable = 0;
+      }
+      if (++frames > 300) return resolve({ err: lastErr });
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  })`);
+  if (!Array.isArray(r)) throw new Error(r.err);
   return r;
 }
 async function swipe(a: Pt, b: Pt, steps = 14) {
@@ -1735,6 +1779,17 @@ async function asSent(card: string, press: (p: Pt) => Promise<void>) {
     await press(await at(`${card} .mail-open-chip`, `el => el.textContent.includes('Show as sent')`));
   }
   await page.until(`!!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed .mail-html.ready`)}) && !!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed${FRAME}`)})?.contentDocument?.querySelector('.dc-mail')`, 15000);
+  // Wait for Capped's ResizeObserver to measure the ready frame before deciding whether Show all is needed.
+  await page.until(`(() => {
+    const cap = document.querySelector(${JSON.stringify(`${card} .chat-mail-framed .chat-mail-cap`)});
+    if (!cap) return true;
+    const inner = cap.firstElementChild;
+    const pane = cap.closest('.pane') ?? document.documentElement;
+    const max = Math.max(240, Math.round(pane.clientHeight * 0.6));
+    const shouldCap = (inner?.offsetHeight ?? 0) > max + 24;
+    return shouldCap === !!cap.closest('.chat-mail-framed.capped');
+  })()`, 15000);
+  await drawn();
   if (await has(`${card} .chat-mail-framed.capped`)) {
     await press(await at(`${card} .chat-mail-all`));
     check(`Show all takes the cap off a framed mail`, await holds(`!document.querySelector(${JSON.stringify(`${card} .chat-mail-framed.capped`)})`));
@@ -1799,7 +1854,7 @@ async function htmlChecks() {
       await shot('mail-html-phone-blocked');
       await tap(await at('.mail-img-banner .link-btn', `el => el.textContent.trim() === 'Load all'`));
       // Wait for both the images and HtmlBody's load handler (`.mail-html.ready`), which attaches the frame's click listener and fits its scale.
-      await page.until(`(() => { const d = ${FD}; const im = [...(d?.querySelectorAll('img') ?? [])].filter((i) => i.getAttribute('src')?.startsWith('/api/mail/img/')); return !!document.querySelector('.mail-html.ready') && im.length >= 2 && im.every((i) => i.complete && i.naturalWidth > 0) && !d.querySelector('.dc-img-blocked'); })()`, 15000);
+      await page.until(`(() => { const f = [...document.querySelectorAll(${JSON.stringify(FRAME)})].pop(); const d = f?.contentDocument; const im = [...(d?.querySelectorAll('img') ?? [])].filter((i) => i.getAttribute('src')?.startsWith('/api/mail/img/')); return !!f && (f.getAttribute('src') ?? '').includes('p=all') && im.length >= 3 && im.every((i) => i.complete && i.naturalWidth > 0) && !d.querySelector('.dc-img-blocked'); })()`, 15000);
       check(`${tag}: Load all shows them, through the hub`, !/held back/.test(await page.eval<string>(`document.querySelector('.mail-img-banner')?.textContent ?? ''`)));
       await stubOpen();
     }
@@ -1817,9 +1872,12 @@ async function htmlChecks() {
     await tap(await menuItem('Open library-events.example'));
     check(`${tag}: and opens once you say so`, await holds(`window.__opened?.[1]?.[0] === 'https://library-events.example/rsvp'`), await opened());
 
-    // Swipe back over the body.
-    const fr = await page.eval<{ left: number; top: number; bottom: number }>(`(() => { const f = document.querySelector(${JSON.stringify(FRAME)}); f.scrollIntoView({ block: 'start' }); const r = f.getBoundingClientRect(); return { left: r.left, top: r.top, bottom: Math.min(r.bottom, innerHeight) }; })()`);
+    // Swipe back over the body (wait for the confirmation sheet's layer to close so Pager is not blocked).
+    await holds(`!document.querySelector('.cm-sheet')`);
+    await layersSettled();
+    await page.eval(`document.querySelector(${JSON.stringify(FRAME)})?.scrollIntoView({ block: 'start', behavior: 'instant' })`);
     await drawn();
+    const fr = await page.eval<{ left: number; top: number; bottom: number }>(`(() => { const f = document.querySelector(${JSON.stringify(FRAME)}); const r = f.getBoundingClientRect(); return { left: r.left, top: r.top, bottom: Math.min(r.bottom, innerHeight) }; })()`);
     const y = Math.round((Math.max(fr.top, 80) + fr.bottom) / 2);
     await swipe([Math.round(fr.left + 24), y], [370, y + 4]);
     check(`${tag}: swiping back over the body goes back`, await holds(`!location.hash.includes('/c/') && ${inViewJs('.sidebar .mail-row')}`), await hash());
@@ -1845,15 +1903,17 @@ async function htmlChecks() {
     await asSent(planCard, tap);
     await page.until(`!!document.querySelector(${JSON.stringify(FRAME)})?.contentDocument?.querySelector('.dc-fold')`, 15000);
     check(`${tag}: the quote folds behind ···`, await page.eval<boolean>(`(() => { const d = ${FD}; return d.querySelector('.gmail_quote').classList.contains('dc-folded') && getComputedStyle(d.querySelector('.gmail_quote')).display === 'none'; })()`));
+    const foldAt = await inFrame('.dc-fold');
     const h0 = await page.eval<number>(`document.querySelector(${JSON.stringify(FRAME)}).clientHeight`);
-    await tap(await inFrame('.dc-fold'));
+    await tap(foldAt);
     check(`${tag}: ··· shows it, and the frame grows`, await holds(`(() => { const d = ${FD}; return !d.querySelector('.dc-folded') && d.body.innerText.includes('tomatoes go') && document.querySelector(${JSON.stringify(FRAME)}).clientHeight > ${h0}; })()`));
     await page.until(`(() => { const i = ${FD}.querySelector('img[src*="/cid/"]'); return i && i.complete && i.naturalWidth === 300; })()`, 10000);
     check(`${tag}: a picture inside the mail (cid:) shows`, true);
     await shot(`mail-html-${tag.replace(/ /g, '-')}-garden`);
     // And from outside the frame, over the message's head.
-    const head = await page.eval<{ left: number; y: number }>(`(() => { const h = document.querySelector(${JSON.stringify(`${planCard} .msg-head`)}); h.scrollIntoView({ block: 'center' }); const r = h.getBoundingClientRect(); return { left: r.left, y: Math.round(r.top + r.height / 2) }; })()`);
+    await page.eval(`document.querySelector(${JSON.stringify(`${planCard} .msg-head`)})?.scrollIntoView({ block: 'center', behavior: 'instant' })`);
     await drawn();
+    const head = await page.eval<{ left: number; y: number }>(`(() => { const h = document.querySelector(${JSON.stringify(`${planCard} .msg-head`)}); const r = h.getBoundingClientRect(); return { left: r.left, y: Math.round(r.top + r.height / 2) }; })()`);
     await swipe([Math.round(head.left + 60), head.y], [370, head.y + 4]);
     check(`${tag}: swiping back over the head goes back too`, await holds(`!location.hash.includes('/c/')`), await hash());
   }

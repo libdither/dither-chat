@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Loading } from './Loader.tsx';
 import { dayLabel, type DayDividerStyle } from '../format.ts';
 import { liveRules, netName, ruleIcon, ruleName } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { accountsRev, api, db, go, mailRev, pref, rev, setPrefs, setRule, spacesRev, toast } from '../state.ts';
 import { addingAccount, RowName } from './Accounts.tsx';
 import { FeatureIcons, KindBadge } from './AccountFeatures.tsx';
@@ -513,7 +514,14 @@ export function SettingsPane() {
                 <button
                   class="btn ghost small"
                   onClick={() => {
-                    if (confirm('Reset the demo world to its starting state?')) api('/api/demo/reset', { body: {} }).then(() => toast({ kind: 'info', title: 'Demo reset', body: 'Fresh demo data loaded.' }));
+                    void askConfirm({
+                      title: 'Reset demo data?',
+                      body: 'Reset the demo world to its starting state?',
+                      confirmLabel: 'Reset demo',
+                      danger: true,
+                    }).then((ok) => {
+                      if (ok) void api('/api/demo/reset', { body: {} }).then(() => toast({ kind: 'info', title: 'Demo reset', body: 'Fresh demo data loaded.' }));
+                    });
                   }}
                 >
                   <Icon name="refresh" size={13} /> Reset demo data
