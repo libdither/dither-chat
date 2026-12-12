@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { clickTotals, countingClicks, forgetClicks, loadClickTotals, setCountingClicks } from '../clicklog.ts';
 import { phone } from '../phone.ts';
+import { askConfirm } from '../confirm.ts';
 import { connected, toast } from '../state.ts';
 import { Icon } from './icons.tsx';
 import { Segmented } from './kit/index.ts';
@@ -97,7 +98,12 @@ export function UsageSettings() {
               class="btn ghost small danger"
               disabled={!v}
               onClick={() => {
-                if (confirm('Forget every button count on the hub, from every device?')) void forgetClicks().catch(failed);
+                void askConfirm({
+                  title: 'Forget button counts?',
+                  body: 'Forget every button count on the hub, from every device?',
+                  confirmLabel: 'Forget counts',
+                  danger: true,
+                }).then((ok) => ok && void forgetClicks().catch(failed));
               }}
             >
               <Icon name="trash" size={13} /> Forget…

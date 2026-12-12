@@ -202,8 +202,10 @@ try {
   // Forget empties the hub.
   await click('.rail [data-track="settings"]');
   await p.until(`!!document.querySelector('#set-usage .btn.danger')`, 5000);
-  await p.eval(`window.confirm = () => true`);
   await click('#set-usage .btn.danger');
+  await p.until(`!!document.querySelector('.confirm-dialog')`, 5000);
+  await click('.confirm-dialog .confirm-actions .btn.danger');
+  await p.until(`!document.querySelector('.confirm-dialog')`, 5000);
   await Bun.sleep(500);
   check((await totals()).total === 0, 'Forget deletes every count');
   check(p.errors.length === 0, 'no page errors', p.errors.slice(0, 3));

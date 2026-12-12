@@ -9,6 +9,7 @@ import { accountRow } from '../accountrows.ts';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
 import { qrSvg } from '../qr.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, go, mailRev, rev, toast } from '../state.ts';
 import { dropLayer, pushLayer } from '../phone.ts';
 import { FeatureStrip, KindBadge } from './AccountFeatures.tsx';
@@ -751,11 +752,18 @@ export function AccountPane({ accountId, onBack }: { accountId: string; onBack?:
               disabled={!!busy}
               onClick={() => {
                 const doPurge = canPurge && purge;
-                if (confirm(`Remove the ${row.platform} account “${row.name}” from dither-chat${doPurge ? ', and delete its session' : ''}?`))
-                  act(async () => {
+                void askConfirm({
+                  title: 'Remove account?',
+                  body: `Remove the ${row.platform} account “${row.name}” from dither-chat${doPurge ? ', and delete its session' : ''}?`,
+                  confirmLabel: 'Remove account',
+                  danger: true,
+                }).then((ok) => {
+                  if (!ok) return;
+                  void act(async () => {
                     await api(`/api/accounts/${row.id}${doPurge ? '?purge=1' : ''}`, { method: 'DELETE' });
                     go({ view: 'accounts' });
                   }, 'delete');
+                });
               }}
             >
               <Icon name="trash" size={14} /> Remove account

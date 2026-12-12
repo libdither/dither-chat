@@ -50,11 +50,11 @@ export const selfIds = new Set<string>();
 /** Whether the live socket is open, as state.ts says it. */
 export const connected = signal(false);
 /** What api() answers, by path; a path with no answer fails as an unreachable hub does (a TypeError). */
-export const answers = new Map<string, () => unknown>();
+export const answers = new Map<string, (opts?: { method?: string; body?: unknown; [k: string]: unknown }) => unknown>();
 /** Each path api() was called with, in order. */
 export const asked: string[] = [];
 /** What `api` answers for any path, for a test that asks the hub (threadcache.test.ts); `answers` comes first. */
-export const hub: { answer: ((path: string) => Promise<unknown>) | null } = { answer: null };
+export const hub: { answer: ((path: string, opts?: { method?: string; body?: unknown; [k: string]: unknown }) => Promise<unknown>) | null } = { answer: null };
 
 /** Routes passed to go() in tests. */
 export const navigated: Route[] = [];
@@ -80,6 +80,8 @@ const noticesBoot = signal<P.NoticesBoot | null>(null);
 const gRoute = globalThis as { streamTestRoute?: Signal<Route> };
 export const route = (gRoute.streamTestRoute ??= signal<Route>({ view: 'inbox' }));
 export const editing = signal<P.MessageView | null>(null);
+export const savingIds = signal<ReadonlySet<string>>(new Set());
+export const deletingIds = signal<ReadonlySet<string>>(new Set());
 const readProgress = signal<{ pending: number; failed: number }>({ pending: 0, failed: 0 });
 const unreachable = signal(false);
 const restarting = signal<{ at: number; usualMs?: number; build?: string } | null>(null);
@@ -123,6 +125,8 @@ export function resetStateMock() {
   noticesBoot.value = null;
   route.value = { view: 'inbox' };
   editing.value = null;
+  savingIds.value = new Set();
+  deletingIds.value = new Set();
   readProgress.value = { pending: 0, failed: 0 };
   unreachable.value = false;
   restarting.value = null;
@@ -134,11 +138,11 @@ export function resetStateMock() {
   settings.value = { ...DEFAULT_PREFS };
 }
 
-const mockApi = async (path: string) => {
+const mockApi = async (path: string, opts?: { method?: string; body?: unknown; [k: string]: unknown }) => {
   asked.push(path);
   const answer = answers.get(path);
-  if (answer) return answer();
-  if (hub.answer) return hub.answer(path);
+  if (answer) return answer(opts);
+  if (hub.answer) return hub.answer(path, opts);
   throw new TypeError('Failed to fetch');
 };
 
@@ -155,7 +159,14 @@ export const stateMock = () => ({
   setPrefs: (p: Record<string, unknown>) => void (settings.value = { ...settings.value, ...p }),
   isSelfIdentity,
   changed: () => {},
-  patchMessage: () => {},
+  patchMessage: (id: string, patch: (m: P.MessageView) => P.MessageView) => {
+    for (const t of timelines.values()) {
+      const i = t.messages.findIndex((x) => x.id === id);
+      if (i >= 0) t.messages[i] = patch(t.messages[i]);
+    }
+    const q = quoted.get(id);
+    if (q) quoted.set(id, patch(q));
+  },
   loaded,
   quoted,
   rev,
@@ -240,6 +251,8 @@ export const stateMock = () => ({
     if (id) navigated.push({ view: 'profile', identity: id });
   },
   editing,
+  savingIds,
+  deletingIds,
   ownAccount,
   canEdit: (m: P.MessageView) => !m.deleted && m.kind !== 'system' && !!ownAccount(m)?.capabilities.includes('edit'),
   canDelete: (m: P.MessageView) => !m.deleted && !!ownAccount(m)?.capabilities.includes('redact'),

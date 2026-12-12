@@ -10,6 +10,7 @@ import { modVerb, NETWORK_META, stageMoveFits, VOLUME_MAX } from '@dither-chat/p
 import { useEffect, useState } from 'preact/hooks';
 import { type ActiveCall, askSounds, callCan, callName as name, callNetwork, callRole, callStageCan, isCallSelf, playSound, roomOnPage, setPersonVolume, stageAction, watchStream } from '../call.ts';
 import { convTitle } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, go, metaRev, toast } from '../state.ts';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
 import { CallControls } from './CallControls.tsx';
@@ -41,7 +42,9 @@ function useCallAbout(call: ActiveCall): P.AboutView | null {
 
 /** A moderator's action on someone in voice, after the owner's confirm; the network's sentence when it refuses. */
 async function moderate(call: ActiveCall, action: P.ModAction<P.HubId>, question: string, done: string, setView: (v: P.AboutView) => void) {
-  if (!confirm(question)) return;
+  const verb = modVerb(callNetwork(call), action);
+  const danger = action.op === 'disconnect' || (action.op === 'voiceMute' && action.on) || (action.op === 'voiceDeafen' && action.on);
+  if (!(await askConfirm({ title: `${verb}?`, body: question, confirmLabel: verb, danger }))) return;
   try {
     setView(await api<P.AboutView>(`/api/conversations/${call.conversationId}/moderate`, { body: { action, accountId: call.accountId } satisfies P.ModerateRequest }));
     toast({ kind: 'info', title: done, body: '' }, 2500);
@@ -58,6 +61,30 @@ function moveTargets(conversationId: string): P.ConversationView[] {
   return [...db.conversations.values()].filter((c) => c.id !== here.id && c.network === here.network && (c.variant === 'voice' || c.variant === 'stage') && c.spaceIds.some((s) => spaces.has(s)));
 }
 
+/** Stateful volume label + slider rendered inside the participant menu so dragging updates live without snapping back. */
+function VolumeRow({ id, who, initial }: { id: string; who: string; initial: number }) {
+  const [volume, setVolume] = useState(initial);
+  return (
+    <>
+      <div class="cm-label">Volume for you: {volume}%</div>
+      <input
+        class="call-volume"
+        type="range"
+        min={0}
+        max={VOLUME_MAX}
+        step={5}
+        value={volume}
+        aria-label={`${who}'s volume for you`}
+        onInput={(e) => {
+          const v = Number((e.target as HTMLInputElement).value);
+          setVolume(v);
+          setPersonVolume(id, { volume: v });
+        }}
+      />
+    </>
+  );
+}
+
 /** What a tap on someone in the call offers. */
 function personMenu(call: ActiveCall, p: P.CallParticipant<P.HubId>, about: P.AboutView | null, setAbout: (v: P.AboutView) => void): MenuEntry[] {
   if (isCallSelf(call, p.id)) return [];
@@ -70,21 +97,9 @@ function personMenu(call: ActiveCall, p: P.CallParticipant<P.HubId>, about: P.Ab
   return groups(
     callCan('callVolume')
       ? [
-          { kind: 'label', label: `Volume for you: ${volume}%` },
           {
             kind: 'row',
-            render: () => (
-              <input
-                class="call-volume"
-                type="range"
-                min={0}
-                max={VOLUME_MAX}
-                step={5}
-                value={volume}
-                aria-label={`${who}'s volume for you`}
-                onChange={(e) => setPersonVolume(p.id, { volume: Number((e.target as HTMLInputElement).value) })}
-              />
-            ),
+            render: () => <VolumeRow id={p.id} who={who} initial={volume} />,
           },
           { label: p.localMute ? 'Unmute for you' : 'Mute for you', icon: p.localMute ? 'mic' : 'micOff', checked: !!p.localMute, track: 'call local mute', run: () => setPersonVolume(p.id, { muted: !p.localMute }) },
         ]

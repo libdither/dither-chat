@@ -11,6 +11,7 @@ import { POLL_RULES, pollDraftProblem, pollHoursLabel } from '@dither-chat/proto
 import { renderMarkdown } from '../markdown.ts';
 import { authorName, heldByRequest } from '../model.ts';
 import { canEndPoll, endPoll, makePoll, vote, voter } from '../polls.ts';
+import { askConfirm } from '../confirm.ts';
 import { metaRev, rev } from '../state.ts';
 import { SourceChip } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -122,7 +123,18 @@ export function PollCard({ m }: { m: P.MessageView }) {
             </button>
           )}
           {canEndPoll(m) && (
-            <button class="btn small" disabled={busy} onClick={() => confirm('End this poll now? Nobody can vote after.') && void endPoll(m)}>
+            <button
+              class="btn small"
+              disabled={busy}
+              onClick={() =>
+                void askConfirm({
+                  title: 'End poll?',
+                  body: 'End this poll now? Nobody can vote after.',
+                  confirmLabel: 'End poll',
+                  danger: true,
+                }).then((ok) => ok && void endPoll(m))
+              }
+            >
               End poll
             </button>
           )}

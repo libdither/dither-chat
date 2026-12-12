@@ -17,7 +17,8 @@ import { NETWORK_META } from '@dither-chat/protocol';
 import { composeState, postRulesFor, rulesForReply, type PostRules } from '@dither-chat/protocol/compose';
 import { postPollProblem } from '@dither-chat/protocol/postpoll';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { api, toast } from '../../state.ts';
+import { api, db, toast } from '../../state.ts';
+import { accountsRev } from '../../versions.ts';
 import { Icon } from '../icons.tsx';
 import { identityHandle, useFeedNav } from './nav.ts';
 import { newPoll, PollForm, pollToSend } from './PollForm.tsx';
@@ -137,6 +138,12 @@ export function PostComposer({
   const st = composeState(text, rules);
   const words = rules.words;
   const to = target.replyTo ? identityHandle(target.replyTo.author ?? null) : null;
+  accountsRev.value;
+  const postingAcc = actAccount
+    ? db.accounts.get(actAccount)
+    : [...db.accounts.values()].find((a) => accountCan(network, 'publish', a.id));
+  const asRaw = postingAcc ? identityHandle(postingAcc.selfIdentityId) : null;
+  const asHandle = postingAcc ? (asRaw ? `@${asRaw}` : postingAcc.label) : null;
   const asked = poll && pollable ? pollToSend(poll) : null;
   const pollProblem = asked ? postPollProblem(asked, rules, NETWORK_META[network].name) : null;
   const send = () => {
@@ -190,17 +197,42 @@ export function PostComposer({
   const label = target.quote ? words.quote : target.replyTo ? words.reply : words.post;
   if (!open)
     return (
-      <button class="compose-closed" onClick={() => (setOpen(true), setTimeout(() => area.current?.focus()))} data-composer="reply">
-        <span>{target.replyTo ? words.replyPlaceholder : words.placeholder}</span>
+      <button
+        type="button"
+        class="compose-closed"
+        onClick={() => (setOpen(true), setTimeout(() => area.current?.focus()))}
+        data-composer="reply"
+        title={asHandle ? `Posting as ${asHandle} on ${NETWORK_META[network].name}` : undefined}
+      >
+        <span class="compose-closed-placeholder">{target.replyTo ? words.replyPlaceholder : words.placeholder}</span>
+        {asHandle && (
+          <span class="feed-compose-as compose-as-chip">
+            <span class="feed-compose-as-label">
+              as <b>{asHandle}</b>
+            </span>
+          </span>
+        )}
         <span class="compose-closed-btn">{label}</span>
       </button>
     );
   return (
     <div class={`post-composer ${st.level}`} data-composer={target.quote ? 'quote' : target.replyTo ? 'reply' : 'post'}>
-      {to && !target.quote && (
+      {to && !target.quote ? (
         <span class="compose-to">
           Replying to <b>@{to}</b>
+          {asHandle && (
+            <>
+              {' '}
+              as <b>{asHandle}</b>
+            </>
+          )}
         </span>
+      ) : (
+        asHandle && (
+          <span class="compose-to">
+            Posting as <b>{asHandle}</b>
+          </span>
+        )
       )}
       {warning !== null && (
         <input class="compose-warning" value={warning} placeholder="Content warning" aria-label="Content warning" maxLength={rules.warning?.maxLength} onInput={(e) => setWarning((e.currentTarget as HTMLInputElement).value)} disabled={sending} />

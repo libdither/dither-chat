@@ -20,6 +20,7 @@ import { desk, openLink } from '../desk.ts';
 import { asLabel, downloadsAs, hubMedia } from '../download.ts';
 import { addLook, hasMine, knownReactionContext, pickerFor, quickReactions, reactionContext, reactionScope, reactorsFor, replacing, toggleReaction, type Picked } from '../reactions.ts';
 import { clearReactions, moderatorDelete, moderatorRemoveEmbeds, modOf } from '../moderate.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openMessage, openProfile, pref, quoted, rev, setRule, startEditing, toast } from '../state.ts';
 import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
@@ -413,7 +414,18 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, pa
       hasHistory(m) && { label: 'Message History', icon: 'clock', hint: 'H', track: 'history', run: () => openHistory(m, 'all', menuPoint()) },
       // Apps' message commands (docs/apps.md): listed and run from a dialog of their own.
       live && can(m.conversationId, 'interactContext') && { label: 'Apps', icon: 'gamepad', track: 'message apps', run: () => (appsFor.value = m) },
-      canEndPoll(m) && { label: 'End Poll', icon: 'list', track: 'end poll', run: () => confirm('End this poll now? Nobody can vote after.') && void endPoll(m) },
+      canEndPoll(m) && {
+        label: 'End Poll',
+        icon: 'list',
+        track: 'end poll',
+        run: () =>
+          void askConfirm({
+            title: 'End poll?',
+            body: 'End this poll now? Nobody can vote after.',
+            confirmLabel: 'End poll',
+            danger: true,
+          }).then((ok) => ok && void endPoll(m)),
+      },
       { label: 'Copy Message Link', icon: 'link', hint: 'L', track: 'copy link', run: () => copy(messageLink(m), 'Link copied') },
       canMarkUnread(m, self) && { label: 'Mark Unread', icon: 'mail', hint: 'U', track: 'mark unread', run: () => void markUnreadFrom(m) },
       m.replyToId && {

@@ -106,12 +106,12 @@ conversation (`#/inbox/c/<feed>`, an old notification's) opens that account's Ac
 
 **On a phone** (the Feed tab):
 
-- the head: **Feed**, the **bell** (Activity, with how many new) and **⋯** (Your posts, Drafts, Tune, New feed);
+- the head: **Feed**, **Post** (the composer in a sheet, Post at its top right), the **bell** (Activity, with how many new) and **⋯** (Your posts, Drafts, Tune, New feed);
 - the feeds as **tabs** across the top (Following, Discover, yours, then **+** for a new one), the open one marked by
   a bar under its name;
 - under them, the feed's **order** (a sheet to swap it), when it was read, and **Tune** (a tall sheet);
-- the posts, and the **pencil button** at the bottom right: the composer in a sheet, Post at its top right;
-- Activity, Your posts and Drafts are pages with Back; a post's thread takes the list's place.
+- the posts, with safe-area bottom padding;
+- Activity, Your posts and Drafts are pages with Back (and a compact pencil button in the header where posting applies); a post's thread takes the list's place.
 
 | Source | Route | What it shows |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ and what part of the posts showing now came from it, with a bar of the same). A 
 
 **Reading.** A timeline is read only when it is looked at: opening a feed shows what the hub holds at once, then
 asks the networks for its timelines not read in the last minute (as a person opening their Home tab would), and
-**Read again** in the header asks now. Scrolling past the end brings the hub's older entries, then the networks' next
+**Refresh feed** in the header asks now. Scrolling past the end brings the hub's older entries, then the networks' next
 pages (their Bottom cursors). Nothing is marked seen on the network. Each post read is logged as a message in the account's
 quiet posts conversation, as a thread's are; `feed_item` keeps which timeline showed it, where, and why.
 
@@ -170,7 +170,7 @@ reposts and replies go as the account whose timeline showed it**: a post only yo
 as that account. A post of yours has **⋯ → Delete…**, asked again ("Delete it from X"), then gone from the network
 and from every source; when it was posted to several accounts, the next copy takes its place.
 
-**The composer**, on top of a feed and Your posts on a computer; on a phone, in a sheet from the pencil button:
+**The composer**, on top of a feed and Your posts on a computer; on a phone, in a sheet from the header's Post button:
 
 - **Post as**: the picture of each account that can post, pressed in (ringed and ticked) or out (faded), one or
   several at once, and "Posting as @you and @work" beside them. It starts on the accounts last posted as (on one

@@ -8,6 +8,7 @@ import { useState } from 'preact/hooks';
 import { renderSVG } from 'uqr';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, db, metaRev, toast } from '../state.ts';
 import type { MenuEntry } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
@@ -59,8 +60,11 @@ function SafetyNumber({ a, name, label, onChanged }: { a: P.PersonAboutView; nam
     }
   };
   const verify = () =>
-    confirm(`Mark your safety number with ${name} on ${net} verified?\n\nOnly after you compared these digits with the ones ${name} sees, in person or on a call you trust, or their phone scanned this code.`) &&
-    void act({ safetyNumber: s.digits }, 'Marked verified');
+    void askConfirm({
+      title: 'Mark safety number verified?',
+      body: `Mark your safety number with ${name} on ${net} verified?\n\nOnly after you compared these digits with the ones ${name} sees, in person or on a call you trust, or their phone scanned this code.`,
+      confirmLabel: 'Mark verified',
+    }).then((ok) => ok && void act({ safetyNumber: s.digits }, 'Marked verified'));
   const showQr = async () => {
     if (qr) return setQr(null);
     try {
@@ -127,7 +131,18 @@ export function blockEntries(ids: P.IdentityView[], links: P.PersonLinkView[], a
       const net = netName(i.network);
       return blocked
         ? { label: `Unblock on ${net}`, icon: 'check', run: () => void blockIdentity(i, true, onDone) }
-        : { label: `Block on ${net}…`, icon: 'x', danger: true, run: () => confirm(`Block them on ${net}? Their messages and calls stop reaching you, here and on your phone.`) && void blockIdentity(i, false, onDone) };
+        : {
+            label: `Block on ${net}…`,
+            icon: 'x',
+            danger: true,
+            run: () =>
+              void askConfirm({
+                title: `Block on ${net}?`,
+                body: `Block them on ${net}? Their messages and calls stop reaching you, here and on your phone.`,
+                confirmLabel: `Block on ${net}`,
+                danger: true,
+              }).then((ok) => ok && void blockIdentity(i, false, onDone)),
+          };
     });
 }
 
@@ -147,7 +162,16 @@ export function GroupBlock({ conversationId, network, blocked, onDone }: { conve
   const [busy, setBusy] = useState(false);
   if (!can(network, 'block')) return null;
   const run = async () => {
-    if (!blocked && !confirm(`Block this group on ${netName(network)}? Its messages stop reaching you, here and on your phone; you stay in it.`)) return;
+    if (
+      !blocked &&
+      !(await askConfirm({
+        title: `Block group on ${netName(network)}?`,
+        body: `Block this group on ${netName(network)}? Its messages stop reaching you, here and on your phone; you stay in it.`,
+        confirmLabel: 'Block group',
+        danger: true,
+      }))
+    )
+      return;
     setBusy(true);
     try {
       await api(`/api/conversations/${conversationId}/block`, { body: { unblock: blocked } });
@@ -228,7 +252,18 @@ export function OwnProfileExtras({ identity, about, onSaved }: { identity: P.Ide
               <button class="btn small ghost" disabled={!!busy} onClick={() => setUsername('')}>
                 Change
               </button>
-              <button class="btn small ghost" disabled={!!busy} onClick={() => confirm(`Delete your ${net} username? Its link and code stop working.`) && void put('username', { username: null })}>
+              <button
+                class="btn small ghost danger"
+                disabled={!!busy}
+                onClick={() =>
+                  void askConfirm({
+                    title: `Delete ${net} username?`,
+                    body: `Delete your ${net} username? Its link and code stop working.`,
+                    confirmLabel: 'Delete username',
+                    danger: true,
+                  }).then((ok) => ok && void put('username', { username: null }))
+                }
+              >
                 Delete
               </button>
             </>

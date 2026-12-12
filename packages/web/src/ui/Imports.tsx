@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { android, onNativeUpload } from '../android.ts';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
+import { askConfirm } from '../confirm.ts';
 import { api, toast } from '../state.ts';
 import { Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
@@ -275,8 +276,13 @@ function SourceRow({ s, account, onChange, importing }: { s: P.ImportSourceView;
               class="btn"
               disabled={busy || importing}
               onClick={() =>
-                confirm(`Import “${s.label}” into ${account.label}? Messages the hub lacks are added; nothing it has is changed, and it can be undone.`) &&
-                act(() => api(`/api/imports/${s.id}/run`, { body: { dryRun: false } }))
+                void askConfirm({
+                  title: `Import “${s.label}”?`,
+                  body: `Import “${s.label}” into ${account.label}? Messages the hub lacks are added; nothing it has is changed, and it can be undone.`,
+                  confirmLabel: imported ? 'Import again' : 'Import',
+                }).then((ok) => {
+                  if (ok) void act(() => api(`/api/imports/${s.id}/run`, { body: { dryRun: false } }));
+                })
               }
             >
               <Icon name="download" size={14} /> {imported ? 'Import again' : 'Import'}
@@ -303,10 +309,17 @@ function SourceRow({ s, account, onChange, importing }: { s: P.ImportSourceView;
             class="btn ghost danger"
             disabled={busy || importing}
             onClick={() =>
-              confirm(`Undo the import of “${s.label}”? Messages only it brought go again; anything the network has sent since stays.`) &&
-              act(async () => {
-                const r = await api<{ removed: number }>(`/api/imports/${s.id}/undo`, { body: {} });
-                toast({ kind: 'info', title: 'Import undone', body: `${count(r.removed, 'message')} taken out.` });
+              void askConfirm({
+                title: `Undo import of “${s.label}”?`,
+                body: `Undo the import of “${s.label}”? Messages only it brought go again; anything the network has sent since stays.`,
+                confirmLabel: 'Undo import',
+                danger: true,
+              }).then((ok) => {
+                if (!ok) return;
+                void act(async () => {
+                  const r = await api<{ removed: number }>(`/api/imports/${s.id}/undo`, { body: {} });
+                  toast({ kind: 'info', title: 'Import undone', body: `${count(r.removed, 'message')} taken out.` });
+                });
               })
             }
           >
@@ -316,7 +329,16 @@ function SourceRow({ s, account, onChange, importing }: { s: P.ImportSourceView;
         <button
           class="btn ghost danger"
           disabled={busy || running}
-          onClick={() => confirm(`Delete “${s.label}” from the hub? Messages already imported from it stay.`) && act(() => api(`/api/imports/${s.id}`, { method: 'DELETE' }))}
+          onClick={() =>
+            void askConfirm({
+              title: `Delete “${s.label}”?`,
+              body: `Delete “${s.label}” from the hub? Messages already imported from it stay.`,
+              confirmLabel: 'Delete import',
+              danger: true,
+            }).then((ok) => {
+              if (ok) void act(() => api(`/api/imports/${s.id}`, { method: 'DELETE' }));
+            })
+          }
         >
           <Icon name="trash" size={14} /> Delete
         </button>
