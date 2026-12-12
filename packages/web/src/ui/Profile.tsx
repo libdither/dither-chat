@@ -18,7 +18,7 @@ import { countText, countTitle } from '../msgcount.ts';
 import { communitiesOf, convLabel, convTitle, directsOf, externalProfile, identityName, kindLabel, netName, bioText, plainBody, rootCommunity } from '../model.ts';
 import { setSelfNameMode, setSelfPictureMode } from '../arrange.ts';
 import { selfNameMode, selfPictureMode } from '../selfdisplay.ts';
-import { absorbIdentities, absorbMailThreads, api, db, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, setRule, toast } from '../state.ts';
+import { absorbIdentities, absorbMailThreads, api, db, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, route, setRule, toast } from '../state.ts';
 import { messageFrom, messageSomeone } from './Palette.tsx';
 import { Avatar, Empty, Linked, NetBadge, NetGlyph } from './bits.tsx';
 import { isQuietConv } from '../feed.ts';
@@ -34,6 +34,7 @@ import { copyEntries, identityMenu, personMenu } from './menus.tsx';
 import { alsoNames, nameEntries, nameRows, pictureChoices } from '../namechoices.ts';
 import { HeroName } from './HeroName.tsx';
 import { viewer } from '../viewer.ts';
+import { ProfileNote, saveProfileNote, type SaveNoteOptions } from './ProfileNote.tsx';
 import { Action, Card, Columns, Facts, Hero, monthYear, ProfilePage, StatusEmoji, Tag, viewPicture } from './ProfileShell.tsx';
 import { ConnectActions, ProfileConnections } from './Requests.tsx';
 import { openConv } from '../opening.ts';
@@ -639,10 +640,21 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
     go({ view: 'profile', person: pid }, true);
     return pid;
   };
-  const patch = async (body: Record<string, unknown>) => {
-    const pid = await ensure();
-    await api(`/api/persons/${pid}`, { method: 'PATCH', body }).catch((e) => toast({ kind: 'error', title: 'Could not save that', body: e.message }));
-  };
+  const saveNote = (note: string, opts?: SaveNoteOptions) =>
+    saveProfileNote(
+      { personId: person?.id, identityId: first?.id },
+      note,
+      {
+        api,
+        onSaved: (n) => update({ note: n }),
+        onPromoted: (pid, idn) => {
+          const cur = route.value;
+          if (cur.view === 'profile' && cur.identity === idn) go({ view: 'profile', person: pid }, true);
+        },
+        onError: (e) => toast({ kind: 'error', title: 'Could not save note', body: (e as Error).message }),
+      },
+      opts,
+    );
 
   // ---- what you share
   const convs = profile.conversations.map((x) => ({ ...x, c: db.conversations.get(x.id) })).filter((x): x is typeof x & { c: P.ConversationView } => !!x.c);
@@ -1460,7 +1472,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
           </span>
         </label>
       )}
-      <textarea class="input pf-note" rows={2} placeholder="A note only you see" value={profile.note ?? ''} onChange={(e) => patch({ note: (e.target as HTMLTextAreaElement).value })} />
+      <ProfileNote targetKey={person?.id ?? first?.id ?? ''} saved={profile.note ?? ''} onSave={saveNote} />
     </Card>
   );
   const rest = (

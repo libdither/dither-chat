@@ -8,6 +8,7 @@ import { categoryThreshold, NETWORK_META, NETWORK_SPACE_CAP } from '@dither-chat
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { arrangedFolderItems, arrangedRail, freezeOrder, resort, setSort, SORT_LABELS, sortOf } from '../arrange.ts';
 import { ago } from '../format.ts';
+import { captureMoveItemPatch, undoMoveItem } from '../folderUndo.ts';
 import { activityOfSpace, allCommunities, convTitle, folderLeaves, kindLabel, netName, parentFolder, placePref, railEntries, type RailEntry } from '../model.ts';
 import { mayHold } from '../layout.ts';
 import { leaveAccounts, openEditInvite, openLeaveSpace } from '../servers.ts';
@@ -60,6 +61,27 @@ function moveToFolder(keys: string[], folderId: string | null) {
   const target = folderId ? folders.find((f) => f.id === folderId) : null;
   if (target) target.items = [...target.items, ...[...ks].filter((k) => k !== `folder:${folderId}`).map((k) => split(k) as { kind: ItemKind; id: string })];
   commit(folders);
+}
+
+/** Moves one place into a folder and offers an inverse-patch Undo toast that preserves newer folder edits. */
+function moveOneWithUndo(key: string, label: string, folderId: string, folderName: string) {
+  const patch = captureMoveItemPatch(db.folders, key, folderId);
+  moveToFolder([key], folderId);
+  toast(
+    {
+      kind: 'info',
+      title: `Moved to “${folderName}”`,
+      body: label,
+      actionLabel: 'Undo',
+      action: () => {
+        const next = undoMoveItem(db.folders, patch);
+        if (!next) return;
+        saveFolders(next);
+        if (sortOf('rail') !== 'manual') setTimeout(() => resort('asked'));
+      },
+    },
+    8000,
+  );
 }
 
 /** A new folder of these places, where the first of them was in the rail. */
@@ -762,8 +784,7 @@ export function Organize({ onClose }: { onClose: () => void }) {
                                   title={x.best ? `Move to ${x.name}: it fits best` : `Move to ${x.name}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    moveToFolder([r.key], x.folder);
-                                    toast({ kind: 'info', title: `Moved to “${x.name}”`, body: r.name });
+                                    moveOneWithUndo(r.key, r.name, x.folder, x.name);
                                   }}
                                 >
                                   <Icon name={x.best ? 'sparkles' : 'folder'} size={12} />
@@ -786,7 +807,7 @@ export function Organize({ onClose }: { onClose: () => void }) {
                                     label: 'Move to folder',
                                     head: <div class="cm-sheet-title">Move {r.name} to…</div>,
                                     items: [
-                                      ...db.folders.filter((f) => mayHold(asLayout(db.folders), f.id, r.key) && !near.some((x) => x.folder === f.id)).map((f): MenuEntry => ({ label: parentFolder(f.id) ? `${parentFolder(f.id)!.name} › ${f.name}` : f.name, icon: 'folder', run: () => moveToFolder([r.key], f.id) })),
+                                      ...db.folders.filter((f) => mayHold(asLayout(db.folders), f.id, r.key) && !near.some((x) => x.folder === f.id)).map((f): MenuEntry => ({ label: parentFolder(f.id) ? `${parentFolder(f.id)!.name} › ${f.name}` : f.name, icon: 'folder', run: () => moveOneWithUndo(r.key, r.name, f.id, f.name) })),
                                       { kind: 'sep' } as MenuEntry,
                                       { label: 'New Folder…', icon: 'plus', run: () => (setSel(new Set([rowId(r)])), startDraft()) },
                                     ],

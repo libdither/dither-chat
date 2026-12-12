@@ -1,9 +1,10 @@
 /** Arranging the sidebar: what a drop saves, and the menu entries for everything that is not a drag. */
 import type * as P from '@dither-chat/protocol';
+import { deleteFolder, undoDeleteFolder } from '../folderUndo.ts';
 import { applyDrop, mayHold, moveStep, type DropTarget, type Layout } from '../layout.ts';
 import { convsUnder, convTitle, directsOf, folderConvs, placePref, railEntries, sumUnread } from '../model.ts';
-import { askConfirm, askPrompt } from '../confirm.ts';
-import { db, go, markAllRead, patchPlaces, route, saveFolders } from '../state.ts';
+import { askPrompt } from '../confirm.ts';
+import { db, go, markAllRead, patchPlaces, route, saveFolders, toast } from '../state.ts';
 import { type MenuEntry } from './ContextMenu.tsx';
 import { arrangedRail, freezeOrder, organizing, sortOf } from '../arrange.ts';
 import { canIndex, startIndexing } from '../indexjobs.ts';
@@ -164,25 +165,22 @@ export function folderEntries(id: string): MenuEntry[][] {
         danger: true,
         run: () => {
           const outer = db.folders.find((f) => f.items.some((i) => i.kind === 'folder' && i.id === id));
-          void askConfirm({
-            title: `Delete folder “${folder.name}”?`,
-            body: `What is in it stays ${outer ? `in ${outer.name}` : 'in the sidebar'}.`,
-            confirmLabel: 'Delete folder',
-            danger: true,
-          }).then((ok) => {
-            if (!ok) return;
-            const cur = db.folders.find((f) => f.id === id);
-            if (!cur) return;
-            const curOuter = db.folders.find((f) => f.items.some((i) => i.kind === 'folder' && i.id === id));
-            // Inside another folder, what it held moves up into that one, where it was.
-            saveFolders(
-              db.folders
-                .filter((f) => f.id !== id)
-                .map((f) => (f.id === curOuter?.id ? { ...f, items: f.items.flatMap((i) => (i.kind === 'folder' && i.id === id ? cur.items : [i])) } : f)),
-            );
-            const r = route.value;
-            if (r.view === 'folder' && r.folder === id) go({ view: 'inbox' });
-          });
+          const deleted = deleteFolder(db.folders, id);
+          if (!deleted) return;
+          // Inside another folder, what it held moves up into that one, where it was.
+          saveFolders(deleted.next);
+          const r = route.value;
+          if (r.view === 'folder' && r.folder === id) go({ view: 'inbox' });
+          toast(
+            {
+              kind: 'info',
+              title: `Deleted folder “${folder.name}”`,
+              body: `What was in it stays ${outer ? `in ${outer.name}` : 'in the sidebar'}.`,
+              actionLabel: 'Undo',
+              action: () => saveFolders(undoDeleteFolder(db.folders, deleted.patch)),
+            },
+            8000,
+          );
         },
       },
     ],
