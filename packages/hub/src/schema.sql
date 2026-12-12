@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS person (
   name_field TEXT,                            -- nickname | display | handle
   nickname   TEXT                             -- your name for them, no account's: shown over every account's name
 );
+CREATE INDEX IF NOT EXISTS person_self ON person(is_self) WHERE is_self = 1;
 
 CREATE TABLE IF NOT EXISTS identity (
   id           TEXT PRIMARY KEY,
@@ -146,6 +147,7 @@ CREATE TABLE IF NOT EXISTS conversation (
   updated_at      INTEGER NOT NULL,
   UNIQUE (network, native_id)
 );
+CREATE INDEX IF NOT EXISTS conversation_variant ON conversation(variant);
 CREATE INDEX IF NOT EXISTS conversation_parent ON conversation(parent_id);
 CREATE INDEX IF NOT EXISTS conversation_last_message ON conversation(last_message_at, id);
 
@@ -188,6 +190,9 @@ CREATE INDEX IF NOT EXISTS message_conv_ts ON message(conversation_id, ts);
 -- The inbox, outcomes and embeddings read by time across conversations, and "what you wrote" by author.
 CREATE INDEX IF NOT EXISTS message_ts ON message(ts);
 CREATE INDEX IF NOT EXISTS message_author_ts ON message(author_id, ts);
+-- A profile needs calls in both directions, even when the rest of the history has no calls.
+CREATE INDEX IF NOT EXISTS message_call_author ON message(author_id, ts) WHERE kind = 'call' AND deleted = 0;
+CREATE INDEX IF NOT EXISTS message_call_conv ON message(conversation_id, ts) WHERE kind = 'call' AND deleted = 0;
 -- Deleted and disappeared messages, for Settings → Message history's Forget (docs/history.md).
 CREATE INDEX IF NOT EXISTS message_gone ON message(gone_how) WHERE gone_how IS NOT NULL;
 -- Logged posts by the post they answer (posts.ts, docs/feed.md "Threads"): a thread read back from what was logged.
@@ -286,6 +291,7 @@ CREATE TABLE IF NOT EXISTS reaction (
   at_exact    INTEGER NOT NULL DEFAULT 0,       -- 1: the network's own time; 0: when the hub heard (Discord gives none)
   PRIMARY KEY (message_id, identity_id, key, style)
 );
+CREATE INDEX IF NOT EXISTS reaction_identity_at ON reaction(identity_id, at);
 
 -- One row per reaction shown on a message, in the order they first appeared.
 CREATE TABLE IF NOT EXISTS reaction_tally (
@@ -843,6 +849,8 @@ CREATE TABLE IF NOT EXISTS change_log (
   at          INTEGER NOT NULL,
   account_id  TEXT                        -- the account that saw it
 );
+CREATE INDEX IF NOT EXISTS change_log_field_at ON change_log(field, at);
+CREATE INDEX IF NOT EXISTS change_log_target_at ON change_log(target_kind, target_id, at);
 CREATE INDEX IF NOT EXISTS change_log_target ON change_log(target_kind, target_id, field, at);
 
 -- What happened to a message besides being deleted: earlier versions, reactions taken back, pins.
@@ -865,6 +873,7 @@ CREATE TABLE IF NOT EXISTS receipt (
   at          INTEGER NOT NULL,
   PRIMARY KEY (message_id, identity_id, state)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS receipt_identity_at ON receipt(identity_id, at);
 
 -- ------------------------------------------------------------------ history imports (imports/, docs/import.md)
 -- Sources themselves live under <data>/imports/sources/<id>/; these rows say what each import did, so it can be
@@ -1543,6 +1552,7 @@ CREATE TABLE IF NOT EXISTS call_log (
   heard_at            INTEGER NOT NULL,
   UNIQUE (account_id, native_id)
 );
+CREATE INDEX IF NOT EXISTS call_log_caller ON call_log(caller_id, started_at);
 CREATE INDEX IF NOT EXISTS call_log_state ON call_log(state, heard_at);
 CREATE INDEX IF NOT EXISTS call_log_conversation ON call_log(conversation_id, started_at);
 -- Who is in each voice channel now, as last heard (adversarial `voice` only).
@@ -1594,6 +1604,7 @@ CREATE TABLE IF NOT EXISTS poll_vote (
   at          INTEGER NOT NULL,
   PRIMARY KEY (message_id, identity_id)
 );
+CREATE INDEX IF NOT EXISTS poll_vote_identity_at ON poll_vote(identity_id, at);
 
 -- ------------------------------------------------------------------ saved messages and reminders (saved.ts)
 CREATE TABLE IF NOT EXISTS saved_message (

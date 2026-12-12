@@ -290,8 +290,8 @@ export function activityChart(db: Database, x: ChartInput): P.ActivityChartView 
     mine = ids.length ? count(`conversation_id IN (${marks(ids.length)}) AND author_id IN (${marks(x.selfIds.length)})`, [...ids, ...x.selfIds]) : [];
   }
 
-  // Reactions they gave, at the message's hour: the hub keeps who reacted, not when. From the reaction table (a few
-  // ms for all of it): led by message_ts instead, SQLite would walk every message in the range.
+  // Reactions they gave, at the message's hour: the hub keeps who reacted, not when. Start with their
+  // reactions by identity. Led by message_ts instead, SQLite would walk every message in the range.
   const reactions = { count: 0, hours: new Array(r.hours).fill(0) as number[] };
   if (x.ids.length) {
     const rows = db

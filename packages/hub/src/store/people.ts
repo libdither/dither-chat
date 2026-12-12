@@ -14,6 +14,7 @@ import {
   markSnippet,
   nameIn,
   nameScore,
+  newestMessages,
   pickVia,
   shownName,
   statusText,
@@ -671,51 +672,55 @@ export function profile(host: StoreHost, ref: { personId?: string; identityId?: 
       : [];
   if (!ids.length && !person) return null;
   const idsJson = JSON.stringify(ids);
-  const convs = ids.length
-    ? (host.db
-        .query(
-          `SELECT c.id, COALESCE(m.n, 0) AS n, m.last FROM conversation c
-           LEFT JOIN (SELECT conversation_id, COUNT(*) AS n, MAX(ts) AS last FROM message WHERE author_id IN (SELECT value FROM json_each(?)) AND deleted = 0 GROUP BY conversation_id) m ON m.conversation_id = c.id
-           WHERE m.n IS NOT NULL OR EXISTS (SELECT 1 FROM participant p WHERE p.conversation_id = c.id AND p.identity_id IN (SELECT value FROM json_each(?)))
-           ORDER BY COALESCE(m.last, 0) DESC LIMIT 100`,
-        )
-        .all(idsJson, idsJson) as Row[])
-    : [];
-  const newest = (direct: boolean) =>
-    ids.length
-      ? (host.db
-          .query(
-            `SELECT m.* FROM message m JOIN conversation c ON c.id = m.conversation_id
-             WHERE m.author_id IN (SELECT value FROM json_each(?)) AND m.deleted = 0 AND m.kind != 'call' AND c.shape ${direct ? '=' : '!='} 'direct' ORDER BY m.ts DESC LIMIT 15`,
-          )
-          .all(idsJson) as Row[])
-      : [];
-  // Calls with this person: both directions in direct chats with them, plus any group calls they started.
-  const calls = ids.length
-    ? (host.db
-        .query(
-          `SELECT m.* FROM message m JOIN conversation c ON c.id = m.conversation_id
-           WHERE m.kind = 'call' AND m.deleted = 0 AND (
-             m.author_id IN (SELECT value FROM json_each(?))
-             OR (c.shape = 'direct' AND EXISTS (SELECT 1 FROM participant p WHERE p.conversation_id = c.id AND p.identity_id IN (SELECT value FROM json_each(?))))
-           ) ORDER BY m.ts DESC LIMIT 15`,
-        )
-        .all(idsJson, idsJson) as Row[])
-    : [];
-  const recent = host.messageViews([...newest(true), ...newest(false), ...calls].sort((a, b) => b.ts - a.ts));
-  const span = ids.length
-    ? (host.db.query(`SELECT COUNT(*) AS n, MIN(ts) AS first FROM message WHERE author_id IN (SELECT value FROM json_each(?)) AND deleted = 0`).get(idsJson) as Row)
-    : { n: 0, first: null };
+  // Start with their authorship and memberships, not the whole conversation directory. Count the
+  // full span before taking the top 100, including messages from chats they have since left.
+  const convs = new Map<string, { id: string; messages: number; lastTs: number | null }>();
+  let totalMessages = 0;
+  let firstSeenTs: number | null = null;
+  const authored = host.db.query(
+    `SELECT conversation_id AS id, COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last
+     FROM message WHERE author_id IN (SELECT value FROM json_each(?)) AND deleted = 0 GROUP BY conversation_id`,
+  ).all(idsJson) as Row[];
+  for (const r of authored) {
+    totalMessages += r.n;
+    firstSeenTs = Math.min(firstSeenTs ?? r.first, r.first);
+    convs.set(r.id, { id: r.id, messages: r.n, lastTs: r.last });
+  }
+  const memberships = host.db.query(
+    `SELECT DISTINCT c.id, c.shape FROM participant p JOIN conversation c ON c.id = p.conversation_id
+     WHERE p.identity_id IN (SELECT value FROM json_each(?))`,
+  ).all(idsJson) as Row[];
+  for (const { id } of memberships) if (!convs.has(id)) convs.set(id, { id, messages: 0, lastTs: null });
+
+  // One ordered index range per author or DM. With IN, SQLite sorts all of an author's history for
+  // each LIMIT. Keep separate allowances for DMs, group messages and calls.
+  const newest = (direct: boolean) => {
+    const q = host.db.query(
+      `SELECT m.* FROM message m CROSS JOIN conversation c ON c.id = m.conversation_id
+       WHERE m.author_id = ? AND m.deleted = 0 AND m.kind != 'call' AND c.shape ${direct ? '=' : '!='} 'direct' ORDER BY m.ts DESC, m.id DESC LIMIT 15`,
+    );
+    return newestMessages(ids, 15, (id) => q.all(id) as Row[]);
+  };
+  // Their calls anywhere, plus incoming calls in their DMs. A call can be in both sets.
+  const byAuthor = host.db.query("SELECT * FROM message WHERE author_id = ? AND kind = 'call' AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT 15");
+  const byChat = host.db.query("SELECT * FROM message WHERE conversation_id = ? AND kind = 'call' AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT 15");
+  const directs = memberships.filter((c) => c.shape === 'direct').map((c) => c.id);
+  const calls = [
+    ...newestMessages(ids, 15, (id) => byAuthor.all(id) as Row[]),
+    ...newestMessages(directs, 15, (id) => byChat.all(id) as Row[]),
+  ];
+  const latestCalls = [...new Map(calls.map((m) => [m.id, m])).values()].sort((a, b) => b.ts - a.ts).slice(0, 15);
+  const recent = host.messageViews([...newest(true), ...newest(false), ...latestCalls].sort((a, b) => b.ts - a.ts));
   return {
     personId: person?.id ?? ((host.db.query('SELECT person_id FROM identity WHERE id = ?').get(ids[0] ?? '') as Row | null)?.person_id ?? null),
     note: person?.note ?? null,
     identityIds: ids,
     identities: identitiesByIds(host, ids),
-    conversations: convs.map((c) => ({ id: c.id, messages: c.n, lastTs: c.last ?? null })),
+    conversations: [...convs.values()].sort((a, b) => (b.lastTs ?? 0) - (a.lastTs ?? 0)).slice(0, 100),
     recent,
     mentioned: host.identitiesOf(recent),
-    totalMessages: span.n,
-    firstSeenTs: span.first ?? null,
+    totalMessages,
+    firstSeenTs,
     abouts: [],
     ...(host.recordsMembers() ? { memberOf: host.memberOf(ids) } : {}),
   };

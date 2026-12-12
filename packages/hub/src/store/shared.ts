@@ -16,6 +16,19 @@ import type { ValueDecision } from '../value.ts';
 
 export type Row = Record<string, any>;
 
+/** Merge the head of each ordered index range, keeping at most one page between ranges.
+ * An IN over the same keys makes SQLite sort their entire history before the LIMIT. */
+export function newestMessages(keys: string[], limit: number, read: (key: string) => Row[]): Row[] {
+  let page: Row[] = [];
+  for (const key of new Set(keys)) {
+    const rows = read(key);
+    if (!rows.length) continue;
+    if (!page.length) page = rows;
+    else page = page.concat(rows).sort((a, b) => b.ts - a.ts || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)).slice(0, limit);
+  }
+  return page;
+}
+
 /** The colours accounts take in turn: a new account gets the first no other account has. */
 export const ACCOUNT_COLORS = ['#F2A541', '#E86A92', '#B794F6', '#FF8C61', '#9BE15D', '#5CC8FF', '#F7D154', '#FF6B6B'];
 

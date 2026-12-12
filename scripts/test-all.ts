@@ -36,7 +36,9 @@ const results = await Promise.all(
   run.map(async (p) => {
     const t = performance.now();
     const own = p === 'hub' && !flags.some((f) => f.startsWith('--parallel')) ? HUB_FLAGS : [];
-    const cmd = ['bun', 'test', ...own, ...flags];
+    // Web component tests mock state.ts, while others import the real module. A mock must not
+    // replace re-exported functions in a different file when directory order changes.
+    const cmd = ['bun', 'test', ...own, ...(p === 'web' ? ['--isolate'] : []), ...flags];
     if (alone) console.log(`== packages/${p}: ${cmd.join(' ')}`);
     const cwd = new URL(`../packages/${p}/`, import.meta.url).pathname;
     // Several at once: each one's output is kept, stdout and stderr in the order written, and printed when it ends.

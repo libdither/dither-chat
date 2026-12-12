@@ -422,6 +422,10 @@ jobs:
       - if: steps.changes.outputs.code == 'true'
         run: bun run web:build
       - if: steps.changes.outputs.code == 'true'
+        # The hub records event-loop stalls. Keep the disposable database, trace and browser profile
+        # on tmpfs so shared disk contention does not block the hub during measurement.
+        env:
+          TMPDIR: /dev/shm
         run: bun scripts/verify-perf.ts --ci --web packages/web/dist --keep-world "$RUNNER_TEMP/perf-world"
       - if: steps.changes.outputs.code == 'true'
         run: bun scripts/verify-scroll-up.ts --ci --web packages/web/dist --world "$RUNNER_TEMP/perf-world"

@@ -9,6 +9,7 @@ import { beforeOrderChange, isInteracting } from './arrange.ts';
 import { inboxKeyOf, inboxRows, mailRowsWaiting, rowConvs, rowDirect, rowLast, rowMuted, type InboxRow } from './model.ts';
 import { filterKeeps, inboxChanged, inboxSnapshot, inboxView, sameInbox, shouldResort, type Hold, type InboxSnapshot, type Ranked, type ResortReason } from './ordering.ts';
 import { approvalRev, loadApprovalChats } from './approvals.ts';
+import { sized } from './perf.ts';
 import { loadRequestSummary, requestFeedRev } from './requestfeed.ts';
 import { noticesPage } from './notices.ts';
 import { loaded, mailRev, rev, route, type InboxFilter } from './state.ts';
@@ -47,6 +48,7 @@ let waiting: ReturnType<typeof setTimeout> | undefined;
 /** Take a new snapshot if now is a good moment; otherwise as soon as it is. */
 function resortInbox(reason: ResortReason) {
   clearTimeout(waiting);
+  waiting = undefined;
   const now = Date.now();
   if (!shouldResort({ reason, now, last: inboxSnap.value.at, interacting: isInteracting() })) {
     if (reason !== 'timer') waiting = setTimeout(() => resortInbox(reason), 1500);
@@ -87,6 +89,8 @@ export function startInbox() {
   onForeground.add(() => resortInbox('foreground'));
   // A new score, a new conversation, a read one: take the order again once nothing is in use.
   let soon: ReturnType<typeof setTimeout> | undefined;
+  // The phone perf pass measures a scroll only once the startup ranking has reached the screen.
+  sized('inboxReorders', () => Number(soon !== undefined) + Number(waiting !== undefined));
   let loadedApprovals = false;
   let sortedApprovals = false;
   let loadedRequests = false;
@@ -118,7 +122,10 @@ export function startInbox() {
       return;
     }
     clearTimeout(soon);
-    soon = setTimeout(() => inboxChanged(inboxSnap.value.snap, ranked(inboxRows()), hold()) && resortInbox('activity'), 600);
+    soon = setTimeout(() => {
+      soon = undefined;
+      if (inboxChanged(inboxSnap.value.snap, ranked(inboxRows()), hold())) resortInbox('activity');
+    }, 600);
   });
   // Leaving a conversation lets it settle where it now belongs, once nothing is in use.
   let open = openHere();

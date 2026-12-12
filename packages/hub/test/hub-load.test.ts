@@ -30,6 +30,7 @@ import { mailPeople } from '../src/mail/people.ts';
 import { mailPlaces } from '../src/mail/places.ts';
 import { Store } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
+import { recordPlans, type RecordedQuery } from './fixtures/query-plans.ts';
 
 const MIN = 60_000;
 const H = 60 * MIN;
@@ -60,37 +61,15 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-interface RecordedQuery {
-  sql: string;
-  plan: string[];
-}
-
-/**
- * Intercepts every `db.query(sql)` invoked inside `fn` and explains each unique query once `fn` returns (outside any
- * open transaction), so tests gate on the actual SQL production code executes rather than hardcoded copies.
- */
 function capturePlans<T>(db: Database, fn: () => T): { result: T; queries: RecordedQuery[] } {
-  const origQuery = db.query.bind(db);
-  const seen = new Set<string>();
-  const captured: string[] = [];
-  (db as any).query = (sql: string) => {
-    const trimmed = sql.trim();
-    if (!seen.has(trimmed) && /^(SELECT|DELETE|UPDATE|WITH)\b/i.test(trimmed)) {
-      seen.add(trimmed);
-      captured.push(trimmed);
-    }
-    return origQuery(sql);
-  };
+  const finish = recordPlans(db);
   let result: T;
+  let queries: RecordedQuery[];
   try {
     result = fn();
   } finally {
-    (db as any).query = origQuery;
+    queries = finish();
   }
-  const queries = captured.map((sql) => ({
-    sql,
-    plan: (origQuery(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail),
-  }));
   return { result, queries };
 }
 
