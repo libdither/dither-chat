@@ -16,6 +16,7 @@ import { FEED_REASON, feedItemOf, QUIET_VARIANTS } from './feed.ts';
 import { chatterScale, intimacyOf, readAffinityOf } from './loudness.ts';
 import { AWAITS_MS, excerptOf } from './rungs.ts';
 import type { Store } from './store.ts';
+import { newestMessages } from './store/shared.ts';
 import type { Triage } from './triage.ts';
 
 type Row = Record<string, any>;
@@ -293,17 +294,16 @@ export function chatElsewhere(store: Store, personId: string, lo: number, hi: nu
   const their = ids(store, 'SELECT id FROM identity WHERE person_id = ? AND person_id NOT IN (SELECT id FROM person WHERE is_self = 1)', personId);
   if (!their.length) return [];
 
-  const rows = store.db
-    .query(
-      `SELECT m.id, m.conversation_id, m.ts, m.body, m.mentions_self, m.mentions_all, m.reply_to_id, m.extra,
-              c.shape, c.variant, c.network, c.name,
-              (SELECT r.author_id FROM message r WHERE r.id = m.reply_to_id) AS reply_author
-       FROM message m JOIN conversation c ON c.id = m.conversation_id
-       WHERE m.author_id IN (SELECT value FROM json_each(?)) AND m.deleted = 0 AND m.kind != 'system' AND c.shape NOT IN ('direct', 'self')
-         AND m.ts >= ? AND m.ts < ?
-       ORDER BY m.ts DESC, m.id DESC LIMIT ?`,
-    )
-    .all(JSON.stringify(their), lo, hi, limit * 3) as Row[];
+  const byAuthor = store.db.query(
+    `SELECT m.id, m.conversation_id, m.ts, m.body, m.mentions_self, m.mentions_all, m.reply_to_id, m.extra,
+            c.shape, c.variant, c.network, c.name,
+            (SELECT r.author_id FROM message r WHERE r.id = m.reply_to_id) AS reply_author
+     FROM message m JOIN conversation c ON c.id = m.conversation_id
+     WHERE m.author_id = ? AND m.deleted = 0 AND m.kind != 'system' AND c.shape NOT IN ('direct', 'self')
+       AND m.ts >= ? AND m.ts < ?
+     ORDER BY m.ts DESC, m.id DESC LIMIT ?`,
+  );
+  const rows = newestMessages(their, limit * 3, (id) => byAuthor.all(id, lo, hi, limit * 3) as Row[]);
   if (!rows.length) return [];
 
   const self = new Set(mine);

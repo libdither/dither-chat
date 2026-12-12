@@ -15,6 +15,7 @@ import { activityPeopleKept, eraseActivityPeople } from '../surfaces.ts';
 import { deletePlaceMembers } from './members.ts';
 import {
   json,
+  newestMessages,
   normalizeForCompare,
   PRESENCE_DEVICES,
   PRESENCE_STATES,
@@ -524,23 +525,32 @@ export function changes(
   pick: { fields?: string[]; except?: string[]; rolesOf?: string[]; from?: number; to?: number } = {},
 ): P.ChangeView[] {
   if (!targets.length) return [];
-  const rolesOf = host.retention().changes ? (pick.rolesOf ?? []) : [];
-  const args: unknown[] = [JSON.stringify(targets.map((t) => [t.kind, t.id]))];
-  const where = [
-    `(target_kind, target_id) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`,
-    ...(rolesOf.length ? [`(target_kind IN ('space', 'conversation') AND field = 'role' AND json_extract(coalesce(new, old), '$.identityId') IN (SELECT value FROM json_each(?)))`] : []),
-  ].join(' OR ');
-  if (rolesOf.length) args.push(JSON.stringify(rolesOf));
+  const args: (string | number)[] = [];
   const watched = host.retention().adversarial ? '' : ` AND NOT (target_kind = 'identity' AND field IN ('status', 'presence', 'voice'))`;
-  const only = pick.fields?.length ? ` AND field IN (SELECT value FROM json_each(?))` : '';
-  if (pick.fields?.length) args.push(JSON.stringify(pick.fields));
+  const fields = pick.fields ?? [];
+  const only = fields.length === 1 ? ' AND field = ?' : fields.length ? ` AND field IN (SELECT value FROM json_each(?))` : '';
+  if (fields.length) args.push(fields.length === 1 ? fields[0] : JSON.stringify(fields));
   const not = pick.except?.length ? ` AND field NOT IN (SELECT value FROM json_each(?))` : '';
   if (pick.except?.length) args.push(JSON.stringify(pick.except));
   const spanClause = `${pick.from !== undefined ? ' AND at >= ?' : ''}${pick.to !== undefined ? ' AND at <= ?' : ''}`;
   if (pick.from !== undefined) args.push(pick.from);
   if (pick.to !== undefined) args.push(pick.to);
   args.push(limit);
-  const rows = host.db.query(`SELECT * FROM change_log WHERE (${where})${watched}${only}${not}${spanClause} ORDER BY at DESC, id DESC LIMIT ?`).all(...(args as any[])) as Row[];
+  // One ordered range per target, plus the roles they were given in groups if requested.
+  const tail = `${watched}${only}${not}${spanClause} ORDER BY at DESC, id DESC LIMIT ?`;
+  const byTarget = host.db.query(`SELECT * FROM change_log WHERE target_kind = ? AND target_id = ?${tail}`);
+  const found = new Map<number, Row>();
+  for (const t of targets) {
+    for (const r of byTarget.all(t.kind, t.id, ...args) as Row[]) found.set(r.id, r);
+  }
+  if (pick.rolesOf?.length && host.retention().changes && (!fields.length || fields.includes('role')) && !pick.except?.includes('role')) {
+    const roles = host.db.query(
+      `SELECT * FROM change_log WHERE field = 'role' AND target_kind IN ('space', 'conversation')
+       AND json_extract(coalesce(new, old), '$.identityId') IN (SELECT value FROM json_each(?))${tail}`,
+    );
+    for (const r of roles.all(JSON.stringify(pick.rolesOf), ...args) as Row[]) found.set(r.id, r);
+  }
+  const rows = [...found.values()].sort((a, b) => b.at - a.at || b.id - a.id).slice(0, limit < 0 ? undefined : limit);
   const val = (r: Row, v: string | null): unknown => {
     const x = json<unknown>(v, null);
     return (r.field === 'avatar' || r.field === 'banner') && typeof x === 'string' ? host.media(x, r.account_id) : x;
@@ -1215,13 +1225,10 @@ export function postActivity(host: StoreHost, network: P.Network, postId: string
 
 export function mergedTimeline(host: StoreHost, convs: string[], before: { ts: number; id: string | null } | null, limit: number): P.MessagePage & { conversationIds: string[] } {
   if (!convs.length) return { messages: [], identities: [], hasMore: false, conversationIds: [] };
-  const convsJson = JSON.stringify(convs);
   const ts = before?.ts ?? Number.MAX_SAFE_INTEGER;
-  const rows = (
-    before?.id
-      ? host.db.query(`SELECT * FROM message WHERE conversation_id IN (SELECT value FROM json_each(?)) AND (ts < ? OR (ts = ? AND id < ?)) ORDER BY ts DESC, id DESC LIMIT ?`).all(convsJson, ts, ts, before.id, limit + 1)
-      : host.db.query(`SELECT * FROM message WHERE conversation_id IN (SELECT value FROM json_each(?)) AND ts < ? ORDER BY ts DESC, id DESC LIMIT ?`).all(convsJson, ts, limit + 1)
-  ) as Row[];
+  const range = before?.id ? '(ts, id) < (?, ?)' : 'ts < ?';
+  const q = host.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ${range} ORDER BY ts DESC, id DESC LIMIT ?`);
+  const rows = newestMessages(convs, limit + 1, (id) => q.all(id, ts, ...(before?.id ? [before.id] : []), limit + 1) as Row[]);
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit).reverse();
   const msgs = messageViews(host, page);

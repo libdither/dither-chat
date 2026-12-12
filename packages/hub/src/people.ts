@@ -328,8 +328,7 @@ export class People {
   view(identityId: string, accountId: string | null, a: P.PersonAbout, fetchedAt: number, stale: string | undefined): P.PersonAboutView {
     const s = this.d.store;
     const network = s.nativeOf('identity', identityId)!.network;
-    const acc = accountId ? s.account(accountId) : null;
-    const ident = (native: string) => (acc ? s.ensureIdentity(acc, native) : hubId('idn', network, native));
+    const ident = (native: string) => hubId('idn', network, native);
     const { avatar, banner, status, facts, mutualSpaces, mutualFriends, friends, decoration, badges, posts, ...rest } = a;
     const spaces = mutualSpaces?.map((m) => {
       const id = hubId('spc', network, m.id);
@@ -428,6 +427,12 @@ export function keepAbout(store: Store, identityId: string, accountId: string, n
     about = { ...clean, ...carried };
   } else {
     about = clean;
+  }
+  // Create the linked identities when keeping a profile. Rendering a kept answer is read-only.
+  const named = new Set([...(clean.mutualFriends ?? []), ...(clean.friends ?? []), ...(clean.facts ?? []).flatMap((f) => f.people ?? [])]);
+  if (named.size) {
+    const acc = s.account(accountId);
+    if (acc) for (const native of named) s.ensureIdentity(acc, native);
   }
   // What their profile said before, if it says something else now (docs/history.md).
   if (k)

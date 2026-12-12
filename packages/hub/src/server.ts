@@ -226,8 +226,7 @@ export function pickAccount(store: Store, online: (accountId: string) => boolean
   return last && live.includes(last.account_id) ? last.account_id : live[0];
 }
 
-function buildApiRouter(): Router<HubRouteContext> {
-  const r = new Router<HubRouteContext>();
+export function buildApiRouter(r = new Router<HubRouteContext>()): Router<HubRouteContext> {
   registerAccountRoutes(r);
 
   // Domain sub-routers mounted in their original precedence order.

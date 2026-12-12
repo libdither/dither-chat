@@ -176,8 +176,8 @@ function burstMinutes(db: Database, from: number): Set<number> {
 }
 
 /**
- * What else they did from `from` on, by identity, for several people at once (a pass over each table, none of which
- * has an index by who): reactions (timed by the network, or when the hub heard them), reads and plays of messages,
+ * What else they did from `from` on, for several people at once, by identity and time:
+ * reactions (timed by the network, or when the hub heard them), reads and plays of messages,
  * poll votes, calls they started, and while they are logged, statuses they set and coming online (or to do not
  * disturb) or leaving it. Idle to offline is left out: often a laptop's lid or a lost connection, hours after they
  * went. So are presence changes in a burst minute. Every id asked for is in the answer.
