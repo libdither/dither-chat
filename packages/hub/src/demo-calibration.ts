@@ -53,7 +53,7 @@ const SCENES: Scene[] = [
 ];
 
 /** Seeds once, when the demo world has messages from others to put on it. Returns whether it did. */
-export function seedDemoCalibration(db: Database, loud: Pick<LoudLearner, 'feed' | 'feedAnswer' | 'syncMarks' | 'learn'>, prefs: P.AttentionPrefs, now = Date.now()): boolean {
+export function seedDemoCalibration(db: Database, loud: Pick<LoudLearner, 'feed' | 'feedAnswer' | 'syncMarks' | 'learn' | 'daily'>, prefs: P.AttentionPrefs, now = Date.now()): boolean {
   if (db.query(`SELECT 1 FROM meta WHERE key = 'demo_calibration'`).get()) return true;
   const self = `(SELECT self_identity FROM account WHERE self_identity IS NOT NULL)`;
   // Others' messages of the last three days with a loudness, newest first, one per chat while they last. A scene's
@@ -160,6 +160,9 @@ export function seedDemoCalibration(db: Database, loud: Pick<LoudLearner, 'feed'
     loud.feedAnswer(id, least, now - 1.5 * DAY);
     db.query('UPDATE cal_item SET returns_at = ? WHERE id = ?').run(now - 12 * HOUR, id);
   }
+  // feedAnswer also dates the model to that past answer. Bring it back to today before the first minute tick
+  // can refit it and reorder the inbox in the middle of a demo or a measured scroll.
+  loud.daily(now);
   // The rest of the last days, as any hub puts them: the two cards above fill the day, so no more are picked.
   feed.fill(prefs, now, true);
   // Seed one blind in-chat EVOI question and three answered audit sessions for demo views (inbox `?`, composer card, Your Attention RoA).
