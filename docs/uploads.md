@@ -19,8 +19,11 @@ away.
   Refused files leave the row when you send or remove them. Before this, files over the limit were left out with a
   toast that named no file, and files over the count were dropped without a word.
 - **Each accepted file starts uploading at once**, with a cancel (×): a photo or video as a tile showing what the hub
-  has of it (see "How it looks"), another file with a ring and its size so far. Cancelling, or leaving the
-  conversation with files attached, also deletes what the hub has of them (`ui/ComposerFiles.tsx`).
+  has of it (see "How it looks"), another file with a ring and its size so far. Attached files stay with the
+  conversation's draft when you navigate away and come back (bounded by LRU and inactivity expiry), and move with your
+  draft when you switch send routes in a person's chat (re-checking against the new route's upload limit and warning if
+  any file exceeds it). Removing, discarding, or expiring a file deletes what the hub has of it
+  (`ui/ComposerFiles.tsx`, `composerDrafts.ts`).
 - **A failed upload** says why, with Retry. Send waits until it is retried or removed. A failure for want of the hub
   shows "Waiting for the hub" instead: it tries again when the hub is back, and does not hold a send.
 - **Send while files are still uploading**, and the message goes to the outbox as any send does (docs/sync.md). The

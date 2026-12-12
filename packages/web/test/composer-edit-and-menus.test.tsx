@@ -1,0 +1,278 @@
+/**
+ * DOM & menu tests for Composer edit-mode isolation, clickable edit snippet bar, ArrowUp quick-edit,
+ * dirty-edit Undo checking live `route.value`, `.msg.editing` timeline highlight, and `onQuote` forwarding
+ * in `attachmentMenu`, `imageMenu`, and `linkMenu`.
+ */
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import type * as P from '@dither-chat/protocol';
+import { createDom, type DomEnv } from './fixtures/dom.ts';
+import { phoneMock } from './fixtures/phone.ts';
+import {
+  db,
+  editDrafts,
+  editing,
+  navigated,
+  quoted,
+  resetStateMock,
+  route,
+  selfIds,
+  stateMock,
+  timelines,
+  toasted,
+} from './fixtures/state.ts';
+
+mock.module('../src/state.ts', stateMock);
+mock.module('../src/phone.ts', phoneMock);
+
+const { changed, flush } = await import('../src/versions.ts');
+const { clearAllDrafts, resetDraftRuntime, setDraftFiles } = await import('../src/composerDrafts.ts');
+const { Composer, Timeline } = await import('../src/ui/Timeline.tsx');
+const { attachmentMenu, imageMenu, linkMenu } = await import('../src/ui/menus.tsx');
+import type { MenuEntry } from '../src/ui/ContextMenu.tsx';
+import type { UploadJob } from '../src/upload.ts';
+
+let dom: DomEnv;
+
+function seedWorld() {
+  db.accounts.set('acc_1', {
+    id: 'acc_1',
+    network: 'discord',
+    label: 'Work',
+    status: 'online',
+    selfIdentityId: 'idn_self',
+    capabilities: ['edit', 'redact', 'sendMedia'],
+  } as unknown as P.AccountView);
+  selfIds.add('idn_self');
+  db.identities.set('idn_self', { id: 'idn_self', accountId: 'acc_1', network: 'discord', nativeId: 'u_self', displayName: 'Me', handle: 'me', avatar: null, personId: null } as unknown as P.IdentityView);
+  db.identities.set('idn_alice', { id: 'idn_alice', accountId: 'acc_1', network: 'discord', nativeId: 'u_alice', displayName: 'Alice Rivera', handle: 'alice', avatar: null, personId: null } as unknown as P.IdentityView);
+  db.conversations.set('cnv_1', {
+    id: 'cnv_1',
+    network: 'discord',
+    nativeId: 'ch_1',
+    shape: 'channel',
+    variant: 'text',
+    name: 'general',
+    topic: null,
+    avatar: null,
+    encrypted: false,
+    archived: false,
+    parentId: null,
+    spaceIds: [],
+    participantIds: [],
+    peerPersonId: null,
+    vantages: [{ accountId: 'acc_1', unread: 0, mentions: 0, lastReadTs: null }],
+    lastMessage: null,
+    lastMessageAt: null,
+    nativeMute: null,
+  } as unknown as P.ConversationView);
+  changed('meta');
+  flush();
+}
+
+function makeMsg(id: string, authorId: string, body: string, extra: Partial<P.MessageView> = {}): P.MessageView {
+  return {
+    id,
+    conversationId: 'cnv_1',
+    network: 'discord',
+    nativeId: id,
+    authorId,
+    ts: 1_700_000_000_000,
+    body,
+    kind: 'text',
+    replyToId: null,
+    editedTs: null,
+    deleted: false,
+    mentionsSelf: false,
+    reactions: [],
+    attachments: [],
+    embeds: [],
+    seenVia: ['acc_1'],
+    ...extra,
+  } as unknown as P.MessageView;
+}
+
+function fireKey(el: EventTarget, key: string, opts: { isComposing?: boolean; keyCode?: number; shiftKey?: boolean } = {}) {
+  const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, shiftKey: opts.shiftKey ?? false });
+  if (opts.isComposing) Object.defineProperty(ev, 'isComposing', { value: true });
+  if (opts.keyCode !== undefined) Object.defineProperty(ev, 'keyCode', { value: opts.keyCode });
+  el.dispatchEvent(ev);
+  return ev;
+}
+
+beforeEach(() => {
+  dom = createDom('http://localhost/#/c/cnv_1');
+  resetStateMock();
+  clearAllDrafts();
+  resetDraftRuntime();
+  seedWorld();
+  route.value = { view: 'inbox', conv: 'cnv_1' };
+});
+
+afterEach(async () => {
+  editing.value = null;
+  clearAllDrafts();
+  resetDraftRuntime();
+  resetStateMock();
+  changed('meta');
+  flush();
+  await dom.cleanup();
+});
+
+describe('Composer edit-mode isolation, ArrowUp quick-edit, and route-aware Undo', () => {
+  test('highlights edited message, isolates reply/files, switches primary button to Save edit, and supports ArrowUp', async () => {
+    const mAlice = makeMsg('m_1', 'idn_alice', 'Can you send the notes?');
+    const mMine = makeMsg('m_2', 'idn_self', 'Here is my original message to edit');
+    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [mAlice, mMine], hasMore: false, loading: false });
+
+    // Attach a draft file so we can verify edit mode hides it and does not enable Save edit on empty text
+    const fakeJob = {
+      cancel: () => {},
+      status: { value: 'ready' },
+      progress: { value: { status: 'ready', offline: false }, peek: () => ({ status: 'ready', offline: false }) },
+    } as unknown as UploadJob;
+    setDraftFiles('cnv_1', [{ key: 1, file: new File(['abc'], 'notes.txt', { type: 'text/plain' }), url: null, job: fakeJob }]);
+
+    await dom.mount(
+      <div>
+        <Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />
+        <Composer targets={{ convId: 'cnv_1' }} timeline="c:cnv_1" placeholder="Message #general" reply={mAlice} clearReply={() => {}} />
+      </div>,
+    );
+    await dom.flush();
+
+    // Before edit: reply bar and attached file are visible, primary button is Send
+    expect(dom.container.querySelector('.composer-reply')?.textContent).toContain('Replying to');
+    expect(dom.container.querySelector('.composer-files, .upload-row')).not.toBeNull();
+    expect(dom.container.querySelector('button.send-btn')?.getAttribute('aria-label')).toBe('Send');
+    expect(dom.container.querySelector('#m-m_2')?.classList.contains('editing')).toBe(false);
+
+    // ArrowUp during IME composition must NOT enter edit mode
+    const ta = dom.container.querySelector('.composer textarea') as HTMLTextAreaElement;
+    ta.setSelectionRange(0, 0);
+    fireKey(ta, 'ArrowUp', { isComposing: true });
+    fireKey(ta, 'ArrowUp', { keyCode: 229 });
+    await dom.flush();
+    expect(editing.value).toBeNull();
+
+    // Plain ArrowUp in empty composer edits latest editable own message (m_2)
+    fireKey(ta, 'ArrowUp');
+    await dom.flush();
+    expect(editing.value?.id).toBe('m_2');
+
+    // Timeline row gets .msg.editing; clickable edit snippet bar appears; reply bar & attachments hidden; button becomes Save edit
+    expect(dom.container.querySelector('#m-m_2')?.classList.contains('editing')).toBe(true);
+    const jumpBtn = dom.container.querySelector('.composer-reply.composer-edit .composer-edit-jump') as HTMLButtonElement | null;
+    expect(jumpBtn).not.toBeNull();
+    expect(jumpBtn!.textContent).toContain('Editing your message');
+    expect(jumpBtn!.textContent).toContain('Here is my original message to edit');
+    expect(dom.container.textContent).not.toContain('Replying to');
+    expect(dom.container.querySelector('.composer-files, .upload-row')).toBeNull();
+
+    const saveBtn = dom.container.querySelector('button.send-btn') as HTMLButtonElement;
+    expect(saveBtn.classList.contains('editing')).toBe(true);
+    expect(saveBtn.getAttribute('aria-label')).toBe('Save edit');
+    expect(saveBtn.getAttribute('data-track')).toBe('save edit');
+    expect(saveBtn.disabled).toBe(false);
+
+    // Clearing edit text disables Save edit even though draft files exist
+    ta.value = '   ';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    await dom.flush();
+    expect(saveBtn.disabled).toBe(true);
+
+    // Escape cancels edit, restoring reply bar & attached files, and removes .msg.editing
+    fireKey(ta, 'Escape');
+    await dom.flush();
+    expect(editing.value).toBeNull();
+    expect(dom.container.querySelector('#m-m_2')?.classList.contains('editing')).toBe(false);
+    expect(dom.container.querySelector('.composer-reply')?.textContent).toContain('Replying to');
+    expect(dom.container.querySelector('button.send-btn')?.getAttribute('aria-label')).toBe('Send');
+  });
+
+  test('dirty-edit Undo checks live route.value: restores in place on same route, navigates back after leaving/unmounting', async () => {
+    const mMine = makeMsg('m_2', 'idn_self', 'Original body');
+    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [mMine], hasMore: false, loading: false });
+    editing.value = mMine;
+
+    await dom.mount(<Composer targets={{ convId: 'cnv_1' }} timeline="c:cnv_1" placeholder="Message #general" reply={null} clearReply={() => {}} />);
+    await dom.flush();
+
+    const ta = dom.container.querySelector('.composer textarea') as HTMLTextAreaElement;
+    ta.value = 'Modified draft text';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    await dom.flush();
+
+    // Cancel dirty edit -> raises Undo toast
+    const cancelBtn = dom.container.querySelector('button[data-track="cancel edit"]') as HTMLButtonElement;
+    cancelBtn.click();
+    await dom.flush();
+
+    expect(editing.value).toBeNull();
+    expect(toasted).toHaveLength(1);
+    expect(toasted[0].title).toBe('Edit cancelled');
+    expect(toasted[0].actionLabel).toBe('Undo');
+
+    // Case 1: Undo while still on the same route restores editing in place without navigating
+    toasted[0].action!();
+    await dom.flush();
+    expect(navigated).toEqual([]);
+    expect(editing.value?.id).toBe('m_2');
+    expect(editDrafts.get('m_2')).toBe('Modified draft text');
+
+    // Cancel again, then unmount Composer and navigate away to Settings before clicking Undo!
+    toasted.length = 0;
+    const cancelBtn2 = dom.container.querySelector('button[data-track="cancel edit"]') as HTMLButtonElement;
+    cancelBtn2.click();
+    await dom.flush();
+    expect(toasted).toHaveLength(1);
+
+    await dom.mount(<div />); // unmount Composer completely
+    route.value = { view: 'settings' };
+
+    // Case 2: Undo checks live route.value (NOT stale ref) and navigates back via startEditing
+    toasted[0].action!();
+    expect(navigated).toEqual([{ view: 'inbox', conv: 'cnv_1' }]);
+    expect(route.peek()).toEqual({ view: 'inbox', conv: 'cnv_1' });
+    expect(editing.value?.id).toBe('m_2');
+    expect(editDrafts.get('m_2')).toBe('Modified draft text');
+  });
+});
+
+describe('onQuote forwarding in attachmentMenu, imageMenu, and linkMenu', () => {
+  function findGoToReplied(items: MenuEntry[]) {
+    return items.find(
+      (it): it is Extract<MenuEntry, { run?: () => void }> => 'label' in it && it.label === 'Go to Replied Message' && 'run' in it,
+    );
+  }
+
+  test('attachmentMenu, imageMenu, and linkMenu forward onQuote to Go to Replied Message', () => {
+    const replyMsg = makeMsg('m_reply', 'idn_alice', 'Check this out', { replyToId: 'm_target' });
+    const att: P.AttachmentView = {
+      id: 'att_1',
+      kind: 'image',
+      url: 'https://example.com/pic.png',
+      name: 'pic.png',
+      mime: 'image/png',
+      size: 1024,
+      width: 100,
+      height: 100,
+    };
+
+    const calls: string[] = [];
+    const onQuote = (id: string) => calls.push(id);
+
+    findGoToReplied(attachmentMenu(att, replyMsg, [], undefined, onQuote).items)!.run!();
+    findGoToReplied(imageMenu('https://example.com/emb.png', 'emb.png', replyMsg, undefined, onQuote).items)!.run!();
+    findGoToReplied(linkMenu('https://example.com', replyMsg, undefined, onQuote).items)!.run!();
+
+    expect(calls).toEqual(['m_target', 'm_target', 'm_target']);
+  });
+
+  test('falls back to openMessage when onQuote is omitted', () => {
+    const replyMsg = makeMsg('m_reply', 'idn_alice', 'See above', { replyToId: 'm_old' });
+    quoted.set('m_old', makeMsg('m_old', 'idn_self', 'Original', { conversationId: 'cnv_other' }));
+
+    findGoToReplied(linkMenu('https://example.com', replyMsg).items)!.run!();
+    expect(navigated).toEqual([{ view: 'inbox', conv: 'cnv_other', msg: 'm_old' }]);
+  });
+});
