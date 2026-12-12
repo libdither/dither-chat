@@ -56,8 +56,9 @@
 
 The integration job checks out the manager at the revision in `ci.yml`. Set `DITHER_ACCOUNTS_REPO` to that checkout
 and install its dependencies with `bun install --frozen-lockfile --ignore-scripts`. Its pinned Nix packages supply
-Chromium, Xvfb, x11vnc, Dovecot, ImageMagick and ffmpeg (including ffprobe). The workflow sets `DITHER_BINS` to
-the folder of package links and `DOVECOT_BIN` to the server. In `packages/hub`, run
+Chromium, Xvfb, x11vnc, xdotool, D-Bus, PulseAudio, Dovecot, ImageMagick and ffmpeg (including ffprobe).
+The browser uses a private bus and audio session even on Xvfb. The workflow adds each output's `bin` directory
+to `PATH` (including `ffmpeg-bin/bin`), sets `DITHER_BINS` to the folder of package links and `DOVECOT_BIN` to the server. In `packages/hub`, run
 
 ```sh
 bun test --parallel=2 test/remote.test.ts test/mail-remote.test.ts test/mail-remote-google.test.ts \

@@ -553,13 +553,17 @@ jobs:
         run: |
           bins="$RUNNER_TEMP/bins"
           mkdir "$bins"
-          for name in xvfb x11vnc chromium xdotool dbus imagemagick ffmpeg dovecot; do
+          # Even on Xvfb the manager creates a private D-Bus and PulseAudio session.
+          for name in xvfb x11vnc chromium xdotool dbus pulseaudio imagemagick ffmpeg dovecot; do
             nix-build .ci-accounts/nix -A "$name" -o "$bins/$name"
-            echo "$bins/$name/bin" >> "$GITHUB_PATH"
           done
-          echo "DITHER_BINS=$bins" >> "$GITHUB_ENV"
-          echo "DOVECOT_BIN=$bins/dovecot/bin/dovecot" >> "$GITHUB_ENV"
-          echo "DITHER_ACCOUNTS_REPO=$GITHUB_WORKSPACE/.ci-accounts" >> "$GITHUB_ENV"
+          # Nix names links after the selected output (ffmpeg-bin for ffmpeg).
+          printf '%s\n' "$bins"/*/bin >> "$GITHUB_PATH"
+          {
+            echo "DITHER_BINS=$bins"
+            echo "DOVECOT_BIN=$bins/dovecot/bin/dovecot"
+            echo "DITHER_ACCOUNTS_REPO=$GITHUB_WORKSPACE/.ci-accounts"
+          } >> "$GITHUB_ENV"
       # On hosts with restricted user namespaces, allow only the pinned browser to create
       # its sandbox. Keep the default system-wide AppArmor policy and Chromium sandbox.
       - name: Allow the pinned Chromium sandbox on Ubuntu
@@ -580,6 +584,10 @@ jobs:
         env:
           MAGICK_THREAD_LIMIT: '1'
         run: |
+          # Fail before starting the fake providers if a program is missing.
+          for tool in Xvfb x11vnc chromium xdotool dbus-daemon pulseaudio magick ffmpeg ffprobe dovecot; do
+            command -v "$tool" || { echo "::error::Missing integration tool $tool"; exit 1; }
+          done
           bun test --parallel=2 --reporter=junit --reporter-outfile="$RUNNER_TEMP/integration.xml" \
             test/remote.test.ts test/mail-remote.test.ts test/mail-remote-google.test.ts \
             test/mail-gmail-web-contract.test.ts test/transform.test.ts
