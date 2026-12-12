@@ -421,7 +421,7 @@ async function run(cpu: number, world: World): Promise<Metrics> {
     const big = world.open[0];
     await open(page, big, lastIds.get(big.id)!);
     const pages = [];
-    for (let i = 0; i < PAGES; i++) pages.push(await older(page));
+    for (let i = 0; i < PAGES; i++) pages.push(await older(page, big.id));
     put('older.page', median(pages.map((p) => p.ms)));
     put('older.last', pages.at(-1)!.ms);
     put('older.msgs', pages.at(-1)!.msgs, 'count');
@@ -457,6 +457,15 @@ async function run(cpu: number, world: World): Promise<Metrics> {
     put('relaunch.longest', warm.longest);
     put('relaunch.renders', warm.renders.App ?? 0, 'tally');
     await pass('relaunch.open');
+    // Keep the five-page budgets comparable. Separately cross the 400-item windowing
+    // threshold and fetch two more pages while old DOM rows are being recycled.
+    if (CI && PAGES < 8) {
+      await open(page, big, lastIds.get(big.id)!);
+      for (let i = 0; i < 8; i++) {
+        const result = await older(page, big.id);
+        if (result.moved) throw new Error(`older page ${i + 1} lost the anchor (delta ${result.delta} px, ${result.msgs} rows)`);
+      }
+    }
     if (page.errors.length) console.warn('page errors:', page.errors.slice(0, 5));
   } finally {
     await b.close();
@@ -1071,32 +1080,72 @@ async function open(page: Page, c: WorldConv, lastId: string) {
 }
 
 /**
- * Scroll to the top of the open timeline and time the next older page onto the screen. `moved`: the message that was
- * first did not stay where it was (at the very top the browser keeps the view there, and pages load one after another).
+ * Scroll to the top of the open timeline and time the next older page onto the screen. Track a visible
+ * message's bottom like Timeline.findAnchorMsg. The first row can gain or lose a group header on prepend.
  */
-async function older(page: Page) {
-  const r = await page.eval<{ ms: number; msgs: number }>(`(async () => {
+async function older(page: Page, conversation: string) {
+  const r = await page.eval<{ ms: number }>(`(async () => {
     const el = document.querySelector('.timeline-scroll');
-    const n0 = el.querySelectorAll('.msg').length;
+    const path = ${JSON.stringify('/api/conversations/' + conversation + '/messages')};
+    const held = () => window.__ditherPerf.held().messagesHeld;
+    const n0 = held();
     const t0 = performance.now();
-    el.scrollTop = -el.scrollHeight;
-    const first = el.querySelector('.msg');
-    window.__first = { id: first.id, top: first.getBoundingClientRect().top };
-    el.dispatchEvent(new Event('scroll'));
-    while (el.querySelectorAll('.msg').length <= n0) {
-      if (performance.now() - t0 > 30000) throw new Error('no older page');
-      await new Promise((r) => requestAnimationFrame(r));
+    let before;
+    const observer = new PerformanceObserver(list => {
+      for (const entry of list.getEntries()) {
+        const url = new URL(entry.name);
+        if (url.pathname === path && url.searchParams.has('before')) before = Number(url.searchParams.get('before'));
+      }
+    });
+    observer.observe({entryTypes: ['resource']});
+    // When scrolling into a spacer, the old rows are off screen. Capture a
+    // visible message as soon as the new window mounts, even between animation frames.
+    window.__first = null;
+    const anchor = () => {
+      if (window.__first) return;
+      const box = el.getBoundingClientRect();
+      for (const row of el.querySelectorAll('.msg[id]')) {
+        const rect = row.getBoundingClientRect();
+        if (rect.bottom > box.top && rect.top < box.bottom) {
+          const fallback = !!window.__first;
+          window.__first = { id: row.id, bottom: rect.bottom };
+          if (fallback) break;
+        }
+      }
+    };
+    // A window can mount against estimated heights and then measure its rows before
+    // the data arrives. Use the last pre-insert position for those newly mounted rows.
+    const mounted = new MutationObserver(() => {
+      if (held() <= n0 || !window.__first) {
+        window.__first = null;
+        anchor();
+      }
+    });
+    try {
+      el.scrollTop = -el.scrollHeight;
+      el.dispatchEvent(new Event('scroll'));
+      anchor();
+      if (!window.__first) mounted.observe(el, { childList: true, subtree: true });
+      while (!before || held() <= n0 || !window.__first) {
+        if (performance.now() - t0 > 30000) throw new Error('no older page, cursor ' + before + ', held ' + n0 + ' -> ' + held());
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+      if (window.__before !== undefined && before >= window.__before) throw new Error('older cursor did not advance: ' + before);
+      window.__before = before;
+    } finally {
+      mounted.disconnect();
+      observer.disconnect();
     }
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
-    return { ms: performance.now() - t0, msgs: el.querySelectorAll('.msg').length };
+    return { ms: performance.now() - t0 };
   })()`);
   await settle(page);
   // The page shows a slice at a time (slices.ts): what it drew once it is all in.
   const x = await page.eval<{ moved: number | null; msgs: number }>(`(() => {
-    const first = document.getElementById(window.__first.id);
-    return { moved: first ? Math.round(first.getBoundingClientRect().top - window.__first.top) : null, msgs: document.querySelectorAll('.timeline-scroll .msg').length };
+    const first = window.__first && document.getElementById(window.__first.id);
+    return { moved: first ? Math.round(first.getBoundingClientRect().bottom - window.__first.bottom) : null, msgs: document.querySelectorAll('.timeline-scroll .msg').length };
   })()`);
-  return { ...r, msgs: x.msgs, moved: x.moved === null || Math.abs(x.moved) > 2 };
+  return { ...r, msgs: x.msgs, delta: x.moved, moved: x.moved === null || Math.abs(x.moved) > 2 };
 }
 
 /** A message from someone else arriving in the open conversation. */
