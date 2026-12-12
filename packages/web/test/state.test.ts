@@ -17,6 +17,7 @@ import { pages, resetSnapshotForTest } from '../src/snapshot.ts';
 import { emptyDb } from '../src/syncmodel.ts';
 import { flush, reactionUsageRev } from '../src/versions.ts';
 import { login } from '../src/login.ts';
+import { dismissToastsWhere, toasts } from '../src/toasts.ts';
 
 type StateMod = typeof import('../src/state.ts');
 
@@ -254,7 +255,7 @@ function resetStateStore() {
   state.hubSends.value = { rows: [], offset: 0 };
   state.sentHere.clear();
   state.typing.value = {};
-  state.toasts.value = [];
+  dismissToastsWhere(() => true);
   state.inbox.value = [];
   state.mailTriage.value = [];
   state.catchingUp.value = null;
@@ -891,7 +892,7 @@ test('setRule applies optimistically, rolls back on failure, and never rolls bac
   releaseFail1();
   expect(await p1).toBe(false);
   expect(state.db.rules).toEqual([initialRule]);
-  expect(state.toasts.value.some((t) => t.title === 'Could not update notification setting')).toBe(true);
+  expect(toasts.value.some((t) => t.title === 'Could not update notification setting')).toBe(true);
 
   // 2. Intervening live WebSocket `rules` event arrives before PUT fails: rollback MUST NOT clobber the WS state.
   let entered2!: () => void;

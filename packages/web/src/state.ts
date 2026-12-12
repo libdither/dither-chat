@@ -42,6 +42,7 @@ import { applyCalls, applyVoice, loadCalls } from './ringing.ts';
 import { closeCleared, closeNotifications, readIn, tidyNotifications, trackNotification } from './shade.ts';
 import { sized } from './perf.ts';
 import { askConfirm, deleteMessageOptions, plainMessageBody } from './confirm.ts';
+import { dismissToastsWhere, toast } from './toasts.ts';
 
 // ------------------------------------------------------------------ data
 
@@ -135,30 +136,7 @@ export const sentHere = new Set<string>();
 /** Who is typing where, live only (typing.ts). */
 export const typing = signal<TypingState>({});
 
-export interface Toast {
-  id: number;
-  title: string;
-  body: string;
-  conversationId?: string;
-  reasons?: string[];
-  kind?: 'notify' | 'error' | 'info';
-  /** A notification's sender picture (a hub media path) and network. */
-  icon?: string;
-  network?: P.Network;
-  /** Where a tap goes, for a toast that is not about a conversation. */
-  action?: () => void;
-  /** What the tap does, shown on the toast ("Undo"). */
-  actionLabel?: string;
-  /** The chat it is about (`openChat()` when it was made): it goes when you leave that chat, its Undo with it. */
-  chat?: string;
-}
-export const toasts = signal<Toast[]>([]);
-let toastSeq = 0;
-export function toast(t: Omit<Toast, 'id'>, ms = 6000) {
-  const id = ++toastSeq;
-  toasts.value = [...toasts.value.slice(-3), { ...t, id }];
-  setTimeout(() => (toasts.value = toasts.value.filter((x) => x.id !== id)), ms);
-}
+export { toast };
 
 // ------------------------------------------------------------------ prefs
 
@@ -204,8 +182,7 @@ const openChat = (): string | undefined => {
 // Leaving a chat closes the toasts that belong to it: an Undo there must not act from another chat.
 effect(() => {
   const here = openChat();
-  const list = toasts.peek();
-  if (list.some((t) => t.chat && t.chat !== here)) toasts.value = list.filter((t) => !t.chat || t.chat === here);
+  dismissToastsWhere((t) => !!t.chat && t.chat !== here);
 });
 /** An old link (`#/groups/…`) shows its new address, in place. */
 function canonicalHash() {

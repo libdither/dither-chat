@@ -1,11 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { lockAxis, velocity } from '../gesture.ts';
 import { reducedMotion } from '../phone.ts';
-import { go, route, toasts, type Toast } from '../state.ts';
+import { go, route } from '../state.ts';
+import { dismissToast, pauseToast, resumeToast, toasts, type Toast } from '../toasts.ts';
 import { Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
-
-const dismiss = (id: number) => (toasts.value = toasts.value.filter((x) => x.id !== id));
 
 /** On a phone a toast is flicked away, sideways or up, the way a system notification is. */
 function useFlick(id: number) {
@@ -15,6 +14,7 @@ function useFlick(id: number) {
   return {
     onTouchStart: (e: TouchEvent) => {
       const t = e.touches[0];
+      pauseToast(id, 'touch');
       g.current = { x: t.clientX, y: t.clientY, axis: null, samples: [{ x: t.clientX, t: performance.now() }] };
       moved.current = false;
     },
@@ -38,7 +38,10 @@ function useFlick(id: number) {
     onTouchEnd: (e: TouchEvent) => {
       const s = g.current;
       g.current = null;
-      if (!s?.axis) return;
+      if (!s?.axis) {
+        resumeToast(id, 'touch');
+        return;
+      }
       const box = el(e);
       const last = s.samples[s.samples.length - 1].x - (s.axis === 'x' ? s.x : s.y);
       const v = velocity(s.samples);
@@ -47,11 +50,20 @@ function useFlick(id: number) {
       if (Math.abs(last) > 80 || Math.abs(v) > 0.5) {
         box.style.transform = s.axis === 'x' ? `translateX(${Math.sign(last || v) * 420}px)` : 'translateY(-160px)';
         box.style.opacity = '0';
-        setTimeout(() => dismiss(id), ms);
+        setTimeout(() => dismissToast(id), ms);
       } else {
         box.style.transform = '';
         box.style.opacity = '';
+        resumeToast(id, 'touch');
       }
+    },
+    onTouchCancel: (e: TouchEvent) => {
+      g.current = null;
+      const box = el(e);
+      box.style.transition = '';
+      box.style.transform = '';
+      box.style.opacity = '';
+      resumeToast(id, 'touch');
     },
     // A flick is not a tap.
     onClickCapture: (e: Event) => moved.current && (e.stopPropagation(), e.preventDefault()),
@@ -60,43 +72,80 @@ function useFlick(id: number) {
 
 function ToastItem({ t }: { t: Toast }) {
   const flick = useFlick(t.id);
+  const openAction =
+    !t.actionLabel && t.kind !== 'error'
+      ? (t.action ?? (t.conversationId ? () => go({ view: 'inbox', conv: t.conversationId }) : t.kind === 'notify' ? () => go({ view: 'inbox' }) : undefined))
+      : undefined;
+
+  const leading =
+    t.kind === 'notify' && t.network ? (
+      // The sender, with the network it came through, as the system notification shows them.
+      <Avatar id={t.conversationId ?? t.title} name={t.title.replace(/ · [^·]+$/, '')} url={t.icon} network={t.network} size={34} />
+    ) : (
+      <span class="toast-icon" aria-hidden="true">
+        <Icon name={t.kind === 'error' ? 'alert' : t.kind === 'notify' ? 'bell' : 'info'} size={16} />
+      </span>
+    );
+
+  const text = (
+    <span class="toast-text">
+      <b>{t.title}</b>
+      {t.body && <span>{t.body}</span>}
+      {t.reasons && t.reasons.length > 0 && <small class="toast-reason">{t.reasons[0]}</small>}
+    </span>
+  );
+
   return (
-    <button
+    <div
+      role={t.kind === 'error' ? 'alert' : 'status'}
       class={`toast ${t.kind ?? 'info'}`}
       {...flick}
-      onClick={() => {
-        if (t.action) t.action();
-        else if (t.conversationId) go({ view: 'inbox', conv: t.conversationId });
-        else if (t.kind === 'notify') go({ view: 'inbox' });
-        dismiss(t.id);
+      onPointerEnter={(e) => {
+        if (e.pointerType !== 'touch') pauseToast(t.id, 'hover');
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType !== 'touch') resumeToast(t.id, 'hover');
+      }}
+      onFocusIn={() => pauseToast(t.id, 'focus')}
+      onFocusOut={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (!next || !(e.currentTarget as HTMLElement).contains(next)) resumeToast(t.id, 'focus');
       }}
     >
-      {t.kind === 'notify' && t.network ? (
-        // The sender, with the network it came through, as the system notification shows them.
-        <Avatar id={t.conversationId ?? t.title} name={t.title.replace(/ · [^·]+$/, '')} url={t.icon} network={t.network} size={34} />
+      {openAction ? (
+        <button
+          type="button"
+          class="toast-main"
+          onClick={() => {
+            openAction();
+            dismissToast(t.id);
+          }}
+        >
+          {leading}
+          {text}
+        </button>
       ) : (
-        <span class="toast-icon">
-          <Icon name={t.kind === 'error' ? 'alert' : t.kind === 'notify' ? 'bell' : 'info'} size={16} />
-        </span>
+        <>
+          {leading}
+          {text}
+        </>
       )}
-      <span class="toast-text">
-        <b>{t.title}</b>
-        <span>{t.body}</span>
-        {t.reasons && t.reasons.length > 0 && <small class="toast-reason">{t.reasons[0]}</small>}
-      </span>
-      {t.actionLabel && <span class="toast-action">{t.actionLabel}</span>}
-      <span
-        class="toast-x"
-        role="button"
-        aria-label="Dismiss"
-        onClick={(e) => {
-          e.stopPropagation();
-          dismiss(t.id);
-        }}
-      >
+      {t.actionLabel && (
+        <button
+          type="button"
+          class="toast-action"
+          onClick={() => {
+            t.action?.();
+            dismissToast(t.id);
+          }}
+        >
+          {t.actionLabel}
+        </button>
+      )}
+      <button type="button" class="toast-x" aria-label="Dismiss" onClick={() => dismissToast(t.id)}>
         <Icon name="x" size={14} />
-      </span>
-    </button>
+      </button>
+    </div>
   );
 }
 
@@ -132,9 +181,8 @@ function useClearOfComposer(on: boolean, at: unknown): number {
 export function Toasts() {
   const list = toasts.value;
   const lift = useClearOfComposer(list.length > 0, route.value);
-  if (!list.length) return null;
   return (
-    <div class="toasts" data-overlay="passive" style={lift ? { '--toast-lift': `${lift}px` } : undefined}>
+    <div class="toasts" data-overlay="passive" aria-live="polite" aria-atomic="false" style={lift ? { '--toast-lift': `${lift}px` } : undefined}>
       {list.map((t) => (
         <ToastItem key={t.id} t={t} />
       ))}
