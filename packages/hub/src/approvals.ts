@@ -23,6 +23,7 @@ import {
   cleanTitle,
   displayHash,
   fingerprint,
+  ID_RE,
   type Kind,
   KINDS,
   keysLine,
@@ -78,6 +79,13 @@ export interface MirroredAsk {
   requirePhone?: boolean;
 }
 
+export interface ApprovalProgress {
+  id: string;
+  revision: number;
+  summary: string;
+  final: boolean;
+}
+
 export interface MirroredEnded {
   id: string;
   outcome: 'expired' | 'cancelled' | 'denied';
@@ -85,6 +93,7 @@ export interface MirroredEnded {
 }
 
 export interface ApprovalDevice {
+  accountsOnly?: boolean;
   id: string;
   name: string;
   kind: string;
@@ -104,8 +113,17 @@ export interface ApprovalLink {
   cancel(id: string, reason?: string): Promise<void>;
   deny?(id: string, message: string | null): Promise<{ denied: boolean }>;
   intent(id: string, action: string, message: string | null): Promise<{ sent: number }>;
-  answers(ids: string[]): Promise<{ answers: DeviceAnswer[] }>;
+  answers(ids: string[]): Promise<{ answers: DeviceAnswer[]; ended?: MirroredEnded[]; progress?: ApprovalProgress[] }>;
   waiting?(): Promise<{ items: MirroredAsk[] }>;
+}
+
+const phoneOnly = (kind: string) => kind === 'card' || kind === 'fillcard' || kind === 'purchase';
+
+function validPreview(payload: string, mime: unknown, base64: unknown): base64 is string {
+  if (mime !== 'image/png' || typeof base64 !== 'string' || !base64 || base64.length > 700_000) return false;
+  const digest = /^shot-sha256 ([0-9a-f]{64})$/m.exec(payload)?.[1];
+  const bytes = Buffer.from(base64, 'base64');
+  return bytes.toString('base64') === base64 && sha256hex(bytes) === digest;
 }
 
 const APPROVAL_CHAT_PREFIX = 'apv_chat:';
@@ -180,6 +198,7 @@ interface ApprovalView {
   signature: string | null;
   answeredAt: number | null;
   cancelReason: string | null;
+  progress: ApprovalProgress | null;
   /** The page asked the laptop signer to sign this action; it waits for your finger. */
   signing: string | null;
   /** The asker's part of the statement: what a device signs, before its answer. */
@@ -233,6 +252,9 @@ const EXTRA_COLS: [string, string][] = [
   ['require_phone', 'INTEGER NOT NULL DEFAULT 0'],
   ['external', 'INTEGER NOT NULL DEFAULT 0'],
   ['read_at', 'INTEGER'],
+  ['progress', 'TEXT'],
+  ['progress_revision', 'INTEGER NOT NULL DEFAULT 0'],
+  ['progress_final', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 const hashToken = (t: string) => createHash('sha256').update(t).digest('hex');
@@ -330,6 +352,9 @@ export class Approvals {
     for (const [col, def] of EXTRA_COLS) {
       if (!cols.has(col)) this.db.exec(`ALTER TABLE request ADD COLUMN ${col} ${def}`);
     }
+    this.db.exec(`UPDATE request SET require_phone = 1 WHERE state = 'waiting' AND kind IN ('card','fillcard','purchase');
+      UPDATE request SET image_mime = NULL, image_base64 = NULL WHERE state != 'waiting' AND image_base64 IS NOT NULL;
+      UPDATE request SET signing = NULL WHERE signing IS NOT NULL`);
     this.askers = new Askers(o.dataDir);
     this.link = o.link ?? null;
     this.notices = o.notices ?? null;
@@ -376,6 +401,7 @@ export class Approvals {
       signature: r.signature ?? null,
       answeredAt: r.answered_at ?? null,
       cancelReason: r.cancel_reason ?? null,
+      progress: json(r.progress, null),
       signing: r.signing ?? null,
       ask: r.ask,
       image: r.image_mime && r.image_base64 ? { mime: r.image_mime, base64: r.image_base64 } : null,
@@ -411,6 +437,7 @@ export class Approvals {
   /** A new request (POST /api/approvals), checked, kept, shown and sent to the devices. */
   create(caller: Caller, b: Record<string, unknown>): ApprovalView {
     const kind = b.kind as Kind;
+    if (kind === 'purchase' || kind === 'deskcheck') throw new ApprovalError('these requests originate in the accounts manager');
     if (!KINDS.includes(kind)) throw new ApprovalError(`kind is one of ${KINDS.join(', ')}`);
     let asker: string;
     if ('asker' in caller) {
@@ -430,6 +457,7 @@ export class Approvals {
       if (kind === 'card' && typeof readCard(p) === 'string') throw new ApprovalError(readCard(p) as string);
     } else if (kind === 'merge' || kind === 'policy' || kind === 'card') throw new ApprovalError(`a ${kind} needs its payload`);
     const actions = kind === 'alert' ? [] : actionsOf(b.actions);
+    if (phoneOnly(kind) && actions.some((a) => a.id !== 'deny' && a.needs !== 'signed')) throw new ApprovalError('phone approvals require signed actions');
     const urgency: Urgency = b.urgency === 'high' || b.urgency === 'normal' || b.urgency === 'low' ? b.urgency : kind === 'alert' ? 'normal' : 'high';
     const maxExpiresIn = kind === 'policy' ? 365 * 86_400 : 7 * 86_400;
     const expiresIn = typeof b.expiresIn === 'number' && Number.isFinite(b.expiresIn) ? Math.min(Math.max(b.expiresIn, 60), maxExpiresIn) : 3600;
@@ -440,8 +468,8 @@ export class Approvals {
     const ask: Ask = { id: newId(), kind, asker, created: now, expires: now + expiresIn * 1000, payloadSha256: sha256hex(payload), displaySha256: displayHash(title, body) };
     const state: ApprovalState = kind === 'alert' ? 'sent' : 'waiting';
     this.db
-      .query(`INSERT INTO request (id, kind, asker, title, body, payload, actions, urgency, topic, created, expires, ask, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(ask.id, kind, asker, title, body, payload, JSON.stringify(actions), urgency, topic, ask.created, ask.expires, askText(ask), state);
+      .query(`INSERT INTO request (id, kind, asker, title, body, payload, actions, urgency, topic, created, expires, ask, state, require_phone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(ask.id, kind, asker, title, body, payload, JSON.stringify(actions), urgency, topic, ask.created, ask.expires, askText(ask), state, phoneOnly(kind) ? 1 : 0);
     const chat = approvalChatOf(kind, asker);
     this.notices?.raise({ id: ask.id, title, body, asker, kind, urgency, at: now, chatSlug: chat.slug, chatId: chat.id, chatName: chat.name });
     if (state === 'waiting') this.send(ask.id);
@@ -464,21 +492,22 @@ export class Approvals {
     const created = Number(fields.created);
     const expires = Number(fields.expires);
     if (!NAME_RE.test(kind) || !NAME_RE.test(asker) || !Number.isFinite(created) || !Number.isFinite(expires)) return null;
-    if (expires <= this.now()) return null;
+    if (!ID_RE.test(w.id) || expires <= this.now() || w.expiresAt !== expires || kind !== w.display.kind || asker !== w.display.asker) return null;
     const title = cleanTitle(w.display.title ?? '');
     if (!title) return null;
-    const body = typeof w.display.body === 'string' ? w.display.body.replace(/\r\n/g, '\n') : '';
+    const body = typeof w.display.body === 'string' ? w.display.body : '';
     const payload = typeof w.display.payload === 'string' ? w.display.payload : '';
+    if (w.ask !== askText({ id: w.id, kind, asker, created, expires, payloadSha256: sha256hex(payload), displaySha256: displayHash(title, body) })) return null;
     const actions = actionsOf(w.display.actions);
     const urgency: Urgency = w.display.urgency === 'high' || w.display.urgency === 'normal' || w.display.urgency === 'low' ? w.display.urgency : 'high';
-    const imageMime = w.display.image?.mime === 'image/png' && typeof w.display.image.base64 === 'string' && w.display.image.base64.length <= 250_000 ? w.display.image.mime : null;
+    const imageMime = kind === 'press' && validPreview(payload, w.display.image?.mime, w.display.image?.base64) ? 'image/png' : null;
     const imageBase64 = imageMime ? w.display.image!.base64 : null;
     this.db
       .query(
         `INSERT OR IGNORE INTO request (id, kind, asker, title, body, payload, actions, urgency, topic, created, expires, ask, state, image_mime, image_base64, require_phone, external)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'waiting', ?, ?, ?, 1)`,
       )
-      .run(w.id, kind, asker, title, body, payload, JSON.stringify(actions), urgency, created, expires, w.ask, imageMime, imageBase64, w.requirePhone ? 1 : 0);
+      .run(w.id, kind, asker, title, body, payload, JSON.stringify(actions), urgency, created, expires, w.ask, imageMime, imageBase64, w.requirePhone || phoneOnly(kind) || (kind === 'press' && !imageMime) ? 1 : 0);
     const chat = approvalChatOf(kind, asker);
     this.notices?.raise({ id: w.id, title, body, asker, kind, urgency, at: created, chatSlug: chat.slug, chatId: chat.id, chatName: chat.name });
     this.emitChange(w.id, kind, asker);
@@ -492,7 +521,7 @@ export class Approvals {
     if (e.outcome === 'denied') {
       return this.close(e.id, { state: 'answered', action: 'deny', message: e.message ?? null, signed: 0, via: 'page', answered_at: this.now() }, null);
     }
-    return this.close(e.id, { state: e.outcome === 'expired' ? 'expired' : 'cancelled' }, null);
+    return this.close(e.id, { state: e.outcome === 'expired' ? 'expired' : 'cancelled', cancel_reason: e.message ?? null }, null);
   }
 
   /** Lists all approval chats (one per source/place), sorted newest first, plus whether a laptop desk signer is online. */
@@ -530,10 +559,11 @@ export class Approvals {
           newest = r;
         }
       }
-      const lastFromMe = newest.state === 'answered' && !!newest.answered_at && newest.answered_at >= newest.created;
+      const status = json<ApprovalProgress | null>(newest.progress, null);
+      const lastFromMe = !status && newest.state === 'answered' && !!newest.answered_at && newest.answered_at >= newest.created;
       const lastPreview = lastFromMe
         ? `${newest.action === 'deny' ? 'Denied' : 'Approved'}${newest.message ? `: ${newest.message}` : newest.device_name ? ` on ${newest.device_name}` : ''}`
-        : newest.title;
+        : status?.summary ?? newest.title;
       out.push({
         id: meta.id,
         slug: meta.slug,
@@ -557,15 +587,21 @@ export class Approvals {
   }
 
   /** Chronological messages (oldest → newest) for one approval chat. */
-  async chatItems(slug: string, limit = 100): Promise<{ chat: { id: string; slug: string; name: string }; items: ApprovalView[]; deskOnline: boolean }> {
+  async chatItems(slug: string, limit = 100): Promise<{ chat: { id: string; slug: string; name: string }; items: ApprovalView[]; deskOnline: boolean; deskPaired: boolean }> {
     this.sweep();
     const clean = slug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '');
     const meta = approvalChatOf(clean === 'alerts' ? 'alert' : 'merge', clean);
     const rows = this.db.query('SELECT * FROM request ORDER BY created DESC LIMIT 1000').all() as Row[];
     const matching = rows.filter((r) => approvalChatOf(r.kind, r.asker).slug === clean).slice(0, Math.min(limit, 250)).reverse();
-    const devs = await this.devices().catch(() => []);
-    const deskOnline = devs.some((d) => d.kind === 'desk' && d.online);
-    return { chat: meta, items: matching.map((r) => this.view(r)), deskOnline };
+    const devs = await this.devices(matching.some((r) => r.state === 'waiting')).catch(() => null);
+    const desks = devs?.filter((d) => d.kind === 'desk' && d.approvalKey && (!d.accountsOnly || clean === 'accounts'));
+    if (desks && !desks.some((d) => d.online)) {
+      for (const r of matching) if (r.signing) {
+        this.db.query('UPDATE request SET signing = NULL WHERE id = ?').run(r.id);
+        r.signing = null;
+      }
+    }
+    return { chat: meta, items: matching.map((r) => this.view(r)), deskOnline: !!desks?.some((d) => d.online), deskPaired: desks ? !!desks.length : true };
   }
 
   /** Marks unread alerts/resolved items in one approval chat as read and clears their notifications. */
@@ -589,22 +625,48 @@ export class Approvals {
     const r = this.row(id);
     if (!r || r.state !== 'waiting' || r.external || !this.link) return;
     const display: Display = { kind: r.kind, asker: r.asker, title: r.title, body: r.body, payload: r.payload, urgency: r.urgency, actions: json(r.actions, []) };
-    this.link.ask({ ask: r.ask, display, expiresAt: r.expires }).catch((e) => console.warn(`[approvals] sending ${id} to the devices failed: ${(e as Error)?.message ?? e}`));
+    this.link.ask({ ask: r.ask, display, expiresAt: r.expires, requirePhone: !!r.require_phone }).catch((e) => console.warn(`[approvals] sending ${id} to the devices failed: ${(e as Error)?.message ?? e}`));
+  }
+
+  /** A signed decision and a merchant confirmation can arrive in either order. */
+  progress(p: ApprovalProgress) {
+    if (!Number.isSafeInteger(p.revision) || typeof p.final !== 'boolean' || typeof p.summary !== 'string' || p.summary.length > 500) return;
+    const updated = this.db.query(
+      `UPDATE request SET progress = ?, progress_revision = ?, progress_final = ?
+       WHERE id = ? AND external = 1 AND kind = 'purchase' AND progress_revision < ? AND progress_final = 0`,
+    ).run(JSON.stringify(p), p.revision, Number(p.final), p.id, p.revision);
+    const row = updated.changes && this.row(p.id);
+    if (row) this.emitChange(p.id, row.kind, row.asker);
+  }
+
+  private async catchUp(ids: string[]) {
+    const { answers, ended, progress } = await this.link!.answers(ids);
+    for (const p of progress ?? []) this.progress(p);
+    for (const a of answers) await this.answered(a);
+    // A hub-owned ask interrupted by a manager restart is still ours to resend.
+    for (const e of ended ?? []) if (this.row(e.id)?.external) this.ended(e);
   }
 
   /** The manager is reachable again: catch up answers, resend hub-originated asks, and mirror manager-originated asks. */
   async connected() {
     if (!this.link) return;
     this.deviceCache = null;
-    const ids = (this.db.query(`SELECT id FROM request WHERE state = 'waiting'`).all() as Row[]).map((r) => r.id as string);
-    if (ids.length) {
+    const ids = (this.db.query(`SELECT id FROM request WHERE state = 'waiting' OR (external = 1 AND kind = 'purchase' AND progress_final = 0)`).all() as Row[]).map((r) => r.id as string);
+    for (let i = 0; i < ids.length; i += 500) {
+      const batch = ids.slice(i, i + 500);
       try {
-        const { answers } = await this.link.answers(ids);
-        for (const a of answers) await this.answered(a);
+        await this.catchUp(batch);
       } catch (e) {
         console.warn(`[approvals] catching up answers failed: ${(e as Error)?.message ?? e}`);
       }
-      for (const id of ids) this.send(id);
+      for (const id of batch) {
+        const row = this.row(id);
+        if (row?.signing) {
+          this.db.query('UPDATE request SET signing = NULL WHERE id = ?').run(id);
+          this.emitChange(id, row.kind, row.asker);
+        }
+        this.send(id);
+      }
     }
     if (this.link.waiting) {
       try {
@@ -632,7 +694,7 @@ export class Approvals {
   private close(id: string, set: Record<string, string | number | null>, tell: string | null) {
     const prev = this.row(id);
     const cols = Object.keys(set);
-    const res = this.db.query(`UPDATE request SET ${cols.map((c) => `${c} = ?`).join(', ')}, signing = NULL WHERE id = ? AND state = 'waiting'`).run(...cols.map((c) => set[c]!), id);
+    const res = this.db.query(`UPDATE request SET ${cols.map((c) => `${c} = ?`).join(', ')}, signing = NULL, image_mime = NULL, image_base64 = NULL WHERE id = ? AND state = 'waiting'`).run(...cols.map((c) => set[c]!), id);
     if (!res.changes) return false;
     this.notices?.read(id);
     if (tell && this.link) this.link.cancel(id, tell).catch(() => {});
@@ -660,7 +722,7 @@ export class Approvals {
 
   async keysFile(): Promise<string> {
     const list = await this.devices(true);
-    const lines = list.filter((d) => d.approvalKey).map((d) => keysLine({ id: d.id, kind: d.kind, key: d.approvalKey!, fingerprint: fingerprint(d.approvalKey!), name: d.name.replace(/\s+/g, ' ') }));
+    const lines = list.filter((d) => d.approvalKey && !d.accountsOnly).map((d) => keysLine({ id: d.id, kind: d.kind, key: d.approvalKey!, fingerprint: fingerprint(d.approvalKey!), name: d.name.replace(/\s+/g, ' ') }));
     return `# device-id  kind  approval-key (SPKI, base64)  fingerprint  name\n# Compare each fingerprint with the one the device shows before trusting a line.\n${lines.join('\n')}${lines.length ? '\n' : ''}`;
   }
 
@@ -683,8 +745,14 @@ export class Approvals {
     const message = typeof a.message === 'string' && a.message ? a.message.slice(0, MAX_MESSAGE) : null;
     let statement: string | null = null;
     let signature: string | null = null;
+    let deviceKind = a.deviceKind ?? 'unknown';
+    if (r.require_phone && a.action !== 'deny' && !a.signature) return false;
     if (a.signature) {
-      const dev = (await this.devices()).find((d) => d.id === a.device) ?? (await this.devices(true)).find((d) => d.id === a.device);
+      const dev = (await this.devices(true)).find((d) => d.id === a.device);
+      if (r.require_phone && a.action !== 'deny' && dev?.kind !== 'phone') return false;
+      if (dev?.accountsOnly && !r.external) return false;
+      if (r.kind === 'deskcheck' && a.action !== 'deny' && dev?.kind !== 'desk') return false;
+      deviceKind = dev?.kind ?? 'unknown';
       statement = statementText({ ...askOf(r), action: a.action, messageSha256: messageHash(message), device: a.device, signed: a.signed });
       const c = dev?.approvalKey ? await checkSigned(statement, a.signature, [{ id: dev.id, kind: dev.kind, key: dev.approvalKey, fingerprint: '', name: dev.name }], { ask: askOf(r) }) : { ok: false, reason: 'the device has no approval key here' };
       if (!c.ok) return void console.warn(`[approvals] ${a.id}: a signature from ${a.device} does not check out (${c.reason}): ignored`), false;
@@ -692,7 +760,7 @@ export class Approvals {
     } else if (def.needs === 'signed') return void console.warn(`[approvals] ${a.id}: ${a.device} answered ${a.action} without a signature: ignored`), false;
     return this.close(
       a.id,
-      { state: 'answered', action: a.action, message, signed: signature ? 1 : 0, device: a.device, device_name: a.deviceName ?? a.device, device_kind: a.deviceKind ?? 'phone', via: 'device', statement, signature, answered_at: this.now() },
+      { state: 'answered', action: a.action, message, signed: signature ? 1 : 0, device: a.device, device_name: a.deviceName ?? a.device, device_kind: deviceKind, via: 'device', statement, signature, answered_at: this.now() },
       'answered',
     );
   }
@@ -705,22 +773,43 @@ export class Approvals {
     const r = this.row(id);
     if (!r) throw new ApprovalError('no such request', 404);
     if (r.state !== 'waiting') throw new ApprovalError(`it is ${r.state} already`, 409);
+    if (r.expires <= this.now()) {
+      this.sweep();
+      throw new ApprovalError('this request expired', 409);
+    }
     const def = json<ActionDef[]>(r.actions, []).find((x) => x.id === action);
     if (!def) throw new ApprovalError('not one of its actions');
     const msg = message?.trim() ? message.trim().slice(0, MAX_MESSAGE) : null;
+    if (r.require_phone && action !== 'deny') throw new ApprovalError(`${def.label} requires your phone`, 409);
     if (def.needs === 'any') {
-      if (r.external && action === 'deny' && this.link?.deny) {
-        await this.link.deny(id, msg).catch(() => {});
+      if (r.external) {
+        if (action !== 'deny') throw new ApprovalError('this action needs a device', 409);
+        const receipt = await this.link?.deny?.(id, msg).catch(() => null);
+        if (!receipt?.denied) {
+          if (this.link) await this.catchUp([id]).catch(() => {});
+          const current = this.row(id);
+          if (current?.state === 'waiting') throw new ApprovalError('Denial not confirmed. This request may still be active. Try Deny again.', 503);
+          if (current?.action !== 'deny') throw new ApprovalError('The request ended before the denial was confirmed.', 409);
+          return { answered: true, signing: false };
+        }
       }
       this.close(id, { state: 'answered', action, message: msg, signed: 0, via: 'page', answered_at: this.now() }, r.external ? null : 'answered');
       return { answered: true, signing: false };
     }
-    if (r.require_phone) {
-      throw new ApprovalError(`${def.label} requires your phone (laptop signing is disabled for it)`, 409);
-    }
-    const sent = this.link ? await this.link.intent(id, action, msg).catch(() => ({ sent: 0 })) : { sent: 0 };
-    if (!sent.sent) throw new ApprovalError(`${def.label} needs a device's signature, and no laptop signer is online to sign it: answer on your phone`, 409);
+    if (r.signing) throw new ApprovalError('The reader is already waiting for a fingerprint.', 409);
+    if (this.db.query("SELECT 1 FROM request WHERE state = 'waiting' AND signing IS NOT NULL LIMIT 1").get())
+      throw new ApprovalError('The fingerprint reader is busy with another request. Finish that one first.', 409);
+    if (r.external && r.kind === 'press' && !validPreview(r.payload, r.image_mime, r.image_base64)) throw new ApprovalError('No verified preview is available.', 409);
+    // Set this before sending. A quick reply (including a busy reader) can arrive before intent() resolves.
     this.db.query('UPDATE request SET signing = ? WHERE id = ?').run(action, id);
+    const sent = this.link ? await this.link.intent(id, action, msg).catch(() => ({ sent: 0 })) : { sent: 0 };
+    const current = this.row(id);
+    if (current?.state !== 'waiting') return { answered: current?.state === 'answered', signing: false };
+    if (!sent.sent) {
+      this.db.query('UPDATE request SET signing = NULL WHERE id = ?').run(id);
+      throw new ApprovalError(`${def.label} needs a signature. No laptop signer is online. Answer on your phone.`, 409);
+    }
+    if (!current.signing) throw new ApprovalError('The laptop could not sign. Try again or use your phone.', 409);
     this.wake(id);
     this.emitChange(id, r.kind, r.asker);
     return { answered: false, signing: true };

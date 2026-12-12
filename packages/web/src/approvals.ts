@@ -50,6 +50,7 @@ export interface ApprovalItem {
   via: 'device' | 'page' | null;
   answeredAt: number | null;
   cancelReason: string | null;
+  progress?: { summary: string; final: boolean } | null;
   signing: string | null;
   image: { mime: string; base64: string } | null;
   requirePhone: boolean;

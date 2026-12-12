@@ -210,11 +210,22 @@ GET  /api/approvals/keys                                                  the de
   a chronological message-style thread (`ApprovalChatPane.tsx`) rather than separate notice cards. Each request still
   passes through dither-chat's notification filtering (triage, quiet hours, and per-device rules), and tapping a
   notification opens that approval chat directly. Manager-originated asks (`lease`, `fillcard`, `press`, including
-  redacted screenshot previews) are mirrored from dither-accounts via `approvals.asked` / `approvals.waiting`. `deny`
-  and actions marked `any` are answered from the page directly (unsigned). An action marked `signed` asks the laptop
+  redacted screenshot previews) are mirrored from dither-accounts via `approvals.asked` / `approvals.waiting`.
+  The hub checks the display and payload against the request. A press preview must match the signed hash and fit
+  within 700,000 base64 characters to enable laptop signing. Ending the request clears the stored image.
+  An unsigned denial of a manager request stays open until the manager confirms it. A lost reply triggers a
+  decision lookup. Reconnect also recovers missed denials, expirations and cancellations in batches of 500.
+  Pressing Enter in the note field never answers a request. An action marked `signed` asks the laptop
   signer when one is paired and online and the request does not set `requirePhone`: the chat says "Touch the laptop's
   fingerprint reader", the desk signer checks your finger through fprintd and signs; otherwise the chat says to answer
   on the phone.
+- **Pairing check.** Choose **Pair a laptop for accounts** on the manager's Approvers page. After pairing,
+  compare the fingerprints and choose **Test laptop in chat**. The `deskcheck` request in Accounts grants no
+  access. The manager only sends its own eligible requests to an accounts-only laptop. Its key is excluded
+  from the general keys file. Cards, card fills, guarded presses and simulated purchases require a phone.
+- **Test purchases.** A phone signature approves the quote. A separate `approvals.progress` update in that
+  same conversation reports submission, uncertainty or a confirmed test receipt. Reconnect asks for progress
+  on unfinished orders even after the approval was answered. Older revisions cannot replace a newer one.
 - **First answer wins.** The others are cancelled on every device.
 
 ### Why the laptop signs through a desk signer, not WebAuthn in the browser
@@ -290,7 +301,7 @@ approvals.devices   read   {}                                → { devices: [{ i
 approvals.ask       write  { ask, display, expiresAt }       → { devices: n }  (how many devices it went to now)
 approvals.cancel    write  { id, reason? }                   → {}
 approvals.intent    write  { id, action, message? }          → { sent: n }     (desk devices online that hold it)
-approvals.answers   read   { ids: [...] }                    → { answers: [answer…] }  (kept a day: catch-up after a gap)
+approvals.answers   read   { ids: [...] }                    → { answers: [answer…], ended?, progress? }
 event approvals.answer     { id, ok:true, action, message, signed, signature?, statement?, device, deviceName,
                              deviceKind: "phone"|"desk" }
                          | { id, ok:false, reason: "refused"|"expired"|"error", message?, device, deviceName }

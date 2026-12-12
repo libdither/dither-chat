@@ -218,7 +218,7 @@ export function seedDemoApprovals(approvals: Approvals, link: DemoApprovalLink) 
     asker: 'accounts',
     title: 'Press "Create app" on dash.example.com',
     body: 'App: browser-cli\nURL: https://dash.example.com/realtime/turn/create\nButton: Create app\nReason: Provision TURN relay credentials for demo chat',
-    payload: `dither-press-v1\napp app_demo\naccount acc_demo\nurl https://dash.example.com/realtime/turn/create\nbutton Create app\nshot-sha256 ${'a'.repeat(64)}\n`,
+    payload: `dither-press-v1\napp app_demo\naccount acc_demo\nurl https://dash.example.com/realtime/turn/create\nbutton Create app\nshot-sha256 ${sha256hex(Buffer.from(DEMO_PREVIEW_PNG, 'base64'))}\n`,
     actions: [
       { id: 'approve', label: 'Press button', needs: 'signed' },
       { id: 'deny', label: 'Deny', needs: 'any' },
