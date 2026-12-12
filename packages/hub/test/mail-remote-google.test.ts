@@ -8,7 +8,7 @@
  *
  * The google kind runs a real Chromium on Xvfb (and x11vnc), so this needs those as dither-accounts' own
  * google-browser test does (its resolveBins), and a dither-accounts checkout beside this repo (or
- * DITHER_ACCOUNTS_REPO); skipped without them, as in CI. Nothing in the checkout is written. Run it alone:
+ * DITHER_ACCOUNTS_REPO); skipped without them. Nothing in the checkout is written. Run it alone:
  * `DITHER_ACCOUNTS_REPO=<checkout> bun test test/mail-remote-google.test.ts`.
  */
 import { afterAll, beforeAll, describe as describeAll, expect, test } from 'bun:test';
@@ -54,13 +54,13 @@ const WEB = {
 const until = async (f: () => unknown, ms = 15_000, what = 'condition') => {
   const end = Date.now() + ms;
   let last: unknown;
-  while (Date.now() < end) { // wall-clock: a real manager, extractor and Chromium answer in real time; skipped in CI
+  while (Date.now() < end) { // wall-clock: a real manager, extractor and Chromium answer in real time
     try {
       if (await f()) return;
     } catch (e) {
       last = e;
     }
-    await Bun.sleep(50); // wall-clock: polls another process's state for the exact thing checked; skipped in CI
+    await Bun.sleep(50); // wall-clock: polls another process's state for the exact thing checked
   }
   throw new Error(`timed out waiting for ${what}${last ? ` (${(last as Error).message})` : ''}`);
 };
@@ -111,7 +111,7 @@ beforeAll(async () => {
 
   const { createManager } = await import(join(ACCOUNTS, 'packages/manager/src/index.ts'));
   mkdirSync(join(dir, 'manager'), { recursive: true });
-  m = await createManager({ dataDir: join(dir, 'manager'), port: 0, openPage: true });
+  m = await createManager({ dataDir: join(dir, 'manager'), port: 0, openPage: true, displayBackend: 'x11' });
 
   store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
   sup = new RoutedSupervisor(store, { hubAdapterUrl: 'ws://127.0.0.1:1/adapter', dataDir: dir, repoRoot: REPO, onFresh: () => {} } as any, { url: m.url, dataDir: dir, repoRoot: REPO, firstListMs: 2000 });

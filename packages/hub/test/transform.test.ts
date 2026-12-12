@@ -271,7 +271,8 @@ describe.skipIf(!liveTools.magick)('Image transforms (ImageMagick)', () => {
   test('compresses an oversized noisy PNG under targetBytes into a valid JPEG derived upload', async () => {
     const dir = fresh('dither-img-');
     const srcPng = join(dir, 'noisy.png');
-    const gen = Bun.spawnSync([liveTools.magick!, '-size', '1600x1200', 'xc:gray', '+noise', 'Random', srcPng]);
+    // Fixed 8-bit noise exercises the same size limit without encoding a multi-megabyte 16-bit source.
+    const gen = Bun.spawnSync([liveTools.magick!, '-limit', 'thread', '1', '-seed', '42', '-size', '960x720', 'xc:gray', '+noise', 'Random', '-depth', '8', srcPng]);
     expect(gen.exitCode).toBe(0);
     const bytes = new Uint8Array(readFileSync(srcPng));
     expect(bytes.length).toBeGreaterThan(500 * KB);

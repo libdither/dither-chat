@@ -1,7 +1,7 @@
 /**
  * Keeps this repo and dither-accounts (docs/accounts.md) speaking the same protocol.
  *
- *   bun scripts/accounts-sync.ts [--check] [path to dither-accounts, default ../dither-accounts]
+ *   bun scripts/accounts-sync.ts [--check | --report] [path to dither-accounts, default ../dither-accounts]
  *
  * The protocol is written here: packages/protocol is copied over dither-accounts' packages/chat-protocol (or, with
  * --check, compared, exiting 1 on a difference). The adapters are written there: extractors/<kind> is what runs, so
@@ -13,7 +13,8 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSyn
 import { dirname, join, relative, resolve } from 'node:path';
 
 const args = process.argv.slice(2);
-const check = args.includes('--check');
+const report = args.includes('--report');
+const check = report || args.includes('--check');
 const here = resolve(import.meta.dir, '..');
 const there = resolve(args.find((a) => !a.startsWith('--')) ?? join(here, '..', 'dither-accounts'));
 if (!existsSync(join(there, 'packages', 'chat-protocol'))) {
@@ -87,4 +88,7 @@ for (const kind of ['discord', 'matrix', 'signal', 'whatsapp']) {
   if (behind.length) console.log(`adapter-${kind}: ${behind.length} of ${all.length} files differ from dither-accounts (${behind.slice(0, 5).join(', ')}${behind.length > 5 ? ', …' : ''})`);
 }
 
-if (check && (differ.length || extra.length || ifaceDiffers)) process.exit(1);
+if (check && (differ.length || extra.length || ifaceDiffers)) {
+  if (!report) process.exit(1);
+  console.log('::warning::Protocol copies differ from the pinned manager. See the drift report and integration results.');
+}
