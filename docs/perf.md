@@ -78,7 +78,9 @@ a phone does that the desktop run does not:
 | `tlScroll.*` | a flick up its timeline: slow frames, message renders, longest task |
 | `typing.*` | 28 keys into the composer, two seconds after the open settled, then taken back (nothing is sent): each key to the frame after it (`keyP90`, `keyMax`), and renders of App, the list and messages (none) and layouts (about one a key) |
 | `home`, `forYou` (`catchUp` before 2026-11-15), `search`, `you`, `homeTab` | back to the list, then each tab: DOM nodes, App or list renders (and the Home tab's message renders: it brings back the conversation that was open), longest task, main-thread time (`busy`) |
-| `people`, `person`, `mail` | People from the rail, a person's page (the biggest direct conversation's), Mail's list: DOM nodes, App and message renders, longest task, main-thread time |
+| `people`, `person`, `mail` | People from the rail, the biggest direct chat, and Mail's list. Counts include DOM nodes and renders, alongside longest task and main-thread time. |
+| `profile` | The same person's profile. The run waits for the header, recent messages, activity chart and history. It checks for one successful request per profile endpoint. |
+| `hub.stalls` | In CI, any event-loop stall recorded by the demo hub during the measured passes fails the run. Initial scoring and warm-up are outside the measurement. |
 
 Slow frames are a time in all but name (kind `frames`): judged locally like a time, never in CI.
 
@@ -1876,6 +1878,26 @@ flushed through `MailPlaces.touched()`, 20,000 `sync_change` journal rows pruned
 Rather than fragile wall-clock thresholds, it captures the real SQL executed by production code and gates on
 `EXPLAIN QUERY PLAN` (zero full scans on `message_event`, `sync_change`, `mail_thread`, and `mail_feature`) and exact
 work counts (`JSON.parse` calls, post-prime `allChats()` calls, and coalesced `gatherSteps` scans).
+
+### Profile reads
+
+`packages/hub/test/profile-load.test.ts` dispatches the real profile, activity, clock, history, voice, closeness and
+chat handlers for an invented contact with both chat and mail. SQLite enforces read-only access during dispatch.
+Network profile data and mail addresses are already cached, and the closeness worker's result is ready. The gate
+checks for full table and index scans on growing tables, including aliased joins, and full sorts of messages or
+changes before a limit. Sorting equal timestamps by id is fine. The closeness graph reads the identity mapping
+once per cached run.
+
+Every GET registered on the main API router must be exercised or explicitly listed in the test's `exempt` list.
+This covers string and regex registrations. Subrouters attached with `mount` have their own dispatch.
+
+The phone run opens `#/p/:id` after `#/people/:id`. In the default demo settings the seven reads are the profile,
+message counts, closeness, voice, history, the activity chart and one network profile. In CI the browser holds
+the first three reads until all three have started, so a new dependency between them fails the check. Same-person
+suggestions can refresh on a separate event. The hub test also covers the status and presence filters with history logging enabled.
+The performance world gives the contact calls, reactions, reads and changes without changing the inbox week used
+for payload budgets. The Linux CI job runs the disposable hub and browser with `TMPDIR=/dev/shm` to limit
+interference from disk contention. A stall failure includes the work in progress and process CPU and fault counts.
 
 ## Next
 

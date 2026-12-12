@@ -13,7 +13,7 @@
  *   long timeline reopened, a message arriving while it is open; then a relaunch from the device's snapshot and the
  *   same six opened again. Times, long tasks, and counts: renders of App, the inbox list and messages, LayoutCount,
  *   DOM nodes, .msg elements. Then a phone's pass (`--phone-cpu`, 4× here and 1× in CI): flicking the lists, typing,
- *   the tabs, a person's page and Mail (phoneRun). Those passes fetch nothing ahead (?ahead=0); the phone's `ahead` pass
+ *   the tabs, a person's chat, their profile and Mail (phoneRun). Those passes fetch nothing ahead (?ahead=0); the phone's `ahead` pass
  *   measures fetching ahead (prefetch.ts) against the same steps without it (aheadRun). Last, the `slow` pass loads the
  *   app over a poor phone link (slowlink.ts): a cold start, then a relaunch from the device's snapshot (slowRun).
  *
@@ -25,7 +25,8 @@
  * arriving message moves the long timeline's window by one), and of those only the ones the baseline marks as steady
  * (`gate`, from the spread of `--ci --update --runs 5`): after the warm-up they come out the same in every run, so one
  * is enough. Times are printed, never judged; with GITHUB_STEP_SUMMARY set they all go in the job's summary too. No
- * run is tried again.
+ * run is tried again. The profile checks also require one successful read per endpoint and its first three
+ * independent reads in parallel. Any stall the hub records during the measured passes fails CI.
  *
  * For trying a change (docs/perf.md, "A/B a change"):
  *
@@ -41,8 +42,10 @@ import { Database } from 'bun:sqlite';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import type { StallRecord } from '../packages/hub/src/stalls.ts';
 import { findBrowser, launch, type Page } from './browser.ts';
 import { keepDir, keepWorld, reuseWorld, seedWorld, stampWorld, type KeptWorld, type Scores, type World, type WorldConv } from './perf-world.ts';
+import { cleanDemoEnv, freePort } from './demo-harness.ts';
 import { REQ_KINDS, slowLink, type Req } from './slowlink.ts';
 
 const args = process.argv.slice(2);
@@ -53,7 +56,7 @@ if (args.includes('--help') || args.includes('-h')) {
 }
 const opt = (k: string, d: string) => (args.includes(`--${k}`) ? args[args.indexOf(`--${k}`) + 1] : d);
 const CI = args.includes('--ci');
-const PORT = Number(opt('port', '8620'));
+const PORT = Number(opt('port', '0')) || freePort();
 /** Builds to compare (--ab), each a built web app's directory, labelled A, B, C… in the order given. */
 const AB = opt('ab', '').split(',').filter(Boolean).map((d) => resolve(d));
 if (AB.length === 1) throw new Error('--ab wants two builds or more, separated by commas');
@@ -124,6 +127,7 @@ type Metrics = Record<string, { v: number; kind: Kind; gate?: boolean }>;
  * fails on them too, so a regression cannot become the new baseline.
  */
 const CEILINGS: Record<string, number> = {
+  'hub.stalls': 0,
   'open.first.renders': 12, // App, at most twice per switch, six switches
   'open.again.renders': 12,
   'relaunch.open.renders': 12,
@@ -197,7 +201,7 @@ async function main() {
   }
   const log = openSync(join(work, 'hub.log'), 'a');
   running.hub = Bun.spawn(['bun', join(root, 'packages/hub/src/main.ts'), '--demo', '--data', data, '--port', String(PORT), '--host', '127.0.0.1', '--web', web], {
-    env: { ...process.env, DITHER_DEMO_CHATTER: '0' },
+    env: cleanDemoEnv({ DITHER_TRACE: '1' }),
     stdout: log,
     stderr: log,
   });
@@ -248,6 +252,7 @@ async function main() {
   ];
   /** The first ahead run's rows: checked against the aged world's (--world), or kept with it (--age). */
   let firstAhead = true;
+  let measuredFrom: number | undefined;
   for (const { key, cpu, phone, ahead, slow } of passes) {
     if (ahead && firstAhead && AGE) await ageWorld(AGE, data, world, passes.filter((p) => !p.ahead && !p.slow).map((p) => `${p.key}x ${WARMUP && !p.phone ? `${WARMUP} warm-up + ` : ''}${RUNS} runs`).join(', ') || 'nothing');
     for (const b of builds) runsOf[b.label][key] = [];
@@ -257,6 +262,7 @@ async function main() {
       const m = await run(cpu, world);
       console.log(`${cpu}× warm-up run, not counted: cold ${m['cold.list'].v} ms, first open ${m['open.first'].v} ms, message renders ${m['open.first.messageRenders'].v}`);
     }
+    measuredFrom ??= Date.now();
     if (!metrics['hub.bootstrap.bytes']) await hubSide();
     for (let i = 0; i < RUNS; i++) {
       // In turn, back and forth (A B, B A, A B…), so a hub that drifts from run to run (each run's arriving message, the
@@ -296,6 +302,23 @@ async function main() {
     }
   }
   if (AB.length) return abReport(builds, runsOf, metrics, world);
+
+  // Shutdown flushes the hub's buffered trace. Startup and the unmeasured first scoring pass have their own stalls.
+  if (CI && measuredFrom !== undefined) {
+    const end = Date.now();
+    hub.kill();
+    await hub.exited;
+    delete running.hub;
+    const file = join(data, 'traces/event-loop-stalls.ndjson');
+    const records: StallRecord[] = existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+    const start = measuredFrom;
+    const stalls = records.filter((s) => s.atMs >= start && s.atMs <= end);
+    put('hub.stalls', stalls.length, 'count');
+    for (const s of stalls) {
+      const cpu = s.cpuUserMs === undefined ? '' : ` (${s.cpuUserMs} ms user CPU, ${s.cpuSystemMs} ms system CPU, ${s.majorFaults} major faults)`;
+      console.error(`hub stall: ${s.heldMs} ms${cpu} during ${s.work}`);
+    }
+  }
 
   // ------------------------------------------------------------------ against the baseline
   if (OUT) writeFileSync(OUT, JSON.stringify({ world, metrics, runs, ...(slowLog.length ? { slowRequests: slowLog } : {}) }, null, 1));
@@ -440,9 +463,65 @@ async function run(cpu: number, world: World): Promise<Metrics> {
   return m;
 }
 
+/** Count the reads for this profile, including requests still pending after the cards settle. Same-person
+ * suggestions can refresh on a matches event, independently of the profile's own reads. */
+async function profileRequests(page: Page, person: string, identity: string) {
+  const base = `/api/persons/${person}/`;
+  const chart = `/api/people/${person}/`;
+  const about = `/api/identities/${identity}/about`;
+  const initial = ['profile', 'activity', 'close'].map((k) => base + k);
+  const expected = [...initial, base + 'voice', base + 'changes', chart + 'activity', about];
+  const reads = new Map<string, { path: string; status?: number; done?: boolean }>();
+  // Hold the independent reads until all three start. Comparing their times would race a fast response.
+  const waiting = new Set(initial);
+  if (CI) {
+    page.on('Fetch.requestPaused', ({ request }) => waiting.delete(new URL(request.url).pathname));
+    await page.send('Fetch.enable', { patterns: initial.map((path) => ({ urlPattern: '*' + path + '*' })) });
+  }
+  page.on('Network.requestWillBeSent', ({ requestId, request }) => {
+    const path = new URL(request.url).pathname;
+    if (request.method === 'GET' && (path.startsWith(base) || path.startsWith(chart) || path === about)) reads.set(requestId, { path });
+  });
+  page.on('Network.responseReceived', ({ requestId, response }) => {
+    const r = reads.get(requestId);
+    if (r) r.status = response.status;
+  });
+  for (const event of ['Network.loadingFinished', 'Network.loadingFailed']) {
+    page.on(event, ({ requestId }) => {
+      const r = reads.get(requestId);
+      if (!r) return;
+      r.done = true;
+      if (event === 'Network.loadingFailed') r.status = 0;
+    });
+  }
+  const all = () => [...reads.values()];
+  return {
+    async loaded() {
+      if (CI) {
+        try {
+          await until(async () => !waiting.size, 10_000, 'profile reads did not start together');
+        } catch (e) {
+          throw new Error(`${e}. Missing ${[...waiting].join(', ')}`);
+        } finally {
+          await page.send('Fetch.disable');
+        }
+      }
+      await until(async () => reads.size >= expected.length && all().every((r) => r.done), 10_000, 'profile requests did not finish')
+        .catch((e) => { throw new Error(`${e}. Received ${JSON.stringify(all())}`); });
+    },
+    check() {
+      const got = all();
+      if (got.some((r) => !r.done || r.status !== 200) || got.map((r) => r.path).sort().join() !== expected.sort().join()) {
+        throw new Error(`expected one successful read of each profile endpoint ${expected.join(', ')}; got ${JSON.stringify(got)}`);
+      }
+      return got.length;
+    },
+  };
+}
+
 /**
  * A phone (390 × 844, touch): a cold load, then what the desktop run does not cover: flicking the inbox list and a long
- * timeline, typing in the composer, the tabs (For you, Search, You, Home), People and a person's page, and Mail's list.
+ * timeline, typing in the composer, the tabs (For you, Search, You, Home), People, a person's chat and profile, and Mail's list.
  * Each step's DOM nodes, renders and layouts, its longest task, and for a flick its frames slower than 50 ms.
  */
 async function phoneRun(cpu: number, world: World): Promise<Metrics> {
@@ -512,7 +591,8 @@ async function phoneRun(cpu: number, world: World): Promise<Metrics> {
     const big = world.open[0];
     const lastId = (await getJson(`/api/conversations/${big.id}/messages?limit=1`)).messages.at(-1).id;
     const boot = await getJson('/api/bootstrap');
-    const person = boot.identities.find((i: any) => i.nativeId === world.open[2].member)?.personId;
+    const peer = boot.identities.find((i: any) => i.nativeId === world.open[2].member);
+    const person = peer?.personId;
     if (!person) throw new Error('no person for the biggest direct conversation');
 
     await page.goto(`${base}/?perf=1&ahead=0#/inbox`);
@@ -550,6 +630,16 @@ async function phoneRun(cpu: number, world: World): Promise<Metrics> {
     await step('homeTab', tab('Home'), ['nodes', 'sidebarRenders', 'messageRenders', 'longest', 'busy']);
     await step('people', async () => void (await page.eval(`document.querySelector('.rail-btn[data-track="people"]').click()`)), ['nodes', 'longest', 'busy']);
     await step('person', hash(`#/people/${person}`), ['nodes', 'renders', 'messageRenders', 'longest', 'busy']);
+    // #/people/:id opens the chat. The actual profile is a separate lazy page.
+    const requests = await profileRequests(page, person, peer.id);
+    await step('profile', async () => {
+      await hash(`#/p/${person}`)();
+      await requests.loaded();
+      await page.until(`document.querySelector('.profile-page .pf-hero') && document.querySelector('.pf-between-card .pf-msg')
+        && document.querySelector('.pf-activity-card .act-summary') && document.querySelector('.hist-list .hist-item')
+        && !document.querySelector('.pf-asking')`, 10_000);
+    }, ['nodes', 'renders', 'longest', 'busy']);
+    put('profile.requests', requests.check(), 'count');
     await step('mail', hash('#/inbox?mail=v%3Aupdates%3A*'), ['nodes', 'renders', 'longest', 'busy']);
     if (page.errors.length) console.warn('page errors:', page.errors.slice(0, 5));
   } finally {

@@ -153,10 +153,13 @@ export function seedWorld(dir: string, opts: { scale?: number; anchor?: number }
   const fts = (store.db.query(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'message_fts_insert'`).get() as { sql: string }).sql;
   store.db.exec('DROP TRIGGER message_fts_insert');
   const bulk = store.db.transaction(() => {
-    const msg = store.db.query(`INSERT INTO message (id, conversation_id, network, native_id, author_id, ts, body, reply_to_id, mentions_self) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const msg = store.db.query(`INSERT INTO message (id, conversation_id, network, native_id, author_id, ts, kind, body, reply_to_id, mentions_self) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const seen = store.db.query(`INSERT INTO message_seen (message_id, account_id) VALUES (?, ?)`);
     const att = store.db.query(`INSERT INTO attachment (id, message_id, kind, mime, name, width, height, url, position) VALUES (?, ?, 'image', 'image/svg+xml', 'pic.svg', 400, 300, ?, 0)`);
     const tally = store.db.query(`INSERT INTO reaction_tally (message_id, key, count) VALUES (?, ?, ?)`);
+    const reaction = store.db.query('INSERT INTO reaction (message_id, identity_id, key, at) VALUES (?, ?, ?, ?)');
+    const receipt = store.db.query("INSERT INTO receipt (message_id, identity_id, state, at) VALUES (?, ?, 'read', ?)");
+    const change = store.db.query("INSERT INTO change_log (target_kind, target_id, field, old, new, at) VALUES ('identity', ?, ?, ?, ?, ?)");
     const tri = store.db.query(`INSERT INTO triage (message_id, decision, score, reasons, decided_by, created_at, message_ts) VALUES (?, ?, ?, '[]', 'rules', ?, ?)`);
     const last = store.db.query(`UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?`);
     for (const [k, s] of sizes.entries()) {
@@ -165,6 +168,12 @@ export function seedWorld(dir: string, opts: { scale?: number; anchor?: number }
       // The busiest are the most recent; the rest end somewhere in their span.
       const newest = anchor - (k < 8 ? k * 60_000 : int(s.span / 2));
       const me = acc === sig ? self.sig : self.disc;
+      const peer = idn(acc, members[1]);
+      const direct = native.startsWith('pd');
+      if (direct) {
+        change.run(peer, 'displayName', '"Visitor"', '"Contact"', newest);
+        change.run(peer, 'status', null, '{"text":"Here"}', newest);
+      }
       const ids: string[] = [];
       let id = '';
       let ts = 0;
@@ -182,10 +191,21 @@ export function seedWorld(dir: string, opts: { scale?: number; anchor?: number }
         id = hubId('msg', acc.network, nativeId);
         const author = rooms.length ? pick(members) : rnd() < 0.3 ? me : pick(members.slice(1));
         const reply = ids.length && rnd() < 0.12 ? ids[ids.length - 1 - int(Math.min(20, ids.length))] : null;
-        msg.run(id, cid, acc.network, nativeId, idn(acc, author), ts, body, reply, 0);
+        // Seed the extra history before the inbox week. Keep the same draws and recent pages
+        // for the wire-size budgets, which use this world too.
+        const call = direct && ts < since && i % 100 === 0;
+        msg.run(id, cid, acc.network, nativeId, idn(acc, author), ts, call ? 'call' : 'text', call ? 'Call' : body, reply, 0);
         seen.run(id, acc.id);
         if (rnd() < 0.03) att.run(hubId('att', acc.network, `${nativeId}#0`), id, IMG);
-        if (rnd() < 0.045) tally.run(id, pick(['👍', '❤️', '😂', '🎉']), 1 + int(5));
+        // Keep the same random draws and message counts. Give the existing tallies a known reactor,
+        // and the profile opened by the phone run some call history, reads and presence transitions.
+        if (rnd() < 0.045) {
+          const key = pick(['👍', '❤️', '😂', '🎉']);
+          tally.run(id, key, 1 + int(5));
+          if (ts < since) reaction.run(id, peer, key, ts);
+        }
+        if (direct && ts < since && author === me) receipt.run(id, peer, ts);
+        if (i % 12 === 0) change.run(peer, 'presence', null, i % 24 ? '{"state":"online"}' : '{"state":"offline"}', ts);
         if (ts >= since) {
           // As the tiers have it on a real hub (docs/notifications.md): a DM is a Conversation and now and then an
           // alert; in a server nearly everything falls below the list, a few reach it, and one about you is a
