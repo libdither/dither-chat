@@ -437,7 +437,7 @@ export class Approvals {
   /** A new request (POST /api/approvals), checked, kept, shown and sent to the devices. */
   create(caller: Caller, b: Record<string, unknown>): ApprovalView {
     const kind = b.kind as Kind;
-    if (kind === 'purchase' || kind === 'deskcheck') throw new ApprovalError('these requests originate in the accounts manager');
+    if (kind === 'purchase' || kind === 'deskcheck' || kind === 'bitwarden') throw new ApprovalError('these requests originate in the accounts manager');
     if (!KINDS.includes(kind)) throw new ApprovalError(`kind is one of ${KINDS.join(', ')}`);
     let asker: string;
     if ('asker' in caller) {
@@ -746,12 +746,12 @@ export class Approvals {
     let statement: string | null = null;
     let signature: string | null = null;
     let deviceKind = a.deviceKind ?? 'unknown';
-    if (r.require_phone && a.action !== 'deny' && !a.signature) return false;
+    if ((r.require_phone || r.kind === 'bitwarden') && a.action !== 'deny' && !a.signature) return false;
     if (a.signature) {
       const dev = (await this.devices(true)).find((d) => d.id === a.device);
       if (r.require_phone && a.action !== 'deny' && dev?.kind !== 'phone') return false;
       if (dev?.accountsOnly && !r.external) return false;
-      if (r.kind === 'deskcheck' && a.action !== 'deny' && dev?.kind !== 'desk') return false;
+      if ((r.kind === 'deskcheck' || r.kind === 'bitwarden') && a.action !== 'deny' && dev?.kind !== 'desk') return false;
       deviceKind = dev?.kind ?? 'unknown';
       statement = statementText({ ...askOf(r), action: a.action, messageSha256: messageHash(message), device: a.device, signed: a.signed });
       const c = dev?.approvalKey ? await checkSigned(statement, a.signature, [{ id: dev.id, kind: dev.kind, key: dev.approvalKey, fingerprint: '', name: dev.name }], { ask: askOf(r) }) : { ok: false, reason: 'the device has no approval key here' };

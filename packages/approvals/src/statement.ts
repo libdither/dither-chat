@@ -5,8 +5,8 @@
 import { createHash } from 'node:crypto';
 
 export const STATEMENT_V1 = 'dither-approval-v1';
-export type Kind = 'alert' | 'rebuild' | 'deploy' | 'merge' | 'policy' | 'card' | 'lease' | 'fillcard' | 'press' | 'purchase' | 'deskcheck';
-export const KINDS: readonly Kind[] = ['alert', 'rebuild', 'deploy', 'merge', 'policy', 'card', 'lease', 'fillcard', 'press', 'purchase', 'deskcheck'];
+export type Kind = 'alert' | 'rebuild' | 'deploy' | 'merge' | 'policy' | 'card' | 'lease' | 'fillcard' | 'press' | 'purchase' | 'deskcheck' | 'bitwarden';
+export const KINDS: readonly Kind[] = ['alert', 'rebuild', 'deploy', 'merge', 'policy', 'card', 'lease', 'fillcard', 'press', 'purchase', 'deskcheck', 'bitwarden'];
 
 /** The asker's part of the statement. */
 export interface Ask {
