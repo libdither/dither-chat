@@ -315,7 +315,7 @@ describe('dither-ask', () => {
   });
 });
 
-function mirrorAsk(kind: 'press' | 'fillcard' | 'lease' | 'purchase'): MirroredAsk {
+function mirrorAsk(kind: 'press' | 'fillcard' | 'lease' | 'purchase' | 'bitwarden'): MirroredAsk {
   const id = newId();
   const created = Date.now();
   const expires = created + 60_000;
@@ -429,6 +429,27 @@ describe('approval chats & mirroring', () => {
       link.devices = devices;
       approvals.ended({ id: first.id, outcome: 'cancelled' });
       approvals.ended({ id: second.id, outcome: 'cancelled' });
+    }
+  });
+
+  test('only Accounts can request a Bitwarden fill and the laptop signature closes it in chat', async () => {
+    const w = mirrorAsk('bitwarden');
+    w.display.actions = [{ id: 'fill', label: 'Fill once', needs: 'signed' }, { id: 'deny', label: 'Deny', needs: 'any' }];
+    expect(() => approvals.create({ admin: true, page: true }, w.display)).toThrow('originate in the accounts manager');
+    expect(approvals.mirrored(w)).toMatchObject({ external: true, requirePhone: false, chatName: 'Accounts' });
+    expect(await phoneAnswers(w.id, 'fill')).toBe(false);
+    const devices = link.devices;
+    try {
+      link.desk = true;
+      link.devices = async () => [{ id: phone.id, kind: 'desk', accountsOnly: true, name: 'Laptop', approvalKey: phone.spki, online: true }];
+      expect((await approvals.pageAnswer(w.id, 'fill', null)).signing).toBe(true);
+      expect(link.intents).toContainEqual({ id: w.id, action: 'fill', message: null });
+      expect(await phoneAnswers(w.id, 'fill', null, { sign: false })).toBe(false);
+      expect(await phoneAnswers(w.id, 'fill')).toBe(true);
+      expect(approvals.get(w.id)).toMatchObject({ state: 'answered', signed: true, action: 'fill' });
+    } finally {
+      link.desk = false;
+      link.devices = devices;
     }
   });
 

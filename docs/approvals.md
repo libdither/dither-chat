@@ -223,6 +223,10 @@ GET  /api/approvals/keys                                                  the de
   compare the fingerprints and choose **Test laptop in chat**. The `deskcheck` request in Accounts grants no
   access. The manager only sends its own eligible requests to an accounts-only laptop. Its key is excluded
   from the general keys file. Cards, card fills, guarded presses and simulated purchases require a phone.
+- **Bitwarden login.** Only the accounts manager can request a one-time `bitwarden` fill. Compare the
+  HTTPS origin, account, item fingerprint and request code with the laptop helper before choosing **Fill once**
+  and touching the reader. The signature authorizes filling the form. Finish signing in in the live view.
+  Chat receives the approval and its outcome. The vault session and login stay out of chat.
 - **Test purchases.** A phone signature approves the quote. A separate `approvals.progress` update in that
   same conversation reports submission, uncertainty or a confirmed test receipt. Reconnect asks for progress
   on unfinished orders even after the approval was answered. Older revisions cannot replace a newer one.
