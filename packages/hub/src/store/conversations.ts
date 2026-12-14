@@ -112,7 +112,11 @@ export function ingestConversation(host: StoreHost, acc: AccountRow, f: P.Conver
          name = COALESCE(excluded.name, name), topic = COALESCE(excluded.topic, topic),
          avatar_url = COALESCE(excluded.avatar_url, avatar_url), encrypted = excluded.encrypted,
          archived = CASE WHEN ? IS NULL THEN archived ELSE excluded.archived END,
-         last_message_at = CASE WHEN excluded.last_message_at IS NULL THEN last_message_at ELSE MAX(COALESCE(last_message_at, 0), excluded.last_message_at) END,
+         last_message_at = CASE
+           WHEN excluded.last_message_at IS NULL THEN last_message_at
+           WHEN EXISTS (SELECT 1 FROM message m WHERE m.conversation_id = conversation.id AND m.ts >= excluded.last_message_at) THEN last_message_at
+           ELSE MAX(COALESCE(last_message_at, 0), excluded.last_message_at)
+         END,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -742,7 +746,13 @@ export function edgesOfSpace(host: StoreHost, id: string): P.SpaceEdgeView[] {
 
 function preview(m: Row | null | undefined): P.MessagePreview | null {
   if (!m) return null;
-  return { id: m.id, authorId: m.author_id, ts: m.ts, kind: m.kind, text: m.deleted ? 'Message deleted' : previewOfRow(m as { body: string; kind: string; extra?: string | null }) };
+  return {
+    id: m.id,
+    authorId: m.author_id,
+    ts: m.ts,
+    kind: m.kind,
+    text: m.deleted ? (m.gone_how === 'disappeared' ? 'Message disappeared' : 'Message deleted') : previewOfRow(m as { body: string; kind: string; extra?: string | null }),
+  };
 }
 
 export function threadPartsOf(host: StoreHost, rows: Row[]): Map<string, ThreadParts & { firstRow?: Row | null }> {

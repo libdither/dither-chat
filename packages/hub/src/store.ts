@@ -81,7 +81,7 @@ export {
  * migration steps (mail/store.ts) count here too, when no mail schema file changes with them.
  * Kept here with `mailSchemaText()` so `packages/deploy`'s `hubSchemaSig` stays in sync with `Store`.
  */
-const MIGRATIONS = 10;
+const MIGRATIONS = 11;
 
 /** mail/schema*.sql as MailStore runs them (mail/store.ts mailSchemas), read here without importing mail's store. */
 function mailSchemaText(): string {
@@ -191,9 +191,10 @@ export class Store {
 
     const schema = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
     const sig = createHash('sha256').update(`${MIGRATIONS}\n${schema}\n${mailSchemaText()}`).digest('hex').slice(0, 16);
-    syncMod.runStartupMigrations(this.host, path, schema, sig, (name) => timer.step(name));
+    const repairedConvs = syncMod.runStartupMigrations(this.host, path, schema, sig, (name) => timer.step(name));
 
     this.journal = new Journal(this.db);
+    if (repairedConvs.length) this.journal.record(repairedConvs.map((id) => ({ kind: 'conversation', id })));
     timer.step('journal');
     this.presenceNow = new PresenceNow(this.db, (this.db.query(`SELECT id FROM account WHERE status != 'online' OR enabled = 0`).all() as Row[]).map((r) => r.id));
     syncMod.showResolvedTopics(this.db);

@@ -9,6 +9,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import type { Store } from './store.ts';
+import { notDeletedSql } from './store/shared.ts';
 
 type Row = Record<string, any>;
 
@@ -89,7 +90,7 @@ export function defaultRoute(store: Store, chatId: string, routes: P.ChatRoute[]
   const conv = routes[0].conversationId;
   const mine = store.one<{ account_id: string }>(
     `SELECT s.account_id FROM message m JOIN message_seen s ON s.message_id = m.id JOIN account a ON a.id = s.account_id
-     WHERE m.conversation_id = ? AND m.author_id = a.self_identity ORDER BY m.ts DESC LIMIT 1`,
+     WHERE m.conversation_id = ? AND m.author_id = a.self_identity AND ${notDeletedSql('m')} ORDER BY m.ts DESC LIMIT 1`,
     conv,
   );
   const hit = (mine && routes.find((r) => r.conversationId === conv && r.accountId === mine.account_id)) || routes[0];

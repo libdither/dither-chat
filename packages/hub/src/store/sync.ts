@@ -9,7 +9,7 @@ import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey } from '@dither-chat/protocol';
 import { pendingLinks } from '../add.ts';
 import { syncSchemaColumns } from '../schemasync.ts';
-import { edgeView, json, shownName, writeTx, type Row, type StoreHost } from './shared.ts';
+import { edgeView, isDeletedSql, json, refreshConversationLastMessage, shownName, writeTx, type Row, type StoreHost } from './shared.ts';
 
 const PRE_DEPLOY_FRESH_MS = 15 * 60_000;
 
@@ -268,13 +268,35 @@ export function showResolvedTopics(db: Database): void {
   });
 }
 
-export function runStartupMigrations(host: StoreHost, path: string, schema: string, sig: string, step: (name: string) => void): void {
+function rewindDeletedLastMessageOnce(db: Database): string[] {
+  if (db.query(`SELECT 1 FROM meta WHERE key = 'last_message_non_deleted'`).get()) return [];
+  const stale = db
+    .query(
+      `SELECT c.id FROM conversation c
+       LEFT JOIN message m ON m.id = c.last_message_id
+       WHERE (m.id IS NOT NULL AND ${isDeletedSql('m')})
+          OR (c.last_message_at IS NOT NULL AND (m.id IS NULL OR m.ts < c.last_message_at)
+              AND EXISTS (SELECT 1 FROM message d WHERE d.conversation_id = c.id AND d.ts >= c.last_message_at AND ${isDeletedSql('d')}))`,
+    )
+    .all() as Row[];
+  const fixed: string[] = [];
+  for (const r of stale) {
+    refreshConversationLastMessage(db, r.id as string);
+    fixed.push(r.id as string);
+  }
+  if (fixed.length) console.log(`conversations: rewound last message past deleted message on ${fixed.length} conversation${fixed.length === 1 ? '' : 's'}`);
+  db.query(`INSERT INTO meta (key, value) VALUES ('last_message_non_deleted', ?)`).run(String(Date.now()));
+  return fixed;
+}
+
+export function runStartupMigrations(host: StoreHost, path: string, schema: string, sig: string, step: (name: string) => void): string[] {
   const db = host.db;
   const known = schemaSig(db);
   if (known !== null && known !== sig) {
     snapshotBeforeMigrating(db, path);
     step('pre-migrate copy');
   }
+  let repairedConvs: string[] = [];
   db.transaction(() => {
     const reactionsBefore = oldReactions(db);
     const oldTriage = setAsideTriage(db);
@@ -300,9 +322,11 @@ export function runStartupMigrations(host: StoreHost, path: string, schema: stri
     bandsWithoutNextLook(db);
     emptySpansOnce(db);
     migrateActiveNotifications(db);
+    repairedConvs = rewindDeletedLastMessageOnce(db);
     db.query(`INSERT INTO meta (key, value) VALUES ('schema_sig', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(sig);
   }).immediate();
   step('migrations');
+  return repairedConvs;
 }
 
 // ------------------------------------------------------------ triage queue & pruning
