@@ -9,6 +9,7 @@
 import type * as P from '@dither-chat/protocol';
 import type { Database } from 'bun:sqlite';
 import { HOUR, offsetAt, offsetPieces, zoneName, type Zone } from './activitychart.ts';
+import { overlapMs, readHubGaps, type Interval } from './downtime.ts';
 
 const MIN = 60_000;
 const DAY = 24 * HOUR;
@@ -198,12 +199,14 @@ function otherMoments(db: Database, ids: string[], from: number, logged: Logged,
   if (logged.presence && hasTable(db, 'change_log')) {
     const rows = db.query(`SELECT target_id AS i, at, new FROM change_log WHERE target_kind = 'identity' AND target_id ${who} AND field = 'presence' AND at >= ? ORDER BY target_id, at, id`).all(...ids, from) as Row[];
     const burst = rows.length ? bursts() : null;
+    const hubGaps = rows.length ? readHubGaps(db, Math.max(0, from - 2 * MIN), Number.MAX_SAFE_INTEGER) : [];
+    const inReconnect = (at: number) => hubGaps.some((g) => at >= g.from && at <= g.to + 2 * MIN);
     let id = '';
     let was: string | null = null;
     for (const r of rows) {
       if (r.i !== id) (id = r.i), (was = null);
       const s = presenceState(r.new);
-      if (s && present(s) !== present(was) && !burst!.has(Math.floor(r.at / MIN))) out.get(r.i)?.push(['presence', r.at]);
+      if (s && present(s) !== present(was) && !burst!.has(Math.floor(r.at / MIN)) && !inReconnect(r.at)) out.get(r.i)?.push(['presence', r.at]);
       was = s;
     }
   }
@@ -246,7 +249,7 @@ function clockMedian(xs: number[], about: number): { at: number; spread: number 
  * (`wrote`, the messages' times; all of `ts` when not given); and their usual night, from the gaps of 3 to 20 hours
  * that cover the quietest part of their day.
  */
-export function usualDay(ts: number[], zone: Zone, now: number, days = DAY_WINDOW, wrote = ts): Omit<P.TheirDayView, 'clock' | 'frame' | 'counts'> {
+export function usualDay(ts: number[], zone: Zone, now: number, days = DAY_WINDOW, wrote = ts, gaps: readonly Interval[] = []): Omit<P.TheirDayView, 'clock' | 'frame' | 'counts'> {
   const start = now - days * DAY;
   const within = (t: number) => t >= start && t <= now + MIN;
   const times = ts.filter(within);
@@ -285,8 +288,33 @@ export function usualDay(ts: number[], zone: Zone, now: number, days = DAY_WINDO
     byHour[h]++;
     byWeek[weekday(Math.floor(k / 24)) * 24 + h]++;
   }
-  const hours = byHour.map((k, h) => [...share(k, observed), share(byWrote[h], observed)[0]] as [number, number, number, number]);
-  const week = byWeek.map((k, i) => share(k, weekDays[Math.floor(i / 24)]));
+  // Exclude hours largely covered by hub downtime (when no activity was logged in them) from per-hour denominators
+  // so outages neither pull activity rates down nor produce overly narrow Wilson intervals.
+  const obsByHour = new Array(24).fill(observed) as number[];
+  const obsByWeek = Array.from({ length: 168 }, (_, i) => weekDays[Math.floor(i / 24)]);
+  if (gaps.length) {
+    const firstObsDay = today - observed + 1;
+    const missed = new Set<number>();
+    for (const g of gaps) {
+      const a = Math.max(start, g.from);
+      const b = Math.min(now, g.to);
+      if (b - a < 0.5 * HOUR) continue;
+      for (let t = Math.floor(a / HOUR) * HOUR; t < b; t += HOUR) {
+        const ov = Math.min(b, t + HOUR) - Math.max(a, t);
+        if (ov < 0.5 * HOUR) continue;
+        const k = localHour(t + HOUR / 2);
+        const d = Math.floor(k / 24);
+        if (d < firstObsDay || d > today || seen.has(k) || missed.has(k)) continue;
+        missed.add(k);
+        const h = mod(k, 24);
+        obsByHour[h] = Math.max(1, obsByHour[h] - 1);
+        const wi = weekday(d) * 24 + h;
+        obsByWeek[wi] = Math.max(1, obsByWeek[wi] - 1);
+      }
+    }
+  }
+  const hours = byHour.map((k, h) => [...share(k, obsByHour[h]), share(byWrote[h], obsByHour[h])[0]] as [number, number, number, number]);
+  const week = byWeek.map((k, i) => share(k, obsByWeek[i]));
 
   const out: Omit<P.TheirDayView, 'clock' | 'frame' | 'counts'> = { days: observed, hours, week, weekDays };
   if (times.length < 2) return out;
@@ -304,6 +332,8 @@ export function usualDay(ts: number[], zone: Zone, now: number, days = DAY_WINDO
     const a = times[i - 1];
     const b = times[i];
     if (b - a < 3 * HOUR || b - a > 20 * HOUR) continue;
+    // Skip quiet stretches substantially overlapped by hub downtime so outages do not distort sleep boundaries.
+    if (gaps.length && overlapMs(gaps, a, b) >= 30 * MIN) continue;
     const la = a + offset(a);
     const lb = b + offset(b);
     // The first local `center` at or after the gap's start: is it before the gap's end?
@@ -438,8 +468,9 @@ export class Clocks {
     const { clock } = who.self ? { clock: null } : this.clock(ref, near);
     const zone: Zone = clock ? (clock.source === 'rhythm' ? { offset: clock.offset } : { tz: clock.zone }) : yours;
     const a = this.around(who.ids, now - (DAY_WINDOW + 1) * DAY);
-    const day = usualDay(a.times, zone, now, DAY_WINDOW, a.wrote);
     const start = now - DAY_WINDOW * DAY;
+    const gaps = readHubGaps(this.d.db, start, now);
+    const day = usualDay(a.times, zone, now, DAY_WINDOW, a.wrote, gaps);
     const counts: P.TheirDayView['counts'] = {};
     const wrote = who.ids.length ? ((this.d.db.query(`SELECT COUNT(*) AS n FROM message WHERE author_id IN (${marks(who.ids.length)}) AND ts >= ?`).get(...who.ids, start) as Row).n as number) : 0;
     if (wrote) counts.messages = wrote;

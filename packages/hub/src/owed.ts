@@ -13,6 +13,7 @@
  * Metadata only: who, when and whether you answered, never what was said.
  */
 import type * as P from '@dither-chat/protocol';
+import { overlapMs, type Interval } from './downtime.ts';
 import { emptyTally, record, replyRate, tallyAt, type Tally } from './tally.ts';
 
 const MIN = 60_000;
@@ -185,6 +186,8 @@ interface FitOptions {
   prior?: OwedTable;
   /** The reply-rate buckets' edges; the prior's by default. Another than the prior's leans on the prior's middle bucket. */
   edges?: readonly number[];
+  /** Hub observation gaps: subtracted from answered open durations and used to censor heavily gapped unanswered turns. */
+  gaps?: readonly Interval[];
 }
 
 /** A turn with the reply rate you had with its author when it opened. */
@@ -192,14 +195,21 @@ export interface RatedTurn extends OwedTurn {
   rate: number;
 }
 
+/** Unanswered turns that lost at least a quarter of their reply window to hub downtime are censored rather than treated as observed silence. */
+export const obscuredUnanswered = (t: OwedTurn, window = WINDOW, gaps?: readonly Interval[]) =>
+  t.answeredAt === null && !!gaps?.length && overlapMs(gaps, t.addressed, t.addressed + window) >= 0.25 * window;
+
 /**
  * Each turn's reply rate as of its first message, from the turns that were over by then: the same tallies and the
  * same pull toward the author's rate everywhere as scoring uses (attention.ts `scoreConversation`).
  */
-export function rateTurns(turns: OwedTurn[], window = WINDOW): RatedTurn[] {
+export function rateTurns(turns: OwedTurn[], window = WINDOW, gaps?: readonly Interval[]): RatedTurn[] {
   const byStart = [...turns].sort((a, b) => a.addressed - b.addressed);
-  // A dismissed turn counts toward no rate, as in the fold (attention.ts `dismiss`).
-  const over = byStart.filter((t) => !t.dismissed).map((t) => ({ t, at: t.answeredAt ?? t.addressed + window })).sort((a, b) => a.at - b.at);
+  // A dismissed turn (or an unanswered turn heavily obscured by hub downtime) counts toward no rate.
+  const over = byStart
+    .filter((t) => !t.dismissed && !obscuredUnanswered(t, window, gaps))
+    .map((t) => ({ t, at: t.answeredAt ?? t.addressed + window }))
+    .sort((a, b) => a.at - b.at);
   const conv = new Map<string, Tally>();
   const person = new Map<string, Tally>();
   const get = (m: Map<string, Tally>, k: string) => m.get(k) ?? m.set(k, emptyTally()).get(k)!;
@@ -208,7 +218,7 @@ export function rateTurns(turns: OwedTurn[], window = WINDOW): RatedTurn[] {
   for (const t of byStart) {
     for (; j < over.length && over[j].at < t.addressed; j++) {
       const d = over[j].t;
-      const latency = d.answeredAt === null ? null : d.answeredAt - d.addressed;
+      const latency = d.answeredAt === null ? null : openFor(d, gaps);
       record(get(conv, d.conversationId), over[j].at, latency, d.timed, window);
       if (d.authorKey) record(get(person, d.authorKey), over[j].at, latency, d.timed, window);
     }
@@ -219,21 +229,31 @@ export function rateTurns(turns: OwedTurn[], window = WINDOW): RatedTurn[] {
   return out;
 }
 
-/** How long a turn was open: until your answer, else for good. */
-export const openFor = (t: OwedTurn) => (t.answeredAt === null ? Infinity : Math.max(0, t.answeredAt - t.addressed));
+/** How long a turn was open (excluding hub downtime when given): until your answer, else for good. */
+export const openFor = (t: OwedTurn, gaps?: readonly Interval[]) => {
+  if (t.answeredAt === null) return Infinity;
+  const raw = Math.max(0, t.answeredAt - t.addressed);
+  return gaps?.length ? Math.max(0, raw - overlapMs(gaps, t.addressed, t.answeredAt)) : raw;
+};
 /** Answered in time. */
 export const answeredInTime = (t: OwedTurn, window = WINDOW) => t.answeredAt !== null && t.answeredAt - t.addressed <= window;
-/** Whether a turn says anything about how open turns end: timed, and either answered or over its window. */
-export const settled = (t: OwedTurn, now: number, window = WINDOW) => t.timed && (t.answeredAt !== null || now - t.addressed >= window);
+/** Whether a turn says anything about how open turns end: timed, and either answered or over its observed window. */
+export const settled = (t: OwedTurn, now: number, window = WINDOW, gaps?: readonly Interval[]) => {
+  if (!t.timed) return false;
+  if (t.answeredAt !== null) return true;
+  const raw = Math.max(0, now - t.addressed);
+  const eff = gaps?.length ? Math.max(0, raw - overlapMs(gaps, t.addressed, now)) : raw;
+  return eff >= window;
+};
 
 /** Of these turns, how many were open at each age, and how many of those were answered in time. */
-function survival(ts: RatedTurn[], ages: readonly number[]): { open: number[]; answered: number[] } {
+function survival(ts: RatedTurn[], ages: readonly number[], gaps?: readonly Interval[]): { open: number[]; answered: number[] } {
   const open = ages.map(() => 0);
   const answered = ages.map(() => 0);
   const window = ages[ages.length - 1];
   for (const t of ts) {
-    const o = openFor(t);
-    const y = answeredInTime(t, window);
+    const o = openFor(t, gaps);
+    const y = t.answeredAt !== null && o <= window;
     for (let i = 0; i < ages.length; i++) {
       if (i > 0 && o <= ages[i]) break;
       open[i]++;
@@ -264,7 +284,9 @@ export function fitOwedTable(turns: OwedTurn[], o: FitOptions): OwedTable {
   const ages = [...agesOf(prior)];
   const window = ages[ages.length - 1];
   const edges = [...(o.edges ?? prior.rateEdges)];
-  const rated = rateTurns(turns, window).filter((t) => settled(t, o.now, window) && (o.until === undefined || t.addressed < o.until));
+  const rated = rateTurns(turns, window, o.gaps).filter(
+    (t) => settled(t, o.now, window, o.gaps) && !obscuredUnanswered(t, window, o.gaps) && (o.until === undefined || t.addressed < o.until),
+  );
   const out: OwedTable = { ...(prior.ages ? { ages } : {}), rateEdges: edges, chance: { direct: [], group: [] }, rateMids: { direct: [], group: [] }, turns: { direct: [], group: [] }, fittedAt: o.now };
   // The prior's row for a bucket: its own where the edges agree, else the prior's bucket for the middle of this one.
   const same = edges.length === prior.rateEdges.length && edges.every((e, i) => e === prior.rateEdges[i]);
@@ -287,7 +309,7 @@ export function fitOwedTable(turns: OwedTurn[], o: FitOptions): OwedTable {
     // Each bucket leans on its own prior row scaled by the shape's overall ratio to the weighted prior, so a huge
     // bucket-0 tail (e.g. one-off emails) never drags high-reply correspondents down, while a shape with near-zero
     // answers overall still scales empty buckets down cleanly.
-    const whole = survival(mine, ages);
+    const whole = survival(mine, ages, o.gaps);
     const weights = buckets.map((b) => b.length / mine.length);
     const priorRow = ages.map((_, i) => pr.reduce((a, r, b) => a + r[i] * weights[b], 0));
     const shapeRow = smooth(whole, priorRow);
@@ -299,7 +321,7 @@ export function fitOwedTable(turns: OwedTurn[], o: FitOptions): OwedTable {
         const ratio = priorRow[k] > 1e-6 ? Math.min(1.5, shapeRow[k] / priorRow[k]) : 1;
         return Math.min(1, pr[i][k] * ratio);
       });
-    out.chance[shape] = buckets.map((b, i) => smooth(survival(b, ages), bucketPrior(i, b.length >= PRIOR_TURNS)));
+    out.chance[shape] = buckets.map((b, i) => smooth(survival(b, ages, o.gaps), bucketPrior(i, b.length >= PRIOR_TURNS)));
     // Nor fall as the rate rises: a bucket below its neighbour takes the neighbour's chance.
     for (let b = 1; b < out.chance[shape].length; b++) out.chance[shape][b] = out.chance[shape][b].map((c, i) => Math.max(c, out.chance[shape][b - 1][i]));
     out.turns[shape] = buckets.map((b) => b.length);

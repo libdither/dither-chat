@@ -342,8 +342,35 @@ export function registerConversationRoutes(router: Router<HubRouteContext>): voi
 
   router.delete(/^\/api\/jobs\/([\w-]+)$/, ({ match, ctx, ok, bad }) => (ctx.jobs.remove(match[1]!) ? ok({ ok: true }) : bad('no such job', 404)));
 
-  // Catch-up (static /report before /:id)
-  router.get('/api/catch-up', ({ ctx, ok }) => ok({ holes: ctx.catchup.list() } satisfies P.CatchUpView));
+  // Catch-up (static /gaps and /report before /:id)
+  router.get('/api/catch-up', ({ ctx, ok }) => ok({ holes: ctx.catchup.list(), gaps: ctx.catchup.gaps({ limit: 50 }) } satisfies P.CatchUpView));
+
+  router.get('/api/catch-up/gaps', ({ url, ctx, ok, bad }) => {
+    const scope = url.searchParams.get('scope');
+    if (scope !== null && scope !== 'hub' && scope !== 'account') return bad('scope must be hub or account');
+    const num = (k: string) => {
+      const v = url.searchParams.get(k);
+      if (v === null || v === '') return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : NaN;
+    };
+    const limit = num('limit');
+    const from = num('from');
+    const to = num('to');
+    if (Number.isNaN(limit) || Number.isNaN(from) || Number.isNaN(to)) return bad('limit, from and to must be numbers');
+    const accountId = url.searchParams.get('accountId') || undefined;
+    const includeOngoing = url.searchParams.get('ongoing') !== '0';
+    return ok({
+      gaps: ctx.catchup.gaps({
+        ...(limit !== undefined ? { limit } : {}),
+        ...(from !== undefined ? { from } : {}),
+        ...(to !== undefined ? { to } : {}),
+        ...(scope ? { scope } : {}),
+        ...(accountId ? { accountId } : {}),
+        includeOngoing,
+      }),
+    } satisfies P.ObservationGapsView);
+  });
 
   router.post('/api/catch-up/report', async ({ ctx, json, ok, bad }) => {
     try {

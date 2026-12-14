@@ -26,6 +26,7 @@ import { DEFAULT_OWED_TABLE, fitOwedTable, OWED_SHOWN, owedChance, rateBucket, t
 import { calibrationReport, fitNeedsModelSteps, lateRate, needsChance, needsOutcomes, RECORD_AGES, turnMessagesQuery, validNeedsModel, type CalibrationReport, type MessageFacts, type NeedsModel, type TurnMessages } from './needsreply.ts';
 import { clusterAnswered, smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
 import { fitTimeCost, loadVisitObs, predictTimeCost, type TimeCostModel } from './timecost.ts';
+import { clipIntervals, hasGapTable, intersectIntervals, mergeIntervals, ongoingAccountGaps, overlapMs, readHubGaps, type Interval } from './downtime.ts';
 import { jobFailed } from './errors.ts';
 
 type Row = Record<string, any>;
@@ -380,6 +381,8 @@ export interface ScoreInput {
   affinity?: number;
   /** Physical endorsed attention value in minutes from the latest unread message's value engine decision, if any. */
   valueEndorsed?: number | null;
+  /** Unmonitored hub/account downtime overlapping the open turn [turn.addressed, now], ms: subtracted from effective reply-decay age. */
+  downtimeMs?: number;
 }
 
 /** Added to the score of a conversation with an alert you have not seen: above any score the formula or the model gives. */
@@ -524,16 +527,19 @@ export function scoreConversation(x: ScoreInput): Scored {
   if (turn) {
     let rate = turnRate(conv, person);
     if (x.judged) rate = (rate + x.judged.needsReply) / 2;
-    const age = Math.max(0, now - turn.addressed!);
+    const wallAge = Math.max(0, now - turn.addressed!);
+    // Subtract unmonitored hub/account downtime overlapping [turn.addressed, now] when evaluating owed decay so an
+    // outage does not look like hours of ignored silence, while keeping wall-clock elapsed time for display.
+    const effAge = Math.max(0, wallAge - Math.max(0, Math.min(wallAge, x.downtimeMs ?? 0)));
     // Marked "Reply needed": owed in full, at any age, for a week from the mark.
     const held = turn.held != null && now - turn.held < NEEDS_HOLD;
-    const table = owedChance(x.owedTable ?? DEFAULT_OWED_TABLE, x.shape, rate, age);
+    const table = owedChance(x.owedTable ?? DEFAULT_OWED_TABLE, x.shape, rate, effAge);
     const chance = held
       ? 1
       : needsChance(x.needsModel, {
           shape: x.shape,
           kind: turn.kind,
-          age,
+          age: effAge,
           tableChance: table,
           conv,
           person,
@@ -543,7 +549,7 @@ export function scoreConversation(x: ScoreInput): Scored {
           clusterAnswered: x.clusterAnswered ?? null,
           meMin: x.meMin ?? null,
         });
-    owed = { age, rate, chance, table, ...(held ? { held: true } : {}) };
+    owed = { age: wallAge, rate, chance, table, ...(held ? { held: true } : {}) };
   }
   const owedSince = turn && owed && owed.chance >= OWED_SHOWN ? turn.addressed : null;
   const needsReply = owedSince !== null && owed && !owed.held ? shownChance(owed.chance) : null;
@@ -786,6 +792,8 @@ export class Attention {
   private readTurn: ((cid: string, shape: P.Shape, from: number, to: number) => TurnMessages) | null = null;
   /** Predictions kept for the calibration record this run (needs_prediction), so each is written once. */
   private recorded = new Set<string>();
+  /** Per-pass snapshot of recent observation gaps during rescoreAll, so scoring never repeats gap queries per chat. */
+  private passGaps: { from: number; to: number; hub: Interval[]; byAccount: Map<string, Interval[]> } | null = null;
 
   constructor(
     private store: Store,
@@ -834,7 +842,8 @@ export class Attention {
   /** Fit the owed table on this hub's turns, keep it, and use it. */
   fitOwed(now = this.now()): OwedTable {
     noteWork('owed table fit');
-    const t = fitOwedTable(this.owedTurns(), { now });
+    const gaps = readHubGaps(this.store.db, 0, now);
+    const t = fitOwedTable(this.owedTurns(), { now, ...(gaps.length ? { gaps } : {}) });
     this.owedTable = t;
     this.store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('owed_table', ?)`).run(JSON.stringify(t));
     return t;
@@ -867,7 +876,8 @@ export class Attention {
     this.refreshSelf();
     const turns = this.owedTurns();
     yield turns.length;
-    const m = yield* fitNeedsModelSteps(this.store.db, turns, { now, table: this.owedTable, mine: (i, p) => this.mine(i, p), priors: this.priorsOf?.() ?? null });
+    const gaps = readHubGaps(this.store.db, 0, now);
+    const m = yield* fitNeedsModelSteps(this.store.db, turns, { now, table: this.owedTable, mine: (i, p) => this.mine(i, p), priors: this.priorsOf?.() ?? null, ...(gaps.length ? { gaps } : {}) });
     this.needsModel = m;
     this.turnFacts.clear();
     this.store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('needs_model', ?)`).run(JSON.stringify(m));
@@ -1207,6 +1217,44 @@ export class Attention {
 
   // ---------------------------------------------------------------- scoring
 
+  /** Snapshot hub and per-account observation gaps over [from, to] (cached across a rescoreAll pass). */
+  private readGapSnapshot(from: number, to: number): { from: number; to: number; hub: Interval[]; byAccount: Map<string, Interval[]> } {
+    const db = this.store.db;
+    const hub = readHubGaps(db, from, to);
+    const byAccount = new Map<string, Interval[]>();
+    if (hasGapTable(db)) {
+      const rows = db
+        .query(`SELECT account_id, from_ts, to_ts FROM observation_gap WHERE scope = 'account' AND to_ts >= ? AND from_ts <= ? ORDER BY to_ts`)
+        .all(from, to) as { account_id: string | null; from_ts: number; to_ts: number }[];
+      for (const r of rows) {
+        if (!r.account_id) continue;
+        let list = byAccount.get(r.account_id);
+        if (!list) byAccount.set(r.account_id, (list = []));
+        list.push({ from: r.from_ts, to: r.to_ts });
+      }
+    }
+    for (const g of ongoingAccountGaps(db, to)) {
+      let list = byAccount.get(g.accountId);
+      if (!list) byAccount.set(g.accountId, (list = []));
+      list.push({ from: g.from, to: g.to });
+    }
+    for (const [k, list] of byAccount) byAccount.set(k, clipIntervals(list, from, to));
+    return { from, to, hub, byAccount };
+  }
+
+  /** Effective hub/account downtime overlapping [from, now] for a conversation's open turn. */
+  private downtimeFor(cid: string, from: number, now: number): number {
+    if (now <= from) return 0;
+    const snap = this.passGaps && from >= this.passGaps.from && now <= this.passGaps.to ? this.passGaps : this.readGapSnapshot(from, now);
+    if (!snap.hub.length && !snap.byAccount.size) return 0;
+    if (!snap.byAccount.size) return overlapMs(snap.hub, from, now);
+    const accs = (this.store.db.query(`SELECT account_id FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).all(cid) as { account_id: string }[]).map((r) => r.account_id);
+    if (!accs.length) return overlapMs(snap.hub, from, now);
+    const allDown = intersectIntervals(accs.map((id) => snap.byAccount.get(id) ?? []));
+    const merged = allDown.length ? mergeIntervals([...snap.hub, ...allDown]) : snap.hub;
+    return overlapMs(merged, from, now);
+  }
+
   private input(cid: string, now: number): (ScoreInput & { listed: boolean; peerKey: string | null }) | null {
     const db = this.store.db;
     const c = db.query(`SELECT c.id, c.shape, c.variant, c.last_message_at, ${LISTED} AS listed FROM conversation c WHERE c.id = ?`).get(cid) as Row | null;
@@ -1267,8 +1315,10 @@ export class Attention {
     const u = db.query('SELECT score, visit_score, score_at, last_visit FROM place_usage WHERE kind = ? AND id = ?').get(usageKey[0], usageKey[1]) as Row | null;
     const peerKey = c.shape === 'direct' ? (peer?.person_id ?? peer?.id ?? null) : null;
     const affinity = this.affinityOf?.(cid, peerKey) ?? 0;
-    const turnMessages = turn && this.needsModel && now - turn.addressed! < REPLY_WINDOW ? this.turnMessages(cid, c.shape, turn, c.last_message_at, now) : null;
-    const priors = turn && this.needsModel && now - turn.addressed! < REPLY_WINDOW ? (this.priorsOf?.() ?? null) : null;
+    const downtimeMs = turn ? this.downtimeFor(cid, turn.addressed!, now) : 0;
+    const effTurnAge = turn ? Math.max(0, Math.max(0, now - turn.addressed!) - downtimeMs) : Infinity;
+    const turnMessages = turn && this.needsModel && effTurnAge < REPLY_WINDOW ? this.turnMessages(cid, c.shape, turn, c.last_message_at, now) : null;
+    const priors = turn && this.needsModel && effTurnAge < REPLY_WINDOW ? (this.priorsOf?.() ?? null) : null;
     let nbrLate: number | null = null;
     let cAns: number | null = null;
     let meMin: number | null = null;
@@ -1283,7 +1333,7 @@ export class Attention {
       }
       const nbrs = priors.neighbors.get(turn.authorKey);
       if (nbrs?.length) {
-        const age = Math.max(0, now - turn.addressed!);
+        const age = effTurnAge;
         const keys = nbrs.map((n) => n.key);
         const byKey = new Map<string, Tally[]>();
         for (const r of db.query(`SELECT author_key, tally FROM conv_author_feature WHERE author_key IN (SELECT value FROM json_each(?))`).all(JSON.stringify(keys)) as Row[]) {
@@ -1330,6 +1380,7 @@ export class Attention {
       ...(meMin !== null ? { meMin } : {}),
       ...(affinity ? { affinity } : {}),
       ...(valueEndorsed !== null ? { valueEndorsed } : {}),
+      ...(downtimeMs > 0 ? { downtimeMs } : {}),
     };
   }
 
@@ -1507,15 +1558,20 @@ export class Attention {
     for (const r of db.query(`SELECT DISTINCT m.conversation_id AS id FROM triage t JOIN message m ON m.id = t.message_id WHERE t.decision IN ('push', 'quiet', 'digest') AND t.created_at > ?`).all(now - 14 * DAY) as Row[]) ids.add(r.id);
     const items: P.AttentionView[] = [];
     const removed: string[] = [];
+    this.passGaps = this.readGapSnapshot(Math.max(0, now - 14 * DAY), now);
     yield 1;
     let done = 0;
-    for (const id of ids) {
-      const r = this.rescore(id, now);
-      if (r === 'removed') removed.push(id);
-      else if (r) items.push(r);
-      if (++done % RESCORE_STEP === 0) yield RESCORE_STEP;
+    try {
+      for (const id of ids) {
+        const r = this.rescore(id, now);
+        if (r === 'removed') removed.push(id);
+        else if (r) items.push(r);
+        if (++done % RESCORE_STEP === 0) yield RESCORE_STEP;
+      }
+      yield* this.fromSourcesSteps(now, true, items, removed);
+    } finally {
+      this.passGaps = null;
     }
-    yield* this.fromSourcesSteps(now, true, items, removed);
     this.scored = true;
     return this.event(items, removed);
   }

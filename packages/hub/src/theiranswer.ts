@@ -8,6 +8,7 @@
 import type * as P from '@dither-chat/protocol';
 import type { Database } from 'bun:sqlite';
 import { HOUR } from './activitychart.ts';
+import { observedFraction, overlapMs, readEffectiveGaps, readHubGaps, type Interval } from './downtime.ts';
 import type { Clocks } from './theirclock.ts';
 
 const MIN = 60_000;
@@ -78,21 +79,45 @@ export function turnsOf(rows: [string, number][], self: Set<string>, now: number
 /**
  * How much they are around in each hour of the UTC day over the PROFILE_DAYS before `at`, from the hours they did
  * anything in (`hours`: hour numbers since 1970): the share of the days seen, floored, scaled to average 1. Flat
- * when nothing was seen.
+ * when nothing was seen. When `gaps` are given, hours largely covered by hub downtime are excluded from their
+ * per-hour denominator so outages do not bias hourly availability downward.
  */
-export function rates(hours: Set<number>, at: number): number[] {
+export function rates(hours: Set<number>, at: number, gaps: readonly Interval[] = []): number[] {
   const end = Math.floor(at / DAY);
   const counts = new Array(24).fill(0) as number[];
+  const missed = new Array(24).fill(0) as number[];
   let days = 0;
   for (let d = end - PROFILE_DAYS; d < end; d++) {
     let any = false;
     for (let h = 0; h < 24; h++) if (hours.has(d * 24 + h)) (counts[h]++, (any = true));
-    if (any) days++;
+    if (any) {
+      days++;
+      if (gaps.length) {
+        const dayStart = d * DAY;
+        for (let h = 0; h < 24; h++) {
+          if (hours.has(d * 24 + h)) continue;
+          const hs = dayStart + h * HOUR;
+          if (overlapMs(gaps, hs, hs + HOUR) >= 0.5 * HOUR) missed[h]++;
+        }
+      }
+    }
   }
   if (!days) return new Array(24).fill(1);
-  const r = counts.map((c) => FLOOR + c / days);
+  const r = counts.map((c, h) => FLOOR + c / Math.max(1, days - missed[h]));
   const mean = r.reduce((a, b) => a + b, 0) / 24;
   return r.map((x) => x / mean);
+}
+
+/**
+ * Observation-coverage weight (0..1) for an unanswered turn starting at `t0`: discounts turns whose reply window
+ * overlapped hub or account downtime so unmonitored periods neither teach false non-replies nor inflate `ownShare`.
+ * For accounts without server history (`unfetchable`, e.g. Signal), also weights by first-day coverage.
+ */
+export function unansweredWeight(t0: number, gaps: readonly Interval[], unfetchable = false): number {
+  if (!gaps.length) return 1;
+  const weekObs = observedFraction(gaps, t0, t0 + ANSWER_WINDOW);
+  if (!unfetchable) return weekObs;
+  return Math.min(weekObs, observedFraction(gaps, t0, t0 + DAY));
 }
 
 /** The time from `t` to `t + d` as they live it: each hour counted at their rate in it (`r`, by UTC hour, average 1). */
@@ -173,10 +198,11 @@ function ownShare(theirs: Seen[], gap: number): number {
  * answer by each half hour for a day, when it reaches a half and 8 in 10, and within the week. Their answers are in
  * their time (awake, by `r`), everyone's in plain time.
  */
-export function estimate(theirs: Seen[], everyone: Seen[], r: number[], t0: number, gap: number, now: number): Pick<P.TheirAnswerView, 'by' | 'half' | 'likely' | 'week'> {
+export function estimate(theirs: Seen[], everyone: Seen[], r: number[], t0: number, gap: number, now: number, downtimeMs = 0): Pick<P.TheirAnswerView, 'by' | 'half' | 'likely' | 'week'> {
   const mine = new Curve(theirs, gap);
   const all = new Curve(everyone, gap);
-  const e = Math.max(0, now - t0);
+  const rawElapsed = Math.max(0, now - t0);
+  const e = Math.max(0, rawElapsed - Math.max(0, Math.min(rawElapsed, downtimeMs)));
   const a = awake(r, t0, e);
   const at = (d: number) => mixed(mine.after(a, awake(r, t0, e + d)), all.after(e, e + d));
   const left = Math.max(0, ANSWER_WINDOW - e);
@@ -227,13 +253,18 @@ export class Answers {
       .query(`SELECT m.conversation_id, m.author_id, m.ts FROM conversation c CROSS JOIN message m ON m.conversation_id = c.id AND m.ts >= ? AND m.ts <= ? WHERE c.shape = 'direct' AND m.author_id IS NOT NULL AND m.kind != 'system' ORDER BY m.conversation_id, m.ts`)
       .values(now - EVERYONE, now) as [string, string, number][];
     const bots = new Set((this.d.db.query('SELECT id FROM identity WHERE is_bot = 1').all() as { id: string }[]).map((r) => r.id));
+    const hubGaps = readHubGaps(this.d.db, now - EVERYONE, now);
     const seen: Seen[] = [];
     let i = 0;
     while (i < rows.length) {
       let j = i;
       while (j < rows.length && rows[j][0] === rows[i][0]) j++;
       const chat = rows.slice(i, j);
-      if (!chat.some(([, a]) => bots.has(a))) for (const t of turnsOf(chat.map(([, a, ts]) => [a, ts]), self, now).turns) seen.push({ gap: t.gap, v: t.lat, w: 1 });
+      if (!chat.some(([, a]) => bots.has(a)))
+        for (const t of turnsOf(chat.map(([, a, ts]) => [a, ts]), self, now).turns) {
+          const w = t.lat === null ? unansweredWeight(t.t0, hubGaps) : 1;
+          if (w > 0) seen.push({ gap: t.gap, v: t.lat, w });
+        }
       i = j;
     }
     this.everyone = { at: now, seen };
@@ -266,16 +297,63 @@ export class Answers {
           .values(now - HISTORY, now, ...ids) as [string, number][])
       : [];
     const { turns, open } = turnsOf(rows, self, now);
+    const hubGaps = readHubGaps(this.d.db, now - HISTORY - PROFILE_DAYS * DAY, now);
+    const accRows = ids.length
+      ? (this.d.db
+          .query(
+            `SELECT DISTINCT a.id, a.capabilities
+             FROM participant p
+             JOIN conversation c ON c.id = p.conversation_id AND c.shape = 'direct'
+             JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = c.id
+             JOIN account a ON a.id = v.account_id
+             WHERE p.identity_id IN (${marks(ids.length)})`,
+          )
+          .all(...ids) as { id: string; capabilities: string | null }[])
+      : [];
+    const accIds = accRows.map((a) => a.id);
+    const unfetchable =
+      accRows.length > 0 &&
+      accRows.some((a) => {
+        try {
+          return !(JSON.parse(a.capabilities || '[]') as string[]).includes('history');
+        } catch {
+          return false;
+        }
+      });
+    const chatGaps = readEffectiveGaps(this.d.db, accIds, now - HISTORY, now, { includeOngoingAt: now });
     // Their usual day changes slowly: worked out once a week back, not once a message.
     const weekly = new Map<number, number[]>();
     const ratesAt = (t: number) => {
       const k = Math.floor(t / (7 * DAY));
       let r = weekly.get(k);
-      if (!r) weekly.set(k, (r = rates(hours, k * 7 * DAY)));
+      if (!r) weekly.set(k, (r = rates(hours, k * 7 * DAY, hubGaps)));
       return r;
     };
-    const theirs: Seen[] = turns.map((t) => ({ gap: t.gap, v: t.lat === null ? null : awake(ratesAt(t.t0), t.t0, t.lat), w: 2 ** (-(now - t.t0) / HALF_LIFE) }));
-    const est = estimate(theirs, this.everyones(self), rates(hours, now), open.t0, open.gap, now);
+    const theirs: Seen[] = [];
+    for (const t of turns) {
+      const obs = t.lat === null ? unansweredWeight(t.t0, chatGaps, unfetchable) : 1;
+      if (obs <= 0) continue;
+      theirs.push({ gap: t.gap, v: t.lat === null ? null : awake(ratesAt(t.t0), t.t0, t.lat), w: 2 ** (-(now - t.t0) / HALF_LIFE) * obs });
+    }
+    // For a turn still waiting right now, subtract unmonitored downtime when history is unfetchable or an open catch-up
+    // hole / ongoing offline stretch means a reply during the gap may not have reached the hub yet.
+    let openDowntimeMs = 0;
+    if (open.waiting && chatGaps.length) {
+      const hasOpenHole =
+        accIds.length > 0 &&
+        !!this.d.db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'catchup_hole'`).get() &&
+        !!this.d.db
+          .query(
+            `SELECT 1 FROM catchup_hole
+             WHERE account_id IN (${marks(accIds.length)}) AND state IN ('planning', 'checking', 'fetching', 'unfetchable')
+               AND to_ts >= ? AND from_ts <= ?
+             LIMIT 1`,
+          )
+          .get(...accIds, open.t0, now);
+      const ongoing = chatGaps.some((g) => g.to >= now - 1);
+      if (unfetchable || hasOpenHole || ongoing) openDowntimeMs = overlapMs(chatGaps, open.t0, now);
+    }
+    const est = estimate(theirs, this.everyones(self), rates(hours, now, hubGaps), open.t0, open.gap, now, openDowntimeMs);
     const first = turns[0]?.t0;
     return {
       waiting: open.waiting ? open.t0 : null,

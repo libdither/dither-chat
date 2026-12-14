@@ -10,8 +10,9 @@
  */
 import type * as P from '@dither-chat/protocol';
 import type { Database } from 'bun:sqlite';
+import { inAnyInterval, overlapMs, type Interval } from './downtime.ts';
 import { emptyTally, LATENCY_EDGES, record, REPLY_WINDOW, tallyAt, type Tally } from './tally.ts';
-import { owedChance, owedShape, turnRate, type OwedShape, type OwedTable, type OwedTurn } from './owed.ts';
+import { obscuredUnanswered, openFor, owedChance, owedShape, turnRate, type OwedShape, type OwedTable, type OwedTurn } from './owed.ts';
 import { auc, brier, logLoss, reliability, type Pred } from './calibration.ts';
 import { clusterAnswered, smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
 
@@ -416,19 +417,21 @@ interface NeedsExample {
  */
 export function* needsExamplesSteps(
   turns: readonly OwedTurn[],
-  o: { now: number; table: OwedTable; pick: (t: OwedTurn) => boolean; messages: (t: OwedTurn) => TurnMessages | null; priors?: GraphPriors | null },
+  o: { now: number; table: OwedTable; pick: (t: OwedTurn) => boolean; messages: (t: OwedTurn) => TurnMessages | null; priors?: GraphPriors | null; gaps?: readonly Interval[] },
 ): Generator<number, NeedsExample[]> {
+  const gaps = o.gaps;
   const events: { t: OwedTurn; age: number; ageIdx: number; at: number }[] = [];
   for (const t of turns) {
-    if (!t.timed || t.dismissed || !o.pick(t)) continue;
+    if (!t.timed || t.dismissed || !o.pick(t) || obscuredUnanswered(t, REPLY_WINDOW, gaps)) continue;
     NEEDS_AGES.forEach((age, ageIdx) => {
-      if (openAt(t, age) && t.addressed + age < o.now) events.push({ t, age, ageIdx, at: t.addressed + age });
+      const at = t.addressed + age;
+      if (openAt(t, age) && at < o.now && !(gaps?.length && inAnyInterval(gaps, at))) events.push({ t, age, ageIdx, at });
     });
   }
   events.sort((a, b) => a.at - b.at);
   yield events.length;
   const over = turns
-    .filter((t) => !t.dismissed)
+    .filter((t) => !t.dismissed && !obscuredUnanswered(t, REPLY_WINDOW, gaps))
     .map((t) => ({ t, at: answeredWithin(t, REPLY_WINDOW) ? t.answeredAt! : t.addressed + REPLY_WINDOW }))
     .sort((a, b) => a.at - b.at);
   yield over.length;
@@ -443,7 +446,7 @@ export function* needsExamplesSteps(
   for (const e of events) {
     for (; j < over.length && over[j].at <= e.at; j++) {
       const d = over[j].t;
-      const latency = d.answeredAt === null ? null : d.answeredAt - d.addressed;
+      const latency = d.answeredAt === null ? null : openFor(d, gaps);
       record(get(conv, d.conversationId), over[j].at, latency, d.timed);
       if (d.authorKey) {
         const ptNew = get(person, d.authorKey);
@@ -466,13 +469,14 @@ export function* needsExamplesSteps(
     const p = t.authorKey ? person.get(t.authorKey) : undefined;
     const ct = c ? tallyAt(c, e.at) : null;
     const pt = p ? tallyAt(p, e.at) : null;
-    const table = owedChance(o.table, t.shape, turnRate(ct, pt), e.age);
+    const effAge = gaps?.length ? Math.max(0, e.age - overlapMs(gaps, t.addressed, e.at)) : e.age;
+    const table = owedChance(o.table, t.shape, turnRate(ct, pt), effAge);
     const vis = ms.messages.filter((m) => m.ts <= e.at);
     const nbrLate = o.priors && personObsByAge && t.authorKey ? smoothOverNeighbors(o.priors, t.authorKey, personObsByAge[e.ageIdx], table, 1.5).value : null;
     const cAns = o.priors && t.shape !== 'direct' ? clusterAnswered(o.priors, t.authorKey, vis.slice(1).map((m) => m.authorKey)) : 0;
     const meMin = o.priors && t.authorKey ? (o.priors.meMin.get(t.authorKey) ?? 0) : 0;
-    const x = needsFeatures({ shape: t.shape, kind: ms.kind, age: e.age, tableChance: table, conv: ct, person: pt, messages: vis, authorKey: t.authorKey, nbrLate, clusterAnswered: cAns, meMin });
-    out.push({ turn: t, age: e.age, at: e.at, x, y: answeredWithin(t, REPLY_WINDOW), table });
+    const x = needsFeatures({ shape: t.shape, kind: ms.kind, age: effAge, tableChance: table, conv: ct, person: pt, messages: vis, authorKey: t.authorKey, nbrLate, clusterAnswered: cAns, meMin });
+    out.push({ turn: t, age: effAge, at: e.at, x, y: answeredWithin(t, REPLY_WINDOW), table });
     if (++n >= 512) {
       yield n;
       n = 0;
@@ -530,9 +534,11 @@ export function turnMessagesQuery(db: Database, mine: (identityId: string | null
 export function* fitNeedsModelSteps(
   db: Database,
   turns: readonly OwedTurn[],
-  o: { now: number; table: OwedTable; mine: (identityId: string | null, personId: string | null) => boolean; priors?: GraphPriors | null },
+  o: { now: number; table: OwedTable; mine: (identityId: string | null, personId: string | null) => boolean; priors?: GraphPriors | null; gaps?: readonly Interval[] },
 ): Generator<number, NeedsModel> {
-  const over = turns.filter((t) => t.timed && !t.dismissed && (t.answeredAt !== null || o.now - t.addressed >= REPLY_WINDOW)).sort((a, b) => b.addressed - a.addressed);
+  const over = turns
+    .filter((t) => t.timed && !t.dismissed && !obscuredUnanswered(t, REPLY_WINDOW, o.gaps) && (t.answeredAt !== null || o.now - t.addressed >= REPLY_WINDOW))
+    .sort((a, b) => b.addressed - a.addressed);
   const picked = new Set(over.slice(0, NEEDS_TURNS));
   const read = turnMessagesQuery(db, o.mine);
   const exs = yield* needsExamplesSteps(turns, {
@@ -541,6 +547,7 @@ export function* fitNeedsModelSteps(
     pick: (t) => picked.has(t),
     messages: (t) => read(t.conversationId, t.shape, t.addressed, t.addressed + 2 * DAY),
     priors: o.priors ?? null,
+    gaps: o.gaps,
   });
   const out: NeedsModel = { features: [...NEEDS_FEATURES], shapes: {}, fittedAt: o.now };
   for (const shape of ['direct', 'group'] as OwedShape[]) {

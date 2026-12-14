@@ -201,6 +201,13 @@ function seedAccountWorld(store: Store, db: Database, tag: string, accountId: st
            VALUES (?, 'history', ?, ?, ?)`,
         )
         .run(ids.jobId, ids.convId, accountId, now),
+    observation_gap: () =>
+      db
+        .query(
+          `INSERT INTO observation_gap (id, scope, account_id, cause, from_ts, to_ts, note, created_at)
+           VALUES (?, 'account', ?, 'offline', ?, ?, 'Account offline', ?)`,
+        )
+        .run(`gap_${tag}`, accountId, now - 600_000, now, now),
     mail_audit: () =>
       db.query(`INSERT INTO mail_audit (account_id, start, end) VALUES (?, ?, ?)`).run(accountId, now - 1000, now),
     mail_draft: () =>

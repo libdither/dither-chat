@@ -163,7 +163,9 @@ message you reacted to is: what was owed up to there is answered, and what they 
 counts toward how often you answer, not how fast. Adding or taking back a reaction folds the conversation again from
 the start (`Store.selfReacted`), a few seconds later.
 
-While a turn is open, `age` is the time since its first addressed message, and
+While a turn is open, `age` is the time since its first addressed message (minus any recorded hub or account
+`observation_gap` overlapping `[addressed, now]` when looking up reply-decay chances, so downtime does not look like
+hours of ignored silence), and
 
 - `p` is your reply rate: answered turns over addressed ones, decayed (half-life 30 days). It is pooled per
   person over all your conversations with them, pulled toward ½ while there are few, and then used as the prior
@@ -194,7 +196,9 @@ answer 1 time in 10 stays under 10 and does not.
 
 **Fitted on your history.** The fold keeps every turn it closes (`owed_turn`: when it began, whether and when you
 answered, the shape and the author, never what was said), and the turns still open count as unanswered once their 3
-days are over. A reaction carries no time, so reacted turns count toward the reply rates but not toward the table.
+days are over. Hub downtime recorded in `observation_gap` is subtracted from answered open durations when fitting the
+owed table and `needsreply.ts`, and unanswered turns that lost at least a quarter of their reply window to hub downtime
+are censored instead of dragging survival rates down. A reaction carries no time, so reacted turns count toward the reply rates but not toward the table.
 Each turn is rated as it began, from the turns over by then. The hub fits the table once a day, when the fold has
 nothing left to do (after a `FEATURE_VERSION` bump it folds everything again first), keeps it in `meta`
 (`owed_table`), and scores everything again with it; mail and the learned order use the same table. `explain` shows
@@ -557,7 +561,9 @@ the new link.
 The formula's weights are guesses. The learned order is fitted to what you actually open. For each listed
 conversation it predicts two chances from its metadata (`rank.ts`), each a logistic regression:
 
-- **open**: you open it within the next 3 hours, given it is listed;
+- **open**: you open it within the next 3 hours, given it is listed (when hub downtime overlapped that 3-hour
+  horizon, un-opened rows are down-weighted by the observed fraction — and censored below 5% coverage — so outages
+  neither bias open probabilities downward nor falsely tighten Laplace posterior uncertainty);
 - **send**: you write in it, given you open it.
 
 They combine into one expected value, `open × (1 + 3 × send)` (`SEND_VALUE = 3`): an open that leads to a message of

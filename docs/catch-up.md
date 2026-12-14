@@ -19,6 +19,7 @@ Each way a message can fail to arrive, what the hub can know about it, and what 
 | What happens | What the hub can tell | Report |
 |---|---|---|
 | The hub crashes (or is killed) while events wait in its queue to be applied | A marker in `meta` says events were waiting, from which accounts and back to which live message; the journal says the stop was not clean. A history page or a snapshot that waited holds old messages the network still has: it does not stretch the hole back | `lost`, sure, per account, up to the marker's last save |
+| The hub itself is down for at least 2 minutes (a host crash or a prolonged clean stop) | A periodic heartbeat in `meta` (`catchup:alive`, saved each minute, on online-set change, and on clean stop with `stopped: true`) records when the hub was last running and which enabled non-calendar accounts were online | `offline`, possible, spanning the full outage (bounded by 14 days) for each previously active enabled account, preserving any earlier `catchup:offline` timestamp; short clean restarts (< 2 min) open nothing |
 | A clean stop cannot save what still waits (`Supervisor.settle` reports lost events) | The count, at the stop | `lost`, sure |
 | One event fails to be stored (a bug, a constraint) | The message, its chat and its time | `lost`, sure, that chat; once a day per message, so a message that always fails is not fetched forever. The moment around it stops counting as whole (`history_span` is cut in two there) |
 | dither-accounts' manager drops what it held while the hub was away (more than it keeps) | The manager's `gap`; since when the hub was away (`catchup:away`, or when it last heard the account) | `dropped`, sure, per account |
@@ -134,7 +135,13 @@ removed account's holes go at the next hourly sweep.
   where it was.
 - `catchup_claim`: the latest claim already checked per chat, so an adapter announcing its chats again on each
   reconnect does not open the same hole twice.
-- `meta`: `catchup:heard` (when each account was last heard, saved each minute and at a stop), `catchup:away` (since
+- `observation_gap` (`downtime.ts`): recorded stretches where monitoring was interrupted — hub-wide outages
+  (`scope = 'hub'`, `cause = 'crash' | 'stop'`) and per-account offline stretches lasting at least 2 minutes
+  (`scope = 'account'`, `cause = 'offline'`). Kept for 2 years so historical presence charts and observational models
+  treat unmonitored stretches as unknown rather than observed silence. Per-account rows are deleted when that account
+  is removed; hub-wide rows stay.
+- `meta`: `catchup:alive` (hub heartbeat: timestamp, optional clean `stopped` flag, and active online account ids),
+  `catchup:heard` (when each account was last heard, saved each minute and at a stop), `catchup:away` (since
   when the manager was out of reach, or the hub stopped), `catchup:offline` (accounts offline since), and
   `catchup:backlog` (while events wait to be applied: since when, per account the oldest message among them; removed
   once the queue is empty and at a clean stop that saved everything).
@@ -166,7 +173,10 @@ report, and an account already being checked shows so instead of its buttons.
 
 ## Routes
 
-- `GET /api/catch-up`: `{ holes }`, newest first, at most 100.
+- `GET /api/catch-up`: `{ holes, gaps }`, newest first (at most 100 holes and 50 recent/ongoing observation gaps).
+- `GET /api/catch-up/gaps`: `{ gaps }` (`ObservationGapsView`), newest first, with optional `?limit=` (1–500, default
+  50), `?from=`, `?to=`, `?scope=hub|account`, `?accountId=`, and `?ongoing=0` (ongoing offline stretches from
+  `catchup:offline` are included by default).
 - `GET /api/catch-up/:id`: one hole with its chats (`list`).
 - `POST /api/catch-up/report` `{ accountId? , conversationId?, from, to?, strength?, note?, asked? }`: a report from a
   script, or your ask from the app (`asked`). A chat's report needs no account; one is picked that sees the chat and can

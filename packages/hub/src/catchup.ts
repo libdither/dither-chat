@@ -32,6 +32,7 @@
 import type * as P from '@dither-chat/protocol';
 import { hubId, randomId } from '@dither-chat/protocol/ids';
 import { type Clock, realClock, sleep, unref } from './clock.ts';
+import { GAP_KEEP_MS, listGaps, pruneGaps, recordGap } from './downtime.ts';
 import { jobFailed } from './errors.ts';
 import { LAND_AGAIN_MS, LAND_RETRIES, NOT_LANDED, type Pager, readPage, skipWhole } from './historypage.ts';
 import { cutSpan } from './historyspan.ts';
@@ -81,6 +82,8 @@ const NEARBY = 3;
 const KEEP_MS = 30 * DAY;
 /** What it remembers across a restart is saved at most this often. */
 const SAVE_MS = MIN;
+/** Periodic hub heartbeat saved to meta so a crash's time and active accounts are known on restart. */
+const ALIVE_SAVE_MS = MIN;
 /** While events wait to be applied, their marker is saved at least this often, so a crash's time is known that closely. */
 const BACKLOG_SAVE_MS = 30_000;
 /**
@@ -160,6 +163,13 @@ interface Backlog {
   lostAtStop?: number;
 }
 
+/** Hub heartbeat in meta (`catchup:alive`): when the hub was last running, whether it stopped cleanly, and which accounts were online. */
+interface AliveMarker {
+  at: number;
+  stopped?: boolean;
+  active: string[];
+}
+
 const hm = (ms: number) => {
   const m = Math.round(ms / MIN);
   return m < 90 ? `${m} min` : m < 48 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`;
@@ -192,6 +202,10 @@ export class CatchUp implements EventWatch {
   /** Account up or not at the last look; offline since when. */
   private up = new Map<string, boolean>();
   private offlineSince = new Map<string, number>();
+  /** Accounts whose `offlineSince` was seeded by a hub-wide outage at this start (avoids duplicate account gap rows). */
+  private hubOutage = new Map<string, { from: number; bootAt: number; cause: 'crash' | 'stop' }>();
+  private aliveSaved = 0;
+  private aliveActive: string[] = [];
   private lastSweep = 0;
 
   constructor(
@@ -211,6 +225,7 @@ export class CatchUp implements EventWatch {
    * applied then are gone.
    */
   start(o: { unclean?: boolean } = {}) {
+    const now = this.clock.now();
     const marker = this.meta<Backlog>('catchup:backlog');
     if (marker && (o.unclean || marker.lostAtStop)) {
       // Which accounts: those whose events waited; a stop that lost events it never said whose, every account heard.
@@ -231,6 +246,7 @@ export class CatchUp implements EventWatch {
       }
     }
     if (marker) this.setMeta('catchup:backlog', null);
+    this.detectHubDowntime(now, !!o.unclean, marker);
     this.stopped = false;
     const loop = () => {
       if (this.stopped) return;
@@ -254,13 +270,19 @@ export class CatchUp implements EventWatch {
 
   /**
    * The hub is stopping (main.ts), after the supervisor settled: what it heard is saved, the manager counts as away
-   * from now, and the waiting events' marker goes unless some were lost.
+   * from now, the clean stop heartbeat records which accounts were active, and the waiting events' marker goes unless
+   * some were lost.
    */
   stopping(lost = 0) {
+    const now = this.clock.now();
     this.saveHeard(true);
-    if (this.awaySince === null) this.setMeta('catchup:away', this.clock.now());
-    if (lost > 0 && this.backlog) this.setMeta('catchup:backlog', { ...this.backlog, at: this.clock.now(), lostAtStop: lost });
-    else if (lost > 0) this.setMeta('catchup:backlog', { since: this.clock.now(), at: this.clock.now(), accounts: {}, lostAtStop: lost });
+    if (this.awaySince === null) this.setMeta('catchup:away', now);
+    const active = this.activeAccounts();
+    this.setMeta('catchup:alive', { at: now, stopped: true, active } satisfies AliveMarker);
+    this.aliveSaved = now;
+    this.aliveActive = active;
+    if (lost > 0 && this.backlog) this.setMeta('catchup:backlog', { ...this.backlog, at: now, lostAtStop: lost });
+    else if (lost > 0) this.setMeta('catchup:backlog', { since: now, at: now, accounts: {}, lostAtStop: lost });
     else this.setMeta('catchup:backlog', null);
   }
 
@@ -366,6 +388,11 @@ export class CatchUp implements EventWatch {
 
   list(): P.CatchUpHoleView[] {
     return this.store.raw<Row>('SELECT * FROM catchup_hole ORDER BY created_at DESC LIMIT 100').map((h) => this.view(h));
+  }
+
+  /** Recorded (and currently ongoing) hub and per-account observation gaps, newest first. */
+  gaps(opts: Omit<Parameters<typeof listGaps>[1], 'now'> = {}): P.ObservationGapView[] {
+    return listGaps(this.store.db, { ...opts, now: this.clock.now() });
   }
 
   get(id: string): P.CatchUpHoleView | null {
@@ -494,6 +521,7 @@ export class CatchUp implements EventWatch {
       ['heard', () => this.saveHeard(false)],
       ['reports', () => this.takeReports()],
       ['accounts', () => this.watchAccounts(now)],
+      ['alive', () => this.keepAlive(now)],
       ['claims', () => this.settleClaims(now)],
       ['plans', () => {
         for (const h of this.store.raw<Row>(`SELECT * FROM catchup_hole WHERE state = 'planning' AND plan_at <= ?`, now)) this.plan(h);
@@ -553,6 +581,111 @@ export class CatchUp implements EventWatch {
     const old = this.store.raw<Row>(`SELECT id FROM catchup_hole WHERE (state NOT IN ${OPEN} AND updated_at < ?) OR account_id NOT IN (SELECT id FROM account)`, now - KEEP_MS);
     for (const h of old) this.remove(h.id);
     for (const [k, at] of this.lostIds) if (at < now - DAY) this.lostIds.delete(k);
+    pruneGaps(this.store.db, now - GAP_KEEP_MS);
+  }
+
+  /** Enabled non-calendar accounts currently online (using cached `this.up` when known, e.g. during shutdown). */
+  private activeAccounts(): string[] {
+    const out: string[] = [];
+    for (const a of this.store.accounts()) {
+      if (a.network === 'calendar' || !a.enabled) continue;
+      const known = this.up.get(a.id);
+      if (known === true || (known === undefined && this.o.online(a.id) && a.status === 'online')) out.push(a.id);
+    }
+    return out.sort();
+  }
+
+  /**
+   * On startup, check how long the hub itself was down since the previous heartbeat or clean stop (`catchup:alive`).
+   * If hub downtime reached OFFLINE_MIN_MS, record a hub-wide observation gap and seed `offlineSince` for enabled
+   * non-calendar accounts that were previously active (preserving earlier `offlineSince` for accounts already offline
+   * before the outage, and leaving disabled or newly added accounts untouched). Short restarts (< OFFLINE_MIN_MS) stay
+   * completely noise-free.
+   */
+  private detectHubDowntime(now: number, unclean: boolean, backlog: Backlog | null) {
+    const prev = this.meta<AliveMarker>('catchup:alive');
+    let downFrom: number | null = null;
+    let cause: 'crash' | 'stop' | null = null;
+    const prevActive = new Set<string>();
+
+    const maxBelowNow = (xs: (number | null | undefined)[]): number | null => {
+      let best: number | null = null;
+      for (const t of xs) {
+        if (typeof t === 'number' && Number.isFinite(t) && t <= now) {
+          best = best === null ? t : Math.max(best, t);
+        }
+      }
+      return best;
+    };
+
+    if (prev && typeof prev.at === 'number' && Number.isFinite(prev.at)) {
+      const cleanStop = prev.stopped === true && !unclean;
+      cause = cleanStop ? 'stop' : 'crash';
+      for (const id of prev.active ?? []) prevActive.add(id);
+      if (cleanStop) {
+        downFrom = prev.at <= now ? prev.at : null;
+      } else {
+        const extra: (number | null | undefined)[] = [prev.at, backlog?.at];
+        for (const [accId, ts] of this.lastHeard) {
+          if (ts <= now) {
+            extra.push(ts);
+            if (ts > prev.at) prevActive.add(accId);
+          }
+        }
+        for (const accId of Object.keys(backlog?.accounts ?? {})) prevActive.add(accId);
+        downFrom = maxBelowNow(extra);
+      }
+    } else if (unclean) {
+      // Legacy DB upgrading before catchup:alive existed: infer crash time from persisted markers.
+      cause = 'crash';
+      const extra: (number | null | undefined)[] = [backlog?.at, this.awaySince, ...this.lastHeard.values()];
+      downFrom = maxBelowNow(extra);
+      if (downFrom !== null) {
+        for (const accId of this.lastHeard.keys()) prevActive.add(accId);
+        for (const accId of Object.keys(backlog?.accounts ?? {})) prevActive.add(accId);
+        for (const a of this.store.accounts()) {
+          if (a.network !== 'calendar' && a.enabled && a.status === 'online') prevActive.add(a.id);
+        }
+      }
+    }
+
+    if (downFrom !== null && cause !== null && now - downFrom >= OFFLINE_MIN_MS) {
+      const downMs = now - downFrom;
+      const note = cause === 'crash' ? `The hub was down without a clean stop for ${hm(downMs)}` : `The hub was stopped for ${hm(downMs)}`;
+      recordGap(this.store.db, { scope: 'hub', cause, from: downFrom, to: now, note, now });
+      if (this.awaySince === null || downFrom < this.awaySince) {
+        this.awaySince = downFrom;
+        this.awayDirty = true;
+      }
+      let offlineChanged = false;
+      for (const a of this.store.accounts()) {
+        if (a.network === 'calendar' || !a.enabled || !prevActive.has(a.id)) continue;
+        const existing = this.offlineSince.get(a.id);
+        if (existing === undefined || downFrom < existing) {
+          this.offlineSince.set(a.id, downFrom);
+          this.hubOutage.set(a.id, { from: downFrom, bootAt: now, cause });
+          offlineChanged = true;
+        }
+      }
+      if (offlineChanged) this.setMeta('catchup:offline', this.offlineSince.size ? Object.fromEntries(this.offlineSince) : null);
+      this.log(`catch-up: hub ${cause} gap ${hm(downMs)} (${new Date(downFrom).toISOString()}..${new Date(now).toISOString()})`);
+    }
+
+    // Advance the heartbeat immediately so a second crash moments after boot never double-records this outage.
+    const active = this.activeAccounts();
+    this.setMeta('catchup:alive', { at: now, active } satisfies AliveMarker);
+    this.aliveSaved = now;
+    this.aliveActive = active;
+  }
+
+  /** Persist a lightweight hub heartbeat every ALIVE_SAVE_MS (or when the online account set changes). */
+  private keepAlive(now: number) {
+    const active = this.activeAccounts();
+    const same = active.length === this.aliveActive.length && active.every((id, i) => id === this.aliveActive[i]);
+    if (this.aliveSaved && same && now - this.aliveSaved < ALIVE_SAVE_MS) return;
+    this.setMeta('catchup:alive', { at: now, active } satisfies AliveMarker);
+    this.aliveSaved = now;
+    this.aliveActive = active;
   }
 
   /**
@@ -578,13 +711,53 @@ export class CatchUp implements EventWatch {
       const since = this.offlineSince.get(a.id);
       if (since === undefined) continue;
       // Reported first: a locked database leaves it offline-since, to be reported at the next tick.
-      if (now - since >= OFFLINE_MIN_MS) this.report({ scope: 'account', accountId: a.id, from: since - MIN, to: now, strength: 'possible', cause: 'offline', note: `The account was offline for ${hm(now - since)}` });
+      if (now - since >= OFFLINE_MIN_MS) {
+        const hub = this.hubOutage.get(a.id);
+        const fromHub = hub && hub.from === since;
+        const postBootMs = fromHub ? now - hub.bootAt : 0;
+        const note = fromHub
+          ? postBootMs >= OFFLINE_MIN_MS
+            ? hub.cause === 'crash'
+              ? `The hub was down without a clean stop and the account was offline for ${hm(now - since)}`
+              : `The hub was stopped and the account was offline for ${hm(now - since)}`
+            : hub.cause === 'crash'
+              ? `The hub was down without a clean stop for ${hm(now - since)}`
+              : `The hub was stopped for ${hm(now - since)}`
+          : `The account was offline for ${hm(now - since)}`;
+        this.report({ scope: 'account', accountId: a.id, from: since - MIN, to: now, strength: 'possible', cause: 'offline', note });
+        if (fromHub) {
+          // The hub gap already covers [hub.from, hub.bootAt]; only record an account gap if reconnecting took >= OFFLINE_MIN_MS after boot.
+          if (postBootMs >= OFFLINE_MIN_MS) {
+            recordGap(this.store.db, {
+              scope: 'account',
+              accountId: a.id,
+              cause: 'offline',
+              from: hub.bootAt,
+              to: now,
+              note: `The account was offline for ${hm(postBootMs)} after hub restart`,
+              now,
+            });
+          }
+        } else {
+          recordGap(this.store.db, {
+            scope: 'account',
+            accountId: a.id,
+            cause: 'offline',
+            from: since,
+            to: now,
+            note: `The account was offline for ${hm(now - since)}`,
+            now,
+          });
+        }
+      }
       this.offlineSince.delete(a.id);
+      this.hubOutage.delete(a.id);
       changed = true;
     }
     for (const id of this.offlineSince.keys())
       if (!this.store.account(id)) {
         this.offlineSince.delete(id);
+        this.hubOutage.delete(id);
         changed = true;
       }
     if (changed) this.setMeta('catchup:offline', this.offlineSince.size ? Object.fromEntries(this.offlineSince) : null);

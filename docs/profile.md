@@ -447,8 +447,10 @@ The page offers 7, 30 and 90 days (the choice is remembered on the device) and s
 - **Reactions they gave**, in the summary, the tooltip and the table, placed at the message they reacted to: the hub
   keeps who reacted, not when.
 - **Their presence as a band under the bars**: online, idle, do not disturb, offline, merged across their identities
-  (online wins, then do not disturb, then idle, then offline), from the logged presence changes. The states differ by
-  height as well as colour, and do not disturb has a bar through it.
+  (online wins, then do not disturb, then idle, then offline), from the logged presence changes. Stretches where the
+  hub or every account observing an identity was down (`observation_gap` and ongoing offline accounts in `downtime.ts`)
+  break carried-forward presence to unknown until a fresh observation arrives, rather than carrying the prior state
+  across an outage. The states differ by height as well as colour, and do not disturb has a bar through it.
 - **Status changes as marks above the bars**, with the status on hover.
 - **When they're around**: a weekday-by-hour grid of their messages, yours, or the share of the logged time they were
   online or do not disturb.
@@ -490,8 +492,9 @@ Your own messages, and someone in your own zone, show none.
    the hub heard it), a read or play of a message (not a delivery: that is their phone), a poll vote, a call they
    started, and while those are logged (adversarial features, docs/history.md), a status they set and coming online
    (or to do not disturb) or leaving it. Idle to offline is left out: often a laptop's lid or a lost connection, hours
-   after they went. So is any minute in which 40 or more people's presence changed at once: an account's fresh
-   snapshot after a restart, not people coming and going (about 6 a minute is usual). Edits were tried and left out:
+   after they went. So is any minute in which 40 or more people's presence changed at once, or presence snapshots
+   arriving during or within 2 minutes after a recorded hub `observation_gap`: a reconnect snapshot after downtime,
+   not people coming and going (about 6 a minute is usual). Edits were tried and left out:
    they added little beyond the messages they edit.
 
    Checked against the message times on a copy of a real hub: right to the hour for its owner and for the people whose
@@ -512,8 +515,9 @@ where their clock comes from, and a bar of the day, hour by hour, of the share o
 hour (its solid part the days they wrote), each with its 80% (Wilson) range as a line, their usual night shaded (its likely middle solid, its give-or-take paler),
 and the message and now marked, under it what it is from ("412 messages, 80 reactions and 31 read receipts"); "Usually quiet 11:05 PM to 7:25 AM, give or take 45 min (21 nights)". Their time and
 Your time slide the same day by the difference. Week shows a row a weekday. The night is the median start and end of
-the gaps of 3 to 20 hours that cover the middle of their quietest six hours, each with its spread (1.4826 × the median
-absolute deviation), said from 7 nights. `GET /api/people/:id/day?tz=<your zone>` answers a `TheirDayView`, in their
+the gaps of 3 to 20 hours that cover the middle of their quietest six hours (skipping gaps substantially overlapped
+by recorded hub downtime, and excluding hub-down hours from per-hour denominators so Wilson intervals stay honest),
+each with its spread (1.4826 × the median absolute deviation), said from 7 nights. `GET /api/people/:id/day?tz=<your zone>` answers a `TheirDayView`, in their
 zone where it is known, else in yours. `PUT /api/people/:id/zone {zone}` sets or clears (`null`) a zone by hand.
 
 **Setting their zone**: the card's globe button (Set time zone, or the zone's city once one is named) opens a world map
@@ -545,7 +549,11 @@ how often they were around in it over the 60 days before (as their usual day abo
 so a message at their bedtime that waited for their morning took them little of their time. Each counts for less the
 older it is (halved every half year) and the less alike the quiet before it was to the quiet before yours (a
 log-normal kernel 1.5 wide: a message mid-conversation goes by the times you wrote mid-conversation). Everyone's answers
-to you over the last year, in plain time, fill in as 4 of theirs. As you wait, the answers sooner than the time gone by
+to you over the last year, in plain time, fill in as 4 of theirs. Unanswered turns whose reply window overlapped
+recorded hub or account observation gaps are down-weighted by their observed coverage (and by first-day coverage on
+unfetchable networks like Signal), pulling `own` smoothly toward everyone's prior instead of teaching false
+non-replies; hub-down hours are also excluded from `rates`, and a waiting open turn subtracts unmonitored downtime when
+history is unfetchable or catch-up is still open. As you wait, the answers sooner than the time gone by
 drop out, so the estimate moves later. Only times and authors are read, never what anyone wrote.
 `GET /api/people/:id/answer` answers a `TheirAnswerView`; the app asks again when the chat's last message changes and
 every 5 minutes while it is open.
