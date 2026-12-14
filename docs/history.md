@@ -136,7 +136,9 @@ place, files and all, and another folds it; its menu is still on a right-click o
 An adapter's `delete` event carries `reason: 'expired'` when a disappearing timer ran out (Signal's and WhatsApp's own
 sweeps), else it is a deletion. When the source keeps that kind, the body and attachments stay; else they are emptied,
 as before. A message you deleted yourself is always emptied: you meant it. A kept message the network sends again
-empty (Matrix sends a redacted event's shell) keeps what was kept.
+empty (Matrix sends a redacted event's shell) keeps what was kept. Deleting a conversation's latest message rewinds
+`conversation.last_message_id` and `conversation.last_message_at` to the newest remaining non-deleted message (so it
+does not steer default send or sidebar previews); expired disappearing messages keep their place.
 
 Files: what the hub keeps is the attachment's address. Signal's adapter removes its downloaded copy of an expired or
 deleted message's files, as Signal clients do, so for Signal the words stay and the files may not open.

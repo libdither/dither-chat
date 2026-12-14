@@ -121,22 +121,50 @@ describe('edits', () => {
 
 describe('deleted and disappeared messages', () => {
   test('a deleted message keeps its words, and says how it went', () => {
+    const prev = say(sig, 'g1', 'still here');
     const id = say(sig, 'g1', 'oops, wrong chat');
+    const cid = hubId('cnv', 'signal', 'g1');
+    expect(store.conversationView(cid)?.lastMessage?.id).toBe(id);
     store.ingest(sig, { t: 'delete', conversation: 'g1', nativeId: `m${n}` });
     const m = msg(id);
     expect(m.deleted).toBe(true);
     expect(m.body).toBe('oops, wrong chat');
     expect(m.gone).toMatchObject({ how: 'deleted', kept: true });
-    // The network sending it again, emptied, keeps what was kept.
-    store.ingest(sig, { t: 'message', message: { nativeId: `m${n}`, conversation: 'g1', author: 'ann', ts: 1, body: '' } });
+    // Deleting the newest message rewinds the conversation's latest message to the previous non-deleted one.
+    expect(store.conversationView(cid)?.lastMessage?.id).toBe(prev);
+    // The network sending it again, emptied, keeps what was kept and does not advance last_message_at back.
+    store.ingest(sig, { t: 'message', message: { nativeId: `m${n}`, conversation: 'g1', author: 'ann', ts: 9_999_999, body: '' } });
     expect(msg(id).body).toBe('oops, wrong chat');
+    expect(store.conversationView(cid)?.lastMessage?.id).toBe(prev);
   });
 
   test('a message whose timer ran out is kept as disappeared', () => {
     const id = say(sig, 'g1', 'this disappears');
+    const cid = hubId('cnv', 'signal', 'g1');
     store.ingest(sig, { t: 'delete', conversation: 'g1', nativeId: `m${n}`, reason: 'expired' });
     expect(msg(id).gone).toMatchObject({ how: 'disappeared', kept: true });
     expect(msg(id).body).toBe('this disappears');
+    expect(store.conversationView(cid)?.lastMessage).toMatchObject({ id, text: 'Message disappeared' });
+  });
+
+  test('importing a deleted message does not leave it as the conversation’s latest message', () => {
+    const cid = hubId('cnv', 'signal', 'g-imp-del');
+    store.importBatch(
+      sig,
+      {
+        conversation: { nativeId: 'g-imp-del', shape: 'direct', participants: ['me', 'ann'] },
+        identities: [],
+        messages: [
+          { nativeId: 'imp-1', conversation: 'g-imp-del', author: 'ann', ts: 5000, body: 'real message' },
+          { nativeId: 'imp-2', conversation: 'g-imp-del', author: 'ann', ts: 9000, body: 'deleted later', gone: { how: 'deleted', at: 9500 } },
+        ],
+      },
+      { sourceSha: 'sha-del', runId: 'run-del', dryRun: false, archiveNew: false, first: true },
+    );
+    expect(store.conversationView(cid)).toMatchObject({
+      lastMessageAt: 5000,
+      lastMessage: { id: hubId('msg', 'signal', 'imp-1'), text: 'real message' },
+    });
   });
 
   test('what you delete yourself is not kept', () => {

@@ -14,12 +14,14 @@ import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra
 import { activityPeopleKept, eraseActivityPeople } from '../surfaces.ts';
 import { deletePlaceMembers } from './members.ts';
 import {
+  isDeletedSql,
   json,
   newestMessages,
   normalizeForCompare,
   PRESENCE_DEVICES,
   PRESENCE_STATES,
   reactionTs,
+  refreshConversationLastMessage,
   SETTABLE,
   sizeless,
   SYSTEM_LEAD,
@@ -83,8 +85,7 @@ export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact
     host.db.query('UPDATE message SET conversation_id = ? WHERE id = ?').run(cid, id);
     host.db.query('UPDATE reply_mark SET conversation_id = ? WHERE message_id = ?').run(cid, id);
     host.db.query('UPDATE saved_message SET conversation_id = ? WHERE message_id = ?').run(cid, id);
-    const last = host.db.query('SELECT id, ts FROM message WHERE conversation_id = ? AND deleted = 0 ORDER BY ts DESC LIMIT 1').get(old.conversation_id) as Row | null;
-    host.db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(last?.id ?? null, last?.ts ?? null, old.conversation_id);
+    refreshConversationLastMessage(host.db, old.conversation_id as string);
     host.dirty.conversations.add(old.conversation_id as string);
     host.journal.movedOut(old.conversation_id as string);
   }
@@ -106,7 +107,8 @@ export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact
   const newForAccount = host.db.query('INSERT OR IGNORE INTO message_seen (message_id, account_id) VALUES (?, ?)').run(id, acc.id).changes > 0;
 
   const conv = host.db.query('SELECT last_message_at, last_message_id, variant FROM conversation WHERE id = ?').get(cid) as Row;
-  if (conv.last_message_at == null || f.ts >= conv.last_message_at) {
+  const isDeleted = !!old?.deleted && old.gone_how !== 'disappeared';
+  if (!isDeleted && (conv.last_message_at == null || f.ts >= conv.last_message_at)) {
     host.db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(id, f.ts, cid);
     if (!live && conv.last_message_id !== id) host.dirty.identities.add(author);
   }
@@ -186,6 +188,7 @@ export function importBatch(
         }
       }
       let newest = 0;
+      let needRefreshLast = false;
       for (const f of b.messages) {
         const mid = hubId('msg', acc.network, f.nativeId);
         const row = host.db
@@ -205,7 +208,10 @@ export function importBatch(
           if (o.dryRun) continue;
           ingestMessage(host, acc, f, false);
           host.db.query('UPDATE message SET imported = 1 WHERE id = ?').run(mid);
-          if (g) host.db.query('UPDATE message SET deleted = 1, gone_how = ?, gone_at = ? WHERE id = ?').run(g.how, g.at ?? null, mid);
+          if (g) {
+            host.db.query('UPDATE message SET deleted = 1, gone_how = ?, gone_at = ? WHERE id = ?').run(g.how, g.at ?? null, mid);
+            if (g.how === 'deleted') needRefreshLast = true;
+          }
           host.db.query('INSERT OR IGNORE INTO import_origin (message_id, source_sha, run_id) VALUES (?, ?, ?)').run(mid, o.sourceSha, o.runId);
           continue;
         }
@@ -230,6 +236,7 @@ export function importBatch(
           if (o.dryRun) continue;
           const how = ownDisappeared ? 'disappeared' : (row.gone_how ?? g?.how ?? 'deleted');
           host.db.query('UPDATE message SET deleted = 1, gone_how = ?, gone_at = COALESCE(gone_at, ?) WHERE id = ?').run(how, g?.at ?? null, mid);
+          if (!row.deleted && how === 'deleted') needRefreshLast = true;
           if (!row.body && f.body) host.db.query('UPDATE message SET body = ? WHERE id = ?').run(f.body, mid);
           if (!row.atts && f.attachments?.length) insertAttachments(host, acc, mid, f.nativeId, f.attachments);
           host.dirty.messages.set(mid, false);
@@ -285,6 +292,12 @@ export function importBatch(
         host.db
           .query(`UPDATE vantage SET last_read_ts = MAX(COALESCE(last_read_ts, 0), ?), unread = 0, mentions = 0, wildcards = 0 WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`)
           .run(newest, acc.id, cid);
+      }
+      if (needRefreshLast) {
+        const conv = host.db.query('SELECT last_message_id FROM conversation WHERE id = ?').get(cid) as Row | null;
+        if (conv?.last_message_id && host.db.query(`SELECT 1 FROM message WHERE id = ? AND ${isDeletedSql()}`).get(conv.last_message_id)) {
+          refreshConversationLastMessage(host.db, cid);
+        }
       }
       host.dirty.conversations.add(cid);
     })
@@ -350,6 +363,12 @@ export function undoImport(host: StoreHost, sourceSha: string): { removed: numbe
         host.db.query('DELETE FROM message WHERE id = ?').run(r.message_id);
         touchedConvs.push(r.conversation_id as string);
         removed++;
+      }
+      for (const cid of new Set(touchedConvs)) {
+        const conv = host.db.query('SELECT last_message_id FROM conversation WHERE id = ?').get(cid) as Row | null;
+        if (conv?.last_message_id && !host.db.query('SELECT 1 FROM message WHERE id = ?').get(conv.last_message_id)) {
+          refreshConversationLastMessage(host.db, cid);
+        }
       }
       host.db.query('DELETE FROM import_origin WHERE source_sha = ?').run(sourceSha);
       host.db.query('DELETE FROM import_conflict WHERE source_sha = ?').run(sourceSha);
@@ -506,13 +525,19 @@ export function messageEvent(host: StoreHost, messageId: string, kind: P.Message
 }
 
 export function goneMessage(host: StoreHost, acc: AccountRow, id: string, how: 'deleted' | 'disappeared'): void {
-  const m = host.db.query('SELECT conversation_id, author_id, deleted FROM message WHERE id = ?').get(id) as Row | null;
+  const m = host.db.query('SELECT conversation_id, author_id, deleted, ts FROM message WHERE id = ?').get(id) as Row | null;
   if (!m || m.deleted) return;
   const keep = host.keeps(how === 'disappeared' ? 'disappearing' : 'deleted', acc) && !(how === 'deleted' && host.isSelf(m.author_id));
   if (keep) host.db.query('UPDATE message SET deleted = 1, gone_how = ?, gone_at = ? WHERE id = ?').run(how, Date.now(), id);
   else {
     host.db.query(`UPDATE message SET deleted = 1, body = '', gone_how = ?, gone_at = ? WHERE id = ?`).run(how, Date.now(), id);
     host.db.query('DELETE FROM attachment WHERE message_id = ?').run(id);
+  }
+  if (how === 'deleted') {
+    const conv = host.db.query('SELECT last_message_id, last_message_at FROM conversation WHERE id = ?').get(m.conversation_id) as Row | null;
+    if (conv && (conv.last_message_id === id || (conv.last_message_id == null && conv.last_message_at === m.ts))) {
+      refreshConversationLastMessage(host.db, m.conversation_id as string);
+    }
   }
   host.dirty.messages.set(id, true);
   host.dirty.conversations.add(m.conversation_id as string);

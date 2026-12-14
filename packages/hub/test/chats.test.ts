@@ -126,6 +126,142 @@ describe('routes', () => {
     expect((await call('GET', '/api/chats/person:per_nobody')).status).toBe(404);
     expect((await call('GET', '/api/chats/cnv_nothing')).status).toBe(404);
   });
+
+  test('deleting the latest message on one platform falls back to the platform with the latest non-deleted message', async () => {
+    const d2 = mkdtempSync(join(tmpdir(), 'dither-chats-del-'));
+    let h2: HubServer | null = null;
+    try {
+      const s2 = new Store(join(d2, 'hub.sqlite'), mediaSigner('s'));
+      s2.setRetention({ ...s2.retention(), adversarial: true, deleted: true, disappearing: true });
+      const sent2: { account: string; cmd: any }[] = [];
+      const sup2 = {
+        authorize: () => null,
+        online: () => true,
+        command: async (account: string, cmd: any) => {
+          sent2.push({ account, cmd });
+          return { nativeId: `n${sent2.length}` };
+        },
+      } as any;
+      h2 = new HubServer(s2, sup2, new Triage(s2), { port: 0, hostname: '127.0.0.1', dataDir: d2, webDist: d2, open: true, secret: 's' });
+      const base = `http://127.0.0.1:${h2.start().port}`;
+      const req = async <T = any>(method: string, path: string, body?: unknown) => {
+        const res = await fetch(base + path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+        return { status: res.status, json: (await res.json().catch(() => null)) as T };
+      };
+      const mkAcc = (network: 'discord' | 'signal', label: string, self: string) => {
+        const a = s2.createAccount({ network, label, color: '#000', adapter: network });
+        s2.ingest(a, { t: 'hello', network, version: '1', capabilities: ['send', 'markRead'] as any });
+        s2.ingest(a, { t: 'status', status: 'online', self: { nativeId: self, isSelf: true, displayName: label } });
+        return s2.account(a.id)!;
+      };
+      const dc1 = mkAcc('discord', 'dc-main', 'me-dc1');
+      const dc2 = mkAcc('discord', 'dc-alt', 'me-dc2');
+      const sg = mkAcc('signal', 'sg', 'me-sg');
+
+      s2.ingest(dc1, { t: 'identity', identity: { nativeId: 'peer-dc', handle: 'peer.dc', displayName: 'Peer' } });
+      s2.ingest(sg, { t: 'identity', identity: { nativeId: 'peer-sg', handle: '+15550101', displayName: 'Peer' } });
+      s2.ingest(dc1, { t: 'conversation', conversation: { nativeId: 'dm-dc', shape: 'direct', participants: ['peer-dc', 'me-dc1'] } });
+      s2.ingest(sg, { t: 'conversation', conversation: { nativeId: 'dm-sg', shape: 'direct', participants: ['peer-sg', 'me-sg'] } });
+      const pDc = s2.one<{ person_id: string }>('SELECT person_id FROM identity WHERE id = ?', idn('discord', 'peer-dc'))!.person_id;
+      const pSg = s2.one<{ person_id: string }>('SELECT person_id FROM identity WHERE id = ?', idn('signal', 'peer-sg'))!.person_id;
+      s2.mergePersons(pDc, pSg);
+
+      const say = (a: AccountRow, conversation: string, nativeId: string, author: string, ts: number, body: string) =>
+        s2.ingest(a, { t: 'message', message: { nativeId, conversation, author, ts, body }, live: true });
+
+      // Older Discord message at 500, Signal message at 1000, newer Discord message at 2000.
+      say(dc1, 'dm-dc', 'dc-old', 'peer-dc', 500, 'older on discord');
+      say(sg, 'dm-sg', 'sg-1', 'peer-sg', 1000, 'latest on signal');
+      say(dc1, 'dm-dc', 'dc-del', 'peer-dc', 2000, 'accidentally sent file');
+      s2.flush();
+
+      const dcConv = cnv('discord', 'dm-dc');
+      const sgConv = cnv('signal', 'dm-sg');
+      expect((await req<P.ChatView>('GET', `/api/chats/person:${pDc}`)).json.route).toEqual({ conversationId: dcConv, accountId: dc1.id, why: 'latest' });
+
+      // Peer deletes the 2000 Discord message (even with adversarial retention keeping its body):
+      // Discord rewinds to 500, and default send returns to Signal (1000).
+      s2.ingest(dc1, { t: 'delete', conversation: 'dm-dc', nativeId: 'dc-del' });
+      const evs = s2.flush();
+      expect(evs.some((e) => e.t === 'conversation' && e.conversation.id === dcConv && e.conversation.lastMessageAt === 500)).toBe(true);
+      expect(s2.conversationView(dcConv)).toMatchObject({ lastMessageAt: 500, lastMessage: { id: hubId('msg', 'discord', 'dc-old'), text: 'older on discord' } });
+
+      const afterDel = (await req<P.ChatView>('GET', `/api/chats/person:${pDc}`)).json;
+      expect(afterDel.routes.map((r) => [r.conversationId, r.lastTs])).toEqual([
+        [sgConv, 1000],
+        [dcConv, 500],
+      ]);
+      expect(afterDel.route).toEqual({ conversationId: sgConv, accountId: sg.id, why: 'latest' });
+      await req('POST', `/api/chats/person:${pDc}/messages`, { body: 'reply' });
+      expect(sent2.at(-1)).toMatchObject({ account: sg.id, cmd: { conversation: 'dm-sg', body: 'reply' } });
+
+      // Re-ingesting the deleted message shell or a stale ConversationFact.lastMessageAt must not bump Discord back.
+      s2.ingest(dc1, { t: 'message', message: { nativeId: 'dc-del', conversation: 'dm-dc', author: 'peer-dc', ts: 2000, body: '' } });
+      s2.ingest(dc1, { t: 'conversation', conversation: { nativeId: 'dm-dc', shape: 'direct', participants: ['peer-dc', 'me-dc1'], lastMessageAt: 2000 } });
+      expect(s2.conversationView(dcConv)?.lastMessageAt).toBe(500);
+      expect((await req<P.ChatView>('GET', `/api/chats/person:${pDc}`)).json.route?.conversationId).toBe(sgConv);
+
+      // Deleting the only remaining message on Discord rewinds lastMessageAt/lastMessage to null.
+      s2.ingest(dc1, { t: 'delete', conversation: 'dm-dc', nativeId: 'dc-old' });
+      expect(s2.conversationView(dcConv)).toMatchObject({ lastMessageAt: null, lastMessage: null });
+
+      // A deleted message on another route does not supersede a chosen route once deleted.
+      s2.db.query('INSERT INTO chat_route (chat_id, conversation_id, account_id, set_at) VALUES (?, ?, ?, 1500)').run(`person:${pDc}`, sgConv, sg.id);
+      say(dc1, 'dm-dc', 'dc-temp', 'peer-dc', 2500, 'oops');
+      expect((await req<P.ChatView>('GET', `/api/chats/person:${pDc}`)).json.route).toEqual({ conversationId: dcConv, accountId: dc1.id, why: 'latest' });
+      s2.ingest(dc1, { t: 'delete', conversation: 'dm-dc', nativeId: 'dc-temp' });
+      expect((await req<P.ChatView>('GET', `/api/chats/person:${pDc}`)).json.route).toEqual({ conversationId: sgConv, accountId: sg.id, why: 'chosen', at: 1500 });
+      s2.db.query('DELETE FROM chat_route WHERE chat_id = ?').run(`person:${pDc}`);
+
+      // Disappearing messages whose timer expired keep their place so disappearing-timer chats stay the default route.
+      say(sg, 'dm-sg', 'sg-exp', 'peer-sg', 3000, 'vanishes later');
+      s2.ingest(sg, { t: 'delete', conversation: 'dm-sg', nativeId: 'sg-exp', reason: 'expired' });
+      expect(s2.conversationView(sgConv)).toMatchObject({ lastMessageAt: 3000, lastMessage: { text: 'Message disappeared' } });
+      expect((await req<P.ChatView>('GET', `/api/chats/person:${pDc}`)).json.route).toEqual({ conversationId: sgConv, accountId: sg.id, why: 'latest' });
+
+      // Multi-account conversation: deleting your latest message from alt falls back to main's last non-deleted message.
+      s2.ingest(dc1, { t: 'conversation', conversation: { nativeId: 'grp-both', shape: 'group', name: 'Both', participants: ['me-dc1', 'me-dc2', 'peer-dc'] } });
+      s2.ingest(dc2, { t: 'conversation', conversation: { nativeId: 'grp-both', shape: 'group', name: 'Both', participants: ['me-dc1', 'me-dc2', 'peer-dc'] } });
+      say(dc1, 'grp-both', 'g-1', 'me-dc1', 1000, 'from main');
+      say(dc2, 'grp-both', 'g-2', 'me-dc2', 2000, 'from alt');
+      const grpConv = cnv('discord', 'grp-both');
+      expect((await req<P.ChatView>('GET', `/api/chats/${grpConv}`)).json.route?.accountId).toBe(dc2.id);
+      s2.ingest(dc2, { t: 'delete', conversation: 'grp-both', nativeId: 'g-2' });
+      expect((await req<P.ChatView>('GET', `/api/chats/${grpConv}`)).json.route?.accountId).toBe(dc1.id);
+
+      // Startup migration repairs pre-fix conversations whose last_message_id pointed to a deleted message,
+      // leaves disappeared ones intact, and records repaired conversations in the sync journal.
+      say(dc1, 'dm-dc', 'dc-mig-1', 'peer-dc', 400, 'kept');
+      say(dc1, 'dm-dc', 'dc-mig-2', 'peer-dc', 4000, 'deleted before fix');
+      const delMigId = hubId('msg', 'discord', 'dc-mig-2');
+      s2.db.query(`UPDATE message SET deleted = 1, gone_how = 'deleted' WHERE id = ?`).run(delMigId);
+      s2.db.query('UPDATE conversation SET last_message_id = ?, last_message_at = 4000 WHERE id = ?').run(delMigId, dcConv);
+      s2.ingest(dc1, { t: 'conversation', conversation: { nativeId: 'dm-only-del', shape: 'direct', participants: ['peer-dc', 'me-dc1'] } });
+      say(dc1, 'dm-only-del', 'dc-only-1', 'peer-dc', 4500, 'legacy deleted');
+      const onlyDelId = hubId('msg', 'discord', 'dc-only-1');
+      const onlyDelConv = cnv('discord', 'dm-only-del');
+      s2.db.query('UPDATE message SET deleted = 1, gone_how = NULL WHERE id = ?').run(onlyDelId);
+      s2.db.query('UPDATE conversation SET last_message_id = ?, last_message_at = 4500 WHERE id = ?').run(onlyDelId, onlyDelConv);
+      s2.db.query(`DELETE FROM meta WHERE key = 'last_message_non_deleted'`).run();
+      s2.flush();
+      const seqBefore = s2.journal.seq;
+      s2.journal.close();
+      h2.stop();
+      h2 = null;
+      s2.db.close();
+
+      const s3 = new Store(join(d2, 'hub.sqlite'), mediaSigner('s'));
+      expect(s3.conversationView(dcConv)).toMatchObject({ lastMessageAt: 400, lastMessage: { id: hubId('msg', 'discord', 'dc-mig-1') } });
+      expect(s3.conversationView(onlyDelConv)).toMatchObject({ lastMessageAt: null, lastMessage: null });
+      expect(s3.conversationView(sgConv)).toMatchObject({ lastMessageAt: 3000 });
+      const synced = s3.journal.since(seqBefore).filter((r) => r.kind === 'conversation').map((r) => r.id).sort();
+      expect(synced).toEqual([dcConv, onlyDelConv].sort());
+      s3.db.close();
+    } finally {
+      h2?.stop();
+      rmSync(d2, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('messages', () => {

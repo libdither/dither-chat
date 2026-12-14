@@ -16,6 +16,28 @@ import type { ValueDecision } from '../value.ts';
 
 export type Row = Record<string, any>;
 
+/**
+ * Message predicates for conversation recency and default route selection:
+ * explicitly deleted messages (including legacy rows with NULL gone_how) do not count,
+ * while expired disappearing messages keep their place. Uses `IS` / `IS NOT` to stay two-valued when `gone_how` is NULL.
+ */
+export const notDeletedSql = (alias = ''): string => {
+  const p = alias ? `${alias}.` : '';
+  return `(${p}deleted = 0 OR ${p}gone_how IS 'disappeared')`;
+};
+export const isDeletedSql = (alias = ''): string => {
+  const p = alias ? `${alias}.` : '';
+  return `(${p}deleted = 1 AND ${p}gone_how IS NOT 'disappeared')`;
+};
+
+/** Recompute a conversation's latest message, ignoring explicitly deleted messages. */
+export function refreshConversationLastMessage(db: Database, conversationId: string): void {
+  const last = db
+    .query(`SELECT id, ts FROM message WHERE conversation_id = ? AND ${notDeletedSql()} ORDER BY ts DESC, rowid DESC LIMIT 1`)
+    .get(conversationId) as Row | null;
+  db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(last?.id ?? null, last?.ts ?? null, conversationId);
+}
+
 /** Merge the head of each ordered index range, keeping at most one page between ranges.
  * An IN over the same keys makes SQLite sort their entire history before the LIMIT. */
 export function newestMessages(keys: string[], limit: number, read: (key: string) => Row[]): Row[] {

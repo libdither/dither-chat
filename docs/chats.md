@@ -38,7 +38,13 @@ Routes are listed newest first. A message without a route goes through the chat'
 
 1. the route you chose (`chat_route`), while the chat still has it and no message has come on another of its routes
    since you chose it;
-2. otherwise, the conversation of the latest message, through the account that last sent there.
+2. otherwise, the conversation of the latest non-deleted message, through the account that last sent a non-deleted
+   message there.
+
+Deleted messages do not count as a route's latest message: deleting a conversation's latest message rewinds its
+`last_message_id` and `last_message_at` to the newest remaining non-deleted message (so a deleted message never pulls
+default send onto that platform or supersedes a route choice). Disappearing messages whose timer ran out keep their
+place, since the conversation itself was active there.
 
 A choice is for the conversation as it stood: switched to Discord, and they have written on Signal since, the chat
 sends through Signal again. The page's own picks below give way by the same rule (`pickHolds` in `chatroutes.ts`),
