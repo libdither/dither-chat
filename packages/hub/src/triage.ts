@@ -29,6 +29,7 @@ import { alertBar, emptyModel, judgedAlert, THRESHOLDS, UNJUDGED, words, type Fa
 import { InteractionLog } from './interact.ts';
 import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, wantPrior, type Participation } from './loudness.ts';
 import { isValueLive, scoreValue, valueLoudness, valueReasons } from './value.ts';
+import { observedFraction, readEffectiveGaps } from './downtime.ts';
 import type { GraphPriors } from './graph-priors.ts';
 import type { Hindsight } from './hindsight.ts';
 import { bondAt, bondScale, groupBondAt } from './bonds.ts';
@@ -483,6 +484,10 @@ export class Triage {
     const wantZ = Math.log(outWant / (1 - outWant));
     const learnedWantLog = Math.max(-1.0, Math.min(0.8, (wantZ - wantZ0) * 0.45));
     const combinedExplicitLog = (post && post.n > 0 ? post.mean : 0) + learnedWantLog;
+    const gapWindow = 7 * 86_400_000;
+    const vantageAccs = this.store.vantageAccounts('conversation', m.conversation_id);
+    const recentGaps = readEffectiveGaps(this.store.db, vantageAccs, now - gapWindow, now, { includeOngoingAt: now });
+    const observationGapFrac = recentGaps.length ? 1 - observedFraction(recentGaps, now - gapWindow, now) : 0;
     const valInput = {
       facts: f,
       part,
@@ -507,6 +512,7 @@ export class Triage {
       recentSpeakers,
       ...(this.hindsight ? { neighborLogMult: this.hindsight.neighborLogMult } : {}),
       ...(Math.abs(combinedExplicitLog) >= 1e-4 ? { explicitLogMult: combinedExplicitLog } : {}),
+      ...(observationGapFrac >= 0.05 ? { observationGapFrac } : {}),
       ...(d.forced ? { rule: 'always' as const } : f.cap ? { rule: 'list' as const } : {}),
       silently,
     };

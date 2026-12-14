@@ -120,8 +120,12 @@ Rules that keep it honest and small:
   is what the network's own app shows next to their name to anyone who can see it, so a status dot learns nothing the
   app would not show. What the switch guards is the record of when someone was around, which no network's app keeps.
   Your own presence is never a dot. The newest row is how they are now, so a
-  change is anything else: the same heard from a second account, or again after a restart, is nothing new. The first
-  heard is a row from nothing. Changes straight back are kept (going back is the story).
+  change is anything else: the same heard from a second account is nothing new, except after a recorded
+  `observation_gap` (hub outage or that account offline for 2+ minutes), when the first fresh observation writes a
+  re-confirmation row so presence history knows monitoring resumed. The first
+  heard is a row from nothing. Changes straight back are kept (going back is the story). Across any `observation_gap`
+  where the hub or every observing account was down, carried-forward presence breaks to unknown until a fresh change
+  arrives (`activitychart.ts`, `downtime.ts`).
 - Statuses keep each person's newest 100, presence each identity's newest 1000; strangers (identities with no person) keep their newest 20 names and pictures.
 - The first change log (text values, edits mixed in) is migrated on start: values to JSON, edits into
   `message_event`.

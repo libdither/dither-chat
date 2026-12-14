@@ -134,11 +134,15 @@ export function endorsedMultiplier(
     senderOpenRate?: number;
     noticeUrgency?: 'high' | 'normal' | 'low';
     spoofed?: boolean;
+    /** Fraction (0..1) of the recent observation window obscured by hub/account downtime; dampens passive noise & negative suppression. */
+    observationGapFrac?: number;
   } = {},
 ): number {
   let m0: number;
   const lift = Math.max(0, Math.min(1, opts.contentLift ?? 0));
   const openRate = Math.max(0, Math.min(1, opts.senderOpenRate ?? 0));
+  const gapFrac = Math.max(0, Math.min(1, opts.observationGapFrac ?? 0));
+  const noiseDiscount = 1 - 0.6 * gapFrac;
 
   if (facts.shape === 'mail') {
     const read = part.read ?? 0;
@@ -188,7 +192,7 @@ export function endorsedMultiplier(
     const share = part.share ?? 0;
     const read = part.read ?? 0;
     const engaged = Math.min(1, Math.max(share * 3, read));
-    const noise = chatter * (1 - engaged);
+    const noise = chatter * (1 - engaged) * noiseDiscount;
     const bond = facts.authorBond ?? (facts.known ? 0.3 : 0.15);
 
     if (facts.shape === 'direct') {
@@ -227,7 +231,9 @@ export function endorsedMultiplier(
     logM = smoothOverNeighbors(opts.priors, opts.authorKey, opts.neighborLogMult, logM, 2.0).value;
   }
   if (opts.explicitLogMult !== undefined) {
-    logM = Math.max(Math.log(0.05), Math.min(Math.log(2.5), logM + opts.explicitLogMult));
+    // Under monitoring gaps, dampen negative suppression conservatively so unmonitored silence does not over-suppress.
+    const effExplicit = opts.explicitLogMult < 0 && gapFrac > 0 ? opts.explicitLogMult * (1 - 0.5 * gapFrac) : opts.explicitLogMult;
+    logM = Math.max(Math.log(0.05), Math.min(Math.log(2.5), logM + effExplicit));
   }
   return round3(Math.max(0.05, Math.min(2.5, Math.exp(logM))));
 }
@@ -272,6 +278,8 @@ interface ValueInput {
   noticeUrgency?: 'high' | 'normal' | 'low';
   /** Spoof warning on mail: suppresses sound alerts and discounts multiplier. */
   spoofed?: boolean;
+  /** Fraction (0..1) of the recent observation window lost to hub/account downtime. */
+  observationGapFrac?: number;
 }
 
 /**
@@ -365,6 +373,7 @@ export function scoreValue(input: ValueInput): ValueDecision {
     senderOpenRate: input.senderOpenRate,
     noticeUrgency: input.noticeUrgency,
     spoofed: input.spoofed,
+    observationGapFrac: input.observationGapFrac,
   });
 
   // Effective independence: DMs and direct mentions/replies are always independent (1.0);
@@ -418,10 +427,12 @@ export function scoreValue(input: ValueInput): ValueDecision {
   // Interruption cost = context switch paid at current lambda + deferral premium on work that could wait for a break.
   const interruptCostMin = price.lambda * price.switchMin + Math.max(0, price.lambda - 1) * Math.min(estMin, MAX_DEFER_MIN);
 
-  // Shade clutter cost rises sharply for high-chatter unengaged bursts so noisy groups settle into Inbox/Unread.
+  // Shade clutter cost rises sharply for high-chatter unengaged bursts so noisy groups settle into Inbox/Unread,
+  // discounted when recent observation gaps mean engagement could not be monitored.
   const chatter = input.part.chatter ?? input.facts.chatter ?? 0;
   const engaged = Math.min(1, Math.max((input.part.share ?? 0) * 3, input.part.read ?? 0));
-  const shadeCost = directToYou || activeThread ? SHADE_COST_MIN : SHADE_COST_MIN * (1 + 2.5 * chatter * (1 - engaged));
+  const gapDiscount = 1 - 0.6 * Math.max(0, Math.min(1, input.observationGapFrac ?? 0));
+  const shadeCost = directToYou || activeThread ? SHADE_COST_MIN : SHADE_COST_MIN * (1 + 2.5 * chatter * (1 - engaged) * gapDiscount);
 
   let band: P.LoudBand;
   if (input.rule === 'always') {

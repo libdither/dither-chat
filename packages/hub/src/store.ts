@@ -81,7 +81,7 @@ export {
  * migration steps (mail/store.ts) count here too, when no mail schema file changes with them.
  * Kept here with `mailSchemaText()` so `packages/deploy`'s `hubSchemaSig` stays in sync with `Store`.
  */
-const MIGRATIONS = 11;
+const MIGRATIONS = 12;
 
 /** mail/schema*.sql as MailStore runs them (mail/store.ts mailSchemas), read here without importing mail's store. */
 function mailSchemaText(): string {

@@ -18,6 +18,7 @@ import type * as P from '@dither-chat/protocol';
 import { decayed } from '@dither-chat/protocol';
 import { emptyTally, foldMessage, freshState, PIN_FOR, scoreConversation, sumTallies, voteDirection, votesAt, type ConvState, type ScoreInput, type Scored, type Tally } from './attention.ts';
 import { bondAt, chatBondAt, mergeBonds } from './bonds.ts';
+import { observedFraction, overlapMs, readHubGaps, type Interval } from './downtime.ts';
 import { HORIZON, mailRankFeatures, rankFeatures, type MailFacts, type Moment, type Opened } from './rank.ts';
 import { MAIL_DIRECT_TO_MAX, MAIL_INBOX, MAIL_WINDOW } from './mail/attention.ts';
 import type { Triage } from './triage.ts';
@@ -123,6 +124,8 @@ export interface World {
   /** With mail: the person behind each email address, and each person's closeness by month (`bondAt`). */
   personOf?: Map<string, string>;
   bonds?: Map<string, number[]>;
+  /** Hub-wide observation gaps overlapping the world's span, so outages do not create false-negative training labels. */
+  gaps?: Interval[];
 }
 
 /** Where you had been by `t`: per usage key, decayed seconds and visits and when you were last there. */
@@ -177,6 +180,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
     if (!level && x.level) level = x.level;
   }
   const turn = c.state.turn?.addressed != null ? c.state.turn : null;
+  const downtimeMs = turn && w.gaps?.length ? overlapMs(w.gaps, turn.addressed!, t) : 0;
   const W = MAIL_INBOX;
   const last = c.lastMessageAt ?? 0;
   const listed = (unread > 0 && t - last <= W.unread) || (!!turn && t - turn.addressed! <= W.owed) || t - last <= W.recent || (there !== null && t - there <= W.opened);
@@ -219,6 +223,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
       owedTable: w.mailOwedTable ?? DEFAULT_MAIL_OWED_TABLE,
       needsModel: null,
       turnMessages: null,
+      ...(downtimeMs > 0 ? { downtimeMs } : {}),
     },
   };
 }
@@ -258,6 +263,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
     }
     if (!c.listed && ((!mentions && !pushedUnread) || c.muted)) continue;
     const turn = c.state.turn?.addressed != null ? c.state.turn : null;
+    const downtimeMs = turn && w.gaps?.length ? overlapMs(w.gaps, turn.addressed!, t) : 0;
     const author = turn?.authorKey ? sumTallies([...(w.tallies.get(turn.authorKey)?.values() ?? [])], t) : null;
     const bond = chatBondAt(c.shape, c.peers, w.bonds, t);
     out.push({
@@ -287,6 +293,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
         owedTable: w.owedTable ?? null,
         needsModel: w.needsModel ?? null,
         turnMessages: turn ? c.turnFacts : null,
+        ...(downtimeMs > 0 ? { downtimeMs } : {}),
       },
     });
   }
@@ -403,7 +410,8 @@ export function loadWorld(db: Database, mutedOf: (id: string, shape: string) => 
     if (!convs.has(r.cid)) continue;
     votes.set(r.cid, [...(votes.get(r.cid) ?? []), { at: r.at, dir: voteDirection(r.decision, r.feedback) }]);
   }
-  return { convs, stays, logStart: stays[0]?.start ?? Infinity, tallies: new Map(), self, selfPerson, votes, ...(bonds ? { bonds } : {}), ...(mail ?? {}) };
+  const gaps = readHubGaps(db, Math.max(0, since), Number.MAX_SAFE_INTEGER);
+  return { convs, stays, logStart: stays[0]?.start ?? Infinity, tallies: new Map(), self, selfPerson, votes, ...(bonds ? { bonds } : {}), ...(gaps.length ? { gaps } : {}), ...(mail ?? {}) };
 }
 
 /** What loadWorld can be asked for besides chats. */
@@ -693,20 +701,35 @@ export function sample(seen: Seen[], opened: Map<string, unknown>, t: number): {
 /**
  * One open as a training moment: the sampled candidates' features, opened within the horizon or not. Null if the
  * inbox did not list it. The replay builds them with a longer `horizon` to try shorter ones (fitRank's `horizon`).
+ *
+ * When hub downtime overlapped [t, t + horizon], un-opened rows are down-weighted by the observed fraction of the
+ * horizon (and censored below 5% coverage) so outages neither teach false-negative open labels nor falsely tighten
+ * Laplace posterior uncertainty (`cov`).
  */
 export function momentOf(w: World, stay: Stay, t: number, seen = seenAt(w, t), horizon = HORIZON): Moment | null {
   if (!stay.targets.some((id) => seen.some((s) => s.conv.id === id))) return null;
   const opened = openedAfter(w.stays, t, horizon);
   const scored = new Map(seen.map((s) => [s.conv.id, scoreConversation(s.input)]));
   const pos = positions(seen, scored);
-  return {
-    at: t,
-    rows: sample(seen, opened, t).map(({ seen: s, weight }) => {
-      const chosen = stay.targets.includes(s.conv.id);
-      const sc = scored.get(s.conv.id)!;
-      return { x: s.mail ? mailRankFeatures(s.input, sc, s.mail) : rankFeatures(s.input, sc, s.bond ?? 0), weight, mail: !!s.mail, open: opened.get(s.conv.id) ?? null, chosen, sent: chosen ? stay.sent > 0 : undefined, pos: pos.get(s.conv.id) };
-    }),
-  };
+  const obs = w.gaps?.length ? observedFraction(w.gaps, t, t + horizon) : 1;
+  const rows: Moment['rows'] = [];
+  for (const { seen: s, weight } of sample(seen, opened, t)) {
+    const open = opened.get(s.conv.id) ?? null;
+    if (!open && obs < 0.05) continue;
+    const effWeight = open ? weight : weight * obs;
+    const chosen = stay.targets.includes(s.conv.id);
+    const sc = scored.get(s.conv.id)!;
+    rows.push({
+      x: s.mail ? mailRankFeatures(s.input, sc, s.mail) : rankFeatures(s.input, sc, s.bond ?? 0),
+      weight: effWeight,
+      mail: !!s.mail,
+      open,
+      chosen,
+      sent: chosen ? stay.sent > 0 : undefined,
+      pos: pos.get(s.conv.id),
+    });
+  }
+  return rows.length ? { at: t, rows } : null;
 }
 
 /**

@@ -73,7 +73,10 @@ independence (`n_eff`). Desk-softened sounds preserve `deskToast` (phone stays s
 Chat worth is estimated passively from proactive opens, two-way reply share, social closeness bonds, peer-graph
 neighbors, and explicit rules/marks (`GET /api/attention/worth/:id`), with zero inbox nagging: the chat top bar shows
 the estimated multiplier (`1.2×`, with a subtle `?` only when passive evidence is genuinely ambiguous) and opens a
-breakdown where you can optionally rate once to cut uncertainty. Holding `Shift` in a timeline reveals per-message
+breakdown where you can optionally rate once to cut uncertainty. When recorded `observation_gap` downtime (`downtime.ts`)
+obscures a substantial share of the recent window, `hindsight.ts` discounts passive non-engagement signals, preserves
+wider posterior variance, and adds a *Monitoring gap* factor, while `value.ts` dampens chatter-noise penalties and
+negative suppression so unmonitored periods do not silently suppress notifications. Holding `Shift` in a timeline reveals per-message
 interest/triage indicators, groups and channels have a header toggle to fold contiguous runs of quieter messages
 (re-using the soft-veil accordion), and raw unread numbers default to quiet dots + `~Nm` time (configurable in Settings
 → Appearance → *Unread badges*). Compare live vs legacy loudness with

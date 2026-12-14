@@ -9,6 +9,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import type { Database } from 'bun:sqlite';
+import { inAnyInterval, mergeIntervals, readEffectiveGaps, type Interval } from './downtime.ts';
 
 export const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -152,19 +153,43 @@ function hourOf(pieces: Piece[], r: LocalRange, t: number): number | null {
 const PRIORITY: Record<P.PresenceState, number> = { online: 3, dnd: 2, idle: 1, offline: 0 };
 const STATE_INDEX: Record<P.PresenceState, number> = { online: 0, idle: 1, dnd: 2, offline: 3 };
 
-/** One identity's presence: the state when the range starts (null: not known), then each change in it. */
+/** One identity's presence: the state when the range starts (null: not known), then each change in it, plus optional observation gaps. */
 interface PresenceInput {
   before: P.PresenceState | null;
+  /** When `before` was observed; if a gap occurred between `beforeAt` and `from`, `before` is cleared to unknown. */
+  beforeAt?: number | null;
   changes: { at: number; state: P.PresenceState }[];
+  /** Unmonitored stretches (hub or all observing accounts down): carried-forward state resets to unknown across them. */
+  gaps?: readonly Interval[];
 }
 
 /**
  * Presence merged across someone's identities over [from, to): at each moment the most present state any of them
- * shows (online, then do not disturb, then idle, then offline). Stretches where none is known are left out.
+ * shows (online, then do not disturb, then idle, then offline). Stretches where none is known — including across
+ * observation gaps where the hub or observing accounts were down — are left out.
  */
 export function mergePresence(ids: PresenceInput[], from: number, to: number): { from: number; to: number; state: P.PresenceState }[] {
-  const now: (P.PresenceState | null)[] = ids.map((i) => i.before);
-  const events = ids.flatMap((i, k) => i.changes.filter((c) => c.at >= from && c.at < to).map((c) => ({ ...c, k }))).sort((a, b) => a.at - b.at);
+  const now: (P.PresenceState | null)[] = [];
+  const events: { at: number; state: P.PresenceState | null; k: number }[] = [];
+  for (let k = 0; k < ids.length; k++) {
+    const i = ids[k];
+    const gaps = i.gaps?.length ? mergeIntervals(i.gaps) : [];
+    let init = i.before;
+    if (init !== null && gaps.length) {
+      if (inAnyInterval(gaps, from)) init = null;
+      else if (i.beforeAt != null && gaps.some((g) => g.from >= i.beforeAt! && g.from < from)) init = null;
+    }
+    now.push(init);
+    for (const c of i.changes) {
+      if (c.at < from || c.at >= to) continue;
+      if (gaps.length && inAnyInterval(gaps, c.at)) continue;
+      events.push({ at: c.at, state: c.state, k });
+    }
+    for (const g of gaps) {
+      if (g.from >= from && g.from < to) events.push({ at: g.from, state: null, k });
+    }
+  }
+  events.sort((a, b) => a.at - b.at || (a.state === null ? -1 : b.state === null ? 1 : 0));
   const merged = () => now.reduce<P.PresenceState | null>((best, s) => (s && (!best || PRIORITY[s] > PRIORITY[best]) ? s : best), null);
   const out: { from: number; to: number; state: P.PresenceState }[] = [];
   let t = from;
@@ -328,8 +353,39 @@ export function activityChart(db: Database, x: ChartInput): P.ActivityChartView 
   };
 
   if (x.presence && x.ids.length) {
-    const lastBefore = db.query(`SELECT new FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND field = 'presence' AND at < ? ORDER BY at DESC, id DESC LIMIT 1`);
-    const inRange = db.query(`SELECT new, at FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND field = 'presence' AND at >= ? AND at < ? ORDER BY at, id`);
+    const lastBefore = db.query(`SELECT new, at, account_id FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND field = 'presence' AND at < ? ORDER BY at DESC, id DESC LIMIT 1`);
+    const inRange = db.query(`SELECT new, at, account_id FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND field = 'presence' AND at >= ? AND at < ? ORDER BY at, id`);
+    const idMetaQ = db.query(`SELECT network, seen_via FROM identity WHERE id = ?`);
+    const enabledNetQ = db.query(`SELECT id FROM account WHERE network = ? AND enabled = 1`);
+    const convObsQ = db.query(
+      `SELECT DISTINCT v.account_id AS id
+       FROM participant p JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = p.conversation_id
+       WHERE p.identity_id = ?`,
+    );
+    const spaceObsQ = db.query(
+      `SELECT DISTINCT v.account_id AS id
+       FROM membership m JOIN vantage v ON v.target_kind = 'space' AND v.target_id = m.space_id
+       WHERE m.identity_id = ?`,
+    );
+    const enabledByNet = new Map<string, Set<string>>();
+    const enabledFor = (net: string) => {
+      let s = enabledByNet.get(net);
+      if (!s) {
+        s = new Set((enabledNetQ.all(net) as { id: string }[]).map((row) => row.id));
+        enabledByNet.set(net, s);
+      }
+      return s;
+    };
+    const observingAccounts = (id: string, loggedAccounts: Iterable<string | null | undefined>): string[] => {
+      const meta = idMetaQ.get(id) as { network: string; seen_via: string | null } | null;
+      const enabled = meta ? enabledFor(meta.network) : new Set<string>();
+      const out = new Set<string>();
+      if (meta?.seen_via && enabled.has(meta.seen_via)) out.add(meta.seen_via);
+      for (const row of convObsQ.all(id) as { id: string }[]) if (enabled.has(row.id)) out.add(row.id);
+      for (const row of spaceObsQ.all(id) as { id: string }[]) if (enabled.has(row.id)) out.add(row.id);
+      for (const a of loggedAccounts) if (a && (!enabled.size || enabled.has(a))) out.add(a);
+      return [...out];
+    };
     const state = (v: string | null): P.PresenceState | null => {
       try {
         const s = v ? (JSON.parse(v) as P.PresenceView).state : null;
@@ -339,13 +395,26 @@ export function activityChart(db: Database, x: ChartInput): P.ActivityChartView 
       }
     };
     const start = pieces[0]?.from ?? r.from;
-    const inputs: PresenceInput[] = x.ids.map((id) => ({
-      before: state(((lastBefore.get(id, start) as Row | null)?.new as string | undefined) ?? null),
-      changes: (inRange.all(id, start, x.now + 1) as Row[]).flatMap((c) => {
+    const inputs: PresenceInput[] = x.ids.map((id) => {
+      const beforeRow = lastBefore.get(id, start) as Row | null;
+      const rangeRows = inRange.all(id, start, x.now + 1) as Row[];
+      const loggedAccs: (string | null | undefined)[] = [beforeRow?.account_id];
+      const changes: { at: number; state: P.PresenceState }[] = [];
+      for (const c of rangeRows) {
+        if (c.account_id) loggedAccs.push(c.account_id as string);
         const s = state(c.new);
-        return s ? [{ at: c.at as number, state: s }] : [];
-      }),
-    }));
+        if (s) changes.push({ at: c.at as number, state: s });
+      }
+      const beforeAt = typeof beforeRow?.at === 'number' ? (beforeRow.at as number) : null;
+      const gapFrom = beforeAt !== null ? Math.min(start, beforeAt) : start;
+      const gaps = readEffectiveGaps(db, observingAccounts(id, loggedAccs), gapFrom, x.now, { includeOngoingAt: x.now });
+      return {
+        before: state((beforeRow?.new as string | undefined) ?? null),
+        beforeAt,
+        changes,
+        ...(gaps.length ? { gaps } : {}),
+      };
+    });
     const presence = presenceHours(mergePresence(inputs, start, x.now), pieces, r);
     view.presence = presence;
     const online = new Array(168).fill(0) as number[];

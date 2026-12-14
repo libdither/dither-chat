@@ -109,7 +109,35 @@ export interface CatchUpHoleView {
   list?: CatchUpChatView[];
 }
 
+/** Scope of a recorded observation gap: the hub itself was down, or one account was offline. */
+export type ObservationGapScope = 'hub' | 'account';
+
+/** Why monitoring was interrupted during an observation gap. */
+export type ObservationGapCause = 'crash' | 'stop' | 'offline';
+
+/** One recorded (or currently ongoing) downtime / observation gap. */
+export interface ObservationGapView {
+  id: string;
+  scope: ObservationGapScope;
+  accountId: string | null;
+  accountName: string | null;
+  network: Network | null;
+  cause: ObservationGapCause;
+  from: number;
+  to: number;
+  note: string | null;
+  /** True when the account is still offline right now (`catchup:offline` open interval). */
+  ongoing?: boolean;
+}
+
 /** GET /api/catch-up */
 export interface CatchUpView {
   holes: CatchUpHoleView[];
+  /** Recent recorded hub and per-account observation gaps, newest first. */
+  gaps?: ObservationGapView[];
+}
+
+/** GET /api/catch-up/gaps */
+export interface ObservationGapsView {
+  gaps: ObservationGapView[];
 }

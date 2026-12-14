@@ -18,6 +18,7 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { bondAt, bondScale, groupBondAt } from './bonds.ts';
+import { overlapMs, readEffectiveGaps, readHubGaps } from './downtime.ts';
 import { smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
 
 type Row = Record<string, any>;
@@ -457,7 +458,8 @@ export class Hindsight {
       .query(
         `SELECT
            COUNT(*) AS total,
-           SUM(CASE WHEN author_id IN (SELECT self_identity FROM account WHERE self_identity IS NOT NULL) THEN 1 ELSE 0 END) AS mine
+           SUM(CASE WHEN author_id IN (SELECT self_identity FROM account WHERE self_identity IS NOT NULL) THEN 1 ELSE 0 END) AS mine,
+           MIN(ts) AS first_ts
          FROM message
          WHERE conversation_id = ? AND ts >= ?`,
       )
@@ -465,6 +467,12 @@ export class Hindsight {
     const totalMsgs = Number(mStat?.total ?? 0);
     const selfMsgs = Number(mStat?.mine ?? 0);
     const otherMsgs = Math.max(0, totalMsgs - selfMsgs);
+    const firstMsgTs = mStat?.first_ts != null ? Number(mStat.first_ts) : null;
+    const spanStart = firstMsgTs !== null ? Math.max(since60, Math.min(firstMsgTs, now - DAY)) : since60;
+    const vantageAccounts = (
+      this.db.query(`SELECT account_id FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).all(conversationId) as { account_id: string }[]
+    ).map((r) => r.account_id);
+    const { cov: obsCov, gapMs } = this.observationCoverage(vantageAccounts, spanStart, now);
     let ambiguousDwell = false;
 
     if (totalMsgs >= 4) {
@@ -485,8 +493,8 @@ export class Hindsight {
           detail: `${Math.round(activeMin60)}m read, 0 replies — unclear if enriching or time sink`,
           effect: 'neutral',
         });
-      } else if (selfMsgs === 0 && otherMsgs >= 25 && activeMin60 < 2) {
-        const w = Math.min(2.0, 0.4 * Math.log1p(otherMsgs / 10));
+      } else if (selfMsgs === 0 && otherMsgs >= 25 && activeMin60 < 2 && obsCov >= 0.35) {
+        const w = Math.min(2.0, 0.4 * Math.log1p(otherMsgs / 10)) * obsCov;
         addPassive(Math.log(0.25), w, 0.45);
         factors.push({
           label: 'Unengaged chatter',
@@ -556,10 +564,28 @@ export class Hindsight {
     }
 
     const mean = clamp(sum / prec, -1.6, 0.9);
-    // Keep variance slightly wider when passive dwell is ambiguous so top-bar menu offers calibration.
-    const variance = ambiguousDwell ? Math.max(0.28, 1 / prec) : Math.max(0.08, 1 / prec);
-    const est: BehavioralEstimate = { mean, variance, evidence, ambiguousDwell, recentMin, factors, at: now };
+    // Keep variance slightly wider when passive dwell is ambiguous or monitoring had substantial observation gaps.
+    const gapFloor = obsCov <= 0.85 ? PRIOR_VAR * (1 - obsCov) * 0.85 : 0;
+    if (obsCov <= 0.85 && gapMs > 0) {
+      factors.push({
+        label: 'Monitoring gap',
+        detail: `${Math.round((1 - obsCov) * 100)}% of recent window unmonitored (${formatGapDuration(gapMs)})`,
+        effect: 'neutral',
+      });
+    }
+    const variance = Math.max(ambiguousDwell ? 0.28 : 0.08, 1 / prec, gapFloor);
+    const est: BehavioralEstimate = { mean, variance, evidence: evidence * obsCov, ambiguousDwell, recentMin, factors, at: now };
     return this.cacheBeh(conversationId, est);
+  }
+
+  /** Fraction of [spanStart, now] observed outside hub/account observation gaps, plus total gap duration. */
+  private observationCoverage(accountIds: readonly string[], spanStart: number, now: number): { cov: number; gapMs: number } {
+    const span = now - spanStart;
+    if (span <= 0) return { cov: 1, gapMs: 0 };
+    const gaps = accountIds.length ? readEffectiveGaps(this.db, accountIds, spanStart, now, { includeOngoingAt: now }) : readHubGaps(this.db, spanStart, now);
+    if (!gaps.length) return { cov: 1, gapMs: 0 };
+    const gapMs = overlapMs(gaps, spanStart, now);
+    return { cov: clamp(1 - gapMs / span, 0.1, 1), gapMs };
   }
 
   private cacheBeh(conversationId: string, est: BehavioralEstimate): BehavioralEstimate {
@@ -650,12 +676,14 @@ export class Hindsight {
     // Two-way replies in this thread + sender open / archive-unread history over 60d
     const tStat = this.db
       .query(
-        `SELECT COUNT(*) AS total, SUM(CASE WHEN addressed = 'self' THEN 1 ELSE 0 END) AS mine
+        `SELECT COUNT(*) AS total, SUM(CASE WHEN addressed = 'self' THEN 1 ELSE 0 END) AS mine, MIN(received_at) AS first_ts
          FROM mail_message WHERE thread_id = ? AND draft = 0 AND received_at >= ?`,
       )
       .get(threadId, since60) as Row | null;
     const threadTotal = Number(tStat?.total ?? 0);
     const threadMine = Number(tStat?.mine ?? 0);
+    const mailSpanStart = tStat?.first_ts != null ? Math.max(since60, Math.min(Number(tStat.first_ts), now - DAY)) : since60;
+    const { cov: obsCov, gapMs } = this.observationCoverage([], mailSpanStart, now);
     let replied = false;
     if (threadMine >= 1 && threadTotal >= 2) {
       replied = true;
@@ -691,8 +719,8 @@ export class Hindsight {
           addPassive(Math.log(Math.min(1.0, 0.55 + 0.45 * openRate)), Math.min(1.8, 0.45 * Math.log1p(sOpened)), 0.5);
           factors.push({ label: 'Regularly read sender', detail: `Opened ${sOpened} of ${sTotal} in 60d`, effect: 'up' });
           if (!replied && activeMin60 >= 5) ambiguousDwell = true;
-        } else if (openRate <= 0.1 && sTotal >= 5) {
-          addPassive(Math.log(0.22), Math.min(1.8, 0.4 * Math.log1p(sTotal)), 0.48);
+        } else if (openRate <= 0.1 && sTotal >= 5 && obsCov >= 0.35) {
+          addPassive(Math.log(0.22), Math.min(1.8, 0.4 * Math.log1p(sTotal)) * obsCov, 0.48);
           factors.push({ label: 'Rarely opened sender', detail: `Opened ${sOpened} of ${sTotal} in 60d`, effect: 'down' });
         }
       }
@@ -740,8 +768,16 @@ export class Hindsight {
     // Anti-Goodhart safeguard: without two-way replies, explicit bond/alert action, cap passive mean at log(1.0).
     const rawMean = sum / prec;
     const mean = clamp(!replied && acted === 0 && !factors.some((f) => f.label === 'Close personal tie') ? Math.min(0, rawMean) : rawMean, -1.6, 0.9);
-    const variance = ambiguousDwell ? Math.max(0.28, 1 / prec) : Math.max(0.08, 1 / prec);
-    return this.cacheBeh(threadId, { mean, variance, evidence, ambiguousDwell, recentMin, factors, at: now });
+    const gapFloor = obsCov <= 0.85 ? PRIOR_VAR * (1 - obsCov) * 0.85 : 0;
+    if (obsCov <= 0.85 && gapMs > 0) {
+      factors.push({
+        label: 'Monitoring gap',
+        detail: `${Math.round((1 - obsCov) * 100)}% of recent window unmonitored (${formatGapDuration(gapMs)})`,
+        effect: 'neutral',
+      });
+    }
+    const variance = Math.max(ambiguousDwell ? 0.28 : 0.08, 1 / prec, gapFloor);
+    return this.cacheBeh(threadId, { mean, variance, evidence: evidence * obsCov, ambiguousDwell, recentMin, factors, at: now });
   }
 
   /** Passive behavioral worth estimation for a notice group (`ntg_*`). */
@@ -789,14 +825,16 @@ export class Hindsight {
     }
 
     const gStat = this.db
-      .query(`SELECT COUNT(*) AS total, SUM(CASE WHEN unread = 0 THEN 1 ELSE 0 END) AS read_n FROM notice WHERE grp = ? AND at >= ?`)
+      .query(`SELECT COUNT(*) AS total, SUM(CASE WHEN unread = 0 THEN 1 ELSE 0 END) AS read_n, MIN(at) AS first_ts FROM notice WHERE grp = ? AND at >= ?`)
       .get(groupId, since60) as Row | null;
     const total = Number(gStat?.total ?? 0);
     const readN = Number(gStat?.read_n ?? 0);
+    const noticeSpanStart = gStat?.first_ts != null ? Math.max(since60, Math.min(Number(gStat.first_ts), now - DAY)) : since60;
+    const { cov: obsCov, gapMs } = this.observationCoverage([], noticeSpanStart, now);
     if (total >= 4) {
       const readRate = readN / total;
-      if (readRate <= 0.25 && total >= 6) {
-        addPassive(Math.log(0.32), Math.min(1.6, 0.4 * Math.log1p(total)), 0.5);
+      if (readRate <= 0.25 && total >= 6 && obsCov >= 0.35) {
+        addPassive(Math.log(0.32), Math.min(1.6, 0.4 * Math.log1p(total)) * obsCov, 0.5);
         factors.push({ label: 'Ignored notices', detail: `Only ${readN} of ${total} read in 60d`, effect: 'down' });
       } else if (readRate >= 0.7) {
         // Passive reads cap at neutral 1.0x (anti-Goodhart).
@@ -807,8 +845,16 @@ export class Hindsight {
 
     const rawMean = sum / prec;
     const mean = clamp(rule?.level !== 'all' && acted < 3 ? Math.min(0, rawMean) : rawMean, -1.6, 0.9);
-    const variance = Math.max(0.08, 1 / prec);
-    return this.cacheBeh(groupId, { mean, variance, evidence, ambiguousDwell: false, factors, at: now });
+    const gapFloor = obsCov <= 0.85 ? PRIOR_VAR * (1 - obsCov) * 0.85 : 0;
+    if (obsCov <= 0.85 && gapMs > 0) {
+      factors.push({
+        label: 'Monitoring gap',
+        detail: `${Math.round((1 - obsCov) * 100)}% of recent window unmonitored (${formatGapDuration(gapMs)})`,
+        effect: 'neutral',
+      });
+    }
+    const variance = Math.max(0.08, 1 / prec, gapFloor);
+    return this.cacheBeh(groupId, { mean, variance, evidence: evidence * obsCov, ambiguousDwell: false, factors, at: now });
   }
 
   /**
@@ -1157,3 +1203,7 @@ const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x
 const round1 = (x: number) => Math.round(x * 10) / 10;
 const round2 = (x: number) => Math.round(x * 100) / 100;
 const round3 = (x: number) => Math.round(x * 1000) / 1000;
+function formatGapDuration(ms: number): string {
+  const m = Math.round(ms / MIN);
+  return m < 90 ? `${m}m` : m < 48 * 60 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`;
+}

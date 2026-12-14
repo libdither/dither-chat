@@ -91,6 +91,7 @@ function deleteNonFkAccountRows(db: Database, id: string): void {
     'gap_fill',
     'import_run',
     'job_task',
+    'observation_gap',
     'send_queue',
   ]) {
     db.query(`DELETE FROM ${t} WHERE account_id = ?`).run(id);

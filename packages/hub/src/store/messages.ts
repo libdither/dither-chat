@@ -6,6 +6,7 @@ import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { eraseVoice, voiceKept } from '../callstate.ts';
+import { hasGapBetween } from '../downtime.ts';
 import { feedItemOf, feedView, postAuthors, postView, scrubEventGuests, sharedOf } from '../feed.ts';
 import { infoFor } from '../mediainfo.ts';
 import { extraView, withNote } from '../msgextra.ts';
@@ -463,12 +464,15 @@ export function setPresence(host: StoreHost, iid: string, state: P.PresenceView[
   if (!host.logsPresence() || !PRESENCE_STATES.has(state)) return;
   const on = [...new Set((devices ?? []).filter((d) => PRESENCE_DEVICES.has(d)))].sort();
   const now = JSON.stringify({ state, ...(on.length && state !== 'offline' ? { devices: on } : {}) });
+  const at = ts ?? Date.now();
   writeTx(host.db, () => {
-    const last = host.db.query(`SELECT new FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND field = 'presence' ORDER BY at DESC, id DESC LIMIT 1`).get(iid) as Row | null;
-    if (last?.new === now) return;
+    const last = host.db.query(`SELECT new, at FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND field = 'presence' ORDER BY at DESC, id DESC LIMIT 1`).get(iid) as Row | null;
+    // If an observation gap occurred after the last logged state, write a fresh confirmation so presence history
+    // knows monitoring resumed even when the identity came back in the same state.
+    if (last?.new === now && !hasGapBetween(host.db, accountId, last.at as number, at)) return;
     host.db
       .query(`INSERT INTO change_log (target_kind, target_id, field, old, new, at, account_id) VALUES ('identity', ?, 'presence', ?, ?, ?, ?)`)
-      .run(iid, last?.new ?? null, now, ts ?? Date.now(), accountId);
+      .run(iid, last?.new ?? null, now, at, accountId);
     host.db.query(`DELETE FROM change_log WHERE id IN (SELECT id FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND field = 'presence' ORDER BY at DESC, id DESC LIMIT -1 OFFSET 1000)`).run(iid);
   });
 }

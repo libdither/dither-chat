@@ -52,7 +52,7 @@ const exempt = [
   'attachments/:id/info conversations/:id/stickers gifs gifs/yours stories uploads/tools uploads/transforms/:id uploads/:id/file uploads/:id',
   // Place settings, directory, jobs, imports and usage.
   'conversations/:id/stream conversations/:id/notify (conversations|spaces)/:id/about conversations/:id/members/candidates groups/candidates directory/stats',
-  'jobs jobs/:id catch-up catch-up/:id history-gaps/:id imports imports/:id/files imports/:id/conflicts imports/:id',
+  'jobs jobs/:id catch-up catch-up/gaps catch-up/:id history-gaps/:id imports imports/:id/files imports/:id/conflicts imports/:id',
   'retention retention/log retention/kept privacy usage arrange usage/clicks',
 ].flatMap((s) => s.split(' '));
 

@@ -1025,6 +1025,24 @@ CREATE TABLE IF NOT EXISTS catchup_claim (
   ts              INTEGER NOT NULL
 ) WITHOUT ROWID;
 
+-- Observation gaps (downtime.ts, catchup.ts, docs/catch-up.md): stretches where the hub itself was down (scope 'hub',
+-- cause 'crash' or 'stop') or an individual account was offline for at least OFFLINE_MIN_MS (scope 'account', cause
+-- 'offline'). Read by presence history charts and observational models so unmonitored periods are treated as unknown
+-- rather than observed silence.
+CREATE TABLE IF NOT EXISTS observation_gap (
+  id         TEXT PRIMARY KEY,
+  scope      TEXT NOT NULL CHECK (scope IN ('hub', 'account')),
+  account_id TEXT,                        -- NULL for scope = 'hub'
+  cause      TEXT NOT NULL CHECK (cause IN ('crash', 'stop', 'offline')),
+  from_ts    INTEGER NOT NULL,
+  to_ts      INTEGER NOT NULL,
+  note       TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS observation_gap_scope_to ON observation_gap(scope, to_ts, from_ts);
+CREATE INDEX IF NOT EXISTS observation_gap_account_to ON observation_gap(account_id, to_ts, from_ts) WHERE account_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS observation_gap_to ON observation_gap(to_ts DESC, from_ts DESC);
+
 -- Remote media (an attachment's URL) the archiver could not keep, so it stops asking (mediaarchive.ts).
 CREATE TABLE IF NOT EXISTS media_archive_fail (
   key     TEXT PRIMARY KEY,               -- sha256 of the URL, as the media cache names it
