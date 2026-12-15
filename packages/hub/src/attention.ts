@@ -39,8 +39,8 @@ const DAY = 24 * HOUR;
 const FOLLOW_UP = HOUR;
 /** A group this size or smaller (you included) is talking to you. */
 const SMALL_GROUP = 6;
-/** Bumped when the fold changes meaning: every conversation folds again, in the background. 4: turns kept (owed_turn). */
-const FEATURE_VERSION = 4;
+/** 4 kept settled turns. 5 repairs turns counted before their messages were deleted. */
+const FEATURE_VERSION = 5;
 /** A conversation that got older messages folds again once none have arrived for this long. */
 const QUIET = 5_000;
 /** Scores move with time (an unanswered message ages, recency fades): all are recomputed this often. */
@@ -723,7 +723,7 @@ const FOLD_SQL = `
   LEFT JOIN identity i ON i.id = m.author_id
   LEFT JOIN message r ON r.id = m.reply_to_id
   LEFT JOIN triage t ON t.message_id = m.id
-  WHERE m.conversation_id = ? AND (m.ts > ? OR (m.ts = ? AND m.rowid > ?))
+  WHERE m.conversation_id = ? AND (m.ts, m.rowid) > (?, ?)
   ORDER BY m.ts, m.rowid LIMIT ?`;
 
 const LISTED = `(c.shape IN ('direct', 'group', 'self') OR (c.shape = 'channel' AND NOT EXISTS (
@@ -803,8 +803,15 @@ export class Attention {
     const db = store.db;
     const v = db.query(`SELECT value FROM meta WHERE key = 'attention_version'`).get() as Row | null;
     if (v?.value !== String(FEATURE_VERSION)) {
-      // Rows from another version mean something else: drop them, and the pump folds everything again.
-      db.exec('DELETE FROM conv_feature; DELETE FROM conv_author_feature; DELETE FROM owed_turn;');
+      if (v?.value === '4' && FEATURE_VERSION === 5) {
+        // Version 4 already skipped deleted messages on replay. Only conversations with deletions since
+        // message history began (the message_gone index) can need repair.
+        db.exec(`UPDATE conv_feature SET stale_at = 0 WHERE conversation_id IN
+          (SELECT conversation_id FROM message WHERE gone_how IS NOT NULL)`);
+      } else {
+        // Rows from another version mean something else: drop them, and the pump folds everything again.
+        db.exec('DELETE FROM conv_feature; DELETE FROM conv_author_feature; DELETE FROM owed_turn;');
+      }
       db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('attention_version', ?)`).run(String(FEATURE_VERSION));
     }
     try {
@@ -954,7 +961,7 @@ export class Attention {
       return 0;
     }
     const row = db.query('SELECT * FROM conv_feature WHERE conversation_id = ?').get(cid) as Row | null;
-    const rows = db.query(FOLD_SQL).all(cid, row?.cursor_ts ?? -1, row?.cursor_ts ?? -1, row?.cursor_rid ?? 0, limit) as Row[];
+    const rows = db.query(FOLD_SQL).all(cid, row?.cursor_ts ?? -1, row?.cursor_rid ?? 0, limit) as Row[];
     if (!rows.length) {
       if (!row) db.query('INSERT INTO conv_feature (conversation_id, state) VALUES (?, ?)').run(cid, JSON.stringify(freshState()));
       return 0;
@@ -1009,6 +1016,8 @@ export class Attention {
 
   /** Start a conversation's features over; the pump folds it again. */
   private reset(cid: string) {
+    // A deletion inside a turn can leave both its start and the newest message unchanged.
+    this.turnFacts.delete(cid);
     this.store.db.query('DELETE FROM owed_turn WHERE conversation_id = ?').run(cid);
     this.store.db.query('DELETE FROM conv_author_feature WHERE conversation_id = ?').run(cid);
     this.store.db.query('DELETE FROM conv_feature WHERE conversation_id = ?').run(cid);
@@ -1025,19 +1034,20 @@ export class Attention {
    */
   invalidate(ids?: string[]) {
     const now = this.now();
-    if (!ids) this.store.db.query('UPDATE conv_feature SET stale_at = ?').run(now);
-    else for (const id of ids) this.store.db.query('UPDATE conv_feature SET stale_at = ? WHERE conversation_id = ?').run(now, id);
+    if (!ids) this.store.db.query('UPDATE conv_feature SET stale_at = ? WHERE stale_at IS NOT 0').run(now);
+    else for (const id of ids) this.store.db.query('UPDATE conv_feature SET stale_at = ? WHERE conversation_id = ? AND stale_at IS NOT 0').run(now, id);
   }
 
-  /** Whether this conversation still has messages past its fold cursor. */
-  private hasMore(cid: string): boolean {
-    return !!this.store.db
+  /** Whether messages remain past the cursor, or undefined before the first batch. */
+  private hasMore(cid: string): boolean | undefined {
+    const row = this.store.db
       .query(
-        `SELECT 1 FROM message m JOIN conv_feature f ON f.conversation_id = m.conversation_id
-         WHERE m.conversation_id = ? AND (m.ts > f.cursor_ts OR (m.ts = f.cursor_ts AND m.rowid > f.cursor_rid))
-         LIMIT 1`,
+        `SELECT EXISTS (SELECT 1 FROM message m WHERE m.conversation_id = f.conversation_id
+                        AND (m.ts, m.rowid) > (f.cursor_ts, f.cursor_rid)) AS more
+         FROM conv_feature f WHERE f.conversation_id = ?`,
       )
-      .get(cid);
+      .get(cid) as Row | null;
+    return row ? !!row.more : undefined;
   }
 
   /**
@@ -1135,7 +1145,7 @@ export class Attention {
   }
 
   /** Messages the store took in since last time: appends fold now, anything older than a cursor means starting over. */
-  private noteIngested() {
+  private noteIngested(quietBefore = 0) {
     const ing = this.store.ingested;
     if (ing.size) {
       const now = this.now();
@@ -1143,7 +1153,7 @@ export class Attention {
         // A feed or logged posts is never scored (input() above): nothing to fold again.
         if (this.store.db.query(`SELECT 1 FROM conversation WHERE id = ? AND variant IN ${QUIET_VARIANTS_SQL}`).get(cid)) continue;
         const row = this.store.db.query('SELECT cursor_ts FROM conv_feature WHERE conversation_id = ?').get(cid) as Row | null;
-        if (row && ts < row.cursor_ts) this.store.db.query('UPDATE conv_feature SET stale_at = ? WHERE conversation_id = ?').run(now, cid);
+        if (row && ts < row.cursor_ts) this.store.db.query('UPDATE conv_feature SET stale_at = ? WHERE conversation_id = ? AND stale_at IS NOT 0').run(now, cid);
         this.pending.add(cid);
       }
       ing.clear();
@@ -1162,6 +1172,16 @@ export class Attention {
       }
       this.store.replyMarked.clear();
     }
+    // A deletion sets stale_at to zero for replay on the next flush. Only the pump takes older
+    // backfill here. Queue even a chat with no last message left, which the pump's scan skips.
+    const db = this.store.db;
+    const stale = db.query('SELECT conversation_id FROM conv_feature WHERE stale_at IS NOT NULL AND stale_at <= ? ORDER BY stale_at LIMIT 100').all(quietBefore) as Row[];
+    if (stale.length) db.transaction(() => {
+      for (const r of stale) {
+        this.reset(r.conversation_id);
+        this.pending.add(r.conversation_id);
+      }
+    })();
   }
 
   /**
@@ -1174,8 +1194,7 @@ export class Attention {
     const db = this.store.db;
     const now = this.now();
     this.refreshSelf();
-    this.noteIngested();
-    for (const r of db.query('SELECT conversation_id FROM conv_feature WHERE stale_at IS NOT NULL AND stale_at <= ? LIMIT 100').all(now - QUIET) as Row[]) this.reset(r.conversation_id);
+    this.noteIngested(Math.max(0, now - QUIET));
     const behind = db
       .query(
         `SELECT c.id FROM conversation c LEFT JOIN conv_feature f ON f.conversation_id = c.id
@@ -1192,7 +1211,7 @@ export class Attention {
       const n = this.fold(r.id, chunk);
       spent += n;
       folded++;
-      if (n < chunk || !this.hasMore(r.id)) this.pending.add(r.id);
+      this.pending.add(r.id);
     }
     return spent;
   }
@@ -1200,7 +1219,9 @@ export class Attention {
   /** Triage decided on a message: if it was folded already, add what the fold could not see yet. */
   triaged(messageId: string, d: { decision: P.TriageDecision; reasons: string[] }) {
     const db = this.store.db;
-    const m = db.query('SELECT m.rowid AS rid, m.ts, m.conversation_id AS cid, m.author_id, i.person_id FROM message m LEFT JOIN identity i ON i.id = m.author_id WHERE m.id = ?').get(messageId) as Row | null;
+    const m = db.query(`SELECT m.rowid AS rid, m.ts, m.conversation_id AS cid, m.author_id, i.person_id
+      FROM message m LEFT JOIN identity i ON i.id = m.author_id
+      WHERE m.id = ? AND m.deleted = 0 AND m.kind != 'system'`).get(messageId) as Row | null;
     if (!m) return;
     const row = db.query('SELECT * FROM conv_feature WHERE conversation_id = ?').get(m.cid) as Row | null;
     // Not folded yet: the fold reads the decision itself.
@@ -1563,9 +1584,14 @@ export class Attention {
     let done = 0;
     try {
       for (const id of ids) {
-        const r = this.rescore(id, now);
-        if (r === 'removed') removed.push(id);
-        else if (r) items.push(r);
+        // Keep the last complete view before and between batches. A new chat with no cursor or
+        // previous view still gets an initial score for its unread count.
+        const unfinished = this.pending.has(id) && (this.hasMore(id) ?? this.views.has(id));
+        if (!unfinished) {
+          const r = this.rescore(id, now);
+          if (r === 'removed') removed.push(id);
+          else if (r) items.push(r);
+        }
         if (++done % RESCORE_STEP === 0) yield RESCORE_STEP;
       }
       yield* this.fromSourcesSteps(now, true, items, removed);
@@ -1573,7 +1599,8 @@ export class Attention {
       this.passGaps = null;
     }
     this.scored = true;
-    return this.event(items, removed);
+    // A live sync during a yield can already have sent a newer answer for this chat.
+    return this.event(items.filter((v) => v.kind || this.views.get(v.id) === v), removed.filter((id) => !this.views.has(id)));
   }
 
   private *fromSourcesSteps(now: number, all: boolean, items: P.AttentionView[], removed: string[]): Generator<number, void> {
@@ -1665,23 +1692,26 @@ export class Attention {
     if (!this.pending.size) return this.event(items, gone);
     this.refreshSelf();
     const start = this.budgetClock();
+    const unfinished: string[] = [];
     let steps = 0;
     for (const id of this.pending) {
       // At least one each sync, however slow the machine.
       if (steps++ > 0 && this.budgetClock() - start > budgetMs) break;
       this.pending.delete(id);
-      const stale = this.store.db.query('SELECT stale_at FROM conv_feature WHERE conversation_id = ?').get(id) as Row | null;
       // Waiting out QUIET before a full refold: do not emit a stale view in the meantime.
-      if (stale?.stale_at) continue;
-      // More than this is a backlog: let the pump finish it before emitting a view, so mid-history folds never go out.
+      if (this.store.db.query('SELECT 1 FROM conv_feature WHERE conversation_id = ? AND stale_at IS NOT NULL').get(id)) continue;
       if (this.fold(id, 500) === 500 && this.hasMore(id)) {
-        this.wakePump?.();
+        unfinished.push(id);
         continue;
       }
       const r = this.rescore(id, now);
       if (r === 'removed') gone.push(id);
       else if (r) items.push(r);
     }
+    // Requeue at the back so one long chat cannot block the others. After a deletion the preview
+    // time can fall behind the cursor, so the pump alone may never see the remaining rows.
+    for (const id of unfinished) this.pending.add(id);
+    if (unfinished.length) this.wakePump?.();
     return this.event(items, gone);
   }
 

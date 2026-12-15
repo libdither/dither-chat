@@ -143,6 +143,7 @@ as before. A message you deleted yourself is always emptied: you meant it. A kep
 empty (Matrix sends a redacted event's shell) keeps what was kept. Deleting a conversation's latest message rewinds
 `conversation.last_message_id` and `conversation.last_message_at` to the newest remaining non-deleted message (so it
 does not steer default send or sidebar previews); expired disappearing messages keep their place.
+Both kinds drop out of the [reply timer](inbox.md#owed-reply) even if the hub keeps a copy.
 
 Files: what the hub keeps is the attachment's address. Signal's adapter removes its downloaded copy of an expired or
 deleted message's files, as Signal clients do, so for Signal the words stay and the files may not open.

@@ -237,7 +237,10 @@ export function importBatch(
           if (o.dryRun) continue;
           const how = ownDisappeared ? 'disappeared' : (row.gone_how ?? g?.how ?? 'deleted');
           host.db.query('UPDATE message SET deleted = 1, gone_how = ?, gone_at = COALESCE(gone_at, ?) WHERE id = ?').run(how, g?.at ?? null, mid);
-          if (!row.deleted && how === 'deleted') needRefreshLast = true;
+          if (!row.deleted) {
+            invalidateRemovedMessage(host, cid, mid);
+            if (how === 'deleted') needRefreshLast = true;
+          }
           if (!row.body && f.body) host.db.query('UPDATE message SET body = ? WHERE id = ?').run(f.body, mid);
           if (!row.atts && f.attachments?.length) insertAttachments(host, acc, mid, f.nativeId, f.attachments);
           host.dirty.messages.set(mid, false);
@@ -361,6 +364,7 @@ export function undoImport(host: StoreHost, sourceSha: string): { removed: numbe
         )
         .all(sourceSha) as Row[];
       for (const r of only) {
+        invalidateRemovedMessage(host, r.conversation_id, r.message_id);
         host.db.query('DELETE FROM message WHERE id = ?').run(r.message_id);
         touchedConvs.push(r.conversation_id as string);
         removed++;
@@ -528,9 +532,20 @@ export function messageEvent(host: StoreHost, messageId: string, kind: P.Message
   host.dirty.messages.set(messageId, true);
 }
 
+/**
+ * A message already counted by attention.ts can have started, held or answered a turn. Mark the fold for
+ * immediate replay in the same transaction as the deletion, even if the hub stops before the next flush.
+ * A message beyond the cursor will already be gone when the fold reaches it.
+ */
+function invalidateRemovedMessage(host: StoreHost, cid: string, id: string) {
+  host.db.query(`UPDATE conv_feature SET stale_at = 0 WHERE conversation_id = ? AND stale_at IS NOT 0
+    AND (cursor_ts, cursor_rid) >= (SELECT ts, rowid FROM message WHERE id = ? AND kind != 'system')`).run(cid, id);
+}
+
 export function goneMessage(host: StoreHost, acc: AccountRow, id: string, how: 'deleted' | 'disappeared'): void {
   const m = host.db.query('SELECT conversation_id, author_id, deleted, ts FROM message WHERE id = ?').get(id) as Row | null;
   if (!m || m.deleted) return;
+  invalidateRemovedMessage(host, m.conversation_id, id);
   const keep = host.keeps(how === 'disappeared' ? 'disappearing' : 'deleted', acc) && !(how === 'deleted' && host.isSelf(m.author_id));
   if (keep) host.db.query('UPDATE message SET deleted = 1, gone_how = ?, gone_at = ? WHERE id = ?').run(how, Date.now(), id);
   else {
