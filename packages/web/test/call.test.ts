@@ -76,8 +76,18 @@ class FakeAudio {
   }
 }
 
+class FakeSender {
+  enabledAtReplace?: boolean;
+  constructor(public track: FakeTrack | null) {}
+  async replaceTrack(track: FakeTrack | null) {
+    this.enabledAtReplace = track?.enabled;
+    this.track = track;
+  }
+}
+
+const peers: FakeRTCPeerConnection[] = [];
 class FakeRTCPeerConnection {
-  static last: FakeRTCPeerConnection | null = null;
+  offers = 0;
   connectionState: RTCPeerConnectionState = 'new';
   localDescription: { type: string; sdp: string } | null = null;
   remoteDescription: { type: string; sdp: string } | null = null;
@@ -85,18 +95,20 @@ class FakeRTCPeerConnection {
   onicecandidate: ((e: { candidate: null }) => void) | null = null;
   ontrack: ((e: unknown) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
-  transceivers: { mid: string; sender: { replaceTrack: (t: unknown) => Promise<void> } }[] = [];
+  transceivers: { mid: string; sender: FakeSender }[] = [];
   iceCandidates: unknown[] = [];
 
-  constructor(_cfg?: unknown) {
-    FakeRTCPeerConnection.last = this;
+  constructor(readonly config: RTCConfiguration = {}) {
+    peers.push(this);
   }
-  addTransceiver(_kindOrTrack: unknown, _init?: unknown) {
-    const t = { mid: String(this.transceivers.length), sender: { replaceTrack: async () => {} } };
+  addTransceiver(kindOrTrack: string | FakeTrack, _init?: unknown) {
+    const sender = new FakeSender(typeof kindOrTrack === 'string' ? null : kindOrTrack);
+    const t = { mid: String(this.transceivers.length), sender };
     this.transceivers.push(t);
     return t;
   }
   async createOffer() {
+    this.offers++;
     return { type: 'offer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n' };
   }
   async setLocalDescription(desc: { type: string; sdp: string }) {
@@ -247,7 +259,7 @@ function seedAccounts() {
 beforeEach(() => {
   resetStateMock();
   activeCall.value = null;
-  FakeRTCPeerConnection.last = null;
+  peers.length = 0;
   micTrack = new FakeTrack('audio');
   realConsoleWarn = console.warn;
   console.warn = () => {};
@@ -308,11 +320,16 @@ test('full bridge call lifecycle: join, offer/answer, peer join/leave/speaking, 
   expect(joinMsg).toMatchObject({ op: 'join', account: 'acc_1', conversation: 'cnv_voice', mode: 'bridge' });
 
   // Hub confirms joined -> client creates RTCPeerConnection and sends SDP offer.
-  server!.send({ t: 'joined', call: 'call_1', mode: 'bridge', iceServers: [] });
-  const offerMsg = await server!.waitMsg((m) => m.op === 'signal');
-  expect(offerMsg.op).toBe('signal');
+  const iceServers = [{ urls: ['turn:relay.example.test'], username: 'user', credential: 'pass' }];
+  server!.send({ t: 'joined', call: 'call_1', mode: 'bridge', iceServers });
+  const offerMsg = await server!.waitMsg((m) => m.op === 'signal' && (m.data as RTCSessionDescriptionInit).type === 'offer');
+  expect(offerMsg).toMatchObject({ op: 'signal', data: { iceServers } });
   await waitUntil(() => activeCall.value?.phase === 'live');
-  expect(FakeRTCPeerConnection.last?.localDescription?.type).toBe('offer');
+  const [pc] = peers;
+  expect(pc.localDescription?.type).toBe('offer');
+  // Gathering candidates for every open media slot can exhaust the account's write limit during setup.
+  expect(pc.config).toMatchObject({ bundlePolicy: 'max-bundle', iceServers });
+  expect(pc.transceivers).toHaveLength(8);
 
   // Hub delivers SDP answer and initial state with Alice speaking.
   server!.send({ t: 'signal', data: { type: 'answer', sdp: 'v=0\r\n' } });
@@ -380,12 +397,66 @@ test('full bridge call lifecycle: join, offer/answer, peer join/leave/speaking, 
   expect(localMsg).toEqual({ op: 'local', user: 'idn_alice', volume: 140, muted: true });
 
   // Hangup sends leave, closes RTCPeerConnection, stops mic track, and marks call ended.
-  const pc = FakeRTCPeerConnection.last!;
   leaveCall();
   await server!.waitMsg((m) => m.op === 'leave');
   expect(activeCall.value?.phase).toBe('ended');
   expect(pc.closed).toBe(true);
   expect(micTrack.stopped).toBe(true);
+});
+
+/** Wait for this call's offer with microphone permission still pending. */
+async function offerWhileOpeningMic() {
+  const permission = Promise.withResolvers<FakeMediaStream>();
+  setGlobal('navigator', { mediaDevices: { getUserMedia: () => permission.promise } });
+  void startCall('cnv_voice', 'acc_1', 'bridge');
+  await server!.waitMsg((m) => m.op === 'join');
+  server!.send({ t: 'joined', call: 'call_pending', mode: 'bridge', iceServers: [] });
+  await server!.waitMsg((m) => m.op === 'signal' && (m.data as RTCSessionDescriptionInit).type === 'offer');
+  return permission;
+}
+
+test('the bridge offers while the microphone opens and attaches it already muted without a second offer', async () => {
+  const permission = await offerWhileOpeningMic();
+  const sender = peers[0].transceivers[0].sender;
+  expect(sender.track).toBeNull();
+  // Android can ask for notifications once live, so stay connecting during the microphone prompt.
+  expect(activeCall.value?.phase).toBe('connecting');
+  setMuted(true);
+  permission.resolve(new FakeMediaStream([micTrack]));
+  await waitUntil(() => activeCall.value?.phase === 'live');
+  expect(sender.track).toBe(micTrack);
+  expect(sender.enabledAtReplace).toBe(false);
+  expect(peers).toHaveLength(1);
+  expect(peers[0].offers).toBe(1);
+});
+
+test('refusing the microphone after the offer keeps the same bridge open for listening', async () => {
+  const permission = await offerWhileOpeningMic();
+  permission.reject(new Error('Permission denied'));
+  await waitUntil(() => activeCall.value?.phase === 'live');
+  expect(activeCall.value).toMatchObject({ muted: true, listenOnly: true });
+  expect(peers).toHaveLength(1);
+  expect(peers[0].closed).toBe(false);
+  expect(peers[0].offers).toBe(1);
+  expect(toasted.filter((t) => t.title === 'No microphone')).toHaveLength(1);
+});
+
+test('a microphone granted after hanging up is stopped and cannot enter the next call', async () => {
+  const permission = await offerWhileOpeningMic();
+  const late = new FakeTrack();
+  leaveCall();
+  await server!.waitMsg((m) => m.op === 'leave');
+  setGlobal('navigator', { mediaDevices: { getUserMedia: async () => new FakeMediaStream([micTrack]) } });
+  void startCall('cnv_next', 'acc_1', 'bridge');
+  await server!.waitMsg((m) => m.op === 'join' && m.conversation === 'cnv_next');
+  permission.resolve(new FakeMediaStream([late]));
+  server!.send({ t: 'joined', call: 'call_next', mode: 'bridge', iceServers: [] });
+  await waitUntil(() => activeCall.value?.phase === 'live');
+  expect(late.stopped).toBe(true);
+  expect(peers).toHaveLength(2);
+  expect(peers[0].closed).toBe(true);
+  expect(peers[0].transceivers[0].sender.track).toBeNull();
+  expect(peers[1].transceivers[0].sender.track).toBe(micTrack);
 });
 
 test('microphone refusal falls back to listen-only, error frames raise toast, and remote ended / PC failure tear down cleanly', async () => {
@@ -413,7 +484,7 @@ test('microphone refusal falls back to listen-only, error frames raise toast, an
   expect(toasted.some((t) => t.body === 'Stage request denied')).toBe(true);
 
   // Peer connection failing tears down the call cleanly.
-  const pc = FakeRTCPeerConnection.last!;
+  const [pc] = peers;
   pc.connectionState = 'failed';
   pc.onconnectionstatechange?.();
   expect(activeCall.value?.phase).toBe('ended');

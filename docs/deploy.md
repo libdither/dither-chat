@@ -345,6 +345,20 @@ bun scripts/manual/verify-pwa.ts https://chat.tn.example.net/
 
 Test through a browser and not only curl. A WebSocket can be refused while `curl /` returns 200.
 
+## Access without a VPN
+
+A public HTTPS proxy or tunnel can serve the same signed-in hub as the tailnet address. Keep the hub's own
+listeners private. As in the [proxy arrangement above](#certificates-lets-encrypt-through-dns-01-current),
+connect the proxy to the hub's tailnet address so loopback-only routes stay private.
+The proxy must preserve the public Host and support WebSocket upgrades for `/api/live` and `/api/call`.
+Include the public hostname in `DITHER_ALLOWED_HOSTS` if it differs from the host in `DITHER_PUBLIC_URL`.
+Use the hub's [login](login.md) and keep demo hubs private.
+
+Check three paths separately. Sign in and let the app sync over HTTPS. Check that the push distributor can
+reach its push server. For call audio and video across networks, provide a
+[public TURN relay](calls.md#turn-for-bridge-and-direct-calls). The HTTPS tunnel carries signalling while
+WebRTC finds its own media path. See [Android setup](android.md#using-the-same-hub-without-a-vpn).
+
 ## Installing
 
 Join the tailnet and open **https://chat.tn.example.net/**.

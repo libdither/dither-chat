@@ -2,9 +2,9 @@
  * Voice calls between a device and an account's adapter (see protocol/src/call.ts).
  *
  * A device opens /api/call and sends `join`. The hub asks the adapter to join; from then on it only
- * passes messages between that one socket and the adapter. In direct mode it also forwards the
- * device's voice socket (/api/call/<id>/voice) to the voice server the adapter named, and hands out
- * short-lived TURN credentials so the device's media leaves from this machine too.
+ * passes messages between that one socket and the adapter. Both modes get short-lived TURN credentials
+ * when configured. In direct mode the hub also forwards the device's voice socket (/api/call/<id>/voice)
+ * to the voice server the adapter named.
  *
  * The hub never lets a device pick where a socket goes: the voice endpoint comes from the adapter,
  * and only the network's own voice hosts are accepted.
@@ -256,6 +256,9 @@ export class Calls {
    */
   private async connect(call: Live, o: JoinOptions, note?: string): Promise<void> {
     const { id, mode } = call;
+    // Fetch the bridge's relay credentials while the account answers. A direct join may fall back to
+    // a new call id, so wait for its voice server before requesting credentials for that id.
+    const bridgeIce = mode === 'bridge' ? this.iceServers(id) : null;
     let result: { direct?: P.DirectVoiceSession } | undefined;
     let failed: string | null = null;
     try {
@@ -275,7 +278,7 @@ export class Calls {
       if (failed !== null) return this.rejoin(call, 'bridge', o, `Couldn't connect from this device (${failed}), so the account's connection carries the call.`);
       call.direct = s;
     }
-    const iceServers = await this.iceServers(id);
+    const iceServers = await (bridgeIce ?? this.iceServers(id));
     if (this.live.get(id) !== call) return; // ended while fetching TURN credentials
     // In again: the device's messages from here on are about this call.
     call.switching = false;

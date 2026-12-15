@@ -132,7 +132,9 @@ try {
   await search(b.page, 'ves');
   check(await wait(b.page, `[...document.querySelectorAll('.croom-all-row .croom-name')].map((x) => x.textContent).join() === 'Vesna'`, 3000), 'a search finds one person', await b.page.eval(`[...document.querySelectorAll('.croom-all-row .croom-name')].map((x) => x.textContent)`));
   check(!(await b.page.eval<boolean>(`!!document.querySelector('.croom-all .croom-invite')`)), 'a listener gets no Invite in it');
-  await b.page.eval(`document.querySelector('.croom-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  // The room takes Escape with preventDefault. A non-cancelable event would also navigate away.
+  await b.page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await b.page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   check(await wait(b.page, `!document.querySelector('.croom-all') && !!document.querySelector('.croom-audience')`, 3000), 'Esc closes it');
 
   // ------------------------------------------------------------ the moderator joins

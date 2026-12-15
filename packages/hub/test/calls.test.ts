@@ -353,12 +353,17 @@ describe('calls', () => {
     ]);
   });
 
-  test('Cloudflare Realtime TURN credentials are fetched and placed ahead of coturn fallback', async () => {
+  test('a bridge fetches TURN credentials while the account joins and puts them ahead of coturn fallback', async () => {
     const reqs: { url: string; auth: string | null; ttl: number }[] = [];
+    const release = Promise.withResolvers<void>();
+    const joining = Promise.withResolvers<void>();
+    const requested = Promise.withResolvers<void>();
     const cfFetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const h = new Headers(init?.headers);
       const body = JSON.parse(String(init?.body ?? '{}'));
       reqs.push({ url: String(input), auth: h.get('authorization'), ttl: body.ttl });
+      requested.resolve();
+      await release.promise;
       return new Response(
         JSON.stringify({
           iceServers: {
@@ -375,7 +380,13 @@ describe('calls', () => {
       nativeOf: (_k: string, id: string) => ({ network: 'signal', nativeId: id }),
       identitiesByIds: () => [],
     } as any;
-    const sup = { online: () => true, command: async () => ({}) } as any;
+    const sup = {
+      online: () => true,
+      command: () => {
+        joining.resolve();
+        return release.promise;
+      },
+    } as any;
     const calls = new Calls(store, sup, {
       turn: {
         urls: ['turn:100.64.0.10:3478?transport=udp'],
@@ -386,10 +397,14 @@ describe('calls', () => {
     });
     const sent: Sent = [];
     const ws = { data: { kind: 'call' } as any, sent, send: (m: string) => sent.push(JSON.parse(m)), close() {} };
+    const next = waiting(ws);
     calls.message(ws as any, join('bridge'));
-    await tick();
+    // Neither operation can finish until both have started.
+    await Promise.all([requested.promise, joining.promise]);
+    expect(sent).toHaveLength(0);
+    release.resolve();
     expect(reqs).toEqual([{ url: 'https://turn.example.test/v1/turn/keys/key-123/credentials/generate-ice-servers', auth: 'Bearer tok-abc', ttl: 3600 }]);
-    const joined = sent.find((m) => m.t === 'joined');
+    const joined = await next('joined');
     expect(joined.iceServers).toHaveLength(2);
     expect(joined.iceServers[0]).toEqual({
       urls: ['stun:stun.cloudflare.com:3478', 'turn:turn.cloudflare.com:3478?transport=udp', 'turns:turn.cloudflare.com:5349?transport=tcp'],
@@ -417,9 +432,9 @@ describe('calls', () => {
     });
     const sent: Sent = [];
     const ws = { data: { kind: 'call' } as any, sent, send: (m: string) => sent.push(JSON.parse(m)), close() {} };
+    const next = waiting(ws);
     calls.message(ws as any, join('bridge'));
-    await tick();
-    const joined = sent.find((m) => m.t === 'joined');
+    const joined = await next('joined');
     expect(joined.iceServers).toHaveLength(1);
     expect(joined.iceServers[0].urls).toEqual(['turn:100.64.0.10:3478?transport=udp']);
   });
