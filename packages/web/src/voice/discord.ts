@@ -5,8 +5,7 @@
  * connection (see adapter-discord's hook). This client then does what Discord's web client does:
  *
  *   voice gateway  JSON + binary frames over a WebSocket, which the hub forwards (/api/call/<id>/voice)
- *   media          one RTCPeerConnection, relayed through the hub's TURN server, so Discord sees
- *                  the hub's address and never this device's
+ *   media          one RTCPeerConnection, through a TURN relay when configured on the hub
  *   encryption     DAVE, in a worker running Discord's own libdave (dave-worker.ts)
  *
  * Written from a study of the public web client's behaviour (docs/calls.md), not from its code.

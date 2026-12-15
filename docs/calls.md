@@ -1,22 +1,22 @@
 # Calls
 
-Voice and video calls, in two modes you can switch between in Settings → Calls. Both keep the account's login token on
-the hub and both make the network see the hub's address, never the device's.
+Choose how this device carries a call in Settings → Calls → Connect through. Both modes keep the account's
+login token in its sandbox.
 
-Bridge mode is the same for every network: the account's own client, in its sandbox, is in the call, and the device
-talks to it over one WebRTC connection whose slots are fixed (`BRIDGE_MIDS`: microphone in and the call's mix out,
-camera, screen, screen audio, and four slots of others' video). Nothing in the hub or the web app knows how the client
-gets its media; that is the adapter's. Discord's client is the first (below); any adapter that advertises `calls` and
-answers the `call` command's ops the same way gets the same call view, ringing, video and sounds. Direct mode is the
-device speaking the network's own voice protocol, which only exists for Discord: asked for elsewhere, the hub carries
-the call in bridge mode and its `joined` says so, and the device follows. Direct mode is voice only: a direct call that
-turns video on moves to bridge mode ("Switching mid-call" below), as does one whose direct connection fails. In a call
-that is not Discord's, the device plays its own chimes rather than Discord's recordings.
+**The account** (bridge, the default) uses the account's own client, such as [Signal Desktop](#signal) or
+Discord in Chromium, to join the network call. The device talks to that client over one WebRTC connection.
+The hub passes the signalling messages between them. Any adapter that advertises `calls` and implements
+the `call` command can use the same bridge. For calls away from the tailnet, see [TURN](#turn-for-bridge-and-direct-calls) and
+[Android setup](android.md#using-the-same-hub-without-a-vpn).
+
+**This device** (direct) is for Discord voice only. The device speaks Discord's voice protocol. On other
+networks the hub uses the bridge and says so in `joined`. A direct call that turns on video or loses its
+connection [switches to the bridge](#switching-mid-call). The two modes on Discord compare as follows.
 
 | | Bridge (default) | Direct |
 |---|---|---|
 | Who joins the call | the account's own Discord client, in its sandbox | this device |
-| Media path | Discord ↔ sandbox Chromium ↔ WebRTC ↔ device | Discord ↔ TURN on the hub ↔ device |
+| Media path | Discord ↔ sandbox Chromium ↔ WebRTC ↔ device | Discord ↔ configured TURN relay (if any) ↔ device |
 | Encryption (DAVE) | Discord's client, in the sandbox | Discord's libdave, in an opaque-origin worker on the device |
 | What the device gets from the account | nothing | one voice-server token for this one connection |
 | Discord code on the device | none | libdave (extracted by the hub, never in this repo) |
@@ -24,23 +24,22 @@ that is not Discord's, the device plays its own chimes rather than Discord's rec
 
 ## How a call starts
 
-1. The device opens `/api/call` and sends `join` with the account, the conversation and the mode. It does so while the
-   browser is still asking for the microphone, so the account starts joining at once; a device with no microphone
-   joins listening only, muted.
-2. The hub asks the account's adapter to join. Before its client selects the channel, the hook sets the client's mute
-   and deafen to the device's (the client keeps its own across sessions, so one left muted would have joined muted and
-   never sent the device's microphone), and a client whose audio was never enabled (no microphone was ever granted in
-   its sandbox) enables it, which asks getUserMedia and so gets the device's microphone. The adapter's in-page hook calls Discord's own
-   `selectVoiceChannel`, the same action its voice channel button runs, so the gateway's voice state, mute flags
-   and participant list stay the client's.
-3. Bridge: the hook hands the client the device's microphone (a Web Audio track fed by the bridge's peer connection)
-   when it asks for one (from `navigator.mediaDevices.getUserMedia` both on the prototype and on the page's own wrapper,
-   an own property that holds the original it took at load and that a patch of the prototype alone never reached), taps the remote audio of the client's own peer connection, mixes it, and sends the mix
-   back over the bridge. The device offers; the sandbox answers. Signalling goes through the hub.
-4. Direct: one Dispatcher interceptor catches `VOICE_SERVER_UPDATE` and swallows it, so the page's own voice
-   connection waits for an endpoint forever and never connects. The endpoint and token go to the device, which
-   opens the voice socket through the hub (`/api/call/<id>/voice`, forwarded only to `*.discord.media`) and its
-   media through the hub's TURN relay (`iceTransportPolicy: relay`).
+1. The device opens `/api/call` and sends `join` with the account, conversation and mode while the browser asks for
+   the microphone. A device with no microphone joins listening only, muted.
+2. The hub asks the account's adapter to join. For a bridge it fetches TURN credentials at the same time.
+   On Discord the adapter's hook first sets mute and deafen to match the device, overriding any values the client
+   kept from a previous session. It enables audio if needed, then calls Discord's own `selectVoiceChannel` so the
+   client manages voice state and the participant list.
+3. On a bridge the device offers and the sandbox answers. The device can start receiving audio while the microphone
+   opens. It reserves an audio slot in the offer, then attaches the microphone with `replaceTrack` when available.
+   The call stays in the connecting phase until the microphone request settles so Android can ask for notifications
+   without interrupting it. On Discord the hook supplies a Web Audio track from the bridge when the client asks
+   for a microphone. It patches both the prototype of `navigator.mediaDevices` and the page's own wrapper, which
+   captured the original `getUserMedia` at load. It mixes the client's incoming audio and sends it back over the bridge.
+4. In Direct mode a Dispatcher interceptor takes `VOICE_SERVER_UPDATE` and passes the endpoint and token to the
+   device. The page's own voice connection never gets an endpoint. The device opens its voice socket through the
+   hub (`/api/call/<id>/voice`, forwarded only to `*.discord.media`) and uses TURN for media when configured
+   (`iceTransportPolicy: relay`).
 
 ### Switching mid-call
 
@@ -148,7 +147,26 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-## The TURN relay (direct mode only)
+## TURN for bridge and direct calls
+
+HTTPS and WebSockets carry the app and call signalling. WebRTC needs a separate media path. On a bridge the
+device and the sandbox both get the hub's ICE servers and can use a direct path or a TURN relay. The device
+offers all eight [media slots](#video-bridge-mode-as-built) with [`max-bundle`](https://www.w3.org/TR/webrtc/#rtcbundlepolicy-enum)
+so it gathers one set of ICE candidates. Every candidate sent through the hub costs an account write. Gathering
+for each slot separately can hit the manager's write limit during pickup.
+
+For devices off the tailnet, configure a publicly reachable relay. The hub can fetch
+[short-lived Cloudflare Realtime TURN credentials](https://developers.cloudflare.com/realtime/turn/generate-credentials/#create-credentials)
+per call with `DITHER_CF_TURN_KEY_ID` and `DITHER_CF_TURN_API_TOKEN` (optional `DITHER_CF_TURN_TTL`, in seconds).
+Keep the key and token on the hub. The device gets the temporary credentials in `joined` and forwards the ICE
+servers with its bridge offer. A configured local coturn server is also included and remains available if the
+credential request fails. A tailnet-only relay requires a route to the tailnet.
+
+For Discord Direct, the hub waits for a usable voice server before requesting credentials. With a relay configured
+the device uses relay candidates only, so Discord sees the relay's address. Without ICE servers Discord can see
+the device's address.
+
+### Local coturn
 
 coturn as a user service, listening on the tailnet address and relaying from the LAN address. It refuses to relay
 into private, tailnet or loopback ranges, so a device cannot use it to reach anything but the internet. The hub mints
@@ -159,11 +177,8 @@ nix profile add nixpkgs#coturn
 # config: ~/.config/dither-chat/turnserver.conf (0600), unit: ~/.config/systemd/user/dither-turn.service
 ```
 
-Hub environment: `DITHER_TURN_URLS=turn:<tailnet ip>:3478?transport=udp,turn:<tailnet ip>:3478?transport=tcp` and
-`DITHER_TURN_SECRET=<static-auth-secret>`. Without them direct mode connects to Discord from the device's own address.
-For devices connecting off the tailnet (e.g. through a public tunnel), set `DITHER_CF_TURN_KEY_ID` and
-`DITHER_CF_TURN_API_TOKEN` (optional `DITHER_CF_TURN_TTL`) to fetch short-lived Cloudflare Realtime TURN credentials
-per call ahead of any local `coturn` fallback.
+Set `DITHER_TURN_URLS=turn:<tailnet ip>:3478?transport=udp,turn:<tailnet ip>:3478?transport=tcp` and
+`DITHER_TURN_SECRET=<static-auth-secret>` on the hub.
 
 ## Testing
 
@@ -359,19 +374,17 @@ does; with a call going on there it says Join. The call message reads its `call.
 
 ### Signal
 
-Passive: what a linked device already receives. An offer rings you. The caller's hangup to your other devices says how
-it went: ACCEPTED (answered on another device; once they hang up, how long), DECLINED, BUSY (on another device),
-NEED_PERMISSION or NORMAL before anyone answered (missed). Busy and answer messages only answer offers this device
-made, which it never makes.
+signal-cli reports one-to-one offers and hangups. Even without media, the hub can show a ring and tell whether
+the call was missed, declined, busy or answered on another device.
 
-Not built: Decline and Answer from dither. signal-cli 0.14.8 tracks a call only while some client is subscribed to call
-events (`subscribeCallEvents`); a subscribed signal-cli answers every incoming offer by spawning its media tunnel
-(`signal-call-tunnel`, found through `SIGNAL_CALL_TUNNEL_BIN` or next to its install), and the nix build ships no
-tunnel. The spawn fails and signal-cli ends the call with `tunnel_spawn_error`, which sends the caller a hangup: every
-call to you would end on your phone too. `rejectCall` needs that tracked call. What it would take: a packaged
-`signal-call-tunnel` (RingRTC built for this machine), virtual audio devices for its input and output, and a bridge from
-those to the device's WebRTC, the same shape as Discord's bridge mode. Nothing of it is small, and none of it can be
-tested against the fake signal-cli.
+With calls enabled in dither-accounts, a linked Signal Desktop in the account's sandbox
+handles incoming and outgoing calls. While its hook is connected the account advertises `calls`, `declineCall`,
+`ringCalls` and `callVideo`. Desktop also reports group rings.
+
+Answer joins a ringing call through Desktop. Decline uses Desktop's own decline action. Signal's RingRTC handles
+the network call. The WebRTC bridge sends the device's microphone to the sandbox's audio input and returns
+the call mix. It carries cameras and screen sharing on the same fixed slots as other bridges. The device plays
+its own chimes. See [Calls through Signal Desktop](https://github.com/libdither/dither-accounts/blob/master/docs/signal.md#calls-through-signal-desktop).
 
 ### Voice channels
 
@@ -707,8 +720,9 @@ redraws. The choices are kept on the device (`dither-chat:call-window` in localS
 place and size and the docked height); each is absent until you pick it, and Auto takes it out again.
 
 `scripts/verify-call-phone.ts` runs in CI on a demo hub against `/demo/callroom.html` with two fake cameras at phone
-width: a multi-route DM (`PersonChat`) and `#/people/<id>`, self-view and remote video, the layout menu (Grid/Tile/Fill
-and back), camera flip, page full-screen fallback and back, and dragging the corner inset without triggering swipe-back.
+width. It answers a call in a multi-route DM (`PersonChat`) and waits for incoming audio before granting microphone
+access. It checks `#/people/<id>`, self-view and remote video, the layout menu (Grid/Tile/Fill and back), camera flip,
+page full-screen fallback and back, and dragging the corner inset without triggering swipe-back.
 `scripts/manual/verify-call-window.ts` checks the desktop and phone layouts more broadly: tiles as people, the menu and its keys, each arrangement and
 camera choice moving the tiles, showing a tile big by click and by Enter without keeping it, full screen, moving,
 resizing (by pointer and keys), the menu opening upward, docking into the chat's slot under the header, the divider,

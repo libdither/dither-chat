@@ -112,7 +112,7 @@ to reply. Long-press for anything a mouse hover would give you ([phone](docs/pho
 
 | | |
 |---|---|
-| **Calls** | Voice and video, with camera and screen sharing. Discord calls are the most complete. Other networks' calls go through the account's own client. The network normally sees your hub's address, not your phone's ([calls](docs/calls.md)) |
+| **Calls** | Voice and video, with camera and screen sharing, through Discord or Signal Desktop in the account's sandbox. Discord also supports [direct voice calls](docs/calls.md) from your device |
 | **Notifications per device** | Each device has its own settings. For example: Signal off on the phone that already has the Signal app, and everything on the laptop. Quiet hours hold notifications back and send one summary when they end ([devices](docs/devices.md)) |
 | **Reactions, stickers, voice messages** | Custom emoji, Discord super reactions, stickers, voice messages and view-once media ([reactions](docs/reactions.md), [media kinds](docs/media-kinds.md)) |
 | **Files** | Text, code, Markdown, JSON, CSV, PDF and archives open in the app. A file's type is checked from its contents, not from what the network says. Uploads resume after a restart ([files](docs/files.md), [uploads](docs/uploads.md)) |
@@ -180,13 +180,15 @@ bun packages/hub/src/cli.ts add matrix   --label main \
 The sandboxed clients need a few tools: signal-cli, Chromium, Xvfb, x11vnc, and a Matrix homeserver for tests.
 `nix develop` gives you all of them.
 
-**Phones and other computers.** Run one hub on a machine that is always on, and connect your devices to it over
-[Tailscale](https://tailscale.com). Browsers only install a web app over HTTPS, so put Caddy in front of the hub
-([docs/deploy.md](docs/deploy.md)).
+**Phones and other computers.** Run one hub on a machine that is always on. Use HTTPS over
+[Tailscale](https://tailscale.com) or a [public HTTPS proxy](docs/deploy.md#access-without-a-vpn).
+For [Android calls without a VPN](docs/android.md#using-the-same-hub-without-a-vpn), check push delivery
+and the media relay too.
 
-**Who can read it.** The hub only answers your own machine and your tailnet (your private Tailscale network), and
-past that only devices signed in with its password, or programs holding its service token. A demo world runs without
-a login. A real hub (no `--demo`) stays shut until it has a password: set one, then sign in on each device as `admin`
+**Who can read it.** The hub accepts connections from its own machine and your tailnet, including a proxy there.
+A public proxy makes the login page reachable from the internet. A demo world runs without a login, so keep it
+private. A real hub (no `--demo`) requires a signed-in device or a program holding its service token.
+Set a password, then sign in on each device as `admin`
 ([docs/login.md](docs/login.md)).
 
 ```sh

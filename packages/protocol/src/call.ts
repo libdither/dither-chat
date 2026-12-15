@@ -1,12 +1,12 @@
 /**
  * Voice calls. Two ways to carry one, so they can be compared:
  *
- * - bridge: the account's own client (Discord's, in its sandbox) joins the call and handles its
+ * - bridge: the account's own client (Discord or Signal Desktop) joins the call and handles its
  *   media and encryption. Its audio is forwarded to the device over WebRTC, and the device's
  *   microphone is handed back to it as the microphone.
  * - direct: the sandbox only asks the network for a voice server and hands the device a token
- *   scoped to that one call. The device speaks the voice protocol itself; the hub forwards its
- *   socket and relays its media (TURN), so the network still sees the hub's address.
+ *   scoped to that one call. The device speaks the voice protocol itself, with the hub forwarding
+ *   its socket. Both modes can use TURN relays configured on the hub.
  */
 
 import type { HubId, NativeId } from './brands.ts';

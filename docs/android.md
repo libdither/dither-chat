@@ -104,8 +104,9 @@ A push whose data has a `call` (`{id, tag, accountId, canAnswer, canDecline}`, f
 - **Decline** goes to `RingReceiver`, which takes the ring away at once and posts `/api/calls/<id>/decline` (a failure
   posts "Call not declined").
 - **Answer** opens the app on the chat with the call (`MainActivity`, `EXTRA_ANSWER`), which hands the page
-  `{t: 'call.answer', call, conversationId, accountId}` once it says hello (warm or cold). The page joins the call from
-  that account in the device's call mode (`src/android.ts`), waiting for its data on a cold start, and joins once
+  `{t: 'call.answer', call, conversationId, accountId}` once it says hello (warm or cold). The page checks with the
+  hub that this call is still ringing or ongoing. It joins from that account in the device's call mode
+  (`src/android.ts`), waiting for its data on a cold start, and joins once
   (`onceListed` in `src/versions.ts`). Until 2026-11-20 the wait ran again on every change the join itself made to the
   call: a cold Answer joined a hundred times, each asking for the microphone and opening a socket, and the last socket
   could stay connecting, leaving the call at *Connecting* while the network still rang.
@@ -595,17 +596,29 @@ A local build signs with that key too when `DITHER_KEYSTORE`, `DITHER_KEYSTORE_P
 a release build (or a build from another machine): uninstall first in that case.
 
 On the phone: enable USB debugging and `adb install app/build/outputs/apk/release/app-release.apk`. Or copy the APK
-to the phone and open it, allowing installs from that app. Then open *dither*, type your hub's address (the one you
-open in a browser on the tailnet, with `https://`), and *Connect*.
+to the phone and open it, allowing installs from that app. Then open *dither*, type your hub's HTTPS address and
+tap *Connect*.
 
 The hub needs `https://` for calls, push setup and the offline start, because a WebView gives microphones and service
-workers to secure contexts only. A plain `http://100.x.y.z:8460` loads but gets neither. Settings → *Use another hub*
-changes the address later.
+workers to secure contexts only. A plain `http://100.x.y.z:8460` loads but gets neither.
 
 For debugging, `./gradlew assembleDebug` builds an 8.8 MB debuggable APK, as its own app
 (`org.libdither.chat.verify`), so it installs beside a release build without touching it. Its WebView shows up in
 `chrome://inspect`, and it logs the page's console under the tag `DitherWeb`. Both builds log start-up timings under
 `DitherStartup`, and the activity reports itself fully drawn when content shows (`ActivityTaskManager: Fully drawn`).
+
+### Using the same hub without a VPN
+
+1. Check that the hub has a [public HTTPS address](deploy.md#access-without-a-vpn) and a
+   [public TURN relay](calls.md#turn-for-bridge-and-direct-calls). The phone's push distributor also needs to
+   reach its server without the VPN.
+2. In *Settings → Push on this device → Use another hub*, enter the public address first. Optionally put the
+   same hub's tailnet address under *Fallback address*. The app tries the primary first, so putting an
+   unreachable address there can delay pickup.
+3. Tap *Connect*, sign in on the public hostname and let the app sync. Each hostname has its own login cookie
+   and local cache. Keep the existing UnifiedPush registration when both addresses reach the same hub.
+4. With the VPN off, tap *Send a test notification* under *Push on this device*. This checks push delivery.
+   To check call media, answer a call and confirm both sides can hear each other.
 
 ## Testing on an emulator
 

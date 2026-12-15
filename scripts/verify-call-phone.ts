@@ -115,11 +115,28 @@ try {
   await q.goto(`${hub}/?calls=1#/inbox/c/${dm.id}`);
   check(await wait(q, `!!document.querySelector('.pane .conv-head') && !!document.querySelector('.pair-lead-line')`, 30_000), 'multi-route DM opens on phone as PersonChat');
 
-  // Ring this DM and answer on the phone, then turn the camera on.
+  // Hold the microphone prompt open until the phone receives the call's audio.
+  await q.eval(`(() => {
+    const devices = navigator.mediaDevices;
+    const permission = new Promise((resolve) => { window.allowMic = resolve; });
+    const capture = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = async (constraints) => {
+      if (constraints.audio) await permission;
+      return capture(constraints);
+    };
+  })()`);
   await fetch(`${hub}/api/accounts/${MAIN}/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'ring', args: { conversation: dm.nativeId, caller: peer.nativeId } }) });
   check(await wait(q, `!!document.querySelector('[data-track="answer call"]')`, 10_000), 'incoming ring card shows with Answer');
   await q.eval(`document.querySelector('[data-track="answer call"]').click()`);
-  check(await wait(q, `!!document.querySelector('[data-call-connected]')`, 20_000), 'phone joins the multi-route DM call');
+  check(
+    await wait(q, `window.__activeCall.value?.timing.firstAudio !== undefined && window.__activeCall.value.phase === 'connecting' && !!document.querySelector('[data-call-connected]')`, 20_000),
+    'incoming audio starts while microphone permission is pending',
+  );
+  await q.eval('window.allowMic()');
+  check(
+    await wait(q, `window.__activeCall.value?.timing.mic !== undefined && window.__activeCall.value.phase === 'live'`, 20_000),
+    'phone joins the multi-route DM call with its microphone',
+  );
   await q.eval(`document.querySelector('[data-track="call camera"]').click()`);
   check(
     await wait(q, `!!document.querySelector('.call-slot .call-videos') && !!document.querySelector('.call-video.self video')?.videoWidth`, 20_000),

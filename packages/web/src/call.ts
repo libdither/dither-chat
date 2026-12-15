@@ -3,8 +3,8 @@
  *
  * One /api/call socket per call. Bridge mode is one peer connection to the account's sandbox:
  * this device's microphone goes up, the call's mixed audio comes down. Direct mode hands the
- * voice session to the network's own voice client (voice/*.ts), which runs here and reaches the
- * voice server only through the hub.
+ * voice session to the network's own voice client (voice/*.ts), which runs here. The hub forwards
+ * its voice socket and supplies TURN credentials when configured.
  */
 
 import { pauseNowPlaying } from './nowplaying.ts';
@@ -155,13 +155,13 @@ export interface Transport {
   micLevel?(): Promise<number | null>;
   /** Direct mode: how loud each person is now, 0 to 1, by native user id (each has a receive slot of their own). */
   peerLevels?(): Map<string, number>;
-  /** The host's microphone changed (a stage's listener began speaking, or went back to listening): send the new one. */
+  /** The microphone opened or a stage listener changed roles. Send the new track. */
   setMic?(): Promise<void>;
   stop(): void;
 }
 
 export interface TransportHost {
-  /** The microphone as it is now: a silent one while you only listen on a stage (setMic says when it changes). */
+  /** Empty while the bridge waits for the microphone, silent while listening on a stage. */
   readonly mic: MediaStream;
   speaker: HTMLAudioElement;
   /** Started with the click that started the call, so it may play: where a person at another volume plays from. */
@@ -196,7 +196,7 @@ let ctx: AudioContext | null = null;
 let statsTimer: ReturnType<typeof setInterval> | null = null;
 let meterTimer: ReturnType<typeof setInterval> | null = null;
 let clickAt = 0;
-/** Counts calls started here, so a camera or screen asked for in one never lands in the next. */
+/** Counts calls started here, so media requested in one call never lands in the next. */
 let callSeq = 0;
 /** A switch to the other mode is under way (switchCall): settles once the call is live again that way, or ended. */
 let switching: Promise<boolean> | null = null;
@@ -271,7 +271,7 @@ export async function startCall(conversationId: string, accountId: string, mode:
   // A voice message or video playing stops for the call (nowplaying.ts).
   pauseNowPlaying();
   clickAt = performance.now();
-  callSeq++;
+  const seq = ++callSeq;
   autoSwitched = false;
   speaker = new Audio();
   speaker.autoplay = true;
@@ -294,33 +294,36 @@ export async function startCall(conversationId: string, accountId: string, mode:
   if (listening) mic = silentMic();
   const micReady = (listening ? Promise.resolve(null) : navigator.mediaDevices.getUserMedia({ audio: micConstraints(input), video: false }))
     .then((m) => {
-      if (!m) return true;
+      if (!m) return;
+      if (seq !== callSeq || callOver()) {
+        m.getTracks().forEach((t) => t.stop());
+        return;
+      }
       mic = m;
       micOpen = true;
       mark('mic');
-      return true;
     })
     .catch((e: any) => {
+      if (seq !== callSeq || callOver()) return;
       // Listening still works: a silent microphone, muted, and a word on why.
       mic = silentMic();
       patch({ listenOnly: true, muted: true, note: `No microphone (${e?.message ?? e}): listening only` });
       toast({ kind: 'error', title: 'No microphone', body: `${e?.message ?? e}. You can still listen.` });
-      return false;
     });
-  pendingMic = micReady;
   const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/call`);
   ws = sock;
   sock.onopen = () => {
+    if (ws !== sock) return;
     mark('socket');
     sock.send(JSON.stringify({ op: 'join', account: accountId, conversation: conversationId, mode, ...(ring ? { ring: true } : {}), input } satisfies P.CallClientMessage));
   };
-  sock.onmessage = (e) => void onServer(JSON.parse(e.data) as P.CallServerMessage);
+  sock.onmessage = (e) => {
+    if (ws === sock) void onServer(JSON.parse(e.data) as P.CallServerMessage, micReady);
+  };
   sock.onclose = () => {
     if (ws === sock) end(activeCall.value?.note ?? 'Call ended');
   };
 }
-
-let pendingMic: Promise<boolean> | null = null;
 
 /** When a step of joining happened, ms after the click. */
 function mark(step: keyof ActiveCall['timing']) {
@@ -339,7 +342,7 @@ function sound(name: P.CallSoundName) {
 // For the call lab and the integration tests: the call as it stands, and the sounds it played.
 Object.assign(globalThis, { __callSounds: soundLog, __activeCall: activeCall });
 
-async function onServer(m: P.CallServerMessage) {
+async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
   const cur = activeCall.value;
   if (!cur) return;
   switch (m.t) {
@@ -356,8 +359,12 @@ async function onServer(m: P.CallServerMessage) {
         patch({ note: m.note });
         toast({ kind: 'info', title: 'Call', body: m.note });
       }
-      await pendingMic;
-      if (!activeCall.value || activeCall.value.phase === 'ended') return;
+      // The bridge can offer its audio slot and start receiving while Android opens the microphone.
+      // Direct mode needs the track itself to start.
+      const openingMic = m.mode === 'bridge' && !mic;
+      if (openingMic) mic = new MediaStream();
+      else await micReady;
+      if (seq !== callSeq || callOver()) return;
       const host: TransportHost = {
         get mic() {
           return mic!;
@@ -399,7 +406,17 @@ async function onServer(m: P.CallServerMessage) {
       if (seq !== callSeq || callOver()) return mine.stop();
       transport = mine;
       try {
+        // Honour controls pressed during setup before the first audio can flow in either direction.
+        if (activeCall.value?.deafened) mine.setDeafened(true);
+        if (activeCall.value?.muted) mine.setMuted(true);
         await mine.start(m);
+        if (openingMic) {
+          // Stay connecting until permission settles. Android asks for notifications once live.
+          await micReady;
+          if (transport !== mine) return;
+          if (activeCall.value?.muted) mine.setMuted(true);
+          await mine.setMic?.();
+        }
       } catch (e: any) {
         host.fail(String(e?.message ?? e), { retry: true });
         return;
@@ -410,7 +427,6 @@ async function onServer(m: P.CallServerMessage) {
       mark('live');
       // Direct mode is connected once its own transport is; bridge mode waits for the account's client to say so.
       if (m.mode === 'direct') connected();
-      if (activeCall.value?.muted) transport.setMuted(true);
       startMeter();
       watchMutedMic();
       transport.setVolumes?.(volumesOf(activeCall.value?.participants ?? []));
@@ -1110,7 +1126,9 @@ function bridgeTransport(host: TransportHost): Transport {
   const isUp = new Promise<void>((resolve) => (up = resolve));
   return {
     async start(joined) {
-      pc = new RTCPeerConnection({ iceServers: joined.iceServers });
+      // Both bridge peers support BUNDLE. Gathering ICE candidates separately for every slot
+      // can exhaust the account's write limit before pickup.
+      pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle', iceServers: joined.iceServers });
       // Fixed m-lines (protocol BRIDGE_MIDS), in this order: nothing renegotiates when a camera or a stream starts.
       const track = host.mic.getAudioTracks()[0];
       t.audio = pc.addTransceiver(track ?? 'audio', { direction: 'sendrecv', streams: [host.mic] });
