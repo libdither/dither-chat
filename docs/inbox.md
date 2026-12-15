@@ -137,7 +137,7 @@ visited      = 30 × 2^(−since you were last there / 2 h)                a pla
 
 Something to **answer** (owed), something to **read** (unread, pinged) and a **conversation going on** (live) are one
 need, not three, so the largest counts (`parts.overlap` takes off the rest). Importance is added apart from them.
-Reading clears what there was to read; only answering, or time, clears what you owe. So reading a message from someone
+Reading clears what there was to read and leaves what you owe alone. So reading a message from someone
 you answer leaves the conversation where it was, and reading one you would not answer lets it go. Before, the two
 added up, and reading a fresh message took its points away while the owed part was still near zero: the conversation
 you were in sank below chats you had finished with.
@@ -157,6 +157,12 @@ Bots never address you, and neither does @everyone or @here (`mentions_all`): th
 one while unread, but owe no answer. Your next message **settles** the turn: answered, with how long it took, if within
 3 days (`REPLY_WINDOW`), otherwise unanswered. A turn that runs past 3 days counts as unanswered, and the next
 addressed message starts the clock again.
+
+The ↩ timer follows the first **remaining** addressed message in the open turn. If two DMs arrived 14 hours
+and 2 hours ago and the first is deleted, the timer moves to 2 hours. If both go away, so does the arrow.
+In a group, deleting the only mention can clear the arrow even when newer chatter remains. Withdrawing your
+own answer can bring an earlier turn back. A deleted or expired message contributes nothing, including any
+reaction or reply mark on it, even when [message history](history.md) keeps a copy.
 
 A **reaction** of yours settles it too: a 👍 is often the whole reply. Reactions carry no time, so it counts where the
 message you reacted to is: what was owed up to there is answered, and what they wrote after it is owed afresh. It
@@ -474,8 +480,12 @@ tally (`conv_author_feature`), so a person's reply rate is a sum over a few rows
   stale. Once nothing older has arrived for 5 seconds, its features are dropped and folded again from the
   start. The fold over the same messages gives the same state, so this is idempotent. So is the ingest, so
   importing the same history twice changes nothing.
+- **Deletion or expiry** marks the conversation for replay in the same transaction if the cursor has passed
+  the message. The next flush starts the replay without the backfill delay, even if no messages remain.
+  For long histories, the last complete score stays visible until the replay finishes.
 - **In the background**: a pump folds whatever is behind its cursor, at most 5000 messages and about 30 ms per
-  step, until nothing is. A new hub, or a `FEATURE_VERSION` bump, folds everything this way.
+  step, until nothing is. A new hub folds everything this way. The upgrade from feature version 4 to 5
+  replays just conversations with recorded deletions or expiries to repair any stuck timers.
 - **Triage after the fold**: triage decides a moment after the message is stored. If the fold already passed
   it, `Attention.triaged` adds the tier or the question; a later full fold reads the stored decision instead.
 - **Time**: every 5 minutes all listed conversations are scored again, since an unanswered message ages and
@@ -488,9 +498,9 @@ for your reactions (version 2), it is slower: 129,600 messages in 5.7 s on a lat
 Version 3 counts list rows, with alerts and Conversations, as what triage put in a tier, so a hub's first start with
 the tiers folds everything again.
 
-Not followed: a message deleted or edited after it was folded (its mention or reply target) keeps counting
-until the conversation folds again. Merging two people leaves their old author rows under the old person until
-then too. `POST /api/attention/rebuild` folds again.
+Edits to a mention or reply target after the fold take effect the next time the conversation folds from the start.
+Merging two people leaves their old author rows under the old person until then too.
+`POST /api/attention/rebuild` folds again.
 
 ## When the list moves
 
