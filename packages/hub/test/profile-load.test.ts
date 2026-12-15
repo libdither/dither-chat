@@ -200,3 +200,42 @@ test('profile and chat GETs use indexed reads', async () => {
     db.close();
   }
 });
+
+test('a prolific author with no DMs or one old DM only reads the relevant index ranges', () => {
+  const store = new Store(':memory:', () => null);
+  const { db } = store;
+  try {
+    const acc = store.createAccount({ network: 'discord', label: 'Demo', color: '#123', adapter: 'demo' });
+    const identityId = hubId('idn', acc.network, 'peer');
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'peer' } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'room', shape: 'group' } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'dm', shape: 'direct' } });
+    const room = hubId('cnv', acc.network, 'room');
+    const dm = hubId('cnv', acc.network, 'dm');
+    db.query(`WITH RECURSIVE gen(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM gen WHERE i < 1000)
+      INSERT INTO message(id, conversation_id, network, native_id, author_id, ts)
+      SELECT 'post-'||i, ?, 'discord', 'post-'||i, ?, i+100 FROM gen`).run(room, identityId);
+    const read = (n: number) => {
+      const end = recordPlans(db);
+      const profile = store.profile({ identityId })!;
+      const ranges = end().filter((q) => q.sql.includes('c.shape') && q.sql.includes('LIMIT 15'));
+      expect(ranges).toHaveLength(n);
+      for (const query of ranges) expect(query.plan.join(' ')).toMatch(/message_author_ts .*author_id=\? AND ts>\? AND ts<\?/);
+      expect(profile.recent.filter((m) => m.conversationId === room)).toHaveLength(15);
+      return profile;
+    };
+    expect(read(1).totalMessages).toBe(1000);
+    // No membership, one early DM and a later call. Calls have a separate allowance.
+    const insert = db.query('INSERT INTO message(id, conversation_id, network, native_id, author_id, ts, kind, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    insert.run('call', dm, 'discord', 'call', identityId, 1200, 'call', 0);
+    insert.run('gone', dm, 'discord', 'gone', identityId, 1300, 'text', 1);
+    expect(read(1).recent[0].id).toBe('call');
+    insert.run('old', dm, 'discord', 'old', identityId, 50, 'text', 0);
+    const mixed = read(2);
+    expect(mixed.recent.at(-1)?.id).toBe('old');
+    expect(mixed.firstSeenTs).toBe(50);
+    expect(mixed.totalMessages).toBe(1002);
+  } finally {
+    db.close();
+  }
+});

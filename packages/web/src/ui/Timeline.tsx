@@ -1867,7 +1867,11 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     if (!el || Math.abs(el.scrollTop) <= 1) return;
     if (edge === 'top') {
       const topRemaining = heightSeen.current && clientHeightSeen.current ? heightSeen.current + el.scrollTop - clientHeightSeen.current : 0;
-      if (topRemaining > ANCHOR_EDGE_PX) return;
+      // Streaming slices can cross the windowing threshold after the first slice has
+      // already pushed the top away. Estimated spacer heights then replace real rows.
+      // Count rows (including date dividers). One slice can add a divider per message.
+      if (topRemaining > ANCHOR_EDGE_PX && (scrollToVirtual.current ||
+        (el.firstElementChild?.childElementCount ?? 0) < TIMELINE_VIRTUAL_THRESHOLD - 2 * STREAM_SLICE)) return;
     }
     const found = findAnchorMsg(el, avoidId);
     if (found) pendingAnchor.current = { id: found.id, bottom: found.bottom };
@@ -2084,14 +2088,13 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   }, [goneAt]);
   // Keep the visible message at the exact pixel across near-edge prepends/appends; off-edge prepends are already
   // held still by column-reverse without touching scrollTop.
-  useLayoutEffect(() => {
-    const wantAnchor = needsAnchor.current || !!pendingAnchor.current;
-    needsAnchor.current = false;
-    const a = pendingAnchor.current ?? (wantAnchor ? liveAnchor.current : null);
-    pendingAnchor.current = null;
-    if (!a) return;
+  // On the first windowed render the virtualizer starts at the newest end, then mounts
+  // the scrolled range in its own layout pass. Keep the anchor across that one handoff.
+  const windowAnchor = useRef<typeof pendingAnchor.current>(null);
+  const restoreAnchor = (a: NonNullable<typeof pendingAnchor.current>, defer: boolean) => {
     const el = scroller.current;
     const node = document.getElementById(a.id);
+    if (defer && !node && scrollToVirtual.current) windowAnchor.current = a;
     if (!el || !node || Math.abs(el.scrollTop) <= 1) return;
     const moved = node.getBoundingClientRect().bottom - a.bottom;
     if (Math.abs(moved) >= 1) {
@@ -2107,6 +2110,14 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     } else {
       liveAnchor.current = null;
     }
+  };
+  useLayoutEffect(() => {
+    windowAnchor.current = null;
+    const wantAnchor = needsAnchor.current || !!pendingAnchor.current;
+    needsAnchor.current = false;
+    const a = pendingAnchor.current ?? (wantAnchor ? liveAnchor.current : null);
+    pendingAnchor.current = null;
+    if (a) restoreAnchor(a, true);
   });
 
   const flushSpot = () => {
@@ -2263,7 +2274,15 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     };
   }, []);
   const onWindowChange = useRef(() => {});
-  onWindowChange.current = () => (flushSpot(), flushReveal(), flushFocus(), syncRoving());
+  onWindowChange.current = () => {
+    const a = windowAnchor.current;
+    windowAnchor.current = null;
+    if (a) restoreAnchor(a, false);
+    flushSpot();
+    flushReveal();
+    flushFocus();
+    syncRoving();
+  };
 
   // The browser holds what is in view still while the content changes (scroll anchoring), unless the view is right at
   // the newest end: a pixel above it, a new message came in below the view and stayed out of sight. So while the view

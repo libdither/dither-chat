@@ -9,7 +9,8 @@
  *   bun scripts/stress.ts web protocol --rerun-each=5                      # positional package names work too
  *   bun scripts/stress.ts --rerun-each=50 -- test/sync.test.ts             # after -- (single package only): more for bun test (files, -t)
  */
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const PACKAGES = ['hub', 'protocol', 'web', 'adapter-discord', 'adapter-matrix', 'adapter-signal', 'adapter-whatsapp', 'desk', 'deploy', 'approvals'] as const;
@@ -60,24 +61,9 @@ if (extra.length && targets.length > 1) {
   process.exit(2);
 }
 
-/** Failing tests by file and name, with how many runs failed; a hook that timed out is said so. */
-function failures(log: string, prefix: string): Map<string, number> {
-  const found = new Map<string, number>();
-  let file = '';
-  const lines = log.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const header = lines[i].match(/^(\S+\.test\.tsx?):(?: \(run #\d+\))?$/);
-    if (header) file = header[1];
-    const m = lines[i].match(/^\(fail\) (.*?)(?: \[[\d.]+m?s\])?$/);
-    if (!m) continue;
-    const hook = /hook timed out/.test(lines[i + 1] ?? '') ? ' (a hook timed out)' : '';
-    const key = `${prefix}${file ? `${file}: ` : ''}${m[1]}${hook}`;
-    found.set(key, (found.get(key) ?? 0) + 1);
-  }
-  return found;
-}
-
-const totalOf = (out: string, word: string) => Number(out.match(new RegExp(`^\\s*(\\d+) ${word}$`, 'm'))?.[1] ?? 0);
+// Console output interleaves workers and repeats failures in the footer. JUnit records each execution once.
+const reports = mkdtempSync(join(tmpdir(), 'dither-stress-'));
+process.on('exit', () => rmSync(reports, { force: true, recursive: true }));
 
 const start = performance.now();
 const allFailed = new Map<string, number>();
@@ -87,32 +73,54 @@ let totalFail = 0;
 let totalSkip = 0;
 let worstCode = 0;
 
-for (const pkg of targets) {
-  const cmd = ['bun', 'test', `--rerun-each=${runs}`, `--parallel=${workers}`, ...extra];
+async function run(pkg: string, count: number, pass: number) {
+  const report = join(reports, `${pkg}-${pass}.xml`);
+  const cmd = ['bun', 'test', `--rerun-each=${count}`, `--parallel=${workers}`, '--reporter=junit', `--reporter-outfile=${report}`, ...extra];
   const cwd = join(import.meta.dir, '../packages', pkg);
   console.log(`\n== packages/${pkg}: ${cmd.join(' ')}`);
-  // bun test reports on stderr: both, in the order written, shown as they come and kept.
-  const proc = Bun.spawn(['sh', '-c', 'exec "$@" 2>&1', 'sh', ...cmd], { cwd, stdout: 'pipe' });
-  let out = '';
-  const dec = new TextDecoder();
-  const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    const s = dec.decode(value, { stream: true });
-    process.stdout.write(s);
-    out += s;
+  const code = await Bun.spawn(cmd, { cwd, stdout: 'inherit', stderr: 'inherit' }).exited;
+  worstCode ||= code;
+  const xml = Bun.file(report);
+  if (!(await xml.exists())) {
+    exitedBad.push(`packages/${pkg} (no report, exit ${code})`);
+    worstCode ||= 1;
+    return;
   }
-  const code = await proc.exited;
-  totalPass += totalOf(out, 'pass');
-  totalFail += totalOf(out, 'fail');
-  totalSkip += totalOf(out, 'skip');
-  const pkgFailed = failures(out, targets.length > 1 ? `packages/${pkg}/` : '');
-  for (const [k, n] of pkgFailed) allFailed.set(k, (allFailed.get(k) ?? 0) + n);
-  if (code !== 0) {
-    worstCode ||= code;
-    if (!pkgFailed.size) exitedBad.push(`packages/${pkg} (exit ${code})`);
+  // Bun emits a testcase with file, classname and name before its optional failure element.
+  const decode = (name: string) => name.replaceAll('&apos;', "'").replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  let key = '';
+  let named = 0;
+  let tests = 0;
+  const read = new HTMLRewriter()
+    .on('testsuites', { element(e) {
+      tests = Number(e.getAttribute('tests'));
+      const failed = Number(e.getAttribute('failures'));
+      const skipped = Number(e.getAttribute('skipped'));
+      totalPass += tests - failed - skipped;
+      totalFail += failed;
+      totalSkip += skipped;
+    } })
+    .on('testcase', { element(e) {
+      const name = [e.getAttribute('classname'), e.getAttribute('name')].filter(Boolean).join(' > ');
+      key = decode(`packages/${pkg}/${e.getAttribute('file')}: ${name}`);
+    } })
+    .on('failure', { element() {
+      named++;
+      allFailed.set(key, (allFailed.get(key) ?? 0) + 1);
+    } });
+  await read.transform(new Response(xml)).text();
+  if (!tests || (code && !named)) {
+    exitedBad.push(`packages/${pkg} (exit ${code}, ${tests} tests)`);
+    worstCode ||= 1;
   }
+  if (named) worstCode ||= 1;
+}
+
+for (const pkg of targets) {
+  // --parallel isolates files, but --rerun-each reuses the same file's module state. Each web
+  // pass needs fresh component caches, mocks and the page error rate limiter.
+  const passes = pkg === 'web' ? runs : 1;
+  for (let i = 0; i < passes; i++) await run(pkg, runs / passes, i);
 }
 
 const mins = ((performance.now() - start) / 60_000).toFixed(1);

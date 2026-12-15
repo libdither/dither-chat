@@ -270,8 +270,10 @@ count), which budgets.json holds with reasons; and what moved with timing, such 
 29) and the precache's requests before the bootstrap's end (7 to 9).
 
 It seeds the same world at a tenth of the size (`--scale 0.1`: 574 conversations, 150 with messages, 22k messages,
-the biggest 8,000), then does a warm-up run that is not counted and one run at 1×, with five older pages. Only
-counts, renders, layouts and bytes are judged, by the rules above, with one difference: a count of the page's
+the biggest 8,000), then does a warm-up run that is not counted and one run at 1×, with five older pages. After the
+measured relaunch a separate eight-page check crosses the 400-item windowing threshold. Each older page must
+advance the open conversation's cursor and grow the held history. A visible message tracks scroll position even
+when fewer rows are mounted. Only counts, renders, layouts and bytes are judged, by the rules above, with one difference: a count of the page's
 structure may go 1% (at least two) over its baseline, not none. Each run's arriving message moves the long timeline's
 window of 150 by one message, so `long.reopen.nodes` comes down by about five a run (8214, 8209, 8205, 8199, 8194): CI's
 one run reads 8214 against the baseline's median of five, 8205, and a change that only moves which message falls out
@@ -313,7 +315,10 @@ CI judges counts at 1× on a tenth-size world and never looks at a time, so a sl
 counts at 4× (renders batch differently on a slow CPU) were only ever looked at by hand. So once a night
 `.github/workflows/perf-nightly.yml` builds `packages/web/dist` once, runs verify-perf at both throttles (keeping the
 seeded world via `--keep-world`), then runs verify-memory and verify-scroll-up reusing that web build (`--web`) and
-seeded world (`--world`):
+seeded world when available (`--world`). If a series fails, the remaining measurements still run and valid
+series are archived. The history job refuses to append an empty record.
+
+Run the full measurements locally with
 
 ```sh
 bun scripts/verify-perf.ts --scale 1 --runs 5 --warmup 1 --cpu 1,4 --phone-cpu 1,4 --ahead-cpu 1,4 --slow-cpu 4 \
@@ -1523,8 +1528,11 @@ it did for a channel fetched ahead.
 
 ## Every click (2026-11-20)
 
-`scripts/verify-response.ts` (CI's `response` job, in four parts) builds the app without minifying, so components
-keep their names, and seeds the perf world at a tenth of its size behind a demo hub. On each kind of page (a channel,
+`scripts/verify-response.ts` (CI's `response-seed` job) builds the app without minifying, so components
+keep their names, and seeds the perf world at a tenth of its size behind a demo hub. The four `response` jobs
+share a one-day artifact with that build, the compacted demo database, media cache and route IDs. Each page runs
+against a private copy. The script logs time per page. Update the weights in `scripts/response-shards.ts` as those
+times change. On each kind of page (a channel,
 a DM and a group with and without the details panel, a message hovered, For you, a server, a folder, People, a
 person, a profile, About, Search, Notices, Requests, Accounts, Settings, the directory, Mail, Feed) it finds every
 control on screen and clicks each kind once, with a real mouse, in the same order every run. The first page's

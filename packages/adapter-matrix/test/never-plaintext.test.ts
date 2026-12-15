@@ -25,6 +25,8 @@ type Fail = 'members' | 'keysQuery' | null;
 function fakeHomeserver(fail: Fail = null) {
   const writes: { method: string; path: string; body: string }[] = [];
   let synced = 0;
+  let processed!: () => void;
+  const ready = new Promise<void>((resolve) => { processed = resolve; });
   const server = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
@@ -52,6 +54,8 @@ function fakeHomeserver(fail: Fail = null) {
           });
         }
         if (synced === 2) return json({ next_batch: 's2', rooms: { join: { [DOWNGRADED]: { state: { events: [state('m.room.encryption', {})] }, timeline: { events: [] } } } } });
+        // The next request acknowledges the sync containing the downgrade.
+        if (url.searchParams.get('since') === 's2') processed();
         await Bun.sleep(50);
         return json({ next_batch: `s${synced}` });
       }
@@ -76,7 +80,7 @@ function fakeHomeserver(fail: Fail = null) {
       return json({ errcode: 'M_UNRECOGNIZED', error: p }, 404);
     },
   });
-  return { server, writes };
+  return { server, writes, ready };
 }
 
 const cleanup: (() => unknown)[] = [];
@@ -85,7 +89,7 @@ afterEach(async () => {
 });
 
 async function startAdapter(fail: Fail, e2ee: boolean) {
-  const { server, writes } = fakeHomeserver(fail);
+  const { server, writes, ready } = fakeHomeserver(fail);
   const dir = mkdtempSync(join(tmpdir(), 'dither-never-plaintext-'));
   const secretFile = join(dir, 'secret.json');
   writeFileSync(secretFile, JSON.stringify({ accessToken: 'token', ...(e2ee ? { e2ee: { on: true, storeKey: Buffer.alloc(32, 7).toString('base64') } } : {}) }), { mode: 0o600 });
@@ -109,8 +113,7 @@ async function startAdapter(fail: Fail, e2ee: boolean) {
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });
   });
-  for (let i = 0; i < 200 && !events.some((e) => e.t === 'conversation' && e.conversation.nativeId === DOWNGRADED); i++) await Bun.sleep(25);
-  await Bun.sleep(200); // the second sync, with the downgrade
+  await ready;
   const spool = join(dir, 'f.txt');
   writeFileSync(spool, SECRET_TEXT);
   const attachment = { path: spool, name: SECRET_TEXT, mime: 'text/plain', size: SECRET_TEXT.length, kind: 'file' };
@@ -186,7 +189,7 @@ describe('nothing goes to an encrypted room in plaintext', () => {
   });
 
   test('a store that cannot open leaves the account up, and encrypted rooms refuse', async () => {
-    const { server, writes } = fakeHomeserver();
+    const { server, writes, ready } = fakeHomeserver();
     const dir = mkdtempSync(join(tmpdir(), 'dither-never-plaintext-'));
     const secretFile = join(dir, 'secret.json');
     writeFileSync(secretFile, JSON.stringify({ accessToken: 'token', e2ee: { on: true, storeKey: 'too short' } }));
@@ -199,7 +202,7 @@ describe('nothing goes to an encrypted room in plaintext', () => {
       server.stop(true);
       rmSync(dir, { recursive: true, force: true });
     });
-    for (let i = 0; i < 200 && !events.some((e) => e.t === 'conversation' && e.conversation.nativeId === ENCRYPTED); i++) await Bun.sleep(25);
+    await ready;
     await expect(adapter.command({ t: 'send', id: '1', conversation: ENCRYPTED, body: SECRET_TEXT } as any)).rejects.toThrow(/not working/);
     await adapter.command({ t: 'send', id: '2', conversation: PLAIN, body: 'fine' } as any);
     expect(writes.filter((w) => w.path.includes(ENCRYPTED))).toEqual([]);

@@ -1255,7 +1255,7 @@ async function headerless(themeName: string, onPhone: boolean, first: boolean) {
   const bar = await chipRows();
   check(`${tag}: the mail lists are one row of chips`, bar.rows === 1, bar);
   // Two platforms (plain email and Proton): clicking the scope wheel opens its stationary popup to pick a platform.
-  const wheel = () => page.eval<string>(`[...document.querySelectorAll('.sidebar .scope-wheels .scope-wheel')].map((r) => r.textContent.trim()).join(' › ')`);
+  const wheel = () => page.eval<string>(`[...document.querySelectorAll('.sidebar .scope-wheels .scope-wheel')].map((r) => r.getAttribute('aria-label')?.split(': ').slice(1).join(': ')).join(' › ')`);
   const pickScopeOption = async (label: string) => {
     await press(await at('.sidebar .scope-wheel'));
     await page.until(`document.querySelectorAll('.kit-wheel-pop .kit-opt').length >= 2`, 5000);
@@ -1955,15 +1955,20 @@ async function big(themeName: string, phoneSize: boolean, first: boolean) {
   const projects = boxes.find((b) => b.name === 'Projects')!;
   const rows = () => page.eval<number>(`document.querySelectorAll('.sidebar .mail-row').length`);
   const lastRow = () => page.eval<string>(`[...document.querySelectorAll('.sidebar .mail-row')].at(-1)?.dataset.thread ?? ''`);
-  const scroller = '.sidebar .side-scroll';
   const down = async (until: () => Promise<boolean>, tries = 40) => {
     for (let i = 0; i < tries && !(await until()); i++) {
-      await page.eval(`(() => { const el = document.querySelector(${JSON.stringify(scroller)}); el.scrollTop = el.scrollHeight; })()`);
-      await Bun.sleep(700);
+      // Scroll the real paging sentinel into view, even when a nested pane owns the scrollbar.
+      const last = await lastRow();
+      await page.eval(`document.querySelector('.sidebar .mail-more')?.scrollIntoView({ block: 'end' })`);
+      await page.until(`[...document.querySelectorAll('.sidebar .mail-row')].at(-1)?.dataset.thread !== ${JSON.stringify(last)} || !!document.querySelector('.sidebar .mail-list-note[role=alert]')`, 700).catch(() => {});
     }
   };
   await theme(themeName, inList(`mb:${arc.id}`));
-  await page.until(`document.querySelectorAll('.sidebar .mail-row').length >= 20`, 15000);
+  // Restoring the prior folder can briefly show 200 rows, then replace them with the
+  // archive's first 50. Wait for this route's list and the catch-up before scrolling.
+  await page.until(`performance.getEntriesByName('dither:fresh').length > 0 &&
+    document.querySelector('.sidebar .mail-list')?.getAttribute('aria-label') === ${JSON.stringify(arc.name)} &&
+    document.querySelectorAll('.sidebar .mail-row').length >= 20`, 15000);
   if (first) {
     // While the backfill runs, the last line says so.
     let phase = (await mailNow()).accounts[0].sync.phase;
@@ -1977,14 +1982,29 @@ async function big(themeName: string, phoneSize: boolean, first: boolean) {
       check(`${tag}: the progress line while the backfill runs`, ok, await page.eval<string>(line));
     } else console.log(`note  ${tag}: the backfill was ${phase} when the list showed, so its line was not checked`);
   }
-  await down(async () => (await rows()) > 120);
-  const n = await rows();
-  check(`${tag}: the list goes on as it is scrolled, without a button`, n > 120, n);
+  // A kept list may already have several pages. Compare with the hub's first page,
+  // never the last mounted row at an arbitrary instant during restore.
+  const firstPage = new Set((await page1(`mb:${arc.id}`)).map((t) => t.id));
+  let ids: string[] = [];
+  await down(async () => {
+    ids = await page.eval<string[]>(`[...new Set([...document.querySelectorAll('.sidebar .mail-row[data-thread]')].map(r => r.dataset.thread))]`);
+    return ids.length > 120 && !firstPage.has(ids.at(-1));
+  });
+  check(`${tag}: scrolling reaches over 120 distinct threads without a click`, ids.length > 120 && !firstPage.has(ids.at(-1)), ids.length);
   check(`${tag}: no sideways overflow: a long list`, !(await overflow()).length, await overflow());
   await shot(`mail-${tag.replace(/ /g, '-')}`);
   if (!first) return;
-  for (let i = 0; i < 120 && (await mailNow()).accounts[0].sync.phase !== 'idle'; i++) await Bun.sleep(500);
-  check(`${tag}: the backfill ends, and the progress line with it`, (await mailNow()).accounts[0].sync.phase === 'idle' && (await page.until(`!document.querySelector('.sidebar .mail-sync-line')`, 5000).then(() => true, () => false)));
+  // Body prefetch and backfill share two calls per second, and a foreground request
+  // pauses both. Detect a stalled walk (no new summaries for a minute) instead of
+  // imposing a throughput budget on the entire archive.
+  const progress = async () => (await mailNow()).accounts[0].sync;
+  let current = await progress();
+  while (current.phase === 'backfill') {
+    const previous = current.synced;
+    current = await settles(progress, (s) => s.phase !== 'backfill' || s.synced > previous, 60_000);
+    if (current.phase === 'backfill' && current.synced <= previous) throw new Error(`mail backfill stalled at ${previous}`);
+  }
+  check(`${tag}: the backfill ends, and the progress line with it`, current.phase === 'idle' && await holds(`!document.querySelector('.sidebar .mail-sync-line')`, 5000));
 
   // A folder the hub does not follow: its first page when opened, then the server's older pages as it is scrolled.
   const held = (await mailNow()).accounts[0].sync.synced;

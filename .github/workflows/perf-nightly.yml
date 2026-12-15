@@ -94,6 +94,7 @@ jobs:
           RUNS: ${{ inputs.runs || '5' }}
         run: bun scripts/perf-trend.ts night --dir out --meta "scale=$SCALE" --meta "runs=$RUNS" > night.json
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: perf-night
           path: |
@@ -103,6 +104,7 @@ jobs:
   # The only job that may write, and only to perf-history: a branch of one file, history.jsonl, never merged.
   history:
     needs: measure
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -126,6 +128,8 @@ jobs:
             git worktree add -q --orphan -b perf-history hist
             printf '%s\n' '# perf-history' '' 'One line a night from .github/workflows/perf-nightly.yml (docs/perf.md, "Nightly trends"). Never merged.' > hist/README.md
           fi
+          # Keep successful series from a partial night. Never append an empty or invalid record.
+          jq -e '.metrics | length > 0' night/night.json >/dev/null
           cat night/night.json >> hist/history.jsonl
           if [ "$RECORD" = true ]; then
             cd hist

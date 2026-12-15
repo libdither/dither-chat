@@ -2,45 +2,72 @@
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every pull request and every push to main, as jobs side by side:
+`.github/workflows/ci.yml` runs on pull requests, merge groups, pushes to main and manual dispatches:
 
 | Job | What it runs | The same locally |
 |---|---|---|
 | `changes` | decides what the pull request needs (scripts/ci-changes.ts) | `git diff --name-only origin/main... \| bun scripts/ci-changes.ts` |
-| `typecheck` | tsc on every package's `src/` and `test/` (with `packages/web/tsconfig.test.json` keeping `src/` free of Bun globals) and `scripts/` at once (scripts/typecheck.ts), then the checks below: test hygiene, stylesheets, UI design-system guard, import cycles, unused code, Escape handlers, redraws | `bun run typecheck`, `bun run check:tests`, `bun run check:css`, `bun run check:ui`, `bun run check:cycles`, `bun run knip`, `bun run check:escape`, `bun run check:redraws` |
-| `test-hub` | the hub's tests including the profile query plans and GET route inventory, except for mail-load, on 4 workers (`bun test --parallel=4`) | `bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts` |
+| `typecheck` | tsc on every package's `src/` and `test/` (with `packages/web/tsconfig.test.json` keeping `src/` free of Bun globals) and `scripts/` at once (scripts/typecheck.ts), then the checks below: test hygiene, adapter contracts, stylesheets, UI design-system guard, import cycles, unused code, Escape handlers, redraws | `bun run typecheck`, `bun run check:tests`, `bun run check:adapters`, `bun run check:css`, `bun run check:ui`, `bun run check:cycles`, `bun run knip`, `bun run check:escape`, `bun run check:redraws` |
+| `test-hub` | schema upgrade and rollback for store changes, the hub's tests including profile query plans and the GET route inventory, except for mail-load, on 4 workers (`bun test --parallel=4`) | `bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts` |
 | `test-hub-mail` | the hub's mail-load tests (60k messages; 20 to 30 s, as long as the rest of the hub's) | `bun scripts/test-all.ts hub -- test/mail-load.test.ts` |
 | `test-packages` | every other package's tests, all at once, with web test files isolated from one another | `bun scripts/test-all.ts --except hub` |
 | `web` | the web app's vite build, uploaded as `web-dist` and shared by `boot`, `back`, `memory` and `mail` | `bun run web:build` |
-| `boot` | three balanced parallel shards (`shard: [1, 2, 3]`) using the shared `web-dist` build in Chrome against demo hubs: shard 1 runs boot, login, notification clears, offline start, live PWA updates, offline mode, bad-link proxy and push copies (`check-boot.ts`, `verify-login.ts`, `verify-clear.ts`, `check-offline.ts`, `verify-update.ts`, `verify-offline.ts`, `verify-link.ts`, `verify-arrived.ts`); shard 2 runs sideways overflow, loading states, timeline scroll, presence dots, calibration, message edits and X post kinds (`check-overflow.ts`, `verify-loading.ts`, `verify-timeline-scroll.ts`, `verify-presence.ts`, `verify-calibration.ts`, `verify-edit.ts`, `verify-x-kinds.ts`); shard 3 runs progressive pictures, video player, background audio bar, their time, server sidebar counts, surfaces and phone in-call camera (`verify-pictures.ts`, `verify-video.ts`, `verify-playing.ts`, `verify-their-time.ts`, `verify-sidebar-counts.ts`, `verify-surfaces.ts`, `verify-call-phone.ts`) | `bun run web:build`, then each `scripts/check-*.ts` / `scripts/verify-*.ts` (passing `--web packages/web/dist` where supported) |
+| `boot` | three balanced parallel shards (`shard: [1, 2, 3]`) using the shared `web-dist` build in Chrome against demo hubs: shard 1 runs boot, login, notification clears, offline start, live PWA updates, offline mode and push copies (`check-boot.ts`, `verify-login.ts`, `verify-clear.ts`, `check-offline.ts`, `verify-update.ts`, `verify-offline.ts`, `verify-arrived.ts`); shard 2 runs the bad-link proxy, sideways overflow, loading states, timeline scroll, presence dots, calibration, message edits and X post kinds (`verify-link.ts`, `check-overflow.ts`, `verify-loading.ts`, `verify-timeline-scroll.ts`, `verify-presence.ts`, `verify-calibration.ts`, `verify-edit.ts`, `verify-x-kinds.ts`); shard 3 runs progressive pictures, video player, background audio bar, their time, server sidebar counts, surfaces and phone in-call camera (`verify-pictures.ts --advance-idle`, `verify-video.ts`, `verify-playing.ts`, `verify-their-time.ts`, `verify-sidebar-counts.ts`, `verify-surfaces.ts`, `verify-call-phone.ts`) | `bun run web:build`, then each `scripts/check-*.ts` / `scripts/verify-*.ts` (passing `--web packages/web/dist` where supported) |
 | `back` | back from every kind of page and layer, by Escape and the browser's back, on a computer and a phone, against a demo hub of its own using the shared `web-dist` build (scripts/verify-back.ts, docs/desktop.md "Escape and back") | `bun run web:build && bun scripts/verify-back.ts` |
-| `response` | every control on each kind of page clicked, in four parts side by side (built unminified inside the script in parallel with seeding so component names survive): a click that draws most of a list again (every message, every row) fails unless scripts/response-known.json has it (scripts/verify-response.ts, docs/perf.md "Every click") | `bun scripts/verify-response.ts` (`--shard 1/4` for a part) |
+| `response-seed` | builds the unminified app and settles the demo database once per run | `bun scripts/verify-response.ts --prepare <new directory>` |
+| `response` | every control on each kind of page clicked, in four parts balanced by recorded page costs: a click that draws most of a list again (every message, every row) fails unless scripts/response-known.json has it (scripts/verify-response.ts, docs/perf.md "Every click") | `bun scripts/verify-response.ts` (`--shard 1/4` for a part) |
 | `memory` | the same round of pages again and again on a tenth-size world, a computer's and a phone's side by side using the shared `web-dist` build: DOM nodes, listeners, intervals, object URLs, sockets, observers, marks and the app's caches may not keep growing; the heap and the hub's memory printed (scripts/verify-memory.ts, docs/perf.md "Memory") | `bun scripts/verify-memory.ts` |
 | `perf` | builds `packages/web/dist` once, runs load, chat switching and a profile open on a tenth-size world (`verify-perf.ts --ci --keep-world`), then upward scroll smoothness and render counts on desktop and phone reusing that build and world (`verify-scroll-up.ts --ci --web --world`; docs/perf.md) | `bun scripts/verify-perf.ts --ci`, `bun scripts/verify-scroll-up.ts --ci` |
 | `mail` | on pull requests, only for a change to what mail is made of ([below](#the-mail-check)); always on pushes to `main` and manual runs: mail as chats clicked and typed through on a phone and a computer in both themes, against a demo hub of its own using the shared `web-dist` build (scripts/verify-mail.ts, docs/mail.md "Running it locally") | `bun run web:build && bun scripts/verify-mail.ts --html` |
+| `demo` | sync recovery, offline sends across a restart, profile connections on desktop and phone. Each uses an isolated demo hub | `bun scripts/verify-sync.ts`, `bun scripts/verify-sends.ts`, `bun scripts/verify-profile-relationships.ts` |
+| `integration` | pinned accounts manager, disposable IMAP server, fake Gmail browser and media tools. The JUnit report must contain all 40 tests or more and zero skips | see [Integration tests](#integration-tests) |
+| `android`, `emulator` | JVM tests and APK build, device checks on relevant PRs and every merge group | see [Android on an emulator](#android-on-an-emulator) |
 | `check` | passes only when each job above passed, or was skipped because `changes` said so | |
 
 - `check` is the one check branch protection requires, and what auto-merge waits on. A new job goes into its `needs`.
-- A pull request that only changes docs (any `*.md`, anything under `docs/`) or the Android app (`apps/android/`,
-  `.github/workflows/android.yml`, `.github/workflows/android-device.yml`) skips everything but `changes` and `check`.
-  Anything else, or a diff that can't be read, runs everything. A push to main and a manual run (Actions > CI > Run
-  workflow) always run everything, including `mail`.
+- Docs-only and Android-only PRs skip hub and web work. Android files select the build and emulator. Bridge files
+  can select the emulator on their own. The selector includes both sides of renames. An unreadable diff selects all jobs.
+- The three demo checks and the integration tests follow their inputs in `scripts/ci-changes.ts`. Main, manual runs
+  and merge groups always run them. For web-only changes and isolated perf scripts, candidate skips go in the
+  summary with the actual results. Those jobs still run. Compare failures before enabling narrower selection.
+- Merge groups run the combined tree, comparing byte budgets and schema compatibility with the group's base.
+  After this workflow lands, require a merge queue on main, starting with one PR per group so the cause of any
+  budget increase is clear. Requiring branches to be current also protects against checking an old base. The
+  workflow alone does not change repository rules.
 - On a pull request, `mail` runs only when `changes` says the change can reach mail ([below](#the-mail-check)). Skipped
   that way, it counts as passed in `check`. On a push to main, `mail` always runs so main validates mail before
   auto-deploy.
 - `perf` does not wait for `changes` or `web`: it starts at once, runs `ci-changes.ts` itself, skips its steps when
   `changes` would skip it, and shares one web build and seeded world between `verify-perf.ts` and `verify-scroll-up.ts`.
 - A new push to a pull request cancels its older run. Runs on main never cancel each other.
-- The Android app has workflows of its own, outside `check`: android.yml (unit tests and the APK, when apps/android
-  changes) and android-device.yml (the app on an emulator; [below](#android-on-an-emulator)).
+- The Android release workflow calls the same build with signing secrets. PRs and merge groups only get read access.
+  Device checks also run on relevant main pushes and nightly.
 - Three workflows run once a night on main, outside `check`, and never block a merge: stress.yml (all packages' test
   suites many times over; [below](#the-stress-run)), perf-nightly.yml (verify-perf at 1× and 4× CPU, five runs each, its
   numbers kept on the `perf-history` branch and charted; [below](#the-nightly-perf-run)) and mail-nightly.yml (the
   mail check whatever changed, and on its three other worlds; [below](#the-mail-check)).
-- The run takes as long as its slowest job, and every job sets up in a few seconds, so a long step gets a job of its
-  own rather than waiting behind another: `perf` (about 70 s of browser runs, 21 s of them the slow link's), `test-hub-mail` (one file of 20 to
-  30 s) and `test-hub` (the other 69 files) run side by side. A code pull request's run took about 70 s on 2026-11-10,
-  against 140 s with verify-perf inside `boot`.
+- The check summary shows job durations and how long jobs waited after their dependencies finished. A failed
+  timing lookup has no effect on the required results.
+- The update check drives the idle decision while the browser is busy and observes worker activation requests.
+  The picture check advances one interrupted upload's idle clock in a disposable hub after seeing the countdown.
+  Run without `--advance-idle` to exercise the wall clock.
+
+### Integration tests
+
+The integration job checks out the manager at the revision in `ci.yml`. Set `DITHER_ACCOUNTS_REPO` to that checkout
+and install its dependencies with `bun install --frozen-lockfile --ignore-scripts`. Its pinned Nix packages supply
+Chromium, Xvfb, x11vnc, xdotool, D-Bus, PulseAudio, Dovecot, ImageMagick and ffmpeg (including ffprobe).
+The browser uses a private bus and audio session even on Xvfb. The workflow adds each output's `bin` directory
+to `PATH` (including `ffmpeg-bin/bin`), sets `DITHER_BINS` to the folder of package links and `DOVECOT_BIN` to the server. In `packages/hub`, run
+
+```sh
+bun test --parallel=2 test/remote.test.ts test/mail-remote.test.ts test/mail-remote-google.test.ts \
+  test/mail-gmail-web-contract.test.ts test/transform.test.ts
+```
+
+When updating the pin, compare the protocol copies with `bun scripts/accounts-sync.ts --report <checkout>` from
+the repository root. Differences are advisory because the copies can differ compatibly. The actual fake-provider
+contracts are required. `--check` retains its strict exit code.
 
 ### The mail check
 
@@ -54,8 +81,8 @@ reach what it looks at:
   the hub and the protocol (any path under their `src/` with `mail` in it); the demo world the check reads
   (`packages/hub/src/demo*.ts`); what a mail chat is drawn in and what the check clicks on its way (`App.tsx`, the
   timeline and its stylesheet/box, menus, sheets, search, the sidebar, Accounts, routes, phone layers, themes, the
-  shared stylesheet, client `state.ts`, `escape.ts`, `api.ts`, `model.ts`, `db.ts`, `ws.ts`); the hub server and store
-  (`packages/hub/src/server.ts`, `store.ts`); the check itself, `scripts/browser.ts`, `scripts/demo-harness.ts` and the
+  shared stylesheet, `ui/kit/`, `inbox.ts`, client `state.ts`, `escape.ts`, `api.ts`, `model.ts`, `db.ts`, `ws.ts`); the hub server and store
+  (`packages/hub/src/server.ts`, `store.ts`, `store/`); the check itself, `scripts/browser.ts`, `scripts/demo-harness.ts` and the
   workflow; and what the app is built from (a `package.json`, `bun.lock`, vite's config). Pushes to `main` and manual
   runs always run `mail`. `packages/hub/test/ci-changes.test.ts` holds what runs for which paths and events.
 - `git diff --name-only origin/main... | bun scripts/ci-changes.ts` says whether a branch will run it, and which path
@@ -115,9 +142,9 @@ but those, as CI splits the hub. The hub in one process, as before: `cd packages
 
 ## Android on an emulator
 
-The Android app is tested in three layers, outside the required `check`:
+The required `check` includes these jobs when selected by the changed paths.
 
-- **Unit tests on the JVM** (`apps/android/app/src/test`, `./gradlew :app:testDebugUnitTest`, in android.yml): the
+- **Unit tests on the JVM** (`apps/android/app/src/test`, `./gradlew :app:testDebugUnitTest`, in android-build.yml): the
   app's logic that needs no device, such as the records `Arrived.kt` keeps for a push's copy and what a push's payload
   means to `Notifications.kt` (its tier, marks, chat, lines and pictures). A few seconds. `org.json` is the real
   library there (a test dependency): android.jar's copy is stubs that throw off a device. Logic that wants a test
@@ -140,10 +167,9 @@ The Android app is tested in three layers, outside the required `check`:
   (`scripts/android-testpush.ts`): the hub sends to it as to ntfy's server, and each body goes to the device over adb.
   A device with its own distributor (ntfy on a local emulator) uses that instead. A failed run uploads its
   screenshots (`android-shots`).
-- **Required once steady.** The emulator job reports and does not block a merge until it has passed 20 runs on main
-  in a row: `bun scripts/android-device-streak.ts` counts them. Making it required then means running it on every
-  pull request, with a `changes`-style skip like ci.yml's, since a required check behind a `paths` filter never
-  reports on a pull request outside those paths and holds it forever.
+- **Required results.** CI calls the reusable workflows. A failed build or device test fails the PR. A skipped
+  job only passes when the selector explicitly excluded it. `bun scripts/android-device-streak.ts` still measures
+  the standalone workflow's reliability on main.
 
 Locally (docs/android.md, "Testing on an emulator"):
 
@@ -292,8 +318,8 @@ in the mail tests' `until` helpers and the adapters' tests.
 (07:17 UTC), and by hand from Actions > Stress > Run workflow, which asks how many runs and which packages (`all`,
 `hub`, `web`, `protocol`, `deploy`, `approvals`, `desk`, `adapters`, or a comma-separated list). That stresses every
 package's suite 15 times (~10 min for hub plus ~10 min for the rest, ~20 min total). Any failure fails the job, and the job's summary
-lists each failing test with how many of its runs failed. Nothing else happens: no issue, no message beyond GitHub's
-own.
+counts failed executions from Bun's JUnit reports. Each web pass starts a new process so component state and rate
+limits cannot leak between runs. The checkout includes the parent for both budget checks. Missing reports fail the job.
 
 The same locally: `bun scripts/stress.ts --rerun-each=3` (defaults to `hub`), `--packages=all` or
 `--packages=web,protocol,deploy,approvals,desk,adapters` (or positional package names), and after `--` (when targeting a
@@ -407,7 +433,7 @@ scripts imported `@dither-chat/protocol` with the root package.json not listing 
 ### The environment
 
 Each package's bunfig.toml preloads scripts/test-env.ts, which clears every DITHER_* variable before the tests run
-(but DITHER_CHROMIUM, DITHER_DAVE_DIR and DITHER_ACCOUNTS_REPO, paths to tools and checkouts tests skip without). The hub and the adapters read their
+(but DITHER_CHROMIUM, DITHER_DAVE_DIR, DITHER_BINS and DITHER_ACCOUNTS_REPO, paths to tools and checkouts tests skip without). The hub and the adapters read their
 settings from those variables, and a test that starts a hub passes its environment on, so a shell with one set (for a
 demo hub, a lab, a replay) ran the tests on other settings than CI's: with DITHER_MEDIA_ALLOW_PRIVATE=1 three of the
 media fetcher's address-guard tests failed. A test that needs a setting sets it. `DITHER_TEST_KEEP_ENV=1` keeps them,

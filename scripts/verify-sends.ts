@@ -12,18 +12,21 @@
  *   - with the hub stopped, a send waits; it survives a reload (the app comes from its cache), and goes out once
  *     when the hub is back; a reload after that does not bring it back.
  *
- *   bun scripts/manual/verify-sends.ts http://127.0.0.1:8731 --stop "<command that stops that hub>" --start "<command that starts it>"
+ *   bun scripts/verify-sends.ts [--web <built dist>]  # starts and restarts its own demo
  *
  * Run it against a fresh demo hub, never a real one: it sends messages, and stops and starts the hub.
  */
-import { launch } from '../browser.ts';
+import { startDemoHub } from './demo-harness.ts';
+import { launch } from './browser.ts';
 
 const args = process.argv.slice(2);
-const base = args.find((a) => /^https?:/.test(a));
+const url = args.find((a) => /^https?:/.test(a));
+const demo = url ? null : await startDemoHub();
+const base = demo?.url ?? url!;
 const arg = (k: string) => (args.indexOf(k) >= 0 ? args[args.indexOf(k) + 1] : null);
 const stop = arg('--stop');
 const start = arg('--start');
-if (!base || !stop || !start) throw new Error('usage: bun scripts/manual/verify-sends.ts <hub url> --stop "<command>" --start "<command>"');
+if (!demo && (!stop || !start)) throw new Error('usage: bun scripts/verify-sends.ts <hub url> --stop "<command>" --start "<command>"');
 
 let failed = 0;
 const check = (name: string, ok: boolean, detail: unknown = '') => {
@@ -190,7 +193,8 @@ try {
   await page.eval(`Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }), document.dispatchEvent(new Event('visibilitychange'))`);
   await Bun.sleep(1500);
   await page.eval(`Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }), document.dispatchEvent(new Event('visibilitychange'))`);
-  check('the hub stopped', sh(stop));
+  if (demo) await demo.kill();
+  else check('the hub stopped', sh(stop!));
   await page.eval(`window.dispatchEvent(new Event('online'))`);
   await Bun.sleep(1500);
   const kept = `kept across a reload ${Date.now().toString(36)}`;
@@ -206,7 +210,8 @@ try {
     () => check('…after a reload with the hub still down, it is still there, still waiting', true),
     async () => check('…after a reload with the hub still down, it is still there, still waiting', false, await counts(kept).catch((e) => String(e))),
   );
-  check('the hub started again', sh(start));
+  if (demo) await demo.restart();
+  else check('the hub started again', sh(start!));
   await page.eval(`window.dispatchEvent(new Event('online'))`);
   await page.until(`(() => { const t = ${JSON.stringify(kept)}; return [...document.querySelectorAll('.timeline-scroll .msg:not(.pending) .msg-body')].some(e => e.textContent.trim() === t) && ![...document.querySelectorAll('.timeline-scroll .msg.pending')].length; })()`, 30000).then(
     () => check('…and goes out by itself once the hub is back', true),
@@ -228,6 +233,7 @@ try {
   check('no script errors', !errors.length, errors);
 } finally {
   await close();
+  await demo?.stop();
 }
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

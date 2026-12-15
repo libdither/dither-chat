@@ -139,16 +139,20 @@ describe('many read in one request', () => {
 
   test('a refused batch waits and is tried again as one', async () => {
     store.ingest(d, { t: 'hello', network: 'discord', version: 't', capabilities: ['markRead', 'markReadMany'] });
-    store.ingest(d, { t: 'message', message: msg('b1', Date.now(), { nativeId: 'b1-2', mentionsSelf: false }), live: true });
+    // A different conversation from the preceding batch, whose read marker can be in this same millisecond.
+    store.ingest(d, { t: 'conversation', conversation: { nativeId: 'retry', shape: 'group' } });
+    store.ingest(d, { t: 'message', message: msg('retry', Date.now(), { nativeId: 'refused', mentionsSelf: false }), live: true });
     let fail = true;
     const sent: any[] = [];
     const q = new ReadQueue(store, { online: () => true, command: async (_a, c) => { if (fail) throw new Error('rate limited'); sent.push(c); } }, { discord: 1500 } as any);
-    q.add([cid('b1')]);
+    expect(q.add([cid('retry')])).toBe(1);
     await q.tick(20_000);
     expect(q.pending()).toBe(1);
     fail = false;
-    await q.tick(20_000 + 31_000);
-    expect(sent).toEqual([{ t: 'markReadMany', items: [{ conversation: 'b1', upTo: 'b1-2' }] }]);
+    await q.tick(20_000 + 29_999);
+    expect(sent).toEqual([]);
+    await q.tick(20_000 + 30_000);
+    expect(sent).toEqual([{ t: 'markReadMany', items: [{ conversation: 'retry', upTo: 'refused' }] }]);
     store.ingest(d, { t: 'hello', network: 'discord', version: 't', capabilities: ['markRead'] });
   });
 });

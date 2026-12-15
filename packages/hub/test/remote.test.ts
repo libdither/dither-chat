@@ -62,6 +62,7 @@ async function approveAll() {
 
 beforeAll(async () => {
   if (!have) return;
+  process.env.DITHER_ACCOUNTS_CLIENT ??= join(ACCOUNTS, 'packages/client/src/index.ts');
   dir = mkdtempSync(join(tmpdir(), 'dither-remote-'));
   const { createManager } = await import(join(ACCOUNTS, 'packages/manager/src/index.ts'));
   router = await import(join(ACCOUNTS, 'packages/manager/src/router.ts'));

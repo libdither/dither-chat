@@ -677,11 +677,21 @@ export function profile(host: StoreHost, ref: { personId?: string; identityId?: 
   const convs = new Map<string, { id: string; messages: number; lastTs: number | null }>();
   let totalMessages = 0;
   let firstSeenTs: number | null = null;
+  // Join once per authored chat, including chats they left. Membership alone misses those.
   const authored = host.db.query(
-    `SELECT conversation_id AS id, COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last
-     FROM message WHERE author_id IN (SELECT value FROM json_each(?)) AND deleted = 0 GROUP BY conversation_id`,
+    `SELECT a.*, c.shape FROM (
+       SELECT conversation_id AS id, COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last,
+              MIN(ts) FILTER (WHERE kind != 'call') AS oldestPost, MAX(ts) FILTER (WHERE kind != 'call') AS newestPost
+       FROM message WHERE author_id IN (SELECT value FROM json_each(?)) AND deleted = 0 GROUP BY conversation_id
+     ) a JOIN conversation c ON c.id = a.id`,
   ).all(idsJson) as Row[];
+  const spans = new Map<boolean, { first: number; last: number }>();
   for (const r of authored) {
+    if (r.oldestPost !== null) {
+      const direct = r.shape === 'direct';
+      const span = spans.get(direct);
+      spans.set(direct, { first: Math.min(span?.first ?? Infinity, r.oldestPost), last: Math.max(span?.last ?? -Infinity, r.newestPost) });
+    }
     totalMessages += r.n;
     firstSeenTs = Math.min(firstSeenTs ?? r.first, r.first);
     convs.set(r.id, { id: r.id, messages: r.n, lastTs: r.last });
@@ -695,11 +705,14 @@ export function profile(host: StoreHost, ref: { personId?: string; identityId?: 
   // One ordered index range per author or DM. With IN, SQLite sorts all of an author's history for
   // each LIMIT. Keep separate allowances for DMs, group messages and calls.
   const newest = (direct: boolean) => {
+    // With fewer than 15 DMs, an unbounded index walk would read every group post too.
+    const span = spans.get(direct);
+    if (!span) return [];
     const q = host.db.query(
       `SELECT m.* FROM message m CROSS JOIN conversation c ON c.id = m.conversation_id
-       WHERE m.author_id = ? AND m.deleted = 0 AND m.kind != 'call' AND c.shape ${direct ? '=' : '!='} 'direct' ORDER BY m.ts DESC, m.id DESC LIMIT 15`,
+       WHERE m.author_id = ? AND m.ts BETWEEN ? AND ? AND m.deleted = 0 AND m.kind != 'call' AND c.shape ${direct ? '=' : '!='} 'direct' ORDER BY m.ts DESC, m.id DESC LIMIT 15`,
     );
-    return newestMessages(ids, 15, (id) => q.all(id) as Row[]);
+    return newestMessages(ids, 15, (id) => q.all(id, span.first, span.last) as Row[]);
   };
   // Their calls anywhere, plus incoming calls in their DMs. A call can be in both sets.
   const byAuthor = host.db.query("SELECT * FROM message WHERE author_id = ? AND kind = 'call' AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT 15");

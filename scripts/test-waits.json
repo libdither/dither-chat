@@ -6,7 +6,7 @@
     "packages/adapter-matrix/test/integration-e2ee.ts": {"sleep": 14},
     "packages/adapter-matrix/test/integration-typing.ts": {"sleep": 1, "dateNow": 1},
     "packages/adapter-matrix/test/integration.ts": {"sleep": 2},
-    "packages/adapter-matrix/test/never-plaintext.test.ts": {"sleep": 4},
+    "packages/adapter-matrix/test/never-plaintext.test.ts": {"sleep": 1},
     "packages/adapter-matrix/test/peer.ts": {"sleep": 2},
     "packages/adapter-matrix/test/retry.test.ts": {"sleep": 4, "dateNow": 1},
     "packages/adapter-matrix/test/verify-resilience.ts": {"sleep": 6, "dateNow": 5},

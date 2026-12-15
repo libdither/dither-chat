@@ -1,12 +1,12 @@
 /**
  * What CI must run for a set of changed paths. Docs-only changes (any *.md, anything under docs/) and changes only to
- * the Android app skip typecheck, tests and the web build; anything else, or a list that is empty, runs everything.
+ * the Android app skip hub and web work. The Android build and device checks have their own selectors.
  * The mail check (scripts/verify-mail.ts, CI's `mail` job: minutes of browser work) runs on pull requests only for a
  * change that can reach what it looks at: MAIL below.
  *
  *   bun scripts/ci-changes.ts README.md docs/sync.md        # paths as arguments
  *   git diff --name-only origin/main... | bun scripts/ci-changes.ts
- *   bun scripts/ci-changes.ts --github                       # in CI: writes code=true|false and mail=true|false to $GITHUB_OUTPUT
+ *   bun scripts/ci-changes.ts --github                       # in CI: writes the job selections to $GITHUB_OUTPUT
  *
  * With --github, a pull request is judged by what its merge commit changes (checkout with fetch-depth: 2). A push to
  * main and a manual run always run everything, including the mail check, so main validates mail before auto-deploy.
@@ -16,7 +16,7 @@ import { appendFileSync } from 'node:fs';
 /** Paths that cannot change what typecheck, tests or the web build see. */
 const SKIPPABLE: [string, RegExp][] = [
   ['docs', /^docs\/|\.md$/],
-  ['android', /^apps\/android\/|^\.github\/workflows\/android(?:-device)?\.yml$/],
+  ['android', /^apps\/android\/|^\.github\/workflows\/android(?:-device|-build)?\.yml$/],
 ];
 
 /**
@@ -35,6 +35,8 @@ const MAIL: [string, RegExp][] = [
   // themes, shared styles, and client state/store/model/API/socket/Escape handling.
   ['what a mail chat is drawn in', /^packages\/web\/src\/ui\/(App|Timeline|ContextMenu|menus|Sheet|Search|SearchBox|Sidebar|Accounts|Toasts)\.tsx$|^packages\/web\/src\/ui\/Timeline\.css$/],
   ['what a mail chat is drawn in', /^packages\/web\/src\/(styles\.css|routes\.ts|phone\.ts|inboxfilter\.ts|markdown\.ts|themes\.ts|state\.ts|escape\.ts|api\.ts|model\.ts|db\.ts|ws\.ts)$/],
+  ['shared mail controls and inbox', /^packages\/web\/src\/(inbox\.ts$|ui\/kit\/)/],
+  ['shared hub stores', /^packages\/hub\/src\/store\//],
   // The hub HTTP/WebSocket server and SQLite store that mail endpoints and chat state depend on.
   ['the hub core mail runs on', /^packages\/hub\/src\/(server|store)\.ts$/],
   ['the mail check', /^scripts\/(verify-mail|browser|demo-harness|ci-changes)\.ts$|^\.github\/workflows\/(ci|mail-nightly)\.yml$/],
@@ -82,6 +84,40 @@ export function decide(paths: string[], opts?: { event?: string }): Decision {
   return { code: false, mail: false, reason: `${only}: skipping typecheck, tests and the web build`, mailReason: `${only}: skipping the mail check` };
 }
 
+// The aggregate check accepts a skipped job only for a false output of the same name.
+export function selection(paths: string[], event = 'pull_request') {
+  const files = paths.map((p) => p.trim()).filter((p) => p && !/^(docs\/)|\.md$/.test(p));
+  const unknown = !paths.some((p) => p.trim());
+  const any = (pattern: RegExp) => files.some((path) => pattern.test(path));
+  const full = event !== 'pull_request' || unknown || any(/^(\.github\/workflows\/ci\.yml|scripts\/(ci-changes|demo-harness|browser)\.ts|bun\.lock|(.+\/)?package\.json)$/);
+  // Published APKs and main-branch device runs have their own triggers. PRs and merge groups
+  // call the read-only build and device jobs directly, including on mixed Android and web diffs.
+  const android = event === 'merge_group' || (event === 'pull_request' && (unknown ||
+    any(/^(apps\/android\/|\.github\/workflows\/android(?:-build)?\.yml$|scripts\/android-release\.ts$)/)));
+  const emulator = android || (event === 'pull_request' &&
+    any(/^(packages\/web\/src\/(android|arrived|nowplaying)\.ts$|scripts\/(android-device|android-testpush|verify-android[^/]*)\.ts$|\.github\/workflows\/android-device\.yml$)/));
+  const shared = full || any(/^packages\/(protocol\/|hub\/src\/(server|store|demo|routes\/))/) ||
+    any(/^packages\/web\/src\/(ui\/kit\/|(state|api|db|ws|routes|snapshot|store|inbox|styles|phone|model|ui\/(App|Timeline))\.)/);
+  const sends = shared || any(/^(packages\/(web|hub)\/src\/(.*\/)?(send|outbox|composer)|scripts\/verify-sends\.ts)/i);
+  const sync = shared || any(/^(packages\/(web|hub)\/src\/(.*\/)?(sync|keptpages|offline|socket)|scripts\/verify-sync\.ts)/i);
+  const relationships = shared || any(/^(packages\/(web|hub)\/src\/(.*\/)?(profile|people|relationship|add)|scripts\/verify-profile-relationships\.ts)/i);
+  const integration = full || any(/^(packages\/(protocol|adapter-[^/]+)\/|packages\/hub\/(src|test)\/(.*\/)?(remote|mail|manager|supervisor|transform|upload|server|media|account|store)|scripts\/(accounts-sync|test-env|check-adapter-contracts)\.ts)/);
+  return { android, emulator, integration, sends, sync, relationships, demo: sends || sync || relationships };
+}
+
+/** Prospective savings only. Keep the full jobs running until their failures have been compared. */
+export function shadow(paths: string[]) {
+  const files = paths.filter((f) => !/^docs\/|\.md$/.test(f));
+  if (!files.length) return [];
+  if (files.every((f) => /^packages\/web\/(src|test)\//.test(f) || f === 'budgets.json') && files.some((f) => f.startsWith('packages/web/'))) {
+    return ['test-hub-mail'];
+  }
+  if (files.every((f) => /^scripts\/(verify-perf\.ts|perf-baseline-ci\.json|verify-scroll-up\.ts)$/.test(f))) {
+    return ['boot', 'back', 'response', 'memory', 'test-hub-mail'];
+  }
+  return [];
+}
+
 function git(...args: string[]): string | null {
   const r = Bun.spawnSync(['git', ...args], { stderr: 'pipe' });
   return r.exitCode === 0 ? r.stdout.toString() : null;
@@ -90,13 +126,14 @@ function git(...args: string[]): string | null {
 if (import.meta.main) {
   const args = process.argv.slice(2);
   let result: Decision;
+  let paths: string[] = [];
   if (args[0] === '--github') {
     const event = process.env.GITHUB_EVENT_NAME;
     if (event !== 'pull_request') {
       result = decide([], { event: event ?? 'unknown' });
     } else {
       // A pull request's checkout is its merge commit, whose first parent is the base branch it would merge into.
-      const out = git('diff', '--name-only', 'HEAD^1', 'HEAD');
+      const out = git('diff', '--no-renames', '--name-only', '-z', 'HEAD^1', 'HEAD');
       if (out === null) {
         result = {
           code: true,
@@ -105,15 +142,23 @@ if (import.meta.main) {
           mailReason: 'could not diff the commit: running the mail check',
         };
       } else {
-        console.log(out.trim() || '(no changed paths)');
-        result = decide(out.split('\n'), { event });
+        paths = out.split('\0').filter(Boolean);
+        result = decide(paths, { event });
       }
     }
     const file = process.env.GITHUB_OUTPUT;
-    if (file) appendFileSync(file, `code=${result.code}\nmail=${result.mail}\n`);
+    const outputs = { code: result.code, mail: result.mail, ...selection(paths, event) };
+    if (file) for (const [name, enabled] of Object.entries(outputs)) appendFileSync(file, `${name}=${enabled}\n`);
+    console.log(outputs);
+    const candidates = event === 'pull_request' ? shadow(paths) : [];
+    if (file) appendFileSync(file, `candidates=${JSON.stringify(candidates)}\n`);
+    if (process.env.GITHUB_STEP_SUMMARY && candidates.length) {
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Candidate skips (still running): ${candidates.join(', ')}\n`);
+    }
   } else {
-    const paths = args.length ? args : process.stdin.isTTY ? [] : (await Bun.stdin.text()).split('\n');
+    const paths = args.length ? args : process.stdin.isTTY ? [] : (await Bun.stdin.text()).split('\n').filter(Boolean);
     result = decide(paths);
+    console.log(selection(paths), { candidates: shadow(paths) });
   }
   console.log(`code=${result.code}: ${result.reason}`);
   console.log(`mail=${result.mail}: ${result.mailReason}`);

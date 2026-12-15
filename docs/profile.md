@@ -69,6 +69,9 @@ Left:
   anywhere else, and up to 15 newest calls, so someone you DM a lot still shows calls and what they said in groups and
   servers (before 2026-11-27 it was the 15 newest of all, often all direct). With two kinds, chips choose All, Direct,
   In groups, Calls or Mail with their counts.
+  While counting authored messages per chat, the hub records the oldest and newest non-call post for each chat type.
+  It uses those bounds on the author index and skips a type with no posts. This includes chats the author left.
+  The profile tests check the index ranges with no direct history and with a single old direct message.
   A message has the place's picture (the server's icon for a channel), the place, and when; a call shows an audio or
   video call icon (tinted red when missed, declined or unanswered) with direction and network; a feed item says what
   they did ("X notifications", "Liked your post: “…”"). A thread (docs/mail.md, "People") says "Mail" and who wrote, with
@@ -362,7 +365,7 @@ phone networks have no direction, so half of it is empty, and it reads heavier t
 card is gone: each connection is a line under the account of theirs it is with, in Accounts, which holds one line per
 account of yours.
 
-Checked by `scripts/manual/verify-profile-relationships.ts` against a fresh demo hub, on a desktop and a phone, and by
+Checked by `scripts/verify-profile-relationships.ts` against a fresh demo hub, on a desktop and a phone, and by
 `packages/web/test/connections.test.ts` and `packages/hub/test/links.test.ts`.
 
 ### Message counts

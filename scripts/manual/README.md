@@ -56,15 +56,12 @@ On-demand browser checks against a fresh `--demo` hub (passing as of triage; run
 | `verify-panes.ts` | Resizable desktop panel widths |
 | `verify-place-keys.ts` | Keyboard shortcuts to places |
 | `verify-previews.ts` | Removing link preview embeds |
-| `verify-profile-relationships.ts` | Profile Connections across networks |
 | `verify-reactions.ts` | Reaction picker layout, emoji rendering, and one-per-person replacement |
 | `verify-reply.ts` | Replying from a notification in a real service worker |
 | `verify-scorecard.ts` | How it sorts scorecard view |
 | `verify-search.ts` | Search operator suggestions, keyboard picking, and results |
-| `verify-sends.ts` | Offline/queued send ordering, hub/network ticks, and held sends across restarts (`--stop`/`--start`) |
 | `verify-server-channel.ts` | Reopening the last-visited channel in a server |
 | `verify-stickers.ts` | Discord stickers, system lines, and composer emoji picker |
-| `verify-sync.ts` | Short drop catch-up via `/api/sync` without reloading |
 | `verify-uploads.ts` | File upload constraints and composer attachment flow |
 | `verify-x-feed.ts` | X notifications feed |
 

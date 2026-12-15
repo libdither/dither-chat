@@ -1,9 +1,7 @@
 # Typecheck, tests and the web build on each push and pull request, as parallel jobs behind the one required check,
 # `check`. Everything runs against fakes (a fake signal-cli, a fake WhatsApp bridge, a replica of Discord's client,
-# in-memory hubs), so no network binaries are needed. The remote-account tests (hub test/remote.test.ts) need a
-# dither-accounts checkout beside this one and skip here. The hub's tests also start it on databases older hubs left
-# (test/old-database.test.ts).
-# A pull request that only changes docs (*.md, docs/) or the Android app skips the work (scripts/ci-changes.ts); a push
+# in-memory hubs). The integration job supplies a pinned manager, fake providers and real media tools.
+# Docs-only and Android-only PRs skip the hub and web jobs (scripts/ci-changes.ts). A push
 # to main and a manual run always run everything, including `mail`. On a pull request, `mail` runs only for a change to
 # what mail is made of (the same script's MAIL list). The same locally: bun run typecheck, bun run test,
 # bun run web:build, bun run check:boot, bun scripts/verify-login.ts, bun scripts/verify-clear.ts, bun run check:offline,
@@ -20,10 +18,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  BUDGETS_BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
 
 # A new push to a pull request cancels its older run; runs on main never cancel each other.
 concurrency:
@@ -35,13 +37,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      candidates: ${{ steps.changes.outputs.candidates }}
       code: ${{ steps.changes.outputs.code }}
       mail: ${{ steps.changes.outputs.mail }}
+      android: ${{ steps.changes.outputs.android }}
+      emulator: ${{ steps.changes.outputs.emulator }}
+      integration: ${{ steps.changes.outputs.integration }}
+      demo: ${{ steps.changes.outputs.demo }}
+      sync: ${{ steps.changes.outputs.sync }}
+      sends: ${{ steps.changes.outputs.sends }}
+      relationships: ${{ steps.changes.outputs.relationships }}
     steps:
       # A pull request checks out its merge commit; the parent is enough to see what it changes.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
@@ -68,6 +78,7 @@ jobs:
       - run: bun run typecheck
       # No .only, retries or bare skips, and no new real-time waits in tests (scripts/check-tests.ts, docs/testing.md).
       - run: bun run check:tests
+      - run: bun run check:adapters
       # A component's stylesheet styles only its own classes (scripts/check-css.ts, docs/testing.md "Stylesheets").
       - run: bun run check:css
       # UI design-system guard: zero pills, universal ui/kit pickers, no kit restyles, z-index tokens (scripts/check-ui.ts, UI_DESIGN_PRINCIPLES.md).
@@ -95,7 +106,7 @@ jobs:
         with:
           # HEAD^1 too: check-schema-compat.ts tests forward + code-only rollback against the base commit when schema/store files change,
           # and budgets.test.ts (scripts/budgets.ts) fails a budget raised since it without a reason.
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
@@ -142,7 +153,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           # HEAD^1 too: packages/web/test/bundle.test.ts (scripts/budgets.ts) fails a budget raised since it without a reason.
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
@@ -180,9 +191,9 @@ jobs:
           path: packages/web/dist
           retention-days: 1
 
-  # The built web app in the runner's Google Chrome against demo hubs, split into three balanced parallel shards
-  # (~2.5 min each instead of ~8 min serially): shard 1 covers boot/login/offline/updates/links/arrived, shard 2 covers
-  # overflow/loading/timeline/presence/calibration/edit/x-kinds, shard 3 covers pictures/video/playing/their-time/sidebar/surfaces.
+  # The built web app in the runner's Google Chrome against demo hubs, split into three parallel shards.
+  # Shard 1 covers boot/login/offline/updates/arrived, shard 2 covers
+  # links/overflow/loading/timeline/presence/calibration/edit/x-kinds, shard 3 covers pictures/video/playing/their-time/sidebar/surfaces.
   boot:
     needs: [changes, web]
     if: needs.changes.outputs.code == 'true'
@@ -212,7 +223,7 @@ jobs:
           name: web-dist
           path: packages/web/dist
 
-      # --- Shard 1: boot, login, clears, offline, updates, links, arrived (~150 s) ---
+      # --- Shard 1: boot, login, clears, offline, updates, arrived ---
       # Desktop and phone boot against a demo hub: fails on a page error, console.error, failed request or no service worker.
       - if: matrix.shard == 1
         run: bun scripts/check-boot.ts --web packages/web/dist
@@ -235,17 +246,17 @@ jobs:
       # orb and its popover on a phone and a computer, the line over the message box, a send that waits and goes out once.
       - if: matrix.shard == 1
         run: bun scripts/verify-offline.ts
-      # The app over a bad link, through a TCP proxy the check steers (docs/sync.md, "A bad link"): a socket that goes
-      # silent, a catch-up that hangs, every connection dying at once, a link that flaps, and a probe behind a slow link
-      # filled by a download.
-      - if: matrix.shard == 1
-        run: bun scripts/verify-link.ts
       # A push's copy of its message, kept by the service worker with the hub gone, shown by the next start and replaced
       # once the hub answers (docs/notifications.md, "A copy in the push").
       - if: matrix.shard == 1
         run: bun scripts/verify-arrived.ts
 
-      # --- Shard 2: overflow, loading, timeline scroll, presence, calibration, edit, X kinds (~155 s) ---
+      # --- Shard 2: links, overflow, loading, timeline scroll, presence, calibration, edit, X kinds ---
+      # The app over a bad link, through a TCP proxy the check steers (docs/sync.md, "A bad link"): a socket that goes
+      # silent, a catch-up that hangs, every connection dying at once, a link that flaps, and a probe behind a slow link
+      # filled by a download.
+      - if: matrix.shard == 2
+        run: bun scripts/verify-link.ts
       # No page scrolls sideways: the demo world's pages at four sizes, each text from the hub made longer in turn
       # (docs/testing.md, "Sideways overflow").
       - if: matrix.shard == 2
@@ -276,12 +287,12 @@ jobs:
       - if: matrix.shard == 2
         run: bun scripts/verify-x-kinds.ts --web packages/web/dist
 
-      # --- Shard 3: pictures, video, playing, their-time, sidebar counts, surfaces (~160 s) ---
+      # --- Shard 3: pictures, video, playing, their-time, sidebar counts, surfaces ---
       # Sending a photo: made progressive in the browser, uploaded by quality with the tile showing the hub's copy, a
       # send the hub holds while it uploads, and the hub sending it as far as it came after the phone's link is cut
-      # (docs/uploads.md, "Pictures that sharpen" and "A send the hub holds"). About two minutes: the hub's shortest wait.
+      # (docs/uploads.md, "Pictures that sharpen" and "A send the hub holds"). Advance the demo upload clock at the idle deadline.
       - if: matrix.shard == 3
-        run: bun scripts/verify-pictures.ts
+        run: bun scripts/verify-pictures.ts --advance-idle
       # The video player with a mouse, keys and a finger: play, pause, seek, mute, full screen and back out of it
       # (docs/media-kinds.md, "Videos").
       - if: matrix.shard == 3
@@ -337,10 +348,29 @@ jobs:
   # Every control on each kind of page clicked in turn, against a demo hub on a tenth-size world: a click that draws
   # most of a list again (every message, every row) fails, unless scripts/response-known.json lists it from before.
   # Its times go in the job's summary and are never judged (scripts/verify-response.ts, docs/perf.md "Every click").
-  # Needs an unminified build (--minify false) so component names survive, built inside the script in parallel with
-  # seeding the world, so it does not wait on `web`. The pages in four parts side by side: about four minutes each.
-  response:
+  # The unminified build keeps component names. Capture the demo after the seed hub has stopped.
+  response-seed:
     needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: |
+          bun scripts/verify-response.ts --prepare "$RUNNER_TEMP/response"
+          tar -C "$RUNNER_TEMP/response" -cf response.tar .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: response-seed
+          path: response.tar
+          retention-days: 1
+
+  response:
+    needs: [changes, response-seed]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -361,7 +391,13 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - run: bun scripts/verify-response.ts --shard ${{ matrix.shard }}/4
+      - uses: actions/download-artifact@v4
+        with:
+          name: response-seed
+      - run: |
+          mkdir "$RUNNER_TEMP/response"
+          tar -C "$RUNNER_TEMP/response" -xf response.tar
+          bun scripts/verify-response.ts --prepared "$RUNNER_TEMP/response" --shard ${{ matrix.shard }}/4
 
   # The same round of clicks again and again on a tenth-size world, a desktop's and a phone's side by side: DOM nodes,
   # listeners, intervals, object URLs, sockets, observers, marks and the app's own caches may not grow from the second
@@ -404,7 +440,7 @@ jobs:
       - run: b=$(command -v chromium || command -v google-chrome) && (find -L "$(dirname "$(readlink -f "$b")")" -type f -print0 | xargs -0 cat > /dev/null 2>&1 &) || true
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
@@ -459,22 +495,145 @@ jobs:
           path: packages/web/dist
       - run: bun scripts/verify-mail.ts --html
 
-  # Branch protection requires this job by name. It passes only when every job passed, or was skipped because
-  # `changes` said the pull request does not need it (`mail`: because it said the change does not reach mail). It runs
-  # on failure and cancellation too, so it never reads as skipped (which GitHub would count as passed).
+  android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    uses: ./.github/workflows/android-build.yml
+
+  emulator:
+    needs: changes
+    if: needs.changes.outputs.emulator == 'true'
+    uses: ./.github/workflows/android-device.yml
+
+  demo:
+    needs: [changes, web]
+    if: needs.changes.outputs.demo == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: packages/web/dist
+      - if: needs.changes.outputs.sync == 'true'
+        run: bun scripts/verify-sync.ts --web packages/web/dist
+      - if: needs.changes.outputs.sends == 'true'
+        run: bun scripts/verify-sends.ts --web packages/web/dist
+      - if: needs.changes.outputs.relationships == 'true'
+        run: bun scripts/verify-profile-relationships.ts --web packages/web/dist
+
+  integration:
+    needs: changes
+    if: needs.changes.outputs.integration == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - uses: actions/checkout@v4
+        with:
+          repository: libdither/dither-accounts
+          ref: d705154f61422d72216d878bb26dba968cd230a4
+          path: .ci-accounts
+          persist-credentials: false
+      - run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: .ci-accounts
+      - name: Report protocol drift against the pinned manager
+        run: bun scripts/accounts-sync.ts --report .ci-accounts
+      - uses: cachix/install-nix-action@v31
+      - name: Headless browser, disposable IMAP server and media tools from the manager's pinned nixpkgs
+        run: |
+          bins="$RUNNER_TEMP/bins"
+          mkdir "$bins"
+          # Even on Xvfb the manager creates a private D-Bus and PulseAudio session.
+          for name in xvfb x11vnc chromium xdotool dbus pulseaudio imagemagick ffmpeg dovecot; do
+            nix-build .ci-accounts/nix -A "$name" -o "$bins/$name"
+          done
+          # Nix names links after the selected output (ffmpeg-bin for ffmpeg).
+          printf '%s\n' "$bins"/*/bin >> "$GITHUB_PATH"
+          {
+            echo "DITHER_BINS=$bins"
+            echo "DOVECOT_BIN=$bins/dovecot/bin/dovecot"
+            echo "DITHER_ACCOUNTS_REPO=$GITHUB_WORKSPACE/.ci-accounts"
+          } >> "$GITHUB_ENV"
+      # On hosts with restricted user namespaces, allow only the pinned browser to create
+      # its sandbox. Keep the default system-wide AppArmor policy and Chromium sandbox.
+      - name: Allow the pinned Chromium sandbox on Ubuntu
+        run: |
+          if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            chromium=$(nix-store -qR "$(readlink -f "$DITHER_BINS/chromium")" | grep -E '/[a-z0-9]+-chromium-unwrapped-[0-9.]+$')
+            test -x "$chromium/libexec/chromium/chromium"
+            sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile dither-test-chromium $chromium/libexec/chromium/chromium flags=(unconfined) {
+            userns,
+          }
+          EOF
+          fi
+      - name: Test remote accounts, fake mail providers and media with no skips
+        working-directory: packages/hub
+        env:
+          MAGICK_THREAD_LIMIT: '1'
+        run: |
+          # Fail before starting the fake providers if a program is missing.
+          for tool in Xvfb x11vnc chromium xdotool dbus-daemon pulseaudio magick ffmpeg ffprobe dovecot; do
+            command -v "$tool" || { echo "::error::Missing integration tool $tool"; exit 1; }
+          done
+          bun test --parallel=2 --reporter=junit --reporter-outfile="$RUNNER_TEMP/integration.xml" \
+            test/remote.test.ts test/mail-remote.test.ts test/mail-remote-google.test.ts \
+            test/mail-gmail-web-contract.test.ts test/transform.test.ts
+          python - "$RUNNER_TEMP/integration.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          report = ET.parse(sys.argv[1]).getroot()
+          assert int(report.attrib['tests']) >= 40 and int(report.attrib['skipped']) == 0, report.attrib
+          PY
+
+  # Missing outputs, failures and cancellations cannot authorize a skip.
   check:
-    needs: [changes, typecheck, test-hub, test-hub-mail, test-packages, web, boot, back, response, memory, perf, mail]
+    needs: [changes, typecheck, test-hub, test-hub-mail, test-packages, web, boot, back, response-seed, response, memory, perf, mail, android, emulator, integration, demo]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
     steps:
       - env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          code=$(jq -r '.changes.outputs.code // ""' <<<"$NEEDS")
-          mail=$(jq -r '.changes.outputs.mail // ""' <<<"$NEEDS")
-          # A skipped job counts as passed only when `changes` said to skip it: `mail` by its own output, the rest by `code`.
-          bad=$(jq -r --arg code "$code" --arg mail "$mail" 'to_entries[] | select(.value.result != "success" and (.key == "changes" or .value.result != "skipped" or (if .key == "mail" then $mail else $code end) != "false")) | .key' <<<"$NEEDS")
-          if [ -n "$bad" ]; then echo "not passed: $(echo $bad)"; exit 1; fi
-          echo "code=$code mail=$mail: all passed"
+          jq -r '. as $jobs | (.changes.outputs.candidates // "[]" | fromjson)[] |
+            "Candidate skip \(.): actual result \($jobs[.].result)"' <<<"$NEEDS" >> "$GITHUB_STEP_SUMMARY"
+          jq -e '
+            .changes.outputs as $selected |
+            all(to_entries[];
+              .value.result == "success" or
+              (.value.result == "skipped" and .key != "changes" and
+                (if (.key | IN("android", "emulator", "integration", "demo", "mail")) then $selected[.key] else $selected.code end) == "false"))
+          ' <<<"$NEEDS"
+      - name: Runner time and delay after dependencies
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+            jq -r '
+              def endtime($name): [.jobs[] | select(.name == $name) | .completed_at | fromdateiso8601] | first;
+              (endtime("changes")) as $changes | (endtime("web")) as $web | (endtime("response-seed")) as $seed |
+              "| Job | Wait after dependencies (s) | Run (s) |", "|---|---:|---:|",
+              (.jobs[] | select(.started_at and .completed_at and .conclusion != "skipped") |
+                (.started_at | fromdateiso8601) as $start |
+                (if (.name | test("^(boot |back$|memory$|demo$|mail$)")) then $web
+                 elif (.name | startswith("response (")) then $seed
+                 elif (.name == "changes" or .name == "perf") then null else $changes end) as $ready |
+                "| \(.name) | \(if $ready then ([$start - $ready, 0] | max) else "-" end) | \((.completed_at | fromdateiso8601) - $start) |")
+            ' >> "$GITHUB_STEP_SUMMARY"

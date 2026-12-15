@@ -70,7 +70,7 @@ No console errors or warnings on any route at any size (the only errors were the
 ## Verified
 
 - `bun test` (602 pass), `bunx tsc --noEmit -p packages/web`.
-- `scripts/manual/verify-phone.ts`, `scripts/manual/verify-menus.ts`, `scripts/manual/verify-sync.ts` (and the earlier inbox probe), each on its own fresh demo hub: all
+- `scripts/manual/verify-phone.ts`, `scripts/manual/verify-menus.ts`, `scripts/verify-sync.ts` (and the earlier inbox probe), each on its own fresh demo hub: all
   passed.
 - `themes.test.ts` now also checks the rail's icons on their buttons, on the rail, and hovered or selected, in every
   theme.
