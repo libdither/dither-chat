@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.verify.domain.DomainVerificationManager
+import android.content.pm.verify.domain.DomainVerificationUserState
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -33,6 +35,19 @@ internal class Links(private val activity: MainActivity) {
     private val timeout = Runnable {
         if (!ready) set(emptySet())
         finish(serial, false)
+    }
+
+    /** Settings applies to the whole app. The page intersects these sites with each account's handlers. */
+    fun selectedHosts(): List<String>? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        return runCatching {
+            val state = activity.getSystemService(DomainVerificationManager::class.java)
+                .getDomainVerificationUserState(pkg) ?: return null
+            if (!state.isLinkHandlingAllowed) return emptyList()
+            state.hostToStateMap.filterValues {
+                it == DomainVerificationUserState.DOMAIN_STATE_SELECTED || it == DomainVerificationUserState.DOMAIN_STATE_VERIFIED
+            }.keys.sorted()
+        }.getOrNull()
     }
 
     private fun set(kinds: Set<String>) {

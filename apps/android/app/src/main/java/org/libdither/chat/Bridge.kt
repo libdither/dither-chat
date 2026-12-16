@@ -344,6 +344,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             .put("current", UnifiedPush.getAckDistributor(activity) ?: UnifiedPush.getSavedDistributor(activity) ?: JSONObject.NULL)
             .put("notifications", activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
             .put("opens", JSONArray(opensForSdk(android.os.Build.VERSION.SDK_INT)))
+            .put("linkHosts", activity.links.selectedHosts()?.let { JSONArray(it) })
             .put("device", Device.access(activity))
     }
 

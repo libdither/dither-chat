@@ -72,6 +72,8 @@ interface AppInfo {
   notifications?: boolean;
   /** What this build of the app can open for the page: 'app' (another app), 'appInfo', 'notifications'. */
   opens: string[];
+  /** Web domains Android will send to this app. Absent when the system cannot report the selection. */
+  linkHosts?: string[];
   /**
    * The phone's photos and files for the message box's panel (apps/android Device.kt), on builds that list 'device':
    * what Android lets the app read, and the token of the private address the bytes are served at.
@@ -97,26 +99,25 @@ const accountLinks: Partial<Record<P.Network, [lookup: string, contact?: string]
   x: ['X'],
 };
 
-function linkKinds(): string[] {
-  const kinds = new Set<string>();
-  const joined = (id: string) => {
-    void [convNamesRev.value, spacesRev.value];
-    for (const s of db.spaces.values()) if (s.accountIds.includes(id)) return true;
-    for (const c of db.conversations.values()) if (c.vantages.some((v) => v.accountId === id)) return true;
-    return false;
-  };
-  for (const { id, network, status, capabilities } of db.accounts.values()) {
-    if (status !== 'online') continue;
-    const resolve = capabilities.includes('resolve');
-    const direct = resolve || capabilities.includes('openDirect');
-    const [lookup, contact] = accountLinks[network] ?? [];
-    if (resolve && lookup) kinds.add(lookup);
-    if (direct && contact) kinds.add(contact);
-    if (network === 'discord' && joined(id)) kinds.add('DiscordChat');
-    if (network === 'matrix' && (direct || joined(id))) kinds.add('Matrix');
-    if (network === 'x' && capabilities.includes('posts')) kinds.add('XPost');
-  }
-  return [...kinds].sort();
+function joined(id: string) {
+  void [convNamesRev.value, spacesRev.value];
+  for (const s of db.spaces.values()) if (s.accountIds.includes(id)) return true;
+  for (const c of db.conversations.values()) if (c.vantages.some((v) => v.accountId === id)) return true;
+  return false;
+}
+
+function linkKinds({ id, network, status, capabilities }: P.AccountView): string[] {
+  if (status !== 'online') return [];
+  const kinds = [];
+  const resolve = capabilities.includes('resolve');
+  const direct = resolve || capabilities.includes('openDirect');
+  const [lookup, contact] = accountLinks[network] ?? [];
+  if (resolve && lookup) kinds.push(lookup);
+  if (direct && contact) kinds.push(contact);
+  if (network === 'discord' && joined(id)) kinds.push('DiscordChat');
+  if (network === 'matrix' && (direct || joined(id))) kinds.push('Matrix');
+  if (network === 'x' && capabilities.includes('posts')) kinds.push('XPost');
+  return kinds;
 }
 
 interface AndroidBridgeDeps {
@@ -181,8 +182,8 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
   };
 
   // Never register handlers from a saved snapshot. A new connection needs a new sync.
+  const fresh = signal(false);
   const watchLinks = () => {
-    const fresh = signal(false);
     const synced = () => { fresh.value = true; };
     freshHooks.add(synced);
     let last: string | undefined;
@@ -191,7 +192,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
       if (!info.value?.opens.includes('links')) return;
       if (!fresh.value && last === undefined && !login.value && !unreachable.value) return;
       void accountsRev.value;
-      const kinds = fresh.value && !login.value ? linkKinds() : [];
+      const kinds = fresh.value && !login.value ? [...new Set([...db.accounts.values()].flatMap(linkKinds))].sort() : [];
       if (last !== kinds.join()) {
         last = kinds.join();
         send({ t: 'links.set', kinds });
@@ -233,6 +234,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
           current: d.current ?? null,
           notifications: d.notifications,
           opens: d.opens ?? [],
+          linkHosts: d.linkHosts,
           ...(d.device ? { device: d.device } : {}),
         };
         break;
@@ -365,6 +367,11 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
       send({ t: 'hello', crashAck: 1, links: true, shares: true });
     },
     watchLinks,
+    /** Only the handlers this account can use, even when another account enables more. */
+    accountLinks(a: P.AccountView) {
+      if (!accountLinks[a.network] && a.network !== 'matrix') return null;
+      return fresh.value && !login.value ? linkKinds(a) : [];
+    },
     connect,
   };
 }

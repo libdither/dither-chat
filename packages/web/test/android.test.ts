@@ -275,6 +275,7 @@ describe('two-phase crashes.done acknowledgement', () => {
 });
 
 const { prepareLink } = await import('../src/androidLinks.ts');
+const { linkSites, webLinks } = await import('../src/linkSites.ts');
 const { paletteStack } = await import('../src/palette.ts');
 const { login } = await import('../src/login.ts');
 const { accountsRev, freshHooks, spacesRev } = stateMock();
@@ -284,6 +285,58 @@ function account(id: string, network: P.Network, ...capabilities: P.Capability[]
   db.accounts.set(id, a);
   return a;
 }
+
+test('the account page lists exactly the Android web hosts for each handler', async () => {
+  const xml = await Bun.file(new URL('../../../apps/android/app/src/main/AndroidManifest.xml', import.meta.url)).text();
+  const hosts: Record<string, string[]> = {};
+  for (const [, kind, body] of xml.matchAll(/<activity-alias android:name="\.Link(\w+)"(.*?)<\/activity-alias>/gs)) {
+    const sites = [...body.matchAll(/android:host="([^"]+\.[^"]+)"/g)].map(([, host]) => host);
+    if (sites.length) hosts[kind] = sites.sort();
+  }
+  expect(Object.fromEntries(Object.entries(linkSites).map(([k, v]) => [k, [...v].sort()]))).toEqual(hosts);
+});
+
+test('chain icons reflect Android settings on return and only the sites each synced account can open', () => {
+  resetStateMock();
+  const { port, deliver } = fakePort();
+  const bridge = createAndroidBridge(port);
+  const existing = new Set(freshHooks);
+  const stop = bridge.watchLinks();
+  const sync = [...freshHooks].find((h) => !existing.has(h))!;
+  const info = { t: 'info', opens: ['links', 'linkSettings'] };
+  const state = (a: P.AccountView) => webLinks(a, bridge);
+  try {
+    bridge.connect();
+    const group = account('group', 'signal', 'resolve');
+    const direct = account('direct', 'signal', 'openDirect');
+    const reader = account('reader', 'x', 'posts');
+    connected.value = true;
+    deliver(info);
+    expect(state(group)).toBeNull(); // old app, no selection information
+    deliver({ ...info, linkHosts: ['signal.group', 'x.com'] });
+    expect(state(group)?.state).toBe('off');
+    sync();
+    expect(state(group)).toEqual({ state: 'on', text: 'signal.group' });
+    expect(state(direct)?.state).toBe('off');
+    expect(state(reader)).toEqual({ state: 'on', text: 'x.com' });
+    expect(state(account('other', 'reddit'))).toBeNull();
+    expect(webLinks(null, bridge)).toBeNull();
+    deliver({ ...info, linkHosts: [] });
+    expect(state(group)?.state).toBe('off');
+    deliver({ ...info, linkHosts: ['signal.group', 'signal.me'] });
+    expect(state(group)?.text).toBe('signal.group, signal.me');
+    expect(state(direct)?.text).toBe('signal.me');
+    group.status = 'offline';
+    accountsRev.value++;
+    expect(state(group)?.state).toBe('off');
+    expect(state(direct)?.state).toBe('on');
+    connected.value = false;
+    expect(state(direct)?.state).toBe('off');
+  } finally {
+    stop();
+    resetStateMock();
+  }
+});
 
 test('Android link handlers wait for sync, follow all capable accounts and clear on disconnect and sign-out', () => {
   resetStateMock();

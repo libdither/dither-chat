@@ -5250,6 +5250,9 @@
   .acc-link .feat-icons {
     margin-left: auto;
   }
+  .feat.on[data-feature='links'] {
+    color: var(--good);
+  }
   /* On its page: each feature, what stopped it, and asking for the ones not used here. */
   .feat-strip {
     list-style: none;
@@ -6410,7 +6413,11 @@
     font-weight: 500;
   }
   .acc-link .status-pill {
-    margin-left: auto;
+    background: none;
+    padding: 0;
+  }
+  .acc-link .feat-icons + .status-pill {
+    margin-left: 4px;
   }
   .link-row-go {
     color: var(--text-faint);

@@ -1,16 +1,15 @@
 /**
- * What an account does here, drawn (docs/accounts.md "One list"): its badge, the small feature icons on its row, and on
- * its page the same features with what each needs, where a dim one can be asked for on dither-accounts' page.
+ * What an account does here, drawn (docs/accounts.md "One list"): its badge and the small feature icons on its row.
+ * AccountFeatureStrip.tsx shows the details when the account page opens.
  */
 import type * as P from '@dither-chat/protocol';
-import { FEATURE_INTERFACE, FEATURE_LABEL, NETWORK_META } from '@dither-chat/protocol';
-import { useState } from 'preact/hooks';
+import { FEATURE_LABEL, NETWORK_META } from '@dither-chat/protocol';
 import { type AccountRow, isNetwork, KIND_META, kindName } from '../accountrows.ts';
-import { api, db, toast } from '../state.ts';
+import { webLinks } from '../linkSites.ts';
 import { NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
 
-const FEATURE_ICON: Record<P.AccountFeature, string> = {
+export const FEATURE_ICON: Record<P.AccountFeature, string> = {
   chat: 'chat',
   calls: 'phone',
   spaces: 'hash',
@@ -43,7 +42,9 @@ export function KindBadge({ kind, size = 16 }: { kind: string; size?: number }) 
 
 /** The row's icons: dim for what it offers that is not used here, a dot on what stopped. Labels are in their titles. */
 export function FeatureIcons({ row, size = 13 }: { row: AccountRow; size?: number }) {
-  if (!row.features.length) return null;
+  const links = webLinks(row.chat);
+  if (!row.features.length && !links) return null;
+  const title = links ? `Open web links · ${links.text}` : undefined;
   return (
     <span class="feat-icons" role="list" aria-label="What it does here">
       {row.features.map((f) => {
@@ -55,70 +56,11 @@ export function FeatureIcons({ row, size = 13 }: { row: AccountRow; size?: numbe
           </span>
         );
       })}
+      {links && (
+        <span class={`feat ${links.state}`} role="listitem" title={title} aria-label={title} data-feature="links" data-state={links.state}>
+          <Icon name="link" size={size} />
+        </span>
+      )}
     </span>
-  );
-}
-
-/** Ask dither-accounts for one interface of one account: a request on its page. */
-function AskButton({ row, f, again }: { row: AccountRow; f: P.FeatureView; again?: boolean }) {
-  const [busy, setBusy] = useState(false);
-  const iface = FEATURE_INTERFACE[f.feature];
-  if (!iface) return null;
-  return (
-    <button
-      class="btn small"
-      disabled={busy}
-      onClick={async () => {
-        setBusy(true);
-        try {
-          await api(`/api/accounts/${encodeURIComponent(row.id)}/ask`, { body: { interface: iface } });
-          toast({ kind: 'info', title: 'Asked dither-accounts', body: `Approve it on its page to see this account's ${featureLabel(f.feature, row.network).toLowerCase()} here.` });
-        } catch (e: any) {
-          toast({ kind: 'error', title: 'Could not ask', body: e.message });
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
-      {busy ? 'Asking…' : again ? 'Ask again' : 'Show it here'}
-    </button>
-  );
-}
-
-/** On the account's page: each feature with its state, what stopped it, and asking for the ones not used here. */
-export function FeatureStrip({ row }: { row: AccountRow }) {
-  if (!row.features.length) return null;
-  const page = db.accountsManager?.url ?? null;
-  return (
-    <ul class="feat-strip" aria-label="What it does here">
-      {row.features.map((f) => {
-        const label = featureLabel(f.feature, row.network);
-        return (
-          <li class={`feat-chip ${f.state}`} data-feature={f.feature} data-state={f.state}>
-            <span class="feat-chip-icon">
-              <Icon name={FEATURE_ICON[f.feature]} size={16} />
-            </span>
-            <span class="feat-chip-text">
-              <b>{label}</b>
-              {f.state === 'on' ? null : f.state === 'asked' ? (
-                <small>
-                  Asked: approve it on{' '}
-                  {page ? (
-                    <a href={page} target="_blank" rel="noopener">
-                      dither-accounts’ page
-                    </a>
-                  ) : (
-                    'dither-accounts’ page'
-                  )}
-                </small>
-              ) : (
-                <small title={f.why}>{f.state === 'off' ? 'Not shown here' : f.state === 'denied' ? 'Declined on dither-accounts’ page' : f.why}</small>
-              )}
-            </span>
-            {(f.state === 'off' || f.state === 'denied') && <AskButton row={row} f={f} again={f.state === 'denied'} />}
-          </li>
-        );
-      })}
-    </ul>
   );
 }

@@ -52,6 +52,12 @@ owners can verify apps for them, so [Android requires an explicit choice](https:
 for web links. On Android 10 and 11 the system can offer a chooser. A browser that keeps a tap inside its own tab
 never asks Android to open it.
 
+On Android 12+, a bright chain beside an account means it can open web links for at least one selected site.
+Tap the account to see which sites and open **Android settings** to change them. A dim chain means no site
+is active for that account. Networks without web link support have no chain. Android chooses sites for the
+whole app, so two accounts can use the same site. The list refreshes on return from settings and as accounts
+change. Older versions of Android do not report site selections, so the app hides the icons there.
+
 - Discord server, channel, DM and message links and Matrix room, space and event links can go straight to a
   destination the hub already knows, with a connected account in it. A missing message falls back.
 - On Android 12+, tweet links on `x.com` and `twitter.com` open the [post's thread](feed.md#threads) when a
