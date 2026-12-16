@@ -7,6 +7,7 @@ import { computed, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { joinsSomething, parseAdd } from '@dither-chat/protocol';
 import type { AddRow } from './add.ts';
+import type { ScanResult } from './qr.ts';
 import { switcherOrder } from './ordering.ts';
 
 /** Word starts beat prefixes of the whole name beat scattered letters. Null when the letters are not all there in order. */
@@ -46,8 +47,8 @@ export type PageRef =
   /** A reading looked up: its preview card and what can be done with it. `via`: the account to ask. */
   | { kind: 'card'; row: AddRow; via?: string }
   /** Scan a code. `into`: the New page the code fills, as a paste would; without one, a New page takes its place. */
-  | { kind: 'scan'; into?: number }
-  | { kind: 'mine' }
+  | { kind: 'scan'; into?: number; other?: Extract<ScanResult, { kind: 'other' }> }
+  | { kind: 'mine'; accountId?: string }
   /** The groups one of your accounts might add people to. */
   | { kind: 'groups' }
   /** Add people to one group, as `accountId`. `adding`: what its About said, when the opener knows. */

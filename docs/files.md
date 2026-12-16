@@ -134,6 +134,9 @@ network. `DITHER_JXL=0` turns it all off; `DITHER_JXL_PACK=0` only the packing.
 
 ## The viewers
 
+In the picture viewer, **Scan QR code** reads the displayed picture on this device. A recognized chat
+address goes to New. See [QR codes](add.md#qr-codes) for supported formats and actions.
+
 On a phone a viewer fills the screen. Wider than a phone it is a box over the app, below the title bar, with the app
 dimmed around it: as wide as a page for text, code and PDFs (and as tall as the window allows, so it does not grow as
 lines and pages arrive), narrower for an archive's list, and a click beside it closes it. In an installed app with the
