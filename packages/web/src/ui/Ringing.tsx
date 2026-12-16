@@ -7,6 +7,7 @@ import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { applyCalls, ringingCalls, voice } from '../ringing.ts';
 import { activeCall, startCall } from '../call.ts';
+import { phone } from '../phone.ts';
 import { api, db, go, metaRev, pref, rev, toast } from '../state.ts';
 import { convTitle, faceOf } from '../model.ts';
 import { Avatar } from './bits.tsx';
@@ -63,11 +64,13 @@ function RingCard({ c }: { c: P.CallView }) {
         {c.canDecline && (
           <button class="call-btn leave" data-track="decline call" onClick={() => void decline(c)} aria-label="Decline" title="Decline">
             <Icon name="phoneOff" size={18} />
+            {phone.value && 'Decline'}
           </button>
         )}
         {c.canAnswer && (
           <button class="call-btn answer" data-track="answer call" onClick={() => answer(c)} aria-label="Answer" title="Answer">
             <Icon name="phone" size={18} />
+            {phone.value && 'Answer'}
           </button>
         )}
       </div>

@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -16,7 +18,6 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import org.json.JSONObject
-import java.util.concurrent.Executor
 
 /**
  * Runs while a call is live (the page says so through the bridge). A foreground service is what lets the WebView keep
@@ -58,6 +59,10 @@ class CallService : Service() {
             running?.refresh()
         }
 
+        fun selectOutput(id: Int) {
+            running?.pick(id)
+        }
+
         fun stop(c: Context) {
             runCatching { c.stopService(Intent(c, CallService::class.java)) }
         }
@@ -69,6 +74,30 @@ class CallService : Service() {
     private var wifi: WifiManager.WifiLock? = null
     private var proximity: PowerManager.WakeLock? = null
     private var deviceListener: Any? = null
+    private val output = CallOutput()
+    private val devices = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<AudioDeviceInfo>) = outputsChanged()
+        override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) = outputsChanged()
+    }
+
+    // An accessory can appear without changing the active route. Update the picker as well.
+    private fun outputsChanged() {
+        if (running !== this || !state.optBoolean("active")) return
+        route()
+        refresh()
+    }
+
+    private fun route(starting: Boolean = false) {
+        val camera = state.optBoolean("camera") && !Audio.legacyHeadset(this)
+        val current = Audio.current(this)
+        val target = output.target(Audio.routes(this), current, camera)
+        if (target != null && (starting || target != current)) Audio.select(this, target)
+    }
+
+    private fun pick(id: Int) {
+        if (Audio.select(this, id)) output.picked = id
+        refresh()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -81,9 +110,14 @@ class CallService : Service() {
         @Suppress("DEPRECATION")
         wifi = getSystemService(WifiManager::class.java).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "dither:call").apply { acquire() }
         if (pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) proximity = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "dither:ear")
+        val audio = getSystemService(AudioManager::class.java)
+        // The WebView plays media and may open its microphone after the first audio arrives.
+        // Own communication mode for the whole call, including when listening without a mic.
+        audio.mode = AudioManager.MODE_IN_COMMUNICATION
+        audio.registerAudioDeviceCallback(devices, null)
         if (Build.VERSION.SDK_INT >= 31) {
-            val l = AudioManager.OnCommunicationDeviceChangedListener { refresh() }
-            getSystemService(AudioManager::class.java).addOnCommunicationDeviceChangedListener(Executor { mainExecutor.execute(it) }, l)
+            val l = AudioManager.OnCommunicationDeviceChangedListener { if (running === this) refresh() }
+            audio.addOnCommunicationDeviceChangedListener(mainExecutor, l)
             deviceListener = l
         }
     }
@@ -93,8 +127,9 @@ class CallService : Service() {
             HANGUP -> Push.toPage(JSONObject().put("t", "call.hangup"))
             MUTE -> Push.toPage(JSONObject().put("t", "call.mute").put("muted", !state.optBoolean("muted")))
             ROUTE -> {
-                Audio.next(this)
-                refresh()
+                val routes = Audio.routes(this)
+                val current = Audio.current(this)
+                if (routes.isNotEmpty()) pick(routes[(routes.indexOfFirst { it.id == current } + 1) % routes.size].id)
             }
             else -> {
                 val parsed = intent?.getStringExtra("state")?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -105,7 +140,11 @@ class CallService : Service() {
     }
 
     fun apply(s: JSONObject) {
+        val starting = !state.optBoolean("active")
+        val changed = state.optBoolean("camera") != s.optBoolean("camera") ||
+            state.optString("phase") != s.optString("phase")
         state = s
+        if (starting || changed) route(starting)
         refresh()
     }
 
@@ -169,18 +208,28 @@ class CallService : Service() {
         val live = state.optString("phase") == "live"
         val muted = state.optBoolean("muted")
         val title = state.optString("title").ifEmpty { "Call" }
+        val routes = Audio.routes(this)
+        val current = Audio.current(this)
+        val output = routes.firstOrNull { it.id == current }?.name
+        val canMute = state.optBoolean("canMute", true)
+        val status = when {
+            !live -> "Connecting…"
+            !canMute -> "Listening only"
+            muted -> "In the call, muted"
+            else -> "In the call"
+        }
         val b = Notification.Builder(this, Notifications.CALLS)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(getColor(R.color.accent))
             .setContentTitle(title)
-            .setContentText(if (live) (if (muted) "In the call, muted" else "In the call") else "Connecting…")
+            .setContentText(if (routes.size == 1 && output != null) "$status · $output" else status)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_CALL)
             .setContentIntent(Notifications.open(this, conv?.let { "/inbox/c/$it" }, ID))
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(action(HANGUP, "Hang up"))
-            .addAction(action(MUTE, if (muted) "Unmute" else "Mute"))
-            .addAction(action(ROUTE, "Audio: ${Audio.currentRoute(this)?.name ?: "default"}"))
+        if (canMute) b.addAction(action(MUTE, if (muted) "Unmute" else "Mute"))
+        if (routes.size > 1) b.addAction(action(ROUTE, "Audio: ${output ?: "default"}"))
         val since = state.optLong("since")
         if (live && since > 0) b.setWhen(since).setUsesChronometer(true).setShowWhen(true)
         return b.build()
@@ -188,8 +237,10 @@ class CallService : Service() {
 
     override fun onDestroy() {
         running = null
+        getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(devices)
         if (Build.VERSION.SDK_INT >= 31) (deviceListener as? AudioManager.OnCommunicationDeviceChangedListener)?.let { getSystemService(AudioManager::class.java).removeOnCommunicationDeviceChangedListener(it) }
         Audio.reset(this)
+        getSystemService(AudioManager::class.java).mode = AudioManager.MODE_NORMAL
         cpu?.takeIf { it.isHeld }?.release()
         wifi?.takeIf { it.isHeld }?.release()
         proximity?.takeIf { it.isHeld }?.release()

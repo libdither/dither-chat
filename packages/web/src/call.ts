@@ -397,8 +397,7 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
             void switchCall('bridge', `Couldn't connect from this device (${message.replace(/\.$/, '')}), so the account's connection carries the call.`);
             return;
           }
-          patch({ note: message });
-          leaveCall();
+          leaveCall(message);
         },
       };
       const mine = m.mode === 'direct' ? await directTransport(host) : bridgeTransport(host);
@@ -510,10 +509,11 @@ function send(m: P.CallClientMessage) {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
 }
 
-export function leaveCall() {
-  if (activeCall.value && activeCall.value.phase !== 'ended') sound('disconnect');
+export function leaveCall(reason = 'You left') {
+  if (callOver()) return;
+  sound('disconnect');
   send({ op: 'leave' });
-  end(activeCall.value?.note ?? 'You left');
+  end(reason);
 }
 
 /** No call going on here (none, or the last one ended). Read afresh after an await, which the type checker can't see change it. */

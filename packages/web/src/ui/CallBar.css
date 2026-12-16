@@ -111,6 +111,37 @@
       border-top: 0;
       border-bottom: 1px solid var(--bg-active);
     }
+    .call-bar-open {
+      container: call-title / inline-size;
+      gap: 5px;
+      padding: 0 2px;
+    }
+    .call-bar-text {
+      flex: 1;
+    }
+    .call-bar-open > svg {
+      flex: none;
+      color: var(--text-dim);
+    }
+    .call-bar-buttons {
+      gap: 5px;
+    }
+    .call-bar-buttons .call-btn,
+    .call-sheet-buttons .call-btn {
+      grid-template-columns: minmax(0, 1fr);
+      align-content: center;
+      gap: 3px;
+      padding: 0 2px;
+      border-radius: var(--radius-sm);
+      width: clamp(50px, 13vw, 60px);
+      height: 46px;
+    }
+    .call-bar-buttons .call-btn.leave {
+      margin-left: 4px;
+    }
+    .call-bar-buttons .speaker {
+      min-width: 53px;
+    }
     /* The bar is at the top of a phone: the muted-and-talking note hangs below its microphone. */
     .call-bar .call-mic-note {
       bottom: auto;
@@ -152,30 +183,36 @@
   .call-sheet-buttons {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
-    justify-content: center;
-    gap: 14px 10px;
-    padding: 6px 0 12px;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 12px;
   }
-  /* Six or more: three to a row, so none is left alone on a line of its own. */
-  .call-sheet-buttons:has(> :nth-child(6)) {
-    display: grid;
-    grid-template-columns: repeat(3, 60px);
-    justify-content: space-evenly;
+  .call-sheet-buttons:empty {
+    display: none;
   }
-  /* A phone's call screen: round buttons with a word under each (CallControls words). */
   .call-sheet-buttons .call-btn {
-    width: 52px;
-    height: 52px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1 0 96px;
+    gap: 6px;
+    height: 44px;
+  }
+  .call-sheet-buttons .call-word-under {
+    font-size: 13px;
+  }
+  @container call-title (max-width: 130px) {
+    .call-bar-face {
+      display: none;
+    }
   }
 
   .call-sheet-go {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 100%;
+    flex: 1 0 100px;
     min-height: 44px;
-    margin-bottom: 6px;
   }
   /* css-scope: the dock's open body (CallPanel.tsx) inside the sheet: no box of its own, and Go to chat is above. */
   .call-sheet .call-dock-body {

@@ -7,6 +7,8 @@ import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 
+private val HEADSETS = setOf("wired", "usb", "bluetooth", "hearing aid")
+
 /**
  * Where call audio goes. Android 12+ picks among the devices the platform offers for communication
  * (setCommunicationDevice); before that, only speaker or earpiece.
@@ -22,7 +24,8 @@ object Audio {
     private fun kind(type: Int) = when (type) {
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
         AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "bluetooth"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET -> "bluetooth"
+        AudioDeviceInfo.TYPE_BLE_SPEAKER -> "bluetooth speaker"
         AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired"
         AudioDeviceInfo.TYPE_USB_HEADSET -> "usb"
         AudioDeviceInfo.TYPE_HEARING_AID -> "hearing aid"
@@ -45,18 +48,19 @@ object Audio {
 
     fun currentRoute(c: Context): Route? = current(c)?.let { id -> routes(c).firstOrNull { it.id == id } }
 
-    fun select(c: Context, id: Int) {
-        if (Build.VERSION.SDK_INT >= 31) am(c).availableCommunicationDevices.firstOrNull { it.id == id }?.let { am(c).setCommunicationDevice(it) }
-        else @Suppress("DEPRECATION") run { am(c).isSpeakerphoneOn = id == SPEAKER }
+    fun select(c: Context, id: Int): Boolean {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val device = am(c).availableCommunicationDevices.firstOrNull { it.id == id } ?: return false
+            return am(c).setCommunicationDevice(device)
+        }
+        @Suppress("DEPRECATION")
+        am(c).isSpeakerphoneOn = id == SPEAKER
+        return true
     }
 
-    /** The next device, for the call notification's one audio button. */
-    fun next(c: Context) {
-        val rs = routes(c)
-        if (rs.isEmpty()) return
-        val i = rs.indexOfFirst { it.id == current(c) }
-        select(c, rs[(i + 1) % rs.size].id)
-    }
+    // Older Android delegates headset routing to the system when speakerphone is off.
+    fun legacyHeadset(c: Context): Boolean = Build.VERSION.SDK_INT < 31 &&
+        am(c).getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { kind(it.type) in HEADSETS }
 
     fun reset(c: Context) {
         if (Build.VERSION.SDK_INT >= 31) am(c).clearCommunicationDevice()
@@ -67,4 +71,21 @@ object Audio {
         .put("t", "audio")
         .put("routes", JSONArray(routes(c).map { JSONObject().put("id", it.id).put("kind", it.kind).put("name", it.name) }))
         .put("current", current(c) ?: JSONObject.NULL)
+}
+
+/** One call's output preference. Only the local camera signals hands-free use. Never switch because
+ * somebody else sent video, or because the call went live, was muted or changed pages. */
+internal class CallOutput {
+    var picked: Int? = null
+
+    fun target(routes: List<Audio.Route>, current: Int?, camera: Boolean): Int? {
+        picked?.let { id ->
+            if (routes.any { it.id == id }) return id
+            picked = null
+        }
+        val accessories = routes.filter { it.kind in HEADSETS }
+        return (accessories.find { it.id == current } ?: accessories.firstOrNull()
+            ?: routes.find { it.kind == if (camera) "speaker" else "earpiece" }
+            ?: routes.firstOrNull())?.id
+    }
 }

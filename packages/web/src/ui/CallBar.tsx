@@ -1,10 +1,8 @@
 /**
  * The call bar and the call's mark on a chat row (docs/calls.md "The call bar"): the two smallest sizes of a call
  * you're in. The bar is a slim row of the app's layout, like a music player's: whoever is talking (or the call's faces
- * while nobody does), how long it has gone, and the buttons your role needs most. A tap expands it in place: on a
- * phone a sheet under it with every button and Go to chat, on a computer the dock above it. A phone keeps it at the
- * top of the screen wherever the call's own chat isn't the page on screen; a computer shows it under the list (or the
- * page, with the list hidden) where the list has no room for the dock.
+ * while nobody does), how long it has gone, and the buttons your role needs most. A phone keeps it at the top
+ * throughout the call and opens the other controls in a sheet. On a computer it expands into the dock.
  * The mark is a small sign on a chat row with a call going on: three small bars, green when it's your call. A person's
  * row (and a voice channel's) gets a small speaker while they are in a call or voice channel anywhere (VoiceNowMark).
  */
@@ -12,11 +10,12 @@ import { computed, signal } from '@preact/signals';
 import type { JSX } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { type ActiveCall, activeCall, callControls, callName, callStatus, featuredSpeaker } from '../call.ts';
-import { barKinds, barShows, idleFaces } from '../callbar.ts';
+import { android } from '../android.ts';
+import { barKinds, barShows, idleFaces, phoneKinds } from '../callbar.ts';
 import { communitiesOf, convTitle, faceOf, inboxKeyOf } from '../model.ts';
 import { convById } from '../mail/chats.ts';
 import { PANE_DEFAULT, paneWidths } from '../panes.ts';
-import { useLayer } from '../phone.ts';
+import { phone, useLayer } from '../phone.ts';
 import { callIn } from '../ringing.ts';
 import { db, go, metaRev } from '../state.ts';
 import { voiceNow } from '../voicenow.ts';
@@ -29,11 +28,14 @@ import './CallBar.css';
 
 /** The call expanded: the dock open, or (from the bar) the phone's sheet or a computer's dock over the bar. */
 export const callOpen = signal(false);
-/** The bar shows now (App.tsx says, as it lays the bar's row out). */
-export const callBarOn = signal(false);
+/** While the lists are up, a chat peeking beside them must not open the video window. */
+export const callAway = signal(false);
 
 /** The call's conversation, while you're in one: what the layout reads, so a word or a mute does not draw it again. */
-const callConv = computed(() => activeCall.value?.conversationId ?? null);
+const callConv = computed(() => {
+  const call = activeCall.value;
+  return phone.value && call?.phase === 'ended' ? null : call?.conversationId;
+});
 const listWidth = computed(() => paneWidths.value.sidebar ?? PANE_DEFAULT.sidebar);
 
 /** Is `personId` (a person's page on screen, e.g. #/people/<id>) the person this call is with? */
@@ -49,9 +51,13 @@ export function isCallChat(shown: string | null, conv: string): boolean {
 }
 
 /** Does the bar show (callbar.ts barShows)? App.tsx gives it a row of the layout when it does. */
-export function barShown(shown: string | null, phone: boolean, listHidden: boolean, shownPerson?: string | null): boolean {
+export function barShown(listHidden: boolean): boolean {
+  return barShows({ inCall: !!callConv.value, phone: phone.value, listHidden, listWidth: listWidth.value });
+}
+
+export function awayFromCall(shown: string | null, shownPerson: string | null): boolean {
   const conv = callConv.value;
-  return barShows({ inCall: !!conv, phone, here: !!conv && (isCallChat(shown, conv) || isCallPerson(shownPerson, conv)), listHidden, listWidth: listWidth.value });
+  return !!conv && !isCallChat(shown, conv) && !isCallPerson(shownPerson, conv);
 }
 
 /** The call's own picture, as its row in the list shows it: the person, the group, or the server. */
@@ -87,8 +93,7 @@ function BarFace({ call, phase }: { call: ActiveCall; phase: string }) {
 }
 
 /**
- * The call as a slim row: who talks, how long, and two buttons at most. Never Leave: it is in the expanded call, away
- * from where a thumb rests. `now` ticks once a second (CallDock).
+ * The call as a slim row. `now` ticks once a second (CallDock).
  */
 export function CallBar({ call, now }: { call: ActiveCall; now: number }) {
   metaRev.value; // the chat's name changes without `call` changing
@@ -98,6 +103,8 @@ export function CallBar({ call, now }: { call: ActiveCall; now: number }) {
   const lead = featuredSpeaker.value;
   const talker = lead && call.participants.some((p) => p.id === lead) ? lead : null;
   const open = callOpen.value;
+  const audio = android?.audio.value;
+  const fixed = audio?.routes.length === 1 && audio.current === audio.routes[0]?.id ? audio.routes[0]?.name : null;
   return (
     <section
       class={`call-bar ${status.phase}`}
@@ -115,13 +122,15 @@ export function CallBar({ call, now }: { call: ActiveCall; now: number }) {
           <small>
             {talker && <span class="sr-only">is talking, </span>}
             <span class="call-bar-time">{status.text}</span>
-            {talker && ` · ${title}`}
+            {fixed && ` · ${fixed}`}
+            {call.listenOnly ? ' · Listening only' : !fixed && talker && ` · ${title}`}
             {status.hint && ` · ${status.hint}`}
           </small>
         </span>
+        {phone.value && <Icon name={open ? 'chevronUp' : 'chevronDown'} size={16} />}
       </button>
       <div class="call-bar-buttons">
-        <CallControls call={call} only={barKinds(callControls(call), !!call.listenOnly)} track="call bar" />
+        <CallControls call={call} only={phone.value ? phoneKinds(call) : barKinds(callControls(call), !!call.listenOnly)} track="call bar" words={phone.value} />
       </div>
     </section>
   );
@@ -134,8 +143,7 @@ export function BarLayer() {
 }
 
 /**
- * A phone's call, expanded from the bar: a sheet over the page you're on, hanging from the bar, with every button
- * (Leave among them), Go to chat, and the people in it (`Panel`, the dock's open body, a chunk of its own).
+ * The bar stays usable while its sheet shows the other controls, participants and a way back to the chat.
  */
 export function CallSheet({ call, Panel }: { call: ActiveCall; Panel: ((p: { call: ActiveCall }) => JSX.Element) | null }) {
   const c = db.conversations.get(call.conversationId);
@@ -147,18 +155,20 @@ export function CallSheet({ call, Panel }: { call: ActiveCall; Panel: ((p: { cal
       <div class="call-sheet-back" onClick={fold} aria-hidden="true" />
       <section class="call-sheet" data-overlay="" role="dialog" aria-label={`Call in ${title}`}>
         <div class="call-sheet-buttons">
-          <CallControls call={call} track="call sheet" words />
+          <CallControls call={call} except={phoneKinds(call)} track="call sheet" words />
+          {callAway.value && (
+            <button
+              class="chip-btn call-sheet-go"
+              data-track="call sheet: go to chat"
+              onClick={() => {
+                fold();
+                go({ view: 'inbox', conv: call.conversationId });
+              }}
+            >
+              Go to chat
+            </button>
+          )}
         </div>
-        <button
-          class="chip-btn call-sheet-go"
-          data-track="call sheet: go to chat"
-          onClick={() => {
-            callOpen.value = false;
-            go({ view: 'inbox', conv: call.conversationId });
-          }}
-        >
-          Go to chat
-        </button>
         {Panel ? <Panel call={call} /> : <div class="call-dock-body call-empty">Loading…</div>}
       </section>
     </>

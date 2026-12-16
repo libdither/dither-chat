@@ -250,7 +250,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         override fun onMedia(m: JSONObject) = activity.onMedia(m)
         override fun onAudioGet(rid: Any?, channel: BridgeChannel) = channel.send(withRid(Audio.state(activity), rid))
         override fun onAudioSet(id: Int, rid: Any?, channel: BridgeChannel) {
-            Audio.select(activity, id)
+            CallService.selectOutput(id)
             channel.send(withRid(Audio.state(activity), rid))
         }
         override fun onPushRegister(vapid: String, rid: Any?) = activity.registerPush(vapid, rid)

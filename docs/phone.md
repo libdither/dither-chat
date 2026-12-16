@@ -18,10 +18,9 @@ slides in over them. A tab bar along the bottom shows whenever the lists do:
 | Search | Search with every filter; a search for a name also lists matching people, communities and channels |
 | You | Settings, with your accounts first and Add account |
 
-A call you're in shows as the call bar while you're anywhere but its own page: a slim row at the top of the screen,
-everything else starting below it, with who is talking and the buttons your role needs most; a tap hangs a sheet from
-it with every button and Go to chat ([calls.md](calls.md#the-call-bar)). On the call's page the dock shows at the top,
-as before. The bar replaced the whole dock floating over the lists.
+During a call the [call bar](calls.md#the-call-bar) stays above the chat, lists and docked video.
+Tap the name for more controls and participants. Back closes the panel. End stays on the right and
+returns the space to the current page immediately.
 
 The card and the panels are moved by `src/ui/Pager.ts`; `src/gesture.ts` holds the arithmetic (axis lock,
 release velocity, when a swipe commits, rubber banding, a settle that starts at the finger's speed) and is unit

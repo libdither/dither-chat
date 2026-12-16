@@ -53,7 +53,8 @@ export function androidDevice(o: { serial: string; pkg: string; hub: string; adb
 
   /** Android's permission prompt is on top: which permission it asks for, or null. */
   function prompt(): string | null {
-    const top = sh('dumpsys activity activities | grep -m1 topResumedActivity || true');
+    // A resumed permission activity may still be drawing. Back must reach its window.
+    const top = sh('dumpsys window | grep mCurrentFocus || true');
     return /GrantPermissionsActivity/.test(top) ? top.trim() : null;
   }
 
@@ -67,18 +68,28 @@ export function androidDevice(o: { serial: string; pkg: string; hub: string; adb
   async function answerPrompts(allow: string[], expect: string[], maxMs = 40_000): Promise<string[]> {
     const asked: string[] = [];
     const end = Date.now() + maxMs;
+    const app = pid();
+    const events = () => adb('logcat', '-d', '--pid', app, '-s', 'DitherStartup:I');
+    const answers = (log: string) => [...log.matchAll(/answered: /g)].length;
     let doneAt = 0;
     while (Date.now() < end && !(doneAt && Date.now() - doneAt > 2000)) {
       if (prompt()) {
-        // What this prompt is for: the app logs each request as it makes it, one at a time (MainActivity.ask).
-        const which = [...adb('logcat', '-d', '-s', 'DitherStartup:I').matchAll(/asking for (.+)/g)].pop()?.[1]?.trim().split(', ').map((p) => p.replace('android.permission.', '')) ?? [];
+        // MainActivity serializes requests. Handle each unanswered request once, even if Android
+        // keeps its window up or replaces it with the next one without showing the app in between.
+        const log = events();
+        const answered = answers(log);
+        const request = [...log.matchAll(/asking for (.+)/g)][answered];
+        if (!request) continue;
+        const which = request[1]!.trim().split(', ').map((p) => p.replace('android.permission.', ''));
         for (const p of which) if (allow.includes(p)) sh(`pm grant ${PKG} android.permission.${p}`);
         // A prompt whose permissions are all granted now closes by itself, and a Back after that goes to the app,
         // whose WebView then goes back a page and reloads it, ending the call. So Back only to refuse.
         const allowed = which.length > 0 && which.every((p) => allow.includes(p));
         if (!allowed) sh('input keyevent KEYCODE_BACK');
         asked.push(which.join('+') || 'unknown');
-        await waitFor(() => !prompt(), 10_000);
+        if (!(await waitFor(() => answers(events()) > answered, end - Date.now()))) {
+          throw new Error(`Android never answered ${which.join('+')}`);
+        }
       } else await Bun.sleep(300);
       if (!doneAt && expect.every((e) => asked.includes(e))) doneAt = Date.now();
     }

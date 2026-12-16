@@ -15,7 +15,7 @@
  *   above it, the messages below); the divider takes the arrow keys; on another page it floats; Fill takes the chat's
  *   page and crops cameras (never screens); dragged down it floats again;
  * - the choices are kept on this device, and a call ending mid-drag leaves nothing behind;
- * - on a phone it starts as Speaker, docked under the header with the call's buttons on it (no dock strip), small
+ * - on a phone it starts as Speaker, docked under the header with the call bar above, small
  *   enough to leave the chat room, and on another page the call bar takes its place.
  *
  *   bun packages/hub/src/main.ts --demo --host 127.0.0.1 --data /tmp/x --port 8579 --web packages/web/dist
@@ -64,9 +64,9 @@ async function join(p: Page, account: string) {
   await p.until(`!!document.querySelector('.call-join')`, 30_000);
   await p.eval(`document.querySelector('.call-join').click()`);
   check(await wait(p, `!!document.querySelector('[data-call-connected]')`, 20_000), `${account}: joins`);
-  // The dock's buttons, or on a phone the window's once there is video (the dock's strip steps aside for them).
-  await p.eval(`document.querySelector('[data-track="call camera"]').click()`);
-  const details = `(document.querySelector('.call-dock-title') ?? document.querySelector('[data-track="call window: people"]')).click()`;
+  // The dock's buttons, or on a phone the bar's.
+  await p.eval(`document.querySelector('.call-btn.camera').click()`);
+  const details = `(document.querySelector('.call-dock-title') ?? document.querySelector('.call-bar-open')).click()`;
   await p.eval(details);
   await wait(p, `!!document.querySelector('[data-track="watch stream"]')`, 10_000);
   await p.eval(`[...document.querySelectorAll('.call-people li')].find((li) => /Lev/.test(li.textContent))?.querySelector('[data-track="watch stream"]')?.click()`);
@@ -377,19 +377,19 @@ try {
   const qh = (await rectOf(q, '.conv-head'))!;
   check(w.arrange === 'speaker' && w.me === 'corner' && w.place === 'dock' && w.parent.includes('call-slot') && w.w >= 380, 'a phone starts as Speaker, docked in the chat, you in the corner', w);
   check(w.y >= qh.y + qh.h - 1, 'under the header, its buttons free', { w, qh });
-  check(await q.eval(`document.querySelector('.call-dock').getClientRects().length === 0 && !!document.querySelector('.call-win-controls .call-btn.leave')`), "the call's buttons are on the window; no dock strip");
+  check(await q.eval(`!document.querySelector('.call-dock') && !!document.querySelector('.call-bar .call-btn.leave')`), "the call's buttons stay on the bar");
   check(qh.h + w.h <= 844 * 0.4, 'header and video leave most of the screen to the chat', { head: qh.h, video: w.h });
   check(await tilesInside(q), 'on the phone, every tile is inside the window');
   await shoot(q, 'phone');
-  await q.eval(`document.querySelector('.call-win-controls [data-track="call window: people"]').click()`);
-  check(await wait(q, `document.querySelector('.call-dock.open')?.getClientRects().length > 0`, 3000), "the window's people button opens the call's details");
-  await q.eval(`document.querySelector('.call-win-controls [data-track="call window: people"]').click()`);
+  await q.eval(`document.querySelector('.call-bar-open').click()`);
+  check(await wait(q, `document.querySelector('.call-sheet')?.getClientRects().length > 0`, 3000), "the bar opens the call's details");
+  await q.eval(`document.querySelector('.call-bar-open').click()`);
   await go(q, '#/inbox');
   check(await wait(q, `!document.querySelector('.call-videos') && !!document.querySelector('.call-bar')`, 5000), 'on another page the call bar takes its place');
   await go(q, `#/inbox/c/${voice.id}`);
   check(await wait(q, `!!document.querySelector('.call-slot .call-videos')`, 5000), "back in the call's chat it is docked again");
   check(q.errors.length === 0, 'no page errors on the phone', q.errors.slice(0, 3));
-  await q.eval(`document.querySelector('.call-win-controls .call-btn.leave')?.click()`);
+  await q.eval(`document.querySelector('.call-bar .call-btn.leave').click()`);
 } finally {
   for (const x of browsers) await x.close().catch(() => {});
 }

@@ -198,7 +198,7 @@ try {
   check((await a.page.eval<number>(LEAVES)) === 1, 'one Leave on screen (narrow, room)', await a.page.eval(LEAVES));
   await press(a.page, '[data-track="room switch chat"]');
   check(await wait(a.page, `!${shown('.croom')} && ${shown('.room-chat')}`, 5000), 'Chat shows the channel instead');
-  check(await wait(a.page, `${LEAVES} === 1 && !!document.querySelector('.call-dock-buttons')`, 3000), 'one Leave on screen (narrow, chat): the dock has it back', await a.page.eval(LEAVES));
+  check(await wait(a.page, `${LEAVES} === 1 && !!document.querySelector('.call-bar .call-btn.leave')`, 3000), 'one Leave on screen (narrow, chat): the bar keeps it', await a.page.eval(LEAVES));
   await press(a.page, '[data-track="room switch room"]');
   check(await wait(a.page, `${shown('.croom')}`, 5000), 'Room brings the room back');
 
@@ -210,15 +210,15 @@ try {
   check(await wait(b.page, `${shown('.room-chat')} && (${LEAVES}) === 1`, 5000), 'phone: the chat, one Leave');
   await shot(b.page, 'phone-chat');
   // Left from Chat, the next join opens as a room again.
-  await press(b.page, '.call-dock .call-btn.leave');
-  check(await wait(b.page, `!document.querySelector('.croom') && (window.__activeCall.value === null || window.__activeCall.value.phase === 'ended')`, 8000), 'the dock\'s Leave ends the call');
+  await press(b.page, '.call-bar .call-btn.leave');
+  check(await wait(b.page, `!document.querySelector('.croom') && (window.__activeCall.value === null || window.__activeCall.value.phase === 'ended')`, 8000), 'Leave on the bar ends the call');
   check(await wait(b.page, `window.__mics.open() === 0`, 3000), 'no microphone open after leaving');
   await wait(b.page, `!!document.querySelector('.call-join')`, 8000);
   await join_(b.page);
   check(await wait(b.page, `${shown('.croom')} && document.querySelector('.room-split')?.dataset.show === 'room'`, 20_000), 'joining again opens the room, not the chat it was left on');
 
   // ------------------------------------------------------------ leaving
-  await press(b.page, '.croom-controls .call-btn.leave');
+  await press(b.page, '.call-bar .call-btn.leave');
   check(await wait(b.page, `!document.querySelector('.croom') && (window.__activeCall.value === null || window.__activeCall.value.phase === 'ended')`, 8000), 'Leave quietly ends the call and the room');
   await a.page.size(1280, 800);
   await wait(a.page, `${shown('.croom-controls .call-btn.leave')}`, 3000);

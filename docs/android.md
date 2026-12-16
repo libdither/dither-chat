@@ -29,9 +29,9 @@ Around the WebView:
 | System bars | Edge to edge; the bars are padding around the WebView, and so is the keyboard for a page that doesn't keep its room itself (below) |
 | Keyboard | A page that says it keeps the keyboard's room (`{ t: 'keyboard', page: true }`, after `info` lists `keyboard`) gets the WebView's whole height, and the keyboard's height over the navigation bar on every frame of its slide (`{ t: 'ime', h, done }`, from a `WindowInsetsAnimation` callback; Android 11+). The page then sizes itself to what the keyboard leaves, so the message box rides on the keyboard, and a panel can take the keyboard's place without the box moving ([phone.md](phone.md), "The keyboard and the panel"). Each new page starts with the app making room, until it says so again |
 | Bridge | `WebViewCompat.addWebMessageListener` named `DitherAndroid`, with an allowed-origin rule of the hub's origin only, so no other page, frame or redirect target can post to it. Page side: `packages/web/src/android.ts`. Request/reply RPCs (`audio.get`, `audio.set`, `push.status`, `push.register`, `upload.status`, `device.media`, `device.files`, `crashes.list`, `crashes.done`) correlate replies by a monotonic `rid` echoed back by `Bridge.kt` (`Push.kt` queues overlapping `push.register` `rid`s so concurrent calls do not time out). Legacy APKs that omit `rid` remain supported on `ask()`, but once the app advertises `crashes.done` in `info.opens` (or echoes `rid`), rid-less broadcasts no longer settle pending `ask()` calls |
-| Calls | `CallService`: a foreground service while the page says a call is live (`phoneCall`, and `microphone` once the microphone is allowed: [The call service](#the-call-service)), with an ongoing notification (Hang up, Mute, Audio route) |
+| Calls | `CallService`: a foreground service while the page says a call is live (`phoneCall`, and `microphone` once the microphone is allowed: [The call service](#the-call-service)), with an ongoing notification (Hang up, Mute when speaking is available, Audio when there is a choice) |
 | Playing in the background | `MediaService`: a `mediaPlayback` foreground service while the page plays a voice message or a sound file, with a media notification and session (play and pause, the position, Close, the lock screen, a headset's button). See [Playing in the background](#playing-in-the-background) |
-| Audio route | `AudioManager.setCommunicationDevice` (Android 12+: speaker, earpiece, Bluetooth, wired, USB); speaker or earpiece before that. The notification's Audio button cycles; the call UI's speaker button uses `android.setAudioRoute()`. On the earpiece a proximity wake lock turns the screen off at the ear |
+| Audio route | `AudioManager.setCommunicationDevice` (Android 12+: speaker, earpiece, Bluetooth, wired, USB); speaker or earpiece before that. When there is a choice, the notification’s Audio button cycles through the outputs. The call UI's speaker button uses `android.setAudioRoute()`. On the earpiece a proximity wake lock turns the screen off at the ear |
 | History uploads | The History section's upload buttons open the system picker from the app, which then uploads in a `dataSync` foreground service, so it goes on with the app closed. Files, or a whole folder, which a WebView's picker can't do. See [History uploads](#history-uploads) |
 | Push | UnifiedPush (below), registered from Settings → *Push on this device*. Tapping a notification opens its conversation; opening a conversation clears its notification; Reply in the notification goes through the hub's ordinary send, as `sw.js` does in a browser |
 
@@ -103,6 +103,19 @@ Permission prompts go one at a time (`MainActivity.ask`): Android answers a seco
 at once, with nothing granted. Notifications are asked for once a call is live, not as it starts: a prompt showing
 while the page asked for the microphone made the WebView cancel the page's request, which then never got an answer
 and held the call at *Connecting*. A queued prompt whose page request was cancelled meanwhile is dropped.
+
+### Call audio
+
+The foreground service requests communication mode from the start, including while microphone permission
+is pending, and releases the device selection and mode on teardown. The page reports its own camera state.
+Incoming video, muting and moving between pages do not request speakerphone.
+
+- On Android 12 and later, keep a connected call headset or hearing aid, preferring the one already in use.
+  Otherwise use the earpiece for voice and the speaker while your camera is on, falling back to the available
+  output. Android 10 and 11 only expose the speakerphone switch here and handle headsets themselves.
+- A choice in the call bar or the notification takes priority for this call, until another choice or removal of
+  that device. The service watches both available devices and the route Android reports. That actual route drives
+  the button, notification and earpiece proximity lock. A device with only one output names it without a switch.
 
 ### A ring
 
