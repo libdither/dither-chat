@@ -3053,6 +3053,21 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     type(back.append && textNow.current.trim() ? `${textNow.current}\n${back.text}` : back.text);
     ta.current?.focus();
   }, [back?.seq]);
+  // A share goes only to the selected chat. Never add it to a send already in progress.
+  const shared = android?.sharedDraft.value;
+  useEffect(() => {
+    if (!shared || shared.convId !== targets.convId || android?.sharedDraft.peek() !== shared) return;
+    android.sharedDraft.value = null;
+    if (edit || disabledReason || queuedSend || postingRef.current || (shared.files.length && !canAttach)) {
+      toast({ kind: 'error', title: 'Could not add to this draft', body: disabledReason || 'Finish the current message, then share again.' });
+      return;
+    }
+    if (shared.text) {
+      const saved = localStorage.getItem(draftKey);
+      type(saved ? `${saved}\n${shared.text}` : shared.text);
+    }
+    void addFiles(shared.files);
+  }, [shared, targets.convId]);
   const cancelEdit = (saving = false) => {
     const m = edit;
     const drafted = textNow.current;

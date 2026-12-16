@@ -98,6 +98,7 @@ class MainActivity : Activity() {
         private set
     private var systemCamCallback: ((Boolean) -> Unit)? = null
     internal val links by lazy { Links(this) }
+    internal val incoming = IncomingShare(this)
     private var hub: Uri? = null
     private var fallbackHub: Uri? = null
     private var usingFallback = false
@@ -143,7 +144,11 @@ class MainActivity : Activity() {
         // Only a fresh tap answers: an activity brought back after Android stopped the app comes with the intent it
         // first started from, Answer and all, and answering that again called the other side anew.
         if (savedInstanceState == null) {
-            if (intent.data != null) links.receive(intent) else answerFrom(intent)
+            when {
+                isShare(intent) -> incoming.receive(intent)
+                intent.data != null -> links.receive(intent)
+                else -> answerFrom(intent)
+            }
         }
     }
 
@@ -630,6 +635,11 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (isShare(intent)) {
+            links.clear()
+            setIntent(intent)
+            return incoming.receive(intent)
+        }
         if (intent.data != null) return links.receive(intent)
         setIntent(intent)
         val hash = hashFrom(intent)
@@ -641,7 +651,9 @@ class MainActivity : Activity() {
         answerFrom(intent)
     }
 
-    private fun hashFrom(i: Intent?) = i?.takeIf { it.data == null }?.getStringExtra(EXTRA_HASH)?.takeIf { it.startsWith("/") }
+    private fun isShare(i: Intent) = i.action == Intent.ACTION_SEND || i.action == Intent.ACTION_SEND_MULTIPLE
+
+    private fun hashFrom(i: Intent) = if (isShare(i) || i.data != null) null else i.getStringExtra(EXTRA_HASH)?.takeIf { it.startsWith("/") }
 
     override fun onResume() {
         super.onResume()
@@ -726,7 +738,10 @@ class MainActivity : Activity() {
         web?.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, !(callActive || mediaPlaying))
     }
 
-    fun changeHub() = showSetup(Hub.origin(this)?.toString(), Hub.fallback(this)?.toString(), null)
+    fun changeHub() {
+        incoming.clear()
+        showSetup(Hub.origin(this)?.toString(), Hub.fallback(this)?.toString(), null)
+    }
 
     // ---------------------------------------------------------------- history uploads (Uploads.kt)
 

@@ -28,6 +28,12 @@ export interface AndroidPort {
 
 const port: AndroidPort | null = (globalThis as any).DitherAndroid ?? null;
 
+export interface NativeShare {
+  id: number;
+  text: string;
+  files: { name: string; mime: string }[];
+}
+
 interface NativePush {
   endpoint: string;
   p256dh: string;
@@ -147,6 +153,8 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
   const audio = signal<{ routes: AudioRoute[]; current: number | null } | null>(null);
   const push = signal<NativePush | null | undefined>(undefined);
   const upload = signal<NativeUpload | null>(null);
+  const share = signal<NativeShare | null>(null);
+  const sharedDraft = signal<{ convId: string; text: string; files: File[] } | null>(null);
 
   const send = (msg: Record<string, unknown>) => {
     p.postMessage(JSON.stringify(msg));
@@ -238,6 +246,9 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
           ...(d.device ? { device: d.device } : {}),
         };
         break;
+      case 'share':
+        if (d.id !== share.peek()?.id) share.value = d;
+        break;
       case 'upload':
         upload.value =
           d.state === 'none'
@@ -312,6 +323,14 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
     /** What the app reported about itself: version, UnifiedPush distributors, notification permission. */
     info,
     audio,
+    share,
+    sharedDraft,
+    finishShare(s: NativeShare, draft?: { convId: string; files: File[] }) {
+      if (share.peek() !== s) return;
+      share.value = null;
+      if (draft) sharedDraft.value = { ...draft, text: s.text };
+      send({ t: 'share.done', id: s.id });
+    },
     /** This app's push registration, once known. */
     push,
     /** The history upload this app is running or holds paused, if any. */
@@ -353,7 +372,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
     hasCamera: () => !!info.value?.opens.includes('camera'),
     /** Announce the page to Android and negotiate two-phase `crashes.done` acknowledgement. */
     hello() {
-      send({ t: 'hello', crashAck: 1, links: true });
+      send({ t: 'hello', crashAck: 1, links: true, shares: true });
     },
     watchLinks,
     connect,
@@ -391,6 +410,12 @@ export function startAndroid() {
   android.watchLinks();
   android.connect();
   android.hello();
+  // If the user leaves while the conversation chunk is loading, a later visit must not pick up stale files.
+  effect(() => {
+    const r = route.value;
+    const draft = android.sharedDraft.peek();
+    if (draft && (r.view !== 'inbox' || r.conv !== draft.convId)) android.sharedDraft.value = null;
+  });
   onArrivedDone((upTo) => android!.send({ t: 'arrived.done', upTo }));
   // The call keeps going with the screen off only inside a foreground service, which the app starts and stops here.
   let last = '';

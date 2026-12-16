@@ -64,13 +64,15 @@ export const askMediaAccess = () => android?.send({ t: 'device.mediaAccess' });
 export const askFilesAccess = () => android?.send({ t: 'device.filesAccess' });
 
 /** Any same-origin file (the phone's through the app, or one the hub keeps) as a File to attach. */
-export async function asFile(url: string, name: string, mime?: string | null): Promise<File> {
-  const r = await fetch(url);
+export async function asFile(url: string, name: string, mime?: string | null, signal?: AbortSignal): Promise<File> {
+  const r = await fetch(url, { signal });
   if (!r.ok) throw new Error((await r.text().catch(() => '')) || `Could not read ${name}`);
   const b = await r.blob();
   return new File([b], name, { type: mime || b.type || 'application/octet-stream' });
 }
 
+export const sharedFile = (id: number, index: number, f: { name: string; mime: string }, signal: AbortSignal) =>
+  asFile(`${base()}/share/${id}/${index}`, f.name, f.mime, signal);
 export const mediaFile = (m: DeviceMedia) => asFile(mediaUrl(m.id), m.name, m.mime);
 export const captureFile = (c: { captureId: string; name: string; mime?: string | null }) => asFile(captureUrl(c.captureId), c.name, c.mime);
 export const deviceFile = (f: DeviceFile) => asFile(fileUrl(f.path), f.name, f.mime);
