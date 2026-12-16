@@ -435,9 +435,11 @@ text that the ntfy server can read, and Settings lists it with a test. It is no 
 
 Switching away and back, or a network blip, no longer reloads anything: the app resumes from its place in the hub's
 change journal with one small request (about a kilobyte when little changed, against about 800 KB before), checks a
-socket that may have died while the phone slept with a heartbeat, and says nothing unless the hub stays out of reach
-for a few seconds. Why the app does not keep a socket open in the background instead, and the measurements:
-[sync.md](sync.md).
+socket that may have died while the phone slept with a fast wake race, and escalates indicators gradually only if the
+hub stays out of reach. `MainActivity.onResume` posts `{ t: 'resume' }` over the bridge and `NetworkWatch` watches
+`ConnectivityManager.registerDefaultNetworkCallback` while the activity is started (posting `{ t: 'network' }` on
+Wi-Fi/cellular/VPN/address changes where WebView's `online` event stays silent). Why the app does not keep a socket
+open in the background instead, and the measurements: [sync.md](sync.md).
 
 ### Why not a socket of our own
 

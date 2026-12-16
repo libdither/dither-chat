@@ -2,7 +2,7 @@ import { startRetention } from '../history.ts';
 import type * as P from '@dither-chat/protocol';
 import { Fragment } from 'preact';
 import { accountsNeedingYou, convTitle, directsOf, folderConvs, folderLeaves, people, inboxBadge, placePref, spaceUnread, sumUnread, netName, unreadOf, visibleConv, type RailEntry } from '../model.ts';
-import { db, go, identitiesRev, markAllRead, patchPlaces, placesRev, pref, route, type Route } from '../state.ts';
+import { db, everLinked, go, identitiesRev, markAllRead, patchPlaces, placesRev, pref, route, type Route } from '../state.ts';
 import { memo } from './memo.ts';
 import { applyUpdate, updateReady, updateUi } from '../pwa.ts';
 import { formatSwitchEta } from '../update.ts';
@@ -28,7 +28,7 @@ import { openMenu } from './ContextMenu.tsx';
 import { useShown } from './more.tsx';
 import { whenIdle } from '../slices.ts';
 import { openShelves, shelve, toggleShelf } from '../quiet.ts';
-import { offline, OfflineOrb, toggleOfflinePop, toggleUpdatePop, updateNotice, UpdateOrb, updateSwitching } from './Offline.tsx';
+import { LinkOrb, linkUi, toggleOfflinePop, toggleUpdatePop, updateNotice, UpdateOrb, updateSwitching } from './Offline.tsx';
 import { useScrollFade } from './scrollFade.ts';
 
 /** `track`: its key for button counts (clicks.ts), never the title, which may be a name. */
@@ -416,32 +416,43 @@ export function Rail() {
   const shelfOpen = openShelves.value.has('rail');
   const frozenOpen = openShelves.value.has('frozen:rail') || frozen.some((e) => (e.kind === 'space' ? r.view === 'space' && r.space === e.space.id : e.kind === 'conversation' && 'conv' in r && r.conv === e.conv.id));
   const [drawn, more] = useShown(entries.length);
-  const off = offline.value;
+  const phase = linkUi.value;
   const upd = updateNotice.value;
   const switching = updateSwitching.value;
   const updEta = upd ? formatSwitchEta(updateUi.value.usualMs) : '';
   const inInbox = is((r) => r.view === 'inbox' || r.view === 'foryou' || r.view === 'model');
+  const linkSub =
+    phase === 'offline'
+      ? "Can't reach the hub"
+      : phase === 'slow'
+        ? 'Still connecting…'
+        : phase === 'connecting'
+          ? everLinked.value
+            ? 'Reconnecting…'
+            : 'Connecting…'
+          : undefined;
 
   return (
     <nav class="rail" aria-label="Places" data-track-area="rail">
-      {/* Out of reach, the logo turns amber; when a new version is waiting or switching, it carries an accent dot or
-          turning orb. A click on it in Inbox opens its popover (Offline.tsx), without leaving the open chat. */}
+      {/* Out of reach, the logo smoothly transitions from accent (connecting) to amber (offline); when a new version
+          is waiting or switching, it carries an accent dot or turning orb. A click in Inbox opens its popover
+          (Offline.tsx), without leaving the open chat. */}
       <RailItem
         active={inInbox}
         title="Inbox"
         keys={placeKeys('inbox')}
-        sub={off ? "Can't reach the hub" : upd ? (switching ? 'Switching to new version…' : updEta ? `New version ready · ${updEta}` : 'New version ready') : undefined}
+        sub={linkSub ?? (upd ? (switching ? 'Switching to new version…' : updEta ? `New version ready · ${updEta}` : 'New version ready') : undefined)}
         track="inbox"
         badge={priorityCount}
         onClick={(e) => {
-          if (off && r.view === 'inbox') toggleOfflinePop(e.currentTarget);
+          if (phase !== 'quiet' && r.view === 'inbox') toggleOfflinePop(e.currentTarget);
           else if (upd && r.view === 'inbox') toggleUpdatePop(e.currentTarget);
           else go({ view: 'inbox' });
         }}
         menu={inboxMenu}
       >
         <span class={`rail-logo ${upd && !switching ? 'rail-mail' : ''}`} data-update-rail={upd ? (switching ? 'switching' : 'ready') : undefined}>
-          {off ? <OfflineOrb size={26} /> : switching ? <UpdateOrb size={26} /> : <DitherMark size={26} />}
+          {phase !== 'quiet' ? <LinkOrb size={26} phase={phase} /> : switching ? <UpdateOrb size={26} /> : <DitherMark size={26} />}
           {upd && !switching && <span class="rail-mail-dot" />}
         </span>
       </RailItem>

@@ -11,20 +11,24 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { stamp } from '../format.ts';
 import { phone, useLayer, useOverlay } from '../phone.ts';
 import { applyUpdate, forceReload, setUpdatePopoverOpen, updateUi } from '../pwa.ts';
-import { connected, offlineSince, pending, restarting, tryNow, unreachable } from '../state.ts';
+import { everLinked, linkPhase, offlineSince, restarting, tryNow } from '../state.ts';
+import type { LinkPhase } from '../reconnect.ts';
 import { AUTO_MAX_MS, formatSwitchEta, formatSwitchTook, switchProgress } from '../update.ts';
 import { Icon } from './icons.tsx';
 import { DitherOrb } from './Loader.tsx';
 
 /**
- * Out of reach for a while, or a send is waiting for the hub. Short drops are not shown (state.ts NOTICE_AFTER), nor a
- * hub restarting that said so (state.ts `restarting`): the inbox's status line counts that down instead.
+ * Gradual hub-link phase for UI indicators (reconnect.ts): silent for brief drops, calm accent while connecting,
+ * warming when slow, amber once offline. Suppressed while a hub restart is being counted down.
  */
-export const offline = computed(() => !restarting.value && (unreachable.value || (!connected.value && pending.value.some((x) => x.queued))));
+export const linkUi = computed<LinkPhase>(() => (restarting.value ? 'quiet' : linkPhase.value));
+/** Sustained out-of-reach state (Stage 3). */
+export const offline = computed(() => linkUi.value === 'offline');
+const linkShown = computed(() => linkUi.value !== 'quiet');
 
-/** A new version is waiting or mid-switch, and offline/restarting is not taking the slot. */
+/** A new version is waiting or mid-switch, and a link notice or restart is not taking the slot. */
 export const updateNotice = computed(() => {
-  if (offline.value || restarting.value) return false;
+  if (linkShown.value || restarting.value) return false;
   const p = updateUi.value.phase;
   return p === 'ready' || p === 'activating' || p === 'reloading' || p === 'finishing';
 });
@@ -52,9 +56,12 @@ export function toggleUpdatePop(from: HTMLElement) {
   updatePopFrom.value = updatePopFrom.value === from ? null : from;
 }
 
-/** The loader's turning sphere (Loader.tsx), slower and in amber: a state, not a wait. Still under reduced motion. */
-export function OfflineOrb({ size }: { size: number }) {
-  return <DitherOrb size={size} appear={false} class="offline-orb" />;
+/**
+ * The loader's turning sphere (Loader.tsx), slower (140 ms a frame) and smoothly warming from accent (connecting) to
+ * amber (slow / offline) without unmounting. Still under reduced motion.
+ */
+export function LinkOrb({ size, phase }: { size: number; phase: Exclude<LinkPhase, 'quiet'> }) {
+  return <DitherOrb size={size} appear={false} class={`link-orb ${phase}${phase === 'offline' ? ' offline-orb' : ''}`} />;
 }
 
 /** The loader's turning sphere in accent while switching versions. */
@@ -62,22 +69,31 @@ export function UpdateOrb({ size }: { size: number }) {
   return <DitherOrb size={size} appear={false} class="update-orb" />;
 }
 
-/** On a phone page that covers the rail: the offline or update indicator, first of its header's buttons. */
+/** On a phone page that covers the rail: the link or update indicator, first of its header's buttons. */
 export function HeadOrb() {
   const self = useRef<HTMLButtonElement>(null);
   if (!phone.value) return null;
-  if (offline.value) {
+  const phase = linkUi.value;
+  if (phase !== 'quiet') {
+    const label =
+      phase === 'offline'
+        ? "Can't reach the hub"
+        : phase === 'slow'
+          ? 'Still connecting to the hub'
+          : everLinked.value
+            ? 'Reconnecting to the hub'
+            : 'Connecting to the hub';
     return (
       <button
         ref={self}
-        class="head-orb"
+        class={`head-orb link-head ${phase}`}
         data-track="offline orb"
-        aria-label="Can't reach the hub"
+        aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={!!popFrom.value && popFrom.value === self.current}
         onClick={(e) => toggleOfflinePop(e.currentTarget)}
       >
-        <OfflineOrb size={18} />
+        <LinkOrb size={18} phase={phase} />
       </button>
     );
   }
@@ -101,15 +117,24 @@ export function HeadOrb() {
 }
 
 /**
- * The end of the row over the message box (Typing.tsx) while out of reach: what happens to a send, shorter on a phone,
- * where the route beside it takes most of the row. Short of room, all of it after "Offline" goes.
+ * The end of the row over the message box (Typing.tsx) while connecting/offline: what happens to a send, shorter on a
+ * phone, where the route beside it takes most of the row. Short of room, all of it after the lead word goes.
  */
-export function OfflineNote() {
+export function OfflineNote({ phase }: { phase: Exclude<LinkPhase, 'quiet'> }) {
+  const lead = phase === 'offline' ? 'Offline' : phase === 'slow' ? 'Reconnecting' : 'Connecting';
+  const more =
+    phase === 'connecting'
+      ? phone.value
+        ? ' · sends soon'
+        : ' · sends once connected'
+      : phone.value
+        ? ' · sends later'
+        : ' · sends when the hub is back';
   return (
-    <span class="typing-off" role="status">
-      <OfflineOrb size={10} />
-      <span class="typing-off-text">Offline</span>
-      <span class="typing-off-more">{phone.value ? ' · sends later' : ' · sends when the hub is back'}</span>
+    <span class={`typing-off${phase !== 'offline' ? ` ${phase}` : ''}`} role="status">
+      <LinkOrb size={10} phase={phase} />
+      <span class="typing-off-text">{lead}</span>
+      <span class="typing-off-more">{more}</span>
     </span>
   );
 }
@@ -117,9 +142,9 @@ export function OfflineNote() {
 /** The status popovers, for App: drawn on the body, so no sliding card can clip or carry them. */
 export function OfflineLayer() {
   const offFrom = popFrom.value;
-  const offShown = offline.value && !!offFrom?.isConnected;
+  const offShown = linkShown.value && !!offFrom?.isConnected;
   const updFrom = updatePopFrom.value;
-  const updShown = !offline.value && !restarting.value && updateUi.value.phase !== 'idle' && !!updFrom?.isConnected;
+  const updShown = !linkShown.value && !restarting.value && updateUi.value.phase !== 'idle' && !!updFrom?.isConnected;
   useEffect(() => {
     if (!offShown && offFrom) popFrom.value = null;
     if (!updShown && updFrom) updatePopFrom.value = null;
@@ -202,7 +227,20 @@ function OfflinePop({ from, onClose }: { from: HTMLElement; onClose: () => void 
   const [trying, setTrying] = useState(false);
   const [missed, setMissed] = useState(false);
   useLayoutEffect(() => button.current?.focus({ preventScroll: true }), []);
+  const phase = linkUi.value;
   const since = offlineSince();
+  const title =
+    phase === 'offline'
+      ? "Can't reach the hub"
+      : phase === 'slow'
+        ? 'Still connecting to the hub'
+        : everLinked.value
+          ? 'Reconnecting to the hub'
+          : 'Connecting to the hub';
+  const body =
+    phase === 'offline'
+      ? `${since !== null ? `Since ${sinceLabel(since)}. ` : ''}Showing what this device kept; messages you send go out when it's back.`
+      : `${since !== null && phase === 'slow' ? `Since ${sinceLabel(since)}. ` : ''}Showing what this device kept; messages you send go out once connected.`;
   const again = async () => {
     setTrying(true);
     setMissed(false);
@@ -213,10 +251,8 @@ function OfflinePop({ from, onClose }: { from: HTMLElement; onClose: () => void 
   };
   return (
     <StatusPop from={from} onClose={onClose} labelledBy="offline-pop-title">
-      <b id="offline-pop-title">Can't reach the hub</b>
-      <p>
-        {since !== null && `Since ${sinceLabel(since)}. `}Showing what this device kept; messages you send go out when it's back.
-      </p>
+      <b id="offline-pop-title">{title}</b>
+      <p>{body}</p>
       <div class="offline-pop-foot">
         <button class="btn primary small" ref={button} data-track="offline: try now" disabled={trying} onClick={again}>
           {trying ? 'Trying…' : 'Try now'}

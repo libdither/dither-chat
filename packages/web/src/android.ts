@@ -11,7 +11,7 @@ import { activeCall, callRole, leaveCall, setMuted, answerNotification } from '.
 import { noteOpen } from './activity.ts';
 import { reportAppCrashes, type AppCrash } from './errors.ts';
 import { addArrived, onArrivedDone } from './arrived.ts';
-import { accountsRev, connected, convNamesRev, db, freshHooks, go, parseHash, pref, rev, route, spacesRev, unreachable } from './state.ts';
+import { accountsRev, connected, convNamesRev, db, freshHooks, go, parseHash, pref, rev, route, spacesRev, unreachable, wakeLink } from './state.ts';
 import { login } from './login.ts';
 import type { AudioRoute } from './callmarks.ts';
 import type * as P from '@dither-chat/protocol';
@@ -119,6 +119,7 @@ function linkKinds({ id, network, status, capabilities }: P.AccountView): string
 
 interface AndroidBridgeDeps {
   reportCrashes?: (list: AppCrash[], version?: string) => Promise<string[]>;
+  wakeLink?: (reason: 'wake' | 'network') => void;
 }
 
 /**
@@ -131,6 +132,7 @@ interface AndroidBridgeDeps {
  */
 export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}) {
   const reportCrashes = deps.reportCrashes ?? reportAppCrashes;
+  const onWakeLink = deps.wakeLink ?? wakeLink;
   const byRid = new Map<number, PendingRpc>();
   const legacyByType = new Map<string, PendingRpc>();
   let rids = 0;
@@ -216,6 +218,12 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
     const rpcEntry = ridEntry ?? legacyEntry;
 
     switch (t) {
+      case 'resume':
+        onWakeLink('wake');
+        break;
+      case 'network':
+        onWakeLink('network');
+        break;
       case 'ime':
         onIme(Number(d.h) || 0, !!d.done);
         break;

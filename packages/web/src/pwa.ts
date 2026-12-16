@@ -15,7 +15,7 @@ import { activeCall, answerNotification } from './call.ts';
 import { isPlayingMedia } from './nowplaying.ts';
 import { layerCount } from './phone.ts';
 import { hasRingingCall } from './ringing.ts';
-import { connected, db, go, parseHash, pending, restarting, toast, unreachable } from './state.ts';
+import { connected, db, go, linkPhase, parseHash, pending, restarting, toast, unreachable } from './state.ts';
 import {
   busyReasons,
   nextStep,
@@ -297,7 +297,7 @@ function step() {
   const b = busyInput();
   const allReasons = busyReasons(b);
   const displayReasons = busyReasons({ ...b, layers: Math.max(0, b.layers - (updatePopoverOpen ? 1 : 0)) });
-  const off = !!restarting.peek() || unreachable.peek() || (!connected.peek() && pending.peek().some((x) => x.queued));
+  const off = !!restarting.peek() || linkPhase.peek() !== 'quiet' || unreachable.peek() || (!connected.peek() && pending.peek().some((x) => x.queued));
   const s = nextStep({ waiting, stale, asked, hidden, quiet, busy: allReasons.length > 0, usualMs, offline: off });
 
   updateReady.value = true;

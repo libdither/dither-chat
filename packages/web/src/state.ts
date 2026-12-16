@@ -17,7 +17,19 @@ import { href, parseHash, type Route } from './routes.ts';
 import type { InboxFilter } from './ordering.ts';
 import { newTempId, parseStoredPrefs, type DirectorySort, type Prefs } from './prefs.ts';
 import { applyPlanEvent, calendarAt, calendarFromBootstrap, loadPlans } from './plans.ts';
-import { api, hedged, hubFetch } from './api.ts';
+import { api, apiNetworkErrorHooks, hedged, hubFetch } from './api.ts';
+import {
+  CONNECT_TIMEOUT_MS,
+  INITIAL_BACKOFF_MS,
+  connectProbeDelayMs,
+  linkPhaseAt,
+  nextBackoffMs,
+  nextPhaseDelayMs,
+  planNudge,
+  type LinkPhase,
+  type NudgeReason,
+  type SocketState,
+} from './reconnect.ts';
 import { isLoginRefusal, login, needLogin } from './login.ts';
 import {
   absorbIdentities,
@@ -939,6 +951,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   try {
     // After the socket, so nothing can fall between this page and the live events.
     if (!older) {
+      if (!connected.peek()) nudge('action');
       await socketOpen();
       if (opening) waitOn(key, 'hub');
       t.fetchedAt = Date.now();
@@ -1403,7 +1416,7 @@ async function queueSend(conversationId: string, body: string, opts: SendOpts, t
   if (!outgoing.has(tempId)) return null;
   if (!connected.value || behind) {
     setPending(tempId, { queued: true });
-    if (!connected.value) probe();
+    if (!connected.value) nudge('action');
     else void flushOutgoing();
     return null;
   }
@@ -1530,7 +1543,7 @@ async function deliver(tempId: string) {
     }
     if (afterFailure(e, { online: connected.value }) === 'queued') {
       setPending(tempId, { queued: true });
-      probe();
+      nudge('action');
     } else {
       o.failed = e.message;
       void outbox.put(o);
@@ -1594,7 +1607,7 @@ async function carryOn(tempId: string, jobs: UploadJob[]) {
   if (!outgoing.has(tempId)) return;
   if (!done) {
     setPending(tempId, { queued: true });
-    return void probe();
+    return void nudge('action');
   }
   for (const j of jobs) j.stop();
   setPending(tempId, { uploading: false });
@@ -1635,7 +1648,7 @@ export function retrySend(tempId: string) {
   void outbox.put(o);
   if (connected.value) return void deliverInOrder(tempId);
   setPending(tempId, { failed: undefined, queued: true });
-  probe();
+  nudge('action');
 }
 
 /** A refused send, thrown away, and its files with it. */
@@ -1680,7 +1693,7 @@ export async function restoreOutbox() {
   pending.value = [...pending.value, ...shown].sort((a, b) => a.ts - b.ts);
   // The sync after connecting sends them; if it is already done, now.
   if (connected.value && synced && !held) void flushOutgoing();
-  else if (!connected.value) probe();
+  else if (!connected.value) nudge('action');
 }
 
 export async function openDirect(accountId: string, peer: string): Promise<P.OpenedDirect> {
@@ -1902,10 +1915,12 @@ function placeFailed(e: Error) {
 // app keeps showing what it has, and a small notice appears only after the hub has been out of reach for a while, or
 // when a send is waiting for it. docs/sync.md.
 
-/** The hub has been out of reach for a while: a small notice, never a screen in the way. */
+/** Gradual visual state while the hub is disconnected (reconnect.ts, ui/Offline.tsx, statusline.ts). */
+export const linkPhase = signal<LinkPhase>('quiet');
+/** The hub has been out of reach long enough to be called offline (synced with `linkPhase === 'offline'`). */
 export const unreachable = signal(false);
-/** How long a drop goes unmentioned. */
-const NOTICE_AFTER = 4000;
+/** Whether this page has reached the hub at least once ("Connecting…" before, "Reconnecting…" after). */
+export const everLinked = signal(false);
 
 /**
  * The hub said it is stopping (a `stopping` frame, docs/sync.md "Restarts"): since when, how long its restarts usually
@@ -1920,10 +1935,10 @@ export const nextTry = signal<number | null>(null);
 /** Since when a catch-up with the hub has been under way (the socket's, a sync, a bootstrap over a copy); null when none. */
 export const catchingUp = signal<number | null>(null);
 /**
- * The last catch-up that finished: when, how long it took, how many new messages from others it brought, and what it
- * followed: the hub restarting on new code or the same, or this app's new version (ui/InboxStatus.tsx).
+ * The last catch-up that finished: when, how long it took, how many new messages from others it brought, what it
+ * followed, and whether a connecting/offline indicator had been shown before it (ui/InboxStatus.tsx).
  */
-export const caught = signal<{ at: number; took: number; fresh: number; after?: 'updated' | 'restarted' | 'app' } | null>(null);
+export const caught = signal<{ at: number; took: number; fresh: number; after?: 'updated' | 'restarted' | 'app'; shown?: boolean } | null>(null);
 /**
  * A start with nothing kept on this device, as its bootstrap comes (ui/Loader.tsx): reaching the hub, its bytes coming
  * (`total` as the hub says it, unpacked), then the page setting it up, which has no bytes to count.
@@ -1933,7 +1948,7 @@ export const firstLoad = signal<{ phase: 'reach' | 'download' | 'draw'; got: num
 const APP_UPDATED = 'dither-chat:app-updated';
 /**
  * The heartbeat: a ping this often while in sight. A socket that does not answer within PONG_WAIT is raced against a
- * new one (probe); with neither the pong nor the new socket within SPARE_WAIT more, it is dead.
+ * new one (nudge); with neither a frame nor the new socket within SPARE_WAIT more, it is dead.
  */
 const PING_EVERY = 25_000;
 const PONG_WAIT = 3000;
@@ -1953,11 +1968,20 @@ const HEDGE_TRIES = 8;
 let openMs = 0;
 
 let ws: WebSocket | null = null;
-let backoff = 500;
+let backoff = INITIAL_BACKOFF_MS;
 let retry: ReturnType<typeof setTimeout> | undefined;
-let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+let phaseTimer: ReturnType<typeof setTimeout> | undefined;
 let pongTimer: ReturnType<typeof setTimeout> | undefined;
-let lastPong = 0;
+let connectProbeTimer: ReturnType<typeof setTimeout> | undefined;
+let connectTimeoutTimer: ReturnType<typeof setTimeout> | undefined;
+let connectProbeCtl: AbortController | null = null;
+let lastAttemptAt = 0;
+let lastConnectReplaceAt = 0;
+let lastHeard = 0;
+let lastPingAt = 0;
+let linkStarted = false;
+/** True once a connecting/slow/offline indicator was shown during the current outage, so recovery shows "Up to date". */
+let phaseWasShown = false;
 /** This socket's events are applied on top of a synced copy: each frame's position is ours. */
 let synced = false;
 /** Which socket a sync was for: one that finishes after its socket was replaced does not vouch for the new one. */
@@ -1974,8 +1998,15 @@ let hubBoot: string | null = null;
 /** Waited for before the first sync: the snapshot read, so a cold start resumes from it rather than from nothing. */
 export const beforeSync = { wait: Promise.resolve() as Promise<unknown> };
 
+const isVisible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+const isNavOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
 /** Since when the hub has not answered; null while it does. A start counts as not answering yet. */
 let downSince: number | null = Date.now();
+/** Since when the current disconnect has been observed while visible; resets when returning to the app. */
+let visibleDownSince: number | null = isVisible() ? downSince : null;
+/** When the page became hidden; null while visible. */
+let hiddenAt: number | null = isVisible() ? null : Date.now();
 /** This page has reached the hub; before that, what it shows is as old as the snapshot it started from. */
 let everConnected = false;
 /** The time the copy shown was current, for counting what a catch-up brought that is new. */
@@ -1990,28 +2021,57 @@ export function offlineFrom(): { at: number; saved: boolean } | null {
 }
 export const offlineSince = () => offlineFrom()?.at ?? null;
 
+/** Recompute the gradual connecting/offline phase and schedule a single timer for the next threshold, if any. */
+function syncLinkPhase() {
+  clearTimeout(phaseTimer);
+  phaseTimer = undefined;
+  if (!linkStarted) return;
+  const input = {
+    now: Date.now(),
+    connected: connected.peek(),
+    restarting: !!restarting.peek(),
+    visibleDownSince,
+    hasQueuedSend: pending.peek().some((x) => x.queued),
+    navigatorOffline: isNavOffline(),
+  };
+  const next = linkPhaseAt(input);
+  if (next !== 'quiet') phaseWasShown = true;
+  if (linkPhase.peek() !== next) linkPhase.value = next;
+  const isOff = next === 'offline';
+  if (unreachable.peek() !== isOff) unreachable.value = isOff;
+  const delay = nextPhaseDelayMs(input);
+  if (delay !== null) phaseTimer = setTimeout(syncLinkPhase, delay);
+}
+
+pending.subscribe(() => {
+  if (linkStarted && !connected.peek()) syncLinkPhase();
+});
+
 /** `since`: when the hub was last known to answer. Going down again while down keeps the first time. */
 function setConnected(v: boolean, since = Date.now()) {
+  linkStarted = true;
   connected.value = v;
   if (v) {
     catchFrom = everConnected ? (downSince ?? Date.now()) : copyAt;
     everConnected = true;
+    everLinked.value = true;
     downSince = null;
-    clearTimeout(noticeTimer);
-    noticeTimer = undefined;
-    unreachable.value = false;
+    visibleDownSince = null;
+    syncLinkPhase();
     return;
   }
   downSince ??= since;
-  if (!noticeTimer && !unreachable.value) noticeTimer = setTimeout(() => (unreachable.value = true), Math.max(0, NOTICE_AFTER - (Date.now() - downSince)));
+  if (isVisible()) visibleDownSince ??= since;
+  syncLinkPhase();
 }
 
-/** Pull to refresh: reconnect now if the socket is down, else load everything again. */
+/** Pull to refresh: force a fresh socket if not open, else probe and load everything again. */
 export async function refresh() {
-  if (!ws || ws.readyState === WebSocket.CLOSED) {
-    reconnectNow();
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    nudge('manual');
     return;
   }
+  nudge('wake');
   await bootstrap();
 }
 
@@ -2252,8 +2312,11 @@ function caughtUp(fresh: number) {
     after = r.build && hubBuild && r.build !== hubBuild ? 'updated' : 'restarted';
     clearTimeout(restartTimer);
     restarting.value = null;
+    syncLinkPhase();
   } else if (appUpdated()) after = 'app';
-  caught.value = { at: now, took: now - (catchingUp.value ?? now), fresh, after };
+  const shown = phaseWasShown;
+  phaseWasShown = false;
+  caught.value = { at: now, took: now - (catchingUp.value ?? now), fresh, after, ...(shown ? { shown: true } : {}) };
   catchingUp.value = null;
 }
 
@@ -2271,9 +2334,13 @@ function appUpdated(): boolean {
 /** The hub said it is stopping: a restart to wait for, not a link lost (docs/sync.md "Restarts"). */
 function hubStopping(usualMs?: number) {
   restarting.value = { at: Date.now(), usualMs, build: hubBuild ?? undefined };
+  syncLinkPhase();
   clearTimeout(restartTimer);
   // Not back after a long while: no longer a restart to wait for, but the hub out of reach as at any other time.
-  restartTimer = setTimeout(() => (restarting.value = null), Math.max(RESTART_LONGEST, 4 * (usualMs ?? 0)));
+  restartTimer = setTimeout(() => {
+    restarting.value = null;
+    syncLinkPhase();
+  }, Math.max(RESTART_LONGEST, 4 * (usualMs ?? 0)));
 }
 
 let openedAt = 0;
@@ -2367,9 +2434,74 @@ function takeEarly(gen: number): { res: Promise<Response>; abort: () => void; at
   return { res: o.e.boot, abort, at: o.e.at };
 }
 
+function liveResumePos(): P.SyncPosition | null {
+  return loaded.value && db.sync?.v === SYNC_VERSION && typeof DecompressionStream === 'function' ? db.sync : null;
+}
+
+function openLiveSocket(from: P.SyncPosition | null): WebSocket {
+  return from ? new WebSocket(liveUrl(from), [LIVE_PROTOCOL, LIVE_RESUME]) : new WebSocket(liveUrl());
+}
+
+function clearConnectTimers() {
+  clearTimeout(connectProbeTimer);
+  connectProbeTimer = undefined;
+  clearTimeout(connectTimeoutTimer);
+  connectTimeoutTimer = undefined;
+  connectProbeCtl?.abort();
+  connectProbeCtl = null;
+}
+
+/**
+ * Guard a CONNECTING socket against silent blackholes (RFC 6455 §4.1 blocks a parallel WS to the same host while one
+ * is CONNECTING): probe /api/health once it lingers — if HTTP answers while the WS stays stuck, the WS is on a dead
+ * route and replaced immediately — and cap total connect wait at CONNECT_TIMEOUT_MS.
+ */
+function armConnectGuards(sock: WebSocket) {
+  clearConnectTimers();
+  connectProbeTimer = setTimeout(() => {
+    connectProbeTimer = undefined;
+    if (ws !== sock || sock.readyState !== WebSocket.CONNECTING) return;
+    const ctl = (connectProbeCtl = new AbortController());
+    fetch('/api/health', { cache: 'no-store', signal: ctl.signal })
+      .then((r) => {
+        if (!r.ok || ctl.signal.aborted || ws !== sock || sock.readyState !== WebSocket.CONNECTING) return;
+        // Brief beat in case the WS upgrade was right behind /api/health on a slow link.
+        connectProbeTimer = setTimeout(() => {
+          connectProbeTimer = undefined;
+          if (ws !== sock || sock.readyState !== WebSocket.CONNECTING) return;
+          lastConnectReplaceAt = Date.now();
+          replaceConnecting();
+        }, 250);
+      })
+      .catch(() => {});
+  }, connectProbeDelayMs(openMs));
+  connectTimeoutTimer = setTimeout(() => {
+    connectTimeoutTimer = undefined;
+    if (ws === sock && sock.readyState !== WebSocket.OPEN) dropped();
+  }, CONNECT_TIMEOUT_MS);
+}
+
+function replaceConnecting() {
+  retire(ws);
+  ws = null;
+  clearConnectTimers();
+  endRace();
+  synced = false;
+  link.abort();
+  resume?.settle(null);
+  setConnected(false);
+  catchingUp.value = null;
+  clearTimeout(retry);
+  retry = undefined;
+  backoff = INITIAL_BACKOFF_MS;
+  connect();
+}
+
 export function connect() {
   clearTimeout(retry);
+  retry = undefined;
   nextTry.value = null;
+  clearConnectTimers();
   const e = early;
   early = null;
   // Signed out: nothing to connect to until the sign-in screen has reloaded the page (login.ts).
@@ -2378,25 +2510,29 @@ export function connect() {
     return;
   }
   if (!connected.value) setConnected(false);
+  lastAttemptAt = Date.now();
   if (e?.ws && e.ws.readyState <= WebSocket.OPEN) {
     socketStartedAt = e.at;
     use(e.ws, e.at, e, e.from ?? null);
     // No sync is asked for before the snapshot is read, so the socket's own catch-up finds this here.
     earlyOf = { e, gen: socketGen };
+    if (e.ws.readyState === WebSocket.CONNECTING) armConnectGuards(e.ws);
   } else {
     if (e) (e.taken = true), e.abort?.();
-    socketStartedAt = Date.now();
+    socketStartedAt = lastAttemptAt;
     // Asked from this copy's position, once there is one: a hub that can answers LIVE_RESUME and sends the catch-up as
     // its first frame (docs/sync.md "On the socket"). Only where a long one can be read (gzip'd: DecompressionStream).
-    const from = loaded.value && db.sync?.v === SYNC_VERSION && typeof DecompressionStream === 'function' ? db.sync : null;
-    use(from ? new WebSocket(liveUrl(from), [LIVE_PROTOCOL, LIVE_RESUME]) : new WebSocket(liveUrl()), socketStartedAt, undefined, from);
+    const from = liveResumePos();
+    const sock = openLiveSocket(from);
+    use(sock, socketStartedAt, undefined, from);
+    if (sock.readyState === WebSocket.CONNECTING) armConnectGuards(sock);
   }
   // The socket gets its own connection; this one opens the HTTP connection the sync will use, at the same time.
   fetch('/api/health', { cache: 'no-store' }).catch(() => {});
 }
 
 /**
- * `sock` is the live socket from now: a new one, a spare that won its race (probe), already open, or the one index.html
+ * `sock` is the live socket from now: a new one, a spare that won its race (nudge), already open, or the one index.html
  * opened (`e`), with the frames that came before this script did.
  */
 function use(sock: WebSocket, startedAt: number, e?: Early, from: P.SyncPosition | null = null) {
@@ -2416,12 +2552,13 @@ function use(sock: WebSocket, startedAt: number, e?: Early, from: P.SyncPosition
   if (earlyOf) takeEarly(-1);
   const onopen = () => {
     if (ws !== sock) return;
+    clearConnectTimers();
     // An older hub: no catch-up will come on it.
     if (resume?.sock === sock && sock.protocol !== LIVE_RESUME) resume.settle(null);
     setConnected(true);
-    backoff = 500;
-    openedAt = lastPong = Date.now();
-    openMs = (e?.openedAt || openedAt) - startedAt;
+    backoff = INITIAL_BACKOFF_MS;
+    openedAt = lastHeard = Date.now();
+    openMs = Math.max(0, (e?.openedAt || openedAt) - startedAt);
     markOpen?.();
     opened = markOpen = null;
     held ??= [];
@@ -2431,19 +2568,20 @@ function use(sock: WebSocket, startedAt: number, e?: Early, from: P.SyncPosition
   };
   sock.onmessage = (e) => {
     if (ws !== sock) return;
+    lastHeard = Date.now();
+    // Any frame (including a late pong or a live message) proves this socket is alive, so cancel any racing spare.
+    if (pongTimer) {
+      clearTimeout(pongTimer);
+      pongTimer = undefined;
+    }
+    endRace();
     // The catch-up it asked for, before any live frame (docs/sync.md "On the socket"); resync takes it.
     const r = resume?.sock === sock && !resume.seen && sock.protocol === LIVE_RESUME ? resume : null;
     if (r && (typeof e.data !== 'string' || e.data.startsWith('{"resume"'))) {
       r.seen = true;
       return void readResume(e.data).then(r.settle, () => r.settle(null));
     }
-    if (e.data === 'pong') {
-      lastPong = Date.now();
-      clearTimeout(pongTimer);
-      // Late, but here before a new socket was: a busy link, not a dead socket.
-      endRace();
-      return;
-    }
+    if (e.data === 'pong') return;
     try {
       const f = JSON.parse(String(e.data)) as P.ClientEvent[];
       if (held) held.push(f);
@@ -2481,6 +2619,7 @@ async function checkSignedIn() {
 function dropped(since = Date.now()) {
   retire(ws);
   ws = null;
+  clearConnectTimers();
   synced = false;
   link.abort();
   resume?.settle(null);
@@ -2488,8 +2627,8 @@ function dropped(since = Date.now()) {
   setConnected(false, since);
   catchingUp.value = null;
   clearTimeout(retry);
-  // A hub restarting is back in seconds: every second, rather than backing off past the moment it answers.
-  const wait = restarting.value ? 1000 : (backoff = Math.min(backoff * 2, 15_000));
+  // A hub restarting is back in seconds; while visible, keep backoff short (<= 5 s) so recovery feels automatic.
+  const wait = (backoff = nextBackoffMs(backoff, { restarting: !!restarting.value, visible: isVisible() }));
   retry = setTimeout(connect, wait);
   nextTry.value = Date.now() + wait;
 }
@@ -2497,6 +2636,7 @@ function dropped(since = Date.now()) {
 /** A socket no longer the app's: closed without a word to its handlers. */
 function retire(old: WebSocket | null) {
   clearTimeout(pongTimer);
+  pongTimer = undefined;
   if (!old) return;
   old.onopen = old.onmessage = old.onclose = null;
   try {
@@ -2504,21 +2644,99 @@ function retire(old: WebSocket | null) {
   } catch {}
 }
 
-/** Back on the network or back in front of the user while disconnected: try now rather than at the end of the backoff. */
-function reconnectNow() {
-  if (ws && ws.readyState !== WebSocket.CLOSED) return;
-  clearTimeout(retry);
-  backoff = 500;
-  connect();
+function socketState(): SocketState {
+  if (!ws) return 'none';
+  if (ws.readyState === WebSocket.CONNECTING) return 'connecting';
+  if (ws.readyState === WebSocket.OPEN) return 'open';
+  if (ws.readyState === WebSocket.CLOSING) return 'closing';
+  return 'closed';
+}
+
+function sendPing(sock: WebSocket, pongWaitMs: number, raceNow: boolean) {
+  const sent = Date.now();
+  lastPingAt = sent;
+  try {
+    sock.send('ping');
+  } catch {
+    dropped();
+    return;
+  }
+  clearTimeout(pongTimer);
+  pongTimer = undefined;
+  if (raceNow) {
+    startRace(sock, sent);
+    return;
+  }
+  pongTimer = setTimeout(() => {
+    pongTimer = undefined;
+    if (ws === sock && lastHeard < sent && !race) startRace(sock, sent);
+  }, pongWaitMs);
 }
 
 /**
- * The notice's Try now (ui/Offline.tsx): a new socket at once, even over one still trying, rather than at the end of
- * the backoff. Says whether that socket opened, once it has opened or failed.
+ * Wake, network change, user interaction, app action, manual retry, or heartbeat: ask `planNudge` what to do so
+ * disconnected state is as fleeting as possible without livelocking slow handshakes or hammering dead links.
+ */
+function nudge(reason: NudgeReason, awayMs = 0) {
+  if (login.value) return;
+  const now = Date.now();
+  const state = socketState();
+  const plan = planNudge({
+    now,
+    reason,
+    socket: state,
+    connectStartedAt: socketStartedAt,
+    lastConnectReplaceAt,
+    lastAttemptAt,
+    hasRetryTimer: retry !== undefined,
+    raceStartedAt: race?.startedAt ?? 0,
+    lastHeardAt: lastHeard,
+    lastPingAt,
+    pongPending: pongTimer !== undefined,
+    awayMs,
+    navigatorOffline: isNavOffline(),
+    heartbeatPongWaitMs: PONG_WAIT,
+  });
+  switch (plan.kind) {
+    case 'noop':
+      return;
+    case 'connect':
+      if (plan.dropExisting && ws) {
+        if (state === 'connecting') lastConnectReplaceAt = now;
+        replaceConnecting();
+        return;
+      }
+      clearTimeout(retry);
+      retry = undefined;
+      if (plan.resetBackoff) backoff = INITIAL_BACKOFF_MS;
+      connect();
+      return;
+    case 'schedule':
+      if (plan.resetBackoff) backoff = INITIAL_BACKOFF_MS;
+      if (nextTry.peek() === null || now + plan.waitMs < nextTry.peek()!) {
+        clearTimeout(retry);
+        retry = setTimeout(connect, plan.waitMs);
+        nextTry.value = now + plan.waitMs;
+      }
+      return;
+    case 'ping':
+      if (ws?.readyState === WebSocket.OPEN) sendPing(ws, plan.pongWaitMs, false);
+      return;
+    case 'race_now':
+      if (ws?.readyState === WebSocket.OPEN) {
+        if (plan.restart) endRace();
+        sendPing(ws, 0, true);
+      }
+      return;
+  }
+}
+
+/**
+ * The notice's Try now (ui/Offline.tsx) and inbox status tap: a new socket at once, even over one still trying, rather
+ * than at the end of the backoff. Says whether that socket opened, once it has opened or failed.
  */
 export function tryNow(): Promise<boolean> {
-  if (ws && ws.readyState !== WebSocket.OPEN) dropped();
-  reconnectNow();
+  nudge('manual');
   const sock = ws;
   if (!sock) return Promise.resolve(false);
   if (sock.readyState === WebSocket.OPEN) return Promise.resolve(true);
@@ -2530,51 +2748,52 @@ export function tryNow(): Promise<boolean> {
   });
 }
 
-/**
- * Is the socket alive? A phone that slept or switched networks can hold one that looks open and is not. Without an
- * answer within PONG_WAIT, a new socket races the pong: on a dead socket the new one opens first and takes its place,
- * with nothing shown; on a link busy with a download the pong was queued first and comes first, and the socket stays.
- * A fixed wait cannot tell the two apart: behind a router's queue of 4 s at 1.5 Mbit/s a pong takes 4 s and more
- * (scripts/verify-link.ts). Neither within SPARE_WAIT: the socket is dropped, and the notice shows.
- */
-function probe() {
-  if (!ws || ws.readyState === WebSocket.CLOSED) return reconnectNow();
-  if (ws.readyState !== WebSocket.OPEN || race) return;
-  const sock = ws;
-  const sent = Date.now();
-  try {
-    sock.send('ping');
-  } catch {
-    return dropped();
+/** Called by the Android bridge on Activity.onResume or ConnectivityManager network changes. */
+export function wakeLink(reason: 'wake' | 'network') {
+  if (reason === 'network') {
+    syncLinkPhase();
+    nudge('network');
+    return;
   }
-  clearTimeout(pongTimer);
-  pongTimer = setTimeout(() => {
-    if (ws === sock && lastPong < sent && !race) startRace(sock, sent);
-  }, PONG_WAIT);
+  const awayMs = hiddenAt !== null ? Math.max(0, Date.now() - hiddenAt) : 0;
+  if (hiddenAt !== null) {
+    hiddenAt = null;
+    if (!connected.peek()) {
+      visibleDownSince = Date.now();
+      phaseWasShown = false;
+      syncLinkPhase();
+    }
+  }
+  nudge('wake', awayMs);
 }
 
-/** A new socket racing the pong of `old`'s ping at `sent` (probe). */
-let race: { spare: WebSocket; deadline: ReturnType<typeof setTimeout> } | null = null;
+/** A new socket racing the pong of `old`'s ping at `sent` (nudge). */
+let race: { spare: WebSocket; startedAt: number; from: P.SyncPosition | null; frames: unknown[]; deadline: ReturnType<typeof setTimeout> } | null = null;
 
 function startRace(old: WebSocket, sent: number) {
-  const spare = new WebSocket(liveUrl());
+  endRace();
+  const from = liveResumePos();
+  const spare = openLiveSocket(from);
   const startedAt = Date.now();
+  const frames: unknown[] = [];
+  spare.onmessage = (ev) => frames.push(ev.data);
   const lost = () => {
     if (race?.spare !== spare) return;
     endRace();
     if (ws !== old) return;
     dropped(sent);
-    reconnectNow();
   };
-  race = { spare, deadline: setTimeout(lost, SPARE_WAIT) };
+  race = { spare, startedAt, from, frames, deadline: setTimeout(lost, SPARE_WAIT) };
   spare.onopen = () => {
     if (race?.spare !== spare) return;
     if (ws !== old) return endRace();
-    clearTimeout(race.deadline);
+    const r = race;
     race = null;
+    clearTimeout(r.deadline);
     // The old one is dead: this one takes its place, and catches up with a delta like any new socket.
     retire(old);
-    use(spare, startedAt);
+    socketStartedAt = r.startedAt;
+    use(spare, r.startedAt, { ws: spare, from: r.from, at: r.startedAt, openedAt: Date.now(), frames: r.frames, boot: null, abort: null, taken: true }, r.from);
   };
   // Refused or unreachable: the hub is out of reach.
   spare.onclose = lost;
@@ -2585,19 +2804,64 @@ function endRace() {
   const { spare, deadline } = race;
   race = null;
   clearTimeout(deadline);
-  spare.onopen = spare.onclose = null;
+  spare.onopen = spare.onmessage = spare.onclose = null;
   try {
     spare.close();
   } catch {}
 }
 
 if (typeof window !== 'undefined') {
-  const wake = () => document.visibilityState === 'visible' && probe();
-  window.addEventListener('online', wake);
-  window.addEventListener('focus', wake);
-  window.addEventListener('pageshow', wake);
-  document.addEventListener('visibilitychange', wake);
-  setInterval(() => document.visibilityState === 'visible' && probe(), PING_EVERY);
+  const onVisible = () => {
+    if (document.visibilityState === 'hidden') {
+      hiddenAt = Date.now();
+      visibleDownSince = null;
+      syncLinkPhase();
+      return;
+    }
+    const awayMs = hiddenAt !== null ? Math.max(0, Date.now() - hiddenAt) : 0;
+    hiddenAt = null;
+    if (!connected.peek()) {
+      visibleDownSince = Date.now();
+      phaseWasShown = false;
+      syncLinkPhase();
+    }
+    nudge('wake', awayMs);
+  };
+  const onWake = () => {
+    if (document.visibilityState !== 'visible') return;
+    const awayMs = hiddenAt !== null ? Math.max(0, Date.now() - hiddenAt) : 0;
+    if (hiddenAt !== null) {
+      hiddenAt = null;
+      if (!connected.peek()) {
+        visibleDownSince = Date.now();
+        phaseWasShown = false;
+        syncLinkPhase();
+      }
+    }
+    nudge('wake', awayMs);
+  };
+  const onNetwork = () => {
+    syncLinkPhase();
+    if (document.visibilityState === 'visible') nudge('network');
+  };
+  const onInteract = (e: Event) => {
+    if (document.visibilityState !== 'visible') return;
+    // Manual retry buttons call tryNow() on click right after pointerdown; avoid racing them with a passive nudge.
+    const target = e.target as Element | null;
+    if (target?.closest?.('[data-track="offline: try now"], [data-track="inbox status: try now"]')) return;
+    nudge('interact');
+  };
+  window.addEventListener('online', onNetwork);
+  window.addEventListener('offline', () => syncLinkPhase());
+  (navigator as { connection?: EventTarget }).connection?.addEventListener?.('change', onNetwork);
+  window.addEventListener('focus', onWake);
+  window.addEventListener('pageshow', onWake);
+  document.addEventListener('resume', onWake);
+  document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('pointerdown', onInteract, { capture: true, passive: true });
+  window.addEventListener('keydown', onInteract, { capture: true, passive: true });
+  setInterval(() => document.visibilityState === 'visible' && nudge('heartbeat'), PING_EVERY);
+  apiNetworkErrorHooks.add(() => document.visibilityState === 'visible' && nudge('action'));
 }
 
 // ------------------------------------------------------------------ translation (docs/translate.md)

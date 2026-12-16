@@ -127,18 +127,23 @@ try {
     `new Promise((res) => { const r = indexedDB.open('dither-chat'); r.onsuccess = () => { const d = r.result; if (!d.objectStoreNames.contains('snapshot')) { d.close(); return res(false); } const g = d.transaction('snapshot').objectStore('snapshot').get('last'); g.onsuccess = () => { d.close(); res(!!g.result); }; g.onerror = () => { d.close(); res(false); }; }; r.onerror = () => res(false); })`,
     20000,
   );
+  await p.eval(`Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }), document.dispatchEvent(new Event('visibilitychange'))`);
 
   // ------------------------------------------------------------------ the hub gone
 
   await hub.kill('SIGKILL');
-  await p.until(`!!document.querySelector('.conv-head-actions .head-orb')`, 15000).then(
-    () => check(true, 'the hub gone while the app is open: the orb comes'),
-    () => check(false, 'the hub gone while the app is open: the orb comes'),
+  await p.until(`!!document.querySelector('.conv-head-actions .head-orb.connecting') && !document.querySelector('.conv-head-actions .offline-orb')`, 6000).then(
+    () => check(true, 'the hub gone while the app is open: calm connecting orb first'),
+    () => check(false, 'the hub gone while the app is open: calm connecting orb first'),
+  );
+  await p.until(`!!document.querySelector('.conv-head-actions .head-orb.offline')`, 20000).then(
+    () => check(true, '…then the amber offline orb once sustained'),
+    () => check(false, '…then the amber offline orb once sustained'),
   );
   // And a start without it, from what the device kept: the chat's page waits for the hub.
   await p.eval(`window.beforeReload = true`);
   await p.send('Page.reload', {});
-  await p.until(`!window.beforeReload && !!document.querySelector('.conv-head-actions .head-orb') && document.querySelectorAll('.timeline-scroll .msg').length > 0`, 20000);
+  await p.until(`!window.beforeReload && !!document.querySelector('.conv-head-actions .head-orb.offline') && document.querySelectorAll('.timeline-scroll .msg').length > 0`, 25000);
   const head = await at('.conv-head-actions .head-orb');
   check(head?.own, 'a phone in a chat: the orb is in the header, on top where it is drawn', head);
   check(await p.eval<boolean>(`document.querySelector('.conv-head-actions').firstElementChild?.classList.contains('head-orb')`), '…first of its buttons');
