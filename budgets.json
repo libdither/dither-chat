@@ -36,8 +36,8 @@
     "sync.missed.events": { "measured": 3, "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "measured": 1028928, "budget": 1031500, "reason": "Three web PRs landing together on top of main's Confirm/Prompt modals and search popovers: Undo in place of confirms (folderUndo.ts, ForYou, feed, ProfileNote), composer edit mode with saved reply drafts and files, and pausable toasts (toasts.ts); measured on the three merged" },
-    "startup.gzip": { "measured": 323385, "budget": 324500, "reason": "Three web PRs landing together on top of main's Confirm/Prompt modals and search popovers: Undo in place of confirms (folderUndo.ts, ForYou, feed, ProfileNote), composer edit mode with saved reply drafts and files, and pausable toasts (toasts.ts); measured on the three merged" },
+    "startup.bytes": { "measured": 1032146, "budget": 1033000, "reason": "Persistent mobile call controls and Android output state alongside Android link handling on main" },
+    "startup.gzip": { "measured": 324703, "budget": 325000, "reason": "Persistent mobile call controls and Android output state alongside Android link handling on main" },
     "startup.files": { "measured": 4, "budget": 4 },
     "total.bytes": { "measured": 7049812, "budget": 7051000, "reason": "Android link routing, per-account site indicators and settings on top of the QR code and share updates. Startup limits stay unchanged." },
     "total.gzip": { "measured": 2180309, "budget": 2181000, "reason": "Android link routing, per-account site indicators and settings on top of the QR code and share updates. Startup limits stay unchanged." },
@@ -95,7 +95,7 @@
     "js/shared/rolldown-runtime.gzip": { "measured": 368, "budget": 624, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.bytes": { "measured": 9369, "budget": 9881, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/scorecard.gzip": { "measured": 2973, "budget": 3229, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
-    "js/shared/startup.bytes": { "measured": 830901, "budget": 833500, "reason": "Three web PRs landing together on top of main's Confirm/Prompt modals and search popovers: Undo in place of confirms (folderUndo.ts, ForYou, feed, ProfileNote), composer edit mode with saved reply drafts and files, and pausable toasts (toasts.ts); measured on the three merged" },
+    "js/shared/startup.bytes": { "measured": 833940, "budget": 834500, "reason": "Persistent mobile call controls and Android output state alongside Android link handling on main" },
     "js/shared/startup.gzip": { "measured": 284594, "budget": 286000, "reason": "Three web PRs landing together on top of main's Confirm/Prompt modals and search popovers: Undo in place of confirms (folderUndo.ts, ForYou, feed, ProfileNote), composer edit mode with saved reply drafts and files, and pausable toasts (toasts.ts); measured on the three merged" },
     "js/shared/TextView.bytes": { "measured": 8501, "budget": 9012, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/shared/TextView.gzip": { "measured": 3868, "budget": 4124 },
@@ -168,7 +168,7 @@
     "js/src/ui/ServerParts.tsx.bytes": { "measured": 10513, "budget": 11025 },
     "js/src/ui/ServerParts.tsx.gzip": { "measured": 4121, "budget": 4377 },
     "js/src/ui/Settings.tsx.bytes": { "measured": 74397, "budget": 74950, "reason": "Group Android link settings with Add account and explain the chain icons beside the accounts." },
-    "js/src/ui/Settings.tsx.gzip": { "measured": 22781, "budget": 23100, "reason": "Settings sidebar conditional section filtering, active-section scrollspy, cross-view showSection navigation, and explicit TitleBar route titles" },
+    "js/src/ui/Settings.tsx.gzip": { "measured": 23112, "budget": 23400, "reason": "Android link settings on main with the updated mobile call controls in the shared build" },
     "js/src/ui/TheirDay.tsx.bytes": { "measured": 9931, "budget": 10408, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
     "js/src/ui/TheirDay.tsx.gzip": { "measured": 4276, "budget": 4510 },
     "js/src/ui/Threads.tsx.bytes": { "measured": 13649, "budget": 14161 },

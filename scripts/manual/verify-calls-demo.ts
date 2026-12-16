@@ -14,8 +14,8 @@
  * - watching the bot's Go Live;
  * - the second device leaving plays the leave sound on the first; leaving ends the call everywhere;
  * - a device with no microphone still joins, listening only;
- * - the call bar on a phone: shown at the top of the list and of another chat, in one place, nothing under it, not on the
- *   call's own; no Leave on it, 44 px buttons; mute from it; the row's mark is bars; a tap opens a sheet in place, back
+ * - the call bar on a phone stays above the list, the call's own chat and other chats, with End on the right,
+ *   44 px buttons and a working mute button. The row's mark is bars. A tap opens a sheet in place, back
  *   folds it, Go to chat opens the call's chat; a computer's hidden list: the bar under the page, the dock over it on a
  *   tap, Escape folds it, Leave from there;
  * - a ring on the page in front rings aloud, and stops when the caller gives up; a muted chat's ring shows quietly;
@@ -107,6 +107,9 @@ const press = (p: Page, track: string) => p.eval(`document.querySelector('[data-
 try {
   await room.page.goto(`${hub}/demo/callroom.html`);
   check(await wait(room.page, `/Open/.test(document.getElementById('status').textContent)`), 'the call room connects to the hub');
+
+  // The checks below exercise the desktop dock. Headless Chromium can start at a phone width.
+  for (const client of [a, b, c]) await client.page.size(1440, 900);
 
   // ------------------------------------------------------------ the first device joins
   await device(a.page, MAIN);
@@ -208,14 +211,14 @@ try {
   await d.page.eval(`document.querySelector('.call-join').click()`);
   check(await wait(d.page, `!!document.querySelector('[data-call-connected]')`, 20_000), 'the phone joins');
   const ui = () => d.page.eval<{ bar: boolean; dock: boolean; sheet: boolean; hash: string }>(`({ bar: !!document.querySelector('.call-bar'), dock: !!document.querySelector('.call-dock'), sheet: !!document.querySelector('.call-sheet'), hash: location.hash })`);
-  check(await wait(d.page, `!!document.querySelector('.call-dock') && !document.querySelector('.call-bar')`, 3000), "on the call's own chat: the dock, no bar", await ui());
+  check(await wait(d.page, `!!document.querySelector('.call-bar') && !document.querySelector('.call-dock')`, 3000), "the call bar on the call's own chat", await ui());
   await d.page.eval(`location.hash = ${JSON.stringify(space ? `#/s/${space}` : '#/inbox')}`);
-  check(await wait(d.page, `!!document.querySelector('.call-bar') && !document.querySelector('.call-dock')`, 5000), 'in the list: the bar, no dock', await ui());
+  check(await wait(d.page, `!!document.querySelector('.app.phone.tabs .call-bar') && !document.querySelector('.call-dock')`, 5000), 'in the list: the bar, no dock', await ui());
   /** Where the bar is, and whether the list starts below it (a row of the layout: nothing under it). */
   const place = () => d.page.eval<{ top: number; bottom: number; under: number }>(`(() => { const b = document.querySelector('.call-bar').getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), under: Math.round(document.querySelector('.app > .sidebar').getBoundingClientRect().top) }; })()`);
   const inList = await place();
   check(inList.top === 0 && inList.under >= inList.bottom, 'the bar is the top of the screen, the list starting below it', inList);
-  check(await d.page.eval(`!document.querySelector('.call-bar [data-track="call bar: leave"], .call-bar .call-btn.leave')`), 'the bar has no Leave');
+  check(await d.page.eval(`!!document.querySelector('.call-bar .call-btn.leave')`), 'End is on the bar');
   check(await d.page.eval(`[...document.querySelectorAll('.call-bar button')].every((x) => { const r = x.getBoundingClientRect(); return r.width >= 44 && r.height >= 44; })`), 'every button on the bar is 44 px or more');
   if (space) {
     check(await wait(d.page, `!!document.querySelector('[data-call-mark="mine"]')`, 5000), "the call's row has its mark");
@@ -237,7 +240,7 @@ try {
   await d.page.eval(`document.querySelector('[data-track="call bar: open"]').click()`);
   check(await wait(d.page, `!!document.querySelector('.call-sheet') && document.querySelector('[data-track="call bar: open"]').getAttribute('aria-expanded') === 'true'`, 3000), 'a tap on the bar opens the sheet in place', await ui());
   check((await d.page.eval<string>(`location.hash`)) === pageWas, 'without going anywhere');
-  check(await wait(d.page, `['call sheet: deafen', 'call sheet: leave'].every((t) => document.querySelector('.call-sheet [data-track="' + t + '"]'))`, 3000), 'the sheet has every button, Leave among them');
+  check(await wait(d.page, `!!document.querySelector('.call-sheet [data-track="call sheet: deafen"]')`, 3000), 'the sheet has the other buttons');
   check(await wait(d.page, `!!document.querySelector('.call-sheet .call-people')`, 5000), 'and the people in the call');
   await d.page.eval(`history.back()`);
   check(await wait(d.page, `!document.querySelector('.call-sheet') && !!document.querySelector('.call-bar')`, 3000), 'back folds the sheet', await ui());
@@ -245,11 +248,11 @@ try {
   await d.page.eval(`document.querySelector('[data-track="call bar: open"]').click()`);
   await wait(d.page, `!!document.querySelector('.call-sheet-go')`, 3000);
   await d.page.eval(`document.querySelector('.call-sheet-go').click()`);
-  check(await wait(d.page, `location.hash.includes(${JSON.stringify(voice.id)}) && !!document.querySelector('.call-dock') && !document.querySelector('.call-bar') && !document.querySelector('.call-sheet')`, 5000), "Go to chat opens the call's chat, with the dock", await ui());
+  check(await wait(d.page, `location.hash.includes(${JSON.stringify(voice.id)}) && !!document.querySelector('.call-bar') && !document.querySelector('.call-dock') && !document.querySelector('.call-sheet')`, 5000), "Go to chat opens the call's chat, with the bar", await ui());
   // A computer with the list hidden (all communities): the bar in a row under the page; a tap shows the dock over it.
   await d.page.size(1280, 800, false);
   await d.page.eval(`location.hash = '#/directory'`);
-  check(await wait(d.page, `!!document.querySelector('.call-bar') && !document.querySelector('.call-dock')`, 5000), "a computer's hidden list: the bar", await ui());
+  check(await wait(d.page, `!!document.querySelector('.app.full:not(.phone) .call-bar') && !document.querySelector('.call-dock')`, 5000), "a computer's hidden list: the bar", await ui());
   check(await d.page.eval(`(() => { const b = document.querySelector('.call-bar').getBoundingClientRect(), c = document.querySelector('.app > .center').getBoundingClientRect(); return c.bottom <= b.top + 1 && Math.round(b.bottom) === innerHeight; })()`), 'under the page, not over it');
   await d.page.eval(`document.querySelector('[data-track="call bar: open"]').click()`);
   check(await wait(d.page, `!!document.querySelector('.call-dock.over-bar') && location.hash === '#/directory'`, 3000), 'a tap shows the dock over the bar, staying on the page', await ui());

@@ -10,6 +10,7 @@ import { modVerb, NETWORK_META, stageMoveFits, VOLUME_MAX } from '@dither-chat/p
 import { useEffect, useState } from 'preact/hooks';
 import { type ActiveCall, askSounds, callCan, callName as name, callNetwork, callRole, callStageCan, isCallSelf, playSound, roomOnPage, setPersonVolume, stageAction, watchStream } from '../call.ts';
 import { convTitle } from '../model.ts';
+import { phone } from '../phone.ts';
 import { askConfirm } from '../confirm.ts';
 import { api, db, go, metaRev, toast } from '../state.ts';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
@@ -187,7 +188,7 @@ function StageBar({ call }: { call: ActiveCall }) {
       </div>
       <div class="call-stage-you">
         <span>{STAGE_WORDS[role]}</span>
-        {roomOnPage.value !== call.conversationId && <CallControls call={call} only={['speak', 'listen']} />}
+        {!phone.value && roomOnPage.value !== call.conversationId && <CallControls call={call} only={['speak', 'listen']} />}
       </div>
     </div>
   );

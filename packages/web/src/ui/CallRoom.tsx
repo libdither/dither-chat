@@ -15,6 +15,7 @@ import { type ActiveCall, callName, callNetwork, callRole, callStageCan, isCallS
 import { BADGE_WORDS } from '../callmarks.ts';
 import { convTitle } from '../model.ts';
 import { audienceList, RANK_WORDS, type Room, roomCounts, roomOf } from '../room.ts';
+import { phone } from '../phone.ts';
 import { db, metaRev } from '../state.ts';
 import { NetBadge } from './bits.tsx';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
@@ -308,7 +309,7 @@ export function CallRoom({ call }: { call: ActiveCall }) {
       {room.staged && all && <AudienceList can={can} room={room} onClose={() => setAll(false)} />}
       <div class="croom-controls">
         <InvitedNote invited={room.me === 'invited'} />
-        <CallControls call={call} />
+        <CallControls call={call} only={phone.value ? ['hand', 'speak', 'listen'] : undefined} />
       </div>
     </div>
   );

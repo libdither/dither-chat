@@ -159,6 +159,24 @@ async function calls() {
   check(svc.running && svc.foreground, 'the call service runs in the foreground', svc);
   check((svc.types & TYPE_MICROPHONE) !== 0 && (svc.types & TYPE_PHONE_CALL) !== 0, 'as a phone call, with the microphone', svc);
 
+  // A stock emulator only has the speaker. A phone with a choice must show the route button instead.
+  const audio = await page<{ routes: { id: number; name: string }[]; current: number }>(`new Promise(resolve => {
+    const bridge = window.DitherAndroid;
+    const receive = e => {
+      const m = JSON.parse(e.data);
+      if (m.t !== 'audio' || m.rid !== 'verify-output') return;
+      bridge.removeEventListener('message', receive);
+      resolve(m);
+    };
+    bridge.addEventListener('message', receive);
+    bridge.postMessage(JSON.stringify({ t: 'audio.get', rid: 'verify-output' }));
+  })`);
+  const output = audio?.routes.find(r => r.id === audio.current);
+  const canSwitch = (audio?.routes.length ?? 0) > 1;
+  const shown = canSwitch ? `document.querySelector('.call-bar .speaker')?.innerText === ${JSON.stringify(output?.name)}` : `document.querySelector('.call-bar-text')?.textContent.includes(${JSON.stringify(output?.name)})`;
+  check(output && await until(shown, 5000), 'the call bar shows the Android output');
+  check(await until(`document.querySelector('.call-bar .leave') && document.querySelectorAll('.call-btn.leave, .call-join.on').length === 1`, 5000), 'one End button, even with incoming video');
+
   // ------------------------------------------------------------ in the background, screen off
   sh('input keyevent KEYCODE_HOME');
   await waitFor(() => !sh('dumpsys activity activities | grep -m1 topResumedActivity || true').includes(PKG), 5000);
@@ -174,8 +192,8 @@ async function calls() {
 
   // The call's notification and its buttons, from dumpsys: uiautomator cannot read the shade while the page animates.
   const note = sh(`dumpsys notification --noredact | grep -A60 'pkg=${PKG} .*id=2 ' || true`);
-  check(/FOREGROUND_SERVICE/.test(note) && /"Hang up"/.test(note) && /"Mute"/.test(note) && /"Audio: /.test(note), 'the call notification is up with Hang up, Mute and Audio', note.match(/\[\d\] "[^"]+"/g) ?? []);
-  await page(`(document.querySelector('.call-btn.leave')?.click(), true)`);
+  check(/FOREGROUND_SERVICE/.test(note) && /"Hang up"/.test(note) && /"Mute"/.test(note) && /"Audio: /.test(note) === canSwitch && !!output && note.includes(output.name), 'the notification shows Hang up, Mute and the output, switchable when there is a choice', note.match(/\[\d\] "[^"]+"/g) ?? []);
+  await page(`(document.querySelector('.call-bar .call-btn.leave')?.click(), true)`);
   check(await until(`!window.__activeCall?.value || window.__activeCall.value.phase === 'ended'`, 10_000), 'leaving ends the call', await callNow());
   check(await waitFor(() => !callService().running, 5000), 'the call service stops', callService());
   if (room) check(await waitFor(async () => (await roomCalls()).length === 0, 8000), 'the far end lets go', await roomCalls());
@@ -195,8 +213,8 @@ async function calls() {
   check(svc.running && (svc.types & TYPE_PHONE_CALL) !== 0 && (svc.types & TYPE_MICROPHONE) === 0, 'the service runs as a phone call, without the microphone', svc);
 
   const note2 = sh(`dumpsys notification --noredact | grep -A60 'pkg=${PKG} .*id=2 ' || true`);
-  check(/"Hang up"/.test(note2), 'its notification is up with Hang up', note2.match(/\[\d\] "[^"]+"/g) ?? []);
-  await page(`(document.querySelector('.call-btn.leave')?.click(), true)`);
+  check(/"Hang up"/.test(note2) && !/"(Unmute|Mute)"/.test(note2), 'the notification offers Hang up and no microphone controls', note2.match(/\[\d\] "[^"]+"/g) ?? []);
+  await page(`(document.querySelector('.call-bar .call-btn.leave')?.click(), true)`);
   check(await until(`!window.__activeCall?.value || window.__activeCall.value.phase === 'ended'`, 10_000), 'leaving ends it', await callNow());
   check(await waitFor(() => !callService().running, 5000), 'the call service stops', callService());
   if (room) check(await waitFor(async () => (await roomCalls()).length === 0, 8000), 'the far end lets go', await roomCalls());

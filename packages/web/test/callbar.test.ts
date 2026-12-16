@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { BAR_UNDER, barKinds, barShows, idleFaces } from '../src/callbar.ts';
+import { BAR_UNDER, barKinds, barShows, idleFaces, phoneKinds } from '../src/callbar.ts';
 import { controlsFor } from '../src/callmarks.ts';
 
 describe('barKinds', () => {
@@ -32,7 +32,7 @@ describe('barKinds', () => {
     expect(bar(stage, { ...can, role: 'audience', stage: false })).toEqual(['deafen']);
   });
 
-  test('no role ever gets leave on the bar', () => {
+  test('the compact desktop bar keeps leave in the dock for every role', () => {
     for (const role of [null, 'speaker', 'audience', 'hand', 'invited'] as const) {
       const stage: Parameters<typeof controlsFor>[0] = role ? { ...call, stage: { canOn: ['invite', 'audience'] } } : call;
       expect(bar(stage, { ...can, role })).not.toContain('leave');
@@ -40,22 +40,28 @@ describe('barKinds', () => {
   });
 });
 
+describe('phoneKinds', () => {
+  test('mute, output, camera and end stay available from every page', () => {
+    expect(phoneKinds({ screen: false })).toEqual(['mute', 'speaker', 'camera', 'leave']);
+    expect(phoneKinds({ screen: true })).toEqual(['mute', 'speaker', 'share', 'leave']);
+    expect(phoneKinds({ screen: false, listenOnly: true })).toEqual(['deafen', 'speaker', 'camera', 'leave']);
+  });
+});
+
 describe('barShows', () => {
-  const at = { inCall: true, phone: false, here: false, listHidden: false, listWidth: 332 };
+  const at = { inCall: true, phone: false, listHidden: false, listWidth: 332 };
 
   test('never without a call', () => {
     expect(barShows({ ...at, inCall: false, phone: true })).toBe(false);
     expect(barShows({ ...at, inCall: false, listHidden: true })).toBe(false);
   });
 
-  test("a phone: anywhere but the call's own chat", () => {
+  test("a phone keeps the bar throughout the call", () => {
     expect(barShows({ ...at, phone: true })).toBe(true);
-    expect(barShows({ ...at, phone: true, here: true })).toBe(false);
   });
 
   test('a computer: only where the list is hidden or narrow', () => {
     expect(barShows(at)).toBe(false);
-    expect(barShows({ ...at, here: true })).toBe(false);
     expect(barShows({ ...at, listHidden: true })).toBe(true);
     expect(barShows({ ...at, listWidth: BAR_UNDER })).toBe(true);
     expect(barShows({ ...at, listWidth: BAR_UNDER + 1 })).toBe(false);

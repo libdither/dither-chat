@@ -723,7 +723,7 @@ class MainActivity : Activity() {
         // an answer, and the page tells every change of phase and mute.
         if (active && m.optString("phase") == "live" && !notifyAsked) {
             notifyAsked = true
-            ensureNotifications { granted -> if (granted && callActive) CallService.update(this, m) }
+            ensureNotifications { granted -> if (granted && callActive) CallService.permissionsChanged() }
         }
     }
 

@@ -209,8 +209,8 @@ reader hears), the join, leave, mute and camera sounds, the mic button's note wh
 nothing else), mute
 reaching the far end and the other device, the camera both ways, sharing a screen and watching it from the other
 device, watching the bot's Go Live, leaving, and a device with no microphone joining to listen. A last device, at
-phone size, checks the call bar (below): the dock on the call's own chat and the bar elsewhere, in one place at the top
-with nothing under it, no Leave on it and 44 px buttons, the row's mark, mute from the bar, a tap opening the sheet in
+phone size, checks the call bar (below): one bar at the top on every page, including the call's chat,
+with End on the right and buttons at least 44 px across, the row's mark, mute from the bar, a tap opening the sheet in
 place, back folding it, Go to chat; then at computer size with the list hidden, the bar under the page, the dock over it
 on a tap, Escape folding it, and leaving from there. Last, a ring on the main account's DM shows the ring card and
 rings aloud on the page in front, stops when the caller gives up, and with the chat muted shows the card quietly.
@@ -400,22 +400,26 @@ sent.
 
 ## The call bar
 
-One call has several sizes, smallest first: a mark on its chat row, the bar, the dock, the video window. The dock
-(`CallDock` in `ui/Call.tsx`) is the call while you chat beside it, laid out as a call panel at the list's foot: "Voice
-connected" (or "In a call", or Connecting…) in green with how long it has gone, the call and its server under it, and
-Leave at its top right, quiet until pointed at; under that a row of equal buttons (mute, deafen, the speaker in the
-Android app, camera, screen, a hand). Whether the call goes through the account's own app or straight from this device
-is in its tooltip, not its words. Open, it has the call's people too.
+### On a phone
 
-- **The speaker button** (Android app only, `audioControl` in callmarks.ts): the phone's sound outputs as the app
-  reports them (`audio.get`, and again whenever the call service changes them). Between the earpiece and the
-  loudspeaker a tap switches, lit on the loudspeaker; with a headset or Bluetooth as well, a tap opens a menu of them.
-  It is in the dock, the window's buttons and the call sheet, after deafen.
-- **The call sheet** (a phone, from the bar) puts a word under each round button (Mute, Deafen, Speaker, Camera,
-  Share, Leave), three to a row when there are six or more.
-- **No account online.** Where an account of yours could call or ring in a chat but none is online, the header keeps
-  its Call (or Join) button greyed; a press says which account is not online. Where none could, there is no button.
-  A voice channel says "No account here can join its voice" only then.
+The incoming call card puts Answer and Decline below the caller. Answer sits clear of where End will appear.
+From Connecting until hang-up the same row stays above the lists, the call's own chat, other chats and docked
+video. It shows the speaker or conversation, connection status and duration. Tap the name to see participants,
+additional controls and, away from the conversation, Go to chat. Back folds the sheet.
+
+- **End** stays on the right, including during setup and with the sheet open. On a stage it says Leave.
+  The row, video and sheet close together. A remote end or failure appears briefly as a message.
+- **Mute and Camera** stay on the bar where supported. Listening without a microphone puts Deafen in place
+  of Mute. A running screen share can be stopped from the bar.
+- **Sound output** in the Android app shows the actual route. With two outputs, tap to switch. With more, tap
+  to choose. A single output is named beside the time. See [Android audio routing](android.md#call-audio).
+  Browsers leave output selection to the system.
+
+### On a computer
+
+The dock (`CallDock` in `ui/Call.tsx`) sits at the list's foot. It shows the call's status, elapsed time,
+conversation and server. Leave sits at the top right, the other controls below. Tap the title for the people
+in the call. Where the list is hidden or 260 px or narrower, the slim bar replaces the dock.
 
 The bar (`ui/CallBar.tsx`, its choices in `callbar.ts`) is the call while you look at something else, like a music
 player: a slim row with whoever is talking (call.ts `featuredSpeaker`, drawn with `CallAvatar` and the shared speaking
@@ -427,19 +431,15 @@ own picture when nobody else is in it), with the call's phase as a dot in the co
   anyone in a call without an audience) gets mute and deafen, or mute and the camera or the screen while one is on, so
   it can be turned off from anywhere. With no microphone, deafen alone. A stage's audience gets deafen and its hand,
   or Speak once invited. Mute and deafen keep one name with `aria-pressed`; their tooltips say what a press does.
-- **A row of the layout.** It never sits over anything. On a computer the app's grid gives it a row of its own under
-  the list (`.app.with-bar`), the rail and the page running down beside it; with the list hidden (All communities, the
-  calendar) the row is under the page. The call's video stands above it. On a phone it is the top of the screen
-  wherever you are, the lists, a page and the details all starting below it, so it is in one place whether over the
-  lists or on another chat.
-- **A tap expands it in place.** On a phone a sheet hangs from the bar over the page you're on: every button (Leave
-  among them), Go to chat, and the people. On a computer the dock stands on the bar. Back, Escape or another tap folds
-  it; it never changes the page.
-- **Where it shows.** Phone: whenever you're in a call and the page on screen isn't the call's chat (any route of the
-  same chat counts, docs/chats.md); on the call's own page the dock shows at the top, as before. Computer: the dock as
-  before, except where the list is hidden or dragged to 260 px or narrower.
-- **The mark:** on the call's row in the lists (a DM, a chat's row, a voice channel), three small bars, green in your
-  call and moving while anyone talks. A conversation with a call going on that you aren't in (the hub's calls,
+- **A row of the layout.** The bar sits below the list or, with the list hidden, below the page. The call's
+  video stands above it. Tap the bar to show the dock above it, and tap again or press Escape to fold it.
+
+### On every device
+
+- **No account online.** When a call needs an offline account, the header keeps Call or Join greyed out.
+  Press it to see which account is offline. Where no account can call, the button stays hidden.
+- **The call mark** shows three small bars on the chat or voice channel in the list. They turn green when you
+  join and move while anyone talks. A conversation with a call going on that you aren't in (the hub's calls,
   `callIn`) gets them in grey.
 
 ### In a call now
@@ -615,8 +615,9 @@ sits beside it; on a narrow pane (a container query on the pane, not the screen)
 them, and Room carries a count of the requests for someone who may invite (`roomRequests`, call.ts, for a call bar
 too). A room with no chat has only the room. Opening a stage you are not in shows its chat, as before.
 
-One set of buttons at a time: while the room is on screen the dock leaves out its buttons (and its open body's Speak or
-Move), and the header has no Join or Leave for a room you are in; on a narrow pane showing Chat the dock has them back.
+On a computer the room carries the controls while it is visible. The dock takes them back on Chat.
+On a phone the call bar keeps the common actions, including Leave. The room also shows stage actions such as
+Raise hand and Speak. These are available from the bar's sheet on Chat.
 
 A stage is joined listening, without the microphone: the browser is not asked for one, and the call sends a silent
 track. Speak asks for it (from the click) and goes ahead once it is open; being made a speaker opens it too. Going back
@@ -711,9 +712,8 @@ or a divider drag ends with the height that fits the tiles with no bars around t
 nearest). No picture is ever cropped: a tile is between 4:3 and 16:9, so a camera shown whole leaves at most a thin
 bar. A tile in Speaker's strip has a smaller name.
 
-On a phone the window carries the call's buttons (`CallControls`) and a button for the call's people and settings, so
-the dock's strip steps aside while it shows (and leaves no room for itself at the top of the page). A phone starts as Speaker, docked under the chat's header, you in the
-corner.
+On a phone the video starts in the Speaker layout, docked under the header with you in the corner.
+The bar above the chat keeps the controls. In full screen, the window itself carries them.
 
 Every change moves the same tile elements to their new places with a transition, so a switch morphs rather than
 redraws. The choices are kept on the device (`dither-chat:call-window` in localStorage, with the floating window's
@@ -726,8 +726,7 @@ page full-screen fallback and back, and dragging the corner inset without trigge
 `scripts/manual/verify-call-window.ts` checks the desktop and phone layouts more broadly: tiles as people, the menu and its keys, each arrangement and
 camera choice moving the tiles, showing a tile big by click and by Enter without keeping it, full screen, moving,
 resizing (by pointer and keys), the menu opening upward, docking into the chat's slot under the header, the divider,
-another chat floating it, Fill, floating again, the choices kept, a call ending mid-drag, and a phone (docked with the
-call's buttons, the bar on another page). `--shots <dir>` saves screenshots of each. `scripts/manual/verify-stage-demo.ts`
+another chat floating it, Fill, floating again, the choices kept, a call ending mid-drag, and a phone (docked video, the bar on every page). `--shots <dir>` saves screenshots of each. `scripts/manual/verify-stage-demo.ts`
 checks the room's speakers as the window's tiles.
 
 ### Sounds

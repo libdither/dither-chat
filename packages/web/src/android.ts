@@ -7,7 +7,7 @@
  * Messages are JSON both ways, `{ t: ... }`. Everywhere else `android` is null and nothing here runs.
  */
 import { effect, signal } from '@preact/signals';
-import { activeCall, leaveCall, setMuted, startCall } from './call.ts';
+import { activeCall, callRole, leaveCall, setMuted, startCall } from './call.ts';
 import { noteOpen } from './activity.ts';
 import { reportAppCrashes, type AppCrash } from './errors.ts';
 import { addArrived, onArrivedDone } from './arrived.ts';
@@ -419,7 +419,13 @@ export function startAndroid() {
   effect(() => {
     const c = activeCall.value;
     const live = !!c && c.phase !== 'ended';
-    const msg = live ? { t: 'call', active: true, conversationId: c.conversationId, title: db.conversations.get(c.conversationId)?.name ?? 'Call', phase: c.phase, muted: c.muted, since: c.since } : { t: 'call', active: false };
+    const msg = live
+      ? {
+          t: 'call', active: true, conversationId: c.conversationId, title: db.conversations.get(c.conversationId)?.name ?? 'Call',
+          phase: c.phase, muted: c.muted, camera: c.camera, since: c.since,
+          canMute: !c.listenOnly && (!c.stage || callRole(c) === 'speaker'),
+        }
+      : { t: 'call', active: false };
     const key = JSON.stringify(msg);
     if (key !== last) {
       last = key;

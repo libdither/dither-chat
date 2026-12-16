@@ -13,7 +13,7 @@ import { activeCall, callMedia } from '../call.ts';
 import { type Place, placeFor, type SlotKind, type WindowChoices } from '../callLayout.ts';
 import { phone } from '../phone.ts';
 import { metaRev } from '../state.ts';
-import { callBarOn, isCallChat, isCallPerson } from './CallBar.tsx';
+import { callAway, isCallChat, isCallPerson } from './CallBar.tsx';
 import type { MenuEntry } from './ContextMenu.tsx';
 
 const KEY = 'dither-chat:call-window';
@@ -61,8 +61,6 @@ export const winSlot = signal<{ el: HTMLElement; kind: SlotKind } | null>(null);
 export const winIn = signal<HTMLElement | null>(null);
 /** The docked strip's height while its divider is dragged. */
 export const liveDockH = signal<number | null>(null);
-/** The window carries the call's buttons (a phone): the dock's strip steps aside for it. */
-export const winControls = signal(false);
 /** A room's say on its speakers' tiles: the rank under each name, and a moderator's moves on them. */
 export const roomTiles = signal<{ role(id: string): string | undefined; moves(id: string): MenuEntry[] } | null>(null);
 
@@ -82,11 +80,11 @@ function useWinSlot(kind: SlotKind) {
 
 /**
  * The call is going on in this conversation, it has video, and the conversation is the page (on a phone it may only
- * peek beside the lists, with the call bar up: then the bar is the call).
+ * peek beside the lists, without being on screen).
  */
 function windowHere(c: P.ConversationView): boolean {
   const call = activeCall.value;
-  return !!call && call.phase !== 'ended' && (isCallChat(c.id, call.conversationId) || isCallPerson(c.peerPersonId, call.conversationId)) && callHasVideo.value && !(phone.value && callBarOn.value);
+  return !!call && call.phase !== 'ended' && (isCallChat(c.id, call.conversationId) || isCallPerson(c.peerPersonId, call.conversationId)) && callHasVideo.value && !(phone.value && callAway.value);
 }
 
 /** The window fills this chat's page (Fill): the page shows only its header and the window. */

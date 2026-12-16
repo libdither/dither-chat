@@ -17,10 +17,9 @@ import { shouldMirrorCamera } from '../camera.ts';
 import { areaOf, autoChoices, type Bounds, clampDock, clampFloat, defaultFloat, fitHeight, layoutTiles, nearestCorner, PAD, type Arrange, type Corner, type LayoutTile, type MeMode, type Place, placeFor, type Rect } from '../callLayout.ts';
 import { phone, useLayer, useOverlay } from '../phone.ts';
 import { db, metaRev } from '../state.ts';
-import { callOpen } from './CallBar.tsx';
 import { CallAvatar, CallBadgeMark, callMarks } from './CallAvatar.tsx';
 import { CallControls } from './CallControls.tsx';
-import { chooseWin, liveDockH, roomTiles, winChoices, winControls, winIn, winSlot } from './CallSlot.tsx';
+import { chooseWin, liveDockH, roomTiles, winChoices, winIn, winSlot } from './CallSlot.tsx';
 import { openMenu } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
 import './CallWindow.css';
@@ -78,7 +77,7 @@ function headerBottom(): number {
   return document.querySelector('.center .conv-head, .center .page-head')?.getBoundingClientRect().bottom ?? 0;
 }
 
-/** The window's buttons on a phone: the dock's, without a stage's words. */
+/** Full screen keeps the dock's buttons, without a stage's words. */
 const WIN_EXCEPT = ['speak', 'listen'] as const;
 const STEP = 24;
 
@@ -186,7 +185,6 @@ export function CallWindow({ call }: { call: ActiveCall }) {
     () => () => {
       host.remove();
       winIn.value = null;
-      winControls.value = false;
       liveDockH.value = null;
       // A call ending mid-drag: its listeners go with it.
       stopDrag.current?.();
@@ -234,12 +232,8 @@ export function CallWindow({ call }: { call: ActiveCall }) {
     setFull('page');
   };
 
-  // The call's buttons on the window: on a phone, where the dock's strip steps aside for it, and in full screen. A
-  // room has its own.
-  const buttons = !!place && !inRoom && (isPhone || isFull);
-  useEffect(() => {
-    winControls.value = buttons && isPhone;
-  }, [buttons, isPhone]);
+  // Only full screen covers the bar or dock.
+  const buttons = !!place && isFull;
 
   // Where the window is.
   const float = clampFloat(liveFloat ?? saved.float ?? defaultFloat(bounds, headY), bounds);
@@ -556,11 +550,6 @@ export function CallWindow({ call }: { call: ActiveCall }) {
         {buttons && (
           <div class="call-win-controls">
             <CallControls call={call} except={WIN_EXCEPT} />
-            {isPhone && (
-              <button class="call-btn" aria-label="The call's people and settings" aria-expanded={callOpen.value} data-track="call window: people" onClick={() => (callOpen.value = !callOpen.value)}>
-                <Icon name="users" size={18} />
-              </button>
-            )}
           </div>
         )}
         {place === 'float' && !isFull && <button class="call-win-resize" aria-label="Resize the video window (arrow keys)" title="Resize: drag, or arrow keys" data-track="call video resize" onPointerDown={onResizeDown} onKeyDown={onSizeKey} />}

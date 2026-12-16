@@ -46,7 +46,7 @@ import { ConfirmLayerLazy } from './ConfirmLazy.tsx';
 import { OfflineLayer } from './Offline.tsx';
 import { PaneEdge, usePaneWidths } from './PaneEdge.tsx';
 import { CallDock } from './Call.tsx';
-import { barShown, callBarOn } from './CallBar.tsx';
+import { awayFromCall, barShown, callAway } from './CallBar.tsx';
 import { PlayingBar, playingBarShown } from './PlayingBar.tsx';
 import { RingCards } from './Ringing.tsx';
 import { viewer } from '../viewer.ts';
@@ -513,9 +513,9 @@ function AppInner() {
   // phone, none while the lists show, so a call there is the bar.
   const onScreen = (p && tabs) || r.view === 'profile' || !('conv' in r) ? null : (r.conv ?? null);
   const onScreenPerson = (p && tabs) || r.view === 'profile' || !('person' in r) ? null : (r.person ?? null);
-  const bar = barShown(onScreen, p, !p && full, onScreenPerson);
-  // A phone's bar means the call's chat is not the page (it may still peek): the call window leaves its slot.
-  useLayoutEffect(() => void (callBarOn.value = bar), [bar]);
+  const bar = barShown(!p && full);
+  const away = p && awayFromCall(onScreen, onScreenPerson);
+  useLayoutEffect(() => void (callAway.value = away), [away]);
   // What the app's player plays, away from its chat, takes the same row (PlayingBar.tsx); a call's bar comes first.
   const playingBar = !bar && playingBarShown(onScreen);
   return (

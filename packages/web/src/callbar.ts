@@ -8,10 +8,9 @@ import type { CallControl, CallControlKind } from './callmarks.ts';
 export const BAR_UNDER = 260;
 
 /**
- * The bar's buttons, out of the ones your role gives you (callmarks.ts controlsFor). Never Leave: it sits behind the
- * expand, away from the thumb. A speaker gets mute and one more: the camera or the screen while one is on (so it can be
- * turned off from anywhere), else deafen. With no microphone, deafen alone. The audience gets deafen and its hand, or
- * Speak once invited.
+ * On a computer Leave sits in the expanded dock. A speaker gets mute and one more: the camera or the screen
+ * while one is on (so it can be turned off from anywhere), else deafen. With no microphone, deafen alone.
+ * The audience gets deafen and its hand, or Speak once invited.
  */
 export function barKinds(controls: readonly Pick<CallControl, 'kind' | 'on'>[], listenOnly: boolean): CallControlKind[] {
   const has = (k: CallControlKind) => controls.find((c) => c.kind === k);
@@ -28,12 +27,16 @@ export function barKinds(controls: readonly Pick<CallControl, 'kind' | 'on'>[], 
 }
 
 /**
- * Does the bar show? On a phone wherever the call's own chat isn't the page on screen (`here`). On a computer where
- * the dock has no room: the list hidden, or dragged to BAR_UNDER or narrower.
+ * A phone keeps the same actions in reach across chats and video. The rest live in the sheet.
+ * Keep End last and leave a way to stop a running share.
  */
-export function barShows(o: { inCall: boolean; phone: boolean; here: boolean; listHidden: boolean; listWidth: number }): boolean {
-  if (!o.inCall) return false;
-  return o.phone ? !o.here : o.listHidden || o.listWidth <= BAR_UNDER;
+export function phoneKinds(call: { listenOnly?: boolean; screen: boolean }): CallControlKind[] {
+  return [call.listenOnly ? 'deafen' : 'mute', 'speaker', call.screen ? 'share' : 'camera', 'leave'];
+}
+
+/** On a computer the bar stands in for the dock only where the list has no room. */
+export function barShows(o: { inCall: boolean; phone: boolean; listHidden: boolean; listWidth: number }): boolean {
+  return o.inCall && (o.phone || o.listHidden || o.listWidth <= BAR_UNDER);
 }
 
 /** While nobody talks: up to `max` of the others in the call, in the call's order (you are never one). */

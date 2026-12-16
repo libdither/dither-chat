@@ -7,9 +7,9 @@ import { db, metaRev, pref, rev, toast } from '../state.ts';
 import { communitiesOf, convTitle } from '../model.ts';
 import { CallControls } from './CallControls.tsx';
 import { Icon } from './icons.tsx';
-import { BarLayer, CallBar, CallSheet, callOpen } from './CallBar.tsx';
+import { BarLayer, CallBar, CallSheet, callOpen, isCallChat } from './CallBar.tsx';
 import { phone } from '../phone.ts';
-import { callHasVideo, winControls, winPlace, winSlot } from './CallSlot.tsx';
+import { callHasVideo, winPlace, winSlot } from './CallSlot.tsx';
 import { lazyChunk } from './lazy.ts';
 
 type PanelParts = typeof import('./CallPanel.tsx');
@@ -21,8 +21,8 @@ const useCallPanel = (want: boolean): PanelParts['CallPanel'] | null => panelChu
 
 /**
  * The header's call button: Join on voice channels an online account can call in; Call on a DM or group whose account
- * can ring the others (or Join, when a call is going on there already). Not on a room you are in: its own buttons, or
- * the dock's, have Leave.
+ * can ring the others (or Join when a call is going on there already). A room and a phone's call bar
+ * have their own way to leave, so the header does not repeat it.
  */
 export function JoinCallButton({ c }: { c: P.ConversationView }) {
   rev.value;
@@ -30,7 +30,7 @@ export function JoinCallButton({ c }: { c: P.ConversationView }) {
   const ringAccount = voiceAccount ? null : canRing(c);
   const accountId = voiceAccount ?? ringAccount;
   const call = activeCall.value;
-  if (roomCall(c)) return null;
+  if (roomCall(c) || (phone.value && call && call.phase !== 'ended' && isCallChat(c.id, call.conversationId))) return null;
   if (!accountId) {
     // An account that could call here is not online: the button stays, greyed, saying why.
     const off = callOffline(c);
@@ -80,10 +80,12 @@ export function CallDock({ bar }: { bar: boolean }) {
   const call = activeCall.value;
   const open = callOpen.value;
   const [now, setNow] = useState(Date.now());
-  // The bar coming or going (a page changed) folds whatever was expanded: the dock, or the bar's sheet.
+  // On a phone the whole row goes away on hang-up. Keep a remote end or failure readable.
+  const ended = call?.phase === 'ended';
   useEffect(() => {
     callOpen.value = false;
-  }, [bar, !!call]);
+    if (phone.value && ended && call?.note !== 'You left') toast({ kind: 'info', title: 'Call ended', body: call?.note === 'Call ended' ? '' : call?.note ?? '' });
+  }, [bar, call?.conversationId, ended]);
   // The open dock is a chunk of its own (CallPanel.tsx), loaded the first time it opens.
   const Panel = useCallPanel(open);
   useEffect(() => {
@@ -91,7 +93,7 @@ export function CallDock({ bar }: { bar: boolean }) {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [!!call]);
-  if (!call) return null;
+  if (!call || (phone.value && ended)) return null;
   if (bar)
     return (
       <>
@@ -100,20 +102,19 @@ export function CallDock({ bar }: { bar: boolean }) {
         {open && (phone.value ? <CallSheet call={call} Panel={Panel} /> : <Dock call={call} now={now} open Panel={Panel} overBar />)}
       </>
     );
-  // On a phone the window carries the call's buttons while it shows: the dock's strip steps aside until opened.
   return (
     <>
       <CallVideos />
-      <Dock call={call} now={now} open={open} Panel={Panel} hidden={winControls.value && !open} />
+      <Dock call={call} now={now} open={open} Panel={Panel} />
     </>
   );
 }
 
 /**
  * The dock: the call's name, status and buttons; open, its people too. `overBar`: shown over the call bar, folded by
- * back. `hidden`: the call window carries the buttons (a phone), so the strip is not drawn; it keeps the call's state.
+ * back.
  */
-function Dock({ call, now, open, Panel, overBar, hidden }: { call: ActiveCall; now: number; open: boolean; Panel: PanelParts['CallPanel'] | null; overBar?: boolean; hidden?: boolean }) {
+function Dock({ call, now, open, Panel, overBar }: { call: ActiveCall; now: number; open: boolean; Panel: PanelParts['CallPanel'] | null; overBar?: boolean }) {
   metaRev.value; // the chat's and people's names change without `call` changing
   const c = db.conversations.get(call.conversationId);
   const title = c ? convTitle(c) : 'Call';
@@ -127,7 +128,6 @@ function Dock({ call, now, open, Panel, overBar, hidden }: { call: ActiveCall; n
     <section
       class={`call-dock ${open ? 'open' : ''} ${overBar ? 'over-bar' : ''} ${call.phase}`}
       aria-label="Call"
-      hidden={hidden}
       data-overlay={overBar ? '' : undefined}
       data-call-stats={call.stats ? JSON.stringify(call.stats) : undefined}
       data-call-phase={call.phase}

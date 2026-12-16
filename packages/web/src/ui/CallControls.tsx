@@ -1,10 +1,9 @@
 /**
- * A call's buttons (docs/calls.md "In a call"), the same wherever the call shows (the dock now; the call bar and a
- * room later): which ones and what each says come from call.ts callControls, by your role and the call's state. The
+ * A call's buttons (docs/calls.md "In a call"), shared by the bar, sheet, dock, room and full-screen video.
+ * Which ones and what each says come from call.ts callControls, by your role and the call's state. The
  * microphone's button carries its level as a ring and, when you talk into it muted, an amber ring and a small note
  * anchored to it, which never moves anything else.
  */
-import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { android } from '../android.ts';
 import { type ActiveCall, callControls, callRole, leaveCall, micLevel, mutedTalking, setCamera, setDeafened, setMuted, setScreen, stageAction } from '../call.ts';
@@ -20,6 +19,7 @@ function routeIcon(r: AudioRoute | null | undefined): string {
       return 'voice';
     case 'earpiece':
       return 'phone';
+    case 'bluetooth speaker':
     case 'bluetooth':
       return 'bluetooth';
     default:
@@ -52,7 +52,6 @@ const TRACK: Partial<Record<CallControlKind, (c: CallControl) => string>> = {
 const SWITCH: Partial<Record<CallControlKind, { name: string; pressed: (c: CallControl) => boolean }>> = {
   mute: { name: 'Mute', pressed: (c) => !!c.off },
   deafen: { name: 'Deafen', pressed: (c) => !!c.off },
-  speaker: { name: 'Speaker', pressed: (c) => !!c.on },
   camera: { name: 'Camera', pressed: (c) => !!c.on },
   share: { name: 'Share your screen', pressed: (c) => !!c.on },
 };
@@ -64,15 +63,15 @@ function pickRoute(c: CallControl, from: HTMLElement) {
   openMenu({ x: r.left + r.width / 2, y: r.bottom }, { items, head: <b>Sound plays from</b>, track: 'call sound output menu' }, from);
 }
 
-/** Short words under a button where there is room for them (a phone's call sheet). */
+/** Short words under the icons on a phone's bar and sheet. */
 const WORD: Partial<Record<CallControlKind, (c: CallControl) => string>> = {
   mute: (c) => (c.off ? 'Unmute' : 'Mute'),
-  deafen: (c) => (c.off ? 'Undeafen' : 'Deafen'),
-  speaker: (c) => c.audio?.current?.name ?? 'Speaker',
-  camera: (c) => (c.on ? 'Camera off' : 'Camera'),
-  share: (c) => (c.on ? 'Stop sharing' : 'Share'),
+  deafen: (c) => (c.off ? 'Listen' : 'Deafen'),
+  speaker: (c) => c.audio?.current?.name ?? 'Audio',
+  camera: () => 'Camera',
+  share: (c) => (c.on ? 'Stop' : 'Share'),
   hand: (c) => (c.on ? 'Lower hand' : 'Raise hand'),
-  leave: () => 'Leave',
+  leave: () => 'End',
 };
 
 function run(call: ActiveCall, c: CallControl, e?: MouseEvent) {
@@ -119,17 +118,17 @@ function useCallControls(call: ActiveCall): CallControl[] {
 /**
  * The call's buttons: ones with an icon (mute, deafen, the speaker, camera, share, a hand, leave), and Speak or Move to
  * the audience as words. `only`: just these kinds, in the usual order; `except`: all but these. `track`: a prefix for
- * each button's data-track. `words`: a short word under each button (a phone's sheet).
+ * each button's data-track. `words`: a short caption in each button.
  */
 export function CallControls({ call, only, except, track, words }: { call: ActiveCall; only?: readonly CallControlKind[]; except?: readonly CallControlKind[]; track?: string; words?: boolean }) {
-  const list = useCallControls(call).filter((c) => (!only || only.includes(c.kind)) && !except?.includes(c.kind));
+  const list = useCallControls(call).filter((c) => (!only || only.includes(c.kind)) && !except?.includes(c.kind) && !(words && c.disabled));
   return (
     <>
       {list.map((c) => {
         const icon = ICON[c.kind]?.(c);
         const t = track ? `${track}: ${c.kind}` : TRACK[c.kind]?.(c);
-        const word = words ? WORD[c.kind]?.(c) : undefined;
-        if (c.kind === 'mute') return <Worded word={word}><MicButton call={call} c={c} track={t} /></Worded>;
+        const word = words ? (c.kind === 'leave' && call.stage ? 'Leave' : WORD[c.kind]?.(c)) : undefined;
+        if (c.kind === 'mute') return <MicButton key={c.kind} call={call} c={c} track={t} word={word} />;
         if (!icon && c.kind !== 'hand')
           return (
             <button class={`chip-btn call-word ${c.kind === 'speak' ? 'on' : ''}`} onClick={() => run(call, c)} disabled={c.disabled} data-track={t}>
@@ -138,41 +137,28 @@ export function CallControls({ call, only, except, track, words }: { call: Activ
           );
         const sw = SWITCH[c.kind];
         return (
-          <Worded word={word}>
           <button
+            key={c.kind}
             class={`call-btn ${c.kind} ${c.off ? 'off' : ''} ${c.on ? 'on' : ''}`}
             onClick={(e) => run(call, c, e)}
             aria-haspopup={c.kind === 'speaker' && !c.audio?.next ? 'menu' : undefined}
-            aria-label={sw?.name ?? c.label}
+            aria-label={c.kind === 'speaker' ? c.title : c.kind === 'leave' && words && !call.stage ? 'End call' : sw?.name ?? c.label}
             title={c.title ?? c.label}
             disabled={c.disabled}
             aria-pressed={sw ? sw.pressed(c) : c.kind === 'hand' ? !!c.on : undefined}
             data-track={t}
           >
             {icon ? <Icon name={icon} size={18} /> : <span aria-hidden="true">✋</span>}
+            {word && <span class="call-word-under" aria-hidden="true">{word}</span>}
           </button>
-          </Worded>
         );
       })}
     </>
   );
 }
 
-/** A button with its word under it (`word`), or the button alone. */
-function Worded({ word, children }: { word: string | undefined; children: ComponentChildren }) {
-  if (!word) return <>{children}</>;
-  return (
-    <span class="call-worded">
-      {children}
-      <span class="call-word-under" aria-hidden="true">
-        {word}
-      </span>
-    </span>
-  );
-}
-
 /** The microphone: its level as a ring; muted and talking, an amber ring and a note anchored above it (below it at a phone's top). */
-function MicButton({ call, c, track }: { call: ActiveCall; c: CallControl; track?: string }) {
+function MicButton({ call, c, track, word }: { call: ActiveCall; c: CallControl; track?: string; word?: string }) {
   const talking = call.muted && mutedTalking.value;
   return (
     <span class="call-mic">
@@ -187,6 +173,7 @@ function MicButton({ call, c, track }: { call: ActiveCall; c: CallControl; track
         style={{ '--mic-level': call.muted ? 0 : micLevel.value }}
       >
         <Icon name={c.off ? 'micOff' : 'mic'} size={18} />
+        {word && <span class="call-word-under" aria-hidden="true">{word}</span>}
       </button>
       {talking && (
         <span class="call-mic-note" aria-hidden="true">
