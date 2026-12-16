@@ -3,12 +3,13 @@
 import type * as P from '@dither-chat/protocol';
 import { parseAdd } from '@dither-chat/protocol';
 import { addRows } from './add.ts';
+import { postKey } from './feed.ts';
 import { communitiesOf } from './model.ts';
 import { entry, paletteHeld, paletteStack } from './palette.ts';
 import { api, connected, db, go, type Route } from './state.ts';
 import { login } from './login.ts';
 
-type Link = { network: P.Network; space?: string; chat?: string; message?: string };
+type Link = { network: P.Network; space?: string; chat?: string; message?: string; post?: string };
 interface Check {
   accounts: Pick<P.AccountView, 'id' | 'capabilities'>[];
   target: { id: string; conversationId: string } | null;
@@ -24,6 +25,12 @@ function parse(raw: string): Link | null {
     if (path || u.hash || u.searchParams.size !== 1) return null;
   } else {
     if (u.hash && !['matrix.to', 'signal.group', 'signal.me'].includes(host)) return null;
+    if (/^(?:mobile\.)?(?:x|twitter)\.com$/.test(host)) {
+      // Keep the id as a string. Shared URLs can carry tracking parameters and point at a photo or video.
+      const tweet = /^\/[a-zA-Z0-9_]{1,15}\/status\/([1-9]\d{0,19})(?:\/(?:photo|video)\/[1-4])?$/.exec(path)
+        ?? /^\/i\/web\/status\/([1-9]\d{0,19})$/.exec(path);
+      if (tweet) return { network: 'x', post: tweet[1] };
+    }
     if (/^(?:(?:ptb|canary)\.)?discord\.com$|^discordapp\.com$/.test(host)) {
       const m = /^\/channels\/(\d+|@me)(?:\/(\d+)(?:\/(\d+))?)?$/.exec(path);
       if (m) return { network: 'discord', space: m[1], chat: m[2], message: m[3] };
@@ -58,6 +65,10 @@ function destination(link: Link, check: Check, raw: string): Route | 'new' | nul
     return a?.status === 'online' && a.network === network ? [{ ...a, capabilities: capabilities.filter((c) => a.capabilities.includes(c)) }] : [];
   });
   if (!accounts.length) return null;
+  if (link.post) {
+    if (!accounts.some((a) => a.capabilities.includes('posts'))) return null;
+    return { view: 'inbox', conv: postKey(network, link.post) };
+  }
   const live = (id: string) => accounts.some((a) => a.id === id);
   if ((space && !chat) || (network === 'matrix' && chat && !message)) {
     const s = [...db.spaces.values()].find((s) => s.network === network && s.nativeId === (space ?? chat) && s.accountIds.some(live));

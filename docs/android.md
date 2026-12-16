@@ -54,6 +54,9 @@ never asks Android to open it.
 
 - Discord server, channel, DM and message links and Matrix room, space and event links can go straight to a
   destination the hub already knows, with a connected account in it. A missing message falls back.
+- On Android 12+, tweet links on `x.com` and `twitter.com` open the [post's thread](feed.md#threads) when a
+  connected X account can read posts. This includes `/name/status/id`, `/i/status/id` and `/i/web/status/id`.
+  Photo and video links open their tweet. If X refuses the read, the thread still offers **Open on X**.
 - Contacts and invites open [New](add.md) with the link filled in. Tap the row to look it up or start a chat.
   This includes Discord, Matrix (`matrix.to`), Signal, WhatsApp, Telegram (including `tg://join` and
   `tg://resolve`), Messenger (`m.me`) and, on Android 12+, X and Instagram profiles. Support depends on what

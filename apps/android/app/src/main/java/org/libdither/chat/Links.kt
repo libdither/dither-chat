@@ -39,7 +39,7 @@ internal class Links(private val activity: MainActivity) {
         if (enabled == kinds) return
         for ((kind, component) in aliases) {
             // Older Android ignores advanced paths. Never take over every page of a profile site.
-            val supported = Build.VERSION.SDK_INT >= 31 || kind !in setOf("Instagram", "X")
+            val supported = Build.VERSION.SDK_INT >= 31 || kind !in setOf("Instagram", "X", "XPost")
             val state = if (supported && kind in kinds) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
             if (pm.getComponentEnabledSetting(component) != state) {
                 pm.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)

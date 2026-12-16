@@ -332,6 +332,59 @@ test('Android link handlers wait for sync, follow all capable accounts and clear
   }
 });
 
+test('Android can offer tweets and profiles independently as X accounts change', () => {
+  resetStateMock();
+  const { port, sent, deliver } = fakePort();
+  const bridge = createAndroidBridge(port);
+  const existing = new Set(freshHooks);
+  const stop = bridge.watchLinks();
+  try {
+    bridge.connect();
+    deliver({ t: 'info', opens: ['links'] });
+    const reader = account('reader', 'x', 'posts');
+    connected.value = true;
+    for (const sync of freshHooks) if (!existing.has(sync)) sync();
+    account('profiles', 'x', 'resolve');
+    accountsRev.value++;
+    reader.status = 'offline';
+    accountsRev.value++;
+    db.accounts.delete('profiles');
+    accountsRev.value++;
+    expect(sent.map((m) => m.kinds)).toEqual([['XPost'], ['X', 'XPost'], ['X'], []]);
+  } finally {
+    stop();
+    resetStateMock();
+  }
+});
+
+test('tweet links open the exact thread only with a live post reader', async () => {
+  resetStateMock();
+  connected.value = true;
+  try {
+    const reader = account('reader', 'x', 'posts');
+    const profiles = account('profiles', 'x', 'resolve');
+    answers.set('/api/links/check', () => ({ accounts: [reader, profiles] }));
+    const id = '19' + '0'.repeat(16) + '1'; // too large to round-trip through Number
+    const urls = [
+      `https://x.com/demo/status/${id}?s=20&t=demo`,
+      `https://twitter.com/demo/status/${id}/`,
+      `https://mobile.twitter.com/i/web/status/${id}`,
+      `https://x.com/i/status/${id}`,
+      `https://www.x.com/demo/status/${id}/photo/2`,
+      `https://mobile.x.com/demo/status/${id}/video/1`,
+    ];
+    for (const url of urls) (await prepareLink(url))!();
+    expect(navigated).toEqual(urls.map(() => ({ view: 'inbox', conv: `pst_x_${id}` })));
+    expect(paletteStack.peek()).toBeNull();
+    answers.set('/api/links/check', () => ({ accounts: [profiles] }));
+    expect(await prepareLink(urls[0])).toBeNull();
+    answers.set('/api/links/check', () => ({ accounts: [{ ...reader, capabilities: ['resolve'] }] }));
+    expect(await prepareLink(urls[0])).toBeNull();
+  } finally {
+    resetStateMock();
+  }
+});
+
 test('an incoming invite or contact fills New without spending a lookup, sending or exposing the URL to the hub', async () => {
   resetStateMock();
   connected.value = true;
@@ -378,7 +431,8 @@ test('unsupported links, inactive accounts and changes during the check fall bac
     answers.set('/api/links/check', () => ({ accounts: [a, b] }));
     for (const raw of [
       'https://t.me/quicktest/12', 'tg://login?token=demo', 'tg://resolve?domain=quicktest&post=2', 'https://t.me/quicktest?start=x',
-      'https://t.me/login', 'https://discord.gg/%zz', 'https://discord.gg.example.org/club', 'https://x.com/example/status/12',
+      'https://t.me/login', 'https://discord.gg/%zz', 'https://discord.gg.example.org/club', 'https://x.com/example/status/bad',
+      'https://x.com/demo/status/12/analytics', 'https://x.com/demo/status/12/photo/5', 'https://twitter.com.example.org/demo/status/12',
       'https://wa.me/15550123?text=hello', 'https://t.me/quicktest#narrow/channel/12', 'https://x@t.me/quicktest', 'javascript:alert(1)',
     ]) expect(await prepareLink(raw)).toBeNull();
     expect(asked).toEqual([]);

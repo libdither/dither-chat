@@ -87,7 +87,17 @@ interface PendingRpc {
 
 // Each name is a disabled-by-default .Link… activity alias in AndroidManifest.xml.
 // Profiles with no preview still work when New can offer a direct conversation.
-function linkKinds(accounts: Iterable<P.AccountView>): string[] {
+const accountLinks: Partial<Record<P.Network, [lookup: string, contact?: string]>> = {
+  discord: ['DiscordInvite', 'DiscordPerson'],
+  signal: ['SignalGroup', 'SignalContact'],
+  whatsapp: ['WhatsAppGroup', 'WhatsAppContact'],
+  telegram: ['TelegramJoin', 'Telegram'],
+  messenger: ['Messenger'],
+  instagram: ['Instagram'],
+  x: ['X'],
+};
+
+function linkKinds(): string[] {
   const kinds = new Set<string>();
   const joined = (id: string) => {
     void [convNamesRev.value, spacesRev.value];
@@ -95,36 +105,16 @@ function linkKinds(accounts: Iterable<P.AccountView>): string[] {
     for (const c of db.conversations.values()) if (c.vantages.some((v) => v.accountId === id)) return true;
     return false;
   };
-  for (const a of accounts) {
-    if (a.status !== 'online') continue;
-    const resolve = a.capabilities.includes('resolve');
-    const direct = resolve || a.capabilities.includes('openDirect');
-    switch (a.network) {
-      case 'discord':
-        if (joined(a.id)) kinds.add('DiscordChat');
-        if (direct) kinds.add('DiscordPerson');
-        if (resolve) kinds.add('DiscordInvite');
-        break;
-      case 'matrix':
-        if (direct || joined(a.id)) kinds.add('Matrix');
-        break;
-      case 'signal':
-        if (direct) kinds.add('SignalContact');
-        if (resolve) kinds.add('SignalGroup');
-        break;
-      case 'whatsapp':
-        if (direct) kinds.add('WhatsAppContact');
-        if (resolve) kinds.add('WhatsAppGroup');
-        break;
-      case 'telegram':
-        if (direct) kinds.add('Telegram');
-        if (resolve) kinds.add('TelegramJoin');
-        break;
-      case 'messenger':
-      case 'instagram':
-      case 'x':
-        if (resolve) kinds.add({ messenger: 'Messenger', instagram: 'Instagram', x: 'X' }[a.network]);
-    }
+  for (const { id, network, status, capabilities } of db.accounts.values()) {
+    if (status !== 'online') continue;
+    const resolve = capabilities.includes('resolve');
+    const direct = resolve || capabilities.includes('openDirect');
+    const [lookup, contact] = accountLinks[network] ?? [];
+    if (resolve && lookup) kinds.add(lookup);
+    if (direct && contact) kinds.add(contact);
+    if (network === 'discord' && joined(id)) kinds.add('DiscordChat');
+    if (network === 'matrix' && (direct || joined(id))) kinds.add('Matrix');
+    if (network === 'x' && capabilities.includes('posts')) kinds.add('XPost');
   }
   return [...kinds].sort();
 }
@@ -201,7 +191,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
       if (!info.value?.opens.includes('links')) return;
       if (!fresh.value && last === undefined && !login.value && !unreachable.value) return;
       void accountsRev.value;
-      const kinds = fresh.value && !login.value ? linkKinds(db.accounts.values()) : [];
+      const kinds = fresh.value && !login.value ? linkKinds() : [];
       if (last !== kinds.join()) {
         last = kinds.join();
         send({ t: 'links.set', kinds });

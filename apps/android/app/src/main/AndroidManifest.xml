@@ -258,6 +258,27 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- Reading a post and looking up a profile are independent account capabilities. -->
+        <activity-alias android:name=".LinkXPost" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="x.com" />
+                <data android:host="www.x.com" />
+                <data android:host="twitter.com" />
+                <data android:host="www.twitter.com" />
+                <data android:host="mobile.x.com" />
+                <data android:host="mobile.twitter.com" />
+                <data android:pathAdvancedPattern="/[a-zA-Z0-9_]{1,15}/status/[1-9][0-9]{0,19}/*" />
+                <data android:pathAdvancedPattern="/i/web/status/[1-9][0-9]{0,19}/*" />
+                <data android:pathAdvancedPattern="/[a-zA-Z0-9_]{1,15}/status/[1-9][0-9]{0,19}/photo/[1-4]/*" />
+                <data android:pathAdvancedPattern="/[a-zA-Z0-9_]{1,15}/status/[1-9][0-9]{0,19}/video/[1-4]/*" />
+            </intent-filter>
+        </activity-alias>
+
         <service
             android:name=".CallService"
             android:exported="false"
