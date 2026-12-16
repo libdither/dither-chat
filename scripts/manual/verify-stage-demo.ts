@@ -143,7 +143,8 @@ try {
   check(await wait(a.page, `document.querySelector('.croom')?.dataset.moderator === '1'`, 20_000), 'the moderator joins, as a moderator');
   check(/Asking to speak · 2/.test(await text(a.page, '.croom-requests h4')), 'the moderator sees the requests', await text(a.page, '.croom-requests h4'));
   check(await wait(a.page, `!!document.querySelector('[data-track="stage speak"]') && !document.querySelector('[data-track="stage raise hand"]')`, 3000), 'a moderator listening gets Speak, and no Ask to speak');
-  check((await a.page.eval<number>(`document.querySelectorAll('.croom-stage button.call-tile-menu[aria-haspopup=menu]').length`)) >= 2, "a moderator's speaker tiles have a menu");
+  // The room's controls can be ready before the video window has measured and placed the speaker tiles.
+  check(await wait(a.page, `document.querySelectorAll('.croom-stage button.call-tile-menu[aria-haspopup=menu]').length >= 2`), "a moderator's speaker tiles have a menu");
   check((await b.page.eval<number>(`document.querySelectorAll('.croom-stage .call-tile-menu').length`)) === 0, "a listener's speaker tiles have none"); 
   check((await micsAsked(a.page)) === 0, 'the moderator listening has no microphone either');
 
