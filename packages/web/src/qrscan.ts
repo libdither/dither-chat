@@ -3,14 +3,11 @@
  * (Apache-2.0), loaded only when a scanner first opens.
  */
 
-type Source = HTMLVideoElement | ImageBitmap;
+type Source = HTMLVideoElement | HTMLImageElement | ImageBitmap;
 export interface Decoder {
   kind: 'native' | 'jsqr';
   read(src: Source, width: number, height: number): Promise<string[]>;
 }
-
-/** Frames are scaled down to this many pixels on their long side before jsQR looks at them. */
-const JSQR_SIDE = 800;
 
 let decoder: Promise<Decoder> | null = null;
 
@@ -40,7 +37,9 @@ async function makeDecoder(): Promise<Decoder> {
   return {
     kind: 'jsqr',
     read: async (src, width, height) => {
-      const scale = Math.min(1, JSQR_SIDE / Math.max(width, height));
+      // Keep camera frames cheap. In a tall screenshot the code may be a small part of the picture.
+      const side = src instanceof HTMLVideoElement ? 800 : 1600;
+      const scale = Math.min(1, side / Math.max(width, height));
       canvas.width = Math.max(1, Math.round(width * scale));
       canvas.height = Math.max(1, Math.round(height * scale));
       ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
@@ -52,9 +51,11 @@ async function makeDecoder(): Promise<Decoder> {
   };
 }
 
-/** The codes in a picture (a screenshot of the code, say). */
-export async function readPicture(file: Blob): Promise<string[]> {
-  const [d, bitmap] = await Promise.all([qrDecoder(), createImageBitmap(file)]);
+/** Use the viewer's already decoded pixels directly. A chosen or pasted file needs a temporary bitmap. */
+export async function readPicture(file: Blob | HTMLImageElement): Promise<string[]> {
+  const d = await qrDecoder();
+  if (file instanceof HTMLImageElement) return d.read(file, file.naturalWidth, file.naturalHeight);
+  const bitmap = await createImageBitmap(file);
   try {
     return await d.read(bitmap, bitmap.width, bitmap.height);
   } finally {
@@ -104,7 +105,10 @@ export function startCamera(video: HTMLVideoElement, onText: (text: string) => v
     onState('starting');
     let d: Decoder;
     try {
-      [d, stream] = await Promise.all([qrDecoder(), navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false })]);
+      // A failed decoder import must never leave a camera running without a handle to stop it.
+      d = await qrDecoder();
+      if (stopped) return;
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
     } catch (e) {
       if (!stopped) onState(cameraError(e));
       return;

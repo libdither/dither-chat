@@ -285,7 +285,7 @@ export function OwnProfileExtras({ identity, about, onSaved }: { identity: P.Ide
       {editable.includes('username') && (
         <p class="pf-hint">
           {u?.link
-            ? 'Its link and code are under My code (New → QR codes): they reach you without your number.'
+            ? 'Use New → My code to share your username without your number.'
             : u
               ? `${net} shows a username's link only when it is set: set it again here for a link and code.`
               : `${net} adds a number after the name you pick (name.12).`}

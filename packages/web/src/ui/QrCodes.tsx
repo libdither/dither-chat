@@ -2,15 +2,17 @@
  * QR codes in the New box (docs/add.md, "QR codes"): scanning one, which only fills the box as a paste would, and
  * your own code on each account. QrImage also draws a place's invite link (About.tsx).
  */
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { netName } from '../model.ts';
-import { NUMBER_WARNING, ownCode, qrSvg, readScan, SCAN_CAMERA_TEXT, type ScanResult } from '../qr.ts';
-import { type CameraState, type Decoder, readPicture, startCamera } from '../qrscan.ts';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { externalProfile, netName } from '../model.ts';
+import { NUMBER_WARNING, ownCode, qrSvg, readScan, scanPicture, SCAN_CAMERA_TEXT, type ScanResult } from '../qr.ts';
+import { type CameraState, type Decoder, startCamera } from '../qrscan.ts';
+import { COPY_PROFILES, hasMyCode, QR_SCANS } from '../qrApps.ts';
+import { NETWORKS } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { api, db, metaRev } from '../state.ts';
 import { NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
-import { Segmented } from './kit/index.ts';
+import { Picker } from './kit/index.ts';
 import './QrCodes.css';
 
 /** A code, dark on light with its quiet zone whatever the theme. */
@@ -46,7 +48,7 @@ function QrLink({ url, label, title }: { url: string; label: string; title: stri
           <Icon name={copied === 'copied' ? 'check' : 'copy'} size={13} /> {copied === 'copied' ? 'Copied' : copied === 'selected' ? 'Selected: press Ctrl+C' : 'Copy'}
         </button>
         {canShare && (
-          <button class="btn ghost small qr-share" onClick={() => navigator.share({ title, url }).catch(() => {})}>
+          <button class="btn ghost small qr-share" onClick={() => navigator.share(url.startsWith('sms:') ? { title, text: url } : { title, url }).catch(() => {})}>
             <Icon name="share" size={13} /> Share
           </button>
         )}
@@ -71,50 +73,43 @@ function useOwnUsername(a: P.AccountView | undefined): P.PersonAbout['username']
 }
 
 /** Each account's own code, one at a time; a phone number stays hidden until tapped, every time this opens. */
-export function MyCodes() {
+export function MyCodes({ accountId }: { accountId?: string }) {
   metaRev.value; // accounts and who each one is
-  const accounts = [...db.accounts.values()].filter((a) => a.network !== 'email');
-  const [pick, setPick] = useState(accounts[0]?.id ?? null);
+  const accounts = [...db.accounts.values()].filter((a) => hasMyCode(a.network));
+  const [pick, setPick] = useState(accountId ?? accounts[0]?.id);
   const [shown, setShown] = useState<string | null>(null);
   const a = accounts.find((x) => x.id === pick) ?? accounts[0];
   const username = useOwnUsername(a); // before the return below: hooks run in the same order on every draw
-  if (!a) return <p class="set-help">Add an account first: each one gets a code here.</p>;
+  if (!a) return <p class="set-help">None of your accounts support profile codes.</p>;
   const me = a.selfIdentityId ? db.identities.get(a.selfIdentityId) : undefined;
-  const own = me ? ownCode(a.network, me, username) : { code: null, notes: [`${a.label} has not said who it is yet, so there is no code to show.`] };
+  const own = me ? ownCode(a.network, me, username, externalProfile(me)) : { code: null, notes: [`${netName(a.network)} has not supplied an identity for this account yet.`] };
   const code = own.code;
-  const hidden = code?.number && shown !== a.id;
+  const hidden = code?.number && shown !== code.url;
+  const options = accounts.map((x, index) => {
+    const name = netName(x.network);
+    // A label can itself be a phone number, including while a different account is selected.
+    const label = x.label.replace(/[^0-9]/g, '').length >= 7 ? `Account ${index + 1}` : x.label;
+    return { value: x.id, label: label === name ? name : `${name} · ${label}`, leading: <NetBadge network={x.network} size={16} /> };
+  });
   return (
     <div class="qr-mine" data-account={a.id}>
-      {accounts.length > 1 && (
-        <Segmented
-          class="qr-accounts"
-          aria-label="Account"
-          wrap
-          value={a.id}
-          onChange={(id) => (setPick(id), setShown(null))}
-          options={accounts.map((x) => ({
-            value: x.id,
-            dataAttr: { 'data-account': x.id },
-            label: (
-              <>
-                <NetBadge network={x.network} size={14} /> {x.label}
-              </>
-            ),
-          }))}
-        />
+      {accounts.length > 1 ? (
+        <Picker class="qr-accounts" aria-label="Account" value={a.id} onChange={(id) => (setPick(id), setShown(null))} options={options} />
+      ) : (
+        <strong>{options[0].label}</strong>
       )}
       {code && hidden ? (
         <div class="qr-hidden">
           <p class="set-help qr-warning">
             <Icon name="alert" size={13} /> {NUMBER_WARNING}
           </p>
-          <button class="btn small qr-reveal" onClick={() => setShown(a.id)}>
+          <button class="btn small qr-reveal" onClick={() => setShown(code.url)}>
             <Icon name="eye" size={13} /> Show my number's code
           </button>
         </div>
       ) : code ? (
         <>
-          <QrLink url={code.url} label={`Your ${netName(a.network)} code`} title={`${a.label} on ${netName(a.network)}`} />
+          <QrLink key={code.url} url={code.url} label={`Your ${netName(a.network)} code`} title={`My ${netName(a.network)} code`} />
           <p class="set-help qr-what">{code.what}</p>
           {code.number && (
             <button class="btn ghost small qr-unreveal" onClick={() => setShown(null)}>
@@ -126,40 +121,81 @@ export function MyCodes() {
       {own.notes.map((n) => (
         <p class="set-help qr-note">{n}</p>
       ))}
-      <p class="set-help qr-foot">A phone's camera opens a code in its app; Scan here reads them too.</p>
     </div>
   );
 }
 
-/**
- * The camera, a picture chosen, pasted or dropped. A code the New box reads goes to onLink, which only fills the box;
- * anything else is shown here as text. A link pasted as text goes to onLink as it is.
- */
-export function ScanCode({ onLink }: { onLink: (text: string) => void }) {
+function ScanGuide() {
+  return (
+    <details class="qr-guide">
+      <summary>Which codes work here?</summary>
+      <dl>
+        {NETWORKS.filter((network) => QR_SCANS[network]).map((network) => (
+          <div key={network}>
+            <dt><NetBadge network={network} size={14} /> {netName(network)}</dt>
+            <dd>{QR_SCANS[network]}</dd>
+          </div>
+        ))}
+      </dl>
+      <p class="set-help">New shows what your connected accounts can do. You can copy profile links for {COPY_PROFILES.map(netName).join(', ')}.</p>
+      <p class="set-help">For sign-in and device pairing, go to Accounts. For Signal safety numbers, use the person's profile.</p>
+    </details>
+  );
+}
+
+type Other = Extract<ScanResult, { kind: 'other' }>;
+
+/** A picture from the viewer can land here directly, without asking for camera access. */
+function OtherCode({ result, again }: { result: Other; again: () => void }) {
+  const output = useRef<HTMLPreElement>(null);
+  const [copied, setCopied] = useState<'copied' | 'selected' | null>(null);
+  return (
+    <div class="qr-scan qr-other">
+      <p class="set-help qr-other-line">
+        <Icon name="info" size={13} /> {result.hint ?? 'This code has no chat action here.'}
+      </p>
+      {result.text && <pre class="qr-other-text" ref={output}>{result.text}</pre>}
+      <div class="btn-row">
+        <button class="btn small qr-again" onClick={again}>Scan another</button>
+        {result.text && (
+          <button class="btn ghost small qr-copy" onClick={async () => setCopied(await copyText(result.text, output.current))}>
+            {copied === 'copied' ? 'Copied' : copied === 'selected' ? 'Selected · press Ctrl+C' : 'Copy text'}
+          </button>
+        )}
+      </div>
+      <ScanGuide />
+    </div>
+  );
+}
+
+/** The camera and pictures chosen, pasted or dropped all go through the same classification. */
+export function ScanCode({ onLink, initial }: { onLink: (text: string) => void; initial?: Other }) {
   const video = useRef<HTMLVideoElement>(null);
   const [cam, setCam] = useState<CameraState>('off');
   const [kind, setKind] = useState<Decoder['kind'] | ''>('');
   const [hidden, setHidden] = useState(document.visibilityState === 'hidden');
-  const [other, setOther] = useState<Extract<ScanResult, { kind: 'other' }> | null>(null);
+  const [other, setOther] = useState(initial);
   const [note, setNote] = useState('');
-  const seen = useRef((raw: string) => {});
-  seen.current = (raw: string) => {
-    const r = readScan(raw);
-    if (r.kind === 'reading') onLink(r.text);
-    else setOther(r);
+  const reading = useRef(0);
+  const seen = useRef((result: ScanResult) => {});
+  seen.current = (result: ScanResult) => {
+    reading.current++;
+    setNote('');
+    if (result.kind === 'reading') onLink(result.text);
+    else setOther(result);
   };
-  const link = useRef(onLink);
-  link.current = onLink;
+  // A late file read must not replace a newer scan or fill a newly opened palette.
+  useLayoutEffect(() => {
+    return () => { reading.current++; };
+  }, []);
   const fromPicture = async (file: Blob | null | undefined) => {
     if (!file) return;
+    const request = ++reading.current;
     setNote('');
-    try {
-      const texts = await readPicture(file);
-      if (!texts.length) setNote('No QR code found in that picture.');
-      else seen.current(texts[0]);
-    } catch {
-      setNote('That picture could not be read.');
-    }
+    const result = await scanPicture(file);
+    if (request !== reading.current) return;
+    if (result.kind === 'error') setNote(result.message);
+    else seen.current(result);
   };
   // The camera runs only while this is on screen and looking: closing, a code read or the page hiding stops it.
   useEffect(() => {
@@ -178,7 +214,7 @@ export function ScanCode({ onLink }: { onLink: (text: string) => void }) {
     if (hidden || other || !video.current) return;
     const stop = startCamera(
       video.current,
-      (t) => seen.current(t),
+      (t) => seen.current(readScan(t)),
       (st, k) => {
         setCam(st);
         if (k) setKind(k);
@@ -189,35 +225,21 @@ export function ScanCode({ onLink }: { onLink: (text: string) => void }) {
       setCam((c) => (c === 'on' || c === 'starting' ? 'off' : c));
     };
   }, [hidden, !!other]);
-  // A picture pasted anywhere while this is open (a screenshot of a code); pasted text is a paste into the box.
+  // Accept a pasted screenshot or QR text while the scanner is active.
   useEffect(() => {
+    if (other) return;
     const paste = (e: ClipboardEvent) => {
       const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith('image/'));
       const text = e.clipboardData?.getData('text/plain')?.trim();
       if (!file && !text) return;
       e.preventDefault();
       if (file) void fromPicture(file);
-      else link.current(text!);
+      else seen.current(readScan(text!));
     };
     document.addEventListener('paste', paste);
     return () => document.removeEventListener('paste', paste);
-  }, []);
-  if (other) {
-    return (
-      <div class="qr-scan qr-other">
-        <p class="set-help qr-other-line">
-          <Icon name="info" size={13} /> This code isn't an invite or a profile link
-        </p>
-        <pre class="qr-other-text">{other.text.slice(0, 2000)}</pre>
-        {other.hint && <p class="set-help qr-other-hint">{other.hint}</p>}
-        <div class="btn-row">
-          <button class="btn small qr-again" onClick={() => setOther(null)}>
-            Scan another
-          </button>
-        </div>
-      </div>
-    );
-  }
+  }, [other]);
+  if (other) return <OtherCode result={other} again={() => setOther(undefined)} />;
   const problem = SCAN_CAMERA_TEXT[cam];
   return (
     <div
@@ -234,7 +256,7 @@ export function ScanCode({ onLink }: { onLink: (text: string) => void }) {
         {cam === 'on' && <span class="tg-finder" aria-hidden="true" />}
         {(cam === 'starting' || cam === 'off') && <span class="tg-camera-note">{hidden ? 'The camera is off while the page is hidden.' : 'Starting the camera…'}</span>}
       </div>
-      {problem ? <p class="set-help qr-camera-problem">{problem}</p> : <p class="set-help">Point the camera at a code: an invite, a group link, or someone's profile code.</p>}
+      {problem ? <p class="set-help qr-camera-problem">{problem}</p> : <p class="set-help">Point the camera at an invite, profile or phone code.</p>}
       <label class="btn ghost small qr-picture">
         <Icon name="image" size={14} /> Choose a picture of the code
         <input
@@ -247,7 +269,8 @@ export function ScanCode({ onLink }: { onLink: (text: string) => void }) {
           }}
         />
       </label>
-      <p class="set-help qr-paste-hint">Or paste or drop a picture of it here. A scan only fills the box: nothing is joined or sent.</p>
+      <p class="set-help qr-paste-hint">Paste or drop an image here. Scanning never joins or sends anything.</p>
+      <ScanGuide />
       {note && (
         <p class="new-message-error qr-picture-note" role="alert">
           <Icon name="alert" size={13} /> {note}

@@ -61,8 +61,8 @@ pushed fresh starts empty unless it was opened with text (a pasted link).
 | Message | Someone known on several networks: which one. Someone with a DM on the network chosen goes straight there |
 | Message X on Network | Send as, what opening does there, Open conversation (Enter) |
 | Card | A reading looked up: the preview, its account chooser and actions, check-first, confirm-first, pending and done, the live view (`AddCard` in NewMessage.tsx, the same card as under a message) |
-| Scan a code | The camera or a picture; what it holds fills the New page it was opened from, as a paste would. A scan never acts |
-| My code | Each account's own code |
+| Scan a code | The camera or a picture. A recognized chat address fills New. Other text can be copied. See [QR codes](add.md#qr-codes) |
+| My code | Show a profile or phone code for a supported account. Also available on your own profile |
 | Add people to a group | The groups one of your connected accounts could add people to, most recent first; typing narrows them |
 | Add people to <group> | The picker ([group-settings.md](group-settings.md), "Adding people"): the network's rule in a line, search by typing, the picked as chips, the count and Add (Invite on Matrix). Where the group's About says no, the reason and nothing else |
 | New group | Everyone any of your accounts could put in a group, one row per person with the networks they can be in one on; a line above says where the picked fit so far; up to 10; Next ([group-settings.md](group-settings.md), "Making a group") |

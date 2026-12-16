@@ -10,6 +10,7 @@ import { db, go, noticesBoot, type Route } from '../state.ts';
 import { requestSummary } from '../requestfeed.ts';
 import { describeAddRef, joinsSomething, mailboxList, parseAdd, viewList } from '@dither-chat/protocol';
 import { holdsOnlyMailboxes, MAIL_LISTS } from '../mail/model.ts';
+import { hasMyCode } from '../qrApps.ts';
 import { calendarOn } from '../plans.ts';
 import { JOIN, NEW, rootKeys, SEARCH, type Entry, type PageRef } from '../palette.ts';
 import { addableGroups } from './AddMembers.tsx';
@@ -82,8 +83,10 @@ function items(): Item[] {
     out.push(action('a:add', 'Add someone', 'By username, handle or phone', 'user', { kind: 'new', mode: 'add' }));
     if (NEW_GROUP) out.push({ ...action('a:group', 'New group', 'Pick people across your accounts, then where', 'groups', NEW_GROUP), also: ['group chat', 'gc', 'make a group'] });
     if (addableGroups().length) out.push(action('a:add-people', 'Add people to a group', 'Pick a group, then the people', 'userPlus', { kind: 'groups' }));
-    out.push(action('a:scan', 'Scan a code', 'An invite or a profile, with the camera or a picture', 'scan', { kind: 'scan' }));
-    out.push(action('a:mine', 'My code', "Your accounts' codes, for someone to scan", 'qr', { kind: 'mine' }));
+  }
+  out.push({ ...action('a:scan', 'Scan a code', 'An invite, profile or number from the camera or a picture', 'scan', { kind: 'scan' }), also: ['QR code', 'scan QR'] });
+  if ([...db.accounts.values()].some((a) => hasMyCode(a.network))) {
+    out.push({ ...action('a:mine', 'My code', 'Show a code for someone to scan', 'qr', { kind: 'mine' }), also: ['QR code', 'my QR'] });
   }
   for (const t of jumpTargets()) {
     const icon =
