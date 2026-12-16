@@ -146,6 +146,7 @@ export function BarLayer() {
  * The bar stays usable while its sheet shows the other controls, participants and a way back to the chat.
  */
 export function CallSheet({ call, Panel }: { call: ActiveCall; Panel: ((p: { call: ActiveCall }) => JSX.Element) | null }) {
+  metaRev.value;
   const c = db.conversations.get(call.conversationId);
   const title = c ? convTitle(c) : 'Call';
   const fold = () => (callOpen.value = false);

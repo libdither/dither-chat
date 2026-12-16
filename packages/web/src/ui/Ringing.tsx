@@ -41,6 +41,7 @@ function who(identityId: string | null): { name: string; avatar: string | null; 
 }
 
 function RingCard({ c }: { c: P.CallView }) {
+  metaRev.value;
   const caller = who(c.callerId);
   const conv = db.conversations.get(c.conversationId);
   const where = conv && conv.shape === 'group' ? ` in ${convTitle(conv)}` : '';
