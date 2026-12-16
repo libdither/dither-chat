@@ -826,11 +826,14 @@ async function show(d) {
   return tag;
 }
 
-/** A call ringing you: Answer opens the chat, where the ring card answers it; Decline stops it ringing everywhere. */
+// A clear can arrive while the worker is fetching the caller's picture or posting the notification.
+const stoppedRings = new Set();
+
+/** A call ringing you: Answer opens the chat and joins that call; Decline stops it ringing everywhere. */
 async function showRing(d, ring) {
   const look = await looks(d);
   const tag = ring.tag || `call:${ring.id}`;
-  const alert = d.alert !== false;
+  const alert = d.alert !== false && !stoppedRings.has(tag);
   const actions = [...(ring.canAnswer ? [{ action: 'answer', title: 'Answer' }] : []), ...(ring.canDecline ? [{ action: 'decline', title: 'Decline' }] : [])];
   await self.registration.showNotification(d.title ?? 'Incoming call', {
     body: d.body ?? '',
@@ -862,6 +865,10 @@ function newest(d) {
 async function clear(d) {
   const all = [{ clear: d.clear, upTo: d.upTo }, ...(Array.isArray(d.more) ? d.more : [])].filter((c) => typeof c?.clear === 'string');
   for (const c of all) {
+    if (c.clear.startsWith('call:')) {
+      stoppedRings.add(c.clear);
+      if (stoppedRings.size > 64) stoppedRings.delete(stoppedRings.values().next().value);
+    }
     for (const n of await self.registration.getNotifications({ tag: c.clear })) {
       if (n.data?.keep === true) continue;
       const ts = n.data?.ts;
@@ -936,7 +943,17 @@ const EPOCH_MS_FLOOR = 1_000_000_000_000;
 
 /** For delayed pushes, ask the hub briefly whether the tag is still unread past `ts`; offline/timeout defaults to true. */
 async function stillUnread(d) {
-  if (d.test || d.keep || d.call || !d.conversationId) return true;
+  if (d.test || d.keep || !d.conversationId) return true;
+  if (d.call) {
+    // A sleeping device may receive the ring after another device already answered it.
+    try {
+      const res = await fetch(`/api/calls/ringing?conversation=${encodeURIComponent(d.conversationId)}`, { signal: AbortSignal.timeout(1500) });
+      const body = res.ok && await res.json();
+      return !Array.isArray(body?.calls) || body.calls.some((c) => c.id === d.call.id && c.ringing);
+    } catch {
+      return true;
+    }
+  }
   const ts = newest(d);
   if (typeof ts !== 'number' || ts < EPOCH_MS_FLOOR || Date.now() - ts < STALE_CHECK_MS) return true;
   try {
@@ -972,8 +989,9 @@ self.addEventListener('push', (e) => {
       const clients = await self.clients.matchAll({ type: 'window' });
       const looking = clients.some((c) => c.focused && c.visibilityState === 'visible');
       const staleRead = !looking && !(await stillUnread(d));
-      const suppress = (looking || staleRead) && !d.test;
-      const tag = await show(suppress ? { ...d, alert: false } : d);
+      const quiet = (looking || staleRead) && !d.test;
+      const tag = await show(quiet ? { ...d, alert: false } : d);
+      const suppress = quiet || stoppedRings.has(tag);
       if (suppress) {
         (await self.registration.getNotifications({ tag })).forEach((n) => n.close());
         performance.mark('dither:suppressed', { detail: tag });
@@ -1102,13 +1120,11 @@ self.addEventListener('notificationclick', (e) => {
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (cs) => {
       await outcome(e.notification.data, 'tapped');
-      for (const c of cs) {
-        await c.focus().catch(() => {});
-        // navigate() refuses a window this worker does not control yet; the page listens for this too.
-        c.postMessage({ t: 'open', hash: target.slice(1) });
-        return;
-      }
-      await self.clients.openWindow(target);
+      const answer = ringing && conv && e.action === 'answer';
+      const c = cs[0] ?? await self.clients.openWindow(target);
+      if (cs.length) await c.focus().catch(() => {});
+      // A new window queues messages until its startup scripts run. Keep permission to answer out of the URL.
+      if (c && (cs.length || answer)) c.postMessage({ t: 'open', hash: target.slice(1), ...(answer ? { call: ringing, conversationId: conv } : {}) });
     }),
   );
 });

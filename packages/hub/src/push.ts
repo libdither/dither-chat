@@ -366,13 +366,17 @@ export class PushService {
     // summary) takes the place of what showed under its tag, and no read closes it: nothing there for a clear.
     const lines = extra.lines as { ts?: number }[] | undefined;
     const ts = typeof extra.ts === 'number' ? extra.ts : (lines?.at(-1)?.ts ?? Date.now());
+    const ring = (extra.call as { tag?: string } | undefined)?.tag;
     const tag = conversationId && !extra.calendar && !extra.call ? conversationId : null;
     const one = async (r: Row) => {
       const isPhone = r.clears === 1 || PHONE.test(r.label ?? '');
       const rowExtra = !isPhone && opts?.desktopAlert && extra.alert === false ? { ...extra, alert: true } : isPhone && opts?.quietPhones && extra.alert !== false ? { ...extra, alert: false } : extra;
       const ttl = !isPhone && !extra.keep && !extra.test ? DESKTOP_ALERT_TTL : undefined;
       const topic = tag && !extra.keep && !extra.test ? convTopic(tag) : undefined;
+      // A ring can stop while the push service is still acknowledging it. Track its own tag immediately.
+      if (ring) this.browsers.shown(r, ring, ts);
       const res = await this.deliver(r, pushPayload(title, body, conversationId, { ...rowExtra, device: r.id }), { ...(ttl !== undefined ? { ttl } : {}), ...(topic ? { topic } : {}) });
+      if (ring && !res.ok) this.browsers.replaced(r, ring);
       if (res.ok && tag) {
         if (extra.keep) this.browsers.replaced(r, tag);
         else this.browsers.shown(r, tag, ts);

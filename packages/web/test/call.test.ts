@@ -312,6 +312,22 @@ test('canCall, canRing, and callOffline enforce conversation variant, capabiliti
   expect(callOffline(dmOnline)).toBeNull();
 });
 
+test('a moved call takes its mute, clock and deafen before the new bridge offers audio', async () => {
+  void startCall('cnv_voice', 'acc_1', 'bridge', { move: 'owner' });
+  const join = await server!.waitMsg((m) => m.op === 'join');
+  expect(join).toMatchObject({ move: 'owner', conversation: 'cnv_voice' });
+  expect(join).not.toHaveProperty('ring');
+  server!.send({ t: 'joined', call: 'call_1', mode: 'bridge', iceServers: [], moved: { muted: true, deafened: true, since: 42 } });
+  await server!.waitMsg((m) => m.op === 'signal' && (m.data as RTCSessionDescriptionInit).type === 'offer');
+  expect(micTrack.enabled).toBe(false);
+  await waitUntil(() => activeCall.value?.phase === 'live');
+  expect(activeCall.value).toMatchObject({ since: 42, muted: true, deafened: true, camera: false, screen: false });
+  server!.send({ t: 'ended', moved: true, reason: 'Call moved' });
+  await waitUntil(() => !activeCall.value);
+  expect(micTrack.stopped).toBe(true);
+  expect(server!.received.some((m) => m.op === 'leave')).toBe(false);
+});
+
 test('full bridge call lifecycle: join, offer/answer, peer join/leave/speaking, mute/deafen, local volume, and hangup', async () => {
   void startCall('cnv_voice', 'acc_1', 'bridge');
   expect(activeCall.value?.phase).toBe('connecting');

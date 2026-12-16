@@ -318,6 +318,77 @@ async function rings() {
   check(await waitFor(async () => (await hubCall(id))?.state === 'ongoing', 8000), 'the network has it answered', await hubCall(id));
   await pressCallButton('Hang up');
   check(await waitFor(async () => (await hubCall(id))?.state === 'ended', 8000), 'hanging up ends the call', await hubCall(id));
+
+  await moveCall(dm, peer.nativeId);
+}
+
+/** Same demo account, two devices. Exercise the desktop worker's real notification click handler and
+ * Android's shade, then move both ways without replacing the far end or opening a muted microphone. */
+async function moveCall(dm: { id: string; nativeId: string }, caller: string) {
+  const desktop = await launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
+  const p = desktop.page;
+  try {
+    await p.send('Browser.grantPermissions', { origin: new URL(hub).origin, permissions: ['notifications', 'audioCapture'] });
+    await p.goto(`${hub}/#/inbox/c/${dm.id}`);
+    await p.until('navigator.serviceWorker.ready.then(r => !!r.active)', 30_000);
+    const id = await ring(dm.nativeId, caller);
+    if (!check(await waitFor(() => !!notification(`call:${id}`), 15_000), 'the same incoming call rings Android')) return;
+    await p.until(`!!document.querySelector('.ring-card[data-call="${id}"]')`, 15_000);
+    const data = { title: 'Incoming call', conversationId: dm.id, call: { id, tag: `call:${id}`, canAnswer: true } };
+    await p.evalWorker('/sw.js', `(async () => {
+      const d = ${JSON.stringify(data)};
+      await showRing(d, d.call);
+      const [notification] = await registration.getNotifications({ tag: d.call.tag });
+      const event = new NotificationEvent('notificationclick', { notification, action: 'answer' });
+      let done;
+      Object.defineProperty(event, 'waitUntil', { value: (p) => done = p });
+      self.dispatchEvent(event);
+      await done;
+    })()`);
+    const hearing = `window.__activeCall?.value?.conversationId === ${JSON.stringify(dm.id)} && window.__activeCall.value.phase === 'live' && window.__activeCall.value.timing.firstAudio !== undefined`;
+    await p.until(hearing, 30_000);
+    check(await waitFor(() => !notification(`call:${id}`), 10_000), 'desktop Answer stops the ring in the Android shade');
+    const far = (await roomCalls())[0].call;
+    await p.eval(`document.querySelector('.call-btn.mic').click()`);
+    check(await waitFor(async () => (await roomCalls()).some((c) => c.call === far && c.muted), 5000), 'the far end hears the desktop mute');
+
+    sh(`am start -W -n ${PKG}/org.libdither.chat.MainActivity >/dev/null`);
+    const move = `document.querySelector('.call-move')`;
+    if (!check(await until(`!!${move} && !document.querySelector('.ring-card')`, 15_000), 'Android offers Move here after answering elsewhere')) return;
+    await page(`(${move}.click(), true)`);
+    check(await until(`${hearing} && window.__activeCall.value.muted`, 30_000), 'Android receives audio and stays muted');
+    await p.until(`!!${move} && !document.querySelector('.ring-card')`, 15_000);
+    check(await waitFor(() => callService().running, 5000), 'Android holds the call');
+    await p.eval(`${move}.click()`);
+    await p.until(`${hearing} && window.__activeCall.value.muted`, 30_000);
+    check(await waitFor(() => !callService().running, 5000), 'moving back releases the phone service');
+    const final = await roomCalls();
+    check(final.length === 1 && final[0].call === far && final[0].muted, 'one uninterrupted account call, still muted');
+    await p.eval(`document.querySelector('.call-btn.leave').click()`);
+    check(await waitFor(async () => (await hubCall(id))?.state === 'ended', 8000), 'desktop hang-up ends the original call');
+    check(await until(`!${move}`, 10_000), 'the phone stops offering to move the call');
+
+    // In the other direction, keep a real browser notification up beside the ringing card.
+    sh('input keyevent KEYCODE_HOME');
+    await waitFor(() => !sh('dumpsys activity activities | grep -m1 topResumedActivity || true').includes(PKG), 5000);
+    const incoming = await ring(dm.nativeId, caller);
+    const tag = JSON.stringify(`call:${incoming}`);
+    const showing = `navigator.serviceWorker.ready.then(r => r.getNotifications({ tag: ${tag} })).then(ns => ns.length)`;
+    await p.until(`!!document.querySelector('.ring-card[data-call="${incoming}"]')`, 15_000);
+    await p.eval(`navigator.serviceWorker.ready.then(r => r.showNotification('Incoming call', { tag: ${tag}, requireInteraction: true }))`);
+    await p.until(showing);
+    if (!check(await waitFor(() => !!notification(`call:${incoming}`), 15_000), 'Android and desktop both show the new ring')) return;
+    check(pressInShade('Answer'), 'Android answers from its notification');
+    closeShade();
+    check(await until(hearing, 30_000), 'Android hears the new call');
+    await p.until(`!!${move} && !document.querySelector('.ring-card')`, 15_000);
+    await p.until(`${showing}.then(n => n === 0)`);
+    check((await hubCall(incoming))?.ringing === false, 'Android Answer closes both desktop alerts');
+    await page(`(document.querySelector('.call-bar .leave').click(), true)`);
+    check(await waitFor(async () => (await hubCall(incoming))?.state === 'ended', 8000), 'Android ends the answered call');
+  } finally {
+    await desktop.close();
+  }
 }
 
 /**

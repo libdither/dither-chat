@@ -6,7 +6,7 @@ import type { AccountsManagerView } from '../accounts.ts';
 import type { AppModalView, InteractionView } from '../apps.ts';
 import type { HubId } from '../brands.ts';
 import type { CalendarNotifyRef, CalendarPlanView } from '../calendar.ts';
-import type { CallView, VoiceChannelView } from '../call.ts';
+import type { CallView, DeviceCall, VoiceChannelView } from '../call.ts';
 import type { MailAccess, MailAccountView, MailboxView, MailChatView, MailOutboxView, MailThreadView, PlaceRungView } from '../mail.ts';
 import type { Network } from '../ontology.ts';
 import type { ScheduledSendView } from '../sending.ts';
@@ -69,7 +69,7 @@ export type ClientEvent =
    */
   | { t: 'cleared'; reads: { id: string; upTo: number }[] }
   /** Calls that changed: ringing you, going on, or just over (call.ts CallView, docs/calls.md "Ringing"). Of the moment. */
-  | { t: 'calls'; calls: CallView[] }
+  | { t: 'calls'; calls: CallView[]; active?: DeviceCall[] }
   /** Voice channels whose people or status line changed (call.ts VoiceChannelView). Of the moment. */
   | { t: 'voice'; channels: VoiceChannelView[] }
   /**

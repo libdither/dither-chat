@@ -5,7 +5,7 @@
  *
  *  - a call that rings you alerts once (`ringStep`), on the highest tier, with Answer and Decline;
  *  - it stops ringing on every device as soon as the network says it stopped for you (answered on any device, declined
- *    anywhere, or given up), or when you decline here;
+ *    anywhere, or given up), or when you answer or decline here;
  *  - it never alerts again: not when the adapter reconnects and says it all again, not for a call that started more
  *    than RING.freshMs before the hub heard it ring (the call's own time, not the hub's);
  *  - a ring that the network leaves hanging for RING.maxMs is over, as missed (`sweep`).
@@ -134,7 +134,8 @@ export function ingestCall(store: Store, acc: AccountRow, f: P.CallFact, now = D
   // Forward only: an ended call stays ended, a call going on never rings again as new.
   const state = before && ORDER[before.state] > ORDER[f.state] ? before.state : f.state;
   const participants = f.participants ? ids(f.participants) : before ? (JSON.parse(before.participants) as string[]) : [];
-  const ringsSelf = state === 'ended' ? false : !!f.ringsSelf;
+  // Once this invitation stops ringing us, a replay cannot start the ringtone again.
+  const ringsSelf = state !== 'ended' && !!f.ringsSelf && (!before?.rang_self || !!before.rings_self);
   const row = {
     declined_at: before?.declined_at ?? null,
     rang_self: before?.rang_self || ringsSelf ? 1 : 0,
@@ -221,6 +222,23 @@ export function sweepCalls(store: Store, now = Date.now()) {
     changed(store, r.id, r, now);
   }
   db.query(`DELETE FROM call_log WHERE state = 'ended' AND ended_at < ?`).run(now - KEEP_ENDED);
+}
+
+/** Claim exactly one incoming invitation before dispatching the join. No await between checking and
+ * silencing it, so a simultaneous Answer (or a replay from the notification shade) cannot join again. */
+export function answerRing(store: Store, id: string, account: string, conversation: string, now = Date.now()): (() => void) | null {
+  const before = callRow(store, id);
+  if (!before || before.account_id !== account || before.conversation_id !== conversation || !ringingNow(before)) return null;
+  store.db.query(`UPDATE call_log SET rings_self = 0, state = 'ongoing', answered_at = COALESCE(answered_at, ?) WHERE id = ?`).run(now, id);
+  changed(store, id, before, now);
+  // If the adapter refuses the join, restore the card without sending a second push. Never undo
+  // a newer fact from the network, in particular the caller giving up while the join was in flight.
+  return () => {
+    const current = callRow(store, id);
+    if (!current || current.state !== 'ongoing' || current.heard_at !== before.heard_at || current.declined_at) return;
+    store.db.query('UPDATE call_log SET rings_self = 1, state = ?, answered_at = ? WHERE id = ?').run(before.state, before.answered_at, id);
+    changed(store, id, current, Date.now());
+  };
 }
 
 /** You declined it here: it stops ringing on every device, whatever the network says next. */
@@ -354,6 +372,7 @@ interface CallRouteDeps {
   online: (accountId: string) => boolean;
   command: <T>(accountId: string, cmd: any, timeoutMs?: number) => Promise<T>;
   flush: () => void;
+  active?: () => P.DeviceCall[];
 }
 
 /**
@@ -365,14 +384,14 @@ export async function callRoute(d: CallRouteDeps, req: Request, url: URL, path: 
   const bad = (error: string, status = 400) => Response.json({ error }, { status });
   if (path === '/api/calls/ringing' && req.method === 'GET') {
     const c = url.searchParams.get('conversation');
-    return ok({ calls: c ? conversationCalls(d.store, c) : currentCalls(d.store) });
+    return ok(c ? { calls: conversationCalls(d.store, c) } : { calls: currentCalls(d.store), active: d.active?.() });
   }
   if (path === '/api/voice' && req.method === 'GET') return ok({ channels: voiceChannels(d.store) });
   const m = path.match(/^\/api\/calls\/([\w-]+)\/decline$/);
   if (m && req.method === 'POST') {
     const r = callRow(d.store, m[1]);
     if (!r) return bad('No such call.', 404);
-    if (r.state === 'ended') return ok({ call: callView(d.store, r) });
+    if (!ringingNow(r)) return ok({ call: callView(d.store, r) });
     const acc = d.store.account(r.account_id);
     if (!caps(acc).includes('declineCall')) return bad(`${acc?.label ?? 'This account'} cannot decline calls from here: answer or decline it in the network's own app.`);
     if (!d.online(r.account_id)) return bad(`${acc?.label ?? 'The account'} is not connected, so the call could not be declined. It stops ringing by itself.`, 503);

@@ -26,9 +26,10 @@ function call(id: string, state: P.CallView['state'], startedAt: number): P.Call
 }
 
 describe('answerable: an Answer from outside the page', () => {
-  test('joins the call it was for while it rings or goes on', () => {
+  test('joins only the invitation still ringing for us, including in a group', () => {
     expect(answerable([call('c1', 'ringing', 1)], 'c1')?.id).toBe('c1');
-    expect(answerable([call('c1', 'ongoing', 1)], 'c1')?.id).toBe('c1');
+    expect(answerable([call('c1', 'ongoing', 1)], 'c1')).toBeNull();
+    expect(answerable([{ ...call('c1', 'ongoing', 1), ringing: true }], 'c1')?.id).toBe('c1');
   });
 
   test('joins nothing once that call is over, though a newer one goes on', () => {
@@ -38,9 +39,9 @@ describe('answerable: an Answer from outside the page', () => {
     expect(answerable([], 'c1')).toBeNull();
   });
 
-  test('without a call id, the conversation call that is not over', () => {
-    expect(answerable([call('c2', 'ended', 2), call('c1', 'ringing', 1)], undefined)?.id).toBe('c1');
-    expect(answerable([call('c1', 'ended', 1)], undefined)).toBeNull();
+  test('no id or an account unable to answer joins nothing', () => {
+    expect(answerable([call('c1', 'ringing', 1)], '')).toBeNull();
+    expect(answerable([{ ...call('c1', 'ringing', 1), canAnswer: false }], 'c1')).toBeNull();
   });
 });
 

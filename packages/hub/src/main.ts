@@ -369,15 +369,16 @@ const pushClearFailed = (e: unknown) => {
 };
 /**
  * A call ringing you (callstate.ts, docs/calls.md "Ringing"): once, as an alert that sounds on every device, with
- * Answer and Decline; taken back from the devices that can take it back (the Android app) when it stops ringing.
+ * Answer and Decline; taken back from the Android app and eligible desktop browsers when it stops ringing.
  * A mute that covers it and device rules keep it off; the ring card in open pages shows either way.
  */
 onRing(store, (n) => {
   const c = n.call;
   const tag = `call:${c.id}`;
   if (n.kind === 'stop') {
-    store.dirty.extra.push({ t: 'cleared', reads: [{ id: tag, upTo: Date.now() }] });
-    push.clear(tag).catch((e) => console.error('push clear failed', e));
+    const reads = [{ id: tag, upTo: Date.now() }];
+    store.dirty.extra.push({ t: 'cleared', reads });
+    Promise.all([push.clear(tag), push.clearBrowsers(reads)]).catch((e) => console.error('push clear failed', e));
     return;
   }
   const gate = ringGate(store, c);

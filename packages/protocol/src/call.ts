@@ -212,10 +212,18 @@ export interface CallSound {
   emojiUrl?: string;
 }
 
+/** A call one of your devices can take over. The key changes with every owner. */
+export interface DeviceCall {
+  key: string;
+  accountId: string;
+  conversationId: string;
+  mode: CallMode;
+}
+
 /** Device -> hub, on /api/call. One socket is one call; closing it leaves. */
 export type CallClientMessage =
-  /** `ring`: in a direct or group conversation, ring the others (the account's adapter has 'ringCalls'). */
-  | { op: 'join'; account: string; conversation: string; mode: CallMode; muted?: boolean; deafened?: boolean; ring?: boolean; input?: CallInput }
+  /** `ring` starts a ring. `answer` accepts only that incoming call. `move` takes over only that DeviceCall. */
+  | { op: 'join'; account: string; conversation: string; mode: CallMode; muted?: boolean; deafened?: boolean; ring?: boolean; answer?: string; move?: string; input?: CallInput }
   | { op: 'leave' }
   /**
    * Carry this call the other way from now on (docs/calls.md "Switching mid-call"): the account leaves and joins again
@@ -255,14 +263,14 @@ export type CallServerMessage =
    * Also sent again after a `switch`, with the call's new id and mode: the device drops its old media and starts anew.
    * `note`: why the call is not in the mode asked for (a direct join that failed and went through the account instead).
    */
-  | { t: 'joined'; call: string; mode: CallMode; iceServers: IceServer[]; direct?: { session: DirectVoiceSession; socket: string; relayOnly: boolean }; note?: string }
+  | { t: 'joined'; call: string; mode: CallMode; iceServers: IceServer[]; moved?: { since: number; muted: boolean; deafened: boolean }; direct?: { session: DirectVoiceSession; socket: string; relayOnly: boolean }; note?: string }
   | { t: 'state'; state: CallState<HubId> }
   | { t: 'signal'; data: unknown }
   /** Someone played a sound or sent an emoji in the call (`who` a hub identity id). */
   | { t: 'effect'; effect: CallEffect<HubId> }
   /** The answer to `sounds`: what this account may play, or why nothing. */
   | { t: 'sounds'; sounds: CallSound[]; reason?: string }
-  | { t: 'ended'; reason: string }
+  | { t: 'ended'; reason: string; moved?: boolean }
   | { t: 'error'; message: string };
 
 // ------------------------------------------------------------------ calls you are not in (docs/calls.md "Ringing")

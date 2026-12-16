@@ -233,7 +233,7 @@ export function buildApiRouter(r = new Router<HubRouteContext>()): Router<HubRou
   r.mount(
     (p) => p.startsWith('/api/calls/') || p === '/api/voice',
     (req, url, ctx) =>
-      callRoute({ store: ctx.store, online: (a) => ctx.sup.online(a), command: (a, c, t) => ctx.sup.command(a, c, t), flush: () => ctx.flush() }, req, url, url.pathname),
+      callRoute({ store: ctx.store, active: () => ctx.calls.active(), online: (a) => ctx.sup.online(a), command: (a, c, t) => ctx.sup.command(a, c, t), flush: () => ctx.flush() }, req, url, url.pathname),
   );
   r.mount(handlesSurfaces, (req, url, ctx) =>
     surfaceRoute(
@@ -460,7 +460,12 @@ export class HubServer {
     this.jxlTools = () => (tools ??= (opts.jxl ?? (() => findJxl()))().catch(() => null));
     this.jxlServe = new JxlServe(this.jxlTools);
     if (opts.packMedia) this.packer = new MediaPacker(store, join(opts.dataDir, 'media-cache'), this.jxlTools, (msg) => console.warn(msg));
-    this.calls = new Calls(store, sup, { turn: opts.turn, pickAccount: (c, a) => this.pickAccount(c, a) });
+    this.calls = new Calls(store, sup, {
+      turn: opts.turn,
+      pickAccount: (c, a) => this.pickAccount(c, a),
+      answered: () => this.flush(),
+      changed: (active) => this.broadcast([{ t: 'calls', calls: [], active }]),
+    });
     this.abouts = new Abouts({
       store,
       online: (a) => sup.online(a),

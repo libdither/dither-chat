@@ -16,7 +16,7 @@ import { Icon } from './icons.tsx';
 
 /** Answer: join the call from this device (a click: the microphone needs it). */
 function answer(c: P.CallView) {
-  void startCall(c.conversationId, c.accountId, pref('callMode'));
+  void startCall(c.conversationId, c.accountId, pref('callMode'), { answer: c.id });
 }
 
 /** Decline: the network's own, through the hub; it stops ringing everywhere. Says why when the network refuses. */

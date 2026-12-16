@@ -27,7 +27,7 @@ function setup(reply: (cmd: any) => unknown = () => ({}), caps: string[] = ['cal
   const calls = new Calls(store, sup, { turn: { urls: ['turn:100.64.0.10:3478?transport=udp'], secret: 'shh' }, pickAccount: (_c, a) => a ?? 'acc_a' });
   const socket = () => {
     const sent: Sent = [];
-    const ws = { data: { kind: 'call' } as any, sent, closed: false, send: (m: string) => sent.push(JSON.parse(m)), close() { this.closed = true; } };
+    const ws = { data: { kind: 'call' } as any, sent, readyState: WebSocket.OPEN, closed: false, send: (m: string) => sent.push(JSON.parse(m)), close() { this.closed = true; } };
     return ws;
   };
   return { calls, commands, socket };
@@ -90,21 +90,54 @@ describe('calls', () => {
     expect(ws.sent.filter((m) => m.t === 'signal')).toHaveLength(1);
   });
 
-  test('one call per account: a second device takes it over', async () => {
-    const { calls, commands, socket } = setup();
+  test('only an explicit move takes over a bridge, preserving the account connection and mute', async () => {
+    const { calls, commands, socket } = setup(undefined, ['calls', 'callVideo']);
     const a = socket();
     const b = socket();
     calls.message(a as any, join('bridge'));
-    await tick();
-    calls.message(b as any, join('bridge'));
-    await tick();
+    const { call } = await waiting(a)('joined');
+    calls.message(a as any, JSON.stringify({ op: 'mute', muted: true, deafened: true }));
+    calls.message(a as any, JSON.stringify({ op: 'video', camera: true, screen: true }));
+    const { key } = calls.active()[0];
+    const duplicate = socket();
+    calls.message(duplicate as any, join('bridge'));
+    expect((await waiting(duplicate)('error')).t).toBe('error');
+    expect(a.closed).toBe(false);
+    const move = JSON.stringify({ ...JSON.parse(join('bridge')), move: key });
+    calls.message(b as any, move);
+    expect(await waiting(b)('joined')).toMatchObject({ t: 'joined', call, moved: { muted: true, deafened: true } });
     expect(a.sent.find((m) => m.t === 'ended')?.reason).toContain('another device');
     expect(a.closed).toBe(true);
+    expect(calls.active()[0].key).not.toBe(key);
+    const stale = socket();
+    calls.message(stale as any, move);
+    expect((await waiting(stale)('error')).t).toBe('error');
+    calls.message(a as any, JSON.stringify({ op: 'leave' }));
+    calls.close(a as any);
+    expect(commands.map((c) => c.op)).toEqual(['join', 'mute', 'video', 'video']);
+    expect(commands.at(-1)).toMatchObject({ camera: false, screen: false });
     expect(calls.stats()).toHaveLength(1);
-    // Closing the remaining device's socket leaves the call.
     calls.close(b as any);
-    expect(commands.at(-1)).toMatchObject({ op: 'leave' });
-    expect(calls.stats()).toHaveLength(0);
+    expect(commands.at(-1)).toMatchObject({ op: 'leave', call });
+    expect(calls.active()).toEqual([]);
+    const after = socket();
+    calls.message(after as any, move);
+    expect((await waiting(after)('error')).t).toBe('error');
+    expect(commands.at(-1).op).toBe('leave');
+  });
+
+  test('a direct move negotiates a new connection without ringing anyone', async () => {
+    const { calls, commands, socket } = setup(() => ({ direct }));
+    const a = socket();
+    const b = socket();
+    calls.message(a as any, join('direct'));
+    const first = await waiting(a)('joined');
+    calls.message(b as any, JSON.stringify({ ...JSON.parse(join('direct')), move: calls.active()[0].key }));
+    const next = await waiting(b)('joined');
+    expect(next).toMatchObject({ t: 'joined', mode: 'direct', moved: { muted: false } });
+    expect(next.call).not.toBe(first.call);
+    expect(commands.map((c) => c.op)).toEqual(['join', 'leave', 'join']);
+    expect(commands.at(-1).ring).toBeUndefined();
   });
 
   test('events from another account do not reach this call', async () => {

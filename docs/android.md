@@ -165,8 +165,8 @@ A push whose data has a `call` (`{id, tag, accountId, canAnswer, canDecline}`, f
   posts "Call not declined").
 - **Answer** opens the app on the chat with the call (`MainActivity`, `EXTRA_ANSWER`), which hands the page
   `{t: 'call.answer', call, conversationId, accountId}` once it says hello (warm or cold). The page checks with the
-  hub that this call is still ringing or ongoing. It joins from that account in the device's call mode
-  (`src/android.ts`), waiting for its data on a cold start, and joins once
+  hub that this exact invitation still rings for us. It joins from that account in the device's call mode
+  (`answerNotification` in `src/call.ts`), waiting for its data on a cold start, and joins once
   (`onceListed` in `src/versions.ts`). Until 2026-11-20 the wait ran again on every change the join itself made to the
   call: a cold Answer joined a hundred times, each asking for the microphone and opening a socket, and the last socket
   could stay connecting, leaving the call at *Connecting* while the network still rang.
@@ -734,7 +734,9 @@ Then the rings: the demo account is rung (the demo's `ring` action), and the run
 (channel, call style, Answer and Decline, insistent, full-screen) and presses its buttons: Decline is declined on the
 network and the ring goes; a ring the caller gives up goes as missed; Answer with the app in the background brings it
 up in the call; and Answer after Android killed the app (as for memory) starts it and joins. In those calls it also
-presses the call notification's Mute and Hang up and checks the far end sees them. `--only calls|rings` runs one half.
+presses the call notification's Mute and Hang up and checks the far end sees them. A desktop notification answer
+clears the Android ring. The call moves to the phone and back, keeping mute and releasing the phone's service.
+`--only calls|rings` runs one half.
 
 Rings come through real push. An emulator with a distributor installed (ntfy, signed in to its server) uses it. One
 without gets `apps/android/testpush` (`./gradlew :testpush:assembleDebug`; `--testpush <apk>`), a distributor with no

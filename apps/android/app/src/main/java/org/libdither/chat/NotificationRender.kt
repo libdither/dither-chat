@@ -32,6 +32,10 @@ import kotlin.math.roundToInt
  */
 internal object NotificationRender {
     private const val ID = 1
+    // The clear can beat the ring push, or arrive while the caller's picture loads on another thread.
+    // Keep just the last few call tags across process starts. Never match on the chat: it may ring again.
+    private val rings = Any()
+    private fun stopped(c: Context) = c.getSharedPreferences("stopped-rings", Context.MODE_PRIVATE)
     /** Every Show conversation is in this group, under one summary whose tag this is too: several fold into one row. */
     private const val SHADE_GROUP = "dither-shade"
     /** Every list row is in this group, under one summary whose tag this is too. */
@@ -571,6 +575,15 @@ internal object NotificationRender {
      * reminder or the quiet hours' summary (`keep`) stays whatever was read.
      */
     fun clear(c: Context, chat: String, upTo: Long? = null) {
+        if (chat.startsWith("call:")) {
+            synchronized(rings) {
+                val prefs = stopped(c)
+                val tags = prefs.getString("tags", "").orEmpty().split('\n')
+                if (chat !in tags) prefs.edit().putString("tags", (tags.takeLast(63) + chat).joinToString("\n")).apply()
+                nm(c).cancel(chat, ID)
+            }
+            return
+        }
         val active = nm(c).activeNotifications
         val shown = active.firstOrNull { it.tag == chat && it.id == ID }?.notification
         if (shown == null || (!shown.extras.getBoolean(KEEP) && !trim(c, chat, shown, upTo))) {
@@ -638,7 +651,7 @@ internal object NotificationRender {
      * intents allowed it is Android's call notification (CallStyle), whose full-screen intent opens the chat, where
      * the ring card is; without them a plain one with the same buttons, since CallStyle needs one.
      */
-    fun ring(c: Context, d: JSONObject, call: JSONObject) {
+    fun ring(c: Context, d: JSONObject, call: JSONObject): Boolean {
         val id = call.optString("id")
         val tag = call.optString("tag").ifEmpty { "call:$id" }
         val conv = d.optString("conversationId").ifEmpty { null }
@@ -685,7 +698,11 @@ internal object NotificationRender {
         val n = b.build()
         // Rings again and again, as a phone call does, until it is cancelled.
         n.flags = n.flags or Notification.FLAG_INSISTENT
-        nm(c).notify(tag, ID, n)
+        synchronized(rings) {
+            if (tag in stopped(c).getString("tags", "").orEmpty().split('\n')) return false
+            nm(c).notify(tag, ID, n)
+            return true
+        }
     }
 
     /** One notification closed by its own button. */

@@ -15,6 +15,7 @@ import { createHmac } from 'node:crypto';
 import type * as P from '@dither-chat/protocol';
 import { callInput, NETWORK_META, STAGE_ACTIONS, VOLUME_MAX } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { answerRing } from './callstate.ts';
 import type { Store } from './store.ts';
 import type { AdapterSupervisor } from './supervisor.ts';
 
@@ -64,6 +65,12 @@ interface Live {
   mode: P.CallMode;
   /** A `switch` is under way: the account is leaving, or joining again in the other mode. */
   switching?: boolean;
+  key?: string;
+  muted: boolean;
+  deafened: boolean;
+  video?: boolean;
+  state?: P.CallState;
+  moved?: boolean;
   direct?: P.DirectVoiceSession;
   voice: Set<ServerWebSocket<VoiceSocketData>>;
   started: number;
@@ -97,10 +104,17 @@ export class Calls {
     private sup: AdapterSupervisor,
     private opts: {
       turn?: TurnConfig;
+      answered?: () => void;
+      changed?: (active: P.DeviceCall[]) => void;
       /** The account to use for a conversation: the requested one if it can see it. */
       pickAccount: (conversationId: string, requested?: string) => string | null;
     },
   ) {}
+
+  /** A complete snapshot, including on reconnect. Never broadcast the media connection details. */
+  active(): P.DeviceCall[] {
+    return [...this.live.values()].flatMap((c) => c.key ? [{ key: c.key, accountId: c.accountId, conversationId: c.conversation, mode: c.mode }] : []);
+  }
 
   stats(): CallStats[] {
     return [...this.live.values()].map((c) => ({
@@ -131,7 +145,7 @@ export class Calls {
       });
       return;
     }
-    if (!call) return;
+    if (!call || call.ws !== ws) return;
     if (msg.op === 'leave') {
       this.end(call, 'left', true);
       return;
@@ -146,6 +160,11 @@ export class Calls {
     }
     // While the account leaves and joins again, nothing reaches it: the device says its mute again once it is back in.
     if (call.switching) return;
+    this.forward(call, msg);
+  }
+
+  private forward(call: Live, msg: P.CallClientMessage) {
+    const { ws } = call;
     let cmd: CommandIn | null;
     try {
       cmd = this.inCall(call, msg);
@@ -174,6 +193,8 @@ export class Calls {
     };
     switch (msg.op) {
       case 'mute':
+        call.muted = !!msg.muted;
+        call.deafened = !!msg.deafened;
         return { ...base, op: 'mute', muted: !!msg.muted, deafened: !!msg.deafened };
       case 'signal':
       case 'note':
@@ -203,6 +224,7 @@ export class Calls {
       case 'video':
         need('callVideo', 'Video');
         if (call.mode !== 'bridge') throw new Error("Video goes through the account's connection: switch the call to it first.");
+        call.video = !!(msg.camera || msg.screen);
         return { ...base, op: 'video', camera: !!msg.camera, screen: !!msg.screen, ...(msg.screenAudio ? { screenAudio: true } : {}) };
       case 'watch':
         need('watchStreams', 'Watching a stream');
@@ -236,17 +258,34 @@ export class Calls {
     const mode: P.CallMode = msg.mode === 'direct' && !VOICE_HOSTS[acc.network] ? 'bridge' : msg.mode;
 
     // One call per account: the network itself allows no more.
-    const prev = this.byAccount.get(accountId);
-    if (prev) this.end(this.live.get(prev)!, 'replaced by a call from another device', false);
+    const prev = this.live.get(this.byAccount.get(accountId) ?? '');
+    if (msg.move !== undefined) {
+      if (!prev || !msg.move || msg.move !== prev.key || prev.conversation !== msg.conversation || msg.ring || msg.answer !== undefined)
+        throw new Error('This call has ended or moved.');
+      return this.move(prev, ws, msg.move, msg.input);
+    }
+    if (prev?.conversation === msg.conversation) throw new Error('Already on another device. Use Move here to take the call.');
+    let restore: (() => void) | null = null;
+    if (msg.answer !== undefined) {
+      if (!msg.ring && typeof msg.answer === 'string') restore = answerRing(this.store, msg.answer, accountId, msg.conversation);
+      if (!restore) throw new Error('That call is no longer ringing.');
+      this.opts.answered?.();
+    }
+    if (prev) this.end(prev, 'replaced by a call from another device', false);
 
     const id = crypto.randomUUID();
-    const call: Live = { id, ws, accountId, network: acc.network as P.Network, conversation: msg.conversation, nativeConversation: native.nativeId, mode, voice: new Set(), started: Date.now(), bytes: { up: 0, down: 0 } };
+    const call: Live = { id, ws, accountId, network: acc.network as P.Network, conversation: msg.conversation, nativeConversation: native.nativeId, mode, muted: !!msg.muted, deafened: !!msg.deafened, voice: new Set(), started: Date.now(), bytes: { up: 0, down: 0 } };
     this.live.set(id, call);
     this.byAccount.set(accountId, id);
     ws.data.call = id;
     // Ringing the others only where the adapter can, and only in a direct or group conversation.
     const ring = !!msg.ring && JSON.parse(acc.capabilities || '[]').includes('ringCalls') && !!this.store.db.query(`SELECT 1 FROM conversation WHERE id = ? AND shape IN ('direct', 'group')`).get(msg.conversation);
-    await this.connect(call, { muted: msg.muted, deafened: msg.deafened, ring, input: msg.input });
+    try {
+      await this.connect(call, { muted: msg.muted, deafened: msg.deafened, ring, input: msg.input });
+    } catch (error) {
+      restore?.();
+      throw error;
+    }
   }
 
   /**
@@ -280,16 +319,42 @@ export class Calls {
     }
     const iceServers = await (bridgeIce ?? this.iceServers(id));
     if (this.live.get(id) !== call) return; // ended while fetching TURN credentials
-    // In again: the device's messages from here on are about this call.
+    this.joined(call, iceServers, note);
+  }
+
+  private joined(call: Live, iceServers: P.IceServer[], note?: string) {
+    const { id, mode } = call;
     call.switching = false;
+    call.key = crypto.randomUUID();
     send(call.ws, {
       t: 'joined',
       call: id,
       mode,
+      ...(call.moved ? { moved: { since: call.started, muted: call.muted, deafened: call.deafened } } : {}),
       iceServers,
       ...(call.direct ? { direct: { session: call.direct, socket: `/api/call/${id}/voice`, relayOnly: iceServers.length > 0 } } : {}),
       ...(note ? { note } : {}),
     });
+    if (call.moved && call.state) send(call.ws, { t: 'state', state: this.hubState(call, call.state) });
+    call.moved = false;
+    this.opts.changed?.(this.active());
+  }
+
+  /** A new bridge offer replaces the peer inside the account's existing call. A direct connection
+   * belongs to its device, so get a fresh one through the same non-ringing path as switching modes. */
+  private async move(call: Live, ws: ServerWebSocket<CallSocketData>, key: string, input?: P.CallInput) {
+    const ice = call.mode === 'bridge' ? await this.iceServers(call.id) : [];
+    if (this.live.get(call.id) !== call || call.key !== key || ws.data.call || ws.readyState !== WebSocket.OPEN) throw new Error('This call has ended or moved.');
+    const old = call.ws;
+    call.ws = ws;
+    ws.data.call = call.id;
+    call.moved = true;
+    send(old, { t: 'ended', reason: 'Call moved to another device', moved: true });
+    old.close(1000, 'moved');
+    if (call.mode === 'direct') return this.rejoin(call, call.mode, { muted: call.muted, deafened: call.deafened, input });
+    if (call.video) this.forward(call, { op: 'video', camera: false, screen: false });
+    if (input) this.forward(call, { op: 'input', input });
+    this.joined(call, ice);
   }
 
   /**
@@ -321,6 +386,12 @@ export class Calls {
       } catch {}
     }
     call.voice.clear();
+    call.switching = true;
+    call.state = undefined;
+    call.muted = !!o.muted;
+    call.deafened = !!o.deafened;
+    call.key = undefined;
+    this.opts.changed?.(this.active());
     const old = call.id;
     this.live.delete(old);
     const id = crypto.randomUUID();
@@ -378,6 +449,7 @@ export class Calls {
   private end(call: Live, reason: string, tellAdapter: boolean) {
     if (!this.live.delete(call.id)) return;
     if (this.byAccount.get(call.accountId) === call.id) this.byAccount.delete(call.accountId);
+    if (call.key) this.opts.changed?.(this.active());
     if (tellAdapter) this.sup.command(call.accountId, { t: 'call', call: call.id, op: 'leave' }, 15_000).catch(() => {});
     for (const v of call.voice) {
       try {
@@ -402,7 +474,10 @@ export class Calls {
       call.direct = { ...call.direct, endpoint: moved.endpoint, token: moved.token };
     }
     if (ev.signal !== undefined) send(call.ws, { t: 'signal', data: ev.signal });
-    if (ev.state) send(call.ws, { t: 'state', state: this.hubState(call, ev.state) });
+    if (ev.state) {
+      call.state = ev.state;
+      send(call.ws, { t: 'state', state: this.hubState(call, ev.state) });
+    }
     if (ev.effect && typeof ev.effect.who === 'string') {
       const who = hubId('idn', call.network, ev.effect.who);
       send(call.ws, { t: 'effect', effect: { ...ev.effect, who } });

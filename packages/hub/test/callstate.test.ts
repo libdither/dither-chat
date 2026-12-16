@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { callLine, DEFAULT_RETENTION, RING } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
-import { callRoute, currentCalls, endedOutcome, ingestCall, markDeclined, onRing, ringGate, ringMuted, ringStep, ringWords, sweepCalls, voiceChannels, type RingNotice } from '../src/callstate.ts';
+import { answerRing, callRoute, currentCalls, endedOutcome, ingestCall, markDeclined, onRing, ringGate, ringMuted, ringStep, ringWords, sweepCalls, voiceChannels, type RingNotice } from '../src/callstate.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'dither-callstate-'));
@@ -87,6 +87,36 @@ describe('ringing', () => {
     const c = currentCalls(store).find((v) => v.id === rings[0].call.id)!;
     expect(c).toMatchObject({ state: 'ended', outcome: 'answered', duration: 720, ringing: false });
     expect(callLine({ state: 'ended', outcome: 'answered', startedAt: t0, answeredAt: t0 + 3_000, endedAt: t0 + 3_000 + 12 * 60_000 })).toBe('📞 Call, 12 min');
+  });
+
+  test('the first Answer stops the exact ring, including a replay or late Decline', async () => {
+    const f = fact({ nativeId: 'incoming', ringsSelf: true });
+    hear(f);
+    const id = rings[0].call.id;
+    expect(answerRing(store, id, dc.id, 'other')).toBeNull();
+    expect(answerRing(store, id, 'other', cid)).toBeNull();
+    expect(answerRing(store, id, dc.id, cid)).toBeFunction();
+    expect(answerRing(store, id, dc.id, cid)).toBeNull();
+    hear(f);
+    expect(rings.map((r) => r.kind)).toEqual(['ring', 'stop']);
+    expect(currentCalls(store).find((v) => v.id === id)).toMatchObject({ ringing: false, state: 'ongoing' });
+    const url = new URL(`http://hub/api/calls/${id}/decline`);
+    const res = await callRoute({ store, online: () => true, command: async () => { throw new Error('late decline'); }, flush: () => {} }, new Request(url, { method: 'POST' }), url, url.pathname);
+    expect(res?.status).toBe(200);
+    hear(fact({ nativeId: 'incoming', state: 'ended' }));
+  });
+
+  test('a refused join restores the card only until the caller gives up', () => {
+    hear(fact({ nativeId: 'refused', ringsSelf: true }));
+    const id = rings[0].call.id;
+    const restore = answerRing(store, id, dc.id, cid)!;
+    restore();
+    expect(currentCalls(store).find((c) => c.id === id)?.ringing).toBe(true);
+    expect(rings.map((r) => r.kind)).toEqual(['ring', 'stop']);
+    const again = answerRing(store, id, dc.id, cid)!;
+    hear(fact({ nativeId: 'refused', state: 'ended' }));
+    again();
+    expect(currentCalls(store).find((c) => c.id === id)?.state).toBe('ended');
   });
 
   test('an old call heard ringing (an adapter catching up) never alerts', () => {
