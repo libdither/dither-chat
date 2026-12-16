@@ -2,7 +2,8 @@
  * Message, conversation-message, search, send-queue, post, event, feed, reply-mark, and translation routes.
  */
 import type * as P from '@dither-chat/protocol';
-import { CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, NETWORK_META, postIdOf } from '@dither-chat/protocol';
+import { CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, NETWORK_META, NETWORKS, postIdOf } from '@dither-chat/protocol';
+import { hubId } from '@dither-chat/protocol/ids';
 import { bearerOf, cookieOf } from '../auth.ts';
 import { chatElsewhere } from '../elsewhere.ts';
 import { feedRefusalFor, isFeed } from '../feed.ts';
@@ -86,6 +87,21 @@ export function registerMessageRoutes(router: Router<HubRouteContext>): void {
       if (e instanceof SearchCalledOff) return bad(e.message, 409);
       throw e;
     }
+  });
+
+  // A phone may have slept through an account going offline. Check again on a tap, without
+  // contacting an adapter or receiving invite codes, phone numbers or profile links.
+  router.post('/api/links/check', async ({ ctx, json, ok, bad }) => {
+    const { network, message } = await json<{ network: P.Network; message?: string }>();
+    if (!NETWORKS.includes(network)) return bad('Unknown network');
+    if (message !== undefined && (!['discord', 'matrix'].includes(network) || typeof message !== 'string' || !message || message.length > 2048)) return bad('Invalid message');
+    const accounts = ctx.store.accounts()
+      .filter((a) => a.network === network && a.enabled && a.status === 'online' && ctx.sup.online(a.id))
+      .map((a) => ({ id: a.id, capabilities: JSON.parse(a.capabilities) as P.Capability[] }));
+    const target = message && accounts.length
+      ? ctx.store.one('SELECT id, conversation_id AS conversationId FROM message WHERE id = ?', hubId('msg', network, message))
+      : null;
+    return ok({ accounts, target });
   });
 
   // Individual message operations

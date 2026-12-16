@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Loading } from './Loader.tsx';
 import { dayLabel, type DayDividerStyle } from '../format.ts';
 import { liveRules, netName, ruleIcon, ruleName } from '../model.ts';
+import { android } from '../android.ts';
 import { askConfirm } from '../confirm.ts';
 import { accountsRev, api, db, go, mailRev, pref, rev, setPrefs, setRule, spacesRev, toast } from '../state.ts';
 import { addingAccount, RowName } from './Accounts.tsx';
@@ -162,6 +163,12 @@ function AccountsBlock() {
       <button class="btn ghost small" onClick={() => (addingAccount.value = true)}>
         <Icon name="plus" size={13} /> Add account
       </button>
+      {android?.info.value?.opens.includes('linkSettings') && (
+        <>
+          <p class="set-help">Choose sites in Android’s Open by default settings. Links need a connected account.</p>
+          <button class="btn ghost" onClick={() => android?.open('links')}>Choose supported links</button>
+        </>
+      )}
     </section>
   );
 }

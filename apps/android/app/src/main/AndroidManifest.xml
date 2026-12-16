@@ -55,6 +55,202 @@
             </intent-filter>
         </activity>
 
+        <!-- Third-party domains. Android 12+ requires the owner to select them in Open by default.
+             Links.kt switches these aliases independently as accounts and capabilities change. -->
+
+        <activity-alias android:name=".LinkDiscordInvite" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="discord.gg" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="discord.com" />
+                <data android:host="www.discord.com" />
+                <data android:host="discordapp.com" />
+                <data android:host="ptb.discord.com" />
+                <data android:host="canary.discord.com" />
+                <data android:pathPrefix="/invite/" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkDiscordPerson" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="discord.com" />
+                <data android:host="www.discord.com" />
+                <data android:host="discordapp.com" />
+                <data android:host="ptb.discord.com" />
+                <data android:host="canary.discord.com" />
+                <data android:pathPrefix="/users/" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkDiscordChat" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="discord.com" />
+                <data android:host="www.discord.com" />
+                <data android:host="discordapp.com" />
+                <data android:host="ptb.discord.com" />
+                <data android:host="canary.discord.com" />
+                <data android:pathPrefix="/channels/" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkMatrix" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="matrix.to" />
+                <data android:path="/" />
+                <data android:path="" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkSignalGroup" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="signal.group" />
+                <data android:path="/" />
+                <data android:path="" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkSignalContact" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="signal.me" />
+                <data android:path="/" />
+                <data android:path="" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkWhatsAppGroup" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="chat.whatsapp.com" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkWhatsAppContact" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="wa.me" />
+                <data android:pathAdvancedPattern="/[0-9]{7,15}/*" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkTelegram" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="t.me" />
+                <data android:host="telegram.me" />
+                <data android:host="telegram.dog" />
+                <data android:pathAdvancedPattern="/[a-zA-Z0-9_+-]+/*" />
+                <data android:pathAdvancedPattern="/s/[a-zA-Z0-9_]+/*" />
+                <data android:pathAdvancedPattern="/joinchat/[a-zA-Z0-9_-]+/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tg" />
+                <data android:host="resolve" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkTelegramJoin" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tg" />
+                <data android:host="join" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkMessenger" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="m.me" />
+                <data android:pathAdvancedPattern="/[a-zA-Z0-9.]{5,50}/*" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkInstagram" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="instagram.com" />
+                <data android:host="www.instagram.com" />
+                <data android:pathAdvancedPattern="/[a-zA-Z0-9_.]{1,30}/*" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias android:name=".LinkX" android:targetActivity=".MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="x.com" />
+                <data android:host="www.x.com" />
+                <data android:host="twitter.com" />
+                <data android:host="www.twitter.com" />
+                <data android:host="mobile.x.com" />
+                <data android:host="mobile.twitter.com" />
+                <data android:pathAdvancedPattern="/[a-zA-Z0-9_]{1,15}/*" />
+            </intent-filter>
+        </activity-alias>
+
         <service
             android:name=".CallService"
             android:exported="false"

@@ -65,6 +65,8 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         fun onPushUnregister()
         fun onPushStatus(rid: Any?, channel: BridgeChannel)
         fun onTheme(bg: String)
+        fun onLinks(kinds: Set<String>)
+        fun onLinkDone(id: Int, handled: Boolean): Boolean
         fun onHubChange()
         fun onOpen(what: String, pkg: String?)
         fun onUploadPick(accountId: String, mode: String)
@@ -151,7 +153,8 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
 
         internal fun opensForSdk(sdkInt: Int): List<String> =
             listOf("app", "appInfo", "notifications", "notifications.clear", "file", "upload", "device", "camera", "crashes.done") +
-                (if (sdkInt >= 30) listOf("keyboard") else emptyList())
+                (if (sdkInt >= 30) listOf("keyboard") else emptyList()) +
+                (if (sdkInt >= 31) listOf("linkSettings") else emptyList()) + "links"
 
         internal fun dispatch(m: JSONObject, channel: BridgeChannel, attach: () -> Unit, handler: Handler, sdkInt: Int): Boolean {
             val rid = parseRid(m)
@@ -175,6 +178,14 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
                 "push.unregister" -> handler.onPushUnregister()
                 "push.status" -> handler.onPushStatus(rid, channel)
                 "theme" -> handler.onTheme(m.optString("bg"))
+                "links.set" -> {
+                    val a = m.optJSONArray("kinds") ?: return false
+                    handler.onLinks((0 until a.length()).map { a.optString(it) }.toSet())
+                }
+                "link.done" -> {
+                    val accepted = handler.onLinkDone(m.optInt("id", -1), m.optBoolean("handled"))
+                    channel.send(withRid(JSONObject().put("t", t).put("accepted", accepted), rid))
+                }
                 "hub.change" -> handler.onHubChange()
                 "open" -> handler.onOpen(m.optString("what"), m.optString("pkg").ifEmpty { null })
                 "upload.pick" -> handler.onUploadPick(m.optString("accountId"), m.optString("mode"))
@@ -248,6 +259,8 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         override fun onPushUnregister() = Push.unregister(activity)
         override fun onPushStatus(rid: Any?, channel: BridgeChannel) = channel.send(withRid(Push.status(activity), rid))
         override fun onTheme(bg: String) = activity.onTheme(bg)
+        override fun onLinks(kinds: Set<String>) = activity.links.synced(kinds)
+        override fun onLinkDone(id: Int, handled: Boolean) = activity.links.finish(id, handled)
         override fun onHubChange() = activity.changeHub()
         override fun onOpen(what: String, pkg: String?) = activity.openForPage(what, pkg)
         override fun onUploadPick(accountId: String, mode: String) = activity.pickUpload(accountId, mode)
@@ -293,7 +306,9 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
 
     override fun onPostMessage(view: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, replyProxy: JavaScriptReplyProxy) {
         if (!acceptOrigin(isMainFrame, sourceOrigin.scheme, sourceOrigin.host, sourceOrigin.port, origin.scheme, origin.host, origin.port)) return
+        if (activity.bridge !== this) return
         val m = parseMessage(message.data) ?: return
+        if (m.optString("t") == "hello" && !m.optBoolean("links")) activity.links.unavailable()
         dispatch(m, channel, { channel.attach(replyProxy::postMessage) }, handler, android.os.Build.VERSION.SDK_INT)
     }
 

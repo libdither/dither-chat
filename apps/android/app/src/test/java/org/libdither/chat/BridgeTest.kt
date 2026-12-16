@@ -68,6 +68,11 @@ class BridgeTest {
             channel.send(Bridge.withRid(JSONObject().put("t", "push"), rid))
         }
         override fun onTheme(bg: String) { events.add("theme:$bg") }
+        override fun onLinks(kinds: Set<String>) { events.add("links:$kinds") }
+        override fun onLinkDone(id: Int, handled: Boolean): Boolean {
+            events.add("link:$id:$handled")
+            return handled && id == 7
+        }
         override fun onHubChange() { events.add("hub.change") }
         override fun onOpen(what: String, pkg: String?) { lastOpen = what to pkg; events.add("open:$what") }
         override fun onUploadPick(accountId: String, mode: String) { events.add("upload.pick:$accountId:$mode") }
@@ -175,6 +180,26 @@ class BridgeTest {
             ),
             handler.clears,
         )
+    }
+
+    @Test
+    fun linkHandlersAndTapReplies() {
+        val handler = RecordingHandler()
+        val channel = BridgeChannel()
+        val posted = ArrayList<String>()
+        channel.attach(posted::add)
+        assertTrue("links" in Bridge.opensForSdk(29))
+        assertFalse("linkSettings" in Bridge.opensForSdk(30))
+        assertTrue("linkSettings" in Bridge.opensForSdk(31))
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"links.set","kinds":["Matrix","Matrix"]}"""), channel, {}, handler, 34))
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"links.set","kinds":[]}"""), channel, {}, handler, 34))
+        for (id in listOf(6, 7)) {
+            val m = JSONObject("""{"t":"link.done","rid":42,"id":$id,"handled":true}""")
+            assertTrue(Bridge.dispatch(m, channel, {}, handler, 34))
+        }
+        assertEquals(listOf("links:[Matrix]", "links:[]", "link:6:true", "link:7:true"), handler.events)
+        assertEquals(listOf(false, true), posted.map { JSONObject(it).getBoolean("accepted") })
+        assertEquals(listOf(42, 42), posted.map { JSONObject(it).getInt("rid") })
     }
 
     @Test

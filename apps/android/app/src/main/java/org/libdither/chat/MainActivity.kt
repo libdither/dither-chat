@@ -97,6 +97,7 @@ class MainActivity : Activity() {
     var nativeCamera: NativeCamera? = null
         private set
     private var systemCamCallback: ((Boolean) -> Unit)? = null
+    internal val links by lazy { Links(this) }
     private var hub: Uri? = null
     private var fallbackHub: Uri? = null
     private var usingFallback = false
@@ -141,7 +142,9 @@ class MainActivity : Activity() {
         if (h == null) showSetup(null, null, null) else showWeb(h, hashFrom(intent))
         // Only a fresh tap answers: an activity brought back after Android stopped the app comes with the intent it
         // first started from, Answer and all, and answering that again called the other side anew.
-        if (savedInstanceState == null) answerFrom(intent)
+        if (savedInstanceState == null) {
+            if (intent.data != null) links.receive(intent) else answerFrom(intent)
+        }
     }
 
     /**
@@ -311,6 +314,7 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- the page
 
     private fun showWeb(origin: Uri, hash: String?) {
+        links.loading()
         dropWeb()
         hub = origin
         pendingHash = hash
@@ -364,6 +368,10 @@ class MainActivity : Activity() {
             // The hub's own files are downloaded and offered to the apps that open them; links out of the app go to the system.
             if (HubFiles.isHubFile(u, hub)) HubFiles.open(this@MainActivity, u, null, null) else openExternal(u)
             return true
+        }
+
+        override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            if (view == web) links.loading()
         }
 
         override fun onPageCommitVisible(view: WebView, url: String?) {
@@ -594,13 +602,7 @@ class MainActivity : Activity() {
         cb.onReceiveValue(picked)
     }
 
-    private fun openExternal(u: Uri) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE))
-        } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "nothing opens $u")
-        }
-    }
+    private fun openExternal(u: Uri) = links.external(u)
 
     // ---------------------------------------------------------------- back
 
@@ -628,16 +630,18 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.data != null) return links.receive(intent)
         setIntent(intent)
         val hash = hashFrom(intent)
         if (hash != null) {
+            links.clear()
             val b = bridge
             if (b != null) b.send(JSONObject().put("t", "open").put("hash", hash)) else hub?.let { showWeb(it, hash) }
         }
         answerFrom(intent)
     }
 
-    private fun hashFrom(i: Intent?) = i?.getStringExtra(EXTRA_HASH)?.takeIf { it.startsWith("/") }
+    private fun hashFrom(i: Intent?) = i?.takeIf { it.data == null }?.getStringExtra(EXTRA_HASH)?.takeIf { it.startsWith("/") }
 
     override fun onResume() {
         super.onResume()
@@ -660,6 +664,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        links.clear()
         if (current == this) current = null
         nativeCamera?.close()
         // The page that played or held a call is gone with this activity (swiped from Recents): so are their services.
@@ -817,6 +822,7 @@ class MainActivity : Activity() {
         val i = when (what) {
             "app" -> pkg?.let { packageManager.getLaunchIntentForPackage(it) }
             "appInfo" -> pkg?.let { Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$it")) }
+            "links" -> if (Build.VERSION.SDK_INT >= 31) Intent(android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, Uri.parse("package:$packageName")) else null
             "notifications" -> Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
             else -> null
         } ?: return
@@ -834,6 +840,7 @@ class MainActivity : Activity() {
 
     private fun showSetup(prefill: String?, prefillFallback: String?, error: String?) {
         splashHeld = false
+        links.unavailable()
         dropWeb()
         root.removeAllViews()
         val dp = { v: Int -> TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt() }

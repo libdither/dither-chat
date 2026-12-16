@@ -11,7 +11,8 @@ import { activeCall, leaveCall, setMuted, startCall } from './call.ts';
 import { noteOpen } from './activity.ts';
 import { reportAppCrashes, type AppCrash } from './errors.ts';
 import { addArrived, onArrivedDone } from './arrived.ts';
-import { db, go, parseHash, pref, rev, route } from './state.ts';
+import { accountsRev, connected, convNamesRev, db, freshHooks, go, parseHash, pref, rev, route, spacesRev, unreachable } from './state.ts';
+import { login } from './login.ts';
 import { onceListed } from './versions.ts';
 import { answerable } from './ringing.ts';
 import type { AudioRoute } from './callmarks.ts';
@@ -78,6 +79,50 @@ interface PendingRpc {
   settle: (d: any) => void;
 }
 
+// Each name is a disabled-by-default .Link… activity alias in AndroidManifest.xml.
+// Profiles with no preview still work when New can offer a direct conversation.
+function linkKinds(accounts: Iterable<P.AccountView>): string[] {
+  const kinds = new Set<string>();
+  const joined = (id: string) => {
+    void [convNamesRev.value, spacesRev.value];
+    for (const s of db.spaces.values()) if (s.accountIds.includes(id)) return true;
+    for (const c of db.conversations.values()) if (c.vantages.some((v) => v.accountId === id)) return true;
+    return false;
+  };
+  for (const a of accounts) {
+    if (a.status !== 'online') continue;
+    const resolve = a.capabilities.includes('resolve');
+    const direct = resolve || a.capabilities.includes('openDirect');
+    switch (a.network) {
+      case 'discord':
+        if (joined(a.id)) kinds.add('DiscordChat');
+        if (direct) kinds.add('DiscordPerson');
+        if (resolve) kinds.add('DiscordInvite');
+        break;
+      case 'matrix':
+        if (direct || joined(a.id)) kinds.add('Matrix');
+        break;
+      case 'signal':
+        if (direct) kinds.add('SignalContact');
+        if (resolve) kinds.add('SignalGroup');
+        break;
+      case 'whatsapp':
+        if (direct) kinds.add('WhatsAppContact');
+        if (resolve) kinds.add('WhatsAppGroup');
+        break;
+      case 'telegram':
+        if (direct) kinds.add('Telegram');
+        if (resolve) kinds.add('TelegramJoin');
+        break;
+      case 'messenger':
+      case 'instagram':
+      case 'x':
+        if (resolve) kinds.add({ messenger: 'Messenger', instagram: 'Instagram', x: 'X' }[a.network]);
+    }
+  }
+  return [...kinds].sort();
+}
+
 interface AndroidBridgeDeps {
   reportCrashes?: (list: AppCrash[], version?: string) => Promise<string[]>;
 }
@@ -95,7 +140,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
   const byRid = new Map<number, PendingRpc>();
   const legacyByType = new Map<string, PendingRpc>();
   let rids = 0;
-  let connected = false;
+  let listening = false;
   let ridCapable = false;
 
   const info = signal<AppInfo | null>(null);
@@ -136,6 +181,33 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
       send({ ...msg, rid });
     });
   };
+
+  // Never register handlers from a saved snapshot. A new connection needs a new sync.
+  const watchLinks = () => {
+    const fresh = signal(false);
+    const synced = () => { fresh.value = true; };
+    freshHooks.add(synced);
+    let last: string | undefined;
+    const stop = effect(() => {
+      if (!connected.value) fresh.value = false;
+      if (!info.value?.opens.includes('links')) return;
+      if (!fresh.value && last === undefined && !login.value && !unreachable.value) return;
+      void accountsRev.value;
+      const kinds = fresh.value && !login.value ? linkKinds(db.accounts.values()) : [];
+      if (last !== kinds.join()) {
+        last = kinds.join();
+        send({ t: 'links.set', kinds });
+      }
+    });
+    return () => { stop(); freshHooks.delete(synced); };
+  };
+
+  async function openIncoming(id: number, url: string) {
+    const open = await import('./androidLinks.ts').then((m) => m.prepareLink(url)).catch(() => null);
+    // The native fallback may have already taken over, or a newer link arrived.
+    const reply = await request<{ accepted: boolean }>({ t: 'link.done', id, handled: !!open }).catch(() => null);
+    if (reply?.accepted) open?.();
+  }
 
   const receive = (d: any) => {
     const t = String(d?.t ?? '');
@@ -182,6 +254,9 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
       case 'push':
         push.value = d.endpoint ? { endpoint: d.endpoint, p256dh: d.p256dh, auth: d.auth } : null;
         break;
+      case 'link':
+        void openIncoming(d.id, d.url);
+        break;
       case 'open':
         noteOpen(d.hash);
         go(parseHash(d.hash), false);
@@ -222,8 +297,8 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
   };
 
   const connect = () => {
-    if (connected) return;
-    connected = true;
+    if (listening) return;
+    listening = true;
     p.addEventListener('message', (e) => {
       try {
         receive(JSON.parse(e.data));
@@ -266,7 +341,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
       send({ t: 'hub.change' });
     },
     /** Another app, its App info page (battery use lives there), or this app's notification settings. */
-    open(what: 'app' | 'appInfo' | 'notifications', pkg?: string) {
+    open(what: 'app' | 'appInfo' | 'notifications' | 'links', pkg?: string) {
       send({ t: 'open', what, pkg });
     },
     /** True when this app downloads a hub file and offers it to the phone's apps (older builds do not). */
@@ -278,8 +353,9 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
     hasCamera: () => !!info.value?.opens.includes('camera'),
     /** Announce the page to Android and negotiate two-phase `crashes.done` acknowledgement. */
     hello() {
-      send({ t: 'hello', crashAck: 1 });
+      send({ t: 'hello', crashAck: 1, links: true });
     },
+    watchLinks,
     connect,
   };
 }
@@ -312,6 +388,7 @@ export function reportFresh(ms: number) {
 
 export function startAndroid() {
   if (!port || !android) return;
+  android.watchLinks();
   android.connect();
   android.hello();
   onArrivedDone((upTo) => android!.send({ t: 'arrived.done', upTo }));
