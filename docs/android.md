@@ -19,6 +19,7 @@ Around the WebView:
 |---|---|
 | Microphone, camera | `WebChromeClient.onPermissionRequest`, only for the hub's origin, mapped to `RECORD_AUDIO` / `CAMERA` runtime permissions, asked when the page asks |
 | Native camera | `Camera.kt`: CameraX + CameraX Extensions (`PreviewView` in `TextureView` mode) mounted behind the transparent WebView, controlled over the bridge (`camera.*`, lazy `ui/NativeCamera.tsx`). Full-res stills, hardware video with pause/snapshot, zoom/lenses, tap-to-focus/exposure, Night/Portrait/HDR/Auto extensions, Ultra HDR where supported, volume-key shutter, saves full-EXIF `IMG_*`/`VID_*` to `DCIM/Camera`, plus one-tap jump to the system camera app with auto-attach on return ([uploads.md](uploads.md#on-a-phone)) |
+| Share from another app | Android's Share menu accepts one or more files, mixed selections and plain text. Choose a chat to review the draft, then press Send ([uploads.md](uploads.md#sharing-from-another-android-app)) |
 | Attachments | `onShowFileChooser` with the system picker, several files where the page allows it. Photos and videos open the system photo picker (Android 13+), and `capture` the camera app writing to a file of the app's own when the camera is allowed ([uploads.md](uploads.md#on-a-phone)) |
 | Links | Anything that is not the app's own page (other sites, downloads from elsewhere) opens in the system browser |
 | Photos and files | The message box's panel shows the phone's gallery and folders itself (`Device.kt`; [uploads.md](uploads.md), "The panel"): lists over the bridge, bytes at a private path under the hub's origin that the WebView answers before the network |
@@ -42,6 +43,19 @@ Why not something else:
 - **A Trusted Web Activity** (Chrome in full screen) would get Web Push through Google's relay for free. But it has no
   bridge, so no foreground service for calls, no audio routing and no native snapshot of startup state. Chrome also
   decides when it starts, and it requires Chrome. The WebView is updated by the Play Store, like Chrome.
+
+### Receiving a share
+
+Android delivers [`ACTION_SEND` or `ACTION_SEND_MULTIPLE`](https://developer.android.com/reference/android/content/Intent#ACTION_SEND_MULTIPLE)
+to the main activity, either at launch or through `onNewIntent`. `IncomingShare.kt` reads the streams and text from
+the extras, falling back to ClipData. The activity keeps one pending share in memory, including across page reloads.
+It ignores a launch from Recents and a restored activity's original intent.
+
+A page that advertises `shares: true` in `hello` gets a `share` message with the selection's ID, file names, types
+and any text. The phone keeps the content URIs. After a chat is picked, the page reads each file through
+`Device.kt` at `/__device/<token>/share/<id>/<index>`. The WebView intercepts these reads locally. The page
+acknowledges the ID with `share.done` on cancellation or after reading the files into the draft, retiring those
+addresses. The app takes no lasting storage permission and makes no copy on disk of its own.
 
 ### What a WebView can and cannot do (checked on the emulator's WebView 124)
 

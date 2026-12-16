@@ -51,7 +51,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
     internal data class FilesQuery(val rid: Any?, val path: String, val query: String?, val recent: Boolean)
 
     internal interface Handler {
-        fun onHello(channel: BridgeChannel, crashAck: Boolean)
+        fun onHello(channel: BridgeChannel, crashAck: Boolean, shares: Boolean)
         fun onArrivedDone(upTo: Long)
         fun onCrashesList(rid: Any?, channel: BridgeChannel)
         fun onCrashesDone(ids: List<String>, rid: Any?, channel: BridgeChannel)
@@ -76,6 +76,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         fun onDeviceFiles(query: FilesQuery, channel: BridgeChannel)
         fun onDeviceMediaAccess()
         fun onDeviceFilesAccess()
+        fun onShareDone(id: Int)
         fun onKeyboard(page: Boolean)
         fun onFile(url: String, name: String?, mime: String?)
         fun onClearNotification(tag: String, upTo: Long?)
@@ -158,7 +159,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             when (val t = m.optString("t")) {
                 "hello" -> {
                     attach()
-                    handler.onHello(channel, parseCrashAck(m))
+                    handler.onHello(channel, parseCrashAck(m), m.optBoolean("shares"))
                     channel.flushQueue()
                 }
                 "arrived.done" -> handler.onArrivedDone(m.optLong("upTo"))
@@ -186,6 +187,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
                 "device.files" -> handler.onDeviceFiles(parseFilesQuery(m), channel)
                 "device.mediaAccess" -> handler.onDeviceMediaAccess()
                 "device.filesAccess" -> handler.onDeviceFilesAccess()
+                "share.done" -> handler.onShareDone(m.optInt("id", -1))
                 "keyboard" -> handler.onKeyboard(parseKeyboard(m, sdkInt))
                 "file" -> handler.onFile(m.optString("url"), m.optString("name").ifEmpty { null }, m.optString("mime").ifEmpty { null })
                 "notifications.clear" -> {
@@ -203,9 +205,14 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
     }
 
     private val channel = BridgeChannel()
+    private var acceptsShares = false
+
+    internal fun offerShare() {
+        if (channel.connected) activity.incoming.offer(acceptsShares, channel::sendLive)
+    }
 
     private val handler = object : Handler {
-        override fun onHello(channel: BridgeChannel, crashAck: Boolean) {
+        override fun onHello(channel: BridgeChannel, crashAck: Boolean, shares: Boolean) {
             // A new page (first load, or a reload for an update): it replaces the old one's channel, and says again
             // whether it keeps the keyboard's room itself.
             activity.pageKeyboard = false
@@ -213,6 +220,8 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             // What the old page played went with it.
             activity.onMedia(JSONObject().put("state", "none"))
             channel.send(info())
+            acceptsShares = shares
+            offerShare()
             channel.send(Push.status(activity))
             channel.send(Uploads.state(activity))
             // What took the app down since a page last heard (Crashes.kt): only read non-destructively when
@@ -263,6 +272,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         }
         override fun onDeviceMediaAccess() = activity.askMediaAccess()
         override fun onDeviceFilesAccess() = activity.askFilesAccess()
+        override fun onShareDone(id: Int) = activity.incoming.clear(id)
         override fun onKeyboard(page: Boolean) { activity.pageKeyboard = page }
         override fun onFile(url: String, name: String?, mime: String?) = activity.openFileForPage(url, name, mime)
         override fun onClearNotification(tag: String, upTo: Long?) = Notifications.clear(activity, tag, upTo)

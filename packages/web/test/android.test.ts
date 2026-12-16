@@ -151,7 +151,7 @@ describe('two-phase crashes.done acknowledgement', () => {
       const bridge = createAndroidBridge(port);
       bridge.connect();
       bridge.hello();
-      expect(sent[0]).toEqual({ t: 'hello', crashAck: 1 });
+      expect(sent[0]).toEqual({ t: 'hello', crashAck: 1, shares: true });
 
       // Older APK does not list crashes.done and sends crashes without ids (already deleted via legacy take()).
       deliver({ t: 'info', version: '1.0.0', distributors: [], opens: ['camera'] });
