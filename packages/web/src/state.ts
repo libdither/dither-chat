@@ -669,7 +669,7 @@ export function applyEvents(events: P.ClientEvent[]) {
         break;
       // Calls ringing you and voice channels (ringing.ts).
       case 'calls':
-        applyCalls(ev.calls);
+        applyCalls(ev.calls, ev.active);
         break;
       case 'voice':
         applyVoice(ev.channels);
@@ -2209,6 +2209,8 @@ function resync() {
     sawHub(r.boot, r.build);
     freshFromHub();
     doneArrived(asked);
+    // Device ownership and rings are live events, absent from a saved snapshot.
+    void loadCalls();
     caughtUp(r.events.reduce((n, e) => n + (e.t === 'message' && e.message.ts > catchFrom && !e.message.editedTs && !isSelfIdentity(e.message.authorId) ? 1 : 0), 0));
     // Which way the catch-up came, for scripts/manual/verify-sync.ts.
     performance.mark('dither:fresh', { detail: { socket: onSocket } });

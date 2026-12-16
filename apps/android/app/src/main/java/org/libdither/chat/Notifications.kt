@@ -87,7 +87,11 @@ object Notifications {
         // A call ringing you (docs/calls.md "Ringing"): it rings, with Answer and Decline, until it stops ringing.
         d.optJSONObject("call")?.takeIf { it.optString("id").isNotEmpty() }?.let { call ->
             val app = c.applicationContext
-            Thread { if (runCatching { NotificationRender.ring(app, d, call) }.onFailure { Crashes.note(app, "/android/ring", it) }.isSuccess) outcome(app, nid, device, "shown") }.start()
+            Thread {
+                runCatching { NotificationRender.ring(app, d, call) }
+                    .onFailure { Crashes.note(app, "/android/ring", it) }
+                    .onSuccess { outcome(app, nid, device, if (it) "shown" else "suppressed") }
+            }.start()
             return
         }
         // A request waiting on you (docs/add.md): a row of its own, opening it under Requests.

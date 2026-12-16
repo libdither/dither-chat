@@ -10,13 +10,15 @@ import { closeNotifications } from './shade.ts';
 
 /** Calls the hub told this page about, by id. */
 const calls = signal<Map<string, P.CallView>>(new Map());
+export const deviceCalls = signal<P.DeviceCall[]>([]);
 /** Voice channels with people or a status line, by conversation id. */
 export const voice = signal<Map<string, P.VoiceChannelView>>(new Map());
 
 /** The ring the page itself plays (ringtone.ts), loaded with the first call that rings you aloud: off the first screen. */
 let ringtone: Promise<unknown> | null = null;
 
-export function applyCalls(list: P.CallView[]) {
+export function applyCalls(list: P.CallView[], active?: P.DeviceCall[]) {
+  if (active) deviceCalls.value = active;
   if (!ringtone && list.some((c) => c.ringing && c.alerts)) ringtone = import('./ringtone.ts').then((m) => m.startRingtone());
   const next = new Map(calls.value);
   const stopped: string[] = [];
@@ -42,10 +44,14 @@ export function applyVoice(list: P.VoiceChannelView[]) {
 
 /** After a bootstrap: what rings now, and who is in voice. A hub from before calls answers 404: nothing. */
 export async function loadCalls() {
-  const [c, v] = await Promise.all([api<{ calls: P.CallView[] }>('/api/calls/ringing').catch(() => null), api<{ channels: P.VoiceChannelView[] }>('/api/voice').catch(() => null)]);
+  const before = calls.peek();
+  const owners = deviceCalls.peek();
+  const [c, v] = await Promise.all([api<{ calls: P.CallView[]; active?: P.DeviceCall[] }>('/api/calls/ringing').catch(() => null), api<{ channels: P.VoiceChannelView[] }>('/api/voice').catch(() => null)]);
   if (c) {
+    // Preserve newer live events that arrived while the snapshot was in flight.
+    const live = [...calls.peek().values()].filter((call) => before.get(call.id) !== call);
     calls.value = new Map();
-    applyCalls(c.calls);
+    applyCalls([...c.calls, ...live], deviceCalls.peek() === owners ? (c.active ?? []) : undefined);
   }
   if (v) {
     voice.value = new Map();
@@ -74,16 +80,9 @@ export function callIn(conversationId: string): P.CallView | null {
   return [...calls.value.values()].find((c) => c.conversationId === conversationId && c.state !== 'ended') ?? null;
 }
 
-/**
- * The call an Answer from outside the page (Android's ring notification, android.ts) joins: that call, while it has
- * not ended; a stale Answer gets null. Joining an ended one-to-one call would place a new call to the other side
- * (Signal and the like have no call to join, so joining one rings them), so an Answer replayed later, as when Android
- * brings the app back from the intent that once answered, must join nothing. Without a call id, the conversation's call
- * going on or ringing.
- */
-export function answerable(list: P.CallView[], callId: string | undefined): P.CallView | null {
-  const c = callId ? list.find((x) => x.id === callId) : list.find((x) => x.state !== 'ended');
-  return c && c.state !== 'ended' ? c : null;
+/** A replayed notification must neither dial again nor take over an answered call. */
+export function answerable(list: P.CallView[], callId: string): P.CallView | null {
+  return list.find((c) => c.id === callId && c.canAnswer && c.ringing && c.state !== 'ended') ?? null;
 }
 
 /** Whether a page rings aloud (ringtone.ts): a call that rings you and may sound, the page in sight, this device in no call. */

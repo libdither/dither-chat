@@ -7,16 +7,13 @@
  * Messages are JSON both ways, `{ t: ... }`. Everywhere else `android` is null and nothing here runs.
  */
 import { effect, signal } from '@preact/signals';
-import { activeCall, callRole, leaveCall, setMuted, startCall } from './call.ts';
+import { activeCall, callRole, leaveCall, setMuted, answerNotification } from './call.ts';
 import { noteOpen } from './activity.ts';
 import { reportAppCrashes, type AppCrash } from './errors.ts';
 import { addArrived, onArrivedDone } from './arrived.ts';
 import { accountsRev, connected, convNamesRev, db, freshHooks, go, parseHash, pref, rev, route, spacesRev, unreachable } from './state.ts';
 import { login } from './login.ts';
-import { onceListed } from './versions.ts';
-import { answerable } from './ringing.ts';
 import type { AudioRoute } from './callmarks.ts';
-import { api } from './api.ts';
 import type * as P from '@dither-chat/protocol';
 import { onIme, keepKeyboardRoom } from './phone.ts';
 import { control, onNowPlaying } from './nowplaying.ts';
@@ -276,7 +273,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
         addArrived(Array.isArray(d.list) ? d.list : []);
         break;
       case 'call.answer':
-        void answer(d);
+        void answerNotification(d);
         break;
       case 'call.hangup':
         if (activeCall.value) leaveCall();
@@ -460,24 +457,4 @@ export function startAndroid() {
       android.send({ t: 'locus', conversationId: conv });
     }
   });
-}
-
-/**
- * Answer on a ring's notification (the app's Notifications.ring): join the call from here, as the ring card's Answer
- * does, while it is still ringing or going on (ringing.ts `answerable`). An Answer the app hands over again later, for
- * a call that is over, joins nothing: joining it would call the other side anew. A page the tap started has no
- * accounts yet: it waits for them, a minute at most.
- */
-async function answer(d: { call?: string; conversationId?: string; accountId?: string }) {
-  const conv = d.conversationId;
-  if (typeof conv !== 'string' || !conv) return;
-  if (activeCall.value?.conversationId === conv && activeCall.value.phase !== 'ended') return;
-  const r = await api<{ calls: P.CallView[] }>(`/api/calls/ringing?conversation=${encodeURIComponent(conv)}`).catch(() => null);
-  const call = answerable(r?.calls ?? [], d.call || undefined);
-  if (!call) {
-    console.info('android: Answer for a call that is over; not joining', d.call ?? conv);
-    return;
-  }
-  const account = d.accountId || call.accountId;
-  onceListed(() => db.accounts.has(account), () => void startCall(conv, account, pref('callMode')), 60_000);
 }

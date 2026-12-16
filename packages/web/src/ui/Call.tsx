@@ -2,12 +2,12 @@ import { useEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { type ActiveCall, activeCall, callOffline, callStatus, canCall, canRing, leaveCall, roomOnPage, startCall } from '../call.ts';
 import { roomCall } from './CallRoomLazy.tsx';
-import { callIn } from '../ringing.ts';
+import { callIn, deviceCalls } from '../ringing.ts';
 import { db, metaRev, pref, rev, toast } from '../state.ts';
 import { communitiesOf, convTitle } from '../model.ts';
 import { CallControls } from './CallControls.tsx';
 import { Icon } from './icons.tsx';
-import { BarLayer, CallBar, CallSheet, callOpen, isCallChat } from './CallBar.tsx';
+import { BarLayer, CallBar, CallSheet, callOpen, isCallChat, MoveCallBar, remoteCall } from './CallBar.tsx';
 import { phone } from '../phone.ts';
 import { callHasVideo, winPlace, winSlot } from './CallSlot.tsx';
 import { lazyChunk } from './lazy.ts';
@@ -44,7 +44,17 @@ export function JoinCallButton({ c }: { c: P.ConversationView }) {
     );
   }
   const here = call && call.conversationId === c.id && call.phase !== 'ended';
-  const going = !!ringAccount && !!callIn(c.id);
+  const other = deviceCalls.value.find((d) => d.conversationId === c.id);
+  if (!here && other) {
+    if (remoteCall.value === other) return null;
+    return (
+      <button class="hdr-btn call-join" title="Move call here" aria-label="Move call here" data-track="move call" onClick={() => void startCall(c.id, other.accountId, other.mode, { move: other.key })}>
+        <Icon name="phone" size={16} />
+        <span class="hdr-btn-label">Move here</span>
+      </button>
+    );
+  }
+  const going = ringAccount ? callIn(c.id) : null;
   const ring = !!ringAccount && !going;
   const label = here ? 'Leave' : ring ? 'Call' : 'Join';
   const title = here ? 'Leave the call' : ring ? 'Call: ring everyone here' : 'Join the call';
@@ -54,7 +64,7 @@ export function JoinCallButton({ c }: { c: P.ConversationView }) {
       data-track={here ? 'leave call' : ring ? 'start call' : 'join call'}
       title={title}
       aria-label={title}
-      onClick={() => (here ? leaveCall() : void startCall(c.id, accountId, pref('callMode'), ring))}
+      onClick={() => (here ? leaveCall() : void startCall(c.id, going?.ringing ? going.accountId : accountId, pref('callMode'), going?.ringing ? { answer: going.id } : { ring }))}
     >
       <Icon name={here ? 'phoneOff' : 'phone'} size={16} />
       <span class="hdr-btn-label">{label}</span>
@@ -93,6 +103,7 @@ export function CallDock({ bar }: { bar: boolean }) {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [!!call]);
+  if (remoteCall.value) return <MoveCallBar call={remoteCall.value} />;
   if (!call || (phone.value && ended)) return null;
   if (bar)
     return (

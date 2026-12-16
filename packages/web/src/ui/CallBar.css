@@ -38,6 +38,23 @@
   .call-bar-open[aria-expanded='true'] {
     background: var(--bg-hover);
   }
+  .call-move {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 8px;
+    color: var(--accent);
+    font-weight: 600;
+    background: none;
+    border: 0;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .call-move:hover {
+    background: var(--bg-hover);
+  }
   .call-bar-face {
     flex: none;
     min-width: 36px;

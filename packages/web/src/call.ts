@@ -7,6 +7,9 @@
  * its voice socket and supplies TURN credentials when configured.
  */
 
+import { api } from './api.ts';
+import { answerable } from './ringing.ts';
+import { onceListed } from './versions.ts';
 import { pauseNowPlaying } from './nowplaying.ts';
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
@@ -262,11 +265,24 @@ function silentMic(): MediaStream {
   return new MediaStream();
 }
 
+/** Only an explicit notification action can answer. The chat link itself is safe to open or reload.
+ * A cold start may still be loading the account. The hub checks the invitation again on join. */
+export async function answerNotification(d: { call?: string; conversationId?: string; accountId?: string }) {
+  const conv = d.conversationId;
+  if (!conv || !d.call || !callOver()) return;
+  const r = await api<{ calls: P.CallView[] }>(`/api/calls/ringing?conversation=${encodeURIComponent(conv)}`).catch(() => null);
+  const call = answerable(r?.calls ?? [], d.call);
+  if (!call || call.conversationId !== conv || (d.accountId && d.accountId !== call.accountId)) return;
+  onceListed(() => db.accounts.has(call.accountId), () => {
+    if (callOver()) void startCall(conv, call.accountId, pref('callMode'), { answer: call.id });
+  }, 60_000);
+}
+
 /**
  * Start from a click: the microphone prompt and audio playback both need the gesture. `ring`: ring the others (a DM or
  * group). The call's socket opens while the browser asks for the microphone, so the account starts joining at once.
  */
-export async function startCall(conversationId: string, accountId: string, mode: P.CallMode, ring = false) {
+export async function startCall(conversationId: string, accountId: string, mode: P.CallMode, intent: { ring?: boolean; answer?: string; move?: string } = {}) {
   if (activeCall.value && activeCall.value.phase !== 'ended') leaveCall();
   // A voice message or video playing stops for the call (nowplaying.ts).
   pauseNowPlaying();
@@ -310,12 +326,17 @@ export async function startCall(conversationId: string, accountId: string, mode:
       patch({ listenOnly: true, muted: true, note: `No microphone (${e?.message ?? e}): listening only` });
       toast({ kind: 'error', title: 'No microphone', body: `${e?.message ?? e}. You can still listen.` });
     });
+  // Keep the other device on the call while this one waits for microphone permission.
+  if (intent.move) {
+    await micReady;
+    if (seq !== callSeq || callOver()) return;
+  }
   const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/call`);
   ws = sock;
   sock.onopen = () => {
     if (ws !== sock) return;
     mark('socket');
-    sock.send(JSON.stringify({ op: 'join', account: accountId, conversation: conversationId, mode, ...(ring ? { ring: true } : {}), input } satisfies P.CallClientMessage));
+    sock.send(JSON.stringify({ op: 'join', account: accountId, conversation: conversationId, mode, ...intent, input } satisfies P.CallClientMessage));
   };
   sock.onmessage = (e) => {
     if (ws === sock) void onServer(JSON.parse(e.data) as P.CallServerMessage, micReady);
@@ -355,6 +376,7 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
       // The hub carries a call in bridge mode where the network has no direct mode (every network but Discord), and
       // where a direct join failed (its note says why).
       if (m.mode !== cur.mode) patch({ mode: m.mode });
+      if (m.moved) patch({ muted: cur.muted || m.moved.muted, deafened: cur.deafened || m.moved.deafened });
       if (m.note) {
         patch({ note: m.note });
         toast({ kind: 'info', title: 'Call', body: m.note });
@@ -422,7 +444,7 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
       }
       if (transport !== mine) return;
       // A switch keeps the call's clock: it is the same call.
-      patch({ phase: 'live', ...(activeCall.value?.timing.live === undefined ? { since: Date.now() } : {}) });
+      patch({ phase: 'live', ...(activeCall.value?.timing.live === undefined ? { since: m.moved?.since ?? Date.now() } : {}) });
       mark('live');
       // Direct mode is connected once its own transport is; bridge mode waits for the account's client to say so.
       if (m.mode === 'direct') connected();
@@ -435,7 +457,7 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
       }, 2000);
       // After a switch: the account gets this device's mute as it is now (a press while it moved went nowhere), what this
       // device sent before goes on the new transport, and the switch is done.
-      if (again && activeCall.value) send({ op: 'mute', muted: activeCall.value.muted, deafened: activeCall.value.deafened });
+      if ((again || m.moved || activeCall.value?.listenOnly) && activeCall.value) send({ op: 'mute', muted: activeCall.value.muted, deafened: activeCall.value.deafened });
       await resendVideo(mine);
       switchDone?.(true);
       return;
@@ -492,6 +514,8 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
     case 'ended':
       patch({ note: m.reason });
       end(m.reason);
+      // The other device's bar replaces the ended dock, with no misleading hang-up notice.
+      if (m.moved) activeCall.value = null;
       return;
     case 'error':
       // A Speak the network refused: back to listening, microphone closed.

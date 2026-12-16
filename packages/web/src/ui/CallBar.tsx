@@ -9,14 +9,14 @@
 import { computed, signal } from '@preact/signals';
 import type { JSX } from 'preact';
 import type * as P from '@dither-chat/protocol';
-import { type ActiveCall, activeCall, callControls, callName, callStatus, featuredSpeaker } from '../call.ts';
+import { type ActiveCall, activeCall, callControls, callName, callStatus, featuredSpeaker, startCall } from '../call.ts';
 import { android } from '../android.ts';
 import { barKinds, barShows, idleFaces, phoneKinds } from '../callbar.ts';
 import { communitiesOf, convTitle, faceOf, inboxKeyOf } from '../model.ts';
 import { convById } from '../mail/chats.ts';
 import { PANE_DEFAULT, paneWidths } from '../panes.ts';
 import { phone, useLayer } from '../phone.ts';
-import { callIn } from '../ringing.ts';
+import { callIn, deviceCalls } from '../ringing.ts';
 import { db, go, metaRev } from '../state.ts';
 import { voiceNow } from '../voicenow.ts';
 import { placesOf } from '../voiceplaces.ts';
@@ -52,7 +52,7 @@ export function isCallChat(shown: string | null, conv: string): boolean {
 
 /** Does the bar show (callbar.ts barShows)? App.tsx gives it a row of the layout when it does. */
 export function barShown(listHidden: boolean): boolean {
-  return barShows({ inCall: !!callConv.value, phone: phone.value, listHidden, listWidth: listWidth.value });
+  return !!remoteCall.value || barShows({ inCall: !!callConv.value, phone: phone.value, listHidden, listWidth: listWidth.value });
 }
 
 export function awayFromCall(shown: string | null, shownPerson: string | null): boolean {
@@ -66,6 +66,31 @@ function ConvFace({ c, size }: { c: P.ConversationView; size: number }) {
   if (com) return <Avatar id={com.id} name={com.name} url={com.icon} size={size} square />;
   const url = c.shape === 'direct' && c.peerPersonId ? (db.persons.get(c.peerPersonId)?.avatar ?? c.avatar) : c.avatar;
   return <Avatar id={c.peerPersonId ?? c.id} name={convTitle(c)} url={url} size={size} square={c.shape !== 'direct'} />;
+}
+
+/** A call elsewhere uses one row, including on a desktop with its list open. */
+export const remoteCall = computed(() => {
+  const call = activeCall.value;
+  return !call || call.phase === 'ended' ? deviceCalls.value[0] : undefined;
+});
+
+export function MoveCallBar({ call }: { call: P.DeviceCall }) {
+  metaRev.value;
+  const c = db.conversations.get(call.conversationId);
+  return (
+    <section class="call-bar" aria-label="Call on another device">
+      <button class="call-bar-open" onClick={() => go({ view: 'inbox', conv: call.conversationId })} title="Open the chat" data-track="open call chat">
+        {c && <ConvFace c={c} size={32} />}
+        <span class="call-bar-text">
+          <b>{c ? convTitle(c) : 'Call'}</b>
+          <small>On another device</small>
+        </span>
+      </button>
+      <button class="call-move" data-track="move call" onClick={() => void startCall(call.conversationId, call.accountId, call.mode, { move: call.key })}>
+        <Icon name="phone" size={16} /> Move here
+      </button>
+    </section>
+  );
 }
 
 /** Whose face the bar shows: whoever talks (call.ts featuredSpeaker), else a few of the others (or the chat's picture) with the call's phase. */

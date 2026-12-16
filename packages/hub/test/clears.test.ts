@@ -167,6 +167,15 @@ describe('who gets a clear', () => {
     expect(sent).toEqual([]);
   });
 
+  test('stopping an incoming call clears only that invitation on alerted desktops and Android', async () => {
+    const tag = 'call:incoming';
+    await push.notify('Incoming call', '', 'cnv_call', { call: { id: 'incoming', tag } }, [ids.firefox]);
+    reset();
+    await Promise.all([push.clear(tag), push.clearBrowsers([{ id: tag, upTo: Date.now() }])]);
+    expect(sent.map((s) => s.to).sort()).toEqual(['app', 'chrome']);
+    expect(sent.every((s) => s.body.clear === tag)).toBe(true);
+  });
+
   test('a tap, a swipe or a notification closed at once in sight: no clear for it later', async () => {
     alerted('cnv_d', 10, ['chrome', 'firefox']);
     store.db.query('UPDATE push_subscription SET device = ? WHERE id = ?').run('dev_ff', ids.firefox);

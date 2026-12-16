@@ -11,6 +11,7 @@ function worker(opts: { canReply?: boolean; fetch?: (url: string, init: any) => 
   const closed: string[] = [];
   const fetched: { url: string; body: any; method: string }[] = [];
   const opened: string[] = [];
+  const posted: unknown[] = [];
   const registration = {
     showNotification: async (title: string, o: any) => void shown.push({ title, o }),
     getNotifications: async ({ tag }: { tag: string }) =>
@@ -18,7 +19,7 @@ function worker(opts: { canReply?: boolean; fetch?: (url: string, init: any) => 
         ? opts.showing.filter((n) => n.tag === tag).map((n) => ({ ...n, close: () => closed.push(`other:${tag}`) }))
         : [{ close: () => closed.push(`other:${tag}`) }],
   };
-  const self: any = { indexedDB: opts.indexedDB, registration, addEventListener: (t: string, fn: (e: any) => void) => (listeners[t] = fn), clients: { matchAll: async () => opts.windows ?? [], openWindow: async (u: string) => void opened.push(u) } };
+  const self: any = { indexedDB: opts.indexedDB, registration, addEventListener: (t: string, fn: (e: any) => void) => (listeners[t] = fn), clients: { matchAll: async () => opts.windows ?? [], openWindow: async (u: string) => { opened.push(u); return { postMessage: (data: unknown) => posted.push(data) }; } } };
   const NotificationEvent: any = function () {};
   if (opts.canReply !== false) NotificationEvent.prototype.reply = null;
   const fetchStub = async (url: string, init: any) => {
@@ -35,7 +36,7 @@ function worker(opts: { canReply?: boolean; fetch?: (url: string, init: any) => 
   const push = (d: unknown) => run('push', { data: { json: () => d } });
   const click = (data: unknown, action = '', reply: string | null | undefined = null) => run('notificationclick', { action, reply, notification: { tag: 'cnv_1', data, close: () => closed.push('it') } });
   const dismiss = (data: unknown) => run('notificationclose', { notification: { data } });
-  return { shown, closed, fetched, opened, push, click, dismiss };
+  return { shown, closed, fetched, opened, posted, push, click, dismiss };
 }
 
 const actions = (w: ReturnType<typeof worker>) => w.shown.at(-1)!.o.actions.map((a: any) => a.action);
@@ -680,7 +681,20 @@ test('pictures fetched through an account that left go; the rest, and emoji, sta
   expect([...w.media.m.keys()].map((u) => u.slice('https://hub.example'.length))).toEqual(['/media/s/a?a=acc_1', '/media/s/d', '/emoji/discord/1']);
 });
 
-test('a call ringing you (docs/calls.md): one per call, kept up, Answer opens the chat and Decline stops it everywhere', async () => {
+test('a clear arriving during the ring check wins over its late response', async () => {
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const w = worker({ fetch: () => { started.resolve(); return response.promise; } });
+  const ringing = w.push({ conversationId: 'cnv_1', call: { id: 'cll_1', canAnswer: true } });
+  await started.promise;
+  await w.push({ clear: 'call:cll_1' });
+  response.resolve(Response.json({ calls: [{ id: 'cll_1', ringing: true }] }));
+  await ringing;
+  expect(w.shown[0].o.silent).toBe(true);
+  expect(w.closed).toEqual(['other:call:cll_1', 'other:call:cll_1']);
+});
+
+test('a call ringing you (docs/calls.md): only Answer sends a one-shot invitation to the page', async () => {
   const w = worker();
   await w.push({ title: 'Ann is calling', body: 'Discord call. Answer or decline.', conversationId: 'cnv_1', call: { id: 'cll_1', tag: 'call:cll_1', canAnswer: true, canDecline: true } });
   expect(w.shown[0].o).toMatchObject({ tag: 'call:cll_1', requireInteraction: true, renotify: true });
@@ -689,7 +703,19 @@ test('a call ringing you (docs/calls.md): one per call, kept up, Answer opens th
   expect(w.fetched.at(-1)).toMatchObject({ url: '/api/calls/cll_1/decline', method: 'POST' });
   expect(w.opened).toEqual([]);
   await w.click(w.shown[0].o.data, 'answer');
-  expect(w.opened.at(-1)).toContain('/#/inbox/c/cnv_1');
+  expect(w.opened.at(-1)).toBe('/#/inbox/c/cnv_1');
+  const answer = { t: 'open', hash: '#/inbox/c/cnv_1', conversationId: 'cnv_1', call: 'cll_1' };
+  expect(w.posted).toEqual([answer]);
+  const posted: unknown[] = [];
+  const warm = worker({ windows: [{ focus: async () => {}, postMessage: (m: unknown) => posted.push(m) }] });
+  await warm.click(w.shown[0].o.data);
+  await warm.click(w.shown[0].o.data, 'answer');
+  expect(posted).toEqual([{ t: 'open', hash: answer.hash }, answer]);
+  expect(warm.opened).toEqual([]);
+  const late = worker({ fetch: async () => Response.json({ calls: [{ id: 'cll_1', ringing: false }, { id: 'cll_2', ringing: true }] }) });
+  await late.push({ conversationId: 'cnv_1', call: { id: 'cll_1', canAnswer: true } });
+  expect(late.shown[0].o.silent).toBe(true);
+  expect(late.closed).toEqual(['other:call:cll_1']);
   // Signal from here: no Answer, and Decline only where the account can.
   const sig = worker();
   await sig.push({ title: 'Ann is calling', conversationId: 'cnv_2', call: { id: 'cll_2', canAnswer: false, canDecline: false } });

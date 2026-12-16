@@ -41,6 +41,18 @@ connection [switches to the bridge](#switching-mid-call). The two modes on Disco
    hub (`/api/call/<id>/voice`, forwarded only to `*.discord.media`) and uses TURN for media when configured
    (`iceTransportPolicy: relay`).
 
+### Moving a call to another device
+
+Open the app on the device you want to use. The call bar shows the chat and **Move here**. The new device asks for
+microphone access before taking the call. Mute and deafen carry over. The camera and screen share stop. Hang up on
+the device now carrying the call to end it everywhere.
+
+The hub publishes the calls available to move in `active` on the `calls` event and in `GET /api/calls/ringing`.
+Each has an account, conversation, mode and key. A join with `move` must name that exact key. The hub changes the key
+when ownership changes and ignores the former socket, including a late leave or close. In bridge mode the account
+stays connected and the new device offers a replacement WebRTC peer. In direct mode the account reconnects without
+ringing anyone, as when switching modes.
+
 ### Switching mid-call
 
 A call can move from direct to bridge mode while it goes on, on the same `/api/call` socket: the device stops its media
@@ -340,14 +352,15 @@ no answer) and how long it lasted where the network says.
   quiet (the call's `alerts`); the card shows either way. A page nobody has clicked yet may not be let make sound by
   the browser: its card still shows (`ringGate`). Each ring sent is logged as a notification of kind `ring` (docs/activity.md), so the phones' delivered
   and shown reports say whether it rang there; one that is held says so in the hub's log (`ring: <id> not sent`).
-- **It stops everywhere.** As soon as the network says it no longer rings you (answered or declined on any device, or
-  given up), or you decline here, the ring card goes and the Android app's notification is taken back (`push.clear`).
-  A browser keeps its notification until it is tapped: a browser must show something for every push.
-- **Answer only while it lasts.** The Android notification's Answer opens the app, which joins the call
-  (`android.ts` `answer`) only while the hub still has that call ringing or going on (`answerable` in `ringing.ts`).
-  Joining a one-to-one call that is over places a new one, so an Answer handed over again later (the app brought
-  back from Recents, or after Android stopped it, comes with the intent it first started from) joins nothing. The
-  app itself also answers only a fresh tap.
+- **Answer from a notification.** Android and browsers with notification actions open the chat and pass the page
+  the exact call id on Answer. Opening the notification body just opens the chat. The page checks that the invitation
+  is still ringing for this account, waits for the account on a cold start, then sends its id with the join.
+  No chat link, reload or replayed tap can answer an invitation that is over.
+- **It stops everywhere.** The hub accepts the first Answer for that account, chat and invitation and clears the ring
+  before asking the adapter to join. A late Answer or Decline leaves the active call alone. Open pages stop the ringtone
+  and dismiss their notifications. Android remembers recent clears even if they arrive before the push or caller picture.
+  Closed desktop browsers receive a clear where [browser limits](notifications.md#read-elsewhere-gone-here) allow.
+  A delayed browser push checks the invitation with the hub before sounding.
 - **Never again.** The hub remembers each call it rang for, so an adapter reconnecting and saying it all again rings
   nothing. A call that started more than 90 s (`RING.freshMs`) before the hub heard it ring is old news and never
   rings: the call's own time, not the hub's. A ring left hanging for 3 minutes (`RING.maxMs`) is over, as missed.
