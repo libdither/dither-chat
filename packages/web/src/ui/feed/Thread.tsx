@@ -492,6 +492,10 @@ export function ThreadView({ src, onBack, top }: { src: Src; onBack?: () => void
   const focal = t?.focal;
   // The post: as the thread gave it, else as the page that opened it showed it.
   const shownFocal = focal ?? (t ? null : seed);
+  // An incoming tweet may be the hub's first sight of this id. Keep a way out if X refuses the read.
+  const openOnX = (error || (t && !focal)) && 'network' in src && src.network === 'x' && /^\d+$/.test(src.post)
+    ? <a class="btn ghost" href={`https://x.com/i/web/status/${src.post}`} target="_blank" rel="noreferrer">Open on X</a>
+    : null;
   const author = shownFocal ? ((shownFocal.repostOf ?? shownFocal).author ?? null) : null;
   // Every reply X counts under the post is shown: no "Show more replies" unless a page read ahead brought more.
   const counted = (shownFocal?.repostOf ?? shownFocal)?.counts?.replies;
@@ -511,7 +515,7 @@ export function ThreadView({ src, onBack, top }: { src: Src; onBack?: () => void
           <div class="conv-head-text">
             <h2>{!shownFocal ? 'Post' : isSelfId(author) ? 'Your post' : `${authorName(author)}'s post`}</h2>
             <div class="conv-head-sub">
-              <span class="muted-label">{t?.stored ? `As the hub logged it · ${net}` : `On ${net}`}</span>
+              <span class="muted-label">{t?.stored && focal ? `As the hub logged it · ${net}` : `On ${net}`}</span>
             </div>
           </div>
           <HeadOrb />
@@ -532,18 +536,18 @@ export function ThreadView({ src, onBack, top }: { src: Src; onBack?: () => void
             {top}
             {!t && !error && !seed && <Loading inline label={`Reading the thread from ${net}…`} />}
             {error && (
-              <Empty icon="alert" title="Could not read this post">
+              <Empty icon="alert" title="Could not read this post" actions={openOnX}>
                 {error}
               </Empty>
             )}
-            {t?.stored && (
+            {t?.stored && focal && (
               <p class="thread-stored" role="note">
                 <Icon name="info" size={13} /> {t.stored} This is what the hub logged.
               </p>
             )}
             {t && !focal && !error && (
-              <Empty icon="quote" title="Not logged">
-                The hub has not read this post yet, and could not ask {net} now.
+              <Empty icon="quote" title="Post unavailable" actions={openOnX}>
+                The hub couldn’t read this post from {net} and has no saved copy.
               </Empty>
             )}
             {shownFocal && (t || !error) && (

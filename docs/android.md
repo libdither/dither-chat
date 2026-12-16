@@ -21,7 +21,7 @@ Around the WebView:
 | Native camera | `Camera.kt`: CameraX + CameraX Extensions (`PreviewView` in `TextureView` mode) mounted behind the transparent WebView, controlled over the bridge (`camera.*`, lazy `ui/NativeCamera.tsx`). Full-res stills, hardware video with pause/snapshot, zoom/lenses, tap-to-focus/exposure, Night/Portrait/HDR/Auto extensions, Ultra HDR where supported, volume-key shutter, saves full-EXIF `IMG_*`/`VID_*` to `DCIM/Camera`, plus one-tap jump to the system camera app with auto-attach on return ([uploads.md](uploads.md#on-a-phone)) |
 | Share from another app | Android's Share menu accepts one or more files, mixed selections and plain text. Choose a chat to review the draft, then press Send ([uploads.md](uploads.md#sharing-from-another-android-app)) |
 | Attachments | `onShowFileChooser` with the system picker, several files where the page allows it. Photos and videos open the system photo picker (Android 13+), and `capture` the camera app writing to a file of the app's own when the camera is allowed ([uploads.md](uploads.md#on-a-phone)) |
-| Links | Anything that is not the app's own page (other sites, downloads from elsewhere) opens in the system browser |
+| Links | [Supported chat links](#opening-chat-links) from other apps open through Android. External sites and downloads leave the WebView. The chooser excludes dither when it could take the link itself. |
 | Photos and files | The message box's panel shows the phone's gallery and folders itself (`Device.kt`; [uploads.md](uploads.md), "The panel"): lists over the bridge, bytes at a private path under the hub's origin that the WebView answers before the network |
 | Files | The hub's `/media/` and `/emoji/` files are downloaded into the app's cache and offered with the system chooser, as `content://org.libdither.chat.files/<name>` (Files.kt). The page passes the file's name and type; older pages fall back to the hub's headers |
 | Back | Walks the page's history: its routes, and the sheets and panels that push entries (`phone.ts`). At the start the app goes to the background and stays alive, so the next open is instant |
@@ -43,6 +43,39 @@ Why not something else:
 - **A Trusted Web Activity** (Chrome in full screen) would get Web Push through Google's relay for free. But it has no
   bridge, so no foreground service for calls, no audio routing and no native snapshot of startup state. Chrome also
   decides when it starts, and it requires Chrome. The WebView is updated by the Play Store, like Chrome.
+
+### Opening chat links
+
+Open the app once and let it sync. On Android 12 and later, go to **Settings → Accounts → Choose supported links**
+and select the sites in Android's **Open by default** screen. These domains belong to the chat networks. Only their
+owners can verify apps for them, so [Android requires an explicit choice](https://developer.android.com/training/app-links/verify-applinks#request-user-association)
+for web links. On Android 10 and 11 the system can offer a chooser. A browser that keeps a tap inside its own tab
+never asks Android to open it.
+
+On Android 12+, a bright chain beside an account means it can open web links for at least one selected site.
+Tap the account to see which sites and open **Android settings** to change them. A dim chain means no site
+is active for that account. Networks without web link support have no chain. Android chooses sites for the
+whole app, so two accounts can use the same site. The list refreshes on return from settings and as accounts
+change. Older versions of Android do not report site selections, so the app hides the icons there.
+
+- Discord server, channel, DM and message links and Matrix room, space and event links can go straight to a
+  destination the hub already knows, with a connected account in it. A missing message falls back.
+- On Android 12+, tweet links on `x.com` and `twitter.com` open the [post's thread](feed.md#threads) when a
+  connected X account can read posts. This includes `/name/status/id`, `/i/status/id` and `/i/web/status/id`.
+  Photo and video links open their tweet. If X refuses the read, the thread still offers **Open on X**.
+- Contacts and invites open [New](add.md) with the link filled in. Tap the row to look it up or start a chat.
+  This includes Discord, Matrix (`matrix.to`), Signal, WhatsApp, Telegram (including `tg://join` and
+  `tg://resolve`), Messenger (`m.me`) and, on Android 12+, X and Instagram profiles. Support depends on what
+  connected accounts can do. Opening a link alone never looks up a contact, joins a group or sends a message.
+
+Each family of links has a disabled-by-default `activity-alias` targeting the same activity. After a fresh sync
+the page sends `links.set` with the families it can handle. Changes to accounts and memberships update that set.
+Disconnecting, signing out or changing hubs clears it. Android remembers component states while the process is
+stopped, so a change elsewhere can take until the next sync to reach the phone.
+
+Android's filters cannot check every path, query, fragment or membership. The page checks each tap again with
+`/api/links/check`, sending just the network and optional message id. If it cannot open that exact link, or the page
+doesn't answer in time, the app offers to copy it or open it elsewhere. A late reply cannot navigate after that.
 
 ### Receiving a share
 
