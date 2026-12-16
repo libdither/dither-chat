@@ -490,3 +490,31 @@ describe('sending files', () => {
     expect(sent.at(-1).seen).toEqual(['survives']);
   });
 });
+
+test('a link tap checks current connected accounts and maps a stored message without calling an adapter', async () => {
+  const a = store.createAccount({ network: 'discord', label: 'links', color: '#000', adapter: 'discord' });
+  let running = true;
+  const sup = { authorize: () => null, online: (id: string) => running && id === a.id } as any;
+  const hub = new HubServer(store, sup, new Triage(store), { port: 0, hostname: '127.0.0.1', dataDir: dir, webDist: dir, open: true, secret: 's' });
+  const url = `http://127.0.0.1:${hub.start().port}/api/links/check`;
+  const check = (body: unknown) => fetch(url, { method: 'POST', body: JSON.stringify(body) });
+  try {
+    store.ingest(a, { t: 'hello', network: 'discord', version: '1', capabilities: ['resolve'] });
+    store.ingest(a, { t: 'status', status: 'online' });
+    store.ingest(a, { t: 'conversation', conversation: { nativeId: 'club', shape: 'group' } });
+    store.ingest(a, { t: 'message', message: { nativeId: 'note', conversation: 'club', author: 'someone', ts: 5, body: 'Hello' } });
+    const tap = { network: 'discord', message: 'note' };
+    const accounts = [{ id: a.id, capabilities: ['resolve'] }];
+    expect(await (await check(tap)).json()).toEqual({ accounts, target: { id: hubId('msg', 'discord', 'note'), conversationId: hubId('cnv', 'discord', 'club') } });
+    expect(await (await check({ ...tap, message: 'unknown' })).json()).toEqual({ accounts, target: null });
+    expect((await check({ ...tap, network: 'unknown' })).status).toBe(400);
+    expect((await check({ ...tap, message: [] })).status).toBe(400);
+    running = false;
+    expect(await (await check(tap)).json()).toEqual({ accounts: [], target: null });
+    running = true;
+    store.updateAccount(a.id, { enabled: 0 });
+    expect(await (await check(tap)).json()).toEqual({ accounts: [], target: null });
+  } finally {
+    hub.stop();
+  }
+});

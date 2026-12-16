@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Loading } from './Loader.tsx';
 import { dayLabel, type DayDividerStyle } from '../format.ts';
 import { liveRules, netName, ruleIcon, ruleName } from '../model.ts';
+import { android } from '../android.ts';
 import { askConfirm } from '../confirm.ts';
 import { accountsRev, api, db, go, mailRev, pref, rev, setPrefs, setRule, spacesRev, toast } from '../state.ts';
 import { addingAccount, RowName } from './Accounts.tsx';
@@ -146,6 +147,7 @@ function AccountsBlock() {
   accountsRev.value;
   spacesRev.value;
   const rows = accountRows();
+  const app = android?.info.value;
   return (
     <section class="set-block phone-only" id="set-accounts">
       <h3>Accounts</h3>
@@ -159,9 +161,21 @@ function AccountsBlock() {
           <Icon name="chevronRight" size={16} class="link-row-go" />
         </button>
       ))}
-      <button class="btn ghost small" onClick={() => (addingAccount.value = true)}>
-        <Icon name="plus" size={13} /> Add account
-      </button>
+      <div class="btn-row">
+        <button class="btn ghost small" onClick={() => (addingAccount.value = true)}>
+          <Icon name="plus" size={13} /> Add account
+        </button>
+        {app?.opens.includes('linkSettings') && (
+          <button class="btn ghost small" onClick={() => android?.open('links')}>
+            <Icon name="link" size={13} /> Choose supported links
+          </button>
+        )}
+      </div>
+      {app?.opens.includes('linkSettings') && (
+        <p class="set-help">
+          {app.linkHosts ? 'A bright chain means this account can open links. Tap the account to see which sites.' : 'Choose sites in Android’s Open by default settings. Links need a connected account.'}
+        </p>
+      )}
     </section>
   );
 }

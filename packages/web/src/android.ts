@@ -11,7 +11,8 @@ import { activeCall, callRole, leaveCall, setMuted, startCall } from './call.ts'
 import { noteOpen } from './activity.ts';
 import { reportAppCrashes, type AppCrash } from './errors.ts';
 import { addArrived, onArrivedDone } from './arrived.ts';
-import { db, go, parseHash, pref, rev, route } from './state.ts';
+import { accountsRev, connected, convNamesRev, db, freshHooks, go, parseHash, pref, rev, route, spacesRev, unreachable } from './state.ts';
+import { login } from './login.ts';
 import { onceListed } from './versions.ts';
 import { answerable } from './ringing.ts';
 import type { AudioRoute } from './callmarks.ts';
@@ -71,6 +72,8 @@ interface AppInfo {
   notifications?: boolean;
   /** What this build of the app can open for the page: 'app' (another app), 'appInfo', 'notifications'. */
   opens: string[];
+  /** Web domains Android will send to this app. Absent when the system cannot report the selection. */
+  linkHosts?: string[];
   /**
    * The phone's photos and files for the message box's panel (apps/android Device.kt), on builds that list 'device':
    * what Android lets the app read, and the token of the private address the bytes are served at.
@@ -82,6 +85,39 @@ interface PendingRpc {
   rid: number;
   legacyType?: string;
   settle: (d: any) => void;
+}
+
+// Each name is a disabled-by-default .Link… activity alias in AndroidManifest.xml.
+// Profiles with no preview still work when New can offer a direct conversation.
+const accountLinks: Partial<Record<P.Network, [lookup: string, contact?: string]>> = {
+  discord: ['DiscordInvite', 'DiscordPerson'],
+  signal: ['SignalGroup', 'SignalContact'],
+  whatsapp: ['WhatsAppGroup', 'WhatsAppContact'],
+  telegram: ['TelegramJoin', 'Telegram'],
+  messenger: ['Messenger'],
+  instagram: ['Instagram'],
+  x: ['X'],
+};
+
+function joined(id: string) {
+  void [convNamesRev.value, spacesRev.value];
+  for (const s of db.spaces.values()) if (s.accountIds.includes(id)) return true;
+  for (const c of db.conversations.values()) if (c.vantages.some((v) => v.accountId === id)) return true;
+  return false;
+}
+
+function linkKinds({ id, network, status, capabilities }: P.AccountView): string[] {
+  if (status !== 'online') return [];
+  const kinds = [];
+  const resolve = capabilities.includes('resolve');
+  const direct = resolve || capabilities.includes('openDirect');
+  const [lookup, contact] = accountLinks[network] ?? [];
+  if (resolve && lookup) kinds.push(lookup);
+  if (direct && contact) kinds.push(contact);
+  if (network === 'discord' && joined(id)) kinds.push('DiscordChat');
+  if (network === 'matrix' && (direct || joined(id))) kinds.push('Matrix');
+  if (network === 'x' && capabilities.includes('posts')) kinds.push('XPost');
+  return kinds;
 }
 
 interface AndroidBridgeDeps {
@@ -101,7 +137,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
   const byRid = new Map<number, PendingRpc>();
   const legacyByType = new Map<string, PendingRpc>();
   let rids = 0;
-  let connected = false;
+  let listening = false;
   let ridCapable = false;
 
   const info = signal<AppInfo | null>(null);
@@ -145,6 +181,33 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
     });
   };
 
+  // Never register handlers from a saved snapshot. A new connection needs a new sync.
+  const fresh = signal(false);
+  const watchLinks = () => {
+    const synced = () => { fresh.value = true; };
+    freshHooks.add(synced);
+    let last: string | undefined;
+    const stop = effect(() => {
+      if (!connected.value) fresh.value = false;
+      if (!info.value?.opens.includes('links')) return;
+      if (!fresh.value && last === undefined && !login.value && !unreachable.value) return;
+      void accountsRev.value;
+      const kinds = fresh.value && !login.value ? [...new Set([...db.accounts.values()].flatMap(linkKinds))].sort() : [];
+      if (last !== kinds.join()) {
+        last = kinds.join();
+        send({ t: 'links.set', kinds });
+      }
+    });
+    return () => { stop(); freshHooks.delete(synced); };
+  };
+
+  async function openIncoming(id: number, url: string) {
+    const open = await import('./androidLinks.ts').then((m) => m.prepareLink(url)).catch(() => null);
+    // The native fallback may have already taken over, or a newer link arrived.
+    const reply = await request<{ accepted: boolean }>({ t: 'link.done', id, handled: !!open }).catch(() => null);
+    if (reply?.accepted) open?.();
+  }
+
   const receive = (d: any) => {
     const t = String(d?.t ?? '');
     const hasRid = d?.rid !== undefined && d?.rid !== null;
@@ -171,6 +234,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
           current: d.current ?? null,
           notifications: d.notifications,
           opens: d.opens ?? [],
+          linkHosts: d.linkHosts,
           ...(d.device ? { device: d.device } : {}),
         };
         break;
@@ -192,6 +256,9 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
         break;
       case 'push':
         push.value = d.endpoint ? { endpoint: d.endpoint, p256dh: d.p256dh, auth: d.auth } : null;
+        break;
+      case 'link':
+        void openIncoming(d.id, d.url);
         break;
       case 'open':
         noteOpen(d.hash);
@@ -233,8 +300,8 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
   };
 
   const connect = () => {
-    if (connected) return;
-    connected = true;
+    if (listening) return;
+    listening = true;
     p.addEventListener('message', (e) => {
       try {
         receive(JSON.parse(e.data));
@@ -285,7 +352,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
       send({ t: 'hub.change' });
     },
     /** Another app, its App info page (battery use lives there), or this app's notification settings. */
-    open(what: 'app' | 'appInfo' | 'notifications', pkg?: string) {
+    open(what: 'app' | 'appInfo' | 'notifications' | 'links', pkg?: string) {
       send({ t: 'open', what, pkg });
     },
     /** True when this app downloads a hub file and offers it to the phone's apps (older builds do not). */
@@ -297,7 +364,13 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
     hasCamera: () => !!info.value?.opens.includes('camera'),
     /** Announce the page to Android and negotiate two-phase `crashes.done` acknowledgement. */
     hello() {
-      send({ t: 'hello', crashAck: 1, shares: true });
+      send({ t: 'hello', crashAck: 1, links: true, shares: true });
+    },
+    watchLinks,
+    /** Only the handlers this account can use, even when another account enables more. */
+    accountLinks(a: P.AccountView) {
+      if (!accountLinks[a.network] && a.network !== 'matrix') return null;
+      return fresh.value && !login.value ? linkKinds(a) : [];
     },
     connect,
   };
@@ -331,6 +404,7 @@ export function reportFresh(ms: number) {
 
 export function startAndroid() {
   if (!port || !android) return;
+  android.watchLinks();
   android.connect();
   android.hello();
   // If the user leaves while the conversation chunk is loading, a later visit must not pick up stale files.
